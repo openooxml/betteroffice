@@ -71,6 +71,7 @@ mod extent_key;
 mod fmath;
 pub mod hooks;
 mod line_fit;
+mod mark_style;
 pub mod page_flow;
 pub mod page_text;
 pub mod paragraph_spacing;

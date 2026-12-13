@@ -11,6 +11,7 @@ interface WorkerCommentsProbe {
     scrollToChange(id: number): Promise<boolean>;
     insertCommentReply(id: number, text: string, author: string): Promise<number | null>;
     resolveComment(id: number): void;
+    readReview(): Promise<{ comments: { id: number; parentId: number | null; text: string }[] }>;
   } | null;
   errors: string[];
   load(bytes: number[]): void;
@@ -89,6 +90,92 @@ test('worker editor ref navigates to, replies to and resolves comments, and save
   expect(await page.evaluate(() => window.__workerComments.errors)).toEqual([]);
 });
 
+
+async function replyOn(page: Page, change: number, text: string) {
+  const card = page.locator(`.docx-tracked-change-card[data-revision-id="${change}"]`);
+  const input = card.locator('.docx-review-input');
+  await expect(card).toBeVisible();
+  await expect(async () => {
+    if (!await input.isVisible()) await card.click();
+    await expect(input).toBeVisible({ timeout: 1000 });
+  }).toPass();
+  await input.click();
+  await input.fill(text);
+  await input.press('Enter');
+}
+
+test('a reply typed on a tracked text change is kept as a comment through undo, redo, save and reopen', async ({ page }) => {
+  test.setTimeout(180_000);
+  await open(page);
+  expect(await pinnedEvaluate(page, () => window.__workerComments.editor!.scrollToChange(9))).toBe(true);
+  await replyOn(page, 9, 'Why this word?');
+  const reply = page.locator('.docx-comment-card').filter({ hasText: 'Why this word?' });
+  await expect(reply).toBeVisible();
+  const review = await pinnedEvaluate(page, () => window.__workerComments.editor!.readReview());
+  expect(review.comments.filter(comment => comment.text === 'Why this word?')).toMatchObject([{ parentId: null }]);
+  const input = page.locator('.paged-editor__input').first();
+  await input.focus();
+  await input.press('ControlOrMeta+z');
+  await expect(reply).toHaveCount(0);
+  await input.press('ControlOrMeta+Shift+z');
+  await expect(reply).toBeVisible();
+  const bytes = await pinnedEvaluate(page, () => window.__workerComments.saved());
+  const zip = await JSZip.loadAsync(Uint8Array.from(bytes));
+  const id = (await zip.file('word/comments.xml')!.async('string')).match(/<w:comment [^>]*w:id="(\d+)"(?:(?!<\/w:comment>)[\s\S])*Why this word\?/)?.[1];
+  expect(await zip.file('word/document.xml')!.async('string')).toMatch(new RegExp(`<w:commentRangeStart w:id="${id}"/><w:ins (?:(?!</w:ins>).)*inserted(?:(?!</w:ins>).)*</w:ins><w:commentRangeEnd w:id="${id}"/>`));
+  await pinnedEvaluate(page, bytes => { window.__workerComments.editor = null; window.__workerComments.load(bytes); }, bytes);
+  await expect.poll(() => page.evaluate(() => window.__workerComments.editor?.getComments().length ?? 0), { timeout: 60_000 }).toBe(2);
+  await expect(reply).toBeVisible();
+  expect(await page.evaluate(() => window.__workerComments.errors)).toEqual([]);
+});
+
+test('a reply to a replacement is saved over its deleted and its inserted text', async ({ page }) => {
+  test.setTimeout(180_000);
+  const stamp = 'w:author="A" w:date="2026-10-01T00:00:00Z"';
+  const zip = await JSZip.loadAsync(Uint8Array.from(await reviewDocx()));
+  const source = await zip.file('word/document.xml')!.async('string');
+  const old = 'This long sentence was deleted. '.repeat(5) + 'The end.';
+  zip.file('word/document.xml', source.replace(/<w:ins [\s\S]*?<\/w:ins>/, `<w:del w:id="20" ${stamp}><w:r><w:delText>${old}</w:delText></w:r></w:del><w:ins w:id="21" ${stamp}><w:r><w:t>newer</w:t></w:r></w:ins><w:r><w:t> tail</w:t></w:r>`));
+  await page.goto('/docx-worker-comments.html');
+  await pinnedEvaluate(page, bytes => window.__workerComments.load(bytes), [...await zip.generateAsync({ type: 'uint8array' })]);
+  await expect.poll(() => page.evaluate(() => !!window.__workerComments.editor), { timeout: 60_000 }).toBe(true);
+  await pinnedEvaluate(page, () => window.__workerComments.editor!.whenLayoutComplete({ timeoutMs: 60_000 }));
+  expect(await pinnedEvaluate(page, () => window.__workerComments.editor!.scrollToChange(20))).toBe(true);
+  await replyOn(page, 20, 'Why newer?');
+  await expect(page.locator('.docx-comment-card').filter({ hasText: 'Why newer?' })).toBeVisible();
+  const saved = await savedParts(page);
+  const id = saved.comments.match(/<w:comment [^>]*w:id="(\d+)"(?:(?!<\/w:comment>)[\s\S])*Why newer\?/)?.[1];
+  const range = saved.document.slice(saved.document.indexOf(`<w:commentRangeStart w:id="${id}"/>`), saved.document.indexOf(`<w:commentRangeEnd w:id="${id}"/>`));
+  expect([...range.matchAll(/<w:(?:delText|t)(?: [^>]*)?>([^<]*)</g)].map(match => match[1])).toEqual([old, 'newer']);
+  expect(await page.evaluate(() => window.__workerComments.errors)).toEqual([]);
+});
+
+test('a reply to a formatting, table row or content control change reports an error and saves nothing', async ({ page }) => {
+  test.setTimeout(180_000);
+  const stamp = 'w:author="A" w:date="2026-10-01T00:00:00Z"';
+  const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const cell = (id: string, text: string) => `<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p w14:paraId="${id}">${run(text)}</w:p></w:tc>`;
+  const zip = await JSZip.loadAsync(Uint8Array.from(await reviewDocx()));
+  zip.file('word/document.xml', `<w:document ${W}><w:body>` +
+    `<w:p w14:paraId="00000006"><w:sdt><w:sdtPr/><w:sdtContent>${run('A')}<w:ins w:id="14" ${stamp}>${run('x')}</w:ins>${run('C')}</w:sdtContent></w:sdt></w:p>` +
+    `<w:p w14:paraId="00000008"><w:sdt><w:sdtPr/><w:sdtContent>${run('A')}<w:del w:id="16" ${stamp}><w:r><w:delText>x</w:delText></w:r></w:del>${run('C')}</w:sdtContent></w:sdt></w:p>` +
+    `<w:p w14:paraId="00000009"><w:del w:id="17" ${stamp}><w:r><w:delText>${'left'.repeat(25)}</w:delText></w:r><w:r><w:br/></w:r><w:r><w:delText>right</w:delText></w:r></w:del></w:p>` +
+    `<w:p w14:paraId="00000007"><w:r><w:rPr><w:b/><w:rPrChange w:id="15" ${stamp}><w:rPr/></w:rPrChange></w:rPr><w:t>Bold</w:t></w:r></w:p>` +
+    `<w:p w14:paraId="00000001"><w:pPr><w:jc w:val="center"/><w:pPrChange w:id="11" ${stamp}><w:pPr/></w:pPrChange></w:pPr>${run('Centered')}</w:p>` +
+    `<w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr>${cell('00000002', 'Kept')}</w:tr><w:tr><w:trPr><w:ins w:id="12" ${stamp}/></w:trPr>${cell('00000003', 'Row')}</w:tr></w:tbl>` +
+    `<w:p w14:paraId="00000004"><w:commentRangeStart w:id="3"/>${run('After')}<w:commentRangeEnd w:id="3"/><w:r><w:commentReference w:id="3"/></w:r></w:p><w:sectPr/></w:body></w:document>`);
+  await page.goto('/docx-worker-comments.html');
+  await pinnedEvaluate(page, bytes => window.__workerComments.load(bytes), [...await zip.generateAsync({ type: 'uint8array' })]);
+  await expect.poll(() => page.evaluate(() => !!window.__workerComments.editor), { timeout: 60_000 }).toBe(true);
+  await pinnedEvaluate(page, () => window.__workerComments.editor!.whenLayoutComplete({ timeoutMs: 60_000 }));
+  for (const [index, change] of [14, 16, 17, 15, 11, 12].entries()) {
+    await replyOn(page, change, 'Refused reply');
+    await expect.poll(() => page.evaluate(() => window.__workerComments.errors)).toEqual(
+      Array(index + 1).fill('Replies are supported only on tracked text changes in the document body.'));
+  }
+  expect((await comments(page)).map(comment => comment.id)).toEqual([3]);
+  expect((await savedParts(page)).comments).not.toContain('Refused reply');
+});
 
 test('worker review navigation reveals the start of a range across unbuilt pages', async ({ page }) => {
   test.setTimeout(180_000);

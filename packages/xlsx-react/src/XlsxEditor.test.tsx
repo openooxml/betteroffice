@@ -5508,10 +5508,10 @@ describe('async editor host props', () => {
           const pinned = { nowSerial: 45_000.75, randSeed: 42 };
           const setting = api.setCalculationContext(pinned);
           fireEvent.change(formula, { target: { value: '=NOW()' } });
-          const first = api.readCells(request);
+          const first = api.readCells({ ...request, include: ['input'] });
           await setting;
           expect(await first).toMatchObject({
-            ok: true, ranges: [{ cells: [[{ value: { kind: 'number', value: pinned.nowSerial } }]] }],
+            ok: true, ranges: [{ cells: [[{ input: '=NOW()', value: { kind: 'number', value: pinned.nowSerial } }]] }],
           });
           const serial = 47_000.25;
           const clock = spyOn(Date, 'now').mockReturnValue((serial - 25_569) * 86_400_000);
@@ -5519,10 +5519,10 @@ describe('async editor host props', () => {
           try {
             const clearing = api.setCalculationContext(null);
             fireEvent.change(formula, { target: { value: '=NOW()+1' } });
-            const after = api.readCells(request);
+            const after = api.readCells({ ...request, include: ['input'] });
             await clearing;
             expect(await after).toMatchObject({
-              ok: true, ranges: [{ cells: [[{ value: { kind: 'number', value: serial + 1 } }]] }],
+              ok: true, ranges: [{ cells: [[{ input: '=NOW()+1', value: { kind: 'number', value: serial + 1 } }]] }],
             });
           } finally {
             timezone.mockRestore();
@@ -6048,6 +6048,65 @@ describe('async editor host props', () => {
       }
     }, 20_000);
 
+    it(`reads back column widths and row heights through the ${route} host`, async () => {
+      const bytes = await layoutTestWorkbook();
+      const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+        createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
+      let api!: XlsxAsyncEditorApi;
+      const mounted = readySignal<XlsxAsyncEditorApi>();
+      const props = { file: bytes, showToolbar: false, defaultFonts: false,
+        onReady: (ready: XlsxAsyncEditorApi) => { api = ready; mounted.onReady(ready); } };
+      const view = render(worker
+        ? <XlsxWorkerEditor {...props} backend="peerless" />
+        : <XlsxEditor {...props} experimentalWorkerOpen={false} />);
+      try {
+        await mounted.ready();
+        const catalog = await api.readCells({ ranges: [] });
+        if (!catalog.ok) throw new Error('Expected sheet catalog');
+        const sheetId = catalog.sheets[0]!.sheetId;
+        const target = (a1: string): XlsxRangeTarget => ({ sheetId, range: { kind: 'a1', a1 } });
+        const defaults = await api.readSheetLayout({ sheetId, columns: 'Z', rows: '200' });
+        expect(defaults).toEqual({ ok: true, version: await api.version(),
+          columns: [{ index: 25, width: 9.140625, hidden: false }],
+          rows: [{ index: 199, height: 15, hidden: false }] });
+        const sizes = [
+          { op: 'setColumnWidth', target: target('B2:C3'), width: 21.5 },
+          { op: 'setRowHeight', target: target('A5:B6'), height: 27.5 },
+          { op: 'setColumnWidth', target: target('J1:K1'), width: 12.25 },
+          { op: 'setRowHeight', target: target('A8:A9'), height: 18.75 },
+        ] satisfies XlsxEditStep[];
+        const hides = [
+          { op: 'setColumnsHidden', target: target('J2:K3'), hidden: true },
+          { op: 'setRowsHidden', target: target('B8:C9'), hidden: true },
+        ] satisfies XlsxEditStep[];
+        for (const steps of [sizes, hides]) {
+          await act(async () => {
+            expect(await api.applyEdits({ expectVersion: await api.version(), steps }))
+              .toMatchObject({ ok: true, applied: true });
+          });
+        }
+        const version = await api.version();
+        expect(await api.readSheetLayout({ sheetId, columns: 'B:C', rows: '5:6' })).toEqual({ ok: true, version,
+          columns: [{ index: 1, width: 21.5, hidden: false }, { index: 2, width: 21.5, hidden: false }],
+          rows: [{ index: 4, height: 27.5, hidden: false }, { index: 5, height: 27.5, hidden: false }] });
+        expect(await api.readSheetLayout({ sheetId, columns: 'J:K', rows: '8:9' })).toEqual({ ok: true, version,
+          columns: [{ index: 9, width: 12.25, hidden: true }, { index: 10, width: 12.25, hidden: true }],
+          rows: [{ index: 7, height: 18.75, hidden: true }, { index: 8, height: 18.75, hidden: true }] });
+        expect(await api.readSheetLayout({ sheetId, columns: 'Z', rows: '200' })).toEqual({ ...defaults, version });
+        expect(await api.readSheetLayout({ sheetId, rows: '6' })).toEqual({ ok: true, version,
+          columns: [], rows: [{ index: 5, height: 27.5, hidden: false }] });
+        const refused = { ok: false, version, columns: [], rows: [] };
+        expect(await api.readSheetLayout({ sheetId: 'missing', columns: 'A' })).toEqual(refused);
+        expect(await api.readSheetLayout({ sheetId, columns: 'A:XFD', rows: '1:83617' })).toEqual(refused);
+        expect(await api.readSheetLayout({ sheetId, columns: 'A1' })).toEqual(refused);
+        expect(await api.readSheetLayout({ sheetId, columns: 'A:XFD', rows: '1:83616' }))
+          .toMatchObject({ ok: true, version });
+      } finally {
+        view.unmount();
+        open?.mockRestore();
+      }
+    }, 20_000);
+
     it(`refuses removal of the last visible sheet through the ${route} route`, async () => {
       await withStructureEditor([{ name: 'Only' }, { name: 'Hidden', visibility: 'hidden' },
         { name: 'VeryHidden', visibility: 'veryHidden' }], async (api) => {
@@ -6419,15 +6478,19 @@ describe('async editor host props', () => {
           const catalog = await api.readCells({ ranges: [] });
           if (!catalog.ok) throw new Error(catalog.failure.message);
           const target: XlsxRangeTarget = { sheetId: catalog.sheets[0].sheetId, range: { kind: 'a1', a1: 'B3' } };
+          const plain = await api.readCells({ ranges: [target] });
+          if (!plain.ok) throw new Error(plain.failure.message);
+          expect(plain.ranges[0].cells[0][0]).not.toHaveProperty('input');
+          expect(await api.readCells({ ranges: [target], include: [] })).toEqual(plain);
           const editAndRead = (expectVersion: string, input: string) => Promise.all([
             api.applyEdits({ expectVersion, steps: [{ op: 'setCellInputs', target, inputs: [[input]] }] }),
-            api.readCells({ ranges: [target] }),
+            api.readCells({ ranges: [target], include: ['input'] }),
           ]);
 
           await act(async () => {
             const [edit, read] = await editAndRead(catalog.version, '125');
             expect(edit).toMatchObject({ ok: true, applied: true });
-            expect(read).toMatchObject({ ok: true, ranges: [{ cells: [[{ displayText: '125' }]] }] });
+            expect(read).toMatchObject({ ok: true, ranges: [{ cells: [[{ displayText: '125', input: '125' }]] }] });
           });
           expect(api.commands.getState('undo').enabled).toBe(true);
           await act(async () => {
@@ -6437,7 +6500,7 @@ describe('async editor host props', () => {
           await act(async () => {
             const [edit, read] = await editAndRead(await api.version(), '100');
             expect(edit).toMatchObject({ ok: true, applied: false });
-            expect(read).toMatchObject({ ok: true, ranges: [{ cells: [[{ displayText: '100' }]] }] });
+            expect(read).toMatchObject({ ok: true, ranges: [{ cells: [[{ displayText: '100', input: '100' }]] }] });
             if (worker) expect(workerSession?.editState).toMatchObject({ canUndo: false, canRedo: true });
             expect(api.commands.getState('redo').enabled).toBe(true);
             expect(api.commands.getState('undo').enabled).toBe(false);
@@ -6984,7 +7047,7 @@ describe('async editor host props', () => {
       }
     }, 30_000);
 
-    it(`admits format and name reads after pending input and rejects stale ${route} reads`, async () => {
+    it(`admits format, name and layout reads after pending input and rejects stale ${route} reads`, async () => {
       const file = await hostProposalWorkbook();
       const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
         createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
@@ -7001,21 +7064,28 @@ describe('async editor host props', () => {
         const [api] = opened;
         const request = { sheetId: 'sheet:0' };
         const bounds = { scope: null, limit: 1 };
+        const layoutRequest = { sheetId: 'sheet:0', columns: 'A' };
         const input = view.getByTestId('xlsx-formula-input');
         const before = await api.version();
         await act(async () => {
           fireEvent.change(input, { target: { value: 'Committed first' } });
           const formats = api.readConditionalFormats(request);
           const names = api.readDefinedNames(bounds);
+          const layout = api.readSheetLayout(layoutRequest);
           request.sheetId = 'missing';
           bounds.limit = 101;
-          const [formatResult, nameResult] = await Promise.all([formats, names]);
+          layoutRequest.sheetId = 'missing';
+          layoutRequest.columns = 'A1';
+          const [formatResult, nameResult, layoutResult] = await Promise.all([formats, names, layout]);
           expect(formatResult).toEqual({ ok: true, version: await api.version(), rules: [] });
           expect(nameResult.version).toBe(formatResult.version);
+          expect(layoutResult).toEqual({ ok: true, version: formatResult.version,
+            columns: [{ index: 0, width: 9.140625, hidden: false }], rows: [] });
           expect(formatResult.version).not.toBe(before);
         });
         fireEvent.compositionStart(input);
-        const pending = Promise.allSettled([api.readConditionalFormats(request), api.readDefinedNames()]);
+        const pending = Promise.allSettled([api.readConditionalFormats(request), api.readDefinedNames(),
+          api.readSheetLayout(layoutRequest)]);
         view.rerender(editor(file.slice()));
         await waitFor(() => expect(opened).toHaveLength(2), MOUNTED);
         for (const result of await pending) {
@@ -7023,18 +7093,22 @@ describe('async editor host props', () => {
         }
         await expect(api.readConditionalFormats(request)).rejects.toMatchObject({ code: 'document-replaced' });
         await expect(api.readDefinedNames()).rejects.toMatchObject({ code: 'document-replaced' });
+        await expect(api.readSheetLayout(layoutRequest)).rejects.toMatchObject({ code: 'document-replaced' });
 
         let refusedFormats!: Promise<unknown>;
         let refusedNames!: Promise<unknown>;
+        let refusedLayout!: Promise<unknown>;
         await act(async () => {
           fireEvent.change(view.getByTestId('xlsx-formula-input'), { target: { value: 'x'.repeat(32_768) } });
           const current = opened[1];
           refusedFormats = current.readConditionalFormats({ sheetId: 'sheet:0' });
           refusedNames = current.readDefinedNames();
-          await Promise.allSettled([refusedFormats, refusedNames]);
+          refusedLayout = current.readSheetLayout({ sheetId: 'sheet:0', rows: '1' });
+          await Promise.allSettled([refusedFormats, refusedNames, refusedLayout]);
         });
         await expect(refusedFormats).rejects.toMatchObject({ code: 'input-failed' });
         await expect(refusedNames).rejects.toMatchObject({ code: 'input-failed' });
+        await expect(refusedLayout).rejects.toMatchObject({ code: 'input-failed' });
       } finally {
         view.unmount();
         open?.mockRestore();
@@ -7325,6 +7399,77 @@ describe('async editor host props', () => {
     expect(versions).toEqual([await api.version()]);
     view.unmount();
   });
+
+  const autosaveEditor = async (backend: 'worker' | 'in-thread') => {
+    let api!: XlsxAsyncEditorApi;
+    const saved = mock((_bytes: Uint8Array) => {});
+    const states: import('../../../shared/autosave/autosave').AutosaveState[] = [];
+    const sizes: number[] = [];
+    const file = await hostProposalWorkbook([{ name: 'Autosave' }]);
+    const onReady = (value: XlsxAsyncEditorApi) => { api = value; };
+    const open = backend === 'worker' ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+      createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
+    const onSaveState: XlsxAsyncEditorProps['onSaveState'] = (state, info) => {
+      states.push(state);
+      if (state === 'saved') sizes.push(info.bytes ?? 0);
+    };
+    const editor = (autosave: XlsxAsyncEditorProps['autosave']) => {
+      const props = { file, defaultFonts: false, autosave, onSave: saved, onReady, onSaveState };
+      return backend === 'worker' ? <XlsxWorkerEditor {...props} backend="peerless" />
+        : <XlsxEditor {...props} experimentalWorkerOpen={false} />;
+    };
+    const view = render(editor(undefined));
+    await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+    const edit = () => act(async () => {
+      await api.applyEdits({ expectVersion: await api.version(), steps: [{ op: 'setCellInputs',
+        target: { sheetId: 'sheet:0', range: { kind: 'a1', a1: 'B3' } }, inputs: [['autosaved']] }] });
+    });
+    const close = () => { view.unmount(); open?.mockRestore(); };
+    return { view, editor, edit, close, saved, states, sizes };
+  };
+
+  it('autosaves once when enabled after the workbook is ready', async () => {
+    const { view, editor, edit, close, saved, states, sizes } = await autosaveEditor('worker');
+    try {
+      expect(states).toEqual([]);
+      view.rerender(editor({ idleMs: 20, maxMs: 5_000 }));
+      await edit();
+      await waitFor(() => expect(saved).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+      const bytes = saved.mock.calls[0]![0];
+      expect(bytes.byteLength).toBeGreaterThan(0);
+      expect(sizes).toEqual([bytes.byteLength]);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(saved).toHaveBeenCalledTimes(1);
+      expect(states).toEqual(['idle', 'dirty', 'saving', 'saved']);
+    } finally {
+      close();
+    }
+  }, 40_000);
+
+  it('autosaves an edit made before autosave was enabled', async () => {
+    const { view, editor, edit, close, saved, states } = await autosaveEditor('worker');
+    try {
+      await edit();
+      view.rerender(editor({ idleMs: 20, maxMs: 5_000 }));
+      expect(states).toEqual(['idle', 'dirty']);
+      await waitFor(() => expect(saved).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+    } finally {
+      close();
+    }
+  }, 40_000);
+
+  it('leaves autosave to the worker editor', async () => {
+    const { view, editor, edit, close, saved, states } = await autosaveEditor('in-thread');
+    try {
+      view.rerender(editor({ idleMs: 20, maxMs: 5_000 }));
+      await edit();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(saved).not.toHaveBeenCalled();
+      expect(states).toEqual([]);
+    } finally {
+      close();
+    }
+  }, 40_000);
 
   for (const [initialZoom, scale] of [[2, 2], [0, 0.1], [99, 5], [NaN, 1]] as const) {
     it(`uses initial zoom ${initialZoom} and merges root style`, async () => {

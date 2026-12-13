@@ -74,6 +74,19 @@ fn a_word_across_run_boundaries_stays_unbreakable() {
 }
 
 #[test]
+fn digit_hyphen_breaks_require_one_run() {
+    for (left, right) in [("1998-", "09"), ("1998", "-09")] {
+        let (minimum, maximum) = widths(
+            json!([{"kind": "text", "text": left}, {"kind": "text", "text": right}]),
+            json!({}),
+        );
+        assert_eq!(minimum, maximum, "{left:?} | {right:?}");
+    }
+    let (minimum, maximum) = widths(json!([{"kind": "text", "text": "1998-09"}]), json!({}));
+    assert!(minimum < maximum);
+}
+
+#[test]
 fn break_opportunities_cross_runs_and_trailing_spaces_do_not_set_minimums() {
     let expected = widths(json!([{"kind": "text", "text": "longest"}]), json!({})).1;
     let (minimum, maximum) = widths(
