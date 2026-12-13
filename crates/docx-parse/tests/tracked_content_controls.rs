@@ -180,10 +180,8 @@ fn ordinary_tracked_children_keep_legacy_output() {
         .1;
     let xml = String::from_utf8(xml).unwrap();
     assert!(xml.contains("<w:delText>Deleted</w:delText>"));
-    assert!(
-        xml.contains(
-            r#"<w:hyperlink w:anchor="target"><w:r><w:delText>Linked</w:delText></w:r></w:hyperlink>"#
-        )
-    );
+    assert!(xml.contains(
+        r#"<w:hyperlink w:anchor="target"><w:r><w:delText>Linked</w:delText></w:r></w:hyperlink>"#
+    ));
     assert!(!xml.contains("<w:fldSimple"));
 }
