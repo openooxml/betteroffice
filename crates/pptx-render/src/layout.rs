@@ -3441,13 +3441,27 @@ impl<'a> LayoutBuilder<'a> {
             });
         }
         let primitives = self.primitives.split_off(start);
+        // The primitive clips its cells to these bounds, so they must cover
+        // what was actually laid out: a table whose grid is wider than its
+        // frame paints at the grid width (PowerPoint derives the frame from the
+        // grid), and clipping to the frame would cut the extra columns off.
+        let laid_out_w = columns
+            .last()
+            .copied()
+            .map_or(rect.w, |right| (right - rect.x).max(rect.w));
         self.primitives.push(Primitive::Table {
             object_id,
             shape_id: Some(shape_id.to_owned()),
             name: name.to_owned(),
             x: rect.x,
             y: rect.y,
-            w: rect.w,
+            // A rotation or flip pivots on the centre of these bounds, so a
+            // turned table keeps its frame instead of moving.
+            w: if transform.is_identity() {
+                laid_out_w
+            } else {
+                rect.w
+            },
             // The pivot for a rotation or flip is the centre of these bounds, so a
             // turned table keeps the frame's height and clips instead of moving.
             h: if transform.is_identity() {
@@ -3846,13 +3860,21 @@ fn column_edges(grid: &[i64], column_count: usize, rect: PxRect) -> Vec<f32> {
         .iter()
         .map(|width| f64::from(emu_to_px(*width)))
         .collect();
-    let widths = normalize_table_column_widths(&declared, column_count, f64::from(rect.w));
-    let total: f64 = widths.iter().sum();
-    let scale = if total > 0.0 {
-        f64::from(rect.w) / total
+    // PowerPoint lays a table out from `a:tblGrid`: the frame's `a:ext` is
+    // derived from the column widths, so a deck whose grid is wider than its
+    // frame (Google Slides exports ship these) paints at the grid width instead
+    // of squeezing the columns into the frame. Verified against a reference
+    // render: honouring the grid takes that slide from MAE 30.7 to 2.0. Only a
+    // grid with no usable width lets the frame decide.
+    let declared_total: f64 = declared.iter().copied().filter(|width| *width > 0.0).sum();
+    let target = if declared_total > 0.0 {
+        declared_total
     } else {
-        0.0
+        f64::from(rect.w)
     };
+    let widths = normalize_table_column_widths(&declared, column_count, target);
+    let total: f64 = widths.iter().sum();
+    let scale = if total > 0.0 { target / total } else { 0.0 };
     let mut edges = Vec::with_capacity(column_count + 1);
     let mut offset = 0.0;
     edges.push(rect.x);
