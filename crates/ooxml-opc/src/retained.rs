@@ -2,9 +2,10 @@ use std::collections::HashSet;
 use std::io::{Cursor, Read};
 use std::sync::Arc;
 
-use crate::{
-    MAX_ENTRY_COUNT, MAX_TOTAL_UNCOMPRESSED_BYTES, PREALLOCATED, normalized_security_path,
-};
+use crate::{MAX_ENTRY_COUNT, MAX_TOTAL_UNCOMPRESSED_BYTES, normalized_security_path};
+
+/// The most a read reserves before the part's bytes arrive.
+const PREALLOCATED: u64 = 32 * 1024 * 1024;
 
 /// Shared package bytes, retaining owned buffers without copying.
 #[derive(Clone, Debug)]

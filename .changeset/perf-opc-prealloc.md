@@ -2,4 +2,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Reading a package now reserves each part's buffer from its declared uncompressed size instead of growing it incrementally, removing repeated reallocations and copies per part.
+Reading a package now sizes each part's first buffer from its declared size, capped at the part's compressed bytes, so stored parts are read in one allocation and deflated parts regrow fewer times.
