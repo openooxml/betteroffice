@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -6,10 +6,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::context::RecordedParagraphs;
+use super::section::serialize_section_properties;
 use super::xml_writer::{escape_xml, int_attr};
 use crate::paragraph_identity::{Tag, tags, unescaped};
+use crate::section::{SectionProperties, parse_section_properties};
+use crate::xml::{ParseBudget, ParseLimits, parse_xml_strict};
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -260,6 +264,86 @@ pub(crate) fn restore_sections(
     patch_sections(source, current, &edits)
 }
 
+/// `written`, whose body was rewritten from the model, with the closing section of `source` put
+/// back. `None` when the model changed that section or writing it lost no element.
+pub(crate) fn keep_closing_section(
+    source: &str,
+    written: &str,
+    properties: &SectionProperties,
+) -> Option<String> {
+    let tail = &source[source.rfind("<w:sectPr").unwrap_or(0)..];
+    if written.ends_with(tail) {
+        return None;
+    }
+    if !loses_closing_section(source, written, properties)? {
+        return None;
+    }
+    patch_sections(
+        source,
+        written,
+        &[SectionEdit {
+            paragraph: None,
+            body_paragraphs: None,
+            donor: None,
+            properties: serde_json::json!({}),
+        }],
+    )
+}
+
+/// Whether `written` lacks an element of the closing section of `source`, which `properties`
+/// still describes. `None` for a section with names of another namespace, which may need a
+/// declaration outside it to be read.
+fn loses_closing_section(
+    source: &str,
+    written: &str,
+    properties: &SectionProperties,
+) -> Option<bool> {
+    let original = nodes(source, &BTreeMap::new())?;
+    let closing = &original[section(&original, None)??];
+    let foreign = |node: &Node<'_>| {
+        let (uri, _) = expanded(node.tag.name, &node.bindings, false);
+        uri != W
+            || node
+                .tag
+                .attributes
+                .iter()
+                .any(|(name, _)| !matches!(expanded(name, &node.bindings, true).0, "" | W | R))
+    };
+    if original
+        .iter()
+        .any(|node| closing.span.contains(&node.span.start) && foreign(node))
+    {
+        return None;
+    }
+    let limits = ParseLimits::default();
+    let parsed = parse_xml_strict(
+        &source.as_bytes()[closing.span.clone()],
+        "word/document.xml",
+        &mut ParseBudget::new(&limits),
+    )
+    .ok()?;
+    let unchanged = parse_section_properties(Some(parsed.root()?));
+    if serialize_section_properties(Some(&unchanged))
+        != serialize_section_properties(Some(properties))
+    {
+        return None;
+    }
+    let current = nodes(written, &BTreeMap::new())?;
+    let names = |nodes: &[Node<'_>], within: &Range<usize>| -> BTreeSet<(String, String)> {
+        nodes
+            .iter()
+            .filter(|node| within.contains(&node.span.start))
+            .map(|node| {
+                let (uri, local) = expanded(node.tag.name, &node.bindings, false);
+                (uri.to_owned(), local.to_owned())
+            })
+            .collect()
+    };
+    Some(section(&current, None)?.is_none_or(|index| {
+        !names(&original, &closing.span).is_subset(&names(&current, &current[index].span))
+    }))
+}
+
 fn apply(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> Option<String> {
     edits.sort_by_key(|(range, _)| (range.start, range.end));
     let mut output = String::new();
@@ -430,7 +514,7 @@ pub(crate) fn patch_sections(source: &str, current: &str, edits: &[SectionEdit])
     let original = nodes(source, &BTreeMap::new())?;
     let parsed = nodes(current, &BTreeMap::new())?;
     let mut patches = Vec::new();
-    let mut targets = std::collections::BTreeSet::new();
+    let mut targets = BTreeSet::new();
     for edit in edits {
         let ordinal = match (edit.paragraph, edit.body_paragraphs) {
             (Some(position), Some(count)) => Some(body_paragraph(&parsed, position, count)?),
@@ -551,6 +635,43 @@ mod tests {
         assert!(splice_source(&source).is_some());
         let body_extension = source.replace("<w:t>Kept</w:t>", "<z:opaque/><w:t>Kept</w:t>");
         assert!(splice_source(&body_extension).is_none());
+    }
+
+    #[test]
+    fn a_rewritten_body_keeps_the_closing_section_it_would_lose() {
+        let document = |section: &str| {
+            format!(r#"<w:document xmlns:w="{W}"><w:body><w:p/>{section}</w:body></w:document>"#)
+        };
+        let keep = |source: &str, written: &str, properties: Value| {
+            keep_closing_section(
+                &document(source),
+                &document(written),
+                &serde_json::from_value(properties).unwrap(),
+            )
+        };
+        let size = r#"<w:pgSz w:w="11906" w:h="16838"/>"#;
+        let held = json!({"pageWidth": 11906.0, "pageHeight": 16838.0});
+        let bare = format!("<w:sectPr>{size}</w:sectPr>");
+        let protected = format!("<w:sectPr>{size}<w:formProt w:val=\"0\"/></w:sectPr>");
+        for empty in ["<w:sectPr/>", "<w:sectPr><w:formProt/></w:sectPr>"] {
+            assert_eq!(keep(empty, "", json!({})), Some(document(empty)));
+        }
+        assert_eq!(
+            keep(&protected, &bare, held.clone()),
+            Some(document(&protected))
+        );
+        assert_eq!(keep(&bare, &bare, held), None);
+        let foreign = r#"<w:sectPr><x:flag xmlns:x="urn:x"/></w:sectPr>"#;
+        assert_eq!(keep(foreign, "", json!({})), None);
+        assert_eq!(
+            keep(
+                &protected,
+                &bare,
+                json!({"pageWidth": 12240.0, "pageHeight": 15840.0})
+            ),
+            None
+        );
+        assert_eq!(keep("", "", json!({})), None);
     }
 
     #[test]

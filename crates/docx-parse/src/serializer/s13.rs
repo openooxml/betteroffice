@@ -608,9 +608,34 @@ fn write_parts(
                 );
             }
         }
-        stories.write(&package, &path, &mut context, |context| {
-            serialize_document_part(&request.document, context)
-        })?
+        let keep_section = |written: String| {
+            if paragraph_ids.section_edits.is_none()
+                && let Some(properties) = request.document.final_section_properties.as_ref()
+                && let Some(source) = package
+                    .original_bytes(&path)
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                && let Some(kept) =
+                    super::section_patch::keep_closing_section(source, &written, properties)
+            {
+                kept
+            } else {
+                written
+            }
+        };
+        let spliced = stories.spliced.contains_key(&path);
+        let written = stories.write(&package, &path, &mut context, |context| {
+            let written = serialize_document_part(&request.document, context)?;
+            Ok(if spliced {
+                written
+            } else {
+                keep_section(written)
+            })
+        })?;
+        if spliced {
+            keep_section(written)
+        } else {
+            written
+        }
     };
     context.field_spans = FieldSpans::default();
     let document_xml = if let Some(sections) = &paragraph_ids.section_edits {
