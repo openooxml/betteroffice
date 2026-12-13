@@ -1,11 +1,13 @@
 //! Parses `ppt/tableStyles.xml`.
 
 use ooxml_drawingml::{
-    StyleReference, TableCellBorder, TableCellBorders, TableCellStyle, TableStyle, TableStyleList,
-    TableStylePart, TableTextStyle,
+    TableCellBorder, TableCellBorders, TableCellStyle, TableStyle, TableStyleList, TableStylePart,
+    TableTextStyle,
 };
 
-use crate::drawing::{parse_color_container, parse_fill_element, parse_outline_element};
+use crate::drawing::{
+    parse_color_container, parse_fill_element, parse_outline_element, parse_style_reference,
+};
 use crate::xml::XmlElement;
 
 pub(crate) fn parse_table_styles(root: &XmlElement) -> TableStyleList {
@@ -33,18 +35,6 @@ fn parse_table_style(element: &XmlElement) -> TableStyle {
         last_row: element.child("lastRow").map(parse_part),
         first_column: element.child("firstCol").map(parse_part),
         last_column: element.child("lastCol").map(parse_part),
-    }
-}
-
-/// An `a:fillRef`-style reference: the theme list index plus the colour the
-/// reference overrides it with.
-fn parse_style_reference(element: &XmlElement) -> StyleReference {
-    StyleReference {
-        index: element
-            .attribute("idx")
-            .and_then(|value| value.parse().ok())
-            .unwrap_or_default(),
-        color: parse_color_container(element),
     }
 }
 

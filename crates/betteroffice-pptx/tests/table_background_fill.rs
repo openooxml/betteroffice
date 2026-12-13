@@ -1,25 +1,14 @@
+#![cfg(feature = "raster")]
 //! A table style's `a:tblBg` is painted behind the cells.
 //!
-//! `a:tblBg` holds an `a:fillRef` that resolves against the theme's
-//! `fillStyleLst`, the same way a shape's `a:fillRef` does. BetterOffice parsed
-//! neither it nor the fill reference, so a themed table drew its `wholeTbl` text
-//! on the page background — text styled `lt1` is white, so the table was simply
-//! invisible. `pptarena-001` page 9 is exactly that: a 20-row table with white
-//! text, measured at ink 0.000 against the reference's 0.447, MAE 41.4. With the
-//! fill painted it measures ink 0.473 and MAE 13.1.
-//!
-//! The fixture is a table whose style carries
-//! `<a:tblBg><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef></a:tblBg>`
-//! with `lt1` text. `fillStyleLst` entry 1 in this deck's theme is a solid
-//! `phClr` fill, so the reference resolves to a flat accent1.
-//!
-//! Before the fix nothing paints the background at all, so the assertion below
-//! (a table-sized area of accent-coloured pixels) fails rather than measuring a
-//! white page that happens to contain white text.
+//! The fixture is one 1920 x 1080 px slide with a 5 x 7 table whose style sets
+//! `<a:tblBg><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef></a:tblBg>`,
+//! no cell fills, and `lt1` (white) text. The table's frame starts at
+//! (108, 292) px and its grid is 1701 px wide.
 
 use betteroffice_pptx::{PngTarget, Presentation, RenderOptions};
 
-fn decode(png: &[u8]) -> (u32, u32, usize, Vec<u8>) {
+fn decode(png: &[u8]) -> (u32, u32, Vec<[u8; 3]>) {
     let decoder = png::Decoder::new(std::io::Cursor::new(png));
     let mut reader = decoder.read_info().expect("png header");
     let mut buffer = vec![0; reader.output_buffer_size().expect("frame size")];
@@ -27,10 +16,21 @@ fn decode(png: &[u8]) -> (u32, u32, usize, Vec<u8>) {
     let channels = match info.color_type {
         png::ColorType::Rgba => 4,
         png::ColorType::Rgb => 3,
-        png::ColorType::GrayscaleAlpha => 2,
         other => panic!("unexpected colour type {other:?}"),
     };
-    (info.width, info.height, channels, buffer)
+    let pixels = buffer[..info.buffer_size()]
+        .chunks_exact(channels)
+        .map(|pixel| [pixel[0], pixel[1], pixel[2]])
+        .collect();
+    (info.width, info.height, pixels)
+}
+
+fn is_accent(pixel: [u8; 3]) -> bool {
+    i32::from(pixel[2]) > i32::from(pixel[0]) + 40 && pixel[2] > 120
+}
+
+fn is_white(pixel: [u8; 3]) -> bool {
+    pixel.iter().all(|channel| *channel > 230)
 }
 
 #[test]
@@ -46,43 +46,27 @@ fn a_table_paints_its_style_background_behind_the_cells() {
             },
         )
         .expect("slide renders");
-    let (width, height, channels, pixels) = decode(&rendered.bytes);
+    let (width, height, pixels) = decode(&rendered.bytes);
+    assert_eq!((width, height), (1920, 1080));
 
-    // Accent1 is a blue: count pixels that are clearly blue-dominant. A white
-    // page scores zero, which is precisely the failure being pinned.
-    let blue = pixels
-        .chunks_exact(channels)
-        .filter(|pixel| {
-            // Cast before comparing: `u8 + 40` wraps in release builds, which
-            // makes white (255) pass this test.
-            i32::from(pixel[2]) > i32::from(pixel[0]) + 40 && pixel[2] > 120
-        })
+    let at = |x: u32, y: u32| pixels[(y * width + x) as usize];
+    let inside: Vec<[u8; 3]> = (320..900)
+        .flat_map(|y| (140..1780).map(move |x| (x, y)))
+        .map(|(x, y)| at(x, y))
+        .collect();
+    let accent = inside.iter().filter(|pixel| is_accent(**pixel)).count();
+    assert!(
+        accent * 10 > inside.len() * 8,
+        "only {accent} of {} pixels inside the table are accent-coloured",
+        inside.len()
+    );
+
+    let outside = (0..width).map(|x| at(x, 40)).filter(|pixel| is_accent(*pixel)).count();
+    assert_eq!(outside, 0, "the fill leaks above the table");
+
+    let text = (320..900)
+        .flat_map(|y| (146..1780).map(move |x| (x, y)))
+        .filter(|(x, y)| is_white(at(*x, *y)) && is_accent(at(x - 6, *y)))
         .count();
-    let total = (width as usize) * (height as usize);
-    assert!(
-        blue * 100 > total * 2,
-        "only {blue} of {total} pixels are accent-coloured: the a:tblBg fill was not painted"
-    );
-
-    // The table's text is `lt1`, so the background is what makes it legible.
-    // White text over white is unreadable; white over accent1 is the design.
-    let white_inside_blue = (0..height as usize)
-        .flat_map(|row| (0..width as usize).map(move |column| (row, column)))
-        .filter(|(row, column)| {
-            let index = (row * width as usize + column) * channels;
-            let pixel = &pixels[index..index + channels];
-            pixel[0] > 230 && pixel[1] > 230 && pixel[2] > 230
-        })
-        .any(|(row, column)| {
-            // A white pixel with accent-coloured neighbours is text on the fill.
-            let index = (row * width as usize + column) * channels;
-            let left = index.saturating_sub(channels * 6);
-            pixels[left..index]
-                .chunks_exact(channels)
-                .any(|pixel| i32::from(pixel[2]) > i32::from(pixel[0]) + 40 && pixel[2] > 120)
-        });
-    assert!(
-        white_inside_blue,
-        "no white text was found sitting on the accent fill"
-    );
+    assert!(text > 0, "no white text sits on the accent fill");
 }

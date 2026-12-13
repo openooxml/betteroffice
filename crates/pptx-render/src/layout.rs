@@ -3376,10 +3376,8 @@ impl<'a> LayoutBuilder<'a> {
             rows.push(bottom);
         }
         let start = self.primitives.len();
-        // `a:tblBg` fills the area behind every cell, and a table style can set
-        // it without setting any cell fill. A deck whose `wholeTbl` text is
-        // `lt1` then draws its text on the page background - which is what
-        // happens today: `a:tblBg` had no parser and no painter.
+        // `a:tblBg` lies under every cell; cell fills, banding and borders paint
+        // over it.
         if let Some(reference) = table_style.style.and_then(|style| style.table_bg.as_ref()) {
             let fill = style_fill(self.format_scheme, reference, self.theme);
             if let Some(fill) = paint(&fill, self.theme) {
