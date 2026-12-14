@@ -2424,20 +2424,27 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       </div>
     </PeerlessWorkerInputs>
     </PeerlessChromeContext.Provider>
-    {props.autosave !== undefined && !props.collaboration && run && <AutosaveBridge props={props} run={run} bridge={bridge} />}
+    {props.autosave !== undefined && !props.collaboration && run && <AutosaveBridge props={props} run={run}
+      bridge={{ ...bridge, draftController }} />}
   </EditorChromeContext.Provider></XlsxCommandContext.Provider>;
 }
 
 function AutosaveBridge({ props, run, bridge }: {
-  props: PeerlessSessionWorkbookProps; run: PeerlessWorkbookSession; bridge: XlsxAsyncExportBridge;
+  props: PeerlessSessionWorkbookProps; run: PeerlessWorkbookSession;
+  bridge: XlsxAsyncExportBridge & { draftController: WorkerDraftController };
 }) {
+  const postponed = useRef(false);
   useAutosave({
     autosave: props.autosave,
     blocked: props.readOnly || !props.onSave,
     onSaveState: props.onSaveState,
     save: async () => {
       const input = bridge.exportCoordinator();
-      if (run.readOnly || run.failure || !input) return null;
+      if (!run.current || run.readOnly || run.failure || !input) return null;
+      if (bridge.draftController.ownsFocus) {
+        postponed.current = true;
+        return null;
+      }
       const bytes = await input.save();
       if (!run.current || run.failure) return null;
       bridge.saved?.(bytes);
@@ -2445,11 +2452,21 @@ function AutosaveBridge({ props, run, bridge }: {
     },
     subscribe: (changed) => {
       let version = run.session.confirmedBasis.version;
-      return run.session.onAck(() => {
+      const stopDraft = bridge.draftController.subscribe(() => {
+        if (!postponed.current || !run.current || bridge.draftController.ownsFocus) return;
+        postponed.current = false;
+        changed(version);
+      });
+      const stopAck = run.session.onAck(() => {
         const next = run.session.confirmedBasis.version;
         if (next !== version && run.current) changed(next);
         version = next;
       });
+      return () => {
+        postponed.current = false;
+        stopAck();
+        stopDraft();
+      };
     },
     version: () => run.session.confirmedBasis.version,
     opened: run.openedVersion,
