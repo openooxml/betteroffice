@@ -75,7 +75,11 @@ export function useCommentManagement({
     const liveIds = new Set<number>();
     for (const comment of commentsRef.current) {
       if (comment.parentId != null) continue;
-      if (hasLiveCommentAnchor(session, String(comment.id))) liveIds.add(comment.id);
+      try {
+        if (hasLiveCommentAnchor(session, String(comment.id))) liveIds.add(comment.id);
+      } catch {
+        continue;
+      }
     }
 
     const currentComments = commentsRef.current;
