@@ -455,7 +455,7 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
    * applies to the open document as before.
    *
    * Entries in the earlier `{ family, src, weight }` form with a string `weight` are deprecated and keep
-   * working until 0.7.0.
+   * working through 0.x. Removal is planned for 1.0.0.
    *
    * @example
    * fonts={[
