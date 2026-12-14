@@ -893,10 +893,14 @@ impl EditingDoc {
             .filter(|bounds| range.start >= bounds.start && range.end <= bounds.pilcrow);
         let before_len = story.len(txn);
         observe(single);
+        let mut fresh = false;
         let mut revision_id = ctx.is_suggesting().then(|| {
             adjacent_revision_id(&chunks, range.start, DEL, &ctx.author)
                 .or_else(|| adjacent_revision_id(&chunks, range.end, DEL, &ctx.author))
-                .unwrap_or_else(|| self.next_id(txn))
+                .unwrap_or_else(|| {
+                    fresh = true;
+                    self.next_id(txn)
+                })
         });
         let pending = PendingSplice::capture(
             self,
@@ -914,7 +918,7 @@ impl EditingDoc {
             let revision = revision_value(id, &ctx.revision_author());
             let (outcome, stamped) =
                 suggest_delete(txn, &story, ctx, &revision, &range, &chunks, None);
-            if !stamped {
+            if fresh && !stamped {
                 revision_id = None;
             }
             (range.end - outcome.removed, outcome)
@@ -1096,12 +1100,16 @@ impl EditingDoc {
             .and_then(|index| index.bounds_at(txn, range.start))
             .filter(|bounds| range.start >= bounds.start && range.end <= bounds.pilcrow);
         let before_len = story.len(txn);
+        let mut fresh = false;
         let mut revision_id = ctx.is_suggesting().then(|| {
             adjacent_revision_id(&chunks, range.start, INS, &ctx.author)
                 .or_else(|| adjacent_revision_id(&chunks, range.start, DEL, &ctx.author))
                 .or_else(|| adjacent_revision_id(&chunks, range.end, INS, &ctx.author))
                 .or_else(|| adjacent_revision_id(&chunks, range.end, DEL, &ctx.author))
-                .unwrap_or_else(|| self.next_id(txn))
+                .unwrap_or_else(|| {
+                    fresh = true;
+                    self.next_id(txn)
+                })
         });
         let formatting = chunks
             .iter()
@@ -1183,7 +1191,7 @@ impl EditingDoc {
                     &chunks,
                     projection.as_mut(),
                 );
-                if !stamped && total == 0 && outcome.removed == 0 {
+                if fresh && !stamped && total == 0 {
                     revision_id = None;
                 }
                 if after.is_some() {
@@ -1309,12 +1317,16 @@ impl EditingDoc {
         if total > 0 {
             crate::identity::promote_at(self, txn, &range.story, &story, at);
         }
+        let mut fresh = false;
         let mut revision_id = ctx.is_suggesting().then(|| {
             adjacent_revision_id(&chunks, range.start, INS, &ctx.author)
                 .or_else(|| adjacent_revision_id(&chunks, range.start, DEL, &ctx.author))
                 .or_else(|| adjacent_revision_id(&chunks, range.end, INS, &ctx.author))
                 .or_else(|| adjacent_revision_id(&chunks, range.end, DEL, &ctx.author))
-                .unwrap_or_else(|| self.next_id(txn))
+                .unwrap_or_else(|| {
+                    fresh = true;
+                    self.next_id(txn)
+                })
         });
         let revision = revision_id
             .as_ref()
@@ -1336,7 +1348,7 @@ impl EditingDoc {
             if let Some(revision) = revision.as_ref() {
                 let (outcome, stamped) =
                     suggest_delete(txn, &story, ctx, revision, &range, &chunks, None);
-                if !stamped && total == 0 && outcome.removed == 0 {
+                if fresh && !stamped && total == 0 {
                     revision_id = None;
                 }
                 if after.is_some() {
