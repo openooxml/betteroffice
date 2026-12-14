@@ -14,6 +14,8 @@ use betteroffice_xlsx::{
     ProposalEditInput, ProposalRequest, Sheet, SheetChart, SheetId, StylePatch, Stylesheet,
     UpdateOrigin, Viewport, Workbook, WorkbookModel, resolve_chart_anchor,
 };
+use proptest::prelude::{ProptestConfig, Strategy, prop_assert_eq, prop_oneof, proptest};
+use proptest::sample::select;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -3955,6 +3957,104 @@ fn semantic_noop_preserves_redo_history() {
         .unwrap();
     assert!(!result.applied);
     assert!(workbook.can_redo());
+}
+
+fn workbook_with_first_row(inputs: &[&str]) -> Workbook {
+    let mut workbook = Workbook::from_model(WorkbookModel {
+        sheets: vec![Sheet::new("Data")],
+        ..Default::default()
+    })
+    .unwrap();
+    let edits = inputs
+        .iter()
+        .enumerate()
+        .map(|(col, input)| CellInput {
+            cell: CellRef::new(0, col as u32),
+            input: (*input).into(),
+        })
+        .collect::<Vec<_>>();
+    workbook
+        .edit_cells(SheetId(0), &edits, CalculationOptions::default())
+        .unwrap();
+    workbook
+}
+
+#[test]
+fn inserting_a_row_preserves_the_grouped_subtraction_zero_comparison() {
+    for (input, shifted, zero) in [("=(A1-B1)", "(A2-B2)", false), ("=A1-B1", "A2-B2", true)] {
+        let mut workbook = workbook_with_first_row(&["0.3", "=0.1+0.2", input, "=C1=0"]);
+        let expected = CellValue::Bool { value: zero };
+        assert_eq!(
+            workbook.model().sheets[0].cell(cell("D1")).unwrap().value,
+            expected
+        );
+        workbook
+            .apply_ops(
+                vec![Op::InsertRows {
+                    sheet: SheetId(0),
+                    at: 0,
+                    count: 1,
+                }],
+                CalculationOptions::default(),
+            )
+            .unwrap();
+        workbook.recalculate_all(CalculationOptions::default());
+        let sheet = &workbook.model().sheets[0];
+        assert_eq!(
+            sheet.cell(cell("C2")).unwrap().formula.as_deref(),
+            Some(shifted)
+        );
+        assert_eq!(sheet.cell(cell("D2")).unwrap().value, expected);
+    }
+}
+
+fn grouped_formula() -> impl Strategy<Value = String> {
+    let leaf = prop_oneof![
+        select(vec!["A1", "B1", "C1", "D1", "A1-B1"]).prop_map(str::to_owned),
+        select(vec!["A1", "B1", "A1-B1", "B1-A1"]).prop_map(|arg| format!("-({arg})")),
+    ];
+    leaf.prop_recursive(4, 24, 2, |inner| {
+        prop_oneof![
+            inner.clone().prop_map(|arg| format!("({arg})")),
+            (inner.clone(), select(vec!["=", "<", "&"]), inner)
+                .prop_map(|(lhs, op, rhs)| format!("({lhs}){op}({rhs})")),
+        ]
+    })
+    .prop_map(|body| format!("(({body}))"))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn inserting_a_row_and_column_preserves_groups_and_values(source in grouped_formula()) {
+        let input = format!("={source}");
+        let mut workbook = workbook_with_first_row(&["0.3", "=0.1+0.2", "red", "blue", &input]);
+        let before = workbook.model().sheets[0]
+            .cell(cell("E1"))
+            .unwrap()
+            .value
+            .clone();
+        let sheet = SheetId(0);
+        workbook
+            .apply_ops(
+                vec![
+                    Op::InsertRows { sheet, at: 0, count: 1 },
+                    Op::InsertCols { sheet, at: 0, count: 1 },
+                ],
+                CalculationOptions::default(),
+            )
+            .unwrap();
+        workbook.recalculate_all(CalculationOptions::default());
+        let after = workbook.model().sheets[0].cell(cell("F2")).unwrap();
+        let shifted = source
+            .replace("A1", "B2")
+            .replace("B1", "C2")
+            .replace("C1", "D2")
+            .replace("D1", "E2");
+        prop_assert_eq!(after.formula.as_deref(), Some(shifted.as_str()));
+        prop_assert_eq!(&after.value, &before);
+    }
 }
 
 #[test]
