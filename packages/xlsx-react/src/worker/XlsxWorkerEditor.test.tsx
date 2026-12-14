@@ -2916,6 +2916,59 @@ it('autosaves committed cells without submitting the next draft, even after retr
   expect(JSON.parse(new TextDecoder().decode(delivered.mock.calls[1]![0]))).toEqual({ '0:0:0': 'a', '0:1:0': 'b' });
 });
 
+async function submitPostponedFormula(status: 'noop' | 'applied') {
+  const host = peerlessHarness();
+  Object.assign(host.session.call, { version: async () => host.session.confirmedBasis.version });
+  let api!: XlsxAsyncEditorApi;
+  const delivered = mock((_bytes: Uint8Array) => {});
+  const states: string[] = [];
+  const view = await host.mount(delivered, false, {
+    onReady(ready) { api = ready; host.ready(); },
+    autosave: { idleMs: 500, retryMs: 500, maxRetries: 1 }, onSaveState: (state) => states.push(state),
+  });
+  const clock = selectionClock();
+  restorers.push(clock.restore);
+  const elapse = async (ms: number) => { await act(async () => { await clock.tick(ms); }); };
+  await act(async () => { fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'a' }); });
+  fireEvent.keyDown(view.getByTestId('xlsx-cell-editor'), { key: 'Enter' });
+  await act(async () => host.ack(await host.commandAt(0), { paint: true }));
+  expect(host.cells.get('0:0:0')).toBe('a');
+
+  const formula = view.getByTestId('xlsx-formula-input');
+  fireEvent.change(formula, { target: { value: 'x' } });
+  if (status === 'noop') fireEvent.change(formula, { target: { value: '' } });
+  await elapse(1500);
+  expect(states.slice(-4)).toEqual(['saving', 'dirty', 'saving', 'dirty']);
+  expect(delivered).not.toHaveBeenCalled();
+
+  await act(async () => {
+    const reading = api.version();
+    const command = await host.commandAt(1);
+    expect(command).toMatchObject({ kind: 'editCell', payload: { args: [0, 1, 0, status === 'noop' ? '' : 'x'] } });
+    if (status === 'noop') {
+      host.push({ throughSeq: command.seq, version: host.session.confirmedBasis.version,
+        statuses: [{ seq: command.seq, status, committed: false }] });
+    } else host.ack(command);
+    await reading;
+  });
+  return { delivered, elapse, formula };
+}
+
+it('resumes autosave on a no-op formula acknowledgement after retries run out', async () => {
+  const { delivered, elapse } = await submitPostponedFormula('noop');
+  await elapse(1000);
+  expect(delivered).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a postponed autosave clean when the formula bar publishes after saving', async () => {
+  const { delivered, elapse, formula } = await submitPostponedFormula('applied');
+  await elapse(500);
+  expect(delivered).toHaveBeenCalledTimes(1);
+  fireEvent.keyDown(formula, { key: 'Escape' });
+  await elapse(500);
+  expect(delivered).toHaveBeenCalledTimes(1);
+});
+
 for (const decision of [true, false, undefined]) {
   it(`peerless save uses the host decision (${String(decision)})`, async () => {
     const host = peerlessHarness();
