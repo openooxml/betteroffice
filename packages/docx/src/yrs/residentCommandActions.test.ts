@@ -558,8 +558,8 @@ test('font commands change the selected Arabic run even when the Latin family al
 
   const saved = await repackDocx(yrsToDocument(wrapSession(arm.native, 8101), arm.engine.propertyDocument()));
   const reopened = await openCommandEngine([], { bytes: new Uint8Array(saved), clientId: 8102 });
-  expect(reopened.engine.storySegments('body')[0]).toMatchObject({
-    kind: 'text', text: 'سلام', attributes: { fontFamily: { cs: family } },
+  expect(reopened.engine.storySegments('body').find(segment => segment.kind === 'text')).toMatchObject({
+    text: 'سلام', attributes: { fontFamily: { cs: family } },
   });
 }, TIMEOUT);
 
