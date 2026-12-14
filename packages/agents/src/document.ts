@@ -777,7 +777,9 @@ export class DocxAgentDocument {
     const draft = await this.fork();
     const release = cleanupGuard(() => draft.destroy());
     try {
-      this.projectProposals(draft, undefined, pending);
+      const current = this.session.getProposals();
+      this.synchronizeProposals(current);
+      this.projectProposals(draft, undefined, this.previewDecisions(this.proposalSnapshot ?? current, true));
       return draft.exportMarkdown(exportOptions);
     } catch (error) { throw release.failed(error); } finally { release.run(); }
   }
