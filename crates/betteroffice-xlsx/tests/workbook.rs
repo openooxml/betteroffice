@@ -4009,51 +4009,81 @@ fn inserting_a_row_preserves_the_grouped_subtraction_zero_comparison() {
 }
 
 fn grouped_formula() -> impl Strategy<Value = String> {
+    let operands = select(vec![
+        ("A1", "B1"),
+        ("B1", "A1"),
+        ("A1+E1", "B1"),
+        ("B1-E1", "A1"),
+    ]);
+    let additive = (operands, 0..6).prop_map(|((x, y), shape)| match shape {
+        0 => format!("({x})-({y})"),
+        1 => format!("(({x})-({y}))"),
+        2 => format!("{x}-({y})"),
+        3 => format!("({x})+(-{y})"),
+        4 => format!("(({x})+(-{y}))"),
+        _ => format!("-({x})-(-{y})"),
+    });
     let leaf = prop_oneof![
-        select(vec!["A1", "B1", "C1", "D1", "A1-B1"]).prop_map(str::to_owned),
+        select(vec!["A1", "B1", "C1", "D1", "E1", "A1-B1"]).prop_map(str::to_owned),
         select(vec!["A1", "B1", "A1-B1", "B1-A1"]).prop_map(|arg| format!("-({arg})")),
     ];
-    leaf.prop_recursive(4, 24, 2, |inner| {
-        prop_oneof![
-            inner.clone().prop_map(|arg| format!("({arg})")),
-            (inner.clone(), select(vec!["=", "<", "&"]), inner)
-                .prop_map(|(lhs, op, rhs)| format!("({lhs}){op}({rhs})")),
-        ]
-    })
-    .prop_map(|body| format!("(({body}))"))
+    let nested = leaf
+        .prop_recursive(4, 24, 2, |inner| {
+            prop_oneof![
+                inner.clone().prop_map(|arg| format!("({arg})")),
+                (inner.clone(), select(vec!["=", "<", "&"]), inner)
+                    .prop_map(|(lhs, op, rhs)| format!("({lhs}){op}({rhs})")),
+            ]
+        })
+        .prop_map(|body| format!("(({body}))"));
+    prop_oneof![2 => additive, 1 => nested]
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
     #[test]
-    fn inserting_a_row_and_column_preserves_groups_and_values(source in grouped_formula()) {
+    fn structural_edits_preserve_groups_and_values(source in grouped_formula()) {
         let input = format!("={source}");
-        let mut workbook = workbook_with_first_row(&["0.3", "=0.1+0.2", "red", "blue", &input]);
+        let mut workbook =
+            workbook_with_first_row(&["0.3", "=0.1+0.2", "red", "blue", "1e-17", &input]);
         let before = workbook.model().sheets[0]
-            .cell(cell("E1"))
+            .cell(cell("F1"))
             .unwrap()
             .value
             .clone();
+        let check = |workbook: &mut Workbook, address: &str, [a, b, c, d, e]: [&str; 5]| {
+            workbook.recalculate_all(CalculationOptions::default());
+            let after = workbook.model().sheets[0].cell(cell(address)).unwrap();
+            let shifted = source
+                .replace("E1", e)
+                .replace("D1", d)
+                .replace("C1", c)
+                .replace("B1", b)
+                .replace("A1", a);
+            prop_assert_eq!(after.formula.as_deref(), Some(shifted.as_str()), "at {}", address);
+            prop_assert_eq!(&after.value, &before, "at {}", address);
+            Ok(())
+        };
         let sheet = SheetId(0);
+        for (op, address, refs) in [
+            (Op::InsertRows { sheet, at: 0, count: 1 }, "F2", ["A2", "B2", "C2", "D2", "E2"]),
+            (Op::InsertCols { sheet, at: 0, count: 1 }, "G2", ["B2", "C2", "D2", "E2", "F2"]),
+            (Op::DeleteRows { sheet, at: 0, count: 1 }, "G1", ["B1", "C1", "D1", "E1", "F1"]),
+            (Op::DeleteCols { sheet, at: 0, count: 1 }, "F1", ["A1", "B1", "C1", "D1", "E1"]),
+        ] {
+            workbook.apply_ops(vec![op], CalculationOptions::default()).unwrap();
+            check(&mut workbook, address, refs)?;
+        }
         workbook
-            .apply_ops(
-                vec![
-                    Op::InsertRows { sheet, at: 0, count: 1 },
-                    Op::InsertCols { sheet, at: 0, count: 1 },
-                ],
+            .move_range(
+                sheet,
+                CellRange::new(cell("A1"), cell("F1")),
+                cell("C3"),
                 CalculationOptions::default(),
             )
             .unwrap();
-        workbook.recalculate_all(CalculationOptions::default());
-        let after = workbook.model().sheets[0].cell(cell("F2")).unwrap();
-        let shifted = source
-            .replace("A1", "B2")
-            .replace("B1", "C2")
-            .replace("C1", "D2")
-            .replace("D1", "E2");
-        prop_assert_eq!(after.formula.as_deref(), Some(shifted.as_str()));
-        prop_assert_eq!(&after.value, &before);
+        check(&mut workbook, "H3", ["C3", "D3", "E3", "F3", "G3"])?;
     }
 }
 
