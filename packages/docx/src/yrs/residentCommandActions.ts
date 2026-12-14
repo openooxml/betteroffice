@@ -55,7 +55,7 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
 const PROTECTED_MARKS = new Set(['ins', 'del', 'hyperlink', 'rPrChange']);
 const IDENTITY_KEYS = new Set(['paraId', '_kind', 'ooxmlParaId', 'sourceParaId', 'paraOrigin']);
 const INLINE_FORMATTING = new Set(['toggleMark', 'toggleStrike', 'formatRange', 'formatSelection', 'clearFormatting']);
-const cancelledPreeditRedo = new WeakSet<DocxWorkerCommandState>();
+const cancelledPreeditRedo = new WeakMap<DocxWorkerCommandState, number>();
 
 /** Whether `engine` can put a paragraph on a list, which the list toggle needs. */
 function ensuresLists(
@@ -732,7 +732,8 @@ function projectCommandEditState(
   toolbar?: YrsSelectionContext
 ): ReturnType<typeof projectDocxEditState> {
   const editState = projectDocxEditState(engine, state, resolved, toolbar);
-  if (cancelledPreeditRedo.has(state)) editState.canRedo = false;
+  if (!editState.canRedo) cancelledPreeditRedo.delete(state);
+  else if (cancelledPreeditRedo.get(state) === 0) editState.canRedo = false;
   return editState;
 }
 
@@ -1200,10 +1201,6 @@ function applyPreparedDocxCommand(
   const undoesTyped = command.kind === 'insertText' && !command.payload.text && prepared.typedOver?.undoes !== undefined &&
     prepared.typedOver.undoes === command.inputTime;
   const result = (status: 'applied' | 'noop', toolbar?: YrsSelectionContext): DocxCommandApplyResult => {
-    if (status === 'applied' && commandPolicy(command.kind)?.origin !== 'remote') {
-      if (undoesTyped) cancelledPreeditRedo.add(state);
-      else cancelledPreeditRedo.delete(state);
-    }
     if (state.activePart && state.selection && state.selection.focus.story !== state.activePart.story &&
       !state.selection.focus.story.startsWith(`${state.activePart.story}:`)) state.activePart = null;
     const corrected = state.selection ? readCommandSelection(engine, state) : null;
@@ -1394,13 +1391,16 @@ function applyPreparedDocxCommand(
     return result(applied.applied ? 'applied' : 'noop');
   }
   if (command.kind === 'undo' || command.kind === 'redo' || undoesTyped) {
-    if (command.kind === 'redo' && cancelledPreeditRedo.has(state)) return result('noop');
+    const remaining = cancelledPreeditRedo.get(state);
+    if (command.kind === 'redo' && remaining === 0) return result('noop');
     const beforeHead = engine.selection()?.head ?? null;
     const tables = beforeHead ? liveTableAncestors(engine, beforeHead.story) : [];
     const nearby = tables.map((table) => nearTable(engine, table)).filter((at): at is YrsLoc => !!at);
     engine.addUndoBoundary();
     const changed = command.kind === 'redo' ? engine.redo() : engine.undo();
     if (!changed) return result('noop');
+    if (undoesTyped) cancelledPreeditRedo.set(state, 0);
+    else if (remaining !== undefined) cancelledPreeditRedo.set(state, command.kind === 'redo' ? remaining - 1 : remaining + 1);
     state.storedMarks = null;
     if (state.activePart && !engine.geometryReader.hasStory(state.activePart.story)) {
       const paragraph = engine.geometryReader.paragraphSpans('body')[0];
