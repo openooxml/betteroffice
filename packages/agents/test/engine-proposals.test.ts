@@ -178,6 +178,41 @@ test('attached DOCX Markdown preserves foreign tracked changes', async () => {
   } finally { doc.close(); peer.close(); owner.close(); }
 });
 
+test('attached DOCX Markdown keeps editor-decided proposals as live tracked changes', async () => {
+  const owner = await openDocx(await editFixture());
+  const doc = attachDocx(owner.session);
+  try {
+    const [{ match }] = doc.grep({ query: 'Closing note.' }).matches;
+    doc.propose({ author: 'Agent', edits: [{ match, newText: 'Updated note.' }] });
+    const snapshot = owner.session.getProposals();
+    expect(owner.session.setProposalStates({ expectVersion: snapshot.version, expectPreviewVersion: snapshot.previewVersion,
+      changes: snapshot.proposals.map(({ id }) => ({ id, state: 'accepted' as const })),
+    }).ok).toBe(true);
+    for (const revisionView of ['original', 'markup'] as const) {
+      const live = owner.session.exportMarkdown({ revisionView });
+      expect(live.ok).toBe(true);
+      expect(await doc.exportMarkdown({ revisionView })).toEqual(live);
+    }
+  } finally { doc.close(); owner.close(); }
+});
+
+test('attached DOCX Markdown hides pending edits before the attachment listener runs', async () => {
+  const owner = await openDocx(await editFixture());
+  let exported: ReturnType<typeof owner.exportMarkdown> | undefined;
+  const unsubscribe = owner.session.onProposalChange(snapshot => {
+    if (snapshot.proposals.length) exported = doc.exportMarkdown();
+  });
+  const doc = attachDocx(owner.session);
+  try {
+    const [{ match }] = doc.grep({ query: 'Closing note.' }).matches;
+    doc.propose({ author: 'Agent', edits: [{ match, newText: 'Unpublished' }] });
+    const pending = await exported;
+    if (!pending?.ok) throw new Error('Expected Markdown');
+    expect(pending.content.markdown).toContain('Closing note.');
+    expect(pending.content.markdown).not.toContain('Unpublished');
+  } finally { unsubscribe(); doc.close(); owner.close(); }
+});
+
 test('attached DOCX keeps unidentified engine protection refusals out of revision conflict errors', async () => {
   const owner = await openDocx(await fixture());
   const session = new Proxy(owner.session, { get(target, key) {
