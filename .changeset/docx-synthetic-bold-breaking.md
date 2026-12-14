@@ -2,7 +2,7 @@
 '@betteroffice/rust-crates': patch
 ---
 
-**Breaking:** `betteroffice-ooxml-raster`’s `CachedGlyph` has a private field, so use `GlyphCache::lookup` with an `Fn` path builder.
+**Breaking:** In `betteroffice-ooxml-raster`, `CachedGlyph` can no longer be built with a struct literal, so get it from `GlyphCache::lookup`, whose path builder must now be `Fn` instead of `FnOnce`.
 
 **Breaking:** Add `synthetic_bold` to `betteroffice-docx-layout`’s `GlyphRunPrimitive` literals.
 
