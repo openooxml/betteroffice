@@ -62,6 +62,36 @@ test('asyncApi mounts a peer-less editor without a main-thread engine', async ({
   expect(await text(page)).toBe('initial');
 });
 
+test('autosave delivers once after showing a slide hidden past the retry limit', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await open(page, 'asyncApi=1&autosave=1');
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+  const setHidden = (hidden: boolean) => page.evaluate((hidden) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: hidden ? 'hidden' : 'visible' });
+    document.body.hidden = hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('resize'));
+  }, hidden);
+  const probe = () => page.evaluate(() => ({
+    hydrated: window.__pptxPeerlessEditor.hydrated(),
+    saves: window.__pptxPeerlessEditor.saves.length,
+    state: document.documentElement.dataset.saveState,
+  }));
+  expect(await pinnedEvaluate(page, () => window.__pptxPeerlessEditor.editor().commands.execute(
+    'insertSlide', { layoutPartPath: null }))).toMatchObject({ ok: true });
+  await setHidden(true);
+  await page.clock.runFor(10_000);
+  expect(await probe()).toEqual({ hydrated: false, saves: 0, state: 'dirty' });
+
+  await setHidden(false);
+  await expect.poll(() => page.evaluate(() => window.__pptxPeerlessEditor.hydrated())).toBe(true);
+  await page.clock.runFor(2_000);
+  await expect.poll(probe).toEqual({ hydrated: true, saves: 1, state: 'saved' });
+  await page.clock.runFor(10_000);
+  expect((await probe()).saves).toBe(1);
+});
+
 test('hybrid control still creates a main-thread engine', async ({ page }) => {
   await page.goto('/pptx-worker-editor.html');
   await page.waitForFunction(() => '__pptxWorkerEditor' in window);
