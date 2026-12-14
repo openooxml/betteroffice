@@ -87,15 +87,6 @@ npm depending on a name that 404s.
 8. Only then merge the release PR. Subsequent versions publish through OIDC
    like every other package.
 
-You can instead reserve the name with a `0.0.0` placeholder by following steps
-1–3 in [A new platform for existing roots](#a-new-platform-for-existing-roots)
-with the package's own metadata and no `files` field, then adding its Trusted
-Publisher as in step 6 of this list (workflow `release.yml`, no environment).
-Keep the workspace version at `0.0.0` and add a minor changeset so the release
-publishes `0.1.0` as the first real version through Trusted Publishing.
-Configure the Trusted Publisher before the merge that adds the package to the
-release set because the daily canary also publishes it from `release.yml`.
-
 An optional peer that 404s does not make installation fail: npm silently omits
 it. Consumers then fall back to synthetic metrics while being told to install a
 package that does not exist. `scripts/check-publish-targets.mjs --npm` fails the
