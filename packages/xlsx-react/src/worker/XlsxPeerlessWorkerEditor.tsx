@@ -2448,11 +2448,7 @@ function AutosaveBridge({ props, latest, run, bridge }: {
       postponed.current = false;
       const bytes = await input.save();
       const onSave = latest.current.onSave;
-      if (!run.current || run.failure) return null;
-      if (!onSave) {
-        postponed.current = true;
-        return null;
-      }
+      if (!run.current || run.failure || !onSave) return null;
       onSave(bytes);
       return bytes.byteLength;
     },
