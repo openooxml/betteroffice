@@ -79,8 +79,9 @@ optional except `fonts`.
 `PptxFontFace` and `DeckSnapshot` are exported by `@betteroffice/pptx`; editor and plugin types are
 exported by `@betteroffice/pptx-react`. `ReactNode` is a React type.
 
-Deprecated: `legacySyncApi` keeps the synchronous API on the in-thread engine and is removed in 0.7.0;
-omit it to use the default async editor. Also omit the deprecated `experimentalWorkerOpen` prop.
+Omit `legacySyncApi` and `experimentalWorkerOpen` to use the default async editor.
+`legacySyncApi` enables the synchronous API on the in-thread engine. Both deprecated
+props stay available through 0.x and are planned for removal in 1.0.0.
 
 ## Editor API
 
