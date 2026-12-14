@@ -2299,14 +2299,17 @@ impl EditingDoc {
 
     pub fn comment_anchors(&self, comment_id: &str) -> EditResult<Vec<CommentAnchor>> {
         let txn = self.doc.transact();
-        self.comment_anchors_in(&txn, comment_id)
+        let anchors = self
+            .comment_anchor_values(&txn, comment_id)?
+            .ok_or_else(|| EditError::InvalidComment("anchors must be an array".into()))?;
+        anchors.iter().map(decode_anchor).collect()
     }
 
-    pub(crate) fn comment_anchors_in<T: ReadTxn>(
+    fn comment_anchor_values<T: ReadTxn>(
         &self,
         txn: &T,
         comment_id: &str,
-    ) -> EditResult<Vec<CommentAnchor>> {
+    ) -> EditResult<Option<Arc<[Any]>>> {
         let comments = txn
             .get_map(COMMENTS)
             .expect("comments root is declared by EditingDoc::new");
@@ -2314,13 +2317,10 @@ impl EditingDoc {
             .get(txn, comment_id)
             .and_then(|value| value.cast::<MapRef>().ok())
             .ok_or_else(|| EditError::CommentNotFound(comment_id.to_owned()))?;
-        let anchors = match comment.get(txn, "anchors") {
-            Some(Out::Any(Any::Array(values))) => values,
-            _ => {
-                return Err(EditError::InvalidComment("anchors must be an array".into()));
-            }
-        };
-        anchors.iter().map(decode_anchor).collect()
+        Ok(match comment.get(txn, "anchors") {
+            Some(Out::Any(Any::Array(values))) => Some(values),
+            _ => None,
+        })
     }
 
     /// Resolves comment anchors for the current repaint.
@@ -2335,31 +2335,20 @@ impl EditingDoc {
         let txn = self.doc.transact();
         anchors
             .into_iter()
-            .map(|anchor| {
-                match story_ref(&txn, &anchor.story) {
-                    Ok(_) => {}
-                    Err(EditError::CellHasNoStory(_)) => {
-                        return Ok(ResolvedCommentAnchor {
-                            story: anchor.story,
-                            start: 0,
-                            end: 0,
-                        });
-                    }
-                    Err(error) => return Err(error),
-                }
-                let start = sticky_offset(&anchor.start, &txn).ok_or_else(|| {
-                    EditError::InvalidComment("start anchor no longer resolves".into())
-                })?;
-                let end = sticky_offset(&anchor.end, &txn).ok_or_else(|| {
-                    EditError::InvalidComment("end anchor no longer resolves".into())
-                })?;
-                Ok(ResolvedCommentAnchor {
-                    story: anchor.story,
-                    start: start.index,
-                    end: end.index,
-                })
-            })
+            .map(|anchor| resolve_comment_anchor(&txn, anchor))
             .collect()
+    }
+
+    fn has_live_comment_anchor(&self, comment_id: &str) -> EditResult<bool> {
+        let txn = self.doc.transact();
+        let Some(anchors) = self.comment_anchor_values(&txn, comment_id)? else {
+            return Ok(false);
+        };
+        Ok(anchors.iter().any(|value| {
+            decode_anchor(value)
+                .and_then(|anchor| resolve_comment_anchor(&txn, anchor))
+                .is_ok()
+        }))
     }
 
     /// Where each kept empty inline element of a live story sits now, by story, offset and source
@@ -3151,6 +3140,32 @@ fn decode_anchor(value: &Any) -> EditResult<CommentAnchor> {
     })
 }
 
+fn resolve_comment_anchor<T: ReadTxn>(
+    txn: &T,
+    anchor: CommentAnchor,
+) -> EditResult<ResolvedCommentAnchor> {
+    match story_ref(txn, &anchor.story) {
+        Ok(_) => {}
+        Err(EditError::CellHasNoStory(_)) => {
+            return Ok(ResolvedCommentAnchor {
+                story: anchor.story,
+                start: 0,
+                end: 0,
+            });
+        }
+        Err(error) => return Err(error),
+    }
+    let start = sticky_offset(&anchor.start, txn)
+        .ok_or_else(|| EditError::InvalidComment("start anchor no longer resolves".into()))?;
+    let end = sticky_offset(&anchor.end, txn)
+        .ok_or_else(|| EditError::InvalidComment("end anchor no longer resolves".into()))?;
+    Ok(ResolvedCommentAnchor {
+        story: anchor.story,
+        start: start.index,
+        end: end.index,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3578,6 +3593,42 @@ mod tests {
             p_style: "Normal".to_owned(),
             alignment: "left".to_owned(),
         }
+    }
+
+    fn comment_across_stories(doc: &EditingDoc) -> CommentId {
+        doc.add_comment(
+            &[StoryRange::new(HEADER, 0, 4), StoryRange::new("body", 0, 5)],
+            "Ada",
+            DATE,
+            Any::from("Check both"),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn resolve_comment_fails_when_one_of_two_stories_is_removed() {
+        let doc = seed("Alpha beta");
+        let id = comment_across_stories(&doc);
+        assert_eq!(doc.resolve_comment(&id).unwrap().len(), 2);
+        doc.delete_story(HEADER).unwrap();
+        assert_eq!(
+            doc.resolve_comment(&id),
+            Err(EditError::StoryNotFound(HEADER.into()))
+        );
+    }
+
+    #[test]
+    fn comment_is_live_until_its_last_story_is_removed() {
+        let doc = seed("Alpha beta");
+        let id = comment_across_stories(&doc);
+        doc.delete_story(HEADER).unwrap();
+        assert!(doc.has_live_comment_anchor(&id).unwrap());
+        doc.delete_story("body").unwrap();
+        assert!(!doc.has_live_comment_anchor(&id).unwrap());
+        assert_eq!(
+            doc.has_live_comment_anchor("missing"),
+            Err(EditError::CommentNotFound("missing".into()))
+        );
     }
 
     #[test]
