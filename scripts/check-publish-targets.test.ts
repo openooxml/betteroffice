@@ -180,10 +180,10 @@ function published(name: string) {
 const FULL_SCAN_BUDGET_MS = 30_000;
 const natives = nativeReleaseVersions();
 
-/** npm has only 0.0.0 of every release package and native root, and the current version of everything else. */
+/** npm has only a placeholder prerelease of every release package and native root, and the current version of everything else. */
 function older(name: string) {
   return packages.some((entry) => entry.name === name) || natives.some((entry) => entry.name === name)
-    ? versions('0.0.0') : published(name);
+    ? versions('0.0.0-placeholder') : published(name);
 }
 
 describe('npm publish targets', () => {
