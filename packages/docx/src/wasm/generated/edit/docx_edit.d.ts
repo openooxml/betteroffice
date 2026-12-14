@@ -574,6 +574,10 @@ export class EditSession {
     format_text_target_json(target_json: string, delta_json: string): string;
     geometry_position_outline_json(root: string): string;
     /**
+     * @internal Whether any anchor resolves. Errors only on an unknown comment id.
+     */
+    has_live_comment_anchor(comment_id: string): boolean;
+    /**
      * Whether a remote update is waiting on one that has not arrived yet.
      */
     has_pending_update(): boolean;

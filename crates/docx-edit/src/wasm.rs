@@ -3046,13 +3046,10 @@ impl EditSession {
     }
 
     /// @internal Whether any anchor resolves. Errors only on an unknown comment id.
-    #[wasm_bindgen(skip_typescript)]
     pub fn has_live_comment_anchor(&self, comment_id: &str) -> Result<bool, JsValue> {
         self.core
-            .engine
-            .doc()
             .has_live_comment_anchor(comment_id)
-            .map_err(js_err)
+            .map_err(JsValue::from)
     }
 
     /// Where the kept empty inline elements of the source sit now:
