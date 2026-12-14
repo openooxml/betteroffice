@@ -2445,6 +2445,7 @@ function AutosaveBridge({ props, run, bridge }: {
         postponed.current = true;
         return null;
       }
+      postponed.current = false;
       const bytes = await input.save();
       if (!run.current || run.failure) return null;
       bridge.saved?.(bytes);
@@ -2452,14 +2453,16 @@ function AutosaveBridge({ props, run, bridge }: {
     },
     subscribe: (changed) => {
       let version = run.session.confirmedBasis.version;
-      const stopDraft = bridge.draftController.subscribe(() => {
+      const resume = () => {
         if (!postponed.current || !run.current || bridge.draftController.ownsFocus) return;
         postponed.current = false;
         changed(version);
-      });
+      };
+      const stopDraft = bridge.draftController.subscribe(resume);
       const stopAck = run.session.onAck(() => {
         const next = run.session.confirmedBasis.version;
-        if (next !== version && run.current) changed(next);
+        if (next === version) resume();
+        else if (run.current) changed(next);
         version = next;
       });
       return () => {
