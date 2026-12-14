@@ -6,7 +6,7 @@ This plan converges the DOCX, PPTX and XLSX web editors on one runtime, per [#53
 
 - **One authority.** The worker holds the wasm handles, undo, layout and recalculation caches, fonts, decoded images and save. The main thread holds no engine, no replica and no display list. It receives small projections: state, version, dirty flag, surface sizes, caret/selection/hit geometry, query results, change events and yrs updates.
 - **One render path.** Layout and paint share the worker, so display lists never cross the boundary. Thumbnails and exports come back as transferred `ImageBitmap`s or bytes.
-- **No fallback.** In the target worker runtime, the main thread does not take over a failed session. A worker failure ends the session visibly. Recovery is an explicit reopen from the recovery log.
+- **No fallback.** There is no main-thread runtime and no automatic takeover. A worker failure ends the session visibly; recovery is an explicit reopen from the recovery log.
 - **Fail loud at construction.** The editor probes once, before it opens anything, for `Worker`, `OffscreenCanvas` with a 2D context, `HTMLCanvasElement.transferControlToOffscreen` and `createImageBitmap`. When one is missing, construction throws a typed `UnsupportedEnvironmentError` that names the missing capability, and the editor renders that error. Safari 16.4, the desktop app's target (`apps/desktop/vite.config.ts`), has all of them.
 - **Transfer and `postMessage` only.** Bytes, fonts, canvases and bitmaps move as transferables. There is no `SharedArrayBuffer`, so hosts need no COOP/COEP headers.
 - **Import-safe under SSR.** Importing any web package, including the React editors, touches no `window`, `document`, `self`, `navigator`, `Worker`, `OffscreenCanvas` or canvas at module top level. Workers, probes and wasm start in effects or on first call. CI imports every published entry in plain Node without a DOM.
@@ -14,10 +14,10 @@ This plan converges the DOCX, PPTX and XLSX web editors on one runtime, per [#53
 ## Public API
 
 - **Async-only.** Every member that resolves arbitrary anchors or reads or writes the document engine returns a promise. Members that read main-thread state or a projection the worker pushes stay synchronous: zoom, the current page, the page count once laid out, search state, focus, subscriptions, the proposal geometry mirror, and the rendered-page geometry (`RenderedDomContext`) of the presented pages, read from the per-page line boxes with display spans that the worker pushes.
-- **Async twins.** Each synchronous member outside that rule gets an async twin. A twin that returns a version is served by the authority that executes the edits consuming it, so a read and the edit built from it never straddle replicas. The synchronous member is marked `@deprecated` in the release that ships its twin. It stays available through 0.x on the legacy path and is planned for removal in 1.0.0. It works while the main replica is hydrated. On an unhydrated replica whose worker holds state the source lacks (worker-held proposals, and every edit once writes move to the worker), it throws a typed error naming its twin (`DocxReplicaNotReadyError`), since hydrating from the source would drop that state. A deprecated synchronous write on a hydrated replica reaches the worker as a host-origin update, in call order and with its history policy. A worker write resolves only after a hydrated replica has applied its update, so a deprecated synchronous read after an awaited write sees it; an unhydrated replica takes the current state when it hydrates.
+- **Async twins, then removal.** Each synchronous member outside that rule gets an async twin. A twin that returns a version is served by the authority that executes the edits consuming it, so a read and the edit built from it never straddle replicas. The synchronous member is marked `@deprecated` in the release that ships its twin and is removed at a flip at least one release after the last deprecation. Until then it works while the main replica is hydrated. On an unhydrated replica whose worker holds state the source lacks (worker-held proposals, and every edit once writes move to the worker), it throws a typed error naming its twin (`DocxReplicaNotReadyError`), since hydrating from the source would drop that state. A deprecated synchronous write on a hydrated replica reaches the worker as a host-origin update, in call order and with its history policy. A worker write resolves only after a hydrated replica has applied its update, so a deprecated synchronous read after an awaited write sees it; an unhydrated replica takes the current state when it hydrates.
 - **Void commands.** Synchronous members that return nothing and only enqueue work (`highlightRange`, `resolveComment`) stay synchronous; the work runs in call order, and save awaits it.
 - **Inventory.** DOCX: the `DocxEditorRef` members `getDocument`, `getPositionAtPoint`, `getSelectionInfo`, `getPageContent`, `findInDocument`, `scrollToParaId`, `scrollToCommentId`, `scrollToChangeId`, and the mutations that return results, `replyToComment` included; the document-valued `onContentChange` and `onChange` prop, whose twins hand listeners the version; plugin `getPositionAtPoint`, and `getAnchorGeometry` for targets the mirror does not carry; `getEditorRef`, whose `PagedEditorRef` exposes the `YrsSession`, is deprecated without a twin. PPTX and XLSX: `PptxEditorApi.handle`, `XlsxEditorApi.handle`, their synchronous `save(): Uint8Array`, and the plugins' `pluginAccess.handle`. Compile-time classification tables list every member of the editor ref, the editor props and the plugin context and geometry, so a new synchronous document member fails the typecheck.
-- **No public inline runtime.** There is no `runtime: 'inline'` option. The deprecated `experimentalWorkerOpen={false}` opt-out stays available through 0.x and is planned for removal in 1.0.0.
+- **No public inline runtime.** There is no `runtime: 'inline'` option. Until its flip, each format's worker path is an experimental opt-in (DOCX: `experimentalWorkerOpen`); at the flip the opt-in becomes a deprecated no-op.
 - **Internal in-process transport.** jsdom and bun have neither `Worker` nor `OffscreenCanvas`. Tests run the same session host over an in-process transport that still structured-clones every message. It is not exported.
 
 ## Ownership
@@ -75,7 +75,7 @@ The names follow today's handles (`packages/pptx/src/wasm/loader.ts`, `packages/
 
 ## DOCX
 
-DOCX already runs the worker half of this contract behind `experimentalWorkerOpen`, with a main-thread replica for everything that still reads it. [docx-worker-document-owner.md](docx-worker-document-owner.md) describes how the worker editor becomes independent of the replica, the host engine and the fallback.
+DOCX already runs the worker half of this contract behind `experimentalWorkerOpen`, with a main-thread replica for everything that still reads it. The slice order that removes the replica, the host engine and the fallback is in [docx-worker-document-owner.md](docx-worker-document-owner.md).
 
 ## PPTX
 
@@ -120,7 +120,7 @@ DOCX already runs the worker half of this contract behind `experimentalWorkerOpe
 2. **PPTX.** The worker session behind an experimental opt-in, with the engine fixes, the async replica, the provider and the async API; then its flip.
 3. **XLSX.** Glyph-run shaping, pane surfaces, the incremental recalculation classes, the `open`/`finishCalculation` split, charts, save and accessibility from `readCells`, behind an experimental opt-in; then its flip.
 
-Each format's main-thread path and deprecated synchronous members stay available through 0.x after the worker becomes the default. Their removal is planned for 1.0.0 as a breaking change for each editor, marked in its changesets. Headless handles do not change. VSDX is then evaluated on the same contract.
+Each flip deletes that format's main-thread path and removes its deprecated synchronous members. The flips are planned for 1.0.0; until then those members stay available through 0.x. It is a breaking release for that editor, marked in its changesets. Headless handles do not change. VSDX is then evaluated on the same contract.
 
 ## Phase gate
 
@@ -133,7 +133,7 @@ Every phase passes `bun run test`, `bun run typecheck`, `bun run rust:check`, `b
 
 ## Risks
 
-- **Synchronous public APIs.** Hosts call them today. Provide async twins first, keep the deprecated members through 0.x, and run the member-listing test.
+- **Synchronous public APIs.** Hosts call them today. De-risk: async twins first, deprecation for one release, removal at the flip, and the member-listing test.
 - **Unsupported browsers.** No fallback means an old browser cannot edit. De-risk: the construction error names the missing capability, the desktop target already supports it, and a WebKit project in the harness keeps it that way.
 - **Crash data loss.** With one authority, a crash loses unsaved edits. De-risk: the recovery log and fresh-replica reopen, covered by the kill-the-worker spec.
 - **Async collaboration.** Every provider encodes and applies updates synchronously and treats a return as success. De-risk: async state-vector and diff calls; applying incoming updates in order and awaiting validation; preserving origins; checking the connection generation after every await; and marking a peer synced only after its update applies.
