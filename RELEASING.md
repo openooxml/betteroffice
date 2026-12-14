@@ -88,8 +88,9 @@ npm depending on a name that 404s.
    like every other package.
 
 You can instead reserve the name with a `0.0.0` placeholder by following steps
-1–4 in [A new platform for existing roots](#a-new-platform-for-existing-roots)
-with the package's own metadata and no `files` field.
+1–3 in [A new platform for existing roots](#a-new-platform-for-existing-roots)
+with the package's own metadata and no `files` field, then adding its Trusted
+Publisher as in step 6 of this list (workflow `release.yml`, no environment).
 Keep the workspace version at `0.0.0` and add a minor changeset so the release
 publishes `0.1.0` as the first real version through Trusted Publishing.
 Configure the Trusted Publisher before the merge that adds the package to the
