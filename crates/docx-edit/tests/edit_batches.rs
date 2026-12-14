@@ -3161,6 +3161,214 @@ fn insert_refuses_numbered_styles_in_footer_endnote_and_comment_stories() {
 }
 
 #[test]
+fn direct_num_id_zero_restyles_keep_only_direct_left_and_first_line_indents() {
+    let styles = r#"
+        <w:style w:type="paragraph" w:styleId="Block"><w:pPr><w:ind w:start="720" w:right="240" w:hanging="360"/></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Child"><w:basedOn w:val="Block"/></w:style>
+        <w:style w:type="paragraph" w:styleId="First"><w:pPr><w:ind w:left="720" w:right="240" w:firstLine="360"/></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Off"><w:basedOn w:val="Block"/><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr></w:style>"#;
+    let first = r#"<w:ind w:firstLine="180"/>"#;
+    let hanging = r#"<w:ind w:hanging="180"/>"#;
+    for (style, direct, expected) in [
+        ("Block", "", [0.0, 240.0, 0.0]),
+        ("Child", "", [0.0, 240.0, 0.0]),
+        ("First", "", [0.0, 240.0, 0.0]),
+        ("Off", "", [0.0, 240.0, 0.0]),
+        ("Block", r#"<w:ind w:left="180"/>"#, [180.0, 240.0, 0.0]),
+        ("Block", r#"<w:ind w:start="180"/>"#, [180.0, 240.0, 0.0]),
+        ("Block", r#"<w:ind w:right="180"/>"#, [0.0, 180.0, 0.0]),
+        ("Block", first, [0.0, 240.0, 180.0]),
+        ("First", hanging, [0.0, 240.0, -180.0]),
+    ] {
+        let body = p(
+            "00000001",
+            &format!(
+                r#"<w:pPr><w:numPr><w:numId w:val="0"/></w:numPr>{direct}</w:pPr>{}"#,
+                r("Text")
+            ),
+        );
+        let bytes = numbered_style_package(&body, styles);
+        let doc = open_package(&bytes);
+        let before = properties(&doc, "00000001");
+        let undo = UndoSession::new();
+        apply(&doc, &undo, vec![set_style("00000001", style)]);
+        let live = properties(&doc, "00000001");
+        assert_eq!(live.get("numPr"), before.get("numPr"));
+        let keys = ["indentLeft", "indentRight", "indentFirstLine"];
+        assert_eq!(keys.map(|key| number(live.get(key))), expected.map(Some));
+        let is_hanging = expected[2] < 0.0;
+        assert_eq!(live.get("hangingIndent"), Some(&Any::Bool(is_hanging)));
+        let plan = doc.paragraph_save_plan();
+        let part = plan
+            .spliced_parts
+            .iter()
+            .find(|part| part.part == "word/document.xml")
+            .unwrap();
+        assert!(part.legacy_paragraphs.is_empty());
+        assert_eq!(part.paragraph_patches.len(), 1);
+        for (writer, saved) in save_numbered_insertion(&doc, &bytes, 0) {
+            let reopened = open_package(&saved).paragraphs("body").unwrap();
+            for key in keys.into_iter().chain(["pStyle", "hangingIndent"]) {
+                assert_eq!(
+                    live.get(key),
+                    reopened[0].properties.get(key),
+                    "{writer} {style} {direct} {key}"
+                );
+            }
+        }
+        assert!(undo.undo());
+        assert_eq!(properties(&doc, "00000001"), before);
+        assert!(undo.redo());
+        assert_eq!(properties(&doc, "00000001"), live);
+    }
+}
+
+#[test]
+fn direct_num_id_zero_removal_restores_style_indents_after_restyle() {
+    let id = "00000001";
+    let bytes = docx(&p(
+        id,
+        r#"<w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr><w:r><w:t>Text</w:t></w:r>"#,
+    ));
+    let doc = open_package(&bytes);
+    apply(&doc, &UndoSession::new(), vec![set_style(id, "QuoteChild")]);
+    let live = properties(&doc, id);
+    assert_eq!(number(live.get("indentLeft")), Some(0.0));
+    let mut delta = ParaAttrDelta::default();
+    delta.other.insert("numPr".to_owned(), None);
+    doc.set_paragraph_attrs(
+        &EditCtx::local("", ""),
+        &ParaSelector::One(id.to_owned()),
+        &delta,
+    )
+    .unwrap();
+    let cleared = properties(&doc, id);
+    assert!(!cleared.contains_key("numPr"));
+    assert_eq!(number(cleared.get("indentLeft")), Some(720.0));
+    for (_, saved) in save_numbered_insertion(&doc, &bytes, 0) {
+        let reopened = open_package(&saved).paragraphs("body").unwrap();
+        let properties = &reopened[0].properties;
+        assert!(!properties.contains_key("numPr"));
+        assert_eq!(number(properties.get("indentLeft")), Some(720.0));
+    }
+}
+
+#[test]
+fn clearing_numbering_off_preserves_a_prior_first_line_edit() {
+    let first = ParaAttrDelta {
+        indent_first_line: docx_edit::Patch::Set(180.0),
+        ..Default::default()
+    };
+    let mut clear = ParaAttrDelta::default();
+    clear.other.insert("numPr".to_owned(), None);
+    check_first_line_after_clear(&[first, clear]);
+}
+
+#[test]
+fn clearing_numbering_off_preserves_a_simultaneous_first_line_edit() {
+    let mut delta = ParaAttrDelta {
+        indent_first_line: docx_edit::Patch::Set(180.0),
+        ..Default::default()
+    };
+    delta.other.insert("numPr".to_owned(), None);
+    check_first_line_after_clear(&[delta]);
+}
+
+fn block_with_numbering_off(retain_original: bool) -> (Vec<u8>, EditingDoc) {
+    let id = "00000001";
+    let body = p(
+        id,
+        r#"<w:pPr><w:pStyle w:val="Block"/><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr><w:r><w:t>Text</w:t></w:r>"#,
+    );
+    let bytes = numbered_style_package(
+        &body,
+        r#"<w:style w:type="paragraph" w:styleId="Block"><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:style>
+           <w:style w:type="paragraph" w:styleId="Plain"/>"#,
+    );
+    let doc = open_package(&bytes);
+    if !retain_original {
+        doc.set_paragraph_attr(id, "_originalFormatting", Any::Null)
+            .unwrap();
+    }
+    (bytes, doc)
+}
+
+fn check_first_line_after_clear(deltas: &[ParaAttrDelta]) {
+    let id = "00000001";
+    for retain_original in [true, false] {
+        let (bytes, doc) = block_with_numbering_off(retain_original);
+        for delta in deltas {
+            doc.set_paragraph_attrs(
+                &EditCtx::local("", ""),
+                &ParaSelector::One(id.to_owned()),
+                delta,
+            )
+            .unwrap();
+        }
+        let live = properties(&doc, id);
+        assert!(!live.contains_key("numPr"));
+        assert_eq!(number(live.get("indentFirstLine")), Some(180.0));
+        assert_eq!(live.get("hangingIndent"), Some(&Any::Bool(false)));
+        for (writer, saved) in save_numbered_insertion(&doc, &bytes, 0) {
+            let (_, xml) = ooxml_opc::unzip_parts(&saved)
+                .unwrap()
+                .into_iter()
+                .find(|(part, _)| part == "word/document.xml")
+                .unwrap();
+            let xml = String::from_utf8(xml).unwrap();
+            assert!(!xml.contains("w:hanging="), "{writer} {xml}");
+            let reopened = open_package(&saved).paragraphs("body").unwrap();
+            let attrs = &reopened[0].properties;
+            assert!(!attrs.contains_key("numPr"));
+            assert_eq!(number(attrs.get("indentLeft")), Some(720.0));
+            if retain_original {
+                assert!(!xml.contains("<w:ind "), "{writer} {xml}");
+                assert_eq!(number(attrs.get("indentFirstLine")), Some(-360.0));
+                assert_eq!(attrs.get("hangingIndent"), Some(&Any::Bool(true)));
+            } else {
+                assert!(xml.contains(r#"w:firstLine="180""#), "{writer} {xml}");
+                assert_eq!(number(attrs.get("indentFirstLine")), Some(180.0));
+                assert_eq!(attrs.get("hangingIndent"), Some(&Any::Bool(false)));
+            }
+        }
+    }
+}
+
+#[test]
+fn clearing_numbering_off_with_a_style_change_skips_old_indents() {
+    let id = "00000001";
+    let mut delta = ParaAttrDelta::default();
+    delta.other.insert("numPr".to_owned(), None);
+    delta
+        .other
+        .insert("pStyle".to_owned(), Some(Any::from("Plain")));
+    for retain_original in [true, false] {
+        let (bytes, doc) = block_with_numbering_off(retain_original);
+        doc.set_paragraph_attrs(
+            &EditCtx::local("", ""),
+            &ParaSelector::One(id.to_owned()),
+            &delta,
+        )
+        .unwrap();
+        let live = properties(&doc, id);
+        assert!(!live.contains_key("numPr"));
+        assert_eq!(live.get("pStyle"), Some(&Any::from("Plain")));
+        assert_eq!(number(live.get("indentLeft")), Some(0.0));
+        assert_eq!(number(live.get("indentFirstLine")), Some(0.0));
+        assert_eq!(live.get("hangingIndent"), Some(&Any::Bool(false)));
+        for (_, saved) in save_numbered_insertion(&doc, &bytes, 0) {
+            let reopened = open_package(&saved).paragraphs("body").unwrap();
+            let attrs = &reopened[0].properties;
+            assert!(!attrs.contains_key("numPr"));
+            assert_eq!(attrs.get("pStyle"), live.get("pStyle"));
+            assert!(!attrs.contains_key("indentLeft"));
+            assert!(!attrs.contains_key("indentFirstLine"));
+            assert_eq!(attrs.get("hangingIndent"), Some(&Any::Bool(false)));
+        }
+    }
+}
+
+#[test]
 fn restyle_to_a_numbered_style_is_refused_regardless_of_direct_numbering() {
     for direct in [
         "",
