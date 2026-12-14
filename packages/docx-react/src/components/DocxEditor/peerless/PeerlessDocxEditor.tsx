@@ -1629,20 +1629,20 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
           </>} /></MirrorLinkRouteContext.Provider>
       ) : hasSource ? null : placeholder ?? <DefaultPlaceholder />}
     </div>} />
-    {props.autosave !== undefined && !props.collaboration && <AutosaveBridge props={props} editor={controller.ref} document={sourceGeneration}
+    {props.autosave !== undefined && !props.collaboration && <AutosaveBridge props={props} controller={controller} document={sourceGeneration}
       ready={documentReady} readOnly={effectiveReadOnly} />}
   </DocxCommandProvider>;
 });
 
-function AutosaveBridge({ props, editor, document, ready, readOnly }: {
-  props: DocxEditorProps; editor: DocxEditorRef; document: object; ready: boolean; readOnly: boolean;
+function AutosaveBridge({ props, controller, document, ready, readOnly }: {
+  props: DocxEditorProps; controller: ReturnType<typeof createPeerlessShellController>; document: object; ready: boolean; readOnly: boolean;
 }) {
   useAutosave({
     autosave: props.autosave,
     blocked: readOnly || !props.onSave,
     onSaveState: props.onSaveState,
-    save: async () => ready ? (await editor.save())?.byteLength ?? null : null,
-    subscribe: (changed) => editor.onDocumentChange((change) => changed(change.version)),
+    save: async () => ready ? (await controller.autosave())?.byteLength ?? null : null,
+    subscribe: (changed) => controller.ref.onDocumentChange((change) => changed(change.version)),
   }, document);
   return null;
 }

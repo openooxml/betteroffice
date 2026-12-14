@@ -2431,6 +2431,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
 function AutosaveBridge({ props, run, bridge }: {
   props: PeerlessSessionWorkbookProps; run: PeerlessWorkbookSession; bridge: XlsxAsyncExportBridge;
 }) {
+  const latestOnSave = useRef(props.onSave);
+  useLayoutEffect(() => {
+    latestOnSave.current = props.onSave;
+    return () => { latestOnSave.current = undefined; };
+  }, [props.onSave]);
   useAutosave({
     autosave: props.autosave,
     blocked: props.readOnly || !props.onSave,
@@ -2439,8 +2444,9 @@ function AutosaveBridge({ props, run, bridge }: {
       const input = bridge.exportCoordinator();
       if (run.readOnly || run.failure || !input) return null;
       const bytes = await input.save();
-      if (!run.current || run.failure) return null;
-      bridge.saved?.(bytes);
+      const onSave = latestOnSave.current;
+      if (!run.current || run.failure || !onSave) return null;
+      onSave(bytes);
       return bytes.byteLength;
     },
     subscribe: (changed) => {
