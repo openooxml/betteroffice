@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import * as xlsx from '@betteroffice/xlsx';
 import type { Translations } from '@betteroffice/xlsx-i18n';
+import { systemAutosaveTimers } from '../../../../shared/autosave/autosave';
 import { initWasm } from '../../../xlsx/src/wasm/loader';
 import { createTestWorkbookSession } from '../../../xlsx/src/session/testHelpers';
 import { XlsxWorkerEditor } from './XlsxWorkerEditor';
@@ -88,7 +89,7 @@ async function mount(protectedSheet: boolean, formatCells = false, i18n?: Transl
     });
     expect(ready).toHaveBeenCalledTimes(1);
   }, MOUNTED);
-  return { view, session, api: ready.mock.calls[0][0] };
+  return { view, session, api: ready.mock.calls[0][0], bytes, ready };
 }
 
 async function enter(view: ReturnType<typeof render>, value: string) {
@@ -98,6 +99,38 @@ async function enter(view: ReturnType<typeof render>, value: string) {
   fireEvent.change(input, { target: { value } });
   fireEvent.keyDown(input, { key: 'Enter' });
 }
+
+it('keeps an undelivered workbook dirty and autosaves once when onSave returns', async () => {
+  const { view, session, bytes, ready } = await mount(false);
+  const timer = spyOn(systemAutosaveTimers, 'setTimeout').mockReturnValue(undefined);
+  let finish!: (bytes: Uint8Array) => void;
+  const retryBytes = Uint8Array.of(2);
+  const save = spyOn(session, 'save').mockResolvedValue(retryBytes)
+    .mockImplementationOnce(() => new Promise<Uint8Array>(resolve => { finish = resolve; }));
+  restorers.push(() => timer.mockRestore(), () => save.mockRestore());
+  const states: string[] = [];
+  const onSave = mock((_bytes: Uint8Array) => {});
+  const editor = (online: boolean) => <XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready}
+    autosave onSave={online ? onSave : undefined} onSaveState={state => states.push(state)} />;
+  view.rerender(editor(true));
+  await enter(view, 'edited');
+  await waitFor(() => expect(timer).toHaveBeenCalledTimes(1));
+  await act(async () => { timer.mock.calls[0]![0](); });
+  expect(save).toHaveBeenCalledTimes(1);
+  view.rerender(editor(false));
+  await act(async () => { finish(Uint8Array.of(1)); });
+  expect(states).toEqual(['idle', 'dirty', 'saving', 'dirty']);
+  expect(onSave).not.toHaveBeenCalled();
+  expect(timer).toHaveBeenCalledTimes(1);
+
+  view.rerender(editor(true));
+  expect(timer).toHaveBeenCalledTimes(2);
+  await act(async () => { timer.mock.calls[1]![0](); });
+  await waitFor(() => expect(states.slice(-2)).toEqual(['saving', 'saved']));
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(onSave).toHaveBeenCalledTimes(1);
+  expect(onSave).toHaveBeenCalledWith(retryBytes);
+});
 
 describe('peerless protected cell input', () => {
   for (const formatCells of [false, true]) {
