@@ -418,6 +418,58 @@ for (const [styleId, numberingOff, indentLeft] of [
   });
 }
 
+test('toolbar restyling with direct numId zero leaves the live left indent unset (known limit)', async () => {
+  const bytes = fixture('', '', `
+    <w:style w:type="paragraph" w:styleId="Indented"><w:pPr><w:ind w:left="720"/></w:pPr></w:style>`, {
+    firstProperties: '<w:numPr><w:numId w:val="0"/></w:numPr>',
+  });
+  const session = await createYrsSession({ clientId: 701 });
+  const reopened = await createYrsSession({ clientId: 702 });
+  try {
+    session.seedFromDocx(bytes);
+    session.applyParagraphStyle(firstRange(session), 'Indented');
+    const live = session.paragraphs('body')[0]!.properties;
+    expect(live).toMatchObject({ pStyle: 'Indented', numPr: { numId: 0 } });
+    expect(live.indentLeft).toBeUndefined();
+
+    reopened.seedFromDocx((await saveYrsDocx(session)).bytes);
+    expect(reopened.paragraphs('body')[0]!.properties).toMatchObject({
+      pStyle: 'Indented', numPr: { numId: 0 }, indentLeft: 0,
+    });
+  } finally {
+    reopened.destroy();
+    session.destroy();
+  }
+});
+
+test('clearing numId zero treats an explicit first-line zero as inherited (known limit)', async () => {
+  const properties = '<w:pStyle w:val="Normal"/><w:numPr><w:numId w:val="0"/></w:numPr>';
+  const bytes = fixture(properties, '<w:ind w:left="720" w:firstLine="180"/>', '', {
+    firstProperties: properties,
+  });
+  const session = await createYrsSession({ clientId: 701 });
+  const reopened = await createYrsSession({ clientId: 702 });
+  try {
+    session.seedFromDocx(bytes);
+    setFirst(session, { indentLeft: 0, indentFirstLine: 0 });
+    expect(session.paragraphs('body')[0]!.properties).toMatchObject({
+      numPr: { numId: 0 }, indentLeft: 0, indentFirstLine: 0,
+    });
+    setFirst(session, { numPr: null });
+    const live = session.paragraphs('body')[0]!.properties;
+    expect(live.numPr).toBeUndefined();
+    expect(live).toMatchObject({ indentLeft: 0, indentFirstLine: 180 });
+
+    reopened.seedFromDocx((await saveYrsDocx(session)).bytes);
+    const saved = reopened.paragraphs('body')[0]!.properties;
+    expect(saved.numPr).toBeUndefined();
+    expect(saved).toMatchObject({ indentLeft: 0, indentFirstLine: 180 });
+  } finally {
+    reopened.destroy();
+    session.destroy();
+  }
+});
+
 test('model seeding cancels style indents for a direct numId of zero', async () => {
   const numZero = '<w:numPr><w:numId w:val="0"/></w:numPr>';
   const bytes = fixture(
