@@ -2424,15 +2424,14 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       </div>
     </PeerlessWorkerInputs>
     </PeerlessChromeContext.Provider>
-    {props.autosave !== undefined && !props.collaboration && run && <AutosaveBridge props={props} run={run} bridge={bridge} />}
+    {props.autosave !== undefined && !props.collaboration && run && <AutosaveBridge props={props} latest={propsRef} run={run} bridge={bridge} />}
   </EditorChromeContext.Provider></XlsxCommandContext.Provider>;
 }
 
-function AutosaveBridge({ props, run, bridge }: {
-  props: PeerlessSessionWorkbookProps; run: PeerlessWorkbookSession; bridge: XlsxAsyncExportBridge;
+function AutosaveBridge({ props, latest, run, bridge }: {
+  props: PeerlessSessionWorkbookProps; latest: { readonly current: PeerlessSessionWorkbookProps };
+  run: PeerlessWorkbookSession; bridge: XlsxAsyncExportBridge;
 }) {
-  const latestOnSave = useRef(props.onSave);
-  useLayoutEffect(() => { latestOnSave.current = props.onSave; }, [props.onSave]);
   useAutosave({
     autosave: props.autosave,
     blocked: props.readOnly || !props.onSave,
@@ -2441,7 +2440,7 @@ function AutosaveBridge({ props, run, bridge }: {
       const input = bridge.exportCoordinator();
       if (run.readOnly || run.failure || !input) return null;
       const bytes = await input.save();
-      const onSave = latestOnSave.current;
+      const onSave = latest.current.onSave;
       if (!run.current || run.failure || !onSave) return null;
       onSave(bytes);
       return bytes.byteLength;
