@@ -7,6 +7,7 @@ import type { CommandTicket, TicketOutcome } from '../../../../../../shared/offi
 import * as clipboardHtml from '../internals/clipboardHtml';
 import type { PeerlessEchoIntent } from './echoPainter';
 import { createInputAdmission } from './inputAdmission';
+import * as inputEvents from './inputEvents';
 import { PeerlessInput } from './PeerlessInput';
 import { createPeerlessViewStore } from './viewStore';
 import { useWorkerContextMenu } from './useWorkerContextMenu';
@@ -243,7 +244,7 @@ describe('worker context paste', () => {
       });
       return text;
     };
-    return { input, open, click, view, read, fragment, pending, submitted, answer, env, onError, onPasteRefused, onPaste,
+    return { input, open, click, view, read, fragment, pending, submitted, answer, admission, env, onError, onPasteRefused, onPaste,
       snapshot: viewStore.getSnapshot, disconnect() { connected = false; },
       type(data: string) {
         fireEvent(input, new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data }));
@@ -404,6 +405,73 @@ describe('worker context paste', () => {
     await act(async () => h.pending.resolve('X\nY'));
     expect(h.submitted.length).toBe(label === 'Paste' ? 1 : 3);
     await h.answer('refused');
+    expect(h.onPasteRefused).toHaveBeenCalledTimes(1);
+    expect(h.onError).toHaveBeenCalledTimes(1);
+  });
+
+  async function admitMenuPaste(h: ReturnType<typeof mountMenu>, label: string) {
+    const formatted = Promise.withResolvers<DocxClipboardFragment>();
+    h.fragment.mockReturnValueOnce(formatted.promise);
+    h.open();
+    h.click(label);
+    await act(async () => {
+      if (label === 'Paste') formatted.resolve({ paragraphs: [{ text: 'X' }] });
+      else h.pending.resolve('X');
+    });
+    expect(h.onPaste).toHaveBeenCalledTimes(1);
+    expect(h.onPasteRefused).not.toHaveBeenCalled();
+    expect(h.onError).not.toHaveBeenCalled();
+  }
+
+  test.each(['Paste', 'Paste as Plain Text'])('%s cancelled behind ArrowDown after refused typing reports once', async label => {
+    const h = mountMenu();
+    h.type('1');
+    fireEvent.keyDown(h.input, { key: 'ArrowDown' });
+    fireEvent.keyUp(h.input, { key: 'ArrowDown' });
+    await admitMenuPaste(h, label);
+    expect(h.admission.getSnapshot().pendingInputs).toBe(3);
+    await h.answer('refused');
+    expect(h.submitted.map(entry => entry.kind)).toEqual(['insertText']);
+    expect(h.onPasteRefused).toHaveBeenCalledTimes(1);
+    expect(h.onError).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['Paste', 'Paste as Plain Text'])('%s held during composition reports once on disposal', async label => {
+    const h = mountMenu();
+    h.admission.reserveComposition();
+    await admitMenuPaste(h, label);
+    expect(h.admission.getSnapshot().heldIntents).toBe(1);
+    await act(async () => h.admission.dispose());
+    expect(h.submitted).toHaveLength(0);
+    expect(h.onPasteRefused).toHaveBeenCalledTimes(1);
+    expect(h.onError).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['Paste', 'Paste as Plain Text'])('%s held during composition reports once on read-only release', async label => {
+    const h = mountMenu();
+    const { slot } = h.admission.reserveComposition();
+    await admitMenuPaste(h, label);
+    expect(h.admission.getSnapshot().heldIntents).toBe(1);
+    await act(async () => {
+      h.admission.setReadOnly(true);
+      h.admission.settleComposition(slot, null);
+    });
+    expect(h.submitted.map(entry => entry.kind)).toEqual(['setReadOnly']);
+    expect(h.onPasteRefused).toHaveBeenCalledTimes(1);
+    expect(h.onError).toHaveBeenCalledTimes(1);
+  });
+
+  test('clipboard text normalized to no intents reports once without submitting', async () => {
+    const h = mountMenu();
+    h.open();
+    h.click();
+    const normalize = spyOn(inputEvents, 'normalizeInputEvent').mockImplementationOnce((_event, state) =>
+      ({ state, intents: [], preventDefault: false, fence: true }));
+    restore.push(() => normalize.mockRestore());
+    await act(async () => h.pending.resolve('\r'));
+    expect(normalize).toHaveBeenCalledTimes(1);
+    expect(h.submitted).toHaveLength(0);
+    expect(h.onPaste).not.toHaveBeenCalled();
     expect(h.onPasteRefused).toHaveBeenCalledTimes(1);
     expect(h.onError).toHaveBeenCalledTimes(1);
   });

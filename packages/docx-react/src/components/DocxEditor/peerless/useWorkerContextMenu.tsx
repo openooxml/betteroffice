@@ -7,7 +7,7 @@ import { evaluateDocxCommand, type DocxCommandEnvironment } from '../../../comma
 import type { DocxCommandId, DocxCommandStore } from '../../../commands/types';
 import { storeAriaShortcut, storeShortcutLabel } from '../../../commands/shortcuts';
 import { normalizeInputEvent } from './inputEvents';
-import { admitInputIntents, submitPasteFragment, type PeerlessAdmissionOptions } from './inputAdmission';
+import { admitInputIntents, submitPasteFragment, type PeerlessAdmissionOptions, type PeerlessAdmissionResult } from './inputAdmission';
 import { isPasteFragmentAllowed } from './clipboard';
 import { readClipboardFragment } from '../internals/clipboardHtml';
 import { WorkerObjectDialog } from './WorkerObjectDialog';
@@ -58,6 +58,20 @@ export function sameContextTarget(action: TextContextAction, opened: PeerlessVie
 
 function isBodyStory(story: string | undefined): boolean {
   return story === undefined || story === 'body' || story.startsWith('body:');
+}
+
+function watchMenuPaste(result: PeerlessAdmissionResult, refuse: (error: unknown) => void): void {
+  if (result.status === 'held') {
+    void result.released.then(released => watchMenuPaste(released, refuse), refuse);
+  } else if (result.status === 'ignored') {
+    refuse(new Error(result.reason));
+  } else {
+    void result.ticket.ack.then(outcome => {
+      if (outcome.status === 'refused' || outcome.status === 'cancelled' || outcome.committed === false) {
+        refuse(new Error(outcome.reason ?? 'Paste was refused'));
+      }
+    }, refuse);
+  }
 }
 
 export function useWorkerContextMenu(options: {
@@ -177,24 +191,15 @@ export function useWorkerContextMenu(options: {
       return editable;
     };
     const submissionOptions: PeerlessAdmissionOptions = { source: 'paste', fence: true };
-    if (refuseMenuPaste) {
-      submissionOptions.onSubmitted = ticket => {
-        void ticket.ack.then(outcome => {
-          if (outcome.status === 'refused' || outcome.status === 'cancelled' || outcome.committed === false) {
-            refuseMenuPaste(new Error(outcome.reason ?? 'Paste was refused'));
-          }
-        }, refuseMenuPaste);
-      };
-    }
     if (action === 'paste') {
       const fragment = await readClipboardFragment({ formatted: true });
       if (fragment) {
         if (!canPaste()) return;
         if (isPasteFragmentAllowed(options.commands, fragment)) {
           const submission = submitPasteFragment(current.admission, fragment, submissionOptions, () => {
-            if (refuseMenuPaste) refuseMenuPaste(new Error('Paste was refused'));
-            else options.onPasteRefused?.();
+            if (!refuseMenuPaste) options.onPasteRefused?.();
           });
+          if (refuseMenuPaste) watchMenuPaste(submission, refuseMenuPaste);
           options.recordPaste?.(fragment, submission);
           options.onPaste?.();
           return;
@@ -206,7 +211,9 @@ export function useWorkerContextMenu(options: {
     if (refuseMenuPaste && !text) throw new Error('Clipboard is empty');
     const intents = normalizeInputEvent({ source: 'paste', text, eventId: 1, inputTime: performance.now() },
       { composing: false, compositionId: null, lastHandledEventId: null, trailingCompositionText: null }).intents;
-    admitInputIntents(current.admission, intents, submissionOptions);
+    if (refuseMenuPaste && intents.length === 0) throw new Error('Clipboard is empty');
+    const submissions = admitInputIntents(current.admission, intents, submissionOptions);
+    if (refuseMenuPaste) submissions.forEach(result => watchMenuPaste(result, refuseMenuPaste));
     options.onPaste?.();
   };
   const selectAll = (current: PeerlessEditSessionBinding) => {
