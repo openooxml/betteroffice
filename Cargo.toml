@@ -69,21 +69,11 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 
-# Sampling profiles (samply / perf) need line tables to attribute samples to
-# source, and `release` deliberately has none so the shipped WASM stays small.
-# `cargo build --profile profiling` keeps release speed and adds them.
+# Release settings plus line tables, so a sampling profiler (samply, perf) can
+# map samples to source: `cargo build --profile profiling`.
 [profile.profiling]
 inherits = "release"
 debug = "line-tables-only"
-strip = "none"
-
-# `cargo bench` otherwise inherits release's fat LTO: a several-minute link per
-# change, which hides loop-level deltas in compilation noise.
-[profile.bench]
-inherits = "release"
-lto = "thin"
-codegen-units = 16
-debug = true
 
 [profile.fonts-decoder]
 inherits = "release"
