@@ -7,7 +7,7 @@ import { evaluateDocxCommand, type DocxCommandEnvironment } from '../../../comma
 import type { DocxCommandId, DocxCommandStore } from '../../../commands/types';
 import { storeAriaShortcut, storeShortcutLabel } from '../../../commands/shortcuts';
 import { normalizeInputEvent } from './inputEvents';
-import { admitInputIntents, submitPasteFragment } from './inputAdmission';
+import { admitInputIntents, submitPasteFragment, type PeerlessAdmissionOptions } from './inputAdmission';
 import { isPasteFragmentAllowed } from './clipboard';
 import { readClipboardFragment } from '../internals/clipboardHtml';
 import { WorkerObjectDialog } from './WorkerObjectDialog';
@@ -38,10 +38,14 @@ function sameRange(a: ViewSelection, b: ViewSelection): boolean {
 
 const NON_EDITING_ACTIONS: ReadonlySet<TextContextAction> = new Set(['selectAll', 'selectTable', 'copy']);
 
+function sameDocument(a: PeerlessViewSnapshot, b: PeerlessViewSnapshot): boolean {
+  return a.identity.session === b.identity.session && a.identity.incarnation === b.identity.incarnation &&
+    a.identity.epoch === b.identity.epoch;
+}
+
 /** Whether a click still acts on what the menu opened for. Sticky position bytes never count; an edit also needs the opened version. */
 export function sameContextTarget(action: TextContextAction, opened: PeerlessViewSnapshot, current: PeerlessViewSnapshot): boolean {
-  if (opened.identity.session !== current.identity.session || opened.identity.incarnation !== current.identity.incarnation ||
-    opened.identity.epoch !== current.identity.epoch) return false;
+  if (!sameDocument(opened, current)) return false;
   if (!NON_EDITING_ACTIONS.has(action) && opened.version !== current.version) return false;
   if (action === 'selectAll') return true;
   if (action === 'selectTable' || action === 'deleteTable') {
@@ -158,18 +162,39 @@ export function useWorkerContextMenu(options: {
     current: PeerlessEditSessionBinding,
     action: 'paste' | 'pasteAsPlainText',
     opened: PeerlessViewSnapshot,
-    target: PeerlessViewSnapshot['workerSelection'] | undefined,
+    refuseMenuPaste: ((error: unknown) => void) | undefined,
     clipboardText?: Promise<string>,
   ) => {
+    const canPaste = () => {
+      if (current !== options.binding()) throw new Error('Document was replaced');
+      const latest = current.viewStore.getSnapshot();
+      if (refuseMenuPaste) {
+        if (!sameDocument(opened, latest)) throw new Error('Document was replaced');
+      } else if (!sameContextTarget(action, opened, latest)) throw new Error('Context menu target changed');
+      const env = options.environment();
+      const editable = !env.readOnly && env.mode !== 'viewing';
+      if (refuseMenuPaste && (!editable || current.admission.getSnapshot().readOnly)) throw new Error('Document is not editable');
+      return editable;
+    };
+    const submissionOptions: PeerlessAdmissionOptions = { source: 'paste', fence: true };
+    if (refuseMenuPaste) {
+      submissionOptions.onSubmitted = ticket => {
+        void ticket.ack.then(outcome => {
+          if (outcome.status === 'refused' || outcome.status === 'cancelled' || outcome.committed === false) {
+            refuseMenuPaste(new Error(outcome.reason ?? 'Paste was refused'));
+          }
+        }, refuseMenuPaste);
+      };
+    }
     if (action === 'paste') {
       const fragment = await readClipboardFragment({ formatted: true });
       if (fragment) {
-        if (current !== options.binding()) throw new Error('Document was replaced');
-        const latest = current.viewStore.getSnapshot();
-        if (!sameContextTarget(action, opened, latest)) throw new Error('Context menu target changed');
-        if (options.environment().readOnly || options.environment().mode === 'viewing') return;
+        if (!canPaste()) return;
         if (isPasteFragmentAllowed(options.commands, fragment)) {
-          const submission = submitPasteFragment(current.admission, fragment, { source: 'paste', fence: true }, () => options.onPasteRefused?.());
+          const submission = submitPasteFragment(current.admission, fragment, submissionOptions, () => {
+            if (refuseMenuPaste) refuseMenuPaste(new Error('Paste was refused'));
+            else options.onPasteRefused?.();
+          });
           options.recordPaste?.(fragment, submission);
           options.onPaste?.();
           return;
@@ -177,14 +202,11 @@ export function useWorkerContextMenu(options: {
       }
     }
     const text = await (clipboardText ?? navigator.clipboard.readText());
-    if (current !== options.binding()) throw new Error('Document was replaced');
-    const latest = current.viewStore.getSnapshot();
-    if (!sameContextTarget(action, opened, latest)) throw new Error('Context menu target changed');
-    if (options.environment().readOnly || options.environment().mode === 'viewing') return;
+    if (!canPaste()) return;
+    if (refuseMenuPaste && !text) throw new Error('Clipboard is empty');
     const intents = normalizeInputEvent({ source: 'paste', text, eventId: 1, inputTime: performance.now() },
       { composing: false, compositionId: null, lastHandledEventId: null, trailingCompositionText: null }).intents;
-    if (target && intents[0]?.kind === 'replaceSelection') intents[0].payload.selection = target;
-    admitInputIntents(current.admission, intents, { source: 'paste', fence: true });
+    admitInputIntents(current.admission, intents, submissionOptions);
     options.onPaste?.();
   };
   const selectAll = (current: PeerlessEditSessionBinding) => {
@@ -226,6 +248,17 @@ export function useWorkerContextMenu(options: {
       setDialog({ menu, action }); close(); return;
     }
     close();
+    if (action === 'paste' || action === 'pasteAsPlainText') {
+      let reported = false;
+      const refuse = (error: unknown) => {
+        if (reported) return;
+        reported = true;
+        options.onPasteRefused?.();
+        options.onError?.(error instanceof Error ? error : new Error(String(error)));
+      };
+      await pasteClipboard(menu.binding, action, menu.snapshot, refuse).catch(refuse);
+      return;
+    }
     try {
       const current = options.binding();
       if (current !== menu.binding) throw new Error('Document was replaced');
@@ -236,9 +269,7 @@ export function useWorkerContextMenu(options: {
       if (options.environment().readOnly || options.environment().mode === 'viewing') return;
       if (action === 'addComment') await options.beginAddComment?.();
       else if (action === 'delete' && selection) current.commands.submit({ kind: 'replaceSelection', payload: { text: '', selection } }, { fence: true, source: 'paste' });
-      else if (action === 'paste' || action === 'pasteAsPlainText') {
-        await pasteClipboard(current, action, menu.snapshot, selection);
-      } else await options.commands.execute('tableAction', action as never);
+      else await options.commands.execute('tableAction', action as never);
     } catch (error) { options.onError?.(error instanceof Error ? error : new Error(String(error))); }
   };
   const applyObject = async (intent: PeerlessPropertyIntent) => {

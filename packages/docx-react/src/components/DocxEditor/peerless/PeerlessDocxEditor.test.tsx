@@ -3005,22 +3005,43 @@ test('hybrid opt-in remounts the editor when toggled', async () => {
   expect(workers).toHaveLength(1);
 });
 
-test('context paste refuses a target changed while clipboard permission is pending', async () => {
+test('context paste follows a peer edit but refuses a document replacement while the clipboard read is pending', async () => {
   const onError = mock(() => {});
   const view = render(<DocxEditor {...peerlessProps} showToolbar={false} onError={onError} />);
   await waitFor(() => expect(binding).toBeDefined());
   const snapshot = binding!.viewStore.getSnapshot();
-  snapshot.workerSelection = { anchor: { story: 'body', paraId: 'a', offset: 0 }, focus: { story: 'body', paraId: 'a', offset: 3 } };
-  let finish!: (text: string) => void;
-  const read = spyOn(navigator.clipboard, 'readText').mockImplementation(() => new Promise<string>((resolve) => { finish = resolve; }));
-  restorers.push(() => read.mockRestore());
-  fireEvent.contextMenu(view.getByTestId('docx-worker-paged-editor'));
-  fireEvent.click(view.getByRole('menuitem', { name: /^Paste$/ }));
-  await waitFor(() => expect(read).toHaveBeenCalled());
+  const worker = workers[0]!;
+  const start = { story: 'body', paraId: 'a', offset: 0 };
+  snapshot.workerSelection = { anchor: start, focus: start };
+  const allowed = spyOn(clipboard, 'isPasteFragmentAllowed').mockReturnValue(true);
+  const read = spyOn(clipboardHtml, 'readClipboardFragment');
+  restorers.push(() => allowed.mockRestore(), () => read.mockRestore());
+  const startPaste = () => {
+    const pending = Promise.withResolvers<yrs.DocxClipboardFragment>();
+    read.mockReturnValueOnce(pending.promise);
+    fireEvent.contextMenu(view.getByTestId('docx-worker-paged-editor'));
+    fireEvent.click(view.getByRole('menuitem', { name: /^Paste$/ }));
+    return (text: string) => act(async () => pending.resolve({ paragraphs: [{ text }] }));
+  };
+  const finish = startPaste();
+  expect(read).toHaveBeenCalledTimes(1);
+  worker.text = 'peer ';
+  const afterPeer = { ...start, offset: worker.text.length };
   snapshot.version += 1;
-  await act(async () => finish('clipboard text'));
-  expect(requests.filter((request) => request.type === 'edit')).toHaveLength(0);
-  expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'Context menu target changed' }), { recoverable: true });
+  snapshot.selectionCause = 'remote';
+  snapshot.workerSelection = worker.selection = { anchor: afterPeer, focus: afterPeer };
+  await finish('clipboard text');
+  await waitFor(() => expect(worker.text).toBe('peer clipboard text'));
+  expect(onError).not.toHaveBeenCalled();
+
+  const finishAfterReopen = startPaste();
+  expect(read).toHaveBeenCalledTimes(2);
+  snapshot.identity.epoch += 1;
+  await finishAfterReopen('stale text');
+  expect(requests.filter(request => request.type === 'edit')).toHaveLength(1);
+  expect(worker.text).toBe('peer clipboard text');
+  expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'Document was replaced' }), { recoverable: true });
+  await waitFor(() => expect(view.getByText('The paste could not be completed. Nothing was changed.')).toBeTruthy());
   expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true');
 });
 
