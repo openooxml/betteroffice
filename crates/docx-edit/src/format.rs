@@ -325,15 +325,16 @@ pub(crate) fn merge_font_family(
     fonts.remove("asciiTheme");
     fonts.remove("hAnsiTheme");
 
-    let east_asia = patch.get("eastAsia").or_else(|| {
-        patch.get("ascii").filter(|_| {
-            let flags = run_font_slot_flags(complex_script, previous);
-            uses_east_asian_slot(text, flags, part)
-        })
-    });
-    if let Some(east_asia) = east_asia {
-        fonts.insert("eastAsia".to_owned(), east_asia.clone());
-        fonts.remove("eastAsiaTheme");
+    let flags = run_font_slot_flags(complex_script, previous);
+    let used = selected_font_slots(text, flags, part);
+    for (slot, theme, active) in [
+        ("eastAsia", "eastAsiaTheme", used.east_asia),
+        ("cs", "csTheme", used.complex_script),
+    ] {
+        if let Some(family) = patch.get(slot).or(patch.get("ascii").filter(|_| active)) {
+            fonts.insert(slot.to_owned(), family.clone());
+            fonts.remove(theme);
+        }
     }
     Any::Map(Arc::new(fonts))
 }
@@ -352,13 +353,14 @@ pub(crate) fn run_font_slot_flags(
     (complex_script, hint)
 }
 
-fn uses_east_asian_slot(
+fn selected_font_slots(
     text: &str,
     (complex_script, hint): (bool, bool),
     (from, to): (u32, u32),
-) -> bool {
-    if complex_script || text.is_ascii() {
-        return false;
+) -> ooxml_text::FontSlotUse {
+    let mut used = ooxml_text::FontSlotUse::default();
+    if !complex_script && text.is_ascii() {
+        return used;
     }
     let mut offset = 0;
     for (character, slot) in ooxml_text::font_slot_characters(text, complex_script, hint) {
@@ -366,11 +368,15 @@ fn uses_east_asian_slot(
             break;
         }
         offset += character.len_utf16() as u32;
-        if offset > from && slot == 2 {
-            return true;
+        if offset > from {
+            used.east_asia |= slot == 2;
+            used.complex_script |= slot == 3;
+            if complex_script || (used.east_asia && used.complex_script) {
+                break;
+            }
         }
     }
-    false
+    used
 }
 
 /// Tri-state inline formatting patch.
@@ -1226,9 +1232,7 @@ fn story_chunks<T: ReadTxn>(
         let text = matches!(diff.insert, Out::Any(Any::String(_)));
         let pilcrow = matches!(&diff.insert, Out::YMap(embed) if crate::is_pilcrow(embed, txn));
         let (font_text, block) = match diff.insert {
-            Out::Any(Any::String(text)) if merge_font && text.len() != utf16_len as usize => {
-                (Some(text), None)
-            }
+            Out::Any(Any::String(text)) if merge_font => (Some(text), None),
             Out::YMap(embed)
                 if map_string(&embed, txn, KIND_KEY)
                     .is_some_and(|kind| crate::segments::is_block_embed(&kind)) =>
