@@ -2339,7 +2339,7 @@ impl EditingDoc {
             .collect()
     }
 
-    #[cfg(any(test, feature = "wasm"))]
+    #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
     fn has_live_comment_anchor(&self, comment_id: &str) -> EditResult<bool> {
         let txn = self.doc.transact();
         let Some(anchors) = self.comment_anchor_values(&txn, comment_id)? else {
