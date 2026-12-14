@@ -2,4 +2,4 @@
 "@betteroffice/rust-crates": patch
 ---
 
-**Breaking:** In `betteroffice-docx-layout`, add `revision_color` to `Revision`, `mirror_margins` and `tracked_change_appearance` to `LayoutOptions`, `p_pr_change` to `ParagraphAttrs` and `revision_paint` to `RunFormatting` literals, and in `betteroffice-docx-edit`, add `tracked_change_appearance` to `RenderEnv` literals.
+**Breaking:** For new tracked change fields, use `..Default::default()` in `betteroffice-docx-layout`’s `LayoutOptions`, `ParagraphAttrs` and `RunFormatting` literals and `betteroffice-docx-edit`’s `RenderEnv` literals, and set `Revision.revision_color` and `ImageRun.revision_paint` to `None` in `betteroffice-docx-layout`.

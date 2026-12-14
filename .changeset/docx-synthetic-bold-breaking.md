@@ -2,4 +2,8 @@
 '@betteroffice/rust-crates': patch
 ---
 
-**Breaking:** In `betteroffice-ooxml-raster`, use `GlyphCache::lookup` with an `Fn` path builder because `CachedGlyph` now has a private field, pass `synthetic_bold` as the third argument to `betteroffice-docx-edit`’s `EditSession::outline_glyph_json`, and add `synthetic_bold` to `betteroffice-docx-layout`’s `GlyphRunPrimitive` literals.
+**Breaking:** `betteroffice-ooxml-raster`’s `CachedGlyph` has a private field, so use `GlyphCache::lookup` with an `Fn` path builder.
+
+**Breaking:** Add `synthetic_bold` to `betteroffice-docx-layout`’s `GlyphRunPrimitive` literals.
+
+**Breaking:** For `betteroffice-docx-edit`’s `wasm::EditSession::outline_glyph_json` and `betteroffice-docx-layout`’s `outline_glyph_json` on `wasm32`, pass `None` as the third argument (`synthetic_bold: Option<bool>`) to preserve previous behavior.
