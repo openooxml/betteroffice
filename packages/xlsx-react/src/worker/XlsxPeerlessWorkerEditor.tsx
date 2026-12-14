@@ -2432,10 +2432,7 @@ function AutosaveBridge({ props, run, bridge }: {
   props: PeerlessSessionWorkbookProps; run: PeerlessWorkbookSession; bridge: XlsxAsyncExportBridge;
 }) {
   const latestOnSave = useRef(props.onSave);
-  useLayoutEffect(() => {
-    latestOnSave.current = props.onSave;
-    return () => { latestOnSave.current = undefined; };
-  }, [props.onSave]);
+  useLayoutEffect(() => { latestOnSave.current = props.onSave; }, [props.onSave]);
   useAutosave({
     autosave: props.autosave,
     blocked: props.readOnly || !props.onSave,
