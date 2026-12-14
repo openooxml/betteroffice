@@ -986,7 +986,10 @@ fn partial_font_pick_updates_both_selected_script_slots() {
         ],
     );
     assert_eq!(runs[0].1.attribute(Some("w"), "cs"), Some("Arial"));
-    assert_eq!(runs[1].1.attribute(Some("w"), "cs"), Some("Microsoft YaHei"));
+    assert_eq!(
+        runs[1].1.attribute(Some("w"), "cs"),
+        Some("Microsoft YaHei")
+    );
 
     let saved = save_font_pick(&bytes, 0, 0, 2, FONT_PICK);
     let runs = saved_run_fonts(&saved, 0);
