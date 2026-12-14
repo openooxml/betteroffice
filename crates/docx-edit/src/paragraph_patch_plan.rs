@@ -1556,7 +1556,7 @@ fn plan_paragraph(
     let retained_num_pr = original_numpr(&before).filter(|num_pr| {
         before.properties.get("pStyle") != after.properties.get("pStyle")
             && after.properties.get("numPr") == Some(*num_pr)
-            && num_pr.get("numId").and_then(Value::as_f64) == Some(0.0)
+            && crate::list_definitions::is_numbering_off(num_pr)
             && before
                 .carriers
                 .get("_originalFormatting")

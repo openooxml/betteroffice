@@ -1066,7 +1066,7 @@ fn present(value: Option<&Any>) -> Option<&Any> {
 
 fn numbering_off(num_pr: Option<&Any>) -> Option<serde_json::Value> {
     let value = serde_json::to_value(num_pr?).ok()?;
-    (value.get("numId")?.as_f64() == Some(0.0)).then_some(value)
+    crate::list_definitions::is_numbering_off(&value).then_some(value)
 }
 
 fn inherited_indents(
