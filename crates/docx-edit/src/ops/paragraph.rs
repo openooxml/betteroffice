@@ -786,6 +786,7 @@ impl EditingDoc {
                 );
             }
             if matches!(delta.other.get("numPr"), Some(None))
+                && !delta.other.contains_key("pStyle")
                 && let Some(num_pr) = numbering_off(previous.get("numPr"))
                 && let Some(Any::String(style)) = previous.get("pStyle")
                 && let Some(source) = self.source_metadata()
@@ -794,11 +795,22 @@ impl EditingDoc {
                 let styles = source.story_styles(&target.story_id);
                 let before = inherited_indents(&styles, style, Some(&num_pr));
                 let after = inherited_indents(&styles, style, None);
-                for (key, restored) in after {
-                    if before[key] != restored
-                        && previous.get(key) == before[key].as_ref()
+                let unchanged = |key: &str| {
+                    previous.get(key) == before[key].as_ref()
                         && !direct_indent(original, key)
-                    {
+                        && !delta.other.contains_key(key)
+                };
+                let restore_first = delta.indent_first_line == Patch::Keep
+                    && delta.hanging_indent == Patch::Keep
+                    && unchanged("indentFirstLine")
+                    && unchanged("hangingIndent");
+                for (key, restored) in after {
+                    let restore = match key {
+                        INDENT_LEFT => delta.indent_left == Patch::Keep && unchanged(key),
+                        "indentFirstLine" | "hangingIndent" => restore_first,
+                        _ => false,
+                    };
+                    if restore && before[key] != restored {
                         set_or_remove(&mut txn, &target.map, key, restored);
                     }
                 }
