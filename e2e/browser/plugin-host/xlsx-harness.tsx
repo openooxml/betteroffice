@@ -30,6 +30,8 @@ interface ProbeWindow {
 }
 
 const workerOnly = new URLSearchParams(location.search).get('engine') === 'worker';
+/** A workbook the test serves in place of the frozen sample. */
+const workbookParam = new URLSearchParams(location.search).get('workbook');
 let pluginContext: ProbeContext | null = null;
 const probe: ProbeWindow = {
   events: [],
@@ -215,7 +217,10 @@ async function frozenWorkbook(): Promise<Uint8Array> {
 function Harness() {
   const [file, setFile] = useState<Uint8Array | null>(null);
   useEffect(() => {
-    void frozenWorkbook().then((bytes) => {
+    const source = workbookParam
+      ? fetch(workbookParam).then(async (response) => new Uint8Array(await response.arrayBuffer()))
+      : frozenWorkbook();
+    void source.then((bytes) => {
       (globalThis as unknown as { __xlsxMainEngineProbe: { capture(): void } }).__xlsxMainEngineProbe = {
         capture() {
           probe.mainThreadEngines += 1;

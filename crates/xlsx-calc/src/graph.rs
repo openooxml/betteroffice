@@ -1536,6 +1536,36 @@ mod tests {
     }
 
     #[test]
+    fn reader_index_yields_tall_readers_in_edge_order() {
+        let mut wb = wb2();
+        let sheet = wb.sheet_mut(SheetId(0)).unwrap();
+        for (cell, formula) in [
+            ("Z401", "SUM(1:300)"),
+            ("Z402", "SUM(A1:A300)"),
+            ("Z403", "SUM(A1:Q300)"),
+            ("Z404", "SUM(1:300)"),
+            ("Z405", "SUM(A1:A300)"),
+            ("Z406", "SUM(A1:Q300)"),
+        ] {
+            sheet.set_cell(a1(cell), formula_cell(formula));
+        }
+        let g = DepGraph::build(&wb);
+        let index = g.reader_index(SheetId(0));
+        let col = a1("A1").col;
+        assert_eq!(index.tall_columns[&col], [1, 4]);
+        assert_eq!(index.tall_blocks[&(col / BLOCK_COLUMNS)], [2, 5]);
+        assert_eq!(index.wide, [0, 3]);
+        let mut indexed = Vec::new();
+        index.dependents_of(a1("A1"), &mut indexed);
+        let scanned: Vec<_> = g.dependents_of(SheetId(0), a1("A1")).collect();
+        let expected: Vec<_> = (401..=406)
+            .map(|row| (SheetId(0), a1(&format!("Z{row}"))))
+            .collect();
+        assert_eq!(scanned, expected);
+        assert_eq!(indexed, expected);
+    }
+
+    #[test]
     fn rename_reresolves_references_and_reports_the_ones_that_moved() {
         let mut wb = wb2();
         let data = wb.sheet_mut(SheetId(1)).unwrap();

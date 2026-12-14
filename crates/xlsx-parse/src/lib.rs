@@ -11,6 +11,7 @@ mod header_footer;
 #[cfg(test)]
 mod header_footer_tests;
 mod inventory;
+mod merges;
 mod package;
 mod package_facts;
 mod page_setup;

@@ -308,6 +308,7 @@ const LATIN_FACES: &[(&[&str], RequestedLineMetrics)] = &[
     (&["lucida sans"], latin(2048, 1900, -432, 0)),
     (&["lucida calligraphy"], latin(2048, 1900, -666, 0)),
     (&["wingdings 3"], latin(2048, 1900, -432, 0)),
+    (&["vijaya"], latin(2048, 1487, -575, 0)),
 ];
 
 /// Bold faces whose span differs from their family's regular face, read off
@@ -350,6 +351,18 @@ mod tests {
         let light = requested_line_metrics("Yu Gothic Light");
         assert!(light.is_some());
         assert_eq!(requested_line_metrics("游ゴシック Light"), light);
+    }
+
+    #[test]
+    fn vijaya_measures_with_words_single_line_span() {
+        for family in ["Vijaya", " vijaya ", "VIJAYA"] {
+            assert_eq!(
+                requested_line_metrics(family),
+                Some(latin(2048, 1487, -575, 0)),
+                "{family}"
+            );
+        }
+        assert_eq!(requested_line_metrics("Latha"), None);
     }
 
     #[test]
