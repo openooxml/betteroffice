@@ -45,23 +45,13 @@ impl PatchContext<'_> {
         )
     }
 
-    fn inheritance(&self, properties: &Attrs, attrs: &Attrs) -> (Attrs, Attrs) {
-        let style = properties.get("pStyle").and_then(Value::as_str);
-        let run_style = attrs
-            .get("runStyle")
-            .and_then(|value| value.get("styleId"))
-            .and_then(Value::as_str);
-        let (properties, run) = self.metadata.map_or_else(
-            || (Attrs::new(), Attrs::new()),
-            |metadata| metadata.patch_inheritance(self.story, style, run_style),
-        );
-        let normalize = |attrs: Attrs| {
-            attrs
-                .into_iter()
-                .map(|(key, value)| (key, wire_value(value)))
-                .collect()
+    fn paragraph_inheritance(&self, properties: &Attrs, direct_num_pr: Option<&Value>) -> Attrs {
+        let Some(metadata) = self.metadata else {
+            return Attrs::new();
         };
-        (normalize(properties), normalize(run))
+        let style = properties.get("pStyle").and_then(Value::as_str);
+        let styles = metadata.story_styles(self.story);
+        normalize(styles.paragraph_defaults(style, direct_num_pr))
     }
 
     fn plain_style_supported(&self, properties: &Attrs) -> bool {
@@ -112,6 +102,13 @@ fn attrs(values: &BTreeMap<String, Any>) -> Result<Attrs, String> {
                 .map(|value| (key.clone(), wire_value(value)))
                 .map_err(|error| format!("key:{key} {error}"))
         })
+        .collect()
+}
+
+fn normalize(attrs: Attrs) -> Attrs {
+    attrs
+        .into_iter()
+        .map(|(key, value)| (key, wire_value(value)))
         .collect()
 }
 
@@ -924,7 +921,15 @@ fn inherited_runs(
 }
 
 fn run_inheritance(context: &PatchContext<'_>, properties: &Attrs, attrs: &Attrs) -> Attrs {
-    let mut inherited = context.inheritance(properties, attrs).1;
+    let Some(metadata) = context.metadata else {
+        return Attrs::new();
+    };
+    let style = properties.get("pStyle").and_then(Value::as_str);
+    let run_style = attrs
+        .get("runStyle")
+        .and_then(|value| value.get("styleId"))
+        .and_then(Value::as_str);
+    let mut inherited = normalize(metadata.patch_inheritance(context.story, style, run_style).1);
     for key in ["textColor", "underline"] {
         if let Some(value) = inherited.get_mut(key).and_then(Value::as_object_mut) {
             value.remove("inheritedHyperlink");
@@ -1548,8 +1553,18 @@ fn plan_paragraph(
             .and_then(|value| value.get("numPr"))
             .filter(|value| !value.is_null())
     }
-    let (seeded_properties, _) = context.inheritance(&before.properties, &Attrs::new());
-    let (para_inherit, _) = context.inheritance(&after.properties, &Attrs::new());
+    let retained_num_pr = original_numpr(&before).filter(|num_pr| {
+        before.properties.get("pStyle") != after.properties.get("pStyle")
+            && after.properties.get("numPr") == Some(*num_pr)
+            && num_pr.get("numId").and_then(Value::as_f64) == Some(0.0)
+            && before
+                .carriers
+                .get("_originalFormatting")
+                .and_then(|value| value.get("numPrFromStyle"))
+                .is_none_or(Value::is_null)
+    });
+    let seeded_properties = context.paragraph_inheritance(&before.properties, retained_num_pr);
+    let para_inherit = context.paragraph_inheritance(&after.properties, retained_num_pr);
     let seeded_mark = mark_inheritance(&context, &before);
     let mark_inherit = mark_inheritance(&context, &after);
     fn slot_value(slot: &SlotV1) -> Option<&Value> {

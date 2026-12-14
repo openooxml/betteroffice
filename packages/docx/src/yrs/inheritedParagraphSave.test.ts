@@ -374,6 +374,50 @@ for (const { attribute, bidi, directBidi, side } of [
   }
 }
 
+for (const [styleId, numberingOff, indentLeft] of [
+  ['Indented', true, 0],
+  ['Derived', true, 0],
+  ['Indented', false, 720],
+] as const) {
+  const condition = numberingOff ? 'with' : 'without';
+  test(`restyling to ${styleId} ${condition} direct numId zero keeps the live indent on reopen`, async () => {
+    const bytes = fixture('', '', `
+      <w:style w:type="paragraph" w:styleId="Indented"><w:pPr><w:ind w:left="720"/></w:pPr></w:style>
+      <w:style w:type="paragraph" w:styleId="Derived"><w:basedOn w:val="Indented"/></w:style>`, {
+      firstProperties: numberingOff ? '<w:numPr><w:numId w:val="0"/></w:numPr>' : '',
+    });
+    const session = await createYrsSession({ clientId: 701 });
+    const reopened = await createYrsSession({ clientId: 702 });
+    const projected = await createYrsSession({ clientId: 703 });
+    try {
+      session.seedFromDocx(bytes);
+      const { paraId } = session.paragraphs('body')[0]!;
+      const result = session.applyEdits({
+        expectVersion: session.version(),
+        steps: [{ op: 'setParagraphStyle', target: { story: 'body', paraId }, styleId }],
+      });
+      if (!result.ok) throw new Error(`Edit refused ${JSON.stringify(result)}`);
+      const live = session.paragraphs('body')[0]!.properties;
+      expect(live).toMatchObject({ pStyle: styleId, indentLeft });
+      if (numberingOff) expect(live.numPr).toMatchObject({ numId: 0 });
+      else expect(live.numPr ?? null).toBeNull();
+      const saved = (await saveYrsDocx(session)).bytes;
+      expect(paragraphs(documentXml(saved))[0]).not.toContain('<w:ind');
+      reopened.seedFromDocx(saved);
+      documentToYrs(projected, await parseDocx(saved.buffer as ArrayBuffer, { preloadFonts: false }));
+      for (const current of [reopened, projected]) {
+        const { properties } = current.paragraphs('body')[0]!;
+        expect(properties).toMatchObject({ pStyle: styleId, indentLeft: live.indentLeft });
+        expect(properties.numPr ?? null).toEqual(live.numPr ?? null);
+      }
+    } finally {
+      projected.destroy();
+      reopened.destroy();
+      session.destroy();
+    }
+  });
+}
+
 test('model seeding cancels style indents for a direct numId of zero', async () => {
   const numZero = '<w:numPr><w:numId w:val="0"/></w:numPr>';
   const bytes = fixture(
