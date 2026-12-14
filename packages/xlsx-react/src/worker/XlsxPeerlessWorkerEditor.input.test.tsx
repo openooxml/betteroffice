@@ -132,7 +132,7 @@ it('keeps an undelivered workbook dirty and autosaves once when onSave returns',
   expect(onSave).toHaveBeenCalledWith(retryBytes);
 });
 
-it('delivers an in-flight autosave when autosave is turned off before the bytes arrive', async () => {
+it('delivers an in-flight autosave to the current onSave when autosave is turned off before the bytes arrive', async () => {
   const { view, session, bytes, ready } = await mount(false);
   const timer = spyOn(systemAutosaveTimers, 'setTimeout').mockReturnValue(undefined);
   let finish!: (bytes: Uint8Array) => void;
@@ -140,8 +140,9 @@ it('delivers an in-flight autosave when autosave is turned off before the bytes 
     .mockImplementationOnce(() => new Promise<Uint8Array>(resolve => { finish = resolve; }));
   restorers.push(() => timer.mockRestore(), () => save.mockRestore());
   const onSave = mock((_bytes: Uint8Array) => {});
+  const replaced = mock((_bytes: Uint8Array) => {});
   const editor = (autosave: boolean) => <XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready}
-    autosave={autosave || undefined} onSave={onSave} />;
+    autosave={autosave || undefined} onSave={autosave ? onSave : replaced} />;
   view.rerender(editor(true));
   await enter(view, 'edited');
   await waitFor(() => expect(timer).toHaveBeenCalledTimes(1));
@@ -150,8 +151,9 @@ it('delivers an in-flight autosave when autosave is turned off before the bytes 
   view.rerender(editor(false));
   const delivered = Uint8Array.of(1);
   await act(async () => { finish(delivered); });
-  expect(onSave).toHaveBeenCalledTimes(1);
-  expect(onSave).toHaveBeenCalledWith(delivered);
+  expect(onSave).not.toHaveBeenCalled();
+  expect(replaced).toHaveBeenCalledTimes(1);
+  expect(replaced).toHaveBeenCalledWith(delivered);
 });
 
 describe('peerless protected cell input', () => {
