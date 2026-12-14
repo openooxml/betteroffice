@@ -769,7 +769,16 @@ export class DocxAgentDocument {
 
   async exportMarkdown(options: Partial<DocxExportOptions> = {}): Promise<MarkdownExport<'docx'>> {
     if (this.closed) throw new DocumentToolError('CLOSED', 'This document is closed. Open it again.');
-    return this.session.exportMarkdown({ ...options, revisionView: options.revisionView ?? 'accepted' });
+    const exportOptions: DocxExportOptions = { ...options, revisionView: options.revisionView ?? 'accepted' };
+    if (!this.attached || !(this.proposalSnapshot ?? this.session.getProposals()).proposals.length) {
+      return this.session.exportMarkdown(exportOptions);
+    }
+    const draft = await this.fork();
+    const release = cleanupGuard(() => draft.destroy());
+    try {
+      this.projectProposals(draft);
+      return draft.exportMarkdown(exportOptions);
+    } catch (error) { throw release.failed(error); } finally { release.run(); }
   }
 
   /** Paragraphs the last export wrote as their source bytes, see `DocxSavedDocument.keptUnchanged`. */
