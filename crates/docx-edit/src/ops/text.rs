@@ -391,7 +391,7 @@ fn undeletable_control<T: ReadTxn>(chunk: &Chunk, txn: &T) -> bool {
     ) && locked_against_deletion(map, txn)
 }
 
-/// Stamps retained content, removes owned insertions, and protects the final pilcrow.
+/// Removes owned insertions and reports whether it stamped retained content.
 fn suggest_delete(
     txn: &mut TransactionMut<'_>,
     story: &TextRef,
@@ -400,7 +400,7 @@ fn suggest_delete(
     range: &StoryRange,
     chunks: &[Chunk],
     mut projection: Option<&mut IndexedReplacement>,
-) -> DeleteOutcome {
+) -> (DeleteOutcome, bool) {
     let (start, end) = (range.start, range.end);
     let final_pilcrow = chunks
         .iter()
@@ -410,6 +410,7 @@ fn suggest_delete(
         })
         .then(|| last_pilcrow(story, txn).map(|(index, _)| index))
         .flatten();
+    let mut stamped = false;
     let mut removed = 0;
     let mut changes = Vec::new();
     for chunk in chunks.iter().rev() {
@@ -437,6 +438,7 @@ fn suggest_delete(
                     Attrs::from([(Arc::from(DEL), revision.clone())]),
                 );
                 map.insert(txn, crate::PPR_DEL, revision.clone());
+                stamped = true;
             }
             ChunkKind::Text(_) | ChunkKind::Embed(_) => {
                 if chunk.attr_active(INS)
@@ -463,6 +465,7 @@ fn suggest_delete(
                         overlap,
                         Attrs::from([(Arc::from(DEL), revision.clone())]),
                     );
+                    stamped = true;
                     if let Some(projection) = projection.as_deref_mut() {
                         projection.mark_deleted(chunk, overlap_start, overlap_end, revision);
                     }
@@ -470,7 +473,7 @@ fn suggest_delete(
             }
         }
     }
-    DeleteOutcome { removed, changes }
+    (DeleteOutcome { removed, changes }, stamped)
 }
 
 /// Plain-mode delete with the R6 survival rule: when the range removes pilcrows, the surviving
@@ -890,7 +893,7 @@ impl EditingDoc {
             .filter(|bounds| range.start >= bounds.start && range.end <= bounds.pilcrow);
         let before_len = story.len(txn);
         observe(single);
-        let revision_id = ctx.is_suggesting().then(|| {
+        let mut revision_id = ctx.is_suggesting().then(|| {
             adjacent_revision_id(&chunks, range.start, DEL, &ctx.author)
                 .or_else(|| adjacent_revision_id(&chunks, range.end, DEL, &ctx.author))
                 .unwrap_or_else(|| self.next_id(txn))
@@ -909,7 +912,11 @@ impl EditingDoc {
         let carry = Carry::capture(&story, txn, range.start, range.end, indexed.as_ref());
         let (result_end, outcome) = if let Some(id) = revision_id.as_ref() {
             let revision = revision_value(id, &ctx.revision_author());
-            let outcome = suggest_delete(txn, &story, ctx, &revision, &range, &chunks, None);
+            let (outcome, stamped) =
+                suggest_delete(txn, &story, ctx, &revision, &range, &chunks, None);
+            if !stamped {
+                revision_id = None;
+            }
             (range.end - outcome.removed, outcome)
         } else {
             let outcome = plain_delete(txn, &story, range.start, range.end, &chunks, false);
@@ -1089,7 +1096,7 @@ impl EditingDoc {
             .and_then(|index| index.bounds_at(txn, range.start))
             .filter(|bounds| range.start >= bounds.start && range.end <= bounds.pilcrow);
         let before_len = story.len(txn);
-        let revision_id = ctx.is_suggesting().then(|| {
+        let mut revision_id = ctx.is_suggesting().then(|| {
             adjacent_revision_id(&chunks, range.start, INS, &ctx.author)
                 .or_else(|| adjacent_revision_id(&chunks, range.start, DEL, &ctx.author))
                 .or_else(|| adjacent_revision_id(&chunks, range.end, INS, &ctx.author))
@@ -1167,7 +1174,7 @@ impl EditingDoc {
         let mut changes = Vec::new();
         if len > 0 {
             if let Some(revision) = revision.as_ref() {
-                let outcome = suggest_delete(
+                let (outcome, stamped) = suggest_delete(
                     txn,
                     &story,
                     ctx,
@@ -1176,6 +1183,9 @@ impl EditingDoc {
                     &chunks,
                     projection.as_mut(),
                 );
+                if !stamped && total == 0 && outcome.removed == 0 {
+                    revision_id = None;
+                }
                 if after.is_some() {
                     at -= outcome.removed;
                 }
@@ -1299,7 +1309,7 @@ impl EditingDoc {
         if total > 0 {
             crate::identity::promote_at(self, txn, &range.story, &story, at);
         }
-        let revision_id = ctx.is_suggesting().then(|| {
+        let mut revision_id = ctx.is_suggesting().then(|| {
             adjacent_revision_id(&chunks, range.start, INS, &ctx.author)
                 .or_else(|| adjacent_revision_id(&chunks, range.start, DEL, &ctx.author))
                 .or_else(|| adjacent_revision_id(&chunks, range.end, INS, &ctx.author))
@@ -1324,7 +1334,11 @@ impl EditingDoc {
         let mut changes = Vec::new();
         if len > 0 {
             if let Some(revision) = revision.as_ref() {
-                let outcome = suggest_delete(txn, &story, ctx, revision, &range, &chunks, None);
+                let (outcome, stamped) =
+                    suggest_delete(txn, &story, ctx, revision, &range, &chunks, None);
+                if !stamped && total == 0 && outcome.removed == 0 {
+                    revision_id = None;
+                }
                 if after.is_some() {
                     at -= outcome.removed;
                 }

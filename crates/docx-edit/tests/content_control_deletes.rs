@@ -71,6 +71,14 @@ fn controls(doc: &EditingDoc) -> usize {
         .len()
 }
 
+fn listed_revision_ids(doc: &EditingDoc) -> Vec<String> {
+    doc.list_revisions()
+        .unwrap()
+        .into_iter()
+        .map(|revision| revision.change.revision_id)
+        .collect()
+}
+
 fn accepted(doc: &EditingDoc) -> Vec<String> {
     doc.read_paragraphs(&ReadParagraphsRequest {
         story: Some("body".to_owned()),
@@ -213,6 +221,57 @@ fn a_tracked_deletion_does_not_mark_a_locked_control_deleted() {
             .unwrap();
         assert_eq!(accepted(&doc)[0], left, "{lock}");
         assert_tracked_control_delete(&doc, control, lock.is_empty());
+    }
+}
+
+#[test]
+fn a_tracked_deletion_of_only_a_locked_control_reports_no_revision() {
+    let doc = seeded(&para("00000001", &sdt("sdtLocked", &run("x"))));
+    let ctx = EditCtx::local("Ada", "2026-12-03T00:00:00Z").suggesting();
+    let receipt = doc
+        .delete_range(&ctx, StoryRange::new("body", 0, 1))
+        .unwrap();
+    assert_eq!(segment_order(&doc), ["sdt:sdtLocked", "00000001"]);
+    assert_eq!(receipt.revision_ids, listed_revision_ids(&doc));
+    assert!(receipt.revision_ids.is_empty());
+}
+
+#[test]
+fn a_tracked_deletion_of_a_locked_control_and_text_reports_the_text_revision() {
+    let doc = open("sdtLocked");
+    let ctx = EditCtx::local("Ada", "2026-12-03T00:00:00Z").suggesting();
+    let receipt = doc
+        .delete_range(&ctx, StoryRange::new("body", 7, WORDS))
+        .unwrap();
+    assert_eq!(accepted(&doc)[0], "Before \u{FFFC}");
+    assert_eq!(receipt.revision_ids.len(), 1);
+    assert_eq!(receipt.revision_ids, listed_revision_ids(&doc));
+}
+
+#[test]
+fn a_tracked_replacement_of_only_a_locked_control_reports_only_the_insertion() {
+    let ctx = EditCtx::local("Ada", "2026-12-03T00:00:00Z").suggesting();
+    for rich in [false, true] {
+        for text in ["New", ""] {
+            let doc = open("sdtLocked");
+            let range = StoryRange::new("body", 7, 8);
+            let receipt = if rich {
+                doc.replace_range_rich(
+                    &ctx,
+                    range,
+                    &[RichRun {
+                        text: text.to_owned(),
+                        ..RichRun::default()
+                    }],
+                )
+            } else {
+                doc.replace_range(&ctx, range, text)
+            }
+            .unwrap();
+            assert_eq!(accepted(&doc)[0], format!("Before \u{FFFC}{text} after."));
+            assert_eq!(receipt.revision_ids, listed_revision_ids(&doc));
+            assert_eq!(receipt.revision_ids.len(), usize::from(!text.is_empty()));
+        }
     }
 }
 
