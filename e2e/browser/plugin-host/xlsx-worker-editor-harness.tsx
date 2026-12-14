@@ -433,7 +433,7 @@ function renderPeerlessEditor(bytes: Uint8Array, index: number) {
           : undefined
       }
       onError={(error) => errors.push(error.message)}
-      autosave={dropOnSave ? { idleMs: 30_000 } : undefined}
+      autosave={dropOnSave ? { idleMs: 30_000 } : parameters.get('autosave') === '1' ? true : undefined}
       onSaveState={dropOnSave ? state => saveStates.push(state) : undefined}
       onSave={!saveEnabled ? undefined : (nextBytes) => {
         savedBytes = nextBytes;

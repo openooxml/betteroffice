@@ -178,6 +178,35 @@ test('hybrid control still creates a main-thread engine', async ({ page }) => {
   expect(await page.evaluate(() => window.__xlsxWorkerEditor.errors)).toEqual([]);
 });
 
+test('autosave leaves the next cell draft cancellable', async ({ page }) => {
+  await page.clock.install();
+  await open(page, 'asyncApi=1&autosave=1');
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+  const saves = () => page.evaluate(() => window.__xlsxWorkerEditor.saves.length);
+  const scroll = page.getByTestId('xlsx-scroll');
+  const input = page.getByTestId('xlsx-cell-editor');
+  await scroll.press('a');
+  await input.press('Enter');
+  await expect.poll(() => cells(page)).toEqual([['a']]);
+  await expect(page.getByTestId('xlsx-name-box')).toHaveValue('A2');
+  await scroll.press('x');
+  await expect(input).toHaveValue('x');
+  await page.clock.fastForward(2_001);
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue('x');
+  expect(await saves()).toBe(0);
+  await input.press('Escape');
+  await expect(input).toHaveCount(0);
+  expect(await cells(page, 'A2')).toEqual([['']]);
+  await page.clock.fastForward(2_001);
+  await expect.poll(saves).toBe(1);
+  await scroll.press('b');
+  await input.press('Enter');
+  await expect.poll(() => cells(page, 'A2')).toEqual([['b']]);
+  await page.clock.fastForward(2_001);
+  await expect.poll(saves).toBe(2);
+});
+
 test('peer-less typing commits the cell and formula bar before navigation', async ({ page }) => {
   await open(page);
   await edit(page, 'worker edit', 'Tab');

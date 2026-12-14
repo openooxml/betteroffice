@@ -2424,34 +2424,57 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       </div>
     </PeerlessWorkerInputs>
     </PeerlessChromeContext.Provider>
-    {props.autosave !== undefined && !props.collaboration && run && <AutosaveBridge props={props} latest={propsRef} run={run} bridge={bridge} />}
+    {props.autosave !== undefined && !props.collaboration && run && <AutosaveBridge props={props} latest={propsRef} run={run}
+      bridge={{ ...bridge, draftController }} />}
   </EditorChromeContext.Provider></XlsxCommandContext.Provider>;
 }
 
 function AutosaveBridge({ props, latest, run, bridge }: {
   props: PeerlessSessionWorkbookProps; latest: { readonly current: PeerlessSessionWorkbookProps };
-  run: PeerlessWorkbookSession; bridge: XlsxAsyncExportBridge;
+  run: PeerlessWorkbookSession; bridge: XlsxAsyncExportBridge & { draftController: WorkerDraftController };
 }) {
+  const postponed = useRef(false);
   useAutosave({
     autosave: props.autosave,
     blocked: props.readOnly || !props.onSave,
     onSaveState: props.onSaveState,
     save: async () => {
       const input = bridge.exportCoordinator();
-      if (run.readOnly || run.failure || !input) return null;
+      if (!run.current || run.readOnly || run.failure || !input) return null;
+      if (bridge.draftController.ownsFocus) {
+        postponed.current = true;
+        return null;
+      }
+      postponed.current = false;
       const bytes = await input.save();
       const onSave = latest.current.onSave;
-      if (!run.current || run.failure || !onSave) return null;
+      if (!run.current || run.failure) return null;
+      if (!onSave) {
+        postponed.current = true;
+        return null;
+      }
       onSave(bytes);
       return bytes.byteLength;
     },
     subscribe: (changed) => {
       let version = run.session.confirmedBasis.version;
-      return run.session.onAck(() => {
+      const resume = () => {
+        if (!postponed.current || !run.current || bridge.draftController.ownsFocus) return;
+        postponed.current = false;
+        changed(version);
+      };
+      const stopDraft = bridge.draftController.subscribe(resume);
+      const stopAck = run.session.onAck(() => {
         const next = run.session.confirmedBasis.version;
-        if (next !== version && run.current) changed(next);
+        if (next === version) resume();
+        else if (run.current) changed(next);
         version = next;
       });
+      return () => {
+        postponed.current = false;
+        stopAck();
+        stopDraft();
+      };
     },
     version: () => run.session.confirmedBasis.version,
     opened: run.openedVersion,
