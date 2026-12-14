@@ -929,7 +929,11 @@ fn run_inheritance(context: &PatchContext<'_>, properties: &Attrs, attrs: &Attrs
         .get("runStyle")
         .and_then(|value| value.get("styleId"))
         .and_then(Value::as_str);
-    let mut inherited = normalize(metadata.patch_inheritance(context.story, style, run_style).1);
+    let mut inherited = normalize(
+        metadata
+            .patch_inheritance(context.story, style, run_style)
+            .1,
+    );
     for key in ["textColor", "underline"] {
         if let Some(value) = inherited.get_mut(key).and_then(Value::as_object_mut) {
             value.remove("inheritedHyperlink");
