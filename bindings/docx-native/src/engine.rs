@@ -2601,6 +2601,15 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    /// @internal
+    #[napi(catch_unwind, js_name = "has_live_comment_anchor")]
+    pub fn has_live_comment_anchor(&self, env: Env, comment_id: String) -> Result<bool> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .has_live_comment_anchor(&comment_id)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "has_pending_update")]
     pub fn has_pending_update(&self, env: Env) -> Result<bool> {
         let _call = EngineCall::new(env);
