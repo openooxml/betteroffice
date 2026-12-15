@@ -161,6 +161,10 @@
     min-width: 36rem;
   }
 
+  .post table:not(:has(th:nth-child(3))) :is(th, td):first-child code {
+    white-space: normal;
+  }
+
   .shiki > div:has(> button) {
     position: static;
     display: flex;
