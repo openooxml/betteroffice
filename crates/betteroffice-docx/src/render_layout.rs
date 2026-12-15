@@ -23,6 +23,34 @@ impl Document {
         BackstopFonts,
         Vec<FontSubstitution>,
     )> {
+        self.with_model_layout(policy, |engine, chains| {
+            Ok(engine.retained_pages_display_list(chains, build).ok())
+        })
+    }
+
+    /// Body text, tables, pictures and cached chart values on up to 64 pages.
+    /// The offset is zero-based. Open saved bytes again after an edit.
+    pub fn page_guide_json(&self, start: usize, limit: usize) -> Result<String> {
+        if !self.renders_from_model() {
+            return Err(Error::Render(
+                "page inspection requires an unmodified document opened with default limits".into(),
+            ));
+        }
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            let (guide, _, _) = self.with_model_layout(FontPolicy::Strict, |engine, chains| {
+                engine
+                    .retained_page_guide_json(chains, start, limit)
+                    .map_err(render_error)
+            })?;
+            Ok(guide)
+        })
+    }
+
+    fn with_model_layout<T>(
+        &self,
+        policy: FontPolicy,
+        consume: impl FnOnce(&docx_edit::EngineSession, &BTreeMap<String, Vec<u32>>) -> Result<T>,
+    ) -> Result<(T, BackstopFonts, Vec<FontSubstitution>)> {
         let package = layout_package(self.model())?;
         let engine = docx_edit::EngineSession::new(1);
         docx_edit::seed_from_parsed_docx(
@@ -37,7 +65,7 @@ impl Document {
             engine
                 .layout_document_with_regions_retained(request)
                 .map_err(render_error)?;
-            Ok(engine.retained_pages_display_list(chains, build).ok())
+            consume(&engine, chains)
         })
     }
 

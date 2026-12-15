@@ -138,6 +138,28 @@ print(len(pages), pages.primitives)
 page boxes (`layout.json`, `layout.to_dict()`) beside the display list that
 paints them.
 
+## Read by page
+
+`page_guide_json(start, limit)` uses the fonts and page breaks of `render_png`
+without rasterizing. Open the document with default limits. After editing,
+save and reopen it before reading the guide.
+
+```python
+import json
+
+guide = json.loads(document.page_guide_json(0, 10))
+print(guide["pageCount"], guide["unreadable"])
+for page in guide["pages"]:
+    print(page["pageIndex"], page["paragraphs"], page["values"])
+```
+
+The zero-based window holds up to 64 pages. Each reports body paragraphs
+(with heading `level` or `inTable` where applicable), table and chart blocks,
+and nondecorative pictures. `values` gives the cached categories and series
+of up to eight charts per page. `valuesTruncated` flags further chart data.
+`unreadable` counts display inputs the renderer could not read. Headers,
+footers, notes and text boxes are outside the body text.
+
 ## Rasterize
 
 Text renders with the bundled fonts, which the package installs as the
@@ -210,6 +232,7 @@ is the gap this fills.
 | `render_docx_markdown(content)` | render exported content as Markdown |
 | `document.author` / `origin` / `timestamp` | how an edit is attributed and stamped |
 | `document.layout(input)` | paginate a measured envelope |
+| `document.page_guide_json(start, limit)` | inspect a range of laid-out pages |
 | `document.register_font` / `register_image` | raster resources |
 | `document.render_png(target, *, scale=1.0)` | lay out and rasterize a zero-based page |
 | `document.render_display_list_png(display_list, page=0)` | rasterize an existing layout |

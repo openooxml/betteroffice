@@ -163,6 +163,29 @@ def test_render_png_needs_the_family_registered(minimal_bytes: bytes) -> None:
         document.render_png({"page": 0})
 
 
+def test_page_guide_follows_rendered_sections_and_requires_a_fresh_open(minimal_bytes: bytes) -> None:
+    document = Document.open(minimal_bytes)
+    first = json.loads(document.page_guide_json(0, 1))
+    assert first["pageCount"] == 2
+    assert first["unreadable"] == 0
+    (heading,) = first["pages"]
+    assert heading["paragraphs"] == [{"text": "Hello DOCX", "level": 0}]
+
+    (second,) = json.loads(document.page_guide_json(1, 64))["pages"]
+    assert second["pageIndex"] == 1
+    assert second["tables"] == 1
+    assert {"inTable": True, "text": "Cell text"} in second["paragraphs"]
+    assert document.render_png({"page": second["pageIndex"]}).bytes.startswith(PNG_MAGIC)
+    assert json.loads(document.page_guide_json(2, 1))["pages"] == []
+    assert json.loads(document.page_guide_json(0, 0))["pages"] == []
+
+    document.replace_text("11111111", "Updated")
+    with pytest.raises(RenderError, match="unmodified"):
+        document.page_guide_json(0, 1)
+    reopened = Document.open(document.save())
+    assert json.loads(reopened.page_guide_json(0, 1))["pages"][0]["paragraphs"][0]["text"] == "Updated"
+
+
 def test_a_rendered_page_can_be_written(
     minimal_bytes: bytes,
     layout_input: "dict[str, Any]",

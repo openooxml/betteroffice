@@ -337,6 +337,10 @@ class Document:
         """
         self._inner.register_image(rel_id, _as_bytes(data), scope=scope, part=part)
 
+    def page_guide_json(self, start: int, limit: int) -> str:
+        """Read a guide to at most 64 pages from a zero-based offset."""
+        return self._inner.page_guide_json(start, limit)
+
     def render_png(self, target: PngTarget, *, scale: float = 1.0) -> Png:
         return self._inner.render_png(target, scale=scale)
 
