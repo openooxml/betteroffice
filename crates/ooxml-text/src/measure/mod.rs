@@ -431,7 +431,7 @@ pub fn measure_paragraph_typed(
         let font = regular_chain_head(store, request, family)?;
         return line_filler::empty_paragraph_extent(
             store,
-            (font, size_pt),
+            (font, size_pt, empty_line_skips_floor(family)),
             spacing,
             &request.compat,
             snap_pitch_px,
@@ -457,7 +457,7 @@ pub fn measure_paragraph_typed(
         let font = regular_chain_head(store, request, family)?;
         return line_filler::empty_paragraph_extent(
             store,
-            (font, size_pt),
+            (font, size_pt, false),
             spacing,
             &request.compat,
             snap_pitch_px,
@@ -659,6 +659,12 @@ fn is_whitespace_only(run: &RunIn) -> bool {
         None => true,
         Some(t) => t.chars().all(|c| c == '\u{00a0}' || c.is_whitespace()),
     }
+}
+
+/// Families whose empty paragraphs Word sets at the height of a text line
+/// even where that is below the empty-paragraph floor.
+fn empty_line_skips_floor(family: &str) -> bool {
+    family.trim().eq_ignore_ascii_case("vijaya")
 }
 
 /// Head of the regular (`|0|0`) chain for `family` — the metrics source for

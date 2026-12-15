@@ -4882,6 +4882,66 @@ fn leading_default_tab_uses_document_interval_only_with_authoritative_shaping() 
 }
 
 #[test]
+fn an_empty_vijaya_paragraph_is_as_tall_as_its_text_line() {
+    let mut store = FontStore::new();
+    let base = store
+        .register(include_bytes!("fonts/LiberationSans-Regular.ttf").to_vec())
+        .unwrap();
+    let mut height = |family: &str, size_pt: f64, runs: Value, spacing: Value, grid: Value| {
+        let font = match ooxml_text::word_fonts::requested_line_metrics(family) {
+            Some(requested) => store.register_substitute(base, requested).unwrap(),
+            None => base,
+        };
+        let input = serde_json::from_value(json!({
+            "block": {"kind": "paragraph", "runs": runs, "attrs": {
+                "defaultFontFamily": family, "defaultFontSize": size_pt,
+                "spacing": spacing, "docGridPitchPx": grid
+            }},
+            "maxWidth": 1000.0,
+            "fontChains": {format!("{}|0|0", family.to_lowercase()): [font.to_u32()]},
+            "defaults": {"fontSize": size_pt, "fontFamily": family}
+        }))
+        .unwrap();
+        f64::from(measure_paragraph(&store, &input).unwrap().lines[0].line_height)
+    };
+    let single = json!({"line": 1.0, "lineUnit": "multiplier", "lineRule": "auto"});
+    for size_pt in [11.0, 16.0, 18.0, 24.0] {
+        let px = size_pt * 96.0 / 72.0;
+        let floor = 1.15 * px;
+        for spacing in [Value::Null, single.clone()] {
+            let text = json!([{"kind": "text", "text": "A"}]);
+            let line = height("Vijaya", size_pt, text, spacing.clone(), Value::Null);
+            let empty = height("Vijaya", size_pt, json!([]), spacing, Value::Null);
+            assert!(
+                (line - 2062.0 / 2048.0 * px).abs() < 1e-3,
+                "{size_pt}: {line}"
+            );
+            assert!(
+                (empty - line).abs() < 1e-3,
+                "{size_pt}: {empty} against {line}"
+            );
+        }
+        let blank = json!([{"kind": "text", "text": " "}]);
+        let wide = json!({"line": 1.1, "lineUnit": "multiplier", "lineRule": "auto"});
+        let least = json!({"line": px * 1.05, "lineUnit": "px", "lineRule": "atLeast"});
+        for (family, runs, spacing, grid) in [
+            ("Vijaya", blank, single.clone(), Value::Null),
+            ("Vijaya", json!([]), wide, Value::Null),
+            ("Vijaya", json!([]), least, Value::Null),
+            ("Vijaya", json!([]), single.clone(), json!(px * 1.05)),
+            ("Arial Narrow", json!([]), single.clone(), Value::Null),
+            ("Garamond", json!([]), single.clone(), Value::Null),
+        ] {
+            let got = height(family, size_pt, runs, spacing.clone(), grid.clone());
+            assert!(
+                (got - floor).abs() < 1e-3,
+                "{family} {size_pt} {spacing} {grid}: {got}"
+            );
+        }
+    }
+}
+
+#[test]
 fn substitute_units_do_not_round_the_requested_line_box() {
     let mut store = FontStore::new();
     let bases = [
