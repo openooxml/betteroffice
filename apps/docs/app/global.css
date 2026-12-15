@@ -366,8 +366,8 @@ html:has(#nd-sidebar-mobile[open]) {
 }
 
 @media (forced-colors: active) {
-  .docs-links a[aria-current],
-  .docs-toc-list a[data-active="true"],
+  .docs-links a[aria-current]:not(:focus-visible),
+  .docs-toc-list a[data-active="true"]:not(:focus-visible),
   #fd-search-dialog-content [aria-selected="true"],
   #fd-search-dialog-content input:focus {
     outline: 2px solid Highlight;

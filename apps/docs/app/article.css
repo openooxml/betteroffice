@@ -157,7 +157,7 @@
 }
 
 @media (width < 768px) {
-  .post table {
+  .post table:has(th:nth-child(3)) {
     min-width: 36rem;
   }
 
@@ -232,6 +232,12 @@ code.shiki span {
 
 .shiki button[data-checked]::after {
   content: "Copied";
+}
+
+@media (width >= 768px) and (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  .shiki:not(:hover, :focus-within) button:not([data-checked]) {
+    opacity: 0;
+  }
 }
 
 .post [data-card="true"] {
