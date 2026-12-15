@@ -382,6 +382,7 @@ function renderPeerlessEditor(bytes: Uint8Array, index: number) {
   return (
     <XlsxEditor
       file={bytes}
+      autosave={parameters.get('autosave') === '1' ? true : undefined}
       readOnly={readOnly}
       toolbar={retainToolbar ? <EditorToolbar mode="commands"><EditorToolbar.Toolbar /><EditorToolbar.FormulaBar /></EditorToolbar> : undefined}
       loadingIndicator={fixedIndicator ? (
