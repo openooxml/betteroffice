@@ -477,14 +477,17 @@ describe('worker context paste', () => {
     const h = mountMenu();
     const callbackError = new Error(callback);
     const handlerError = new Error('onError');
-    const thrown: unknown[] = [];
-    const originalQueueMicrotask = globalThis.queueMicrotask;
-    const queue = spyOn(globalThis, 'queueMicrotask').mockImplementation(task => {
-      originalQueueMicrotask(() => {
-        try { task(); } catch (error) { thrown.push(error); }
+    const rejections: unknown[] = [];
+    const originalThen = Promise.prototype.then;
+    const thenSpy = spyOn(Promise.prototype, 'then').mockImplementation(function (this: Promise<unknown>, ...args: Parameters<typeof originalThen>) {
+      const result = originalThen.call(this, ...args);
+      void originalThen.call(result, undefined, reason => {
+        if (reason !== handlerError) throw reason;
+        rejections.push(reason);
       });
-    });
-    restore.push(() => queue.mockRestore());
+      return result;
+    } as typeof originalThen);
+    restore.push(() => thenSpy.mockRestore());
     h[callback].mockImplementationOnce(() => { throw callbackError; });
     h.onError.mockImplementationOnce(() => { throw handlerError; });
     await readMenuPaste(h, label);
@@ -496,7 +499,7 @@ describe('worker context paste', () => {
     expect(h.onPasteRefused).toHaveBeenCalledTimes(1);
     expect(h.onError).toHaveBeenCalledTimes(2);
     expect(h.onError.mock.calls[1]![0].message).toBe('Paste was refused');
-    expect(thrown).toEqual([handlerError]);
+    expect(rejections).toEqual([handlerError]);
   });
 
   async function admitMenuPaste(h: ReturnType<typeof mountMenu>, label: string) {
