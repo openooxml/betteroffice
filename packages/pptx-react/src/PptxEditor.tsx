@@ -230,11 +230,11 @@ export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
   onShortcutIssue?: (issue: ShortcutIssue) => void;
 }
 
-/** @deprecated Removed in 0.7.0. Use PptxAsyncEditorProps. */
+/** @deprecated Available through 0.x, planned for removal in 1.0.0. Use PptxAsyncEditorProps. */
 export type PptxWorkerViewerProps = Omit<
   PptxInThreadEditorProps, 'onReady' | 'readOnly' | 'experimentalWorkerOpen' | 'collaboration' | 'plugins' | 'onChange'
 > & {
-  /** @deprecated Removed in 0.7.0. Omit for the async editor. */
+  /** @deprecated Available through 0.x, planned for removal in 1.0.0. Omit for the async editor. */
   [LEGACY_SYNC_API]: true;
   collaboration?: undefined;
   plugins?: readonly [];
@@ -302,7 +302,7 @@ export interface PptxAsyncPresentationProps {
 export type PptxAsyncEditorProps = Omit<PptxInThreadEditorProps,
   'file' | 'onReady' | 'collaboration' | 'experimentalWorkerOpen'> & PptxAsyncPresentationProps & {
   file?: Uint8Array | ArrayBuffer;
-  /** @deprecated Removed in 0.7.0. Omit for the async editor. */
+  /** @deprecated Available through 0.x, planned for removal in 1.0.0. Omit for the async editor. */
   [LEGACY_SYNC_API]?: false;
   /** @deprecated False selects the in-thread engine. */
   experimentalWorkerOpen?: boolean;
@@ -317,9 +317,9 @@ type FontSessionOptions = FontPolicyOption & {
 };
 export type PptxAsyncEditorInternalProps = ResolvedFontProps<Omit<PptxAsyncEditorProps, 'file'>> & FontSessionOptions & { file?: Uint8Array };
 
-/** @deprecated Removed in 0.7.0. Use PptxAsyncEditorProps. */
+/** @deprecated Available through 0.x, planned for removal in 1.0.0. Use PptxAsyncEditorProps. */
 export type PptxLegacyEditorProps = PptxInThreadEditorProps & {
-  /** @deprecated Removed in 0.7.0. Omit for the async editor. */
+  /** @deprecated Available through 0.x, planned for removal in 1.0.0. Omit for the async editor. */
   [LEGACY_SYNC_API]: true;
 };
 

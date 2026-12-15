@@ -1,3 +1,4 @@
+import { commentLiveness } from '../../../../shared/office-session/docxReview';
 import type { PngUnavailablePicture } from '../../../../shared/office-session/pngExportError';
 import { DocxSectionError, type SectionInfo } from './sections';
 import { formattingFailure } from './formattingError';
@@ -1588,6 +1589,7 @@ export function wrapSession(
       return context;
     },
     listRevisions: () => JSON.parse(session.list_revisions()) as YrsRevisionInfo[],
+    ...commentLiveness(session),
     resolveComment: (commentId) =>
       JSON.parse(session.resolve_comment(commentId)) as YrsResolvedCommentAnchor[],
     listComments: () => JSON.parse(session.list_comments()) as YrsCommentInfo[],

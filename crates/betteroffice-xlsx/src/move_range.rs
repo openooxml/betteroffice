@@ -412,3 +412,23 @@ fn moved_ref(cell: CellRef, source: CellRange, target: CellRange) -> CellRef {
 fn unsupported(feature: &str) -> Error {
     Error::InvalidOperation(format!("range move cannot safely preserve {feature}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_a_range_preserves_groups_and_unions() {
+        let sheet = SheetId(0);
+        let source = CellRange::parse_a1("A1:B2").unwrap();
+        let target = CellRange::parse_a1("C3:D4").unwrap();
+        for (formula, expected) in [
+            ("((A1-B1))", "((C3-D3))"),
+            ("(A1:B2)", "(C3:D4)"),
+            ("((A1,B1))", "((C3,D3))"),
+        ] {
+            let moved = rewrite_formula(formula, sheet, "Data", sheet, source, target).unwrap();
+            assert_eq!(moved.as_deref(), Some(expected));
+        }
+    }
+}

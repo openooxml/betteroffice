@@ -769,7 +769,19 @@ export class DocxAgentDocument {
 
   async exportMarkdown(options: Partial<DocxExportOptions> = {}): Promise<MarkdownExport<'docx'>> {
     if (this.closed) throw new DocumentToolError('CLOSED', 'This document is closed. Open it again.');
-    return this.session.exportMarkdown({ ...options, revisionView: options.revisionView ?? 'accepted' });
+    const exportOptions: DocxExportOptions = { ...options, revisionView: options.revisionView ?? 'accepted' };
+    const snapshot = this.attached ? this.session.getProposals() : undefined;
+    if (snapshot) this.synchronizeProposals(snapshot);
+    const pending = snapshot && this.previewDecisions(this.proposalSnapshot ?? snapshot, true);
+    if (!pending?.size) return this.session.exportMarkdown(exportOptions);
+    const draft = await this.fork();
+    const release = cleanupGuard(() => draft.destroy());
+    try {
+      const current = this.session.getProposals();
+      this.synchronizeProposals(current);
+      this.projectProposals(draft, undefined, this.previewDecisions(this.proposalSnapshot ?? current, true));
+      return draft.exportMarkdown(exportOptions);
+    } catch (error) { throw release.failed(error); } finally { release.run(); }
   }
 
   /** Paragraphs the last export wrote as their source bytes, see `DocxSavedDocument.keptUnchanged`. */
@@ -1426,10 +1438,11 @@ export class DocxAgentDocument {
     return state === 'rejected' ? [] : splices.map(change => ({ ...change, newText: keepRevisions ? change.oldText + change.newText : change.newText }));
   }
 
-  private previewDecisions(snapshot: DocxProposalSnapshot) {
+  private previewDecisions(snapshot: DocxProposalSnapshot, ownPendingOnly = false) {
     const owned = new Set([...this.proposals.values()].flatMap(held => held.engine.map(record => record.id)));
     const decisions = new Map<string, 'accepted' | 'rejected'>();
     for (const record of snapshot.proposals) {
+      if (ownPendingOnly && record.state !== 'proposed') continue;
       const state = record.state === 'proposed' ? owned.has(record.id) ? 'rejected' : undefined : record.state;
       if (state) for (const id of record.revisionIds) decisions.set(id, state);
     }
@@ -1479,9 +1492,7 @@ export class DocxAgentDocument {
     return accepted;
   }
 
-  private projectProposals(draft: YrsSession, selected?: HeldProposal) {
-    const snapshot = this.proposalSnapshot ?? this.session.getProposals();
-    const decisions = this.previewDecisions(snapshot);
+  private projectProposals(draft: YrsSession, selected?: HeldProposal, decisions = this.previewDecisions(this.proposalSnapshot ?? this.session.getProposals())) {
     if (selected) for (const record of selected.engine.filter(record => record.state === 'proposed')) for (const id of record.revisionIds) decisions.set(id, 'accepted');
     for (const [revisionId, state] of decisions) {
       if (state === 'accepted') draft.acceptChange({ revisionId });

@@ -123,11 +123,11 @@ more line in the page's import map, pointing at your copy of the fonts package:
 ```
 
 The spreadsheet editor's worker route aliases `defaultFonts`, `remoteFonts` and `loadFontFace` are
-deprecated for removal in 0.7.0. Use `fontSource="backstop"` in place of `defaultFonts={false}` and
+deprecated and planned for removal in 1.0.0. Use `fontSource="backstop"` in place of `defaultFonts={false}` and
 use `fonts` to provide faces that were loaded through `loadFontFace`.
 Bundled sources still honor `remoteFonts` as a remote supplement.
 The document editor's `measurementFontProvider`, `preloadFontScripts` and `configureDefaultFonts`, and string
-`weight` values in `fonts`, are deprecated for removal in 0.7.0. Used on its own, its `fonts` prop still
+`weight` values in `fonts`, are deprecated and planned for removal in 1.0.0. Used on its own, its `fonts` prop still
 applies to the open document. `fontLoading="preload"` loads app faces and every available face of the
 selected packs before the first frame.
 Combined with the new font props or with configureFonts, the deprecated font props are also read when a document opens.

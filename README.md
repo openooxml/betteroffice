@@ -58,6 +58,7 @@
 More packages:
 
 - **Agent tools:** [`@betteroffice/agents`](https://www.npmjs.com/package/@betteroffice/agents), the TypeScript SDK and `betteroffice-mcp` server.
+- **Command line:** [`@betteroffice/cli`](https://www.npmjs.com/package/@betteroffice/cli), the `betteroffice` tool to read, search, edit, verify and render Office files ([guide](https://docs.betteroffice.dev/docs/cli)).
 - **WOPI app (alpha):** use BetterOffice in Nextcloud, OpenCloud and Seafile ([setup](https://docs.betteroffice.dev/docs/wopi)).
 - **Fonts:** [`@betteroffice/fonts`](https://www.npmjs.com/package/@betteroffice/fonts), [`@betteroffice/fonts-cjk`](https://www.npmjs.com/package/@betteroffice/fonts-cjk), [`@betteroffice/fonts-intl`](https://www.npmjs.com/package/@betteroffice/fonts-intl), [`@betteroffice/fonts-latin`](https://www.npmjs.com/package/@betteroffice/fonts-latin).
 - **i18n:** [`@betteroffice/docx-i18n`](https://www.npmjs.com/package/@betteroffice/docx-i18n), [`@betteroffice/xlsx-i18n`](https://www.npmjs.com/package/@betteroffice/xlsx-i18n), [`@betteroffice/pptx-i18n`](https://www.npmjs.com/package/@betteroffice/pptx-i18n).
@@ -71,11 +72,11 @@ What to install for which language, with a first example each:
 
 ## Fonts
 
-BetterOffice ships open fonts with the same advance widths as the Microsoft core fonts, so line breaks and pagination match Office.
+BetterOffice measures text with Office's own advance widths: open metric-compatible faces for the Microsoft core fonts, plus width tables for Cambria and other Office families such as Aptos and Segoe UI, so line breaks and pagination match Office.
 
-- **Loads only what a document needs.** Browser editors fetch fonts as a document needs them. A small preflight WebAssembly module (`fontPreflight`) estimates which fonts a document opens with while the main engine is still initializing, so they can start loading early.
-- **Small packs.** Compressed with zstd, each bold or italic stored against its family's Regular; the Latin pack adds a WOFF2-style glyph transform.
-- **Yours to control.** Browser editors load packs from jsDelivr by default, outside open fonts from Bunny Fonts. Call `configureFontCdn({ baseUrl: false, remote: 'off' })` from `@betteroffice/fonts` before the first editor mounts to turn off both, so fonts come only from installed packs and the fonts you supply. `remote` also takes `'google'` or `{ cssUrl }`.
+- **Loads only what a document needs.** Browser editors fetch faces as a document needs them. To start earlier, call `fontPreflight(bytes)` from `@betteroffice/docx` before mounting and pass the `family` of each face it returns to `loadFonts`.
+- **Small packs.** Compressed with zstd, each bold or italic stored against its family's Regular; the Latin pack adds a WOFF2-style glyph transform. Beside it, `@betteroffice/fonts-intl` covers further scripts such as Thai, Devanagari and Ethiopic, and `@betteroffice/fonts-cjk` covers Chinese, Japanese and Korean.
+- **Yours to control.** Browser editors load packs from jsDelivr by default; the sheets editor also loads outside open fonts from Bunny Fonts. Call `configureFontCdn({ baseUrl: false, remote: 'off' })` from `@betteroffice/fonts` before the first editor mounts to turn off both, so fonts come only from installed packs and the fonts you supply. For the sheets editor, `remote` also takes `'google'` or `{ cssUrl }`. Fonts you supply may be WOFF2 in the document and slides editors, the native PNG renderers and the Python DOCX and PPTX bindings.
 - **Headless (`-native`, Python, Rust).** All fonts are included by default, nothing is fetched.
 
 **Resolution order:** fonts embedded in the document, fonts supplied by your app, BetterOffice's packs, then a fallback face. More in [Fonts](https://docs.betteroffice.dev/docs/fonts).
