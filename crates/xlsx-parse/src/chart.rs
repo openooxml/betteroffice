@@ -288,7 +288,7 @@ impl ChartRefreshPlan {
         let mut declined = std::collections::HashSet::new();
         let mut edits = Vec::new();
         for site in &self.sites {
-            let Some(cache) = &site.cache else {
+            let Some(cache) = site.cache.as_ref().or(site.display_cache.as_deref()) else {
                 continue;
             };
             let refreshed = cache
@@ -297,6 +297,12 @@ impl ChartRefreshPlan {
                 .zip(regenerated_cache(cache, &site.formula, workbook, owner, &mut rebuild).ok());
             match refreshed {
                 Some((span, markup)) => {
+                    let markup = if site.display_cache.is_some() {
+                        let tag = format!("{}{}", cache.prefix, cache.local);
+                        format!("<{tag}>{markup}</{tag}>")
+                    } else {
+                        markup
+                    };
                     edits.push((site.series, (span, markup)));
                 }
                 None => {
@@ -943,6 +949,8 @@ fn attribute_number(element: &Element, name: &str) -> Result<i64, ParseError> {
 struct CacheSite {
     /// `numCache`, `strCache` or `multiLvlStrCache`.
     local: String,
+    /// Whether to discard non-numeric points. Formula-only categories may hold text.
+    numeric: bool,
     /// the authored prefix, so regenerated markup keeps the part's binding.
     prefix: String,
     span: Option<Range<usize>>,
@@ -966,6 +974,9 @@ struct RefSite {
     formula: String,
     span: Option<Range<usize>>,
     cache: Option<CacheSite>,
+    /// A formula without saved points can still be drawn from local cells.
+    /// Keep the insertion site separate so no writer sees an authored cache.
+    display_cache: Option<Box<CacheSite>>,
     /// the `c:ser` this reference sits in, by document order. a series is the
     /// unit a renderer pairs values and categories within, so it is the unit a
     /// projection has to accept or decline whole.
@@ -1036,6 +1047,7 @@ fn walk_refs(
             formula: element.text_content().trim().to_owned(),
             span: element.splice_target(),
             cache: None,
+            display_cache: None,
             series: series.current,
         });
         return Ok(());
@@ -1045,23 +1057,57 @@ fn walk_refs(
         series.current = Some(series.next);
         series.next += 1;
     }
-    let before = out.len();
     for child in element.child_elements() {
+        let before = out.len();
         walk_refs(child, kind, series, depth + 1, out)?;
+        if out.len() == before + 1
+            && child
+                .child(FORMULA_LOCAL)
+                .is_some_and(|formula| formula.is(NS_CHART, FORMULA_LOCAL))
+        {
+            let site = &mut out[before];
+            site.cache = cache_site(child);
+            if site.cache.is_none() && site.series.is_some() {
+                site.display_cache =
+                    display_cache(child, element.is(NS_CHART, "cat")).map(Box::new);
+            }
+        }
     }
     series.current = enclosing;
-    if out.len() == before + 1
-        && element
-            .child(FORMULA_LOCAL)
-            .is_some_and(|child| child.is(NS_CHART, FORMULA_LOCAL))
-        && let Some(cache) = cache_site(element)
-    {
-        out[before].cache = Some(cache);
-    }
     Ok(())
 }
 
 const FORMULA_LOCAL: &str = "f";
+
+/// Insert points only into a plain series reference containing just a formula.
+/// Some producers use numRef for category labels even when the cells hold text.
+fn display_cache(reference: &Element, category: bool) -> Option<CacheSite> {
+    if reference.child_elements().count() != 1 {
+        return None;
+    }
+    let local = if reference.is(NS_CHART, "numRef") {
+        "numCache"
+    } else if reference.is(NS_CHART, "strRef") {
+        "strCache"
+    } else {
+        return None;
+    };
+    let end = reference.splice_target()?.end;
+    Some(CacheSite {
+        local: local.to_owned(),
+        numeric: local == "numCache" && !category,
+        prefix: reference
+            .name
+            .rsplit_once(':')
+            .map(|(prefix, _)| format!("{prefix}:"))
+            .unwrap_or_default(),
+        span: Some(end..end),
+        format_code: None,
+        unmodelled_content: false,
+        point_formats: false,
+        authored_points: 0,
+    })
+}
 
 fn cache_site(reference: &Element) -> Option<CacheSite> {
     let cache = reference.child_elements().find(|child| {
@@ -1073,6 +1119,7 @@ fn cache_site(reference: &Element) -> Option<CacheSite> {
     })?;
     Some(CacheSite {
         local: cache.local_name().to_owned(),
+        numeric: cache.local_name() == "numCache",
         prefix: cache
             .name
             .rsplit_once(':')
@@ -1353,7 +1400,7 @@ fn regenerated_cache_inputs(
             "chart cache content cannot be regenerated".into(),
         ));
     }
-    let numeric = cache.local == "numCache";
+    let numeric = cache.numeric;
     // A populated cache over cells the grid reads as empty — including a
     // reference that names none at all, such as `#REF!` — is the file speaking
     // for data the workbook does not hold; emptying the chart would be a worse
