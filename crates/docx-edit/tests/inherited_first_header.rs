@@ -24,7 +24,11 @@ fn band_xml(root: &str, label: &str) -> String {
     )
 }
 
-fn check_layouts(bytes: &[u8], section_count: usize, check: impl Fn(&str, &[Value], &[Value])) {
+fn check_layouts(
+    bytes: &[u8],
+    section_count: usize,
+    mut check: impl FnMut(&str, &[Value], &[Value]),
+) {
     let engine = EngineSession::new(76503);
     seed_from_docx(engine.doc(), bytes).unwrap();
     let sections: Vec<_> = engine
@@ -139,6 +143,7 @@ fn check_missing_parts(variant: &str, refs: [&[(&str, &str)]; 2], expected: [(&s
     } else {
         ""
     };
+    let mut bands = [Vec::new(), Vec::new()];
     for include_missing in [false, true] {
         let [first, last] = refs.map(|references| {
             let mut refs = String::new();
@@ -171,8 +176,17 @@ fn check_missing_parts(variant: &str, refs: [&[(&str, &str)]; 2], expected: [(&s
                 ),
             );
         }
-        check_layouts(&package.bytes(), 2, |source, _, pages| {
+        check_layouts(&package.bytes(), 2, |source, layout, pages| {
             assert_eq!(pages.len(), expected.len(), "{source}");
+            for (page, painted) in layout.iter().zip(pages) {
+                assert!(page["margins"]["top"].is_number(), "{source}");
+                bands[usize::from(include_missing)].push(json!([
+                    page["margins"],
+                    page["bodyMargins"],
+                    painted["header"],
+                    painted["footer"]
+                ]));
+            }
             for (page, (header, footer)) in pages.iter().zip(expected) {
                 for (kind, label) in [("header", header), ("footer", footer)] {
                     let text: String = page[kind]["primitives"]
@@ -186,6 +200,8 @@ fn check_missing_parts(variant: &str, refs: [&[(&str, &str)]; 2], expected: [(&s
             }
         });
     }
+    let [without, with] = bands;
+    assert_eq!(with, without, "margins and bands");
 }
 
 #[test]

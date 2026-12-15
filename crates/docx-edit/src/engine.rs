@@ -9009,10 +9009,6 @@ impl EngineSession {
     ) -> Result<String, String> {
         let mut request: RegionLayoutInput =
             serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
-        if request.body_story.is_some() {
-            self.skip_missing_header_footer_refs(&mut request.regions);
-        }
-        let (input, regions, notes, measurement, render_env, body_story) = request.split();
         let source = self
             .doc
             .source_metadata()
@@ -9026,16 +9022,16 @@ impl EngineSession {
                 let pagination = self.pagination.borrow();
                 pagination.doc_epoch == self.doc_epoch()
                     && pagination.revision_preview
-                        != RenderEnv::parse_revision_preview(&render_env["revisionPreview"])
+                        != RenderEnv::parse_revision_preview(&request.render_env["revisionPreview"])
             }
             && self.region_relayout_trigger(input_json)?.uses_region_path()
         {
             self.ensure_region_retention();
         }
         let cache_key = if use_preview_superset
-            && !RenderEnv::parse_revision_preview(&render_env["revisionPreview"]).is_empty()
+            && !RenderEnv::parse_revision_preview(&request.render_env["revisionPreview"]).is_empty()
         {
-            let request =
+            let raw_request =
                 serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
             let separators = self
                 .doc
@@ -9043,7 +9039,7 @@ impl EngineSession {
                 .map_or(0, |state| hash_bytes(&state));
             let fingerprint = hash_bytes(
                 &serde_json::to_vec(&(
-                    font_requirements_fingerprint(request)?,
+                    font_requirements_fingerprint(raw_request)?,
                     separators,
                     crate::bridge::source_font_theme(&self.doc).map(|theme| theme.font_scheme),
                 ))
@@ -9069,6 +9065,10 @@ impl EngineSession {
         } else {
             None
         };
+        if request.body_story.is_some() {
+            self.skip_missing_header_footer_refs(&mut request.regions);
+        }
+        let (input, regions, notes, measurement, render_env, body_story) = request.split();
         let default_family =
             docx_layout::measure_blocks::default_font_family(&measurement.defaults);
         let mut collector = docx_layout::measure_blocks::FontRequirementCollector::default();
