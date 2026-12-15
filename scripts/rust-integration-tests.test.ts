@@ -111,6 +111,14 @@ describe('feature-gated integration tests', () => {
     'cargo test -p second-extra --test scale --all-features',
     'cargo check -p second --test scale --all-features',
     `# ${command}`,
+    `${command} --no-run`,
+    `${command} one_name`,
+    `${command} -- --list`,
+    `${command} -- --ignored`,
+    `${command} || true`,
+    `${command}; true`,
+    `echo ${command}`,
+    'cargo test -p second --features metrics,trace --test --no-run --test scale',
   ])('rejects incomplete coverage in %s', (line) => {
     expect(() => checkOptionalFeatures(skipped, workflow(line))).toThrow('-p second --test scale --features metrics,trace');
   });

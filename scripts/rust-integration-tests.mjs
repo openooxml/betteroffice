@@ -55,6 +55,21 @@ export function skippedTests(metadata, today) {
   return skipped;
 }
 
+function testCommand(command) {
+  const [cargo, subcommand, ...words] = command.trim().split(/\s+/);
+  if (cargo !== 'cargo' || subcommand !== 'test') return null;
+  const values = { '-p': [], '--test': [], '--features': [] };
+  let all = false;
+  for (let index = 0; index < words.length; index++) {
+    const word = words[index];
+    if (word === '--all-features') all = true;
+    else if (Object.hasOwn(values, word) && /^\w[\w/,-]*$/.test(words[index + 1] ?? '')) values[word].push(words[++index]);
+    else if (word !== '--locked') return null;
+  }
+  const features = values['--features'].flatMap((value) => value.split(','));
+  return { packages: values['-p'], tests: values['--test'], features, all };
+}
+
 function featureCommands(workflow) {
   const commands = [];
   let optional = false;
@@ -67,16 +82,8 @@ function featureCommands(workflow) {
     if (runIndent !== null && line.search(/\S/) <= runIndent) runIndent = null;
     if (run && /^[|>]/.test(run[2])) runIndent = run[1].length;
     const command = run ? run[2].replace(/^(['"])(.*)\1$/, '$2') : runIndent !== null ? line.trim() : '';
-    if (!/^cargo\s+test\s/.test(command)) continue;
-    const args = command.split(/\s+--(?:\s|$)|\s+#|[;&|]/, 1)[0].replace(/--(features|test)=/g, '--$1 ');
-    const words = args.match(/"[^"]*"|'[^']*'|\S+/g).map((word) => word.replace(/^['"]|['"]$/g, ''));
-    const values = (flag) => words.filter((_, index) => words[index - 1] === flag);
-    commands.push({
-      packages: values('-p'),
-      tests: values('--test'),
-      features: values('--features').flatMap((value) => value.split(/[,\s]+/)),
-      all: words.includes('--all-features'),
-    });
+    const parsed = testCommand(command);
+    if (parsed) commands.push(parsed);
   }
   return commands;
 }
@@ -112,7 +119,7 @@ function discover(args) {
   const { stdout, status, signal } = cargo(['test', ...args, '--no-run', '--message-format=json']);
   const messages = stdout.split('\n').filter((line) => line.startsWith('{')).map(JSON.parse);
   for (const { reason, message } of messages) {
-    if (reason === 'compiler-message' && message.level === 'error') {
+    if (reason === 'compiler-message' && message.level.startsWith('error')) {
       console.error(message.rendered ?? message.message);
     }
   }
