@@ -997,30 +997,30 @@ impl SourceMetadata {
         }
     }
 
+    pub(crate) fn story_styles(&self, story: &str) -> Cow<'_, StyleResolver> {
+        let table_context = self.structure.patch_table_styles.get(story).or_else(|| {
+            self.peer_patch_table_styles
+                .get()
+                .and_then(|styles| styles.get(story))
+        });
+        let Some((paragraph, run)) = table_context else {
+            return Cow::Borrowed(&self.styles);
+        };
+        let mut styles = self.styles.clone();
+        styles.set_table_paragraph_formatting(paragraph.clone());
+        styles.set_table_run_formatting(run.clone());
+        Cow::Owned(styles)
+    }
+
     pub(crate) fn patch_inheritance(
         &self,
         story: &str,
         paragraph_style: Option<&str>,
         run_style: Option<&str>,
     ) -> (JsonObject, JsonObject) {
-        let table_context = self.structure.patch_table_styles.get(story).or_else(|| {
-            self.peer_patch_table_styles
-                .get()
-                .and_then(|styles| styles.get(story))
-        });
-        let mut table_styles;
-        let styles = if let Some((paragraph, run)) = table_context {
-            table_styles = self.styles.clone();
-            table_styles.set_table_paragraph_formatting(paragraph.clone());
-            table_styles.set_table_run_formatting(run.clone());
-            &table_styles
-        } else {
-            &self.styles
-        };
-        let formatting = paragraph_style.map_or_else(|| json!({}), |id| json!({ "styleId": id }));
-        let paragraph = json!({ "type": "paragraph", "formatting": formatting, "content": [] });
-        let properties = para_attrs_to_ppr(paragraph_attrs(&paragraph, styles, &[], &[], None));
-        let mut run = inherited_run_attrs(styles, paragraph_style, run_style);
+        let styles = self.story_styles(story);
+        let properties = styles.paragraph_defaults(paragraph_style, None);
+        let mut run = inherited_run_attrs(&styles, paragraph_style, run_style);
         let direct = run_style.map(|id| json!({ "styleId": id }));
         let effective = styles.effective_run_formatting(paragraph_style, direct.as_ref());
         for key in ["boldCs", "italicCs"] {
@@ -1043,26 +1043,16 @@ impl SourceMetadata {
         paragraph_style: Option<&str>,
         formatting: Option<&Any>,
     ) -> Result<Vec<(String, Any)>, String> {
-        let table_context = self.structure.patch_table_styles.get(story).or_else(|| {
-            self.peer_patch_table_styles
-                .get()
-                .and_then(|styles| styles.get(story))
-        });
-        let mut table_styles;
-        let styles = if let Some((paragraph, run)) = table_context {
-            table_styles = self.styles.clone();
-            table_styles.set_table_paragraph_formatting(paragraph.clone());
-            table_styles.set_table_run_formatting(run.clone());
-            &table_styles
-        } else {
-            &self.styles
-        };
         let formatting = formatting
             .map(serde_json::to_value)
             .transpose()
             .map_err(|error| error.to_string())?
             .unwrap_or_else(|| json!({}));
-        payload(seed_run_attrs(styles, paragraph_style, formatting))
+        payload(seed_run_attrs(
+            &self.story_styles(story),
+            paragraph_style,
+            formatting,
+        ))
     }
 
     pub(crate) fn rebuild_peer_metadata(&mut self) -> Result<(), String> {
@@ -1080,11 +1070,8 @@ impl SourceMetadata {
         &self,
         style_id: Option<&str>,
     ) -> Result<StyledParagraph, String> {
-        let formatting = style_id.map_or_else(|| json!({}), |id| json!({ "styleId": id }));
-        let paragraph = json!({ "type": "paragraph", "formatting": formatting, "content": [] });
-        let attrs = paragraph_attrs(&paragraph, &self.styles, &[], &[], None);
         Ok(StyledParagraph {
-            properties: payload(para_attrs_to_ppr(attrs))?,
+            properties: payload(self.styles.paragraph_defaults(style_id, None))?,
             run: payload(inherited_run_attrs(&self.styles, style_id, None))?,
         })
     }
@@ -2559,6 +2546,19 @@ impl StyleResolver {
             self.memo = StyleMemo::default();
         }
         previous
+    }
+
+    pub(crate) fn paragraph_defaults(
+        &self,
+        style_id: Option<&str>,
+        direct_num_pr: Option<&Value>,
+    ) -> JsonObject {
+        let mut formatting = style_id.map_or_else(|| json!({}), |id| json!({ "styleId": id }));
+        if let Some(num_pr) = direct_num_pr {
+            formatting["numPr"] = num_pr.clone();
+        }
+        let paragraph = json!({ "type": "paragraph", "formatting": formatting, "content": [] });
+        para_attrs_to_ppr(paragraph_attrs(&paragraph, self, &[], &[], None))
     }
 
     fn resolve_paragraph_style(&self, style_id: Option<&str>) -> Arc<ResolvedParagraphStyle> {

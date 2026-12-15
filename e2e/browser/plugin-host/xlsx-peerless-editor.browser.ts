@@ -178,6 +178,35 @@ test('hybrid control still creates a main-thread engine', async ({ page }) => {
   expect(await page.evaluate(() => window.__xlsxWorkerEditor.errors)).toEqual([]);
 });
 
+test('autosave leaves the next cell draft cancellable', async ({ page }) => {
+  await page.clock.install();
+  await open(page, 'asyncApi=1&autosave=1');
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+  const saves = () => page.evaluate(() => window.__xlsxWorkerEditor.saves.length);
+  const scroll = page.getByTestId('xlsx-scroll');
+  const input = page.getByTestId('xlsx-cell-editor');
+  await scroll.press('a');
+  await input.press('Enter');
+  await expect.poll(() => cells(page)).toEqual([['a']]);
+  await expect(page.getByTestId('xlsx-name-box')).toHaveValue('A2');
+  await scroll.press('x');
+  await expect(input).toHaveValue('x');
+  await page.clock.fastForward(2_001);
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue('x');
+  expect(await saves()).toBe(0);
+  await input.press('Escape');
+  await expect(input).toHaveCount(0);
+  expect(await cells(page, 'A2')).toEqual([['']]);
+  await page.clock.fastForward(2_001);
+  await expect.poll(saves).toBe(1);
+  await scroll.press('b');
+  await input.press('Enter');
+  await expect.poll(() => cells(page, 'A2')).toEqual([['b']]);
+  await page.clock.fastForward(2_001);
+  await expect.poll(saves).toBe(2);
+});
+
 test('peer-less typing commits the cell and formula bar before navigation', async ({ page }) => {
   await open(page);
   await edit(page, 'worker edit', 'Tab');
@@ -387,6 +416,27 @@ test('peer-less recovery replays edits in a new worker after termination', async
   await edit(page, 'after recovery');
   await expect.poll(() => cells(page)).toEqual([['after recovery']]);
   expect(await page.evaluate(() => window.__xlsxWorkerEditor.errors)).toHaveLength(1);
+});
+
+test('autosave retries an undelivered workbook when the host restores onSave', async ({ page }) => {
+  await page.clock.install();
+  await open(page, 'asyncApi=1&dropOnSave=1');
+  const states = () => page.evaluate(() => window.__xlsxWorkerEditor.saveStates);
+  await edit(page, 'autosaved');
+  await expect.poll(states).toEqual(['idle', 'dirty']);
+  await page.clock.fastForward(30_000);
+  await expect.poll(states).toEqual(['idle', 'dirty', 'saving', 'dirty']);
+  expect(await page.evaluate(() => window.__xlsxWorkerEditor.saves.length)).toBe(0);
+
+  await page.evaluate(() => window.__xlsxWorkerEditor.restoreOnSave());
+  await page.clock.fastForward(1);
+  await expect.poll(states).toEqual(['idle', 'dirty', 'saving', 'dirty', 'saving', 'saved']);
+  const saves = await page.evaluate(() => window.__xlsxWorkerEditor.saves);
+  expect(saves).toHaveLength(1);
+  const { default: JSZip } = await import('jszip');
+  const zip = await JSZip.loadAsync(new Uint8Array(saves[0]!));
+  expect(await zip.file('xl/worksheets/sheet1.xml')!.async('string')).toContain('autosaved');
+  expect(await page.evaluate(() => window.__xlsxWorkerEditor.errors)).toEqual([]);
 });
 
 test('onReady host methods commit drafts and save edited workbook bytes', async ({ page }) => {

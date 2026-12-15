@@ -282,6 +282,14 @@ impl EditSessionCore {
         serde_json::to_string(&items).map_err(EngineError::message)
     }
 
+    #[doc(hidden)]
+    pub fn has_live_comment_anchor(&self, comment_id: &str) -> EngineResult<bool> {
+        self.engine
+            .doc()
+            .has_live_comment_anchor(comment_id)
+            .map_err(EngineError::message)
+    }
+
     /// Where the kept empty inline elements of the source sit now:
     /// `[{"story","offset","ordinal","xml"}, …]` in story-global UTF-16 units, by story, offset
     /// and source order.

@@ -45,6 +45,37 @@ describe('PptxEditor autosave', () => {
     expect(transitions(states)).toEqual(['idle', 'dirty', 'saving', 'saved']);
   }, 30_000);
 
+  test('saves once when the slide hydrates after all postponements', async () => {
+    const saved = mock((_bytes: Uint8Array) => {});
+    const states: AutosaveState[] = [];
+    const autosave = { idleMs: 20, retryMs: 20, maxMs: 500 };
+    const { api, stage } = await open({ autosave, onSave: saved, onSaveState: (state) => states.push(state) });
+    const resize = (width: number) => {
+      Object.defineProperty(stage, 'clientWidth', { configurable: true, value: width });
+      window.dispatchEvent(new Event('resize'));
+    };
+    const width = stage.clientWidth;
+    act(() => resize(0));
+    expect(api.hydrated).toBe(false);
+
+    await insertSlide(api);
+    await waitFor(() => {
+      expect(states.filter((state) => state === 'saving')).toHaveLength(4);
+      expect(states[states.length - 1]).toBe('dirty');
+    }, { timeout: 10_000 });
+    expect(saved).not.toHaveBeenCalled();
+
+    await act(async () => { resize(width); await api.whenHydrated(); });
+    expect(api.hydrated).toBe(true);
+    await waitFor(() => {
+      expect(saved).toHaveBeenCalledTimes(1);
+      expect(states[states.length - 1]).toBe('saved');
+    }, { timeout: 10_000 });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(saved).toHaveBeenCalledTimes(1);
+    expect(states[states.length - 1]).toBe('saved');
+  }, 30_000);
+
   test('arms again after a save, so a later edit is written too', async () => {
     const saved = mock((_bytes: Uint8Array) => {});
     const initial = await open({
