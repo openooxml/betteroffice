@@ -27,7 +27,7 @@ export function SiteHeader({ docs, blogLive, Link = "a" }: SiteProps) {
           <a href={DEMO} className={navLink}>
             demos
           </a>
-          <a href={DOCS} aria-current={docs ? "page" : undefined} className={docs ? currentNavLink : navLink}>
+          <a href={DOCS} aria-current={docs ? "true" : undefined} className={docs ? currentNavLink : navLink}>
             docs
           </a>
           <a href={BENCHMARKS_SITE} className={navLink}>

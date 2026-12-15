@@ -4,7 +4,7 @@ import { btnGhost, btnPrimary } from '../../../shared/site/classes';
 
 export default function NotFound() {
   return (
-    <main className="wrap flex flex-1 flex-col justify-center gap-6 py-24">
+    <main id="nd-page" tabIndex={-1} className="wrap flex flex-1 flex-col justify-center gap-6 py-24">
       <h1 className="text-[clamp(2.25rem,5.6vw,4.75rem)] font-[560] leading-[0.94] tracking-[-0.045em]">
         404
       </h1>

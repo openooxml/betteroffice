@@ -8,7 +8,7 @@ import {
   ViewOptionsPopover,
 } from 'fumadocs-ui/layouts/docs/page';
 import { notFound } from 'next/navigation';
-import { Pagination } from '@/components/navigation';
+import { PageContent, Pagination } from '@/components/navigation';
 import { getMDXComponents } from '@/components/mdx';
 import type { Metadata } from 'next';
 import { createRelativeLink } from 'fumadocs-ui/mdx';
@@ -30,13 +30,14 @@ export default async function Page(props: PageProps<'/docs/[[...slug]]'>) {
     <DocsPage
       toc={page.data.toc}
       full={page.data.full}
-      breadcrumb={{ className: 'docs-breadcrumb' }}
+      breadcrumb={{ enabled: false }}
       tableOfContent={{ list: tocList }}
       tableOfContentPopover={{
+        container: { role: 'navigation', 'aria-label': 'On this page' },
         trigger: { 'aria-label': 'On this page' },
         list: tocList,
       }}
-      slots={{ footer: Pagination }}
+      slots={{ container: PageContent, footer: Pagination }}
     >
       <DocsTitle>{page.data.title}</DocsTitle>
       <DocsDescription className="docs-lead">{page.data.description}</DocsDescription>

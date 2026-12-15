@@ -19,13 +19,13 @@ export function MobileHeader() {
   const { pages, index } = usePages();
   const { open } = useSidebar();
   return (
-    <header id="nd-subnav">
+    <div id="nd-subnav">
       <SidebarTrigger aria-label="Open menu" aria-expanded={open} aria-haspopup="dialog">
         Menu
       </SidebarTrigger>
       <span className="truncate">{pages[index]?.name ?? 'Documentation'}</span>
       <SearchTrigger />
-    </header>
+    </div>
   );
 }
 
@@ -63,6 +63,7 @@ export function Sidebar() {
       return;
     }
     drawer.showModal();
+    drawer.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
     return () => drawer.close();
   }, [open, mode, searching, setOpen]);
 
@@ -77,14 +78,14 @@ export function Sidebar() {
           if (event.target === event.currentTarget) setOpen(false);
         }}
       >
-        <div className="min-h-full p-5">
+        <div className="flex h-full flex-col p-5">
           <div className="mb-4 flex items-center justify-between">
             <h2 className="eyebrow">Documentation</h2>
-            <SidebarTrigger aria-label="Close menu" className="size-11 border font-mono text-xs">
+            <SidebarTrigger aria-label="Close menu" className="h-[44px] border px-4 font-mono text-xs">
               Close
             </SidebarTrigger>
           </div>
-          {open && <PageList />}
+          <div className="-m-1 overflow-y-auto p-1">{open && <PageList />}</div>
         </div>
       </dialog>
     );
@@ -97,6 +98,10 @@ export function Sidebar() {
       <PageList />
     </aside>
   );
+}
+
+export function PageContent(props: React.ComponentProps<'article'>) {
+  return <main {...props} id="nd-page" tabIndex={-1} className="flex flex-col [grid-area:main]" />;
 }
 
 export function Pagination() {

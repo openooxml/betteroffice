@@ -1,20 +1,11 @@
-#nd-page {
+#nd-docs-layout #nd-page {
   padding: clamp(2.5rem, 5vw, 3.5rem) var(--gutter);
-  max-width: none;
+  scroll-margin-top: calc(var(--fd-docs-row-3) - var(--fd-banner-height));
   gap: 1.25rem;
   overflow-wrap: anywhere;
 }
 
-.docs-breadcrumb {
-  font: 400 0.75rem/1rem var(--font-mono);
-}
-
-.docs-breadcrumb a:hover {
-  color: var(--bo-fg);
-  opacity: 1;
-}
-
-#nd-page > h1 {
+#nd-docs-layout #nd-page > h1 {
   font-size: clamp(2.25rem, 4vw, 3.25rem);
   line-height: 1;
   font-weight: 560;
@@ -100,8 +91,25 @@
   color: var(--bo-acc);
 }
 
+.post :not(pre) > code {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
 .post table {
   overflow-wrap: normal;
+}
+
+.post :is(th, td) {
+  vertical-align: top;
+}
+
+.post :is(th, td):first-child {
+  padding-left: 0;
+}
+
+.post :is(th, td):first-child code {
+  white-space: nowrap;
 }
 
 .post th code {
@@ -148,19 +156,30 @@
   padding-inline: 1.25rem;
 }
 
-@media (width < 48rem) {
+@media (width < 768px) {
+  .post table {
+    min-width: 36rem;
+  }
+
   .shiki > div:has(> button) {
     position: static;
     display: flex;
     justify-content: flex-end;
     align-items: center;
-    height: 2.75rem;
+    height: 2.25rem;
     padding-inline: 0.75rem;
     border-bottom: 1px solid var(--bo-line-soft);
   }
+
+  .shiki > div > button {
+    min-height: 24px;
+    padding-block: 0.25rem;
+    border: 0;
+    background: transparent;
+  }
 }
 
-@media (width >= 48rem) {
+@media (width >= 768px) {
   .shiki:not(:has(figcaption)) .line:first-child {
     padding-right: 5.75rem;
   }
@@ -181,19 +200,6 @@ code.shiki span {
 .shiki .highlighted {
   border-left: 2px solid var(--bo-fg);
   background: var(--bo-bg);
-}
-
-.shiki[data-line-numbers] .line {
-  counter-increment: line;
-}
-
-.shiki[data-line-numbers] .line::before {
-  display: inline-block;
-  content: counter(line);
-  min-width: 2em;
-  margin-right: 1em;
-  color: var(--bo-dim);
-  text-align: right;
 }
 
 .shiki button {
@@ -226,12 +232,6 @@ code.shiki span {
 
 .shiki button[data-checked]::after {
   content: "Copied";
-}
-
-@media (width >= 48rem) and (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
-  .shiki:not(:hover, :focus-within) button:not([data-checked]) {
-    opacity: 0;
-  }
 }
 
 .post [data-card="true"] {
@@ -267,24 +267,6 @@ code.shiki span {
   flex-shrink: 0;
   fill: none;
   color: var(--callout-color);
-}
-
-.post div:has(> [role="tablist"]),
-.post [role="tabpanel"] {
-  background: var(--bo-surface);
-}
-
-.post [role="tablist"] {
-  border-bottom: 1px solid var(--bo-line);
-}
-
-.post [role="tab"] {
-  font: 400 0.75rem/1.6 var(--font-mono);
-  color: var(--bo-ink);
-}
-
-.post [role="tab"]:is(:hover, [aria-selected="true"]) {
-  color: var(--bo-fg);
 }
 
 .docs-pagination {
