@@ -173,11 +173,11 @@ export function useHeaderFooterEditing({
     const refKey = band.kind === 'header' ? 'headerReferences' : 'footerReferences';
     const mapKey = band.kind === 'header' ? 'headers' : 'footers';
     const refs = finalSectionProperties?.[refKey];
-    const parts = pkg[mapKey];
+    const live = (rId: string) => pkg.headers?.has(rId) || pkg.footers?.has(rId);
     const sections = pkg.document.sections ?? [];
     const resolve = (type: 'first' | 'default') => {
       const find = (properties?: SectionProperties) =>
-        properties?.[refKey]?.find((r) => r.type === type && parts?.has(r.rId))?.rId;
+        properties?.[refKey]?.find((r) => r.type === type && live(r.rId))?.rId;
       const own = find(finalSectionProperties);
       if (own || !refs?.some((r) => r.type === type)) return own;
       for (let i = sections.length - 2; i >= 0; i--) {
@@ -189,7 +189,7 @@ export function useHeaderFooterEditing({
       (band.isFirstPage ? resolve('first') : undefined) ??
       resolve('default') ??
       resolve('first') ??
-      refs?.find((r) => parts?.has(r.rId))?.rId;
+      refs?.find((r) => live(r.rId))?.rId;
 
     if (removedId) {
       const newMap = new Map(pkg[mapKey] ?? []);
@@ -202,7 +202,7 @@ export function useHeaderFooterEditing({
           : properties;
       };
       const body = updateFinalSectionProperties(pkg.document, strip);
-      if (!refs?.some((r) => r.rId === removedId)) {
+      if (refs?.some((r) => !live(r.rId))) {
         body.sections = body.sections?.map((section) => ({
           ...section,
           properties: strip(section.properties),

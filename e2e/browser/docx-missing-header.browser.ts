@@ -7,23 +7,25 @@ const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const REL = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const WORD = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
 
-async function fixture(inherit: boolean) {
+async function fixture(inherit: boolean, own = false) {
+  const part = inherit || own;
   const zip = new JSZip();
   zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
     '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
     `<Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${WORD}.document.main+xml"/>` +
-    (inherit ? `<Override PartName="/word/header1.xml" ContentType="${WORD}.header+xml"/>` : '') + '</Types>');
+    (part ? `<Override PartName="/word/header1.xml" ContentType="${WORD}.header+xml"/>` : '') + '</Types>');
   zip.file('_rels/.rels', `<Relationships xmlns="${REL}"><Relationship Id="doc" Type="${R}/officeDocument" Target="word/document.xml"/></Relationships>`);
   zip.file('word/_rels/document.xml.rels', `<Relationships xmlns="${REL}">` +
-    (inherit ? `<Relationship Id="prior" Type="${R}/header" Target="header1.xml"/>` : '') + '</Relationships>');
+    (part ? `<Relationship Id="prior" Type="${R}/header" Target="header1.xml"/>` : '') + '</Relationships>');
   const ns = `xmlns:w="${W}" xmlns:r="${R}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"`;
-  if (inherit) zip.file('word/header1.xml', `<w:hdr ${ns}><w:p w14:paraId="00000003"><w:r><w:t>Original</w:t></w:r></w:p></w:hdr>`);
-  const section = (id: string) => `<w:sectPr><w:headerReference w:type="default" r:id="${id}"/>` +
+  if (part) zip.file('word/header1.xml', `<w:hdr ${ns}><w:p w14:paraId="00000003"><w:r><w:t>Original</w:t></w:r></w:p></w:hdr>`);
+  const section = (...ids: string[]) => '<w:sectPr>' +
+    ids.map(id => `<w:headerReference w:type="default" r:id="${id}"/>`).join('') +
     '<w:type w:val="nextPage"/><w:pgSz w:w="12240" w:h="15840"/>' +
     '<w:pgMar w:top="1440" w:bottom="1440" w:left="1440" w:right="1440" w:header="720" w:footer="720"/></w:sectPr>';
   zip.file('word/document.xml', `<w:document ${ns}><w:body>` +
     (inherit ? `<w:p w14:paraId="00000001"><w:pPr>${section('prior')}</w:pPr><w:r><w:t>First</w:t></w:r></w:p>` : '') +
-    `<w:p w14:paraId="00000002"><w:r><w:t>Last</w:t></w:r></w:p>${section('missing')}</w:body></w:document>`);
+    `<w:p w14:paraId="00000002"><w:r><w:t>Last</w:t></w:r></w:p>${own ? section('missing', 'prior') : section('missing')}</w:body></w:document>`);
   return zip.generateAsync({ type: 'nodebuffer' });
 }
 
@@ -96,7 +98,7 @@ for (const [worker, inherit] of [[true, true], [false, true], [true, false]] as 
 test('docx non-worker removes the visible header in one click and reopens without it', async ({ page }, info) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
-  const surface = await open(page, false, await fixture(true), 1);
+  const surface = await open(page, false, await fixture(false, true), 0);
   const header = surface.locator('.layout-page-header');
   await expect(header).toHaveText('Original');
   await header.dblclick({ force: true });
@@ -110,7 +112,7 @@ test('docx non-worker removes the visible header in one click and reopens withou
   await page.getByRole('button', { name: 'Save', exact: true }).first().click();
   const file = info.outputPath('removed.docx');
   await (await downloading).saveAs(file);
-  await open(page, false, await readFile(file), 1);
+  await open(page, false, await readFile(file), 0);
   await expect(page.getByText('Original')).toHaveCount(0);
   expect(errors).toEqual([]);
 });

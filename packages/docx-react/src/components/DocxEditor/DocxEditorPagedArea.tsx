@@ -311,13 +311,13 @@ export function DocxEditorPagedArea({
   const activeHfRid = bandEdit
     ? (() => {
         const key = bandEdit.kind === 'header' ? 'headerReferences' : 'footerReferences';
-        const parts =
-          bandEdit.kind === 'header' ? document?.package.headers : document?.package.footers;
+        const pkg = document?.package;
+        const live = (rId: string) => pkg?.headers?.has(rId) || pkg?.footers?.has(rId);
         const sections = document?.package.document.sections ?? [];
         const resolve = (type: 'first' | 'default') => {
-          if (!parts || !finalSectionProperties) return;
+          if (!finalSectionProperties) return;
           const find = (props: SectionProperties) =>
-            props[key]?.find((ref) => ref.type === type && parts.has(ref.rId))?.rId;
+            props[key]?.find((ref) => ref.type === type && live(ref.rId))?.rId;
           const own = find(finalSectionProperties);
           if (own || !finalSectionProperties[key]?.some((ref) => ref.type === type)) return own;
           for (let i = sections.length - 2; i >= 0; i--) {

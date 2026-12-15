@@ -8709,7 +8709,7 @@ impl EngineSession {
                     })
                 })
                 .map_err(|error| error.to_string())?;
-            if needs_regions || self.names_a_missing_header_footer(&regions) {
+            if needs_regions {
                 let mut full_request: serde_json::Value =
                     serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
                 full_request["bodyStory"] = serde_json::json!(story);
@@ -8735,6 +8735,7 @@ impl EngineSession {
                 return serde_json::to_string(self.pagination.borrow().layout.as_ref().unwrap())
                     .map_err(|error| format!("serialize: {error}"));
             }
+            self.skip_missing_header_footer_refs(&mut regions);
             if story == "body" {
                 self.remove_inherited_first_ref_copies(&mut regions);
             }
@@ -11933,35 +11934,18 @@ impl EngineSession {
             if let Some(missing) = known.get(id) {
                 return *missing;
             }
-            let canonical = aliases
-                .iter()
-                .find(|(alias, _)| alias == id)
-                .map_or(id, |(_, canonical)| canonical.as_str());
-            let txn = self.doc.yrs_doc().transact();
-            let missing = crate::story_text(&txn, &format!("hf:{canonical}")).is_none();
+            let absent = |id: &str| {
+                let txn = self.doc.yrs_doc().transact();
+                crate::story_text(&txn, &format!("hf:{id}")).is_none()
+            };
+            let missing = absent(id)
+                && aliases
+                    .iter()
+                    .find(|(alias, _)| alias == id)
+                    .is_none_or(|(_, canonical)| absent(canonical));
             known.insert(id.to_owned(), missing);
             missing
         }
-    }
-
-    fn names_a_missing_header_footer(&self, regions: &DocumentRegions) -> bool {
-        let mut missing = self.missing_header_footer_part();
-        regions
-            .sections
-            .iter()
-            .filter_map(|section| section.header_footer_refs.as_ref())
-            .flat_map(|refs| {
-                [
-                    &refs.header_default,
-                    &refs.header_first,
-                    &refs.header_even,
-                    &refs.footer_default,
-                    &refs.footer_first,
-                    &refs.footer_even,
-                ]
-            })
-            .flatten()
-            .any(|id| missing(id))
     }
 
     fn skip_missing_header_footer_refs(&self, regions: &mut DocumentRegions) -> Vec<String> {
@@ -11974,18 +11958,6 @@ impl EngineSession {
             }
             !missing
         };
-        if let Some(variants) = regions
-            .headers_footers
-            .as_mut()
-            .and_then(|payload| payload.get_mut("variants")?.as_array_mut())
-        {
-            variants.retain(|variant| {
-                variant["measured"]
-                    .as_array()
-                    .is_some_and(|measured| !measured.is_empty())
-                    || variant["rId"].as_str().is_none_or(&mut available)
-            });
-        }
         for section in &mut regions.sections {
             if let Some(properties) = &mut section.properties {
                 for refs in [
@@ -11997,7 +11969,8 @@ impl EngineSession {
                 {
                     refs.retain(|reference| available(&reference.r_id));
                 }
-            } else if let Some(refs) = &mut section.header_footer_refs {
+            }
+            if let Some(refs) = &mut section.header_footer_refs {
                 for slot in [
                     &mut refs.header_default,
                     &mut refs.header_first,
@@ -12014,6 +11987,17 @@ impl EngineSession {
         }
         skipped.sort_unstable();
         skipped.dedup();
+        if let Some(variants) = regions
+            .headers_footers
+            .as_mut()
+            .and_then(|payload| payload.get_mut("variants")?.as_array_mut())
+        {
+            variants.retain(|variant| {
+                variant["rId"]
+                    .as_str()
+                    .is_none_or(|id| !skipped.iter().any(|skipped| skipped == id))
+            });
+        }
         skipped
     }
 
@@ -17771,32 +17755,35 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
     }
 
     #[test]
-    fn a_plain_worker_layout_shows_a_missing_header_once_its_story_arrives() {
+    fn a_plain_worker_layout_ignores_a_missing_header_and_keeps_its_columns() {
         let fonts = docx_layout::MeasureFonts::default();
         let _scope = fonts.enter();
         let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
-        let engine = paragraphs_engine(140, 1);
-        let worker = preview_pagination_request(font);
-        let extras = json!({"fontChains": worker["measurement"]["fontChains"]});
-        let request = json!({
-            "measured": [], "workerOwned": worker,
-            "options": {"pageSize": {"w": 816, "h": 1056}},
-            "workerHeadersFooters": {"variants": [
-                {"kind": "header", "type": "default", "rId": "late"}
-            ]}
-        });
-        engine.layout_document_json(&request.to_string()).unwrap();
-        engine
-            .build_display_list_frame(&extras.to_string(), 0)
-            .unwrap();
-        engine
-            .doc()
-            .create_story("hf:late", "Restored", "Normal", "left")
-            .unwrap();
-        engine.apply_and_layout("body", 1).unwrap();
-        let display = engine.display.borrow();
-        let header = serde_json::to_value(&display.list.as_ref().unwrap().pages[0].header).unwrap();
-        assert_eq!(header["rId"], "late");
+        let layout = |missing: bool| {
+            let engine = paragraphs_engine(140, 60);
+            engine
+                .doc()
+                .create_story("hf:live", "Live", "Normal", "left")
+                .unwrap();
+            let mut worker = preview_pagination_request(font);
+            worker.as_object_mut().unwrap().remove("regions");
+            let mut variants = vec![json!({"kind": "header", "type": "default", "rId": "live"})];
+            if missing {
+                variants.push(json!({"kind": "header", "type": "first", "rId": "missing"}));
+                variants.push(json!({"kind": "footer", "type": "default", "rId": "missing"}));
+            }
+            let request = json!({
+                "measured": [], "workerOwned": worker,
+                "regions": {"sections": [{"properties": {}}]},
+                "options": {"pageSize": {"w": 816, "h": 400}, "columns": {"count": 2, "gap": 48}},
+                "workerHeadersFooters": {"variants": variants}
+            });
+            let layout = engine.layout_document_json(&request.to_string()).unwrap();
+            (layout, engine.retained_headers_footers_json().unwrap())
+        };
+        let (pages, bands) = layout(true);
+        assert!(bands.as_ref().unwrap().contains("Live"));
+        assert_eq!((pages, bands), layout(false));
     }
 
     #[test]

@@ -16,10 +16,9 @@ export function resolveHeaderFooter(
   const body = document?.package.document;
   const sections = body?.sections ?? [];
   function resolve(key: 'headerReferences' | 'footerReferences', type: 'default' | 'first') {
-    const parts = key === 'headerReferences' ? headers : footers;
-    if (!parts || !section) return;
+    if (!section) return;
     const find = (props: SectionProperties) =>
-      props[key]?.find((ref) => ref.type === type && parts.has(ref.rId));
+      props[key]?.find((ref) => ref.type === type && (headers?.has(ref.rId) || footers?.has(ref.rId)));
     const own = find(section);
     if (own || !section[key]?.some((ref) => ref.type === type)) return own;
     const index = section === body?.finalSectionProperties
