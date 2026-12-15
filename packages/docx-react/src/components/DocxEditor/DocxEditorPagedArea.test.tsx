@@ -61,3 +61,33 @@ for (const kind of ['header', 'footer'] as const) {
     expect(target()).toEqual({ kind, rId: 'current' });
   });
 }
+
+for (const kind of ['header', 'footer'] as const) {
+  for (const inherited of [true, false]) {
+    test(`Remove takes the visible ${inherited ? 'inherited' : 'own'} ${kind} past a missing reference`, () => {
+      const key = kind === 'header' ? 'headerReferences' : 'footerReferences';
+      const name = kind === 'header' ? 'headers' : 'footers';
+      const section = (...ids: string[]) => ({ content: [], properties: {
+        [key]: ids.map(rId => ({ type: 'default', rId })),
+      } as SectionProperties });
+      const sections = inherited
+        ? [section('live'), section('missing')]
+        : [section('other'), section('missing', 'live')];
+      const part: HeaderFooter = { type: kind, hdrFtrType: 'default', content: [] };
+      const document: Document = { package: {
+        document: { sections, content: [], finalSectionProperties: sections[1]!.properties },
+        [name]: new Map([['live', part], ['other', part]]),
+      } };
+      const pushed: Document[] = [];
+      const { result } = renderHook(() => useHeaderFooterEditing({
+        document, partEditTarget: { kind, isFirstPage: false, pageIndex: 1 },
+        setPartEditTarget: () => {}, pushDocument: next => { pushed.push(next); },
+      }));
+      act(() => result.current.handleRemoveHeaderFooter());
+      const pkg = pushed[0]!.package;
+      expect([...pkg[name]!.keys()]).toEqual(['other']);
+      expect(pkg.document.sections!.map(entry => entry.properties[key]!.map(ref => ref.rId)))
+        .toEqual([inherited ? [] : ['other'], ['missing']]);
+    });
+  }
+}

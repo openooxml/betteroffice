@@ -92,3 +92,25 @@ for (const [worker, inherit] of [[true, true], [false, true], [true, false]] as 
     expect(errors).toEqual([]);
   });
 }
+
+test('docx non-worker removes the visible header in one click and reopens without it', async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const surface = await open(page, false, await fixture(true), 1);
+  const header = surface.locator('.layout-page-header');
+  await expect(header).toHaveText('Original');
+  await header.dblclick({ force: true });
+  const chrome = page.locator('.hf-inline-editor');
+  await chrome.getByRole('button', { name: /Options/ }).click();
+  await chrome.getByRole('button', { name: /Remove/ }).click();
+  await expect(chrome).toHaveCount(0);
+  await expect(page.getByText('Original')).toHaveCount(0);
+
+  const downloading = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save', exact: true }).first().click();
+  const file = info.outputPath('removed.docx');
+  await (await downloading).saveAs(file);
+  await open(page, false, await readFile(file), 1);
+  await expect(page.getByText('Original')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

@@ -86,11 +86,13 @@ export function resolvePart(engine: ResidentEngineSession, target: DocxPartTarge
   const variant = partVariant(engine, target, props);
   if (!variant) return null;
   const key = target.kind === 'header' ? 'headerReferences' : 'footerReferences';
+  const missing = new Set<string>();
   const find = (current: SectionProperties) => {
     for (const ref of current[key] ?? []) {
-      if (ref.type !== variant) continue;
+      if (ref.type !== variant || missing.has(ref.rId)) continue;
       const story = engine.partStory(ref.rId);
       if (engine.geometryReader.hasStory(story)) return { ...target, variant, story };
+      missing.add(ref.rId);
     }
   };
   const own = find(props);
