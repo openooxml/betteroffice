@@ -396,11 +396,11 @@ describe('native package release wiring', () => {
     expect(job['continue-on-error']).toBeUndefined();
   });
 
-  test('release retries the whole native build matrix once after failure or cancellation', () => {
+  test('release retries the whole native build matrix once when it did not succeed', () => {
     const job = release.jobs['native-build'];
     const retry = release.jobs['native-build-retry'];
     expect(retry.needs).toEqual(['plan', 'native-build']);
-    expect(retry.if).toBe("${{ !cancelled() && (needs.native-build.result == 'failure' || needs.native-build.result == 'cancelled') }}");
+    expect(retry.if).toBe("${{ !cancelled() && needs.native-build.result != 'success' && needs.native-build.result != 'skipped' }}");
     for (const key of ['strategy', 'uses', 'with', 'permissions', 'secrets']) {
       expect(retry[key]).toEqual(job[key]);
     }
@@ -421,7 +421,7 @@ describe('native package release wiring', () => {
       "${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publishing == 'true' &&",
       "needs.plan.outputs.skip_native != 'true' &&",
       "(needs.native-build.result == 'success' ||",
-      "((needs.native-build.result == 'failure' || needs.native-build.result == 'cancelled') && needs.native-build-retry.result == 'success') ||",
+      "needs.native-build-retry.result == 'success' ||",
       "(needs.native-build.result == 'skipped' && needs.plan.outputs.native == '[]')) }}"
     ].join(' '));
     expect(job['runs-on']).toBe('ubuntu-latest');
