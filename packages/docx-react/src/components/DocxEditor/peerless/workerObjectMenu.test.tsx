@@ -471,6 +471,34 @@ describe('worker context paste', () => {
     expect(h.onError.mock.calls[1]![0].message).toBe('Paste was refused');
   });
 
+  test.each([
+    ['Paste', 'onPaste'], ['Paste as Plain Text', 'onPaste'], ['Paste', 'recordPaste'],
+  ] as const)('%s reports a worker refusal after %s and onError both throw', async (label, callback) => {
+    const h = mountMenu();
+    const callbackError = new Error(callback);
+    const handlerError = new Error('onError');
+    const thrown: unknown[] = [];
+    const originalQueueMicrotask = globalThis.queueMicrotask;
+    const queue = spyOn(globalThis, 'queueMicrotask').mockImplementation(task => {
+      originalQueueMicrotask(() => {
+        try { task(); } catch (error) { thrown.push(error); }
+      });
+    });
+    restore.push(() => queue.mockRestore());
+    h[callback].mockImplementationOnce(() => { throw callbackError; });
+    h.onError.mockImplementationOnce(() => { throw handlerError; });
+    await readMenuPaste(h, label);
+    expect(h.submitted.map(entry => entry.kind)).toEqual([label === 'Paste' ? 'pasteFragment' : 'replaceSelection']);
+    expect(h.onError).toHaveBeenCalledTimes(1);
+    expect(h.onError.mock.calls[0]![0]).toBe(callbackError);
+    expect(h.onPasteRefused).not.toHaveBeenCalled();
+    await h.answer('refused');
+    expect(h.onPasteRefused).toHaveBeenCalledTimes(1);
+    expect(h.onError).toHaveBeenCalledTimes(2);
+    expect(h.onError.mock.calls[1]![0].message).toBe('Paste was refused');
+    expect(thrown).toEqual([handlerError]);
+  });
+
   async function admitMenuPaste(h: ReturnType<typeof mountMenu>, label: string) {
     await readMenuPaste(h, label);
     expect(h.onPaste).toHaveBeenCalledTimes(1);

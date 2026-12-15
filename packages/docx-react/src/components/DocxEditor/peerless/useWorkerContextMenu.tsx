@@ -196,7 +196,7 @@ export function useWorkerContextMenu(options: {
         options.onPaste?.();
       } catch (error) {
         if (!refuseMenuPaste) throw error;
-        options.onError?.(error instanceof Error ? error : new Error(String(error)));
+        queueMicrotask(() => options.onError?.(error instanceof Error ? error : new Error(String(error))));
       }
     };
     if (refuseMenuPaste) canPaste();
