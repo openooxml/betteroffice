@@ -271,6 +271,7 @@ struct ResidentRegionState {
 #[derive(Debug)]
 struct RegionFastPathState {
     cached_page_totals: bool,
+    skipped_header_footer_ids: Vec<String>,
     regions: Rc<DocumentRegions>,
     measurement: Rc<docx_layout::measure_blocks::MeasurementConfig>,
     /// Non-font measurement config and font-store identity hashed once.
@@ -498,6 +499,7 @@ struct PreparedRegionLayout {
     region_request_fingerprint: Option<String>,
     input: LayoutInput,
     regions: DocumentRegions,
+    skipped_header_footer_ids: Vec<String>,
     notes: docx_layout::footnotes::NoteLayoutInput,
     measurement: docx_layout::measure_blocks::MeasurementConfig,
     parsed_render_env: Option<RenderEnv>,
@@ -8603,73 +8605,6 @@ impl EngineSession {
             regions.normalize_authored();
             env.note_numbering =
                 docx_layout::footnotes::SectionNoteNumbering::for_regions(&regions);
-            if let Some(payload) = request.worker_headers_footers {
-                let value = serde_json::json!({ "headersFooters": payload });
-                for variant in value["headersFooters"]["variants"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                {
-                    let index = variant["sectionIndex"].as_u64().unwrap_or(0) as usize;
-                    while regions.sections.len() <= index {
-                        regions
-                            .sections
-                            .push(docx_layout::regions::RegionSection::default());
-                    }
-                }
-                for (index, section) in regions.sections.iter_mut().enumerate() {
-                    let mut refs = serde_json::json!({});
-                    for variant in value["headersFooters"]["variants"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                    {
-                        if variant["sectionIndex"].as_u64().unwrap_or(0) as usize != index {
-                            continue;
-                        }
-                        let key = match (variant["kind"].as_str(), variant["type"].as_str()) {
-                            (Some("header"), Some("first")) => "headerFirst",
-                            (Some("header"), Some("even")) => "headerEven",
-                            (Some("header"), _) => "headerDefault",
-                            (Some("footer"), Some("first")) => "footerFirst",
-                            (Some("footer"), Some("even")) => "footerEven",
-                            _ => "footerDefault",
-                        };
-                        refs[key] = variant["rId"].clone();
-                    }
-                    section.header_footer_refs = Some(
-                        serde_json::from_value(refs)
-                            .map_err(|error| format!("parse header/footer refs: {error}"))?,
-                    );
-                    section.title_pg = value["headersFooters"]["titlePg"]
-                        .as_bool()
-                        .unwrap_or(false)
-                        || value["headersFooters"]["titlePageSections"]
-                            .as_array()
-                            .is_some_and(|sections| {
-                                sections
-                                    .iter()
-                                    .any(|section| section.as_u64() == Some(index as u64))
-                            });
-                    section.even_and_odd_headers = Some(
-                        value["headersFooters"]["evenAndOddSections"]
-                            .as_array()
-                            .is_some_and(|sections| {
-                                sections
-                                    .iter()
-                                    .any(|section| section.as_u64() == Some(index as u64))
-                            })
-                            || value["headersFooters"]["evenAndOddHeaders"]
-                                .as_bool()
-                                .unwrap_or(false),
-                    );
-                }
-                regions.even_and_odd_headers = value["headersFooters"]["evenAndOddHeaders"]
-                    .as_bool()
-                    .unwrap_or(false);
-                regions.watermark = value["headersFooters"].get("watermark").cloned();
-                regions.headers_footers = value.get("headersFooters").cloned();
-            }
             let needs_regions = self
                 .with_resident_story(story, &env, |blocks| {
                     blocks.iter().any(|block| match block.as_ref() {
@@ -8702,6 +8637,71 @@ impl EngineSession {
                     })
                 })
                 .map_err(|error| error.to_string())?;
+            let worker_bands = request.worker_headers_footers.is_some();
+            regions.headers_footers = request.worker_headers_footers.or(regions.headers_footers);
+            if !needs_regions
+                && !self
+                    .skip_missing_header_footer_refs(&mut regions)
+                    .is_empty()
+            {
+                regions.normalize_authored();
+            }
+            if worker_bands && let Some(payload) = &regions.headers_footers {
+                let variants = payload["variants"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                for variant in variants {
+                    let index = variant["sectionIndex"].as_u64().unwrap_or(0) as usize;
+                    while regions.sections.len() <= index {
+                        regions
+                            .sections
+                            .push(docx_layout::regions::RegionSection::default());
+                    }
+                }
+                for (index, section) in regions.sections.iter_mut().enumerate() {
+                    let mut refs = serde_json::json!({});
+                    for variant in variants {
+                        if variant["sectionIndex"].as_u64().unwrap_or(0) as usize != index {
+                            continue;
+                        }
+                        let key = match (variant["kind"].as_str(), variant["type"].as_str()) {
+                            (Some("header"), Some("first")) => "headerFirst",
+                            (Some("header"), Some("even")) => "headerEven",
+                            (Some("header"), _) => "headerDefault",
+                            (Some("footer"), Some("first")) => "footerFirst",
+                            (Some("footer"), Some("even")) => "footerEven",
+                            _ => "footerDefault",
+                        };
+                        refs[key] = variant["rId"].clone();
+                    }
+                    section.header_footer_refs = Some(
+                        serde_json::from_value(refs)
+                            .map_err(|error| format!("parse header/footer refs: {error}"))?,
+                    );
+                    section.title_pg = payload["titlePg"].as_bool().unwrap_or(false)
+                        || payload["titlePageSections"]
+                            .as_array()
+                            .is_some_and(|sections| {
+                                sections
+                                    .iter()
+                                    .any(|section| section.as_u64() == Some(index as u64))
+                            });
+                    section.even_and_odd_headers = Some(
+                        payload["evenAndOddSections"]
+                            .as_array()
+                            .is_some_and(|sections| {
+                                sections
+                                    .iter()
+                                    .any(|section| section.as_u64() == Some(index as u64))
+                            })
+                            || payload["evenAndOddHeaders"].as_bool().unwrap_or(false),
+                    );
+                }
+                regions.even_and_odd_headers =
+                    payload["evenAndOddHeaders"].as_bool().unwrap_or(false);
+                regions.watermark = payload.get("watermark").cloned();
+            }
             if needs_regions {
                 let mut full_request: serde_json::Value =
                     serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
@@ -8999,8 +8999,11 @@ impl EngineSession {
         input_json: &str,
         use_preview_superset: bool,
     ) -> Result<String, String> {
-        let request: RegionLayoutInput =
+        let mut request: RegionLayoutInput =
             serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
+        if request.body_story.is_some() {
+            self.skip_missing_header_footer_refs(&mut request.regions);
+        }
         let (input, regions, notes, measurement, render_env, body_story) = request.split();
         let source = self
             .doc
@@ -9735,9 +9738,14 @@ impl EngineSession {
             pagination.invalidate_checkpoints();
             pagination.region_placements.clear();
         }
-        let request: RegionLayoutInput =
+        let mut request: RegionLayoutInput =
             serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
         let cached_page_totals = request.cached_page_totals;
+        let skipped_header_footer_ids = if request.render_env.is_null() {
+            Vec::new()
+        } else {
+            self.skip_missing_header_footer_refs(&mut request.regions)
+        };
         let (mut input, mut regions, notes, measurement, render_env, body_story) = request.split();
         if body_story.as_deref() == Some("body") {
             self.remove_inherited_first_ref_copies(&mut regions);
@@ -10090,6 +10098,7 @@ impl EngineSession {
             region_request_fingerprint,
             input,
             regions,
+            skipped_header_footer_ids,
             notes,
             measurement,
             parsed_render_env,
@@ -10256,6 +10265,7 @@ impl EngineSession {
             request_fingerprint,
             mut input,
             regions,
+            skipped_header_footer_ids,
             mut notes,
             measurement,
             parsed_render_env,
@@ -10797,6 +10807,7 @@ impl EngineSession {
             provisional,
             fast_path: regional.map(|(regional, render_env)| RegionFastPathState {
                 cached_page_totals,
+                skipped_header_footer_ids,
                 regions: Rc::new(regions),
                 measurement,
                 measurement_fingerprint,
@@ -10873,6 +10884,7 @@ impl EngineSession {
             region_request_fingerprint,
             mut input,
             regions,
+            skipped_header_footer_ids,
             mut notes,
             measurement,
             parsed_render_env,
@@ -11428,6 +11440,7 @@ impl EngineSession {
             provisional,
             fast_path: regional.map(|(regional, render_env)| RegionFastPathState {
                 cached_page_totals,
+                skipped_header_footer_ids,
                 regions: Rc::new(regions),
                 measurement,
                 measurement_fingerprint,
@@ -11903,6 +11916,70 @@ impl EngineSession {
             content.measures = measures;
         }
         Ok(separator_heights)
+    }
+
+    fn skip_missing_header_footer_refs(&self, regions: &mut DocumentRegions) -> Vec<String> {
+        let ids = std::cell::LazyCell::new(|| {
+            use yrs::ReadTxn;
+
+            let txn = self.doc.yrs_doc().transact();
+            let Some(stories) = txn.get_map(crate::STORIES) else {
+                return HashSet::new();
+            };
+            let mut ids: HashSet<_> = crate::live_stories(&stories, &txn)
+                .filter_map(|(id, _)| id.strip_prefix("hf:").map(str::to_owned))
+                .collect();
+            for (alias, canonical) in self.doc.header_footer_aliases_in(&txn) {
+                if ids.contains(&canonical) {
+                    ids.insert(alias);
+                }
+            }
+            ids
+        });
+        let mut skipped = Vec::new();
+        let mut available = |id: &str| {
+            if ids.contains(id) {
+                return true;
+            }
+            skipped.push(id.to_owned());
+            false
+        };
+        if let Some(variants) = regions
+            .headers_footers
+            .as_mut()
+            .and_then(|payload| payload.get_mut("variants")?.as_array_mut())
+        {
+            variants.retain(|variant| variant["rId"].as_str().is_none_or(&mut available));
+        }
+        for section in &mut regions.sections {
+            if let Some(properties) = &mut section.properties {
+                for refs in [
+                    &mut properties.header_references,
+                    &mut properties.footer_references,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    refs.retain(|reference| available(&reference.r_id));
+                }
+            } else if let Some(refs) = &mut section.header_footer_refs {
+                for slot in [
+                    &mut refs.header_default,
+                    &mut refs.header_first,
+                    &mut refs.header_even,
+                    &mut refs.footer_default,
+                    &mut refs.footer_first,
+                    &mut refs.footer_even,
+                ] {
+                    if slot.as_deref().is_some_and(|id| !available(id)) {
+                        *slot = None;
+                    }
+                }
+            }
+        }
+        skipped.sort_unstable();
+        skipped.dedup();
+        skipped
     }
 
     fn remove_inherited_first_ref_copies(&self, regions: &mut DocumentRegions) {
@@ -13980,6 +14057,12 @@ impl EngineSession {
             let state = self.regions.borrow();
             state.as_ref().and_then(|state| {
                 let fast = state.fast_path.as_ref()?;
+                if fast.skipped_header_footer_ids.iter().any(|id| {
+                    let story = self.doc.header_footer_story(id);
+                    crate::story_text(&self.doc.yrs_doc().transact(), &story).is_some()
+                }) {
+                    return None;
+                }
                 (fast.notes_clear && fast.fonts == docx_layout::measure_fonts_generation()).then(
                     || {
                         (
@@ -15761,6 +15844,18 @@ mod trigger_routing_tests;
 
 #[cfg(test)]
 mod font_dependency_tests;
+
+#[cfg(test)]
+fn create_broken_header(doc: &EditingDoc) {
+    let story = "hf:broken";
+    doc.create_story(story, "x", "Normal", "left").unwrap();
+    doc.apply_raw_ops(
+        story,
+        vec![crate::RawOp::Delete { index: 1, len: 1 }],
+        &crate::EditCtx::local("", ""),
+    )
+    .unwrap();
+}
 
 #[cfg(test)]
 mod trailing_page_break_tests;
@@ -17570,6 +17665,90 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         assert!(note["pos"].is_i64(), "the note resolved no position");
         // the body line above the area stays the body's
         assert_eq!(hit(20.0, 20.0)["region"], "body");
+    }
+
+    #[test]
+    fn missing_worker_header_does_not_mask_a_live_alias() {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let engine = paragraphs_engine(137, 1);
+        engine
+            .doc()
+            .create_story("hf:canonical", "Shared", "Normal", "left")
+            .unwrap();
+        engine
+            .doc()
+            .set_header_footer_aliases(
+                &json!([{
+                    "isHeader": true, "partPath": "word/header1.xml",
+                    "relationshipIds": ["canonical", "alias"]
+                }])
+                .to_string(),
+            )
+            .unwrap();
+        let request = json!({
+            "measured": [], "workerOwned": preview_pagination_request(font),
+            "options": {"pageSize": {"w": 816, "h": 1056}},
+            "workerHeadersFooters": {"variants": [
+                {"kind": "header", "type": "default", "rId": "alias"},
+                {"kind": "header", "type": "default", "rId": "missing"}
+            ]}
+        });
+        engine.layout_document_json(&request.to_string()).unwrap();
+        let retained = engine.retained_headers_footers_json().unwrap().unwrap();
+        let bands: serde_json::Value = serde_json::from_str(&retained).unwrap();
+        let header = &bands["variants"][0];
+        assert_eq!(header["rId"], "alias");
+        assert_eq!(header["measured"][0]["block"]["runs"][0]["text"], "Shared");
+    }
+
+    #[test]
+    fn missing_header_appears_on_resident_relayout_when_its_story_arrives() {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let engine = paragraphs_engine(138, 1);
+        let mut request = header_request(font, 96.0);
+        request["regions"]["headersFooters"] = json!({"variants": [
+            {"kind": "header", "type": "default", "rId": "header"}
+        ]});
+        let input = request.to_string();
+        engine.layout_font_requirements_json(&input).unwrap();
+        engine
+            .layout_document_with_regions_retained(&input)
+            .unwrap();
+        let before: serde_json::Value =
+            serde_json::from_str(&engine.retained_layout_json().unwrap()).unwrap();
+        assert_eq!(before["headersFooters"]["variants"], json!([]));
+        let armed = engine
+            .regions
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .fast_path
+            .is_some();
+        assert!(armed);
+        let extras = json!({"fontChains": request["measurement"]["fontChains"]});
+        engine
+            .build_display_list_frame(&extras.to_string(), 0)
+            .unwrap();
+        engine
+            .doc()
+            .create_story("hf:header", "Restored", "Normal", "left")
+            .unwrap();
+        engine.apply_and_layout("body", 1).unwrap();
+        let display = engine.display.borrow();
+        let page = &display.list.as_ref().unwrap().pages[0];
+        let header = serde_json::to_value(&page.header).unwrap();
+        assert_eq!(header["rId"], "header");
+        let text: String = header["primitives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|primitive| primitive["text"].as_str())
+            .collect();
+        assert_eq!(text, "Restored");
     }
 
     #[test]
@@ -25931,6 +26110,10 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let _scope = fonts.enter();
         let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
         let (engine, request) = measurement_patch_engine(font);
+        create_broken_header(engine.doc());
+        engine
+            .layout_regions_for_trigger(&request, None, RelayoutTrigger::Bulk)
+            .unwrap();
         let offset = measurement_patch_offset(&engine, 1);
         measurement_patch_type(&engine, offset, "x");
         assert!(engine.measurement_patch().is_some());
@@ -25939,7 +26122,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let reused = engine.stats().resident_reused_blocks;
         let mut request: serde_json::Value = serde_json::from_str(&request).unwrap();
         request["regions"]["sections"][0]["properties"]["headerReferences"] =
-            json!([{"type": "default", "rId": "missing"}]);
+            json!([{"type": "default", "rId": "broken"}]);
         let prepared = engine
             .prepare_region_layout(&request.to_string(), None, RelayoutTrigger::Bulk)
             .unwrap();
@@ -25963,7 +26146,10 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             assert!(pagination.measurement_patch.is_none());
         }
         let error = engine.finish_region_layout(prepared).err().unwrap();
-        assert!(error.contains("hf:missing"), "{error}");
+        assert_eq!(
+            error,
+            BridgeError::UnterminatedStory("hf:broken".into()).to_string()
+        );
         assert!(engine.pagination.borrow().measurement_patch.is_none());
     }
 

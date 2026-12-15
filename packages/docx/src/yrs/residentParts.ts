@@ -85,11 +85,23 @@ export function resolvePart(engine: ResidentEngineSession, target: DocxPartTarge
   }
   const variant = partVariant(engine, target, props);
   if (!variant) return null;
-  const refs = target.kind === 'header' ? props.headerReferences : props.footerReferences;
-  const ref = refs?.find(ref => ref.type === variant);
-  if (!ref) return null;
-  const story = engine.partStory(ref.rId);
-  return engine.geometryReader.hasStory(story) ? { ...target, variant, story } : null;
+  const key = target.kind === 'header' ? 'headerReferences' : 'footerReferences';
+  const find = (current: SectionProperties) => {
+    for (const ref of current[key] ?? []) {
+      if (ref.type !== variant) continue;
+      const story = engine.partStory(ref.rId);
+      if (engine.geometryReader.hasStory(story)) return { ...target, variant, story };
+    }
+  };
+  const own = find(props);
+  if (own) return own;
+  if (!props[key]?.some(ref => ref.type === variant)) return null;
+  const sections = document.package.document.sections ?? [];
+  for (let i = sections.findIndex(entry => entry.properties === props) - 1; i >= 0; i--) {
+    const inherited = find(sections[i]!.properties);
+    if (inherited) return inherited;
+  }
+  return null;
 }
 
 export function ensurePartDocument(engine: ResidentEngineSession, target: DocxPartTarget): Document | null {
