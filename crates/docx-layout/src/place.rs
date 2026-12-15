@@ -821,19 +821,23 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
     plan.section_page_restarts = options.section_page_restarts.clone().unwrap_or_default();
     let initial_config = plan.section_configs.first().cloned().unwrap_or(body_config);
     let restart = restart_index(&plan.keep_with_next, dirty_index);
+    let follows_section_mark = |index: usize| {
+        let block = |index: usize| input.measured.get(index).map(|measured| &measured.block);
+        index.checked_sub(1).is_some_and(|mark| {
+            block(mark).is_some_and(|paragraph| {
+                crate::measure_blocks::is_section_break_mark(
+                    paragraph,
+                    mark.checked_sub(1).and_then(block),
+                    block(index),
+                )
+            })
+        })
+    };
     // The section type decides where the mark ahead of its opening break sits.
-    let restart = match dirty_index.checked_sub(1) {
-        Some(mark)
-            if crate::measure_blocks::is_section_break_mark(
-                &input.measured[mark].block,
-                mark.checked_sub(1)
-                    .map(|index| &input.measured[index].block),
-                input.measured.get(dirty_index).map(|next| &next.block),
-            ) =>
-        {
-            restart.min(restart_index(&plan.keep_with_next, mark))
-        }
-        _ => restart,
+    let restart = if follows_section_mark(dirty_index) {
+        restart.min(restart_index(&plan.keep_with_next, dirty_index - 1))
+    } else {
+        restart
     };
     // Balancing weighs all of a section's content, so an edit anywhere in a
     // section whose columns balance resumes before the section opens them.
@@ -879,7 +883,7 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
     });
     // Clean stretches between dirty blocks are skipped only where a page start
     // alone decides what follows: one column throughout, no reserved note space,
-    // and no later section break that changed.
+    // no later section break that changed and none that ends on a section mark.
     let skippable = dirty.as_ref().is_some_and(|dirty| !dirty.is_empty())
         && plan
             .section_configs
@@ -899,7 +903,11 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
             .iter()
             .flatten()
             .skip(1)
-            .any(|&index| matches!(input.measured[index].block, LayoutBlock::SectionBreak(_)));
+            .any(|&index| matches!(input.measured[index].block, LayoutBlock::SectionBreak(_)))
+        && !changed
+            .iter()
+            .flatten()
+            .any(|&index| follows_section_mark(index));
 
     // Place each dirty stretch in turn without touching the retained pages, so
     // a failure leaves the caller's layout as it was.
@@ -3219,6 +3227,43 @@ mod pagination_rule_tests {
                         &format!("{before} to {after}, keep {keep}"),
                         blocks(keep, before),
                         blocks(keep, after),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_section_type_change_repaginates_the_mark_that_ends_the_section() {
+        let kinds = ["nextPage", "oddPage", "evenPage", "continuous"];
+        let blocks = |kind: &str, next: &str| {
+            vec![
+                paragraph(0, 5, 20.0, json!({})),
+                paragraph(1, 5, 20.0, json!({})),
+                margined_section_break("a", "nextPage", Some((10, 10))),
+                paragraph(2, 4, 20.0, json!({})),
+                paragraph(3, 1, 20.0, json!({"keepNext": true})),
+                paragraph(4, 3, 20.0, json!({"keepNext": true})),
+                json!({
+                    "block": {"kind": "paragraph", "id": 5, "runs": [],
+                              "attrs": {"spacing": {"before": 40},
+                                        "spacingExplicit": {"before": true}}},
+                    "measure": {"kind": "paragraph", "lines": [], "totalHeight": 0},
+                }),
+                margined_section_break("b", kind, Some((10, 10))),
+                paragraph(6, 2, 20.0, json!({})),
+                margined_section_break("c", next, Some((10, 10))),
+                paragraph(7, 5, 20.0, json!({})),
+                paragraph(8, 5, 20.0, json!({})),
+            ]
+        };
+        for next in kinds {
+            for before in kinds {
+                for after in kinds.into_iter().filter(|after| *after != before) {
+                    incremental_matches_full(
+                        &format!("{before} to {after}, then {next}"),
+                        blocks(before, next),
+                        blocks(after, next),
                     );
                 }
             }
