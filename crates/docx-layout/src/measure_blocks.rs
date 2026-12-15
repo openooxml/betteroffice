@@ -1718,7 +1718,10 @@ pub(crate) fn is_collapsible_section_mark(
     }
     !matches!(previous, Some(LayoutBlock::ColumnBreak(_)))
         && ending.break_type.unwrap_or(SectionBreakType::NextPage) == SectionBreakType::NextPage
-        && incoming_type.unwrap_or(SectionBreakType::NextPage) == SectionBreakType::NextPage
+        && matches!(
+            incoming_type.unwrap_or(SectionBreakType::NextPage),
+            SectionBreakType::NextPage | SectionBreakType::OddPage
+        )
 }
 
 pub(crate) fn measured_section_break_mark(
