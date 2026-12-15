@@ -2424,14 +2424,14 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       </div>
     </PeerlessWorkerInputs>
     </PeerlessChromeContext.Provider>
-    {props.autosave !== undefined && !props.collaboration && run && <AutosaveBridge props={props} run={run}
+    {props.autosave !== undefined && !props.collaboration && run && <AutosaveBridge props={props} latest={propsRef} run={run}
       bridge={{ ...bridge, draftController }} />}
   </EditorChromeContext.Provider></XlsxCommandContext.Provider>;
 }
 
-function AutosaveBridge({ props, run, bridge }: {
-  props: PeerlessSessionWorkbookProps; run: PeerlessWorkbookSession;
-  bridge: XlsxAsyncExportBridge & { draftController: WorkerDraftController };
+function AutosaveBridge({ props, latest, run, bridge }: {
+  props: PeerlessSessionWorkbookProps; latest: { readonly current: PeerlessSessionWorkbookProps };
+  run: PeerlessWorkbookSession; bridge: XlsxAsyncExportBridge & { draftController: WorkerDraftController };
 }) {
   const postponed = useRef(false);
   useAutosave({
@@ -2447,8 +2447,9 @@ function AutosaveBridge({ props, run, bridge }: {
       }
       postponed.current = false;
       const bytes = await input.save();
-      if (!run.current || run.failure) return null;
-      bridge.saved?.(bytes);
+      const onSave = latest.current.onSave;
+      if (!run.current || run.failure || !onSave) return null;
+      onSave(bytes);
       return bytes.byteLength;
     },
     subscribe: (changed) => {

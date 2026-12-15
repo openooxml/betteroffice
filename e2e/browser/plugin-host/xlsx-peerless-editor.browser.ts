@@ -418,6 +418,27 @@ test('peer-less recovery replays edits in a new worker after termination', async
   expect(await page.evaluate(() => window.__xlsxWorkerEditor.errors)).toHaveLength(1);
 });
 
+test('autosave retries an undelivered workbook when the host restores onSave', async ({ page }) => {
+  await page.clock.install();
+  await open(page, 'asyncApi=1&dropOnSave=1');
+  const states = () => page.evaluate(() => window.__xlsxWorkerEditor.saveStates);
+  await edit(page, 'autosaved');
+  await expect.poll(states).toEqual(['idle', 'dirty']);
+  await page.clock.fastForward(30_000);
+  await expect.poll(states).toEqual(['idle', 'dirty', 'saving', 'dirty']);
+  expect(await page.evaluate(() => window.__xlsxWorkerEditor.saves.length)).toBe(0);
+
+  await page.evaluate(() => window.__xlsxWorkerEditor.restoreOnSave());
+  await page.clock.fastForward(1);
+  await expect.poll(states).toEqual(['idle', 'dirty', 'saving', 'dirty', 'saving', 'saved']);
+  const saves = await page.evaluate(() => window.__xlsxWorkerEditor.saves);
+  expect(saves).toHaveLength(1);
+  const { default: JSZip } = await import('jszip');
+  const zip = await JSZip.loadAsync(new Uint8Array(saves[0]!));
+  expect(await zip.file('xl/worksheets/sheet1.xml')!.async('string')).toContain('autosaved');
+  expect(await page.evaluate(() => window.__xlsxWorkerEditor.errors)).toEqual([]);
+});
+
 test('onReady host methods commit drafts and save edited workbook bytes', async ({ page }) => {
   const downloads: string[] = [];
   page.on('download', (download) => downloads.push(download.suggestedFilename()));
