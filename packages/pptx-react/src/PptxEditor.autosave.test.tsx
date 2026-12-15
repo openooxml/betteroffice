@@ -48,7 +48,8 @@ describe('PptxEditor autosave', () => {
   test('saves once when the slide hydrates after all postponements', async () => {
     const saved = mock((_bytes: Uint8Array) => {});
     const states: AutosaveState[] = [];
-    const { api, stage } = await open({ autosave: true, onSave: saved, onSaveState: (state) => states.push(state) });
+    const autosave = { idleMs: 20, retryMs: 20, maxMs: 500 };
+    const { api, stage } = await open({ autosave, onSave: saved, onSaveState: (state) => states.push(state) });
     const resize = (width: number) => {
       Object.defineProperty(stage, 'clientWidth', { configurable: true, value: width });
       window.dispatchEvent(new Event('resize'));
@@ -57,32 +58,22 @@ describe('PptxEditor autosave', () => {
     act(() => resize(0));
     expect(api.hydrated).toBe(false);
 
-    const advance = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
-    const drainWorkerUntil = async (state: AutosaveState) => {
-      for (let i = 0; i < 10 && states[states.length - 1] !== state; i++) await advance(1);
-      expect(states[states.length - 1]).toBe(state);
-    };
-    jest.useFakeTimers();
-    try {
-      let edit!: Promise<{ ok: boolean }>;
-      act(() => { edit = api.commands.execute('insertSlide', { layoutPartPath: null }); });
-      await drainWorkerUntil('dirty');
-      expect(await edit).toMatchObject({ ok: true });
-      for (let i = 0; i < 5; i++) await advance(2_000);
+    await insertSlide(api);
+    await waitFor(() => {
       expect(states.filter((state) => state === 'saving')).toHaveLength(4);
       expect(states[states.length - 1]).toBe('dirty');
-      expect(saved).not.toHaveBeenCalled();
+    }, { timeout: 10_000 });
+    expect(saved).not.toHaveBeenCalled();
 
-      await act(async () => { resize(width); await api.whenHydrated(); });
-      expect(api.hydrated).toBe(true);
-      await advance(2_000);
-      await drainWorkerUntil('saved');
-      await advance(10_000);
+    await act(async () => { resize(width); await api.whenHydrated(); });
+    expect(api.hydrated).toBe(true);
+    await waitFor(() => {
       expect(saved).toHaveBeenCalledTimes(1);
       expect(states[states.length - 1]).toBe('saved');
-    } finally {
-      jest.useRealTimers();
-    }
+    }, { timeout: 10_000 });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(saved).toHaveBeenCalledTimes(1);
+    expect(states[states.length - 1]).toBe('saved');
   }, 30_000);
 
   test('arms again after a save, so a later edit is written too', async () => {
