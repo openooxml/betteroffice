@@ -921,6 +921,23 @@ fn distinct_font_faces_stop_at_the_face_budget() {
 }
 
 #[test]
+fn docx_story_accepts_the_xml_depth_limit_and_rejects_one_more_element() {
+    let story = |depth: usize| {
+        let body = format!(
+            "{}<w:p/>{}",
+            "<wrapper>".repeat(depth - 3),
+            "</wrapper>".repeat(depth - 3),
+        );
+        docx_font_preflight(&fixture("", &body, &[], false))
+    };
+    assert!(story(nesting::MAX_XML_DEPTH).is_ok());
+    assert_eq!(
+        story(nesting::MAX_XML_DEPTH + 1),
+        Err(PreflightError::Limit)
+    );
+}
+
+#[test]
 fn excessive_namespace_declarations_are_rejected() {
     let mut doc = String::from(
         r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#,

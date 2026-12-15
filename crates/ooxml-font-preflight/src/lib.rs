@@ -4,6 +4,9 @@ mod collect;
 mod map;
 #[cfg(any(feature = "pptx", feature = "xlsx"))]
 mod model;
+#[cfg(feature = "docx")]
+#[path = "../../docx-parse/src/nesting/scan.rs"]
+mod nesting;
 #[cfg(feature = "pptx")]
 mod pptx;
 #[cfg(feature = "docx")]
@@ -280,9 +283,8 @@ pub fn docx_font_preflight(bytes: &[u8]) -> Result<FontPreflight, PreflightError
     if main.next().is_some() || document_path != "word/document.xml" {
         complete = false;
     }
-    let limits = docx_parse::ParseLimits::default();
     let (document, mut depth) = parts
-        .docx_story(document_path, &mut complete, &limits)?
+        .docx_story(document_path, &mut complete)?
         .ok_or(PreflightError::MissingDocument)?;
     if document.name != "w:document" || document.child("w:body").is_none() {
         return Err(PreflightError::Xml);
@@ -336,7 +338,7 @@ pub fn docx_font_preflight(bytes: &[u8]) -> Result<FontPreflight, PreflightError
     let mut related = Vec::new();
     let mut header_footer = BTreeSet::new();
     let mut notes = BTreeSet::new();
-    docx_parse::nesting::with_nesting_stack(depth, || {
+    nesting::with_nesting_stack(depth, || {
         references(&document, &mut header_footer, &mut notes, &mut complete);
     });
     let mut visited = BTreeSet::new();
@@ -348,9 +350,7 @@ pub fn docx_font_preflight(bytes: &[u8]) -> Result<FontPreflight, PreflightError
             if !visited.insert(rel.target.clone()) {
                 continue;
             }
-            if let Some((root, story_depth)) =
-                parts.docx_story(&rel.target, &mut complete, &limits)?
-            {
+            if let Some((root, story_depth)) = parts.docx_story(&rel.target, &mut complete)? {
                 depth = depth.max(story_depth);
                 loaded.insert(rel.target.clone());
                 related.push((rel, root));
@@ -360,7 +360,7 @@ pub fn docx_font_preflight(bytes: &[u8]) -> Result<FontPreflight, PreflightError
         }
     }
     let rels = &rels;
-    docx_parse::nesting::with_nesting_stack(depth, move || {
+    nesting::with_nesting_stack(depth, move || {
         let numbering = if uses_numbering(&document, &styles, &mut complete)
             || related
                 .iter()
@@ -483,14 +483,13 @@ impl Parts<'_> {
         &mut self,
         name: &str,
         complete: &mut bool,
-        limits: &docx_parse::ParseLimits,
     ) -> Result<Option<(Node, usize)>, PreflightError> {
         let Some(bytes) = self.zip.read(name)? else {
             return Ok(None);
         };
-        let (depth, _) = docx_parse::nesting::scan_story_nesting(&bytes);
-        let node = docx_parse::nesting::with_nesting_stack(depth, || {
-            xml::parse_with_depth(&bytes, &mut self.nodes, limits.max_xml_depth)
+        let (depth, _) = nesting::scan_story_nesting(&bytes);
+        let node = nesting::with_nesting_stack(depth, || {
+            xml::parse_with_depth(&bytes, &mut self.nodes, nesting::MAX_XML_DEPTH)
         })?;
         *complete &= !node.incomplete;
         Ok(Some((node, depth)))
