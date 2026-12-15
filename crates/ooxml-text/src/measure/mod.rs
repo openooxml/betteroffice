@@ -62,7 +62,7 @@
 //! - **Line height** follows `spacing.lineRule` (`exact` / `atLeast` /
 //!   `auto`) and `lineUnit` (`multiplier` / `px`), defaulting to single
 //!   spacing. An empty paragraph floors at 1.15 × the font size under the
-//!   `auto` and `atLeast` rules.
+//!   `auto` and `atLeast` rules, except single-spaced Vijaya with no document grid.
 //! - **`totalHeight`** sums line heights and float skips, plus
 //!   `spacing.before` and `spacing.after`.
 //!
@@ -431,7 +431,12 @@ pub fn measure_paragraph_typed(
         let font = regular_chain_head(store, request, family)?;
         return line_filler::empty_paragraph_extent(
             store,
-            (font, size_pt, empty_line_skips_floor(family)),
+            (
+                font,
+                size_pt,
+                empty_line_skips_floor(family)
+                    && attrs.is_none_or(|a| a.doc_grid_pitch_px.is_none()),
+            ),
             spacing,
             &request.compat,
             snap_pitch_px,
@@ -661,8 +666,8 @@ fn is_whitespace_only(run: &RunIn) -> bool {
     }
 }
 
-/// Families whose empty paragraphs Word sets at the height of a text line
-/// even where that is below the empty-paragraph floor.
+/// Families whose run-less paragraphs, single-spaced with no document grid,
+/// Word sets at the height of a text line even below the empty-line floor.
 fn empty_line_skips_floor(family: &str) -> bool {
     family.trim().eq_ignore_ascii_case("vijaya")
 }

@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-An empty paragraph set in Vijaya is now as tall as a line of Vijaya text, as in Word, instead of about a seventh taller.
+An empty single-spaced paragraph set in Vijaya is now as tall as a line of Vijaya text, as in Word, instead of about a seventh taller.
