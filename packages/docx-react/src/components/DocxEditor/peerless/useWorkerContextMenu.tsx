@@ -190,6 +190,16 @@ export function useWorkerContextMenu(options: {
       if (refuseMenuPaste && (!editable || current.admission.getSnapshot().readOnly)) throw new Error('Document is not editable');
       return editable;
     };
+    const notifyPaste = (record?: () => void) => {
+      try {
+        record?.();
+        options.onPaste?.();
+      } catch (error) {
+        if (!refuseMenuPaste) throw error;
+        options.onError?.(error instanceof Error ? error : new Error(String(error)));
+      }
+    };
+    if (refuseMenuPaste) canPaste();
     const submissionOptions: PeerlessAdmissionOptions = { source: 'paste', fence: true };
     if (action === 'paste') {
       const fragment = await readClipboardFragment({ formatted: true });
@@ -200,8 +210,7 @@ export function useWorkerContextMenu(options: {
             if (!refuseMenuPaste) options.onPasteRefused?.();
           });
           if (refuseMenuPaste) watchMenuPaste(submission, refuseMenuPaste);
-          options.recordPaste?.(fragment, submission);
-          options.onPaste?.();
+          notifyPaste(() => options.recordPaste?.(fragment, submission));
           return;
         }
       }
@@ -214,7 +223,7 @@ export function useWorkerContextMenu(options: {
     if (refuseMenuPaste && intents.length === 0) throw new Error('Clipboard is empty');
     const submissions = admitInputIntents(current.admission, intents, submissionOptions);
     if (refuseMenuPaste) submissions.forEach(result => watchMenuPaste(result, refuseMenuPaste));
-    options.onPaste?.();
+    notifyPaste();
   };
   const selectAll = (current: PeerlessEditSessionBinding) => {
     current.commands.submit({ kind: 'navigate', payload: { unit: 'document-boundary', direction: 'backward', extend: false } }, { source: 'selection', fence: true });

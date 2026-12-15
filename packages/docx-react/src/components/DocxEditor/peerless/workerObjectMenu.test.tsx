@@ -201,9 +201,10 @@ describe('worker context paste', () => {
     };
     const admission = createInputAdmission({ session, viewStore,
       echoPainter: { disable() {}, preview: () => undefined } as never });
-    const binding = { viewStore, admission };
+    let binding = { viewStore, admission };
     const env = { readOnly: false, mode: 'editing', translate };
     let connected = true;
+    const recordPaste = mock(() => {});
     const onPaste = mock(() => {});
     const onPasteRefused = mock(() => {});
     const onError = mock((_error: Error) => {});
@@ -211,7 +212,7 @@ describe('worker context paste', () => {
     function Host() {
       menu = useWorkerContextMenu({ binding: () => connected ? binding : null, environment: () => env,
         commands: { getState: () => ({ enabled: true }), getDescriptor: () => ({ shortcuts: [] }) },
-        clipboard: async () => {}, onPaste, onPasteRefused, onError,
+        clipboard: async () => {}, recordPaste, onPaste, onPasteRefused, onError,
       } as unknown as Parameters<typeof useWorkerContextMenu>[0]);
       return <div onContextMenu={menu.open}><PeerlessInput admission={admission} viewStore={viewStore} />{menu.element}</div>;
     }
@@ -245,7 +246,8 @@ describe('worker context paste', () => {
       return text;
     };
     return { input, open, click, view, read, fragment, pending, submitted, answer, admission, env, onError, onPasteRefused, onPaste,
-      snapshot: viewStore.getSnapshot, disconnect() { connected = false; },
+      recordPaste, snapshot: viewStore.getSnapshot, disconnect() { connected = false; },
+      replaceBinding() { binding = { viewStore, admission }; },
       type(data: string) {
         fireEvent(input, new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data }));
       },
@@ -379,6 +381,27 @@ describe('worker context paste', () => {
     expect(h.onError).not.toHaveBeenCalled();
   });
 
+  test.each([
+    ['Paste', 'binding'], ['Paste', 'epoch'], ['Paste', 'readOnly'],
+    ['Paste as Plain Text', 'binding'], ['Paste as Plain Text', 'epoch'], ['Paste as Plain Text', 'readOnly'],
+  ] as const)('%s skips clipboard reads when %s changes before the click', async (label, change) => {
+    const readFragment = clipboardHtml.readClipboardFragment;
+    const h = mountMenu();
+    h.fragment.mockImplementation(readFragment);
+    const read = spyOn(navigator.clipboard, 'read').mockResolvedValue([]);
+    restore.push(() => read.mockRestore());
+    h.open();
+    if (change === 'binding') h.replaceBinding();
+    else if (change === 'epoch') h.snapshot().identity.epoch++;
+    else h.env.readOnly = true;
+    await act(async () => { h.click(label); });
+    expect(read).not.toHaveBeenCalled();
+    expect(h.read).not.toHaveBeenCalled();
+    expect(h.submitted).toHaveLength(0);
+    expect(h.onPasteRefused).toHaveBeenCalledTimes(1);
+    expect(h.onError).toHaveBeenCalledTimes(1);
+  });
+
   test.each(['epoch', 'incarnation', 'session', 'readOnly', 'viewing', 'disconnected'] as const)(
     'reports a change to %s during the read without submitting', async change => {
       const h = mountMenu();
@@ -409,7 +432,7 @@ describe('worker context paste', () => {
     expect(h.onError).toHaveBeenCalledTimes(1);
   });
 
-  async function admitMenuPaste(h: ReturnType<typeof mountMenu>, label: string) {
+  async function readMenuPaste(h: ReturnType<typeof mountMenu>, label: string) {
     const formatted = Promise.withResolvers<DocxClipboardFragment>();
     h.fragment.mockReturnValueOnce(formatted.promise);
     h.open();
@@ -418,6 +441,38 @@ describe('worker context paste', () => {
       if (label === 'Paste') formatted.resolve({ paragraphs: [{ text: 'X' }] });
       else h.pending.resolve('X');
     });
+  }
+
+  test.each([
+    ['Paste', 'onPaste'], ['Paste as Plain Text', 'onPaste'], ['Paste', 'recordPaste'],
+  ] as const)('%s reports a thrown %s error without refusing the paste', async (label, callback) => {
+    const h = mountMenu();
+    const error = new Error(callback);
+    h[callback].mockImplementationOnce(() => { throw error; });
+    await readMenuPaste(h, label);
+    expect(h.submitted.map(entry => entry.kind)).toEqual([label === 'Paste' ? 'pasteFragment' : 'replaceSelection']);
+    expect(await h.answer()).toBe('aXbc');
+    expect(h.onPaste).toHaveBeenCalledTimes(callback === 'recordPaste' ? 0 : 1);
+    expect(h.onError).toHaveBeenCalledTimes(1);
+    expect(h.onError.mock.calls[0]![0]).toBe(error);
+    expect(h.onPasteRefused).not.toHaveBeenCalled();
+  });
+
+  test.each(['Paste', 'Paste as Plain Text'])('%s reports a worker refusal after onPaste throws', async label => {
+    const h = mountMenu();
+    const error = new Error('onPaste');
+    h.onPaste.mockImplementationOnce(() => { throw error; });
+    await readMenuPaste(h, label);
+    expect(h.onError.mock.calls[0]![0]).toBe(error);
+    expect(h.onPasteRefused).not.toHaveBeenCalled();
+    await h.answer('refused');
+    expect(h.onPasteRefused).toHaveBeenCalledTimes(1);
+    expect(h.onError).toHaveBeenCalledTimes(2);
+    expect(h.onError.mock.calls[1]![0].message).toBe('Paste was refused');
+  });
+
+  async function admitMenuPaste(h: ReturnType<typeof mountMenu>, label: string) {
+    await readMenuPaste(h, label);
     expect(h.onPaste).toHaveBeenCalledTimes(1);
     expect(h.onPasteRefused).not.toHaveBeenCalled();
     expect(h.onError).not.toHaveBeenCalled();
