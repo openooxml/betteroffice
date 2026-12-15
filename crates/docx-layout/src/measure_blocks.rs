@@ -2468,14 +2468,19 @@ fn measure_paragraph_with_context(
             })
         {
             // A blank run in the mark's own format keeps the empty-line floor.
-            let mark_extent = measure(&ParagraphBlock {
-                runs: vec![Run::Text(crate::types::TextRun {
+            let mark_runs = if attrs.suppress_empty_paragraph_height == Some(true) {
+                Vec::new()
+            } else {
+                vec![Run::Text(crate::types::TextRun {
                     fmt: crate::types::RunFormatting::default(),
                     text: " ".to_owned(),
                     pm_start: None,
                     pm_end: None,
                     inline_sdt_widget: None,
-                })],
+                })]
+            };
+            let mark_extent = measure(&ParagraphBlock {
+                runs: mark_runs,
                 ..paragraph.clone()
             });
             let line = &mut extent.lines[0];
@@ -5390,17 +5395,19 @@ mod tests {
         config
             .font_chains
             .insert("vijaya|0|0".to_owned(), vec![vijaya]);
-        let height = |runs: Value| {
+        let height = |runs: &Value, suppressed: bool| {
             let paragraph: ParagraphBlock = serde_json::from_value(json!({
                 "id": "vijaya", "runs": runs,
-                "attrs": {"defaultFontSize": 18, "defaultFontFamily": "Vijaya"}
+                "attrs": {"defaultFontSize": 18, "defaultFontFamily": "Vijaya",
+                    "suppressEmptyParagraphHeight": suppressed}
             }))
             .unwrap();
             measure_paragraph(&paragraph, 300.0, &config).unwrap().lines[0].line_height
         };
         let blank = json!([{"kind": "text", "text": " ", "fontSize": 30, "fontFamily": "Vijaya"}]);
-        assert!((height(blank) - 1.15 * 24.0).abs() < 1e-3);
-        assert!((height(json!([])) - 2062.0 / 2048.0 * 24.0).abs() < 1e-3);
+        assert!((height(&blank, false) - 1.15 * 24.0).abs() < 1e-3);
+        assert_eq!(height(&blank, true), 0.0);
+        assert!((height(&json!([]), false) - 2062.0 / 2048.0 * 24.0).abs() < 1e-3);
     }
 
     fn cache_paragraph(fonts: &crate::MeasureFonts) {

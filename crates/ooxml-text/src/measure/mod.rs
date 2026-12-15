@@ -62,7 +62,8 @@
 //! - **Line height** follows `spacing.lineRule` (`exact` / `atLeast` /
 //!   `auto`) and `lineUnit` (`multiplier` / `px`), defaulting to single
 //!   spacing. An empty paragraph floors at 1.15 × the font size under the
-//!   `auto` and `atLeast` rules, except single-spaced Vijaya with no document grid.
+//!   `auto` and `atLeast` rules, except a run-less paragraph in single-spaced
+//!   Vijaya with no document grid.
 //! - **`totalHeight`** sums line heights and float skips, plus
 //!   `spacing.before` and `spacing.after`.
 //!
