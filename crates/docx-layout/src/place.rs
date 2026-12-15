@@ -821,6 +821,20 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
     plan.section_page_restarts = options.section_page_restarts.clone().unwrap_or_default();
     let initial_config = plan.section_configs.first().cloned().unwrap_or(body_config);
     let restart = restart_index(&plan.keep_with_next, dirty_index);
+    // The section type decides where the mark ahead of its opening break sits.
+    let restart = match dirty_index.checked_sub(1) {
+        Some(mark)
+            if crate::measure_blocks::is_section_break_mark(
+                &input.measured[mark].block,
+                mark.checked_sub(1)
+                    .map(|index| &input.measured[index].block),
+                input.measured.get(dirty_index).map(|next| &next.block),
+            ) =>
+        {
+            restart.min(restart_index(&plan.keep_with_next, mark))
+        }
+        _ => restart,
+    };
     // Balancing weighs all of a section's content, so an edit anywhere in a
     // section whose columns balance resumes before the section opens them.
     let dirty_section = plan
@@ -3172,6 +3186,42 @@ mod pagination_rule_tests {
                 section_mark_fixture(before),
                 section_mark_fixture(after),
             );
+        }
+    }
+
+    #[test]
+    fn a_section_type_change_repaginates_the_mark_ahead_of_the_section() {
+        let blocks = |keep: bool, kind: &str| {
+            let mut blocks = vec![paragraph(0, 5, 20.0, json!({}))];
+            if keep {
+                blocks.push(paragraph(1, 1, 20.0, json!({})));
+                blocks.push(paragraph(2, 4, 20.0, json!({"keepNext": true})));
+            } else {
+                blocks.push(paragraph(1, 5, 20.0, json!({})));
+            }
+            blocks.push(json!({
+                "block": {"kind": "paragraph", "id": 3, "runs": [],
+                          "attrs": {"spacing": {"before": 20},
+                                    "spacingExplicit": {"before": true}}},
+                "measure": {"kind": "paragraph", "lines": [], "totalHeight": 0},
+            }));
+            blocks.push(margined_section_break("a", "nextPage", Some((10, 10))));
+            blocks.push(paragraph(4, 2, 20.0, json!({})));
+            blocks.push(margined_section_break("b", kind, Some((10, 10))));
+            blocks.extend((5..9).map(|id| paragraph(id, 5, 20.0, json!({}))));
+            blocks
+        };
+        let kinds = ["nextPage", "oddPage", "evenPage", "continuous"];
+        for keep in [false, true] {
+            for before in kinds {
+                for after in kinds.into_iter().filter(|after| *after != before) {
+                    incremental_matches_full(
+                        &format!("{before} to {after}, keep {keep}"),
+                        blocks(keep, before),
+                        blocks(keep, after),
+                    );
+                }
+            }
         }
     }
 

@@ -1718,10 +1718,14 @@ pub(crate) fn is_collapsible_section_mark(
     }
     !matches!(previous, Some(LayoutBlock::ColumnBreak(_)))
         && ending.break_type.unwrap_or(SectionBreakType::NextPage) == SectionBreakType::NextPage
-        && matches!(
-            incoming_type.unwrap_or(SectionBreakType::NextPage),
-            SectionBreakType::NextPage | SectionBreakType::OddPage
-        )
+        && match incoming_type.unwrap_or(SectionBreakType::NextPage) {
+            SectionBreakType::NextPage => true,
+            SectionBreakType::OddPage => paragraph
+                .attrs
+                .as_ref()
+                .is_none_or(|attrs| attrs.borders.is_none()),
+            _ => false,
+        }
 }
 
 pub(crate) fn measured_section_break_mark(
