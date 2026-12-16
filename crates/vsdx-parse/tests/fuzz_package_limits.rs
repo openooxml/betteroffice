@@ -29,8 +29,8 @@ fn every_committed_seed_passes_the_fuzz_oracle() {
         let path = entry.unwrap().path();
         let bytes = std::fs::read(&path).unwrap();
         assert!(
-            fuzz_harness::run(&bytes).is_some(),
-            "{} does not decode to a package",
+            matches!(fuzz_harness::run(&bytes), Some(Ok(()))),
+            "{} does not parse",
             path.display()
         );
         seeds += 1;

@@ -27,8 +27,8 @@ fn limits() -> ParseLimits {
     }
 }
 
-/// Raw input when the first byte is odd, otherwise a `path\0content` record list
-/// that is rezipped — the same input protocol as `pptx-package-parse`.
+/// Raw input when the first byte is odd, otherwise a NUL-separated list of
+/// `path\ncontent` records that is rezipped — the same input protocol as `pptx-package-parse`.
 fn package_bytes(data: &[u8]) -> Option<Cow<'_, [u8]>> {
     let (mode, payload) = data.split_first()?;
     if mode & 1 == 1 {
