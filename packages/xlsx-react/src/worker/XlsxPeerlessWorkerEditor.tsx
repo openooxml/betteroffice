@@ -3,7 +3,8 @@ import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestu
 import { useAutosave } from '../../../../shared/autosave/useAutosave';
 import type { NavigationContext } from '../selectionData';
 import {
-  copiedSelection, createSelectionDataNavigation, MAX_CLEAR_CELLS, mergeAnchorCell, sameSelection, selectionDataRequest, selectionFrameContains, selectionHidden, selectionMerges,
+  clearedCells, copiedSelection, createSelectionDataNavigation, MAX_CLEAR_CELLS, mergeAnchorCell, reachesSheetEdge,
+  sameSelection, selectionDataRequest, selectionFrameContains, selectionHidden, selectionMerges,
 } from '../selectionData';
 import {
   cellAtPoint, cellRect, chartRegionAtPoint, extendTo, hyperlinkAtCell, isProposalsAvailable,
@@ -144,6 +145,23 @@ function commandSelection(target: WorkbookCommandSelection, previous?: Selection
 }
 
 const MAX_CLEAR_SCAN_CELLS = 10 * MAX_CLEAR_CELLS;
+type RowRuns = NonNullable<Parameters<typeof clearedCells>[2]>;
+
+function collectContent(
+  edits: CellInputEdit[], cells: readonly (readonly { input: string }[])[], top: number, left: number, runs?: RowRuns,
+) {
+  let index = 0;
+  cells.forEach((row, dr) => {
+    const at = top + dr;
+    if (runs) {
+      while (index < runs.length && runs[index]!.end < at) index++;
+      if (index === runs.length || runs[index]!.start > at) return;
+    }
+    row.forEach((cell, dc) => {
+      if (cell.input !== '') edits.push({ row: at, col: left + dc, input: '' });
+    });
+  });
+}
 
 function rangeA1(range: CellRange): string {
   return `${address({ row: range.top, col: range.left })}:${address({ row: range.bottom, col: range.right })}`;
@@ -805,10 +823,10 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
    * sheet protection's first, throws before the clipboard is written.
    */
   const gateCut = async (
-    owner: PeerlessWorkbookSession, sheetId: string, range: CellRange, cells: readonly (readonly { input: string }[])[]
+    owner: PeerlessWorkbookSession, sheetId: string, range: CellRange, cells: readonly (readonly { input: string }[])[], runs?: RowRuns,
   ): Promise<CellInputEdit[]> => {
-    const content = cells.flatMap((row, dr) => row.flatMap(({ input }, dc) =>
-      input === '' ? [] : [{ row: range.top + dr, col: range.left + dc, input: '' }]));
+    const content: CellInputEdit[] = [];
+    collectContent(content, cells, range.top, range.left, runs);
     if (content.length === 0) return content;
     if (content.length > GATE_CELL_LIMIT) {
       throw new XlsxHostRefusalError(t('commands.reasons.tooManyToCheck', { limit: GATE_CELL_LIMIT }));
@@ -842,7 +860,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
    * The cells of `range` that hold content, read inside the used range in bounded chunks; null when
    * more than a clear may change hold content or the area to read is too large.
    */
-  const contentCells = async (owner: PeerlessWorkbookSession, sheet: number, range: CellRange): Promise<CellInputEdit[] | null> => {
+  const contentCells = async (owner: PeerlessWorkbookSession, sheet: number, range: CellRange, runs?: RowRuns): Promise<CellInputEdit[] | null> => {
     const { usedRange: used } = await owner.session.call.selectionData(sheet, 0, 0, 'usedRange');
     if (!used) return [];
     const top = Math.max(range.top, used.top), bottom = Math.min(range.bottom, used.bottom);
@@ -855,9 +873,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     for (let start = top; start <= bottom; start += rows) {
       const end = Math.min(bottom, start + rows - 1);
       const { cells } = await owner.session.call.cellInputs(sheet, rangeA1({ top: start, left, bottom: end, right }));
-      cells.forEach((row, dr) => row.forEach((cell, dc) => {
-        if (cell.input !== '') content.push({ row: start + dr, col: left + dc, input: '' });
-      }));
+      collectContent(content, cells, start, left, runs);
       if (content.length > MAX_CLEAR_CELLS) return null;
     }
     return content;
@@ -1540,20 +1556,33 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     command({ kind: 'fillRange',
       payload: { args: [sheet, from === sourceEnd ? from : `${from}:${sourceEnd}`, `${from}:${end}`], target } });
   };
+  const filteredClear = async (owner: PeerlessWorkbookSession, sheet: number, range: CellRange, runs: RowRuns) => {
+    const used = reachesSheetEdge(range) ? (await owner.session.call.selectionData(sheet, 0, 0, 'usedRange')).usedRange : null;
+    const edits = clearedCells(range, () => used, runs);
+    if (!edits) throw new WorkerInputRefusal(t('editor.clearExceedsLimit'));
+    return edits;
+  };
   const clear = () => {
     const target = selectedTarget();
     const owner = ownerRef.current;
     const selected = selectionRef.current;
     if (!editable() || !target || !owner || !selected) return undefined;
     const cleared: PeerlessWorkerCommandInput = { kind: 'applyOps', payload: { toolbar: { id: 'clear', args: null, target }, selection: target } };
-    if (!editGate.gatesEdits()) { command(cleared); return undefined; }
     const sheet = activeRef.current;
     const range = normalizeRange(selected);
+    const visibility = hidden();
+    const ask = editGate.gatesEdits();
+    const hasHidden = visibility.hasHiddenRows(range);
+    if (!ask && !hasHidden) { command(cleared); return undefined; }
     const gated = coordinator.runAfterPendingInput(async () => {
-      const content = await contentCells(owner, sheet, range);
-      if (!content) throw new WorkerInputRefusal(t('editor.clearExceedsLimit'));
-      const edits = await gateWrites(owner, target.sheetId, content, 'clear-key');
-      return edits.length > 0 ? edits : null;
+      const runs = hasHidden ? await visibility.workerRows(owner.session.call, sheet, range) : undefined;
+      if (ask) {
+        const content = await contentCells(owner, sheet, range, runs);
+        if (!content) throw new WorkerInputRefusal(t('editor.clearExceedsLimit'));
+        const edits = await gateWrites(owner, target.sheetId, content, 'clear-key');
+        if (edits.length) return edits;
+      }
+      return runs ? filteredClear(owner, sheet, range, runs) : null;
     }, 'posted');
     const ticket = coordinator.clipboard(() => gated, (edits): PeerlessWorkerCommandInput => edits
       ? { kind: 'editCells', payload: { args: [sheet, edits], target, selection: target } } : cleared,
@@ -1645,14 +1674,17 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     const { write, resolve, reject, refused, marker } = access;
     if (refused) { reject!(refused.error); report(refused.error); return handledRejection(refused.error); }
     const token = cellClipboard.begin(undefined, marker);
+    const visibility = hidden();
     const copied = coordinator.runAfterPendingInput(async () => {
       checkOwner();
-      const range = await copiedSelection(owner.session, sheet, selected);
-      const result = await owner.session.call.cellInputs(sheet, rangeA1(range));
+      const bounds = await copiedSelection(owner.session, sheet, selected);
+      const runs = visibility.hasHiddenRows(range) ? await visibility.workerRows(owner.session.call, sheet, range) : undefined;
+      const result = await owner.session.call.cellInputs(sheet, rangeA1(bounds));
       checkOwner();
-      const cleared = kind === 'cut' && editGate.gatesEdits()
-        ? await gateCut(owner, target.sheetId, range, result.cells) : null;
-      return { range, cells: result.cells, cleared };
+      const gated = kind === 'cut' && editGate.gatesEdits()
+        ? await gateCut(owner, target.sheetId, bounds, result.cells, runs) : null;
+      const cleared = gated?.length ? gated : kind === 'cut' && runs ? await filteredClear(owner, sheet, range, runs) : null;
+      return { ...CellClipboard.visibleCells(bounds, result.cells, runs), cleared };
     }, kind === 'cut' ? true : 'posted');
     const written = copied.then(async ({ range, cells }) => {
       checkOwner();
@@ -1665,7 +1697,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     cellClipboard.pending = written.catch(() => {});
     if (kind === 'cut') {
       const ticket = coordinator.clipboard(() => written.then(() => copied), ({ cleared }): PeerlessWorkerCommandInput =>
-        cleared?.length ? { kind: 'editCells', payload: { args: [sheet, cleared], target, selection: target } }
+        cleared ? { kind: 'editCells', payload: { args: [sheet, cleared], target, selection: target } }
           : { kind: 'applyOps', payload: { toolbar: { id: 'clear', args: null, target }, selection: target } });
       void ticket.result.catch((error) => { reject!(error); report(error); });
       return ticket.result;
@@ -1828,6 +1860,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     allowHostProposals: () => propsRef.current.allowHostProposals ?? false, collaborative: () => propsRef.current.collaboration !== undefined,
     generation: () => run?.generation ?? 0, mutation: () => mutation.current,
     selection: () => selectedTarget() ?? null,
+    hidden,
     frame: () => sourceRef.current?.captureCommandFrame() ?? undefined,
     selectionRevision: () => navigation.current,
     view: () => ({ sheet: activeRef.current, selection: selectionRef.current, chartSelected: chartRef.current !== null,

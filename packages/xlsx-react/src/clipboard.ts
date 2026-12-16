@@ -5,7 +5,7 @@ import { WorkerInputRefusal } from './commands/workerInputErrors';
 const MAX_CLIPBOARD_CELLS = 100_000;
 const MAX_CLIPBOARD_BYTES = 16 * 1024 * 1024;
 
-type ClipboardCells = { input: string; isFormula: boolean; isArrayFormula?: boolean }[][];
+type ClipboardCells = { input: string; isFormula: boolean; isArrayFormula?: boolean; sourceRow?: number }[][];
 type Capture = { owner: object; sheet: number; range: CellRange; cells: ClipboardCells; cut: boolean };
 type Token = { revision: number; cancellation: number; escapes: number; marker: string };
 export type CellCapture = Capture & { text: string; marker: string };
@@ -33,8 +33,21 @@ export class CellClipboard {
     return { revision: ++this.revision, cancellation: this.cancellation, escapes, marker };
   }
 
+  static visibleCells(
+    range: CellRange, cells: ClipboardCells, runs?: readonly { start: number; end: number }[],
+  ) {
+    if (!runs) return { range, cells };
+    const visible: ClipboardCells = [];
+    for (const { start, end } of runs) {
+      for (let row = Math.max(start, range.top); row <= Math.min(end, range.bottom); row++) {
+        visible.push(cells[row - range.top]!.map((cell) => cell.isFormula ? { ...cell, sourceRow: row } : cell));
+      }
+    }
+    return { range: { ...range, bottom: range.top + visible.length - 1 }, cells: visible };
+  }
+
   capture(token: Token, capture: Capture, marked = false): void {
-    if (!marked || token.revision !== this.revision ||
+    if (!marked || capture.range.bottom < capture.range.top || token.revision !== this.revision ||
       capture.cut && (token.cancellation !== this.cancellation || token.escapes !== this.escapes)) return;
     const { owner, ...data } = capture;
     this.captured = { ...structuredClone(data), owner, text: toTsv(capture.cells), marker: token.marker };
@@ -90,7 +103,7 @@ export class CellClipboard {
         const input = inputs[row]?.[col] ?? '';
         edits.push({ row: target.top + dr, col: target.left + dc, input,
           ...(source.cells[row]?.[col]?.isFormula ? {
-            copyFrom: { row: source.range.top + row, col: source.range.left + col },
+            copyFrom: { row: source.cells[row]![col]!.sourceRow ?? source.range.top + row, col: source.range.left + col },
           } : {}),
         });
       }

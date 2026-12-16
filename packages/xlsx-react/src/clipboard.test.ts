@@ -215,3 +215,21 @@ describe('cell clipboard', () => {
     expect(html).not.toContain('<script>');
   });
 });
+
+test('filtered copies stack rows in TSV, HTML and internal paste while retaining formula origins', async () => {
+  const clipboard = new CellClipboard();
+  const token = clipboard.begin();
+  const source = CellClipboard.visibleCells({ top: 1, bottom: 3, left: 2, right: 2 },
+    [['=A2'], ['secret'], ['=A4']].map(([input]) => [{ input, isFormula: input.startsWith('=') }]),
+    [{ start: 1, end: 1 }, { start: 3, end: 3 }]);
+  clipboard.capture(token, { owner, sheet: 0, ...source, cut: false }, true);
+  expect(clipboard.current?.text).toBe('=A2\r\n=A4');
+  const html = await clipboardMarker(token, clipboard.current!.text).text();
+  expect(html).toContain('<tr><td>=A2</td></tr><tr><td>=A4</td></tr>');
+  const paste = clipboard.paste(owner, clipboard.current!.text, { top: 6, bottom: 6, left: 3, right: 3 }, html);
+  expect(paste?.bottom).toBe(7);
+  expect(paste?.edits).toEqual([
+    { row: 6, col: 3, input: '=A2', copyFrom: { row: 1, col: 2 } },
+    { row: 7, col: 3, input: '=A4', copyFrom: { row: 3, col: 2 } },
+  ]);
+});
