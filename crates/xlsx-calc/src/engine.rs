@@ -717,7 +717,7 @@ struct Readers<'g> {
 
 enum SheetReaders<'g> {
     Scanned(usize),
-    Indexed(Box<ReaderIndex<'g>>),
+    Indexed(ReaderIndex<'g>),
 }
 
 impl<'g> Readers<'g> {
@@ -733,7 +733,7 @@ impl<'g> Readers<'g> {
         if let SheetReaders::Scanned(lookups) = readers {
             *lookups += 1;
             if *lookups > SCANNED_LOOKUPS {
-                *readers = SheetReaders::Indexed(Box::new(self.graph.reader_index(k.0)));
+                *readers = SheetReaders::Indexed(self.graph.reader_index(k.0));
             }
         }
         match readers {
@@ -3936,6 +3936,57 @@ mod tests {
         assert_eq!(value(&wb, s, "B1"), num(11.0));
         assert_eq!(value(&wb, s, "C1"), num(12.0));
         assert_eq!(changed_a1(&r), vec!["B1", "C1"]);
+    }
+
+    #[test]
+    fn indexed_edits_match_a_fresh_recalc_after_graph_changes() {
+        let (mut wb, s) = one_sheet();
+        let other = SheetId(1);
+        wb.sheets.push(Sheet::new("Data"));
+        put_num(&mut wb, s, "A1", 1.0);
+        for row in 2..=21 {
+            put_formula(&mut wb, s, &format!("B{row}"), "A1+1");
+        }
+        let (mut graph, _) = rebuild_and_recalc_all(&mut wb, None);
+
+        // The worklist pops the input after the scan budget is spent.
+        let mut seeds = vec![(s, a1("A1"))];
+        seeds.extend((1..=SCANNED_LOOKUPS).map(|row| (s, a1(&format!("D{row}")))));
+        let edit = |wb: &mut Workbook, graph: &mut DepGraph, input| {
+            put_num(wb, s, "A1", input);
+            graph.set_formula(s, a1("A1"), None);
+            let mut fresh = wb.clone();
+            let (expected, _) = rebuild_and_recalc_all(&mut fresh, None);
+            let (_, recomputed) = recalc_after_with_recomputed(wb, graph, &seeds, None, None);
+            assert_eq!(recomputed.len(), expected.formula_cells().count());
+            for (sheet, at) in expected.formula_cells() {
+                assert_eq!(wb.value(sheet, at), fresh.value(sheet, at), "{sheet:?} {at:?}");
+            }
+        };
+        edit(&mut wb, &mut graph, 2.0);
+        edit(&mut wb, &mut graph, 3.0);
+
+        put_formula(&mut wb, other, "B1", "Sheet1!A1*2");
+        graph.set_formula(other, a1("B1"), Some("Sheet1!A1*2"));
+        edit(&mut wb, &mut graph, 4.0);
+
+        wb.sheets[0].set_cell(a1("B2"), Cell::default());
+        graph.set_formula(s, a1("B2"), None);
+        edit(&mut wb, &mut graph, 5.0);
+
+        wb.sheets[0].remap_cells(|mut at| {
+            if at.row > 0 {
+                at.row += 1;
+            }
+            Some(at)
+        });
+        graph = rebuild_and_recalc_all_after(&mut wb, Some(&graph), None, None).0;
+        edit(&mut wb, &mut graph, 6.0);
+
+        wb.sheets[0].name = "Inputs".into();
+        put_formula(&mut wb, other, "B1", "Inputs!A1*2");
+        graph.rename_sheets(&wb, &[(other, a1("B1"))]);
+        edit(&mut wb, &mut graph, 7.0);
     }
 
     #[test]
