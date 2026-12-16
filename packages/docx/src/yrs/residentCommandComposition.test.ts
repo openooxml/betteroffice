@@ -322,6 +322,58 @@ test('redo_cannot_reapply_a_cancelled_preedit_over_a_selection', async () => {
   expect(texts(arm)).toEqual(['Zabc def']);
 }, TIMEOUT);
 
+for (const [language, first, converted] of [
+  ['Korean', 'ㄱ', undefined],
+  ['Japanese', 'かんじ', '漢字'],
+  ['Chinese', 'nihao', '你好'],
+] as const) {
+  test(`redo_of_earlier_typing_cannot_revive_cancelled_${language}_composition`, async () => {
+    const arm = await openCommandEngine(['abc def']);
+    const id = arm.state.selection!.focus.paraId;
+    const selected = selection(id, 5, 8);
+    timed(arm, 'insertText', { text: 'Z', selection: selection(id, 0) }, 10);
+    expect(texts(arm)).toEqual(['Zabc def']);
+    timed(arm, 'replaceSelection', { text: first, selection: selected }, 100);
+    expect(texts(arm)).toEqual([`Zabc ${first}`]);
+    if (converted) {
+      timed(arm, 'insertText', { text: converted, replaceBefore: first }, 100, 150);
+      expect(texts(arm)).toEqual([`Zabc ${converted}`]);
+    }
+    const cancel = timed(arm, 'insertText', { text: '', replaceBefore: converted ?? first }, 100, 200);
+    expect(cancel).toMatchObject({ status: 'applied', selection: selected, editState: { canRedo: false } });
+    expect(texts(arm)).toEqual(['Zabc def']);
+    expect(execute(arm, command(arm, 'undo', {}))).toMatchObject({ status: 'applied', editState: { canRedo: true } });
+    expect(texts(arm)).toEqual(['abc def']);
+    expect(execute(arm, command(arm, 'redo', {}))).toMatchObject({ status: 'applied', editState: { canRedo: false } });
+    expect(texts(arm)).toEqual(['Zabc def']);
+    expect(execute(arm, command(arm, 'redo', {})).status).toBe('noop');
+    expect(texts(arm)).toEqual(['Zabc def']);
+  }, TIMEOUT);
+}
+
+test('redo_stops_after_the_committed_composition_before_a_cancellation', async () => {
+  const arm = await openCommandEngine(['abc def']);
+  const id = arm.state.selection!.focus.paraId;
+  timed(arm, 'insertText', { text: 'Z', selection: selection(id, 0) }, 10);
+  timed(arm, 'replaceSelection', { text: 'ㄱ', selection: selection(id, 5, 8) }, 100);
+  timed(arm, 'insertText', { text: '가', replaceBefore: 'ㄱ' }, 100, 200);
+  timed(arm, 'replaceSelection', { text: 'ㄴ', selection: selection(id, 5, 6) }, 300);
+  expect(texts(arm)).toEqual(['Zabc ㄴ']);
+  expect(timed(arm, 'insertText', { text: '', replaceBefore: 'ㄴ' }, 300, 400).status).toBe('applied');
+  expect(execute(arm, command(arm, 'redo', {})).status).toBe('noop');
+  expect(texts(arm)).toEqual(['Zabc 가']);
+  execute(arm, command(arm, 'undo', {}));
+  expect(texts(arm)).toEqual(['Zabc def']);
+  execute(arm, command(arm, 'undo', {}));
+  expect(texts(arm)).toEqual(['abc def']);
+  expect(execute(arm, command(arm, 'redo', {})).editState?.canRedo).toBe(true);
+  expect(texts(arm)).toEqual(['Zabc def']);
+  expect(execute(arm, command(arm, 'redo', {})).editState?.canRedo).toBe(false);
+  expect(texts(arm)).toEqual(['Zabc 가']);
+  expect(execute(arm, command(arm, 'redo', {})).status).toBe('noop');
+  expect(texts(arm)).toEqual(['Zabc 가']);
+}, TIMEOUT);
+
 test('a_composition_over_a_selection_is_one_undo_step_apart_from_the_typing_before_it', async () => {
   const arm = await openCommandEngine(['abc def']);
   const id = arm.engine.paragraphs('body')[0]!.paraId;

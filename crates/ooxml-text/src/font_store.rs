@@ -652,8 +652,20 @@ impl FontStore {
         let family = crate::word_fonts::requested_family_name(&family);
         let bold = selection & (1 << 5) != 0;
         let table = family_metrics(family, bold, selection & 1 != 0);
-        let requested =
-            crate::word_fonts::requested_line_metrics_styled(family, bold).map(|mut requested| {
+        let own_lines = table.filter(|_| family == "book antiqua").map(|metrics| {
+            let (ascent, descent, line_gap) = (metrics.ascent, metrics.descent, metrics.line_gap);
+            RequestedLineMetrics {
+                units_per_em: 1000,
+                hhea_ascender: ascent as i16,
+                hhea_descender: descent as i16,
+                hhea_line_gap: line_gap as i16,
+                east_asian: false,
+                advance_scale: 1.0,
+            }
+        });
+        let requested = crate::word_fonts::requested_line_metrics_styled(family, bold)
+            .or(own_lines)
+            .map(|mut requested| {
                 if table.is_some() {
                     requested.advance_scale = 1.0;
                 }

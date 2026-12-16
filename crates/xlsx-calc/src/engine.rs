@@ -3841,6 +3841,27 @@ mod tests {
         assert_eq!(stepped.unevaluated_cells(), marked);
     }
 
+    /// once the walk indexes a sheet, a cell read by a range filed by column
+    /// and one filed by column block passes its functions on in edge order.
+    #[test]
+    fn an_indexed_derivation_visits_tall_readers_in_edge_order() {
+        let (mut wb, s) = one_sheet();
+        let source = "WEBSERVICE(\"x\")";
+        for row in std::iter::once(2).chain(301..=300 + SCANNED_LOOKUPS) {
+            put_cached_formula(&mut wb, s, &format!("A{row}"), source, num(1.0));
+        }
+        put_cached_formula(&mut wb, s, "R1", "RTD(\"x\",,\"y\")+SUM(A1:Q300)", num(1.0));
+        put_cached_formula(&mut wb, s, "S1", "SUM(A1:A300)", num(1.0));
+        put_cached_formula(&mut wb, s, "T1", "R1+S1", num(2.0));
+        put_cached_formula(&mut wb, s, "U1", "T1", num(2.0));
+        let graph = DepGraph::build(&wb);
+        let mut derivation = Derivation::new(None, None);
+        let step = derivation.advance(&wb, &graph, usize::MAX);
+        assert!(step.done);
+        assert_eq!(step.work, 48);
+        assert_eq!(graph.unevaluated_cells().len(), 21);
+    }
+
     #[test]
     fn a_computable_workbook_reports_no_unevaluated_cells() {
         let (mut wb, s) = one_sheet();

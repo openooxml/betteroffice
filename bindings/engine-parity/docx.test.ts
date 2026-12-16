@@ -1209,6 +1209,12 @@ const rows: Row<Docx>[] = [
     call: ({ session: s }, commentId) => s.resolve_comment(commentId),
   }),
   defineRow({
+    method: 'EditSession.has_live_comment_anchor',
+    mutates: true,
+    setup: ({ session: s }: Docx) => addedComment(s),
+    call: ({ session: s }, commentId) => [s.has_live_comment_anchor(commentId), settled(() => s.has_live_comment_anchor('missing'))],
+  }),
+  defineRow({
     method: 'EditSession.resolve_raw_marks',
     setup: ({ fresh }: Docx) => {
       const f = fresh();

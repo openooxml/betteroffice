@@ -10,10 +10,13 @@ const paragraph = (children: string) => `<w:p>${children}</w:p>`;
 const range = (id: number, text: string) =>
   `<w:commentRangeStart w:id="${id}"/>${run(text)}<w:commentRangeEnd w:id="${id}"/><w:r><w:commentReference w:id="${id}"/></w:r>`;
 
-export function orphanedCommentDocument({ reply = false, bodyComment = false } = {}): ArrayBuffer {
-  const comments: [number, string][] = [[2, 'Never anchored'], [0, 'Table comment']];
+export function orphanedCommentDocument({ reply = false, bodyComment = false, multiRange = false } = {}): ArrayBuffer {
+  const comments: [number, string][] = [[0, 'Table comment']];
+  if (!multiRange) comments.unshift([2, 'Never anchored']);
   if (reply) comments.push([1, 'Reply']);
-  if (bodyComment) comments.push([3, 'Body comment']);
+  if (bodyComment || multiRange) comments.push([3, 'Body comment']);
+  const cells = [paragraph(range(0, 'Anchored text'))];
+  if (multiRange) cells.push(paragraph(range(0, 'Second cell')) + paragraph(range(3, 'Cell text')));
   return rezipPartsToArrayBuffer(new Map([
     ['[Content_Types].xml', toBytes('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
       '<Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
@@ -22,9 +25,9 @@ export function orphanedCommentDocument({ reply = false, bodyComment = false } =
     ['_rels/.rels', toBytes(relationships(`<Relationship Id="main" Type="${rel}/officeDocument" Target="word/document.xml"/>`))],
     ['word/_rels/document.xml.rels', toBytes(relationships(`<Relationship Id="notes" Type="${rel}/comments" Target="comments.xml"/>`))],
     ['word/document.xml', toBytes(`<w:document xmlns:w="${word}"><w:body>` +
-      paragraph(bodyComment ? range(3, 'Head seed tail') : run('Head seed tail')) +
-      '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1440"/></w:tblGrid><w:tr><w:tc>' +
-      paragraph(range(0, 'Anchored text')) + '</w:tc></w:tr></w:tbl>' +
+      paragraph(bodyComment || multiRange ? range(3, 'Head seed tail') : run('Head seed tail')) +
+      '<w:tbl><w:tblPr/><w:tblGrid>' + '<w:gridCol w:w="1440"/>'.repeat(cells.length) + '</w:tblGrid><w:tr>' +
+      cells.map(cell => `<w:tc>${cell}</w:tc>`).join('') + '</w:tr></w:tbl>' +
       paragraph(run('After')) + '<w:sectPr/></w:body></w:document>')],
     ['word/comments.xml', toBytes(`<w:comments xmlns:w="${word}">` + comments.map(([id, name]) =>
       `<w:comment w:id="${id}" w:author="Ada"${id === 1 ? ' w:parentId="0"' : ''}>${paragraph(run(name))}</w:comment>`
