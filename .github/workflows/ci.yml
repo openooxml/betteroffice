@@ -175,6 +175,7 @@ jobs:
           bun scripts/api-surface.ts --check xlsx-native
           bun scripts/api-surface.ts --check pptx-native
           bun scripts/api-surface.ts --check docx
+          bun scripts/api-surface.ts --check vsdx
           bun scripts/api-surface.ts --check fonts
           bun scripts/api-surface.ts --check agents
 
