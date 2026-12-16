@@ -77,6 +77,8 @@ const MAX_FONTS: usize = 256;
 const MAX_FONT_REGISTRATIONS: usize = 4_096;
 const BROWSER_FONT_ID: u32 = u32::MAX;
 pub(crate) const MAX_RENDER_SHAPES: usize = 20_000;
+/// Mirrors `pptx_edit::deck::MAX_SHAPE_DEPTH`.
+const MAX_DRAWING_DEPTH: usize = 128;
 const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TEXT_LINES: usize = 100_000;
 const MAX_TEXT_PARAGRAPHS: usize = 20_000;
@@ -1909,6 +1911,7 @@ impl FontRequestWalker<'_, '_> {
                     .diagram_drawings
                     .iter()
                     .find(|drawing| drawing.part_path == *path)
+                    && self.active_drawings.len() < MAX_DRAWING_DEPTH
                     && self.active_drawings.insert(&drawing.part_path)
                 {
                     let (scale_x, scale_y) = drawing
@@ -3228,6 +3231,7 @@ impl<'a> LayoutBuilder<'a> {
                 .diagram_drawings
                 .iter()
                 .find(|drawing| drawing.part_path == *part_path)
+            && self.active_drawings.len() < MAX_DRAWING_DEPTH
             && self.active_drawings.insert(&drawing.part_path)
         {
             let (scale_x, scale_y) = drawing
@@ -8844,6 +8848,27 @@ mod tests {
             ));
             assert!(requests.faces.is_empty());
         }
+    }
+
+    #[test]
+    fn diagram_walks_stop_at_the_drawing_depth() {
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let drawings = (1..=1_000)
+                    .map(|id| drawing(&id.to_string(), diagram_frame(id, &(id + 1).to_string())))
+                    .collect();
+                let frames = [diagram_frame(0, "1")];
+                let (primitives, requests) = diagram_walks(drawings, &frames, 129);
+                assert!(matches!(
+                    primitives.as_slice(),
+                    [Primitive::Placeholder { object_id: 128, .. }]
+                ));
+                assert!(requests.faces.is_empty());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]
