@@ -66,7 +66,7 @@ import * as workbookLoader from '../../xlsx/src/wasm/loader';
 import { XlsxWorkerEditor } from './worker/XlsxWorkerEditor';
 import type { XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import { MOUNTED } from './__fixtures__/mounted';
-import { isClientMessage } from '../../../shared/office-session/protocol';
+import { isClientMessage, isHostMessage } from '../../../shared/office-session/protocol';
 
 const WASM = resolve(import.meta.dir, '../../xlsx/src/wasm/generated/xlsx_wasm_bg.wasm');
 const FIXTURE = resolve(import.meta.dir, '../../xlsx/test-fixtures/sample.xlsx');
@@ -7600,6 +7600,21 @@ describe('selection actions across hidden rows', () => {
   const values = (book: WorkbookHandle) => book.rangeCells(0, 'A1:C5').map((row) => row.map((cell) => cell.input));
   const formulas = (book: WorkbookHandle) => book.rangeCells(0, 'E1:F1')[0].map((cell) => cell.input);
 
+  async function selectWorkerRange(grid: HTMLElement, session: xlsx.WorkbookSession, mode: Mode, focus: CellAddr) {
+    const anchor = { row: 1, col: 0 };
+    const move = async (key: string, row: number, col: number, shiftKey = true) => {
+      fireEvent.keyDown(grid, { key, shiftKey });
+      await waitFor(() => expect(session.selection?.range).toEqual({ kind: 'rowCol', start: anchor, end: { row, col } }), MOUNTED);
+    };
+    await move('ArrowDown', 1, 0, false);
+    if (focus.row !== anchor.row) {
+      if (mode === 'visible') await move('ArrowDown', 2, 0);
+      await move('ArrowDown', focus.row, 0);
+    }
+    await move('ArrowRight', focus.row, 1);
+    await move('ArrowRight', focus.row, focus.col);
+  }
+
   async function exercise(worker: boolean, mode: Mode, action: Action, gate = false) {
     const file = await workbook(mode, action === 'switch');
     const filtered = mode === 'sheet' || mode === 'table' || mode === 'hand inside';
@@ -7691,17 +7706,7 @@ describe('selection actions across hidden rows', () => {
       const anchor = { row: 1, col: 0 };
       const focus = { row: action === 'fill' ? 1 : 3, col: 2 };
       if (worker) {
-        const move = async (key: string, row: number, col: number, shiftKey = true) => {
-          fireEvent.keyDown(grid, { key, shiftKey });
-          await waitFor(() => expect(session.selection?.range).toEqual({ kind: 'rowCol', start: anchor, end: { row, col } }), MOUNTED);
-        };
-        await move('ArrowDown', 1, 0, false);
-        if (action !== 'fill') {
-          if (mode === 'visible') await move('ArrowDown', 2, 0);
-          await move('ArrowDown', 3, 0);
-        }
-        await move('ArrowRight', focus.row, 1);
-        await move('ArrowRight', focus.row, 2);
+        await selectWorkerRange(grid, session, mode, focus);
       } else {
         await act(async () => { expect((api as XlsxEditorApi).selectCells(0, { anchor, focus })).toBe(true); });
       }
@@ -7757,6 +7762,76 @@ describe('selection actions across hidden rows', () => {
       else Reflect.deleteProperty(navigator, 'clipboard');
     }
   }
+
+  it('worker keeps to a subset of the selection when a second Delete rows races the first acknowledgement', async () => {
+    const file = await workbook('sheet');
+    const create = workbookLoader.openWorkbook;
+    let handle!: WorkbookHandle;
+    const opening = spyOn(workbookLoader, 'openWorkbook').mockImplementation((...args) => {
+      handle = create(...args);
+      return handle;
+    });
+    let session!: xlsx.WorkbookSession;
+    let firstDelete: number | undefined;
+    let hold!: (release: () => void) => void;
+    const held = new Promise<() => void>((resolve) => { hold = resolve; });
+    const open = spyOn(editableWorkbookSessionBackend, 'open').mockImplementation(async (source, options) => {
+      session = await createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), (transport) => ({
+        ...transport,
+        listen: (listener) => transport.listen((message) => {
+          const command = capturedWorkbookCommand(message);
+          if (command?.kind === 'applyOps' && 'args' in command.payload && isClientMessage(message) && message.kind === 'call') {
+            firstDelete ??= message.id;
+          }
+          listener(message);
+        }),
+        post(message, transfer) {
+          if (isHostMessage(message) && message.kind === 'reply' && message.id === firstDelete) {
+            hold(() => transport.post(message, transfer));
+          } else transport.post(message, transfer);
+        },
+      }), options);
+      return session;
+    });
+    const ready = readySignal<XlsxAsyncEditorApi>();
+    const view = render(<XlsxWorkerEditor backend="peerless" file={file} defaultFonts={false}
+      showSheetHeaders={false} onReady={ready.onReady} />);
+    try {
+      const api = await ready.ready();
+      await selectWorkerRange(view.getByTestId('xlsx-scroll'), session, 'sheet', { row: 3, col: 2 });
+      const basis = session.confirmedBasis;
+      const applyOps = spyOn(handle, 'applyOps');
+      const readCells = spyOn(session.call, 'readCells');
+      const ops = [3, 1].map((at) => ({ type: 'deleteRows', sheet: 0, at, count: 1 }));
+      await act(async () => {
+        const first = api.commands.execute('deleteRows', null);
+        const release = await held;
+        expect(applyOps.mock.calls).toEqual([[ops]]);
+        const beforeSecond = values(handle);
+        expect(beforeSecond).toEqual([header, ink, box, empty, empty]);
+        expect(handle.sheetInfoFor(0).autoFilter).toBe('A1:C3');
+
+        const second = api.commands.execute('deleteRows', null);
+        expect(readCells.mock.calls).toEqual([[{ ranges: [] }], [{ ranges: [] }]]);
+        expect(session.confirmedBasis).toEqual(basis);
+        release();
+        const executed = { ok: true, status: 'executed' };
+        expect(await Promise.all([first, second])).toEqual([executed, executed]);
+        expect(applyOps.mock.calls).toEqual([[ops], [ops]]);
+        const rows = beforeSecond.map((_, index) => index + 1);
+        const selected = rows.slice(1, 4);
+        const secondOps = applyOps.mock.calls[1][0] as typeof ops;
+        const deleted = secondOps.flatMap(({ at, count }) => rows.splice(at, count));
+        expect(deleted).toEqual([4, 2]);
+        for (const row of deleted) expect(selected).toContain(row);
+        expect(values(handle)).toEqual([header, box, empty, empty, empty]);
+      });
+    } finally {
+      view.unmount();
+      open.mockRestore();
+      opening.mockRestore();
+    }
+  }, 20_000);
 
   for (const worker of [false, true]) {
     const route = worker ? 'worker' : 'in-thread';
