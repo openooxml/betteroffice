@@ -4017,16 +4017,33 @@ mod pagination_rule_tests {
         json!({
             "kind": "image", "src": src, "width": 20, "height": 20,
             "displayMode": "float", "wrapType": wrap,
-            "position": {"vertical": {"relativeTo": "paragraph", "posOffset": 0}},
+            "position": {
+                "horizontal": {"relativeTo": "column", "posOffset": 0},
+                "vertical": {"relativeTo": "paragraph", "posOffset": 0},
+            },
         })
     }
 
-    fn float_input(columns: usize, lines: usize, pictures: Vec<serde_json::Value>) -> Input {
+    fn float_input(
+        columns: usize,
+        lines: usize,
+        pictures: Vec<(usize, serde_json::Value)>,
+    ) -> Input {
         let mut body = paragraph(2, lines, 20.0, json!({"widowControl": false}));
-        body["block"]["runs"]
-            .as_array_mut()
-            .unwrap()
-            .extend(pictures);
+        let text = body["block"]["runs"][0].clone();
+        let mut runs = Vec::new();
+        let mut pictures = pictures.into_iter().peekable();
+        for index in 0..lines {
+            let line = &mut body["measure"]["lines"][index];
+            line["headRun"] = json!(runs.len());
+            runs.push(text.clone());
+            while let Some((_, picture)) = pictures.next_if(|(at, _)| *at == index) {
+                runs.push(picture);
+            }
+            line["tailRun"] = json!(runs.len() - 1);
+        }
+        assert!(pictures.next().is_none());
+        body["block"]["runs"] = json!(runs);
         serde_json::from_value(json!({
             "measured": [paragraph(1, 5, 20.0, json!({})), body],
             "options": {
@@ -4078,9 +4095,9 @@ mod pagination_rule_tests {
     }
 
     #[test]
-    fn a_paragraph_split_across_columns_paints_its_float_once() {
+    fn a_float_anchored_in_the_first_column_paints_once_in_that_column() {
         for wrap in ["square", "behind"] {
-            let value = float_input(2, 15, vec![floating_picture("a", wrap)]);
+            let value = float_input(2, 15, vec![(0, floating_picture("a", wrap))]);
             let (result, images) = painted_images(value);
             let split = float_fragments(&result.pages[0]);
             assert_eq!(split.len(), 2);
@@ -4092,8 +4109,22 @@ mod pagination_rule_tests {
     }
 
     #[test]
+    fn a_float_anchored_in_the_second_column_paints_once_in_that_column() {
+        for wrap in ["square", "behind"] {
+            let value = float_input(2, 15, vec![(14, floating_picture("a", wrap))]);
+            let (result, images) = painted_images(value);
+            let split = float_fragments(&result.pages[0]);
+            assert_eq!(split.len(), 2);
+            assert!(split[0].x < split[1].x);
+            assert!((split[1].from_line..split[1].to_line).contains(&14));
+            assert_eq!(images[0].len(), 1);
+            assert_eq!(images[0][0]["y"].as_f64(), Some(split[1].y));
+        }
+    }
+
+    #[test]
     fn a_paragraph_split_across_three_columns_paints_its_float_once() {
-        let value = float_input(3, 30, vec![floating_picture("a", "square")]);
+        let value = float_input(3, 30, vec![(0, floating_picture("a", "square"))]);
         let (result, images) = painted_images(value);
         let split = float_fragments(&result.pages[0]);
         assert_eq!(split.len(), 3);
@@ -4102,16 +4133,19 @@ mod pagination_rule_tests {
     }
 
     #[test]
-    fn a_paragraph_split_across_columns_paints_each_distinct_picture_once() {
+    fn a_split_paragraph_paints_each_picture_once_in_its_anchor_column() {
         let pictures = vec![
-            floating_picture("back", "behind"),
-            floating_picture("front", "square"),
+            (0, floating_picture("back", "behind")),
+            (14, floating_picture("front", "square")),
         ];
         let (result, images) = painted_images(float_input(2, 15, pictures));
-        assert_eq!(float_fragments(&result.pages[0]).len(), 2);
+        let split = float_fragments(&result.pages[0]);
+        assert_eq!(split.len(), 2);
         assert_eq!(images[0].len(), 2);
         assert_eq!(images[0][0]["relId"], "back");
+        assert_eq!(images[0][0]["y"].as_f64(), Some(split[0].y));
         assert_eq!(images[0][1]["relId"], "front");
+        assert_eq!(images[0][1]["y"].as_f64(), Some(split[1].y));
     }
 
     #[test]
@@ -4120,7 +4154,7 @@ mod pagination_rule_tests {
         let mut second = first.clone();
         first["alt"] = json!("first");
         second["alt"] = json!("second");
-        let (result, images) = painted_images(float_input(2, 15, vec![first, second]));
+        let (result, images) = painted_images(float_input(2, 15, vec![(0, first), (0, second)]));
         assert_eq!(float_fragments(&result.pages[0]).len(), 2);
         assert_eq!(images[0].len(), 2);
         assert_eq!(images[0][0]["altText"], "first");
@@ -4129,7 +4163,7 @@ mod pagination_rule_tests {
 
     #[test]
     fn an_unsplit_paragraph_paints_its_float_once() {
-        let value = float_input(1, 5, vec![floating_picture("a", "square")]);
+        let value = float_input(1, 5, vec![(0, floating_picture("a", "square"))]);
         let (result, images) = painted_images(value);
         assert_eq!(result.pages.len(), 1);
         assert_eq!(float_fragments(&result.pages[0]).len(), 1);
@@ -4138,7 +4172,7 @@ mod pagination_rule_tests {
 
     #[test]
     fn a_paragraph_split_across_pages_paints_its_float_once_per_page() {
-        let value = float_input(1, 15, vec![floating_picture("a", "square")]);
+        let value = float_input(1, 15, vec![(0, floating_picture("a", "square"))]);
         let (result, images) = painted_images(value);
         assert_eq!(result.pages.len(), 2);
         for (index, page) in result.pages.iter().enumerate() {
