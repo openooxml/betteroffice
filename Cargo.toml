@@ -69,6 +69,12 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 
+# Release settings plus line tables, so a sampling profiler (samply, perf) can
+# map samples to source: `cargo build --profile profiling`.
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"
+
 [profile.fonts-decoder]
 inherits = "release"
 opt-level = "z"
