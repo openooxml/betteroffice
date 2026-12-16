@@ -3,7 +3,7 @@ import type { DocxCommandPayloads, DocxSelectionPointIntent } from '@betteroffic
 type DocxPartTarget = DocxCommandPayloads['openPart'];
 import type { createPeerlessShellController } from '../peerless/shellController';
 import { useCallback, useEffect, useMemo } from 'react';
-import type { Document, HeaderFooter } from '@betteroffice/docx/types/document';
+import type { Document, HeaderFooter, SectionProperties } from '@betteroffice/docx/types/document';
 import {
   resolvedFinalSectionProperties,
   updateFinalSectionProperties,
@@ -173,30 +173,44 @@ export function useHeaderFooterEditing({
     const refKey = band.kind === 'header' ? 'headerReferences' : 'footerReferences';
     const mapKey = band.kind === 'header' ? 'headers' : 'footers';
     const refs = finalSectionProperties?.[refKey];
-    const delTargetType = band.isFirstPage ? 'first' : 'default';
-    const removedId = (
-      refs?.find((r) => r.type === delTargetType) ??
-      refs?.find((r) => r.type === 'default') ??
-      refs?.find((r) => r.type === 'first') ??
-      refs?.[0]
-    )?.rId;
+    const live = (rId: string) => pkg.headers?.has(rId) || pkg.footers?.has(rId);
+    const sections = pkg.document.sections ?? [];
+    const resolve = (type: 'first' | 'default') => {
+      const find = (properties?: SectionProperties) =>
+        properties?.[refKey]?.find((r) => r.type === type && live(r.rId))?.rId;
+      const own = find(finalSectionProperties);
+      if (own || !refs?.some((r) => r.type === type)) return own;
+      for (let i = sections.length - 2; i >= 0; i--) {
+        const inherited = find(sections[i]!.properties);
+        if (inherited) return inherited;
+      }
+    };
+    const removedId =
+      (band.isFirstPage ? resolve('first') : undefined) ??
+      resolve('default') ??
+      resolve('first') ??
+      refs?.find((r) => live(r.rId))?.rId;
 
     if (removedId) {
       const newMap = new Map(pkg[mapKey] ?? []);
       newMap.delete(removedId);
 
+      const strip = (properties: SectionProperties) => {
+        const own = properties[refKey];
+        return own
+          ? { ...properties, [refKey]: own.filter((r) => r.rId !== removedId) }
+          : properties;
+      };
+      const body = updateFinalSectionProperties(pkg.document, strip);
+      if (refs?.some((r) => !live(r.rId))) {
+        body.sections = body.sections?.map((section) => ({
+          ...section,
+          properties: strip(section.properties),
+        }));
+      }
       const newDoc: Document = {
         ...document,
-        package: {
-          ...pkg,
-          [mapKey]: newMap,
-          document: updateFinalSectionProperties(pkg.document, (properties) => {
-            const own = properties[refKey];
-            return own
-              ? { ...properties, [refKey]: own.filter((r) => r.rId !== removedId) }
-              : properties;
-          }),
-        },
+        package: { ...pkg, [mapKey]: newMap, document: body },
       };
       pushDocument(newDoc);
     }

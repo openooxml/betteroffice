@@ -264,6 +264,9 @@ fn failed_font_pass_then_resident_edit_matches_per_block_oracle() {
         let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
         let other = docx_layout::register_measure_font_bytes(lowering_pages::OTHER_FONT).unwrap();
         let mut pair = font_chain_pair(font);
+        for engine in [&pair.shared, &pair.oracle] {
+            create_broken_header(engine.doc());
+        }
         pair.layout(trigger);
         pair.at = pair
             .shared
@@ -278,7 +281,7 @@ fn failed_font_pass_then_resident_edit_matches_per_block_oracle() {
         let mut failed_request = pair.request.clone();
         failed_request["measurement"]["fontChains"]["requested|0|0"] = json!([other]);
         failed_request["regions"]["sections"][0]["properties"]["headerReferences"] =
-            json!([{"type": "default", "rId": "missing-font-dependency-test"}]);
+            json!([{"type": "default", "rId": "broken"}]);
         let failed_chains: BTreeMap<String, Vec<u32>> =
             serde_json::from_value(failed_request["measurement"]["fontChains"].clone()).unwrap();
         pair.reset_work();
@@ -301,7 +304,10 @@ fn failed_font_pass_then_resident_edit_matches_per_block_oracle() {
             }
             assert_eq!(engine.font_dependency_work.borrow().reuse_sets.len(), 1);
             let error = engine.finish_region_layout(prepared).err().unwrap();
-            assert!(error.contains("hf:missing-font-dependency-test"), "{error}");
+            assert_eq!(
+                error,
+                BridgeError::UnterminatedStory("hf:broken".into()).to_string()
+            );
             assert!(engine.pagination.borrow().measured_font_chains.is_none());
         }
         pair.edit(true);
