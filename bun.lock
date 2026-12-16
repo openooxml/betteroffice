@@ -354,7 +354,6 @@
       "name": "@betteroffice/docx-i18n",
       "version": "0.7.1",
       "devDependencies": {
-        "tsup": "^8.0.1",
         "typescript": "^6.0.3",
       },
     },
@@ -456,7 +455,6 @@
       "name": "@betteroffice/pptx-i18n",
       "version": "0.7.1",
       "devDependencies": {
-        "tsup": "^8.0.1",
         "typescript": "^6.0.3",
       },
     },
@@ -502,7 +500,6 @@
       "version": "0.3.2",
       "devDependencies": {
         "@types/bun": "^1.4.2",
-        "tsup": "^8.5.1",
         "typescript": "^6.0.3",
       },
     },
@@ -546,7 +543,6 @@
       "name": "@betteroffice/xlsx-i18n",
       "version": "0.7.1",
       "devDependencies": {
-        "tsup": "^8.0.1",
         "typescript": "^6.0.3",
       },
     },
