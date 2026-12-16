@@ -723,6 +723,7 @@ impl SlideRenderer {
                 },
                 requests: &mut requests,
                 shape_count: 0,
+                active_drawings: HashSet::new(),
             };
             for (shape, stable_id, _) in inherited_shapes(parsed_slide, layout, master) {
                 walker.parsed_shape(shape, &stable_id, Space::root())?;
@@ -842,6 +843,7 @@ impl SlideRenderer {
             autofit: HashMap::new(),
             substitutions: SubstitutionLog::default(),
             shape_count: 0,
+            active_drawings: HashSet::new(),
             line_count: 0,
             chart_budget: MAX_CHART_PRIMITIVES,
             link_budget: LinkBudget::default(),
@@ -1729,6 +1731,7 @@ struct FontRequestWalker<'a, 'b> {
     scope: TextScope<'a>,
     requests: &'b mut FontRequests,
     shape_count: usize,
+    active_drawings: HashSet<&'a str>,
 }
 
 impl FontRequestWalker<'_, '_> {
@@ -1906,6 +1909,7 @@ impl FontRequestWalker<'_, '_> {
                     .diagram_drawings
                     .iter()
                     .find(|drawing| drawing.part_path == *path)
+                    && self.active_drawings.insert(&drawing.part_path)
                 {
                     let (scale_x, scale_y) = drawing
                         .synthesis_extent
@@ -1919,9 +1923,12 @@ impl FontRequestWalker<'_, '_> {
                         scale_y,
                         ..Space::root()
                     };
-                    for (index, child) in drawing.shapes.iter().enumerate() {
-                        self.parsed_shape(child, &format!("{shape_id}:{index}"), space)?;
-                    }
+                    let mut children = drawing.shapes.iter().enumerate();
+                    let result = children.try_for_each(|(index, child)| {
+                        self.parsed_shape(child, &format!("{shape_id}:{index}"), space)
+                    });
+                    self.active_drawings.remove(path.as_str());
+                    return result;
                 }
             }
             Some(GraphicFrameData::Chart {
@@ -1977,6 +1984,7 @@ struct LayoutBuilder<'a> {
     autofit: HashMap<String, TextAutofit>,
     substitutions: SubstitutionLog,
     shape_count: usize,
+    active_drawings: HashSet<&'a str>,
     line_count: usize,
     chart_budget: usize,
     link_budget: LinkBudget<'a>,
@@ -3220,6 +3228,7 @@ impl<'a> LayoutBuilder<'a> {
                 .diagram_drawings
                 .iter()
                 .find(|drawing| drawing.part_path == *part_path)
+            && self.active_drawings.insert(&drawing.part_path)
         {
             let (scale_x, scale_y) = drawing
                 .synthesis_extent
@@ -3234,16 +3243,18 @@ impl<'a> LayoutBuilder<'a> {
                 ..Space::root()
             }
             .with_orientation_about(rect, frame_space.orientation);
-            for (index, shape) in drawing.shapes.iter().enumerate() {
+            let mut shapes = drawing.shapes.iter().enumerate();
+            let result = shapes.try_for_each(|(index, shape)| {
                 self.render_parsed_shape(
                     shape,
                     &format!("{shape_id}:{index}"),
                     space,
                     drawing.synthesis_extent.is_some(),
                     part_path,
-                )?;
-            }
-            return Ok(());
+                )
+            });
+            self.active_drawings.remove(part_path.as_str());
+            return result;
         }
         self.primitives.push(Primitive::Placeholder {
             object_id,
@@ -8744,6 +8755,158 @@ mod tests {
         include_bytes!("../../../packages/fonts/assets/LiberationSans-Italic.ttf");
     const BOLD_ITALIC_FONT: &[u8] =
         include_bytes!("../../../packages/fonts/assets/LiberationSans-BoldItalic.ttf");
+
+    fn diagram_base(id: u32) -> ShapeBase {
+        ShapeBase {
+            id,
+            name: format!("Frame {id}"),
+            title: None,
+            description: None,
+            decorative: false,
+            hidden: false,
+            placeholder: None,
+            transform: ShapeTransform {
+                x: i64::from(id) * 914_400,
+                width: 914_400,
+                height: 914_400,
+                ..ShapeTransform::default()
+            },
+        }
+    }
+
+    fn diagram_frame(id: u32, path: &str) -> ShapeNode {
+        ShapeNode::GraphicFrame(pptx_parse::GraphicFrame {
+            base: diagram_base(id),
+            data: GraphicFrameData::Diagram {
+                relationship_ids: Vec::new(),
+                drawing_part_path: Some(path.to_owned()),
+            },
+        })
+    }
+
+    fn drawing(path: &str, child: ShapeNode) -> pptx_parse::DiagramDrawing {
+        pptx_parse::DiagramDrawing {
+            part_path: path.to_owned(),
+            synthesis_extent: None,
+            shapes: vec![child],
+        }
+    }
+
+    fn diagram_walks(
+        drawings: Vec<pptx_parse::DiagramDrawing>,
+        frames: &[ShapeNode],
+        visits: usize,
+    ) -> (Vec<Primitive>, FontRequests) {
+        let mut package = PptxPackage::default();
+        package.diagram_drawings = drawings;
+        let renderer = SlideRenderer::new();
+        let theme = Theme::default();
+        let format_scheme = ThemeFormatScheme::default();
+        let mut builder = test_layout_builder(&renderer, &package, &theme, &format_scheme);
+        let mut requests = FontRequests::default();
+        let mut walker = FontRequestWalker {
+            scope: builder.text_scope(),
+            requests: &mut requests,
+            shape_count: 0,
+            active_drawings: HashSet::new(),
+        };
+        for (index, frame) in frames.iter().enumerate() {
+            let id = index.to_string();
+            builder
+                .render_parsed_shape(frame, &id, Space::root(), false, "layout")
+                .unwrap();
+            walker.parsed_shape(frame, &id, Space::root()).unwrap();
+        }
+        assert_eq!(builder.shape_count, visits);
+        assert_eq!(walker.shape_count, visits);
+        assert!(builder.active_drawings.is_empty());
+        assert!(walker.active_drawings.is_empty());
+        (builder.primitives, requests)
+    }
+
+    #[test]
+    fn diagram_references_return_to_an_active_part() {
+        for (drawings, visits, id) in [
+            (vec![drawing("a", diagram_frame(1, "a"))], 2, "0:0"),
+            (
+                vec![
+                    drawing("a", diagram_frame(1, "b")),
+                    drawing("b", diagram_frame(2, "a")),
+                ],
+                3,
+                "0:0:0",
+            ),
+        ] {
+            let (primitives, requests) = diagram_walks(drawings, &[diagram_frame(0, "a")], visits);
+            assert!(matches!(
+                primitives.as_slice(),
+                [Primitive::Placeholder { shape_id: Some(path), .. }] if path == id
+            ));
+            assert!(requests.faces.is_empty());
+        }
+    }
+
+    #[test]
+    fn diagram_walks_leave_the_part_on_error() {
+        let mut package = PptxPackage::default();
+        package
+            .diagram_drawings
+            .push(drawing("a", diagram_frame(1, "b")));
+        let renderer = SlideRenderer::new();
+        let theme = Theme::default();
+        let format_scheme = ThemeFormatScheme::default();
+        let mut builder = test_layout_builder(&renderer, &package, &theme, &format_scheme);
+        builder.shape_count = MAX_RENDER_SHAPES - 1;
+        let mut walker = FontRequestWalker {
+            scope: builder.text_scope(),
+            requests: &mut FontRequests::default(),
+            shape_count: MAX_RENDER_SHAPES - 1,
+            active_drawings: HashSet::new(),
+        };
+        let frame = diagram_frame(0, "a");
+        assert!(matches!(
+            builder.render_parsed_shape(&frame, "0", Space::root(), false, "layout"),
+            Err(RenderError::ResourceLimit(_))
+        ));
+        assert!(matches!(
+            walker.parsed_shape(&frame, "0", Space::root()),
+            Err(RenderError::ResourceLimit(_))
+        ));
+        assert!(builder.active_drawings.is_empty());
+        assert!(walker.active_drawings.is_empty());
+    }
+
+    #[test]
+    fn adjacent_frames_share_a_drawing() {
+        let mut run = source_color_run("Hello", None);
+        run.properties.font_family = Some("Arial".into());
+        let shape = ShapeNode::Shape(pptx_parse::Shape {
+            base: diagram_base(0),
+            geometry: "rect".to_owned(),
+            has_preset_geometry: true,
+            paths: Vec::new(),
+            style: None,
+            adjust_values: BTreeMap::new(),
+            use_bg_fill: false,
+            fill: None,
+            picture_fill: None,
+            outline: None,
+            effects: None,
+            text: Some(TextBody {
+                paragraphs: vec![link_paragraph(vec![run])],
+                ..TextBody::default()
+            }),
+        });
+        let frames = [diagram_frame(1, "a"), diagram_frame(2, "a")];
+        let (primitives, requests) = diagram_walks(vec![drawing("a", shape)], &frames, 4);
+        let ids: Vec<_> = primitives
+            .iter()
+            .filter(|item| matches!(item, Primitive::TextBox { .. }))
+            .filter_map(primitive_shape_id)
+            .collect();
+        assert_eq!(ids, ["0:0", "1:0"]);
+        assert!(requests.faces.iter().any(|face| face.family == "Arial"));
+    }
 
     #[test]
     fn diagram_frames_share_borrowed_relationship_indexes() {
@@ -17122,17 +17285,18 @@ mod tests {
         );
     }
 
-    fn layout_near_fit_boundary(second_width: f64, refit_autofit: bool) -> Vec<PositionedTextLine> {
-        let renderer = SlideRenderer::new();
-        let package = PptxPackage::default();
-        let theme = Theme::default();
-        let format_scheme = ThemeFormatScheme::default();
-        let mut builder = LayoutBuilder {
-            renderer: &renderer,
+    fn test_layout_builder<'a>(
+        renderer: &'a SlideRenderer,
+        package: &'a PptxPackage,
+        theme: &'a Theme,
+        format_scheme: &'a ThemeFormatScheme,
+    ) -> LayoutBuilder<'a> {
+        LayoutBuilder {
+            renderer,
             slide_part_paths: &[],
-            package: &package,
-            theme: &theme,
-            format_scheme: &format_scheme,
+            package,
+            theme,
+            format_scheme,
             theme_part_path: None,
             master: None,
             master_other_style_levels: None,
@@ -17147,6 +17311,7 @@ mod tests {
             autofit: HashMap::new(),
             substitutions: SubstitutionLog::default(),
             shape_count: 0,
+            active_drawings: HashSet::new(),
             line_count: 0,
             chart_budget: 0,
             link_budget: LinkBudget::default(),
@@ -17162,7 +17327,15 @@ mod tests {
             background_picture: None,
             hatch_shape_count: 0,
             hatch_commands_left: MAX_HATCH_COMMANDS,
-        };
+        }
+    }
+
+    fn layout_near_fit_boundary(second_width: f64, refit_autofit: bool) -> Vec<PositionedTextLine> {
+        let renderer = SlideRenderer::new();
+        let package = PptxPackage::default();
+        let theme = Theme::default();
+        let format_scheme = ThemeFormatScheme::default();
+        let mut builder = test_layout_builder(&renderer, &package, &theme, &format_scheme);
         let metrics = family_metrics("aptos", false, false).unwrap();
         let body = TextBody {
             inset_left: Some(0),
@@ -17306,6 +17479,7 @@ mod tests {
             autofit: HashMap::new(),
             substitutions: SubstitutionLog::default(),
             shape_count: 0,
+            active_drawings: HashSet::new(),
             line_count: 0,
             chart_budget: MAX_CHART_PRIMITIVES,
             link_budget: LinkBudget::default(),
