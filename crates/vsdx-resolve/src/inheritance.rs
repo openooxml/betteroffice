@@ -290,11 +290,21 @@ impl<'a> Resolver<'a> {
         }
         unreachable!()
     }
+    /// Walks outward through enclosing groups until one declares a master. The walk
+    /// is iterative and never revisits a shape id: when duplicate ids let
+    /// `enclosing_shape` name a shape as its own parent, following it would recurse
+    /// without end.
     fn enclosing_master(&self, sheet: &'a Sheet, shape_id: u32) -> Option<u32> {
-        let parent = enclosing_shape(sheet, shape_id)?;
-        parent
-            .master
-            .or_else(|| self.enclosing_master(sheet, parent.id))
+        let mut seen = HashSet::new();
+        let mut current = shape_id;
+        while seen.insert(current) {
+            let parent = enclosing_shape(sheet, current)?;
+            if let Some(master) = parent.master {
+                return Some(master);
+            }
+            current = parent.id;
+        }
+        None
     }
     fn style_chains(
         &self,
