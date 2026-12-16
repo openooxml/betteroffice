@@ -7848,7 +7848,7 @@ describe('selection actions across hidden rows', () => {
         expect(readCells.mock.calls).toEqual([[{ ranges: [] }], [{ ranges: [] }]]);
         expect(session.confirmedBasis).toEqual(basis);
         release();
-        const executed = { ok: true, status: 'executed' };
+        const executed = { ok: true, status: 'executed' } as const;
         expect(await Promise.all([first, second])).toEqual([executed, executed]);
         expect(applyOps.mock.calls).toEqual([[ops], [ops]]);
         const rows = beforeSecond.map((_, index) => index + 1);
