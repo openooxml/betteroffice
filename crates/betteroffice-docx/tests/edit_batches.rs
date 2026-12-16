@@ -1124,7 +1124,8 @@ fn replacing_all_text_in_a_bold_cell_run_saves() {
 
 #[test]
 fn editing_beside_an_empty_bold_cell_run_saves() {
-    let neighbour = r#"<w:tc><w:p w14:paraId="1A000041"><w:r><w:rPr><w:b/></w:rPr><w:t/></w:r></w:p></w:tc>"#;
+    let neighbour =
+        r#"<w:tc><w:p w14:paraId="1A000041"><w:r><w:rPr><w:b/></w:rPr><w:t/></w:r></w:p></w:tc>"#;
     let saved = save_bold_cell_edit(json!({"op": "replaceText", "text": "xyz"}), neighbour);
     let xml = document_xml(&saved);
     assert!(xml.contains("<w:rPr><w:b/></w:rPr><w:t>xyz</w:t>"), "{xml}");
