@@ -251,8 +251,6 @@ interface CellTarget {
   range: CellRange;
 }
 
-type TargetRows = Parameters<typeof clearedCells>[2];
-
 interface PaintMark {
   generation: number;
   mutation: number;
@@ -1967,7 +1965,8 @@ export function XlsxEditorContent({
 
   /** The writes clearing `target` once plugins allowed them, or null when refused. */
   const gatedClear = useCallback(
-    ({ handle, sheet, range }: CellTarget, source: 'clear-key' | 'cut', runs: TargetRows): CellInputEdit[] | null => {
+    ({ handle, sheet, range }: CellTarget, source: 'clear-key' | 'cut'): CellInputEdit[] | null => {
+      const runs = source === 'clear-key' ? rowsForSelection(handle, sheet, range) : undefined;
       if (runs?.length === 0) return null;
       const edits = clearedCells(range, () => handle.selectionData(sheet, 0, 0, 'usedRange').usedRange, runs);
       if (!edits) { setError(t('editor.clearExceedsLimit')); return null; }
@@ -1977,7 +1976,7 @@ export function XlsxEditorContent({
         source === 'cut' ? { tooMany: t('commands.reasons.tooManyToCheck', { limit: GATE_CELL_LIMIT }) } : undefined));
       return Array.isArray(cleared) ? cleared : null;
     },
-    [t, gateOutcome, editGate]
+    [t, gateOutcome, editGate, rowsForSelection]
   );
 
   // an input write clearing `target`, while its workbook is still open and writable.
@@ -1986,7 +1985,7 @@ export function XlsxEditorContent({
       const { handle, sheet } = target;
       if (handleRef.current !== handle || readOnlyRef.current) return;
       try {
-        const cleared = gatedClear(target, 'clear-key', rowsForSelection(handle, sheet, target.range));
+        const cleared = gatedClear(target, 'clear-key');
         if (!cleared) return;
         applyResult(handle.editCells(sheet, cleared));
         return true;
@@ -1995,7 +1994,7 @@ export function XlsxEditorContent({
         return false;
       }
     },
-    [applyResult, gatedClear, reportEditFailure, rowsForSelection]
+    [applyResult, gatedClear, reportEditFailure]
   );
 
   const clearCells = useCallback(() => {
@@ -2004,22 +2003,18 @@ export function XlsxEditorContent({
   }, [captureTarget, writeClear, readOnly, coordinator]);
 
   /** The range and cells a copy of `target` takes; a selection reaching the sheet edge stops at its used range. */
-  const copiedCells = ({ handle, sheet, range: selected }: CellTarget, runs: TargetRows) => {
+  const copiedCells = ({ handle, sheet, range: selected }: CellTarget) => {
     const range = copiedRange(selected, () => handle.selectionData(sheet, 0, 0, 'usedRange').usedRange);
     const from = handle.cell(sheet, range.top, range.left).a1;
     const to = handle.cell(sheet, range.bottom, range.right).a1;
-    return CellClipboard.visibleCells(range, handle.rangeCells(sheet, `${from}:${to}`), runs);
+    return { range, cells: handle.rangeCells(sheet, `${from}:${to}`) };
   };
 
   const copyTarget = useCallback(async (target: CellTarget, cut = false) => {
     const { handle, sheet } = target;
+    const token = cellClipboard.begin();
     try {
-      const runs = rowsForSelection(handle, sheet, target.range);
-      if (runs?.length === 0) return false;
-      const immediate = runs ? null : cellClipboard.begin();
-      const { range, cells } = copiedCells(target, runs);
-      if (runs && !cells.length) return false;
-      const token = immediate ?? cellClipboard.begin();
+      const { range, cells } = copiedCells(target);
       const marked = !cut && typeof ClipboardItem === 'function' && typeof navigator.clipboard.write === 'function';
       if (marked) await navigator.clipboard.write([new ClipboardItem({
         'text/plain': new Blob([toTsv(cells)], { type: 'text/plain' }), 'text/html': clipboardMarker(token, toTsv(cells)),
@@ -2033,7 +2028,7 @@ export function XlsxEditorContent({
       setError(e instanceof Error ? e.message : String(e));
       return false;
     }
-  }, [cellClipboard, rowsForSelection]);
+  }, [cellClipboard]);
 
   const copySelection = useCallback(async () => {
     const target = captureTarget();
@@ -2052,10 +2047,8 @@ export function XlsxEditorContent({
     const current = () => cellClipboard.escaped === escapes && handleRef.current === target.handle && !readOnlyRef.current;
     const decide = (): { cleared: CellInputEdit[]; text: string } | null => {
       try {
-        if (!current()) return null;
-        const runs = rowsForSelection(target.handle, target.sheet, target.range);
-        const cleared = gatedClear(target, 'cut', runs);
-        return cleared && { cleared, text: toTsv(copiedCells(target, runs).cells) };
+        const cleared = current() ? gatedClear(target, 'cut') : null;
+        return cleared && { cleared, text: toTsv(copiedCells(target).cells) };
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
         return null;
@@ -2116,7 +2109,7 @@ export function XlsxEditorContent({
       if (write) resolve(new Blob([decided.text], { type: 'text/plain' }));
       return clear(write ?? writeText(decided.text), decided.cleared);
     });
-  }, [captureTarget, cellClipboard, copyTarget, gatedClear, applyResult, readOnly, coordinator, reportEditFailure, rowsForSelection]);
+  }, [captureTarget, cellClipboard, copyTarget, gatedClear, applyResult, readOnly, coordinator, reportEditFailure]);
 
   const pasteSelection = useCallback((plain = false) => {
     const handle = handleRef.current;

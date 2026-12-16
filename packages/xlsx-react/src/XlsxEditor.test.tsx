@@ -41,6 +41,7 @@ import type {
 } from '@betteroffice/xlsx';
 import type { RenderResult } from '@testing-library/react';
 import { isMacPlatform } from './commands/descriptors';
+import { CellClipboard } from './clipboard';
 import { useXlsxCommands } from './commands/hooks';
 import { PeerlessWorkerCommandRefusal } from './commands/peerlessWorkerInputCoordinator';
 import type {
@@ -2150,6 +2151,49 @@ describe('XlsxEditor chart objects with sheet headers', () => {
   });
 });
 
+type GatedItem = { types: string[]; getType(type: string): Promise<Blob> };
+const gatedClipboard = () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const state = { items: [] as GatedItem[] };
+  let first = true;
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  const originalItem = Object.getOwnPropertyDescriptor(globalThis, 'ClipboardItem');
+  Object.defineProperty(globalThis, 'ClipboardItem', {
+    configurable: true,
+    value: class {
+      constructor(private readonly data: Record<string, Blob | Promise<Blob>>) {}
+      get types() { return Object.keys(this.data); }
+      async getType(type: string) { return this.data[type]!; }
+    },
+  });
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      readText: async () => {
+        const items = state.items;
+        if (first) { first = false; await gate; }
+        return items[0] ? (await items[0].getType('text/plain')).text() : '';
+      },
+      read: async () => state.items,
+      write: async (next: GatedItem[]) => { state.items = next; },
+      writeText: async (text: string) => {
+        state.items = [{ types: ['text/plain'], getType: async () => new Blob([text], { type: 'text/plain' }) }];
+      },
+    },
+  });
+  return {
+    state,
+    release: () => release(),
+    restore: () => {
+      if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+      if (originalItem) Object.defineProperty(globalThis, 'ClipboardItem', originalItem);
+      else Reflect.deleteProperty(globalThis, 'ClipboardItem');
+    },
+  };
+};
+
 describe('XlsxEditor host integration', () => {
   it('keeps viewing mode navigable without exposing user mutations', async () => {
     let api: XlsxEditorApi | undefined;
@@ -2238,49 +2282,6 @@ describe('XlsxEditor host integration', () => {
       reopened.dispose();
     }
   });
-
-  type GatedItem = { types: string[]; getType(type: string): Promise<Blob> };
-  const gatedClipboard = () => {
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    const state = { items: [] as GatedItem[] };
-    let first = true;
-    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
-    const originalItem = Object.getOwnPropertyDescriptor(globalThis, 'ClipboardItem');
-    Object.defineProperty(globalThis, 'ClipboardItem', {
-      configurable: true,
-      value: class {
-        constructor(private readonly data: Record<string, Blob>) {}
-        get types() { return Object.keys(this.data); }
-        async getType(type: string) { return this.data[type]!; }
-      },
-    });
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: {
-        readText: async () => {
-          const items = state.items;
-          if (first) { first = false; await gate; }
-          return items[0] ? (await items[0].getType('text/plain')).text() : '';
-        },
-        read: async () => state.items,
-        write: async (next: GatedItem[]) => { state.items = next; },
-        writeText: async (text: string) => {
-          state.items = [{ types: ['text/plain'], getType: async () => new Blob([text], { type: 'text/plain' }) }];
-        },
-      },
-    });
-    return {
-      state,
-      release: () => release(),
-      restore: () => {
-        if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
-        else Reflect.deleteProperty(navigator, 'clipboard');
-        if (originalItem) Object.defineProperty(globalThis, 'ClipboardItem', originalItem);
-        else Reflect.deleteProperty(globalThis, 'ClipboardItem');
-      },
-    };
-  };
 
   for (const escape of [true, false]) it(`${escape ? 'escape cancels' : 'without escape, runs'} a cut queued behind a pending paste`, async () => {
     const file = plain.bytes.slice();
@@ -7554,8 +7555,9 @@ describe('selection actions across hidden rows', () => {
   const box = ['box', 'X', '9'];
   const original = [header, pen, ink, pad, box];
   const empty = ['', '', ''];
-  const actions = ['deleteRows', 'Delete', 'Backspace', 'cut', 'copy'] as const;
-  type Action = typeof actions[number] | 'bold' | 'fill' | 'hidden only' | 'switch';
+  const actions = ['deleteRows', 'Delete', 'Backspace'] as const;
+  type ClipboardAction = 'copy' | 'cut' | 'copy and paste';
+  type Action = typeof actions[number] | ClipboardAction | 'bold' | 'fill' | 'hidden only' | 'switch';
   type Mode = 'sheet' | 'table' | 'manual' | 'visible' | 'outside' | 'hand inside';
 
   async function workbook(mode: Mode, secondSheet = false) {
@@ -7615,12 +7617,57 @@ describe('selection actions across hidden rows', () => {
     await move('ArrowRight', focus.row, focus.col);
   }
 
+  async function checkClipboard(grid: HTMLElement, handle: WorkbookHandle, action: ClipboardAction, commits?: CellAddr[]) {
+    const clipboard = gatedClipboard();
+    const capture = spyOn(CellClipboard.prototype, 'capture');
+    const editCells = spyOn(handle, 'editCells');
+    const source = [pen, ink, pad];
+    const before = handle.rangeCells(0, 'A2:C4');
+    try {
+      clipboard.release();
+      fireEvent.keyDown(grid, { key: action === 'cut' ? 'x' : 'c', ctrlKey: true });
+      if (action === 'cut') await waitFor(() => expect(editCells).toHaveBeenCalledTimes(1), MOUNTED);
+      else await waitFor(() => expect(capture).toHaveBeenCalledTimes(1), MOUNTED);
+      expect(clipboard.state.items).toHaveLength(1);
+      expect(await navigator.clipboard.readText()).toBe('pen\tX\t5\r\nink\tY\t2\r\npad\tX\t8');
+      if (action === 'cut') {
+        expect(capture).not.toHaveBeenCalled();
+        const cleared = source.flatMap((row, i) => row.map((_, col) => ({ row: i + 1, col, input: '' })));
+        expect(editCells.mock.calls).toEqual([[0, cleared]]);
+        if (commits) expect(commits).toEqual(cleared.map(({ row, col }) => ({ row, col })));
+        expect(values(handle)).toEqual([header, empty, empty, empty, box]);
+        return;
+      }
+      const [token, captured, marked] = capture.mock.calls[0]!;
+      expect(marked).toBe(true);
+      expect(captured.range).toEqual({ top: 1, bottom: 3, left: 0, right: 2 });
+      expect(captured.cells.map((row) => row.map((cell) => cell.input))).toEqual(source);
+      const html = await (await clipboard.state.items[0]!.getType('text/html')).text();
+      expect(html).toBe(`<table data-betteroffice-clipboard="${token.marker}">` +
+        '<tr><td>pen</td><td>X</td><td>5</td></tr><tr><td>ink</td><td>Y</td><td>2</td></tr>' +
+        '<tr><td>pad</td><td>X</td><td>8</td></tr></table>');
+      expect(editCells).not.toHaveBeenCalled();
+      expect(handle.historyState().undoDepth).toBe(0);
+      if (action === 'copy and paste') {
+        fireEvent.keyDown(grid, { key: 'v', ctrlKey: true });
+        await waitFor(() => expect(editCells).toHaveBeenCalledTimes(1), MOUNTED);
+        const pasted = source.flatMap((row, i) => row.map((input, col) => ({ row: i + 1, col, input })));
+        expect(editCells.mock.calls).toEqual([[0, pasted]]);
+      }
+      expect(handle.rangeCells(0, 'A2:C4')).toEqual(before);
+      expect(values(handle)).toEqual(original);
+    } finally {
+      editCells.mockRestore();
+      capture.mockRestore();
+      clipboard.restore();
+    }
+  }
+
   async function exercise(worker: boolean, mode: Mode, action: Action, gate = false) {
     const file = await workbook(mode, action === 'switch');
     const filtered = mode === 'sheet' || mode === 'table' || mode === 'hand inside';
     const deleting = action === 'deleteRows';
-    const copy = action === 'copy';
-    const clearing = action === 'cut' || action === 'Delete' || action === 'Backspace';
+    const clearing = action === 'Delete' || action === 'Backspace';
     const rows = filtered ? [1, 3] : [1, 2, 3];
     const edits = rows.flatMap((row) => [0, 1, 2].map((col) => ({ row, col, input: '' })));
     const ops = (filtered ? [[3, 1], [1, 1]] : [[1, 3]]).map(([at, count]) =>
@@ -7639,9 +7686,6 @@ describe('selection actions across hidden rows', () => {
     }
     const fixture = action === 'fill' ? fixtureFrom(file) : undefined;
 
-    const writeText = mock(async (_text: string) => {});
-    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     const create = workbookLoader.openWorkbook;
     let handle!: WorkbookHandle;
     const opening = spyOn(workbookLoader, 'openWorkbook').mockImplementation((...args) => {
@@ -7683,20 +7727,12 @@ describe('selection actions across hidden rows', () => {
         const applyOps = spyOn(handle, 'applyOps');
         const editCells = spyOn(handle, 'editCells');
         const status = switching ? 'executed' : 'noop';
-        const execute = async (id: 'copy' | 'cut' | 'clearContents' | 'deleteRows') => {
+        const execute = async (id: 'clearContents' | 'deleteRows') => {
           await act(async () => { expect(await api.commands.execute(id, null)).toEqual({ ok: true, status }); });
         };
-        if (worker) {
-          await execute('copy');
-          if (!switching) await execute('cut');
-          await execute('clearContents');
-        } else {
-          fireEvent.keyDown(grid, { key: 'c', ctrlKey: true });
-          if (!switching) fireEvent.keyDown(grid, { key: 'x', ctrlKey: true });
-          fireEvent.keyDown(grid, { key: 'Delete' });
-        }
+        if (worker) await execute('clearContents');
+        else fireEvent.keyDown(grid, { key: 'Delete' });
         await execute('deleteRows');
-        expect(writeText.mock.calls).toEqual(switching ? [['ink']] : []);
         expect(editCells.mock.calls).toEqual(switching ? [[1, [{ row: 2, col: 0, input: '' }]]] : []);
         expect(applyOps.mock.calls).toEqual(switching ? [[[{ type: 'deleteRows', sheet: 1, at: 2, count: 1 }]]] : []);
         expect(handle.historyState().undoDepth).toBe(switching ? 2 : 0);
@@ -7709,6 +7745,10 @@ describe('selection actions across hidden rows', () => {
         await selectWorkerRange(grid, session, mode, focus);
       } else {
         await act(async () => { expect((api as XlsxEditorApi).selectCells(0, { anchor, focus })).toBe(true); });
+      }
+      if (action === 'copy' || action === 'cut' || action === 'copy and paste') {
+        await checkClipboard(grid, handle, action, gate ? commits : undefined);
+        return;
       }
       const applyOps = spyOn(handle, 'applyOps');
       const editCells = spyOn(handle, 'editCells');
@@ -7724,12 +7764,9 @@ describe('selection actions across hidden rows', () => {
         fireEvent.pointerMove(grip, { pointerId: 1, ...to });
         fireEvent.pointerUp(grip, { pointerId: 1, ...to });
       } else {
-        fireEvent.keyDown(grid, copy || action === 'cut' ? { key: copy ? 'c' : 'x', ctrlKey: true } : { key: action });
+        fireEvent.keyDown(grid, { key: action });
       }
-      if (copy || action === 'cut') await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1), MOUNTED);
-      if (!copy) await waitFor(() => expect(handle.historyState().undoDepth).toBe(1), MOUNTED);
-      expect(writeText.mock.calls).toEqual(copy || action === 'cut'
-        ? [[filtered ? 'pen\tX\t5\r\npad\tX\t8' : 'pen\tX\t5\r\nink\tY\t2\r\npad\tX\t8']] : []);
+      await waitFor(() => expect(handle.historyState().undoDepth).toBe(1), MOUNTED);
       expect(applyOps.mock.calls).toEqual(deleting ? [[ops]] : []);
       if (worker && deleting && filtered) {
         expect(session.selection?.range).toEqual({ kind: 'rowCol', start: anchor, end: focus });
@@ -7744,12 +7781,10 @@ describe('selection actions across hidden rows', () => {
         if (action === 'bold') expect(book.selectionFormatting(0, 'A3:C3').bold === true).toBe(!restored);
       };
       check(handle);
-      if (!copy) {
-        await command('undo');
-        check(handle, true);
-        await command('redo');
-        check(handle);
-      } else expect(handle.historyState().undoDepth).toBe(0);
+      await command('undo');
+      check(handle, true);
+      await command('redo');
+      check(handle);
       let bytes!: Uint8Array;
       await act(async () => { bytes = await api.save(); });
       const saved = create(bytes);
@@ -7758,8 +7793,6 @@ describe('selection actions across hidden rows', () => {
       view.unmount();
       opening.mockRestore();
       open?.mockRestore();
-      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
-      else Reflect.deleteProperty(navigator, 'clipboard');
     }
   }
 
@@ -7842,10 +7875,14 @@ describe('selection actions across hidden rows', () => {
       it(`${route} ${action} keeps the original operations outside the filter body`, () => exercise(worker, 'outside', action), 20_000);
       it(`${route} ${action} skips rows hidden in a table beside a sheet filter`, () => exercise(worker, 'table', action), 20_000);
     }
-    for (const action of ['Delete', 'Backspace', 'cut'] as const) {
+    for (const action of ['Delete', 'Backspace'] as const) {
       it(`${route} gates only visible cells for ${action}`, () => exercise(worker, 'sheet', action, true), 20_000);
     }
-    it(`${route} leaves the clipboard and workbook untouched for a fully filtered selection`,
+    it(`${route} copy captures A2:C4 including hidden row 3`, () => exercise(worker, 'sheet', 'copy'), 20_000);
+    it(`${route} cut captures and clears A2:C4 including hidden row 3`, () => exercise(worker, 'sheet', 'cut'), 20_000);
+    it(`${route} cut gates all nine cells in A2:C4`, () => exercise(worker, 'sheet', 'cut', true), 20_000);
+    it(`${route} copy and paste onto A2:C4 preserves every cell`, () => exercise(worker, 'sheet', 'copy and paste'), 20_000);
+    it(`${route} leaves the workbook untouched for a fully filtered selection`,
       () => exercise(worker, 'sheet', 'hidden only'), 20_000);
     it(`${route} ignores the previous sheet's hidden rows before the next paint`,
       () => exercise(worker, 'sheet', 'switch'), 20_000);

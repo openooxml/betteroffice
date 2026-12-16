@@ -1,4 +1,3 @@
-import { xlsxClearEdits } from '../../../../shared/office-session/xlsxVisibleRowRuns';
 import type { CellPoint, MergedRange, RangeStylePatch, SelectionFormatting } from '../wasm/loader';
 import { WorkbookCommandRefusal, type WorkbookToolbarPayload } from './commandProtocol';
 import type { WorkbookReplayOp } from './replay';
@@ -44,7 +43,10 @@ export function resolveWorkbookToolbar(
   const style = (patch: RangeStylePatch): WorkbookReplayOp => ({ method: 'patchRangeStyle', args: [sheet, range, patch] });
   switch (id) {
     case 'clear': {
-      const edits = xlsxClearEdits({ top: start.row, bottom: end.row, left: start.col, right: end.col })!;
+      const edits: { row: number; col: number; input: string }[] = [];
+      for (let row = start.row; row <= end.row; row++) {
+        for (let col = start.col; col <= end.col; col++) edits.push({ row, col, input: '' });
+      }
       return { method: 'editCells', args: [sheet, edits] };
     }
     case 'bold': return style({ bold: formatting.bold !== true });

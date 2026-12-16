@@ -1,7 +1,7 @@
 import { expect, type Page } from 'playwright/test';
 import JSZip from 'jszip';
 
-export async function clipboardWorkbook(filtered = false) {
+export async function clipboardWorkbook() {
   const zip = new JSZip();
   const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   zip.file('[Content_Types].xml', `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${[1, 2].map((n) => `<Override PartName="/xl/worksheets/sheet${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`);
@@ -11,19 +11,6 @@ export async function clipboardWorkbook(filtered = false) {
   zip.file('xl/styles.xml', `<styleSheet xmlns="${ns}"><fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><b/><i/><sz val="11"/><name val="Arial"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs></styleSheet>`);
   zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="${ns}"><dimension ref="A1:H8"/><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="24"/><sheetData><row r="1"><c r="A1" s="1"><v>11</v></c><c r="B1"><v>12</v></c><c r="D1"><f>A1+$B$1+A$2+$B2</f><v>66</v></c><c r="F1" t="inlineStr"><is><t>merged</t></is></c></row><row r="2"><c r="A2"><v>21</v></c><c r="B2"><v>22</v></c></row><row r="8"><c r="H8" t="inlineStr"><is><t>extent</t></is></c></row></sheetData><mergeCells count="1"><mergeCell ref="F1:G1"/></mergeCells></worksheet>`);
   zip.file('xl/worksheets/sheet2.xml', `<worksheet xmlns="${ns}"><dimension ref="A1:B2"/><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>other</t></is></c></row></sheetData></worksheet>`);
-  if (filtered) {
-    const data = [['Item', 'Team', 'Units'], ['pen', 'X', '5'], ['ink', 'Y', '2'], ['pad', 'X', '8'], ['box', 'X', '9']]
-      .map((row, i) => {
-        const cells = row.map((value, col) => {
-          const ref = 'ABC'[col] + String(i + 1);
-          return col === 2 && i > 0 ? `<c r="${ref}"><v>${value}</v></c>` : `<c r="${ref}" t="inlineStr"><is><t>${value}</t></is></c>`;
-        });
-        return `<row r="${i + 1}"${i === 2 ? ' hidden="1"' : ''}>${cells.join('')}</row>`;
-      }).join('');
-    zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="${ns}"><sheetPr filterMode="1"/><dimension ref="A1:C5"/>
-      <sheetData>${data}</sheetData><autoFilter ref="A1:C5"><filterColumn colId="1"><filters><filter val="X"/></filters></filterColumn></autoFilter>
-      </worksheet>`);
-  }
   return { name: 'clipboard.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: await zip.generateAsync({ type: 'nodebuffer' }) };
 }
 

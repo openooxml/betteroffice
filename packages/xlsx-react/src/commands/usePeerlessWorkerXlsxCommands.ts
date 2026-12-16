@@ -327,8 +327,8 @@ export function createPeerlessWorkerXlsxCommandBinding(
       const workbook = env.workbook;
       if (id === 'cut' || id === 'copy' || id === 'paste' || id === 'pastePlainText') {
         if (!menu) return fail('unsupported-command');
-        const result = await menu.clipboard(id);
-        return bridge().generation() === generation && bridge().session() === session ? done(result !== false) : fail('document-replaced');
+        await menu.clipboard(id);
+        return bridge().generation() === generation && bridge().session() === session ? done() : fail('document-replaced');
       }
       if (id === 'clearContents') {
         if (!menu) return fail('unsupported-command');

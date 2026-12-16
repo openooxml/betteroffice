@@ -829,10 +829,10 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
    * sheet protection's first, throws before the clipboard is written.
    */
   const gateCut = async (
-    owner: PeerlessWorkbookSession, sheetId: string, range: CellRange, cells: readonly (readonly { input: string }[])[], runs?: RowRuns,
+    owner: PeerlessWorkbookSession, sheetId: string, range: CellRange, cells: readonly (readonly { input: string }[])[]
   ): Promise<CellInputEdit[]> => {
-    const content: CellInputEdit[] = [];
-    collectContent(content, cells, range.top, range.left, runs);
+    const content = cells.flatMap((row, dr) => row.flatMap(({ input }, dc) =>
+      input === '' ? [] : [{ row: range.top + dr, col: range.left + dc, input: '' }]));
     if (content.length === 0) return content;
     if (content.length > GATE_CELL_LIMIT) {
       throw new XlsxHostRefusalError(t('commands.reasons.tooManyToCheck', { limit: GATE_CELL_LIMIT }));
@@ -1682,50 +1682,32 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       if (owner.failure) throw owner.failure;
     };
     const { write, resolve, reject, refused, marker } = access;
-    const visibility = hiddenForSheet(sheet);
-    const hasHidden = visibility.hasHiddenRows(range);
-    if (refused && !hasHidden) { reject!(refused.error); report(refused.error); return handledRejection(refused.error); }
-    const token = hasHidden ? null : cellClipboard.begin(undefined, marker);
+    if (refused) { reject!(refused.error); report(refused.error); return handledRejection(refused.error); }
+    const token = cellClipboard.begin(undefined, marker);
     const copied = coordinator.runAfterPendingInput(async () => {
       checkOwner();
-      const bounds = await copiedSelection(owner.session, sheet, selected);
-      const runs = hasHidden ? await visibility.workerRows(owner.session.call, sheet, range) : undefined;
-      if (runs && (!runs.length || runs[0]!.start > bounds.bottom)) return null;
-      if (refused) throw refused.error;
-      const result = await owner.session.call.cellInputs(sheet, rangeA1(bounds));
+      const range = await copiedSelection(owner.session, sheet, selected);
+      const result = await owner.session.call.cellInputs(sheet, rangeA1(range));
       checkOwner();
-      const gated = kind === 'cut' && editGate.gatesEdits()
-        ? await gateCut(owner, target.sheetId, bounds, result.cells, runs) : null;
-      const cleared = gated?.length ? gated : kind === 'cut' && runs ? await filteredClear(owner, sheet, range, runs) : null;
-      if (cleared?.length === 0) return null;
-      return { ...CellClipboard.visibleCells(bounds, result.cells, runs), cleared };
+      const cleared = kind === 'cut' && editGate.gatesEdits()
+        ? await gateCut(owner, target.sheetId, range, result.cells) : null;
+      return { range, cells: result.cells, cleared };
     }, kind === 'cut' ? true : 'posted');
-    const written = copied.then(async (data) => {
+    const written = copied.then(async ({ range, cells }) => {
       checkOwner();
-      if (!data) {
-        reject!(new Error('No visible cells'));
-        return false;
-      }
-      const { range, cells } = data;
       const text = toTsv(cells);
       if (write) { resolve!(new Blob([text], { type: 'text/plain' })); await write; }
       else await navigator.clipboard.writeText(text);
       checkOwner();
-      const capture = token ?? (cellClipboard.pending === pending ? cellClipboard.begin(undefined, marker) : null);
-      if (kind === 'copy' && capture) cellClipboard.capture(capture, { owner, sheet, range, cells, cut: false }, Boolean(write));
-      return true;
+      if (kind === 'copy') cellClipboard.capture(token, { owner, sheet, range, cells, cut: false }, Boolean(write));
     });
-    const pending: Promise<unknown> = written.catch(() => {});
-    cellClipboard.pending = pending;
+    cellClipboard.pending = written.catch(() => {});
     if (kind === 'cut') {
-      const ticket = coordinator.clipboard(() => written.then(() => copied), (data) => {
-        if (!data) return null;
-        return data.cleared ? { kind: 'editCells', payload: { args: [sheet, data.cleared], target, selection: target } }
-          : { kind: 'applyOps', payload: { toolbar: { id: 'clear', args: null, target }, selection: target } };
-      });
-      const result = ticket.result.then(() => ticket.seq !== null);
-      void result.catch((error) => { reject!(error); report(error); });
-      return result;
+      const ticket = coordinator.clipboard(() => written.then(() => copied), ({ cleared }): PeerlessWorkerCommandInput =>
+        cleared?.length ? { kind: 'editCells', payload: { args: [sheet, cleared], target, selection: target } }
+          : { kind: 'applyOps', payload: { toolbar: { id: 'clear', args: null, target }, selection: target } });
+      void ticket.result.catch((error) => { reject!(error); report(error); });
+      return ticket.result;
     }
     void written.catch((error) => { reject!(error); report(error); });
     return written;
