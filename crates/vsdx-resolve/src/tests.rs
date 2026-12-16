@@ -1823,7 +1823,7 @@ fn duplicate_nested_shape_ids_do_not_loop_the_enclosing_master_walk() {
     // The two groups share id 900, so `enclosing_shape` reports the outer shape
     // as the parent of id 900 — the shape is its own parent. The leaf asks for
     // a MasterShape and has no enclosing Master; the walk up the tree must stop
-    // rather than follow 900 -> 900 forever.
+    // with a cycle error rather than follow 900 -> 900 forever.
     let mut leaf = shape(4, vec![]);
     leaf.master_shape = Some(51);
     let group = shape(
@@ -1846,7 +1846,10 @@ fn duplicate_nested_shape_ids_do_not_loop_the_enclosing_master_walk() {
     );
     add_page(&mut package, outer);
     let resolved = Resolver::new(&package).resolve_shape("page", 4);
-    assert!(resolved.is_ok(), "{resolved:?}");
+    assert!(
+        matches!(resolved, Err(ResolveError::Cycle(_))),
+        "{resolved:?}"
+    );
 }
 
 #[test]
