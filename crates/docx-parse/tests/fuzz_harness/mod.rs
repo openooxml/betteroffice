@@ -55,8 +55,16 @@ fn package_bytes(data: &[u8]) -> Option<Cow<'_, [u8]>> {
 fn assert_within_limits(envelope: &S9WireEnvelope, limits: &ParseLimits) {
     let package = &envelope.document.package;
     let comments = package.document.comments.as_ref().map_or(0, Vec::len);
-    let notes = package.footnotes.as_ref().map_or(0, Vec::len)
-        + package.endnotes.as_ref().map_or(0, Vec::len);
+    let notes = [
+        &package.footnotes,
+        &package.footnote_separators,
+        &package.endnotes,
+        &package.endnote_separators,
+    ]
+    .into_iter()
+    .flatten()
+    .map(Vec::len)
+    .sum::<usize>();
     let blocks = package
         .document
         .content
