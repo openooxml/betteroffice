@@ -18,9 +18,9 @@ interface Budget {
 /** About 5 % above each module's size; change a budget together with the module that moves it. */
 const BUDGETS: Budget[] = [
   { name: 'docx edit', wasm: 'packages/docx/src/wasm/generated/edit/docx_edit_bg.wasm', raw: 27_200_000, br: 8_000_000 },
-  { name: 'docx parse', wasm: 'packages/docx/src/wasm/generated/parse/docx_parse_bg.wasm', raw: 10_900_000, br: 3_400_000 },
+  { name: 'docx parse', wasm: 'packages/docx/src/wasm/generated/parse/docx_parse_bg.wasm', raw: 10_900_000, br: 3_370_000 },
   { name: 'docx query', wasm: 'packages/docx/src/wasm/generated/query/docx_query_bg.wasm', raw: 790_000, br: 260_000 },
-  { name: 'docx opc', wasm: 'packages/docx/src/wasm/generated/opc/ooxml_opc_bg.wasm', raw: 470_000, br: 192_000 },
+  { name: 'docx opc', wasm: 'packages/docx/src/wasm/generated/opc/ooxml_opc_bg.wasm', raw: 465_000, br: 192_000 },
   { name: 'docx preflight', wasm: 'packages/docx/src/wasm/generated/preflight/docx_preflight_bg.wasm', raw: 250_000, br: 96_000 },
 ];
 
