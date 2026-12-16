@@ -125,7 +125,6 @@ impl RichTextIndex {
 
     fn read_shared(&mut self, bytes: &[u8], strings: &[String], budget: &mut Budget) {
         let mut xml = reader(bytes);
-        let mut buffer = Vec::new();
         let mut depth = 0;
         let mut item = 0;
         let result = (|| -> Result<(), ParseError> {
@@ -133,14 +132,12 @@ impl RichTextIndex {
                 if budget.exhausted {
                     break;
                 }
-                match next_event(&mut xml, &mut buffer, &mut depth)? {
+                match next_event(&mut xml, &mut depth)? {
                     Event::Start(start) if local_name(&start) == b"si" => {
                         let Some(text) = strings.get(item) else {
                             break;
                         };
-                        if let Some(runs) =
-                            read_item(&mut xml, &mut buffer, &mut depth, text, budget)?
-                        {
+                        if let Some(runs) = read_item(&mut xml, &mut depth, text, budget)? {
                             self.shared.insert(item, runs);
                         }
                         item += 1;
@@ -164,7 +161,6 @@ impl RichTextIndex {
         budget: &mut Budget,
     ) -> Result<(), ParseError> {
         let mut xml = reader(bytes);
-        let mut buffer = Vec::new();
         let mut depth = 0;
         let mut cell = None;
         let mut row: Option<u32> = None;
@@ -173,7 +169,7 @@ impl RichTextIndex {
             if budget.exhausted {
                 break;
             }
-            match next_event(&mut xml, &mut buffer, &mut depth)? {
+            match next_event(&mut xml, &mut depth)? {
                 Event::Start(start) if local_name(&start) == b"row" => {
                     row = Some(match attr(&start, b"r")? {
                         Some(value) => parse_index(&value, MAX_ROWS)?,
@@ -204,8 +200,7 @@ impl RichTextIndex {
                     else {
                         continue;
                     };
-                    if let Some(runs) = read_item(&mut xml, &mut buffer, &mut depth, value, budget)?
-                    {
+                    if let Some(runs) = read_item(&mut xml, &mut depth, value, budget)? {
                         self.inline.insert((sheet, at.row, at.col), runs);
                     } else {
                         self.inline.remove(&(sheet, at.row, at.col));
@@ -226,7 +221,6 @@ impl RichTextIndex {
 
 fn read_item(
     xml: &mut Reader<&[u8]>,
-    buffer: &mut Vec<u8>,
     depth: &mut usize,
     expected: &str,
     budget: &mut Budget,
@@ -243,7 +237,7 @@ fn read_item(
     let mut saw_properties = false;
     let mut pending = String::new();
     loop {
-        match next_event(xml, buffer, depth)? {
+        match next_event(xml, depth)? {
             Event::Start(element) => {
                 let name = local_name(&element);
                 let parent = stack.last().map(Vec::as_slice);
