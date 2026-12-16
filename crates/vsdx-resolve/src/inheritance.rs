@@ -988,4 +988,16 @@ mod tests {
         assert_eq!(enclosing_shape(&page, 2).unwrap().master, Some(40));
         assert_eq!(enclosing_master(&page, 10), Ok(Some(40)));
     }
+
+    #[test]
+    fn duplicate_ids_follow_enclosing_shape_order_among_siblings() {
+        let end = 10 + MAX_INHERITANCE_DEPTH as u32;
+        let prefix = (10..end).map(|id| shape(id + 1, None, vec![shape(id, None, vec![])]));
+        let group = shape(2, None, vec![shape(end, None, vec![])]);
+        let first = shape(4, Some(40), vec![group.clone()]);
+        let second = shape(5, Some(50), vec![group]);
+        let page = sheet(prefix.chain([shape(6, None, vec![first, second])]));
+        assert_eq!(enclosing_shape(&page, 2).unwrap().master, Some(40));
+        assert_eq!(enclosing_master(&page, 10), Ok(Some(40)));
+    }
 }
