@@ -31,4 +31,9 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 base-latin = ["dep:base-latin"]
 
 [dev-dependencies]
+criterion.workspace = true
 betteroffice-fonts.workspace = true
+
+[[bench]]
+name = "shaping"
+harness = false
