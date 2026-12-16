@@ -310,18 +310,24 @@ export function DocxEditorPagedArea({
   // contributes stray rects.
   const activeHfRid = bandEdit
     ? (() => {
-        const refs =
-          bandEdit.kind === 'header'
-            ? finalSectionProperties?.headerReferences
-            : finalSectionProperties?.footerReferences;
-        if (!refs) return null;
-        const wantType = bandEdit.isFirstPage ? 'first' : 'default';
-        const entry =
-          refs.find((r) => r.type === wantType) ??
-          refs.find((r) => r.type === 'default') ??
-          refs.find((r) => r.type === 'first') ??
-          null;
-        return entry?.rId ?? null;
+        const key = bandEdit.kind === 'header' ? 'headerReferences' : 'footerReferences';
+        const pkg = document?.package;
+        const live = (rId: string) => pkg?.headers?.has(rId) || pkg?.footers?.has(rId);
+        const sections = document?.package.document.sections ?? [];
+        const resolve = (type: 'first' | 'default') => {
+          if (!finalSectionProperties) return;
+          const find = (props: SectionProperties) =>
+            props[key]?.find((ref) => ref.type === type && live(ref.rId))?.rId;
+          const own = find(finalSectionProperties);
+          if (own || !finalSectionProperties[key]?.some((ref) => ref.type === type)) return own;
+          for (let i = sections.length - 2; i >= 0; i--) {
+            const inherited = find(sections[i]!.properties);
+            if (inherited) return inherited;
+          }
+        };
+        return bandEdit.isFirstPage
+          ? (resolve('first') ?? resolve('default') ?? null)
+          : (resolve('default') ?? resolve('first') ?? null);
       })()
     : null;
 
