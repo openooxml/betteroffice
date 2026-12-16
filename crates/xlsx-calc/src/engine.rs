@@ -3960,7 +3960,11 @@ mod tests {
             let (_, recomputed) = recalc_after_with_recomputed(wb, graph, &seeds, None, None);
             assert_eq!(recomputed.len(), expected.formula_cells().count());
             for (sheet, at) in expected.formula_cells() {
-                assert_eq!(wb.value(sheet, at), fresh.value(sheet, at), "{sheet:?} {at:?}");
+                assert_eq!(
+                    wb.value(sheet, at),
+                    fresh.value(sheet, at),
+                    "{sheet:?} {at:?}"
+                );
             }
         };
         edit(&mut wb, &mut graph, 2.0);
