@@ -802,22 +802,7 @@ fn serialize_simple_field(
         output.push_str(" w:dirty=\"true\"");
     }
     output.push('>');
-    let mut runs = field.content.iter();
-    let nodes = field
-        .structured_result
-        .as_ref()
-        .and_then(|part| part.inline.as_deref())
-        .unwrap_or_default();
-    for node in nodes {
-        if matches!(node, InlineNode::RawXml(_)) {
-            output.push_str(&serialize_inline_node(node, context)?);
-        } else if matches!(node, InlineNode::Run(_))
-            && let Some(run) = runs.next()
-        {
-            output.push_str(&serialize_context_run(run, context)?);
-        }
-    }
-    for run in runs {
+    for run in &field.content {
         output.push_str(&serialize_context_run(run, context)?);
     }
     output.push_str(&context.direction.leave_wrapper(base));
@@ -1466,7 +1451,6 @@ fn serialize_tracked_change(
                     serialize_inline_node(item, context)?
                 }
                 InlineNode::Run(run) => serialize_scoped_run(run, deletion, context)?,
-                InlineNode::RawXml(_) => serialize_inline_node(item, context)?,
                 InlineNode::Hyperlink(link) => {
                     context.deletion = element == "w:del" && holds_only_text(link);
                     let result = serialize_hyperlink(link, context);
@@ -2333,17 +2317,28 @@ mod tests {
         assert_eq!(shown(&output), "axb", "{output}");
     }
 
-    const RUBY: &str = "<w:r><w:rPr><w:b/></w:rPr><w:ruby><w:rt><w:r><w:t>Reading</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>Base</w:t></w:r></w:rubyBase></w:ruby></w:r>";
-    const SYMBOL: &str = r#"<w:r><mc:AlternateContent><mc:Choice Requires="w14"><w:sym w:font="Wingdings" w:char="F0FC"/></mc:Choice><mc:Fallback><w:t>Tick</w:t></mc:Fallback></mc:AlternateContent></w:r>"#;
-    const ALTERNATE: &str = r#"<mc:AlternateContent><mc:Choice Requires="w14"><w:r><w:t>Choice</w:t></w:r></mc:Choice><mc:Fallback><w:r><w:t>Fallback</w:t></w:r></mc:Fallback></mc:AlternateContent>"#;
+    const RUBY: &str = "<w:ruby><w:rt><w:r><w:t>Reading</w:t></w:r></w:rt>\
+                        <w:rubyBase><w:r><w:t>Base</w:t></w:r></w:rubyBase></w:ruby>";
+    const SYMBOL: &str = "<mc:AlternateContent><mc:Choice Requires=\"w14\">\
+                          <w:sym w:font=\"Wingdings\" w:char=\"F0FC\"/></mc:Choice>\
+                          <mc:Fallback><w:t>Tick</w:t></mc:Fallback></mc:AlternateContent>";
+    const ALTERNATE: &str = "<mc:AlternateContent><mc:Choice Requires=\"w14\">\
+                             <w:r><w:t>Choice</w:t></w:r></mc:Choice><mc:Fallback>\
+                             <w:r><w:t>Fallback</w:t></w:r></mc:Fallback></mc:AlternateContent>";
+
+    fn paragraph_with_mc(inner: &str) -> Paragraph {
+        use crate::xml::namespaces::MC;
+        let xml = format!(r#"<w:p xmlns:w="{WORD}" xmlns:mc="{MC}">{inner}</w:p>"#);
+        parsed(&xml)
+    }
 
     #[test]
     fn ruby_and_alternate_text_round_trip_in_place_as_raw_xml() {
-        for kept in [RUBY, SYMBOL, ALTERNATE] {
+        let ruby = format!("<w:r><w:rPr><w:b/></w:rPr>{RUBY}</w:r>");
+        let symbol = format!("<w:r>{SYMBOL}</w:r>");
+        for kept in [ruby.as_str(), symbol.as_str(), ALTERNATE] {
             let inner = format!("{}{kept}{}", text_run("AAAA"), text_run("BBBB"));
-            let paragraph = parsed(&format!(
-                r#"<w:p xmlns:w="{WORD}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">{inner}</w:p>"#
-            ));
+            let paragraph = paragraph_with_mc(&inner);
             assert_eq!(paragraph.content.len(), 3);
             let ParagraphContent::Inline(InlineNode::RawXml(raw)) = &paragraph.content[1] else {
                 panic!("{:?}", paragraph.content);
@@ -2355,34 +2350,40 @@ mod tests {
     }
 
     #[test]
-    fn ruby_and_alternate_text_survive_inline_containers() {
-        for kept in [RUBY, SYMBOL, ALTERNATE] {
-            for wrapper in [
-                format!(r#"<w:hyperlink w:anchor="target">{kept}</w:hyperlink>"#),
-                format!(r#"<w:ins w:id="1" w:author="Ann">{kept}</w:ins>"#),
-                format!(r#"<w:del w:id="2" w:author="Ann">{kept}</w:del>"#),
-                format!("<w:sdt><w:sdtContent>{kept}</w:sdtContent></w:sdt>"),
-                format!(r#"<w:fldSimple w:instr="PAGE">{kept}</w:fldSimple>"#),
-                format!("{BEGIN}{INSTRUCTION}{SEPARATE}{kept}{END}"),
-            ] {
-                let saved = written(&wrapper);
-                assert_eq!(saved.matches(kept).count(), 1, "{saved}");
-            }
-        }
+    fn hyperlink_keeps_its_text_and_drops_ruby() {
+        let saved = written(&format!(
+            r#"<w:hyperlink w:anchor="target"><w:r>{RUBY}</w:r>{}</w:hyperlink>"#,
+            text_run("Link"),
+        ));
+        let link = region(&saved, "<w:hyperlink", "</w:hyperlink>");
+        assert_eq!(shown(link), "Link");
+        assert!(!saved.contains("w:ruby"), "{saved}");
     }
 
     #[test]
-    fn unknown_run_children_still_leave_an_ordinary_run() {
-        let inner = "<w:r><w:t>Before</w:t><w:foo><w:t>Ignored</w:t></w:foo><w:lastRenderedPageBreak/><w:t>After</w:t></w:r>";
-        let paragraph = parsed(&paragraph_xml(inner));
-        let [ParagraphContent::Inline(InlineNode::Run(run))] = paragraph.content.as_slice() else {
-            panic!("{:?}", paragraph.content);
-        };
-        assert!(matches!(
-            run.content.as_slice(),
-            [RunContent::Text { text: a, .. }, RunContent::Text { text: b, .. }]
-                if a == "Before" && b == "After"
-        ));
+    fn mixed_scoped_and_deleted_runs_stay_typed() {
+        let content = |inner: &str| paragraph_with_mc(inner).content;
+        let plain = "<w:r><w:t>Text</w:t>";
+        let unknown = "<w:foo><w:t>Ignored</w:t></w:foo><w:lastRenderedPageBreak/>";
+        let after = "<w:t>After</w:t>";
+        for (extra, tail) in [(RUBY, ""), (SYMBOL, "<w:tab/>"), (unknown, after)] {
+            assert_eq!(
+                content(&format!("{plain}{extra}{tail}</w:r>")),
+                content(&format!("{plain}{tail}</w:r>")),
+            );
+        }
+        let scoped = rtl(&format!("<w:r>{RUBY}</w:r>"));
+        assert_eq!(content(&scoped), content(&rtl("<w:r/>")));
+        let deleted = |run: &str| format!(r#"<w:del w:id="2" w:author="Ann">{run}</w:del>"#);
+        assert_eq!(
+            content(&deleted(&format!("<w:r>{SYMBOL}</w:r>"))),
+            content(&deleted("<w:r/>")),
+        );
+        let drawing = ALTERNATE.replace("<w:t>Choice</w:t>", "<w:drawing/>");
+        assert!(content(&drawing).is_empty());
+        let empty = "<mc:AlternateContent/>";
+        assert!(content(empty).is_empty());
+        assert_eq!(content(&format!("<w:r>{empty}</w:r>")), content("<w:r/>"));
     }
 
     const RELATIONSHIPS: &str =

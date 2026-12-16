@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseDocx } from '../docx';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
+import type { DisplayList } from '../layout/render/displayList';
 import type { Document } from '../types/document';
 import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
@@ -529,9 +530,11 @@ const alternate = (choice: string, fallback: string) =>
   '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">' +
   `<mc:Choice Requires="w14">${choice}</mc:Choice><mc:Fallback>${fallback}</mc:Fallback></mc:AlternateContent>`;
 
+const ruby = '<w:ruby><w:rt><w:r><w:t>Reading</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>Base</w:t></w:r></w:rubyBase></w:ruby>';
+const symbol = alternate('<w:sym w:font="Wingdings" w:char="F0FC"/>', '<w:t>Tick</w:t>');
 const KEPT_TEXT = [
-  ['ruby', run('<w:ruby><w:rt><w:r><w:t>Reading</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>Base</w:t></w:r></w:rubyBase></w:ruby>')],
-  ['alternate symbol', run(alternate('<w:sym w:font="Wingdings" w:char="F0FC"/>', '<w:t>Tick</w:t>'))],
+  ['ruby', run(ruby)],
+  ['alternate symbol', run(symbol)],
   ['paragraph-level AlternateContent', alternate(run('<w:t>Preferred</w:t>'), run('<w:t>Fallback</w:t>'))],
 ] as const;
 
@@ -636,28 +639,24 @@ for (const [name, kept] of KEPT_TEXT) {
   });
 }
 
-for (const [loader, load] of LOADERS) {
-  it(`${loader} keeps raw text inside its inline containers after typing`, async () => {
-    const ruby = KEPT_TEXT[0][1];
-    const symbol = KEPT_TEXT[1][1];
-    const alternate = KEPT_TEXT[2][1];
-    const inner = SOURCE.t('AAAA') +
-      `<w:hyperlink w:anchor="target">${ruby}</w:hyperlink>` +
-      `<w:ins w:id="1" w:author="Ann">${symbol}</w:ins>` +
-      `<w:del w:id="2" w:author="Ann">${alternate}</w:del>` +
-      `<w:sdt><w:sdtContent>${ruby}</w:sdtContent></w:sdt>` +
-      `<w:fldSimple w:instr="PAGE">${symbol}</w:fldSimple>` + SOURCE.t('BBBB');
-    const { session, base } = await load(docx(inner));
-    typeAt(0)(session, session.paragraphs('body')[0]!.paraId);
-    const xml = await savedAsTheEditorSaves(session, base);
-    expect(texts(xml)).toStartWith('XAAAA');
-    expect(xml).toContain(`${ruby}</w:hyperlink>`);
-    expect(xml).toContain(`${symbol}</w:ins>`);
-    expect(xml).toContain(`${alternate}</w:del>`);
-    expect(xml).toContain(`${ruby}</w:sdtContent>`);
-    expect(xml).toContain(`${symbol}</w:fldSimple>`);
-  });
-}
+it('edits and lays out text in mixed ruby and AlternateContent runs', async () => {
+  const inner = run(`<w:t>AB</w:t>${ruby}`) + run(`<w:t>CD</w:t>${symbol}<w:tab/>`);
+  const { session } = await openDocx(docx(inner));
+  expect(spanLength(session)).toBe(5);
+  for (const offset of [3, 1]) typeAt(offset)(session, session.paragraphs('body')[0]!.paraId);
+  const layout = session.layoutDocumentWithRegionsJson(JSON.stringify({
+    bodyStory: 'body', regions: { sections: [{ sectionId: 'main', properties: {} }] },
+    measurement: { fontChains: {}, defaults: { fontSize: 11, fontFamily: 'Calibri' }, authoritativeShaping: false },
+    renderEnv: {},
+  }));
+  const list = JSON.parse(session.buildDisplayListJson(layout)) as DisplayList;
+  const painted = list.pages[0]!.primitives.flatMap(p => p.kind === 'text' || p.kind === 'glyphRun' ? [p.text] : []);
+  expect(painted.join('')).toContain('AXBCXD');
+  const [first] = paragraphsOf(part((await saveYrsDocx(session)).bytes));
+  expect(texts(first!)).toBe('AXBCXD');
+  expect(first).toContain('<w:tab/>');
+  expect(first).not.toMatch(/<w:ruby|<mc:AlternateContent/);
+});
 
 it('keeps the ordinary document XML when typing inside a plain run', async () => {
   const { session } = await openDocx(docx(run('<w:t>AAAA</w:t>')));

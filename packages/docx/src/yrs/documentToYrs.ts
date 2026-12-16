@@ -2,7 +2,7 @@
 
 /* eslint-disable max-lines -- the complete load projection is intentionally co-located */
 
-import { isRawXml, type RawXml } from '../types/content/rawXml';
+import { isRawXml } from '../types/content/rawXml';
 import { hasTrackedControlContent } from '../utils/trackedControlContent';
 import { isWrapNone } from '../docx/wrapTypes';
 import { sdtPropsToAttrs } from '../types/sdtAttributes';
@@ -188,12 +188,6 @@ interface RawMarkOp {
 const EMPTY_ELEMENT = /^\s*<([^\s/>]+)(?:[^>"']|"[^"]*"|'[^']*')*?\/>\s*$/;
 
 const KEPT_WORD_INLINE = /^\s*<(?:w:|mc:AlternateContent(?=[\s/>]))/;
-
-function nestedRawUnits(child: RawXml, marks: readonly MarkDescriptor[] = []): InlineUnit[] {
-  return /^\s*<(?:w:r|mc:AlternateContent)(?=[\s/>])/.test(child.xml)
-    ? [embedUnit(RAW_INLINE_KIND, { xml: child.xml }, marks)]
-    : [];
-}
 
 /**
  * The side a kept inline element's anchor sticks to when it is written without content: the unit
@@ -1138,9 +1132,7 @@ function hyperlinkToUnits(
   const units: InlineUnit[] = [];
   const link = hyperlinkMark(hyperlink);
   for (const child of hyperlink.structuredChildren ?? hyperlink.children) {
-    if (isRawXml(child)) {
-      units.push(...nestedRawUnits(child, [...extraMarks, link]));
-    } else if (child.type === 'run') {
+    if (child.type === 'run') {
       const marks = [...runMarks(child, styleFormatting, styleResolver), ...extraMarks, link];
       for (const content of child.content) units.push(...replayedRunContentToUnits(child, content, marks, opaqueSequences));
     } else if (child.type === 'simpleField' || child.type === 'complexField') {
@@ -1192,9 +1184,7 @@ function trackedToUnits(
   );
   const units: InlineUnit[] = [];
   for (const child of content.content) {
-    if (isRawXml(child)) {
-      units.push(...nestedRawUnits(child, [mark]));
-    } else if (child.type === 'run') {
+    if (child.type === 'run') {
       units.push(...runToUnits(child, styleFormatting, styleResolver, opaqueSequences, [mark]));
     } else if (child.type === 'hyperlink') {
       opaqueSequences.push(...hyperlinkSequenceNames(child));
@@ -1271,9 +1261,7 @@ function sdtPayload(
   };
 
   for (const child of sdt.content) {
-    if (isRawXml(child)) {
-      nestedRawUnits(child).forEach(append);
-    } else if (child.type === 'run') {
+    if (child.type === 'run') {
       runToUnits(child, styleFormatting, styleResolver, opaqueSequences).forEach(append);
     } else if (child.type === 'hyperlink') {
       opaqueSequences.push(...hyperlinkSequenceNames(child));

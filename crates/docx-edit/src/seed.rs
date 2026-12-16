@@ -4228,24 +4228,6 @@ fn has_tracked_control(value: &Value, control: bool, revision: bool) -> bool {
     false
 }
 
-pub(crate) fn is_raw_text(xml: &str) -> bool {
-    matches!(
-        xml.trim_start()
-            .split([' ', '\n', '\r', '\t', '/', '>'])
-            .next(),
-        Some("<w:r" | "<mc:AlternateContent")
-    )
-}
-
-fn nested_raw_text(child: &Value) -> Option<&str> {
-    string(field(Some(child), "xml")).filter(|xml| is_raw_text(xml))
-}
-
-fn raw_inline_unit(xml: &str, marks: &[Mark]) -> InlineUnit {
-    let payload = JsonObject::from([("xml".to_owned(), json!(xml))]);
-    embed_unit(RAW_INLINE_KIND, payload, marks, 1)
-}
-
 fn hyperlink_to_units(
     hyperlink: &Value,
     style_formatting: Option<&Value>,
@@ -4260,13 +4242,6 @@ fn hyperlink_to_units(
         field(Some(hyperlink), "structuredChildren").or_else(|| field(Some(hyperlink), "children"));
     for child in array(children) {
         match string(field(Some(child), "type")).unwrap_or_default() {
-            "rawXml" => {
-                if let Some(xml) = nested_raw_text(child) {
-                    let mut marks = extra_marks.to_vec();
-                    marks.push(link.clone());
-                    units.push(raw_inline_unit(xml, &marks));
-                }
-            }
             "run" => {
                 let marks: Vec<Mark> = extra_marks
                     .iter()
@@ -4483,11 +4458,7 @@ fn tracked_to_units_in_control(
     );
     let mut units = Vec::new();
     for child in array(field(Some(content), "content")) {
-        if string(field(Some(child), "type")) == Some("rawXml") {
-            if let Some(xml) = nested_raw_text(child) {
-                units.push(raw_inline_unit(xml, std::slice::from_ref(&marker)));
-            }
-        } else if string(field(Some(child), "type")) == Some("run") {
+        if string(field(Some(child), "type")) == Some("run") {
             units.extend(run_to_units(
                 child,
                 style_formatting,
@@ -4641,11 +4612,6 @@ fn sdt_payload(
     };
     for child in array(field(Some(sdt), "content")) {
         match string(field(Some(child), "type")).unwrap_or_default() {
-            "rawXml" => {
-                if let Some(xml) = nested_raw_text(child) {
-                    append(&mut content, raw_inline_unit(xml, &[]));
-                }
-            }
             "run" => {
                 for unit in run_to_units(child, style_formatting, styles, &[], source) {
                     append(&mut content, unit);
@@ -5547,20 +5513,21 @@ fn unmodelled_nodes(content: &Value, output: &mut Vec<String>) {
             for child in children("content") {
                 match string(field(Some(child), "type")).unwrap_or_default() {
                     "run" | "hyperlink" | "simpleField" | "complexField" | "inlineSdt"
-                    | "insertion" | "deletion" | "moveFrom" | "moveTo" | "rawXml" => {
+                    | "insertion" | "deletion" | "moveFrom" | "moveTo" => {
                         unmodelled_nodes(child, output)
                     }
                     "mathEquation" | "bookmarkStart" | "bookmarkEnd" | "commentRangeStart"
                     | "commentRangeEnd" => {}
+                    "rawXml" => output.push(crate::structured::source::element_name(
+                        string(field(Some(child), "xml")).unwrap_or_default(),
+                    )),
                     other => output.push(other.to_owned()),
                 }
             }
         }
-        "rawXml" if nested_raw_text(content).is_none() => {
-            output.push(crate::structured::source::element_name(
-                string(field(Some(content), "xml")).unwrap_or_default(),
-            ));
-        }
+        "rawXml" => output.push(crate::structured::source::element_name(
+            string(field(Some(content), "xml")).unwrap_or_default(),
+        )),
         _ => {}
     }
 }
@@ -5585,7 +5552,9 @@ struct RawMark {
 }
 
 pub(crate) fn kept_word_inline(xml: &str) -> bool {
-    xml.trim_start().starts_with("<w:") || is_raw_text(xml)
+    let xml = xml.trim_start();
+    xml.starts_with("<w:")
+        || xml.split([' ', '\n', '\r', '\t', '/', '>']).next() == Some("<mc:AlternateContent")
 }
 
 /// The side a kept inline element's anchor sticks to when it is written without content: the
@@ -5766,7 +5735,8 @@ fn paragraph_units(
                     });
                 } else {
                     seeded_raw = true;
-                    units.push(raw_inline_unit(xml, &[]));
+                    let payload = JsonObject::from([("xml".to_owned(), json!(xml))]);
+                    units.push(embed_unit(RAW_INLINE_KIND, payload, &[], 1));
                     if let Some(run_boundaries) = &mut boundaries {
                         run_boundaries.push(json!({ "text": "\u{fffc}", "formatsRun": false }));
                     }

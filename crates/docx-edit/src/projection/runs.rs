@@ -700,7 +700,6 @@ fn field_hyperlink_width(link: &Hyperlink) -> usize {
                 .sum::<usize>(),
             InlineNode::SimpleField(_) | InlineNode::ComplexField(_) | InlineNode::Math(_) => 1,
             InlineNode::InlineSdt(control) => usize::from(has_tracked_content(&control.content)),
-            InlineNode::RawXml(raw) => usize::from(crate::seed::is_raw_text(&raw.xml)),
             _ => 0,
         })
         .sum()
