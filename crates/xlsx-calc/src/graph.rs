@@ -10,7 +10,8 @@ pub use builder::DepGraphBuilder;
 #[doc(hidden)]
 pub use snapshot::SnapshotGraphBuilder;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use xlsx_model::{
@@ -23,6 +24,27 @@ use crate::eval::{ParseCache, parse_cached, parse_definition_cached};
 use crate::functions::Func;
 use crate::parser::Expr;
 use crate::reference::table_rect;
+
+/// bytes a case-folded lookup copies onto the stack before it allocates.
+const FOLDED_STACK: usize = 64;
+
+/// runs `f` with `name` lowercased the same way the graph's maps are keyed,
+/// without allocating when the name is short and ASCII. names are folded into
+/// a stack buffer; anything else (long, or non-ASCII where `to_lowercase` can
+/// change the byte length) allocates, exactly as before.
+fn with_folded<R>(name: &str, f: impl FnOnce(&str) -> R) -> R {
+    let bytes = name.as_bytes();
+    if name.is_ascii() && bytes.len() <= FOLDED_STACK {
+        let mut buf = [0u8; FOLDED_STACK];
+        for (slot, byte) in buf.iter_mut().zip(bytes) {
+            *slot = byte.to_ascii_lowercase();
+        }
+        if let Ok(key) = std::str::from_utf8(&buf[..bytes.len()]) {
+            return f(key);
+        }
+    }
+    f(&name.to_lowercase())
+}
 
 /// a formula cell, normalized so `$`-anchoring never splits a node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -394,13 +416,13 @@ impl DepGraph {
                     | Expr::ColumnRange { sheet, .. }
                     | Expr::RowRange { sheet, .. } => {
                         if let Some(name) = sheet {
-                            let id = self.names.get(&name.to_lowercase()).copied();
+                            let id = with_folded(name, |key| self.names.get(key)).copied();
                             resolution.bindings.push(SheetBinding::Sheet(id));
                         }
                     }
                     Expr::Name { scope, name } => {
                         if let Some(scope) = scope {
-                            let id = self.names.get(&scope.to_lowercase()).copied();
+                            let id = with_folded(scope, |key| self.names.get(key)).copied();
                             resolution.bindings.push(SheetBinding::Sheet(id));
                         }
                         let bound = self.defined_name_index(owner, scope, name);
@@ -642,7 +664,7 @@ impl DepGraph {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .iter()
-            .filter(|(key, _)| self.deps.contains_key(key))
+            .filter(|(key, _)| self.deps.contains_key(*key))
             .map(|(key, gap)| UnevaluatedCell {
                 sheet: key.sheet,
                 cell: key.cell(),
@@ -891,8 +913,8 @@ impl DepGraph {
     }
 
     fn is_sheet_span(&self, owner: SheetId, first: &str, last: &str) -> bool {
-        self.names.contains_key(&first.to_lowercase())
-            && self.names.contains_key(&last.to_lowercase())
+        with_folded(first, |key| self.names.contains_key(key))
+            && with_folded(last, |key| self.names.contains_key(key))
             && self.defined_name(owner, first).is_none()
     }
 
@@ -975,7 +997,7 @@ impl DepGraph {
         let mut uses = Vec::new();
         push_table_uses(expr, &mut uses);
         for (name, spec) in uses {
-            let Some(table) = self.tables.get(&name.to_lowercase()) else {
+            let Some(table) = with_folded(name, |key| self.tables.get(key)) else {
                 continue;
             };
             let Ok(range) = table_rect(table, spec, Some(owner.cell())) else {
@@ -1004,7 +1026,7 @@ impl DepGraph {
         for (sheet, range) in references(expr) {
             let sid = match sheet {
                 None => owner,
-                Some(name) => match self.names.get(&name.to_lowercase()) {
+                Some(name) => match with_folded(&name, |key| self.names.get(key)) {
                     Some(id) => *id,
                     None => continue,
                 },
@@ -1087,7 +1109,7 @@ impl DepGraph {
         name: &str,
     ) -> Option<(SheetId, usize)> {
         let lookup_sheet = match scope {
-            Some(scope) => *self.names.get(&scope.to_lowercase())?,
+            Some(scope) => *with_folded(scope, |key| self.names.get(key))?,
             None => owner,
         };
         let normalized = name.to_ascii_lowercase();
