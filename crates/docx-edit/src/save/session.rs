@@ -1297,10 +1297,13 @@ fn written_body_paragraphs(
 /// Whether typed text carries exactly the formatting it inherits, ignoring a complex-script twin
 /// that only the style sets: neither the text nor its paragraph mark names it.
 fn typed_as_inherited(text: &InsertedTextV1, mark: Option<&serde_json::Value>) -> bool {
+    if let Some(mark) = mark.and_then(serde_json::Value::as_object)
+        && mark.keys().any(|key| !text.attrs.contains_key(key))
+    {
+        return false;
+    }
     let inherited = |key: &String| {
-        matches!(key.as_str(), "boldCs" | "italicCs")
-            && !text.attrs.contains_key(key)
-            && mark.is_none_or(|mark| mark.get(key).is_none())
+        matches!(key.as_str(), "boldCs" | "italicCs") && !text.attrs.contains_key(key)
     };
     text.inherit.keys().filter(|key| !inherited(key)).count() == text.attrs.len()
         && text
@@ -1631,6 +1634,13 @@ fn retain_nested_text(
                                 .iter()
                                 .all(|content| matches!(content, RunContent::Text { .. })) =>
                         {
+                            if run.formatting.is_some()
+                                && run.content.iter().all(|item| {
+                                    matches!(item, RunContent::Text { text, .. } if text.is_empty())
+                                })
+                            {
+                                return Err(Unsupported::NestedParagraph);
+                            }
                             run.clone()
                         }
                         _ => return Err(Unsupported::NestedParagraph),
