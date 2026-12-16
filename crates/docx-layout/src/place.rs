@@ -4013,47 +4013,45 @@ mod pagination_rule_tests {
         assert!(result.pages.len() <= 2);
     }
 
-    #[test]
-    fn a_paragraph_split_across_columns_paints_its_float_in_each_column() {
-        let floating = |height: f64, lines: usize| {
-            json!({
-                "block": {"kind": "paragraph", "id": format!("p{lines}"), "runs": [
-                    {"kind": "text", "text": "abcdefghij"},
-                    {"kind": "image", "src": "float", "width": 20, "height": 20,
-                     "displayMode": "float", "wrapType": "square",
-                     "position": {"vertical": {"relativeTo": "paragraph", "posOffset": 0}}},
-                ], "attrs": {"widowControl": false}},
-                "measure": {"kind": "paragraph", "totalHeight": height * lines as f64,
-                            "lines": (0..lines).map(|index| json!({
-                                "headRun": 0, "headChar": index, "tailRun": 0,
-                                "tailChar": index + 1, "width": 10, "ascent": 15,
-                                "descent": 5, "lineHeight": height,
-                            })).collect::<Vec<_>>()},
-            })
-        };
-        let mut value: Input = serde_json::from_value(json!({
-            "measured": [paragraph(1, 5, 20.0, json!({})), floating(20.0, 15)],
+    fn floating_picture(src: &str, wrap: &str) -> serde_json::Value {
+        json!({
+            "kind": "image", "src": src, "width": 20, "height": 20,
+            "displayMode": "float", "wrapType": wrap,
+            "position": {"vertical": {"relativeTo": "paragraph", "posOffset": 0}},
+        })
+    }
+
+    fn float_input(columns: usize, lines: usize, pictures: Vec<serde_json::Value>) -> Input {
+        let mut body = paragraph(2, lines, 20.0, json!({"widowControl": false}));
+        body["block"]["runs"]
+            .as_array_mut()
+            .unwrap()
+            .extend(pictures);
+        serde_json::from_value(json!({
+            "measured": [paragraph(1, 5, 20.0, json!({})), body],
             "options": {
                 "pageSize": {"w": 500, "h": 492},
                 "margins": {"top": 96, "right": 96, "bottom": 96, "left": 96},
-                "columns": {"count": 2, "gap": 20},
+                "columns": {"count": columns, "gap": 20},
             },
         }))
-        .unwrap();
-        let result = layout_document(&mut value).unwrap();
-        let split: Vec<_> = result.pages[0]
-            .fragments
+        .unwrap()
+    }
+
+    fn float_fragments(page: &crate::types::Page) -> Vec<&ParagraphFragment> {
+        page.fragments
             .iter()
             .filter_map(|fragment| match fragment {
-                Fragment::Paragraph(fragment)
-                    if matches!(&fragment.block_id, crate::types::BlockId::Str(id) if id == "p15") =>
-                {
+                Fragment::Paragraph(fragment) if fragment.block_id == BlockId::Num(2.0) => {
                     Some(fragment)
                 }
                 _ => None,
             })
-            .collect();
-        assert_eq!(split.len(), 2);
+            .collect()
+    }
+
+    fn painted_images(mut value: Input) -> (Layout, Vec<Vec<serde_json::Value>>) {
+        let result = layout_document(&mut value).unwrap();
         let display: serde_json::Value = serde_json::from_str(
             &crate::display_list::build_display_list_json(
                 &json!({"measured": value.measured, "options": value.options, "layout": result})
@@ -4062,13 +4060,104 @@ mod pagination_rule_tests {
             .unwrap(),
         )
         .unwrap();
-        let images = display["pages"][0]["primitives"]
+        let images = display["pages"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|primitive| primitive["kind"] == "image")
-            .count();
-        assert_eq!(images, 2);
+            .map(|page| {
+                page["primitives"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|primitive| primitive["kind"] == "image")
+                    .cloned()
+                    .collect()
+            })
+            .collect();
+        (result, images)
+    }
+
+    #[test]
+    fn a_paragraph_split_across_columns_paints_its_float_once() {
+        for wrap in ["square", "behind"] {
+            let value = float_input(2, 15, vec![floating_picture("a", wrap)]);
+            let (result, images) = painted_images(value);
+            let split = float_fragments(&result.pages[0]);
+            assert_eq!(split.len(), 2);
+            assert!(split[0].x < split[1].x);
+            assert!(split[0].y > split[1].y);
+            assert_eq!(images[0].len(), 1);
+            assert_eq!(images[0][0]["y"].as_f64(), Some(split[0].y));
+        }
+    }
+
+    #[test]
+    fn a_paragraph_split_across_three_columns_paints_its_float_once() {
+        let value = float_input(3, 30, vec![floating_picture("a", "square")]);
+        let (result, images) = painted_images(value);
+        let split = float_fragments(&result.pages[0]);
+        assert_eq!(split.len(), 3);
+        assert!(split[0].x < split[1].x && split[1].x < split[2].x);
+        assert_eq!(images[0].len(), 1);
+    }
+
+    #[test]
+    fn a_paragraph_split_across_columns_paints_each_distinct_picture_once() {
+        let pictures = vec![
+            floating_picture("back", "behind"),
+            floating_picture("front", "square"),
+        ];
+        let (result, images) = painted_images(float_input(2, 15, pictures));
+        assert_eq!(float_fragments(&result.pages[0]).len(), 2);
+        assert_eq!(images[0].len(), 2);
+        assert_eq!(images[0][0]["relId"], "back");
+        assert_eq!(images[0][1]["relId"], "front");
+    }
+
+    #[test]
+    fn a_paragraph_split_across_columns_paints_both_pictures_with_the_same_media_and_size() {
+        let mut first = floating_picture("shared", "square");
+        let mut second = first.clone();
+        first["alt"] = json!("first");
+        second["alt"] = json!("second");
+        let (result, images) = painted_images(float_input(2, 15, vec![first, second]));
+        assert_eq!(float_fragments(&result.pages[0]).len(), 2);
+        assert_eq!(images[0].len(), 2);
+        assert_eq!(images[0][0]["altText"], "first");
+        assert_eq!(images[0][1]["altText"], "second");
+    }
+
+    #[test]
+    fn an_unsplit_paragraph_paints_its_float_once() {
+        let value = float_input(1, 5, vec![floating_picture("a", "square")]);
+        let (result, images) = painted_images(value);
+        assert_eq!(result.pages.len(), 1);
+        assert_eq!(float_fragments(&result.pages[0]).len(), 1);
+        assert_eq!(images[0].len(), 1);
+    }
+
+    #[test]
+    fn a_paragraph_split_across_pages_paints_its_float_once_per_page() {
+        let value = float_input(1, 15, vec![floating_picture("a", "square")]);
+        let (result, images) = painted_images(value);
+        assert_eq!(result.pages.len(), 2);
+        for (index, page) in result.pages.iter().enumerate() {
+            assert_eq!(float_fragments(page).len(), 1);
+            assert_eq!(images[index].len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_table_cell_paints_its_float_once() {
+        let mut table = two_column_keep_table(&[(false, false)]);
+        let cell = &mut table["block"]["rows"][0]["cells"][0];
+        cell["blocks"][0]["runs"]
+            .as_array_mut()
+            .unwrap()
+            .push(floating_picture("cell", "square"));
+        let (_, images) = painted_images(input(vec![table]));
+        assert_eq!(images[0].len(), 1);
+        assert_eq!(images[0][0]["relId"], "cell");
     }
 
     #[test]

@@ -6788,9 +6788,7 @@ fn build_display_list_selected(
         for fragment in &page.fragments {
             match fragment {
                 FragmentIn::Paragraph(fragment) => {
-                    if !float_paragraphs
-                        .insert((block_key(&fragment.block_id), fragment.x.to_bits()))
-                    {
+                    if !float_paragraphs.insert(block_key(&fragment.block_id)) {
                         continue;
                     }
                     let Some(measured) = by_id.get(block_key(&fragment.block_id).as_ref()) else {
@@ -7026,7 +7024,7 @@ fn build_display_list_selected(
         float_paragraphs.clear();
         for frag in &page.fragments {
             if let FragmentIn::Paragraph(pf) = frag
-                && float_paragraphs.insert((block_key(&pf.block_id), pf.x.to_bits()))
+                && float_paragraphs.insert(block_key(&pf.block_id))
                 && let Some(mb) = by_id.get(block_key(&pf.block_id).as_ref())
                 && let BlockIn::Paragraph(block) = &mb.block
             {
