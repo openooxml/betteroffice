@@ -1797,6 +1797,24 @@ impl FontRequestWalker<'_, '_> {
         if node_base(shape).hidden {
             return Ok(());
         }
+        if let ShapeNode::GraphicFrame(frame) = shape {
+            return self.graphic(
+                stable_id,
+                Some(&frame.data),
+                &[],
+                space.map_transform(&frame.base.transform),
+                space,
+            );
+        }
+        self.parsed_non_frame(shape, stable_id, space)
+    }
+
+    fn parsed_non_frame(
+        &mut self,
+        shape: &ShapeNode,
+        stable_id: &str,
+        space: Space,
+    ) -> Result<(), RenderError> {
         if let ShapeNode::Group(group) = shape {
             let rect = space.map_transform(&group.base.transform);
             let child_space = space.for_group(rect, &group.base.transform);
@@ -1804,15 +1822,6 @@ impl FontRequestWalker<'_, '_> {
                 self.parsed_shape(child, &format!("{stable_id}:{index}"), child_space)?;
             }
             return Ok(());
-        }
-        if let ShapeNode::GraphicFrame(frame) = shape {
-            self.graphic(
-                stable_id,
-                Some(&frame.data),
-                &[],
-                space.map_transform(&frame.base.transform),
-                space,
-            )?;
         }
         if let Some(body) = node_text(shape) {
             let scope = self.scope;
@@ -1833,6 +1842,42 @@ impl FontRequestWalker<'_, '_> {
         stories: &[StorySnapshot],
         rect: PxRect,
         space: Space,
+    ) -> Result<(), RenderError> {
+        let Some(GraphicFrameData::Diagram {
+            drawing_part_path: Some(path),
+            ..
+        }) = graphic
+        else {
+            return self.graphic_content(shape_id, graphic, stories);
+        };
+        if let Some(drawing) = self
+            .scope
+            .package
+            .diagram_drawings
+            .iter()
+            .find(|drawing| drawing.part_path == *path)
+            && self.active_drawings.len() < MAX_DRAWING_DEPTH
+            && self.active_drawings.insert(&drawing.part_path)
+        {
+            let space = drawing_space(drawing, rect, space);
+            let mut result = Ok(());
+            for (index, child) in drawing.shapes.iter().enumerate() {
+                result = self.parsed_shape(child, &format!("{shape_id}:{index}"), space);
+                if result.is_err() {
+                    break;
+                }
+            }
+            self.active_drawings.remove(path.as_str());
+            return result;
+        }
+        Ok(())
+    }
+
+    fn graphic_content(
+        &mut self,
+        shape_id: &str,
+        graphic: Option<&GraphicFrameData>,
+        stories: &[StorySnapshot],
     ) -> Result<(), RenderError> {
         let scope = self.scope;
         match graphic {
@@ -1902,38 +1947,6 @@ impl FontRequestWalker<'_, '_> {
                     }
                 }
             }
-            Some(GraphicFrameData::Diagram {
-                drawing_part_path: Some(path),
-                ..
-            }) => {
-                if let Some(drawing) = scope
-                    .package
-                    .diagram_drawings
-                    .iter()
-                    .find(|drawing| drawing.part_path == *path)
-                    && self.active_drawings.len() < MAX_DRAWING_DEPTH
-                    && self.active_drawings.insert(&drawing.part_path)
-                {
-                    let (scale_x, scale_y) = drawing
-                        .synthesis_extent
-                        .filter(|[width, height]| *width > 0 && *height > 0)
-                        .map(|[width, height]| (rect.w / width as f32, rect.h / height as f32))
-                        .unwrap_or((space.scale_x, space.scale_y));
-                    let space = Space {
-                        origin_x: rect.x,
-                        origin_y: rect.y,
-                        scale_x,
-                        scale_y,
-                        ..Space::root()
-                    };
-                    let mut children = drawing.shapes.iter().enumerate();
-                    let result = children.try_for_each(|(index, child)| {
-                        self.parsed_shape(child, &format!("{shape_id}:{index}"), space)
-                    });
-                    self.active_drawings.remove(path.as_str());
-                    return result;
-                }
-            }
             Some(GraphicFrameData::Chart {
                 part_path: Some(path),
                 ..
@@ -1964,6 +1977,21 @@ impl FontRequestWalker<'_, '_> {
             _ => {}
         }
         Ok(())
+    }
+}
+
+fn drawing_space(drawing: &pptx_parse::DiagramDrawing, rect: PxRect, space: Space) -> Space {
+    let (scale_x, scale_y) = drawing
+        .synthesis_extent
+        .filter(|[width, height]| *width > 0 && *height > 0)
+        .map(|[width, height]| (rect.w / width as f32, rect.h / height as f32))
+        .unwrap_or((space.scale_x, space.scale_y));
+    Space {
+        origin_x: rect.x,
+        origin_y: rect.y,
+        scale_x,
+        scale_y,
+        ..Space::root()
     }
 }
 
@@ -2450,10 +2478,46 @@ impl<'a> LayoutBuilder<'a> {
             )
         };
         let outer = std::mem::replace(&mut self.alt_scope, alt_scope);
-        let rendered =
-            self.render_visible_parsed_shape(shape, stable_id, space, fit_text, source_part);
+        let rendered = if let ShapeNode::GraphicFrame(frame) = shape {
+            self.render_parsed_frame(frame, stable_id, space, source_part)
+        } else {
+            self.render_visible_parsed_shape(shape, stable_id, space, fit_text, source_part)
+        };
         self.alt_scope = outer;
         rendered
+    }
+
+    fn render_parsed_frame(
+        &mut self,
+        frame: &pptx_parse::GraphicFrame,
+        stable_id: &str,
+        space: Space,
+        source_part: &str,
+    ) -> Result<(), RenderError> {
+        let mut transform = frame.base.transform.clone();
+        transform.width = frame.laid_out_width();
+        let rect = space.map_transform(&transform);
+        let (rect, transform) = space.place_shape(rect, &transform);
+        self.render_graphic_frame(
+            frame.base.id,
+            stable_id,
+            &frame.base.name,
+            rect,
+            transform,
+            space,
+            Some(&frame.data),
+            &[],
+            Some(source_part),
+        )?;
+        self.hit_regions.push(HitRegion {
+            shape_id: stable_id.to_owned(),
+            rect,
+            hit_rect: rect_covering_text(rect, None),
+            transform,
+            bent_connector: None,
+            text: None,
+        });
+        Ok(())
     }
 
     fn render_visible_parsed_shape(
@@ -2480,12 +2544,9 @@ impl<'a> LayoutBuilder<'a> {
             return Ok(());
         }
         let base = node_base(shape);
-        let mut frame = base.transform.clone();
-        if let ShapeNode::GraphicFrame(graphic) = shape {
-            frame.width = graphic.laid_out_width();
-        }
-        let rect = space.map_transform(&frame);
-        let (rect, transform) = space.place_shape(rect, &frame);
+        let frame = &base.transform;
+        let rect = space.map_transform(frame);
+        let (rect, transform) = space.place_shape(rect, frame);
         let mut bent_connector = None;
         match shape {
             ShapeNode::Shape(value) => {
@@ -2608,20 +2669,7 @@ impl<'a> LayoutBuilder<'a> {
                         }),
                 );
             }
-            ShapeNode::GraphicFrame(value) => {
-                self.render_graphic_frame(
-                    base.id,
-                    stable_id,
-                    &base.name,
-                    rect,
-                    transform,
-                    space,
-                    Some(&value.data),
-                    &[],
-                    Some(source_part),
-                )?;
-            }
-            ShapeNode::Group(_) => unreachable!(),
+            ShapeNode::GraphicFrame(_) | ShapeNode::Group(_) => unreachable!(),
         }
         let text_hit = if let Some(body) = node_text(shape) {
             let content = content_from_body(
@@ -3145,6 +3193,62 @@ impl<'a> LayoutBuilder<'a> {
         stories: &[StorySnapshot],
         source_part: Option<&str>,
     ) -> Result<(), RenderError> {
+        if let Some(GraphicFrameData::Diagram {
+            drawing_part_path: Some(part_path),
+            ..
+        }) = graphic
+            && let Some(drawing) = self
+                .package
+                .diagram_drawings
+                .iter()
+                .find(|drawing| drawing.part_path == *part_path)
+            && self.active_drawings.len() < MAX_DRAWING_DEPTH
+            && self.active_drawings.insert(&drawing.part_path)
+        {
+            let space = drawing_space(drawing, rect, frame_space)
+                .with_orientation_about(rect, frame_space.orientation);
+            let mut result = Ok(());
+            for (index, shape) in drawing.shapes.iter().enumerate() {
+                result = self.render_parsed_shape(
+                    shape,
+                    &format!("{shape_id}:{index}"),
+                    space,
+                    drawing.synthesis_extent.is_some(),
+                    part_path,
+                );
+                if result.is_err() {
+                    break;
+                }
+            }
+            self.active_drawings.remove(part_path.as_str());
+            return result;
+        }
+        self.render_graphic_content(
+            object_id,
+            shape_id,
+            name,
+            rect,
+            transform,
+            frame_space,
+            graphic,
+            stories,
+            source_part,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_graphic_content(
+        &mut self,
+        object_id: u32,
+        shape_id: &str,
+        name: &str,
+        rect: PxRect,
+        transform: Transform,
+        frame_space: Space,
+        graphic: Option<&GraphicFrameData>,
+        stories: &[StorySnapshot],
+        source_part: Option<&str>,
+    ) -> Result<(), RenderError> {
         if let Some(space) = self.chart_space(graphic) {
             let frame = ChartFrame {
                 object_id,
@@ -3221,44 +3325,6 @@ impl<'a> LayoutBuilder<'a> {
                 stories,
                 source_part,
             );
-        }
-        if let Some(GraphicFrameData::Diagram {
-            drawing_part_path: Some(part_path),
-            ..
-        }) = graphic
-            && let Some(drawing) = self
-                .package
-                .diagram_drawings
-                .iter()
-                .find(|drawing| drawing.part_path == *part_path)
-            && self.active_drawings.len() < MAX_DRAWING_DEPTH
-            && self.active_drawings.insert(&drawing.part_path)
-        {
-            let (scale_x, scale_y) = drawing
-                .synthesis_extent
-                .filter(|[width, height]| *width > 0 && *height > 0)
-                .map(|[width, height]| (rect.w / width as f32, rect.h / height as f32))
-                .unwrap_or((frame_space.scale_x, frame_space.scale_y));
-            let space = Space {
-                origin_x: rect.x,
-                origin_y: rect.y,
-                scale_x,
-                scale_y,
-                ..Space::root()
-            }
-            .with_orientation_about(rect, frame_space.orientation);
-            let mut shapes = drawing.shapes.iter().enumerate();
-            let result = shapes.try_for_each(|(index, shape)| {
-                self.render_parsed_shape(
-                    shape,
-                    &format!("{shape_id}:{index}"),
-                    space,
-                    drawing.synthesis_extent.is_some(),
-                    part_path,
-                )
-            });
-            self.active_drawings.remove(part_path.as_str());
-            return result;
         }
         self.primitives.push(Primitive::Placeholder {
             object_id,
@@ -8856,7 +8922,10 @@ mod tests {
             .stack_size(1024 * 1024)
             .spawn(|| {
                 let drawings = (1..=1_000)
-                    .map(|id| drawing(&id.to_string(), diagram_frame(id, &(id + 1).to_string())))
+                    .map(|id| {
+                        let frame = diagram_frame(id, &(id + 1).to_string());
+                        drawing(&id.to_string(), frame)
+                    })
                     .collect();
                 let frames = [diagram_frame(0, "1")];
                 let (primitives, requests) = diagram_walks(drawings, &frames, 129);
