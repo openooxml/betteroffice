@@ -6515,19 +6515,54 @@ fn lower_math_kind(
     {
         return RawRunKind::Text(fallback);
     }
-    let Ok(image) = serde_json::from_value::<ImageRun>(serde_json::json!({
-        "src": "",
-        "width": width,
-        "height": height,
-        "wrapType": "inline",
-        "displayMode": "inline",
-    })) else {
-        return RawRunKind::Text(fallback);
-    };
     RawRunKind::Image(ImageRun {
+        src: String::new(),
+        relationship_id: None,
+        width,
+        height,
+        alt: None,
+        shape_type: None,
+        transform: None,
+        position: None,
+        wrap_type: Some("inline".to_owned()),
+        display_mode: Some("inline".to_owned()),
+        css_float: None,
+        dist_top: None,
+        dist_bottom: None,
+        dist_left: None,
+        dist_right: None,
+        crop_top: None,
+        crop_right: None,
+        crop_bottom: None,
+        crop_left: None,
+        opacity: None,
+        rotation_deg: None,
+        flip_h: None,
+        flip_v: None,
+        rotation_bounds: None,
+        wrap_text: None,
+        wrap_polygon: None,
+        allow_overlap: None,
+        layout_in_cell: None,
+        no_change_aspect: None,
+        effect_extent: None,
+        effects: None,
+        outline: None,
+        decorative: None,
+        hyperlink: None,
+        inline_shape: None,
+        inline_chart: None,
         inline_math: Some(Box::new(layout)),
         baseline_depth: Some(depth),
-        ..image
+        horizontal_rule: None,
+        is_insertion: None,
+        is_deletion: None,
+        change_author: None,
+        change_date: None,
+        change_revision_id: None,
+        revision_paint: None,
+        pm_start: None,
+        pm_end: None,
     })
 }
 
@@ -7163,6 +7198,28 @@ mod tests {
     use crate::{EditCtx, FormatPolicy, Position, RawOp, SimpleFormat, StoryRange};
 
     const DATE: &str = "2026-07-13T12:00:00Z";
+
+    #[test]
+    fn equation_image_has_only_inline_math_and_dimensions() {
+        let omml = "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>";
+        let layout = ooxml_text::math::layout_omml(omml, 12.0, false).unwrap();
+        let RawRunKind::Image(image) = lower_math_kind(omml, false, "x".to_owned(), Some(12.0))
+        else {
+            panic!("expected an inline equation");
+        };
+        assert_eq!(
+            serde_json::to_value(image).unwrap(),
+            json!({
+                "src": "",
+                "width": f64::from(layout.width),
+                "height": f64::from(layout.ascent + layout.depth),
+                "wrapType": "inline",
+                "displayMode": "inline",
+                "inlineMath": layout,
+                "baselineDepth": f64::from(layout.depth),
+            })
+        );
+    }
 
     fn yrs_attrs(value: Value) -> Attrs {
         let value = crate::seed::any_from_value(value).unwrap();
