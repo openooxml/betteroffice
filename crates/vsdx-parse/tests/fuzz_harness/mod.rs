@@ -3,8 +3,7 @@
 use std::borrow::Cow;
 
 use vsdx_parse::{
-    ParseLimits, ShapeChild, ShapesChild, Sheet, SheetChild, VsdxError, VsdxPackage,
-    parse_vsdx_with_limits,
+    ParseLimits, Section, Shape, Sheet, VsdxError, VsdxPackage, parse_vsdx_with_limits,
 };
 
 fn limits() -> ParseLimits {
@@ -52,54 +51,75 @@ fn package_bytes(data: &[u8]) -> Option<Cow<'_, [u8]>> {
     ooxml_opc::rezip_parts(&parts).ok().map(Cow::Owned)
 }
 
-fn count_shapes(shapes: &[ShapesChild]) -> usize {
-    shapes
-        .iter()
-        .map(|child| match child {
-            ShapesChild::Shape(shape) => 1 + count_shape_children(&shape.children),
-            ShapesChild::Unknown(_) => 0,
-        })
-        .sum()
+#[derive(Default)]
+struct Counts {
+    shapes: usize,
+    sections: usize,
+    rows: usize,
+    cells: usize,
 }
 
-fn count_shape_children(children: &[ShapeChild]) -> usize {
-    children
-        .iter()
-        .map(|child| match child {
-            ShapeChild::Shapes(shapes) => count_shapes(shapes),
-            _ => 0,
-        })
-        .sum()
-}
+impl Counts {
+    fn add_sheet(&mut self, sheet: &Sheet) {
+        self.cells += sheet.cells().count();
+        for section in sheet.sections() {
+            self.add_section(section);
+        }
+        for shape in sheet.shapes() {
+            self.add_shape(shape);
+        }
+    }
 
-fn count_sheet_shapes(sheet: &Sheet) -> usize {
-    sheet
-        .children
-        .iter()
-        .map(|child| match child {
-            SheetChild::Shapes(shapes) => count_shapes(shapes),
-            _ => 0,
-        })
-        .sum()
+    fn add_shape(&mut self, shape: &Shape) {
+        self.shapes += 1;
+        self.cells += shape.cells().count();
+        for section in shape.sections() {
+            self.add_section(section);
+        }
+        for child in shape.shapes() {
+            self.add_shape(child);
+        }
+    }
+
+    fn add_section(&mut self, section: &Section) {
+        self.sections += 1;
+        for row in section.rows() {
+            self.rows += 1;
+            self.cells += row.cells().count();
+        }
+    }
 }
 
 fn assert_within_limits(package: &VsdxPackage, limits: &ParseLimits) {
-    let shapes = package
-        .page_contents
-        .values()
+    let mut counts = Counts::default();
+    for sheet in package
+        .document_sheet
+        .iter()
+        .chain(&package.style_sheets)
+        .chain(package.page_sheets.values())
+        .chain(package.master_sheets.values())
+        .chain(package.page_contents.values())
         .chain(package.master_contents.values())
-        .map(count_sheet_shapes)
-        .sum::<usize>();
-    assert!(shapes <= limits.max_shapes, "shapes {shapes}");
+    {
+        counts.add_sheet(sheet);
+    }
     let relationships = package.relationships.values().map(Vec::len).sum::<usize>();
+
+    assert!(
+        counts.shapes <= limits.max_shapes,
+        "shapes {}",
+        counts.shapes
+    );
+    assert!(
+        counts.sections <= limits.max_sections,
+        "sections {}",
+        counts.sections
+    );
+    assert!(counts.rows <= limits.max_rows, "rows {}", counts.rows);
+    assert!(counts.cells <= limits.max_cells, "cells {}", counts.cells);
     assert!(
         relationships <= limits.max_relationships,
         "relationships {relationships}"
-    );
-    assert!(
-        package.page_contents.len() + package.master_contents.len() <= limits.max_sections,
-        "parts {}",
-        package.page_contents.len() + package.master_contents.len()
     );
 }
 
