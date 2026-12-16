@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { BunPlugin } from 'bun';
+import { build } from 'tsdown';
 import { packageBoundary } from './package-boundary';
 
 const packages = resolve(import.meta.dir, '../packages');
@@ -10,82 +10,59 @@ const reactPackages = readdirSync(packages, { withFileTypes: true })
   .filter((entry) => entry.isDirectory() && entry.name.endsWith('-react'))
   .map((entry) => entry.name);
 type BoundaryPlugin = ReturnType<typeof packageBoundary>;
+type ResolveContext = {
+  resolve(source: string, importer?: string, options?: { skipSelf?: boolean }): Promise<{ id: string; external?: boolean } | null>;
+};
+
+/** A resolve context that mirrors Rolldown: external names stay external, the rest resolve on disk. */
+function context(directory: string, external: string[]): ResolveContext {
+  const isExternal = (path: string) => external.some((name) => path === name || path.startsWith(name + '/'));
+  return {
+    async resolve(source, importer) {
+      if (isExternal(source)) return { id: source, external: true };
+      try {
+        return { id: Bun.resolveSync(source, importer ? dirname(importer) : directory), external: false };
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+
+function run(plugin: BoundaryPlugin, ctx: ResolveContext, source: string, importer?: string) {
+  return plugin.resolveId.call(ctx as never, source, importer);
+}
 
 test('the shared font CDN modules resolve inside the PPTX package boundary', async () => {
   const directory = join(packages, 'pptx');
-  let resolveImport!: (importer: string, path: string) => Promise<unknown>;
-  packageBoundary(directory).setup({
-    async resolve(path, { resolveDir }) {
-      return { path: Bun.resolveSync(path, resolveDir), namespace: 'file' };
-    },
-    onResolve(_, callback) {
-      resolveImport = (importer, path) => callback({
-        path, importer, resolveDir: dirname(importer), namespace: 'file', kind: 'import-statement',
-      });
-    },
-  });
+  const plugin = packageBoundary(directory);
+  const ctx = context(directory, []);
   for (const name of ['fontCdn.ts', 'fontCdnRuntime.ts']) {
     const importer = resolve(directory, '../../shared/office-session', name);
     const source = readFileSync(importer, 'utf8');
     for (const [, path] of source.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)) {
-      await resolveImport(importer, path!);
+      await run(plugin, ctx, path!, importer);
     }
   }
+});
+
+test('a relative import into a sibling workspace package is a boundary violation', async () => {
+  const directory = join(packages, 'docx-react');
+  const plugin = packageBoundary(directory);
+  const ctx = context(directory, ['react']);
+  const importer = join(directory, 'src/index.ts');
+  await expect(run(plugin, ctx, '../../fonts/src/index.ts', importer)).rejects.toThrow(
+    /Package boundary violation: packages\/docx-react\/src\/index\.ts imports packages\/fonts\/src\/index\.ts/,
+  );
+  await expect(run(plugin, ctx, './editor', importer)).resolves.toBeNull();
 });
 
 for (const name of reactPackages) {
   test(`${name} bundles without sibling package sources`, async () => {
     const directory = join(packages, name);
-    const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
-    const { default: config } = await import(pathToFileURL(join(directory, 'tsup.config.ts')).href);
-    const external: string[] = [...new Set<string>([
-      ...Object.keys(manifest.dependencies ?? {}),
-      ...Object.keys(manifest.peerDependencies ?? {}),
-      ...config.external,
-    ])];
-    const isExternal = (path: string) => external.some((name) => path === name || path.startsWith(`${name}/`));
-    const plugins: BunPlugin[] = config.esbuildPlugins.map((plugin: BoundaryPlugin): BunPlugin => ({
-      name: plugin.name,
-      setup(build) {
-        plugin.setup({
-          async resolve(path, options) {
-            if (isExternal(path)) return { path, external: true };
-            return { path: Bun.resolveSync(path, options.resolveDir), namespace: 'file' };
-          },
-          onResolve(options, callback) {
-            build.onResolve(options, async (args) => {
-              const result = await callback({
-                path: args.path,
-                importer: args.importer,
-                resolveDir: args.importer ? dirname(args.importer) : directory,
-                namespace: args.namespace,
-                kind: 'import-statement',
-              });
-              if (result?.errors?.length) throw new Error(result.errors.map((error) => error.text).join('\n'));
-              if (!result?.path) return;
-              return { path: result.path, namespace: result.namespace, external: result.external };
-            });
-          },
-        });
-      },
-    }));
-    plugins.push({
-      name: 'empty-assets',
-      setup(build) {
-        build.onLoad({ filter: /\.(css|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|otf|wasm|txt|html)(\?.*)?$/ }, () => ({
-          contents: '', loader: 'text',
-        }));
-      },
-    });
-    const result = await Bun.build({
-      entrypoints: (Object.values(config.entry) as string[]).map((entry) => resolve(directory, entry)),
-      format: 'esm',
-      target: 'browser',
-      external: external.flatMap((name) => [name, `${name}/*`]),
-      plugins,
-      write: false,
-    });
-    expect({ success: result.success, errors: result.logs.filter((log) => log.level === 'error').map((log) => log.message) })
-      .toEqual({ success: true, errors: [] });
+    const module = await import(pathToFileURL(join(directory, 'tsdown.config.ts')).href);
+    const config = (module.library ?? module.default) as Record<string, unknown>;
+    const outputs = await build({ ...config, cwd: directory, dts: false, write: false, report: false, logLevel: 'error' } as never);
+    expect(outputs).toBeTruthy();
   });
 }
