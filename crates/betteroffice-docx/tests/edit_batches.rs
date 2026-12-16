@@ -980,6 +980,133 @@ fn text_typed_into_an_empty_paragraph_keeps_a_tracked_mark_format_change_or_is_r
     assert_eq!(failures, Vec::<String>::new());
 }
 
+fn revised_mark(revision: &str) -> Document {
+    let body = format!(
+        r#"<w:p w14:paraId="1A000070"><w:pPr><w:rPr>{revision}<w:rPrChange w:id="6" w:author="Editor" w:date="2025-01-01T00:00:00Z"><w:rPr><w:b/></w:rPr></w:rPrChange></w:rPr></w:pPr><w:r><w:t>Left</w:t></w:r></w:p><w:p w14:paraId="1A000071"><w:r><w:t>Right</w:t></w:r></w:p>"#
+    );
+    Document::open(&package_with_styles(&body, Some(""))).unwrap()
+}
+
+#[test]
+fn accepting_mark_deletion_drops_format_revision_as_before() {
+    let mut document =
+        revised_mark(r#"<w:del w:id="7" w:author="Reviewer" w:date="2025-01-02T00:00:00Z"/>"#);
+    document
+        .accept_change(&ChangeTarget::Revision("7".to_owned()))
+        .unwrap();
+    let saved = document.save().unwrap();
+    assert_eq!(texts(&Document::open(&saved).unwrap()), ["LeftRight"]);
+    assert!(!document_xml(&saved).contains("w:rPrChange"));
+}
+
+#[test]
+fn deleting_paragraph_drops_mark_format_revision_as_before() {
+    let mut document = revised_mark("");
+    let batch = request(
+        &document,
+        json!([{
+            "op": "deleteParagraphs", "story": "body",
+            "firstParaId": "1A000070", "lastParaId": "1A000070",
+        }]),
+    );
+    document.apply_edits(&batch).unwrap().unwrap();
+    let saved = document.save().unwrap();
+    assert_eq!(texts(&Document::open(&saved).unwrap()), ["Right"]);
+    assert!(!document_xml(&saved).contains("w:rPrChange"));
+}
+
+const SIZE_DEFAULTS: &str = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults>"#;
+
+fn assert_cell_typing_refused(styles: &str, content: &str) {
+    let cell = CELL.replace("<w:r><w:t>Cell text</w:t></w:r>", content);
+    let source = package_with_styles(&[UNTOUCHED, &cell].concat(), Some(styles));
+    let mut document = Document::open(&source).unwrap();
+    let mut step = insert_text("1A000040", "Answer");
+    step["target"]["story"] = json!("body:t0:r0c0");
+    let batch = request(&document, json!([step]));
+    assert!(matches!(
+        document.apply_edits(&batch),
+        Err(Error::SessionSave(SessionSaveError::Unsupported(
+            Unsupported::NestedParagraph
+        )))
+    ));
+    assert_eq!(document.save().unwrap(), source);
+}
+
+#[test]
+fn typing_into_a_directly_bold_empty_cell_run_is_refused() {
+    assert_cell_typing_refused(SIZE_DEFAULTS, "<w:r><w:rPr><w:b/></w:rPr><w:t/></w:r>");
+}
+
+#[test]
+fn typing_into_a_cell_with_a_complex_script_bold_mark_is_refused() {
+    assert_cell_typing_refused(SIZE_DEFAULTS, "<w:pPr><w:rPr><w:bCs/></w:rPr></w:pPr>");
+}
+
+#[test]
+fn default_character_style_italic_is_written_directly_as_before() {
+    let style = r#"<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:rPr><w:i/></w:rPr></w:style>"#;
+    let source = package_with_styles(r#"<w:p w14:paraId="1A000070"></w:p>"#, Some(style));
+    let mut document = Document::open(&source).unwrap();
+    let batch = request(&document, json!([insert_text("1A000070", "Answer")]));
+    document.apply_edits(&batch).unwrap().unwrap();
+    let xml = document_xml(&document.save().unwrap());
+    assert!(
+        xml.contains("<w:rPr><w:i/></w:rPr><w:t>Answer</w:t>"),
+        "{xml}"
+    );
+}
+
+#[test]
+fn typing_into_a_cell_with_inherited_rtl_is_refused_as_before() {
+    let style = r#"<w:style w:type="paragraph" w:styleId="RTL"><w:name w:val="RTL"/><w:rPr><w:rtl/></w:rPr></w:style>"#;
+    assert_cell_typing_refused(style, r#"<w:pPr><w:pStyle w:val="RTL"/></w:pPr>"#);
+}
+
+fn save_bold_cell_edit(mut step: Value, neighbour: &str) -> Vec<u8> {
+    let mut table = CELL.replace(
+        "<w:r><w:t>Cell text</w:t></w:r>",
+        "<w:r><w:rPr><w:b/></w:rPr><w:t>abc</w:t></w:r>",
+    );
+    if !neighbour.is_empty() {
+        table = table
+            .replace("</w:tblGrid>", r#"<w:gridCol w:w="4000"/></w:tblGrid>"#)
+            .replace("</w:tr>", &format!("{neighbour}</w:tr>"));
+    }
+    let source = package_with(&[UNTOUCHED, &table].concat());
+    let mut document = Document::open(&source).unwrap();
+    step["target"] = json!({
+        "kind": "paragraph", "story": "body:t0:r0c0", "paraId": "1A000040"
+    });
+    let batch = request(&document, json!([step]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    document.save().unwrap()
+}
+
+#[test]
+fn deleting_all_text_from_a_bold_cell_run_saves() {
+    let saved = save_bold_cell_edit(json!({"op": "deleteText"}), "");
+    let reopened = Document::open(&saved).unwrap();
+    let paragraph = reopened.paragraph("1A000040").unwrap();
+    assert_eq!(get_paragraph_text(paragraph), "");
+}
+
+#[test]
+fn replacing_all_text_in_a_bold_cell_run_saves() {
+    let saved = save_bold_cell_edit(json!({"op": "replaceText", "text": "xyz"}), "");
+    let xml = document_xml(&saved);
+    assert!(xml.contains("<w:rPr><w:b/></w:rPr><w:t>xyz</w:t>"), "{xml}");
+}
+
+#[test]
+fn editing_beside_an_empty_bold_cell_run_saves() {
+    let neighbour = r#"<w:tc><w:p w14:paraId="1A000041"><w:r><w:rPr><w:b/></w:rPr><w:t/></w:r></w:p></w:tc>"#;
+    let saved = save_bold_cell_edit(json!({"op": "replaceText", "text": "xyz"}), neighbour);
+    let xml = document_xml(&saved);
+    assert!(xml.contains("<w:rPr><w:b/></w:rPr><w:t>xyz</w:t>"), "{xml}");
+    assert!(xml.contains(neighbour), "{xml}");
+}
+
 #[test]
 fn a_no_op_after_an_edit_keeps_the_version() {
     let mut document = Document::open(&package()).unwrap();
