@@ -9,7 +9,7 @@ use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::paragraph_identity::{
     ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
 };
-use docx_parse::paragraph_patch::UnitV1;
+use docx_parse::paragraph_patch::{InsertedTextV1, UnitV1};
 use docx_parse::s9::{S9DocumentBodyWire, S9PackageWire, S9SectionWire};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::s13::{element_span, update_core_properties};
@@ -1260,7 +1260,13 @@ fn written_body_paragraphs(
                         .flat_map(|edit| &edit.insert)
                         .all(|text| {
                             attrs.map_or_else(
-                                || text.attrs.is_empty() || text.attrs == text.inherit,
+                                || {
+                                    text.attrs.is_empty()
+                                        || typed_as_inherited(
+                                            text,
+                                            patch.seed.properties.get("defaultTextFormatting"),
+                                        )
+                                },
                                 |attrs| attrs == &text.attrs,
                             )
                         })
@@ -1286,6 +1292,21 @@ fn written_body_paragraphs(
         });
     }
     Ok(written)
+}
+
+/// Whether typed text carries exactly the formatting it inherits, ignoring a complex-script twin
+/// that only the style sets: neither the text nor its paragraph mark names it.
+fn typed_as_inherited(text: &InsertedTextV1, mark: Option<&serde_json::Value>) -> bool {
+    let inherited = |key: &String| {
+        matches!(key.as_str(), "boldCs" | "italicCs")
+            && !text.attrs.contains_key(key)
+            && mark.is_none_or(|mark| mark.get(key).is_none())
+    };
+    text.inherit.keys().filter(|key| !inherited(key)).count() == text.attrs.len()
+        && text
+            .attrs
+            .iter()
+            .all(|(key, value)| text.inherit.get(key) == Some(value))
 }
 
 fn refuse_deferrals(

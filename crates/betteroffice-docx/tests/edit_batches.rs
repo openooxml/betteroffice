@@ -754,6 +754,8 @@ fn text_typed_into_an_empty_paragraph_saves_without_the_formatting_it_inherits()
         )
     };
     let answer_style = r#"<w:pPr><w:pStyle w:val="Answer"/></w:pPr>"#;
+    let strong = r#"<w:style w:type="paragraph" w:styleId="Strong"><w:name w:val="Strong"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>"#;
+    let slanted = r#"<w:style w:type="paragraph" w:styleId="Slanted"><w:name w:val="Slanted"/><w:rPr><w:i/><w:iCs/></w:rPr></w:style>"#;
     let mut failures = Vec::new();
     for (label, styles, mark) in [
         ("no styles part", None, ""),
@@ -762,6 +764,16 @@ fn text_typed_into_an_empty_paragraph_saves_without_the_formatting_it_inherits()
             "paragraph style",
             Some(format!("{defaults}{styled}")),
             answer_style,
+        ),
+        (
+            "paragraph style bold with its complex-script twin",
+            Some(format!("{defaults}{strong}")),
+            r#"<w:pPr><w:pStyle w:val="Strong"/></w:pPr>"#,
+        ),
+        (
+            "paragraph style italic with its complex-script twin",
+            Some(format!("{defaults}{slanted}")),
+            r#"<w:pPr><w:pStyle w:val="Slanted"/></w:pPr>"#,
         ),
     ] {
         for in_cell in [false, true] {
@@ -814,10 +826,52 @@ fn text_typed_into_an_empty_paragraph_saves_without_the_formatting_it_inherits()
 }
 
 #[test]
+fn text_typed_into_a_header_row_cell_of_a_bold_table_style_saves_as_a_plain_run() {
+    let styles = concat!(
+        r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults>"#,
+        r#"<w:style w:type="table" w:styleId="Grid"><w:name w:val="Grid"/>"#,
+        r#"<w:tblStylePr w:type="firstRow"><w:rPr><w:b/><w:bCs/></w:rPr></w:tblStylePr></w:style>"#,
+    );
+    let table = |paragraph: &str| {
+        format!(
+            r#"<w:tbl><w:tblPr><w:tblStyle w:val="Grid"/><w:tblW w:w="0" w:type="auto"/><w:tblLook w:val="0020" w:firstRow="1" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="0" w:noVBand="0"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>{paragraph}</w:tc></w:tr></w:tbl>"#
+        )
+    };
+    let empty = r#"<w:p w14:paraId="1A000070"/>"#;
+    let typed = r#"<w:p w14:paraId="1A000070"><w:r><w:t>Answer</w:t></w:r></w:p>"#;
+    let source = package_with_styles(&[UNTOUCHED, &table(empty)].concat(), Some(styles));
+    let mut document = Document::open(&source).unwrap();
+    let batch = request(
+        &document,
+        json!([{
+            "op": "insertText",
+            "target": { "kind": "paragraph", "story": "body:t0:r0c0", "paraId": "1A000070" },
+            "at": "end",
+            "text": "Answer",
+        }]),
+    );
+    document.apply_edits(&batch).unwrap().unwrap();
+    let report = document.save_report().unwrap();
+    assert!(!report.whole_model_write);
+    assert_eq!(
+        document_xml(&report.bytes),
+        document_xml(&source).replace(&table(empty), &table(typed))
+    );
+    assert_paragraph_survives_reopen(&document, &report.bytes, "header row");
+    assert_save_losing(&source, &report.bytes, &[]);
+}
+
+#[test]
 fn text_typed_into_an_empty_cell_keeps_its_own_formatting_or_is_refused() {
     let defaults = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults>"#;
     let styled = r#"<w:style w:type="paragraph" w:styleId="Answer"><w:name w:val="Answer"/><w:rPr><w:i/></w:rPr></w:style>"#;
     let with_style = format!("{defaults}{styled}");
+    let strong = r#"<w:style w:type="paragraph" w:styleId="Strong"><w:name w:val="Strong"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>"#;
+    let with_strong = format!("{defaults}{strong}");
+    let strong_mark =
+        |mark: &str| format!(r#"<w:pPr><w:pStyle w:val="Strong"/><w:rPr>{mark}</w:rPr></w:pPr>"#);
+    let complex_off = strong_mark(r#"<w:bCs w:val="0"/>"#);
+    let upright = strong_mark(r#"<w:b w:val="0"/><w:bCs w:val="0"/>"#);
     let bold_mark = r#"<w:pPr><w:rPr><w:b/></w:rPr></w:pPr>"#;
     let upright_mark =
         r#"<w:pPr><w:pStyle w:val="Answer"/><w:rPr><w:i w:val="0"/></w:rPr></w:pPr>"#;
@@ -825,6 +879,18 @@ fn text_typed_into_an_empty_cell_keeps_its_own_formatting_or_is_refused() {
     for (label, styles, mark, marks) in [
         ("bold mark", defaults, bold_mark, None),
         ("explicit bold run", defaults, "", Some(bold)),
+        (
+            "style bold, mark complex-script bold off",
+            &with_strong,
+            complex_off.as_str(),
+            None,
+        ),
+        (
+            "style bold, mark bold and complex-script bold off",
+            &with_strong,
+            upright.as_str(),
+            None,
+        ),
         (
             "style italic, mark italic off",
             &with_style,
