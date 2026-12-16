@@ -593,11 +593,11 @@ describe('CI runner routing', () => {
     const { job: parity } = jobs.find(({ name }) => name === 'ci.yml native-parity')!;
     const { job: gate } = jobs.find(({ name }) => name === 'ci.yml native')!;
     expect(workflow.on.pull_request).toBeNull();
-    expect(build['timeout-minutes']).toBe(60);
+    expect(build['timeout-minutes']).toBe(65);
     expect(packages.name).toBe('Native package tests (${{ matrix.shard }})');
     expect(packages['timeout-minutes']).toBe('${{ matrix.limit }}');
     expect(timeouts(packages)).toEqual([45, 30, 30]);
-    expect(parity['timeout-minutes']).toBe(45);
+    expect(parity['timeout-minutes']).toBe(50);
     expect(build.needs).toBe('route');
     expect(parity.needs).toBe('route');
     expect(packages.needs).toEqual(['native-build', 'native-parity']);
