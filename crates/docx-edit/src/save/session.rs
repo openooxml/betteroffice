@@ -1257,8 +1257,10 @@ fn written_body_paragraphs(
                         .iter()
                         .flat_map(|edit| &edit.insert)
                         .all(|text| {
-                            attrs
-                                .map_or_else(|| text.attrs.is_empty(), |attrs| attrs == &text.attrs)
+                            attrs.map_or_else(
+                                || text.attrs.is_empty() || text.attrs == text.inherit,
+                                |attrs| attrs == &text.attrs,
+                            )
                         })
                 {
                     written

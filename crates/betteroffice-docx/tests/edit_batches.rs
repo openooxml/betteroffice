@@ -37,10 +37,24 @@ fn package() -> Vec<u8> {
 }
 
 fn package_with(body: &str) -> Vec<u8> {
-    let parts = [
+    package_with_styles(body, None)
+}
+
+fn package_with_styles(body: &str, styles: Option<&str>) -> Vec<u8> {
+    let (styles_type, styles_relationship) = if styles.is_some() {
+        (
+            r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>"#,
+            r#"<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#,
+        )
+    } else {
+        ("", "")
+    };
+    let mut parts = vec![
         (
             "[Content_Types].xml",
-            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#.to_owned(),
+            format!(
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>{styles_type}</Types>"#
+            ),
         ),
         (
             "_rels/.rels",
@@ -48,7 +62,9 @@ fn package_with(body: &str) -> Vec<u8> {
         ),
         (
             "word/_rels/document.xml.rels",
-            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdHeader" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>"#.to_owned(),
+            format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdHeader" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>{styles_relationship}</Relationships>"#
+            ),
         ),
         (
             "word/document.xml",
@@ -61,6 +77,12 @@ fn package_with(body: &str) -> Vec<u8> {
             format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr {NS}>{HEADER}</w:hdr>"#),
         ),
     ];
+    if let Some(styles) = styles {
+        parts.push((
+            "word/styles.xml",
+            format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles {NS}>{styles}</w:styles>"#),
+        ));
+    }
     ooxml_opc::rezip_parts(
         &parts
             .into_iter()
@@ -705,6 +727,111 @@ fn resolving_a_range_without_tracked_changes_changes_nothing() {
         assert!(resolve(&mut document, accept).revision_ids.is_empty());
         assert_eq!(document.version(), version, "{accept}");
         assert_eq!(document.save().unwrap(), source, "{accept}");
+    }
+}
+
+#[test]
+fn text_typed_into_an_empty_paragraph_saves_without_the_formatting_it_inherits() {
+    let defaults = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults>"#;
+    let styled = r#"<w:style w:type="paragraph" w:styleId="Answer"><w:name w:val="Answer"/><w:rPr><w:i/></w:rPr></w:style>"#;
+    let cell = |paragraph: &str| {
+        CELL.replace(
+            r#"<w:p w14:paraId="1A000040"><w:r><w:t>Cell text</w:t></w:r></w:p>"#,
+            paragraph,
+        )
+    };
+    let answer_style = r#"<w:pPr><w:pStyle w:val="Answer"/></w:pPr>"#;
+    let mut failures = Vec::new();
+    for (label, styles, mark) in [
+        ("no styles part", None, ""),
+        ("document defaults", Some(defaults.to_owned()), ""),
+        (
+            "paragraph style",
+            Some(format!("{defaults}{styled}")),
+            answer_style,
+        ),
+    ] {
+        for in_cell in [false, true] {
+            let empty = format!(r#"<w:p w14:paraId="1A000070">{mark}</w:p>"#);
+            let typed =
+                format!(r#"<w:p w14:paraId="1A000070">{mark}<w:r><w:t>Answer</w:t></w:r></w:p>"#);
+            let wrap = |paragraph: &str| {
+                if in_cell {
+                    cell(paragraph)
+                } else {
+                    paragraph.to_owned()
+                }
+            };
+            let source =
+                package_with_styles(&[UNTOUCHED, &wrap(&empty)].concat(), styles.as_deref());
+            let mut document = Document::open(&source).unwrap();
+            let story = if in_cell { "body:t0:r0c0" } else { "body" };
+            let batch = request(
+                &document,
+                json!([{
+                    "op": "insertText",
+                    "target": { "kind": "paragraph", "story": story, "paraId": "1A000070" },
+                    "at": "end",
+                    "text": "Answer",
+                }]),
+            );
+            let case = format!("{label}, in a cell: {in_cell}");
+            match document.apply_edits(&batch) {
+                Ok(Ok(_)) => {}
+                other => {
+                    failures.push(format!("{case}: {other:?}"));
+                    continue;
+                }
+            }
+            let report = document.save_report().unwrap();
+            if report.whole_model_write {
+                failures.push(format!("{case}: whole-model write"));
+                continue;
+            }
+            let expected = document_xml(&source).replace(&wrap(&empty), &wrap(&typed));
+            if document_xml(&report.bytes) != expected {
+                failures.push(format!("{case}: {}", document_xml(&report.bytes)));
+                continue;
+            }
+            assert_save_losing(&source, &report.bytes, &[]);
+        }
+    }
+    assert_eq!(failures, Vec::<String>::new());
+}
+
+#[test]
+fn text_typed_into_an_empty_cell_keeps_its_own_formatting_or_is_refused() {
+    let defaults = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults>"#;
+    let bold_mark = r#"<w:pPr><w:rPr><w:b/></w:rPr></w:pPr>"#;
+    let bold_run = r#"<w:r><w:rPr><w:b/></w:rPr><w:t>Answer</w:t></w:r>"#;
+    for (mark, marks) in [(bold_mark, None), ("", Some(json!({ "bold": true })))] {
+        let empty = format!(r#"<w:p w14:paraId="1A000070">{mark}</w:p>"#);
+        let cell = CELL.replace(
+            r#"<w:p w14:paraId="1A000040"><w:r><w:t>Cell text</w:t></w:r></w:p>"#,
+            &empty,
+        );
+        let source = package_with_styles(&[UNTOUCHED, &cell].concat(), Some(defaults));
+        let mut document = Document::open(&source).unwrap();
+        let mut step = json!({
+            "op": "insertText",
+            "target": { "kind": "paragraph", "story": "body:t0:r0c0", "paraId": "1A000070" },
+            "at": "end",
+        });
+        match marks {
+            Some(marks) => step["runs"] = json!([{ "text": "Answer", "marks": marks }]),
+            None => step["text"] = json!("Answer"),
+        }
+        let batch = request(&document, json!([step]));
+        match document.apply_edits(&batch) {
+            Ok(Ok(_)) => {
+                let xml = document_xml(&document.save().unwrap());
+                assert!(xml.contains(bold_run), "{xml}");
+            }
+            Err(Error::SessionSave(SessionSaveError::Unsupported(_))) => {
+                assert_eq!(document.save().unwrap(), source);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }
 
