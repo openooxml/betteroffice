@@ -8216,6 +8216,16 @@ pub(crate) fn line_text_insets(
     (pad_left, text_indent)
 }
 
+fn decode_inline_shape(value: &Value) -> Option<ShapeBlockIn> {
+    let text = serde_json::to_string(value).ok()?;
+    let mut deserializer = serde_json::Deserializer::from_str(&text);
+    // The text comes from an in-memory value, so its depth is already bounded.
+    deserializer.disable_recursion_limit();
+    let shape = ShapeBlockIn::deserialize(&mut deserializer).ok()?;
+    deserializer.end().ok()?;
+    Some(shape)
+}
+
 /// paint one typeset line: pen starts at the indent-derived x, runs advance by
 /// their resolved widths (tabs/images exact, text distributed over the measured
 /// line width), decorations ride with their run in paint order (highlight and
@@ -8901,10 +8911,7 @@ fn emit_line<'a>(
                     pen_x += math.width as f64;
                     continue;
                 }
-                if let Some(inline_value) = imr.inline_shape.as_ref()
-                    && let Some(shape_block) =
-                        serde_json::from_value::<ShapeBlockIn>(inline_value.clone()).ok()
-                {
+                if let Some(shape_block) = imr.inline_shape.as_ref().and_then(decode_inline_shape) {
                     let stamp_from = prims.len();
                     let fragment = ShapeFragmentIn {
                         block_id: shape_block.id.clone(),
@@ -20344,6 +20351,51 @@ mod tests {
             .expect("child shape with original id");
         assert!(child.get("docStart").is_none());
         assert!(child.get("docEnd").is_none());
+    }
+
+    #[test]
+    fn inline_shape_paints_text_134_containers_deep() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let mut shape = json!({
+                    "id": "box", "shapeType": "textBox", "width": 100, "height": 20,
+                    "innerText": [{"id": "inner", "runs": [{"kind": "text", "text": "deep"}]}],
+                    "innerMeasures": [{"totalHeight": 16, "lines": [{
+                        "tailChar": 4, "width": 32, "ascent": 12, "descent": 4, "lineHeight": 16
+                    }]}]
+                });
+                for i in 0..65 {
+                    let mut group = json!({"id": i, "width": 100, "height": 20});
+                    group["children"] = Value::Array(vec![shape]);
+                    shape = group;
+                }
+                let input = json!({
+                    "measured": [{
+                        "block": {"kind": "paragraph", "id": "outer", "runs": [{
+                            "kind": "image", "width": 100, "height": 20, "inlineShape": shape
+                        }]},
+                        "measure": {"kind": "paragraph", "totalHeight": 20, "lines": [{
+                            "tailChar": 1, "width": 100, "ascent": 20, "lineHeight": 20
+                        }]}
+                    }],
+                    "layout": {"pages": [{"size": {"w": 200, "h": 200}, "fragments": [{
+                        "kind": "paragraph", "blockId": "outer", "width": 200, "height": 20,
+                        "fromLine": 0, "toLine": 1
+                    }]}]}
+                });
+                let fonts = ooxml_text::FontStore::new();
+                let list = build_display_list_from_layout(input, &fonts).unwrap();
+                assert!(
+                    list.pages[0]
+                        .primitives
+                        .iter()
+                        .any(|p| matches!(p, Primitive::Text(run) if run.text == "deep"))
+                );
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]
