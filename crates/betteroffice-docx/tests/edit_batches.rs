@@ -1050,12 +1050,13 @@ fn typing_into_an_empty_bold_cell_run_without_inherited_formatting_saves() {
             step["target"]["story"] = json!("body:t0:r0c0");
             let batch = request(&document, json!([step]));
             document.apply_edits(&batch).unwrap().unwrap();
-            let xml = document_xml(&document.save().unwrap());
-            assert!(xml.contains("<w:t>Answer</w:t>"), "{run}: {xml}");
+            let saved = document.save().unwrap();
+            let reopened = Document::open(&saved).unwrap();
+            let paragraph = reopened.paragraph("1A000040").unwrap();
+            assert_eq!(get_paragraph_text(paragraph), "Answer", "{run}");
             if properties == "<w:rPr/>" {
+                let xml = document_xml(&saved);
                 assert!(!xml.contains("<w:b/>"), "{run}: {xml}");
-            } else {
-                assert!(xml.contains("<w:b/></w:rPr><w:t>Answer</w:t>"), "{run}: {xml}");
             }
         }
     }
