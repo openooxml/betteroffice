@@ -246,13 +246,12 @@ function pngName(fileName: string | undefined): string {
 
 /** The workbook, sheet and range a clipboard command read when it was invoked. */
 interface CellTarget {
-  hidden: ReturnType<typeof selectionHidden>;
   handle: WorkbookHandle;
   sheet: number;
   range: CellRange;
 }
 
-type TargetRows = ReturnType<CellTarget['hidden']['workbookRows']>;
+type TargetRows = Parameters<typeof clearedCells>[2];
 
 interface PaintMark {
   generation: number;
@@ -502,7 +501,7 @@ export function XlsxEditorContent({
   // testing reads this snapshot rather than the live scroll offset or the
   // current model, either would answer for pixels that are not on screen.
   const paintedRef = useRef<{ frame: DisplayList; zoom: number; sheet: number;
-    viewport: Viewport; handle: WorkbookHandle | null } | null>(null);
+    viewport: Viewport; version: string | null; handle: WorkbookHandle | null } | null>(null);
   const rafRef = useRef<number | null>(null);
   const [cellClipboard] = useState(() => new CellClipboard());
   const rootRef = useRef<HTMLDivElement>(null);
@@ -1343,11 +1342,11 @@ export function XlsxEditorContent({
       return;
     }
     frameRef.current = dl;
-    paintedRef.current = { frame: dl, zoom, sheet: activeSheet, viewport, handle };
     let version: string | null = null;
     try {
       version = handle ? handle.version() : null;
     } catch {}
+    paintedRef.current = { frame: dl, zoom, sheet: activeSheet, viewport, handle, version };
     const painted: PaintMark = {
       generation: generationRef.current,
       mutation: mutationRef.current,
@@ -1953,18 +1952,18 @@ export function XlsxEditorContent({
     showRejected(activeSheetRef.current);
   }, [focusContainer, coordinator, showRejected]);
 
-  const hiddenForSheet = useCallback((sheet: number) => {
+  const rowsForSelection = useCallback((handle: WorkbookHandle, sheet: number, range: CellRange) => {
     const painted = paintedRef.current;
-    return selectionHidden(painted?.sheet === sheet && painted.handle === handleRef.current ? painted.frame.grid : undefined);
+    if (painted?.sheet !== sheet || painted.handle !== handle) return undefined;
+    return selectionHidden(painted.frame.grid).workbookRows(handle, sheet, range, painted.version);
   }, []);
 
   const captureTarget = useCallback(() => {
     const handle = handleRef.current;
     const selection = selectionRef.current;
     if (!handle || !selection) return null;
-    const sheet = activeSheetRef.current;
-    return { handle, sheet, range: normalizeRange(selection), hidden: hiddenForSheet(sheet) };
-  }, [selectionRef, activeSheetRef, hiddenForSheet]);
+    return { handle, sheet: activeSheetRef.current, range: normalizeRange(selection) };
+  }, [selectionRef, activeSheetRef]);
 
   /** The writes clearing `target` once plugins allowed them, or null when refused. */
   const gatedClear = useCallback(
@@ -1987,7 +1986,7 @@ export function XlsxEditorContent({
       const { handle, sheet } = target;
       if (handleRef.current !== handle || readOnlyRef.current) return;
       try {
-        const cleared = gatedClear(target, 'clear-key', target.hidden.workbookRows(handle, sheet, target.range));
+        const cleared = gatedClear(target, 'clear-key', rowsForSelection(handle, sheet, target.range));
         if (!cleared) return;
         applyResult(handle.editCells(sheet, cleared));
         return true;
@@ -1996,7 +1995,7 @@ export function XlsxEditorContent({
         return false;
       }
     },
-    [applyResult, gatedClear, reportEditFailure]
+    [applyResult, gatedClear, reportEditFailure, rowsForSelection]
   );
 
   const clearCells = useCallback(() => {
@@ -2015,7 +2014,7 @@ export function XlsxEditorContent({
   const copyTarget = useCallback(async (target: CellTarget, cut = false) => {
     const { handle, sheet } = target;
     try {
-      const runs = target.hidden.workbookRows(handle, sheet, target.range);
+      const runs = rowsForSelection(handle, sheet, target.range);
       if (runs?.length === 0) return false;
       const immediate = runs ? null : cellClipboard.begin();
       const { range, cells } = copiedCells(target, runs);
@@ -2034,7 +2033,7 @@ export function XlsxEditorContent({
       setError(e instanceof Error ? e.message : String(e));
       return false;
     }
-  }, [cellClipboard]);
+  }, [cellClipboard, rowsForSelection]);
 
   const copySelection = useCallback(async () => {
     const target = captureTarget();
@@ -2054,7 +2053,7 @@ export function XlsxEditorContent({
     const decide = (): { cleared: CellInputEdit[]; text: string } | null => {
       try {
         if (!current()) return null;
-        const runs = target.hidden.workbookRows(target.handle, target.sheet, target.range);
+        const runs = rowsForSelection(target.handle, target.sheet, target.range);
         const cleared = gatedClear(target, 'cut', runs);
         return cleared && { cleared, text: toTsv(copiedCells(target, runs).cells) };
       } catch (e) {
@@ -2117,7 +2116,7 @@ export function XlsxEditorContent({
       if (write) resolve(new Blob([decided.text], { type: 'text/plain' }));
       return clear(write ?? writeText(decided.text), decided.cleared);
     });
-  }, [captureTarget, cellClipboard, copyTarget, gatedClear, applyResult, readOnly, coordinator, reportEditFailure]);
+  }, [captureTarget, cellClipboard, copyTarget, gatedClear, applyResult, readOnly, coordinator, reportEditFailure, rowsForSelection]);
 
   const pasteSelection = useCallback((plain = false) => {
     const handle = handleRef.current;
@@ -2967,7 +2966,7 @@ export function XlsxEditorContent({
     afterPaint,
     focusGrid: focusContainer,
   };
-  useXlsxCommandBinding(commandController, bridge, hiddenForSheet);
+  useXlsxCommandBinding(commandController, bridge, rowsForSelection);
   useCommandShortcuts(commandController, rootRef, { shortcuts, onShortcutIssue });
 
   const startComposition = (source: InputDraft['source']) => {

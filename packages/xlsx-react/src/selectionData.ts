@@ -51,10 +51,10 @@ function tableScope(sheet: number) {
 }
 
 function tableAreas(result: ReturnType<WorkbookHandle['exportStructured']>) {
-  if (!result.ok) return [];
+  if (!result.ok) return undefined;
   const sheet = result.content.sheets[0];
   // Tables precede cells, so reaching the cell limit leaves the table list complete.
-  if (!sheet || sheet.truncated && !sheet.cells.length) return [];
+  if (!sheet || sheet.truncated && !sheet.cells.length) return undefined;
   return sheet.tables.flatMap(({ anchor, headerRows, totalsRows }) =>
     anchor.kind === 'range' ? [{ a1: anchor.a1, headerRows, totalsRows }] : []);
 }
@@ -87,25 +87,26 @@ export function selectionHidden(grid: GridMeta | undefined) {
     isRowHidden,
     isColHidden: (col: number) => contains(grid?.hiddenColSpans, col),
     hasHiddenRows,
-    workbookRows(handle: WorkbookHandle, sheet: number, range: CellRange): RowRuns | undefined {
+    workbookRows(handle: WorkbookHandle, sheet: number, range: CellRange, version: string | null): RowRuns | undefined {
       if (!hasHiddenRows(range)) return undefined;
-      const rows = selectionRows(range, handle.sheetInfoFor(sheet).autoFilter);
-      if (!rows.needsTables) return rows.runs;
-      let tables;
-      try { tables = tableAreas(handle.exportStructured(tableScope(sheet))); }
-      catch { return rows.runs; }
-      return rows.resolve(tables);
+      try {
+        if (version === null || version !== handle.version()) return undefined;
+        const rows = selectionRows(range, handle.sheetInfoFor(sheet).autoFilter);
+        if (!rows.needsTables) return rows.runs;
+        const tables = tableAreas(handle.exportStructured(tableScope(sheet)));
+        return tables && rows.resolve(tables);
+      } catch { return undefined; }
     },
     async workerRows(call: WorkbookSession['call'], sheet: number, range: CellRange): Promise<RowRuns | undefined> {
       if (!hasHiddenRows(range)) return undefined;
-      const catalog = await call.readCells({ ranges: [] });
-      if (!catalog.ok) throw new Error(catalog.failure.message);
-      const rows = selectionRows(range, catalog.sheets[sheet]!.autoFilter);
-      if (!rows.needsTables) return rows.runs;
-      let tables;
-      try { tables = tableAreas(await call.exportStructured(tableScope(sheet))); }
-      catch { return rows.runs; }
-      return rows.resolve(tables);
+      try {
+        const catalog = await call.readCells({ ranges: [] });
+        if (!catalog.ok) return undefined;
+        const rows = selectionRows(range, catalog.sheets[sheet]!.autoFilter);
+        if (!rows.needsTables) return rows.runs;
+        const tables = tableAreas(await call.exportStructured(tableScope(sheet)));
+        return tables && rows.resolve(tables);
+      } catch { return undefined; }
     },
   };
 }

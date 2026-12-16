@@ -355,9 +355,8 @@ export function createPeerlessWorkerXlsxCommandBinding(
           const type = id === 'insertRows' ? 'insertRows' : id === 'deleteRows' ? 'deleteRows' : id === 'insertColumns' ? 'insertCols' : 'deleteCols';
           const op = { type, sheet: cells.sheet, at, count, target };
           const visibility = id === 'deleteRows' ? current.hidden?.(cells.sheet) : undefined;
-          if (visibility?.hasHiddenRows(cells)) {
+          if (visibility?.hasHiddenRows(cells) && session.call) {
             const call = session.call;
-            if (!call) return fail('editor-unavailable');
             const ticket = current.coordinator.clipboard(() => visibility.workerRows(call, cells.sheet, cells), (runs) => {
               if (runs?.length === 0) return null;
               const ops = runs ? runs.reverse().map(({ start, end }) =>

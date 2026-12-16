@@ -448,20 +448,34 @@ describe('selection table metadata', () => {
   const sheet = { autoFilter: 'A1:C3' };
   const tables = [{ anchor: { kind: 'range', a1: 'D4:E6' }, headerRows: 1, totalsRows: 1 }];
 
-  async function check(read: () => unknown, expected: { start: number; end: number }[]) {
-    const handle = { sheetInfoFor: () => sheet, exportStructured: read } as unknown as WorkbookHandle;
+  async function check(read: () => unknown, expected?: { start: number; end: number }[]) {
+    const handle = { version: () => 'v1', sheetInfoFor: () => sheet, exportStructured: read } as unknown as WorkbookHandle;
     const call = { readCells: async () => ({ ok: true, sheets: [sheet] }),
       exportStructured: async () => read() } as unknown as WorkbookSession['call'];
-    expect(hidden.workbookRows(handle, 0, range)).toEqual(expected);
+    expect(hidden.workbookRows(handle, 0, range, 'v1')).toEqual(expected);
     expect(await hidden.workerRows(call, 0, range)).toEqual(expected);
   }
 
-  it('uses only the sheet filter after failed or incomplete table reads', async () => {
-    const expected = [{ start: 1, end: 1 }, { start: 3, end: 5 }];
-    await check(() => { throw new Error('Export unavailable'); }, expected);
-    await check(() => ({ ok: false, failure: { message: 'Export refused' } }), expected);
-    await check(() => ({ ok: true, content: { sheets: [] } }), expected);
-    await check(() => ({ ok: true, content: { sheets: [{ truncated: true, cells: [], tables }] } }), expected);
+  it('uses the whole selection after failed or incomplete table reads', async () => {
+    await check(() => { throw new Error('Export unavailable'); });
+    await check(() => ({ ok: false, failure: { message: 'Export refused' } }));
+    await check(() => ({ ok: true, content: { sheets: [] } }));
+    await check(() => ({ ok: true, content: { sheets: [{ truncated: true, cells: [], tables }] } }));
+  });
+
+  it('uses the whole selection when the sheet lookup fails', async () => {
+    const handle = { version: () => 'v1', sheetInfoFor: () => { throw new Error('Unavailable'); } } as unknown as WorkbookHandle;
+    const call = { readCells: async () => ({ ok: false, failure: { message: 'Refused' } }) } as unknown as WorkbookSession['call'];
+    expect(hidden.workbookRows(handle, 0, range, 'v1')).toBeUndefined();
+    expect(await hidden.workerRows(call, 0, range)).toBeUndefined();
+  });
+
+  it('ignores hidden positions from an older or unversioned frame', () => {
+    const handle = { version: () => 'v2', sheetInfoFor: () => sheet } as unknown as WorkbookHandle;
+    const body = { ...range, bottom: 2 };
+    expect(hidden.workbookRows(handle, 0, body, 'v1')).toBeUndefined();
+    expect(hidden.workbookRows(handle, 0, body, null)).toBeUndefined();
+    expect(hidden.workbookRows(handle, 0, body, 'v2')).toEqual([{ start: 1, end: 1 }]);
   });
 
   it('uses tables before the cell limit and keeps a hidden totals row', async () => {

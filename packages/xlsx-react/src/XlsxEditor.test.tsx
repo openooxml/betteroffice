@@ -7663,8 +7663,8 @@ describe('selection actions across hidden rows', () => {
         const name = view.getByTestId('xlsx-name-box') as HTMLInputElement;
         fireEvent.change(name, { target: { value: 'A3' } });
         fireEvent.keyDown(name, { key: 'Enter' });
-        await waitFor(() => expect(worker ? session.selection?.activeCell : name.value)
-          .toEqual(worker ? { row: 2, col: 0 } : 'A3'), MOUNTED);
+        if (worker) await waitFor(() => expect(session.selection?.activeCell).toMatchObject({ row: 2, col: 0 }), MOUNTED);
+        else await waitFor(() => expect(name.value).toBe('A3'), MOUNTED);
         const applyOps = spyOn(handle, 'applyOps');
         const editCells = spyOn(handle, 'editCells');
         const status = switching ? 'executed' : 'noop';
