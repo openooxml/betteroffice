@@ -8384,11 +8384,11 @@ fn emit_line<'a>(
             } else {
                 for seg in &segments {
                     let text = match seg.run {
-                        RunIn::Text(_) => seg.text.clone(),
+                        RunIn::Text(_) => Cow::Borrowed(seg.text.as_str()),
                         // a field with a supplied per-page width is fixed-width, so
                         // it's out of the text pool and never absorbs justify slack
                         RunIn::Field(f) if ctx.field_width(seg.pm_start).is_none() => {
-                            field_text(f, ctx)
+                            Cow::Owned(field_text(f, ctx))
                         }
                         _ => continue,
                     };
