@@ -587,6 +587,10 @@ describe('CI runner routing', () => {
     expect(jobs.find(({ name }) => name === 'ci.yml packages')!.job['timeout-minutes']).toBe(75);
   });
 
+  test('the Package tests leave room for a busy runner fleet', () => {
+    expect(jobs.find(({ name }) => name === 'ci.yml package-tests')!.job['timeout-minutes']).toBe(90);
+  });
+
   test('the Native gate jobs have separate timeouts and the named gate always checks all three', () => {
     const { job: build, workflow } = jobs.find(({ name }) => name === 'ci.yml native-build')!;
     const { job: packages } = jobs.find(({ name }) => name === 'ci.yml native-packages')!;
