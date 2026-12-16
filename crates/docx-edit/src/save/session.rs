@@ -571,6 +571,7 @@ impl EditingDoc {
                 &written,
                 &keys,
                 part.changed.iter().copied(),
+                true,
             )?;
         }
         validate_core_stamp(source, options)?;
@@ -757,6 +758,7 @@ impl EditingDoc {
             &written,
             &keys,
             selected.into_iter().flatten(),
+            false,
         )?;
         validate_core_stamp(source_index, options)?;
         let ProjectionOutput {
@@ -1395,22 +1397,84 @@ fn refuse_written_source_fields(
     written: &WrittenParagraphs,
     keys: &[String],
     changed: impl Iterator<Item = u32>,
+    rewrites_paragraph_properties: bool,
 ) -> Result<(), SessionSaveError> {
-    let mut changed = changed.peekable();
-    if changed.peek().is_none() && written.removed.is_empty() && written.inserted.is_empty() {
+    let changed: Vec<u32> = changed.collect();
+    if changed.is_empty() && written.removed.is_empty() && written.inserted.is_empty() {
         return Ok(());
     }
     let xml = read_source_part(&source.bytes(), part).map_err(SessionSaveError::Write)?;
-    if memchr::memmem::find(&xml, b"<w:fldChar").is_some() {
+    let spanning = memchr::memmem::find(&xml, b"<w:fldChar").is_some();
+    let marked = rewrites_paragraph_properties
+        && !changed.is_empty()
+        && memchr::memmem::find(&xml, b"rPrChange").is_some();
+    if spanning || marked {
         let mut budget = ParseBudget::new(&source.parse_limits);
         budget.record_source_ordinals();
         if let Some(body) = parse_source_part(&xml, part, &mut budget)
             .map_err(|error| SessionSaveError::Write(error.to_string()))?
         {
-            refuse_source_spanning_fields(written, &body, keys, changed)?;
+            if spanning {
+                refuse_source_spanning_fields(written, &body, keys, changed.iter().copied())?;
+            }
+            if marked {
+                refuse_source_mark_revisions(written, &body, keys, &changed)?;
+            }
         }
     }
     Ok(())
+}
+
+/// Refuses a changed paragraph whose mark holds a tracked formatting change, which the paragraph
+/// model does not keep.
+fn refuse_source_mark_revisions(
+    written: &WrittenParagraphs,
+    source: &XmlElement,
+    keys: &[String],
+    changed: &[u32],
+) -> Result<(), Unsupported> {
+    let Some(body) = source.child("w", "body") else {
+        return Ok(());
+    };
+    let mut pending = vec![body];
+    while let Some(node) = pending.pop() {
+        if let Some(ordinal) = node
+            .paragraph_ordinal
+            .filter(|ordinal| changed.contains(ordinal))
+            && node
+                .child("w", "pPr")
+                .and_then(|properties| properties.child("w", "rPr"))
+                .is_some_and(|mark| mark.child("w", "rPrChange").is_some())
+        {
+            return Err(Unsupported::Paragraph {
+                family: ProjectionFamily::Markers,
+                kind: "rPrChange".to_owned(),
+                paragraph: source_paragraph_index(written, body, keys, ordinal),
+            });
+        }
+        pending.extend(node.child_elements());
+    }
+    Ok(())
+}
+
+fn source_paragraph_index(
+    written: &WrittenParagraphs,
+    body: &XmlElement,
+    keys: &[String],
+    ordinal: u32,
+) -> usize {
+    written
+        .seeded
+        .iter()
+        .find(|&(_, at)| *at == ordinal)
+        .and_then(|(key, _)| keys.iter().position(|live| live == key))
+        .unwrap_or_else(|| {
+            story_block_elements(body)
+                .into_iter()
+                .filter_map(|(_, block)| block.paragraph_ordinal)
+                .take_while(|at| *at < ordinal)
+                .count()
+        })
 }
 
 fn refuse_source_spanning_fields(
@@ -1430,24 +1494,10 @@ fn refuse_source_spanning_fields(
         let (ordinal, after) = anchor.position();
         (ordinal, if after { Greater } else { Less })
     }));
-    let paragraph_index = |ordinal| {
-        written
-            .seeded
-            .iter()
-            .find(|&(_, at)| *at == ordinal)
-            .and_then(|(key, _)| keys.iter().position(|live| live == key))
-            .unwrap_or_else(|| {
-                story_block_elements(body)
-                    .into_iter()
-                    .filter_map(|(_, block)| block.paragraph_ordinal)
-                    .take_while(|at| *at < ordinal)
-                    .count()
-            })
-    };
     let field_error = |ordinal| Unsupported::Paragraph {
         family: ProjectionFamily::Fields,
         kind: "spanningField".to_owned(),
-        paragraph: paragraph_index(ordinal),
+        paragraph: source_paragraph_index(written, body, keys, ordinal),
     };
     let mut openings = Vec::new();
     let mut pending = vec![(body, None)];

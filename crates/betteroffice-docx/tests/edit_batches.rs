@@ -863,6 +863,58 @@ fn text_typed_into_an_empty_cell_keeps_its_own_formatting_or_is_refused() {
 }
 
 #[test]
+fn text_typed_into_an_empty_paragraph_keeps_a_tracked_mark_format_change_or_is_refused() {
+    let defaults = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults>"#;
+    let change = r#"<w:rPrChange w:id="6" w:author="A" w:date="2025-01-01T00:00:00Z"><w:rPr><w:b/></w:rPr></w:rPrChange>"#;
+    let marks = [
+        format!("<w:pPr><w:rPr>{change}</w:rPr></w:pPr>"),
+        format!(r#"<w:pPr><w:jc w:val="center"/><w:rPr>{change}</w:rPr></w:pPr>"#),
+    ];
+    let mut failures = Vec::new();
+    for mark in &marks {
+        for styles in [None, Some(defaults)] {
+            for in_cell in [false, true] {
+                let empty = format!(r#"<w:p w14:paraId="1A000070">{mark}</w:p>"#);
+                let wrapped = if in_cell {
+                    CELL.replace(
+                        r#"<w:p w14:paraId="1A000040"><w:r><w:t>Cell text</w:t></w:r></w:p>"#,
+                        &empty,
+                    )
+                } else {
+                    empty
+                };
+                let source = package_with_styles(&[UNTOUCHED, &wrapped].concat(), styles);
+                let mut document = Document::open(&source).unwrap();
+                let story = if in_cell { "body:t0:r0c0" } else { "body" };
+                let batch = request(
+                    &document,
+                    json!([{
+                        "op": "insertText",
+                        "target": { "kind": "paragraph", "story": story, "paraId": "1A000070" },
+                        "at": "end",
+                        "text": "Answer",
+                    }]),
+                );
+                let case = format!("{mark}, styles: {}, in a cell: {in_cell}", styles.is_some());
+                match document.apply_edits(&batch) {
+                    Ok(Ok(_)) => {
+                        let xml = document_xml(&document.save().unwrap());
+                        if !xml.contains(change) {
+                            failures.push(format!("{case}: lost the change"));
+                        }
+                    }
+                    Err(Error::SessionSave(SessionSaveError::Unsupported(_))) => {
+                        assert_eq!(document.save().unwrap(), source, "{case}");
+                    }
+                    other => panic!("{case}: {other:?}"),
+                }
+            }
+        }
+    }
+    assert_eq!(failures, Vec::<String>::new());
+}
+
+#[test]
 fn a_no_op_after_an_edit_keeps_the_version() {
     let mut document = Document::open(&package()).unwrap();
     let batch = request(&document, json!([insert_text("1A000005", " typed")]));
