@@ -1,8 +1,10 @@
 import { afterEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { NATIVE_FORMATS } from './native-bindings.mjs';
+import { workspaceEntries } from './published-packages.mjs';
 import { explicitWorkspaceRanges, restoreWorkspaceRanges } from './workspace-ranges.mjs';
 
 const roots: string[] = [];
@@ -122,15 +124,13 @@ test('restores ranges while preserving four-space and tab indentation', () => {
   expect(readFileSync(c, 'utf8')).toBe(tabs);
 });
 
-test('non-private packages use only shorthand workspace ranges in dependencies and optionalDependencies', () => {
+test('published packages use only shorthand workspace ranges in dependencies and optionalDependencies', () => {
   const root = fileURLToPath(new URL('../', import.meta.url));
-  const listed = Bun.spawnSync(['git', 'ls-files', '-z', '--', ':(glob)**/package.json'], { cwd: root });
-  expect(listed.success).toBe(true);
+  const nativeNames = new Set(NATIVE_FORMATS.map((format) => `@betteroffice/${format}-native`));
 
-  for (const file of listed.stdout.toString().split('\0')) {
-    if (!file || file.split('/').includes('node_modules')) continue;
-    const manifest = JSON.parse(readFileSync(join(root, file), 'utf8'));
-    if (manifest.private === true) continue;
+  for (const { directory, manifest } of workspaceEntries()) {
+    if (!manifest.name || (manifest.private && !nativeNames.has(manifest.name))) continue;
+    const file = relative(root, join(directory, 'package.json'));
 
     for (const section of ['dependencies', 'optionalDependencies']) {
       for (const [name, range] of Object.entries(manifest[section] ?? {})) {

@@ -2,4 +2,4 @@
 "@betteroffice/docx-native": patch
 ---
 
-`@betteroffice/docx-native` requires the font packs from its own release so pnpm installs matching versions.
+`@betteroffice/docx-native` requires the font pack versions it was released with.
