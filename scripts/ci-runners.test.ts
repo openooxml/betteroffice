@@ -428,7 +428,7 @@ describe('CI runner routing', () => {
     expect(features.name).toBe('Rust optional features');
     expect(features['timeout-minutes']).toBe(60);
     expect(xlsxWasm.name).toBe('Rust optional features (XLSX, WebAssembly, PDFium)');
-    expect(xlsxWasm['timeout-minutes']).toBe(65);
+    expect(xlsxWasm['timeout-minutes']).toBe(75);
     expect(gate.name).toBe('Rust gate');
     expect(gate['timeout-minutes']).toBe(5);
     expect(gate.needs).toEqual(['rust', 'rust-integration', 'rust-features', 'rust-features-xlsx-wasm']);
