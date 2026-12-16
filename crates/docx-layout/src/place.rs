@@ -4095,7 +4095,7 @@ mod pagination_rule_tests {
     }
 
     #[test]
-    fn a_float_anchored_in_the_first_column_paints_once_in_that_column() {
+    fn a_float_anchored_in_the_first_column_is_painted_once_by_that_part() {
         for wrap in ["square", "behind"] {
             let value = float_input(2, 15, vec![(0, floating_picture("a", wrap))]);
             let (result, images) = painted_images(value);
@@ -4109,7 +4109,7 @@ mod pagination_rule_tests {
     }
 
     #[test]
-    fn a_float_anchored_in_the_second_column_paints_once_in_that_column() {
+    fn a_float_anchored_in_the_second_column_is_painted_once_by_that_part() {
         for wrap in ["square", "behind"] {
             let value = float_input(2, 15, vec![(14, floating_picture("a", wrap))]);
             let (result, images) = painted_images(value);
@@ -4130,10 +4130,11 @@ mod pagination_rule_tests {
         assert_eq!(split.len(), 3);
         assert!(split[0].x < split[1].x && split[1].x < split[2].x);
         assert_eq!(images[0].len(), 1);
+        assert_eq!(images[0][0]["y"].as_f64(), Some(split[0].y));
     }
 
     #[test]
-    fn a_split_paragraph_paints_each_picture_once_in_its_anchor_column() {
+    fn a_split_paragraph_paints_each_picture_once_from_the_part_holding_its_anchor() {
         let pictures = vec![
             (0, floating_picture("back", "behind")),
             (14, floating_picture("front", "square")),
@@ -4155,10 +4156,13 @@ mod pagination_rule_tests {
         first["alt"] = json!("first");
         second["alt"] = json!("second");
         let (result, images) = painted_images(float_input(2, 15, vec![(0, first), (0, second)]));
-        assert_eq!(float_fragments(&result.pages[0]).len(), 2);
+        let split = float_fragments(&result.pages[0]);
+        assert_eq!(split.len(), 2);
         assert_eq!(images[0].len(), 2);
         assert_eq!(images[0][0]["altText"], "first");
         assert_eq!(images[0][1]["altText"], "second");
+        assert_eq!(images[0][0]["y"].as_f64(), Some(split[0].y));
+        assert_eq!(images[0][1]["y"].as_f64(), Some(split[0].y));
     }
 
     #[test]
