@@ -311,7 +311,9 @@ pub fn parse_within_work(bytes: &[u8], pixels: u64, work: u64) -> Result<SvgImag
     )
     .map_err(|_| SvgRefusal::Unparsable)?;
     audit::audit(&document)?;
-    let tree = guarded(|| usvg::Tree::from_xmltree(&document, &sandbox()))?
+    let options = sandbox();
+    let resolvers = sandbox_resolvers(&NoFonts);
+    let tree = guarded(|| usvg::Tree::from_xmltree(&document, &options, &resolvers))?
         .map_err(|_| SvgRefusal::Unparsable)?;
     let (size, pixels, work) = guarded(|| raster(&tree, pixels, work))??;
     Ok(SvgImage {
@@ -378,11 +380,17 @@ pub fn parse_metafile_within(
     }
     let image_pixels = Arc::new(AtomicU64::new(0));
     let image_refused = Arc::new(AtomicBool::new(false));
-    let mut options = sandbox();
+    let options = sandbox();
     let decoded_pixels = Arc::clone(&image_pixels);
     let decode_refused = Arc::clone(&image_refused);
     let kept = Mutex::new(HashMap::<u64, Vec<(bool, Arc<Vec<u8>>)>>::new());
-    options.image_href_resolver.resolve_data = Box::new(move |mime, data, _| {
+    let resolver = fontdb.map(|db| usvg::FontdbResolver::new(move || db));
+    let font: &dyn usvg::FontResolver = match &resolver {
+        Some(resolver) => resolver,
+        None => &NoFonts,
+    };
+    let mut resolvers = sandbox_resolvers(font);
+    resolvers.image_href.resolve_data = Box::new(move |mime, data, _, _| {
         if !matches!(mime, "image/png" | "image/jpeg") {
             return None;
         }
@@ -421,10 +429,7 @@ pub fn parse_metafile_within(
         same.push((png, Arc::clone(&data)));
         Some(kind(data))
     });
-    if let Some(fontdb) = fontdb {
-        options.fontdb = fontdb;
-    }
-    let tree = guarded(|| usvg::Tree::from_xmltree(&document, &options))?
+    let tree = guarded(|| usvg::Tree::from_xmltree(&document, &options, &resolvers))?
         .map_err(|_| SvgRefusal::Unparsable)?;
     let size = tree.size().to_int_size();
     if size.width() > MAX_SVG_RASTER_DIM || size.height() > MAX_SVG_RASTER_DIM {
@@ -496,15 +501,44 @@ impl SvgImage {
     }
 }
 
-/// Neither resolver may reach a file or a network, whatever the audit missed.
-fn sandbox() -> usvg::Options<'static> {
+/// A resolver that selects no font: a document parsed with it draws no text.
+struct NoFonts;
+
+impl usvg::FontResolver for NoFonts {
+    fn select_font(&self, _: &usvg::Font) -> Option<usvg::FontKey> {
+        None
+    }
+
+    fn select_fallback(
+        &self,
+        _: char,
+        _: &usvg::Font,
+        _: &[usvg::FontKey],
+    ) -> Option<usvg::FontKey> {
+        None
+    }
+
+    fn load(&self, _: usvg::FontKey) -> Option<usvg::FontData> {
+        None
+    }
+}
+
+/// Options with no resources directory: no relative path resolves.
+fn sandbox() -> usvg::Options {
     usvg::Options {
         resources_dir: None,
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
-        },
         ..usvg::Options::default()
+    }
+}
+
+/// Neither resolver may reach a file or a network, whatever the audit missed.
+fn sandbox_resolvers(font: &dyn usvg::FontResolver) -> usvg::Resolvers<'_> {
+    usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+        font,
     }
 }
 

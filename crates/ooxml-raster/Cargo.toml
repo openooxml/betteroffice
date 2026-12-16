@@ -24,7 +24,7 @@ png = "0.18"
 ooxml-drawingml.workspace = true
 ooxml-text.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"], optional = true }
-resvg = { version = "0.48", default-features = false, features = ["text", "raster-images"], optional = true }
+resvg = { version = "0.51", default-features = false, features = ["text", "raster-images", "fontdb"], optional = true }
 simplecss = { version = "=0.2.2", optional = true }
 svgtypes = { version = "=0.16.2", optional = true }
 
