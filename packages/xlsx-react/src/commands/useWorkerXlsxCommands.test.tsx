@@ -7,6 +7,7 @@ import type {
 } from '@betteroffice/xlsx/worker';
 import { WorkbookEditPeerFailedError } from '@betteroffice/xlsx';
 import type { WorkbookEditPeer } from '@betteroffice/xlsx/worker';
+import { selectionHidden } from '../selectionData';
 import { createXlsxCommandController } from './createXlsxCommandStore';
 import { DEFAULT_FONT_FAMILIES, type XlsxCommandEnvironment } from './evaluate';
 import type { WorkbookFormatTokenResult } from '../../../xlsx/src/session/commandProtocol';
@@ -203,6 +204,20 @@ describe('peerless worker XLSX commands', () => {
     { index: 4, id: 'sheet:4', name: 'Last' },
     { index: 5, id: 'hidden:5', name: 'Hidden end', hidden: true },
   ];
+
+  test('fails the coordinator when filtered row deletion encounters a worker error', async () => {
+    const { store, bridge, session, coordinator, errors, sent } = peerlessCommands();
+    const error = new Error('Worker read failed');
+    bridge.menu = { activate() {}, beginRename() {}, clipboard: async () => {}, clear: async () => {} };
+    Object.assign(bridge, { hidden: () => selectionHidden({
+      startRow: 0, startCol: 0, rowOffsets: [0, 24], colOffsets: [0, 96], hiddenRowSpans: [[1, 1]],
+    }) });
+    Object.assign(session, { call: { readCells: async () => { throw error; } } });
+    expect(await store.execute('deleteRows', null)).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
+    expect(coordinator.error).toBe(error);
+    expect(errors).toEqual([error]);
+    expect(sent).toHaveLength(0);
+  });
 
   test('moves to the next visible sheet and disables moves past visible edges', async () => {
     for (const [from, to, direction, edge] of [[1, 4, 'right', 'left'], [4, 1, 'left', 'right']] as const) {

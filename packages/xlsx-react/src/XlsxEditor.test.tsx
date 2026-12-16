@@ -7555,10 +7555,10 @@ describe('selection actions across hidden rows', () => {
   const original = [header, pen, ink, pad, box];
   const empty = ['', '', ''];
   const actions = ['deleteRows', 'Delete', 'Backspace', 'cut', 'copy'] as const;
-  type Action = typeof actions[number] | 'bold' | 'fill';
+  type Action = typeof actions[number] | 'bold' | 'fill' | 'hidden only' | 'switch';
   type Mode = 'sheet' | 'table' | 'manual' | 'visible' | 'outside' | 'hand inside';
 
-  async function workbook(mode: Mode) {
+  async function workbook(mode: Mode, secondSheet = false) {
     const zip = await JSZip.loadAsync(await hostProposalWorkbook());
     const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
     const rels = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -7573,6 +7573,8 @@ describe('selection actions across hidden rows', () => {
       const formulas = '<c r="E1"><f>A2</f><v>0</v></c><c r="F1"><f>A3</f><v>0</v></c>';
       return `<row r="${n}"${hidden}>${cells.join('')}${i === 0 ? formulas : ''}</row>`;
     }).join('');
+    if (secondSheet) zip.file('xl/worksheets/sheet2.xml', `<worksheet xmlns="${ns}">
+      <sheetData>${data.replace(' hidden="1"', '')}</sheetData><autoFilter ref="A1:C5"/></worksheet>`);
     const filter = '<autoFilter ref="A1:C5"><filterColumn colId="1"><filters><filter val="X"/></filters></filterColumn></autoFilter>';
     const table = mode === 'table';
     const beside = table || mode === 'outside';
@@ -7599,7 +7601,7 @@ describe('selection actions across hidden rows', () => {
   const formulas = (book: WorkbookHandle) => book.rangeCells(0, 'E1:F1')[0].map((cell) => cell.input);
 
   async function exercise(worker: boolean, mode: Mode, action: Action, gate = false) {
-    const file = await workbook(mode);
+    const file = await workbook(mode, action === 'switch');
     const filtered = mode === 'sheet' || mode === 'table' || mode === 'hand inside';
     const deleting = action === 'deleteRows';
     const copy = action === 'copy';
@@ -7651,6 +7653,41 @@ describe('selection actions across hidden rows', () => {
       const api = await ready.ready();
       if (gate) await waitFor(() => expect(loaded).toBe(true), MOUNTED);
       const grid = view.getByTestId('xlsx-scroll');
+      if (action === 'hidden only' || action === 'switch') {
+        const switching = action === 'switch';
+        if (switching) {
+          Object.defineProperty(grid, 'clientWidth', { value: 0 });
+          fireEvent.click(view.getByRole('tab', { name: 'Other' }));
+          await waitFor(() => expect(handle.sheetInfo().activeSheet).toBe(1), MOUNTED);
+        }
+        const name = view.getByTestId('xlsx-name-box') as HTMLInputElement;
+        fireEvent.change(name, { target: { value: 'A3' } });
+        fireEvent.keyDown(name, { key: 'Enter' });
+        await waitFor(() => expect(worker ? session.selection?.activeCell : name.value)
+          .toEqual(worker ? { row: 2, col: 0 } : 'A3'), MOUNTED);
+        const applyOps = spyOn(handle, 'applyOps');
+        const editCells = spyOn(handle, 'editCells');
+        const status = switching ? 'executed' : 'noop';
+        const execute = async (id: 'copy' | 'cut' | 'clearContents' | 'deleteRows') => {
+          await act(async () => { expect(await api.commands.execute(id, null)).toEqual({ ok: true, status }); });
+        };
+        if (worker) {
+          await execute('copy');
+          if (!switching) await execute('cut');
+          await execute('clearContents');
+        } else {
+          fireEvent.keyDown(grid, { key: 'c', ctrlKey: true });
+          if (!switching) fireEvent.keyDown(grid, { key: 'x', ctrlKey: true });
+          fireEvent.keyDown(grid, { key: 'Delete' });
+        }
+        await execute('deleteRows');
+        expect(writeText.mock.calls).toEqual(switching ? [['ink']] : []);
+        expect(editCells.mock.calls).toEqual(switching ? [[1, [{ row: 2, col: 0, input: '' }]]] : []);
+        expect(applyOps.mock.calls).toEqual(switching ? [[[{ type: 'deleteRows', sheet: 1, at: 2, count: 1 }]]] : []);
+        expect(handle.historyState().undoDepth).toBe(switching ? 2 : 0);
+        expect(values(handle)).toEqual(original);
+        return;
+      }
       const anchor = { row: 1, col: 0 };
       const focus = { row: action === 'fill' ? 1 : 3, col: 2 };
       if (worker) {
@@ -7689,9 +7726,12 @@ describe('selection actions across hidden rows', () => {
       expect(writeText.mock.calls).toEqual(copy || action === 'cut'
         ? [[filtered ? 'pen\tX\t5\r\npad\tX\t8' : 'pen\tX\t5\r\nink\tY\t2\r\npad\tX\t8']] : []);
       expect(applyOps.mock.calls).toEqual(deleting ? [[ops]] : []);
+      if (worker && deleting && filtered) {
+        expect(session.selection?.range).toEqual({ kind: 'rowCol', start: anchor, end: focus });
+      }
       expect(editCells.mock.calls).toEqual(clearing ? [[0, edits]] : []);
       if (gate) expect(commits).toEqual(edits.map(({ row, col }) => ({ row, col })));
-      expect(tables).toHaveBeenCalledTimes(['manual', 'table', 'outside'].includes(mode) ? 1 : 0);
+      if (filtered) expect(tables).toHaveBeenCalledTimes(mode === 'table' ? 1 : 0);
 
       const check = (book: WorkbookHandle, restored = false) => {
         expect(values(book)).toEqual(restored ? original : expected);
@@ -7730,6 +7770,10 @@ describe('selection actions across hidden rows', () => {
     for (const action of ['Delete', 'Backspace', 'cut'] as const) {
       it(`${route} gates only visible cells for ${action}`, () => exercise(worker, 'sheet', action, true), 20_000);
     }
+    it(`${route} leaves the clipboard and workbook untouched for a fully filtered selection`,
+      () => exercise(worker, 'sheet', 'hidden only'), 20_000);
+    it(`${route} ignores the previous sheet's hidden rows before the next paint`,
+      () => exercise(worker, 'sheet', 'switch'), 20_000);
     it(`${route} preserves a row hidden by hand inside the filter body`, () => exercise(worker, 'hand inside', 'Delete'), 20_000);
     it(`${route} bold still formats the filtered row`, () => exercise(worker, 'sheet', 'bold'), 20_000);
     it(`${route} fill handle still writes the filtered row`, () => exercise(worker, 'sheet', 'fill'), 20_000);

@@ -35,7 +35,7 @@ import type {
 import type { WorkerXlsxEditorBridge } from './useWorkerXlsxCommands';
 import type { selectionHidden } from '../selectionData';
 
-type CommandBridge = PeerlessWorkerXlsxEditorBridge & { hidden?(): ReturnType<typeof selectionHidden> };
+type CommandBridge = PeerlessWorkerXlsxEditorBridge & { hidden?(sheet: number): ReturnType<typeof selectionHidden> };
 
 const IMMEDIATE: ReadonlySet<XlsxCommandId> = new Set<XlsxCommandId>([
   'zoom',
@@ -327,13 +327,13 @@ export function createPeerlessWorkerXlsxCommandBinding(
       const workbook = env.workbook;
       if (id === 'cut' || id === 'copy' || id === 'paste' || id === 'pastePlainText') {
         if (!menu) return fail('unsupported-command');
-        await menu.clipboard(id);
-        return bridge().generation() === generation && bridge().session() === session ? done() : fail('document-replaced');
+        const result = await menu.clipboard(id);
+        return bridge().generation() === generation && bridge().session() === session ? done(result !== false) : fail('document-replaced');
       }
       if (id === 'clearContents') {
         if (!menu) return fail('unsupported-command');
-        await menu.clear();
-        return bridge().generation() === generation && bridge().session() === session ? done() : fail('document-replaced');
+        const result = await menu.clear();
+        return bridge().generation() === generation && bridge().session() === session ? done(result !== false) : fail('document-replaced');
       }
       if (id === 'renameSheet' && args === null) {
         if (!menu) return fail('unsupported-command');
@@ -354,16 +354,17 @@ export function createPeerlessWorkerXlsxCommandBinding(
           const at = rows ? (after ? cells.bottom + 1 : cells.top) : (after ? cells.right + 1 : cells.left);
           const type = id === 'insertRows' ? 'insertRows' : id === 'deleteRows' ? 'deleteRows' : id === 'insertColumns' ? 'insertCols' : 'deleteCols';
           const op = { type, sheet: cells.sheet, at, count, target };
-          const visibility = id === 'deleteRows' ? current.hidden?.() : undefined;
+          const visibility = id === 'deleteRows' ? current.hidden?.(cells.sheet) : undefined;
           if (visibility?.hasHiddenRows(cells)) {
             const call = session.call;
             if (!call) return fail('editor-unavailable');
             const ticket = current.coordinator.clipboard(() => visibility.workerRows(call, cells.sheet, cells), (runs) => {
+              if (runs?.length === 0) return null;
               const ops = runs ? runs.reverse().map(({ start, end }) =>
                 ({ ...op, at: start, count: end - start + 1 })) : [op];
               return { kind: 'applyOps', payload: { args: [ops], selection } };
             }, { frame: admitted?.frame, selectionRevision: admitted?.selectionRevision });
-            const status = await ticket.result;
+            const status = await worker(() => ticket.result);
             return bridge().generation() === generation && bridge().session() === session
               ? done(status.status !== 'noop') : fail('document-replaced');
           }

@@ -51,11 +51,12 @@ function tableScope(sheet: number) {
 }
 
 function tableAreas(result: ReturnType<WorkbookHandle['exportStructured']>) {
-  if (!result.ok) throw new Error(result.failure.message);
+  if (!result.ok) return [];
   const sheet = result.content.sheets[0];
   // Tables precede cells, so reaching the cell limit leaves the table list complete.
-  if (!sheet || sheet.truncated && !sheet.cells.length) throw new Error('Incomplete worksheet table metadata');
-  return sheet.tables.flatMap(({ anchor, headerRows }) => anchor.kind === 'range' ? [{ a1: anchor.a1, headerRows }] : []);
+  if (!sheet || sheet.truncated && !sheet.cells.length) return [];
+  return sheet.tables.flatMap(({ anchor, headerRows, totalsRows }) =>
+    anchor.kind === 'range' ? [{ a1: anchor.a1, headerRows, totalsRows }] : []);
 }
 
 export function selectionHidden(grid: GridMeta | undefined) {
@@ -89,14 +90,22 @@ export function selectionHidden(grid: GridMeta | undefined) {
     workbookRows(handle: WorkbookHandle, sheet: number, range: CellRange): RowRuns | undefined {
       if (!hasHiddenRows(range)) return undefined;
       const rows = selectionRows(range, handle.sheetInfoFor(sheet).autoFilter);
-      return rows.needsTables ? rows.resolve(tableAreas(handle.exportStructured(tableScope(sheet)))) : rows.runs;
+      if (!rows.needsTables) return rows.runs;
+      let tables;
+      try { tables = tableAreas(handle.exportStructured(tableScope(sheet))); }
+      catch { return rows.runs; }
+      return rows.resolve(tables);
     },
     async workerRows(call: WorkbookSession['call'], sheet: number, range: CellRange): Promise<RowRuns | undefined> {
       if (!hasHiddenRows(range)) return undefined;
       const catalog = await call.readCells({ ranges: [] });
       if (!catalog.ok) throw new Error(catalog.failure.message);
       const rows = selectionRows(range, catalog.sheets[sheet]!.autoFilter);
-      return rows.needsTables ? rows.resolve(tableAreas(await call.exportStructured(tableScope(sheet)))) : rows.runs;
+      if (!rows.needsTables) return rows.runs;
+      let tables;
+      try { tables = tableAreas(await call.exportStructured(tableScope(sheet))); }
+      catch { return rows.runs; }
+      return rows.resolve(tables);
     },
   };
 }

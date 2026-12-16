@@ -23,6 +23,12 @@ describe('xlsx selection row runs', () => {
       .toEqual([{ start: 3, end: 6 }]);
   });
 
+  it('keeps hidden totals rows even when the selection ends inside the table', () => {
+    const table = { ...filter, totalsRows: 2 };
+    expect(xlsxVisibleRowRuns(rows, () => true, [table], [[1, 4]])).toEqual([{ start: 3, end: 3 }]);
+    expect(xlsxVisibleRowRuns({ top: 1, bottom: 2 }, () => true, [table])).toEqual([]);
+  });
+
   it('unions overlapping table and sheet bodies and respects zero or multiple header rows', () => {
     const areas = [{ a1: 'A7:C9', headerRows: 2 }, { a1: 'D5:E6', headerRows: 0 }, filter];
     expect(xlsxVisibleRowRuns({ top: 0, bottom: 9 }, () => true, areas, [[0, 9]]))

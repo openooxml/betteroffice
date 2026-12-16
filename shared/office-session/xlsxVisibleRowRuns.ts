@@ -1,5 +1,5 @@
 type RowRun = { start: number; end: number };
-type FilterArea = { a1: string; headerRows: number };
+type FilterArea = { a1: string; headerRows: number; totalsRows?: number };
 
 export function xlsxVisibleRowRuns(
   { top, bottom }: { top: number; bottom: number },
@@ -8,11 +8,11 @@ export function xlsxVisibleRowRuns(
   spans?: readonly [number, number][],
 ): RowRun[] {
   const bodies: RowRun[] = [];
-  for (const { a1, headerRows } of areas) {
+  for (const { a1, headerRows, totalsRows = 0 } of areas) {
     const match = /^\$?[A-Z]+\$?([1-9]\d*)(?::\$?[A-Z]+\$?([1-9]\d*))?$/i.exec(a1);
     if (!match) continue;
     const start = Math.max(top, Number(match[1]) - 1 + headerRows);
-    const end = Math.min(bottom, Number(match[2] ?? match[1]) - 1);
+    const end = Math.min(bottom, Number(match[2] ?? match[1]) - 1 - totalsRows);
     if (start <= end) bodies.push({ start, end });
   }
   bodies.sort((a, b) => a.start - b.start);

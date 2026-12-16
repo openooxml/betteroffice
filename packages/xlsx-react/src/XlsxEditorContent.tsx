@@ -1953,18 +1953,26 @@ export function XlsxEditorContent({
     showRejected(activeSheetRef.current);
   }, [focusContainer, coordinator, showRejected]);
 
+  const hiddenForSheet = useCallback((sheet: number) => {
+    const painted = paintedRef.current;
+    return selectionHidden(painted?.sheet === sheet && painted.handle === handleRef.current ? painted.frame.grid : undefined);
+  }, []);
+
   const captureTarget = useCallback(() => {
     const handle = handleRef.current;
     const selection = selectionRef.current;
     if (!handle || !selection) return null;
-    return { handle, sheet: activeSheetRef.current, range: normalizeRange(selection), hidden: selectionHidden(frameRef.current?.grid) };
-  }, [selectionRef, activeSheetRef]);
+    const sheet = activeSheetRef.current;
+    return { handle, sheet, range: normalizeRange(selection), hidden: hiddenForSheet(sheet) };
+  }, [selectionRef, activeSheetRef, hiddenForSheet]);
 
   /** The writes clearing `target` once plugins allowed them, or null when refused. */
   const gatedClear = useCallback(
     ({ handle, sheet, range }: CellTarget, source: 'clear-key' | 'cut', runs: TargetRows): CellInputEdit[] | null => {
+      if (runs?.length === 0) return null;
       const edits = clearedCells(range, () => handle.selectionData(sheet, 0, 0, 'usedRange').usedRange, runs);
       if (!edits) { setError(t('editor.clearExceedsLimit')); return null; }
+      if (runs && !edits.length) return null;
       const cleared = gateOutcome(gateClear(editGate, handle, sheet, edits, t('commands.reasons.hostRefused'),
         t('commands.reasons.hostStarting'),
         source === 'cut' ? { tooMany: t('commands.reasons.tooManyToCheck', { limit: GATE_CELL_LIMIT }) } : undefined));
@@ -2006,9 +2014,13 @@ export function XlsxEditorContent({
 
   const copyTarget = useCallback(async (target: CellTarget, cut = false) => {
     const { handle, sheet } = target;
-    const token = cellClipboard.begin();
     try {
-      const { range, cells } = copiedCells(target, target.hidden.workbookRows(handle, sheet, target.range));
+      const runs = target.hidden.workbookRows(handle, sheet, target.range);
+      if (runs?.length === 0) return false;
+      const immediate = runs ? null : cellClipboard.begin();
+      const { range, cells } = copiedCells(target, runs);
+      if (runs && !cells.length) return false;
+      const token = immediate ?? cellClipboard.begin();
       const marked = !cut && typeof ClipboardItem === 'function' && typeof navigator.clipboard.write === 'function';
       if (marked) await navigator.clipboard.write([new ClipboardItem({
         'text/plain': new Blob([toTsv(cells)], { type: 'text/plain' }), 'text/html': clipboardMarker(token, toTsv(cells)),
@@ -2955,7 +2967,7 @@ export function XlsxEditorContent({
     afterPaint,
     focusGrid: focusContainer,
   };
-  useXlsxCommandBinding(commandController, bridge, frameRef);
+  useXlsxCommandBinding(commandController, bridge, hiddenForSheet);
   useCommandShortcuts(commandController, rootRef, { shortcuts, onShortcutIssue });
 
   const startComposition = (source: InputDraft['source']) => {

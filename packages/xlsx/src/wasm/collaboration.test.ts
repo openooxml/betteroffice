@@ -139,7 +139,7 @@ describe('wasm collaboration', () => {
     }
   });
 
-  it('sends only visible selection clears to a peer without the autofilter', async () => {
+  it('applies exactly the cleared cells on a peer without the autofilter and preserves its hidden row 3', async () => {
     const zip = await JSZip.loadAsync(await numbersWorkbook(5));
     const data = [['Item', 'Team', 'Units'], ['pen', 'X', '5'], ['ink', 'Y', '2'], ['pad', 'X', '8'], ['box', 'X', '9']]
       .map((row, i) => {

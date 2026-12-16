@@ -1,9 +1,8 @@
-import { useLayoutEffect, useRef, type RefObject } from 'react';
-import { selectionHidden } from '../selectionData';
+import { useLayoutEffect, useRef } from 'react';
+import type { selectionHidden } from '../selectionData';
 import { normalizeRange, StaleProposalError } from '@betteroffice/xlsx';
 import type {
   CapturedFormat,
-  DisplayList,
   EditResult,
   MergedRange,
   Proposal,
@@ -201,7 +200,7 @@ function mergeOps(
 export function useXlsxCommandBinding(
   controller: XlsxCommandController,
   bridge: XlsxEditorBridge,
-  frame?: RefObject<DisplayList | null>,
+  hiddenForSheet: (sheet: number) => ReturnType<typeof selectionHidden>,
 ): void {
   const bridgeRef = useRef(bridge);
   bridgeRef.current = bridge;
@@ -478,7 +477,7 @@ export function useXlsxCommandBinding(
           const op = { type, sheet: selection.sheet, at: after ? end + 1 : start, count: end - start + 1 };
           if (id !== 'deleteRows') return structure([op]);
           return attempt(() => {
-            const runs = selectionHidden(frame?.current?.grid).workbookRows(handle, selection.sheet, selection);
+            const runs = hiddenForSheet(selection.sheet).workbookRows(handle, selection.sheet, selection);
             if (!runs) return structure([op]);
             if (!runs.length) return done(false);
             return structure(runs.reverse().map(({ start, end }) =>
@@ -652,7 +651,7 @@ export function useXlsxCommandBinding(
     };
     controller.attach(binding);
     return () => controller.detach(binding);
-  }, [controller]);
+  }, [controller, hiddenForSheet]);
 
   useLayoutEffect(() => {
     controller.refresh();
