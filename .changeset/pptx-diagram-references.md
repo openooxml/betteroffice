@@ -1,5 +1,8 @@
 ---
+'@betteroffice/pptx': patch
+'@betteroffice/pptx-native': patch
+'@betteroffice/python-pptx': patch
 '@betteroffice/rust-crates': patch
 ---
 
-PPTX rendering now shows a placeholder for circular diagram references and diagrams nested beyond 128 levels, and font discovery skips those references.
+PPTX diagrams that contain themselves no longer crash: the repeated diagram, or one nested more than 128 deep, draws as a placeholder.
