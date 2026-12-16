@@ -1718,7 +1718,14 @@ pub(crate) fn is_collapsible_section_mark(
     }
     !matches!(previous, Some(LayoutBlock::ColumnBreak(_)))
         && ending.break_type.unwrap_or(SectionBreakType::NextPage) == SectionBreakType::NextPage
-        && incoming_type.unwrap_or(SectionBreakType::NextPage) == SectionBreakType::NextPage
+        && match incoming_type.unwrap_or(SectionBreakType::NextPage) {
+            SectionBreakType::NextPage => true,
+            SectionBreakType::OddPage => paragraph
+                .attrs
+                .as_ref()
+                .is_none_or(|attrs| attrs.borders.is_none()),
+            _ => false,
+        }
 }
 
 pub(crate) fn measured_section_break_mark(
@@ -2467,8 +2474,20 @@ fn measure_paragraph_with_context(
                 _ => false,
             })
         {
+            // A blank run in the mark's own format keeps the empty-line floor.
+            let mark_runs = if attrs.suppress_empty_paragraph_height == Some(true) {
+                Vec::new()
+            } else {
+                vec![Run::Text(crate::types::TextRun {
+                    fmt: crate::types::RunFormatting::default(),
+                    text: " ".to_owned(),
+                    pm_start: None,
+                    pm_end: None,
+                    inline_sdt_widget: None,
+                })]
+            };
             let mark_extent = measure(&ParagraphBlock {
-                runs: Vec::new(),
+                runs: mark_runs,
                 ..paragraph.clone()
             });
             let line = &mut extent.lines[0];
@@ -5371,6 +5390,31 @@ mod tests {
         let actual = measure_paragraph(&paragraph, 300.0, &config).unwrap();
         assert_eq!(actual.total_height, mark.total_height);
         assert_eq!(actual.lines[0].line_height, mark.lines[0].line_height);
+    }
+
+    #[test]
+    fn a_vijaya_spacer_keeps_the_empty_line_floor() {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let mut config = cache_measurement_config();
+        let base = config.font_chains["liberation sans|0|0"][0];
+        let vijaya = crate::register_substitute_measure_font_id(base, "Vijaya").unwrap();
+        config
+            .font_chains
+            .insert("vijaya|0|0".to_owned(), vec![vijaya]);
+        let height = |runs: &Value, suppressed: bool| {
+            let paragraph: ParagraphBlock = serde_json::from_value(json!({
+                "id": "vijaya", "runs": runs,
+                "attrs": {"defaultFontSize": 18, "defaultFontFamily": "Vijaya",
+                    "suppressEmptyParagraphHeight": suppressed}
+            }))
+            .unwrap();
+            measure_paragraph(&paragraph, 300.0, &config).unwrap().lines[0].line_height
+        };
+        let blank = json!([{"kind": "text", "text": " ", "fontSize": 30, "fontFamily": "Vijaya"}]);
+        assert!((height(&blank, false) - 1.15 * 24.0).abs() < 1e-3);
+        assert_eq!(height(&blank, true), 0.0);
+        assert!((height(&json!([]), false) - 2062.0 / 2048.0 * 24.0).abs() < 1e-3);
     }
 
     fn cache_paragraph(fonts: &crate::MeasureFonts) {
