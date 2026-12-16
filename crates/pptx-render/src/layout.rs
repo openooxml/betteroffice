@@ -77,7 +77,8 @@ const MAX_FONTS: usize = 256;
 const MAX_FONT_REGISTRATIONS: usize = 4_096;
 const BROWSER_FONT_ID: u32 = u32::MAX;
 pub(crate) const MAX_RENDER_SHAPES: usize = 20_000;
-/// Mirrors `pptx_edit::deck::MAX_SHAPE_DEPTH`.
+/// How many diagram drawings may be drawn inside one another: the depth that
+/// `pptx_edit::deck::MAX_SHAPE_DEPTH` allows a shape tree.
 const MAX_DRAWING_DEPTH: usize = 128;
 const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TEXT_LINES: usize = 100_000;
