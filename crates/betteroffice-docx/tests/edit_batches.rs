@@ -1039,6 +1039,29 @@ fn typing_into_a_directly_bold_empty_cell_run_is_refused() {
 }
 
 #[test]
+fn typing_into_an_empty_bold_cell_run_without_inherited_formatting_saves() {
+    for properties in ["<w:rPr><w:b/></w:rPr>", "<w:rPr/>"] {
+        for empty in ["<w:t/>", ""] {
+            let run = format!("<w:r>{properties}{empty}</w:r>");
+            let cell = CELL.replace("<w:r><w:t>Cell text</w:t></w:r>", &run);
+            let source = package_with(&[UNTOUCHED, &cell].concat());
+            let mut document = Document::open(&source).unwrap();
+            let mut step = insert_text("1A000040", "Answer");
+            step["target"]["story"] = json!("body:t0:r0c0");
+            let batch = request(&document, json!([step]));
+            document.apply_edits(&batch).unwrap().unwrap();
+            let xml = document_xml(&document.save().unwrap());
+            assert!(xml.contains("<w:t>Answer</w:t>"), "{run}: {xml}");
+            if properties == "<w:rPr/>" {
+                assert!(!xml.contains("<w:b/>"), "{run}: {xml}");
+            } else {
+                assert!(xml.contains("<w:b/></w:rPr><w:t>Answer</w:t>"), "{run}: {xml}");
+            }
+        }
+    }
+}
+
+#[test]
 fn typing_into_a_cell_with_a_complex_script_bold_mark_is_refused() {
     assert_cell_typing_refused(SIZE_DEFAULTS, "<w:pPr><w:rPr><w:bCs/></w:rPr></w:pPr>");
 }

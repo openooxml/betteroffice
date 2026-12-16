@@ -602,14 +602,14 @@ impl EditingDoc {
         top_level: &BTreeSet<&str>,
         written: &WrittenParagraphs,
         body_part: &str,
-    ) -> Result<BTreeMap<u32, String>, SessionSaveError> {
+    ) -> Result<BTreeMap<u32, (String, bool)>, SessionSaveError> {
         let mut nested = BTreeMap::new();
         for key in written
             .changed
             .iter()
             .filter(|key| !top_level.contains(key.as_str()))
         {
-            let ordinal = *written
+            let (ordinal, inherited) = *written
                 .plain_text
                 .get(key)
                 .ok_or(Unsupported::NestedParagraph)?;
@@ -637,7 +637,7 @@ impl EditingDoc {
                 .into_iter()
                 .find(|paragraph| &paragraph.para_id == key)
                 .ok_or(Unsupported::NestedParagraph)?;
-            nested.insert(ordinal, paragraph.text);
+            nested.insert(ordinal, (paragraph.text, inherited));
         }
         Ok(nested)
     }
@@ -1174,7 +1174,7 @@ struct WrittenParagraphs {
     seeded: BTreeMap<String, u32>,
     changed: BTreeSet<String>,
     property_children: BTreeMap<u32, u32>,
-    plain_text: BTreeMap<String, u32>,
+    plain_text: BTreeMap<String, (u32, bool)>,
     inserted: Vec<SpliceAnchor>,
     removed: BTreeSet<u32>,
 }
@@ -1249,6 +1249,7 @@ fn written_body_paragraphs(
                     UnitV1::Text { attrs, .. } => Some(attrs),
                     UnitV1::Atom { .. } => None,
                 });
+                let mut inherited = false;
                 if patch.run_edits.is_empty()
                     && patch.para_deltas.is_empty()
                     && !patch.text_edits.is_empty()
@@ -1261,6 +1262,7 @@ fn written_body_paragraphs(
                         .all(|text| {
                             attrs.map_or_else(
                                 || {
+                                    inherited |= !text.attrs.is_empty();
                                     text.attrs.is_empty()
                                         || typed_as_inherited(
                                             text,
@@ -1273,7 +1275,7 @@ fn written_body_paragraphs(
                 {
                     written
                         .plain_text
-                        .insert(patch.session_key.clone(), patch.ordinal);
+                        .insert(patch.session_key.clone(), (patch.ordinal, inherited));
                 }
             }
         }
@@ -1601,11 +1603,11 @@ fn synthetic_keys(identities: &ParagraphIdentities) -> BTreeSet<String> {
 
 fn retain_nested_text(
     blocks: &mut [BlockContent],
-    mut text: BTreeMap<u32, String>,
+    mut text: BTreeMap<u32, (String, bool)>,
 ) -> Result<(), Unsupported> {
     fn apply(
         blocks: &mut [BlockContent],
-        text: &mut BTreeMap<u32, String>,
+        text: &mut BTreeMap<u32, (String, bool)>,
     ) -> Result<(), Unsupported> {
         for block in blocks {
             if text.is_empty() {
@@ -1613,7 +1615,7 @@ fn retain_nested_text(
             }
             match block {
                 BlockContent::Paragraph(paragraph) => {
-                    let Some(text) = paragraph
+                    let Some((text, inherited)) = paragraph
                         .source_ordinal
                         .and_then(|ordinal| text.remove(&ordinal))
                     else {
@@ -1634,11 +1636,7 @@ fn retain_nested_text(
                                 .iter()
                                 .all(|content| matches!(content, RunContent::Text { .. })) =>
                         {
-                            if run.formatting.is_some()
-                                && run.content.iter().all(|item| {
-                                    matches!(item, RunContent::Text { text, .. } if text.is_empty())
-                                })
-                            {
+                            if inherited && run.formatting.is_some() {
                                 return Err(Unsupported::NestedParagraph);
                             }
                             run.clone()
