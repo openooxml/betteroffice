@@ -159,6 +159,19 @@ fn assert_save_losing(source: &[u8], saved: &[u8], resolved: &[&str]) {
     assert_eq!(unique.len(), ids.len(), "{ids:?}");
 }
 
+fn assert_paragraph_survives_reopen(document: &Document, saved: &[u8], label: &str) {
+    let reopened = Document::open(saved).unwrap();
+    assert_eq!(
+        reopened
+            .paragraph("1A000070")
+            .map(|paragraph| &paragraph.content),
+        document
+            .paragraph("1A000070")
+            .map(|paragraph| &paragraph.content),
+        "{label}"
+    );
+}
+
 fn texts(document: &Document) -> Vec<String> {
     document
         .paragraphs()
@@ -793,6 +806,7 @@ fn text_typed_into_an_empty_paragraph_saves_without_the_formatting_it_inherits()
                 failures.push(format!("{case}: {}", document_xml(&report.bytes)));
                 continue;
             }
+            assert_paragraph_survives_reopen(&document, &report.bytes, &case);
             assert_save_losing(&source, &report.bytes, &[]);
         }
     }
@@ -802,15 +816,28 @@ fn text_typed_into_an_empty_paragraph_saves_without_the_formatting_it_inherits()
 #[test]
 fn text_typed_into_an_empty_cell_keeps_its_own_formatting_or_is_refused() {
     let defaults = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults>"#;
+    let styled = r#"<w:style w:type="paragraph" w:styleId="Answer"><w:name w:val="Answer"/><w:rPr><w:i/></w:rPr></w:style>"#;
+    let with_style = format!("{defaults}{styled}");
     let bold_mark = r#"<w:pPr><w:rPr><w:b/></w:rPr></w:pPr>"#;
-    let bold_run = r#"<w:r><w:rPr><w:b/></w:rPr><w:t>Answer</w:t></w:r>"#;
-    for (mark, marks) in [(bold_mark, None), ("", Some(json!({ "bold": true })))] {
+    let upright_mark =
+        r#"<w:pPr><w:pStyle w:val="Answer"/><w:rPr><w:i w:val="0"/></w:rPr></w:pPr>"#;
+    let bold = json!({ "bold": true });
+    for (label, styles, mark, marks) in [
+        ("bold mark", defaults, bold_mark, None),
+        ("explicit bold run", defaults, "", Some(bold)),
+        (
+            "style italic, mark italic off",
+            &with_style,
+            upright_mark,
+            None,
+        ),
+    ] {
         let empty = format!(r#"<w:p w14:paraId="1A000070">{mark}</w:p>"#);
         let cell = CELL.replace(
             r#"<w:p w14:paraId="1A000040"><w:r><w:t>Cell text</w:t></w:r></w:p>"#,
             &empty,
         );
-        let source = package_with_styles(&[UNTOUCHED, &cell].concat(), Some(defaults));
+        let source = package_with_styles(&[UNTOUCHED, &cell].concat(), Some(styles));
         let mut document = Document::open(&source).unwrap();
         let mut step = json!({
             "op": "insertText",
@@ -824,13 +851,13 @@ fn text_typed_into_an_empty_cell_keeps_its_own_formatting_or_is_refused() {
         let batch = request(&document, json!([step]));
         match document.apply_edits(&batch) {
             Ok(Ok(_)) => {
-                let xml = document_xml(&document.save().unwrap());
-                assert!(xml.contains(bold_run), "{xml}");
+                let saved = document.save().unwrap();
+                assert_paragraph_survives_reopen(&document, &saved, label);
             }
             Err(Error::SessionSave(SessionSaveError::Unsupported(_))) => {
-                assert_eq!(document.save().unwrap(), source);
+                assert_eq!(document.save().unwrap(), source, "{label}");
             }
-            other => panic!("{other:?}"),
+            other => panic!("{label}: {other:?}"),
         }
     }
 }
