@@ -1258,7 +1258,9 @@ impl Renderer {
             id,
             begin: connector_glue(connector, vsdx_resolve::ConnectorEndpoint::Begin),
             end: connector_glue(connector, vsdx_resolve::ConnectorEndpoint::End),
-            routable: connector_routable(package, references, resolved, shape.id, transforms, cache),
+            routable: connector_routable(
+                package, references, resolved, shape.id, transforms, cache,
+            ),
         });
         Ok(())
     }
@@ -1695,6 +1697,7 @@ fn connector_routable(
         })
 }
 /// Filed connector waypoints in scene space, or nothing when the file route is unusable.
+#[allow(clippy::too_many_arguments)]
 fn connector_geometry(
     package: &VsdxPackage,
     references: Option<&PageShapeReferences>,
