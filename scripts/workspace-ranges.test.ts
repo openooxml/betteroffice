@@ -122,15 +122,21 @@ test('restores ranges while preserving four-space and tab indentation', () => {
   expect(readFileSync(c, 'utf8')).toBe(tabs);
 });
 
-test('records the explicit font pack ranges in docx-native', () => {
+test('non-private packages use only shorthand workspace ranges in dependencies and optionalDependencies', () => {
   const root = fileURLToPath(new URL('../', import.meta.url));
-  const recorded = explicitWorkspaceRanges(root);
-  for (const name of ['@betteroffice/fonts-cjk', '@betteroffice/fonts-intl', '@betteroffice/fonts-latin']) {
-    expect(recorded).toContainEqual({
-      manifest: 'bindings/docx-native/package.json',
-      section: 'dependencies',
-      name,
-      range: '^0'
-    });
+  const listed = Bun.spawnSync(['git', 'ls-files', '-z', '--', ':(glob)**/package.json'], { cwd: root });
+  expect(listed.success).toBe(true);
+
+  for (const file of listed.stdout.toString().split('\0')) {
+    if (!file || file.split('/').includes('node_modules')) continue;
+    const manifest = JSON.parse(readFileSync(join(root, file), 'utf8'));
+    if (manifest.private === true) continue;
+
+    for (const section of ['dependencies', 'optionalDependencies']) {
+      for (const [name, range] of Object.entries(manifest[section] ?? {})) {
+        if (typeof range !== 'string' || !range.startsWith('workspace:')) continue;
+        expect(['workspace:^', 'workspace:~', 'workspace:*'], `${file} ${section} ${name}`).toContain(range);
+      }
+    }
   }
 });
