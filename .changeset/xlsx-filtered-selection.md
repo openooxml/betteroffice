@@ -1,5 +1,4 @@
 ---
-"@betteroffice/xlsx": patch
 "@betteroffice/xlsx-react": patch
 ---
 
