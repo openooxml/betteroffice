@@ -729,7 +729,7 @@ struct ChartCache {
     plans: HashMap<String, Arc<ChartRefreshPlan>>,
     spaces: HashMap<(String, String), CachedChartSpace>,
     edited_epoch: u64,
-    edited: HashMap<(String, String), Arc<ChartSpace>>,
+    edited: HashMap<(String, String), Option<Arc<ChartSpace>>>,
     /// the pictures each source sheet draws, as authored.
     pictures: HashMap<usize, Arc<Vec<SheetPicture>>>,
 }
@@ -8214,22 +8214,21 @@ impl Workbook {
             cache.edited.clear();
             cache.edited_epoch = epoch;
         }
-        if let Some(space) = cache.edited.get(&key) {
-            return Ok(Arc::clone(space));
-        }
         let failed = || RenderError::ChartParseFailed {
             part: chart.part.clone(),
         };
+        if let Some(space) = cache.edited.get(&key) {
+            return space.clone().ok_or_else(failed);
+        }
         let theme = &self.model.styles.theme;
         if chart.raw_xml.is_some() {
-            let bytes = self
+            let space = self
                 .chart_bytes(chart, &self.model, owner)
-                .map_err(|_| failed())?;
-            let space = xlsx_parse::edited_chart_space(&bytes, &self.model, owner, theme)
-                .map(|space| Arc::new(self.with_user_shapes(chart, space)))
-                .ok_or_else(failed)?;
-            cache.edited.insert(key, Arc::clone(&space));
-            return Ok(space);
+                .ok()
+                .and_then(|bytes| xlsx_parse::edited_chart_space(&bytes, &self.model, owner, theme))
+                .map(|space| Arc::new(self.with_user_shapes(chart, space)));
+            cache.edited.insert(key, space.clone());
+            return space.ok_or_else(failed);
         }
         let (plan, source) = if let Some(hit) = cache.spaces.get(&key) {
             if hit.epoch == epoch {
@@ -8250,10 +8249,9 @@ impl Workbook {
             && let Ok(bytes) = self.chart_bytes(chart, &self.model, owner)
         {
             let space = xlsx_parse::preserved_chart_space(&bytes, &self.model, owner, theme)
-                .map(|space| Arc::new(self.with_user_shapes(chart, space)))
-                .ok_or_else(failed)?;
-            cache.edited.insert(key, Arc::clone(&space));
-            return Ok(space);
+                .map(|space| Arc::new(self.with_user_shapes(chart, space)));
+            cache.edited.insert(key, space.clone());
+            return space.ok_or_else(failed);
         }
         let refresh = plan.refresh(&self.model, owner);
         if let Some(hit) = cache.spaces.get_mut(&key)

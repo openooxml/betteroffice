@@ -686,6 +686,8 @@ fn with_second_sheet(mut parts: Vec<(String, Vec<u8>)>, name: &str, data: &str) 
 
 mod moved_refs {
     use super::*;
+    use betteroffice_xlsx::{ChartEdit, ChartMutation, DisplayList};
+    use xlsx_parse::{chart_counters, reset_chart_counters};
 
     const DATA: SheetId = SheetId(1);
     const BAR: &str = "xl/charts/chart1.xml";
@@ -722,7 +724,7 @@ mod moved_refs {
         with_second_sheet(parts, "Data", &format!("<sheetData>{rows}</sheetData>"))
     }
 
-    fn commands(book: &Workbook) -> Vec<DrawCmd> {
+    fn frame(book: &Workbook) -> DisplayList {
         let viewport = Viewport {
             x: 0.0,
             y: 0.0,
@@ -731,11 +733,15 @@ mod moved_refs {
         };
         let frame = book.display_list_for(SheetId(0), &viewport).unwrap();
         assert_eq!(frame.charts.len(), 1);
-        let chart = &frame.charts[0];
         let bar = &book.sheet(SheetId(0)).unwrap().charts[0];
         assert_eq!(bar.part, BAR);
-        assert!(bar.raw_xml.is_none());
-        assert_eq!(chart.id, bar.frame_id());
+        assert_eq!(frame.charts[0].id, bar.frame_id());
+        frame
+    }
+
+    fn commands(book: &Workbook) -> Vec<DrawCmd> {
+        let frame = frame(book);
+        let chart = &frame.charts[0];
         assert!(!chart.placeholder);
         let commands: Vec<_> = frame
             .commands
@@ -763,6 +769,7 @@ mod moved_refs {
     fn changed(op: Op) -> Workbook {
         let mut book = Workbook::open(&fixture()).unwrap();
         assert!(book.apply_ops(vec![op], OPTIONS).unwrap().applied);
+        assert!(book.sheet(SheetId(0)).unwrap().charts[0].raw_xml.is_none());
         book
     }
 
@@ -818,6 +825,48 @@ mod moved_refs {
                 .unwrap();
             assert_reopens(&book);
         }
+    }
+
+    #[test]
+    fn insert_row_then_edit_chart_title() {
+        let mut book = changed(insert_row(DATA, 0));
+        let before = commands(&book);
+        let mutation = ChartMutation {
+            sheet: SheetId(0),
+            chart: 0,
+            edit: ChartEdit::SetChartTitle {
+                title: Some("New title".into()),
+            },
+        };
+        book.edit_charts(vec![mutation], OPTIONS).unwrap();
+        assert!(book.sheet(SheetId(0)).unwrap().charts[0].raw_xml.is_some());
+        assert_ne!(assert_reopens(&book), before);
+    }
+
+    #[test]
+    fn moved_chart_parse_failure_is_cached_per_epoch() {
+        let mut parts = ooxml_opc::unzip_parts(&fixture()).unwrap();
+        rewrite_part(&mut parts, BAR, |xml| {
+            xml.replace("barChart", "surface3DChart")
+        });
+        let mut book = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+        for _ in 0..2 {
+            book.apply_ops(vec![insert_row(DATA, 0)], OPTIONS).unwrap();
+            reset_chart_counters();
+            assert!(frame(&book).charts[0].placeholder);
+            assert!(chart_counters().1 > 0);
+            reset_chart_counters();
+            assert!(frame(&book).charts[0].placeholder);
+            assert_eq!(chart_counters(), (0, 0));
+        }
+    }
+
+    #[test]
+    fn insert_row_then_delete_data_sheet() {
+        let mut book = changed(insert_row(DATA, 0));
+        let remove = Op::RemoveSheet { index: 1 };
+        assert!(book.apply_ops(vec![remove], OPTIONS).unwrap().applied);
+        assert_reopens(&book);
     }
 
     #[test]
