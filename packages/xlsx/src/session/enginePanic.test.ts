@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from 'bun:test';
-import { SessionFailure } from '../../../../shared/office-session';
+import { SessionFailure } from '@betteroffice/shared/office-session';
 import { engineKind } from '../wasm/engine';
 import * as wasm from '../wasm/loader';
 import type { WorkbookCommand } from './commandProtocol';

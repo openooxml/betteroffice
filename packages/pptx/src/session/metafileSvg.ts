@@ -1,5 +1,5 @@
-import { compileSessionWasm } from '../../../../shared/office-session/wasm';
-import { isEngineTrap } from '../../../../shared/office-session/trap';
+import { compileSessionWasm } from '@betteroffice/shared/office-session/wasm';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
 import { metafileWasmAssetUrl } from '../wasm/asset';
 import { metafileSvgBindings } from '../wasm/engine';
 

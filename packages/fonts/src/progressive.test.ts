@@ -1,7 +1,7 @@
 import { textChunks } from './slices';
 import { expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { withinTestBudget } from '../../../shared/office-session/testing/loadBudget';
+import { withinTestBudget } from '@betteroffice/shared/office-session/testing/loadBudget';
 import pack from '../../fonts-cjk/assets/manifest.json';
 import { createFontProvider as cdn } from './cdn';
 import { decodeFontFace, type FontDecoder } from './decode';

@@ -1,9 +1,9 @@
 import { beforeAll, expect, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
-import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
-import type { SessionTransport } from '../../../../shared/office-session/transport';
+import { isClientMessage, isHostMessage } from '@betteroffice/shared/office-session/protocol';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
+import type { SessionTransport } from '@betteroffice/shared/office-session/transport';
 import { attachCollaborationPipe, collaborationPipeFor } from '../collaboration/asyncReplica';
 import { CollaborationProvider } from '../collaboration/provider';
 import { decodeAwarenessUpdate, decodeMessages, encodeAwarenessUpdate, encodeSyncStep2, encodeUpdate } from '../collaboration/protocol';

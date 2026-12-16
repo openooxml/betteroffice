@@ -2,8 +2,8 @@ import { expect, mock, spyOn, test } from 'bun:test';
 import { CommandOutcomeUnknown, presentationSharedInputs } from '@betteroffice/pptx/worker';
 import { peerlessClipboard, peerlessPaste } from './peerlessClipboard';
 import type { PeerlessPresentation } from './usePeerlessPresentation';
-import { isClientMessage } from '../../../../shared/office-session/protocol';
-import type { SessionTransport } from '../../../../shared/office-session/transport';
+import { isClientMessage } from '@betteroffice/shared/office-session/protocol';
+import type { SessionTransport } from '@betteroffice/shared/office-session/transport';
 import { createPresentationCommandClient, createSharedPresentationCommandClient } from '../../../pptx/src/session/commandClient';
 import { encodeAwarenessUpdate, encodeUpdate } from '../../../pptx/src/collaboration/protocol';
 import { createPresentationCommandProjection,

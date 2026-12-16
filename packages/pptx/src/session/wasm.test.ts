@@ -8,11 +8,11 @@ import {
 } from 'typescript';
 import { withBrowserFontGlobals } from '../../../fonts/src/fontAssets.test-support';
 import { engineKind } from '../wasm/engine';
-import { isClientMessage } from '../../../../shared/office-session/protocol';
-import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
+import { isClientMessage } from '@betteroffice/shared/office-session/protocol';
+import { getFontCdnConfiguration, setFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
 import {
   mainThreadWasmSpies, sessionWasmFactory, type WasmTestWorker,
-} from '../../../../shared/office-session/testing/wasmWorker';
+} from '@betteroffice/shared/office-session/testing/wasmWorker';
 
 type Client = typeof import('./client');
 let factory: Awaited<ReturnType<typeof sessionWasmFactory<Client>>>;

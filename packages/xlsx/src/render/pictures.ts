@@ -1,4 +1,4 @@
-import { ownedBuffer } from '../../../../shared/collaboration-pipe/protocol';
+import { ownedBuffer } from '@betteroffice/shared/collaboration-pipe/protocol';
 import { readImageHeader } from './imageHeader';
 
 const IMAGE_TYPES: Record<string, string> = {

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { cellScriptFamilies, cellScriptFontKey, type CellScriptFamilies } from '../../../../shared/office-session/xlsxScriptFonts';
+import { cellScriptFamilies, cellScriptFontKey, type CellScriptFamilies } from '@betteroffice/shared/office-session/xlsxScriptFonts';
 import { fontString } from './fontString';
 
 test('keeps the original cell font stack for CJK punctuation', () => {

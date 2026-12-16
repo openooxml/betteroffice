@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from 'bun:test';
 import JSZip from 'jszip';
-import { isHostMessage } from '../../../../shared/office-session';
+import { isHostMessage } from '@betteroffice/shared/office-session';
 import { engineKind } from '../wasm/engine';
 import { isPngExportAvailable, openWorkbook, type WorkbookHandle } from '../wasm/loader';
 import { hydratePeer, openWorkbookSession } from './client';

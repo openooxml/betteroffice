@@ -26,7 +26,8 @@
       "@betteroffice/xlsx/worker": ["../xlsx/src/worker.ts"],
       "@betteroffice/pptx": ["../pptx/src/index.ts"],
       "@betteroffice/fonts": ["../fonts/src/index.ts"],
-      "@betteroffice/fonts/progressive": ["../fonts/src/progressive-entry.ts"]
+      "@betteroffice/fonts/progressive": ["../fonts/src/progressive-entry.ts"],
+      "@betteroffice/shared/*": ["../../shared/*"]
     }
   },
   "include": ["src", "test"]

@@ -1,4 +1,4 @@
-import type { CollaborationPipeChannel } from '../../../../shared/collaboration-pipe/main';
+import type { CollaborationPipeChannel } from '@betteroffice/shared/collaboration-pipe/main';
 import type { AwarenessCursor, AwarenessPeer, CollaborationReplica, CollaborationUpdateOrigin } from './types';
 
 /** @experimental */

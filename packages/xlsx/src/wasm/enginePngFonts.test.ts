@@ -2,12 +2,12 @@ import * as fonts from '@betteroffice/fonts';
 import { fontAssetResponse, withBrowserFontGlobals } from '../../../fonts/src/fontAssets.test-support';
 import { spyOnFontFetch } from '../../../fonts/src/fontFetch.test-support';
 import { createFontRuntime } from '../../../fonts/src/fontRuntime';
-import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
-import type { FontCdnDiagnostic } from '../../../../shared/fontCdnDiagnostics';
+import { getFontCdnConfiguration, setFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
+import type { FontCdnDiagnostic } from '@betteroffice/shared/fontCdnDiagnostics';
 import { expect, spyOn, test } from 'bun:test';
 import { BUNDLED_FONTS } from '@betteroffice/fonts';
 import cases from '../../../../crates/betteroffice-fonts/data/script-fallback-chains.json';
-import { textScripts } from '../../../../shared/office-session/textScripts';
+import { textScripts } from '@betteroffice/shared/office-session/textScripts';
 import { defaultSheetFaces } from './enginePngFonts';
 
 const arabicFaces = BUNDLED_FONTS.filter((face) => face.script === 'arabic');

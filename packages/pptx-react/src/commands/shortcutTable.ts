@@ -1,4 +1,4 @@
-import type { ResolvedShortcuts } from '../../../../shared/keyboard/resolve';
+import type { ResolvedShortcuts } from '@betteroffice/shared/keyboard/resolve';
 import type { PptxCommandController } from './createPptxCommandStore';
 import { normalizeChord, PPTX_COMMAND_DESCRIPTORS } from './descriptors';
 import type { PptxPluginCommandId } from './types';

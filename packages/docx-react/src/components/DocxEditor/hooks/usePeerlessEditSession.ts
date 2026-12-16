@@ -17,7 +17,7 @@ import { coalesceInputDrafts, holdInputForCoalescing } from '../peerless/inputCo
 import type { Document } from '@betteroffice/docx/types/document';
 import { createInputAdmission, type PeerlessInputAdmission } from '../peerless/inputAdmission';
 import { createPeerlessViewStore, type PeerlessFrameGeometry, type PeerlessProvisionalCaret, type PeerlessViewStore } from '../peerless/viewStore';
-import type { CommandTicket } from '../../../../../../shared/office-session/commands/types';
+import type { CommandTicket } from '@betteroffice/shared/office-session/commands/types';
 
 type ResidentEdit = DocxCommandConnection['client']['call']['edit'];
 

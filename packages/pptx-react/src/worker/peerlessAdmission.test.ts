@@ -1,10 +1,10 @@
 import { expect, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
-import { createSessionHost } from '../../../../shared/office-session/host';
-import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
-import type { SessionTransport } from '../../../../shared/office-session/transport';
+import { createSessionHost } from '@betteroffice/shared/office-session/host';
+import { isClientMessage, isHostMessage } from '@betteroffice/shared/office-session/protocol';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
+import type { SessionTransport } from '@betteroffice/shared/office-session/transport';
 import { createPresentationCommandClient } from '../../../pptx/src/session/commandClient';
 import { registerPresentationCommandHandlers } from '../../../pptx/src/session/commandHost';
 import type {

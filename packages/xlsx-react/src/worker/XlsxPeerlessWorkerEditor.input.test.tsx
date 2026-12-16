@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import * as xlsx from '@betteroffice/xlsx';
 import type { Translations } from '@betteroffice/xlsx-i18n';
-import { systemAutosaveTimers } from '../../../../shared/autosave/autosave';
+import { systemAutosaveTimers } from '@betteroffice/shared/autosave/autosave';
 import { initWasm } from '../../../xlsx/src/wasm/loader';
 import { createTestWorkbookSession } from '../../../xlsx/src/session/testHelpers';
 import { XlsxWorkerEditor } from './XlsxWorkerEditor';

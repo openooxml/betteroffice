@@ -1,6 +1,6 @@
 import type { BaseLayoutProps } from 'fumadocs-ui/layouts/shared';
 import { Globe } from 'lucide-react';
-import { SITE } from '../../../shared/sites';
+import { SITE } from '@betteroffice/shared/sites';
 import { Logo } from '../../web/app/components/Logo';
 import { appName, gitConfig } from './shared';
 

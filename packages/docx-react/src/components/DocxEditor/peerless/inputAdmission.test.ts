@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from 'bun:test';
 import type { DocxCommandAck, DocxCommandPayload, DocxCommandSelection, DocxWorkerEditSession } from '@betteroffice/docx/worker';
-import type { CommandTicket, SubmitOptions, TicketOutcome } from '../../../../../../shared/office-session/commands/types';
+import type { CommandTicket, SubmitOptions, TicketOutcome } from '@betteroffice/shared/office-session/commands/types';
 import type { PeerlessEchoIntent, PeerlessEchoPainter } from './echoPainter';
 import type { PeerlessViewSnapshot, PeerlessViewStore } from './viewStore';
 import { admitInputIntents, admitIntent, createInputAdmission, submitFormattingIntent, submitPasteFragment, type PeerlessFormattingIntent } from './inputAdmission';

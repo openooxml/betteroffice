@@ -52,9 +52,9 @@ import { buildReportIssueUrl } from '../../reportIssue';
 import { ToolbarCommandButton } from '../../toolbar/ToolbarCommand';
 import * as toolbarView from '../DocxEditorToolbar';
 import { useEditorChrome } from '../../EditorToolbarContext';
-import { systemAutosaveTimers } from '../../../../../../shared/autosave/autosave';
-import { loadMenuList } from '../../../../../../shared/react-toolbar/menuListLoader';
-import * as focusTracker from '../../../../../../shared/plugin-host/focusTracker';
+import { systemAutosaveTimers } from '@betteroffice/shared/autosave/autosave';
+import { loadMenuList } from '@betteroffice/shared/react-toolbar/menuListLoader';
+import * as focusTracker from '@betteroffice/shared/plugin-host/focusTracker';
 
 await loadMenuList();
 

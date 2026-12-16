@@ -1,4 +1,4 @@
-import { pluginActivationId } from '../../../../shared/plugin-host/gesture';
+import { pluginActivationId } from '@betteroffice/shared/plugin-host/gesture';
 import type { WorkbookHandle } from '@betteroffice/xlsx';
 import type { TranslationKey } from '@betteroffice/xlsx-i18n';
 import {
@@ -7,7 +7,7 @@ import {
   type PluginRuntime,
   type RuntimeActivation,
   type RuntimePhase,
-} from '../../../../shared/plugin-host/runtime';
+} from '@betteroffice/shared/plugin-host/runtime';
 import {
   UNAVAILABLE_XLSX_COMMANDS,
   type XlsxCommandController,

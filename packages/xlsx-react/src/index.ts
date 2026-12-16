@@ -17,8 +17,8 @@ export type {
 } from './XlsxEditor.types';
 /** @experimental */
 export type { XlsxAsyncEditorProps, XlsxWorkerEditorProps } from './XlsxEditor.types';
-export type { FontFaceRequest } from '../../../shared/fontFaceRequest';
-export type { AutosaveInfo, AutosavePolicy, AutosaveState } from '../../../shared/autosave/autosave';
+export type { FontFaceRequest } from '@betteroffice/shared/fontFaceRequest';
+export type { AutosaveInfo, AutosavePolicy, AutosaveState } from '@betteroffice/shared/autosave/autosave';
 /** @experimental */
 export { XlsxAsyncApiSyncAccessError } from './worker/asyncApiErrors';
 export type { XlsxAsyncEditorApi, XlsxProposalRequest, XlsxProposalResult } from './worker/createAsyncEditorApi';
@@ -77,8 +77,8 @@ export type {
   XlsxShortcutId,
   XlsxShortcuts,
 } from './commands/shortcuts';
-export type { ShortcutChord } from '../../../shared/keyboard/chords';
-export type { ResolvedShortcuts, ShortcutBinding, ShortcutIssue } from '../../../shared/keyboard/resolve';
+export type { ShortcutChord } from '@betteroffice/shared/keyboard/chords';
+export type { ResolvedShortcuts, ShortcutBinding, ShortcutIssue } from '@betteroffice/shared/keyboard/resolve';
 export {
   useXlsxCommands,
   useXlsxCommandState,

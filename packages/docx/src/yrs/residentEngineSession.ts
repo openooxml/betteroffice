@@ -1,4 +1,4 @@
-import { commentLiveness } from '../../../../shared/office-session/docxReview';
+import { commentLiveness } from '@betteroffice/shared/office-session/docxReview';
 import { readRetainedLayoutMeta } from './layoutMeta';
 import { PeerMetadataError } from './peerMetadata';
 import { decodeEncodedSelection } from './encodedSelection';

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { buildWorkerStub as BuildWorkerStub } from './worker-stub';
 import { validateNativeWorker, validatePublishedWorker } from './worker-entry-check.mjs';
-import { createFontPackResponder, type FontPackRequest, type FontPackSource } from '../shared/office-session/optionalFontPacks';
+import { createFontPackResponder, type FontPackRequest, type FontPackSource } from '@betteroffice/shared/office-session/optionalFontPacks';
 
 const buildWorkerStub: typeof BuildWorkerStub | undefined = await import('./worker-stub').then(
   (module) => module.buildWorkerStub,

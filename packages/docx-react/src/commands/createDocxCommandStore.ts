@@ -1,4 +1,4 @@
-import { trackPluginGestures } from '../../../../shared/plugin-host/gesture';
+import { trackPluginGestures } from '@betteroffice/shared/plugin-host/gesture';
 import type { Translations } from '@betteroffice/docx-i18n';
 import type { Theme } from '@betteroffice/docx/types/document';
 import {
@@ -9,8 +9,8 @@ import {
   matchesChord,
   shortcutMatchesPlatform,
 } from './descriptors';
-import type { ChordEvent } from '../../../../shared/keyboard/chords';
-import type { ResolvedShortcuts, ShortcutIssue } from '../../../../shared/keyboard/resolve';
+import type { ChordEvent } from '@betteroffice/shared/keyboard/chords';
+import type { ResolvedShortcuts, ShortcutIssue } from '@betteroffice/shared/keyboard/resolve';
 import {
   effectiveCommandShortcuts,
   resolveDocxShortcuts,

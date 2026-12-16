@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from 'bun:test';
-import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
+import { isClientMessage, isHostMessage } from '@betteroffice/shared/office-session/protocol';
 import { collaborationPipeFor } from '../collaboration/asyncReplica';
 import { CollaborationProvider } from '../collaboration/provider';
 import { decodeAwarenessUpdate, decodeMessages, encodeAwarenessUpdate, encodeSyncStep2, encodeUpdate } from '../collaboration/protocol';

@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
 import JSZip from 'jszip';
-import { isClientMessage, isHostMessage, SessionFailure, type SessionTransport } from '../../../../shared/office-session';
+import { isClientMessage, isHostMessage, SessionFailure, type SessionTransport } from '@betteroffice/shared/office-session';
 import type { XlsxEditRequest, XlsxRangeTarget } from '../edits';
 import {
   openWorkbook, workbookPeerHydration, StaleProposalError, type Viewport, type WorkbookCalculationContext, type WorkbookHandle,

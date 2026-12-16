@@ -27,6 +27,7 @@
     "react-dom": "^19.2.7"
   },
   "devDependencies": {
+    "@betteroffice/shared": "workspace:*",
     "@happy-dom/global-registrator": "^21.0.4",
     "@testing-library/react": "^16.0.0",
     "@types/react": "^19.2.17",

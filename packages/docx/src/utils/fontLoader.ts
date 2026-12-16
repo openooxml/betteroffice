@@ -8,8 +8,8 @@
  * - Font availability detection
  */
 
-import { isImplicitFontCdnError } from '../../../../shared/fontCdnDiagnostics';
-import { getPageRemoteFontProvider, setPageRemoteFontProvider } from '../../../../shared/office-session/fontCdnRuntime';
+import { isImplicitFontCdnError } from '@betteroffice/shared/fontCdnDiagnostics';
+import { getPageRemoteFontProvider, setPageRemoteFontProvider } from '@betteroffice/shared/office-session/fontCdnRuntime';
 import {
   hasDefaultFontSource,
   hostedFontFamilies,

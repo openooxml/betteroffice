@@ -1,8 +1,8 @@
-import { getFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
-import { shouldSlicePresentationFonts } from '../../../../shared/office-session/render/pptxSlicedFonts';
-import { createSessionClient, requestWasmCompile } from '../../../../shared/office-session/client';
-import { rpcFontDecoder, type FontDecoder } from '../../../../shared/office-session/fontDecoder';
-import { createWorkerTransport, type SessionTransport } from '../../../../shared/office-session/transport';
+import { getFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
+import { shouldSlicePresentationFonts } from '@betteroffice/shared/office-session/render/pptxSlicedFonts';
+import { createSessionClient, requestWasmCompile } from '@betteroffice/shared/office-session/client';
+import { rpcFontDecoder, type FontDecoder } from '@betteroffice/shared/office-session/fontDecoder';
+import { createWorkerTransport, type SessionTransport } from '@betteroffice/shared/office-session/transport';
 import { createSessionWorker } from './sessionWorker';
 import { fontMode, getOrCreatePreparedFontWorker, takePreparedPresentationFontWorker } from './preparedFontWorkers';
 import { shipsWasmAsset } from '../wasm/asset';

@@ -5,7 +5,7 @@ import {
   type FloatingPlacementOptions,
   type FloatingRect,
   type FloatingSize,
-} from '../../../../shared/plugin-host/floatingPlacement';
+} from '@betteroffice/shared/plugin-host/floatingPlacement';
 import { pluginSelectionKeys } from './selectionIdentity';
 import type { DocxAnchorGeometryResult, DocxPluginContext, DocxPluginGeometry } from './types';
 

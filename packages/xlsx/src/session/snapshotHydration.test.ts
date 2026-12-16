@@ -1,7 +1,7 @@
 import { beforeAll, expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
-import { isClientMessage, isHostMessage, type SessionTransport } from '../../../../shared/office-session';
+import { isClientMessage, isHostMessage, type SessionTransport } from '@betteroffice/shared/office-session';
 import * as workbookWasm from '../wasm/loader';
 import type { WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { XlsxReadRequest } from '../edits';

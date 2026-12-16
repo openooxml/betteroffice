@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { PngExportError } from '../../../../shared/office-session/pngExportError';
-import { isHostMessage } from '../../../../shared/office-session/protocol';
+import { PngExportError } from '@betteroffice/shared/office-session/pngExportError';
+import { isHostMessage } from '@betteroffice/shared/office-session/protocol';
 import { engineKind } from '../wasm/engine';
 import { openWorkbookSession, type WorkbookSession } from './client';
 

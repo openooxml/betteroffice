@@ -8,12 +8,12 @@ import type {
   PresentationCommandSelection,
 } from '@betteroffice/pptx/worker';
 import { createPptxWorkerSession } from '@betteroffice/pptx/worker';
-import { createSessionHost } from '../../../../shared/office-session/host';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
+import { createSessionHost } from '@betteroffice/shared/office-session/host';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
 import { createPresentationCommandClient } from '../../../pptx/src/session/commandClient';
 import { registerPresentationCommandHandlers } from '../../../pptx/src/session/commandHost';
 import { initWasm } from '../../../pptx/src/wasm/loader';
-import { pptxWorkerRenderClients } from '../../../../shared/office-session/render/pptxWorkerRender';
+import { pptxWorkerRenderClients } from '@betteroffice/shared/office-session/render/pptxWorkerRender';
 import { commandFontProvider } from '../../../pptx/src/session/commandDefaultFonts';
 import { createPresentationSessionHost } from '../../../pptx/src/session/host';
 import { PptxEditor } from '../PptxEditor';

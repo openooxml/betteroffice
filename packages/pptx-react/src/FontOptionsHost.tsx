@@ -3,9 +3,9 @@ import {
   type FontDefinition, type FontEnvironment, type FontOptions,
 } from '@betteroffice/fonts/options';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { shouldSlicePresentationFonts } from '../../../shared/office-session/render/pptxSlicedFonts';
-import type { FontPolicyOption } from '../../../shared/pptxDefaultFonts';
-import { isMissingFontPack, versionedBundledRoot } from '../../../shared/pptxMissingFontPack';
+import { shouldSlicePresentationFonts } from '@betteroffice/shared/office-session/render/pptxSlicedFonts';
+import type { FontPolicyOption } from '@betteroffice/shared/pptxDefaultFonts';
+import { isMissingFontPack, versionedBundledRoot } from '@betteroffice/shared/pptxMissingFontPack';
 import type { FontOptionsOpen, FontRouteProps, LegacyFont } from './fontOptionsRoute';
 import type { PptxAsyncEditorProps } from './PptxEditor';
 import type { PptxBundledFont } from './bundledFonts';

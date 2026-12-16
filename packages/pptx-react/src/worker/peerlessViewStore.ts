@@ -10,8 +10,8 @@ import type {
   PresentationCommandSelectionReference, CommandGeometryLine, CommandRect,
 } from '@betteroffice/pptx/worker';
 import { measureEchoPosition } from './localEchoPainter';
-import type { DefaultFontPayload } from '../../../../shared/pptxDefaultFonts';
-import type { CommandTicket } from '../../../../shared/office-session/commands/types';
+import type { DefaultFontPayload } from '@betteroffice/shared/pptxDefaultFonts';
+import type { CommandTicket } from '@betteroffice/shared/office-session/commands/types';
 import { PptxCommandRefusedError } from '../commands/PptxCommandRefusedError';
 
 export { PptxCommandRefusedError };

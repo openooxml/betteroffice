@@ -1,5 +1,5 @@
 import type { DisplayList, HyperlinkRegion } from '../display-list/types';
-import { sanitizeHref } from '../../../../shared/safeHref';
+import { sanitizeHref } from '@betteroffice/shared/safeHref';
 
 export interface HyperlinkDestination {
   sheetName: string;

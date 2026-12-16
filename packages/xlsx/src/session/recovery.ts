@@ -1,7 +1,7 @@
 import { createWorkbookCommandState, projectEditState, resolveCommandTarget, type WorkbookCommandState } from './commandHandlers';
 import type { CommandIdentity, CommandStatus, WorkbookCommandSelection } from './commandProtocol';
 import type { CapturedFormat, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
-import type { CommandOutcome } from '../../../../shared/office-session/commands/types';
+import type { CommandOutcome } from '@betteroffice/shared/office-session/commands/types';
 
 export interface WorkbookRecoveryReplaySeed {
   capture(state: WorkbookCommandState): unknown;

@@ -7,12 +7,12 @@
  * and A1 in the exported version or snapshot; none follows later row, column or sheet edits.
  */
 
-import type { OperationRefusal } from '../../../shared/host-contracts/edits';
+import type { OperationRefusal } from '@betteroffice/shared/host-contracts/edits';
 import type {
   ExportCompletion,
   ExportDiagnostic,
   MarkdownAnchor,
-} from '../../../shared/host-contracts/exports';
+} from '@betteroffice/shared/host-contracts/exports';
 import type { XlsxCellValue } from './edits';
 
 export type {
@@ -20,7 +20,7 @@ export type {
   ExportDiagnostic,
   ExportSeverity,
   MarkdownAnchor,
-} from '../../../shared/host-contracts/exports';
+} from '@betteroffice/shared/host-contracts/exports';
 
 /** A zero-based sheet index and at most one rectangular A1 range, defaulting to the used range. */
 export interface XlsxExportScope {

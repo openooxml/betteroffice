@@ -6,7 +6,7 @@ import cjk from '../../fonts-cjk/assets/manifest.json';
 import japaneseIndex from '../../fonts-cjk/assets/NotoSansJP-Regular/slices.json';
 import { version as latinVersion } from '../../fonts-latin/package.json';
 import { version as intlVersion } from '../../fonts-intl/package.json';
-import { withinTestBudget } from '../../../shared/office-session/testing/loadBudget';
+import { withinTestBudget } from '@betteroffice/shared/office-session/testing/loadBudget';
 import { packRequests, readFontBytes } from './bytes';
 import { createFontProvider as createCdnProvider } from './cdn';
 import { decodeFontFace, type FontDecoder } from './decode';

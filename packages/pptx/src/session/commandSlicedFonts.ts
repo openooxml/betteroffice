@@ -1,7 +1,7 @@
-import { PngExportError } from '../../../../shared/office-session/pngExportError';
-import { slicedFacesSupported as browserSupportsSlicedFaces } from '../../../../shared/office-session/render/pptxSlicedFonts';
-import { readFontTraits } from '../../../../shared/fontTraits';
-import { isImplicitFontCdnError, reportImplicitCdnFailure, type FontCdnReporter } from '../../../../shared/fontCdnDiagnostics';
+import { PngExportError } from '@betteroffice/shared/office-session/pngExportError';
+import { slicedFacesSupported as browserSupportsSlicedFaces } from '@betteroffice/shared/office-session/render/pptxSlicedFonts';
+import { readFontTraits } from '@betteroffice/shared/fontTraits';
+import { isImplicitFontCdnError, reportImplicitCdnFailure, type FontCdnReporter } from '@betteroffice/shared/fontCdnDiagnostics';
 import type { PaintFontCoverage } from '../render/canvas';
 
 /** What the session needs from a progressive face. */

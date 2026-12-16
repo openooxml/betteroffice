@@ -1,5 +1,5 @@
-import type { FontDecoder } from '../../../../shared/office-session/fontDecoder';
-import { importFonts } from '../../../../shared/office-session/fontModules';
+import type { FontDecoder } from '@betteroffice/shared/office-session/fontDecoder';
+import { importFonts } from '@betteroffice/shared/office-session/fontModules';
 import { engineKind } from '../wasm/engine';
 
 const OUTSIDE_ENGINE_BYTES = 512 * 1024;

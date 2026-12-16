@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import type * as Wasm from '../../../packages/docx/src/wasm/generated/edit/docx_edit.js';
-import { warnFontPackDiagnostics } from '../../../shared/fontPackDiagnostics';
-import { installDispose } from '../../../shared/nativeDispose';
+import { warnFontPackDiagnostics } from '@betteroffice/shared/fontPackDiagnostics';
+import { installDispose } from '@betteroffice/shared/nativeDispose';
 
 export type { DecodedFontFace, InitInput, InitOutput, SyncInitInput } from '../../../packages/docx/src/wasm/generated/edit/docx_edit.js';
 

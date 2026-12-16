@@ -1,7 +1,7 @@
 import { installBaseLatinFace } from '../../wasm/baseLatinFonts';
 import type { FontCoverage } from './fontCoverage';
-import type { FontDecoder } from '../../../../../shared/office-session/fontDecoder';
-import { importFonts } from '../../../../../shared/office-session/fontModules';
+import type { FontDecoder } from '@betteroffice/shared/office-session/fontDecoder';
+import { importFonts } from '@betteroffice/shared/office-session/fontModules';
 import type { BundledFontProvider } from './fontRegistry';
 
 type Loader = () => Promise<ArrayBuffer>;

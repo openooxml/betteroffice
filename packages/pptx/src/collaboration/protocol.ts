@@ -1,4 +1,4 @@
-import { MAX_COLLABORATION_FRAME_BYTES } from '../../../../shared/collaboration-limits';
+import { MAX_COLLABORATION_FRAME_BYTES } from '@betteroffice/shared/collaboration-limits';
 import {
   MAX_AWARENESS_STRING_LENGTH,
   sanitizePresenceColor,

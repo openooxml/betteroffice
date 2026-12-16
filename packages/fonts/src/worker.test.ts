@@ -9,7 +9,7 @@ import { fontAssetResponse } from './test-assets';
 import { decodeFontFace, type FontDecoder } from './decode';
 import {
   createFontPackResponder, createWorkerFontPacks, type FontAssetKind, type WorkerFontPackSource,
-} from '../../../shared/office-session/optionalFontPacks';
+} from '@betteroffice/shared/office-session/optionalFontPacks';
 import fontsPackage from '../package.json';
 import cjk from '../../fonts-cjk/assets/manifest.json';
 

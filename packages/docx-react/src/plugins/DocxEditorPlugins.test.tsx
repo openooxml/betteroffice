@@ -1,4 +1,4 @@
-import { gestureFor, trackPluginGestures } from '../../../../shared/plugin-host/gesture';
+import { gestureFor, trackPluginGestures } from '@betteroffice/shared/plugin-host/gesture';
 import { LEGACY_SYNC_API_PROP } from '../components/DocxEditor/peerless/contracts';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';

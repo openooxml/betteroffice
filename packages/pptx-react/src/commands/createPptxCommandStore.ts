@@ -1,11 +1,11 @@
-import { trackPluginGestures } from '../../../../shared/plugin-host/gesture';
+import { trackPluginGestures } from '@betteroffice/shared/plugin-host/gesture';
 import type { Translations } from '@betteroffice/pptx-i18n';
 import {
   isPluginCommandId,
   isPptxCommandId,
   PPTX_COMMAND_DESCRIPTORS,
 } from './descriptors';
-import type { ResolvedShortcuts } from '../../../../shared/keyboard/resolve';
+import type { ResolvedShortcuts } from '@betteroffice/shared/keyboard/resolve';
 import {
   commandReason,
   contributedCommandGate,

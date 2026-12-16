@@ -1,4 +1,4 @@
-import type { CommandTicket, PresentationStatus, SubmitOptions, TicketOutcome } from '../../../../../../shared/office-session/commands/types';
+import type { CommandTicket, PresentationStatus, SubmitOptions, TicketOutcome } from '@betteroffice/shared/office-session/commands/types';
 import type {
   DocxCommandSelection,
   DocxCommandPayloads,

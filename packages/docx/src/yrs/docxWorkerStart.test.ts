@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { FakeWorkerScope } from '../../../../shared/office-session/testing/workerScope';
+import { FakeWorkerScope } from '@betteroffice/shared/office-session/testing/workerScope';
 import { startWorker } from './residentEngineWorker';
 
 test('the document worker installs its message handlers before start returns, once per scope', () => {

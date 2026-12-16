@@ -1,5 +1,5 @@
-import { PipedCollaboration } from '../../../../shared/collaboration-pipe/main';
-import type { PipeArrival } from '../../../../shared/collaboration-pipe/worker';
+import { PipedCollaboration } from '@betteroffice/shared/collaboration-pipe/main';
+import type { PipeArrival } from '@betteroffice/shared/collaboration-pipe/worker';
 import {
   decodeAwarenessUpdate,
   decodeMessages,

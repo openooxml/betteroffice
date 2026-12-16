@@ -1,9 +1,9 @@
-import type { PipeCommandPayload } from '../../../../shared/collaboration-pipe/protocol';
+import type { PipeCommandPayload } from '@betteroffice/shared/collaboration-pipe/protocol';
 import type { AwarenessCursor } from '../collaboration/types';
-import { createCommandHost } from '../../../../shared/office-session/commands/host';
-import { isCommandOutcomeUnknownError, type CommandOutcome } from '../../../../shared/office-session/commands/types';
-import { isTransferResult, transferable, type TransferResult } from '../../../../shared/office-session/protocol';
-import { SessionFailure } from '../../../../shared/office-session/types';
+import { createCommandHost } from '@betteroffice/shared/office-session/commands/host';
+import { isCommandOutcomeUnknownError, type CommandOutcome } from '@betteroffice/shared/office-session/commands/types';
+import { isTransferResult, transferable, type TransferResult } from '@betteroffice/shared/office-session/protocol';
+import { SessionFailure } from '@betteroffice/shared/office-session/types';
 import { workbookRecoveryCheckpoint, type WorkbookHandle } from '../wasm/loader';
 import type { XlsxEditStep } from '../edits';
 import { encodeWorkbookRecovery } from './recovery';
@@ -16,7 +16,7 @@ import {
   type WorkbookSharedCommand, type WorkbookSharedWireAck, type WorkbookWireAck,
   type CommandStatus, type WorkbookSharedOutcome,
 } from './commandProtocol';
-import { isEngineTrap } from '../../../../shared/office-session/trap';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
 
 function projectionEquals(
   previous: WorkbookCommandSelection | Partial<WorkbookEditState> | undefined,

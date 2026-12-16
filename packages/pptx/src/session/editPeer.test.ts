@@ -2,9 +2,9 @@ import { finalizationRegistrations, restoreFinalizationRegistry } from './editPe
 import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
-import { SessionFailure } from '../../../../shared/office-session/types';
+import { isClientMessage, isHostMessage } from '@betteroffice/shared/office-session/protocol';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
+import { SessionFailure } from '@betteroffice/shared/office-session/types';
 import { initWasm, openPresentation, presentationMetadata, type PresentationHandle } from '../wasm/loader';
 import { engineKind, PptxDocument, PptxRenderer } from '../wasm/engine';
 import { createPresentationEditorSession } from './editorSession';

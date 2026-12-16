@@ -15,7 +15,7 @@ import type {
   DocxTextRange,
   DocxValidationResult,
 } from '@betteroffice/docx/yrs';
-import type { CommandState } from '../../../../shared/host-contracts/commands';
+import type { CommandState } from '@betteroffice/shared/host-contracts/commands';
 import type {
   MaybePromise,
   PluginCleanupReason,
@@ -29,7 +29,7 @@ import type {
   PluginRefusal,
   PluginSelectionSettleEvent,
   PluginViewportChangeEvent,
-} from '../../../../shared/host-contracts/plugins';
+} from '@betteroffice/shared/host-contracts/plugins';
 import type {
   DocxCommandArgs,
   DocxCommandDescriptor,
@@ -50,7 +50,7 @@ export type {
   PluginCleanupReason,
   PluginGrant,
   PluginLoadReason,
-} from '../../../../shared/host-contracts/plugins';
+} from '@betteroffice/shared/host-contracts/plugins';
 export type {
   DocxReservation,
   DocxReservationAnchor,
