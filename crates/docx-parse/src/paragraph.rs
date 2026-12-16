@@ -13,9 +13,10 @@ use crate::inline::{
     ContentPosition, DirectionScope, Hyperlink, InlineNode, InlineSdt, InlineSdtType, MathEquation,
     MathType, OpenComplexField, Run, RunContent, SimpleField, SimpleFieldType,
     StructuredFieldContent, StructuredFieldTree, absorb_beyond_field_nesting,
-    check_container_beyond_field_nesting, field_depth_error, field_run_source, has_bookmark_id,
-    keep_field_run, parse_bookmark_end, parse_bookmark_start, parse_field_type, parse_hyperlink,
-    parse_run, parse_sdt_properties, run_content_length, scope_copy_bytes,
+    check_container_beyond_field_nesting, contains_drawing_owned_content, field_depth_error,
+    field_run_source, has_bookmark_id, keep_field_run, keep_raw_text, parse_bookmark_end,
+    parse_bookmark_start, parse_field_type, parse_hyperlink, parse_run, parse_sdt_properties,
+    raw_text_inline, run_content_length, scope_copy_bytes,
 };
 use crate::media::MediaMap;
 use crate::numbering::{ListRendering, NumberingMap, compute_list_rendering};
@@ -618,6 +619,16 @@ fn parse_paragraph_contents(
             child
         };
         check_container_beyond_field_nesting(beyond_nesting, child, part)?;
+        if let Some(node) = raw_text_inline(child, budget) {
+            if child.name == "w:r" {
+                runs.push(None);
+            }
+            match fields.last_mut() {
+                Some(active) => active.absorb(node),
+                None => output.push(ParagraphContent::Inline(node)),
+            }
+            continue;
+        }
         match child.local_name() {
             "r" => {
                 let source = if element.matches_name("w", "p")
@@ -779,6 +790,7 @@ fn parse_paragraph_contents(
                         .filter_map(|content| match content {
                             ParagraphContent::Inline(
                                 node @ (InlineNode::Run(_)
+                                | InlineNode::RawXml(_)
                                 | InlineNode::Hyperlink(_)
                                 | InlineNode::InlineSdt(_)),
                             ) => Some(node),
@@ -841,9 +853,11 @@ fn parse_paragraph_contents(
             "smartTagPr" | "customXmlPr" if child.namespace_prefix() == Some("w") => {}
             _ => {
                 let kept = element.matches_name("w", "p");
-                if let Some(raw) = crate::inline::raw_foreign_node(child, budget) {
+                if kept && let Some(raw) = crate::inline::raw_foreign_node(child, budget) {
                     output.push(ParagraphContent::Inline(InlineNode::RawXml(Box::new(raw))));
-                } else if let Some(raw) = crate::inline::unmodeled_word_node(child, budget, kept) {
+                } else if (kept || !fields.is_empty())
+                    && let Some(raw) = crate::inline::unmodeled_word_node(child, budget, kept)
+                {
                     let node = InlineNode::RawXml(Box::new(raw));
                     match fields.last_mut() {
                         Some(active) => active.absorb(node),
@@ -1034,6 +1048,11 @@ fn parse_hyperlink_composed(
             budget.charge_direction_scope_bytes(scope_copy_bytes(scopes), part)?;
         }
         let scopes = [scopes, inner.as_slice()].concat();
+        if let Some(node) = raw_text_inline(child, budget) {
+            children.push(node.clone());
+            structured.push(node);
+            continue;
+        }
         let node = match child.local_name() {
             "r" => {
                 let mut run = parse_run_with_context(
@@ -1167,6 +1186,7 @@ fn filter_field_inline(content: Vec<ParagraphContent>, control: bool) -> Vec<Inl
         .filter_map(|content| match content {
             ParagraphContent::Inline(
                 node @ (InlineNode::Run(_)
+                | InlineNode::RawXml(_)
                 | InlineNode::Hyperlink(_)
                 | InlineNode::SimpleField(_)
                 | InlineNode::ComplexField(_)
@@ -1207,6 +1227,9 @@ fn normalize_deleted_link(link: &mut XmlElement) {
 }
 
 pub(crate) fn normalize_deletion_element(element: &XmlElement) -> XmlElement {
+    if keep_raw_text(element) {
+        return element.clone();
+    }
     let local = element.local_name();
     let mapped = match local {
         "delText" => Some("t"),
@@ -1806,13 +1829,6 @@ fn single_text_box_drawing(branch: &XmlElement) -> Option<&XmlElement> {
     let drawing = drawings.next()?;
     (drawings.next().is_none() && drawing.local_name() == "drawing" && is_text_box_drawing(drawing))
         .then_some(drawing)
-}
-
-fn contains_drawing_owned_content(element: &XmlElement) -> bool {
-    element.child_elements().any(|child| {
-        matches!(child.local_name(), "drawing" | "pict" | "object")
-            || contains_drawing_owned_content(child)
-    })
 }
 
 fn has_vml_image_data(element: &XmlElement, depth: usize) -> bool {

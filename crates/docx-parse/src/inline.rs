@@ -644,7 +644,7 @@ fn child_value<'a>(parent: &'a XmlElement, local: &str) -> Option<&'a str> {
     parent.child("w", local)?.attribute(Some("w"), "val")
 }
 
-fn contains_drawing_owned_content(element: &XmlElement) -> bool {
+pub(crate) fn contains_drawing_owned_content(element: &XmlElement) -> bool {
     element.child_elements().any(|child| {
         matches!(child.local_name(), "drawing" | "pict" | "object")
             || contains_drawing_owned_content(child)
@@ -1103,13 +1103,40 @@ pub(crate) fn unmodeled_word_node(
     if kept && has_word_text(element) {
         budget.record_unmodeled_inline(&element.name, word_text_chars(element));
     }
-    Some(RawInlineXml {
+    Some(raw_inline_xml(element, budget))
+}
+
+fn raw_inline_xml(element: &XmlElement, budget: &ParseBudget<'_>) -> RawInlineXml {
+    RawInlineXml {
         node_type: RawInlineXmlType::RawXml,
         xml: element.to_raw_inline_xml(),
         source_ordinal: element
             .first_paragraph_ordinal()
             .filter(|_| budget.records_source_ordinals()),
-    })
+    }
+}
+
+pub(crate) fn keep_raw_text(element: &XmlElement) -> bool {
+    if element.name != "w:r" {
+        return element.name == "mc:AlternateContent";
+    }
+    let mut keep = false;
+    for child in element.child_elements() {
+        match child.name.as_str() {
+            "w:ruby" => keep = true,
+            "mc:AlternateContent" if !contains_drawing_owned_content(child) => keep = true,
+            "w:fldChar" | "w:instrText" | "w:delInstrText" => return false,
+            _ => {}
+        }
+    }
+    keep
+}
+
+pub(crate) fn raw_text_inline(
+    element: &XmlElement,
+    budget: &ParseBudget<'_>,
+) -> Option<InlineNode> {
+    keep_raw_text(element).then(|| InlineNode::RawXml(Box::new(raw_inline_xml(element, budget))))
 }
 
 /// Whether `element` is foreign markup the model keeps as raw XML, read from its name alone.
@@ -1567,11 +1594,17 @@ fn parse_simple_field_at_depth(
         .attribute(Some("w"), "instr")
         .unwrap_or_default()
         .to_owned();
-    let content: Vec<_> = element
-        .children_named("w", "r")
-        .map(|run| parse_run(run, theme, styles, doc_defaults).run)
-        .collect();
-    let mut structured: Vec<_> = content.iter().cloned().map(InlineNode::Run).collect();
+    let mut content = Vec::new();
+    let mut structured = Vec::new();
+    for child in element.child_elements() {
+        if let Some(node) = raw_text_inline(child, budget) {
+            structured.push(node);
+        } else if child.matches_name("w", "r") {
+            let run = parse_run(child, theme, styles, doc_defaults).run;
+            content.push(run.clone());
+            structured.push(InlineNode::Run(run));
+        }
+    }
     for nested in element
         .children_named("w", "fldSimple")
         .take(MAX_SIMPLE_FIELD_NESTING)
@@ -1818,6 +1851,11 @@ fn parse_hyperlink_at_depth(
         },
     )?;
     for (scopes, child) in scoped.into_iter().take(MAX_HYPERLINK_CHILDREN) {
+        if let Some(node) = raw_text_inline(child, budget) {
+            children.push(node.clone());
+            structured.push(node);
+            continue;
+        }
         match child.local_name() {
             "r" => {
                 let mut run = parse_run(child, theme, styles, doc_defaults).run;
@@ -2420,6 +2458,10 @@ fn parse_hyperlink_inline_sdt(
             )?;
         } else {
             for child in container.child_elements().take(MAX_HYPERLINK_CHILDREN) {
+                if let Some(node) = raw_text_inline(child, budget) {
+                    content.push(node);
+                    continue;
+                }
                 match child.local_name() {
                     "r" => content.push(InlineNode::Run(
                         parse_run(child, theme, styles, doc_defaults).run,
@@ -2755,6 +2797,13 @@ fn parse_inline_container_at_depth(
     let mut beyond_nesting = 0;
     for child in element.child_elements() {
         check_container_beyond_field_nesting(beyond_nesting, child, part)?;
+        if let Some(node) = raw_text_inline(child, budget) {
+            match fields.last_mut() {
+                Some(active) => active.absorb(node),
+                None => output.push(node),
+            }
+            continue;
+        }
         match child.local_name() {
             "r" => {
                 let source = if element.matches_name("w", "p") && fields.is_empty() {
@@ -2892,6 +2941,7 @@ fn parse_inline_container_at_depth(
                             matches!(
                                 node,
                                 InlineNode::Run(_)
+                                    | InlineNode::RawXml(_)
                                     | InlineNode::Hyperlink(_)
                                     | InlineNode::SimpleField(_)
                                     | InlineNode::ComplexField(_)
@@ -2997,6 +3047,7 @@ fn parse_rich_simple_field(
         matches!(
             node,
             InlineNode::Run(_)
+                | InlineNode::RawXml(_)
                 | InlineNode::Hyperlink(_)
                 | InlineNode::SimpleField(_)
                 | InlineNode::ComplexField(_)

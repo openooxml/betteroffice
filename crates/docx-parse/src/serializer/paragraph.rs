@@ -802,7 +802,22 @@ fn serialize_simple_field(
         output.push_str(" w:dirty=\"true\"");
     }
     output.push('>');
-    for run in &field.content {
+    let mut runs = field.content.iter();
+    let nodes = field
+        .structured_result
+        .as_ref()
+        .and_then(|part| part.inline.as_deref())
+        .unwrap_or_default();
+    for node in nodes {
+        if matches!(node, InlineNode::RawXml(_)) {
+            output.push_str(&serialize_inline_node(node, context)?);
+        } else if matches!(node, InlineNode::Run(_))
+            && let Some(run) = runs.next()
+        {
+            output.push_str(&serialize_context_run(run, context)?);
+        }
+    }
+    for run in runs {
         output.push_str(&serialize_context_run(run, context)?);
     }
     output.push_str(&context.direction.leave_wrapper(base));
@@ -1451,6 +1466,7 @@ fn serialize_tracked_change(
                     serialize_inline_node(item, context)?
                 }
                 InlineNode::Run(run) => serialize_scoped_run(run, deletion, context)?,
+                InlineNode::RawXml(_) => serialize_inline_node(item, context)?,
                 InlineNode::Hyperlink(link) => {
                     context.deletion = element == "w:del" && holds_only_text(link);
                     let result = serialize_hyperlink(link, context);
@@ -2315,6 +2331,58 @@ mod tests {
             "{output}"
         );
         assert_eq!(shown(&output), "axb", "{output}");
+    }
+
+    const RUBY: &str = "<w:r><w:rPr><w:b/></w:rPr><w:ruby><w:rt><w:r><w:t>Reading</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>Base</w:t></w:r></w:rubyBase></w:ruby></w:r>";
+    const SYMBOL: &str = r#"<w:r><mc:AlternateContent><mc:Choice Requires="w14"><w:sym w:font="Wingdings" w:char="F0FC"/></mc:Choice><mc:Fallback><w:t>Tick</w:t></mc:Fallback></mc:AlternateContent></w:r>"#;
+    const ALTERNATE: &str = r#"<mc:AlternateContent><mc:Choice Requires="w14"><w:r><w:t>Choice</w:t></w:r></mc:Choice><mc:Fallback><w:r><w:t>Fallback</w:t></w:r></mc:Fallback></mc:AlternateContent>"#;
+
+    #[test]
+    fn ruby_and_alternate_text_round_trip_in_place_as_raw_xml() {
+        for kept in [RUBY, SYMBOL, ALTERNATE] {
+            let inner = format!("{}{kept}{}", text_run("AAAA"), text_run("BBBB"));
+            let paragraph = parsed(&format!(
+                r#"<w:p xmlns:w="{WORD}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">{inner}</w:p>"#
+            ));
+            assert_eq!(paragraph.content.len(), 3);
+            let ParagraphContent::Inline(InlineNode::RawXml(raw)) = &paragraph.content[1] else {
+                panic!("{:?}", paragraph.content);
+            };
+            assert_eq!(raw.xml, kept);
+            let saved = serialize_paragraph(&paragraph, &mut context()).unwrap();
+            assert!(saved.contains(&inner), "{saved}");
+        }
+    }
+
+    #[test]
+    fn ruby_and_alternate_text_survive_inline_containers() {
+        for kept in [RUBY, SYMBOL, ALTERNATE] {
+            for wrapper in [
+                format!(r#"<w:hyperlink w:anchor="target">{kept}</w:hyperlink>"#),
+                format!(r#"<w:ins w:id="1" w:author="Ann">{kept}</w:ins>"#),
+                format!(r#"<w:del w:id="2" w:author="Ann">{kept}</w:del>"#),
+                format!("<w:sdt><w:sdtContent>{kept}</w:sdtContent></w:sdt>"),
+                format!(r#"<w:fldSimple w:instr="PAGE">{kept}</w:fldSimple>"#),
+                format!("{BEGIN}{INSTRUCTION}{SEPARATE}{kept}{END}"),
+            ] {
+                let saved = written(&wrapper);
+                assert_eq!(saved.matches(kept).count(), 1, "{saved}");
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_run_children_still_leave_an_ordinary_run() {
+        let inner = "<w:r><w:t>Before</w:t><w:foo><w:t>Ignored</w:t></w:foo><w:lastRenderedPageBreak/><w:t>After</w:t></w:r>";
+        let paragraph = parsed(&paragraph_xml(inner));
+        let [ParagraphContent::Inline(InlineNode::Run(run))] = paragraph.content.as_slice() else {
+            panic!("{:?}", paragraph.content);
+        };
+        assert!(matches!(
+            run.content.as_slice(),
+            [RunContent::Text { text: a, .. }, RunContent::Text { text: b, .. }]
+                if a == "Before" && b == "After"
+        ));
     }
 
     const RELATIONSHIPS: &str =

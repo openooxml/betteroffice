@@ -849,6 +849,7 @@ export const RAW_INLINE_KIND = 'rawInline';
 
 /** Kept inline elements written back from their embed, one story unit each. */
 const rawInlineEmbeds = new WeakSet<RawXml>();
+const RAW_TEXT = /^\s*<(?:w:r|mc:AlternateContent)(?=[\s/>])/;
 
 function rawInlineFromPayload(payload: Attrs): RawXml | null {
   const xml = asString(payload.xml);
@@ -1245,6 +1246,7 @@ function inlineSdtContent(content: ParagraphContent[]): InlineSdt['content'] {
   return content.filter(
     (child): child is InlineSdt['content'][number] =>
       child.type === 'run' ||
+      (child.type === 'rawXml' && RAW_TEXT.test(child.xml)) ||
       child.type === 'hyperlink' ||
       child.type === 'simpleField' ||
       child.type === 'complexField' ||
@@ -1388,7 +1390,10 @@ function trackedContentForItem(item: InlineItem, info: TrackedChangeInfo, inCont
   if (item.kind === 'embed' && item.embedKind === 'chart' && child.type === 'run' && child.content.length === 0) return null;
   if (child.type === 'run') Object.assign(child, runPropertyChanges(item.attributes, format));
   const hyperlink = createHyperlink(item.attributes);
-  if (hyperlink && (child.type === 'run' || child.type === 'mathEquation' || child.type === 'inlineSdt' || child.type === 'simpleField' || child.type === 'complexField')) {
+  if (hyperlink && isRawXml(child)) {
+    addRawToHyperlink(hyperlink, child);
+    child = hyperlink;
+  } else if (hyperlink && (child.type === 'run' || child.type === 'mathEquation' || child.type === 'inlineSdt' || child.type === 'simpleField' || child.type === 'complexField')) {
     if (child.type === 'run') {
     Object.assign(child, runPropertyChanges(item.attributes, format));
     hyperlink.children.push(child);
@@ -1409,16 +1414,24 @@ function trackedContentForItem(item: InlineItem, info: TrackedChangeInfo, inCont
     : { type: 'deletion', info, content: [child] };
 }
 
-/**
- * Adds an item to a hyperlink: a run to its children, and every child, in
- * order, to its structured children once it has them.
- */
+function addRawToHyperlink(hyperlink: Hyperlink, raw: RawXml): void {
+  const children: ParagraphContent[] = hyperlink.children;
+  const structured: ParagraphContent[] | undefined = hyperlink.structuredChildren;
+  children.push(raw);
+  structured?.push(raw);
+}
+
 function addToHyperlink(
   hyperlink: Hyperlink,
   item: InlineItem,
   recovery: ChartRecovery,
   format: RunFormatter
 ): void {
+  if (item.kind === 'embed' && item.embedKind === RAW_INLINE_KIND) {
+    const raw = rawInlineFromPayload(item.payload);
+    if (raw) addRawToHyperlink(hyperlink, raw);
+    return;
+  }
   let child: HyperlinkContent | undefined;
   if (item.kind === 'text') child = createTextRun(item.text, item.attributes, format);
   else if (item.embedKind === 'break') {
@@ -1594,7 +1607,7 @@ function buildParagraphContent(
       if (note) content.push(note);
       continue;
     }
-    if (item.kind === 'embed' && item.embedKind === RAW_INLINE_KIND) {
+    if (item.kind === 'embed' && item.embedKind === RAW_INLINE_KIND && !RAW_TEXT.test(asString(item.payload.xml) ?? '')) {
       flushRun();
       flushHyperlink();
       const kept = rawInlineFromPayload(item.payload);
@@ -2190,8 +2203,9 @@ function runTextLength(run: Run): number {
 }
 
 /** The story units a hyperlink child spans: its text, or one for a field or an equation. */
-function linkChildLength(child: HyperlinkContent): number {
+function linkChildLength(child: HyperlinkContent | RawXml): number {
   if (child.type === 'run') return runTextLength(child);
+  if (isRawXml(child)) return RAW_TEXT.test(child.xml) ? 1 : 0;
   return child.type === 'simpleField' ||
     child.type === 'complexField' ||
     child.type === 'inlineSdt' ||
@@ -2279,7 +2293,7 @@ function linkPart(link: Hyperlink, children: HyperlinkContent[]): Hyperlink | nu
   if (children.length === 0) return null;
   const legacy = children.filter(
     (child): child is Hyperlink['children'][number] =>
-      child.type === 'run' || child.type === 'bookmarkStart' || child.type === 'bookmarkEnd'
+      child.type === 'run' || child.type === 'bookmarkStart' || child.type === 'bookmarkEnd' || isRawXml(child)
   );
   return link.structuredChildren
     ? { ...link, children: legacy, structuredChildren: children }
@@ -2445,11 +2459,11 @@ function restoreNestedOrdinals(content: ParagraphContent[], base: readonly Parag
   });
 }
 
-const KEPT_WORD_INLINE = /^\s*<w:/;
+const KEPT_WORD_INLINE = /^\s*<(?:w:|mc:AlternateContent(?=[\s/>]))/;
 
 const EMPTY_INLINE = /^\s*<[^\s/>]+(?:[^>"']|"[^"]*"|'[^']*')*?\/>\s*$/;
 
-/** The story units a base paragraph's raw inline seeded as: one for a kept `w:` element holding content. */
+/** The story units a base paragraph's raw inline seeded as. */
 function baseRawInlineUnits(raw: RawXml): number {
   return KEPT_WORD_INLINE.test(raw.xml) && !EMPTY_INLINE.test(raw.xml) ? 1 : 0;
 }
@@ -2503,10 +2517,7 @@ function paragraphAttrs(properties: Attrs): ParagraphSaveAttrs {
   return attrs as ParagraphSaveAttrs;
 }
 
-/**
- * The runs of `content` with the story units each seeds as, and one boundary per other node: a
- * kept `w:` element holding content seeds one unit outside a hyperlink, as the seeds count it.
- */
+/** The runs of `content` with the story units each seeds as, and one boundary per other node. */
 function sourceRuns(content: readonly ParagraphContent[], intoFields = false, linked = false): OriginalRunBoundary[] {
   return content.flatMap((child): OriginalRunBoundary[] => {
     if (child.type === 'run') {
@@ -2526,7 +2537,8 @@ function sourceRuns(content: readonly ParagraphContent[], intoFields = false, li
     if (isTrackedWrapper(child) || child.type === 'inlineSdt' || (intoFields && child.type === 'simpleField')) {
       return sourceRuns(child.content as ParagraphContent[], intoFields, linked);
     }
-    const units = child.type === 'rawXml' && !linked ? baseRawInlineUnits(child) : paragraphContentLength(child);
+    const units = child.type === 'rawXml' && (!linked || RAW_TEXT.test(child.xml))
+      ? baseRawInlineUnits(child) : paragraphContentLength(child);
     return [{ text: '\ufffc'.repeat(units) }];
   });
 }
