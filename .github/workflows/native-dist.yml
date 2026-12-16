@@ -241,7 +241,7 @@ jobs:
           name: ${{ inputs.binding }}-native-loader
           path: bindings/${{ inputs.binding }}-native
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
           architecture: arm64

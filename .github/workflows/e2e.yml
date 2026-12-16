@@ -50,7 +50,7 @@ jobs:
           sparse-checkout: scripts/ci-route.mjs
           sparse-checkout-cone-mode: false
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         continue-on-error: true
         with:
           node-version: "24"
