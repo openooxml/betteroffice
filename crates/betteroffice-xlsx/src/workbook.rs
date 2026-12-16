@@ -728,9 +728,8 @@ fn missing_authority() -> Error {
 struct ChartCache {
     plans: HashMap<String, Arc<ChartRefreshPlan>>,
     spaces: HashMap<(String, String), CachedChartSpace>,
-    /// edited charts, which resolve from their own XML, by the epoch they
-    /// were resolved at.
-    edited: HashMap<(String, String), (u64, Arc<ChartSpace>)>,
+    edited_epoch: u64,
+    edited: HashMap<(String, String), Arc<ChartSpace>>,
     /// the pictures each source sheet draws, as authored.
     pictures: HashMap<usize, Arc<Vec<SheetPicture>>>,
 }
@@ -8189,6 +8188,19 @@ impl Workbook {
             .stats()
     }
 
+    fn chart_part(&self, chart: &SheetChart) -> std::result::Result<&[u8], RenderError> {
+        self.source_package
+            .as_ref()
+            .ok_or_else(|| RenderError::ChartSourceUnavailable {
+                part: chart.part.clone(),
+            })?
+            .facts()
+            .chart_part_bytes(&chart.part)
+            .ok_or_else(|| RenderError::ChartPartMissing {
+                part: chart.part.clone(),
+            })
+    }
+
     /// Resolves a chart against `owner`, revalidating its refresh value per epoch.
     fn resolve_chart_space(
         &self,
@@ -8197,80 +8209,68 @@ impl Workbook {
     ) -> std::result::Result<Arc<ChartSpace>, RenderError> {
         let epoch = self.model_epoch;
         let key = (chart.part.clone(), owner.to_owned());
+        let mut cache = self.chart_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.edited_epoch != epoch {
+            cache.edited.clear();
+            cache.edited_epoch = epoch;
+        }
+        if let Some(space) = cache.edited.get(&key) {
+            return Ok(Arc::clone(space));
+        }
+        let failed = || RenderError::ChartParseFailed {
+            part: chart.part.clone(),
+        };
+        let theme = &self.model.styles.theme;
         if chart.raw_xml.is_some() {
-            if let Some((cached, space)) = self
-                .chart_cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .edited
-                .get(&key)
-                && *cached == epoch
-            {
-                return Ok(Arc::clone(space));
-            }
-            let bytes = self.chart_bytes(chart, &self.model, owner).map_err(|_| {
-                RenderError::ChartParseFailed {
-                    part: chart.part.clone(),
-                }
-            })?;
-            let space = xlsx_parse::edited_chart_space(
-                &bytes,
-                &self.model,
-                owner,
-                &self.model.styles.theme,
-            )
-            .map(|space| Arc::new(self.with_user_shapes(chart, space)))
-            .ok_or_else(|| RenderError::ChartParseFailed {
-                part: chart.part.clone(),
-            })?;
-            let mut cache = self.chart_cache.lock().unwrap_or_else(|e| e.into_inner());
-            cache.edited.retain(|_, (cached, _)| *cached == epoch);
-            cache.edited.insert(key, (epoch, Arc::clone(&space)));
+            let bytes = self
+                .chart_bytes(chart, &self.model, owner)
+                .map_err(|_| failed())?;
+            let space = xlsx_parse::edited_chart_space(&bytes, &self.model, owner, theme)
+                .map(|space| Arc::new(self.with_user_shapes(chart, space)))
+                .ok_or_else(failed)?;
+            cache.edited.insert(key, Arc::clone(&space));
             return Ok(space);
         }
-        let mut cache = self.chart_cache.lock().unwrap_or_else(|e| e.into_inner());
-        let changed = if let Some(hit) = cache.spaces.get_mut(&key) {
+        let (plan, source) = if let Some(hit) = cache.spaces.get(&key) {
             if hit.epoch == epoch {
                 return Ok(Arc::clone(&hit.space));
             }
-            let refresh = hit.plan.refresh(&self.model, owner);
-            if refresh == hit.refresh && hit.theme == self.model.styles.theme {
-                hit.epoch = epoch;
-                return Ok(Arc::clone(&hit.space));
-            }
-            Some((Arc::clone(&hit.plan), refresh))
+            (Arc::clone(&hit.plan), None)
         } else {
-            None
-        };
-        let package = self
-            .source_package
-            .as_ref()
-            .ok_or_else(|| RenderError::ChartSourceUnavailable {
-                part: chart.part.clone(),
-            })?
-            .facts();
-        let bytes =
-            package
-                .chart_part_bytes(&chart.part)
-                .ok_or_else(|| RenderError::ChartPartMissing {
-                    part: chart.part.clone(),
-                })?;
-        let (plan, refresh) = changed.unwrap_or_else(|| {
+            let bytes = self.chart_part(chart)?;
             let plan = Arc::clone(
                 cache
                     .plans
                     .entry(chart.part.clone())
                     .or_insert_with(|| Arc::new(ChartRefreshPlan::new(bytes))),
             );
-            let refresh = plan.refresh(&self.model, owner);
-            (plan, refresh)
-        });
+            (plan, Some(bytes))
+        };
+        if plan.references_moved(&chart.refs)
+            && let Ok(bytes) = self.chart_bytes(chart, &self.model, owner)
+        {
+            let space = xlsx_parse::preserved_chart_space(&bytes, &self.model, owner, theme)
+                .map(|space| Arc::new(self.with_user_shapes(chart, space)))
+                .ok_or_else(failed)?;
+            cache.edited.insert(key, Arc::clone(&space));
+            return Ok(space);
+        }
+        let refresh = plan.refresh(&self.model, owner);
+        if let Some(hit) = cache.spaces.get_mut(&key)
+            && refresh == hit.refresh
+            && hit.theme == *theme
+        {
+            hit.epoch = epoch;
+            return Ok(Arc::clone(&hit.space));
+        }
+        let bytes = match source {
+            Some(bytes) => bytes,
+            None => self.chart_part(chart)?,
+        };
         let space = plan
-            .chart_space(&refresh, bytes, &self.model.styles.theme)
-            .ok_or_else(|| RenderError::ChartParseFailed {
-                part: chart.part.clone(),
-            })
-            .map(|space| Arc::new(self.with_user_shapes(chart, space)))?;
+            .chart_space(&refresh, bytes, theme)
+            .map(|space| Arc::new(self.with_user_shapes(chart, space)))
+            .ok_or_else(failed)?;
         let sheets = &self.model.sheets;
         cache
             .spaces

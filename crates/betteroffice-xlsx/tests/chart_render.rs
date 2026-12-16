@@ -651,15 +651,22 @@ fn external_values_fixture() -> Vec<u8> {
             1,
         )
     });
+    with_second_sheet(parts, "Spare", "<sheetData/>")
+}
+
+fn with_second_sheet(mut parts: Vec<(String, Vec<u8>)>, name: &str, data: &str) -> Vec<u8> {
     set_part(
         &mut parts,
         "xl/worksheets/sheet2.xml",
-        br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>"#.to_vec(),
+        format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">{data}</worksheet>"#
+        )
+        .into_bytes(),
     );
     rewrite_part(&mut parts, "xl/workbook.xml", |text| {
         text.replace(
-            r#"<sheet name="Charts" sheetId="1" r:id="rId1"/>"#,
-            r#"<sheet name="Charts" sheetId="1" r:id="rId1"/><sheet name="Spare" sheetId="2" r:id="rId2"/>"#,
+            "</sheets>",
+            &format!(r#"<sheet name="{name}" sheetId="2" r:id="rId2"/></sheets>"#),
         )
     });
     rewrite_part(&mut parts, "xl/_rels/workbook.xml.rels", |text| {
@@ -675,6 +682,180 @@ fn external_values_fixture() -> Vec<u8> {
         )
     });
     ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+mod moved_refs {
+    use super::*;
+
+    const DATA: SheetId = SheetId(1);
+    const BAR: &str = "xl/charts/chart1.xml";
+    const OPTIONS: CalculationOptions = CalculationOptions { now_serial: None };
+
+    fn insert_row(sheet: SheetId, at: u32) -> Op {
+        Op::InsertRows {
+            sheet,
+            at,
+            count: 1,
+        }
+    }
+
+    fn fixture() -> Vec<u8> {
+        let mut parts = ooxml_opc::unzip_parts(FIXTURE).unwrap();
+        rewrite_part(&mut parts, BAR, |mut xml| {
+            let second = xml.match_indices("<c:ser>").nth(1).unwrap().0;
+            let end = xml.rfind("</c:ser>").unwrap() + "</c:ser>".len();
+            xml.replace_range(second..end, "");
+            xml.replace("Charts!$A$2:$A$5", "Data!$C$3:$C$6")
+                .replace("Charts!$B$2:$B$5", "Data!$B$3:$B$6")
+        });
+        let rows = [71, 12, 18, 15, 24, 93]
+            .into_iter()
+            .enumerate()
+            .map(|(i, value)| {
+                let row = i + 2;
+                let neighbor = 50 - i * 7;
+                format!(
+                    r#"<row r="{row}"><c r="A{row}"><v>{neighbor}</v></c><c r="B{row}"><v>{value}</v></c><c r="C{row}" t="inlineStr"><is><t>Q{i}</t></is></c></row>"#
+                )
+            })
+            .collect::<String>();
+        with_second_sheet(parts, "Data", &format!("<sheetData>{rows}</sheetData>"))
+    }
+
+    fn commands(book: &Workbook) -> Vec<DrawCmd> {
+        let viewport = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 400.0,
+        };
+        let frame = book.display_list_for(SheetId(0), &viewport).unwrap();
+        assert_eq!(frame.charts.len(), 1);
+        let chart = &frame.charts[0];
+        let bar = &book.sheet(SheetId(0)).unwrap().charts[0];
+        assert_eq!(bar.part, BAR);
+        assert!(bar.raw_xml.is_none());
+        assert_eq!(chart.id, bar.frame_id());
+        assert!(!chart.placeholder);
+        let commands: Vec<_> = frame
+            .commands
+            .into_iter()
+            .filter(|cmd| match cmd {
+                DrawCmd::FillRect { clip: Some(c), .. }
+                | DrawCmd::Line { clip: Some(c), .. }
+                | DrawCmd::Path { clip: Some(c), .. } => *c == chart.clip,
+                DrawCmd::Text { chart: true, .. } => true,
+                _ => false,
+            })
+            .collect();
+        assert!(!commands.is_empty());
+        commands
+    }
+
+    fn assert_reopens(book: &Workbook) -> Vec<DrawCmd> {
+        let live = commands(book);
+        let reopened = Workbook::open(&book.save().unwrap()).unwrap();
+        assert_eq!(live, commands(&reopened));
+        assert_eq!(live, commands(book));
+        live
+    }
+
+    fn changed(op: Op) -> Workbook {
+        let mut book = Workbook::open(&fixture()).unwrap();
+        assert!(book.apply_ops(vec![op], OPTIONS).unwrap().applied);
+        book
+    }
+
+    #[test]
+    fn insert_row_above() {
+        assert_reopens(&changed(insert_row(DATA, 0)));
+    }
+
+    #[test]
+    fn delete_row_above() {
+        assert_reopens(&changed(Op::DeleteRows {
+            sheet: DATA,
+            at: 0,
+            count: 1,
+        }));
+    }
+
+    #[test]
+    fn delete_row_inside() {
+        assert_reopens(&changed(Op::DeleteRows {
+            sheet: DATA,
+            at: 3,
+            count: 1,
+        }));
+    }
+
+    #[test]
+    fn insert_column_before() {
+        assert_reopens(&changed(Op::InsertCols {
+            sheet: DATA,
+            at: 0,
+            count: 1,
+        }));
+    }
+
+    #[test]
+    fn rename_then_edit() {
+        let mut book = changed(Op::RenameSheet {
+            sheet: DATA,
+            name: "Renamed".to_owned(),
+        });
+        let before = commands(&book);
+        book.edit_cell(DATA, CellRef::new(2, 1), "96", OPTIONS)
+            .unwrap();
+        assert_ne!(assert_reopens(&book), before);
+    }
+
+    #[test]
+    fn insert_row_then_edit() {
+        let mut book = changed(insert_row(DATA, 0));
+        for (cell, value) in [("F20", "5"), ("B5", "44")] {
+            book.edit_cell(DATA, CellRef::parse_a1(cell).unwrap(), value, OPTIONS)
+                .unwrap();
+            assert_reopens(&book);
+        }
+    }
+
+    #[test]
+    fn insert_row_on_chart_sheet() {
+        let mut book = Workbook::open(FIXTURE).unwrap();
+        book.edit_cell(SheetId(0), CellRef::new(1, 1), "96", OPTIONS)
+            .unwrap();
+        book.apply_ops(vec![insert_row(SheetId(0), 0)], OPTIONS)
+            .unwrap();
+        assert_reopens(&book);
+    }
+
+    #[test]
+    fn delete_entire_range() {
+        let book = changed(Op::DeleteRows {
+            sheet: DATA,
+            at: 2,
+            count: 4,
+        });
+        let parts = ooxml_opc::unzip_parts(&book.save().unwrap()).unwrap();
+        let xml = String::from_utf8(part_of(&parts, BAR)).unwrap();
+        assert_eq!(xml.matches("<c:f>#REF!</c:f>").count(), 2);
+        assert_eq!(xml.matches(r#"<c:ptCount val="0"/>"#).count(), 2);
+        assert_reopens(&book);
+    }
+
+    #[test]
+    fn undo_redo_insert() {
+        let mut book = Workbook::open(&fixture()).unwrap();
+        let before = commands(&book);
+        book.apply_ops(vec![insert_row(DATA, 3)], OPTIONS).unwrap();
+        let after = assert_reopens(&book);
+        assert_ne!(before, after);
+        assert!(book.undo(OPTIONS).unwrap().applied);
+        assert_eq!(commands(&book), before);
+        assert!(book.redo(OPTIONS).unwrap().applied);
+        assert_eq!(commands(&book), after);
+    }
 }
 
 /// A chart reading another workbook names no sheet of this one through that
