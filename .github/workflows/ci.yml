@@ -138,6 +138,14 @@ jobs:
           bun install --lockfile-only
           git diff --exit-code -- bun.lock
 
+      # The repository predates the formatter: gate only the files the PR
+      # changes, never the whole tree. The sweep is a separate commit.
+      - name: Check formatting on changed files
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
+          bun scripts/check-format.ts FETCH_HEAD
+
       - name: Check changeset length
         run: bun scripts/check-changeset-length.ts
 

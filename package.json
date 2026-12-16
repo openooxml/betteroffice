@@ -62,6 +62,7 @@
     "test:e2e:compare": "bun e2e/run.ts compare",
     "pretypecheck:packages": "bun run build:fonts && bun run build:agents",
     "typecheck:packages": "bun run --filter './packages/*' typecheck",
+    "format:check": "bun scripts/check-format.ts",
     "pretypecheck": "bun run build:packages",
     "typecheck": "bun run --filter '*' typecheck",
     "rust:check": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test && cargo test -p betteroffice-docx-edit --features wasm --lib -- wasm:: wasm_memory::",
@@ -91,6 +92,7 @@
     "url": "https://github.com/openooxml/betteroffice.git"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.10",
     "@changesets/cli": "^2.31.0",
     "@napi-rs/cli": "^3.9.0",
     "esbuild": "^0.28.1",
