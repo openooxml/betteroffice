@@ -1367,6 +1367,20 @@ impl SourceMetadata {
         self.styles.default_paragraph.as_deref()
     }
 
+    pub(crate) fn default_normal_style_id(&self) -> Option<&str> {
+        let id = self.default_paragraph_style()?;
+        let normal = self.styles.memo.default_normal.get_or_init(|| {
+            let mut defaults = self.styles.styles.iter().filter(|(_, style)| {
+                style.get("type").and_then(Value::as_str) == Some("paragraph")
+                    && style.get("default").and_then(Value::as_bool) == Some(true)
+            });
+            defaults.next().is_some_and(|(key, style)| {
+                key == id && style.get("name").and_then(Value::as_str) == Some("Normal")
+            }) && defaults.next().is_none()
+        });
+        normal.then_some(id)
+    }
+
     /// Numbering inherited from the paragraph style.
     pub(crate) fn style_numbering(&self, style_id: Option<&str>) -> Option<Any> {
         let style = style_id
@@ -1600,6 +1614,7 @@ struct MemoState {
 #[derive(Default)]
 struct StyleMemo {
     state: Mutex<MemoState>,
+    default_normal: OnceLock<bool>,
 }
 
 impl Clone for StyleMemo {
