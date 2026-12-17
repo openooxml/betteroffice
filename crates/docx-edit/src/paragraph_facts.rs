@@ -186,7 +186,7 @@ pub(crate) fn list_info(
     };
     let mut formats = match &created {
         Some(definition) => definition.level_formats(),
-        None => list_level_formats(values),
+        None => list_level_formats(values, list),
     };
     formats.truncate(9);
     let format = if bullet {
@@ -227,7 +227,7 @@ pub(crate) fn list_info(
             None
         }
         _ => match rendered {
-            Some(Err(Unrenderable { value, format })) => {
+            Some(Err(Unrenderable { value, format, .. })) => {
                 note(format!(
                     "Number {value} cannot be written in format {format}, so the marker is unresolved."
                 ));
