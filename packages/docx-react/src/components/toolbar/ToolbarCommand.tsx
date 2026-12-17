@@ -974,7 +974,7 @@ async function prepareToolbarPaste(plain: boolean, t: TFunction): Promise<DocxCl
       return item ? (await item.getType(type)).text() : '';
     };
     const [rich, text] = await Promise.allSettled([
-      content('text/html').then(html => html ? parseClipboardHtml(html, { formatted: true }) : null),
+      content('text/html').then(html => html ? parseClipboardHtml(html) : null),
       content('text/plain'),
     ]);
     const fragment = rich.status === 'fulfilled' ? rich.value : null;
@@ -1008,7 +1008,7 @@ function CommandPaste({ className }: { className?: string }) {
     const controller = docxCommandController(store);
     const pasteContent = controller?.pasteContent;
     if (!controller || !pasteContent) return command.execute();
-    const pending = controller.defer(command.id, null, 'selection');
+    const pending = controller.defer(command.id, null, 'paste');
     const slice = await prepareToolbarPaste(command.id === 'pasteAsPlainText', t);
     if (!slice || (!slice.text && !slice.fragment)) return { ok: true, status: 'noop' };
     return pending.complete(() => {
@@ -1028,7 +1028,15 @@ function CommandPaste({ className }: { className?: string }) {
       ariaShortcut: command.ariaShortcut ?? undefined,
       disabled: description !== undefined,
       description,
-      onSelect: () => { void select(command).then(result => restoreFocusAfterPointer(store, result)); },
+      onSelect: () => {
+        const active = document.activeElement;
+        void select(command).then(result => {
+          const current = document.activeElement;
+          if (wrapper.current && (current === active || wrapper.current.contains(current))) {
+            restoreFocusAfterPointer(store, result);
+          }
+        });
+      },
     };
   };
   const main = choice(paste, paste.label, canRead);

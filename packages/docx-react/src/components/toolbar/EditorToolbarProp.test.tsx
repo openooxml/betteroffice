@@ -24,6 +24,7 @@ import {
   setMissingWorkerCapabilitiesForTests,
 } from '../DocxEditor/internals/engineChoice';
 import * as yrsToolbar from '../DocxEditor/yrsToolbar';
+import { clipboardFragmentHtml } from '../DocxEditor/internals/clipboardHtml';
 import { setupWorkerEngine } from '../DocxEditor/__fixtures__/workerEngine';
 
 const { act, cleanup, fireEvent, render, waitFor, within } = await import('@testing-library/react');
@@ -496,13 +497,14 @@ describe('in-thread toolbar paste', () => {
     await selectInThreadFirstWord(ref);
     const session = ref.current!.getEditorRef()!.getYrsSession()!;
     const text = () => session.paragraphs('body').map(paragraph => paragraph.text).join('\n');
-    return { view, text };
+    return { view, text, ref, session };
   }
 
   budgeted('Paste reads unsanitized HTML once from the main button', async () => {
+    const html = clipboardFragmentHtml({ paragraphs: [{ text: 'Rich sample' }] });
     const read = mock(async () => [{
       types: ['text/html', 'text/plain'],
-      getType: async (type: string) => new Blob([type === 'text/html' ? '<p><b>Rich sample</b></p>' : 'Fallback']),
+      getType: async (type: string) => new Blob([type === 'text/html' ? html : 'Fallback']),
     }]);
     const readText = mock(async () => 'Second read');
     const { view, text } = await mountPaste({ read, readText });
@@ -510,6 +512,66 @@ describe('in-thread toolbar paste', () => {
     expect(read).toHaveBeenCalledWith({ unsanitized: ['text/html'] });
     await waitFor(() => expect(text()).toContain('Rich sample'));
     expect(read.mock.calls.length + readText.mock.calls.length).toBe(1);
+  });
+
+  budgeted('Paste refuses a version change during the read even with the same selection', async () => {
+    const pending = Promise.withResolvers<string>();
+    const readText = mock(() => pending.promise);
+    const { view, text, session } = await mountPaste({ readText });
+    const before = text();
+    const version = session.version();
+    const selection = session.selection();
+    const button = view.getByRole('button', { name: 'Paste' });
+    act(() => button.focus());
+    fireEvent.mouseDown(button);
+    fireEvent.click(button);
+    expect(readText).toHaveBeenCalledTimes(1);
+    const last = session.paragraphs('body').at(-1)!;
+    act(() => {
+      session.setParagraphAttr(last.paraId, 'alignment', last.properties.alignment === 'right' ? 'center' : 'right');
+    });
+    expect(session.version()).not.toBe(version);
+    expect(session.selection()).toEqual(selection);
+    await act(async () => pending.resolve('Stale paste'));
+    await waitFor(() => expect(document.activeElement === view.getByLabelText('Document input')).toBe(true));
+    expect(text()).toBe(before);
+  });
+
+  budgeted('Paste treats foreign bold HTML like the in-thread paste command', async () => {
+    const { view, ref } = await mountPaste({
+      read: async () => [{
+        types: ['text/html', 'text/plain'],
+        getType: async (type: string) => new Blob([type === 'text/html' ? '<p><b>x</b></p>' : 'x']),
+      }],
+      readText: async () => 'x',
+    });
+    const paste = spyOn(ref.current!.getEditorRef()!, 'pasteContent').mockImplementation(() => {});
+    try {
+      await act(async () => { await ref.current!.commands.execute('paste', null); });
+      expect(paste.mock.calls[0]).toEqual(['x', null]);
+      fireEvent.click(view.getByRole('button', { name: 'Paste' }));
+      await waitFor(() => expect(paste).toHaveBeenCalledTimes(2));
+      expect(paste.mock.calls[1]).toEqual(paste.mock.calls[0]);
+    } finally {
+      paste.mockRestore();
+    }
+  });
+
+  budgeted('Paste leaves focus outside the toolbar when it moves during the read', async () => {
+    const pending = Promise.withResolvers<string>();
+    const { view, text } = await mountPaste({ readText: () => pending.promise });
+    const other = render(<input aria-label="Other field" />).getByLabelText('Other field');
+    const arrow = view.getByRole('button', { name: 'Paste options' });
+    act(() => arrow.focus());
+    fireEvent.click(arrow);
+    const item = view.getByRole('menuitem', { name: /^Paste text only/ });
+    fireEvent.mouseDown(item);
+    fireEvent.click(item);
+    act(() => other.focus());
+    await act(async () => pending.resolve('Delayed sample'));
+    await waitFor(() => expect(text()).toContain('Delayed sample'));
+    await act(async () => { await new Promise<number>(requestAnimationFrame); });
+    expect(document.activeElement === other).toBe(true);
   });
 
   budgeted('Paste reads text once when clipboard.read is absent', async () => {

@@ -54,8 +54,8 @@ export class DocxCommandAdmissionError extends Error {
   }
 }
 
-/** What a deferred action applies to: the whole document, or the selection it opened with. */
-export type DocxDeferredTarget = 'document' | 'selection';
+/** A document, a tracked selection, or the exact selection and version for paste. */
+export type DocxDeferredTarget = 'document' | 'selection' | 'paste';
 
 /** A binding's record of the document and target a deferred action opened for. */
 export interface DocxCommandOrigin {
