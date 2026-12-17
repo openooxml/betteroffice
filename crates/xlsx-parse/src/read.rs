@@ -739,6 +739,9 @@ fn collect_string_item(
             Event::CData(t) if phonetic.is_none() => {
                 push_item_text(&mut text, &mut out, &t.xml10_content().map_err(xml_err)?)
             }
+            Event::GeneralRef(r) if phonetic.is_some() => {
+                resolve_entity(&r.decode().map_err(xml_err)?)?;
+            }
             Event::GeneralRef(r) if phonetic.is_none() => {
                 let name = r.decode().map_err(xml_err)?;
                 push_item_text(&mut text, &mut out, &resolve_entity(&name)?);

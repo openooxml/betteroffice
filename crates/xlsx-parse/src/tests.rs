@@ -1164,6 +1164,43 @@ fn records_which_shared_strings_carry_runs() {
     assert!(parse_workbook(&truncated).is_err());
 }
 
+fn phonetic_string_package(shared: &str, inline: &str) -> Vec<(String, Vec<u8>)> {
+    let sst = format!(r#"<sst><si><t>A</t><rPh sb="0" eb="1"><t>{shared}</t></rPh></si></sst>"#);
+    let body = format!(
+        r#"<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><t>B</t><rPh sb="0" eb="1"><t>{inline}</t></rPh></is></c></row></sheetData>"#
+    );
+    let mut parts = package(&body, &[], false);
+    parts.push(("xl/sharedStrings.xml".to_string(), sst.into_bytes()));
+    parts
+}
+
+#[test]
+fn rejects_unknown_entities_in_shared_and_inline_phonetic_text() {
+    for (shared, inline) in [("&bogus;", "&amp;"), ("&amp;", "&bogus;")] {
+        let parts = phonetic_string_package(shared, inline);
+        assert!(
+            matches!(
+                parse_workbook(&parts),
+                Err(ParseError::Malformed(message)) if message.contains("&bogus;")
+            ),
+            "shared={shared}, inline={inline}"
+        );
+    }
+}
+
+#[test]
+fn accepts_defined_phonetic_entities_without_appending_them_to_cell_text() {
+    let wb = parse_workbook(&phonetic_string_package("&amp;", "&amp;")).unwrap();
+    for (address, base) in [("A1", "A"), ("B1", "B")] {
+        assert_eq!(
+            cell_at(&wb, address).value,
+            CellValue::Text {
+                value: base.to_string()
+            }
+        );
+    }
+}
+
 fn sources_package() -> Vec<(String, Vec<u8>)> {
     let workbook = r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Shown" sheetId="1" r:id="rId1"/><sheet name="Hidden" sheetId="2" state="hidden" r:id="rId2"/><sheet name="Deep" sheetId="3" state="veryHidden" r:id="rId3"/><sheet name="Odd" sheetId="4" state="folded" r:id="rId4"/><sheet name="Chart" sheetId="5" r:id="rId5"/></sheets></workbook>"#;
     let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/><Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet4.xml"/><Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet" Target="chartsheets/sheet1.xml"/></Relationships>"#;
