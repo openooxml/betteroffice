@@ -2528,14 +2528,14 @@ fn hidden_cell_mark_has_one_caret_in_split_and_indivisible_rows() {
     let border = r#"<w:tcBorders><w:top w:val="single" w:sz="24"/></w:tcBorders>"#;
     let inset =
         r#"<w:tcMar><w:top w:w="60" w:type="dxa"/><w:bottom w:w="90" w:type="dxa"/></w:tcMar>"#;
-    let at_cut = r#"<w:tcMar><w:top w:w="1680" w:type="dxa"/></w:tcMar>"#;
+    let at_cut = r#"<w:tcMar><w:top w:w="240" w:type="dxa"/></w:tcMar>"#;
     for (split, properties, padding) in [
         (false, "", 0.0),
         (true, "", 0.0),
         (true, margin, 4.0),
         (true, border, 0.0),
         (true, inset, 10.0),
-        (true, at_cut, 112.0),
+        (true, at_cut, 16.0),
     ] {
         for align in ["top", "center", "bottom"] {
             let rule = if split { "" } else { "<w:cantSplit/>" };
@@ -2558,9 +2558,13 @@ fn hidden_cell_mark_has_one_caret_in_split_and_indivisible_rows() {
                     adjacent("00001A00")
                 },
                 para("00001A10", ""),
-                lines(0x1A20, if split { 3 } else { 1 }, 56),
                 if properties == at_cut {
-                    lines(0x1A30, 3, 56)
+                    lines(0x1A20, 4, 48)
+                } else {
+                    lines(0x1A20, if split { 3 } else { 1 }, 56)
+                },
+                if properties == at_cut {
+                    lines(0x1A30, 4, 48)
                 } else {
                     lines(0x1A30, if split { 4 } else { 1 }, 43)
                 },
@@ -2569,7 +2573,7 @@ fn hidden_cell_mark_has_one_caret_in_split_and_indivisible_rows() {
             .bytes();
             let engine = seeded_engine(9743, &bytes);
             let _host = CommandHost::open(&engine, font);
-            assert_eq!(page_count(&engine), if split { 2 } else { 1 });
+            assert_eq!(page_count(&engine), if split { 2 } else { 1 }, "{label}");
             let ([above, mark, below], owner) = {
                 let pagination = engine.pagination.borrow();
                 let input = pagination.input.as_ref().unwrap();
@@ -2591,9 +2595,11 @@ fn hidden_cell_mark_has_one_caret_in_split_and_indivisible_rows() {
                 let owner = if !split {
                     0
                 } else if properties == at_cut {
-                    assert_eq!(fragments[0].clip_bottom, Some(112.0));
-                    assert_eq!(fragments[1].clip_top, Some(112.0));
-                    1
+                    let center = (padding + table.rows[row].height) / 2.0;
+                    assert_eq!(center, 112.0, "{label}");
+                    assert_eq!(fragments[0].clip_bottom, Some(center), "{label}");
+                    assert_eq!(fragments[1].clip_top, Some(center), "{label}");
+                    usize::from(align != "top")
                 } else {
                     let [first, second] = [0, 1].map(|i| {
                         fragments[i]
@@ -2604,7 +2610,7 @@ fn hidden_cell_mark_has_one_caret_in_split_and_indivisible_rows() {
                             .find(|clip| clip.row == row && clip.cell == 0)
                             .unwrap()
                     });
-                    assert_eq!(first.bottom, second.top);
+                    assert_eq!(first.bottom, second.top, "{label}");
                     let top = if properties.is_empty() { 0.0 } else { 4.0 };
                     if align == "top" && properties != inset {
                         assert_eq!(first.bottom, top, "{label}");
@@ -2635,12 +2641,13 @@ fn hidden_cell_mark_has_one_caret_in_split_and_indivisible_rows() {
                         .count();
                     assert_eq!(owners, 1, "{label}");
                     let caret = caret_rect(list, mark).unwrap();
-                    assert!(caret.height > 0.0);
+                    assert!(caret.height > 0.0, "{label}");
                     assert_eq!(caret.page_index, owner, "{label}");
                     let y = caret.y + caret.height * if align == "top" { 0.85 } else { 0.5 };
                     assert_eq!(
                         hit_test(list, caret.page_index, caret.x + 12.0, y),
-                        Some(mark)
+                        Some(mark),
+                        "{label}"
                     );
                     for (from, direction, to) in [
                         (above, VerticalDirection::Down, mark),
