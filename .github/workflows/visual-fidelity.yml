@@ -441,13 +441,13 @@ jobs:
         run: |
           echo 'Acquire::Retries "1"; Acquire::http::Timeout "20"; Acquire::https::Timeout "20"; DPkg::Lock::Timeout "60"; Acquire::AllowReleaseInfoChange::Label "true";' | sudo tee /etc/apt/apt.conf.d/80-ci-retries >/dev/null
           for attempt in 1 2 3; do
-            if timeout --kill-after=30s 8m bunx playwright install-deps chromium; then exit 0; else status=$?; fi
+            if timeout --kill-after=30s 5m bunx playwright install-deps chromium; then exit 0; else status=$?; fi
             warning="::warning::Chromium system packages failed to install (attempt $attempt of 3)"
             if [ "$status" = 124 ] || [ "$status" = 137 ]; then
               echo "$warning (timed out)"
               sudo pkill -KILL -x apt-get || true
               sudo pkill -KILL -x dpkg || true
-              sudo dpkg --configure -a || true
+              sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=10s 3m dpkg --configure -a || true
             else
               echo "$warning"
             fi
