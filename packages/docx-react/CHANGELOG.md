@@ -1,5 +1,20 @@
 # @betteroffice/docx-react
 
+## 0.7.1
+
+### Patch Changes
+
+- 55c1965: Paste and Paste as plain text in the worker editor's context menu now apply at the current selection, in order with typing. A paste that cannot be applied shows the paste-failed notice and reaches `onError`.
+- Updated dependencies [cdb2836]
+- Updated dependencies [24e6d1e]
+- Updated dependencies [4628104]
+- Updated dependencies [61c25f4]
+- Updated dependencies [b41759c]
+- Updated dependencies [27f70e2]
+- Updated dependencies [b7352a5]
+  - @betteroffice/docx@0.7.1
+  - @betteroffice/docx-i18n@0.7.1
+
 ## 0.7.0
 
 ### Minor Changes

@@ -396,11 +396,11 @@ describe('native package release wiring', () => {
     expect(job['continue-on-error']).toBeUndefined();
   });
 
-  test('release retries the whole native build matrix once after failure or cancellation', () => {
+  test('release retries the whole native build matrix once when it did not succeed', () => {
     const job = release.jobs['native-build'];
     const retry = release.jobs['native-build-retry'];
     expect(retry.needs).toEqual(['plan', 'native-build']);
-    expect(retry.if).toBe("${{ !cancelled() && (needs.native-build.result == 'failure' || needs.native-build.result == 'cancelled') }}");
+    expect(retry.if).toBe("${{ !cancelled() && needs.native-build.result != 'success' && needs.native-build.result != 'skipped' }}");
     for (const key of ['strategy', 'uses', 'with', 'permissions', 'secrets']) {
       expect(retry[key]).toEqual(job[key]);
     }
@@ -421,7 +421,7 @@ describe('native package release wiring', () => {
       "${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publishing == 'true' &&",
       "needs.plan.outputs.skip_native != 'true' &&",
       "(needs.native-build.result == 'success' ||",
-      "((needs.native-build.result == 'failure' || needs.native-build.result == 'cancelled') && needs.native-build-retry.result == 'success') ||",
+      "needs.native-build-retry.result == 'success' ||",
       "(needs.native-build.result == 'skipped' && needs.plan.outputs.native == '[]')) }}"
     ].join(' '));
     expect(job['runs-on']).toBe('ubuntu-latest');
@@ -902,6 +902,44 @@ describe('native package release wiring', () => {
     }
   });
 
+  test('CI runs each native package check in exactly one shard after shared setup', () => {
+    const { strategy, steps } = ci.jobs['native-packages'];
+    expect(strategy).toEqual({
+      'fail-fast': false,
+      matrix: {
+        include: [
+          { shard: 'docx', limit: 45 },
+          { shard: 'xlsx', limit: 30 },
+          { shard: 'pptx', limit: 30 },
+        ],
+      },
+    });
+    const shards: string[] = strategy.matrix.include.map((entry: any) => entry.shard);
+    const declarations = steps.findIndex((step: any) => step.name === 'Check native declarations');
+    expect(declarations).toBeGreaterThan(-1);
+    for (const step of steps.slice(0, declarations + 1)) {
+      if (step.id !== 'native' && step.id !== 'wasm') expect(step.if, step.name ?? step.uses).toBeUndefined();
+    }
+    const tested = new Set<string>();
+    const checks = steps.slice(declarations + 1).map((step: any) => {
+      const matches = shards.filter((shard) => step.if === `matrix.shard == '${shard}'`);
+      expect(matches, step.name).toHaveLength(1);
+      if (step.run.startsWith('bun test ')) tested.add(matches[0]);
+      return [step.name, matches[0]];
+    });
+    expect(tested).toEqual(new Set(shards));
+    expect(checks).toEqual([
+      ['Test the xlsx packages on the native engine', 'xlsx'],
+      ['Check engine surface', 'pptx'],
+      ['Test the pptx packages on the native engine', 'pptx'],
+      ['Test the docx packages on the native engine', 'docx'],
+      ['Test the agents package on the native engine', 'pptx'],
+      ['Test the command-line package on the native engine', 'pptx'],
+      ['Check native and wasm parity', 'pptx'],
+      ['Check runtimes', 'pptx'],
+    ]);
+  });
+
   test('CI builds every path and checks declarations and all three runtimes', () => {
     const api = ci.jobs.packages.steps.find((step: any) => step.name === 'Check API surface');
     expect(api.run).toContain('bun scripts/api-surface.ts --check pptx-native');
@@ -909,8 +947,9 @@ describe('native package release wiring', () => {
     const parityJob = ci.jobs['native-parity'];
     const packageJob = ci.jobs['native-packages'];
     expect(ci.jobs.native.strategy).toBeUndefined();
+    expect(buildJob.strategy).toBeUndefined();
+    expect(parityJob.strategy).toBeUndefined();
     for (const job of [buildJob, parityJob, packageJob]) {
-      expect(job.strategy).toBeUndefined();
       expect(job.steps[0].uses).toBe('actions/checkout@v7.0.1');
       const bun = job.steps.find((step: any) => step.uses === 'oven-sh/setup-bun@v2');
       expect(bun.with['bun-version']).toBe('1.4.3');
