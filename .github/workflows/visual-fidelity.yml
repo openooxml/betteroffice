@@ -72,6 +72,8 @@ env:
   QUALITY_PRIVATE: ${{ inputs.private_corpus && 'true' || 'false' }}
   # Incremental state is never reused across CI runs and only grows target/.
   CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   # Keep Cargo's own target/ in the checkout, where scripts and caches expect it.
   MBX_TARGET_VIEWS: "0"
 
@@ -437,11 +439,20 @@ jobs:
           python -m pip install -r scripts/office-quality/requirements.txt
 
       - name: Install the Chromium system packages
+        timeout-minutes: 30
         run: |
           echo 'Acquire::Retries "1"; Acquire::http::Timeout "20"; Acquire::https::Timeout "20"; DPkg::Lock::Timeout "60"; Acquire::AllowReleaseInfoChange::Label "true";' | sudo tee /etc/apt/apt.conf.d/80-ci-retries >/dev/null
           for attempt in 1 2 3; do
-            if bunx playwright install-deps chromium; then exit 0; fi
-            echo "::warning::Chromium system packages failed to install (attempt $attempt of 3)"
+            if timeout --kill-after=30s 5m bunx playwright install-deps chromium; then exit 0; else status=$?; fi
+            warning="::warning::Chromium system packages failed to install (attempt $attempt of 3)"
+            if [ "$status" = 124 ] || [ "$status" = 137 ]; then
+              echo "$warning (timed out)"
+              sudo pkill -KILL -x apt-get || true
+              sudo pkill -KILL -x dpkg || true
+              sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=10s 3m dpkg --configure -a || true
+            else
+              echo "$warning"
+            fi
             if [ "$attempt" = 1 ]; then sleep 30; elif [ "$attempt" = 2 ]; then sleep 90; fi
           done
           echo "::group::Resolver diagnosis"
