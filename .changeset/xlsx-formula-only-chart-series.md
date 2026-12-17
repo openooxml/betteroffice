@@ -1,6 +1,8 @@
 ---
 '@betteroffice/rust-crates': patch
 '@betteroffice/xlsx': patch
+'@betteroffice/xlsx-native': patch
+'@betteroffice/python-xlsx': patch
 ---
 
-Excel charts now draw series from local worksheet cells when the file contains only range references and no cached points. Rendering leaves the original chart XML intact.
+Excel charts with no cached or literal data now draw series from local worksheet ranges. Saving leaves these charts free of generated points.

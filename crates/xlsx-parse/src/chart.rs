@@ -232,6 +232,9 @@ pub fn edited_chart_space(
 ) -> Option<ChartSpace> {
     let references = chart_references(part).ok()?;
     let plan = ChartRefreshPlan::new(part);
+    if plan.sites.iter().any(|site| site.display_cache.is_some()) {
+        return plan.chart_space(&plan.refresh(workbook, owner), part, theme);
+    }
     let refreshed = plan
         .save_refresh(workbook, workbook)
         .edited(true)
@@ -265,7 +268,7 @@ impl ChartRefreshPlan {
             if !root.is(NS_CHART, "chartSpace") || unsupported_reference_form(&root, 0) {
                 return None;
             }
-            let sites = ref_sites(&root).ok()?;
+            let sites = collect_ref_sites(&root, !has_authored_cache(&root)).ok()?;
             if sites.len() > MAX_PROJECTED_REFERENCES {
                 return None;
             }
@@ -1022,12 +1025,31 @@ pub(crate) fn extension_formula_reference(
 }
 
 fn ref_sites(root: &Element) -> Result<Vec<RefSite>, ParseError> {
+    collect_ref_sites(root, false)
+}
+
+fn has_authored_cache(element: &Element) -> bool {
+    (matches!(
+        element.local_name(),
+        "numCache" | "strCache" | "multiLvlStrCache" | "numLit" | "strLit"
+    ) && element.namespace() == Some(NS_CHART))
+        || element.child_elements().any(has_authored_cache)
+}
+
+fn collect_ref_sites(root: &Element, generate: bool) -> Result<Vec<RefSite>, ParseError> {
     let mut sites = Vec::new();
     let mut series = Series {
         current: None,
         next: 0,
     };
-    walk_refs(root, ChartRefKind::Other, &mut series, 0, &mut sites)?;
+    walk_refs(
+        root,
+        ChartRefKind::Other,
+        &mut series,
+        generate,
+        0,
+        &mut sites,
+    )?;
     Ok(sites)
 }
 
@@ -1041,6 +1063,7 @@ fn walk_refs(
     element: &Element,
     inherited: ChartRefKind,
     series: &mut Series,
+    generate: bool,
     depth: usize,
     out: &mut Vec<RefSite>,
 ) -> Result<(), ParseError> {
@@ -1067,23 +1090,38 @@ fn walk_refs(
         series.current = Some(series.next);
         series.next += 1;
     }
+    let series_path = generate
+        && element.namespace() == Some(NS_CHART)
+        && match (depth, element.local_name()) {
+            (0, "chartSpace") | (1, "chart") | (2, "plotArea") | (4, "ser") => true,
+            (3, plot) => plot.ends_with("Chart"),
+            _ => false,
+        };
+    let slot = generate
+        && depth == 5
+        && matches!(
+            element.local_name(),
+            "tx" | "cat" | "val" | "xVal" | "yVal" | "bubbleSize"
+        )
+        && element.namespace() == Some(NS_CHART);
+    let before = out.len();
     for child in element.child_elements() {
-        let before = out.len();
-        walk_refs(child, kind, series, depth + 1, out)?;
-        if out.len() == before + 1
-            && child
-                .child(FORMULA_LOCAL)
-                .is_some_and(|formula| formula.is(NS_CHART, FORMULA_LOCAL))
-        {
-            let site = &mut out[before];
-            site.cache = cache_site(child);
-            if site.cache.is_none() && site.series.is_some() {
-                site.display_cache =
-                    display_cache(child, element.is(NS_CHART, "cat")).map(Box::new);
-            }
+        let start = out.len();
+        walk_refs(child, kind, series, series_path, depth + 1, out)?;
+        if slot && out.len() == start + 1 {
+            out[start].display_cache =
+                display_cache(child, element.is(NS_CHART, "cat")).map(Box::new);
         }
     }
     series.current = enclosing;
+    if out.len() == before + 1
+        && element
+            .child(FORMULA_LOCAL)
+            .is_some_and(|child| child.is(NS_CHART, FORMULA_LOCAL))
+        && let Some(cache) = cache_site(element)
+    {
+        out[before].cache = Some(cache);
+    }
     Ok(())
 }
 
@@ -1092,7 +1130,8 @@ const FORMULA_LOCAL: &str = "f";
 /// Insert points only into a plain series reference containing just a formula.
 /// Some producers use numRef for category labels even when the cells hold text.
 fn display_cache(reference: &Element, category: bool) -> Option<CacheSite> {
-    if reference.child_elements().count() != 1 {
+    let mut children = reference.child_elements();
+    if !children.next()?.is(NS_CHART, FORMULA_LOCAL) || children.next().is_some() {
         return None;
     }
     let local = if reference.is(NS_CHART, "numRef") {
