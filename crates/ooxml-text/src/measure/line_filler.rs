@@ -322,27 +322,14 @@ pub(super) fn fill(p: FillParams) -> Result<ParagraphExtentOut, MeasureError> {
     })
 }
 
-fn word_grid_rules_apply(context: &ParagraphContext, line: Option<&LineState>) -> bool {
-    context.snap_pitch_px.is_some()
-        && !context.in_table_cell
-        && !context.has_list_marker
-        && context.all_runs_snap
-        && line.is_none_or(|line| {
-            line.max_font.is_some()
-                && line.max_image_height_px == 0.0
-                && line.math_ascent_px == 0.0
-                && line.math_depth_px == 0.0
-        })
-}
-
 fn spaced_line_box(
     content: wm::LineBox,
     rule: wm::LineSpacingRule,
     context: &ParagraphContext,
     line: Option<&LineState>,
+    word_grid: bool,
     flags: &wm::CompatFlags,
 ) -> (wm::LineBox, wm::LineBox, Option<f32>) {
-    let word_grid = word_grid_rules_apply(context, line);
     let snap_pitch_px = context.snap_pitch_px.filter(|_| match rule {
         wm::LineSpacingRule::Auto { .. } => {
             context.all_runs_snap
@@ -355,7 +342,7 @@ fn spaced_line_box(
                     })
                 })
         }
-        wm::LineSpacingRule::AtLeast { px } => word_grid && px > 0.0,
+        wm::LineSpacingRule::AtLeast { .. } => word_grid,
         wm::LineSpacingRule::Exact { .. } => false,
     });
     let snapped = match snap_pitch_px {
@@ -423,7 +410,8 @@ pub(super) fn empty_paragraph_extent(
     let size_px = pt_to_px(size_pt);
     let content = wm::single_line_box(metrics, size_px, &flags);
     let rule = rule_from_spacing(spacing);
-    let (snapped, mut ruled, snap_pitch_px) = spaced_line_box(content, rule, context, None, &flags);
+    let (snapped, mut ruled, snap_pitch_px) =
+        spaced_line_box(content, rule, context, None, false, &flags);
     let ruled_height = ruled.height();
     let unfloored = unfloored_single && rule == wm::LineSpacingRule::Auto { line_240ths: 240 };
     let mut line_height = if floor_applies(&rule) && !unfloored {
@@ -966,10 +954,28 @@ impl Filler<'_> {
         (whitespace_height <= visible_height).then_some(self.cur.max_visible_size_pt)
     }
 
-    fn filtered_content_box(&self) -> Option<wm::LineBox> {
+    fn word_grid_rules_apply(&self) -> bool {
+        let context = self.p.context;
+        context.snap_pitch_px.is_some()
+            && !context.in_table_cell
+            && !context.has_list_marker
+            && context.all_runs_snap
+            && self.p.zones.is_empty()
+            && self.cur.max_visible_size_pt > 0.0
+            && self.cur.max_image_height_px == 0.0
+            && self.cur.math_ascent_px == 0.0
+            && self.cur.math_depth_px == 0.0
+            && match self.rule {
+                wm::LineSpacingRule::AtLeast { px } => px > 0.0,
+                wm::LineSpacingRule::Auto { .. } => true,
+                wm::LineSpacingRule::Exact { .. } => false,
+            }
+    }
+
+    fn filtered_content_box(&self, word_grid: bool) -> Option<wm::LineBox> {
         if self.p.context.in_table_cell
             || (self.lines.is_empty() && self.p.context.has_list_marker)
-            || !matches!(self.rule, wm::LineSpacingRule::Auto { .. })
+            || (!word_grid && !matches!(self.rule, wm::LineSpacingRule::Auto { .. }))
             || self.cur.max_visible_size_pt == 0.0
             || self.cur.max_plain_space_start_size_pt <= self.cur.max_visible_size_pt
         {
@@ -1053,9 +1059,10 @@ impl Filler<'_> {
             )));
         }
         let size_px = pt_to_px(self.cur.max_font_size_pt);
+        let word_grid = self.word_grid_rules_apply();
         let mut content = match self.cur.max_font {
             Some(_) => self
-                .filtered_content_box()
+                .filtered_content_box(word_grid)
                 .unwrap_or_else(|| self.cur.font_extents.line_box()),
             None => self.markless_box(size_px),
         };
@@ -1070,6 +1077,7 @@ impl Filler<'_> {
             self.rule,
             self.p.context,
             Some(&self.cur),
+            word_grid,
             &self.compat,
         );
         let mut text_line_height = ruled.height();
