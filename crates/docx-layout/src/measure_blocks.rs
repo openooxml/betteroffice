@@ -3748,7 +3748,9 @@ fn table_floating_zone(
     column_width: Option<f64>,
 ) -> Option<FloatingZone> {
     let floating = table.floating.as_ref()?;
-    let x = if let Some(value) = floating.tblp_x {
+    let right_aligned =
+        crate::cell_layout::right_aligned_float_offset(table, content_width, measure.total_width);
+    let x = if let Some(value) = right_aligned.or(floating.tblp_x) {
         value
     } else {
         match floating.tblp_x_spec.as_deref() {
@@ -3770,6 +3772,7 @@ fn table_floating_zone(
         content_width,
         x,
         column_width,
+        right_aligned.is_some(),
     ))
 }
 
@@ -3779,10 +3782,11 @@ fn table_floating_zone_at_x(
     content_width: f64,
     x: f64,
     column_width: Option<f64>,
+    right_aligned: bool,
 ) -> FloatingZone {
     let margin_right_of_table = x + measure.total_width + floating.right_from_text.unwrap_or(12.0);
     let margin_left_of_table = content_width - x + floating.left_from_text.unwrap_or(12.0);
-    let main_text_on_right = x < content_width / 2.0;
+    let main_text_on_right = !right_aligned && x < content_width / 2.0;
     let text_on_right = column_width
         .filter(|width| width.is_finite() && *width > 0.0 && *width == content_width)
         .filter(|_| {
@@ -4106,7 +4110,8 @@ fn measure_cell_blocks_with_table_floats(
                 measure.total_width,
                 content_width,
             );
-            let mut zone = table_floating_zone_at_x(floating, measure, content_width, x, None);
+            let mut zone =
+                table_floating_zone_at_x(floating, measure, content_width, x, None, false);
             zone.top_y += y;
             zone.bottom_y += y;
             zones.push(zone);
@@ -5891,6 +5896,28 @@ mod tests {
 
         drop(b);
         assert_eq!(extent_cache_stats(), (0, 0));
+    }
+
+    #[test]
+    fn right_aligned_tables_wrap_on_the_left_despite_a_stored_offset() {
+        let measure = TableExtent {
+            rows: Vec::new(),
+            column_widths: vec![320.0],
+            total_width: 320.0,
+            total_height: 96.0,
+        };
+        for (mode, margin) in [(12, 325.0), (15, 330.0)] {
+            for x in [256.0, 296.0] {
+                let table = serde_json::from_value(json!({
+                    "id":"float","rows":[],"justification":"right","compatibilityMode":mode,
+                    "cellMarginRight":5.0,
+                    "floating":{"vertAnchor":"text","tblpX":x,"leftFromText":10.0}
+                }))
+                .unwrap();
+                let zone = table_floating_zone(&table, &measure, 632.0, None).unwrap();
+                assert_eq!((zone.left_margin, zone.right_margin), (0.0, margin));
+            }
+        }
     }
 
     #[test]

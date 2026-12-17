@@ -63,6 +63,25 @@ pub(crate) fn table_compat_leading_shift(
     }
 }
 
+pub(crate) fn right_aligned_float_offset(
+    table: &crate::types::TableBlock,
+    available: f64,
+    width: f64,
+) -> Option<f64> {
+    let pos = table.floating.as_ref()?;
+    if table.justification.as_deref() != Some("right")
+        || pos.tblp_x_spec.is_some()
+        || !pos.tblp_x.is_some_and(f64::is_finite)
+        || !matches!(pos.horz_anchor.as_deref(), None | Some("margin" | "text"))
+        || table.bidi == Some(true)
+    {
+        return None;
+    }
+    let padding =
+        table_compat_leading_shift(None, table.compatibility_mode, table.cell_margin_right);
+    Some(available - width + padding)
+}
+
 pub(crate) fn nested_table_horizontal_offset(
     position: Option<&FloatingTablePosition>,
     justification: Option<&str>,
