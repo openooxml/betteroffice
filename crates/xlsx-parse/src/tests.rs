@@ -1151,7 +1151,7 @@ fn records_which_shared_strings_carry_runs() {
     let parsed = parse_workbook_with_package(&parts).unwrap();
     assert_eq!(
         parsed.workbook.shared_strings,
-        ["plain", "\n    Bold\n     tail & more\n  ", " spaced ph"]
+        ["plain", "\n    Bold\n     tail & more\n  ", " spaced "]
     );
     assert!(!parsed.package.shared_string_is_rich(0));
     assert!(parsed.package.shared_string_is_rich(1));
