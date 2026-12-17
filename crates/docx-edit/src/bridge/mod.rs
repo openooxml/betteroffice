@@ -33,7 +33,7 @@
 //! page content height, and the mapping from yrs ids to the numeric ids the
 //! layout contract uses — arrive in [`RenderEnv`].
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -63,6 +63,8 @@ pub(crate) mod group_pictures;
 mod group_transforms;
 #[cfg(test)]
 mod hidden_rows_tests;
+#[cfg(test)]
+mod hide_mark_tests;
 pub(crate) mod local;
 pub(crate) mod preview;
 pub mod reservations;
@@ -571,7 +573,7 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
         txn.get_map(COMMENTS)
             .is_some_and(|comments| comments.len(&txn) != 0),
     );
-    let mut active_stories = BTreeSet::new();
+    let mut stories = StoryWalk::default();
     let mut map = preview::LoweringOutput::default();
     let session = txn.get_map(crate::identity::SESSION);
     let has_sequence_metadata = session
@@ -621,7 +623,7 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
         story_id,
         env,
         0,
-        &mut active_stories,
+        &mut stories,
         &mut list_state,
         CellEdges {
             inside_cell,
@@ -632,6 +634,7 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
         revealable,
         local,
         recording.as_mut(),
+        None,
     )?;
     *preview_units = recording.map(|recording| recording.finish(has_sequence_metadata));
     // Word numbers SEQ fields in the main text only.
@@ -656,13 +659,40 @@ struct CellEdges<'a> {
     contextual_styles: Option<&'a crate::seed::SourceMetadata>,
 }
 
+#[derive(Default)]
+struct StoryWalk {
+    active: BTreeSet<String>,
+    raw_inline_stories: Option<HashSet<Arc<str>>>,
+}
+
+impl StoryWalk {
+    fn has_raw_inlines<T: ReadTxn>(&mut self, txn: &T, story: &str) -> bool {
+        let stories = self.raw_inline_stories.get_or_insert_with(|| {
+            #[cfg(test)]
+            hide_mark_tests::RAW_INLINE_SCANS.with(|count| count.set(count.get() + 1));
+            let mut stories = HashSet::new();
+            if let Some(marks) = txn.get_map(crate::RAW_INLINES) {
+                for (_, value) in marks.iter(txn) {
+                    if let Out::Any(Any::Map(mark)) = value
+                        && let Some(Any::String(story)) = mark.get("story")
+                    {
+                        stories.insert(story.clone());
+                    }
+                }
+            }
+            stories
+        });
+        stories.contains(story)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn lower_story<T: ReadTxn>(
     txn: &T,
     story_id: &str,
     env: &RenderEnv,
     pm_base: u64,
-    active_stories: &mut BTreeSet<String>,
+    stories: &mut StoryWalk,
     list_state: &mut ListState,
     cell_edges: CellEdges<'_>,
     map: &mut preview::LoweringOutput,
@@ -675,7 +705,7 @@ fn lower_story<T: ReadTxn>(
         story_id,
         env,
         pm_base,
-        active_stories,
+        stories,
         list_state,
         cell_edges,
         map,
@@ -683,7 +713,14 @@ fn lower_story<T: ReadTxn>(
         revealable,
         local,
         None,
+        None,
     )
+}
+
+struct CellProperties<'a> {
+    table: &'a HashMap<String, Any>,
+    row: &'a HashMap<String, Any>,
+    cell: &'a HashMap<String, Any>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -692,7 +729,7 @@ fn lower_story_with_preview<T: ReadTxn>(
     story_id: &str,
     env: &RenderEnv,
     pm_base: u64,
-    active_stories: &mut BTreeSet<String>,
+    stories: &mut StoryWalk,
     list_state: &mut ListState,
     cell_edges: CellEdges<'_>,
     map: &mut preview::LoweringOutput,
@@ -700,8 +737,9 @@ fn lower_story_with_preview<T: ReadTxn>(
     revealable: &mut Option<Vec<LayoutBlock>>,
     local: &mut local::LocalLowering,
     mut recording: Option<&mut preview::UnitRecorder>,
+    cell_properties: Option<CellProperties<'_>>,
 ) -> Result<(Vec<LayoutBlock>, u64), BridgeError> {
-    if !active_stories.insert(story_id.to_owned()) {
+    if !stories.active.insert(story_id.to_owned()) {
         return Err(BridgeError::RecursiveStory(story_id.to_owned()));
     }
     let story_slot = map.story_count();
@@ -726,11 +764,11 @@ fn lower_story_with_preview<T: ReadTxn>(
             .as_ref()
             .map_or(owned_chunks.as_slice(), |chunks| chunks.diffs.as_slice());
         let initial = preview::WalkPosition::new(story_slot, pm_base, map);
-        let (blocks, after, _) = walk_story_chunks(
+        let (mut blocks, after, _) = walk_story_chunks(
             txn,
             story_id,
             env,
-            active_stories,
+            stories,
             list_state,
             cell_edges,
             map,
@@ -744,6 +782,18 @@ fn lower_story_with_preview<T: ReadTxn>(
             BTreeSet::new(),
             recording.as_deref_mut(),
         )?;
+        if let Some(properties) = cell_properties {
+            suppress_hidden_cell_mark(
+                txn,
+                story_id,
+                stories,
+                properties,
+                chunks,
+                &comments,
+                local,
+                &mut blocks,
+            );
+        }
         if let Some(recording) = recording {
             recording.save_chunks(chunks, comments);
         }
@@ -752,7 +802,7 @@ fn lower_story_with_preview<T: ReadTxn>(
     if story_id == "body" {
         local.chunks = None;
     }
-    active_stories.remove(story_id);
+    stories.active.remove(story_id);
     result
 }
 
@@ -839,7 +889,7 @@ fn walk_story_chunks<T: ReadTxn>(
     txn: &T,
     story_id: &str,
     env: &RenderEnv,
-    active_stories: &mut BTreeSet<String>,
+    stories: &mut StoryWalk,
     list_state: &mut ListState,
     cell_edges: CellEdges<'_>,
     map: &mut preview::LoweringOutput,
@@ -900,8 +950,8 @@ fn walk_story_chunks<T: ReadTxn>(
                     && pending_hidden_field_blocks.is_empty()
                     && pending_code_join.is_none()
                     && field_join.is_none()
-                    && active_stories.len() == 1
-                    && active_stories.contains(story_id),
+                    && stories.active.len() == 1
+                    && stories.active.contains(story_id),
             }
         };
     }
@@ -925,8 +975,8 @@ fn walk_story_chunks<T: ReadTxn>(
             && pending_code_join.is_none()
             && field_join.is_none()
             && story_id == "body"
-            && active_stories.len() == 1
-            && active_stories.contains("body");
+            && stories.active.len() == 1
+            && stories.active.contains("body");
         if !local.legacy && !local.blocked && at_block_boundary && paragraph_start == story_index {
             plain.start(local_safe && paragraph_runs.is_empty() && paragraph_drawings.is_empty());
         }
@@ -1300,7 +1350,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         pm_cursor,
                         cell_edges.inside_cell,
                         env,
-                        active_stories,
+                        stories,
                         unnumbered.as_mut().unwrap_or(&mut *list_state),
                         map,
                         opaque_sequences,
@@ -1309,7 +1359,7 @@ fn walk_story_chunks<T: ReadTxn>(
                     )?;
                     let rows_shown = !lowered.rows.is_empty();
                     if story_id == "body"
-                        && active_stories.len() == 1
+                        && stories.active.len() == 1
                         && let BlockId::Str(id) = &lowered.id
                     {
                         local.table_embeds.insert(id.clone(), table.clone());
@@ -1467,7 +1517,7 @@ fn walk_story_chunks<T: ReadTxn>(
                     &child_story,
                     env,
                     pm_cursor + 1,
-                    active_stories,
+                    stories,
                     unnumbered.as_mut().unwrap_or(&mut *list_state),
                     CellEdges {
                         before: cell_edges.before && story_index == 0,
@@ -2425,6 +2475,126 @@ fn note_ref_label(id: f64) -> String {
 const UNAVAILABLE_TABLE_NODE_SIZE: u64 = 2;
 
 #[allow(clippy::too_many_arguments)]
+fn suppress_hidden_cell_mark<T: ReadTxn>(
+    txn: &T,
+    story: &str,
+    stories: &mut StoryWalk,
+    CellProperties { table, row, cell }: CellProperties<'_>,
+    chunks: &[yrs::types::text::Diff<YChange>],
+    comments: &CommentIntervals,
+    local: &local::LocalLowering,
+    blocks: &mut [LayoutBlock],
+) {
+    use crate::format::RPR_CHANGE;
+    use crate::structured::source::InlineSource;
+
+    let ([chunk], [LayoutBlock::Paragraph(paragraph)]) = (chunks, blocks) else {
+        return;
+    };
+    let Out::YMap(mark) = &chunk.insert else {
+        return;
+    };
+    let Some(attrs) = paragraph.attrs.as_mut() else {
+        return;
+    };
+    let hide_mark = cell
+        .get("_originalFormatting")
+        .and_then(any_map)
+        .and_then(|format| map_bool(format, "hideMark"));
+    let present = |value: Option<&Any>| value.is_some_and(|value| !is_nullish(value));
+    if hide_mark != Some(true)
+        || !matches!(
+            cell.get("textDirection").and_then(any_str),
+            None | Some("lrTb")
+        )
+        || table.get("tblPrChange").is_some_and(|change| match change {
+            Any::Array(changes) => !changes.is_empty(),
+            _ => !is_nullish(change),
+        })
+        || ["trIns", "trDel", "trPrChange"]
+            .iter()
+            .any(|key| present(row.get(*key)))
+        || ["cellMarker", "tcPrChange"]
+            .iter()
+            .any(|key| present(cell.get(*key)))
+        || !is_pilcrow(mark, txn)
+        || !paragraph.runs.is_empty()
+        || !comments.boundaries.is_empty()
+        || attrs.num_pr.is_some()
+        || attrs.list_marker.is_some()
+        || attrs.borders.is_some()
+        || attrs.shading.is_some()
+    {
+        return;
+    }
+    let excluded = [
+        "bookmarks",
+        "numPr",
+        "borders",
+        "shading",
+        "pPrChange",
+        "pPrIns",
+        "pPrDel",
+        RPR_CHANGE,
+    ];
+    let revisions = [INS, DEL, RPR_CHANGE];
+    if excluded
+        .iter()
+        .any(|key| present(shared_any(mark, txn, key).as_ref()))
+        || revisions
+            .iter()
+            .any(|key| attribute(chunk.attributes.as_deref(), key).is_some())
+        || shared_any(mark, txn, "defaultTextFormatting")
+            .as_ref()
+            .and_then(any_map)
+            .is_some_and(|format| revisions.iter().any(|key| present(format.get(*key))))
+    {
+        return;
+    }
+    if let Some(Any::Array(runs)) = shared_any(mark, txn, "_originalRunBoundaries")
+        && runs.iter().any(|run| {
+            any_map(run)
+                .and_then(|run| run.get("text"))
+                .and_then(any_str)
+                == Some("")
+        })
+    {
+        return;
+    }
+    if stories.has_raw_inlines(txn, story) {
+        return;
+    }
+    if let Some(source) = local.source.upgrade() {
+        let provenance = &source.read().provenance;
+        if provenance.raw_blocks.contains_key(story)
+            || provenance.by_story.get(story).is_some_and(|(inline, _)| {
+                inline.iter().any(|&index| {
+                    let record = &provenance.inline[index];
+                    matches!(record.content, InlineSource::Omitted { .. })
+                        && record
+                            .pin
+                            .position
+                            .as_ref()
+                            .and_then(|at| sticky_offset(at, txn))
+                            .is_some()
+                })
+            })
+        {
+            return;
+        }
+    }
+    attrs.suppress_empty_paragraph_height = Some(true);
+    let spacing = attrs.spacing.get_or_insert_default();
+    spacing.before = Some(0.0);
+    spacing.after = Some(0.0);
+    spacing.before_lines = Some(0.0);
+    spacing.after_lines = Some(0.0);
+    spacing.line = Some(0.0);
+    spacing.line_rule = Some("exact".to_owned());
+    spacing.line_unit = Some("px".to_owned());
+}
+
+#[allow(clippy::too_many_arguments)]
 fn lower_table<T: ReadTxn>(
     payload: &crate::unavailable_tables::TablePayload,
     txn: &T,
@@ -2433,7 +2603,7 @@ fn lower_table<T: ReadTxn>(
     pm_start: u64,
     inside_cell: bool,
     env: &RenderEnv,
-    active_stories: &mut BTreeSet<String>,
+    stories: &mut StoryWalk,
     list_state: &mut ListState,
     map: &mut preview::LoweringOutput,
     opaque_sequences: &mut BTreeSet<String>,
@@ -2629,18 +2799,24 @@ fn lower_table<T: ReadTxn>(
                     local.cell_text.replace(text)
                 });
             let lowered = if crate::story_text(txn, &cell_story).is_some() {
-                lower_story(
+                lower_story_with_preview(
                     txn,
                     &cell_story,
                     env,
                     cell_pm_start + 1,
-                    active_stories,
+                    stories,
                     list_state,
                     cell_edges,
                     map,
                     opaque_sequences,
                     revealable,
                     local,
+                    None,
+                    (!inside_cell).then_some(CellProperties {
+                        table: tbl_pr,
+                        row: tr_pr,
+                        cell: tc_pr,
+                    }),
                 )
             } else {
                 local.block(true);
@@ -2651,7 +2827,7 @@ fn lower_table<T: ReadTxn>(
                     &cell_story,
                     env,
                     cell_pm_start + 1,
-                    active_stories,
+                    stories,
                     list_state,
                     cell_edges,
                     map,
