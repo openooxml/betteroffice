@@ -1005,7 +1005,7 @@ describe('release wiring', () => {
     if (status !== 0) expect(result.stdout).toContain('::error::');
   });
 
-  test('release requires a successful plan and accepts a failed or cancelled build only after a successful retry', () => {
+  test('release requires a successful plan and accepts an unsuccessful build only after a successful retry', () => {
     const job = release.jobs.release;
     expect(job.needs).toEqual([
       'plan', 'test', 'native-build', 'native-build-retry', 'python-build', 'python-build-retry'
@@ -1016,15 +1016,90 @@ describe('release wiring', () => {
       "needs.plan.result == 'success' &&",
       "(needs.test.result == 'success' || needs.test.result == 'skipped') &&",
       "(needs.native-build.result == 'success' ||",
-      "((needs.native-build.result == 'failure' || needs.native-build.result == 'cancelled') && needs.native-build-retry.result == 'success') ||",
+      "needs.native-build-retry.result == 'success' ||",
       "needs.native-build.result == 'skipped') &&",
       "(needs.python-build.result == 'success' ||",
-      "((needs.python-build.result == 'failure' || needs.python-build.result == 'cancelled') && needs.python-build-retry.result == 'success') ||",
+      "needs.python-build-retry.result == 'success' ||",
       "needs.python-build.result == 'skipped') }}"
     ].join(' '));
     for (const id of ['python-bindings', 'python-pypi', 'native-npm', 'held-npm', 'wopi-image']) {
       expect([release.jobs[id].needs].flat()).toContain('release');
     }
+  });
+
+  describe('build results and publishing', () => {
+    const results = ['success', 'failure', 'cancelled', 'abandoned', 'skipped', 'some-future-result'];
+    const families = [
+      { name: 'native', build: 'native-build', retry: 'native-build-retry', publisher: 'native-npm' },
+      { name: 'python', build: 'python-build', retry: 'python-build-retry', publisher: 'python-bindings' }
+    ];
+    const pairs = families.flatMap((family) =>
+      results.flatMap((build) => results.map((retry) => ({ ...family, buildResult: build, retryResult: retry })))
+    );
+
+    // Evaluates the subset of the expression syntax that these conditions use, and throws on anything else.
+    function runs(id: string, values: Record<string, unknown>, cancelled = false) {
+      const tokens = /\s+|'[^']*'|&&|\|\||==|!=|!|\(|\)|cancelled\(\)|true\b|[a-z_][\w-]*(?:\.[\w-]+)+/giy;
+      const source = release.jobs[id].if.replace(/^\$\{\{|\}\}$/g, '');
+      let script = '';
+      for (let end = 0; end < source.length; end = tokens.lastIndex) {
+        tokens.lastIndex = end;
+        const token = tokens.exec(source)?.[0];
+        if (token === undefined) throw new Error(`${id}: cannot read the condition at: ${source.slice(end)}`);
+        if (token === '==' || token === '!=') script += `${token}=`;
+        else if (token === 'cancelled()') script += String(cancelled);
+        else if (token.includes('.') && !token.startsWith("'")) {
+          if (!(token in values)) throw new Error(`${id}: no value for ${token}`);
+          script += JSON.stringify(values[token]);
+        } else script += token;
+      }
+      // GitHub compares strings without regard to case.
+      return Boolean(new Function(`return (${script.toLowerCase()});`)());
+    }
+
+    function state(overrides: Record<string, unknown> = {}) {
+      return {
+        'github.ref': 'refs/heads/main',
+        'github.event_name': 'push',
+        'inputs.rehearse': null,
+        'inputs.canary': null,
+        'needs.plan.result': 'success',
+        'needs.plan.outputs.native': '["docx"]',
+        'needs.plan.outputs.python': '["docx"]',
+        'needs.plan.outputs.skip_native': 'false',
+        'needs.plan.outputs.skip_python': 'false',
+        'needs.test.result': 'success',
+        'needs.release.result': 'success',
+        'needs.release.outputs.publishing': 'true',
+        'needs.native-build.result': 'success',
+        'needs.native-build-retry.result': 'skipped',
+        'needs.python-build.result': 'success',
+        'needs.python-build-retry.result': 'skipped',
+        ...overrides
+      };
+    }
+
+    test.each(families.flatMap((family) => results.map((result) => ({ ...family, result }))))(
+      'the $name retry after a build that ended as $result',
+      ({ build, retry, result }) => {
+        const values = state({ [`needs.${build}.result`]: result });
+        expect(runs(retry, values)).toBe(result !== 'success' && result !== 'skipped');
+        expect(runs(retry, values, true)).toBe(false);
+      }
+    );
+
+    test.each(pairs)(
+      'publishing after a $name build that ended as $buildResult and a retry that ended as $retryResult',
+      ({ name, build, retry, publisher, buildResult, retryResult }) => {
+        const values = state({ [`needs.${build}.result`]: buildResult, [`needs.${retry}.result`]: retryResult });
+        const built = buildResult === 'success' || retryResult === 'success';
+        expect(runs('release', values)).toBe(built || buildResult === 'skipped');
+        expect(runs(publisher, values)).toBe(built);
+        expect(runs(publisher, { ...values, [`needs.plan.outputs.${name}`]: '[]' })).toBe(built || buildResult === 'skipped');
+        expect(runs('release', values, true)).toBe(false);
+        expect(runs(publisher, values, true)).toBe(false);
+      }
+    );
   });
 
   test('rehearsals cannot reach a job that publishes or dispatches', () => {

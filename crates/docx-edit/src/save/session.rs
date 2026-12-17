@@ -9,7 +9,7 @@ use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::paragraph_identity::{
     ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
 };
-use docx_parse::paragraph_patch::UnitV1;
+use docx_parse::paragraph_patch::{InsertedTextV1, UnitV1};
 use docx_parse::s9::{S9DocumentBodyWire, S9PackageWire, S9SectionWire};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::s13::{element_span, update_core_properties};
@@ -571,6 +571,7 @@ impl EditingDoc {
                 &written,
                 &keys,
                 part.changed.iter().copied(),
+                true,
             )?;
         }
         validate_core_stamp(source, options)?;
@@ -601,14 +602,14 @@ impl EditingDoc {
         top_level: &BTreeSet<&str>,
         written: &WrittenParagraphs,
         body_part: &str,
-    ) -> Result<BTreeMap<u32, String>, SessionSaveError> {
+    ) -> Result<BTreeMap<u32, (String, bool)>, SessionSaveError> {
         let mut nested = BTreeMap::new();
         for key in written
             .changed
             .iter()
             .filter(|key| !top_level.contains(key.as_str()))
         {
-            let ordinal = *written
+            let (ordinal, inherited) = *written
                 .plain_text
                 .get(key)
                 .ok_or(Unsupported::NestedParagraph)?;
@@ -636,7 +637,7 @@ impl EditingDoc {
                 .into_iter()
                 .find(|paragraph| &paragraph.para_id == key)
                 .ok_or(Unsupported::NestedParagraph)?;
-            nested.insert(ordinal, paragraph.text);
+            nested.insert(ordinal, (paragraph.text, inherited));
         }
         Ok(nested)
     }
@@ -757,6 +758,7 @@ impl EditingDoc {
             &written,
             &keys,
             selected.into_iter().flatten(),
+            false,
         )?;
         validate_core_stamp(source_index, options)?;
         let ProjectionOutput {
@@ -1172,7 +1174,7 @@ struct WrittenParagraphs {
     seeded: BTreeMap<String, u32>,
     changed: BTreeSet<String>,
     property_children: BTreeMap<u32, u32>,
-    plain_text: BTreeMap<String, u32>,
+    plain_text: BTreeMap<String, (u32, bool)>,
     inserted: Vec<SpliceAnchor>,
     removed: BTreeSet<u32>,
 }
@@ -1247,6 +1249,7 @@ fn written_body_paragraphs(
                     UnitV1::Text { attrs, .. } => Some(attrs),
                     UnitV1::Atom { .. } => None,
                 });
+                let mut inherited = false;
                 if patch.run_edits.is_empty()
                     && patch.para_deltas.is_empty()
                     && !patch.text_edits.is_empty()
@@ -1257,13 +1260,22 @@ fn written_body_paragraphs(
                         .iter()
                         .flat_map(|edit| &edit.insert)
                         .all(|text| {
-                            attrs
-                                .map_or_else(|| text.attrs.is_empty(), |attrs| attrs == &text.attrs)
+                            attrs.map_or_else(
+                                || {
+                                    inherited |= !text.attrs.is_empty();
+                                    text.attrs.is_empty()
+                                        || typed_as_inherited(
+                                            text,
+                                            patch.seed.properties.get("defaultTextFormatting"),
+                                        )
+                                },
+                                |attrs| attrs == &text.attrs,
+                            )
                         })
                 {
                     written
                         .plain_text
-                        .insert(patch.session_key.clone(), patch.ordinal);
+                        .insert(patch.session_key.clone(), (patch.ordinal, inherited));
                 }
             }
         }
@@ -1282,6 +1294,24 @@ fn written_body_paragraphs(
         });
     }
     Ok(written)
+}
+
+/// Whether typed text carries exactly the formatting it inherits, ignoring a complex-script twin
+/// that only the style sets: neither the text nor its paragraph mark names it.
+fn typed_as_inherited(text: &InsertedTextV1, mark: Option<&serde_json::Value>) -> bool {
+    if let Some(mark) = mark.and_then(serde_json::Value::as_object)
+        && mark.keys().any(|key| !text.attrs.contains_key(key))
+    {
+        return false;
+    }
+    let inherited = |key: &String| {
+        matches!(key.as_str(), "boldCs" | "italicCs") && !text.attrs.contains_key(key)
+    };
+    text.inherit.keys().filter(|key| !inherited(key)).count() == text.attrs.len()
+        && text
+            .attrs
+            .iter()
+            .all(|(key, value)| text.inherit.get(key) == Some(value))
 }
 
 fn refuse_deferrals(
@@ -1393,22 +1423,84 @@ fn refuse_written_source_fields(
     written: &WrittenParagraphs,
     keys: &[String],
     changed: impl Iterator<Item = u32>,
+    rewrites_paragraph_properties: bool,
 ) -> Result<(), SessionSaveError> {
-    let mut changed = changed.peekable();
-    if changed.peek().is_none() && written.removed.is_empty() && written.inserted.is_empty() {
+    let changed: Vec<u32> = changed.collect();
+    if changed.is_empty() && written.removed.is_empty() && written.inserted.is_empty() {
         return Ok(());
     }
     let xml = read_source_part(&source.bytes(), part).map_err(SessionSaveError::Write)?;
-    if memchr::memmem::find(&xml, b"<w:fldChar").is_some() {
+    let spanning = memchr::memmem::find(&xml, b"<w:fldChar").is_some();
+    let marked = rewrites_paragraph_properties
+        && !changed.is_empty()
+        && memchr::memmem::find(&xml, b"rPrChange").is_some();
+    if spanning || marked {
         let mut budget = ParseBudget::new(&source.parse_limits);
         budget.record_source_ordinals();
         if let Some(body) = parse_source_part(&xml, part, &mut budget)
             .map_err(|error| SessionSaveError::Write(error.to_string()))?
         {
-            refuse_source_spanning_fields(written, &body, keys, changed)?;
+            if spanning {
+                refuse_source_spanning_fields(written, &body, keys, changed.iter().copied())?;
+            }
+            if marked {
+                refuse_source_mark_revisions(written, &body, keys, &changed)?;
+            }
         }
     }
     Ok(())
+}
+
+/// Refuses a changed paragraph whose mark holds a tracked formatting change, which the paragraph
+/// model does not keep.
+fn refuse_source_mark_revisions(
+    written: &WrittenParagraphs,
+    source: &XmlElement,
+    keys: &[String],
+    changed: &[u32],
+) -> Result<(), Unsupported> {
+    let Some(body) = source.child("w", "body") else {
+        return Ok(());
+    };
+    let mut pending = vec![body];
+    while let Some(node) = pending.pop() {
+        if let Some(ordinal) = node
+            .paragraph_ordinal
+            .filter(|ordinal| changed.contains(ordinal))
+            && node
+                .child("w", "pPr")
+                .and_then(|properties| properties.child("w", "rPr"))
+                .is_some_and(|mark| mark.child("w", "rPrChange").is_some())
+        {
+            return Err(Unsupported::Paragraph {
+                family: ProjectionFamily::Markers,
+                kind: "rPrChange".to_owned(),
+                paragraph: source_paragraph_index(written, body, keys, ordinal),
+            });
+        }
+        pending.extend(node.child_elements());
+    }
+    Ok(())
+}
+
+fn source_paragraph_index(
+    written: &WrittenParagraphs,
+    body: &XmlElement,
+    keys: &[String],
+    ordinal: u32,
+) -> usize {
+    written
+        .seeded
+        .iter()
+        .find(|&(_, at)| *at == ordinal)
+        .and_then(|(key, _)| keys.iter().position(|live| live == key))
+        .unwrap_or_else(|| {
+            story_block_elements(body)
+                .into_iter()
+                .filter_map(|(_, block)| block.paragraph_ordinal)
+                .take_while(|at| *at < ordinal)
+                .count()
+        })
 }
 
 fn refuse_source_spanning_fields(
@@ -1428,24 +1520,10 @@ fn refuse_source_spanning_fields(
         let (ordinal, after) = anchor.position();
         (ordinal, if after { Greater } else { Less })
     }));
-    let paragraph_index = |ordinal| {
-        written
-            .seeded
-            .iter()
-            .find(|&(_, at)| *at == ordinal)
-            .and_then(|(key, _)| keys.iter().position(|live| live == key))
-            .unwrap_or_else(|| {
-                story_block_elements(body)
-                    .into_iter()
-                    .filter_map(|(_, block)| block.paragraph_ordinal)
-                    .take_while(|at| *at < ordinal)
-                    .count()
-            })
-    };
     let field_error = |ordinal| Unsupported::Paragraph {
         family: ProjectionFamily::Fields,
         kind: "spanningField".to_owned(),
-        paragraph: paragraph_index(ordinal),
+        paragraph: source_paragraph_index(written, body, keys, ordinal),
     };
     let mut openings = Vec::new();
     let mut pending = vec![(body, None)];
@@ -1525,11 +1603,11 @@ fn synthetic_keys(identities: &ParagraphIdentities) -> BTreeSet<String> {
 
 fn retain_nested_text(
     blocks: &mut [BlockContent],
-    mut text: BTreeMap<u32, String>,
+    mut text: BTreeMap<u32, (String, bool)>,
 ) -> Result<(), Unsupported> {
     fn apply(
         blocks: &mut [BlockContent],
-        text: &mut BTreeMap<u32, String>,
+        text: &mut BTreeMap<u32, (String, bool)>,
     ) -> Result<(), Unsupported> {
         for block in blocks {
             if text.is_empty() {
@@ -1537,7 +1615,7 @@ fn retain_nested_text(
             }
             match block {
                 BlockContent::Paragraph(paragraph) => {
-                    let Some(text) = paragraph
+                    let Some((text, inherited)) = paragraph
                         .source_ordinal
                         .and_then(|ordinal| text.remove(&ordinal))
                     else {
@@ -1558,6 +1636,9 @@ fn retain_nested_text(
                                 .iter()
                                 .all(|content| matches!(content, RunContent::Text { .. })) =>
                         {
+                            if inherited && run.formatting.is_some() {
+                                return Err(Unsupported::NestedParagraph);
+                            }
                             run.clone()
                         }
                         _ => return Err(Unsupported::NestedParagraph),
