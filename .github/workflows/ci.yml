@@ -67,7 +67,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          ROUTE_GROUPS: packages python native_viewer package_tests:2:self rust:2:self render_parity:self
+          ROUTE_GROUPS: packages python native_viewer package_tests:2:self rust:4:self render_parity:self
           ROUTE_PEER_GROUPS: browser:4:self corpus:self
           BO_CI_GH_LIMIT: ${{ vars.BO_CI_GH_LIMIT }}
           BO_CI_GH_RESERVE: ${{ vars.BO_CI_GH_RESERVE }}
@@ -176,6 +176,7 @@ jobs:
           bun scripts/api-surface.ts --check pptx-native
           bun scripts/api-surface.ts --check docx
           bun scripts/api-surface.ts --check fonts
+          bun scripts/api-surface.ts --check agents
 
       # What `bun run test` builds; the tests themselves run in the package-tests shards.
       - name: Build the Wasm modules
@@ -244,6 +245,9 @@ jobs:
       - name: Import every package entry in plain Node
         run: node scripts/check-node-import.mjs
 
+      - name: Install the packed command-line package in an empty project
+        run: bun run --filter '@betteroffice/cli' pack:smoke
+
       - name: Load the core package entries by require and import
         run: node scripts/check-node-require.mjs packages/docx packages/xlsx packages/pptx
 
@@ -259,7 +263,7 @@ jobs:
     needs: route
     if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.package_tests || 'kyora-8x8' }}
-    timeout-minutes: 75
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -379,7 +383,7 @@ jobs:
     needs: route
     if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.rust || 'kyora-8x16' }}
-    timeout-minutes: 90
+    timeout-minutes: 60
     env:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
     steps:
@@ -475,7 +479,9 @@ jobs:
 
       - name: Test
         if: steps.ws.outputs.present == 'true'
-        run: cargo test
+        run: |
+          cargo test --lib --bins
+          cargo test --doc
 
       - name: Test DOCX at depth 128 in Rust
         if: steps.ws.outputs.present == 'true'
@@ -510,6 +516,63 @@ jobs:
           df -h .
           du -sh target
 
+  rust-integration:
+    name: Rust integration tests
+    needs: route
+    if: ${{ !cancelled() }}
+    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.rust || 'kyora-8x16' }}
+    timeout-minutes: 75
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Free disk space
+        if: runner.environment == 'github-hosted'
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+
+      - name: Detect Rust workspace
+        id: ws
+        run: echo "present=$([ -f Cargo.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/rust-toolchain
+        if: steps.ws.outputs.present == 'true'
+
+      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        id: mbx
+        if: steps.ws.outputs.present == 'true'
+        continue-on-error: true
+        with:
+          version: 1.31.0
+          github-cache-mode: objects
+          cache-links: false
+          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
+          cache-generation: rust-integration-v1
+
+      - name: Route Cargo through mbx
+        if: steps.ws.outputs.present == 'true' && steps.mbx.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mbx setup --yes
+          shims="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
+          test -x "$shims/cargo"
+          echo "$shims" >> "$GITHUB_PATH"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.ws.outputs.present == 'true'
+        with:
+          node-version: "24"
+
+      - name: Test
+        if: steps.ws.outputs.present == 'true'
+        run: node scripts/rust-integration-tests.mjs
+
+      - name: Disk usage
+        if: always() && steps.ws.outputs.present == 'true'
+        run: |
+          df -h .
+          du -sh target
+
   rust-features:
     name: Rust optional features
     needs: route
@@ -533,7 +596,6 @@ jobs:
         if: steps.ws.outputs.present == 'true'
         with:
           components: clippy
-          targets: wasm32-unknown-unknown
 
       - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
         id: mbx
@@ -582,7 +644,6 @@ jobs:
           cargo test -p betteroffice-docx-parse --features tiff,metafile
           cargo test -p betteroffice-docx --all-features
           cargo test -p betteroffice-pptx --all-features
-          cargo test -p betteroffice-xlsx-ops -p betteroffice-xlsx --features unstable-track-moves,unstable-track-visibility
           cargo test -p betteroffice-pptx-edit --features test-counters --test attach_scaling
           cargo test -p betteroffice-pptx-parse --features test-counters --test splice_scaling
           cargo test -p betteroffice-vsdx-edit --features wasm
@@ -598,6 +659,58 @@ jobs:
       - name: Test the DOCX PDF adapter
         if: steps.ws.outputs.present == 'true'
         run: "cargo test --locked -p betteroffice-docx-layout --features pdf,base-latin,test-support --lib pdf::"
+
+  rust-features-xlsx-wasm:
+    name: Rust optional features (XLSX, WebAssembly, PDFium)
+    needs: route
+    if: ${{ !cancelled() }}
+    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.rust || 'kyora-8x16' }}
+    timeout-minutes: 75
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Free disk space
+        if: runner.environment == 'github-hosted'
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+
+      - name: Detect Rust workspace
+        id: ws
+        run: echo "present=$([ -f Cargo.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/rust-toolchain
+        if: steps.ws.outputs.present == 'true'
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        id: mbx
+        if: steps.ws.outputs.present == 'true'
+        continue-on-error: true
+        with:
+          version: 1.31.0
+          github-cache-mode: objects
+          cache-links: false
+          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
+          cache-generation: rust-features-xlsx-wasm-v1
+
+      - name: Route Cargo through mbx
+        if: steps.ws.outputs.present == 'true' && steps.mbx.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mbx setup --yes
+          shims="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
+          test -x "$shims/cargo"
+          echo "$shims" >> "$GITHUB_PATH"
+
+      - name: Test XLSX optional features
+        if: steps.ws.outputs.present == 'true'
+        run: cargo test -p betteroffice-xlsx-ops -p betteroffice-xlsx --features unstable-track-moves,unstable-track-visibility
+
+      - name: Test XLSX stored formats with serde_json arbitrary_precision
+        if: steps.ws.outputs.present == 'true'
+        run: cargo test --locked -p betteroffice-xlsx-ops --features serde_json/arbitrary_precision --lib preserved_format
 
       - name: Read the locked wasm-bindgen version
         id: wasm-bindgen
@@ -645,7 +758,7 @@ jobs:
 
   rust-gate:
     name: Rust gate
-    needs: [rust, rust-features]
+    needs: [rust, rust-integration, rust-features, rust-features-xlsx-wasm]
     if: ${{ always() }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-4x8' }}
     timeout-minutes: 5
@@ -653,8 +766,10 @@ jobs:
       - name: Check Rust job results
         env:
           RUST_RESULT: ${{ needs.rust.result }}
+          RUST_INTEGRATION_RESULT: ${{ needs.rust-integration.result }}
           RUST_FEATURES_RESULT: ${{ needs.rust-features.result }}
-        run: '[[ "$RUST_RESULT" == "success" && "$RUST_FEATURES_RESULT" == "success" ]]'
+          RUST_FEATURES_XLSX_WASM_RESULT: ${{ needs.rust-features-xlsx-wasm.result }}
+        run: '[[ "$RUST_RESULT" == "success" && "$RUST_INTEGRATION_RESULT" == "success" && "$RUST_FEATURES_RESULT" == "success" && "$RUST_FEATURES_XLSX_WASM_RESULT" == "success" ]]'
 
   native-viewer:
     name: Native viewer lint
@@ -732,7 +847,7 @@ jobs:
     needs: route
     if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.python || 'kyora-4x8' }}
-    timeout-minutes: 45
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -794,7 +909,7 @@ jobs:
     needs: route
     if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
-    timeout-minutes: 60
+    timeout-minutes: 65
     outputs:
       artifact-name: ${{ steps.artifact.outputs.name }}
     steps:
@@ -883,7 +998,7 @@ jobs:
     needs: route
     if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
-    timeout-minutes: 45
+    timeout-minutes: 50
     outputs:
       artifact-name: ${{ steps.artifact.outputs.name }}
     steps:
@@ -952,7 +1067,9 @@ jobs:
         run: |
           cargo run --locked -p betteroffice-vsdx-raster --example parity_png -- \
             crates/vsdx-raster/tests/fixtures/parity target/vsdx-parity-png 2 \
-            packages/fonts/assets/ComicRelief-Regular.ttf
+            packages/fonts/assets/ComicRelief-Regular.ttf \
+            packages/fonts/assets/NotoSansHebrew-Regular.ttf \
+            packages/fonts/assets/NotoSansArabic-Regular.ttf
 
       - name: Check the crate save against the product save
         env:
@@ -997,11 +1114,21 @@ jobs:
           retention-days: 1
 
   native-packages:
-    name: Native package tests
+    name: Native package tests (${{ matrix.shard }})
     needs: [native-build, native-parity]
     if: ${{ !cancelled() && needs.native-build.result == 'success' && needs.native-parity.result == 'success' }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.limit }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: docx
+            limit: 45
+          - shard: xlsx
+            limit: 30
+          - shard: pptx
+            limit: 30
     env:
       DENO_VERSION: "2.9.0"
     steps:
@@ -1114,9 +1241,11 @@ jobs:
           done < "$RUNNER_TEMP/docx-declarations.txt"
 
       - name: Test the xlsx packages on the native engine
+        if: matrix.shard == 'xlsx'
         run: bun test --isolate --preload ./scripts/native-engine-preload.ts packages/xlsx/ packages/xlsx-i18n/ packages/xlsx-react scripts/parity/parity.test.ts scripts/native-engine.test.ts
 
       - name: Check engine surface
+        if: matrix.shard == 'pptx'
         run: |
           bun scripts/check-engine-surface.ts xlsx
           bun scripts/check-engine-surface.ts pptx
@@ -1130,21 +1259,30 @@ jobs:
           bun scripts/check-engine-surface.ts pptx-metafile
 
       - name: Test the pptx packages on the native engine
+        if: matrix.shard == 'pptx'
         run: |
           bun test --isolate --preload ./scripts/native-engine-preload.ts packages/pptx/ packages/pptx-i18n/ packages/pptx-react/
 
       - name: Test the docx packages on the native engine
+        if: matrix.shard == 'docx'
         run: bun test --isolate --preload ./scripts/native-engine-preload.ts packages/docx/ packages/docx-i18n/ packages/docx-react/
 
       - name: Test the agents package on the native engine
+        if: matrix.shard == 'pptx'
         run: bun test --isolate --preload ./scripts/native-engine-preload.ts packages/agents/
 
+      - name: Test the command-line package on the native engine
+        if: matrix.shard == 'pptx'
+        run: bun test --isolate --preload ./scripts/native-engine-preload.ts packages/cli/
+
       - name: Check native and wasm parity
+        if: matrix.shard == 'pptx'
         run: |
-          bun test bindings/xlsx-native/parity.test.ts bindings/pptx-native/parity.test.ts bindings/xlsx-native/engine.test.ts bindings/pptx-native/engine.test.ts bindings/docx-native/parity.test.ts bindings/docx-native/engine.test.ts bindings/docx-native/png.test.ts bindings/docx-native/pngEffectsSkipped.test.ts bindings/docx-native/displayListParity.test.ts bindings/pptx-native/png.test.ts bindings/engine-parity/docx.test.ts bindings/engine-parity/xlsx.test.ts bindings/engine-parity/pptx.test.ts bindings/engine-parity/harness.test.ts bindings/docx-native/formFieldDataSave.test.ts
+          bun test bindings/xlsx-native/parity.test.ts bindings/pptx-native/parity.test.ts bindings/xlsx-native/engine.test.ts bindings/pptx-native/engine.test.ts bindings/docx-native/parity.test.ts bindings/docx-native/engine.test.ts bindings/docx-native/png.test.ts bindings/docx-native/pdf.test.ts bindings/docx-native/pngEffectsSkipped.test.ts bindings/docx-native/displayListParity.test.ts bindings/pptx-native/png.test.ts bindings/engine-parity/docx.test.ts bindings/engine-parity/xlsx.test.ts bindings/engine-parity/pptx.test.ts bindings/engine-parity/harness.test.ts bindings/docx-native/formFieldDataSave.test.ts
           bun test bindings/raw-surface.test.ts
 
       - name: Check runtimes
+        if: matrix.shard == 'pptx'
         run: |
           export BETTEROFFICE_EXPORT_KEYS="$RUNNER_TEMP/native-export-keys.json"
           bun scripts/native-export-keys.ts > "$BETTEROFFICE_EXPORT_KEYS"

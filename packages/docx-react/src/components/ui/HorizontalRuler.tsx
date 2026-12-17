@@ -15,7 +15,8 @@ import type { CSSProperties } from 'react';
 import type { SectionProperties, TabStop, TabStopAlignment } from '@betteroffice/docx/types/document';
 import { twipsToPixels, pixelsToTwips, formatPx } from '@betteroffice/docx/utils';
 import { useTranslation } from '../../i18n';
-import { createT, en } from '@betteroffice/docx-i18n';
+import { createT } from '@betteroffice/docx-i18n/runtime';
+import { en } from '@betteroffice/docx-i18n/en';
 import type { TFunction, TranslationKey } from '@betteroffice/docx-i18n';
 
 // ============================================================================

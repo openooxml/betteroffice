@@ -192,7 +192,8 @@ jobs:
   native-build-retry:
     name: Retry native ${{ matrix.binding }}
     needs: [plan, native-build]
-    if: ${{ !cancelled() && (needs.native-build.result == 'failure' || needs.native-build.result == 'cancelled') }}
+    # A job that no hosted runner picked up reports `abandoned`, not `cancelled`.
+    if: ${{ !cancelled() && needs.native-build.result != 'success' && needs.native-build.result != 'skipped' }}
     strategy:
       fail-fast: false
       matrix:
@@ -222,7 +223,7 @@ jobs:
   python-build-retry:
     name: Retry Python ${{ matrix.binding }}
     needs: [plan, python-build]
-    if: ${{ !cancelled() && (needs.python-build.result == 'failure' || needs.python-build.result == 'cancelled') }}
+    if: ${{ !cancelled() && needs.python-build.result != 'success' && needs.python-build.result != 'skipped' }}
     strategy:
       fail-fast: false
       matrix:
@@ -242,10 +243,10 @@ jobs:
       needs.plan.result == 'success' &&
       (needs.test.result == 'success' || needs.test.result == 'skipped') &&
       (needs.native-build.result == 'success' ||
-      ((needs.native-build.result == 'failure' || needs.native-build.result == 'cancelled') && needs.native-build-retry.result == 'success') ||
+      needs.native-build-retry.result == 'success' ||
       needs.native-build.result == 'skipped') &&
       (needs.python-build.result == 'success' ||
-      ((needs.python-build.result == 'failure' || needs.python-build.result == 'cancelled') && needs.python-build-retry.result == 'success') ||
+      needs.python-build-retry.result == 'success' ||
       needs.python-build.result == 'skipped') }}
     name: Release
     runs-on: ubuntu-latest
@@ -428,7 +429,7 @@ jobs:
       ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publishing == 'true' &&
       needs.plan.outputs.skip_python != 'true' &&
       (needs.python-build.result == 'success' ||
-      ((needs.python-build.result == 'failure' || needs.python-build.result == 'cancelled') && needs.python-build-retry.result == 'success') ||
+      needs.python-build-retry.result == 'success' ||
       (needs.python-build.result == 'skipped' && needs.plan.outputs.python == '[]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -505,7 +506,7 @@ jobs:
       ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publishing == 'true' &&
       needs.plan.outputs.skip_native != 'true' &&
       (needs.native-build.result == 'success' ||
-      ((needs.native-build.result == 'failure' || needs.native-build.result == 'cancelled') && needs.native-build-retry.result == 'success') ||
+      needs.native-build-retry.result == 'success' ||
       (needs.native-build.result == 'skipped' && needs.plan.outputs.native == '[]')) }}
     runs-on: ubuntu-latest
     # Covers native-dist (75 minutes on the Intel Mac, then 15 for the smoke tests), publishing (15 minutes) and runner queueing.

@@ -25,7 +25,9 @@ import "@betteroffice/docx-react/styles.css";
 `documentBuffer` accepts an `ArrayBuffer`, `Uint8Array`, `Blob`, or `File`.
 `file` and `fileName` are aliases of `documentBuffer` and `documentName`; when
 both names are set, `documentBuffer` and `documentName` win.
-`DocxEditor` reads asynchronously by default; deprecated `legacySyncApi` keeps the synchronous API and is removed in 0.7.0. `collaboration` runs on the default editor too. See [Migrating to 0.5](./migrating-to-0-5).
+`DocxEditor` reads asynchronously by default and supports `collaboration`.
+The deprecated `legacySyncApi` prop enables the synchronous API. It stays available
+through 0.x and is planned for removal in 1.0.0. See [Migrating to 0.5](./migrating-to-0-5).
 Without `onSave`, File > Save downloads the edited bytes. Configure
 [fonts](./packages#fonts) before mounting the DOCX editor for consistent text
 measurement and pagination.
@@ -47,9 +49,104 @@ alongside `onChange` after a committed edit; `downloadOnSave` (default: true
 only without `onSave`), `initialZoom`, `loadingIndicator` and `style` match
 `DocxEditor`, and a `collaboration.clientId` is generated when omitted.
 Both default to the worker-owned async editor, whose `onReady` API answers reads
-and exports with promises; deprecated `legacySyncApi` keeps the synchronous API
-and is removed in 0.7.0. See [Migrating to 0.5](./migrating-to-0-5).
+and exports with promises. The deprecated `legacySyncApi` prop enables the synchronous API.
+It stays available through 0.x and is planned for removal in 1.0.0.
+See [Migrating to 0.5](./migrating-to-0-5).
 The XLSX async API offers `calculationStatus()` and `setCalculationContext(ctx)` to read live status and pin the clock and random seed for later edits. Pass `null` to return to the automatic clock and seed.
+
+After pending input commits, `readConditionalFormats({ sheetId })` returns a sheet's rules and the workbook
+version. An unknown sheet returns `ok: false` and an empty `rules` array. `readDefinedNames(request?)`
+returns a page of defined names. Omit `scope` for all names, pass `null` for workbook names, or pass a
+zero-based sheet index for local names.
+
+`readSheetLayout({ sheetId, columns?, rows? })` reads column widths and row heights after pending input
+commits, with the workbook version. `columns` and `rows` are inclusive A1 spans such as `"B:D"`, `"C"`,
+`"2:5"` or `"7"`; an omitted span returns an empty array. Each index gets `{ index, width, hidden }` or
+`{ index, height, hidden }`, zero-based and in order: `width` is the stored column width in characters
+and `height` the declared row height in points, before rows autofit their content, the units
+`setColumnWidth` and `setRowHeight` take. A track without its own size reports the sheet default, and a
+hidden track reports what unhiding it restores. An unknown sheet, an unparsable span or more than 100,000 entries in total
+returns `ok: false` with empty arrays.
+
+## Autosave
+
+Autosave is opt-in and stays in the host's hands: the library runs the timer and
+reports what it is doing, the app decides whether it runs, how patient it is, and
+where the preference lives. Without `autosave`, no timer starts and nothing is
+written, so the editor behaves exactly as it did before.
+
+```tsx
+import { DocxEditor, type AutosaveState } from "@betteroffice/docx-react";
+
+const [enabled] = useState(() => localStorage.getItem("autosave") !== "off");
+const [state, setState] = useState<AutosaveState>("idle");
+const allowed = enabled && connection.online && !writeLockedElsewhere;
+
+<DocxEditor
+  documentBuffer={bytes}
+  onSave={(saved) => upload(saved)}
+  autosave={allowed ? { idleMs: 2_000, maxMs: 60_000 } : false}
+  onSaveState={(next) => setState(next)}
+/>;
+```
+
+`autosave={true}` takes the defaults: `idleMs` 2000, `maxMs` 60000, `retryMs`
+2000, `maxRetries` 3. An object overrides any of them. `idleMs` is the quiet time
+after the last change; `maxMs` caps how long a change waits while edits keep
+coming, measured from the first unsaved change. Values that are not numbers, or
+are negative, fall back to the defaults; a cap below the idle window is raised to
+it. `XlsxEditor` and `PptxEditor` take the same two props, and all three packages
+export the `AutosaveState`, `AutosaveInfo` and `AutosavePolicy` types. Autosave
+runs on the default worker editors only and stays off during collaboration, so
+a collaborating host keeps one saver of its own outside the editor.
+
+`onSaveState(state, info)` reports `idle`, `dirty`, `saving`, `saved` and
+`error`, with `info` carrying `{ at, bytes?, version?, error?, failures? }`.
+Render it as host chrome, such as a status chip or a "retrying in a moment"
+hint. The library renders no control of its own and stores no preference: a
+library checkbox would disagree with the host's setting, and the toolbar is
+already the host's to replace.
+
+Each save runs the editor's own save entry point, so `onSave` receives the bytes
+and nothing downloads even when `downloadOnSave` is true: DOCX through its ref's
+`save()`, XLSX and PPTX through the async API's `save()`. Pending input is
+committed first, because that is what those entry points do. Autosave is not a
+user-initiated save, so `onSaveRequest` does not run; hold saves back with
+`autosave={false}` instead, for example while another client holds the write lock.
+
+One save runs at a time. A change that lands during a save is saved once more
+after it finishes, never in parallel. A failed save reports `error` and retries
+with a doubling delay up to `maxRetries`, then stops and leaves the error with
+the host rather than spinning; a new edit starts a job again. Unmounting the
+editor drops unsaved changes with no save: call the editor's `save()` first to
+keep them.
+
+`saved` means the bytes were handed to `onSave`. The upload that follows is the
+host's own: autosave does not wait for it and does not see an asynchronous
+rejection, so report upload failures from the host's own code. A manual `save()`
+does not clear autosave's `dirty` state, so a later autosave may write the same
+content again.
+
+`autosave={false}` pauses: changes mark the document dirty and nothing is saved,
+and setting it back to `true` or a policy saves the pending change. Without
+`onSave`, or while the editor is read-only, changes are held the same way and
+nothing is saved. On DOCX, edits made while the prop is absent are not picked
+up when it is turned on; only later edits are saved. For a last-chance write
+when the page goes away, call the editor's own save when `state` says `dirty`
+and the host allows saving, so a page that holds `autosave={false}` for a write
+lock does not write on the way out:
+
+```tsx
+const latest = useRef({ state, allowed });
+latest.current = { state, allowed };
+useEffect(() => {
+  const onHide = () => {
+    if (latest.current.state === "dirty" && latest.current.allowed) void editorRef.current?.save();
+  };
+  window.addEventListener("pagehide", onHide);
+  return () => window.removeEventListener("pagehide", onHide);
+}, []);
+```
 
 ## Compose the DOCX toolbar
 
@@ -392,9 +489,10 @@ the set's `version`.
 `geometry.readAnchorGeometries(targets)` answers every target in order and never
 rejects or answers `pending`. Only the default editor awaits reads: targets
 asked in one tick share one worker read, and `getAnchorGeometry` answers
-`pending` while a target's read is in flight. The `legacySyncApi` editor, removed in
-0.7.0, answers right away, and still `layout-unavailable` while its own reads
-are in flight. A read the worker fails answers `read-failed` on both methods and
+`pending` while a target's read is in flight. The `legacySyncApi` editor answers
+right away, returning `layout-unavailable` while its own reads are in flight.
+It stays available through 0.x and is planned for removal in 1.0.0.
+A read the worker fails answers `read-failed` on both methods and
 renders overlays again once; only `readAnchorGeometries` reads that target
 again, so retry it with backoff. Answers come from the layout current when the
 reads land, so results can carry a newer `layoutId` or `stale-version`, or
@@ -711,6 +809,11 @@ rails move groups into an accessible More menu; wrap other host content in
 ## Host XLSX editor plugins
 
 `readCells` sheet entries expose `headerFooter` with printable left, center and right sections using Excel dialog field tokens. Inactive even and first variants are null; `headerFooter` is null when absent or empty and omitted when source facts are unknown.
+
+| Sheet entry field | Value |
+| --- | --- |
+| `frozen` | Frozen row and column counts as `{ rows, columns }`, both zero when the sheet has no freeze pane. |
+| `autoFilter` | The filter's A1 range, or `null` when the filter is absent or cleared. |
 
 `XlsxEditor` installs host-owned tools through the same `plugins`,
 `pluginGrants` and `onPluginError` props as the DOCX editor. A plugin
@@ -1075,6 +1178,11 @@ block with `<!-- pptx-export:N -->`, mapped back to its source in `anchors`.
 A workbook reads cells with the version they were read at, then applies a batch
 against that version: every step commits as one recalculated change and one undo
 step, or the batch returns a typed refusal and nothing changes.
+
+Pass `include: ["input"]` to `readCells` on a workbook or editor to get each
+cell's editable `input`, just like `cell().input`. Formulas keep the leading
+`=`, text keeps any guard apostrophe, numbers are unformatted, and empty
+cells return `""`. Omitting `include` or passing `[]` leaves out `input`.
 
 ```ts
 const read = workbook.readCells({

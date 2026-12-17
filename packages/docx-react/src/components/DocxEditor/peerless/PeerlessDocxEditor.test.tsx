@@ -52,6 +52,7 @@ import { buildReportIssueUrl } from '../../reportIssue';
 import { ToolbarCommandButton } from '../../toolbar/ToolbarCommand';
 import * as toolbarView from '../DocxEditorToolbar';
 import { useEditorChrome } from '../../EditorToolbarContext';
+import { systemAutosaveTimers } from '../../../../../../shared/autosave/autosave';
 import { loadMenuList } from '../../../../../../shared/react-toolbar/menuListLoader';
 import * as focusTracker from '../../../../../../shared/plugin-host/focusTracker';
 
@@ -112,6 +113,7 @@ class FakeWorker {
   initial: DocxCommandInitReply | undefined;
   text = '';
   holdEdits = false;
+  holdSave = false;
   refuseNextEdit = false;
   refused = new Set<number>();
   fontRevision = 0;
@@ -185,6 +187,7 @@ class FakeWorker {
         ...(this.nextSaveReport ? { saveReport: this.nextSaveReport } : {}),
       };
       this.nextSaveReport = undefined;
+      if (this.holdSave) { this.pendingReplies.push(response); return; }
     } else if (message.type === 'documentRead') {
       response = { id: message.id, ok: true, read: { version: 'worker-version', value: message.read.kind === 'clipboardSlice' ? { text: 'Selected text', fragment: null }
         : message.read.kind === 'headings'
@@ -2130,7 +2133,7 @@ test.each(['hover', 'focus'])('the File menu Save control prepares saving on %s'
   expect(requests.filter(request => request.type === 'prepare-save')).toHaveLength(1);
 });
 
-test('the first accepted edit prepares saving once per worker session', async () => {
+function captureRealBinding() {
   surface.mockRestore();
   realSurface = true;
   const original = sessionHook.usePeerlessEditSession;
@@ -2140,6 +2143,46 @@ test('the first accepted edit prepares saving once per worker session', async ()
     return result;
   });
   restorers.push(() => hook.mockRestore());
+}
+
+test('keeps an undelivered document dirty and autosaves once when onSave returns', async () => {
+  captureRealBinding();
+  const timer = spyOn(systemAutosaveTimers, 'setTimeout').mockReturnValue(undefined);
+  restorers.push(() => timer.mockRestore());
+  const ref = createRef<DocxEditorRef>();
+  const states: string[] = [];
+  const onSave = mock((_bytes: ArrayBuffer) => {});
+  const editor = (online: boolean) => <DocxEditor {...peerlessProps} ref={ref} showToolbar={false}
+    autosave onSave={online ? onSave : undefined} onSaveState={state => states.push(state)} />;
+  const view = render(editor(true));
+  await waitFor(() => expect(ref.current!.commands.getState('save').enabled).toBe(true));
+  const worker = workers[0]!;
+  worker.holdSave = true;
+  await act(async () => {
+    const submitted = binding!.commands.submit({ kind: 'insertText', payload: { text: 'edited' } });
+    if (submitted.status !== 'submitted') throw new Error('edit not submitted');
+    expect((await submitted.ticket.ack).status).toBe('applied');
+  });
+  expect(timer).toHaveBeenCalledTimes(1);
+  await act(async () => { timer.mock.calls[0]![0](); });
+  await waitFor(() => expect(worker.pendingReplies).toHaveLength(1));
+  view.rerender(editor(false));
+  worker.holdSave = false;
+  await act(async () => worker.onmessage?.({ data: worker.pendingReplies.shift()! } as MessageEvent<DocxEngineWorkerResponse>));
+  expect(states).toEqual(['idle', 'dirty', 'saving', 'dirty']);
+  expect(onSave).not.toHaveBeenCalled();
+  expect(timer).toHaveBeenCalledTimes(1);
+
+  view.rerender(editor(true));
+  expect(timer).toHaveBeenCalledTimes(2);
+  await act(async () => { timer.mock.calls[1]![0](); });
+  await waitFor(() => expect(states.slice(-2)).toEqual(['saving', 'saved']));
+  expect(onSave).toHaveBeenCalledTimes(1);
+  expect(new TextDecoder().decode(onSave.mock.calls[0]![0])).toBe('edited');
+});
+
+test('the first accepted edit prepares saving once per worker session', async () => {
+  captureRealBinding();
   const ref = createRef<DocxEditorRef>();
   const onDocumentChange = mock(() => {});
   const view = render(<DocxEditor {...peerlessProps} ref={ref} onDocumentChange={onDocumentChange} showToolbar={false} />);
@@ -3005,22 +3048,43 @@ test('hybrid opt-in remounts the editor when toggled', async () => {
   expect(workers).toHaveLength(1);
 });
 
-test('context paste refuses a target changed while clipboard permission is pending', async () => {
+test('context paste follows a peer edit but refuses a document replacement while the clipboard read is pending', async () => {
   const onError = mock(() => {});
   const view = render(<DocxEditor {...peerlessProps} showToolbar={false} onError={onError} />);
   await waitFor(() => expect(binding).toBeDefined());
   const snapshot = binding!.viewStore.getSnapshot();
-  snapshot.workerSelection = { anchor: { story: 'body', paraId: 'a', offset: 0 }, focus: { story: 'body', paraId: 'a', offset: 3 } };
-  let finish!: (text: string) => void;
-  const read = spyOn(navigator.clipboard, 'readText').mockImplementation(() => new Promise<string>((resolve) => { finish = resolve; }));
-  restorers.push(() => read.mockRestore());
-  fireEvent.contextMenu(view.getByTestId('docx-worker-paged-editor'));
-  fireEvent.click(view.getByRole('menuitem', { name: /^Paste$/ }));
-  await waitFor(() => expect(read).toHaveBeenCalled());
+  const worker = workers[0]!;
+  const start = { story: 'body', paraId: 'a', offset: 0 };
+  snapshot.workerSelection = { anchor: start, focus: start };
+  const allowed = spyOn(clipboard, 'isPasteFragmentAllowed').mockReturnValue(true);
+  const read = spyOn(clipboardHtml, 'readClipboardFragment');
+  restorers.push(() => allowed.mockRestore(), () => read.mockRestore());
+  const startPaste = () => {
+    const pending = Promise.withResolvers<yrs.DocxClipboardFragment>();
+    read.mockReturnValueOnce(pending.promise);
+    fireEvent.contextMenu(view.getByTestId('docx-worker-paged-editor'));
+    fireEvent.click(view.getByRole('menuitem', { name: /^Paste$/ }));
+    return (text: string) => act(async () => pending.resolve({ paragraphs: [{ text }] }));
+  };
+  const finish = startPaste();
+  expect(read).toHaveBeenCalledTimes(1);
+  worker.text = 'peer ';
+  const afterPeer = { ...start, offset: worker.text.length };
   snapshot.version += 1;
-  await act(async () => finish('clipboard text'));
-  expect(requests.filter((request) => request.type === 'edit')).toHaveLength(0);
-  expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'Context menu target changed' }), { recoverable: true });
+  snapshot.selectionCause = 'remote';
+  snapshot.workerSelection = worker.selection = { anchor: afterPeer, focus: afterPeer };
+  await finish('clipboard text');
+  await waitFor(() => expect(worker.text).toBe('peer clipboard text'));
+  expect(onError).not.toHaveBeenCalled();
+
+  const finishAfterReopen = startPaste();
+  expect(read).toHaveBeenCalledTimes(2);
+  snapshot.identity.epoch += 1;
+  await finishAfterReopen('stale text');
+  expect(requests.filter(request => request.type === 'edit')).toHaveLength(1);
+  expect(worker.text).toBe('peer clipboard text');
+  expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'Document was replaced' }), { recoverable: true });
+  await waitFor(() => expect(view.getByText('The paste could not be completed. Nothing was changed.')).toBeTruthy());
   expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true');
 });
 

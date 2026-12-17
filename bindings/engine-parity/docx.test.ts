@@ -1209,6 +1209,12 @@ const rows: Row<Docx>[] = [
     call: ({ session: s }, commentId) => s.resolve_comment(commentId),
   }),
   defineRow({
+    method: 'EditSession.has_live_comment_anchor',
+    mutates: true,
+    setup: ({ session: s }: Docx) => addedComment(s),
+    call: ({ session: s }, commentId) => [s.has_live_comment_anchor(commentId), settled(() => s.has_live_comment_anchor('missing'))],
+  }),
+  defineRow({
     method: 'EditSession.resolve_raw_marks',
     setup: ({ fresh }: Docx) => {
       const f = fresh();
@@ -3722,6 +3728,7 @@ const oneEngineOnly: OneEngineOnly[] = [
   { name: 'EditSession.project_story_json', side: 'wasm', reason: 'PARKED', note: PROJECTION_DIAGNOSTIC },
   { name: 'EditSession.save_docx_native', side: 'wasm', reason: 'PARKED', note: NATIVE_SAVE_DIAGNOSTIC },
   { name: 'EditSession.renderPngTarget', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
+  { name: 'EditSession.exportPdf', side: 'native', reason: 'BY_DESIGN', note: 'the wasm build carries no PDF painter; PDF export paints through the native PdfPainter' },
   { name: 'EditSession.renderPngTargetReport', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: '__napiBindingTarget', side: 'native', reason: 'BUILD_METADATA', note: 'napi-rs build target marker' },
   { name: 'compare_docx_native', side: 'wasm', reason: 'PARKED', note: 'standalone WASM diagnostic bridge that returns the native compare result with its saved redline, for the native compare parity test' },

@@ -11,7 +11,9 @@ import type { PptxAsyncEditorProps } from './PptxEditor';
 import type { PptxBundledFont } from './bundledFonts';
 import { adaptFontProvider, type FontOptionsFaceLoader } from './fontOptionsProvider';
 import { useFontWarning } from './fontFaces';
-import { appFontError, createAppFontLoader, fontOptionsDeadline, UnsupportedAppFont, untilAborted } from './fontOptionsFaces';
+import {
+  appFontError, createAppFontLoader, fontOptionsDeadline, isWoff2, sfntAppFace, UnsupportedAppFont, untilAborted,
+} from './fontOptionsFaces';
 
 const PRELOAD_WAIT_MS = 30_000;
 const APP_FACE_WAIT_MS = 4_000;
@@ -50,11 +52,15 @@ function toSessionFontProps(environment: FontEnvironment, descriptors: PptxBundl
   const remote = fontDefinitions.filter((face) => face.src !== undefined);
   let fontError: Error | undefined;
   const fonts: LegacyFont[] = [];
+  const woff2 = new Set<LegacyFont>();
   for (const { family, bold, italic, data } of fontDefinitions) {
     if (data === undefined) continue;
-    const error = legacyBytes.has(data) ? undefined : appFontError(data);
+    const legacy = legacyBytes.has(data);
+    const error = legacy ? undefined : appFontError(data);
     if (error) { fontError ??= error; continue; }
-    fonts.push({ family, bold, italic, bytes: data instanceof Uint8Array ? data : new Uint8Array(data) });
+    const face = { family, bold, italic, bytes: data instanceof Uint8Array ? data : new Uint8Array(data) };
+    if (!legacy && isWoff2(face.bytes)) woff2.add(face);
+    fonts.push(face);
   }
   if (source.kind !== 'google') fonts.push(...descriptors.map((font) =>
     font.baseUrl === undefined && source.kind === 'bundled' && source.baseUrl !== undefined
@@ -66,10 +72,10 @@ function toSessionFontProps(environment: FontEnvironment, descriptors: PptxBundl
       const name = family.trim().toLowerCase();
       const face = remote.find((font) => font.family.toLowerCase() === name && font.bold === bold && font.italic === italic);
       if (face) {
-        try { return { family, bold, italic, bytes: await loadAppFont(face.src!, signal, APP_FACE_WAIT_MS) }; }
+        try { return { family, bold, italic, bytes: await loadAppFont(face.family, face.src!, signal, APP_FACE_WAIT_MS) }; }
         catch (error) {
           if (signal.aborted) return null;
-          warn(error instanceof UnsupportedAppFont ? error : undefined);
+          warn(error instanceof UnsupportedAppFont || error instanceof FontOptionsError ? error : undefined);
           retry?.();
         }
       }
@@ -77,19 +83,32 @@ function toSessionFontProps(environment: FontEnvironment, descriptors: PptxBundl
     return provider && 'kind' in request ? provider(request, warn, signal) : null;
   } : undefined;
   const props: SessionFontProps = {
-    fonts, loadHostFontFace,
+    fonts: woff2.size ? fonts.filter((face) => !woff2.has(face)) : fonts, loadHostFontFace,
     defaultFonts, loadFontFace, experimentalSlicedFonts: !fontPolicy && loading !== 'preload' && experimentalSlicedFonts,
     ...(fontPolicy ? { fontPolicy } : {}),
     ...(!host && fontDefinitions.length ? { appFontFaces: true } : {}),
   };
-  const preload = loading === 'preload' && (fontDefinitions.length > 0 || source.kind === 'bundled' && source.packs.length > 0)
+  const preloading = loading === 'preload' && (fontDefinitions.length > 0 || source.kind === 'bundled' && source.packs.length > 0);
+  const preload = preloading || woff2.size
     ? async (file: Uint8Array | ArrayBuffer, signal: AbortSignal) => {
       signal.throwIfAborted();
+      if (woff2.size) {
+        const decoded = await Promise.allSettled(fonts.map(async (face) => {
+          if (!woff2.has(face) || !('bytes' in face)) return face;
+          const bytes = await sfntAppFace(face.family, face.bytes);
+          return bytes instanceof ArrayBuffer ? { ...face, bytes: new Uint8Array(bytes) } : face;
+        }));
+        signal.throwIfAborted();
+        props.fonts = decoded.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
+        const failed = decoded.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+        if (failed) throw failed.reason;
+      }
+      if (!preloading) return;
       if (fontError) throw fontError;
       await Promise.all([
         source.kind === 'bundled' && source.packs.length > 0
           ? import('./bundledFontsLoad').then(({ warmBundledFonts }) => warmBundledFonts(file, source, signal)) : undefined,
-        ...remote.map(({ src }) => loadAppFont(src!, signal)),
+        ...remote.map(({ family, src }) => loadAppFont(family, src!, signal)),
       ]);
     } : undefined;
   return { props, preload, fontError };

@@ -13,6 +13,7 @@ use xlsx_model::{
 };
 
 use crate::formula::SharedFormulas;
+use crate::merges::normalize_merges;
 use crate::styles::parse_stylesheet;
 use crate::table_style::TableStyleInfo;
 use crate::xml::{
@@ -1316,28 +1317,6 @@ fn frozen_count(value: Option<String>, limit: u32) -> u32 {
         .filter(|value| value.is_finite() && *value >= 0.0 && value.fract() == 0.0)
         .map(|value| value.min(f64::from(limit)) as u32)
         .unwrap_or(0)
-}
-
-fn normalize_merges(merges: &mut Vec<CellRange>) {
-    let mut index = 0;
-    while index < merges.len() {
-        let range = merges[index];
-        if merges[..index]
-            .iter()
-            .any(|kept| ranges_intersect(*kept, range))
-        {
-            merges.remove(index);
-        } else {
-            index += 1;
-        }
-    }
-}
-
-fn ranges_intersect(left: CellRange, right: CellRange) -> bool {
-    left.start.row <= right.end.row
-        && left.end.row >= right.start.row
-        && left.start.col <= right.end.col
-        && left.end.col >= right.start.col
 }
 
 /// apply a `<col>` width and style across its `[min, max]` span (clamped to

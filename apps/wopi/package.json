@@ -1,7 +1,7 @@
 {
   "name": "@betteroffice/wopi",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.1.4",
   "type": "module",
   "scripts": {
     "test": "bun test src test web/src",
@@ -31,6 +31,6 @@
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "typescript": "^6.0.3",
-    "vite": "8.1.6"
+    "vite": "8.1.7"
   }
 }

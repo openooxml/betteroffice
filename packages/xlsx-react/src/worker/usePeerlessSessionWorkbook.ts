@@ -39,6 +39,7 @@ export class PeerlessWorkbookSession {
   failure: XlsxWorkerSessionFailedError | null = null;
   beforeRetire: (() => void) | null = null;
   readonly session: WorkbookSession;
+  readonly openedVersion: string | undefined;
   private painted = false;
   private cleanup: void | (() => void) = undefined;
   private readonly listeners = new Set<() => void>();
@@ -94,6 +95,7 @@ export class PeerlessWorkbookSession {
     const callMethod = methods(workerSession.call);
     const sessionMethod = methods(workerSession);
     const calls = new Proxy(workerSession.call, { get: (_, key) => callMethod(key) });
+    this.openedVersion = workerSession.confirmedBasis?.version;
     this.session = new Proxy(workerSession, {
       get: (target, key) => {
         if (key === 'call') return calls;
@@ -306,7 +308,7 @@ export class PeerlessWorkbookSession {
 }
 
 export type PeerlessSessionWorkbookProps = Omit<EditableSessionWorkbookProps, 'onReady'>
-  & Pick<XlsxAsyncEditorProps, 'fontSource' | 'fontLoading' | 'fonts'> & {
+  & Pick<XlsxAsyncEditorProps, 'fontSource' | 'fontLoading' | 'fonts' | 'autosave' | 'onSaveState'> & {
   collaboration?: XlsxEditorCollaborationOptions;
   onReady?: (api: XlsxAsyncEditorApi) => void | (() => void);
 };

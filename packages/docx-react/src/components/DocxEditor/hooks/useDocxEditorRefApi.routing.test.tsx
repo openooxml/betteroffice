@@ -6,6 +6,7 @@ import { rezipPartsToArrayBuffer, toBytes } from '@betteroffice/docx/docx/rezip/
 import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
 import { useRef } from 'react';
 import { createStyleResolver } from '@betteroffice/docx/styles';
+import type { Comment } from '@betteroffice/docx/types/content';
 import type { Document } from '@betteroffice/docx/types/document';
 import type { DisplayList, DisplayListQueries } from '@betteroffice/docx/layout/render';
 import type { Layout } from '@betteroffice/docx/layout/pagination';
@@ -17,6 +18,7 @@ import type {
   DocxParagraphIdentitySnapshot,
   DocxProposalRequest,
   DocxDocumentRead,
+  DocxDocumentReadValues,
   DocxTextRange,
   ResidentEngineWorkerClient,
   ResidentProposalReply,
@@ -35,6 +37,7 @@ import * as workerOpenReplica from '../internals/workerOpenReplica';
 import { deferWorkerOpenReplica, holdWorkerOpenDocument, releaseWorkerOpenDocument, workerOpenReplicaStarted } from '../internals/workerOpenReplica';
 import { beginWorkerProposalHandover, registerWorkerProposalAuthority } from '../internals/workerProposalAuthority';
 import { exportWorkerOpenPages, registerWorkerOpenExport, VIEWER_LAYOUT_WAIT_MS } from '../internals/workerOpenExport';
+import { registerWorkerOpenSave } from '../internals/workerOpenSave';
 import { workerExportVersions } from '../internals/workerExportVersions';
 import { usePagedEditorRefApi } from './usePagedEditorRefApi';
 import { useDocxCommandBinding, type DocxCommandInputs } from './useDocxCommands';
@@ -925,8 +928,34 @@ test('editor findText still flushes and reads the main session', async () => {
   expect(host.events).toEqual(['flush']);
 });
 
+test('readDocument flushes a held viewer and uses its save projection without requesting a replica', async () => {
+  const document: Document = { package: { document: { content: [] } } };
+  const values: Partial<DocxDocumentReadValues> = { document };
+  const reads: DocxDocumentRead[] = [];
+  const readWorkerDocument: ResidentEngineWorkerClient['documentRead'] = async <K extends DocxDocumentRead['kind']>(
+    request: DocxDocumentRead & { kind: K },
+  ) => {
+    expect(host.events).toEqual(['flush']);
+    reads.push(request);
+    const kind: K = request.kind;
+    const value = values[kind];
+    if (value === undefined) throw new Error(`Unexpected read: ${request.kind}`);
+    return { version: 'worker-v', value };
+  };
+  const host = apiFor(true, true, undefined, false, true, readWorkerDocument);
+  const documentProjection = mock((comments: Comment[]) => ({ host: document, comments }));
+  registerWorkerOpenSave(host.session, { available: () => true, save: async () => new ArrayBuffer(0), documentProjection });
+  const project = spyOn(host.editor, 'getDocument');
+  expect(await host.api.readDocument()).toEqual({ version: 'worker-v', document });
+  expect(documentProjection).toHaveBeenCalledWith([{ id: 1 } as never]);
+  expect(reads).toEqual([{ kind: 'document', host: document, comments: [{ id: 1 } as never] }]);
+  expect(project).not.toHaveBeenCalled();
+  expect(host.request).not.toHaveBeenCalled();
+  expect(host.replica?.started).toBe(false);
+});
+
 for (const [member, args, use] of [
-  ['getDocument', [], 'readParagraphs or exportStructuredWithPages'],
+  ['getDocument', [], 'readDocument'],
   ['getPageContent', [1], 'exportStructuredWithPages'],
   ['findInDocument', ['hello'], 'findParagraphs'],
 ] as const) {
