@@ -149,6 +149,7 @@ dependencies = [
  "betteroffice-pptx-parse",
  "betteroffice-pptx-raster",
  "betteroffice-pptx-render",
+ "betteroffice-vsdx-parse",
  "betteroffice-xlsx",
  "betteroffice-xlsx-ops",
  "libfuzzer-sys",
@@ -269,6 +270,17 @@ dependencies = [
  "thiserror",
  "unicode-properties",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "betteroffice-vsdx-parse"
+version = "0.7.1"
+dependencies = [
+ "betteroffice-drawingml",
+ "betteroffice-opc",
+ "quick-xml",
+ "serde",
+ "thiserror",
 ]
 
 [[package]]
