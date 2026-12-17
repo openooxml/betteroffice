@@ -2244,9 +2244,9 @@ pub fn namespace_prefix(name: &str) -> Option<&str> {
     name.split_once(':').map(|(prefix, _)| prefix)
 }
 
-/// Parse integer twips or an OOXML universal measure into whole twips.
+/// Parse twips or an OOXML universal measure into whole twips.
 pub(crate) fn parse_twips_measure(value: &str, signed: bool) -> Option<f64> {
-    let value = value.trim_matches([' ', '\t', '\r', '\n']);
+    let trimmed = value.trim_matches([' ', '\t', '\r', '\n']);
     let unit = [
         ("mm", 1440.0 / 25.4),
         ("cm", 1440.0 / 2.54),
@@ -2256,8 +2256,16 @@ pub(crate) fn parse_twips_measure(value: &str, signed: bool) -> Option<f64> {
         ("pi", 240.0),
     ]
     .into_iter()
-    .find_map(|(suffix, scale)| value.strip_suffix(suffix).map(|number| (number, scale)));
+    .find_map(|(suffix, scale)| trimmed.strip_suffix(suffix).map(|number| (number, scale)));
     let Some((number, scale)) = unit else {
+        let value = if let Some((integer, fraction)) = trimmed.split_once('.') {
+            if fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            integer
+        } else {
+            trimmed
+        };
         let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
         if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
@@ -2438,6 +2446,11 @@ mod tests {
             ("1440", 1440.0),
             ("+1440", 1440.0),
             (" \t1440\r\n", 1440.0),
+            ("0.5", 0.0),
+            (" 1.5", 1.0),
+            ("1.5 ", 1.0),
+            ("  1.5 ", 1.0),
+            ("+1.5", 1.0),
             (" 10mm ", 567.0),
             ("0.5pt", 10.0),
             ("0mm", 0.0),
@@ -2446,6 +2459,10 @@ mod tests {
         }
         assert_eq!(parse_twips_measure("-720", true), Some(-720.0));
         assert_eq!(parse_twips_measure("-720", false), None);
+        assert_eq!(parse_twips_measure("+720.5", true), Some(720.0));
+        assert_eq!(parse_twips_measure("+720.5", false), Some(720.0));
+        assert_eq!(parse_twips_measure("-0.5", false), None);
+        assert_eq!(parse_twips_measure("-0.5", true), Some(0.0));
         assert_eq!(parse_twips_measure("-1.25cm", true), Some(-709.0));
         for value in [
             "",
@@ -2459,7 +2476,6 @@ mod tests {
             "10PT",
             "10mmjunk",
             "10 mm",
-            "0.5",
             "NaN",
             "Infinity",
             "--1pt",
@@ -2471,6 +2487,25 @@ mod tests {
             parse_twips_measure(&format!("{}in", "9".repeat(310)), true),
             None
         );
+    }
+
+    #[test]
+    fn decimal_twips_keep_integer_magnitude_limits() {
+        for length in [400, 10_000] {
+            let value = format!("{}.5", "9".repeat(length));
+            assert_eq!(parse_twips_measure(&value, true), None);
+            assert_eq!(parse_twips_measure(&value, false), None);
+        }
+        let value = format!("850.{}", "9".repeat(10_000));
+        for signed in [false, true] {
+            assert_eq!(parse_twips_measure(&value, signed), Some(850.0));
+            assert_eq!(parse_twips_measure(&format!("{value}x"), signed), None);
+        }
+        let max = format!("{}.99", u64::MAX);
+        assert_eq!(parse_twips_measure(&max, false), Some(u64::MAX as f64));
+        let overflow = "18446744073709551616.5";
+        assert_eq!(parse_twips_measure(overflow, false), None);
+        assert_eq!(parse_twips_measure(overflow, true), Some(2_f64.powi(64)));
     }
 
     #[test]
