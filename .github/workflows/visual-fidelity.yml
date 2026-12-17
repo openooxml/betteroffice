@@ -72,6 +72,8 @@ env:
   QUALITY_PRIVATE: ${{ inputs.private_corpus && 'true' || 'false' }}
   # Incremental state is never reused across CI runs and only grows target/.
   CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   # Keep Cargo's own target/ in the checkout, where scripts and caches expect it.
   MBX_TARGET_VIEWS: "0"
 
