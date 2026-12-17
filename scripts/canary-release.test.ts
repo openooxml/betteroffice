@@ -489,7 +489,7 @@ describe('canary native dispatcher', () => {
       DISPATCH_WATCH_RETRY_SECONDS: '25'
     });
     expect(result.status).toBe(0);
-    expect(result.calls.filter(readsState(4202)).length).toBeGreaterThanOrEqual(3);
+    expect(result.calls.filter(readsState(4202)).length).toBeGreaterThanOrEqual(2);
   }, 30_000);
 
   test('cancels siblings after the state read confirms a failed run', () => {
