@@ -1159,6 +1159,7 @@ pub(crate) fn docx_space_shrink_limit(
                     || ('\u{1ab0}'..='\u{1aff}').contains(&ch)
                     || ('\u{1dc0}'..='\u{1dff}').contains(&ch)
                     || ('\u{2000}'..='\u{206f}').contains(&ch)
+                    || ('\u{20a0}'..='\u{20cf}').contains(&ch)
                     || ('\u{20d0}'..='\u{20ff}').contains(&ch)
                     || ('\u{fe20}'..='\u{fe2f}').contains(&ch)
             })
