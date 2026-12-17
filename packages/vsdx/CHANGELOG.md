@@ -1,5 +1,11 @@
 # @betteroffice/vsdx
 
+## 0.3.2
+
+### Patch Changes
+
+- ea42a71: Resolving masters and validating VSDX files no longer crashes on circular group references or very long group chains.
+
 ## 0.3.1
 
 ### Patch Changes
