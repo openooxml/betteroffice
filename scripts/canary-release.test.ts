@@ -233,6 +233,11 @@ describe('canary native dispatcher', () => {
         '    attempt=$(grep -Fxc "$*" "$GH_LOG")',
         '    case "$id:$WATCH_SCENARIO" in',
         '      4202:404-then-success) if [ "$attempt" -eq 1 ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi ;;',
+        '      4202:502-then-success)',
+        '        now=$(date +%s)',
+        '        if [ "$attempt" -eq 1 ]; then echo "$((now + 12))" > "$GH_LOG.$id"; fi',
+        '        read -r recovery < "$GH_LOG.$id"',
+        '        if [ "$now" -lt "$recovery" ]; then echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; fi ;;',
         '      4202:unreadable|4202:abort-retry) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;',
         '      4202:unknown-status) printf "unknown\\t\\n"; exit 0 ;;',
         '      4202:secondary-limit)',
@@ -325,7 +330,7 @@ describe('canary native dispatcher', () => {
       ], {
         cwd: fileURLToPath(new URL('..', import.meta.url)),
         encoding: 'utf8',
-        timeout: 8_000,
+        timeout: env.WATCH_SCENARIO === '502-then-success' ? 28_000 : 8_000,
         env: {
           ...process.env,
           PATH: `${directory}:${process.env.PATH}`,
@@ -476,6 +481,16 @@ describe('canary native dispatcher', () => {
     expect(result.stdout).toContain('@betteroffice/pptx-native succeeded');
     expect(result.cancels).toEqual([]);
   });
+
+  test('retries HTTP 502 within the unreadable window even when the poll interval is longer', () => {
+    const result = dispatch({
+      WATCH_SCENARIO: '502-then-success',
+      DISPATCH_WATCH_INTERVAL_SECONDS: '30',
+      DISPATCH_WATCH_RETRY_SECONDS: '25'
+    });
+    expect(result.status).toBe(0);
+    expect(result.calls.filter(readsState(4202)).length).toBeGreaterThanOrEqual(3);
+  }, 30_000);
 
   test('cancels siblings after the state read confirms a failed run', () => {
     const result = dispatch({ WATCH_RESULT: '1' });

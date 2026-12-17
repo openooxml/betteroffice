@@ -137,7 +137,7 @@ watch_run() {
     if (( SECONDS + watch_retry_seconds < read_deadline )); then
       read_deadline=$((SECONDS + watch_retry_seconds))
     fi
-    pause_for_watch "$read_deadline" "$watch_interval"
+    pause_for_watch "$read_deadline" "$((watch_interval < 10 ? watch_interval : 10))"
   done
   if (( SECONDS >= deadline )); then return 124; fi
   echo "::error::$label (run $run) could not be read for $watch_retry_seconds seconds; its outcome is unknown: $url"
