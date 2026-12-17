@@ -13724,7 +13724,7 @@ fn cell_content_frame<'m>(
         border_bottom + pad_bottom,
     );
     let content_offset = border_top + pad_top + v_offset;
-    let content_top = cy + content_offset;
+    let content_top = cy + border_top + pad_top + v_offset;
 
     Some((
         CellContentFrame {
