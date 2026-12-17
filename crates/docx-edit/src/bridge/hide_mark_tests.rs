@@ -9,6 +9,10 @@ const HIDE: &str = "<w:hideMark/>";
 const EMPTY: &str = "<w:p/>";
 const TEXT: &str = "<w:p><w:r><w:t>Text</w:t></w:r></w:p>";
 
+thread_local! {
+    pub(super) static RAW_INLINE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn cell(properties: &str, blocks: &str) -> String {
     format!("<w:tc><w:tcPr>{properties}</w:tcPr>{blocks}</w:tc>")
 }
@@ -148,6 +152,33 @@ fn a_live_comment_range_keeps_the_line() {
 }
 
 #[test]
+fn raw_inline_stories_are_scanned_lazily_once_per_lowering() {
+    RAW_INLINE_SCANS.set(0);
+    height("", &[cell("", EMPTY), cell(HIDE, TEXT)]);
+    assert_eq!(RAW_INLINE_SCANS.get(), 0);
+
+    let doc = seeded(&table("", &[cell(HIDE, EMPTY), cell(HIDE, EMPTY)]));
+    assert_eq!(measure(&doc).rows[0].height, 0.0);
+    assert_eq!(RAW_INLINE_SCANS.get(), 1);
+    doc.apply_raw_ops(
+        "body:t0:r0c1",
+        vec![crate::RawOp::SetRawMark {
+            id: "proof".into(),
+            at: 0,
+            assoc: yrs::Assoc::After,
+            ordinal: 0,
+            xml: r#"<w:proofErr w:type="spellStart"/>"#.into(),
+        }],
+        &crate::EditCtx::local("", ""),
+    )
+    .unwrap();
+    let measured = measure(&doc);
+    assert_eq!(RAW_INLINE_SCANS.get(), 2);
+    assert_eq!(measured.rows[0].cells[0].height, 0.0);
+    assert!(measured.rows[0].cells[1].height > 0.0);
+}
+
+#[test]
 fn numbering_keeps_the_line() {
     unchanged(
         "",
@@ -171,6 +202,17 @@ fn paragraph_shading_keeps_the_line() {
         "",
         "",
         r#"<w:p><w:pPr><w:shd w:fill="FFFF00"/></w:pPr></w:p>"#,
+    );
+}
+
+#[test]
+fn table_property_revisions_keep_the_line() {
+    let change = r#"<w:tblPrChange w:id="2" w:author="Ann"><w:tblPr><w:jc w:val="center"/></w:tblPr></w:tblPrChange>"#;
+    let xml = table("", &[cell(HIDE, EMPTY)]);
+    let xml = xml.replace("</w:tblPr>", &format!("{change}</w:tblPr>"));
+    assert_eq!(
+        measure(&seeded(&xml)).rows[0].height,
+        height("", &[cell("", EMPTY)])
     );
 }
 

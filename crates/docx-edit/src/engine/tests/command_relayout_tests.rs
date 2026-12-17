@@ -2383,31 +2383,84 @@ fn cell_keystroke(
     outcome
 }
 
-#[test]
-fn hidden_cell_mark_edits_match_fresh_layout() {
-    let fonts = docx_layout::MeasureFonts::default();
-    let _scope = fonts.enter();
-    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
-    let bytes = Package::new(&format!(
+fn hidden_cell_mark_package() -> Vec<u8> {
+    Package::new(&format!(
         r#"<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid>
         <w:tr><w:tc><w:tcPr><w:hideMark/></w:tcPr>{}</w:tc></w:tr>
         <w:tr><w:tc>{}</w:tc></w:tr></w:tbl>"#,
         para("00001A01", ""),
         para("00001A02", &run("Next")),
     ))
-    .bytes();
+    .bytes()
+}
+
+fn hidden_cell_row_height(engine: &EngineSession) -> f64 {
+    let pagination = engine.pagination.borrow();
+    let BlockExtent::Table(table) = &pagination.input.as_ref().unwrap().measured[0].measure else {
+        panic!("expected table")
+    };
+    table.rows[0].height
+}
+
+#[test]
+fn hidden_cell_mark_side_map_edits_match_fresh_layout() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    for label in ["comment range", "raw inline"] {
+        let bytes = hidden_cell_mark_package();
+        let engine = seeded_engine(9744, &bytes);
+        let mut host = CommandHost::open(&engine, font).seeded(9744, bytes);
+        let story = cell_holding(&engine, "00001A01");
+        assert_eq!(hidden_cell_row_height(&engine), 0.0);
+        if label == "comment range" {
+            engine
+                .doc()
+                .add_comment(
+                    &[crate::StoryRange::new(&story, 0, 1)],
+                    "Ann",
+                    "2026-01-02T00:00:00Z",
+                    Any::from("comment"),
+                )
+                .unwrap();
+        } else {
+            engine
+                .doc()
+                .apply_raw_ops(
+                    &story,
+                    vec![crate::RawOp::SetRawMark {
+                        id: "proof".into(),
+                        at: 0,
+                        assoc: yrs::Assoc::After,
+                        ordinal: 0,
+                        xml: r#"<w:proofErr w:type="spellStart"/>"#.into(),
+                    }],
+                    &crate::EditCtx::local("", ""),
+                )
+                .unwrap();
+        }
+        let incremental = engine
+            .apply_and_layout_regions_resident(&story, &mut |_| {}, RelayoutTrigger::Interactive)
+            .unwrap();
+        assert!(incremental, "{label}");
+        host.assert_matches_cold(label);
+        assert!(hidden_cell_row_height(&engine) > 0.0, "{label}");
+    }
+}
+
+#[test]
+fn hidden_cell_mark_edits_match_fresh_layout() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let bytes = hidden_cell_mark_package();
     let engine = seeded_engine(9742, &bytes);
     let mut host = CommandHost::open(&engine, font).seeded(9742, bytes);
     let mut undo = engine.doc().undo_manager();
     let story = cell_holding(&engine, "00001A01");
     let check = |host: &mut CommandHost<'_>, label: &str, collapsed: bool| {
         host.assert_matches_cold(label);
-        let pagination = engine.pagination.borrow();
-        let BlockExtent::Table(table) = &pagination.input.as_ref().unwrap().measured[0].measure
-        else {
-            panic!("expected table")
-        };
-        assert_eq!(table.rows[0].height == 0.0, collapsed, "{label}");
+        assert_eq!(hidden_cell_row_height(&engine) == 0.0, collapsed, "{label}");
     };
     check(&mut host, "empty", true);
     host.command(&story, 0, 0, Some("x"));
@@ -2471,42 +2524,103 @@ fn hidden_cell_mark_has_one_caret_in_split_and_indivisible_rows() {
             fixed_line_paragraph(id, 28, "", &run("x"))
         )
     };
-    for split in [true, false] {
+    let margin = r#"<w:tcMar><w:top w:w="60" w:type="dxa"/></w:tcMar>"#;
+    let border = r#"<w:tcBorders><w:top w:val="single" w:sz="24"/></w:tcBorders>"#;
+    let inset =
+        r#"<w:tcMar><w:top w:w="60" w:type="dxa"/><w:bottom w:w="90" w:type="dxa"/></w:tcMar>"#;
+    let at_cut = r#"<w:tcMar><w:top w:w="1680" w:type="dxa"/></w:tcMar>"#;
+    for (split, properties, padding) in [
+        (false, "", 0.0),
+        (true, "", 0.0),
+        (true, margin, 4.0),
+        (true, border, 0.0),
+        (true, inset, 10.0),
+        (true, at_cut, 112.0),
+    ] {
         for align in ["top", "center", "bottom"] {
             let rule = if split { "" } else { "<w:cantSplit/>" };
+            let first_row = properties == border;
+            let row = usize::from(!first_row);
+            let before = if first_row {
+                fixed_line_paragraph("00001A00", 28, "", "")
+            } else {
+                String::new()
+            };
+            let label = format!("{align} split={split} {properties}");
             let bytes = Package::new(&format!(
-                r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>{}</w:tblGrid>{}
-                <w:tr><w:trPr>{rule}</w:trPr><w:tc><w:tcPr><w:vAlign w:val="{align}"/><w:hideMark/></w:tcPr>{}</w:tc>
+                r#"{before}<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>{}</w:tblGrid>{}
+                <w:tr><w:trPr>{rule}</w:trPr><w:tc><w:tcPr>{properties}<w:vAlign w:val="{align}"/><w:hideMark/></w:tcPr>{}</w:tc>
                 <w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr>{}</w:tbl>"#,
                 r#"<w:gridCol w:w="1200"/>"#.repeat(3),
-                adjacent("00001A00"),
+                if first_row {
+                    String::new()
+                } else {
+                    adjacent("00001A00")
+                },
                 para("00001A10", ""),
                 lines(0x1A20, if split { 3 } else { 1 }, 56),
-                lines(0x1A30, if split { 4 } else { 1 }, 43),
+                if properties == at_cut {
+                    lines(0x1A30, 3, 56)
+                } else {
+                    lines(0x1A30, if split { 4 } else { 1 }, 43)
+                },
                 adjacent("00001A40"),
             ))
             .bytes();
             let engine = seeded_engine(9743, &bytes);
             let _host = CommandHost::open(&engine, font);
             assert_eq!(page_count(&engine), if split { 2 } else { 1 });
-            let [above, mark, below] = {
+            let ([above, mark, below], owner) = {
                 let pagination = engine.pagination.borrow();
                 let input = pagination.input.as_ref().unwrap();
-                let BlockExtent::Table(table) = &input.measured[0].measure else {
+                let BlockExtent::Table(table) = &input.measured[usize::from(first_row)].measure
+                else {
                     panic!("expected table")
                 };
-                assert_eq!(table.rows[1].cells[0].height, 0.0);
+                assert_eq!(table.rows[row].cells[0].height, padding, "{label}");
                 let pages = &pagination.layout.as_ref().unwrap().pages;
-                let fragments = pages
+                let fragments: Vec<_> = pages
                     .iter()
                     .flat_map(|page| &page.fragments)
-                    .filter(|fragment| {
-                        matches!(fragment, Fragment::Table(t) if t.row_start <= 1 && t.row_end > 1)
+                    .filter_map(|fragment| match fragment {
+                        Fragment::Table(t) if t.row_start <= row && t.row_end > row => Some(t),
+                        _ => None,
                     })
-                    .count();
-                assert_eq!(fragments, if split { 2 } else { 1 });
-                ["00001A00", "00001A10", "00001A40"]
-                    .map(|id| resident_paragraph_position(input, id, 0).unwrap())
+                    .collect();
+                assert_eq!(fragments.len(), if split { 2 } else { 1 }, "{label}");
+                let owner = if !split {
+                    0
+                } else if properties == at_cut {
+                    assert_eq!(fragments[0].clip_bottom, Some(112.0));
+                    assert_eq!(fragments[1].clip_top, Some(112.0));
+                    1
+                } else {
+                    let [first, second] = [0, 1].map(|i| {
+                        fragments[i]
+                            .cell_clips
+                            .as_ref()
+                            .unwrap()
+                            .iter()
+                            .find(|clip| clip.row == row && clip.cell == 0)
+                            .unwrap()
+                    });
+                    assert_eq!(first.bottom, second.top);
+                    let top = if properties.is_empty() { 0.0 } else { 4.0 };
+                    if align == "top" && properties != inset {
+                        assert_eq!(first.bottom, top, "{label}");
+                    }
+                    let bottom =
+                        table.rows[row].height - if properties == inset { 6.0 } else { 0.0 };
+                    let mark_offset = match align {
+                        "top" => top,
+                        "center" => (top + bottom) / 2.0,
+                        _ => bottom,
+                    };
+                    usize::from(mark_offset >= first.bottom)
+                };
+                let positions = ["00001A00", "00001A10", "00001A40"]
+                    .map(|id| resident_paragraph_position(input, id, 0).unwrap());
+                (positions, owner)
             };
             engine
                 .with_display_list(|list| {
@@ -2519,12 +2633,10 @@ fn hidden_cell_mark_has_one_caret_in_split_and_indivisible_rows() {
                                 if t.attrs.doc_start == Some(mark) && t.attrs.doc_end == Some(mark))
                         })
                         .count();
-                    assert_eq!(owners, 1, "{align} split={split}");
+                    assert_eq!(owners, 1, "{label}");
                     let caret = caret_rect(list, mark).unwrap();
                     assert!(caret.height > 0.0);
-                    if split && align != "center" {
-                        assert_eq!(caret.page_index, usize::from(align == "bottom"));
-                    }
+                    assert_eq!(caret.page_index, owner, "{label}");
                     let y = caret.y + caret.height * if align == "top" { 0.85 } else { 0.5 };
                     assert_eq!(
                         hit_test(list, caret.page_index, caret.x + 12.0, y),
@@ -2537,7 +2649,11 @@ fn hidden_cell_mark_has_one_caret_in_split_and_indivisible_rows() {
                         (mark, VerticalDirection::Up, above),
                     ] {
                         let moved = vertical_move(list, from, direction, Some(caret.x)).unwrap();
-                        assert_eq!(moved.position, to, "{align} split={split}");
+                        assert_eq!(moved.position, to, "{label}");
+                        if to == mark {
+                            let landed = caret_rect(list, moved.position).unwrap();
+                            assert_eq!(landed, caret, "{label}");
+                        }
                     }
                 })
                 .unwrap();
