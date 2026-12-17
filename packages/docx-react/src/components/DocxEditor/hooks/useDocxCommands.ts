@@ -989,9 +989,9 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
       resume(origin) {
         const { document, selection, cells, pasteTargetChanged } = origin as EditorOrigin;
         const session = bridge()?.session() ?? null;
-        if (pasteTargetChanged) return pasteTargetChanged(session) ? 'target-changed' : null;
         if (!session) return 'editor-unavailable';
         if (session !== document) return 'document-replaced';
+        if (pasteTargetChanged) return pasteTargetChanged(session) ? 'target-changed' : null;
         if (selection) {
           const opened = session.resolveSelection(selection);
           if (!opened || !sameYrsSelection(opened, session.selection())) return 'target-changed';

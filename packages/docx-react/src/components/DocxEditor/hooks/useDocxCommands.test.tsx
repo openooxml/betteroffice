@@ -499,6 +499,20 @@ describe('editor command binding', () => {
     expect(code(await editor.store.execute('insertPageBreak', null))).toBe('command-failed');
   });
 
+  test.each(['editor-unavailable', 'document-replaced'] as const)(
+    'a deferred paste reports %s before checking the paste target',
+    async reason => {
+      const { session } = await newSession();
+      const editor = mount(session);
+      const pending = editor.hook.result.current.commands.controller.defer('paste', null, 'paste');
+      if (reason === 'editor-unavailable') editor.bridge.session = () => null;
+      else editor.replaceDocument((await newSession('Another document')).session);
+      const write = mock(() => ({ ok: true as const, status: 'executed' as const }));
+      expect(code(await pending.complete(write))).toBe(reason);
+      expect(write).not.toHaveBeenCalled();
+    }
+  );
+
   test('a link dialog completes only against the document and selection it opened with', async () => {
     const { session, paraId } = await newSession();
     const editor = mount(session);

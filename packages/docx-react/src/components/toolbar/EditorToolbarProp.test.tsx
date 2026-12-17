@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createRef } from 'react';
 import type { ReactNode } from 'react';
+import { toast } from 'sonner';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -497,7 +498,17 @@ describe('in-thread toolbar paste', () => {
     await selectInThreadFirstWord(ref);
     const session = ref.current!.getEditorRef()!.getYrsSession()!;
     const text = () => session.paragraphs('body').map(paragraph => paragraph.text).join('\n');
-    return { view, text, ref, session };
+    const choosePaste = () => {
+      const arrow = view.queryByRole('button', { name: 'Paste options' });
+      expect(arrow).not.toBeNull();
+      act(() => arrow!.focus());
+      fireEvent.click(arrow!);
+      const menu = view.getByRole('menu', { name: 'Paste options' });
+      const item = within(menu).getAllByRole('menuitem')[0]!;
+      fireEvent.mouseDown(item);
+      fireEvent.click(item);
+    };
+    return { view, text, ref, session, choosePaste };
   }
 
   budgeted('Paste reads unsanitized HTML once from the main button', async () => {
@@ -514,17 +525,26 @@ describe('in-thread toolbar paste', () => {
     expect(read.mock.calls.length + readText.mock.calls.length).toBe(1);
   });
 
+  budgeted('Paste falls back to text without a message when the browser rejects the HTML read as unsupported', async () => {
+    const read = mock(async () => { throw new DOMException('Unsupported', 'NotSupportedError'); });
+    const readText = mock(async () => 'abc');
+    const { choosePaste, text } = await mountPaste({ read, readText });
+    const before = toast.getHistory().length;
+    choosePaste();
+    await waitFor(() => expect(text()).toContain('abc'));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(readText).toHaveBeenCalledTimes(1);
+    expect(toast.getHistory()).toHaveLength(before);
+  });
+
   budgeted('Paste refuses a version change during the read even with the same selection', async () => {
     const pending = Promise.withResolvers<string>();
     const readText = mock(() => pending.promise);
-    const { view, text, session } = await mountPaste({ readText });
+    const { view, text, session, choosePaste } = await mountPaste({ readText });
     const before = text();
     const version = session.version();
     const selection = session.selection();
-    const button = view.getByRole('button', { name: 'Paste' });
-    act(() => button.focus());
-    fireEvent.mouseDown(button);
-    fireEvent.click(button);
+    choosePaste();
     expect(readText).toHaveBeenCalledTimes(1);
     const last = session.paragraphs('body').at(-1)!;
     act(() => {
@@ -538,7 +558,7 @@ describe('in-thread toolbar paste', () => {
   });
 
   budgeted('Paste treats foreign bold HTML like the in-thread paste command', async () => {
-    const { view, ref } = await mountPaste({
+    const { choosePaste, ref } = await mountPaste({
       read: async () => [{
         types: ['text/html', 'text/plain'],
         getType: async (type: string) => new Blob([type === 'text/html' ? '<p><b>x</b></p>' : 'x']),
@@ -549,7 +569,7 @@ describe('in-thread toolbar paste', () => {
     try {
       await act(async () => { await ref.current!.commands.execute('paste', null); });
       expect(paste.mock.calls[0]).toEqual(['x', null]);
-      fireEvent.click(view.getByRole('button', { name: 'Paste' }));
+      choosePaste();
       await waitFor(() => expect(paste).toHaveBeenCalledTimes(2));
       expect(paste.mock.calls[1]).toEqual(paste.mock.calls[0]);
     } finally {

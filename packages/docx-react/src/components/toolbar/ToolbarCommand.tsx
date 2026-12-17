@@ -962,13 +962,25 @@ function useClipboardDenied() {
 }
 
 async function prepareToolbarPaste(plain: boolean, t: TFunction): Promise<DocxClipboardSlice | null> {
+  const denied = (error: unknown) => error instanceof DOMException && error.name === 'NotAllowedError';
   try {
     const clipboard = navigator.clipboard;
     if (plain || typeof clipboard.read !== 'function') {
       return { text: await clipboard.readText(), fragment: null };
     }
     const reader: { read(options: { unsanitized: ['text/html'] }): Promise<ClipboardItem[]> } = clipboard;
-    const items = await reader.read({ unsanitized: ['text/html'] });
+    let items: ClipboardItem[];
+    try {
+      items = await reader.read({ unsanitized: ['text/html'] });
+    } catch (error) {
+      if (denied(error)) throw error;
+      try {
+        return { text: await clipboard.readText(), fragment: null };
+      } catch (textError) {
+        if (denied(textError)) throw textError;
+        return null;
+      }
+    }
     const content = async (type: string) => {
       const item = items.find(candidate => candidate.types.includes(type));
       return item ? (await item.getType(type)).text() : '';
@@ -985,9 +997,7 @@ async function prepareToolbarPaste(plain: boolean, t: TFunction): Promise<DocxCl
     if (!text.value && rich.status === 'rejected') throw rich.reason;
     return { text: text.value, fragment: null };
   } catch (error) {
-    toast(t(error instanceof DOMException && error.name === 'NotAllowedError'
-      ? 'pasteOptions.clipboardDenied'
-      : 'editor.pasteFailed'));
+    toast(t(denied(error) ? 'pasteOptions.clipboardDenied' : 'editor.pasteFailed'));
     return null;
   }
 }
