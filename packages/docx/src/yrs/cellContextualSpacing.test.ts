@@ -65,6 +65,7 @@ async function roundTrip(
     const live = table();
     expect(first(live)).toMatchObject({ attrs: { styleId } });
     if (styleId === 'Other') expect(first(live)).toMatchObject({ attrs: { spacing: { before: 16 } } });
+    else expect(first(live)).toMatchObject({ attrs: { spacing: { before: 0 } } });
     const reopened = await createYrsSession({ clientId: 8112 });
     try {
       reopened.openDocx(await save(), true);

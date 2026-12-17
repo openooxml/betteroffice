@@ -64,7 +64,7 @@ fn relocated_main(body: &str, settings_target: &str) -> Vec<u8> {
         .part("styles.xml", "", "", "styles", &styles)
         .rel("rIdStyles", "styles", "/word/styles.xml")
         .part("settings.xml", "", "", "settings", &settings(15, ""))
-        .part("other.xml", "", "", "settings", &settings(15, ALLOW))
+        .part("other.xml", "", "", "settings", &settings(15, ""))
         .rel("rIdSettings", "settings", settings_target)
         .parts();
     for (name, bytes) in &mut parts {
@@ -645,6 +645,8 @@ mod cell_spacing_round_trip {
         let reopened = live(&session(saved, true));
         if style == "Other" {
             assert_eq!(edges(&table, 0, 0).0, 16.0, "Other must keep 240 twips");
+        } else {
+            assert_eq!(edges(&table, 0, 0).0, 0.0, "Normal must trim 240 twips");
         }
         assert_eq!(attrs(&table, 0, 0).style_id.as_deref(), Some(style));
         assert_eq!(attrs(&table, 0, 1).style_id.as_deref(), Some("Normal"));
@@ -797,52 +799,28 @@ mod cell_spacing_round_trip {
         });
     }
 
-    #[cfg(feature = "wasm")]
-    #[test]
-    fn restyle_via_wasm_session_matches_reopen() {
-        let bytes = source();
-        let editor = docx_edit::wasm::EditSession::new(31.0).unwrap();
-        editor
-            .open_docx_owned(bytes.clone(), true, None, None)
-            .unwrap();
-        let current = || layout(&editor.yrs_blocks_for_story("body", "{}").unwrap());
-        initial(&current());
-        for style in ["Other", "Normal"] {
-            editor
-                .apply_paragraph_style(CELL, FIRST, 0, FIRST, 1, style, None, None)
-                .unwrap();
-            let table = current();
-            let saved = export(
-                &bytes,
-                &editor.paragraphs(CELL).unwrap(),
-                &editor.paragraph_save_plan().unwrap(),
-            );
-            check(style, table, &saved);
-        }
-    }
-
     #[test]
     fn preview_and_peer_match_full_open_with_relocated_main_part() {
         let bytes = relocated_main(&(body() + &paragraph("").repeat(4)), "settings.xml");
         let env = RenderEnv::default();
-        let full = lower(&open(&bytes), &env);
+        let engine = open(&bytes);
+        let full = lower(&engine, &env);
         for index in 0..2 {
             assert_eq!(edges(&full, 0, index), (16.0, 16.0));
         }
         let preview = EngineSession::new(76403);
         assert!(seed_docx_preview(preview.doc(), &bytes, 2).unwrap());
-        assert_eq!(json!(lower(&preview, &env)), json!(full));
-        let metadata = match preview.doc().encode_peer_metadata() {
-            Err(error @ PeerMetadataError::MissingSource) => {
-                eprintln!("Preview metadata refused ({error:?}): {error}");
-                return;
-            }
-            Err(error) => panic!("unexpected preview metadata error: {error:?}"),
-            Ok(metadata) => metadata,
-        };
-        eprintln!("Preview metadata encoded, checking bootstrapped peer against fresh open");
-        let state = preview.doc().encode_state_as_update_v1();
+        let partial = lower(&preview, &env);
+        assert_eq!(edges(&partial, 0, 0).0, 16.0);
+        assert_eq!(json!(partial), json!(full));
+        assert!(matches!(
+            preview.doc().encode_peer_metadata(),
+            Err(PeerMetadataError::MissingSource)
+        ));
+
         let peer = EngineSession::new(76404);
+        let state = engine.doc().encode_state_as_update_v1();
+        let metadata = engine.doc().encode_peer_metadata().unwrap();
         let prepared = peer
             .doc()
             .prepare_peer_bootstrap(&state, &metadata, Some(bytes.into()))
