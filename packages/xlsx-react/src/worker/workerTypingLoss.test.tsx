@@ -517,14 +517,14 @@ async function draftWhileSelecting(run: MountedEditor) {
 }
 
 async function refreshWhileTyping(run: MountedEditor, after: number, count: number) {
-  for (let seq = after + 1; seq <= after + count; seq++) {
-    await act(async () => {
+  await act(async () => {
+    for (let seq = after + 1; seq <= after + count; seq++) {
       expect(await run.api.commands.execute('proposalsPanel', { open: true })).toMatchObject({ ok: true });
       expect(await run.status(refreshProposals, seq))
         .toMatchObject({ status: 'applied' });
       expect(await run.api.commands.execute('proposalsPanel', { open: false })).toMatchObject({ ok: true });
-    });
-  }
+    }
+  });
   expect(run.view.getByTestId('xlsx-cell-editor')).toHaveProperty('value', 'b');
   expect(await cellInput(run.session)).toBe('0');
 }
