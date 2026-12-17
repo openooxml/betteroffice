@@ -2384,6 +2384,163 @@ fn cell_keystroke(
 }
 
 #[test]
+fn hidden_cell_mark_edits_match_fresh_layout() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let bytes = Package::new(&format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid>
+        <w:tr><w:tc><w:tcPr><w:hideMark/></w:tcPr>{}</w:tc></w:tr>
+        <w:tr><w:tc>{}</w:tc></w:tr></w:tbl>"#,
+        para("00001A01", ""),
+        para("00001A02", &run("Next")),
+    ))
+    .bytes();
+    let engine = seeded_engine(9742, &bytes);
+    let mut host = CommandHost::open(&engine, font).seeded(9742, bytes);
+    let mut undo = engine.doc().undo_manager();
+    let story = cell_holding(&engine, "00001A01");
+    let check = |host: &mut CommandHost<'_>, label: &str, collapsed: bool| {
+        host.assert_matches_cold(label);
+        let pagination = engine.pagination.borrow();
+        let BlockExtent::Table(table) = &pagination.input.as_ref().unwrap().measured[0].measure
+        else {
+            panic!("expected table")
+        };
+        assert_eq!(table.rows[0].height == 0.0, collapsed, "{label}");
+    };
+    check(&mut host, "empty", true);
+    host.command(&story, 0, 0, Some("x"));
+    check(&mut host, "type", false);
+    undo.add_undo_barrier();
+    assert!(undo.undo());
+    host.relayout(None);
+    check(&mut host, "undo typing", true);
+    host.command(&story, 0, 0, Some("y"));
+    check(&mut host, "type again", false);
+    host.command(&story, 0, 1, None);
+    check(&mut host, "delete", true);
+
+    let ctx = crate::EditCtx::local("Ann", "2026-01-02T00:00:00Z");
+    let start = || crate::Position::new(story.as_str(), 0);
+    let doc = engine.doc();
+    let split = doc.split_paragraph(&ctx, start(), None).unwrap();
+    host.relayout(Some(&story));
+    check(&mut host, "split paragraph", false);
+    doc.merge_paragraphs(&ctx, &split.first_para_id, crate::MergeDirection::Forward)
+        .unwrap();
+    host.relayout(Some(&story));
+    check(&mut host, "merge paragraphs", true);
+
+    let next = crate::CellLoc::new("body", 0, 1, 0);
+    doc.split_cell_grid(&ctx, &next, Some(2), Some(1)).unwrap();
+    host.relayout(None);
+    check(&mut host, "split neighbouring row", true);
+    let range = crate::TableRange::new(next, crate::CellLoc::new("body", 0, 2, 0));
+    doc.merge_cells(&ctx, &range).unwrap();
+    host.relayout(None);
+    check(&mut host, "merge neighbouring rows", true);
+
+    doc.insert_text(&ctx.suggesting(), start(), "x", crate::FormatPolicy::Inherit)
+        .unwrap();
+    host.relayout(None);
+    check(&mut host, "tracked insertion", false);
+}
+
+#[test]
+fn hidden_cell_mark_has_one_caret_in_split_and_indivisible_rows() {
+    use docx_layout::display_list::Primitive;
+    use docx_layout::hit::{VerticalDirection, caret_rect, hit_test, vertical_move};
+
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let lines = |base: u32, count: u32, height| {
+        (0..count)
+            .map(|i| fixed_line_paragraph(&format!("{:08X}", base + i), height, "", &run("x")))
+            .collect::<String>()
+    };
+    let adjacent = |id| {
+        format!(
+            r#"<w:tr><w:tc><w:tcPr><w:gridSpan w:val="3"/></w:tcPr>{}</w:tc></w:tr>"#,
+            fixed_line_paragraph(id, 28, "", &run("x"))
+        )
+    };
+    for split in [true, false] {
+        for align in ["top", "center", "bottom"] {
+            let rule = if split { "" } else { "<w:cantSplit/>" };
+            let bytes = Package::new(&format!(
+                r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>{}</w:tblGrid>{}
+                <w:tr><w:trPr>{rule}</w:trPr><w:tc><w:tcPr><w:vAlign w:val="{align}"/><w:hideMark/></w:tcPr>{}</w:tc>
+                <w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr>{}</w:tbl>"#,
+                r#"<w:gridCol w:w="1200"/>"#.repeat(3),
+                adjacent("00001A00"),
+                para("00001A10", ""),
+                lines(0x1A20, if split { 3 } else { 1 }, 56),
+                lines(0x1A30, if split { 4 } else { 1 }, 43),
+                adjacent("00001A40"),
+            ))
+            .bytes();
+            let engine = seeded_engine(9743, &bytes);
+            let _host = CommandHost::open(&engine, font);
+            assert_eq!(page_count(&engine), if split { 2 } else { 1 });
+            let [above, mark, below] = {
+                let pagination = engine.pagination.borrow();
+                let input = pagination.input.as_ref().unwrap();
+                let BlockExtent::Table(table) = &input.measured[0].measure else {
+                    panic!("expected table")
+                };
+                assert_eq!(table.rows[1].cells[0].height, 0.0);
+                let pages = &pagination.layout.as_ref().unwrap().pages;
+                let fragments = pages
+                    .iter()
+                    .flat_map(|page| &page.fragments)
+                    .filter(|fragment| {
+                        matches!(fragment, Fragment::Table(t) if t.row_start <= 1 && t.row_end > 1)
+                    })
+                    .count();
+                assert_eq!(fragments, if split { 2 } else { 1 });
+                ["00001A00", "00001A10", "00001A40"]
+                    .map(|id| resident_paragraph_position(input, id, 0).unwrap())
+            };
+            engine
+                .with_display_list(|list| {
+                    let owners = list
+                        .pages
+                        .iter()
+                        .flat_map(|page| &page.primitives)
+                        .filter(|p| {
+                            matches!(p, Primitive::Text(t)
+                                if t.attrs.doc_start == Some(mark) && t.attrs.doc_end == Some(mark))
+                        })
+                        .count();
+                    assert_eq!(owners, 1, "{align} split={split}");
+                    let caret = caret_rect(list, mark).unwrap();
+                    assert!(caret.height > 0.0);
+                    if split && align != "center" {
+                        assert_eq!(caret.page_index, usize::from(align == "bottom"));
+                    }
+                    let y = caret.y + caret.height * if align == "top" { 0.85 } else { 0.5 };
+                    assert_eq!(
+                        hit_test(list, caret.page_index, caret.x + 12.0, y),
+                        Some(mark)
+                    );
+                    for (from, direction, to) in [
+                        (above, VerticalDirection::Down, mark),
+                        (mark, VerticalDirection::Down, below),
+                        (below, VerticalDirection::Up, mark),
+                        (mark, VerticalDirection::Up, above),
+                    ] {
+                        let moved = vertical_move(list, from, direction, Some(caret.x)).unwrap();
+                        assert_eq!(moved.position, to, "{align} split={split}");
+                    }
+                })
+                .unwrap();
+        }
+    }
+}
+
+#[test]
 fn cell_edits_re_lower_only_their_table_and_lay_out_as_a_full_recompute_does() {
     let fonts = docx_layout::MeasureFonts::default();
     let _scope = fonts.enter();

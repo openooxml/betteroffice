@@ -2334,6 +2334,8 @@ struct FieldRunIn {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ParaAttrsIn {
     #[serde(default)]
+    suppress_empty_paragraph_height: Option<bool>,
+    #[serde(default)]
     leading_inline_box: Option<crate::types::LeadingInlineBox>,
     #[serde(default)]
     horizontal_rules: Vec<crate::types::HorizontalRule>,
@@ -12748,16 +12750,29 @@ impl TablePaintPlan {
         frag: &TableFragmentIn,
         g: &GridCell,
         paint: &CellPaint,
-    ) -> (f64, f64, f64) {
+        cell: &TableCellIn,
+        measure: &TableExtentIn,
+    ) -> (f64, f64, f64, bool) {
         let cy = frag.y + paint.cell_y;
-        if let Some(clip) = frag.cell_window(g) {
+        let window = frag.cell_window(g);
+        let cuts = frag.cell_row_cuts(g);
+        let collapsed =
+            (window.is_some() || cuts != (false, false)) && is_collapsed_cell_mark(cell, measure, g);
+        if let Some(clip) = window {
+            // A top-aligned mark has an empty clip on every slice of its row.
+            let height = if collapsed && !cuts.0 && clip.bottom == 0.0 {
+                paint.cell_h
+            } else {
+                clip.bottom - clip.top
+            };
             (
                 cy - clip.top,
                 cy.max(self.cell_clip_top(g)),
-                (cy + (clip.bottom - clip.top)).min(self.clip_bottom_y),
+                (cy + height).min(self.clip_bottom_y),
+                collapsed,
             )
         } else {
-            (cy, self.cell_clip_top(g), self.clip_bottom_y)
+            (cy, self.cell_clip_top(g), self.clip_bottom_y, collapsed)
         }
     }
 
@@ -13270,8 +13285,8 @@ fn emit_table_fragment_inner(
         let content_stamp_from = prims.len();
         let cell_window = frag.cell_window(g);
         let windowed_lines = cell_window.is_some();
-        let (content_y, content_clip_top, content_clip_bottom) =
-            plan.cell_content_window(frag, g, paint);
+        let (content_y, content_clip_top, content_clip_bottom, collapsed) =
+            plan.cell_content_window(frag, g, paint, cell, measure);
         let content_frame = if frag.cell_clips.is_none() || content_clip_bottom > content_clip_top {
             cell_content_frame(
                 cell,
@@ -13310,7 +13325,9 @@ fn emit_table_fragment_inner(
         } else {
             cell_clip_bottom
         };
-        if let Some((frame, cell_measure)) = content_frame {
+        if let Some((frame, cell_measure)) = content_frame
+            && (!collapsed || frame.owns_cell_mark(frag, g))
+        {
             let content_cuts = frame.content_cuts(frag, g);
             let place_cell_shapes =
                 plan.places_cell_shapes(frag, block, measure, g, &frame, nested);
@@ -13320,7 +13337,7 @@ fn emit_table_fragment_inner(
                 cell_measure,
                 frame,
                 (cell_clip_top, cell_clip_bottom),
-                windowed_lines.then_some((line_clip_top, line_clip_bottom)),
+                (windowed_lines && !collapsed).then_some((line_clip_top, line_clip_bottom)),
                 content_cuts.0 || content_cuts.1,
                 ctx,
                 p.selectable,
@@ -13480,7 +13497,38 @@ struct CellContentFrame {
     block_tops: Vec<f64>,
 }
 
+fn is_collapsed_cell_mark(cell: &TableCellIn, measure: &TableExtentIn, g: &GridCell) -> bool {
+    let [BlockIn::Paragraph(paragraph)] = cell.blocks.as_slice() else {
+        return false;
+    };
+    if paragraph
+        .attrs
+        .as_ref()
+        .and_then(|attrs| attrs.suppress_empty_paragraph_height)
+        != Some(true)
+    {
+        return false;
+    }
+    let Some(extent) = measure
+        .rows
+        .get(g.row_index)
+        .and_then(|row| row.cells.get(g.cell_index))
+    else {
+        return false;
+    };
+    let [MeasureIn::Paragraph(paragraph)] = extent.blocks.as_slice() else {
+        return false;
+    };
+    matches!(paragraph.lines.as_slice(), [line] if line.line_height == 0.0)
+}
+
 impl CellContentFrame {
+    fn owns_cell_mark(&self, frag: &TableFragmentIn, g: &GridCell) -> bool {
+        let (starts_before, ends_after) = frag.cell_row_cuts(g);
+        (!starts_before || self.content_top > self.clip_top_y + 1e-6)
+            && (!ends_after || self.content_top <= self.clip_bottom_y + 1e-6)
+    }
+
     fn content_cuts(&self, frag: &TableFragmentIn, g: &GridCell) -> (bool, bool) {
         let (starts_before, ends_after) = frag.cell_row_cuts(g);
         (
@@ -14611,7 +14659,8 @@ fn visit_table_fragment(
             continue;
         };
         let cy = frag.y + paint.cell_y;
-        let (content_y, clip_top, clip_bottom) = plan.cell_content_window(frag, g, paint);
+        let (content_y, clip_top, clip_bottom, collapsed) =
+            plan.cell_content_window(frag, g, paint, cell, measure);
         let clip_top = clip_top.max(band.0);
         let clip_bottom = clip_bottom.min(band.1);
         let (top, bottom) = (cy.max(clip_top), (cy + paint.cell_h).min(clip_bottom));
@@ -14631,6 +14680,9 @@ fn visit_table_fragment(
         ) else {
             continue;
         };
+        if collapsed && !frame.owns_cell_mark(frag, g) {
+            continue;
+        }
         let (top, bottom) = if frame.rotation != 0.0 {
             (f64::NEG_INFINITY, f64::INFINITY)
         } else {
@@ -14655,6 +14707,9 @@ fn visit_table_fragment(
             let y = frame.content_top + frame.block_tops.get(index).copied().unwrap_or(0.0);
             path.push((g.row_index, g.cell_index, index));
             let shown = match (cell_block, cell_block_measure) {
+                (BlockIn::Paragraph(_), MeasureIn::Paragraph(_)) if collapsed => {
+                    Some(ShownPart::Lines(0..1, false))
+                }
                 (BlockIn::Paragraph(_), MeasureIn::Paragraph(extent)) => {
                     shown_line_window(extent, y, top, bottom)
                         .map(|(lines, clipped)| ShownPart::Lines(lines, clipped))

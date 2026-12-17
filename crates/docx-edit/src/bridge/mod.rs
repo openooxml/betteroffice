@@ -62,6 +62,8 @@ mod cell_text;
 pub(crate) mod group_pictures;
 mod group_transforms;
 #[cfg(test)]
+mod hide_mark_tests;
+#[cfg(test)]
 mod hidden_rows_tests;
 pub(crate) mod local;
 pub(crate) mod preview;
@@ -632,6 +634,7 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
         revealable,
         local,
         recording.as_mut(),
+        None,
     )?;
     *preview_units = recording.map(|recording| recording.finish(has_sequence_metadata));
     // Word numbers SEQ fields in the main text only.
@@ -682,8 +685,11 @@ fn lower_story<T: ReadTxn>(
         revealable,
         local,
         None,
+        None,
     )
 }
+
+type CellProperties<'a> = (&'a HashMap<String, Any>, &'a HashMap<String, Any>);
 
 #[allow(clippy::too_many_arguments)]
 fn lower_story_with_preview<T: ReadTxn>(
@@ -699,6 +705,7 @@ fn lower_story_with_preview<T: ReadTxn>(
     revealable: &mut Option<Vec<LayoutBlock>>,
     local: &mut local::LocalLowering,
     mut recording: Option<&mut preview::UnitRecorder>,
+    cell_properties: Option<CellProperties<'_>>,
 ) -> Result<(Vec<LayoutBlock>, u64), BridgeError> {
     if !active_stories.insert(story_id.to_owned()) {
         return Err(BridgeError::RecursiveStory(story_id.to_owned()));
@@ -725,7 +732,7 @@ fn lower_story_with_preview<T: ReadTxn>(
             .as_ref()
             .map_or(owned_chunks.as_slice(), |chunks| chunks.diffs.as_slice());
         let initial = preview::WalkPosition::new(story_slot, pm_base, map);
-        let (blocks, after, _) = walk_story_chunks(
+        let (mut blocks, after, _) = walk_story_chunks(
             txn,
             story_id,
             env,
@@ -743,6 +750,17 @@ fn lower_story_with_preview<T: ReadTxn>(
             BTreeSet::new(),
             recording.as_deref_mut(),
         )?;
+        if let Some(properties) = cell_properties {
+            suppress_hidden_cell_mark(
+                txn,
+                story_id,
+                properties,
+                chunks,
+                &comments,
+                local,
+                &mut blocks,
+            );
+        }
         if let Some(recording) = recording {
             recording.save_chunks(chunks, comments);
         }
@@ -2423,6 +2441,125 @@ fn note_ref_label(id: f64) -> String {
 /// positions after it match the editor projection, which counts it as a table without rows.
 const UNAVAILABLE_TABLE_NODE_SIZE: u64 = 2;
 
+fn suppress_hidden_cell_mark<T: ReadTxn>(
+    txn: &T,
+    story: &str,
+    (row, cell): CellProperties<'_>,
+    chunks: &[yrs::types::text::Diff<YChange>],
+    comments: &CommentIntervals,
+    local: &local::LocalLowering,
+    blocks: &mut [LayoutBlock],
+) {
+    use crate::format::RPR_CHANGE;
+    use crate::structured::source::InlineSource;
+
+    let ([chunk], [LayoutBlock::Paragraph(paragraph)]) = (chunks, blocks) else {
+        return;
+    };
+    let Out::YMap(mark) = &chunk.insert else {
+        return;
+    };
+    let Some(attrs) = paragraph.attrs.as_mut() else {
+        return;
+    };
+    let hide_mark = cell
+        .get("_originalFormatting")
+        .and_then(any_map)
+        .and_then(|format| map_bool(format, "hideMark"));
+    let present = |value: Option<&Any>| value.is_some_and(|value| !is_nullish(value));
+    if hide_mark != Some(true)
+        || !matches!(
+            cell.get("textDirection").and_then(any_str),
+            None | Some("lrTb")
+        )
+        || ["trIns", "trDel", "trPrChange"]
+            .iter()
+            .any(|key| present(row.get(*key)))
+        || ["cellMarker", "tcPrChange"]
+            .iter()
+            .any(|key| present(cell.get(*key)))
+        || !is_pilcrow(mark, txn)
+        || !paragraph.runs.is_empty()
+        || !comments.boundaries.is_empty()
+        || attrs.num_pr.is_some()
+        || attrs.list_marker.is_some()
+        || attrs.borders.is_some()
+        || attrs.shading.is_some()
+    {
+        return;
+    }
+    let excluded = [
+        "bookmarks",
+        "numPr",
+        "borders",
+        "shading",
+        "pPrChange",
+        "pPrIns",
+        "pPrDel",
+        RPR_CHANGE,
+    ];
+    let revisions = [INS, DEL, RPR_CHANGE];
+    if excluded
+        .iter()
+        .any(|key| present(shared_any(mark, txn, key).as_ref()))
+        || revisions
+            .iter()
+            .any(|key| attribute(chunk.attributes.as_deref(), key).is_some())
+        || shared_any(mark, txn, "defaultTextFormatting")
+            .as_ref()
+            .and_then(any_map)
+            .is_some_and(|format| revisions.iter().any(|key| present(format.get(*key))))
+    {
+        return;
+    }
+    if let Some(Any::Array(runs)) = shared_any(mark, txn, "_originalRunBoundaries")
+        && runs.iter().any(|run| {
+            any_map(run)
+                .and_then(|run| run.get("text"))
+                .and_then(any_str)
+                == Some("")
+        })
+    {
+        return;
+    }
+    if txn.get_map(crate::RAW_INLINES).is_some_and(|marks| {
+        marks.iter(txn).any(|(_, value)| {
+            matches!(value, Out::Any(Any::Map(mark))
+                if mark.get("story").and_then(any_str) == Some(story))
+        })
+    }) {
+        return;
+    }
+    if let Some(source) = local.source.upgrade() {
+        let provenance = &source.read().provenance;
+        if provenance.raw_blocks.contains_key(story)
+            || provenance.by_story.get(story).is_some_and(|(inline, _)| {
+                inline.iter().any(|&index| {
+                    let record = &provenance.inline[index];
+                    matches!(record.content, InlineSource::Omitted { .. })
+                        && record
+                            .pin
+                            .position
+                            .as_ref()
+                            .and_then(|at| sticky_offset(at, txn))
+                            .is_some()
+                })
+            })
+        {
+            return;
+        }
+    }
+    attrs.suppress_empty_paragraph_height = Some(true);
+    let spacing = attrs.spacing.get_or_insert_default();
+    spacing.before = Some(0.0);
+    spacing.after = Some(0.0);
+    spacing.before_lines = Some(0.0);
+    spacing.after_lines = Some(0.0);
+    spacing.line = Some(0.0);
+    spacing.line_rule = Some("exact".to_owned());
+    spacing.line_unit = Some("px".to_owned());
+}
+
 #[allow(clippy::too_many_arguments)]
 fn lower_table<T: ReadTxn>(
     payload: &crate::unavailable_tables::TablePayload,
@@ -2623,7 +2760,7 @@ fn lower_table<T: ReadTxn>(
                     local.cell_text.replace(text)
                 });
             let lowered = if crate::story_text(txn, &cell_story).is_some() {
-                lower_story(
+                lower_story_with_preview(
                     txn,
                     &cell_story,
                     env,
@@ -2635,6 +2772,8 @@ fn lower_table<T: ReadTxn>(
                     opaque_sequences,
                     revealable,
                     local,
+                    None,
+                    (!inside_cell).then_some((tr_pr, tc_pr)),
                 )
             } else {
                 local.block(true);
