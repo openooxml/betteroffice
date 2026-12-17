@@ -691,7 +691,7 @@ describe('peer-less plugins', () => {
       } } });
       await act(async () => host.ack(selecting));
       expect(last(plugin.contexts).snapshot.selection?.cells).toEqual(selectionAt({ row: 1, col: 1 }));
-    } finally { host.restore(); clock.restore(); }
+    } finally { try { host.restore(); } finally { clock.restore(); } }
   });
 
   async function selectVisibleCell(host: ReturnType<typeof pluginWorker>, context: XlsxPluginContext<State>) {
@@ -748,11 +748,13 @@ describe('peer-less plugins', () => {
     try {
       await host.mount({ plugins: [plugin.plugin] });
       await selectVisibleCell(host, plugin.contexts[0]);
+      expect(host.calls.sheetView).not.toHaveBeenCalledWith(1);
+      expect(host.calls.frame.mock.calls.map(([, options]) => options?.sheet)).not.toContain(1);
       await act(async () => { await clock.tick(400); });
-      expect(host.calls.sheetView).toHaveBeenCalledWith(1);
+      expect(host.calls.sheetView.mock.calls.filter(([sheet]) => sheet === 1)).toHaveLength(1);
       expect(host.calls.frame).toHaveBeenCalledWith(expect.anything(), { sheet: 1 });
       expectCachedSelection(host, 0);
-    } finally { host.restore(); clock.restore(); }
+    } finally { try { host.restore(); } finally { clock.restore(); } }
   });
 
   test('concurrent sheet navigation finishes each reveal before starting the next', async () => {
@@ -787,7 +789,7 @@ describe('peer-less plugins', () => {
       expect(host.calls.cellGeometry).toHaveBeenCalledTimes(2);
       expect(host.calls.sheetView).toHaveBeenCalledTimes(2);
       expect(host.calls.frame).toHaveBeenCalledTimes(1);
-    } finally { host.restore(); clock.restore(); }
+    } finally { try { host.restore(); } finally { clock.restore(); } }
   });
 
   for (const expectVersion of ['v1', 'v2']) {
