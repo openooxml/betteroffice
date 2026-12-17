@@ -1,5 +1,7 @@
 //! Section-property leaves used by paragraph markers and document-body assembly.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::borders::{BorderSpec, parse_border_spec};
@@ -322,7 +324,7 @@ fn story_references(parent: &XmlElement, local: &str) -> Option<Vec<StoryReferen
 
 fn inherit_references(own: &mut Option<Vec<StoryReference>>, prior: Option<&[StoryReference]>) {
     let Some(prior) = prior else { return };
-    let own_types: Vec<_> = own
+    let own_types: HashSet<&str> = own
         .as_deref()
         .unwrap_or_default()
         .iter()
@@ -330,7 +332,7 @@ fn inherit_references(own: &mut Option<Vec<StoryReference>>, prior: Option<&[Sto
         .collect();
     let inherited: Vec<_> = prior
         .iter()
-        .filter(|reference| !own_types.contains(&reference.reference_type.as_str()))
+        .filter(|reference| !own_types.contains(reference.reference_type.as_str()))
         .cloned()
         .collect();
     if !inherited.is_empty() {
@@ -517,6 +519,56 @@ mod tests {
             sections[1].header_references.as_ref().unwrap()[0].relationship_id,
             "rId1"
         );
+    }
+
+    fn reference(kind: &str, id: &str) -> StoryReference {
+        StoryReference {
+            reference_type: kind.to_owned(),
+            relationship_id: id.to_owned(),
+        }
+    }
+
+    #[test]
+    fn section_inheritance_preserves_reference_order_and_duplicates() {
+        let refs = |entries: &[(&str, &str)]| {
+            let list: Vec<_> = entries.iter().map(|&(ty, id)| reference(ty, id)).collect();
+            Some(list)
+        };
+        let a = ("first", "a");
+        let b = ("custom", "b");
+        let c = ("even", "c");
+        let d = ("first", "d");
+        let e = ("even", "e");
+        let f = ("Custom", "f");
+        let g = ("even", "g");
+        let h = ("custom", "h");
+        let mut prior = None;
+        for (mut own, expected) in [
+            (None, None),
+            (refs(&[]), refs(&[])),
+            (None, None),
+            (refs(&[a, b, c, d]), refs(&[a, b, c, d])),
+            (refs(&[e, f, g]), refs(&[e, f, g, a, b, d])),
+            (refs(&[h]), refs(&[h, e, f, g, a, d])),
+            (None, refs(&[h, e, f, g, a, d])),
+            (refs(&[a, b, c, f]), refs(&[a, b, c, f])),
+        ] {
+            inherit_references(&mut own, prior.as_deref());
+            assert_eq!(own, expected);
+            prior = own;
+        }
+    }
+
+    #[test]
+    fn disjoint_section_references_inherit_in_linear_time() {
+        const COUNT: usize = 250_000;
+        let prior = vec![reference("first", "a"); COUNT];
+        let mut own = Some(vec![reference("even", "b"); COUNT]);
+        let started = std::time::Instant::now();
+        inherit_references(&mut own, Some(&prior));
+        let elapsed = started.elapsed();
+        assert_eq!(own.unwrap().len(), 2 * COUNT);
+        assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
     }
 
     #[test]

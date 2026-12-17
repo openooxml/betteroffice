@@ -618,6 +618,17 @@ fn parse_paragraph_contents(
             child
         };
         check_container_beyond_field_nesting(beyond_nesting, child, part)?;
+        if element.name == "w:p"
+            && fields.is_empty()
+            && scopes.is_empty()
+            && let Some(raw) = crate::inline::raw_text_inline(child, budget)
+        {
+            if child.name == "w:r" {
+                runs.push(None);
+            }
+            output.push(ParagraphContent::Inline(InlineNode::RawXml(Box::new(raw))));
+            continue;
+        }
         match child.local_name() {
             "r" => {
                 let source = if element.matches_name("w", "p")

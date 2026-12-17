@@ -705,7 +705,8 @@ export function admitInputIntents(
   admission: PeerlessInputAdmission,
   intents: readonly PeerlessInputIntent[],
   options: PeerlessAdmissionOptions
-): void {
+): PeerlessAdmissionResult[] {
+  const results: PeerlessAdmissionResult[] = [];
   for (const [index, intent] of intents.entries()) {
     const next = intents[index + 1];
     const deletionExtension = intent.kind === 'navigate' && intent.payload.extend &&
@@ -715,10 +716,11 @@ export function admitInputIntents(
     const readOnly = admission.getSnapshot().readOnly;
     if (deletionExtension && readOnly) continue;
     if (deletionExtension && !waiting && !isCollapsed(latestSelection(admission.session, admission.viewStore))) continue;
-    submitAdmission(admission, intent, {
+    results.push(submitAdmission(admission, intent, {
       ...options, source: intent.kind === 'navigate' ? 'selection' : options.source,
-    }, deletionExtension && waiting);
+    }, deletionExtension && waiting));
   }
+  return results;
 }
 
 /** @internal Submits one input intent and returns its admission, for callers that act on the outcome. */
