@@ -48,7 +48,41 @@ for (const [kind, parts, firstBand] of [
     expect(result[firstBand]).toBe(band);
     expect(result[kind]).toBeNull();
   });
+
+  test(`a missing first ${kind} inherits only a live first-page part`, () => {
+    const key = kind === 'header' ? 'headerReferences' : 'footerReferences';
+    const previous = { [key]: [reference] };
+    const current: SectionProperties = {
+      titlePg: true, [key]: [{ type: 'first', rId: 'missing' }],
+    };
+    const document = documentWithFinalSection(previous, current);
+    document.package.document.sections![1]!.properties = current;
+    const resolve = () => resolveHeaderFooter(document, current)[firstBand];
+    expect(resolve()).toBe(band);
+    document.package[parts]!.clear();
+    expect(resolve()).toBeNull();
+    const own = { ...band };
+    document.package[parts]!.set(reference.rId, band).set('missing', own);
+    expect(resolve()).toBe(own);
+  });
 }
+
+test('a live default header after a missing reference wins over an earlier section', () => {
+  const first: HeaderFooter = { type: 'header', hdrFtrType: 'default', content: [] };
+  const last = { ...first };
+  const section = (...ids: string[]): SectionProperties => ({
+    headerReferences: ids.map(rId => ({ type: 'default', rId })),
+  });
+  const current = section('missing');
+  const document: Document = { package: {
+    document: { content: [], sections: [section('first'), section('absent'), current]
+      .map(properties => ({ properties, content: [] })) },
+    headers: new Map([['first', first], ['last', last]]),
+  } };
+  expect(resolveHeaderFooter(document, current).header).toBe(first);
+  current.headerReferences!.push({ type: 'default', rId: 'last' });
+  expect(resolveHeaderFooter(document, current).header).toBe(last);
+});
 
 const firstReference = { type: 'first', rId: 'rIdFirst' } as const;
 const firstHeader: HeaderFooter = { type: 'header', hdrFtrType: 'first', content: [] };

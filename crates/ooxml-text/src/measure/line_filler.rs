@@ -362,6 +362,7 @@ fn marker_ascent_raise(
 /// Measures an empty or whitespace-only paragraph as one zero-width line at
 /// the ruled height of `font` at `size_pt`, floored at
 /// [`WORD_SINGLE_LINE_FLOOR`] × the font size under every rule but `exact`.
+/// `unfloored_single` lifts that floor for single spacing.
 /// When `snap_pitch_px` is set and the rule is `auto`, the content box is
 /// first rounded up to a whole number of grid rows, so the rule's multiple
 /// scales the quantized pitch (a pinned `exact`/`atLeast` height never
@@ -372,7 +373,7 @@ fn marker_ascent_raise(
 /// below any band its box reaches.
 pub(super) fn empty_paragraph_extent(
     store: &crate::font_store::FontStore,
-    (font, size_pt): (FontId, f32),
+    (font, size_pt, unfloored_single): (FontId, f32, bool),
     spacing: Option<&SpacingIn>,
     compat: &CompatIn,
     snap_pitch_px: Option<f32>,
@@ -396,7 +397,8 @@ pub(super) fn empty_paragraph_extent(
     };
     let mut ruled = wm::apply_spacing_rule(snapped, &rule);
     let ruled_height = ruled.height();
-    let mut line_height = if floor_applies(&rule) {
+    let unfloored = unfloored_single && rule == wm::LineSpacingRule::Auto { line_240ths: 240 };
+    let mut line_height = if floor_applies(&rule) && !unfloored {
         ruled_height.max(size_px * WORD_SINGLE_LINE_FLOOR)
     } else {
         ruled_height

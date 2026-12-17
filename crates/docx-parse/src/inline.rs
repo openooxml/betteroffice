@@ -1103,13 +1103,48 @@ pub(crate) fn unmodeled_word_node(
     if kept && has_word_text(element) {
         budget.record_unmodeled_inline(&element.name, word_text_chars(element));
     }
-    Some(RawInlineXml {
+    Some(raw_inline_xml(element, budget))
+}
+
+fn raw_inline_xml(element: &XmlElement, budget: &ParseBudget<'_>) -> RawInlineXml {
+    RawInlineXml {
         node_type: RawInlineXmlType::RawXml,
         xml: element.to_raw_inline_xml(),
         source_ordinal: element
             .first_paragraph_ordinal()
             .filter(|_| budget.records_source_ordinals()),
-    })
+    }
+}
+
+pub(crate) fn raw_text_inline(
+    element: &XmlElement,
+    budget: &ParseBudget<'_>,
+) -> Option<RawInlineXml> {
+    let content = |node: &XmlNode| match node {
+        XmlNode::Element(_) => true,
+        XmlNode::Text(text) | XmlNode::CData(text) => !text.trim().is_empty(),
+    };
+    if element.name == "mc:AlternateContent" {
+        return (element.children.iter().any(content) && !contains_drawing_owned_content(element))
+            .then(|| raw_inline_xml(element, budget));
+    }
+    if element.name != "w:r" {
+        return None;
+    }
+    let mut keep = false;
+    for node in element.children.iter().filter(|node| content(node)) {
+        let XmlNode::Element(child) = node else {
+            return None;
+        };
+        match child.name.as_str() {
+            "w:rPr" | "w:lastRenderedPageBreak" => {}
+            "w:ruby" | "mc:AlternateContent" if !contains_drawing_owned_content(child) => {
+                keep |= child.children.iter().any(content);
+            }
+            _ => return None,
+        }
+    }
+    keep.then(|| raw_inline_xml(element, budget))
 }
 
 /// Whether `element` is foreign markup the model keeps as raw XML, read from its name alone.

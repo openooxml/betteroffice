@@ -5551,10 +5551,10 @@ struct RawMark {
     xml: String,
 }
 
-/// Whether `xml` is a kept `w:` inline element. Foreign markup takes no story unit: the save
-/// restores it from the base paragraph.
-fn kept_word_inline(xml: &str) -> bool {
-    xml.trim_start().starts_with("<w:")
+pub(crate) fn kept_word_inline(xml: &str) -> bool {
+    let xml = xml.trim_start();
+    xml.starts_with("<w:")
+        || xml.split([' ', '\n', '\r', '\t', '/', '>']).next() == Some("<mc:AlternateContent")
 }
 
 /// The side a kept inline element's anchor sticks to when it is written without content: the
