@@ -6717,6 +6717,7 @@ fn build_display_list_selected(
         by_id.entry(key).or_insert(mb);
     }
 
+    let mut float_runs = HashMap::new();
     let total_pages = if input.layout.partial {
         0
     } else {
@@ -6783,33 +6784,56 @@ fn build_display_list_selected(
             content_height: page.size.h - margins.top - margins.bottom,
         };
 
-        let mut float_paragraphs = HashSet::new();
+        let mut anchors = Vec::new();
+        let mut pending = HashMap::new();
+        let mut front_images = Vec::new();
         let mut behind_objects = Vec::new();
         for fragment in &page.fragments {
             match fragment {
                 FragmentIn::Paragraph(fragment) => {
-                    if !float_paragraphs
-                        .insert((block_key(&fragment.block_id), fragment.x.to_bits()))
-                    {
-                        continue;
-                    }
-                    let Some(measured) = by_id.get(block_key(&fragment.block_id).as_ref()) else {
+                    let Some((key, measured)) =
+                        by_id.get_key_value(block_key(&fragment.block_id).as_ref())
+                    else {
                         continue;
                     };
                     let BlockIn::Paragraph(block) = &measured.block else {
                         continue;
                     };
-                    for run in &block.runs {
-                        if let RunIn::Image(image) = run
-                            && image.wrap_type.as_deref() == Some("behind")
-                            && is_floating_image_run(image)
-                        {
-                            behind_objects.push(BehindObject::Image {
-                                block,
-                                image,
-                                fragment_y: fragment.y,
-                                horizontal_frame: fragment.horizontal_frame,
-                            });
+                    let runs = float_runs
+                        .entry(key.as_ref())
+                        .or_insert_with(|| floating_image_runs(block));
+                    if runs.is_empty() {
+                        continue;
+                    }
+                    let remaining = pending.entry(key.as_ref()).or_insert_with(|| {
+                        let start = anchors.len();
+                        for &(run, image) in runs.iter() {
+                            let anchor = anchors.len();
+                            anchors.push((run, fragment));
+                            if image.wrap_type.as_deref() == Some("behind") {
+                                behind_objects.push(BehindObject::Image {
+                                    block,
+                                    image,
+                                    anchor,
+                                });
+                            } else {
+                                front_images.push((block, image, anchor));
+                            }
+                        }
+                        start..anchors.len()
+                    });
+                    if let MeasureIn::Paragraph(measure) = &measured.measure
+                        && let Some(range) = fragment_run_range(fragment, measure)
+                    {
+                        while remaining.start < remaining.end {
+                            let (run, owner) = &mut anchors[remaining.start];
+                            if *run > *range.end() {
+                                break;
+                            }
+                            if range.contains(run) {
+                                *owner = fragment;
+                            }
+                            remaining.start += 1;
                         }
                     }
                 }
@@ -6827,25 +6851,27 @@ fn build_display_list_selected(
                 _ => {}
             }
         }
+        let (content_bounds, column_bounds) = page_content_geometry(page);
+        let paint_float = |prims: &mut Vec<Primitive>, block, image: &ImageRunIn, anchor: usize| {
+            let fragment = anchors[anchor].1;
+            let geom = float_geom.with_horizontal_frame(fragment.horizontal_frame);
+            emit_floating_image(
+                prims,
+                block,
+                image,
+                fragment.y,
+                &geom,
+                mark_styles.is_word(),
+            );
+        };
         behind_objects.sort_by_key(|object| (object.relative_height(), object.doc_order()));
         for object in behind_objects {
             match object {
                 BehindObject::Image {
                     block,
                     image,
-                    fragment_y,
-                    horizontal_frame,
-                } => {
-                    let geom = float_geom.with_horizontal_frame(horizontal_frame);
-                    emit_floating_image(
-                        &mut prims,
-                        block,
-                        image,
-                        fragment_y,
-                        &geom,
-                        mark_styles.is_word(),
-                    );
-                }
+                    anchor,
+                } => paint_float(&mut prims, block, image, anchor),
                 BehindObject::Shape { fragment, block } => {
                     emit_shape_fragment(&mut prims, fragment, block, &ctx);
                 }
@@ -7023,23 +7049,8 @@ fn build_display_list_selected(
         }
 
         // Front floating images paint after body content.
-        float_paragraphs.clear();
-        for frag in &page.fragments {
-            if let FragmentIn::Paragraph(pf) = frag
-                && float_paragraphs.insert((block_key(&pf.block_id), pf.x.to_bits()))
-                && let Some(mb) = by_id.get(block_key(&pf.block_id).as_ref())
-                && let BlockIn::Paragraph(block) = &mb.block
-            {
-                let geom = float_geom.with_horizontal_frame(pf.horizontal_frame);
-                emit_paragraph_floating_images(
-                    &mut prims,
-                    block,
-                    pf.y,
-                    &geom,
-                    false,
-                    mark_styles.is_word(),
-                );
-            }
+        for (block, image, anchor) in front_images {
+            paint_float(&mut prims, block, image, anchor);
         }
 
         emit_column_separators(&mut prims, page);
@@ -7068,7 +7079,6 @@ fn build_display_list_selected(
             }
         }
         let note_areas = emit_note_regions(page, &ctx);
-        let (content_bounds, column_bounds) = page_content_geometry(page);
 
         pages.push(DisplayPage {
             page_index: page_index as u64,
@@ -7376,6 +7386,16 @@ fn apply_review_metadata(
     }
 }
 
+fn fragment_run_range(
+    fragment: &ParagraphFragmentIn,
+    measure: &ParagraphExtentIn,
+) -> Option<std::ops::RangeInclusive<usize>> {
+    let lines = measure
+        .lines
+        .get(fragment.from_line..fragment.to_line.min(measure.lines.len()))?;
+    Some(lines.first()?.head_run..=lines.last()?.tail_run)
+}
+
 /// Paints one paragraph fragment: shading rect, grouped borders, then each
 /// measured line's runs with indent padding, per-line float offsets and the
 /// alignment shift.
@@ -7603,16 +7623,8 @@ pub(crate) fn emit_paragraph_fragment(
             prims.push(change_bar(bar_x, top, bottom, bar, bar_attrs));
         }
     }
-    let shown_lines = measure
-        .lines
-        .get(frag.from_line..frag.to_line.min(total_lines))
-        .unwrap_or(&[]);
-    if let (Some(first), Some(last)) = (shown_lines.first(), shown_lines.last()) {
-        stamp_separators_before(
-            &block.runs,
-            first.head_run..=last.tail_run,
-            &mut prims[stamp_from..],
-        );
+    if let Some(range) = fragment_run_range(frag, measure) {
+        stamp_separators_before(&block.runs, range, &mut prims[stamp_from..]);
     }
 
     // The tracked-change pilcrow marks the paragraph's end, so only the final
@@ -11020,12 +11032,23 @@ pub(crate) fn resolve_anchored_position(
     (x, y)
 }
 
+fn floating_image_runs(block: &ParagraphBlockIn) -> Vec<(usize, &ImageRunIn)> {
+    block
+        .runs
+        .iter()
+        .enumerate()
+        .filter_map(|(index, run)| match run {
+            RunIn::Image(image) if is_floating_image_run(image) => Some((index, image)),
+            _ => None,
+        })
+        .collect()
+}
+
 enum BehindObject<'a> {
     Image {
         block: &'a ParagraphBlockIn,
         image: &'a ImageRunIn,
-        fragment_y: f64,
-        horizontal_frame: Option<crate::types::HorizontalFrame>,
+        anchor: usize,
     },
     Shape {
         fragment: &'a ShapeFragmentIn,
