@@ -426,9 +426,9 @@ describe('CI runner routing', () => {
     expect(integration.name).toBe('Rust integration tests');
     expect(integration['timeout-minutes']).toBe(75);
     expect(features.name).toBe('Rust optional features');
-    expect(features['timeout-minutes']).toBe(40);
+    expect(features['timeout-minutes']).toBe(60);
     expect(xlsxWasm.name).toBe('Rust optional features (XLSX, WebAssembly, PDFium)');
-    expect(xlsxWasm['timeout-minutes']).toBe(40);
+    expect(xlsxWasm['timeout-minutes']).toBe(75);
     expect(gate.name).toBe('Rust gate');
     expect(gate['timeout-minutes']).toBe(5);
     expect(gate.needs).toEqual(['rust', 'rust-integration', 'rust-features', 'rust-features-xlsx-wasm']);
@@ -587,17 +587,21 @@ describe('CI runner routing', () => {
     expect(jobs.find(({ name }) => name === 'ci.yml packages')!.job['timeout-minutes']).toBe(75);
   });
 
+  test('the Package tests leave room for a busy runner fleet', () => {
+    expect(jobs.find(({ name }) => name === 'ci.yml package-tests')!.job['timeout-minutes']).toBe(90);
+  });
+
   test('the Native gate jobs have separate timeouts and the named gate always checks all three', () => {
     const { job: build, workflow } = jobs.find(({ name }) => name === 'ci.yml native-build')!;
     const { job: packages } = jobs.find(({ name }) => name === 'ci.yml native-packages')!;
     const { job: parity } = jobs.find(({ name }) => name === 'ci.yml native-parity')!;
     const { job: gate } = jobs.find(({ name }) => name === 'ci.yml native')!;
     expect(workflow.on.pull_request).toBeNull();
-    expect(build['timeout-minutes']).toBe(60);
+    expect(build['timeout-minutes']).toBe(65);
     expect(packages.name).toBe('Native package tests (${{ matrix.shard }})');
     expect(packages['timeout-minutes']).toBe('${{ matrix.limit }}');
     expect(timeouts(packages)).toEqual([45, 30, 30]);
-    expect(parity['timeout-minutes']).toBe(45);
+    expect(parity['timeout-minutes']).toBe(50);
     expect(build.needs).toBe('route');
     expect(parity.needs).toBe('route');
     expect(packages.needs).toEqual(['native-build', 'native-parity']);

@@ -283,6 +283,16 @@ impl ChartRefreshPlan {
         }
     }
 
+    #[doc(hidden)]
+    pub fn references_moved(&self, refs: &[ChartRef]) -> bool {
+        self.sites.len() == refs.len()
+            && self
+                .sites
+                .iter()
+                .zip(refs)
+                .any(|(site, reference)| site.formula != reference.formula)
+    }
+
     pub fn refresh(&self, workbook: &xlsx_model::Workbook, owner: &str) -> ChartRefresh {
         let mut rebuild = CacheRebuild::displayed();
         let mut declined = std::collections::HashSet::new();
