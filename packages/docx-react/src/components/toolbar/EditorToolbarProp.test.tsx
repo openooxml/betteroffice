@@ -1,6 +1,7 @@
 import { LEGACY_SYNC_API_PROP } from '../DocxEditor/peerless/contracts';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
+import { de } from '@betteroffice/docx-i18n';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createRef } from 'react';
@@ -25,12 +26,13 @@ import {
 import * as yrsToolbar from '../DocxEditor/yrsToolbar';
 import { setupWorkerEngine } from '../DocxEditor/__fixtures__/workerEngine';
 
-const { act, cleanup, fireEvent, render, within } = await import('@testing-library/react');
+const { act, cleanup, fireEvent, render, waitFor, within } = await import('@testing-library/react');
 // Loaded after the DOM exists: Radix picks its layout-effect hook at import time.
 const {
   DocxEditor,
   EditorToolbar,
   ToolbarButton,
+  ToolbarCommand,
   ToolbarCommandButton,
   ToolbarCommandSelect,
   ToolbarGroup,
@@ -480,6 +482,88 @@ describe.each(editorEngines)('DocxEditor toolbar prop (%s engine)', (_engine, ex
 });
 
 const mount = (props: Partial<DocxEditorBaseProps> = {}) => mountEditor(props, false);
+
+describe('in-thread toolbar paste', () => {
+  const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  afterEach(() => {
+    if (original) Object.defineProperty(navigator, 'clipboard', original);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  });
+
+  async function mountPaste(clipboard: object, i18n?: DocxEditorBaseProps['i18n']) {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: clipboard });
+    const { ref, view } = await mount({ toolbar: <ToolbarCommand id="paste" />, i18n });
+    await selectInThreadFirstWord(ref);
+    const session = ref.current!.getEditorRef()!.getYrsSession()!;
+    const text = () => session.paragraphs('body').map(paragraph => paragraph.text).join('\n');
+    return { view, text };
+  }
+
+  budgeted('Paste reads unsanitized HTML once from the main button', async () => {
+    const read = mock(async () => [{
+      types: ['text/html', 'text/plain'],
+      getType: async (type: string) => new Blob([type === 'text/html' ? '<p><b>Rich sample</b></p>' : 'Fallback']),
+    }]);
+    const readText = mock(async () => 'Second read');
+    const { view, text } = await mountPaste({ read, readText });
+    fireEvent.click(view.getByRole('button', { name: 'Paste' }));
+    expect(read).toHaveBeenCalledWith({ unsanitized: ['text/html'] });
+    await waitFor(() => expect(text()).toContain('Rich sample'));
+    expect(read.mock.calls.length + readText.mock.calls.length).toBe(1);
+  });
+
+  budgeted('Paste reads text once when clipboard.read is absent', async () => {
+    const readText = mock(async () => 'Text fallback');
+    const { view, text } = await mountPaste({ readText });
+    const arrow = view.queryByRole('button', { name: 'Paste options' });
+    expect(arrow).not.toBeNull();
+    fireEvent.click(arrow!);
+    const menu = view.getByRole('menu', { name: 'Paste options' });
+    fireEvent.click(within(menu).getAllByRole('menuitem')[0]!);
+    await waitFor(() => expect(text()).toContain('Text fallback'));
+    expect(readText).toHaveBeenCalledTimes(1);
+  });
+
+  budgeted('Paste uses plain text from the same read when HTML is absent', async () => {
+    const read = mock(async () => [{
+      types: ['text/plain'],
+      getType: async () => new Blob(['First read']),
+    }]);
+    const readText = mock(async () => 'Second read');
+    const { view, text } = await mountPaste({ read, readText });
+    fireEvent.click(view.getByRole('button', { name: 'Paste' }));
+    await waitFor(() => expect(text()).toContain('First read'));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(readText).not.toHaveBeenCalled();
+  });
+
+  budgeted('Paste text only reads once and returns pointer focus to the editor', async () => {
+    const read = mock(async () => []);
+    const readText = mock(async () => 'Plain sample');
+    const { view, text } = await mountPaste({ read, readText });
+    const arrow = view.queryByRole('button', { name: 'Paste options' });
+    expect(arrow).not.toBeNull();
+    act(() => arrow!.focus());
+    fireEvent.click(arrow!);
+    const item = view.getByRole('menuitem', { name: /^Paste text only/ });
+    fireEvent.mouseDown(item);
+    fireEvent.click(item);
+    await waitFor(() => expect(text()).toContain('Plain sample'));
+    await waitFor(() => expect(document.activeElement === view.getByLabelText('Document input')).toBe(true));
+    expect(readText).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls.length + readText.mock.calls.length).toBe(1);
+  });
+
+  budgeted('Paste reports a refused text fallback in German', async () => {
+    const readText = mock(async () => { throw new DOMException('Denied', 'NotAllowedError'); });
+    const { view, text } = await mountPaste({ readText }, de);
+    const before = text();
+    fireEvent.click(view.getByRole('button', { name: 'Einfügen' }));
+    await waitFor(() => expect(view.queryByText('Der Lesezugriff auf die Zwischenablage wurde verweigert.')).not.toBeNull());
+    expect(readText).toHaveBeenCalledTimes(1);
+    expect(text()).toBe(before);
+  });
+});
 
 describe('DocxEditor toolbar prop (in-thread engine)', () => {
   budgeted('a command right after scrollToParaId acts on the paragraph it moved to', async () => {

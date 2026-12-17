@@ -1,6 +1,7 @@
 import { trackPluginGestures } from '../../../../shared/plugin-host/gesture';
 import type { Translations } from '@betteroffice/docx-i18n';
 import type { Theme } from '@betteroffice/docx/types/document';
+import type { PagedEditorRef } from '../components/DocxEditor/PagedEditor';
 import {
   DOCX_COMMAND_DESCRIPTORS,
   isDocxCommandId,
@@ -133,6 +134,7 @@ export interface DocxCommandScope {
 /** Private controls of a store: binding, refresh, deferred actions, chrome. */
 export interface DocxCommandController {
   readonly store: DocxCommandStore;
+  pasteContent?: PagedEditorRef['pasteContent'];
   attach(binding: DocxCommandBinding): void;
   detach(binding: DocxCommandBinding): void;
   /** Re-evaluates cached snapshots and chrome, notifying the listeners of what changed. */
@@ -543,6 +545,7 @@ export function createDocxCommandController(): DocxCommandController {
     controllers.set(scopedStore, {
       ...controller,
       store: scopedStore,
+      pasteContent: undefined,
       defer(id, args, target) {
         const origin = capture(target);
         return { complete: (write) => run(id, args, () => write(), origin, scope) };

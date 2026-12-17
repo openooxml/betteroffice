@@ -543,6 +543,10 @@
     "tableDeleted": "表が削除されました"
   },
   "pasteOptions": {
+    "menu": "貼り付けのオプション",
+    "pasteTextOnly": "テキストのみ貼り付け",
+    "clipboardUnsupported": "このブラウザーではクリップボードを読み取れません。",
+    "clipboardDenied": "クリップボードの読み取りが許可されていません。",
     "button": "貼り付けオプション (Ctrl)",
     "keepSource": "元の書式を保持",
     "merge": "書式を結合",
