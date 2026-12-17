@@ -100,9 +100,7 @@ pub(super) struct FillParams<'a> {
     pub authoritative_shaping: bool,
     /// Grid pitch in px for snap-to-grid (`w:docGrid w:linePitch`), already
     /// gated to an activating grid type AND the paragraph opt-out (`None`
-    /// disables snapping). The filler additionally requires an `auto`
-    /// spacing rule. Per-line run opt-outs in `run_snaps` can still
-    /// disable individual lines.
+    /// disables snapping).
     pub snap_pitch_px: Option<f32>,
     /// Per prepared run (index-aligned with `prepared`): whether the run
     /// allows grid snapping (`w:snapToGrid`, default on). A line containing
@@ -334,6 +332,34 @@ pub(super) fn fill(p: FillParams) -> Result<ParagraphExtentOut, MeasureError> {
     })
 }
 
+fn rule_may_snap(rule: wm::LineSpacingRule) -> bool {
+    match rule {
+        wm::LineSpacingRule::Auto { .. } => true,
+        wm::LineSpacingRule::AtLeast { px } => px > 0.0,
+        wm::LineSpacingRule::Exact { .. } => false,
+    }
+}
+
+fn spaced_line_box(
+    content: wm::LineBox,
+    rule: wm::LineSpacingRule,
+    snap_pitch_px: Option<f32>,
+    flags: &wm::CompatFlags,
+) -> (wm::LineBox, wm::LineBox) {
+    let snapped = match snap_pitch_px {
+        Some(pitch) if exact_metrics(flags) => wm::snap_exact_line_box(content, pitch),
+        Some(pitch) => wm::snap_line_box(content, pitch),
+        None => content,
+    };
+    if let (Some(pitch), wm::LineSpacingRule::Auto { line_240ths }) = (snap_pitch_px, rule)
+        && line_240ths > 240
+        && f64::from(line_240ths) <= f64::from((snapped.height() / pitch).round()) * 240.0
+    {
+        return (snapped, snapped);
+    }
+    (snapped, wm::apply_spacing_rule(snapped, &rule))
+}
+
 fn center_grid_line(mut line: wm::LineBox, grid_surplus: f32) -> wm::LineBox {
     let shift = (grid_surplus / 2.0).min(line.leading).max(0.0);
     line.ascent += shift;
@@ -363,10 +389,6 @@ fn marker_ascent_raise(
 /// the ruled height of `font` at `size_pt`, floored at
 /// [`WORD_SINGLE_LINE_FLOOR`] × the font size under every rule but `exact`.
 /// `unfloored_single` lifts that floor for single spacing.
-/// When `snap_pitch_px` is set and the rule is `auto`, the content box is
-/// first rounded up to a whole number of grid rows, so the rule's multiple
-/// scales the quantized pitch (a pinned `exact`/`atLeast` height never
-/// snaps). After spacing, the baseline shifts by up to half the grid surplus.
 ///
 /// `floats` carries the zone list and the paragraph's absolute Y. The line has
 /// no width to narrow, so only a `fullWidthBlock` band moves it, and it drops
@@ -387,15 +409,8 @@ pub(super) fn empty_paragraph_extent(
     let size_px = pt_to_px(size_pt);
     let content = wm::single_line_box(metrics, size_px, &flags);
     let rule = rule_from_spacing(spacing);
-    // Pinned boxes (`exact` fixed, `atLeast` author-floored) never snap;
-    // only automatically-determined heights do.
-    let snap_pitch_px = snap_pitch_px.filter(|_| matches!(rule, wm::LineSpacingRule::Auto { .. }));
-    let snapped = match snap_pitch_px {
-        Some(pitch) if exact_metrics(&flags) => wm::snap_exact_line_box(content, pitch),
-        Some(pitch) => wm::snap_line_box(content, pitch),
-        None => content,
-    };
-    let mut ruled = wm::apply_spacing_rule(snapped, &rule);
+    let snap_pitch_px = snap_pitch_px.filter(|_| rule_may_snap(rule));
+    let (snapped, mut ruled) = spaced_line_box(content, rule, snap_pitch_px, &flags);
     let ruled_height = ruled.height();
     let unfloored = unfloored_single && rule == wm::LineSpacingRule::Auto { line_240ths: 240 };
     let mut line_height = if floor_applies(&rule) && !unfloored {
@@ -976,17 +991,8 @@ impl Filler<'_> {
         Some(extents.line_box())
     }
 
-    /// Whether the current line may snap: the paragraph carries an active
-    /// grid pitch, the spacing rule leaves the height automatic (`auto` —
-    /// a pinned `exact` box is fixed regardless of content and an `atLeast`
-    /// floor is author-set, so Word snaps neither), and no contributing
-    /// run opts out. Lines with no recorded contributions (e.g. only
-    /// hidden runs) defer to the paragraph.
     fn line_may_snap(&self) -> bool {
-        if self.p.snap_pitch_px.is_none() {
-            return false;
-        }
-        if !matches!(self.rule, wm::LineSpacingRule::Auto { .. }) {
+        if !rule_may_snap(self.rule) {
             return false;
         }
         self.cur.contributions.iter().all(|part| {
@@ -996,30 +1002,6 @@ impl Filler<'_> {
                 .copied()
                 .unwrap_or(true)
         })
-    }
-
-    /// Round the content box up to a whole number of grid rows, before the
-    /// spacing rule scales it.
-    fn snap_content_box(&self, content: wm::LineBox) -> wm::LineBox {
-        match (self.p.snap_pitch_px, self.line_may_snap()) {
-            (Some(pitch), true) if exact_metrics(&self.compat) => {
-                wm::snap_exact_line_box(content, pitch)
-            }
-            (Some(pitch), true) => wm::snap_line_box(content, pitch),
-            _ => content,
-        }
-    }
-
-    /// Snap a final (possibly image-grown) line box. Ascent/descent stay
-    /// put; the caller grows only the box.
-    fn snap_line_height(&self, height: f32) -> f32 {
-        match (self.p.snap_pitch_px, self.line_may_snap()) {
-            (Some(pitch), true) if exact_metrics(&self.compat) => {
-                wm::snap_exact_line_height(height, pitch)
-            }
-            (Some(pitch), true) => wm::snap_line_height(height, pitch),
-            _ => height,
-        }
     }
 
     /// Word sizes a line with no font-bearing run from the paragraph mark.
@@ -1083,8 +1065,8 @@ impl Filler<'_> {
         if self.cur.math_depth_px > content.descent {
             content.descent = self.cur.math_depth_px;
         }
-        let snapped = self.snap_content_box(content);
-        let ruled = wm::apply_spacing_rule(snapped, &self.rule);
+        let snap_pitch_px = self.p.snap_pitch_px.filter(|_| self.line_may_snap());
+        let (snapped, ruled) = spaced_line_box(content, self.rule, snap_pitch_px, &self.compat);
         let mut text_line_height = ruled.height();
         let ruled = center_grid_line(ruled, snapped.height() - content.height());
         let mut ascent = ruled.ascent;
@@ -1125,14 +1107,16 @@ impl Filler<'_> {
             content.ascent = content.ascent.max(ascent);
             content.descent = descent;
             content.leading = 0.0;
-            // The grid snaps the final box of an `auto`-ruled line,
-            // whatever grew it (`line_may_snap` still gates pinned rules
-            // out). Ascent/descent stay put so the extra lands below the
-            // descent.
-            line_height = self.snap_line_height(line_height);
+            line_height = match snap_pitch_px {
+                Some(pitch) if exact_metrics(&self.compat) => {
+                    wm::snap_exact_line_height(line_height, pitch)
+                }
+                Some(pitch) => wm::snap_line_height(line_height, pitch),
+                None => line_height,
+            };
         }
 
-        if self.lines.is_empty() && !self.line_may_snap() {
+        if self.lines.is_empty() && snap_pitch_px.is_none() {
             content.ascent = content.ascent.max(self.cur.max_image_height_px);
             let raise = marker_ascent_raise(self.p.marker_ascent, content, self.rule, line_height);
             if raise > 0.0 {

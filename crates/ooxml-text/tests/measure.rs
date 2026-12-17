@@ -2009,15 +2009,8 @@ fn field_measures_at_fallback_text() {
     );
 }
 
-/// Pinned line rules never snap: the `exact` box is fixed regardless of
-/// content, so the 10px box keeps its height under an active 24px grid;
-/// the `atLeast` floor is author-set, so the 30px floor (above the 18.4px
-/// content) likewise keeps its resolved height instead of snapping to 48px,
-/// and a content-winning `atLeast` floor (10px, below the content) keeps
-/// the natural height instead of snapping to 24px. Only `auto`-ruled lines
-/// snap (see `grid_active_section_snaps_line_height_up`).
 #[test]
-fn pinned_line_rules_do_not_snap() {
+fn grid_keeps_exact_heights_and_snaps_before_applying_the_minimum() {
     let exact = measure_with(
         json!({
             "kind": "paragraph",
@@ -2068,8 +2061,8 @@ fn pinned_line_rules_do_not_snap() {
         at_least_content_wins["lines"][0]["lineHeight"]
             .as_f64()
             .unwrap(),
-        LH,
-        "content-winning atLeast keeps its natural height",
+        24.0,
+        "content-winning atLeast uses the snapped height",
     );
 }
 
@@ -4386,8 +4379,6 @@ fn an_oversized_fallback_chain_measures_like_its_head() {
 // pitch is 24px, so an active grid snaps the content box to 24. Only an
 // activating grid type reaches measurement (the host withholds the pitch
 // for `default` or a bare linePitch), and either opt-out disables the snap.
-// The grid quantizes the content box, so an `auto` multiple scales the
-// quantized row; `exact` and `atLeast` are pinned and never snap.
 
 /// A grid-active section snaps the content box up to the next pitch
 /// multiple.
@@ -4546,9 +4537,115 @@ fn grid_does_not_snap_an_exact_rule() {
     );
 }
 
-/// An `atLeast` floor is author-set, so the grid never touches it either.
 #[test]
-fn grid_does_not_snap_an_at_least_rule() {
+fn line_grid_snaps_before_applying_minima_and_bounds_auto_multiples() {
+    let mut store = store();
+    let gothic = store
+        .register_named_substitute(FontId::from_u32(0), "Yu Gothic")
+        .unwrap();
+    let font = store
+        .register_substitute(
+            FontId::from_u32(0),
+            ooxml_text::RequestedLineMetrics {
+                units_per_em: 2048,
+                hhea_ascender: 2048,
+                hhea_descender: -588,
+                hhea_line_gap: 0,
+                east_asian: true,
+                advance_scale: 1.0,
+            },
+        )
+        .unwrap();
+    for runs in [json!([{"kind": "text", "text": "A"}]), json!([])] {
+        let height = |face: FontId, size: f64, rule: &str, line: f64, pitch, snap: bool| {
+            let unit = if rule == "auto" { "multiplier" } else { "px" };
+            let input = serde_json::from_value(json!({
+                "block": {"kind": "paragraph", "runs": runs, "attrs": {
+                    "docGridPitchPx": pitch, "snapToGrid": snap,
+                    "spacing": {"lineRule": rule, "lineUnit": unit, "line": line}
+                }},
+                "maxWidth": 200.0,
+                "fontChains": {"fixture|0|0": [face.to_u32()]},
+                "defaults": {"fontFamily": "Fixture", "fontSize": size}
+            }))
+            .unwrap();
+            let extent = measure_paragraph(&store, &input).unwrap();
+            assert_eq!(extent.total_height, extent.lines[0].line_height);
+            f64::from(extent.total_height) * 0.75
+        };
+        let grid = |size, rule, line| height(font, size, rule, line, Some(24.0), true);
+        let minimum = 280.0 / 15.0;
+        for size in [10.5, 12.0] {
+            approx(
+                height(gothic, size, "atLeast", minimum, Some(24.0), true),
+                18.0,
+                "Yu Gothic",
+            );
+        }
+        approx(grid(12.0, "atLeast", minimum), 36.0, "two pitches");
+        approx(grid(10.5, "atLeast", minimum), 18.0, "one pitch");
+        approx(grid(12.0, "atLeast", 24.0), 36.0, "minimum equals pitch");
+        assert_eq!(grid(10.5, "atLeast", 30.0), 22.5);
+        for (natural, minimum, expected) in [
+            (13.5, 12.0, 14.3),
+            (13.5, 15.0, 15.0),
+            (13.5, 16.75, 16.75),
+            (13.5, 28.0, 28.0),
+            (13.5, 30.0, 30.0),
+            (15.5, 12.0, 28.6),
+            (15.5, 20.0, 28.6),
+            (15.5, 28.0, 28.6),
+            (15.5, 30.0, 30.0),
+            (17.5, 28.0, 28.6),
+        ] {
+            let size = natural * 2048.0 / (1.3 * 2636.0);
+            let pitch = Some(14.3 / 0.75);
+            let unsnapped = height(font, size, "atLeast", 0.0, pitch, true);
+            approx(unsnapped, natural, "natural");
+            let actual = height(font, size, "atLeast", minimum / 0.75, pitch, true);
+            approx(actual, expected, "14.3 pt grid");
+        }
+        for (multiple, short) in [(1.15, 20.7), (1.5, 27.0), (2.0, 36.0)] {
+            approx(grid(10.5, "auto", multiple), short, "short auto");
+            approx(grid(12.0, "auto", multiple), 36.0, "tall auto");
+        }
+        approx(grid(12.0, "auto", 2.5), 90.0, "multiple exceeds two rows");
+        let natural = 12.0 * 1.3 * 2636.0 / 2048.0;
+        approx(grid(12.0, "atLeast", 0.0), natural, "zero minimum");
+        approx(grid(12.0, "exact", 20.0), 15.0, "exact");
+        approx(grid(12.0, "auto", 1.0), 36.0, "single");
+        approx(grid(12.0, "auto", 0.75), 27.0, "sub-single");
+        let controls = [("atLeast", minimum, natural), ("auto", 1.5, natural * 1.5)];
+        for (rule, line, expected) in controls {
+            let ungridded = height(font, 12.0, rule, line, None, true);
+            approx(ungridded, expected, "no grid");
+            assert_eq!(height(font, 12.0, rule, line, Some(24.0), false), ungridded);
+        }
+    }
+}
+
+#[test]
+fn line_grid_respects_run_opt_outs() {
+    for (rule, line, unit, expected) in [
+        ("atLeast", 10.0, "px", 2.0 * LH),
+        ("auto", 1.5, "multiplier", 3.0 * LH),
+    ] {
+        let value = measure_with(
+            json!({
+                "kind": "paragraph",
+                "runs": [{"kind": "text", "text": "A", "fontSize": 24, "snapToGrid": false}],
+                "attrs": {"docGridPitchPx": 24, "snapToGrid": true,
+                    "spacing": {"lineRule": rule, "lineUnit": unit, "line": line}}
+            }),
+            200.0,
+        )
+        .unwrap();
+        approx(value["totalHeight"].as_f64().unwrap(), expected, rule);
+    }
+}
+
+#[test]
+fn grid_does_not_round_up_the_at_least_minimum() {
     let v = measure_with(
         json!({
             "kind": "paragraph",
