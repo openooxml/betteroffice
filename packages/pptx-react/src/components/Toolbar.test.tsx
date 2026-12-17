@@ -114,6 +114,25 @@ describe('Toolbar shape controls', () => {
     expect(tools).toEqual(['shape:roundRect']);
   });
 
+  it('does not reapply the previous fill when change follows a color input event', () => {
+    const actions: ShapeFormattingAction[] = [];
+    const { getByTestId } = render(
+      <LocaleProvider>
+        <Toolbar
+          shapeSelectionActive
+          currentShapeFormatting={{ fillColor: '#D9EAF7' }}
+          onShapeFormat={(action) => actions.push(action)}
+        />
+      </LocaleProvider>
+    );
+
+    const fill = getByTestId('pptx-shape-fill');
+    fireEvent.input(fill, { target: { value: '#3367d6' } });
+    fireEvent.change(fill);
+
+    expect(actions).toEqual([{ type: 'fillColor', value: '#3367d6' }]);
+  });
+
   it('emits fill, border, width, and corner-radius actions', () => {
     const actions: ShapeFormattingAction[] = [];
     const { getByLabelText, getByTestId } = render(

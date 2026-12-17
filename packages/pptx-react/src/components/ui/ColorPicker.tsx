@@ -101,7 +101,7 @@ export function ColorPicker({
           data-testid={testId}
           type="color"
           {...focus.focusProps}
-          value={value}
+          value={value.toLowerCase()}
           {...described.props}
           aria-label={label}
           onClick={(event) => {
