@@ -432,7 +432,6 @@ fn resolve_list_template(
 ) -> Result<String, Unrenderable> {
     let chars: Vec<char> = template.chars().collect();
     let mut result = String::new();
-    let mut unrenderable = None;
     let mut index = 0;
     while index < chars.len() {
         if chars[index] == '%' && index + 1 < chars.len() {
@@ -456,9 +455,8 @@ fn resolve_list_template(
                         Ok(formatted) => formatted,
                         Err(mut error) => {
                             let Some(digits) = error.fallback.take() else {
-                                return Err(unrenderable.unwrap_or(error));
+                                return Err(error);
                             };
-                            unrenderable.get_or_insert(error);
                             digits
                         }
                     };
@@ -1348,6 +1346,14 @@ mod tests {
             }))
         );
         assert_eq!(compute_list_marker(&values, &mut state), None);
+    }
+
+    #[test]
+    fn a_decimal_fallback_does_not_mask_an_unrenderable_roman_counter() {
+        let formats = ["chineseCountingThousand".to_owned(), "upperRoman".to_owned()];
+        let error = resolve_list_template("%1.%2", &[1_000_000, 4_000], &formats).unwrap_err();
+        assert_eq!(error.value, 4_000);
+        assert_eq!(error.format, "upperRoman");
     }
 
     #[test]
