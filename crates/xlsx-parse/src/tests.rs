@@ -8496,7 +8496,13 @@ fn shared_categories_keep_their_cached_labels() {
 
 #[test]
 fn extension_caches_and_literals_block_generation() {
-    for tag in ["numCache", "strCache", "multiLvlStrCache", "numLit", "strLit"] {
+    for tag in [
+        "numCache",
+        "strCache",
+        "multiLvlStrCache",
+        "numLit",
+        "strLit",
+    ] {
         let extra = format!("<c:extLst><c:ext><c:{tag}/></c:ext></c:extLst>");
         let series = imported_series(range_chart("", &extra).as_bytes(), &imported_source());
         assert!(series.categories.is_empty(), "{tag}");
