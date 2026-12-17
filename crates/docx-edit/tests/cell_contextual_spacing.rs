@@ -537,3 +537,318 @@ fn preview_and_peer_match_full_table_layout() {
         assert_eq!(json!(lower(&peer, &env)), json!(full));
     }
 }
+
+mod cell_spacing_round_trip {
+    use super::*;
+    use docx_edit::{EditingDoc, PeerMetadataError, ResolvedStyleProjection};
+    use serde_json::Value;
+    use yrs::Any;
+
+    const CELL: &str = "body:t0:r0c0";
+    const FIRST: &str = "00000A01";
+    const SPACING: &str = r#"<w:spacing w:before="240" w:after="240"/><w:contextualSpacing/>"#;
+
+    fn body() -> String {
+        let p = |id, text| {
+            fixture::para(
+                id,
+                &format!(
+                    r#"<w:pPr><w:pStyle w:val="Normal"/>{SPACING}</w:pPr>{}"#,
+                    fixture::run(text)
+                ),
+            )
+        };
+        table(&[p(FIRST, "A") + &p("00000A02", "B")])
+    }
+
+    fn source() -> Vec<u8> {
+        let styles = format!(
+            r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                 <w:name w:val="Normal"/><w:pPr>{SPACING}</w:pPr>
+               </w:style>
+               <w:style w:type="paragraph" w:styleId="Other">
+                 <w:name w:val="Other"/><w:pPr>{SPACING}</w:pPr>
+               </w:style>"#
+        );
+        package(&styles, &body()).bytes()
+    }
+
+    fn session(bytes: &[u8], seed: bool) -> EditSessionCore {
+        let host = Host::new(Arc::new(|| 0), Arc::new(|| 7), Arc::new(|| 0.0));
+        let session = EditSessionCore::new(7, host);
+        session.open_docx(bytes, seed, None, None).unwrap();
+        session
+    }
+
+    fn layout(blocks: &str) -> TableBlock {
+        let mut blocks: Vec<LayoutBlock> = serde_json::from_str(blocks).unwrap();
+        let LayoutBlock::Table(table) = blocks.remove(0) else {
+            panic!("expected table");
+        };
+        table
+    }
+
+    fn live(session: &EditSessionCore) -> TableBlock {
+        layout(&session.yrs_blocks_for_story("body", "{}").unwrap())
+    }
+
+    fn export(bytes: &[u8], paragraphs: &str, plan: &str) -> Vec<u8> {
+        let package = docx_parse::parse_docx_s9_wire(
+            bytes,
+            docx_parse::S9ParseOptions {
+                source_ordinals: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .document
+        .package;
+        let mut document = json!(package.document);
+        document.as_object_mut().unwrap().remove("sections");
+        let cell = &mut document["content"][0]["rows"][0]["cells"][0]["content"];
+        let paragraphs: Vec<Value> = serde_json::from_str(paragraphs).unwrap();
+        assert_eq!(paragraphs.len(), 2);
+        for (index, paragraph) in paragraphs.iter().enumerate() {
+            let properties = &paragraph["properties"];
+            let mut formatting = properties["_originalFormatting"].clone();
+            formatting["styleId"] = properties["pStyle"].clone();
+            cell[index]["formatting"] = formatting;
+        }
+        let mut plan: Value = serde_json::from_str(plan).unwrap();
+        for part in plan["splicedParts"].as_array_mut().unwrap() {
+            part.as_object_mut().unwrap().remove("sectionOnly");
+            for entry in part["paragraphs"].as_array_mut().unwrap() {
+                *entry = entry[0].take();
+            }
+        }
+        let request = serde_json::from_value(json!({
+            "determinism": {"seed": "0".repeat(64), "now": "2026-01-01T00:00:00.000Z"},
+            "document": document,
+            "relationshipEntries": package.relationship_entries,
+            "options": {"updateModifiedDate": false},
+            "paragraphIds": {
+                "assignments": plan["assignments"],
+                "patchedParts": plan["patchedParts"],
+                "splicedParts": plan["splicedParts"]
+            }
+        }))
+        .unwrap();
+        docx_parse::write_docx_s13(request, bytes).unwrap()
+    }
+
+    fn initial(table: &TableBlock) {
+        assert_eq!(edges(table, 0, 0), (0.0, 16.0));
+        assert_eq!(edges(table, 0, 1), (16.0, 0.0));
+    }
+
+    fn check(style: &str, table: TableBlock, saved: &[u8]) {
+        let reopened = live(&session(saved, true));
+        if style == "Other" {
+            assert_eq!(edges(&table, 0, 0).0, 16.0, "Other must keep 240 twips");
+        }
+        assert_eq!(attrs(&table, 0, 0).style_id.as_deref(), Some(style));
+        assert_eq!(attrs(&table, 0, 1).style_id.as_deref(), Some("Normal"));
+        assert_eq!(json!(table), json!(reopened), "live vs reopened {style}");
+    }
+
+    fn check_session(bytes: &[u8], editor: &EditSessionCore, style: &str, table: TableBlock) {
+        let saved = export(
+            bytes,
+            &editor.paragraphs(CELL).unwrap(),
+            &editor.paragraph_save_plan().unwrap(),
+        );
+        check(style, table, &saved);
+    }
+
+    fn via_session(change: impl Fn(&EditSessionCore, &str)) {
+        let bytes = source();
+        let editor = session(&bytes, true);
+        initial(&live(&editor));
+        for style in ["Other", "Normal"] {
+            change(&editor, style);
+            check_session(&bytes, &editor, style, live(&editor));
+        }
+    }
+
+    #[test]
+    fn restyle_via_session_matches_reopen() {
+        via_session(|editor, style| {
+            editor
+                .apply_paragraph_style(CELL, FIRST, 0, FIRST, 1, style, None, None)
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn restyle_via_session_batch_matches_reopen() {
+        via_session(|editor, style| {
+            let request = json!({
+                "expectVersion": editor.version(),
+                "steps": [{"op": "setParagraphStyle", "target": {"story": CELL, "paraId": FIRST},
+                           "styleId": style}]
+            });
+            let reply = editor.apply_edits_json(&request.to_string()).unwrap();
+            let result: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(result["applied"], true, "{result}");
+        });
+    }
+
+    fn delta(attributes: impl Fn(&str) -> Value) {
+        via_session(|editor, style| {
+            let json = attributes(style).to_string();
+            editor
+                .set_paragraph_attrs(CELL, FIRST, 0, FIRST, 1, &json, None, None)
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn restyle_via_paragraph_attrs_p_style_matches_reopen() {
+        delta(|style| json!({"pStyle": style}));
+    }
+
+    #[test]
+    fn restyle_via_paragraph_attrs_other_p_style_matches_reopen() {
+        delta(|style| json!({"other": {"pStyle": style}}));
+    }
+
+    #[test]
+    fn restyle_via_paragraph_attr_p_style_matches_reopen() {
+        via_session(|editor, style| {
+            editor
+                .set_paragraph_attr(FIRST, "pStyle", &json!(style).to_string())
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn restyle_via_raw_p_style_matches_reopen() {
+        via_session(|editor, style| {
+            let ops = json!([{"op": "setEmbedAttr", "index": 1, "key": "pStyle", "value": style}]);
+            editor.apply_raw_ops(CELL, &ops.to_string()).unwrap();
+        });
+    }
+
+    fn via_engine(change: impl Fn(&EditingDoc, &ParaSelector, &str, &StyleResolver)) {
+        let bytes = source();
+        let engine = open(&bytes);
+        let styles = StyleResolver::from_parts(&ooxml_opc::unzip_parts(&bytes).unwrap()).unwrap();
+        let selector = ParaSelector::One(FIRST.to_owned());
+        let env = RenderEnv::default();
+        let current = || layout(&engine.lower_story_json("body", &env).unwrap());
+        initial(&current());
+        for style in ["Other", "Normal"] {
+            change(engine.doc(), &selector, style, &styles);
+            let table = current();
+            let exporter = session(&bytes, false);
+            exporter
+                .load(&engine.doc().encode_state_as_update_v1())
+                .unwrap();
+            check_session(&bytes, &exporter, style, table);
+        }
+    }
+
+    #[test]
+    fn restyle_via_engine_batch_matches_reopen() {
+        use docx_edit::{EditOperation, EditRequest, EditStep, ParagraphTarget, UndoSession};
+
+        let undo = UndoSession::new();
+        via_engine(|doc, _, style, _| {
+            let request = EditRequest {
+                expect_version: doc.version(),
+                source: docx_edit::EditSource::Host,
+                history: docx_edit::EditHistory::Separate,
+                steps: vec![EditStep::new(EditOperation::SetParagraphStyle {
+                    target: ParagraphTarget {
+                        story: CELL.to_owned(),
+                        para_id: FIRST.to_owned(),
+                    },
+                    style_id: style.to_owned(),
+                })],
+            };
+            assert!(doc.apply_edits(&request, &undo).unwrap().unwrap().applied);
+        });
+    }
+
+    #[test]
+    fn restyle_paragraphs_matches_reopen() {
+        via_engine(|doc, selector, style, styles| {
+            doc.restyle_paragraphs(&EditCtx::local("", ""), selector, style, styles)
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn restyle_via_resolved_style_projection_matches_reopen() {
+        via_engine(|doc, selector, style, _| {
+            let projection = ResolvedStyleProjection {
+                style_id: style.to_owned(),
+                known: true,
+                paragraph_attrs: [
+                    ("spaceBefore".into(), Any::Number(240.0)),
+                    ("spaceAfter".into(), Any::Number(240.0)),
+                    ("contextualSpacing".into(), Any::Bool(true)),
+                ]
+                .into(),
+                ..Default::default()
+            };
+            doc.apply_paragraph_style(&EditCtx::local("", ""), selector, &projection)
+                .unwrap();
+        });
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn restyle_via_wasm_session_matches_reopen() {
+        let bytes = source();
+        let editor = docx_edit::wasm::EditSession::new(31.0).unwrap();
+        editor
+            .open_docx_owned(bytes.clone(), true, None, None)
+            .unwrap();
+        let current = || layout(&editor.yrs_blocks_for_story("body", "{}").unwrap());
+        initial(&current());
+        for style in ["Other", "Normal"] {
+            editor
+                .apply_paragraph_style(CELL, FIRST, 0, FIRST, 1, style, None, None)
+                .unwrap();
+            let table = current();
+            let saved = export(
+                &bytes,
+                &editor.paragraphs(CELL).unwrap(),
+                &editor.paragraph_save_plan().unwrap(),
+            );
+            check(style, table, &saved);
+        }
+    }
+
+    #[test]
+    fn preview_and_peer_match_full_open_with_relocated_main_part() {
+        let bytes = relocated_main(&(body() + &paragraph("").repeat(4)), "settings.xml");
+        let env = RenderEnv::default();
+        let full = lower(&open(&bytes), &env);
+        for index in 0..2 {
+            assert_eq!(edges(&full, 0, index), (16.0, 16.0));
+        }
+        let preview = EngineSession::new(76403);
+        assert!(seed_docx_preview(preview.doc(), &bytes, 2).unwrap());
+        assert_eq!(json!(lower(&preview, &env)), json!(full));
+        let metadata = match preview.doc().encode_peer_metadata() {
+            Err(error @ PeerMetadataError::MissingSource) => {
+                eprintln!("Preview metadata refused ({error:?}): {error}");
+                return;
+            }
+            Err(error) => panic!("unexpected preview metadata error: {error:?}"),
+            Ok(metadata) => metadata,
+        };
+        eprintln!("Preview metadata encoded, checking bootstrapped peer against fresh open");
+        let state = preview.doc().encode_state_as_update_v1();
+        let peer = EngineSession::new(76404);
+        let prepared = peer
+            .doc()
+            .prepare_peer_bootstrap(&state, &metadata, Some(bytes.into()))
+            .unwrap();
+        peer.doc().install_peer_bootstrap(prepared, 17).unwrap();
+        peer.doc().apply_update_v1(&state).unwrap();
+        assert_eq!(json!(lower(&peer, &env)), json!(full));
+    }
+}
