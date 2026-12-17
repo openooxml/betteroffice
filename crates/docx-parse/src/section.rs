@@ -453,9 +453,8 @@ mod tests {
             "1e3", "1E3", "NaN", "nan", "inf", "-inf", "Infinity", "abc", "", ".5", "1.", "1.2.3",
             "1.5e3", "1.5junk", "--1.5",
         ] {
-            let xml = format!(
-                r#"<w:sectPr><w:pgMar w:top="{value}" w:left="{value}"/></w:sectPr>"#
-            );
+            let xml =
+                format!(r#"<w:sectPr><w:pgMar w:top="{value}" w:left="{value}"/></w:sectPr>"#);
             let document = parse_xml(
                 xml.as_bytes(),
                 "word/document.xml",
