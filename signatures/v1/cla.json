@@ -191,6 +191,12 @@
       "id": 36173920,
       "signed_at": "2026-12-17T14:38:39Z",
       "pull_request_no": 3379
+    },
+    {
+      "name": "ben-ward",
+      "id": 396847,
+      "signed_at": "2026-12-17T21:06:53Z",
+      "pull_request_no": 3387
     }
   ]
 }
