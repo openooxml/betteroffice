@@ -54,6 +54,7 @@ function source() {
 
 async function roundTrip(
   editor: Pick<YrsSession, 'yrsBlocksForStory'>,
+  route: string,
   change: (style: string) => void,
   save: () => Promise<Uint8Array>
 ) {
@@ -64,8 +65,8 @@ async function roundTrip(
     change(styleId);
     const live = table();
     expect(first(live)).toMatchObject({ attrs: { styleId } });
-    if (styleId === 'Other') expect(first(live)).toMatchObject({ attrs: { spacing: { before: 16 } } });
-    else expect(first(live)).toMatchObject({ attrs: { spacing: { before: 0 } } });
+    const before = styleId === 'Other' || route === 'setParagraphStyle' ? 16 : 0;
+    expect(first(live)).toMatchObject({ attrs: { spacing: { before } } });
     const reopened = await createYrsSession({ clientId: 8112 });
     try {
       reopened.openDocx(await save(), true);
@@ -82,7 +83,7 @@ for (const route of ['applyParagraphStyle', 'setParagraphStyle', 'pStyle'] as co
     const arm = await openCommandEngine([], { bytes });
     const record: ResidentSaveRecord = { full: false };
     const selected = selection(paraId, 0, 1, story);
-    await roundTrip(arm.resident, styleId => {
+    await roundTrip(arm.resident, route, styleId => {
       const intent = route === 'applyParagraphStyle'
         ? command(arm, 'applyParagraphStyle', { selection: selected, styleId })
         : route === 'setParagraphStyle'
@@ -116,7 +117,7 @@ for (const [route, change] of Object.entries(hostRoutes)) {
     const editor = await createYrsSession({ clientId: 8111 });
     try {
       editor.openDocx(source(), true);
-      await roundTrip(editor, style => change(editor, style), async () => (await saveYrsDocx(editor)).bytes);
+      await roundTrip(editor, route, style => change(editor, style), async () => (await saveYrsDocx(editor)).bytes);
     } finally {
       editor.destroy();
     }

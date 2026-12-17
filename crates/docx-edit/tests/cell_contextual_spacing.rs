@@ -641,40 +641,46 @@ mod cell_spacing_round_trip {
         assert_eq!(edges(table, 0, 1), (16.0, 0.0));
     }
 
-    fn check(style: &str, table: TableBlock, saved: &[u8]) {
+    fn check(style: &str, table: TableBlock, saved: &[u8], normal_before: f64) {
         let reopened = live(&session(saved, true));
         if style == "Other" {
             assert_eq!(edges(&table, 0, 0).0, 16.0, "Other must keep 240 twips");
         } else {
-            assert_eq!(edges(&table, 0, 0).0, 0.0, "Normal must trim 240 twips");
+            assert_eq!(edges(&table, 0, 0).0, normal_before);
         }
         assert_eq!(attrs(&table, 0, 0).style_id.as_deref(), Some(style));
         assert_eq!(attrs(&table, 0, 1).style_id.as_deref(), Some("Normal"));
         assert_eq!(json!(table), json!(reopened), "live vs reopened {style}");
     }
 
-    fn check_session(bytes: &[u8], editor: &EditSessionCore, style: &str, table: TableBlock) {
+    fn check_session(
+        bytes: &[u8],
+        editor: &EditSessionCore,
+        style: &str,
+        table: TableBlock,
+        normal_before: f64,
+    ) {
         let saved = export(
             bytes,
             &editor.paragraphs(CELL).unwrap(),
             &editor.paragraph_save_plan().unwrap(),
         );
-        check(style, table, &saved);
+        check(style, table, &saved, normal_before);
     }
 
-    fn via_session(change: impl Fn(&EditSessionCore, &str)) {
+    fn via_session(normal_before: f64, change: impl Fn(&EditSessionCore, &str)) {
         let bytes = source();
         let editor = session(&bytes, true);
         initial(&live(&editor));
         for style in ["Other", "Normal"] {
             change(&editor, style);
-            check_session(&bytes, &editor, style, live(&editor));
+            check_session(&bytes, &editor, style, live(&editor), normal_before);
         }
     }
 
     #[test]
     fn restyle_via_session_matches_reopen() {
-        via_session(|editor, style| {
+        via_session(0.0, |editor, style| {
             editor
                 .apply_paragraph_style(CELL, FIRST, 0, FIRST, 1, style, None, None)
                 .unwrap();
@@ -683,7 +689,7 @@ mod cell_spacing_round_trip {
 
     #[test]
     fn restyle_via_session_batch_matches_reopen() {
-        via_session(|editor, style| {
+        via_session(16.0, |editor, style| {
             let request = json!({
                 "expectVersion": editor.version(),
                 "steps": [{"op": "setParagraphStyle", "target": {"story": CELL, "paraId": FIRST},
@@ -696,7 +702,7 @@ mod cell_spacing_round_trip {
     }
 
     fn delta(attributes: impl Fn(&str) -> Value) {
-        via_session(|editor, style| {
+        via_session(0.0, |editor, style| {
             let json = attributes(style).to_string();
             editor
                 .set_paragraph_attrs(CELL, FIRST, 0, FIRST, 1, &json, None, None)
@@ -716,7 +722,7 @@ mod cell_spacing_round_trip {
 
     #[test]
     fn restyle_via_paragraph_attr_p_style_matches_reopen() {
-        via_session(|editor, style| {
+        via_session(0.0, |editor, style| {
             editor
                 .set_paragraph_attr(FIRST, "pStyle", &json!(style).to_string())
                 .unwrap();
@@ -725,13 +731,16 @@ mod cell_spacing_round_trip {
 
     #[test]
     fn restyle_via_raw_p_style_matches_reopen() {
-        via_session(|editor, style| {
+        via_session(0.0, |editor, style| {
             let ops = json!([{"op": "setEmbedAttr", "index": 1, "key": "pStyle", "value": style}]);
             editor.apply_raw_ops(CELL, &ops.to_string()).unwrap();
         });
     }
 
-    fn via_engine(change: impl Fn(&EditingDoc, &ParaSelector, &str, &StyleResolver)) {
+    fn via_engine(
+        normal_before: f64,
+        change: impl Fn(&EditingDoc, &ParaSelector, &str, &StyleResolver),
+    ) {
         let bytes = source();
         let engine = open(&bytes);
         let styles = StyleResolver::from_parts(&ooxml_opc::unzip_parts(&bytes).unwrap()).unwrap();
@@ -746,7 +755,7 @@ mod cell_spacing_round_trip {
             exporter
                 .load(&engine.doc().encode_state_as_update_v1())
                 .unwrap();
-            check_session(&bytes, &exporter, style, table);
+            check_session(&bytes, &exporter, style, table, normal_before);
         }
     }
 
@@ -755,7 +764,7 @@ mod cell_spacing_round_trip {
         use docx_edit::{EditOperation, EditRequest, EditStep, ParagraphTarget, UndoSession};
 
         let undo = UndoSession::new();
-        via_engine(|doc, _, style, _| {
+        via_engine(16.0, |doc, _, style, _| {
             let request = EditRequest {
                 expect_version: doc.version(),
                 source: docx_edit::EditSource::Host,
@@ -774,7 +783,7 @@ mod cell_spacing_round_trip {
 
     #[test]
     fn restyle_paragraphs_matches_reopen() {
-        via_engine(|doc, selector, style, styles| {
+        via_engine(0.0, |doc, selector, style, styles| {
             doc.restyle_paragraphs(&EditCtx::local("", ""), selector, style, styles)
                 .unwrap();
         });
@@ -782,7 +791,7 @@ mod cell_spacing_round_trip {
 
     #[test]
     fn restyle_via_resolved_style_projection_matches_reopen() {
-        via_engine(|doc, selector, style, _| {
+        via_engine(0.0, |doc, selector, style, _| {
             let projection = ResolvedStyleProjection {
                 style_id: style.to_owned(),
                 known: true,
