@@ -885,7 +885,11 @@ fn write_empty(
         for (key, direct) in &defaults {
             overlay_default(effective.entry(key.clone()).or_insert(Value::Null), direct);
         }
-        let deltas = attr_deltas(&effective, &insert.attrs);
+        let mut deltas = attr_deltas(&effective, &insert.attrs);
+        deltas.retain(|delta| match delta.path.first().map(String::as_str) {
+            Some(key @ ("boldCs" | "italicCs")) => insert.attrs.contains_key(key),
+            _ => true,
+        });
         let properties =
             properties::run_properties(original, &deltas, &insert.inherit, &insert.attrs, current)?;
         let run = if let Some((_, run)) = empty.first() {
