@@ -12756,8 +12756,8 @@ impl TablePaintPlan {
         let cy = frag.y + paint.cell_y;
         let window = frag.cell_window(g);
         let cuts = frag.cell_row_cuts(g);
-        let collapsed =
-            (window.is_some() || cuts != (false, false)) && is_collapsed_cell_mark(cell, measure, g);
+        let collapsed = (window.is_some() || cuts != (false, false))
+            && is_collapsed_cell_mark(cell, measure, g);
         if let Some(clip) = window {
             // A top-aligned mark has an empty clip on every slice of its row.
             let height = if collapsed && !cuts.0 && clip.bottom == 0.0 {

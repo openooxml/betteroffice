@@ -62,9 +62,9 @@ mod cell_text;
 pub(crate) mod group_pictures;
 mod group_transforms;
 #[cfg(test)]
-mod hide_mark_tests;
-#[cfg(test)]
 mod hidden_rows_tests;
+#[cfg(test)]
+mod hide_mark_tests;
 pub(crate) mod local;
 pub(crate) mod preview;
 pub mod reservations;

@@ -2441,8 +2441,13 @@ fn hidden_cell_mark_edits_match_fresh_layout() {
     host.relayout(None);
     check(&mut host, "merge neighbouring rows", true);
 
-    doc.insert_text(&ctx.suggesting(), start(), "x", crate::FormatPolicy::Inherit)
-        .unwrap();
+    doc.insert_text(
+        &ctx.suggesting(),
+        start(),
+        "x",
+        crate::FormatPolicy::Inherit,
+    )
+    .unwrap();
     host.relayout(None);
     check(&mut host, "tracked insertion", false);
 }
