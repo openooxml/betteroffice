@@ -23,7 +23,7 @@ pub(crate) enum TextRefusal {
     Multiline,
 }
 
-fn unsupported_char(ch: char) -> bool {
+pub(crate) fn unsupported_char(ch: char) -> bool {
     matches!(ch,
         '\u{0}'..='\u{8}'
         | '\u{B}'
