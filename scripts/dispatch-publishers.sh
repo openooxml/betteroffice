@@ -14,7 +14,7 @@ shift 3
 visible_seconds=${DISPATCH_VISIBLE_SECONDS:-120}
 visible_interval=${DISPATCH_VISIBLE_INTERVAL_SECONDS:-3}
 watch_retry_seconds=${DISPATCH_WATCH_RETRY_SECONDS:-180}
-watch_interval=${DISPATCH_WATCH_INTERVAL_SECONDS:-10}
+watch_interval=${DISPATCH_WATCH_INTERVAL_SECONDS:-60}
 http_not_found='^gh: .* \(HTTP 404\)$'
 http_server_error='^gh: .* \(HTTP 5[0-9][0-9]\)$'
 
@@ -53,69 +53,82 @@ wait_for_run() {
   return 1
 }
 
+rate_limit_delay() {
+  awk -F ':[[:space:]]*' -v now="$(date +%s)" -v interval="$watch_interval" '
+    { $0 = tolower($0); sub(/[[:space:]]+$/, "") }
+    /^http(\/[^ ]+)? (403|429)( |$)|\(http (403|429)\)$/ { denied = 1 }
+    /api rate limit exceeded|^retry-after:/ { limited = 1 }
+    /^x-ratelimit-remaining:[[:space:]]*0$/ { exhausted = 1 }
+    /^retry-after:[[:space:]]*[0-9]+$/ { retry = $2 }
+    /^x-ratelimit-reset:[[:space:]]*[0-9]+$/ { reset = $2 }
+    END {
+      if (!limited && !(denied && exhausted)) exit 1
+      if (retry != "") printf "%.0f\n", retry + 3
+      else if (reset != "") printf "%.0f\n", (reset > now ? reset - now : 0) + 3
+      else print interval
+    }
+  ' "$@"
+}
+
+pause_for_watch() {
+  local remaining=$(($1 - SECONDS)) delay=$2
+  if (( remaining > 0 )); then
+    sleep "$((remaining < delay ? remaining : delay))" &
+    wait "$!" || true
+  fi
+}
+
 watch_run() {
-  local run=$1 label=$2 duration="${minutes}m" watch_fd=1 failure_message='did not publish'
-  local deadline=$((SECONDS + minutes * 60)) retry_deadline=0 rewatch=0
+  local run=$1 label=$2 failure_message='did not publish'
+  local deadline=$((SECONDS + minutes * 60))
+  local read_deadline=$deadline
   local url="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$run" output="$watch_dir/state-$run"
-  local state_pattern=$'^([a-z_]+)\t([a-z_]*)$' state conclusion now remaining next_deadline
+  local state_pattern=$'^([a-z_]+)\t([a-z_]*)$' state conclusion now remaining delay
   if [ -n "${CANARY_VERSIONS:-}" ]; then
-    watch_fd=2
     failure_message='watch failed'
   fi
 
-  while (( (remaining = deadline - SECONDS) > 0 )); do
-    if (( retry_deadline == 0 || (rewatch && SECONDS < retry_deadline) )); then
-      timeout -k 5s "${duration:-${remaining}s}" gh run watch "$run" --exit-status >&"$watch_fd" &
-      if wait "$!"; then return 0; elif [ "$?" -eq 124 ]; then return 124; fi
-      duration=
-      if (( retry_deadline == 0 )); then
-        retry_deadline=$((SECONDS + watch_retry_seconds))
-      fi
+  while (( (now = SECONDS) < read_deadline )); do
+    remaining=$((read_deadline - now))
+    state=
+    timeout -k 5s "$((remaining < 10 ? remaining : 10))s" gh api "repos/$GH_REPO/actions/runs/$run" \
+      --jq '[.status, .conclusion] | @tsv' --include > "$output" 2> "$output.err" &
+    if wait "$!"; then
+      if (( SECONDS >= deadline )); then return 124; fi
+      state=$(<"$output")
+      state=${state##*$'\n'}
+      state=${state%$'\r'}
+    elif delay=$(rate_limit_delay "$output" "$output.err"); then
+      pause_for_watch "$deadline" "$delay"
+      read_deadline=$((read_deadline + SECONDS - now))
+      if (( read_deadline > deadline )); then read_deadline=$deadline; fi
+      continue
     fi
 
-    now=$SECONDS
-    if (( now >= deadline )); then return 124; fi
-    if (( now >= retry_deadline )); then
-      echo "::error::$label (run $run) could not be read for $watch_retry_seconds seconds; its outcome is unknown: $url"
-      return 2
-    fi
-    next_deadline=$((deadline < retry_deadline ? deadline : retry_deadline))
-    state=
-    if (( !rewatch )); then
-      remaining=$((next_deadline - now))
-      timeout -k 5s "$((remaining < 10 ? remaining : 10))s" gh api "repos/$GH_REPO/actions/runs/$run" \
-        --jq '[.status, .conclusion] | @tsv' > "$output" 2>/dev/null &
-      if wait "$!"; then
-        if (( SECONDS >= deadline )); then return 124; fi
-        state=$(<"$output")
-      fi
-    fi
-    rewatch=0
     if [[ "$state" =~ $state_pattern ]]; then
       case "${BASH_REMATCH[1]}" in
         completed)
           conclusion=${BASH_REMATCH[2]:-null}
-          if [ "$conclusion" != success ]; then
-            echo "::error::$label $failure_message ($conclusion, run $run): $url"
-            return 1
-          fi
-          rewatch=1
-          continue
+          if [ "$conclusion" = success ]; then return 0; fi
+          echo "::error::$label $failure_message ($conclusion, run $run): $url"
+          return 1
           ;;
         queued|in_progress|waiting|requested|pending)
-          retry_deadline=0
-          next_deadline=$deadline
+          read_deadline=$deadline
+          pause_for_watch "$deadline" "$watch_interval"
+          continue
           ;;
       esac
     fi
 
-    remaining=$((next_deadline - SECONDS))
-    if (( remaining > 0 )); then
-      sleep "$((remaining < watch_interval ? remaining : watch_interval))" &
-      wait "$!" || true
+    if (( SECONDS + watch_retry_seconds < read_deadline )); then
+      read_deadline=$((SECONDS + watch_retry_seconds))
     fi
+    pause_for_watch "$read_deadline" "$watch_interval"
   done
-  return 124
+  if (( SECONDS >= deadline )); then return 124; fi
+  echo "::error::$label (run $run) could not be read for $watch_retry_seconds seconds; its outcome is unknown: $url"
+  return 2
 }
 
 status=0
