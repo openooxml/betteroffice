@@ -24,6 +24,7 @@ pub use xlsx_model::{PatternType, RunUnderline};
 
 use hashbrown::HashMap;
 use ooxml_drawingml::chart::ChartSpace;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::{Range, RangeInclusive};
 
@@ -313,25 +314,87 @@ impl AxisLayout {
         }
         let first = self.tracks.partition_point(|track| track.index < start);
         let track = *self.tracks.get(first)?;
-        if track.index > end || edge(start) != edge(track.index) {
+        if track.index > end {
             return None;
         }
+        let raw_start = if edge(start) == edge(track.index) {
+            track.raw_start
+        } else if track.pinned || (start < self.frozen && edge(start) < edge(self.frozen)) {
+            return None;
+        } else {
+            edge(start) - self.scroll
+        };
         let raw_end = if track.pinned {
             edge(end.saturating_add(1).min(self.frozen))
         } else {
             edge(end.saturating_add(1)) - self.scroll
         };
+        let end = if self.truncated {
+            raw_end.min(self.tracks.last()?.end)
+        } else {
+            raw_end
+        };
+        if edge(start) != edge(track.index) && end <= track.start {
+            return None;
+        }
         Some(AxisSpan {
-            raw_start: track.raw_start,
+            raw_start,
             raw_end,
             start: track.start,
-            end: if self.truncated {
-                raw_end.min(self.tracks.last()?.end)
-            } else {
-                raw_end
-            },
+            end,
         })
     }
+}
+
+fn extend_axis_ranges<'a>(
+    base: &'a [Range<u32>],
+    extra: impl IntoIterator<Item = u32>,
+) -> Cow<'a, [Range<u32>]> {
+    let mut missing: Vec<u32> = extra
+        .into_iter()
+        .filter(|&index| {
+            base.binary_search_by(|range| {
+                if index < range.start {
+                    std::cmp::Ordering::Greater
+                } else if index >= range.end {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .is_err()
+        })
+        .collect();
+    if missing.is_empty() {
+        return Cow::Borrowed(base);
+    }
+    missing.sort_unstable();
+    missing.dedup();
+    let mut all: Vec<Range<u32>> = Vec::with_capacity(base.len() + missing.len());
+    let mut base_iter = base.iter().cloned().peekable();
+    let mut extra_iter = missing.into_iter().map(|i| i..i + 1).peekable();
+    loop {
+        let next = match (base_iter.peek(), extra_iter.peek()) {
+            (Some(a), Some(b)) => {
+                if a.start <= b.start {
+                    base_iter.next()
+                } else {
+                    extra_iter.next()
+                }
+            }
+            (Some(_), None) => base_iter.next(),
+            (None, Some(_)) => extra_iter.next(),
+            (None, None) => break,
+        };
+        let Some(range) = next else { break };
+        match all.last_mut() {
+            Some(last) if range.start <= last.end => {
+                last.end = last.end.max(range.end);
+            }
+            _ => all.push(range),
+        }
+    }
+    Cow::Owned(all)
 }
 
 fn visible_indices<I: Iterator<Item = (u32, u32)>>(
@@ -1004,7 +1067,24 @@ where
     let (rows, cols, frozen_rows, frozen_cols) =
         viewport_axes(sheet_ref, viewport, geom, print.is_some(), max_cells);
     let paint_viewport = viewport_for_axes(viewport, &rows);
-    let formats = formats(&rows.ranges, &cols.ranges);
+    let row_hint = match (rows.ranges.first(), rows.ranges.last()) {
+        (Some(first), Some(last)) => first.start..=last.end.saturating_sub(1),
+        _ => RangeInclusive::new(1, 0),
+    };
+    let merge_index = MergeIndex::new(&sheet_ref.merges, row_hint);
+    let off_axis_merges: Vec<&CellRange> = sheet_ref
+        .merges
+        .iter()
+        .filter(|merge| {
+            (!rows.contains(merge.start.row) || !cols.contains(merge.start.col))
+                && rows.intersects(merge.start.row, merge.end.row)
+                && cols.intersects(merge.start.col, merge.end.col)
+                && cell_box(geom, &rows, &cols, &merge_index, merge.start).is_some()
+        })
+        .collect();
+    let format_rows = extend_axis_ranges(&rows.ranges, off_axis_merges.iter().map(|m| m.start.row));
+    let format_cols = extend_axis_ranges(&cols.ranges, off_axis_merges.iter().map(|m| m.start.col));
+    let formats = formats(&format_rows, &format_cols);
 
     let grid = GridMeta {
         start_row: rows.start(),
@@ -1040,16 +1120,9 @@ where
         })
         .collect();
     let link_index = HyperlinkIndex::new(&sheet_ref.hyperlinks);
-    let row_hint = match (rows.ranges.first(), rows.ranges.last()) {
-        (Some(first), Some(last)) => first.start..=last.end.saturating_sub(1),
-        _ => RangeInclusive::new(1, 0),
-    };
-    let merge_index = MergeIndex::new(&sheet_ref.merges, row_hint);
     let mut anchors = visible_anchors(sheet_ref, &rows, &cols, &merge_index);
     for merge in &sheet_ref.merges {
-        if (print.is_some()
-            || sheet_ref.row_hidden(merge.start.row)
-            || sheet_ref.col_hidden(merge.start.col))
+        if (print.is_some() || !rows.contains(merge.start.row) || !cols.contains(merge.start.col))
             && rows.intersects(merge.start.row, merge.end.row)
             && cols.intersects(merge.start.col, merge.end.col)
             && let Some(cell) = sheet_ref.cell(merge.start)
@@ -1488,7 +1561,11 @@ where
     for link in &sheet_ref.hyperlinks {
         let at = link.range.start;
         if sheet_ref.cell(at).is_some()
-            || (print.is_none() && (!rows.contains(at.row) || !cols.contains(at.col)))
+            || (print.is_none()
+                && (!rows.contains(at.row) || !cols.contains(at.col))
+                && merge_index
+                    .covering(at)
+                    .is_none_or(|merge| merge.start != at))
         {
             continue;
         }
@@ -1528,10 +1605,17 @@ where
     }
 
     for ghost in ghosts {
-        if !rows.contains(ghost.row) || !cols.contains(ghost.col) {
+        let at = CellRef::new(ghost.row, ghost.col);
+        if (!rows.contains(at.row) || !cols.contains(at.col))
+            && merge_index
+                .covering(at)
+                .is_none_or(|merge| merge.start != at)
+        {
             continue;
         }
-        let at = CellRef::new(ghost.row, ghost.col);
+        let Some(bx) = cell_box(geom, &rows, &cols, &merge_index, at) else {
+            continue;
+        };
         let xf = fx.xf_at(at).clone();
         let font = xf.font.as_ref();
         let font = GhostFont {
@@ -1544,9 +1628,6 @@ where
             italic: font.is_some_and(|font| font.italic),
             underline: font.is_some_and(|font| font.underline),
             underline_style: font.and_then(|font| font.underline_style),
-        };
-        let Some(bx) = cell_box(geom, &rows, &cols, &merge_index, at) else {
-            continue;
         };
         let align = resolve_align(xf.h, &ghost.alignment_value);
         emit_ghost(&mut commands, ghost, bx, font, align);

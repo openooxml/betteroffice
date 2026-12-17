@@ -688,3 +688,283 @@ fn print_grid_suppresses_merge_interiors_and_keeps_region_perimeter() {
         );
     }
 }
+
+fn colored_line_covers(dl: &DisplayList, x: f32, y: f32, expected_color: &str) -> bool {
+    dl.commands.iter().any(|cmd| match cmd {
+        DrawCmd::Line {
+            x1,
+            y1,
+            x2,
+            y2,
+            color,
+            ..
+        } if &**color == expected_color => {
+            let vertical = (x1 - x2).abs() < 0.01 && (x - x1).abs() < 0.01;
+            let horizontal = (y1 - y2).abs() < 0.01 && (y - y1).abs() < 0.01;
+            (vertical || horizontal)
+                && x >= x1.min(*x2) - 0.01
+                && x <= x1.max(*x2) + 0.01
+                && y >= y1.min(*y2) - 0.01
+                && y <= y1.max(*y2) + 0.01
+        }
+        _ => false,
+    })
+}
+
+fn styled_merge_workbook(merge: &str, text: &str, fill_hex: &str, border_hex: &str) -> Workbook {
+    let mut wb = workbook(merge);
+    let range = CellRange::parse_a1(merge).unwrap();
+    let mut format = wb.styles.cell_format(None);
+    format.fill = Fill::Solid(xlsx_model::Color::Rgb(fill_hex.into()));
+    let edge = xlsx_model::BorderEdge {
+        style: BorderStyle::Thin,
+        color: Some(xlsx_model::Color::Rgb(border_hex.into())),
+    };
+    format.border.top = Some(edge.clone());
+    format.border.left = Some(edge.clone());
+    format.border.bottom = Some(edge.clone());
+    format.border.right = Some(edge);
+    format.alignment.h = Some(HAlign::Center);
+    format.alignment.v = Some(VAlign::Center);
+    let style = wb.styles.intern_cell_format(&format).unwrap();
+    wb.sheets[0].set_cell(
+        range.start,
+        xlsx_model::Cell {
+            value: CellValue::Text { value: text.into() },
+            style,
+            ..xlsx_model::Cell::default()
+        },
+    );
+    wb
+}
+
+#[test]
+fn scrolled_out_merge_anchor_paints_fill_borders_and_centered_text_horizontally() {
+    for frozen_cols in [0u32, 2] {
+        let merge = if frozen_cols == 0 { "A1:F1" } else { "C1:G1" };
+        let range = CellRange::parse_a1(merge).unwrap();
+        let mut wb = styled_merge_workbook(merge, "Banner", "#1f4e79", "#ff0000");
+        if frozen_cols > 0 {
+            wb.sheets[0].freeze_pane = Some(FreezePane::new(
+                0,
+                frozen_cols,
+                CellRef::new(0, frozen_cols),
+            ));
+        }
+        let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+        let scroll_x = if frozen_cols == 0 {
+            geom.col_x(2) + 12.0
+        } else {
+            geom.col_x(4) - geom.col_x(frozen_cols) + 12.0
+        };
+        let vp = Viewport {
+            x: scroll_x,
+            y: 0.0,
+            ..viewport(&geom)
+        };
+        let dl = build_display_list(&wb, SheetId(0), &vp).unwrap();
+        let expected_clip_x = if frozen_cols == 0 {
+            dl.grid.col_offsets[0]
+        } else {
+            dl.grid.divider_x.unwrap()
+        };
+        let expected_right = geom.col_x(range.end.col + 1) - scroll_x;
+        let expected_clip_w = expected_right - expected_clip_x;
+
+        let fills: Vec<Rect> = dl
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                DrawCmd::FillRect {
+                    x, y, w, h, color, ..
+                } if &**color == "#1f4e79" => Some(Rect {
+                    x: *x,
+                    y: *y,
+                    w: *w,
+                    h: *h,
+                }),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fills.len(), 1);
+        assert!((fills[0].x - expected_clip_x).abs() < 0.01);
+        assert!((fills[0].w - expected_clip_w).abs() < 0.01);
+        if frozen_cols > 0 {
+            assert!(fills[0].x >= dl.grid.divider_x.unwrap() - 0.01);
+        }
+
+        let texts: Vec<(f32, &str, Rect)> = dl
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                DrawCmd::Text { x, text, clip, .. } if &**text == "Banner" => {
+                    Some((*x, &**text, *clip))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 1);
+        let full_left = geom.col_x(range.start.col) - scroll_x;
+        let expected_center = (full_left + expected_right) / 2.0;
+        assert!((texts[0].0 - expected_center).abs() < 0.01);
+        assert!((texts[0].2.x - expected_clip_x).abs() < 0.01);
+        assert!((texts[0].2.w - expected_clip_w).abs() < 0.01);
+
+        let mid_y = geom.row_y(1) / 2.0;
+        let mid_x = (expected_clip_x + expected_right) / 2.0;
+        assert!(colored_line_covers(&dl, mid_x, geom.row_y(0), "#ff0000"));
+        assert!(colored_line_covers(&dl, mid_x, geom.row_y(1), "#ff0000"));
+        assert!(colored_line_covers(&dl, expected_right, mid_y, "#ff0000"));
+        assert!(!colored_line_covers(&dl, expected_clip_x, mid_y, "#ff0000",));
+    }
+}
+
+#[test]
+fn scrolled_out_merge_anchor_clips_behind_frozen_rows_and_cols_diagonally() {
+    let mut wb = styled_merge_workbook("C3:F6", "FrozenBlock", "#225588", "#00aa00");
+    wb.sheets[0].freeze_pane = Some(FreezePane::new(1, 1, CellRef::new(1, 1)));
+    let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+    let vp = Viewport {
+        x: geom.col_x(4) - geom.col_x(1) + 5.0,
+        y: geom.row_y(4) - geom.row_y(1) + 4.0,
+        ..viewport(&geom)
+    };
+    let dl = build_display_list(&wb, SheetId(0), &vp).unwrap();
+    let grid = &dl.grid;
+    let divider_x = grid.divider_x.unwrap();
+    let divider_y = grid.divider_y.unwrap();
+    let expected_right = geom.col_x(6) - vp.x;
+    let expected_bottom = geom.row_y(6) - vp.y;
+
+    let fills: Vec<Rect> = dl
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            DrawCmd::FillRect {
+                x, y, w, h, color, ..
+            } if &**color == "#225588" => Some(Rect {
+                x: *x,
+                y: *y,
+                w: *w,
+                h: *h,
+            }),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills.len(), 1);
+    assert!((fills[0].x - divider_x).abs() < 0.01);
+    assert!((fills[0].y - divider_y).abs() < 0.01);
+    assert!((fills[0].x + fills[0].w - expected_right).abs() < 0.01);
+    assert!((fills[0].y + fills[0].h - expected_bottom).abs() < 0.01);
+
+    let texts: Vec<(f32, Rect)> = dl
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            DrawCmd::Text { x, text, clip, .. } if &**text == "FrozenBlock" => Some((*x, *clip)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts.len(), 1);
+    assert!((texts[0].1.x - divider_x).abs() < 0.01);
+    assert!((texts[0].1.y - divider_y).abs() < 0.01);
+    let expected_center = (geom.col_x(2) - vp.x + expected_right) / 2.0;
+    assert!((texts[0].0 - expected_center).abs() < 0.01);
+
+    assert!(colored_line_covers(
+        &dl,
+        expected_right,
+        (divider_y + expected_bottom) / 2.0,
+        "#00aa00",
+    ));
+    assert!(colored_line_covers(
+        &dl,
+        (divider_x + expected_right) / 2.0,
+        expected_bottom,
+        "#00aa00",
+    ));
+    assert!(!colored_line_covers(
+        &dl,
+        divider_x,
+        (divider_y + expected_bottom) / 2.0,
+        "#00aa00",
+    ));
+    assert!(!colored_line_covers(
+        &dl,
+        (divider_x + expected_right) / 2.0,
+        divider_y,
+        "#00aa00",
+    ));
+}
+
+#[test]
+fn scrolled_out_merge_anchor_applies_conditional_formats_and_ghosts() {
+    let wb = styled_merge_workbook("A1:D1", "Original", "#123456", "#000000");
+    let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+    let vp = Viewport {
+        x: geom.col_x(1) + 10.0,
+        y: 0.0,
+        ..viewport(&geom)
+    };
+    let cf = Arc::new(DifferentialFormat {
+        fill: Some("#abcdef".into()),
+        font_color: Some("#654321".into()),
+        bold: Some(true),
+        ..DifferentialFormat::default()
+    });
+    let mut seen_anchor = false;
+    let dl = build_display_list_with_geometry_and_formats(
+        &wb,
+        SheetId(0),
+        &vp,
+        &[],
+        &geom,
+        None,
+        &[],
+        None,
+        |chart| {
+            Err::<ChartSpace, _>(RenderError::ChartSourceUnavailable {
+                part: chart.part.clone(),
+            })
+        },
+        |rows, cols| {
+            seen_anchor =
+                rows.iter().any(|r| r.contains(&0)) && cols.iter().any(|c| c.contains(&0));
+            CellFormats::from([((0, 0), Arc::clone(&cf))])
+        },
+    )
+    .unwrap();
+    assert!(seen_anchor);
+    assert!(dl.commands.iter().any(|cmd| matches!(
+        cmd,
+        DrawCmd::FillRect { color, .. } if &**color == "#abcdef"
+    )));
+    assert!(dl.commands.iter().any(|cmd| matches!(
+        cmd,
+        DrawCmd::Text {
+            text,
+            color,
+            bold: true,
+            ..
+        } if &**text == "Original" && &**color == "#654321"
+    )));
+
+    let ghost = GhostEdit {
+        row: 0,
+        col: 0,
+        old_text: "Original".into(),
+        new_text: "Updated".into(),
+        alignment_value: CellValue::Text {
+            value: "Updated".into(),
+        },
+    };
+    let ghost_dl = build_display_list_with_ghosts(&wb, SheetId(0), &vp, &[ghost]).unwrap();
+    assert!(ghost_dl.commands.iter().any(|cmd| matches!(
+        cmd,
+        DrawCmd::Text {
+            text,
+            ghost: true,
+            ..
+        } if &**text == "Updated"
+    )));
+}
