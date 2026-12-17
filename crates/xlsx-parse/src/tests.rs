@@ -1189,6 +1189,22 @@ fn rejects_unknown_entities_in_shared_and_inline_phonetic_text() {
 }
 
 #[test]
+fn rejects_invalid_utf8_in_shared_and_inline_phonetic_text() {
+    for reading in ["~", "<![CDATA[~]]>"] {
+        for path in ["xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"] {
+            let mut parts = phonetic_string_package(reading, reading);
+            let (_, bytes) = parts.iter_mut().find(|(name, _)| name == path).unwrap();
+            let marker = bytes.iter().position(|&byte| byte == b'~').unwrap();
+            bytes[marker] = 0xff;
+            assert!(
+                matches!(parse_workbook(&parts), Err(ParseError::Xml(_))),
+                "{path}, reading={reading}"
+            );
+        }
+    }
+}
+
+#[test]
 fn accepts_defined_phonetic_entities_without_appending_them_to_cell_text() {
     let wb = parse_workbook(&phonetic_string_package("&amp;", "&amp;")).unwrap();
     for (address, base) in [("A1", "A"), ("B1", "B")] {

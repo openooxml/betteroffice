@@ -733,8 +733,14 @@ fn collect_string_item(
                     text = Some((*depth, String::new()));
                 }
             }
+            Event::Text(t) if phonetic.is_some() => {
+                t.xml10_content().map_err(xml_err)?;
+            }
             Event::Text(t) if phonetic.is_none() => {
                 push_item_text(&mut text, &mut out, &t.xml10_content().map_err(xml_err)?)
+            }
+            Event::CData(t) if phonetic.is_some() => {
+                t.xml10_content().map_err(xml_err)?;
             }
             Event::CData(t) if phonetic.is_none() => {
                 push_item_text(&mut text, &mut out, &t.xml10_content().map_err(xml_err)?)

@@ -5,4 +5,4 @@
 '@betteroffice/python-xlsx': patch
 ---
 
-A cell with phonetic (furigana) text now reads as its base text, so formulas, lookups, search and the grid no longer see the reading appended. The phonetic runs stay in the saved file.
+Cells with phonetic (furigana) text now read as their base text in formulas, lookups, search and the grid; the phonetic runs are kept on save. A collaborative snapshot of such a workbook from an earlier version is refused with an error; reopen the file.
