@@ -186,7 +186,7 @@ pub(crate) fn list_info(
     };
     let mut formats = match &created {
         Some(definition) => definition.level_formats(),
-        None => list_level_formats(values, list),
+        None => list_level_formats(values),
     };
     formats.truncate(9);
     let format = if bullet {

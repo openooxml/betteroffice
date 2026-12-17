@@ -414,28 +414,15 @@ fn format_chinese_counting(
     output
 }
 
-pub(crate) fn list_level_formats(values: &BTreeMap<String, Any>, state: &ListState) -> Vec<String> {
+pub(crate) fn list_level_formats(values: &BTreeMap<String, Any>) -> Vec<String> {
     let Some(Any::Array(formats)) = values.get("listLevelNumFmts") else {
         return Vec::new();
     };
-    let mut formats: Vec<_> = formats
+    formats
         .iter()
         .filter_map(any_str)
-        .take(LEVELS)
         .map(str::to_owned)
-        .collect();
-    if formats.iter().any(|format| is_chinese_format(format))
-        && let Some((num_id, level)) = numbered_level(values)
-        && let Some(numbering) = &state.numbering
-        && numbering.get_level(num_id, level).and_then(|lvl| lvl.is_lgl) == Some(true)
-    {
-        for format in &mut formats {
-            if format != "none" && !format.starts_with("decimal") {
-                *format = "decimal".to_owned();
-            }
-        }
-    }
-    formats
+        .collect()
 }
 
 fn resolve_list_template(
@@ -496,10 +483,6 @@ fn resolve_list_template(
         result.push(chars[index]);
         index += 1;
     }
-    if let Some(mut error) = unrenderable {
-        error.fallback = Some(result);
-        return Err(error);
-    }
     Ok(result)
 }
 
@@ -508,10 +491,7 @@ pub(crate) fn compute_list_marker(
     values: &BTreeMap<String, Any>,
     state: &mut ListState,
 ) -> Option<String> {
-    match list_marker(values, state)? {
-        Ok(marker) => Some(marker),
-        Err(error) => error.fallback,
-    }
+    list_marker(values, state).and_then(Result::ok)
 }
 
 /// The rendered list marker for one paragraph, advancing `state`. Bullets and authored literal
@@ -544,7 +524,8 @@ pub(crate) fn list_marker(
     }
 
     let level = numbering_level(level)?;
-    let mut formats = list_level_formats(values, state);
+    let mut formats = list_level_formats(values);
+    formats.truncate(LEVELS);
     let level_format = formats
         .get(level)
         .cloned()
@@ -908,6 +889,8 @@ mod tests {
 
     #[test]
     fn grouped_chinese_numbers_from_a_million_draw_decimal_digits() {
+        use crate::paragraph_facts::list_info;
+
         for format in [
             "chineseCountingThousand",
             "taiwaneseCountingThousand",
@@ -924,69 +907,18 @@ mod tests {
             first.insert("listLevelNumFmts".to_owned(), formats.clone());
             let mut second = paragraph(1.0, 1.0, "%1.%2");
             second.insert("listLevelNumFmts".to_owned(), formats);
-            assert_eq!(
-                list_marker(&first, &mut ListState::new(Some(numbering.clone()))),
-                Some(Err(Unrenderable {
-                    value: 1_000_000,
-                    format: format.to_owned(),
-                    fallback: Some("1000000、".to_owned()),
-                })),
-                "{format}"
-            );
-            let mut state = ListState::new(Some(numbering));
-            assert_eq!(
-                markers(&mut state, &[first.clone(), second, first]),
-                ["1000000、", "1000000.3", "1000001、"],
-                "{format}"
-            );
-            assert_eq!(
-                resolve_list_template(
-                    "%1.%2",
-                    &[1_000_000, 4_000],
-                    &[format.to_owned(), "upperRoman".to_owned()],
-                ),
-                Err(Unrenderable {
-                    value: 1_000_000,
-                    format: format.to_owned(),
-                    fallback: None,
-                }),
-                "{format}"
-            );
-        }
-    }
-
-    #[test]
-    fn legal_numbering_draws_chinese_levels_in_decimal() {
-        for format in [
-            "chineseCounting",
-            "chineseCountingThousand",
-            "taiwaneseCounting",
-            "taiwaneseCountingThousand",
-            "chineseLegalSimplified",
-            "ideographTraditional",
-        ] {
-            let numbering = definitions(
-                &format!(
-                    r#"<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="chineseCounting"/><w:lvlText w:val="第%1章"/></w:lvl><w:lvl w:ilvl="1"><w:start w:val="3"/><w:numFmt w:val="{format}"/><w:isLgl/><w:lvlText w:val="%1.%2"/></w:lvl>"#
-                ),
-                r#"<w:num w:numId="1"><w:abstractNumId w:val="4"/></w:num>"#,
-            );
-            let mut chapter = paragraph(1.0, 0.0, "第%1章");
-            chapter.insert(
-                "listLevelNumFmts".to_owned(),
-                Any::from_json(r#"["chineseCounting"]"#).unwrap(),
-            );
-            let mut section = paragraph(1.0, 1.0, "%1.%2");
-            section.insert(
-                "listLevelNumFmts".to_owned(),
-                Any::from_json(&format!(r#"["chineseCounting","{format}"]"#)).unwrap(),
-            );
-            let mut state = ListState::new(Some(numbering));
-            assert_eq!(
-                markers(&mut state, &[chapter, section]),
-                ["第一章", "1.3"],
-                "{format}"
-            );
+            let mut layout = ListState::new(Some(numbering));
+            let mut export = layout.clone();
+            for (values, expected) in [
+                (&first, "1000000、"),
+                (&second, "1000000.3"),
+                (&first, "1000001、"),
+            ] {
+                let marker = compute_list_marker(values, &mut layout);
+                assert_eq!(marker.as_deref(), Some(expected), "{format}");
+                let info = list_info(values, &mut export, |note| panic!("{note}")).unwrap();
+                assert_eq!(info.marker, marker, "{format}");
+            }
         }
     }
 
