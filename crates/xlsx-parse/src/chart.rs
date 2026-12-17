@@ -1029,11 +1029,10 @@ fn ref_sites(root: &Element) -> Result<Vec<RefSite>, ParseError> {
 }
 
 fn has_authored_cache(element: &Element) -> bool {
-    (matches!(
+    matches!(
         element.local_name(),
         "numCache" | "strCache" | "multiLvlStrCache" | "numLit" | "strLit"
-    ) && element.namespace() == Some(NS_CHART))
-        || element.child_elements().any(has_authored_cache)
+    ) || element.child_elements().any(has_authored_cache)
 }
 
 fn collect_ref_sites(root: &Element, generate: bool) -> Result<Vec<RefSite>, ParseError> {

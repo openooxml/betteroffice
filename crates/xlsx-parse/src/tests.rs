@@ -8505,6 +8505,31 @@ fn extension_caches_and_literals_block_generation() {
 }
 
 #[test]
+fn a_vendor_string_cache_blocks_generation_in_render_and_preview() {
+    let part = br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:x="urn:vendor">
+        <c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/>
+        <c:cat><c:strRef><c:f>Data!A2:A3</c:f><c:extLst><c:ext><x:strCache>
+        <x:pt idx="0"><x:v>Old one</x:v></x:pt><x:pt idx="1"><x:v>Old two</x:v></x:pt>
+        </x:strCache></c:ext></c:extLst></c:strRef></c:cat>
+        <c:val><c:numRef><c:f>Data!B2:B3</c:f></c:numRef></c:val>
+        </c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+    let workbook = imported_source();
+    let theme = &workbook.styles.theme;
+    let authored = crate::chart_space(part, theme).unwrap();
+    let series = &authored.plot_groups[0].series[0];
+    assert_eq!(series.categories, ["Old one", "Old two"]);
+    assert!(series.values.is_empty());
+    assert_eq!(
+        crate::preserved_chart_space(part, &workbook, "Data", theme).unwrap(),
+        authored
+    );
+    assert_eq!(
+        crate::edited_chart_space(part, &workbook, "Data", theme).unwrap(),
+        authored
+    );
+}
+
+#[test]
 fn nested_series_do_not_supply_points() {
     let nested = r#"<c:extLst><c:ext><c:ser><c:val><c:numRef><c:f>Data!B2:B3</c:f>
         </c:numRef></c:val></c:ser></c:ext></c:extLst>"#;
