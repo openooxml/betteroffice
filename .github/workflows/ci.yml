@@ -1417,8 +1417,7 @@ jobs:
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
 
       - name: Install headless Chromium
-        timeout-minutes: 30
-        run: timeout --kill-after=30s 8m bunx playwright install chromium
+        run: bunx playwright install chromium
 
       - name: Install the Chromium system packages
         timeout-minutes: 30
@@ -1426,7 +1425,15 @@ jobs:
           echo 'Acquire::Retries "1"; Acquire::http::Timeout "20"; Acquire::https::Timeout "20"; DPkg::Lock::Timeout "60"; Acquire::AllowReleaseInfoChange::Label "true";' | sudo tee /etc/apt/apt.conf.d/80-ci-retries >/dev/null
           for attempt in 1 2 3; do
             if timeout --kill-after=30s 8m bunx playwright install-deps chromium; then exit 0; else status=$?; fi
-            echo "::warning::Chromium system packages failed to install (attempt $attempt of 3)$(if [ "$status" = 124 ]; then echo ' (timed out)'; fi)"
+            warning="::warning::Chromium system packages failed to install (attempt $attempt of 3)"
+            if [ "$status" = 124 ] || [ "$status" = 137 ]; then
+              echo "$warning (timed out)"
+              sudo pkill -KILL -x apt-get || true
+              sudo pkill -KILL -x dpkg || true
+              sudo dpkg --configure -a || true
+            else
+              echo "$warning"
+            fi
             if [ "$attempt" = 1 ]; then sleep 30; elif [ "$attempt" = 2 ]; then sleep 90; fi
           done
           echo "::group::Resolver diagnosis"
