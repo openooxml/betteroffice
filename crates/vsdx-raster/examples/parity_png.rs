@@ -3,7 +3,9 @@ use std::error::Error;
 use std::fs;
 use std::path::Path;
 
-use rustybuzz::ttf_parser::Face;
+use skrifa::FontRef;
+use skrifa::raw::TableProvider;
+use skrifa::raw::tables::os2::SelectionFlags;
 use vsdx_parse::parse_vsdx;
 use vsdx_raster::render_page;
 use vsdx_render::Renderer;
@@ -49,8 +51,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             .find_map(|(family, file)| (Some(file) == name).then_some(family))
             .ok_or_else(|| format!("{path:?}: not listed in fonts.txt"))?;
         let bytes = fs::read(path)?;
-        let face = Face::parse(&bytes, 0).map_err(|error| format!("{path:?}: {error}"))?;
-        let (bold, italic) = (face.is_bold(), face.is_italic());
+        let font = FontRef::new(&bytes).map_err(|error| format!("{path:?}: {error}"))?;
+        let os2 = font.os2().ok();
+        let bold = os2
+            .as_ref()
+            .is_some_and(|os2| os2.fs_selection().contains(SelectionFlags::BOLD));
+        let italic = os2
+            .as_ref()
+            .is_some_and(|os2| os2.fs_selection().contains(SelectionFlags::ITALIC))
+            || font
+                .post()
+                .ok()
+                .is_some_and(|post| post.italic_angle().to_f64() != 0.0);
         renderer.register_font(family, bold, italic, bytes)?;
     }
 

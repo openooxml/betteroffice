@@ -3,9 +3,11 @@ use std::ops::Range;
 use ooxml_text::{
     BaseDirection, ShapeDirection, ShapedGlyph, bidi_paragraphs, shape_with_direction,
 };
-use rustybuzz::{UnicodeBuffer, script, ttf_parser};
+use skrifa::instance::{LocationRef, Size};
+use skrifa::{FontRef, MetadataProvider};
 use unicode_bidi::{BidiClass, bidi_class};
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
+use unicode_script::{Script, UnicodeScript};
 
 use super::{
     CaretStop, LayoutCache, LayoutFace, PositionedGlyph, PositionedGlyphRun, PositionedLine,
@@ -368,15 +370,7 @@ impl Renderer {
                 .fonts
                 .font_bytes(face.id)
                 .ok()
-                .and_then(|bytes| ttf_parser::Face::parse(bytes, 0).ok())
-                .and_then(|face| {
-                    let em = f32::from(face.units_per_em());
-                    let metrics = face.underline_metrics()?;
-                    Some((
-                        f32::from(metrics.position) / em,
-                        f32::from(metrics.thickness) / em,
-                    ))
-                });
+                .and_then(underline_metrics);
             metrics.unwrap_or((-0.1, 0.05))
         });
         Some(Span {
@@ -398,15 +392,20 @@ fn is_combining_mark(ch: char) -> bool {
     ch.general_category_group() == GeneralCategoryGroup::Mark
 }
 
+/// Underline position and thickness as fractions of the em.
+fn underline_metrics(bytes: &[u8]) -> Option<(f32, f32)> {
+    let font = FontRef::new(bytes).ok()?;
+    let metrics = font.metrics(Size::unscaled(), LocationRef::default());
+    let em = f32::from(metrics.units_per_em);
+    let decoration = metrics.underline?;
+    Some((decoration.offset / em, decoration.thickness / em))
+}
+
 fn has_single_script(text: &str) -> bool {
-    let mut buffer = UnicodeBuffer::new();
-    let mut resolved = None;
+    let mut resolved: Option<Script> = None;
     for ch in text.chars() {
-        buffer.clear();
-        buffer.add(ch, 0);
-        buffer.guess_segment_properties();
-        let current = buffer.script();
-        if current == script::UNKNOWN
+        let current = ch.script();
+        if current == Script::Unknown
             && matches!(
                 ch.general_category(),
                 GeneralCategory::PrivateUse | GeneralCategory::Unassigned
@@ -416,7 +415,7 @@ fn has_single_script(text: &str) -> bool {
         }
         if matches!(
             current,
-            script::COMMON | script::INHERITED | script::UNKNOWN
+            Script::Common | Script::Inherited | Script::Unknown
         ) {
             continue;
         }

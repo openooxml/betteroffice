@@ -22,7 +22,7 @@ image = { version = "0.25", default-features = false, features = ["gif", "jpeg",
 ooxml-raster.workspace = true
 ooxml-text.workspace = true
 tiny-skia = "0.12"
-rustybuzz = "0.20"
+skrifa = "0.45"
 unicode-segmentation = "1.12"
 xlsx-render.workspace = true
 
