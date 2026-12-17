@@ -602,7 +602,7 @@ describe('native canary workflow', () => {
       ['actions/download-artifact', undefined, undefined],
       ['actions/download-artifact', undefined, undefined],
       ['Assemble packages', 'bunx napi artifacts --cwd bindings/${{ inputs.binding }}-native', undefined],
-      ['Build the font packages', "bun run --filter '@betteroffice/fonts-latin' --filter '@betteroffice/fonts-intl' --filter '@betteroffice/fonts-cjk' build\n(cd packages/fonts && bunx tsup)\n", undefined],
+      ['Build the font packages', "bun run --filter '@betteroffice/fonts-latin' --filter '@betteroffice/fonts-intl' --filter '@betteroffice/fonts-cjk' build\n(cd packages/fonts && bunx tsdown)\n", undefined],
       ['Build the JS entries', 'bun run --cwd bindings/${{ inputs.binding }}-native --if-present build:js', undefined],
       ['Refuse an npm token', 'if [ -n "$TOKEN" ]; then\n  echo "::error::NPM_TOKEN is set. This workflow publishes through Trusted Publishing only."\n  exit 1\nfi\n', undefined],
       ['Pin workspace dependencies', 'bun scripts/rewrite-workspace-deps.ts', undefined],

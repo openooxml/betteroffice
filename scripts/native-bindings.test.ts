@@ -91,7 +91,7 @@ describe('native package registry', () => {
       expect(config.compilerOptions.paths['#session-worker']).toEqual([`./src/${directory}/sessionWorker.node.ts`]);
       expect(config.compilerOptions.paths['#session-scope']).toBeUndefined();
       const worker = format === 'docx' ? "'yrs/docxWorker" : `${format}SessionWorker`;
-      for (const path of [`packages/${format}/tsup.config.ts`, `bindings/${format}-native/js/tsup.config.ts`]) {
+      for (const path of [`packages/${format}/tsdown.config.ts`, `bindings/${format}-native/js/tsdown.config.ts`]) {
         const url = new URL(`../${path}`, import.meta.url);
         const build = readFileSync(url, 'utf8');
         const { default: exported } = await import(fileURLToPath(url));
@@ -1000,9 +1000,9 @@ describe('native package release wiring', () => {
     expect(nesting.run).toBe('bun test bindings/docx-native/deepNesting.test.ts\nbun scripts/build-docx-native-nesting-128.ts\nbun test bindings/docx-native/deepNesting128.test.ts\n');
     expect(buildJob.steps.indexOf(build)).toBeLessThan(buildJob.steps.indexOf(nesting));
     const nativeDeclarations = packageJob.steps.find((step: any) => step.name === 'Check native declarations');
-    expect(nativeDeclarations.run).toContain('(cd packages/xlsx && bunx tsup)');
+    expect(nativeDeclarations.run).toContain('(cd packages/xlsx && bunx tsdown)');
     expect(nativeDeclarations.run).toContain('cmp "packages/xlsx/dist/$file" "bindings/xlsx-native/dist/$file"');
-    expect(nativeDeclarations.run).toContain('(cd packages/pptx && bunx tsup)');
+    expect(nativeDeclarations.run).toContain('(cd packages/pptx && bunx tsdown)');
     expect(nativeDeclarations.run).toContain('declarations packages/pptx/dist >');
     expect(nativeDeclarations.run).toContain('declarations bindings/pptx-native/dist >');
     expect(nativeDeclarations.run).toContain('cmp "packages/pptx/dist/$file" "bindings/pptx-native/dist/$file"');
@@ -1062,7 +1062,7 @@ describe('native package release wiring', () => {
     const root = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     expect(root.scripts.test).not.toContain('bindings');
     expect(root.scripts.test).toContain('scripts');
-    expect(nativeDeclarations.run).toContain('(cd packages/docx && bunx tsup)');
+    expect(nativeDeclarations.run).toContain('(cd packages/docx && bunx tsdown)');
     expect(nativeDeclarations.run).toContain('for asset in edit/docx_edit parse/docx_parse query/docx_query opc/ooxml_opc preflight/docx_preflight; do');
     expect(nativeDeclarations.run).toContain('test "$(dirname "$chunk")" = packages/docx/dist');
     expect(nativeDeclarations.run).toContain("find . -type f");

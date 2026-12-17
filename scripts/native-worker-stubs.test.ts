@@ -34,8 +34,8 @@ async function entryKeys(config: string): Promise<string[]> {
 
 for (const format of formats) {
   test(`${format}-native builds the same entries as ${format}`, async () => {
-    const wasm = await entryKeys(`packages/${format}/tsup.config.ts`);
-    const native = await entryKeys(`bindings/${format}-native/js/tsup.config.ts`);
+    const wasm = await entryKeys(`packages/${format}/tsdown.config.ts`);
+    const native = await entryKeys(`bindings/${format}-native/js/tsdown.config.ts`);
     expect(native).toEqual(wasm);
   });
 
@@ -44,8 +44,8 @@ for (const format of formats) {
     expect(workerStubs).toBeFunction();
     const out = join(directory, `${format}-native`);
     const stubs = workerStubs!(format, out);
-    const config = (await import(join(root, `bindings/${format}-native/js/tsup.config.ts`))).default;
-    const external: string[] = [...[config].flat()[0].external, '@betteroffice/fonts', '@betteroffice/fonts/*'];
+    const { esbuildExternal } = await import(join(root, `bindings/${format}-native/js/tsdown.config.ts`));
+    const external: string[] = esbuildExternal;
     await buildWorkerStubs!(format, out, { plugins: [nativeEngineEsbuildPlugin(format)], external });
     const failures: string[] = [];
     for (const stub of stubs) {

@@ -1206,12 +1206,12 @@ jobs:
               printf '%s\n' "${path##*/}"
             done
           }
-          (cd packages/xlsx && bunx tsup)
+          (cd packages/xlsx && bunx tsdown)
           declarations packages/xlsx/dist > "$RUNNER_TEMP/wasm-declarations"
           declarations bindings/xlsx-native/dist > "$RUNNER_TEMP/native-declarations"
           diff "$RUNNER_TEMP/wasm-declarations" "$RUNNER_TEMP/native-declarations"
           while read -r file; do cmp "packages/xlsx/dist/$file" "bindings/xlsx-native/dist/$file"; done < "$RUNNER_TEMP/wasm-declarations"
-          (cd packages/pptx && bunx tsup)
+          (cd packages/pptx && bunx tsdown)
           declarations packages/pptx/dist > "$RUNNER_TEMP/pptx-wasm-declarations"
           declarations bindings/pptx-native/dist > "$RUNNER_TEMP/pptx-native-declarations"
           diff "$RUNNER_TEMP/pptx-wasm-declarations" "$RUNNER_TEMP/pptx-native-declarations"
@@ -1223,7 +1223,7 @@ jobs:
               test "$(dirname "$chunk")" = "packages/$format/dist"
             done <<< "$asset_chunks"
           done
-          (cd packages/docx && bunx tsup)
+          (cd packages/docx && bunx tsdown)
           for asset in edit/docx_edit parse/docx_parse query/docx_query opc/ooxml_opc preflight/docx_preflight; do
             asset_chunks=$(grep -rlF --include='*.mjs' "./generated/${asset}_bg.wasm" packages/docx/dist)
             test -n "$asset_chunks"
@@ -1393,15 +1393,15 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=8192
         run: |
-          (cd packages/docx && bunx tsup && bun scripts/copy-assets.ts)
-          (cd packages/xlsx && bunx tsup)
-          (cd packages/pptx && bunx tsup)
+          (cd packages/docx && bunx tsdown && bun scripts/copy-assets.ts)
+          (cd packages/xlsx && bunx tsdown)
+          (cd packages/pptx && bunx tsdown)
           for format in docx xlsx pptx; do
             bun run --filter "@betteroffice/$format-i18n" build
             bun run --filter "@betteroffice/$format-react" build
           done
           bun run --filter @betteroffice/desktop build
-          (cd packages/vsdx && bunx tsup)
+          (cd packages/vsdx && bunx tsdown)
 
       - name: Resolve the Playwright version
         id: playwright
