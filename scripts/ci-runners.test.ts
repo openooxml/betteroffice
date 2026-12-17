@@ -388,9 +388,11 @@ describe('CI runner routing', () => {
         expect(run, name).not.toMatch(/--with-deps\b/);
         if (/\bplaywright install-deps\b/.test(run)) {
           expect(run, name).not.toMatch(/\bplaywright install(?!-deps)\b/);
-          expect(run, name).toMatch(/for attempt in 1 2 3\b/);
-          expect(run, name).toMatch(/\bif bunx playwright install-deps chromium; then exit 0; fi\b/);
+          expect(run.match(/\bplaywright\s+install-deps\b/g), name).toHaveLength(1);
+          expect(run, name).toMatch(/^for attempt in 1 2 3; do\n  if timeout --kill-after=[1-9]\d*s [1-9]\d*m bunx playwright install-deps chromium; then exit 0; else status=\$\?; fi$/m);
           expect(run, name).not.toMatch(/\btimeout \d+ bunx playwright install-deps\b/);
+          expect(run, name).toMatch(/^  if \[ "\$status" = 124 \] \|\| \[ "\$status" = 137 \]; then\n    echo "\$warning \(timed out\)"\n    sudo pkill -KILL -x apt-get \|\| true\n    sudo pkill -KILL -x dpkg \|\| true\n    sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=[1-9]\d*s [1-9]\d*m dpkg --configure -a \|\| true\n  else$/m);
+          expect(run.trimEnd(), name).toMatch(/\ndone\necho "::group::Resolver diagnosis"\ncat \/etc\/resolv\.conf \|\| true\nresolvectl status 2>\/dev\/null \| head -20 \|\| true\ngetent hosts archive\.ubuntu\.com \|\| echo "lookup failed"\necho "::endgroup::"\nexit 1$/);
           expect(run, name).toMatch(/Acquire::Retries "1"; Acquire::http::Timeout "20"; Acquire::https::Timeout "20"; DPkg::Lock::Timeout "60"; Acquire::AllowReleaseInfoChange::Label "true";' \| sudo tee \/etc\/apt\/apt\.conf\.d\/80-ci-retries\b/);
           expect(run, name).not.toMatch(/AllowReleaseInfoChange(?!::Label "true";)|allow-releaseinfo-change/);
         }
