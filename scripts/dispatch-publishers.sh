@@ -57,15 +57,20 @@ rate_limit_delay() {
   awk -F ':[[:space:]]*' -v now="$(date +%s)" -v interval="$watch_interval" '
     { $0 = tolower($0); sub(/[[:space:]]+$/, "") }
     /^http(\/[^ ]+)? (403|429)( |$)|\(http (403|429)\)$/ { denied = 1 }
-    /api rate limit exceeded|^retry-after:/ { limited = 1 }
+    /api rate limit exceeded/ { limited = 1 }
+    /secondary rate limit/ { secondary = 1 }
     /^x-ratelimit-remaining:[[:space:]]*0$/ { exhausted = 1 }
     /^retry-after:[[:space:]]*[0-9]+$/ { retry = $2 }
     /^x-ratelimit-reset:[[:space:]]*[0-9]+$/ { reset = $2 }
     END {
-      if (!limited && !(denied && exhausted)) exit 1
+      if (!denied) retry = ""
+      if (!limited && !(denied && (secondary || exhausted || retry != ""))) exit 1
+      if ((exhausted || limited) && reset != "") {
+        if (retry == "") retry = 0
+        if (reset - now > retry) retry = reset - now
+      }
       if (retry != "") printf "%.0f\n", retry + 3
-      else if (reset != "") printf "%.0f\n", (reset > now ? reset - now : 0) + 3
-      else print interval
+      else print (secondary && interval < 60 ? 60 : interval)
     }
   ' "$@"
 }
@@ -81,24 +86,31 @@ pause_for_watch() {
 watch_run() {
   local run=$1 label=$2 failure_message='did not publish'
   local deadline=$((SECONDS + minutes * 60))
-  local read_deadline=$deadline
+  local read_deadline=$deadline last_read=$SECONDS final=0
   local url="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$run" output="$watch_dir/state-$run"
   local state_pattern=$'^([a-z_]+)\t([a-z_]*)$' state conclusion now remaining delay
   if [ -n "${CANARY_VERSIONS:-}" ]; then
     failure_message='watch failed'
   fi
 
-  while (( (now = SECONDS) < read_deadline )); do
+  while (( !final )); do
+    now=$SECONDS
     remaining=$((read_deadline - now))
+    if (( now >= deadline )); then
+      if (( now - last_read <= 3 )); then return 124; fi
+      final=1
+      remaining=10
+    elif (( remaining <= 0 )); then
+      break
+    fi
     state=
     timeout -k 5s "$((remaining < 10 ? remaining : 10))s" gh api "repos/$GH_REPO/actions/runs/$run" \
       --jq '[.status, .conclusion] | @tsv' --include > "$output" 2> "$output.err" &
     if wait "$!"; then
-      if (( SECONDS >= deadline )); then return 124; fi
       state=$(<"$output")
       state=${state##*$'\n'}
       state=${state%$'\r'}
-    elif delay=$(rate_limit_delay "$output" "$output.err"); then
+    elif (( !final )) && delay=$(rate_limit_delay "$output" "$output.err"); then
       pause_for_watch "$deadline" "$delay"
       read_deadline=$((read_deadline + SECONDS - now))
       if (( read_deadline > deadline )); then read_deadline=$deadline; fi
@@ -114,6 +126,7 @@ watch_run() {
           return 1
           ;;
         queued|in_progress|waiting|requested|pending)
+          last_read=$SECONDS
           read_deadline=$deadline
           pause_for_watch "$deadline" "$watch_interval"
           continue

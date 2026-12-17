@@ -165,6 +165,7 @@ describe('canary native dispatcher', () => {
   const repo = 'openooxml/betteroffice';
   const parent = '98/2';
   const workflow = 'publish-native.yml';
+  const dispatcher = fileURLToPath(new URL('./dispatch-publishers.sh', import.meta.url));
   const runTitle = (binding: string, parentRef = parent) =>
     `Publish native canary @betteroffice/${binding}-native @ ${sha} (release ${parentRef}, ${version})`;
   const run = (id: number, display_title: string, login = 'github-actions[bot]') => ({ id, display_title, actor: { login } });
@@ -234,6 +235,21 @@ describe('canary native dispatcher', () => {
         '      4202:404-then-success) if [ "$attempt" -eq 1 ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi ;;',
         '      4202:unreadable|4202:abort-retry) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;',
         '      4202:unknown-status) printf "unknown\\t\\n"; exit 0 ;;',
+        '      4202:secondary-limit)',
+        '        if [ "$attempt" -eq 1 ]; then',
+        '          printf "HTTP/2 %s\\r\\nX-RateLimit-Remaining: 50\\r\\n\\r\\n" "$LIMIT_STATUS"',
+        '          message="You have exceeded a secondary rate limit"',
+        '          if [ "$LIMIT_STATUS" = 403 ]; then echo "gh: $message (HTTP 403)" >&2; else echo "$message"; fi',
+        '          exit 1',
+        '        fi ;;',
+        '      4202:unavailable)',
+        '        if [ "$attempt" -le 3 ]; then printf "HTTP/2 503\\r\\nRetry-After: 30\\r\\n\\r\\n"; exit 1; fi ;;',
+        '      4202:both-headers)',
+        '        if [ "$attempt" -eq 1 ]; then',
+        '          reset=$(($(date +%s) + 90))',
+        '          printf "HTTP/2 429\\r\\nX-RateLimit-Remaining: 0\\r\\nX-RateLimit-Reset: %s\\r\\nRetry-After: %s\\r\\n\\r\\n" "$reset" "$RETRY_AFTER"',
+        '          exit 1',
+        '        fi ;;',
         '      4202:rate-limit)',
         '        if [ "$attempt" -eq 1 ]; then',
         '          reset=$(($(date +%s) + 2))',
@@ -243,7 +259,9 @@ describe('canary native dispatcher', () => {
         '      4202:retry-after)',
         '        if [ "$attempt" -eq 1 ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi',
         '        if [ "$attempt" -eq 2 ]; then printf "HTTP/2 429\\r\\nRetry-After: 1\\r\\n\\r\\n"; exit 1; fi ;;',
-        '      *:long-running) if [ "$attempt" -le 5 ]; then printf "in_progress\\t\\n"; exit 0; fi ;;',
+        '      *:long-running)',
+        '        date +%s >> "$GH_LOG.$id"',
+        '        if [ "$attempt" -le 5 ]; then printf "in_progress\\t\\n"; exit 0; fi ;;',
         '      4202:poll-then-fail)',
         '        if [ "$attempt" -eq 1 ]; then printf "in_progress\\t\\n"; else printf "completed\\tfailure\\n"; fi',
         '        exit 0 ;;',
@@ -289,10 +307,20 @@ describe('canary native dispatcher', () => {
           'PATH=${PATH#*:}',
           'exec sleep "$@"'
         ].join('\n'), { mode: 0o755 });
+      } else if (['secondary-limit', 'unavailable', 'both-headers'].includes(env.WATCH_SCENARIO ?? '')) {
+        writeFileSync(join(directory, 'sleep'), [
+          '#!/bin/sh',
+          'if [ "$1" -ge 30 ]; then echo "sleep $1" >> "$GH_LOG"; exit 0; fi',
+          'PATH=${PATH#*:}',
+          'exec sleep "$@"'
+        ].join('\n'), { mode: 0o755 });
+      }
+      if (env.WATCH_SCENARIO === 'both-headers') {
+        writeFileSync(join(directory, 'date'), '#!/bin/sh\necho 1000\n', { mode: 0o755 });
       }
       const started = Date.now();
       const result = spawnSync('bash', [
-        fileURLToPath(new URL('./dispatch-publishers.sh', import.meta.url)),
+        dispatcher,
         workflow, minutes, '@betteroffice/%s-native', ...bindings
       ], {
         cwd: fileURLToPath(new URL('..', import.meta.url)),
@@ -338,6 +366,9 @@ describe('canary native dispatcher', () => {
         elapsed,
         stdout: result.stdout,
         calls,
+        readTimes: env.WATCH_SCENARIO === 'long-running'
+          ? [4200, 4201, 4202].map((id) => readFileSync(`${log}.${id}`, 'utf8').trim().split('\n').map(Number))
+          : [],
         posts: calls.filter((call) => call.startsWith('api --method POST')),
         watches: calls.filter((call) => call.endsWith(' --include')),
         cancels: calls.filter((call) => call.startsWith('run cancel '))
@@ -468,6 +499,35 @@ describe('canary native dispatcher', () => {
     expect(result.cancels).toEqual(['run cancel 4200', 'run cancel 4201', 'run cancel 4202']);
   });
 
+  test.each([
+    ['403', '1', '60'],
+    ['429', '90', '90']
+  ] as const)('waits at least a minute for a secondary rate limit on HTTP %s', (status, interval, delay) => {
+    const result = dispatch({
+      WATCH_SCENARIO: 'secondary-limit', LIMIT_STATUS: status,
+      DISPATCH_WATCH_INTERVAL_SECONDS: interval, DISPATCH_WATCH_RETRY_SECONDS: '1'
+    });
+    expect(result.status).toBe(0);
+    expect(result.calls).toContain(`sleep ${delay}`);
+    expect(result.calls.filter(readsState(4202))).toHaveLength(2);
+  });
+
+  test('counts a 503 with Retry-After toward the unreadable window', () => {
+    const result = dispatch({ WATCH_SCENARIO: 'unavailable' });
+    expect(result.status).toBe(1);
+    expect(result.calls.filter(readsState(4202)).length).toBeGreaterThan(1);
+    expect(result.stdout).toContain('could not be read for 3 seconds; its outcome is unknown');
+  });
+
+  test.each([
+    ['30', '93'],
+    ['120', '123']
+  ] as const)('waits for the later of quota reset and Retry-After %s plus three seconds', (retry, delay) => {
+    const result = dispatch({ WATCH_SCENARIO: 'both-headers', RETRY_AFTER: retry });
+    expect(result.status).toBe(0);
+    expect(result.calls.filter((call) => call.startsWith('sleep '))).toEqual([`sleep ${delay}`]);
+  });
+
   test('waits past the rate limit reset without consuming the unreadable window', () => {
     const result = dispatch({ WATCH_SCENARIO: 'rate-limit', DISPATCH_WATCH_RETRY_SECONDS: '1' });
     expect(result.status).toBe(0);
@@ -520,15 +580,20 @@ describe('canary native dispatcher', () => {
     expect(result.cancels).toEqual([]);
   });
 
+  test('defaults to a 60-second watch interval', () => {
+    expect(readFileSync(dispatcher, 'utf8')).toContain('watch_interval=${DISPATCH_WATCH_INTERVAL_SECONDS:-60}');
+  });
+
   test('reads each long-running publish at most once per poll interval', () => {
     const interval = 1;
     const result = dispatch({ WATCH_SCENARIO: 'long-running', DISPATCH_WATCH_INTERVAL_SECONDS: String(interval) });
     expect(result.status).toBe(0);
-    const maxReads = 1 + Math.floor(result.elapsed / (interval * 1_000));
-    for (const id of [4200, 4201, 4202]) {
-      const reads = result.calls.filter(readsState(id));
-      expect(reads).toHaveLength(6);
-      expect(reads.length).toBeLessThanOrEqual(maxReads);
+    expect(result.readTimes).toHaveLength(bindings.length);
+    for (const times of result.readTimes) {
+      expect(times).toHaveLength(6);
+      for (let i = 1; i < times.length; i++) {
+        expect(times[i]! - times[i - 1]!).toBeGreaterThanOrEqual(interval);
+      }
     }
     expect(result.calls).toHaveLength(bindings.length * (1 + 1 + 6));
     expect(result.cancels).toEqual([]);
