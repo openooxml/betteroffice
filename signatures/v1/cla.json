@@ -185,6 +185,12 @@
       "id": 2200240,
       "signed_at": "2026-12-16T06:43:14Z",
       "pull_request_no": 3310
+    },
+    {
+      "name": "BjoernRave",
+      "id": 36173920,
+      "signed_at": "2026-12-17T14:38:39Z",
+      "pull_request_no": 3379
     }
   ]
 }
