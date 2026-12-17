@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'bun:test';
 import type { DeckSnapshot, PresentationHandle } from '@betteroffice/pptx';
+import { PptxCommandRefusedError } from '../commands/PptxCommandRefusedError';
 import { open, replyControl, story, type } from './peerlessTestHarness';
 import * as wasm from '../../../pptx/src/wasm/loader';
 
@@ -51,6 +52,28 @@ test('notes drafts queue behind typing in input order', async () => {
   expect((await (await value.api.handleAsync()).snapshot()).slides[0]!.notes).toBe('AB');
   expect((await story(value.api)).text).toBe(`TypedNEXT${target.text}`);
   expect(error).not.toHaveBeenCalled();
+});
+
+test('a refused notes edit reports one command refusal and leaves notes editable', async () => {
+  const onError = mock((_error: Error) => {});
+  const value = await open({ onError });
+  const notes = value.view.getByTestId('pptx-notes-textarea') as HTMLTextAreaElement;
+  const change = (text: string) => act(async () => {
+    fireEvent.change(notes, { target: { value: text } });
+    await value.api.flushPendingInput();
+  });
+
+  await change('Original');
+  await change('x'.repeat(1_000_001));
+  expect(notes.value).toBe('Original');
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(onError.mock.calls[0][0]).toBeInstanceOf(PptxCommandRefusedError);
+
+  await change('Revised');
+  await act(async () => {
+    const access = await value.api.handleAsync();
+    expect((await access.snapshot()).slides[0]!.notes).toBe('Revised');
+  });
 });
 
 test('notes typed before a slide switch is acknowledged stay on their slide', async () => {
