@@ -57,7 +57,6 @@ use crate::list_definitions::{effective_list_state, resolve_list_identity, writt
 use crate::list_marker::{ListState, compute_list_marker};
 use crate::seed::{RAW_INLINE_KIND, synthesized_cell_width};
 use crate::sticky_positions::sticky_offset;
-use crate::structured::source::{ReadSource, RelationshipTarget};
 
 mod cell_text;
 pub(crate) mod group_pictures;
@@ -6265,31 +6264,6 @@ fn paragraph_auto_spacing(values: &BTreeMap<String, Any>, key: &str) -> bool {
     }) == Some(true)
 }
 
-fn settings_suppress_cell_spacing(read: &ReadSource) -> bool {
-    let Some(flags) = read
-        .settings
-        .as_ref()
-        .and_then(|settings| settings.get("compatibilityFlags"))
-    else {
-        return false;
-    };
-    let Some(relationships) = read.relationships.get(&read.document_part) else {
-        return false;
-    };
-    flags
-        .get("allowSpaceOfSameStyleInTable")
-        .and_then(Value::as_bool)
-        == Some(false)
-        && flags
-            .get("compatibilityMode")
-            .and_then(Value::as_f64)
-            .is_some_and(|mode| mode != 12.0)
-        && relationships.values().any(|target| match target {
-            RelationshipTarget::Part(path) => path.eq_ignore_ascii_case("word/settings.xml"),
-            RelationshipTarget::External(_) => false,
-        })
-}
-
 fn suppress_cell_edge_spacing(
     blocks: &mut [LayoutBlock],
     values: &BTreeMap<String, Any>,
@@ -6317,8 +6291,7 @@ fn suppress_cell_edge_spacing(
             == Some(true)
         && edges
             .contextual_styles
-            .filter(|source| settings_suppress_cell_spacing(source.read()))
-            .and_then(|source| source.default_normal_style_id())
+            .and_then(|source| source.cell_spacing_normal_style_id())
             .is_some_and(|normal| style_id.is_none_or(|id| id == normal));
     if edges.before
         && (contextual || paragraph_auto_spacing(values, "beforeAutospacing"))

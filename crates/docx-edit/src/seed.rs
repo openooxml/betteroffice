@@ -23,9 +23,9 @@ use crate::list_marker::{LEVELS, numbering_level};
 use crate::ops::{paragraph::ParagraphRecord, text::OverlayRun};
 use crate::script_fonts::ScriptFontUse;
 use crate::structured::source::{
-    CellLayout, CommentWrites, InlineRecord, InlineSource, Pin, Provenance, RawSource, ReadSource,
-    Relocated, Represented, RowLayout, SourceMerge, SourceParts, Step, TableLayout, Witness,
-    story_root,
+    CellLayout, CommentWrites, DOCUMENT_PART, InlineRecord, InlineSource, Pin, Provenance,
+    RawSource, ReadSource, RelationshipTarget, Relocated, Represented, RowLayout, SourceMerge,
+    SourceParts, Step, TableLayout, Witness, story_root,
 };
 use crate::structured::{BreakType, Revision, RevisionKind, StoryKind};
 use crate::{EditCtx, EditingDoc, RawOp};
@@ -1367,9 +1367,63 @@ impl SourceMetadata {
         self.styles.default_paragraph.as_deref()
     }
 
-    pub(crate) fn default_normal_style_id(&self) -> Option<&str> {
+    fn settings_suppress_cell_spacing(&self) -> bool {
+        let read = &self.read;
+        let document = self
+            .styles
+            .memo
+            .preview_document_path
+            .as_deref()
+            .unwrap_or(&read.document_part);
+        if !document.eq_ignore_ascii_case(DOCUMENT_PART) {
+            return false;
+        }
+        let Some(flags) = read
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.get("compatibilityFlags"))
+        else {
+            return false;
+        };
+        if flags
+            .get("allowSpaceOfSameStyleInTable")
+            .and_then(Value::as_bool)
+            != Some(false)
+            || flags
+                .get("compatibilityMode")
+                .and_then(Value::as_f64)
+                .is_none_or(|mode| mode == 12.0)
+        {
+            return false;
+        }
+        let Some(relationships) = read.relationships.get(&read.document_part) else {
+            return false;
+        };
+        let mut has_settings = false;
+        let mut has_styles = false;
+        for target in relationships.values() {
+            let RelationshipTarget::Part(path) = target else {
+                continue;
+            };
+            has_settings |= path.eq_ignore_ascii_case("word/settings.xml");
+            has_styles |= path.eq_ignore_ascii_case("word/styles.xml");
+            if has_settings && has_styles {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn cell_spacing_normal_style_id(&self) -> Option<&str> {
+        let memo = &self.styles.memo;
+        if !*memo
+            .suppress_cell_spacing
+            .get_or_init(|| self.settings_suppress_cell_spacing())
+        {
+            return None;
+        }
         let id = self.default_paragraph_style()?;
-        let normal = self.styles.memo.default_normal.get_or_init(|| {
+        let normal = memo.default_normal.get_or_init(|| {
             let mut defaults = self.styles.styles.iter().filter(|(_, style)| {
                 style.get("type").and_then(Value::as_str) == Some("paragraph")
                     && style.get("default").and_then(Value::as_bool) == Some(true)
@@ -1615,11 +1669,16 @@ struct MemoState {
 struct StyleMemo {
     state: Mutex<MemoState>,
     default_normal: OnceLock<bool>,
+    suppress_cell_spacing: OnceLock<bool>,
+    preview_document_path: Option<String>,
 }
 
 impl Clone for StyleMemo {
     fn clone(&self) -> Self {
-        Self::default()
+        Self {
+            preview_document_path: self.preview_document_path.clone(),
+            ..Self::default()
+        }
     }
 }
 
@@ -9310,6 +9369,7 @@ pub(crate) fn seed_preview_envelope(
     depth: usize,
 ) -> Result<SeededFonts, String> {
     let mut lowered = lower_docx(envelope, None, depth)?;
+    lowered.context.styles.memo.preview_document_path = Some(document_path.to_owned());
     retain_referenced_body_stories(&mut lowered.context.plans);
     if !connectors.is_empty() {
         let roots = source_story_roots(
@@ -9549,6 +9609,50 @@ mod header_footer_alias_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cloned_preview_styles_keep_the_relocated_main_part() {
+        let styles = format!(
+            r#"<w:styles {}><w:style w:type="paragraph" w:default="1" w:styleId="N"><w:name w:val="Normal"/></w:style></w:styles>"#,
+            fixture::NS
+        );
+        let settings = format!(
+            r#"<w:settings {}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>"#,
+            fixture::NS
+        );
+        let mut parts = fixture::Package::new(&"<w:p/>".repeat(5))
+            .part("styles.xml", "", "", "styles", &styles)
+            .part("settings.xml", "", "", "settings", &settings)
+            .rel("rIdStyles", "styles", "/word/styles.xml")
+            .rel("rIdSettings", "settings", "/word/settings.xml")
+            .parts();
+        for (name, bytes) in &mut parts {
+            match name.as_str() {
+                "word/document.xml" => *name = "word2/document.xml".to_owned(),
+                "word/_rels/document.xml.rels" => {
+                    *name = "word2/_rels/document.xml.rels".to_owned()
+                }
+                "[Content_Types].xml" | "_rels/.rels" => {
+                    *bytes = std::str::from_utf8(bytes)
+                        .unwrap()
+                        .replace("word/document.xml", "word2/document.xml")
+                        .into_bytes();
+                }
+                _ => {}
+            }
+        }
+        let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+        let doc = EditingDoc::new(7);
+        assert!(seed_docx_preview(&doc, &bytes, 2).unwrap());
+        let source = doc.source_metadata().unwrap();
+        assert_eq!(source.cell_spacing_normal_style_id(), None);
+        let mut cloned: SourceMetadata =
+            serde_json::from_value(serde_json::to_value(source.as_ref()).unwrap()).unwrap();
+        assert_eq!(cloned.cell_spacing_normal_style_id(), Some("N"));
+        cloned.styles = source.styles.clone();
+        assert!(cloned.styles.memo.suppress_cell_spacing.get().is_none());
+        assert_eq!(cloned.cell_spacing_normal_style_id(), None);
+    }
+
     fn assert_pins_match_story(doc: &EditingDoc, provenance: &Provenance) {
         let txn = doc.yrs_doc().transact();
         let pins = provenance

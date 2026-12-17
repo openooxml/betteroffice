@@ -58,6 +58,33 @@ fn unlinked_settings(body: &str) -> fixture::Package {
     without_settings(NORMAL, body).part("settings.xml", "", "", "settings", &settings(15, ""))
 }
 
+fn relocated_main(body: &str, settings_target: &str) -> Vec<u8> {
+    let styles = format!("<w:styles {}>{NORMAL}</w:styles>", fixture::NS);
+    let mut parts = fixture::Package::new(body)
+        .part("styles.xml", "", "", "styles", &styles)
+        .rel("rIdStyles", "styles", "/word/styles.xml")
+        .part("settings.xml", "", "", "settings", &settings(15, ""))
+        .part("other.xml", "", "", "settings", &settings(15, ALLOW))
+        .rel("rIdSettings", "settings", settings_target)
+        .parts();
+    for (name, bytes) in &mut parts {
+        match name.as_str() {
+            "word/document.xml" => *name = "word2/document.xml".to_owned(),
+            "word/_rels/document.xml.rels" => *name = "word2/_rels/document.xml.rels".to_owned(),
+            "word/other.xml" => *name = "word2/settings.xml".to_owned(),
+            "[Content_Types].xml" | "_rels/.rels" => {
+                *bytes = std::str::from_utf8(bytes)
+                    .unwrap()
+                    .replace("word/document.xml", "word2/document.xml")
+                    .replace("word/other.xml", "word2/settings.xml")
+                    .into_bytes();
+            }
+            _ => {}
+        }
+    }
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
 fn with_table_spacing(body: &str, allow: bool) -> Vec<u8> {
     let flag = if allow {
         ALLOW
@@ -236,6 +263,28 @@ fn keeps_spacing_without_an_internal_settings_target() {
 }
 
 #[test]
+fn keeps_spacing_with_orphan_default_normal() {
+    let body = table(&[paragraph(r#"<w:pStyle w:val="N"/><w:contextualSpacing/>"#)]);
+    let normal = NORMAL.replace(r#"w:styleId="Normal""#, r#"w:styleId="N""#);
+    let styles = format!("<w:styles {}>{normal}</w:styles>", fixture::NS);
+    let custom = styles.replace(r#" w:default="1""#, "");
+    let bytes = fixture::Package::new(&body)
+        .part("styles.xml", "", "", "styles", &styles)
+        .part("custom.xml", "rIdStyles", "styles", "styles", &custom)
+        .part(
+            "settings.xml",
+            "rIdSettings",
+            "settings",
+            "settings",
+            &settings(15, ""),
+        )
+        .bytes();
+    let table = lower(&open(&bytes), &RenderEnv::default());
+    assert_eq!(attrs(&table, 0, 0).style_id.as_deref(), Some("N"));
+    assert_eq!(edges(&table, 0, 0), KEPT);
+}
+
+#[test]
 fn story_json_honors_table_compatibility_flag() {
     let body = table(&[paragraph(ON)]);
     for (allow, expected) in [(true, KEPT), (false, TRIMMED)] {
@@ -389,6 +438,28 @@ fn uses_live_style_after_restyling() {
 }
 
 #[test]
+fn unstyled_inserted_fragment_keeps_direct_contextual_spacing() {
+    let engine = open(&package(NORMAL, "<w:p/>").bytes());
+    let properties = json!({
+        "spaceBefore": 60, "spaceAfter": 120, "contextualSpacing": true,
+        "_originalFormatting": {"spaceBefore": 60, "spaceAfter": 120, "contextualSpacing": true}
+    });
+    let fragment = json!({"tblPr": {}, "grid": [3000], "rows": [
+        {"trPr": {}, "cells": [{"tcPr": {}, "content": [
+            {"kind": "text", "text": "X", "attributes": {}},
+            {"kind": "pilcrow", "properties": properties, "attributes": {}}
+        ]}]}
+    ]});
+    engine
+        .doc()
+        .insert_table_fragment(&EditCtx::local("", ""), Position::new("body", 0), &fragment)
+        .unwrap();
+    let table = lower(&engine, &RenderEnv::default());
+    assert_eq!(attrs(&table, 0, 0).contextual_spacing, Some(true));
+    assert_eq!(edges(&table, 0, 0), KEPT);
+}
+
+#[test]
 fn styled_fragments_require_direct_formatting() {
     let styles = format!(
         r#"{NORMAL}<w:style w:type="table" w:styleId="Grid"><w:pPr><w:contextualSpacing/></w:pPr></w:style>"#
@@ -439,12 +510,13 @@ fn preview_and_peer_match_full_table_layout() {
     let body = table(&[cell]) + &paragraph("").repeat(4);
     let env = RenderEnv::default();
     let mode_12 = with_settings(NORMAL, &body, "settings.xml", &settings(12, ""));
-    for (package, expected) in [
-        (package(NORMAL, &body), TRIMMED),
-        (unlinked_settings(&body), KEPT),
-        (mode_12, KEPT),
+    for (bytes, expected) in [
+        (package(NORMAL, &body).bytes(), TRIMMED),
+        (unlinked_settings(&body).bytes(), KEPT),
+        (mode_12.bytes(), KEPT),
+        (relocated_main(&body, "settings.xml"), KEPT),
+        (relocated_main(&body, "/word/settings.xml"), KEPT),
     ] {
-        let bytes = package.bytes();
         let engine = open(&bytes);
         let full = lower(&engine, &env);
         assert_eq!(edges(&full, 0, 0), expected);
