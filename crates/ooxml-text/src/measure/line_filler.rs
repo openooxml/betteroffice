@@ -47,8 +47,9 @@ use super::prepare::{
     TextContent,
 };
 use super::{
-    GlyphRunHead, GlyphRunWriter, MAX_LINES, MeasureError, ParagraphExtentOut, TypesetBidiSliceOut,
-    TypesetClusterAdvanceOut, TypesetRowOut, TypesetRowSegmentOut, TypesetRunAdvanceOut, pt_to_px,
+    GlyphRunHead, GlyphRunWriter, MAX_LINES, MeasureError, ParagraphContext, ParagraphExtentOut,
+    TypesetBidiSliceOut, TypesetClusterAdvanceOut, TypesetRowOut, TypesetRowSegmentOut,
+    TypesetRunAdvanceOut, pt_to_px,
 };
 use crate::word_metrics as wm;
 
@@ -68,8 +69,7 @@ pub(super) struct FillParams<'a> {
     pub space_shrink_limit: f32,
     pub store: &'a crate::font_store::FontStore,
     pub prepared: &'a [PreparedRun],
-    /// The paragraph's runs, index-aligned with `prepared`.
-    pub runs: &'a [RunIn],
+    pub context: &'a ParagraphContext<'a>,
     pub spacing: Option<&'a SpacingIn>,
     /// Content width for every line after the first (indents applied).
     pub body_width: f32,
@@ -80,8 +80,6 @@ pub(super) struct FillParams<'a> {
     /// The paragraph mark's own face and size, used for a line that ends up
     /// carrying no font-bearing run. `None` falls back to a synthetic box.
     pub mark_font: Option<(FontId, f32)>,
-    pub(super) has_list_marker: bool,
-    pub(super) in_table_cell: bool,
     pub(super) marker_ascent: Option<f32>,
     pub compat: &'a CompatIn,
     /// Custom tab stops (`attrs.tabs`), positions in twips.
@@ -98,14 +96,6 @@ pub(super) struct FillParams<'a> {
     /// Paragraph Y in the floating-zone coordinate space.
     pub paragraph_y_offset: f32,
     pub authoritative_shaping: bool,
-    /// Grid pitch in px for snap-to-grid (`w:docGrid w:linePitch`), already
-    /// gated to an activating grid type AND the paragraph opt-out (`None`
-    /// disables snapping).
-    pub snap_pitch_px: Option<f32>,
-    /// Per prepared run (index-aligned with `prepared`): whether the run
-    /// allows grid snapping (`w:snapToGrid`, default on). A line containing
-    /// any disallowing run does not snap.
-    pub run_snaps: &'a [bool],
 }
 
 /// The line currently being filled. Reset wholesale by `start_new_line`.
@@ -312,7 +302,7 @@ pub(super) fn fill(p: FillParams) -> Result<ParagraphExtentOut, MeasureError> {
         lines: Vec::new(),
         cumulative_height,
         pending_float_skip,
-        continuations: word_continuations(p.prepared, p.runs),
+        continuations: word_continuations(p.prepared, p.context.runs),
     };
     filler.run()?;
 
@@ -332,32 +322,56 @@ pub(super) fn fill(p: FillParams) -> Result<ParagraphExtentOut, MeasureError> {
     })
 }
 
-fn rule_may_snap(rule: wm::LineSpacingRule) -> bool {
-    match rule {
-        wm::LineSpacingRule::Auto { .. } => true,
-        wm::LineSpacingRule::AtLeast { px } => px > 0.0,
-        wm::LineSpacingRule::Exact { .. } => false,
-    }
+fn word_grid_rules_apply(context: &ParagraphContext, line: Option<&LineState>) -> bool {
+    context.snap_pitch_px.is_some()
+        && !context.in_table_cell
+        && !context.has_list_marker
+        && context.all_runs_snap
+        && line.is_none_or(|line| {
+            line.max_font.is_some()
+                && line.max_image_height_px == 0.0
+                && line.math_ascent_px == 0.0
+                && line.math_depth_px == 0.0
+        })
 }
 
 fn spaced_line_box(
     content: wm::LineBox,
     rule: wm::LineSpacingRule,
-    snap_pitch_px: Option<f32>,
+    context: &ParagraphContext,
+    line: Option<&LineState>,
     flags: &wm::CompatFlags,
-) -> (wm::LineBox, wm::LineBox) {
+) -> (wm::LineBox, wm::LineBox, Option<f32>) {
+    let word_grid = word_grid_rules_apply(context, line);
+    let snap_pitch_px = context.snap_pitch_px.filter(|_| match rule {
+        wm::LineSpacingRule::Auto { .. } => {
+            context.all_runs_snap
+                || line.is_none_or(|line| {
+                    line.contributions.iter().all(|part| {
+                        context
+                            .runs
+                            .get(part.run_index as usize)
+                            .is_none_or(|run| run.snap_to_grid != Some(false))
+                    })
+                })
+        }
+        wm::LineSpacingRule::AtLeast { px } => word_grid && px > 0.0,
+        wm::LineSpacingRule::Exact { .. } => false,
+    });
     let snapped = match snap_pitch_px {
         Some(pitch) if exact_metrics(flags) => wm::snap_exact_line_box(content, pitch),
         Some(pitch) => wm::snap_line_box(content, pitch),
         None => content,
     };
-    if let (Some(pitch), wm::LineSpacingRule::Auto { line_240ths }) = (snap_pitch_px, rule)
+    if word_grid
+        && let (Some(pitch), wm::LineSpacingRule::Auto { line_240ths }) = (snap_pitch_px, rule)
         && line_240ths > 240
         && f64::from(line_240ths) <= f64::from((snapped.height() / pitch).round()) * 240.0
     {
-        return (snapped, snapped);
+        return (snapped, snapped, snap_pitch_px);
     }
-    (snapped, wm::apply_spacing_rule(snapped, &rule))
+    let ruled = wm::apply_spacing_rule(snapped, &rule);
+    (snapped, ruled, snap_pitch_px)
 }
 
 fn center_grid_line(mut line: wm::LineBox, grid_surplus: f32) -> wm::LineBox {
@@ -398,7 +412,7 @@ pub(super) fn empty_paragraph_extent(
     (font, size_pt, unfloored_single): (FontId, f32, bool),
     spacing: Option<&SpacingIn>,
     compat: &CompatIn,
-    snap_pitch_px: Option<f32>,
+    context: &ParagraphContext,
     floats: (&[FloatZoneIn], f32),
     marker_ascent: Option<f32>,
 ) -> Result<ParagraphExtentOut, MeasureError> {
@@ -409,8 +423,7 @@ pub(super) fn empty_paragraph_extent(
     let size_px = pt_to_px(size_pt);
     let content = wm::single_line_box(metrics, size_px, &flags);
     let rule = rule_from_spacing(spacing);
-    let snap_pitch_px = snap_pitch_px.filter(|_| rule_may_snap(rule));
-    let (snapped, mut ruled) = spaced_line_box(content, rule, snap_pitch_px, &flags);
+    let (snapped, mut ruled, snap_pitch_px) = spaced_line_box(content, rule, context, None, &flags);
     let ruled_height = ruled.height();
     let unfloored = unfloored_single && rule == wm::LineSpacingRule::Auto { line_240ths: 240 };
     let mut line_height = if floor_applies(&rule) && !unfloored {
@@ -954,8 +967,8 @@ impl Filler<'_> {
     }
 
     fn filtered_content_box(&self) -> Option<wm::LineBox> {
-        if self.p.in_table_cell
-            || (self.lines.is_empty() && self.p.has_list_marker)
+        if self.p.context.in_table_cell
+            || (self.lines.is_empty() && self.p.context.has_list_marker)
             || !matches!(self.rule, wm::LineSpacingRule::Auto { .. })
             || self.cur.max_visible_size_pt == 0.0
             || self.cur.max_plain_space_start_size_pt <= self.cur.max_visible_size_pt
@@ -989,19 +1002,6 @@ impl Filler<'_> {
             }
         }
         Some(extents.line_box())
-    }
-
-    fn line_may_snap(&self) -> bool {
-        if !rule_may_snap(self.rule) {
-            return false;
-        }
-        self.cur.contributions.iter().all(|part| {
-            self.p
-                .run_snaps
-                .get(part.run_index as usize)
-                .copied()
-                .unwrap_or(true)
-        })
     }
 
     /// Word sizes a line with no font-bearing run from the paragraph mark.
@@ -1065,8 +1065,13 @@ impl Filler<'_> {
         if self.cur.math_depth_px > content.descent {
             content.descent = self.cur.math_depth_px;
         }
-        let snap_pitch_px = self.p.snap_pitch_px.filter(|_| self.line_may_snap());
-        let (snapped, ruled) = spaced_line_box(content, self.rule, snap_pitch_px, &self.compat);
+        let (snapped, ruled, snap_pitch_px) = spaced_line_box(
+            content,
+            self.rule,
+            self.p.context,
+            Some(&self.cur),
+            &self.compat,
+        );
         let mut text_line_height = ruled.height();
         let ruled = center_grid_line(ruled, snapped.height() - content.height());
         let mut ascent = ruled.ascent;
@@ -1795,7 +1800,6 @@ mod tests {
 
     fn fill_at(width: f32, prepared: &[PreparedRun]) -> Vec<TypesetRowOut> {
         let compat = CompatIn::default();
-        let run_snaps = vec![true; prepared.len()];
         fill(FillParams {
             justify: false,
             space_shrink_limit: 0.25,
@@ -1805,14 +1809,18 @@ mod tests {
                 s
             },
             prepared,
-            runs: &[],
+            context: &ParagraphContext {
+                runs: &[],
+                in_table_cell: false,
+                has_list_marker: false,
+                snap_pitch_px: None,
+                all_runs_snap: true,
+            },
             spacing: None,
             body_width: width,
             first_line_width: width,
             default_font_size_pt: 12.0,
             mark_font: None,
-            has_list_marker: false,
-            in_table_cell: false,
             marker_ascent: None,
             compat: &compat,
             tabs: &[],
@@ -1822,8 +1830,6 @@ mod tests {
             zones: &[],
             paragraph_y_offset: 0.0,
             authoritative_shaping: false,
-            snap_pitch_px: None,
-            run_snaps: &run_snaps,
         })
         .unwrap()
         .lines
