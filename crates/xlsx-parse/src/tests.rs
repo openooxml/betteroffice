@@ -8511,6 +8511,61 @@ fn extension_caches_and_literals_block_generation() {
 }
 
 #[test]
+fn extension_cache_and_literal_suffixes_block_generation() {
+    for tag in ["dlblRangeCache", "vendorLit"] {
+        let extra = format!(
+            r#"<c:extLst><c:ext xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart">
+            <c15:{tag}/></c:ext></c:extLst>"#
+        );
+        let xml = range_chart("", &extra);
+        let part = xml.as_bytes();
+        let workbook = imported_source();
+        let theme = &workbook.styles.theme;
+        let authored = crate::chart_space(part, theme).unwrap();
+        assert!(authored.plot_groups[0].series[0].values.is_empty());
+        assert_eq!(
+            crate::preserved_chart_space(part, &workbook, "Data", theme).unwrap(),
+            authored
+        );
+        assert_eq!(
+            crate::edited_chart_space(part, &workbook, "Data", theme).unwrap(),
+            authored
+        );
+    }
+}
+
+#[test]
+fn oversized_generated_caches_leave_the_whole_chart_unchanged() {
+    let mut workbook = imported_source();
+    let label = "&".repeat(crate::MAX_TREE_BYTES / 128 / 2 / "&amp;".len());
+    for row in [1, 2] {
+        workbook.sheets[0].set_cell(
+            CellRef::new(row, 0),
+            Cell {
+                value: CellValue::Text {
+                    value: label.clone(),
+                },
+                ..Cell::default()
+            },
+        );
+    }
+    let series = r#"<c:ser>
+        <c:cat><c:strRef><c:f>Data!A2:A3</c:f></c:strRef></c:cat>
+        <c:val><c:numRef><c:f>Data!B2:B3</c:f></c:numRef></c:val></c:ser>"#;
+    let xml = range_chart(&series.repeat(127), "");
+    let part = xml.as_bytes();
+    let plan = crate::ChartRefreshPlan::new(part);
+    let refresh = plan.refresh(&workbook, "Data");
+    let no_edits = plan.refresh(&Workbook::default(), "Data");
+    assert!(refresh == no_edits);
+    let theme = &workbook.styles.theme;
+    assert_eq!(
+        plan.chart_space(&refresh, part, theme),
+        crate::chart_space(part, theme)
+    );
+}
+
+#[test]
 fn a_vendor_string_cache_blocks_generation_in_render_and_preview() {
     let part = br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:x="urn:vendor">
         <c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/>

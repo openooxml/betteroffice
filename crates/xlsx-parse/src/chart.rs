@@ -300,6 +300,7 @@ impl ChartRefreshPlan {
         let mut rebuild = CacheRebuild::displayed();
         let mut declined = std::collections::HashSet::new();
         let mut edits = Vec::new();
+        let mut projected_bytes = self.source.as_ref().map_or(0, |source| source.text().len());
         for site in &self.sites {
             let Some(cache) = site.cache.as_ref().or(site.display_cache.as_deref()) else {
                 continue;
@@ -312,6 +313,10 @@ impl ChartRefreshPlan {
                 Some((span, markup)) => {
                     let markup = if site.display_cache.is_some() {
                         let tag = format!("{}{}", cache.prefix, cache.local);
+                        projected_bytes += markup.len() + 2 * tag.len() + 5;
+                        if projected_bytes > crate::MAX_TREE_BYTES {
+                            return ChartRefresh(Vec::new());
+                        }
                         format!("<{tag}>{markup}</{tag}>")
                     } else {
                         markup
@@ -1029,10 +1034,10 @@ fn ref_sites(root: &Element) -> Result<Vec<RefSite>, ParseError> {
 }
 
 fn has_authored_cache(element: &Element) -> bool {
-    matches!(
-        element.local_name(),
-        "numCache" | "strCache" | "multiLvlStrCache" | "numLit" | "strLit"
-    ) || element.child_elements().any(has_authored_cache)
+    let local = element.local_name();
+    local.ends_with("Cache")
+        || local.ends_with("Lit")
+        || element.child_elements().any(has_authored_cache)
 }
 
 fn collect_ref_sites(root: &Element, generate: bool) -> Result<Vec<RefSite>, ParseError> {
