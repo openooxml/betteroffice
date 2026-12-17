@@ -159,6 +159,14 @@ The release holds packages that need a native version missing from npm. The
 `RELEASE_SKIP_NATIVE=true` disables native publishing and leaves held packages
 unpublished while the required versions are missing.
 
+If `native-npm` fails or times out while waiting for a native publish and
+`held-npm` is skipped, choose **Re-run failed jobs** on the same **Release**
+run before its artifacts expire. Do not start a new release. `native-npm`
+dispatches only the formats whose root versions are still missing from npm.
+Once it succeeds, `held-npm` publishes the tarballs saved by that run, skipping
+versions already on npm. Verify each held package with
+`npm view <package>@<version> version`.
+
 Trusted Publishing cannot create a package: each of these names has to be on npm
 before the release that publishes it. Unless `RELEASE_SKIP_NATIVE` is `true`,
 read ignoring case as the workflow reads it, `scripts/check-publish-targets.mjs --npm`

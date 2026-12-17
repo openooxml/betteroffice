@@ -19,6 +19,11 @@ import { parseWasmState } from './parse';
 import { queryWasmState } from './query';
 import { residentEngine } from './residentEngine';
 
+/**
+ * Picked on first use and kept: the edit module when it is ready or that use preloads
+ * an input, else the parse module. An editor's first frame waits for the edit module
+ * either way: `createYrsSession` and `createResidentEngineSession` await it.
+ */
 let source: { state: WasmModuleState; glue: object } | undefined;
 let querySource: { state: WasmModuleState; glue: object } | undefined;
 
