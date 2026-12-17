@@ -542,6 +542,7 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
     let source_theme = source_font_theme(doc);
     local.source_font_scheme = source_theme.as_ref().map(|theme| theme.font_scheme.clone());
     let with_sources = RenderEnv {
+        doc_grid_pitch_px: env.doc_grid_pitch_px.filter(|_| !story_id.starts_with("hf:")),
         font_theme: env.font_theme.clone().or(source_theme),
         media: if env.media_tokens && env.media.is_empty() {
             doc.media_sources()
