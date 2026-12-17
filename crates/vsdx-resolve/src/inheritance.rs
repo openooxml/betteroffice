@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use vsdx_parse::{
     Cell, Row, Section, Shape, ShapeChild, Sheet, SheetChild, TextToken, VsdxPackage,
@@ -242,7 +242,7 @@ impl<'a> Resolver<'a> {
             {
                 (Some(master_id), master_shape) => (master_id, master_shape, true),
                 (None, Some(master_shape)) => {
-                    let Some(master_id) = self.enclosing_master(current_sheet, current.id) else {
+                    let Some(master_id) = enclosing_master(current_sheet, current.id)? else {
                         return Ok(out);
                     };
                     (master_id, Some(master_shape), false)
@@ -289,12 +289,6 @@ impl<'a> Resolver<'a> {
             }
         }
         unreachable!()
-    }
-    fn enclosing_master(&self, sheet: &'a Sheet, shape_id: u32) -> Option<u32> {
-        let parent = enclosing_shape(sheet, shape_id)?;
-        parent
-            .master
-            .or_else(|| self.enclosing_master(sheet, parent.id))
     }
     fn style_chains(
         &self,
@@ -696,6 +690,40 @@ fn find_shape_in(shape: &Shape, id: u32) -> Option<&Shape> {
     }
     shape.shapes().find_map(|child| find_shape_in(child, id))
 }
+fn enclosing_master(sheet: &Sheet, shape_id: u32) -> Result<Option<u32>, ResolveError> {
+    let mut parent = enclosing_shape(sheet, shape_id);
+    let mut parents = None;
+    let mut seen = HashSet::new();
+    while let Some(group) = parent {
+        if let Some(master) = group.master {
+            return Ok(Some(master));
+        }
+        if !seen.insert(group.id) {
+            return Err(ResolveError::Cycle(format!("group {}", group.id)));
+        }
+        parent = if seen.len() < MAX_INHERITANCE_DEPTH {
+            enclosing_shape(sheet, group.id)
+        } else {
+            let index = parents.get_or_insert_with(|| enclosing_shapes(sheet));
+            index.get(&group.id).copied()
+        };
+    }
+    Ok(None)
+}
+fn enclosing_shapes(sheet: &Sheet) -> HashMap<u32, &Shape> {
+    let mut parents = HashMap::new();
+    let mut stack: Vec<_> = sheet.shapes().collect();
+    stack.reverse();
+    while let Some(shape) = stack.pop() {
+        let start = stack.len();
+        for child in shape.shapes() {
+            parents.entry(child.id).or_insert(shape);
+            stack.push(child);
+        }
+        stack[start..].reverse();
+    }
+    parents
+}
 fn enclosing_shape(sheet: &Sheet, id: u32) -> Option<&Shape> {
     sheet
         .shapes()
@@ -871,5 +899,105 @@ fn resolved_row_key(identity: &str, rows: &BTreeMap<String, ResolvedRow>) -> Str
         key.into()
     } else {
         format!("{key}\u{1f}{occurrence}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vsdx_parse::ShapesChild;
+
+    fn shape(id: u32, master: Option<u32>, children: Vec<Shape>) -> Shape {
+        let mut shape = Shape {
+            id,
+            name: None,
+            name_u: None,
+            shape_type: None,
+            master,
+            master_shape: None,
+            line_style: None,
+            fill_style: None,
+            text_style: None,
+            children: Vec::new(),
+            del: false,
+            other_attrs: Vec::new(),
+        };
+        if !children.is_empty() {
+            shape.children.push(ShapeChild::Shapes(
+                children.into_iter().map(ShapesChild::Shape).collect(),
+            ));
+        }
+        shape
+    }
+
+    fn sheet(shapes: impl IntoIterator<Item = Shape>) -> Sheet {
+        Sheet {
+            children: vec![SheetChild::Shapes(
+                shapes.into_iter().map(ShapesChild::Shape).collect(),
+            )],
+            ..Sheet::default()
+        }
+    }
+
+    #[test]
+    fn enclosing_group_shares_the_child_id() {
+        let page = sheet([shape(1, None, vec![shape(1, None, vec![])])]);
+        assert!(matches!(
+            enclosing_master(&page, 1),
+            Err(ResolveError::Cycle(_))
+        ));
+    }
+
+    #[test]
+    fn enclosing_groups_reference_each_other() {
+        let page = sheet([
+            shape(1, None, vec![shape(2, None, vec![])]),
+            shape(2, None, vec![shape(1, None, vec![])]),
+        ]);
+        assert!(matches!(
+            enclosing_master(&page, 2),
+            Err(ResolveError::Cycle(_))
+        ));
+    }
+
+    #[test]
+    fn enclosing_master_follows_flat_groups() {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let page = sheet((1..=100_000).rev().map(|id| {
+                    let master = (id == 1).then_some(7);
+                    shape(id, master, vec![shape(id + 1, None, vec![])])
+                }));
+                assert_eq!(enclosing_master(&page, 100_001), Ok(Some(7)));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn duplicate_ids_follow_enclosing_shape_order() {
+        let end = 10 + MAX_INHERITANCE_DEPTH as u32;
+        let prefix = (10..end).map(|id| shape(id + 1, None, vec![shape(id, None, vec![])]));
+        let group = shape(2, None, vec![shape(end, None, vec![])]);
+        let nested = shape(3, Some(30), vec![group.clone()]);
+        let first = shape(4, Some(40), vec![nested, group.clone()]);
+        let second = shape(5, Some(50), vec![group]);
+        let page = sheet(prefix.chain([shape(6, None, vec![first]), second]));
+        assert_eq!(enclosing_shape(&page, 2).unwrap().master, Some(40));
+        assert_eq!(enclosing_master(&page, 10), Ok(Some(40)));
+    }
+
+    #[test]
+    fn duplicate_ids_follow_enclosing_shape_order_among_siblings() {
+        let end = 10 + MAX_INHERITANCE_DEPTH as u32;
+        let prefix = (10..end).map(|id| shape(id + 1, None, vec![shape(id, None, vec![])]));
+        let group = shape(2, None, vec![shape(end, None, vec![])]);
+        let first = shape(4, Some(40), vec![group.clone()]);
+        let second = shape(5, Some(50), vec![group]);
+        let page = sheet(prefix.chain([shape(6, None, vec![first, second])]));
+        assert_eq!(enclosing_shape(&page, 2).unwrap().master, Some(40));
+        assert_eq!(enclosing_master(&page, 10), Ok(Some(40)));
     }
 }

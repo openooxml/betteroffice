@@ -33,9 +33,9 @@ describe('@betteroffice/docx-native', () => {
     expect(manifest.files).toEqual(['dist', 'index.js', 'index.d.ts']);
     expect(manifest.dependencies).toEqual({
       ...wasmManifest.dependencies,
-      '@betteroffice/fonts-cjk': 'workspace:^0',
-      '@betteroffice/fonts-intl': 'workspace:^0',
-      '@betteroffice/fonts-latin': 'workspace:^0',
+      '@betteroffice/fonts-cjk': 'workspace:^',
+      '@betteroffice/fonts-intl': 'workspace:^',
+      '@betteroffice/fonts-latin': 'workspace:^',
     });
     expect(manifest.peerDependencies).toEqual(wasmManifest.peerDependencies);
     expect(manifest.peerDependenciesMeta).toEqual(wasmManifest.peerDependenciesMeta);

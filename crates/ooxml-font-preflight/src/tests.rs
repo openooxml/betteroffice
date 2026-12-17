@@ -921,6 +921,106 @@ fn distinct_font_faces_stop_at_the_face_budget() {
 }
 
 #[test]
+fn docx_story_accepts_the_xml_depth_limit_and_rejects_one_more_element() {
+    let story = |depth: usize| {
+        let body = format!(
+            "{}<w:p/>{}",
+            "<wrapper>".repeat(depth - 3),
+            "</wrapper>".repeat(depth - 3),
+        );
+        docx_font_preflight(&fixture("", &body, &[], false))
+    };
+    assert!(story(nesting::MAX_XML_DEPTH).is_ok());
+    assert_eq!(
+        story(nesting::MAX_XML_DEPTH + 1),
+        Err(PreflightError::Limit)
+    );
+}
+
+#[test]
+fn parts_declared_in_another_encoding_are_refused_not_misread() {
+    const BODY: &str =
+        r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="FONT"/></w:rPr><w:t>Text</w:t></w:r></w:p>"#;
+    let declared = |label: &str, font: &str| {
+        format!(
+            r#"<?xml version="1.0" encoding="{label}"?>{}"#,
+            document(&BODY.replace("FONT", font))
+        )
+    };
+    let preflight = |document: &[u8]| {
+        let styles = styles("");
+        docx_font_preflight(&zip(
+            &[
+                ("word/document.xml", document),
+                ("word/styles.xml", styles.as_bytes()),
+            ],
+            false,
+        ))
+    };
+    for (label, font) in [
+        ("UTF-8", "Café"),
+        ("utf-8", "明朝"),
+        ("windows-1252", "Cafe"),
+        ("ISO-8859-1", "Cafe"),
+        ("GB2312", "Cafe"),
+        ("cp1252", "Cafe"),
+    ] {
+        let result = preflight(declared(label, font).as_bytes()).unwrap();
+        assert!(result.complete, "{label}");
+        assert!(
+            result.faces.iter().any(|face| face.family == font),
+            "{label}"
+        );
+    }
+    for (label, font) in [
+        ("ISO-2022-JP", "\u{1b}$BL@D+\u{1b}(B"),
+        ("windows-1252", "Café"),
+        ("Shift_JIS", "明朝"),
+        ("UTF-16", "Cafe"),
+        ("UCS-2", "Cafe"),
+        ("HZ-GB-2312", "A~~B"),
+    ] {
+        assert_eq!(
+            preflight(declared(label, font).as_bytes()),
+            Err(PreflightError::Xml),
+            "{label}"
+        );
+    }
+    let late = document(r#"<?xml version="1.0" encoding="ISO-2022-JP"?><w:p/>"#);
+    let second = format!("<?xml?>{}", declared("windows-1252", "Café"));
+    for part in [late, second] {
+        assert_eq!(
+            preflight(part.as_bytes()),
+            Err(PreflightError::Xml),
+            "{part}"
+        );
+    }
+    let quoted = declared("UTF-8", "Café").replace(
+        "Text",
+        r#"<![CDATA[<?xml version="1.0" encoding="UTF-16"?>]]>"#,
+    );
+    assert!(preflight(quoted.as_bytes()).unwrap().complete);
+    let mislabelled = declared("windows-1252", "Café").replace("w:document", "w:styles");
+    let utf16 = |unit: fn(u16) -> [u8; 2]| styles("").encode_utf16().flat_map(unit).collect();
+    for styles in [
+        mislabelled.into_bytes(),
+        utf16(u16::to_le_bytes),
+        utf16(u16::to_be_bytes),
+    ] {
+        assert_eq!(
+            docx_font_preflight(&zip(
+                &[
+                    ("word/document.xml", document("<w:p/>").as_bytes()),
+                    ("word/styles.xml", &styles),
+                ],
+                false,
+            )),
+            Err(PreflightError::Xml)
+        );
+    }
+}
+
+#[test]
 fn excessive_namespace_declarations_are_rejected() {
     let mut doc = String::from(
         r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#,
@@ -994,12 +1094,12 @@ fn xml_node_budget_is_shared_across_parts() {
     let mut complete = true;
     assert!(
         parts
-            .part("word/document.xml", &mut complete)
+            .docx_part("word/document.xml", &mut complete)
             .unwrap()
             .is_some()
     );
     assert!(matches!(
-        parts.part("word/styles.xml", &mut complete),
+        parts.docx_part("word/styles.xml", &mut complete),
         Err(PreflightError::Limit)
     ));
 }

@@ -82,6 +82,7 @@ use crate::fmath;
 use crate::mark_style::{
     BarPaint, Line, LineStyle, MarkBase, MarkColor, MarkStyle, MarkStyles, preset,
 };
+use crate::table_grid::MergedColumns;
 use crate::types::RevisionPaint;
 use crate::utf16_index::RunTexts;
 use ooxml_drawingml::GeometryPathCommand;
@@ -96,7 +97,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::ops::Range;
 
 /// A compiled document: one entry per laid-out page, in document order.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -6715,6 +6717,7 @@ fn build_display_list_selected(
         by_id.entry(key).or_insert(mb);
     }
 
+    let mut float_runs = HashMap::new();
     let total_pages = if input.layout.partial {
         0
     } else {
@@ -6781,33 +6784,56 @@ fn build_display_list_selected(
             content_height: page.size.h - margins.top - margins.bottom,
         };
 
-        let mut float_paragraphs = HashSet::new();
+        let mut anchors = Vec::new();
+        let mut pending = HashMap::new();
+        let mut front_images = Vec::new();
         let mut behind_objects = Vec::new();
         for fragment in &page.fragments {
             match fragment {
                 FragmentIn::Paragraph(fragment) => {
-                    if !float_paragraphs
-                        .insert((block_key(&fragment.block_id), fragment.x.to_bits()))
-                    {
-                        continue;
-                    }
-                    let Some(measured) = by_id.get(block_key(&fragment.block_id).as_ref()) else {
+                    let Some((key, measured)) =
+                        by_id.get_key_value(block_key(&fragment.block_id).as_ref())
+                    else {
                         continue;
                     };
                     let BlockIn::Paragraph(block) = &measured.block else {
                         continue;
                     };
-                    for run in &block.runs {
-                        if let RunIn::Image(image) = run
-                            && image.wrap_type.as_deref() == Some("behind")
-                            && is_floating_image_run(image)
-                        {
-                            behind_objects.push(BehindObject::Image {
-                                block,
-                                image,
-                                fragment_y: fragment.y,
-                                horizontal_frame: fragment.horizontal_frame,
-                            });
+                    let runs = float_runs
+                        .entry(key.as_ref())
+                        .or_insert_with(|| floating_image_runs(block));
+                    if runs.is_empty() {
+                        continue;
+                    }
+                    let remaining = pending.entry(key.as_ref()).or_insert_with(|| {
+                        let start = anchors.len();
+                        for &(run, image) in runs.iter() {
+                            let anchor = anchors.len();
+                            anchors.push((run, fragment));
+                            if image.wrap_type.as_deref() == Some("behind") {
+                                behind_objects.push(BehindObject::Image {
+                                    block,
+                                    image,
+                                    anchor,
+                                });
+                            } else {
+                                front_images.push((block, image, anchor));
+                            }
+                        }
+                        start..anchors.len()
+                    });
+                    if let MeasureIn::Paragraph(measure) = &measured.measure
+                        && let Some(range) = fragment_run_range(fragment, measure)
+                    {
+                        while remaining.start < remaining.end {
+                            let (run, owner) = &mut anchors[remaining.start];
+                            if *run > *range.end() {
+                                break;
+                            }
+                            if range.contains(run) {
+                                *owner = fragment;
+                            }
+                            remaining.start += 1;
                         }
                     }
                 }
@@ -6825,25 +6851,27 @@ fn build_display_list_selected(
                 _ => {}
             }
         }
+        let (content_bounds, column_bounds) = page_content_geometry(page);
+        let paint_float = |prims: &mut Vec<Primitive>, block, image: &ImageRunIn, anchor: usize| {
+            let fragment = anchors[anchor].1;
+            let geom = float_geom.with_horizontal_frame(fragment.horizontal_frame);
+            emit_floating_image(
+                prims,
+                block,
+                image,
+                fragment.y,
+                &geom,
+                mark_styles.is_word(),
+            );
+        };
         behind_objects.sort_by_key(|object| (object.relative_height(), object.doc_order()));
         for object in behind_objects {
             match object {
                 BehindObject::Image {
                     block,
                     image,
-                    fragment_y,
-                    horizontal_frame,
-                } => {
-                    let geom = float_geom.with_horizontal_frame(horizontal_frame);
-                    emit_floating_image(
-                        &mut prims,
-                        block,
-                        image,
-                        fragment_y,
-                        &geom,
-                        mark_styles.is_word(),
-                    );
-                }
+                    anchor,
+                } => paint_float(&mut prims, block, image, anchor),
                 BehindObject::Shape { fragment, block } => {
                     emit_shape_fragment(&mut prims, fragment, block, &ctx);
                 }
@@ -7021,23 +7049,8 @@ fn build_display_list_selected(
         }
 
         // Front floating images paint after body content.
-        float_paragraphs.clear();
-        for frag in &page.fragments {
-            if let FragmentIn::Paragraph(pf) = frag
-                && float_paragraphs.insert((block_key(&pf.block_id), pf.x.to_bits()))
-                && let Some(mb) = by_id.get(block_key(&pf.block_id).as_ref())
-                && let BlockIn::Paragraph(block) = &mb.block
-            {
-                let geom = float_geom.with_horizontal_frame(pf.horizontal_frame);
-                emit_paragraph_floating_images(
-                    &mut prims,
-                    block,
-                    pf.y,
-                    &geom,
-                    false,
-                    mark_styles.is_word(),
-                );
-            }
+        for (block, image, anchor) in front_images {
+            paint_float(&mut prims, block, image, anchor);
         }
 
         emit_column_separators(&mut prims, page);
@@ -7066,7 +7079,6 @@ fn build_display_list_selected(
             }
         }
         let note_areas = emit_note_regions(page, &ctx);
-        let (content_bounds, column_bounds) = page_content_geometry(page);
 
         pages.push(DisplayPage {
             page_index: page_index as u64,
@@ -7374,6 +7386,16 @@ fn apply_review_metadata(
     }
 }
 
+fn fragment_run_range(
+    fragment: &ParagraphFragmentIn,
+    measure: &ParagraphExtentIn,
+) -> Option<std::ops::RangeInclusive<usize>> {
+    let lines = measure
+        .lines
+        .get(fragment.from_line..fragment.to_line.min(measure.lines.len()))?;
+    Some(lines.first()?.head_run..=lines.last()?.tail_run)
+}
+
 /// Paints one paragraph fragment: shading rect, grouped borders, then each
 /// measured line's runs with indent padding, per-line float offsets and the
 /// alignment shift.
@@ -7601,16 +7623,8 @@ pub(crate) fn emit_paragraph_fragment(
             prims.push(change_bar(bar_x, top, bottom, bar, bar_attrs));
         }
     }
-    let shown_lines = measure
-        .lines
-        .get(frag.from_line..frag.to_line.min(total_lines))
-        .unwrap_or(&[]);
-    if let (Some(first), Some(last)) = (shown_lines.first(), shown_lines.last()) {
-        stamp_separators_before(
-            &block.runs,
-            first.head_run..=last.tail_run,
-            &mut prims[stamp_from..],
-        );
+    if let Some(range) = fragment_run_range(frag, measure) {
+        stamp_separators_before(&block.runs, range, &mut prims[stamp_from..]);
     }
 
     // The tracked-change pilcrow marks the paragraph's end, so only the final
@@ -8212,6 +8226,16 @@ pub(crate) fn line_text_insets(
         pad_left = hanging;
     }
     (pad_left, text_indent)
+}
+
+fn decode_inline_shape(value: &Value) -> Option<ShapeBlockIn> {
+    let text = serde_json::to_string(value).ok()?;
+    let mut deserializer = serde_json::Deserializer::from_str(&text);
+    // The text comes from an in-memory value, so its depth is already bounded.
+    deserializer.disable_recursion_limit();
+    let shape = ShapeBlockIn::deserialize(&mut deserializer).ok()?;
+    deserializer.end().ok()?;
+    Some(shape)
 }
 
 /// paint one typeset line: pen starts at the indent-derived x, runs advance by
@@ -8899,10 +8923,7 @@ fn emit_line<'a>(
                     pen_x += math.width as f64;
                     continue;
                 }
-                if let Some(inline_value) = imr.inline_shape.as_ref()
-                    && let Some(shape_block) =
-                        serde_json::from_value::<ShapeBlockIn>(inline_value.clone()).ok()
-                {
+                if let Some(shape_block) = imr.inline_shape.as_ref().and_then(decode_inline_shape) {
                     let stamp_from = prims.len();
                     let fragment = ShapeFragmentIn {
                         block_id: shape_block.id.clone(),
@@ -11011,12 +11032,23 @@ pub(crate) fn resolve_anchored_position(
     (x, y)
 }
 
+fn floating_image_runs(block: &ParagraphBlockIn) -> Vec<(usize, &ImageRunIn)> {
+    block
+        .runs
+        .iter()
+        .enumerate()
+        .filter_map(|(index, run)| match run {
+            RunIn::Image(image) if is_floating_image_run(image) => Some((index, image)),
+            _ => None,
+        })
+        .collect()
+}
+
 enum BehindObject<'a> {
     Image {
         block: &'a ParagraphBlockIn,
         image: &'a ImageRunIn,
-        fragment_y: f64,
-        horizontal_frame: Option<crate::types::HorizontalFrame>,
+        anchor: usize,
     },
     Shape {
         fragment: &'a ShapeFragmentIn,
@@ -12240,25 +12272,27 @@ fn compute_cell_grid(block: &TableBlockIn, column_widths: &[f64]) -> Vec<GridCel
     let bidi = block.bidi == Some(true);
     let table_width: f64 = column_widths.iter().sum();
 
-    let mut occupied: HashMap<usize, Vec<usize>> = HashMap::new();
+    // `column_x[c]` is the width left of column `c`; a column past the grid has none
+    let mut column_x = Vec::with_capacity(column_widths.len() + 1);
+    let mut left = 0.0;
+    column_x.push(left);
+    for width in column_widths {
+        left += width;
+        column_x.push(left);
+    }
+
+    let mut merged = MergedColumns::default();
     let mut out = Vec::new();
     for (row_index, row) in block.rows.iter().enumerate() {
-        let occ = occupied.remove(&row_index).unwrap_or_default();
-        let is_occ = |c: usize| occ.contains(&c);
-        let mut column_index = row.grid_before.unwrap_or(0).min(16_384) as usize;
-        while is_occ(column_index) {
-            column_index += 1;
-        }
+        merged.enter_row(row_index);
+        let mut column_index = merged.next_free(row.grid_before.unwrap_or(0).min(16_384) as usize);
         for (cell_index, cell) in row.cells.iter().enumerate() {
             let col_span = cell.col_span.unwrap_or(1).clamp(1, 16_384) as usize;
             let row_span = cell.row_span.unwrap_or(1).max(1) as usize;
-            let mut x = 0.0;
-            for c in 0..column_index {
-                x += column_widths.get(c).copied().unwrap_or(0.0);
-            }
+            let mut x = column_x[column_index.min(column_widths.len())];
             let mut width = 0.0;
-            for c in 0..col_span {
-                width += column_widths.get(column_index + c).copied().unwrap_or(0.0);
+            for column_width in column_widths.iter().skip(column_index).take(col_span) {
+                width += column_width;
             }
             if bidi {
                 x = table_width - x - width;
@@ -12273,20 +12307,56 @@ fn compute_cell_grid(block: &TableBlockIn, column_widths: &[f64]) -> Vec<GridCel
                 width,
             });
             if row_span > 1 {
-                for r in row_index + 1..row_index + row_span {
-                    occupied
-                        .entry(r)
-                        .or_default()
-                        .extend(column_index..column_index + col_span);
-                }
+                merged.add(row_index + row_span, column_index..column_index + col_span);
             }
-            column_index += col_span;
-            while is_occ(column_index) {
-                column_index += 1;
-            }
+            column_index = merged.next_free(column_index + col_span);
         }
     }
     out
+}
+
+/// The columns one cell holds in one row of the table.
+#[derive(Clone, Copy)]
+struct CellColumns {
+    start: usize,
+    end: usize,
+    grid_index: usize,
+}
+
+/// Makes a row's cells, listed in grid order, disjoint and ascending; where
+/// cells overlap, the later one holds the shared columns.
+fn settle_row(cells: &mut Vec<CellColumns>) {
+    if cells.is_sorted_by(|left, right| left.end <= right.start) {
+        return;
+    }
+    cells.sort_unstable_by_key(|cell| cell.start);
+    let mut coming = std::mem::take(cells).into_iter().peekable();
+    let mut open = BinaryHeap::new();
+    let mut column = 0;
+    loop {
+        while let Some(cell) = coming.next_if(|cell| cell.start <= column) {
+            open.push((cell.grid_index, cell.end));
+        }
+        while open.peek().is_some_and(|&(_, end)| end <= column) {
+            open.pop();
+        }
+        let next_start = coming.peek().map(|cell| cell.start);
+        let Some(&(grid_index, end)) = open.peek() else {
+            let Some(start) = next_start else { break };
+            column = start;
+            continue;
+        };
+        let stop = next_start.map_or(end, |start| start.min(end));
+        match cells.last_mut() {
+            Some(last) if last.grid_index == grid_index && last.end == column => last.end = stop,
+            _ => cells.push(CellColumns {
+                start: column,
+                end: stop,
+                grid_index,
+            }),
+        }
+        column = stop;
+    }
 }
 
 /// Cumulative row offsets, each rounded to a whole pixel so shared borders land
@@ -12400,8 +12470,7 @@ struct TablePaintPlan {
     row_tops: Vec<f64>,
     grid: Vec<GridCell>,
     row_count: usize,
-    col_count: usize,
-    cell_at: Vec<Option<usize>>,
+    row_cells: Vec<Vec<CellColumns>>,
     carried: bool,
     header_row_count: usize,
     semantic_header_count: usize,
@@ -12421,20 +12490,22 @@ impl TablePaintPlan {
         let row_tops = row_y_positions(&measure.rows);
         let grid = compute_cell_grid(block, &measure.column_widths);
         let row_count = block.rows.len();
-        let col_count = grid
+        let mut row_cells: Vec<Vec<CellColumns>> = block
+            .rows
             .iter()
-            .map(|g| g.column_index + g.col_span)
-            .max()
-            .unwrap_or(0)
-            .max(measure.column_widths.len());
-        let mut cell_at = vec![None; row_count * col_count];
+            .map(|row| Vec::with_capacity(row.cells.len()))
+            .collect();
         for (grid_index, g) in grid.iter().enumerate() {
-            for r in g.row_index..(g.row_index + g.row_span).min(row_count) {
-                for c in g.column_index..(g.column_index + g.col_span).min(col_count) {
-                    cell_at[r * col_count + c] = Some(grid_index);
-                }
+            let rows = row_cells.iter_mut().take(g.row_index + g.row_span);
+            for cells in rows.skip(g.row_index) {
+                cells.push(CellColumns {
+                    start: g.column_index,
+                    end: g.column_index + g.col_span,
+                    grid_index,
+                });
             }
         }
+        row_cells.iter_mut().for_each(settle_row);
         let full_bottom_border = frag.row_end == block.rows.len()
             && frag.clip_bottom.is_none()
             && frag.carried_to_next != Some(true)
@@ -12598,8 +12669,7 @@ impl TablePaintPlan {
             row_tops,
             grid,
             row_count,
-            col_count,
-            cell_at,
+            row_cells,
             carried,
             header_row_count,
             semantic_header_count,
@@ -12614,15 +12684,26 @@ impl TablePaintPlan {
     }
 
     fn cell_at(&self, row: usize, col: usize) -> Option<&GridCell> {
-        if row >= self.row_count || col >= self.col_count {
-            return None;
-        }
-        let idx = self.cell_at[row * self.col_count + col]?;
-        Some(&self.grid[idx])
+        let cells = self.row_cells.get(row)?;
+        let cell = cells.get(cells.partition_point(|cell| cell.end <= col))?;
+        (cell.start <= col).then(|| &self.grid[cell.grid_index])
     }
 
     fn cell_starting_at(&self, row: usize, col: usize) -> Option<&GridCell> {
         self.cell_at(row, col).filter(|g| g.row_index == row)
+    }
+
+    /// The columns around `col` that the same cell holds in `row`, or the gap there.
+    fn columns_held_with(&self, row: usize, col: usize) -> Range<usize> {
+        let cells = self.row_cells.get(row).map_or(&[][..], Vec::as_slice);
+        let next = cells.partition_point(|cell| cell.end <= col);
+        match cells.get(next) {
+            Some(cell) if cell.start <= col => cell.start..cell.end,
+            after => {
+                let start = cells[..next].last().map_or(0, |cell| cell.end);
+                start..after.map_or(usize::MAX, |cell| cell.start)
+            }
+        }
     }
 
     fn right_neighbour(&self, g: &GridCell, row: usize, bidi: bool) -> Option<&GridCell> {
@@ -13145,8 +13226,15 @@ fn emit_table_fragment_inner(
             let mut run_x1 = cx;
             let mut cursor_x = cx + col_width(first_col);
             let mut uniform = true;
+            let held_with = |col| below_row.map_or(0..0, |row| plan.columns_held_with(row, col));
+            let mut resolved_columns = held_with(first_col);
             for offset in 1..p.g.col_span {
                 let c = col_at(offset);
+                if resolved_columns.contains(&c) {
+                    cursor_x += col_width(c);
+                    continue;
+                }
+                resolved_columns = held_with(c);
                 let next_top = below_row
                     .and_then(|row| plan.cell_starting_at(row, c))
                     .and_then(|ng| {
@@ -16400,6 +16488,38 @@ fn normalize_integral_json_numbers(value: &mut Value) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn settled_cells_read_like_a_column_array_the_last_writer_fills() {
+        use super::*;
+        use crate::utf16_index::generated::Rng;
+
+        let mut rng = Rng::new(11);
+        for _ in 0..5_000 {
+            let mut columns = [None; 32];
+            let mut cells = Vec::new();
+            for grid_index in 0..rng.below(9) {
+                let start = rng.below(24);
+                let end = start + 1 + rng.below(8);
+                columns[start..end].fill(Some(grid_index));
+                cells.push(CellColumns {
+                    start,
+                    end,
+                    grid_index,
+                });
+            }
+            settle_row(&mut cells);
+            let mut read = [None; 32];
+            for cell in &cells {
+                assert!(cell.start < cell.end);
+                for column in &mut read[cell.start..cell.end] {
+                    assert_eq!(column.replace(cell.grid_index), None);
+                }
+            }
+            assert!(cells.is_sorted_by_key(|cell| cell.start));
+            assert_eq!(read, columns);
+        }
+    }
 
     #[test]
     fn shared_offsets_resolve_every_line_exactly_as_a_fresh_scan() {
@@ -20254,6 +20374,51 @@ mod tests {
             .expect("child shape with original id");
         assert!(child.get("docStart").is_none());
         assert!(child.get("docEnd").is_none());
+    }
+
+    #[test]
+    fn inline_shape_paints_text_134_containers_deep() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let mut shape = json!({
+                    "id": "box", "shapeType": "textBox", "width": 100, "height": 20,
+                    "innerText": [{"id": "inner", "runs": [{"kind": "text", "text": "deep"}]}],
+                    "innerMeasures": [{"totalHeight": 16, "lines": [{
+                        "tailChar": 4, "width": 32, "ascent": 12, "descent": 4, "lineHeight": 16
+                    }]}]
+                });
+                for i in 0..65 {
+                    let mut group = json!({"id": i, "width": 100, "height": 20});
+                    group["children"] = Value::Array(vec![shape]);
+                    shape = group;
+                }
+                let input = json!({
+                    "measured": [{
+                        "block": {"kind": "paragraph", "id": "outer", "runs": [{
+                            "kind": "image", "width": 100, "height": 20, "inlineShape": shape
+                        }]},
+                        "measure": {"kind": "paragraph", "totalHeight": 20, "lines": [{
+                            "tailChar": 1, "width": 100, "ascent": 20, "lineHeight": 20
+                        }]}
+                    }],
+                    "layout": {"pages": [{"size": {"w": 200, "h": 200}, "fragments": [{
+                        "kind": "paragraph", "blockId": "outer", "width": 200, "height": 20,
+                        "fromLine": 0, "toLine": 1
+                    }]}]}
+                });
+                let fonts = ooxml_text::FontStore::new();
+                let list = build_display_list_from_layout(input, &fonts).unwrap();
+                assert!(
+                    list.pages[0]
+                        .primitives
+                        .iter()
+                        .any(|p| matches!(p, Primitive::Text(run) if run.text == "deep"))
+                );
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

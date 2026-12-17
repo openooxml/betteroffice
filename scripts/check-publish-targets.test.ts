@@ -17,6 +17,7 @@ const releaseSource = readFileSync(releaseWorkflow, 'utf8');
 const release = Bun.YAML.parse(releaseSource) as any;
 const packages = publishedPackageVersions();
 const agents = packages.find(({ name }) => name === '@betteroffice/agents')!;
+const cliPackage = packages.find(({ name }) => name === '@betteroffice/cli')!;
 const repository = repositoryScan(packages);
 const workspaceVersions = new Map(workspaceEntries().map(({ manifest }) => [manifest.name, manifest.version]));
 const platforms = platformPackageVersions();
@@ -179,10 +180,10 @@ function published(name: string) {
 const FULL_SCAN_BUDGET_MS = 30_000;
 const natives = nativeReleaseVersions();
 
-/** npm has only 0.0.0 of every release package and native root, and the current version of everything else. */
+/** npm has only a placeholder prerelease of every release package and native root, and the current version of everything else. */
 function older(name: string) {
   return packages.some((entry) => entry.name === name) || natives.some((entry) => entry.name === name)
-    ? versions('0.0.0') : published(name);
+    ? versions('0.0.0-placeholder') : published(name);
 }
 
 describe('npm publish targets', () => {
@@ -413,7 +414,7 @@ describe('workspace dependency versions', () => {
     const result = await check('--npm', older, repository);
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
-    expect(result.held).toEqual([agents]);
+    expect(result.held).toEqual([agents, cliPackage]);
   });
 
   test('fails when agents would publish before its new native versions', async () => {
@@ -438,7 +439,7 @@ describe('workspace dependency versions', () => {
     try {
       const skipped = await check('--npm', older, repository);
       expect(skipped.status).toBe(0);
-      expect(skipped.held).toEqual([agents]);
+      expect(skipped.held).toEqual([agents, cliPackage]);
     } finally {
       if (prior === undefined) delete process.env.RELEASE_SKIP_NATIVE;
       else process.env.RELEASE_SKIP_NATIVE = prior;
@@ -486,34 +487,96 @@ describe('workspace dependency versions', () => {
     expect(result.stderr).toContain(`${releaseTag(agents)} depends on ${native.name}@0.0.0, but the native manifest version ${native.version} does not satisfy that range`);
   });
 
-  test('rejects a held package that depends on another held package', async () => {
+  test('holds the dependents of a held package after it, at any depth', async () => {
     const native = natives[0]!;
     const result = await check('--npm', () => versions('0.0.0'), {
-      packages: [fonts, latin], natives: [native], later: [], platforms: [],
+      packages: [intl, fonts, latin], natives: [native], later: [], platforms: [],
       workspaces: workspaceFixture([
-        { ...fonts, dependencies: { [native.name]: 'workspace:*', [latin.name]: '^0.0.0' } },
+        { ...intl, dependencies: { [fonts.name]: 'workspace:^' } },
+        { ...fonts, dependencies: { [latin.name]: 'workspace:^' } },
         { ...latin, dependencies: { [native.name]: 'workspace:*' } },
         native
       ])
     });
-    expect(result.status).toBe(1);
-    expect(result.held).toEqual([fonts, latin]);
-    expect(result.stderr).toContain(`${releaseTag(fonts)} depends on ${latin.name}@^0.0.0, which is also held`);
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(result.held).toEqual([latin, fonts, intl]);
   });
 
-  test('fails when an immediate publish would depend on a held workspace version', async () => {
+  test('checks a held dependency outside the held range against npm', async () => {
+    const native = natives[0]!;
+    for (const [range, status] of [['^0.0.0', 0], ['^0.0.5', 1]] as const) {
+      const result = await check('--npm', () => versions('0.0.0'), {
+        packages: [fonts, latin], natives: [native], later: [], platforms: [],
+        workspaces: workspaceFixture([
+          { ...fonts, dependencies: { [native.name]: 'workspace:*', [latin.name]: range } },
+          { ...latin, dependencies: { [native.name]: 'workspace:*' } },
+          native
+        ])
+      });
+      expect(result.status).toBe(status);
+      expect(result.held).toEqual([fonts, latin]);
+      if (status) expect(result.stderr).toContain(`${releaseTag(fonts)} depends on ${latin.name}@^0.0.5, which is neither in this release nor on npm`);
+    }
+  });
+
+  test('leaves a dependent immediate when npm already has a version in its range', async () => {
     const native = natives[0]!;
     const result = await check('--npm', () => versions('0.0.0'), {
       packages: [agents, fonts], natives: [native], later: [], platforms: [],
+      workspaces: workspaceFixture([
+        { ...agents, dependencies: { [native.name]: 'workspace:*', [fonts.name]: 'workspace:*' } },
+        { ...fonts, dependencies: { [agents.name]: '>=0.0.0' } },
+        native
+      ])
+    });
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(result.held).toEqual([agents]);
+  });
+
+  test('rejects held packages that need each other', async () => {
+    const native = natives[0]!;
+    const result = await check('--npm', () => versions('0.0.0'), {
+      packages: [fonts, intl], natives: [native], later: [], platforms: [],
+      workspaces: workspaceFixture([
+        { ...fonts, dependencies: { [native.name]: 'workspace:*', [intl.name]: 'workspace:*' } },
+        { ...intl, dependencies: { [fonts.name]: 'workspace:*' } },
+        native
+      ])
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('need each other');
+  });
+
+  test('leaves a dependent immediate when its range excludes the held version', async () => {
+    const native = natives[0]!;
+    const result = await check('--npm', (name) => name === agents.name ? versions('0.0.0', '0.0.1') : versions('0.0.0'), {
+      packages: [agents, fonts], natives: [native], later: [], platforms: [],
+      workspaces: workspaceFixture([
+        { ...agents, dependencies: { [native.name]: 'workspace:*' } },
+        { ...fonts, dependencies: { [agents.name]: '0.0.1' } },
+        native
+      ])
+    });
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(result.held).toEqual([agents]);
+  });
+
+  test('holds a package that would otherwise publish before the held version it depends on', async () => {
+    const native = natives[0]!;
+    const result = await check('--npm', () => versions('0.0.0'), {
+      packages: [fonts, agents], natives: [native], later: [], platforms: [],
       workspaces: workspaceFixture([
         { ...agents, dependencies: { [native.name]: 'workspace:*' } },
         { ...fonts, dependencies: { [agents.name]: 'workspace:*' } },
         native
       ])
     });
-    expect(result.status).toBe(1);
-    expect(result.held).toEqual([agents]);
-    expect(result.stderr).toContain(`${releaseTag(fonts)} depends on ${releaseTag(agents)}`);
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(result.held).toEqual([agents, fonts]);
   });
 
   test('the full repository scan holds the same packages as the precomputed scan', async () => {
@@ -942,7 +1005,7 @@ describe('release wiring', () => {
     if (status !== 0) expect(result.stdout).toContain('::error::');
   });
 
-  test('release requires a successful plan and accepts a failed or cancelled build only after a successful retry', () => {
+  test('release requires a successful plan and accepts an unsuccessful build only after a successful retry', () => {
     const job = release.jobs.release;
     expect(job.needs).toEqual([
       'plan', 'test', 'native-build', 'native-build-retry', 'python-build', 'python-build-retry'
@@ -953,15 +1016,90 @@ describe('release wiring', () => {
       "needs.plan.result == 'success' &&",
       "(needs.test.result == 'success' || needs.test.result == 'skipped') &&",
       "(needs.native-build.result == 'success' ||",
-      "((needs.native-build.result == 'failure' || needs.native-build.result == 'cancelled') && needs.native-build-retry.result == 'success') ||",
+      "needs.native-build-retry.result == 'success' ||",
       "needs.native-build.result == 'skipped') &&",
       "(needs.python-build.result == 'success' ||",
-      "((needs.python-build.result == 'failure' || needs.python-build.result == 'cancelled') && needs.python-build-retry.result == 'success') ||",
+      "needs.python-build-retry.result == 'success' ||",
       "needs.python-build.result == 'skipped') }}"
     ].join(' '));
     for (const id of ['python-bindings', 'python-pypi', 'native-npm', 'held-npm', 'wopi-image']) {
       expect([release.jobs[id].needs].flat()).toContain('release');
     }
+  });
+
+  describe('build results and publishing', () => {
+    const results = ['success', 'failure', 'cancelled', 'abandoned', 'skipped', 'some-future-result'];
+    const families = [
+      { name: 'native', build: 'native-build', retry: 'native-build-retry', publisher: 'native-npm' },
+      { name: 'python', build: 'python-build', retry: 'python-build-retry', publisher: 'python-bindings' }
+    ];
+    const pairs = families.flatMap((family) =>
+      results.flatMap((build) => results.map((retry) => ({ ...family, buildResult: build, retryResult: retry })))
+    );
+
+    // Evaluates the subset of the expression syntax that these conditions use, and throws on anything else.
+    function runs(id: string, values: Record<string, unknown>, cancelled = false) {
+      const tokens = /\s+|'[^']*'|&&|\|\||==|!=|!|\(|\)|cancelled\(\)|true\b|[a-z_][\w-]*(?:\.[\w-]+)+/giy;
+      const source = release.jobs[id].if.replace(/^\$\{\{|\}\}$/g, '');
+      let script = '';
+      for (let end = 0; end < source.length; end = tokens.lastIndex) {
+        tokens.lastIndex = end;
+        const token = tokens.exec(source)?.[0];
+        if (token === undefined) throw new Error(`${id}: cannot read the condition at: ${source.slice(end)}`);
+        if (token === '==' || token === '!=') script += `${token}=`;
+        else if (token === 'cancelled()') script += String(cancelled);
+        else if (token.includes('.') && !token.startsWith("'")) {
+          if (!(token in values)) throw new Error(`${id}: no value for ${token}`);
+          script += JSON.stringify(values[token]);
+        } else script += token;
+      }
+      // GitHub compares strings without regard to case.
+      return Boolean(new Function(`return (${script.toLowerCase()});`)());
+    }
+
+    function state(overrides: Record<string, unknown> = {}) {
+      return {
+        'github.ref': 'refs/heads/main',
+        'github.event_name': 'push',
+        'inputs.rehearse': null,
+        'inputs.canary': null,
+        'needs.plan.result': 'success',
+        'needs.plan.outputs.native': '["docx"]',
+        'needs.plan.outputs.python': '["docx"]',
+        'needs.plan.outputs.skip_native': 'false',
+        'needs.plan.outputs.skip_python': 'false',
+        'needs.test.result': 'success',
+        'needs.release.result': 'success',
+        'needs.release.outputs.publishing': 'true',
+        'needs.native-build.result': 'success',
+        'needs.native-build-retry.result': 'skipped',
+        'needs.python-build.result': 'success',
+        'needs.python-build-retry.result': 'skipped',
+        ...overrides
+      };
+    }
+
+    test.each(families.flatMap((family) => results.map((result) => ({ ...family, result }))))(
+      'the $name retry after a build that ended as $result',
+      ({ build, retry, result }) => {
+        const values = state({ [`needs.${build}.result`]: result });
+        expect(runs(retry, values)).toBe(result !== 'success' && result !== 'skipped');
+        expect(runs(retry, values, true)).toBe(false);
+      }
+    );
+
+    test.each(pairs)(
+      'publishing after a $name build that ended as $buildResult and a retry that ended as $retryResult',
+      ({ name, build, retry, publisher, buildResult, retryResult }) => {
+        const values = state({ [`needs.${build}.result`]: buildResult, [`needs.${retry}.result`]: retryResult });
+        const built = buildResult === 'success' || retryResult === 'success';
+        expect(runs('release', values)).toBe(built || buildResult === 'skipped');
+        expect(runs(publisher, values)).toBe(built);
+        expect(runs(publisher, { ...values, [`needs.plan.outputs.${name}`]: '[]' })).toBe(built || buildResult === 'skipped');
+        expect(runs('release', values, true)).toBe(false);
+        expect(runs(publisher, values, true)).toBe(false);
+      }
+    );
   });
 
   test('rehearsals cannot reach a job that publishes or dispatches', () => {
@@ -1300,6 +1438,7 @@ describe('the npm publish set', () => {
   test('is every non-private workspace, so no new package escapes the guard', () => {
     const names = packages.map((entry) => entry.name);
     expect(names).toContain('@betteroffice/fonts');
+    expect(names).toContain('@betteroffice/cli');
     expect(names).not.toContain('@betteroffice/rust-crates');
     expect(names).not.toContain('@betteroffice/collaboration-relay');
   });
@@ -1389,7 +1528,7 @@ describe('the mode argument', () => {
     try {
       const precomputed = await check('--npm', older, repository);
       expect(cli.status).toBe(0);
-      expect(readFileSync(output, 'utf8')).toBe(`held=${JSON.stringify([agents])}\n`);
+      expect(readFileSync(output, 'utf8')).toBe(`held=${JSON.stringify([agents, cliPackage])}\n`);
       expect([cli.status, cli.stdout.trimEnd(), cli.stderr.trimEnd()])
         .toEqual([precomputed.status, precomputed.stdout, precomputed.stderr]);
     } finally {

@@ -319,11 +319,11 @@ globalThis.fetch = async (url) => {
     expect(job['continue-on-error']).toBeUndefined();
   });
 
-  test('release retries the whole Python build matrix once after failure or cancellation', () => {
+  test('release retries the whole Python build matrix once when it did not succeed', () => {
     const job = release.jobs['python-build'];
     const retry = release.jobs['python-build-retry'];
     expect(retry.needs).toEqual(['plan', 'python-build']);
-    expect(retry.if).toBe("${{ !cancelled() && (needs.python-build.result == 'failure' || needs.python-build.result == 'cancelled') }}");
+    expect(retry.if).toBe("${{ !cancelled() && needs.python-build.result != 'success' && needs.python-build.result != 'skipped' }}");
     for (const key of ['strategy', 'uses', 'with', 'permissions', 'secrets']) {
       expect(retry[key]).toEqual(job[key]);
     }
@@ -337,7 +337,7 @@ globalThis.fetch = async (url) => {
       "${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publishing == 'true' &&",
       "needs.plan.outputs.skip_python != 'true' &&",
       "(needs.python-build.result == 'success' ||",
-      "((needs.python-build.result == 'failure' || needs.python-build.result == 'cancelled') && needs.python-build-retry.result == 'success') ||",
+      "needs.python-build-retry.result == 'success' ||",
       "(needs.python-build.result == 'skipped' && needs.plan.outputs.python == '[]')) }}"
     ].join(' '));
     expect(job.outputs).toEqual({
@@ -453,7 +453,7 @@ globalThis.fetch = async (url) => {
     const steps = python.jobs.python.steps.map((step: any) => step.run ?? '').join('\n');
     expect(steps).toContain('scripts/python-bindings.mjs --paths');
     expect(steps).not.toContain('--publish');
-    expect(python.jobs.python['timeout-minutes']).toBe(45);
+    expect(python.jobs.python['timeout-minutes']).toBe(50);
   });
 
   test('CI builds the bindings without LTO, and the release wheels with it are installed and tested', () => {
