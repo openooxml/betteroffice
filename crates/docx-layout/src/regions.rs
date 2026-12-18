@@ -548,6 +548,7 @@ pub fn apply_section_geometry_to_blocks<T>(
     let Some(first) = regions.sections.first() else {
         return;
     };
+    options.balance_at_continuous_breaks_only = Some(true);
     let restarts: Vec<_> = regions
         .sections
         .iter()

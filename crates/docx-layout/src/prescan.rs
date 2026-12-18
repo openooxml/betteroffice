@@ -72,6 +72,7 @@ pub struct LayoutPlan {
     /// Keep-with-next groups keyed by head, plus their interior-member set.
     pub keep_with_next: KeepWithNextScan,
     pub(crate) section_marks: Vec<bool>,
+    pub(crate) balance_at_continuous_breaks_only: bool,
 }
 
 impl LayoutPlan {
@@ -129,5 +130,6 @@ pub fn prescan(
         region_section_indices,
         keep_with_next,
         section_marks,
+        balance_at_continuous_breaks_only: false,
     })
 }
