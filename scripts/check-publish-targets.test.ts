@@ -1034,7 +1034,7 @@ describe('release wiring', () => {
     expect(plan['timeout-minutes']).toBe(20);
     expect(plan.permissions).toEqual({ contents: 'read' });
     expect(plan.steps[1].uses).toBe('actions/checkout@v7.0.1');
-    expect(plan.steps[2]).toEqual({ uses: 'actions/setup-node@v7.1.0', with: { 'node-version': '24' } });
+    expect(plan.steps[2]).toEqual({ uses: 'actions/setup-node@v7.2.0', with: { 'node-version': '24' } });
     expect(plan.steps.slice(3).map((step: any) => step.id ?? step.name)).toEqual([
       'pending', 'Note skipped tests', 'bindings'
     ]);
