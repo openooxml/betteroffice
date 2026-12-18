@@ -1417,20 +1417,24 @@ where
         } else {
             align
         };
-        let clip = spill_clip(
-            geom,
-            &cols,
-            sheet_ref,
-            &link_index,
-            &merge_index,
-            &mut fx,
-            wb.date_system,
-            at,
-            cell,
-            align,
-            cell_box,
-            &text_color,
-        );
+        let clip = if merge_index.scrolled_at(at).is_some() {
+            cell_box.clip
+        } else {
+            spill_clip(
+                geom,
+                &cols,
+                sheet_ref,
+                &link_index,
+                &merge_index,
+                &mut fx,
+                wb.date_system,
+                at,
+                cell,
+                align,
+                cell_box,
+                &text_color,
+            )
+        };
         let stacked = stacked && !matches!(cell.value, CellValue::Number { .. });
         let rotated = rotation_deg.is_some() || stacked;
         let rotation_valign = rotated.then_some(resolve_rotation_valign(valign));
@@ -2548,9 +2552,6 @@ impl<'a> HyperlinkIndex<'a> {
         let mut scanned = Vec::new();
         for (index, link) in links.iter().enumerate() {
             let range = link.range;
-            if range.end.row < range.start.row {
-                continue;
-            }
             if range.end.row - range.start.row >= LINK_ROW_CAP
                 || entries.len() + (range.end.row - range.start.row + 1) as usize > LINK_ENTRY_CAP
             {
