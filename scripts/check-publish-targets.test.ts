@@ -384,7 +384,7 @@ describe('native npm names the release publishes later', () => {
     expect(requested.sort()).toEqual([...packages, ...natives, ...platforms].map(({ name }) => name).sort());
   }, FULL_SCAN_BUDGET_MS);
 
-  test('a full repository scan that skips native publishing checks roots and platforms needed by pending agents', async () => {
+  test('a full repository scan that skips native packages asks npm for no platform package, and for the roots only as dependencies', async () => {
     const requested: string[] = [];
     const result = await withSkipNative('true', () => check('--npm', (name) => {
       requested.push(name);
@@ -392,7 +392,7 @@ describe('native npm names the release publishes later', () => {
     }));
     expect(result.status).toBe(0);
     expect(result.held).toEqual([]);
-    expect(requested.sort()).toEqual([...packages, ...natives, ...platforms].map(({ name }) => name).sort());
+    expect(requested.sort()).toEqual([...packages, ...natives].map(({ name }) => name).sort());
   }, FULL_SCAN_BUDGET_MS);
 
   test.each([
@@ -425,13 +425,6 @@ describe('workspace dependency versions', () => {
     for (const { name, version } of natives) {
       expect(without.stderr).toContain(`${releaseTag(agents)} depends on ${name}@^${version}`);
     }
-  });
-
-  test('holds agents and cli when only a platform version is missing', async () => {
-    const outdated = [agents.name, cliPackage.name, platforms[0]!.name];
-    const result = await check('--npm', (name) => outdated.includes(name) ? versions('0.0.0') : published(name), repository);
-    expect(result.status).toBe(0);
-    expect(result.held).toEqual([agents, cliPackage]);
   });
 
   test('allows agents to publish when the native manifest versions are already on npm', async () => {
@@ -860,6 +853,39 @@ describe('published npm and CDN targets', () => {
 });
 
 describe('publishing held npm packages', () => {
+  const root = natives[0]!;
+  const local = platforms.filter(({ name }) => name.startsWith(`${root.name}-`));
+  const platform = local[0]!;
+  const unlisted = local[1]!;
+  const rootPath = `${root.name}/${root.version}`;
+  const platformPath = `${platform.name}/${platform.version}`;
+  const manifest = { optionalDependencies: { [platform.name]: platform.version } };
+  const document = (name: string) => Response.json(name === rootPath ? manifest : {});
+
+  async function recheck(respond: RegistryResponder, options = {}) {
+    const { server, origin } = registry(respond);
+    try {
+      return await missingHeldNatives([agents], { registry: origin, ...options });
+    } finally {
+      server.stop(true);
+    }
+  }
+
+  test.each([
+    ['holds agents and cli when only a platform version is missing', platform.name],
+    ['neither holds nor waits for a checkout platform omitted by the published root', unlisted.name]
+  ])('%s', async (_title, outdated) => {
+    const result = await check('--npm', (name) => {
+      if (name === root.name) return Response.json({ versions: { [root.version]: manifest } });
+      return [agents.name, cliPackage.name, outdated].includes(name) ? versions('0.0.0') : published(name);
+    }, repository);
+    expect(result.status).toBe(0);
+    expect(result.held).toEqual(outdated === platform.name ? [agents, cliPackage] : []);
+    const response = flaky((name) => name.startsWith(`${outdated}/`) ? notFound() : document(name));
+    expect(await recheck(response.respond, { wait: true, maxWaitMs: 500 })).toEqual(outdated === platform.name ? [platform] : []);
+    expect(response.calls.has(`${unlisted.name}/${unlisted.version}`)).toBe(false);
+  });
+
   test('rechecks only the required native versions and rejects an older version', async () => {
     const missing = natives[0]!;
     const requested: string[] = [];
@@ -869,29 +895,17 @@ describe('publishing held npm packages', () => {
     });
     try {
       expect(await missingHeldNatives([agents], { registry: origin })).toEqual([missing]);
-      expect(requested.sort()).toEqual([...natives, ...platforms].map(({ name, version }) => `${name}/${version}`).sort());
+      expect(requested.sort()).toEqual(natives.map(({ name, version }) => `${name}/${version}`).sort());
     } finally {
       server.stop(true);
     }
   });
 
-  test('waits for a native version that has just been published', async () => {
-    const native = natives[0]!;
-    const path = `${native.name}/${native.version}`;
-    const response = flaky((name, call) => name === path && call === 1 ? notFound() : Response.json({}));
-    const { server, origin } = registry(response.respond);
-    try {
-      expect(await missingHeldNatives([agents], { registry: origin, wait: true, maxWaitMs: 2_000 })).toEqual([]);
-      expect(response.calls.get(path)).toBe(2);
-    } finally {
-      server.stop(true);
-    }
-  });
-
-  test('waits for a late platform version', async () => {
-    const platform = platforms[0]!;
-    const path = `${platform.name}/${platform.version}`;
-    const response = flaky((name, call) => name === path && call === 1 ? notFound() : Response.json({}));
+  test.each([
+    ['a native version that has just been published', rootPath],
+    ['a late platform version', platformPath]
+  ])('waits for %s', async (_title, path) => {
+    const response = flaky((name, call) => name === path && call === 1 ? notFound() : document(name));
     const { server, origin } = registry(response.respond);
     try {
       expect(await missingHeldNatives([agents], { registry: origin, wait: true, maxWaitMs: 2_000 })).toEqual([]);
@@ -902,66 +916,40 @@ describe('publishing held npm packages', () => {
   });
 
   test('reports a missing platform version and resumes on rerun', async () => {
-    const platform = platforms[0]!;
-    const path = `${platform.name}/${platform.version}`;
     let visible = false;
-    const { server, origin } = registry((name) => name === path && !visible ? notFound() : Response.json({}));
-    try {
-      const options = { registry: origin, wait: true, maxWaitMs: 500 };
-      expect(await missingHeldNatives([agents], options)).toEqual([platform]);
-      visible = true;
-      expect(await missingHeldNatives([agents], options)).toEqual([]);
-    } finally {
-      server.stop(true);
-    }
+    const run = () => recheck((name) => name === platformPath && !visible ? notFound() : document(name), { wait: true, maxWaitMs: 500 });
+    expect(await run()).toEqual([platform]);
+    visible = true;
+    expect(await run()).toEqual([]);
   });
 
   test('ignores platforms of unused native roots', async () => {
-    const root = natives[0]!;
     const workspaces = workspaceFixture([{ ...agents, dependencies: { [root.name]: 'workspace:^' } }, ...natives]);
-    const { server, origin } = registry((path) => path.startsWith(root.name) ? Response.json({}) : notFound());
-    try {
-      expect(await missingHeldNatives([agents], { registry: origin, workspaces, natives })).toEqual([]);
-    } finally {
-      server.stop(true);
-    }
+    expect(await recheck((name) => name.startsWith(root.name) ? document(name) : notFound(), { workspaces, natives })).toEqual([]);
   });
 
-  test('skips held uploads when a platform is missing and native publishing was skipped', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'held-npm-'));
-    fixtureDirectories.push(directory);
-    const publisher = fileURLToPath(new URL('./held-npm-packages.mjs', import.meta.url));
-    const platform = platforms[0]!;
-    const path = `${platform.name}/${platform.version}`;
-    const response = flaky((name) => name === path ? notFound() : Response.json({}));
-    const result = await guard([publisher, '--publish', directory], response.respond, {
-      PATH: directory, NATIVE_NPM_RESULT: 'skipped', HELD_NPM_PACKAGES: JSON.stringify([agents, cliPackage])
-    });
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain(`Held packages are waiting for npm: ${releaseTag(platform)}.`);
-    expect(response.calls.get(path)).toBe(1);
-    expect(response.calls.has(agents.name)).toBe(false);
-    expect(response.calls.has(cliPackage.name)).toBe(false);
-  }, SPAWN_BUDGET_MS);
-
-  test('rejects before any held lookup or upload when a platform times out after native success', async () => {
+  test.each([
+    ['skips held uploads when a platform is missing and native publishing was skipped', 'skipped'],
+    ['rejects before any held lookup or upload when a platform times out after native success', 'success']
+  ])('%s', async (_title, nativeResult) => {
     const directory = mkdtempSync(join(tmpdir(), 'held-npm-'));
     fixtureDirectories.push(directory);
     const marker = join(directory, 'npm-called');
     writeFileSync(join(directory, 'npm'), '#!/bin/sh\n: > "$MARKER"\n', { mode: 0o755 });
-    const platform = platforms[0]!;
-    const path = `${platform.name}/${platform.version}`;
-    const response = flaky((name) => name === path ? notFound() : Response.json({}));
-    const result = await guard(['--input-type=module', '-e', `
+    const response = flaky((name) => name === platformPath ? notFound() : document(name));
+    const skipped = nativeResult === 'skipped';
+    const publisher = fileURLToPath(new URL('./held-npm-packages.mjs', import.meta.url));
+    const result = await guard(skipped ? [publisher, '--publish', directory] : ['--input-type=module', '-e', `
       import { publishHeld } from '${new URL('./held-npm-packages.mjs', import.meta.url)}';
       import { workspaceEntries } from '${new URL('./published-packages.mjs', import.meta.url)}';
       await publishHeld(JSON.parse(process.env.HELD_NPM_PACKAGES), workspaceEntries(), process.env.PATH, { maxWaitMs: 1_000 });
     `], response.respond, {
-      PATH: directory, MARKER: marker, NATIVE_NPM_RESULT: 'success', HELD_NPM_PACKAGES: JSON.stringify([agents, cliPackage])
+      PATH: directory, MARKER: marker, NATIVE_NPM_RESULT: nativeResult, HELD_NPM_PACKAGES: JSON.stringify([agents, cliPackage])
     });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain(`Held packages are waiting for npm: ${releaseTag(platform)}.`);
-    expect(response.calls.get(path)).toBeGreaterThan(1);
+    expect(result.status).toBe(skipped ? 0 : 1);
+    expect(skipped ? result.stdout : result.stderr).toContain(`Held packages are waiting for npm: ${releaseTag(platform)}.`);
+    if (skipped) expect(response.calls.get(platformPath)).toBe(1);
+    else expect(response.calls.get(platformPath)).toBeGreaterThan(1);
     expect(response.calls.has(agents.name)).toBe(false);
     expect(response.calls.has(cliPackage.name)).toBe(false);
     expect(existsSync(marker)).toBe(false);
