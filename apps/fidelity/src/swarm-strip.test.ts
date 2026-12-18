@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test';
+import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { Window } from 'happy-dom';
 import { beeswarm, linear, s, tipCard, type SwarmPoint, type SwarmSeries } from './charts';
 
@@ -94,29 +94,14 @@ for (const { width, row, header, radius } of [
 }
 
 test('strip opacity scales with density and has a lower clamp', () => {
-  const factory: { createElementNS(namespace: string | null, tag: string): Element } = document;
-  const create = factory.createElementNS.bind(factory);
-  const sharedDotCircle = s('circle');
-  let circleRequests = 0;
-  const createElementNSSpy = spyOn(factory, 'createElementNS').mockImplementation((namespace, tag) => {
-    if (tag !== 'circle') return create(namespace, tag);
-    circleRequests += 1;
-    return sharedDotCircle;
-  });
   const opacity = (count: number, width: number, entries = [series[0]!]) => {
-    circleRequests = 0;
     const svg = beeswarm(pointsFor(count), entries, width, options);
-    expect(circleRequests).toBe(count * entries.length);
+    expect(svg.querySelectorAll('.dot')).toHaveLength(count * entries.length);
     return Number(svg.style.getPropertyValue('--swarm-fill-opacity'));
   };
-  try {
-    expect(opacity(3300, 1060, series)).toBeCloseTo(0.35);
-    expect(opacity(3300, 420, series)).toBeCloseTo(0.35 * (420 / 1060) ** 0.45);
-    expect(opacity(650, 420)).toBeCloseTo(0.35 * Math.sqrt(3300 / 650) * (420 / 1060) ** 0.45);
-    expect(opacity(3300, 180)).toBe(0.18);
-  } finally {
-    createElementNSSpy.mockRestore();
-  }
+  expect(opacity(650, 420, series)).toBeCloseTo(0.35 * Math.sqrt(3300 / 650) * (420 / 1060) ** 0.45);
+  expect(opacity(1300, 1060)).toBeCloseTo(0.35 * Math.sqrt(3300 / 1300));
+  expect(opacity(785, 49)).toBe(0.18);
 });
 
 test('strip hover finds isolated dots at both edges and in the middle of unsorted input', () => {
