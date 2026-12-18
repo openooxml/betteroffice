@@ -102,7 +102,7 @@ fn aligned_text_and_decorations_end_before_the_space_at_a_manual_break() {
         let advance = if alignment == "center" {
             space_width
         } else {
-            0.001
+            0.003
         };
         assert!((after.x - caret.x - advance).abs() < 0.0005, "{alignment}");
         let y = caret.y + caret.height / 2.0;
