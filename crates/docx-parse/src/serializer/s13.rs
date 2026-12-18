@@ -4096,8 +4096,8 @@ fn build_selective_document_xml(
     Ok(Some(patched))
 }
 
-/// The range boundaries inside the element at `path`, counted by name and `w:id`.
-fn ranges<'a>(root: &'a XmlElement, path: &[u32]) -> BTreeMap<(&'a str, Option<&'a str>), usize> {
+/// The range boundaries inside the element at `path`, counted by name and the value of `w:id`.
+fn ranges<'a>(root: &'a XmlElement, path: &[u32]) -> BTreeMap<(&'a str, Option<String>), usize> {
     let mut counts = BTreeMap::new();
     let mut scope = Vec::new();
     let mut pending = vec![(root, 0)];
@@ -4124,7 +4124,10 @@ fn ranges<'a>(root: &'a XmlElement, path: &[u32]) -> BTreeMap<(&'a str, Option<&
         };
         if boundary && word(element.namespace_prefix()) {
             let id = element.attributes.iter().find_map(|(key, value)| {
-                word(Some(key.strip_suffix(":id")?)).then_some(value.as_str())
+                word(Some(key.strip_suffix(":id")?)).then(|| {
+                    let number = value.trim().parse::<i64>();
+                    number.map_or_else(|_| value.clone(), |id| id.to_string())
+                })
             });
             *counts.entry((name, id)).or_default() += 1;
         }
@@ -4233,7 +4236,10 @@ fn build_source_patched_document_xml(
         for (path, before) in required {
             let after = ranges(root, path);
             if let Some((key, _)) = before.into_iter().find(|(k, n)| after.get(k) < Some(n)) {
-                return Err(save_error(format!("a selected paragraph would lose w:{}", key.0)));
+                return Err(save_error(format!(
+                    "a selected paragraph would lose w:{}",
+                    key.0
+                )));
             }
         }
     }
@@ -5430,15 +5436,15 @@ mod tests {
     }
 
     #[test]
-    fn source_paragraph_save_resolves_range_boundaries_in_their_namespace() {
-        let save = |content: &str| {
+    fn source_paragraph_save_compares_range_boundaries_by_namespace_and_id_value() {
+        let save = |content: &str, model: serde_json::Value| {
             let w = crate::xml::namespaces::W;
             let xml = format!(
                 r#"<w:document xmlns:w="{w}" xmlns:x="{w}"><w:body><w:p>{content}</w:p></w:body></w:document>"#
             );
             let request = serde_json::from_value(json!({
                 "determinism": determinism(),
-                "document": { "content": [text_paragraph("edited", None)] },
+                "document": { "content": [model] },
                 "options": { "updateModifiedDate": false },
                 "selective": { "sourceParagraphs": {
                     "partSha256": format!("{:x}", Sha256::digest(xml.as_bytes())),
@@ -5448,14 +5454,22 @@ mod tests {
             .unwrap();
             write_docx_s13(request, &base_package(&xml))
         };
+        let edited = || text_paragraph("edited", None);
         let start = r#"<x:permStart x:id='9' x:edGrp="everyone"/>"#;
-        let lost = save(&format!("{start}<w:r><w:t>old</w:t></w:r>")).unwrap_err();
+        let lost = save(&format!("{start}<w:r><w:t>old</w:t></w:r>"), edited()).unwrap_err();
         assert!(lost.to_string().contains("permStart"));
-        let lost = save(r#"<w:ins><x:customXmlInsRangeStart x:id="7"/></w:ins>"#).unwrap_err();
+        let lost = save(r#"<w:ins><x:customXmlInsRangeStart x:id="7"/></w:ins>"#, edited()).unwrap_err();
         assert!(lost.to_string().contains("customXmlInsRangeStart"));
-        let foreign = save(r#"<x:permStart xmlns:x="urn:other" x:id="9"/>"#).unwrap();
+        let foreign = save(r#"<x:permStart xmlns:x="urn:other" x:id="9"/>"#, edited()).unwrap();
         let xml = String::from_utf8(part_map(&foreign)["word/document.xml"].clone()).unwrap();
         assert!(!xml.contains("permStart"));
+        let mut marked = edited();
+        let content = marked["content"].as_array_mut().unwrap();
+        content.insert(0, json!({ "type": "bookmarkStart", "id": 5, "name": "a" }));
+        content.push(json!({ "type": "bookmarkEnd", "id": 5 }));
+        let padded = r#"<w:bookmarkStart w:id="05" w:name="a"/><w:bookmarkEnd w:id="05"/>"#;
+        assert!(save(padded, marked).is_ok());
+        assert!(save(padded, edited()).is_err());
     }
 
     #[test]
