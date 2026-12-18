@@ -20,7 +20,7 @@ use crate::image::Image;
 use crate::inline::{Hyperlink, InlineNode, Run, RunContent};
 use crate::notes::Note;
 use crate::numbering::NumberingDefinitions;
-use crate::paragraph::{Paragraph, ParagraphContent};
+use crate::paragraph::{Paragraph, ParagraphContent, PermissionEdges, permission_edges};
 use crate::paragraph_identity::parse_paragraph_id;
 use crate::paragraph_patch::{ParagraphPatchError, PatchErrorCode};
 use crate::relationships::{
@@ -4172,8 +4172,12 @@ fn build_source_patched_document_xml(
         let span = element_span(original_xml, &target.path)
             .ok_or_else(|| save_error("an addressed paragraph has no lexical span"))?;
         let serialized = serialize_paragraph(paragraph, context)?;
-        let replacement = replace_paragraph_content(&original_xml[span.clone()], &serialized)
-            .ok_or_else(|| save_error("an addressed paragraph cannot be patched"))?;
+        let replacement = replace_paragraph_content(
+            &original_xml[span.clone()],
+            &serialized,
+            permission_edges(element),
+        )
+        .ok_or_else(|| save_error("an addressed paragraph cannot be patched"))?;
         replacements.push((span, replacement));
     }
     replacements.sort_unstable_by(|(left, _), (right, _)| right.start.cmp(&left.start));
@@ -4236,9 +4240,31 @@ pub(super) fn paragraph_content(xml: &str) -> Option<(usize, usize, bool)> {
 
 /// `original`, a source `w:p`, with its content after the start tag and `w:pPr` replaced by that
 /// of `serialized`.
-fn replace_paragraph_content(original: &str, serialized: &str) -> Option<String> {
+fn replace_paragraph_content(
+    original: &str,
+    serialized: &str,
+    edges: PermissionEdges,
+) -> Option<String> {
     let (kept, _, self_closing) = paragraph_content(original)?;
     let (content, end, _) = paragraph_content(serialized)?;
+    if (serialized.contains("permStart") || serialized.contains("permEnd"))
+        && crate::paragraph_identity::tags(serialized)?
+            .iter()
+            .any(|tag| matches!(tag.name.rsplit(':').next(), Some("permStart" | "permEnd")))
+    {
+        return None;
+    }
+    match edges {
+        PermissionEdges::Absent => {}
+        PermissionEdges::Ambiguous => return None,
+        PermissionEdges::Around { first, last } => {
+            let from = element_span(original, &[first])?.start;
+            let to = element_span(original, &[last])?.end;
+            let mut xml = original.to_owned();
+            xml.replace_range(from..to, &serialized[content..end]);
+            return Some(xml);
+        }
+    }
     let mut patched = String::with_capacity(original.len() + serialized.len());
     if self_closing {
         let tag = original

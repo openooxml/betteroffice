@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use docx_parse::document::{DocumentBody, Section};
 use docx_parse::inline::{InlineNode, Run, RunContent, RunType};
-use docx_parse::paragraph::{Paragraph, ParagraphContent};
+use docx_parse::paragraph::{Paragraph, ParagraphContent, PermissionEdges, permission_edges};
 use docx_parse::paragraph_identity::{
     ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
 };
@@ -656,8 +656,17 @@ impl EditingDoc {
         let SelectiveBody {
             ordinals: source_ordinals,
             property_children,
+            ambiguous_permission,
         } = body;
         self.refuse_session_state(true)?;
+        if let Some(paragraph) = ambiguous_permission {
+            return Err(Unsupported::Paragraph {
+                family: ProjectionFamily::Markers,
+                kind: "permissionRange".to_owned(),
+                paragraph,
+            }
+            .into());
+        }
         let keys = self.body_keys()?;
         let identities = self.paragraph_identities();
         let synthetic = synthetic_keys(&identities);
@@ -895,6 +904,7 @@ impl EditingDoc {
 
 #[derive(Default)]
 struct SelectiveBody {
+    ambiguous_permission: Option<usize>,
     ordinals: Vec<Option<u32>>,
     property_children: BTreeMap<u32, u32>,
 }
@@ -953,6 +963,7 @@ fn validate_source_options(
     let blocks = story_block_elements(body);
     let mut selected = BTreeSet::new();
     let mut property_children = BTreeMap::new();
+    let mut ambiguous_permission = None;
     for source in &sources.paragraphs {
         let block = blocks
             .get(source.block)
@@ -964,6 +975,9 @@ fn validate_source_options(
                 source.block
             )));
         };
+        if matches!(permission_edges(element), PermissionEdges::Ambiguous) {
+            ambiguous_permission.get_or_insert(ordinal as usize);
+        }
         if let Some(child) = element
             .child_elements()
             .position(|child| child.matches_name("w", "pPr"))
@@ -972,6 +986,7 @@ fn validate_source_options(
         }
     }
     Ok(SelectiveBody {
+        ambiguous_permission,
         ordinals: blocks
             .iter()
             .map(|(_, element)| element.paragraph_ordinal)

@@ -1529,6 +1529,82 @@ fn selective_save_refuses_table_width_edit_before_selected_paragraph() {
 }
 
 #[test]
+fn selective_save_keeps_permission_edges_and_untouched_paragraphs() {
+    let start = r#"<w:permStart w:id='17' w:edGrp='everyone'></w:permStart>"#;
+    let end = r#"<w:permEnd w:id="17"/>"#;
+    let run = "<w:r><w:t>Beta</w:t></w:r>";
+    for (before, current, after) in [
+        ("", format!("{start}{run}{end}"), ""),
+        ("", format!("{start}{run}"), end),
+        ("", format!("{run}{start}"), end),
+        (start, format!("{run}{end}"), ""),
+    ] {
+        let body = format!(
+            "<w:p>{before}<w:r><w:t>Alpha</w:t></w:r></w:p><w:p><w:pPr/>{current}</w:p><w:p><w:r><w:t>Gamma</w:t></w:r>{after}</w:p>"
+        );
+        let source = package(&body);
+        let session = open(&source);
+        let options = selective_save(&source);
+        assert_eq!(session.save_docx(&options).unwrap().bytes, source);
+        session
+            .insert_text(
+                "body",
+                &key(&session, "body", "Beta"),
+                0,
+                "New ",
+                None,
+                None,
+            )
+            .unwrap();
+        let saved = session.save_docx(&options).unwrap();
+        let xml = document_xml(&saved.bytes);
+        assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
+        assert_eq!(xml.matches(start).count(), 1);
+        assert_eq!(xml.matches(end).count(), 1);
+        assert_eq!(
+            xml.find(start) < xml.find("New "),
+            !current.ends_with(start)
+        );
+        assert!(xml.find("Beta") < xml.find(end));
+        assert_eq!(
+            xml.replace("New ", "")
+                .replace(" xml:space=\"preserve\"", ""),
+            document_xml(&source)
+        );
+        let reopened = open(&saved.bytes);
+        assert_eq!(save(&reopened).bytes, saved.bytes);
+    }
+}
+
+#[test]
+fn selective_save_refuses_ambiguous_permissions_without_touching_the_session() {
+    let start = r#"<w:permStart w:id="7"/>"#;
+    let end = r#"<w:permEnd w:id="7"/>"#;
+    for content in [
+        format!("<w:r><w:t>Beta</w:t></w:r>{start}<w:r><w:t> tail</w:t></w:r>{end}"),
+        format!(
+            r#"<w:hyperlink w:anchor="x">{start}<w:r><w:t>Beta</w:t></w:r>{end}</w:hyperlink>"#
+        ),
+        format!("<w:permStart/><w:r><w:t>Beta</w:t></w:r>{end}"),
+        format!(r#"{start}<w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>Beta</w:t></w:r>{end}"#),
+    ] {
+        let source = package(&format!("<w:p/><w:p>{content}</w:p>"));
+        let session = open(&source);
+        let options = selective_save(&source);
+        assert_eq!(session.save_docx(&options).unwrap().bytes, source);
+        session
+            .insert_text("body", &key(&session, "body", "Beta"), 1, "x", None, None)
+            .unwrap();
+        for _ in 0..2 {
+            assert!(matches!(
+                session.save_docx(&options),
+                Err(SessionSaveError::Unsupported(Unsupported::Paragraph {family: ProjectionFamily::Markers, ref kind, ..})) if kind == "permissionRange"
+            ));
+        }
+    }
+}
+
+#[test]
 fn selective_save_refuses_selected_paragraph_properties() {
     let source = package(SELECTIVE_BODY);
     let session = open(&source);
