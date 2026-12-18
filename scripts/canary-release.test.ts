@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { busyReleaseRuns, canaryDecision, canarySet, checkAgentPins, checkNativeContext, checkNativePins, checkNativeUpload, checkNativeVersion, checkPublish, checkPublishable, commitBlocker, githubApi, keepDependencyRanges, nativePublishOrder, pinToCanaries, publishCanaries, publishTarballs, snapshotCanarySet } from './canary-release.mjs';
+import { ACCEPTED_PACKAGE_PROCESSING_WAIT_MS, busyReleaseRuns, canaryDecision, canarySet, checkAgentPins, checkNativeContext, checkNativePins, checkNativeUpload, checkNativeVersion, checkPublish, checkPublishable, commitBlocker, githubApi, keepDependencyRanges, nativePublishOrder, pinToCanaries, publishCanaries, publishTarballs, snapshotCanarySet } from './canary-release.mjs';
 import { tarballFolders } from './check-packed-license.mjs';
 import { NATIVE_PACKAGES } from './native-bindings.mjs';
 import { workspaceEntries } from './published-packages.mjs';
@@ -101,11 +101,11 @@ describe('canary workflow', () => {
     expect(publisher.steps[1].uses).toBe('actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1');
     expect(publisher.steps[2].with.name).toBe('npm-canary');
     const dispatch = publisher.steps.find((candidate: any) => candidate.id === 'native');
-    expect(publisher['timeout-minutes']).toBe(150);
+    expect(publisher['timeout-minutes']).toBe(200);
     expect(dispatch.run.trim()).toBe([
       'CANARY_VERSIONS=$(node scripts/canary-release.mjs native-versions "$RUNNER_TEMP/canary")',
       'export CANARY_VERSIONS',
-      "bash scripts/dispatch-publishers.sh publish-native.yml 110 '@betteroffice/%s-native' docx xlsx pptx"
+      "bash scripts/dispatch-publishers.sh publish-native.yml 135 '@betteroffice/%s-native' docx xlsx pptx"
     ].join('\n'));
     expect(dispatch.env.SHA).toBe('${{ github.sha }}');
     expect(dispatch.env.DRY_RUN).toBe('${{ needs.canary.outputs.dry_run }}');
@@ -117,6 +117,23 @@ describe('canary workflow', () => {
     expect(upload.env.SHA).toBe('${{ github.sha }}');
     expect(upload.run).toContain('node scripts/canary-release.mjs publish "$RUNNER_TEMP/canary" "$SHA"');
     expect(canary.outputs.publish).toBe('${{ steps.still-idle.outputs.idle }}');
+  });
+
+  test('allows time for npm processing in both canary publish jobs', () => {
+    const dist = Bun.YAML.parse(
+      readFileSync(new URL('../.github/workflows/native-dist.yml', import.meta.url), 'utf8')
+    ) as any;
+    const build = Math.max(...dist.jobs.bindings.strategy.matrix.platform.map((platform: any) => platform.timeout ?? 45));
+    const smoke = Math.max(dist.jobs['musl-smoke']['timeout-minutes'], dist.jobs['windows-arm64-smoke']['timeout-minutes']);
+    const timeout = nativePublisher.jobs.publish['timeout-minutes'];
+    const publish = Number(timeout.match(/^\$\{\{ inputs\.canary_version != '' && (\d+) \|\| \d+ \}\}$/)?.[1]);
+    const dispatch = publisher.steps.find((candidate: any) => candidate.id === 'native');
+    const watch = Number(dispatch.run.match(/dispatch-publishers\.sh publish-native\.yml (\d+)/)?.[1]);
+    const wait = ACCEPTED_PACKAGE_PROCESSING_WAIT_MS / 60_000;
+    expect(publish).toBe(40);
+    expect(publish).toBeGreaterThanOrEqual(wait + 10);
+    expect(watch).toBeGreaterThanOrEqual(build + smoke + publish);
+    expect(publisher['timeout-minutes']).toBeGreaterThanOrEqual(watch + wait + 30);
   });
 
   test('forwards the dry run without an npm upload', () => {
@@ -179,7 +196,7 @@ describe('canary native dispatcher', () => {
     `-F inputs[dry_run]=true -f inputs[canary_version]=${version} -f inputs[canary_parent]=${parent} --jq .workflow_run_id`
   ].join(' ');
 
-  function dispatch(env: Record<string, string> = {}, minutes = '110') {
+  function dispatch(env: Record<string, string> = {}, minutes = '135') {
     const directory = mkdtempSync(join(tmpdir(), 'canary-dispatch-'));
     try {
       const log = join(directory, 'gh.log');
@@ -1880,6 +1897,7 @@ describe('canary build decision', () => {
 });
 
 describe('canary publishing', () => {
+  const polls = ACCEPTED_PACKAGE_PROCESSING_WAIT_MS / 10_000;
   const version = '0.7.0-canary.20261205031700';
   const latest = '0.6.0';
   const sha = 'abc123';
@@ -1899,7 +1917,7 @@ describe('canary publishing', () => {
     dist = { integrity },
     dependencies
   }: {
-    tags?: (name: string, read: number) => { latest?: string; canary?: string } | undefined;
+    tags?: (name: string, read: number, time: number) => { latest?: string; canary?: string } | undefined;
     gitHead?: (name: string) => string;
     failUpload?: string;
     existing?: string[];
@@ -1911,13 +1929,14 @@ describe('canary publishing', () => {
     const sleeps: number[] = [];
     const manifests = new Map(set.map((entry) => [packPath(entry.name), { ...entry, gitHead: gitHead(entry.name), dependencies }]));
     let time = 0;
+    const now = () => time;
     const run = (commit = sha) => publishCanaries('/artifact', set, commit, {
       view: (spec: string, field: string) => {
         if (field === 'version') return existing.includes(spec) ? version : undefined;
         if (field === 'dist') return dist;
         const read = (reads.get(spec) ?? 0) + 1;
         reads.set(spec, read);
-        return tags(spec, read);
+        return tags(spec, read, time);
       },
       upload: (args: string[]) => {
         uploads.push(args);
@@ -1932,9 +1951,9 @@ describe('canary publishing', () => {
         sleeps.push(ms);
         time += ms;
       },
-      now: () => time
+      now
     });
-    return { run, uploads, reads, sleeps };
+    return { run, uploads, reads, sleeps, now };
   }
 
   test('uploads in plan order with the canary tag and provenance', () => {
@@ -2028,7 +2047,7 @@ describe('canary publishing', () => {
       `Failed to publish ${xlsx.name}@${version}: npm rejected the upload\n${fonts.name} latest is undefined, was ${latest}`
     );
     expect(uploads.map((args) => args[1])).toEqual([packPath(docx.name), packPath(xlsx.name)]);
-    expect([...reads.values()]).toEqual([31, 31, 31]);
+    expect([...reads.values()]).toEqual(Array(3).fill(1 + polls));
   });
 
   test('fails if latest points at a prerelease after publishing', () => {
@@ -2037,7 +2056,26 @@ describe('canary publishing', () => {
     });
     expect(run).toThrow(`${docx.name} latest is ${version}, was ${latest}`);
     expect(uploads).toHaveLength(1);
-    expect(sleeps).toEqual(Array(30).fill(10_000));
+    expect(sleeps).toEqual(Array(polls).fill(10_000));
+  });
+
+  test('accepts a canary tag visible 11 minutes after upload', () => {
+    const { run, uploads, now } = publishing([docx], {
+      tags: (_name, _read, time) => time < 11 * 60_000 ? { latest } : { latest, canary: version }
+    });
+    expect(run).not.toThrow();
+    expect(uploads).toHaveLength(1);
+    expect(now()).toBe(11 * 60_000);
+  });
+
+  test('reports a stale canary tag after 30 minutes', () => {
+    const old = '0.6.0-canary.20261204031700';
+    const { run, uploads, now } = publishing([docx], {
+      tags: () => ({ latest, canary: old })
+    });
+    expect(run).toThrow(new Error(`${docx.name}@canary is ${old}, not ${version}`));
+    expect(uploads).toHaveLength(1);
+    expect(now()).toBe(30 * 60_000);
   });
 
   test('waits for the canary tag beyond the sixth attempt within the deadline', () => {
