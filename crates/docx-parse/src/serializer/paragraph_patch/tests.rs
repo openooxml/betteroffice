@@ -1067,6 +1067,28 @@ fn paragraph_patch_empty_donor_resets_inherited_bold() {
 }
 
 #[test]
+fn paragraph_patch_empty_donor_resets_a_complex_script_twin_only_when_the_text_sets_it() {
+    for (attrs_json, expected) in [
+        (
+            json!({}),
+            "<w:p><w:r><w:rPr><w:b w:val=\"0\"/></w:rPr><w:t>x</w:t></w:r></w:p>",
+        ),
+        (
+            json!({"boldCs": false}),
+            "<w:p><w:r><w:rPr><w:b w:val=\"0\"/><w:bCs w:val=\"0\"/></w:rPr><w:t>x</w:t></w:r></w:p>",
+        ),
+    ] {
+        let mut plan = patch(Vec::new(), vec![text("x", attrs_json.clone())]);
+        replace(&mut plan, 0, 0, "x", attrs_json.clone());
+        plan.text_edits[0].donor = DonorV1::Pilcrow;
+        plan.text_edits[0].insert[0].inherit = attrs(json!({"bold": true, "boldCs": true}));
+        plan.mark_inherit = plan.text_edits[0].insert[0].inherit.clone();
+        plan.seed.inherit.paragraph_mark = plan.mark_inherit.clone();
+        assert_eq!(write("<w:p/>", &plan).unwrap(), expected, "{attrs_json}");
+    }
+}
+
+#[test]
 fn paragraph_patch_empty_donor_keeps_inherited_font_slots_in_reset_checks() {
     let source = "<w:p><w:r><w:rPr><w:rFonts w:ascii='A'/></w:rPr><w:t/></w:r></w:p>";
     let mut plan = patch(Vec::new(), vec![text("x", json!({}))]);

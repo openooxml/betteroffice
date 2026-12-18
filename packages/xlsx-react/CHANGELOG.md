@@ -1,5 +1,14 @@
 # @betteroffice/xlsx-react
 
+## 0.7.1
+
+### Patch Changes
+
+- 2ae021c: With a filter on, deleting rows or clearing a selection no longer touches the rows the filter hides.
+- Updated dependencies [1f9e08c]
+  - @betteroffice/xlsx@0.7.1
+  - @betteroffice/xlsx-i18n@0.7.1
+
 ## 0.7.0
 
 ### Minor Changes

@@ -1,5 +1,11 @@
 # @betteroffice/pptx-native
 
+## 0.7.1
+
+### Patch Changes
+
+- ce0323e: PPTX diagrams that contain themselves no longer crash: the repeated diagram, or one nested more than 128 deep, draws as a placeholder.
+
 ## 0.7.0
 
 ### Minor Changes

@@ -703,7 +703,8 @@ fn parse_shared_strings(data: &[u8]) -> Result<(Vec<String>, BTreeSet<usize>), P
     Ok((strings, rich))
 }
 
-/// [`collect_text`] over a string item (`<si>` or `<is>`), and whether it holds `<r>` runs.
+/// [`collect_text`] over a string item (`<si>` or `<is>`) without its `<rPh>` phonetic text,
+/// and whether it holds `<r>` runs.
 fn collect_string_item(
     reader: &mut quick_xml::Reader<&[u8]>,
     depth: &mut usize,
@@ -712,28 +713,44 @@ fn collect_string_item(
     let mut out = String::new();
     let mut runs = false;
     let mut text: Option<(usize, String)> = None;
+    let mut phonetic: Option<usize> = None;
     loop {
         match next_event(reader, depth)? {
-            Event::Start(e) => {
-                if *depth == target + 1 && local_name(&e) == b"r" {
+            Event::Start(e) if phonetic.is_none() => {
+                let name = local_name(&e);
+                if *depth == target + 1 && name == b"r" {
                     runs = true;
                 }
-                if text.is_none() && local_name(&e) == b"t" {
+                if name == b"rPh" {
+                    phonetic = Some(*depth);
+                } else if text.is_none() && name == b"t" {
                     text = Some((*depth, String::new()));
                 }
             }
-            Event::Text(t) => {
+            Event::Text(t) if phonetic.is_some() => {
+                t.xml10_content().map_err(xml_err)?;
+            }
+            Event::Text(t) if phonetic.is_none() => {
                 push_item_text(&mut text, &mut out, &t.xml10_content().map_err(xml_err)?)
             }
-            Event::CData(t) => {
+            Event::CData(t) if phonetic.is_some() => {
+                t.xml10_content().map_err(xml_err)?;
+            }
+            Event::CData(t) if phonetic.is_none() => {
                 push_item_text(&mut text, &mut out, &t.xml10_content().map_err(xml_err)?)
             }
-            Event::GeneralRef(r) => {
+            Event::GeneralRef(r) if phonetic.is_some() => {
+                resolve_entity(&r.decode().map_err(xml_err)?)?;
+            }
+            Event::GeneralRef(r) if phonetic.is_none() => {
                 let name = r.decode().map_err(xml_err)?;
                 push_item_text(&mut text, &mut out, &resolve_entity(&name)?);
             }
             Event::End(_) if *depth < target => break,
             Event::End(_) => {
+                if phonetic.is_some_and(|opened| *depth < opened) {
+                    phonetic = None;
+                }
                 if let Some((_, value)) = text.take_if(|(opened, _)| *depth < *opened) {
                     out.push_str(&unescape_name(&value));
                 }
