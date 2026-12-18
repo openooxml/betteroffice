@@ -735,11 +735,18 @@ fn excluded_east_asian_lines_keep_their_measured_advances() {
     for (name, middle) in cases {
         let mut built = build(
             &fixture,
-            json!([text_run("中文", 1), middle, text_run("日本語日本語日本語", 4)]),
+            json!([
+                text_run("中文", 1),
+                middle,
+                text_run("日本語日本語日本語", 4)
+            ]),
             json!({ "alignment": "justify", "bidi": name == "rtl" }),
             112.0,
         );
-        assert!(built.measure["lines"].as_array().unwrap().len() > 1, "{name}");
+        assert!(
+            built.measure["lines"].as_array().unwrap().len() > 1,
+            "{name}"
+        );
         let list = painted(&fixture, &built);
         built.input["measured"][0]["block"]["attrs"]["alignment"] = json!("left");
         let plain = painted(&fixture, &built);
