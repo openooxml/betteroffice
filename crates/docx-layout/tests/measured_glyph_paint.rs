@@ -606,6 +606,7 @@ fn echo_keeps_the_full_unstretched_width_of_a_justified_wrap() {
     let space = runs[3];
     assert_eq!(space.text, " ");
     assert_eq!(space.glyphs[0].x, FRAG_X + 36.0);
+    assert_eq!(space.glyphs[0].advance, 0.0);
     assert!(space.word_spacing.is_none());
     let measured = built.measure["lines"][0]["width"].as_f64().unwrap();
     for run in &runs[..4] {
@@ -624,7 +625,7 @@ fn wrapped_ligatures_keep_the_space_selectable_without_painting_its_marks() {
     run["commentIds"] = json!([1]);
     run["isInsertion"] = json!(true);
     run["highlight"] = json!("#FFFF00");
-    for alignment in ["justify", "center", "right"] {
+    for (alignment, hit) in [("justify", 6), ("center", 7), ("right", 6)] {
         let built = wrapped(&fixture, &run, alignment);
         let list = painted(&fixture, &built);
         let runs = glyph_runs(&list);
@@ -637,21 +638,28 @@ fn wrapped_ligatures_keep_the_space_selectable_without_painting_its_marks() {
         let glyph = &space.glyphs[0];
         let edge = right_edge(&runs[..1]);
         assert!((edge - glyph.x).abs() < 0.002);
-        if alignment != "center" {
+        if alignment == "center" {
+            let clusters = built.measure["lines"][0]["clusterAdvances"]
+                .as_array()
+                .unwrap();
+            let advance = clusters.last().unwrap()["advance"].as_f64().unwrap();
+            assert!((glyph.advance - advance).abs() < 0.002);
+        } else {
             assert!((edge - FRAG_X - 36.0).abs() < 0.002);
+            assert_eq!(glyph.advance, 0.0);
+            assert_eq!(glyph.x + glyph.advance, FRAG_X + 36.0);
         }
         let caret = caret_rect(&list, 6).unwrap();
         assert_eq!(caret.x, glyph.x);
+        let next = caret_rect(&list, 7).unwrap();
+        assert_eq!(next.x, runs[2].glyphs[0].x);
+        assert!(next.y > caret.y);
         let y = caret.y + caret.height / 2.0;
-        assert_eq!(hit_test(&list, 0, 200.0, y), Some(7));
+        assert_eq!(hit_test(&list, 0, 200.0, y), Some(hit));
         let selection = range_rects(&list, 6, 7);
         assert_eq!(selection.len(), 1);
-        let clusters = built.measure["lines"][0]["clusterAdvances"]
-            .as_array()
-            .unwrap();
-        let advance = clusters.last().unwrap()["advance"].as_f64().unwrap();
-        assert!((glyph.advance - advance).abs() < 0.002);
-        assert!((selection[0].width - glyph.advance).abs() < 0.002);
+        assert_eq!(selection[0].x, glyph.x);
+        assert!((selection[0].width - glyph.advance.max(1.0)).abs() < 0.002);
         for primitive in &list.pages[0].primitives {
             if let Primitive::Decoration(d) = primitive
                 && d.attrs.line_index == Some(0)

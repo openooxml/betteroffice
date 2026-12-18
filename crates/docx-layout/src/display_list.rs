@@ -8812,14 +8812,14 @@ fn emit_line<'a>(
                 let terminal = wrap_index == Some(item_idx);
                 let paint_width = if rule.is_some() && item.fmt.hidden == Some(true) {
                     0.0
+                } else if terminal {
+                    (band_slack - align_shift).clamp(0.0, item.width)
+                } else if item.exact_advance {
+                    item.width
+                        + word_space_extra
+                            * item.text.chars().filter(|&ch| ch == ' ').count() as f64
                 } else {
                     item.width
-                        + if item.exact_advance && !terminal {
-                            word_space_extra
-                                * item.text.chars().filter(|&ch| ch == ' ').count() as f64
-                        } else {
-                            0.0
-                        }
                 };
                 emit_text_segment(
                     prims,
