@@ -2656,15 +2656,20 @@ mod lookup_bounds {
         for ghost in ghosts {
             let at = CellRef::new(ghost.row, ghost.col);
             if visible(at) || merges.scrolled_at(at).is_some() {
+                let xf = fx.xf_at(at);
+                let font = xf.font.as_ref();
                 let font = GhostFont {
-                    size: FONT_SIZE_PT,
-                    family: Some(geometry::normal_font_family(&wb.styles).into()),
-                    bold: false,
-                    italic: false,
-                    underline: false,
-                    underline_style: None,
+                    size: font
+                        .and_then(|f| f.size_pt)
+                        .map_or(FONT_SIZE_PT, |size| size as f32),
+                    family: font.and_then(|f| f.family.clone()),
+                    bold: font.is_some_and(|f| f.bold),
+                    italic: font.is_some_and(|f| f.italic),
+                    underline: font.is_some_and(|f| f.underline),
+                    underline_style: font.and_then(|f| f.underline_style),
                 };
-                emit_ghost(&mut commands, ghost, bx(at).unwrap(), font, Align::Left);
+                let align = resolve_align(xf.h, &ghost.alignment_value);
+                emit_ghost(&mut commands, ghost, bx(at).unwrap(), font, align);
             }
         }
         append_frame_edges(&mut commands, rows, cols, vp, None);
