@@ -893,7 +893,10 @@ fn scrolled_border_yields_to_a_hidden_neighbor_only_if_its_merge_has_a_box() {
         };
         let frame = frame_with_geometry(&wb, &vp, &geom);
         let y = geom.row_y(2);
-        assert_eq!(colored_line_covers(&frame, 10.0, y, "#ff0000"), hidden == 65);
+        assert_eq!(
+            colored_line_covers(&frame, 10.0, y, "#ff0000"),
+            hidden == 65
+        );
         assert_eq!(colored_line_covers(&frame, 10.0, y, "#000000"), hidden == 1);
     }
 }
@@ -2106,9 +2109,7 @@ mod lookup_bounds {
             MERGE_CONTAINS_TESTS.set(0);
             MERGE_OVERLAP_TESTS.set(0);
             let frame = frame_with_geometry(wb, &vp, &geom);
-            let red = |cmd: &&DrawCmd| {
-                matches!(cmd, DrawCmd::Line { color, .. } if &**color == "#ff0000")
-            };
+            let red = |cmd: &&DrawCmd| matches!(cmd, DrawCmd::Line { color, .. } if &**color == "#ff0000");
             assert_eq!(frame.commands.iter().filter(red).count(), 80);
             (
                 MERGE_LOOKUPS.get(),
