@@ -96,21 +96,26 @@ for (const { width, row, header, radius } of [
 test('strip opacity scales with density and has a lower clamp', () => {
   const factory: { createElementNS(namespace: string | null, tag: string): Element } = document;
   const create = factory.createElementNS.bind(factory);
-  const circle = s('circle');
-  const elements = spyOn(factory, 'createElementNS').mockImplementation((namespace, tag) =>
-    tag === 'circle' ? circle : create(namespace, tag)
-  );
-  const opacity = (count: number, width: number) => {
-    const svg = beeswarm(pointsFor(count), [series[0]!], width, options);
+  const sharedDotCircle = s('circle');
+  let circleRequests = 0;
+  const createElementNSSpy = spyOn(factory, 'createElementNS').mockImplementation((namespace, tag) => {
+    if (tag !== 'circle') return create(namespace, tag);
+    circleRequests += 1;
+    return sharedDotCircle;
+  });
+  const opacity = (count: number, width: number, entries = [series[0]!]) => {
+    circleRequests = 0;
+    const svg = beeswarm(pointsFor(count), entries, width, options);
+    expect(circleRequests).toBe(count * entries.length);
     return Number(svg.style.getPropertyValue('--swarm-fill-opacity'));
   };
   try {
-    expect(opacity(3300, 1060)).toBeCloseTo(0.35);
-    expect(opacity(3300, 420)).toBeCloseTo(0.35 * (420 / 1060) ** 0.45);
+    expect(opacity(3300, 1060, series)).toBeCloseTo(0.35);
+    expect(opacity(3300, 420, series)).toBeCloseTo(0.35 * (420 / 1060) ** 0.45);
     expect(opacity(650, 420)).toBeCloseTo(0.35 * Math.sqrt(3300 / 650) * (420 / 1060) ** 0.45);
     expect(opacity(3300, 180)).toBe(0.18);
   } finally {
-    elements.mockRestore();
+    createElementNSSpy.mockRestore();
   }
 });
 
