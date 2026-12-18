@@ -680,15 +680,11 @@ fn tall_plain_spaces_at_line_start_keep_visible_metrics() {
     assert_visible_line_metrics(&result["lines"][0]);
 }
 
-#[test]
-fn tall_plain_spaces_at_line_start_in_table_cells_keep_the_tall_line_box() {
+fn measure_in_table_cell(block: Value) -> ParagraphExtentOut {
     use ooxml_text::measure::{FontChains, MeasureInput, MeasureRequest, measure_paragraph_typed};
 
     let input: MeasureInput = serde_json::from_value(json!({
-        "block": { "kind": "paragraph", "runs": [
-            { "kind": "text", "text": "  ", "fontSize": 20.0 },
-            { "kind": "text", "text": "00" }
-        ] },
+        "block": block,
         "maxWidth": 200.0,
         "fontChains": { "liberation sans|0|0": [0] },
         "defaults": { "fontSize": 12.0, "fontFamily": "Liberation Sans" }
@@ -705,7 +701,17 @@ fn tall_plain_spaces_at_line_start_in_table_cells_keep_the_tall_line_box() {
         authoritative_shaping: false,
         in_table_cell: true,
     };
-    let result = measure_paragraph_typed(&store(), &request).unwrap();
+    measure_paragraph_typed(&store(), &request).unwrap()
+}
+
+#[test]
+fn tall_plain_spaces_at_line_start_in_table_cells_keep_the_tall_line_box() {
+    let result = measure_in_table_cell(json!({
+        "kind": "paragraph", "runs": [
+            { "kind": "text", "text": "  ", "fontSize": 20.0 },
+            { "kind": "text", "text": "00" }
+        ]
+    }));
     assert_eq!(result.lines.len(), 1);
     let (ascent, descent, height) = line_box(&result.lines[0]);
     approx(f64::from(ascent), ASC * 20.0 / 12.0, "20pt ascent");
@@ -2009,15 +2015,8 @@ fn field_measures_at_fallback_text() {
     );
 }
 
-/// Pinned line rules never snap: the `exact` box is fixed regardless of
-/// content, so the 10px box keeps its height under an active 24px grid;
-/// the `atLeast` floor is author-set, so the 30px floor (above the 18.4px
-/// content) likewise keeps its resolved height instead of snapping to 48px,
-/// and a content-winning `atLeast` floor (10px, below the content) keeps
-/// the natural height instead of snapping to 24px. Only `auto`-ruled lines
-/// snap (see `grid_active_section_snaps_line_height_up`).
 #[test]
-fn pinned_line_rules_do_not_snap() {
+fn grid_keeps_exact_heights_and_snaps_before_applying_the_minimum() {
     let exact = measure_with(
         json!({
             "kind": "paragraph",
@@ -2068,8 +2067,8 @@ fn pinned_line_rules_do_not_snap() {
         at_least_content_wins["lines"][0]["lineHeight"]
             .as_f64()
             .unwrap(),
-        LH,
-        "content-winning atLeast keeps its natural height",
+        24.0,
+        "content-winning atLeast uses the snapped height",
     );
 }
 
@@ -4386,8 +4385,6 @@ fn an_oversized_fallback_chain_measures_like_its_head() {
 // pitch is 24px, so an active grid snaps the content box to 24. Only an
 // activating grid type reaches measurement (the host withholds the pitch
 // for `default` or a bare linePitch), and either opt-out disables the snap.
-// The grid quantizes the content box, so an `auto` multiple scales the
-// quantized row; `exact` and `atLeast` are pinned and never snap.
 
 /// A grid-active section snaps the content box up to the next pitch
 /// multiple.
@@ -4546,9 +4543,362 @@ fn grid_does_not_snap_an_exact_rule() {
     );
 }
 
-/// An `atLeast` floor is author-set, so the grid never touches it either.
 #[test]
-fn grid_does_not_snap_an_at_least_rule() {
+fn line_grid_snaps_before_applying_minima_and_bounds_auto_multiples() {
+    let mut store = store();
+    let gothic = store
+        .register_named_substitute(FontId::from_u32(0), "Yu Gothic")
+        .unwrap();
+    let font = store
+        .register_substitute(
+            FontId::from_u32(0),
+            ooxml_text::RequestedLineMetrics {
+                units_per_em: 2048,
+                hhea_ascender: 2048,
+                hhea_descender: -588,
+                hhea_line_gap: 0,
+                east_asian: true,
+                advance_scale: 1.0,
+            },
+        )
+        .unwrap();
+    for runs in [
+        json!([{"kind": "text", "text": "A"}]),
+        json!([{"kind": "text", "text": " "}, {"kind": "text", "text": "A"}]),
+    ] {
+        let height = |face: FontId, size: f64, rule: &str, line: f64, pitch, snap: bool| {
+            let unit = if rule == "auto" { "multiplier" } else { "px" };
+            let input = serde_json::from_value(json!({
+                "block": {"kind": "paragraph", "runs": runs, "attrs": {
+                    "docGridPitchPx": pitch, "snapToGrid": snap,
+                    "spacing": {"lineRule": rule, "lineUnit": unit, "line": line}
+                }},
+                "maxWidth": 200.0,
+                "fontChains": {"fixture|0|0": [face.to_u32()]},
+                "defaults": {"fontFamily": "Fixture", "fontSize": size}
+            }))
+            .unwrap();
+            let extent = measure_paragraph(&store, &input).unwrap();
+            assert_eq!(extent.total_height, extent.lines[0].line_height);
+            f64::from(extent.total_height) * 0.75
+        };
+        let grid = |size, rule, line| height(font, size, rule, line, Some(24.0), true);
+        let minimum = 280.0 / 15.0;
+        for size in [10.5, 12.0] {
+            approx(
+                height(gothic, size, "atLeast", minimum, Some(24.0), true),
+                18.0,
+                "Yu Gothic",
+            );
+        }
+        approx(grid(12.0, "atLeast", minimum), 36.0, "two pitches");
+        approx(grid(10.5, "atLeast", minimum), 18.0, "one pitch");
+        approx(grid(12.0, "atLeast", 24.0), 36.0, "minimum equals pitch");
+        assert_eq!(grid(10.5, "atLeast", 30.0), 22.5);
+        for (natural, minimum, expected) in [
+            (13.5, 12.0, 14.3),
+            (13.5, 15.0, 15.0),
+            (13.5, 16.75, 16.75),
+            (13.5, 28.0, 28.0),
+            (13.5, 30.0, 30.0),
+            (15.5, 12.0, 28.6),
+            (15.5, 20.0, 28.6),
+            (15.5, 28.0, 28.6),
+            (15.5, 30.0, 30.0),
+            (17.5, 28.0, 28.6),
+        ] {
+            let size = natural * 2048.0 / (1.3 * 2636.0);
+            let pitch = Some(14.3 / 0.75);
+            let unsnapped = height(font, size, "atLeast", 0.0, pitch, true);
+            approx(unsnapped, natural, "natural");
+            let actual = height(font, size, "atLeast", minimum / 0.75, pitch, true);
+            approx(actual, expected, "14.3 pt grid");
+        }
+        for (multiple, short) in [(1.15, 20.7), (1.5, 27.0), (2.0, 36.0)] {
+            approx(grid(10.5, "auto", multiple), short, "short auto");
+            approx(grid(12.0, "auto", multiple), 36.0, "tall auto");
+        }
+        approx(grid(12.0, "auto", 2.5), 90.0, "multiple exceeds two rows");
+        let natural = 12.0 * 1.3 * 2636.0 / 2048.0;
+        approx(grid(12.0, "atLeast", 0.0), natural, "zero minimum");
+        approx(grid(12.0, "exact", 20.0), 15.0, "exact");
+        approx(grid(12.0, "auto", 1.0), 36.0, "single");
+        approx(grid(12.0, "auto", 0.75), 27.0, "sub-single");
+        let controls = [("atLeast", minimum, natural), ("auto", 1.5, natural * 1.5)];
+        for (rule, line, expected) in controls {
+            let ungridded = height(font, 12.0, rule, line, None, true);
+            approx(ungridded, expected, "no grid");
+            assert_eq!(height(font, 12.0, rule, line, Some(24.0), false), ungridded);
+        }
+    }
+}
+
+#[test]
+fn line_grid_respects_run_opt_outs() {
+    for (rule, line, unit, expected) in [
+        ("atLeast", 10.0, "px", 2.0 * LH),
+        ("auto", 1.5, "multiplier", 3.0 * LH),
+    ] {
+        let value = measure_with(
+            json!({
+                "kind": "paragraph",
+                "runs": [{"kind": "text", "text": "A", "fontSize": 24, "snapToGrid": false}],
+                "attrs": {"docGridPitchPx": 24, "snapToGrid": true,
+                    "spacing": {"lineRule": rule, "lineUnit": unit, "line": line}}
+            }),
+            200.0,
+        )
+        .unwrap();
+        approx(value["totalHeight"].as_f64().unwrap(), expected, rule);
+    }
+}
+
+#[test]
+fn grid_at_least_keeps_inline_image_growth_unsnapped() {
+    for height in [21, 50] {
+        let measure = |snap| {
+            measure_with(
+                json!({
+                    "kind": "paragraph",
+                    "runs": [
+                        {"kind": "text", "text": "A"},
+                        {"kind": "image", "width": 10, "height": height}
+                    ],
+                    "attrs": {"docGridPitchPx": 24, "snapToGrid": snap,
+                        "spacing": {"lineRule": "atLeast", "line": 10}}
+                }),
+                200.0,
+            )
+            .unwrap()
+        };
+        assert_eq!(measure(true), measure(false));
+    }
+}
+
+#[test]
+fn grid_image_only_line_keeps_auto_spacing_added_to_the_mark() {
+    let value = measure_with(
+        json!({
+            "kind": "paragraph",
+            "runs": [{"kind": "image", "width": 10, "height": 50}],
+            "attrs": {"docGridPitchPx": 12,
+                "spacing": {"lineRule": "auto", "lineUnit": "multiplier", "line": 1.5}}
+        }),
+        200.0,
+    )
+    .unwrap();
+    let line = &value["lines"][0];
+    assert_eq!(line["ascent"], 50.0);
+    assert_eq!(line["descent"], 0.0);
+    assert_eq!(line["lineHeight"], 72.0);
+}
+
+#[test]
+fn grid_math_growth_keeps_the_original_spacing_and_baseline() {
+    for (spacing, height, ascent) in [
+        (json!({"lineRule": "atLeast", "line": 10}), 32.0, 22.0),
+        (json!({"lineUnit": "multiplier", "line": 1.5}), 72.0, 30.0),
+    ] {
+        let value = measure_with(
+            json!({
+                "kind": "paragraph",
+                "runs": [
+                    {"kind": "text", "text": "A"},
+                    {"kind": "image", "width": 10, "height": 32, "baselineDepth": 10}
+                ],
+                "attrs": {"docGridPitchPx": 24, "spacing": spacing}
+            }),
+            200.0,
+        )
+        .unwrap();
+        let line = &value["lines"][0];
+        assert_eq!(line["lineHeight"], height);
+        assert_eq!(line["ascent"], ascent);
+        assert_eq!(line["descent"], 10.0);
+    }
+}
+
+#[test]
+fn grid_at_least_keeps_the_marker_raise_and_following_lines() {
+    let measure = |snap| {
+        let attrs = json!({
+            "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+            "docGridPitchPx": 24, "snapToGrid": snap,
+            "spacing": {"lineRule": "atLeast", "line": 12}
+        });
+        let body = ("Arial", 10.0);
+        let (_, marked) = measure_marker_pair(body, attrs.clone());
+        let (_, empty) = measure_marker_pair_with_runs(body, attrs, json!([]));
+        (marked, empty)
+    };
+    assert_eq!(measure(true), measure(false));
+}
+
+#[test]
+fn grid_run_opt_out_restores_spacing_for_the_whole_paragraph() {
+    for (runs, auto_heights) in [
+        (
+            json!([
+                {"kind": "text", "text": "A"},
+                {"kind": "lineBreak"},
+                {"kind": "text", "text": "B", "snapToGrid": false}
+            ]),
+            vec![36.0, LH * 1.5],
+        ),
+        (
+            json!([
+                {"kind": "text", "text": "", "snapToGrid": false},
+                {"kind": "text", "text": "A"}
+            ]),
+            vec![36.0],
+        ),
+        (
+            json!([{"kind": "text", "text": " ", "snapToGrid": false}]),
+            vec![36.0],
+        ),
+    ] {
+        let measure = |snap, spacing: Value| {
+            measure_with(
+                json!({
+                    "kind": "paragraph", "runs": runs,
+                    "attrs": {"docGridPitchPx": 12, "snapToGrid": snap, "spacing": spacing}
+                }),
+                200.0,
+            )
+            .unwrap()
+        };
+        let minimum = json!({"lineRule": "atLeast", "line": 10});
+        assert_eq!(measure(true, minimum.clone()), measure(false, minimum));
+        let auto = measure(true, json!({"lineUnit": "multiplier", "line": 1.5}));
+        let lines = auto["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), auto_heights.len());
+        for (line, height) in lines.iter().zip(auto_heights) {
+            approx(line["lineHeight"].as_f64().unwrap(), height, "auto height");
+        }
+    }
+}
+
+#[test]
+fn grid_adjust_line_height_in_table_keeps_cell_spacing() {
+    for runs in [json!([{"kind": "text", "text": "A"}]), json!([])] {
+        let measure = |snap, spacing: Value| {
+            measure_in_table_cell(json!({
+                "kind": "paragraph", "runs": runs, "attrs": {
+                    "docGridPitchPx": 12, "snapToGrid": snap, "spacing": spacing
+                }
+            }))
+        };
+        let minimum = json!({"lineRule": "atLeast", "line": 10});
+        assert_eq!(measure(true, minimum.clone()), measure(false, minimum));
+        let auto = measure(true, json!({"lineUnit": "multiplier", "line": 1.5}));
+        assert_eq!(auto.total_height, 36.0);
+        assert_eq!(auto.lines[0].ascent, (ASC + (24.0 - LH) / 2.0) as f32);
+    }
+}
+
+#[test]
+fn grid_soft_break_after_an_image_probes_the_float_at_text_height() {
+    let measure = |snap, pitch, size| {
+        measure_block_floats(
+            json!({
+                "kind": "paragraph",
+                "runs": [
+                    {"kind": "image", "width": 10, "height": 50},
+                    {"kind": "lineBreak"},
+                    {"kind": "text", "text": "A", "fontSize": size}
+                ],
+                "attrs": {"docGridPitchPx": pitch, "snapToGrid": snap,
+                    "spacing": {"lineRule": "atLeast", "line": 10}}
+            }),
+            200.0,
+            json!([{"leftMargin": 44, "rightMargin": 0, "topY": 0, "bottomY": 21}]),
+            0.0,
+        )
+        .unwrap()
+    };
+    let grid = measure(true, 2.0 * LH, 24.0);
+    assert_eq!(grid, measure(false, 2.0 * LH, 24.0));
+    assert_eq!(grid["lines"][1]["leftOffset"], 44.0);
+    let short = measure(true, 24.0, 12.0);
+    assert_eq!(short["lines"][1]["leftOffset"], 44.0);
+    assert_eq!(short, measure(false, 24.0, 12.0));
+}
+
+#[test]
+fn grid_float_zones_keep_original_spacing_even_beyond_the_zone() {
+    let measure = |snap, spacing: Value| {
+        measure_block_floats(
+            json!({
+                "kind": "paragraph",
+                "runs": [
+                    {"kind": "text", "text": "A"},
+                    {"kind": "lineBreak"},
+                    {"kind": "text", "text": "B"}
+                ],
+                "attrs": {"docGridPitchPx": 12, "snapToGrid": snap, "spacing": spacing}
+            }),
+            200.0,
+            json!([{"leftMargin": 44, "rightMargin": 0, "topY": 0, "bottomY": 12}]),
+            0.0,
+        )
+        .unwrap()
+    };
+    let minimum = json!({"lineRule": "atLeast", "line": 10});
+    assert_eq!(measure(true, minimum.clone()), measure(false, minimum));
+    let auto = measure(true, json!({"lineUnit": "multiplier", "line": 1.5}));
+    assert_eq!(auto["lines"][0]["lineHeight"], 36.0);
+    assert_eq!(auto["lines"][1]["lineHeight"], 36.0);
+}
+
+#[test]
+fn grid_lines_without_visible_text_keep_original_spacing() {
+    for runs in [
+        json!([]),
+        json!([{"kind": "text", "text": " "}]),
+        json!([{"kind": "text", "text": " "}, {"kind": "text", "text": " "}]),
+        json!([{"kind": "field", "fallback": "A"}]),
+        json!([{"kind": "horizontalRule", "width": 100, "fallback": "\u{200b}"}]),
+    ] {
+        let measure = |snap, spacing: Value| {
+            measure_with(
+                json!({
+                    "kind": "paragraph", "runs": runs,
+                    "attrs": {"docGridPitchPx": 12, "snapToGrid": snap, "spacing": spacing}
+                }),
+                200.0,
+            )
+            .unwrap()
+        };
+        let minimum = json!({"lineRule": "atLeast", "line": 10});
+        assert_eq!(measure(true, minimum.clone()), measure(false, minimum));
+        let auto = measure(true, json!({"lineUnit": "multiplier", "line": 1.5}));
+        assert_eq!(auto["totalHeight"], 36.0);
+    }
+}
+
+#[test]
+fn grid_at_least_uses_the_single_spaced_box_with_tall_trailing_spaces() {
+    let measure = |spacing: Value| {
+        measure_with(
+            json!({
+                "kind": "paragraph",
+                "runs": [
+                    {"kind": "text", "text": "A"},
+                    {"kind": "text", "text": " ", "fontSize": 20}
+                ],
+                "attrs": {"docGridPitchPx": 24, "spacing": spacing}
+            }),
+            200.0,
+        )
+        .unwrap()
+    };
+    let single = measure(json!({"lineUnit": "multiplier", "line": 1.0}));
+    assert_eq!(single["totalHeight"], 24.0);
+    assert_eq!(measure(json!({"lineRule": "atLeast", "line": 10})), single);
+}
+
+#[test]
+fn grid_does_not_round_up_the_at_least_minimum() {
     let v = measure_with(
         json!({
             "kind": "paragraph",
