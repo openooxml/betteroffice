@@ -470,12 +470,42 @@ fn rtl_word(text: &str, doc_start: i64, x: f64) -> serde_json::Value {
     run
 }
 
-#[cfg(feature = "base-latin")]
 fn runs(ops: &[Op]) -> impl Iterator<Item = &ooxml_pdf::GlyphRun> {
     ops.iter().filter_map(|op| match op {
         Op::GlyphRun(run) => Some(run),
         _ => None,
     })
+}
+
+#[allow(dead_code)]
+mod measured {
+    use crate as docx_layout;
+    include!("../../tests/fixtures/base_latin.rs");
+}
+
+#[test]
+fn justified_wrap_space_is_written_at_the_margin_without_marks() {
+    use ooxml_pdf::PathSeg::{LineTo, MoveTo};
+
+    let mut fonts = ooxml_text::FontStore::new();
+    let scene = measured::justified_wrap(&mut fonts);
+    let mut res = Resources::new(None, None, None);
+    let page = paint_page(&scene.pages[0], 0, &fonts, &Default::default(), &mut res).unwrap();
+    assert_eq!(res.unmapped_runs, 0);
+    let space = runs(&page.ops).nth(3).unwrap();
+    assert_eq!((space.text.as_str(), space.origin.x), (" ", 34.5));
+    let glyph = &space.glyphs[0];
+    assert!(glyph.advance > 0.0);
+    assert_eq!(glyph.advance, 0.00225);
+    for op in &page.ops {
+        if let Op::FillPath { path, .. } | Op::StrokePath { path, .. } = op {
+            assert!(matches!(&path.0[..], [MoveTo(a), LineTo(b), ..] if b.x - a.x > 0.01));
+        }
+    }
+    let mapping = format!("<{:04X}> <0020>", glyph.id);
+    res.document.pages.push(page);
+    let output = ooxml_pdf::write(&res.document, &Default::default()).unwrap();
+    assert!(String::from_utf8_lossy(&output.bytes).contains(&mapping));
 }
 
 #[cfg(feature = "base-latin")]

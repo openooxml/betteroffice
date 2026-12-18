@@ -903,6 +903,65 @@ fn selective_save(source: &[u8]) -> SessionSaveOptions {
     }
 }
 
+#[test]
+fn selected_save_refuses_to_drop_a_range_boundary_that_default_save_keeps() {
+    let start = r#"<w:permStart w:id="7" w:edGrp="everyone"/>"#;
+    let end = r#"<w:permEnd w:id="7"/>"#;
+    let comment = |edge: &str| format!(r#"<w:commentRange{edge} w:id="1"/>"#);
+    let (beta, moon) = ("<w:r><w:t>Beta</w:t></w:r>", "<w:r><w:t>moon</w:t></w:r>");
+    for (body, kept, lost) in [
+        (
+            format!("<w:p>{beta}{start}{moon}{end}</w:p>"),
+            [start, end],
+            "w:perm",
+        ),
+        (
+            format!("<w:p>{start}{beta}</w:p><w:p>{moon}{end}</w:p>"),
+            [start, end],
+            "w:permStart",
+        ),
+        (
+            format!(
+                "<w:p>{beta}{}{moon}{}</w:p>",
+                comment("Start"),
+                comment("End")
+            ),
+            [&comment("Start"), &comment("End")],
+            "w:commentRange",
+        ),
+    ] {
+        let source = package(&format!("{UNTOUCHED}{body}"));
+        let session = open(&source);
+        let beta = key(&session, "body", "Beta");
+        session
+            .insert_text("body", &beta, 2, "X", None, None)
+            .unwrap();
+        match session.save_docx(&selective_save(&source)) {
+            Err(SessionSaveError::Write(message)) => assert!(message.contains(lost), "{message}"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        let xml = document_xml(&save(&session).bytes);
+        assert!(xml.contains("BeXta"));
+        assert!(kept.iter().all(|marker| xml.contains(marker)), "{xml}");
+    }
+}
+
+#[test]
+fn selected_save_allows_a_range_boundary_in_an_unselected_paragraph() {
+    let marked = r#"<w:p><w:permStart w:id="7" w:edGrp="everyone"/><w:r><w:t>Alpha</w:t></w:r><w:permEnd w:id="7"/></w:p>"#;
+    let source = package(&format!("{marked}<w:p><w:r><w:t>Beta</w:t></w:r></w:p>"));
+    let session = open(&source);
+    let beta = key(&session, "body", "Beta");
+    session
+        .insert_text("body", &beta, 4, "X", None, None)
+        .unwrap();
+    let saved = session.save_docx(&selective_save(&source)).unwrap();
+    assert_eq!(
+        document_xml(&saved.bytes),
+        document_xml(&source).replace("Beta", "BetaX")
+    );
+}
+
 fn edit_beta(session: &EditSessionCore) {
     let beta = key(session, "body", "Beta");
     session
