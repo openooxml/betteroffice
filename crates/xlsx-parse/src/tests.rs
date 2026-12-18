@@ -1151,7 +1151,7 @@ fn records_which_shared_strings_carry_runs() {
     let parsed = parse_workbook_with_package(&parts).unwrap();
     assert_eq!(
         parsed.workbook.shared_strings,
-        ["plain", "\n    Bold\n     tail & more\n  ", " spaced ph"]
+        ["plain", "\n    Bold\n     tail & more\n  ", " spaced "]
     );
     assert!(!parsed.package.shared_string_is_rich(0));
     assert!(parsed.package.shared_string_is_rich(1));
@@ -1162,6 +1162,59 @@ fn records_which_shared_strings_carry_runs() {
         b"<sst><si><t>open".to_vec(),
     ));
     assert!(parse_workbook(&truncated).is_err());
+}
+
+fn phonetic_string_package(shared: &str, inline: &str) -> Vec<(String, Vec<u8>)> {
+    let sst = format!(r#"<sst><si><t>A</t><rPh sb="0" eb="1"><t>{shared}</t></rPh></si></sst>"#);
+    let body = format!(
+        r#"<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><t>B</t><rPh sb="0" eb="1"><t>{inline}</t></rPh></is></c></row></sheetData>"#
+    );
+    let mut parts = package(&body, &[], false);
+    parts.push(("xl/sharedStrings.xml".to_string(), sst.into_bytes()));
+    parts
+}
+
+#[test]
+fn rejects_unknown_entities_in_shared_and_inline_phonetic_text() {
+    for (shared, inline) in [("&bogus;", "&amp;"), ("&amp;", "&bogus;")] {
+        let parts = phonetic_string_package(shared, inline);
+        assert!(
+            matches!(
+                parse_workbook(&parts),
+                Err(ParseError::Malformed(message)) if message.contains("&bogus;")
+            ),
+            "shared={shared}, inline={inline}"
+        );
+    }
+}
+
+#[test]
+fn rejects_invalid_utf8_in_shared_and_inline_phonetic_text() {
+    for reading in ["~", "<![CDATA[~]]>"] {
+        for path in ["xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"] {
+            let mut parts = phonetic_string_package(reading, reading);
+            let (_, bytes) = parts.iter_mut().find(|(name, _)| name == path).unwrap();
+            let marker = bytes.iter().position(|&byte| byte == b'~').unwrap();
+            bytes[marker] = 0xff;
+            assert!(
+                matches!(parse_workbook(&parts), Err(ParseError::Xml(_))),
+                "{path}, reading={reading}"
+            );
+        }
+    }
+}
+
+#[test]
+fn accepts_defined_phonetic_entities_without_appending_them_to_cell_text() {
+    let wb = parse_workbook(&phonetic_string_package("&amp;", "&amp;")).unwrap();
+    for (address, base) in [("A1", "A"), ("B1", "B")] {
+        assert_eq!(
+            cell_at(&wb, address).value,
+            CellValue::Text {
+                value: base.to_string()
+            }
+        );
+    }
 }
 
 fn sources_package() -> Vec<(String, Vec<u8>)> {
