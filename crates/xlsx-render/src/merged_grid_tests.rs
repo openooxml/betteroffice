@@ -738,6 +738,66 @@ fn styled_merge_workbook(merge: &str, text: &str, fill_hex: &str, border_hex: &s
     wb
 }
 
+fn bordered_pane_workbook(merge: &str, pane: FreezePane) -> Workbook {
+    let mut wb = styled_merge_workbook(merge, "Banner", "#1f4e79", "#ff0000");
+    let mut format = wb.styles.cell_format(None);
+    let edge = xlsx_model::BorderEdge {
+        style: BorderStyle::Thick,
+        color: Some(xlsx_model::Color::Rgb("#123456".into())),
+    };
+    if wb.sheets[0].merges[0].start.col == 1 {
+        format.border.right = Some(edge);
+    } else {
+        format.border.bottom = Some(edge);
+    }
+    let style = wb.styles.intern_cell_format(&format).unwrap();
+    wb.sheets[0].freeze_pane = Some(pane);
+    wb.sheets[0].set_cell(
+        CellRef::new(0, 0),
+        xlsx_model::Cell {
+            style,
+            ..xlsx_model::Cell::default()
+        },
+    );
+    wb
+}
+
+#[test]
+fn frozen_column_keeps_right_border_when_merge_anchor_scrolls_out() {
+    let wb = bordered_pane_workbook("B1:F1", FreezePane::new(0, 1, CellRef::new(0, 1)));
+    let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+    let vp = Viewport {
+        x: geom.col_x(3) - geom.col_x(1),
+        ..viewport(&geom)
+    };
+    let dl = build_display_list(&wb, SheetId(0), &vp).unwrap();
+    let x = dl.grid.divider_x.unwrap();
+    assert!(dl.commands.iter().any(|cmd| matches!(
+        cmd,
+        DrawCmd::Line { x1, y1, x2, y2, width, color, .. }
+            if (*x1, *y1, *x2, *y2) == (x, 0.0, x, geom.row_y(1))
+                && *width == 3.0 && &**color == "#123456"
+    )));
+}
+
+#[test]
+fn frozen_row_keeps_bottom_border_when_merge_anchor_scrolls_out() {
+    let wb = bordered_pane_workbook("A2:A6", FreezePane::new(1, 0, CellRef::new(1, 0)));
+    let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+    let vp = Viewport {
+        y: geom.row_y(3) - geom.row_y(1),
+        ..viewport(&geom)
+    };
+    let dl = build_display_list(&wb, SheetId(0), &vp).unwrap();
+    let y = dl.grid.divider_y.unwrap();
+    assert!(dl.commands.iter().any(|cmd| matches!(
+        cmd,
+        DrawCmd::Line { x1, y1, x2, y2, width, color, .. }
+            if (*x1, *y1, *x2, *y2) == (0.0, y, geom.col_x(1), y)
+                && *width == 3.0 && &**color == "#123456"
+    )));
+}
+
 #[test]
 fn scrolled_out_merge_anchor_paints_fill_borders_and_centered_text_horizontally() {
     for frozen_cols in [0u32, 2] {
@@ -898,22 +958,544 @@ fn scrolled_out_merge_anchor_clips_behind_frozen_rows_and_cols_diagonally() {
 }
 
 #[test]
-fn scrolled_out_merge_anchor_applies_conditional_formats_and_ghosts() {
-    let wb = styled_merge_workbook("A1:D1", "Original", "#123456", "#000000");
+fn row_group_in_frozen_column_a_scrolls_vertically() {
+    let wb = bordered_pane_workbook("A2:A6", FreezePane::new(1, 1, CellRef::new(1, 1)));
     let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
     let vp = Viewport {
-        x: geom.col_x(1) + 10.0,
-        y: 0.0,
+        y: geom.row_y(3) - geom.row_y(1) + 2.0,
         ..viewport(&geom)
     };
-    let cf = Arc::new(DifferentialFormat {
-        fill: Some("#abcdef".into()),
-        font_color: Some("#654321".into()),
-        bold: Some(true),
-        ..DifferentialFormat::default()
-    });
-    let mut seen_anchor = false;
-    let dl = build_display_list_with_geometry_and_formats(
+    let frame = frame_with_geometry(&wb, &vp, &geom);
+    let bottom = geom.row_y(6) - vp.y;
+    let x = geom.col_x(1) / 2.0;
+    assert!(frame.commands.iter().any(|cmd| matches!(
+        cmd, DrawCmd::Text { text, clip, .. }
+            if &**text == "Banner" && (clip.x, clip.y, clip.w, clip.y + clip.h)
+                == (0.0, geom.row_y(1), geom.col_x(1), bottom)
+    )));
+    assert!(colored_line_covers(&frame, x, geom.row_y(1), "#123456"));
+    assert!(colored_line_covers(&frame, x, bottom, "#ff0000"));
+}
+
+#[test]
+fn header_in_frozen_row_scrolls_horizontally() {
+    let wb = bordered_pane_workbook("B1:F1", FreezePane::new(1, 1, CellRef::new(1, 1)));
+    let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+    let vp = Viewport {
+        x: geom.col_x(3) - geom.col_x(1) + 2.0,
+        ..viewport(&geom)
+    };
+    let frame = frame_with_geometry(&wb, &vp, &geom);
+    let right = geom.col_x(6) - vp.x;
+    let y = geom.row_y(1) / 2.0;
+    assert!(frame.commands.iter().any(|cmd| matches!(
+        cmd, DrawCmd::Text { text, clip, .. }
+            if &**text == "Banner" && (clip.x, clip.y, clip.x + clip.w, clip.h)
+                == (geom.col_x(1), 0.0, right, geom.row_y(1))
+    )));
+    assert!(colored_line_covers(&frame, geom.col_x(1), y, "#123456"));
+    assert!(colored_line_covers(&frame, right, y, "#ff0000"));
+}
+
+#[test]
+fn distant_merge_keeps_bottom_border_after_fractional_rounding() {
+    let mut wb = styled_merge_workbook("A2:A26216", "Banner", "#123456", "#ff0000");
+    wb.sheets[0].row_heights.insert(0, 15.0234375);
+    wb.sheets[0].format.default_row_height_pt = Some(15.0);
+    wb.sheets[0].format.custom_height = true;
+    let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+    let vp = Viewport {
+        y: 524_200.0,
+        ..viewport(&geom)
+    };
+    let top = geom.row_y(1) - vp.y;
+    let bottom = geom.row_y(26216) - vp.y;
+    assert!(top + (bottom - top) > bottom);
+    let frame = frame_with_geometry(&wb, &vp, &geom);
+    assert!(colored_line_covers(&frame, 10.0, bottom, "#ff0000"));
+}
+
+#[test]
+fn inverted_ranges_do_not_block_a_scrolled_merge() {
+    let mut wb = styled_merge_workbook("A1:F10", "Banner", "#123456", "#ff0000");
+    let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+    let vp = Viewport {
+        y: geom.row_y(4),
+        ..viewport(&geom)
+    };
+    let original = frame_with_geometry(&wb, &vp, &geom);
+    assert!(original.commands.iter().any(|cmd| matches!(
+        cmd, DrawCmd::Text { text, .. } if &**text == "Banner"
+    )));
+    wb.sheets[0].merges.extend([
+        CellRange {
+            start: CellRef::new(7, 1),
+            end: CellRef::new(6, 3),
+        },
+        CellRange {
+            start: CellRef::new(5, 3),
+            end: CellRef::new(7, 2),
+        },
+    ]);
+    assert_eq!(frame_with_geometry(&wb, &vp, &geom), original);
+}
+
+#[test]
+fn hidden_anchor_with_stale_sizes_keeps_unscrolled_paint() {
+    for vertical in [true, false] {
+        let mut wb = styled_merge_workbook("A1:D4", "Banner", "#123456", "#ff0000");
+        let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+        if vertical {
+            wb.sheets[0].row_heights.insert(0, 0.0);
+        } else {
+            wb.sheets[0].col_widths.insert(0, 0.0);
+        }
+        let vp = viewport(&geom);
+        let frame = frame_with_geometry(&wb, &vp, &geom);
+        wb.sheets[0].set_cell(CellRef::new(0, 0), xlsx_model::Cell::default());
+        assert_eq!(frame, frame_with_geometry(&wb, &vp, &geom));
+    }
+}
+
+#[test]
+fn scrolled_merge_lookups_are_bounded_by_visible_tracks() {
+    let mut wb = workbook("A1:A2");
+    let sheet = &mut wb.sheets[0];
+    sheet.merges = (0..100)
+        .map(|col| CellRange::new(CellRef::new(0, col), CellRef::new(MAX_ROWS - 1, col)))
+        .chain((0..2000).map(|i| {
+            CellRange::new(CellRef::new(2 * i, 100), CellRef::new(2 * i + 1, 110))
+        }))
+        .collect();
+    let geom = GridGeometry::new(sheet, &wb.styles);
+    for col in [50, 97, 102] {
+        let vp = Viewport {
+            x: geom.col_x(col),
+            y: geom.row_y(2001),
+            ..viewport(&geom)
+        };
+        let (rows, cols, _, _) = viewport_axes(sheet, &vp, &geom, false, None);
+        let last = rows.tracks.last().unwrap().index;
+        let index = MergeIndex::new(&sheet.merges, rows.start()..=last);
+        MERGE_LOOKUPS.set(0);
+        let anchors = index.scrolled_anchors(sheet, &geom, &rows, &cols);
+        assert!(!anchors.is_empty());
+        let probes = MERGE_LOOKUPS.get();
+        assert!(probes >= anchors.len());
+        assert!(probes <= 2 * (rows.tracks.len() + cols.tracks.len()));
+    }
+}
+
+fn banner_ghost(at: CellRef) -> GhostEdit {
+    GhostEdit {
+        row: at.row,
+        col: at.col,
+        old_text: "Banner".into(),
+        new_text: "Updated".into(),
+        alignment_value: CellValue::Text {
+            value: "Updated".into(),
+        },
+    }
+}
+
+#[test]
+fn hostile_merges_preserve_every_cell_outside_validated_scrolled_anchors() {
+    let mut seed = 3371u32;
+    let mut random = |bound: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) % bound
+    };
+    for iteration in 0..48 {
+        let row = 2 + random(3);
+        let col = 2 + random(3);
+        let at = CellRef::new(row, col);
+        let end = CellRef::new(9 + random(3), 9 + random(3));
+        let target = CellRange::new(at, end);
+        let mut wb = styled_merge_workbook(&target.to_a1(), "Banner", "#123456", "#ff0000");
+        let sheet = &mut wb.sheets[0];
+        sheet.freeze_pane = Some(FreezePane::new(1, 1, CellRef::new(1, 1)));
+        let label = CellRange::parse_a1("A2:A12").unwrap();
+        let header = CellRange::parse_a1("B1:L1").unwrap();
+        sheet.merges.extend([label, header]);
+        sheet.set_cell(
+            CellRef::new(0, 0),
+            xlsx_model::Cell {
+                value: CellValue::Text {
+                    value: "Corner".into(),
+                },
+                ..Default::default()
+            },
+        );
+        let mut expected = vec![label, header];
+        let case = iteration % 10;
+        match case {
+            0 => sheet.merges.insert(
+                0,
+                CellRange::new(CellRef::new(row - 1, col - 1), CellRef::new(row + 1, col)),
+            ),
+            1 => sheet.merges.push(target),
+            2 => sheet.merges.push(CellRange::new(CellRef::new(7, 7), end)),
+            3 => sheet.merges[0].end = at,
+            4 => sheet.merges[0].end.row = MAX_ROWS,
+            5 => sheet.merges[0].end.col = MAX_COLS,
+            6 => sheet.merges[0].end.col = col - 1,
+            7 => {
+                let width = if iteration % 20 == 7 { 0.0 } else { 0.01 };
+                sheet.col_widths.insert(col, width);
+            }
+            8 => sheet.merges.insert(
+                0,
+                CellRange::new(CellRef::new(7, 7), CellRef::new(100, 8)),
+            ),
+            _ => {}
+        }
+        let geom = GridGeometry::new(sheet, &wb.styles);
+        let vp = Viewport {
+            x: geom.col_x(5 + random(2)) - geom.col_x(1),
+            y: geom.row_y(5 + random(2)) - geom.row_y(1),
+            width: geom.col_x(10),
+            ..viewport(&geom)
+        };
+        if case == 9 {
+            sheet.merges[0].end.row += 1;
+        }
+        let accepted = matches!(case, 1 | 9);
+        if accepted {
+            expected.push(sheet.merges[0]);
+            sheet.set_cell(at, xlsx_model::Cell::default());
+        }
+        sheet.hyperlinks = vec![
+            display_link("A2"),
+            display_link("B1"),
+            display_link(&at.to_a1()),
+        ];
+        let (rows, cols, _, _) = viewport_axes(sheet, &vp, &geom, false, None);
+        let mut baseline = wb.clone();
+        baseline.sheets[0].hyperlinks.clear();
+        baseline.sheets[0].set_cell(at, xlsx_model::Cell::default());
+        let original = frame_with_geometry(&baseline, &vp, &geom);
+        let ghost = banner_ghost(at);
+        for ghosts in [&[][..], std::slice::from_ref(&ghost)] {
+            if accepted && !ghosts.is_empty() {
+                continue;
+            }
+            let mut frame = build_display_list_with_geometry_and_formats(
+                &wb,
+                SheetId(0),
+                &vp,
+                ghosts,
+                &geom,
+                None,
+                &[],
+                None,
+                |_| -> Result<ChartSpace, _> { unreachable!() },
+                |requested_rows, requested_cols| {
+                    assert_eq!(requested_rows, rows.ranges.as_slice());
+                    assert_eq!(requested_cols, cols.ranges.as_slice());
+                    CellFormats::new()
+                },
+            )
+            .unwrap();
+            for merge in &expected {
+                let region = frame.hyperlinks.remove(0);
+                assert_eq!((region.top, region.left), (merge.start.row, merge.start.col));
+                assert_eq!((region.bottom, region.right), (merge.end.row, merge.end.col));
+                let (x, dx) = if *merge == label {
+                    (0.0, 0.0)
+                } else {
+                    (geom.col_x(1), vp.x)
+                };
+                let (y, dy) = if *merge == header {
+                    (0.0, 0.0)
+                } else {
+                    (geom.row_y(1), vp.y)
+                };
+                let right = geom.col_x(merge.end.col + 1) - dx;
+                let bottom = geom.row_y(merge.end.row + 1) - dy;
+                let index = frame.commands.iter().position(|cmd| matches!(
+                    cmd, DrawCmd::Text { text, clip, .. }
+                        if &**text == "Jump" && (clip.x, clip.y, clip.w, clip.h)
+                            == (x, y, right - x, bottom - y)
+                ));
+                frame.commands.remove(index.unwrap());
+            }
+            assert_eq!(frame, original, "{:?}", wb.sheets[0].merges);
+        }
+    }
+}
+
+#[test]
+fn overlapping_anchor_outside_the_visible_rows_keeps_main_paint() {
+    let mut wb = styled_merge_workbook("B2:D10", "Banner", "#123456", "#ff0000");
+    let sheet = &mut wb.sheets[0];
+    sheet.merges.insert(0, CellRange::parse_a1("A2:C3").unwrap());
+    sheet.hyperlinks.push(display_link("B2"));
+    let geom = GridGeometry::new(sheet, &wb.styles);
+    let vp = Viewport {
+        y: geom.row_y(5),
+        ..viewport(&geom)
+    };
+    let frame = frame_with_geometry(&wb, &vp, &geom);
+    wb.sheets[0].hyperlinks.clear();
+    wb.sheets[0].set_cell(CellRef::new(1, 1), xlsx_model::Cell::default());
+    assert_eq!(frame, frame_with_geometry(&wb, &vp, &geom));
+}
+
+#[test]
+fn duplicate_scrolled_anchors_keep_the_winning_paint_links_and_ghosts() {
+    let at = CellRef::new(1, 1);
+    let ghost = banner_ghost(at);
+    for (first, last, accepted) in [
+        ("B2:D3", "B2:B10", false),
+        ("B2:B10", "B2:D3", true),
+        ("B2:C10", "B2:E10", false),
+        ("B2:B10", "B2:B10", true),
+        ("B2:B100", "B2:B100", true),
+    ] {
+        for mut wb in [
+            styled_merge_workbook(first, "Banner", "#123456", "#ff0000"),
+            workbook(first),
+        ] {
+            wb.sheets[0].hyperlinks.push(display_link("B2"));
+            let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+            let vp = Viewport {
+                y: geom.row_y(5),
+                ..viewport(&geom)
+            };
+            let mut baseline = wb.clone();
+            wb.sheets[0].merges.push(CellRange::parse_a1(last).unwrap());
+            if !accepted {
+                baseline = wb.clone();
+                baseline.sheets[0].hyperlinks.clear();
+                baseline.sheets[0].set_cell(at, xlsx_model::Cell::default());
+            }
+            for ghosts in [&[][..], std::slice::from_ref(&ghost)] {
+                let render = |book, edits| {
+                    build_display_list_with_geometry(
+                        book,
+                        SheetId(0),
+                        &vp,
+                        edits,
+                        &geom,
+                        None,
+                        &[],
+                        |_| -> Result<ChartSpace, _> { unreachable!() },
+                    )
+                    .unwrap()
+                };
+                let original = render(&baseline, if accepted { ghosts } else { &[] });
+                assert_eq!(original.hyperlinks.len(), usize::from(accepted));
+                assert_eq!(render(&wb, ghosts), original, "{first} {last}");
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MergeCase {
+    Current,
+    StaleAxis,
+    EditedEnd,
+    Duplicate,
+    EditedDuplicate,
+}
+
+fn merge_frames(
+    (frozen_rows, frozen_cols): (u32, u32),
+    (hidden_row, hidden_col): (bool, bool),
+    vertical: bool,
+    first: u32,
+    case: MergeCase,
+) -> [DisplayList; 3] {
+    let mut wb = styled_merge_workbook("B2:F6", "Banner", "#123456", "#ff0000");
+    let sheet = &mut wb.sheets[0];
+    sheet.format.hide_gridlines = true;
+    sheet.hyperlinks.push(display_link("B2"));
+    if frozen_rows + frozen_cols > 0 {
+        sheet.freeze_pane = Some(FreezePane::new(
+            frozen_rows,
+            frozen_cols,
+            CellRef::new(frozen_rows, frozen_cols),
+        ));
+    }
+    if hidden_row {
+        sheet.row_heights.insert(1, 0.0);
+    }
+    if hidden_col {
+        sheet.col_widths.insert(1, 0.0);
+    }
+    let target = sheet.merges[0];
+    let indexed = match case {
+        MergeCase::StaleAxis => {
+            CellRange::parse_a1(if vertical { "B2:F2" } else { "B2:B6" }).unwrap()
+        }
+        MergeCase::EditedEnd => CellRange::parse_a1("B2:G7").unwrap(),
+        _ => target,
+    };
+    let geom = GridGeometry::new(sheet, &wb.styles);
+    let mut vp = Viewport {
+        x: 0.0,
+        y: 0.0,
+        width: geom.col_x(9),
+        height: geom.row_y(9),
+    };
+    let other = if vertical {
+        vp.y = geom.row_y(first) - geom.row_y(frozen_rows) + 1.0;
+        "H3:H6"
+    } else {
+        vp.x = geom.col_x(first) - geom.col_x(frozen_cols) + 1.0;
+        "C8:F8"
+    };
+    let pinned = if vertical {
+        frozen_rows > 1
+    } else {
+        frozen_cols > 1
+    };
+    let mut baseline = wb.clone();
+    if pinned {
+        let end = &mut baseline.sheets[0].merges[0].end;
+        if vertical {
+            end.row = 1;
+        } else {
+            end.col = 1;
+        }
+    } else if hidden_row || hidden_col {
+        baseline.sheets[0].set_cell(target.start, xlsx_model::Cell::default());
+        baseline.sheets[0].hyperlinks.clear();
+    }
+    let original = frame_with_geometry(&baseline, &vp, &geom);
+    let mut render = |extra: &str| {
+        let sheet = &mut wb.sheets[0];
+        sheet.merges = vec![indexed, CellRange::parse_a1(extra).unwrap()];
+        if matches!(case, MergeCase::Duplicate | MergeCase::EditedDuplicate) {
+            let range = if case == MergeCase::Duplicate {
+                "B2:C3"
+            } else {
+                "J2:K3"
+            };
+            sheet.merges.push(CellRange::parse_a1(range).unwrap());
+        }
+        let geom = GridGeometry::new(sheet, &wb.styles);
+        sheet.merges[0] = target;
+        if case == MergeCase::EditedDuplicate {
+            sheet.merges[2] = CellRange::parse_a1("B2:C3").unwrap();
+        }
+        frame_with_geometry(&wb, &vp, &geom)
+    };
+    let visible = if vertical { "H6:H8" } else { "F8:H8" };
+    [render(visible), render(other), original]
+}
+
+#[test]
+fn frozen_anchors_keep_original_paint_unless_the_other_axis_scrolls() {
+    for (rows, cols) in [(2, 0), (0, 2)] {
+        for hidden in [false, true] {
+            for vertical in [false, true] {
+                let tracks = (hidden && rows > 0, hidden && cols > 0);
+                let [alone, together, original] =
+                    merge_frames((rows, cols), tracks, vertical, 4, MergeCase::Current);
+                assert_eq!(alone, together);
+                assert_eq!(alone, original);
+                if hidden {
+                    assert!(alone.hyperlinks.is_empty());
+                } else {
+                    let link = &alone.hyperlinks[0];
+                    let pinned = vertical == (rows > 0);
+                    let end = if pinned { (1, 1) } else { (5, 5) };
+                    assert_eq!((link.bottom, link.right), end);
+                    assert!(alone.commands.iter().any(|cmd| matches!(
+                        cmd, DrawCmd::Text { text, .. } if &**text == "Banner"
+                    )));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn stale_same_count_merge_keeps_its_paint_when_another_anchor_scrolls_out() {
+    for vertical in [false, true] {
+        let hidden = (vertical, !vertical);
+        let [visible, scrolled, original] =
+            merge_frames((0, 0), hidden, vertical, 4, MergeCase::StaleAxis);
+        assert_eq!(scrolled, visible);
+        assert_eq!(visible, original);
+    }
+}
+
+#[test]
+fn unrelated_scrolled_merge_preserves_cell_paint_across_panes() {
+    let mut seed = 3371u32;
+    let mut random = |bound: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) % bound
+    };
+    for _ in 0..48 {
+        let frozen = (random(3), random(3));
+        let hidden = (random(2) == 1, random(2) == 1);
+        let vertical = random(2) == 1;
+        let first = 3 + random(3);
+        for case in [
+            MergeCase::Current,
+            MergeCase::StaleAxis,
+            MergeCase::EditedEnd,
+            MergeCase::Duplicate,
+            MergeCase::EditedDuplicate,
+        ] {
+            let [alone, together, original] = merge_frames(frozen, hidden, vertical, first, case);
+            assert_eq!(
+                alone, together,
+                "frozen {frozen:?} hidden {hidden:?} vertical {vertical} first {first} {case:?}"
+            );
+            assert_eq!(alone, original);
+        }
+    }
+}
+
+fn display_link(address: &str) -> Hyperlink {
+    Hyperlink {
+        range: CellRange::parse_a1(address).unwrap(),
+        external_target: None,
+        location: Some("Merged!G7".into()),
+        tooltip: None,
+        display: Some("Jump".into()),
+    }
+}
+
+#[test]
+fn edited_merge_does_not_hide_an_unchanged_scrolled_anchor() {
+    let mut wb = styled_merge_workbook("C3:D10", "Banner", "#123456", "#ff0000");
+    wb.sheets[0].merges = ["A1:A2", "B2:B3", "C3:D10"]
+        .map(|range| CellRange::parse_a1(range).unwrap())
+        .to_vec();
+    let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+    let vp = Viewport {
+        y: geom.row_y(5),
+        ..viewport(&geom)
+    };
+    let before = frame_with_geometry(&wb, &vp, &geom);
+    assert_eq!(before.grid.start_row, 5);
+    assert!(before.commands.iter().any(|cmd| matches!(
+        cmd, DrawCmd::Text { text, .. } if &**text == "Banner"
+    )));
+    wb.sheets[0].merges[1] = CellRange::parse_a1("B20:B21").unwrap();
+    assert_eq!(frame_with_geometry(&wb, &vp, &geom), before);
+}
+
+#[test]
+fn stale_geometry_after_merge_removal_keeps_the_visible_frame() {
+    let mut wb = styled_merge_workbook("A1:D1", "Banner", "#123456", "#ff0000");
+    wb.sheets[0]
+        .merges
+        .push(CellRange::parse_a1("B2:F2").unwrap());
+    let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+    wb.sheets[0].merges.remove(1);
+    let vp = Viewport {
+        x: geom.col_x(2) + 1.0,
+        ..viewport(&geom)
+    };
+    let (rows, cols, _, _) = viewport_axes(&wb.sheets[0], &vp, &geom, false, None);
+    let frame = build_display_list_with_geometry_and_formats(
         &wb,
         SheetId(0),
         &vp,
@@ -922,33 +1504,303 @@ fn scrolled_out_merge_anchor_applies_conditional_formats_and_ghosts() {
         None,
         &[],
         None,
-        |chart| {
-            Err::<ChartSpace, _>(RenderError::ChartSourceUnavailable {
-                part: chart.part.clone(),
-            })
-        },
-        |rows, cols| {
-            seen_anchor =
-                rows.iter().any(|r| r.contains(&0)) && cols.iter().any(|c| c.contains(&0));
-            CellFormats::from([((0, 0), Arc::clone(&cf))])
+        |_| -> Result<ChartSpace, _> { unreachable!() },
+        |requested_rows, requested_cols| {
+            assert_eq!(requested_rows, rows.ranges.as_slice());
+            assert_eq!(requested_cols, cols.ranges.as_slice());
+            CellFormats::new()
         },
     )
     .unwrap();
-    assert!(seen_anchor);
-    assert!(dl.commands.iter().any(|cmd| matches!(
-        cmd,
-        DrawCmd::FillRect { color, .. } if &**color == "#abcdef"
+    assert!(frame.commands.iter().any(|cmd| matches!(
+        cmd, DrawCmd::Text { text, .. } if &**text == "Banner"
     )));
-    assert!(dl.commands.iter().any(|cmd| matches!(
-        cmd,
-        DrawCmd::Text {
-            text,
-            color,
-            bold: true,
-            ..
-        } if &**text == "Original" && &**color == "#654321"
-    )));
+    assert_eq!(frame, build_display_list(&wb, SheetId(0), &vp).unwrap());
+}
 
+#[test]
+fn scrolled_merges_keep_static_fill_and_visible_format_ranges() {
+    for large in [true, false] {
+        let mut wb = styled_merge_workbook("A1:D1", "Original", "#123456", "#000000");
+        if large {
+            wb.sheets[0].merges = (0..1024)
+                .map(|row| CellRange::new(CellRef::new(row, row), CellRef::new(row, 1024)))
+                .collect();
+        }
+        let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+        let mut vp = viewport(&geom);
+        if large {
+            vp.x = geom.col_x(1024) + 1.0;
+            vp.height = geom.row_y(1024) - 1.0;
+        } else {
+            vp.x = geom.col_x(1) + 10.0;
+        }
+        let render = |geometry: &GridGeometry| {
+            let mut request = None;
+            let frame = build_display_list_with_geometry_and_formats(
+                &wb,
+                SheetId(0),
+                &vp,
+                &[],
+                geometry,
+                None,
+                &[],
+                None,
+                |_| -> Result<ChartSpace, _> { unreachable!() },
+                |rows, cols| {
+                    request = Some((rows.to_vec(), cols.to_vec()));
+                    let cf = Arc::new(DifferentialFormat {
+                        fill: Some("#abcdef".into()),
+                        font_color: Some("#654321".into()),
+                        bold: Some(true),
+                        ..DifferentialFormat::default()
+                    });
+                    CellFormats::from([((0, 0), cf)])
+                },
+            )
+            .unwrap();
+            (frame, request.unwrap())
+        };
+        let (rows, cols, _, _) = viewport_axes(&wb.sheets[0], &vp, &geom, false, None);
+        let (frame, request) = render(&geom);
+        assert_eq!(request, (rows.ranges, cols.ranges));
+        assert_eq!(frame, frame_with_geometry(&wb, &vp, &geom));
+        assert!(frame.commands.iter().any(|cmd| matches!(
+            cmd, DrawCmd::FillRect { color, .. } if &**color == "#123456"
+        )));
+        assert!(frame.commands.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if &**text == "Original"
+        )));
+    }
+}
+
+#[test]
+fn print_ignores_ghosts_on_merge_anchors_from_an_earlier_page() {
+    let wb = workbook("A3:B6");
+    let metrics = print_metrics(96.0);
+    let geom = GridGeometry::for_print(&wb.sheets[0], &wb.styles, &metrics);
+    let vp = region::viewport_for_range_with_geometry(&geom, CellRange::parse_a1("A5:C8").unwrap());
+    let ghost = GhostEdit {
+        row: 2,
+        col: 0,
+        old_text: String::new(),
+        new_text: "Proposed".into(),
+        alignment_value: CellValue::Text {
+            value: "Proposed".into(),
+        },
+    };
+    let render = |ghosts: &[GhostEdit]| {
+        build_frame_with_geometry(
+            &wb,
+            SheetId(0),
+            &vp,
+            ghosts,
+            &[],
+            |_| -> Result<ChartSpace, _> { unreachable!() },
+            Some((&metrics, false)),
+            Some(&geom),
+            None,
+            None,
+            |_, _| CellFormats::new(),
+        )
+        .unwrap()
+    };
+    let original = render(&[]);
+    assert_eq!(original.grid.start_row, 4);
+    assert_eq!(render(&[ghost]), original);
+}
+
+#[test]
+fn print_page_keeps_visible_format_ranges_and_links_across_a_merge() {
+    let mut wb = workbook("A3:B6");
+    wb.sheets[0].hyperlinks = vec![display_link("A3"), display_link("C5")];
+    let metrics = print_metrics(96.0);
+    let geom = GridGeometry::for_print(&wb.sheets[0], &wb.styles, &metrics);
+    let ranges = xlsx_parse::SheetPrintRanges {
+        print_area: vec![CellRange::parse_a1("A1:C8").unwrap()],
+        ..Default::default()
+    };
+    let pages = with_print_layout_input(
+        &Default::default(),
+        &ranges,
+        &track_sizes_pt((0..=8).map(|r| geom.row_y(r))),
+        &track_sizes_pt((0..=3).map(|c| geom.col_x(c))),
+        2,
+        |mut input| {
+            input.row_breaks = &[4];
+            paginate(&input).unwrap()
+        },
+    );
+    let page = &pages[1];
+    assert_eq!(page.rows, (4, 7));
+    let range = CellRange::new(
+        CellRef::new(page.rows.0, page.cols.0),
+        CellRef::new(page.rows.1, page.cols.1),
+    );
+    let vp = region::viewport_for_range_with_geometry(&geom, range);
+    let render = |geometry: &GridGeometry| {
+        let mut request = None;
+        let frame = build_frame_with_geometry(
+            &wb,
+            SheetId(0),
+            &vp,
+            &[],
+            &[],
+            |_| -> Result<ChartSpace, _> { unreachable!() },
+            Some((&metrics, false)),
+            Some(geometry),
+            None,
+            None,
+            |rows, cols| {
+                request = Some((rows.to_vec(), cols.to_vec()));
+                CellFormats::new()
+            },
+        )
+        .unwrap();
+        (request.unwrap(), frame.hyperlinks)
+    };
+    let printed = render(&geom);
+    let (rows, cols, _, _) = viewport_axes(&wb.sheets[0], &vp, &geom, true, None);
+    assert_eq!(printed.0, (rows.ranges, cols.ranges));
+    assert_eq!(printed.1.len(), 1);
+    assert_eq!(printed.1[0].top, 4);
+}
+
+fn frame_with_geometry(wb: &Workbook, vp: &Viewport, geom: &GridGeometry) -> DisplayList {
+    build_display_list_with_geometry(
+        wb,
+        SheetId(0),
+        vp,
+        &[],
+        geom,
+        None,
+        &[],
+        |_| -> Result<ChartSpace, _> { unreachable!() },
+    )
+    .unwrap()
+}
+
+#[test]
+fn hidden_last_frozen_column_does_not_make_an_anchor_scrolled() {
+    let mut wb = styled_merge_workbook("B1:F1", "Banner", "#123456", "#ff0000");
+    wb.sheets[0].freeze_pane = Some(FreezePane::new(0, 2, CellRef::new(0, 2)));
+    wb.sheets[0].col_widths.insert(1, 0.0);
+    let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+    let vp = Viewport {
+        x: geom.col_x(4) - geom.col_x(2) + 1.0,
+        ..viewport(&geom)
+    };
+    let frame = build_display_list(&wb, SheetId(0), &vp).unwrap();
+    wb.sheets[0].set_cell(CellRef::new(0, 1), xlsx_model::Cell::default());
+    assert_eq!(frame, build_display_list(&wb, SheetId(0), &vp).unwrap());
+}
+
+#[test]
+fn hidden_anchor_skips_formats_ghosts_and_link_label() {
+    for hide_row in [false, true] {
+        let mut wb = workbook("A1:D4");
+        if hide_row {
+            wb.sheets[0].row_heights.insert(0, 0.0);
+        } else {
+            wb.sheets[0].col_widths.insert(0, 0.0);
+        }
+        let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+        let vp = viewport(&geom);
+        let plain = build_display_list(&wb, SheetId(0), &vp).unwrap();
+        wb.sheets[0].hyperlinks.push(display_link("A1"));
+        let ghost = GhostEdit {
+            row: 0,
+            col: 0,
+            old_text: "Old".into(),
+            new_text: "New".into(),
+            alignment_value: CellValue::Text {
+                value: "New".into(),
+            },
+        };
+        let dl = build_display_list_with_geometry_and_formats(
+            &wb,
+            SheetId(0),
+            &vp,
+            &[ghost],
+            &geom,
+            None,
+            &[],
+            None,
+            |chart| {
+                Err::<ChartSpace, _>(RenderError::ChartSourceUnavailable {
+                    part: chart.part.clone(),
+                })
+            },
+            |rows, cols| {
+                let mut formats = CellFormats::new();
+                if rows.iter().any(|r| r.contains(&0)) && cols.iter().any(|c| c.contains(&0)) {
+                    formats.insert(
+                        (0, 0),
+                        Arc::new(DifferentialFormat {
+                            fill: Some("#abcdef".into()),
+                            ..DifferentialFormat::default()
+                        }),
+                    );
+                }
+                formats
+            },
+        )
+        .unwrap();
+        assert_eq!(dl, plain);
+    }
+}
+
+#[test]
+fn scrolled_link_region_covers_merged_box() {
+    let mut wb = workbook("A1:D4");
+    wb.sheets[0].hyperlinks.push(display_link("A1"));
+    let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+    let vp = Viewport {
+        x: geom.col_x(1) + 1.0,
+        y: geom.row_y(1) + 1.0,
+        ..viewport(&geom)
+    };
+    let dl = build_display_list(&wb, SheetId(0), &vp).unwrap();
+    assert!(dl.commands.iter().any(|cmd| matches!(
+        cmd, DrawCmd::Text { text, .. } if &**text == "Jump"
+    )));
+    assert_eq!(dl.hyperlinks.len(), 1);
+    let region = &dl.hyperlinks[0];
+    assert_eq!(
+        (region.top, region.left, region.bottom, region.right),
+        (0, 0, 3, 3)
+    );
+    assert_eq!(region.location.as_deref(), Some("Merged!G7"));
+}
+
+#[test]
+fn offscreen_links_skip_merge_lookups() {
+    let mut wb = workbook("A1:D100");
+    let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+    let vp = Viewport {
+        x: geom.col_x(2) + 1.0,
+        ..viewport(&geom)
+    };
+    let lookups = |wb: &Workbook| {
+        MERGE_LOOKUPS.set(0);
+        build_display_list(wb, SheetId(0), &vp).unwrap();
+        MERGE_LOOKUPS.get()
+    };
+    let baseline = lookups(&wb);
+    wb.sheets[0].hyperlinks.push(display_link("A1"));
+    wb.sheets[0].hyperlinks.push(display_link("B101"));
+    assert_eq!(lookups(&wb), baseline);
+}
+
+#[test]
+fn scrolled_out_merge_anchor_paints_ghosts() {
+    let wb = styled_merge_workbook("A1:D1", "Original", "#123456", "#000000");
+    let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+    let vp = Viewport {
+        x: geom.col_x(1) + 10.0,
+        y: 0.0,
+        ..viewport(&geom)
+    };
     let ghost = GhostEdit {
         row: 0,
         col: 0,
