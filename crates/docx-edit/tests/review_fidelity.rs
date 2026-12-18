@@ -98,6 +98,12 @@ fn aligned_text_and_decorations_end_before_the_space_at_a_manual_break() {
         let space = paragraph["block"]["runs"][0]["pmStart"].as_f64().unwrap() as i64 + 3;
         let caret = docx_layout::hit::caret_rect(&list, space).unwrap();
         assert!((caret.x - edge).abs() < 0.01, "{alignment}");
+        let y = caret.y + caret.height / 2.0;
+        assert_eq!(
+            docx_layout::hit::hit_test(&list, 0, edge + 20.0, y),
+            Some(space + 1),
+            "{alignment}"
+        );
         for kind in [DecoKind::Underline, DecoKind::Strike, DecoKind::Highlight] {
             let end = list.pages[0]
                 .primitives

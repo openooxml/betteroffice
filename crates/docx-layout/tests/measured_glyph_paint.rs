@@ -658,7 +658,7 @@ fn wrapped_ligatures_keep_the_space_selectable_without_painting_its_marks() {
     run["commentIds"] = json!([1]);
     run["isInsertion"] = json!(true);
     run["highlight"] = json!("#FFFF00");
-    for (alignment, hit) in [("justify", 6), ("center", 7), ("right", 6)] {
+    for alignment in ["justify", "center", "right"] {
         let built = wrapped(&fixture, &run, alignment);
         let list = painted(&fixture, &built);
         let runs = glyph_runs(&list);
@@ -688,7 +688,7 @@ fn wrapped_ligatures_keep_the_space_selectable_without_painting_its_marks() {
         assert_eq!(next.x, runs[2].glyphs[0].x);
         assert!(next.y > caret.y);
         let y = caret.y + caret.height / 2.0;
-        assert_eq!(hit_test(&list, 0, 200.0, y), Some(hit));
+        assert_eq!(hit_test(&list, 0, 200.0, y), Some(7), "{alignment}");
         let selection = range_rects(&list, 6, 7);
         assert_eq!(selection.len(), 1);
         assert_eq!(selection[0].x, glyph.x);
