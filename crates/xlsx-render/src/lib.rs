@@ -2113,7 +2113,9 @@ struct TallMerges {
 
 impl TallMerges {
     fn in_columns(&self, merges: &[CellRange], start: u32, end: u32) -> &[u32] {
-        let first = self.max_end.partition_point(|&col| merge_probe(col) < start);
+        let first = self
+            .max_end
+            .partition_point(|&col| merge_probe(col) < start);
         let past = self
             .indices
             .partition_point(|&i| merges[merge_probe(i) as usize].start.col <= end);
