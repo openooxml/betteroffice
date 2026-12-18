@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test';
 import { Window } from 'happy-dom';
 import { beeswarm, linear, s, tipCard, type SwarmPoint, type SwarmSeries } from './charts';
 
@@ -50,12 +50,14 @@ function pointsFor(count: number): SwarmPoint[] {
   }));
 }
 
+const MIN_STRIP_COUNT = 301;
+
 for (const { width, row, header, radius } of [
   { width: 1060, row: 80, header: 0, radius: 2 },
   { width: 420, row: 127, header: 18, radius: 1.6 },
 ]) {
-  test(`3300 documents have one stable strip dot per series at width ${width}`, () => {
-    const points = pointsFor(3300);
+  test(`${MIN_STRIP_COUNT} documents have one stable strip dot per series at width ${width}`, () => {
+    const points = pointsFor(MIN_STRIP_COUNT);
     const first = points.map(({ id, values }) => ({ id, values: { first: values.first! } }));
     const second = points.map(({ id, values }) => ({ id, values: { second: values.second! } })).reverse();
     const input: SwarmPoint[] = [...first, ...second];
@@ -63,7 +65,7 @@ for (const { width, row, header, radius } of [
     expect(svg.outerHTML).toBe(beeswarm(input, series, width, options).outerHTML);
     expect(svg.classList.contains('swarm-strip')).toBe(true);
     expect(Number(svg.getAttribute('height'))).toBe(34 + series.length * row);
-    expect(Number(svg.style.getPropertyValue('--swarm-fill-opacity'))).toBeCloseTo(0.35 * (width / 1060) ** 0.45);
+    expect(Number(svg.style.getPropertyValue('--swarm-fill-opacity'))).toBe(0.6);
     expect(svg.querySelector('.grid .lane')).not.toBeNull();
     expect(svg.querySelector('.grid .axis')?.textContent).toBe('<0.45');
     expect(Array.from(svg.querySelectorAll('.dots, .mean-halo, .mean, .mean-label'), (node) => node.classList.item(0)))
@@ -92,12 +94,24 @@ for (const { width, row, header, radius } of [
 }
 
 test('strip opacity scales with density and has a lower clamp', () => {
+  const factory: { createElementNS(namespace: string | null, tag: string): Element } = document;
+  const create = factory.createElementNS.bind(factory);
+  const circle = s('circle');
+  const elements = spyOn(factory, 'createElementNS').mockImplementation((namespace, tag) =>
+    tag === 'circle' ? circle : create(namespace, tag)
+  );
   const opacity = (count: number, width: number) => {
     const svg = beeswarm(pointsFor(count), [series[0]!], width, options);
     return Number(svg.style.getPropertyValue('--swarm-fill-opacity'));
   };
-  expect(opacity(650, 420)).toBeCloseTo(0.35 * Math.sqrt(3300 / 650) * (420 / 1060) ** 0.45);
-  expect(opacity(3300, 180)).toBe(0.18);
+  try {
+    expect(opacity(3300, 1060)).toBeCloseTo(0.35);
+    expect(opacity(3300, 420)).toBeCloseTo(0.35 * (420 / 1060) ** 0.45);
+    expect(opacity(650, 420)).toBeCloseTo(0.35 * Math.sqrt(3300 / 650) * (420 / 1060) ** 0.45);
+    expect(opacity(3300, 180)).toBe(0.18);
+  } finally {
+    elements.mockRestore();
+  }
 });
 
 test('strip hover finds isolated dots at both edges and in the middle of unsorted input', () => {
@@ -273,8 +287,8 @@ test('300 points per series retain the original SVG at desktop and narrow widths
   expect(narrow.outerHTML).toBe(originalSvg(sparse, 420));
 });
 
-test('301 points switch to the strip and hit the upper opacity clamp', () => {
-  const svg = beeswarm(pointsFor(301), series, 1060, options);
+test(`${MIN_STRIP_COUNT} points switch to the strip and hit the upper opacity clamp`, () => {
+  const svg = beeswarm(pointsFor(MIN_STRIP_COUNT), series, 1060, options);
   expect(svg.classList.contains('swarm-strip')).toBe(true);
   expect(Number(svg.style.getPropertyValue('--swarm-fill-opacity'))).toBe(0.6);
 });
