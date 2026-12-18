@@ -26,7 +26,7 @@ fn only_the_wrap_space_reaches_past_the_justified_margin() {
     assert!((end.x + end.advance - 46.0).abs() < 0.01);
     let space = &runs[3].glyphs[0];
     assert_eq!(runs[3].text, " ");
-    assert_eq!((space.x, space.advance), (46.0, 0.001));
+    assert_eq!((space.x, space.advance), (46.0, 0.003));
     assert_eq!(runs.iter().filter(|r| r.glyphs[0].x >= space.x).count(), 1);
 }
 

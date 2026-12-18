@@ -496,7 +496,7 @@ fn justified_wrap_space_is_written_at_the_margin_without_marks() {
     assert_eq!((space.text.as_str(), space.origin.x), (" ", 34.5));
     let glyph = &space.glyphs[0];
     assert!(glyph.advance > 0.0);
-    assert_eq!(glyph.advance, 0.00075);
+    assert_eq!(glyph.advance, 0.00225);
     for op in &page.ops {
         if let Op::FillPath { path, .. } | Op::StrokePath { path, .. } = op {
             assert!(matches!(&path.0[..], [MoveTo(a), LineTo(b), ..] if b.x - a.x > 0.01));

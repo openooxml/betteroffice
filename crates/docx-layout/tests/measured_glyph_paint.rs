@@ -606,13 +606,36 @@ fn echo_keeps_the_full_unstretched_width_of_a_justified_wrap() {
     let space = runs[3];
     assert_eq!(space.text, " ");
     assert_eq!(space.glyphs[0].x, FRAG_X + 36.0);
-    assert_eq!(space.glyphs[0].advance, 0.001);
+    assert_eq!(space.glyphs[0].advance, 0.003);
     assert!(space.glyphs[0].x + space.glyphs[0].advance > right_edge(&runs[..3]));
     assert!(space.word_spacing.is_none());
     let measured = built.measure["lines"][0]["width"].as_f64().unwrap();
     for run in &runs[..4] {
         let stretch = run.echo.as_ref().unwrap().stretch.unwrap();
         assert!((stretch - measured).abs() < 0.001);
+    }
+}
+
+#[test]
+fn clicks_past_a_fractional_line_edge_land_after_the_wrap_space() {
+    let fixture = fixture(LATIN);
+    let width = 601.7333;
+    for alignment in ["right", "justify"] {
+        let attrs = json!({ "alignment": alignment, "indent": { "firstLine": width - 32.0 } });
+        for letter in ['n', 'e', 'o', 'a', 'd'] {
+            for twips in [0, 1] {
+                let mut run = text_run(&format!("a {letter} WW"), 1);
+                run["fontSize"] = json!(11.0);
+                run["letterSpacing"] = json!(f64::from(twips) / 15.0);
+                let mut built = build(&fixture, json!([run]), attrs.clone(), width);
+                built.input["layout"]["pages"][0]["fragments"][0]["width"] = json!(width);
+                let list = painted(&fixture, &built);
+                let space = &glyph_runs(&list)[3].glyphs[0];
+                assert_eq!(space.x, 697.733);
+                let hit = hit_test(&list, 0, FRAG_X + width + 20.0, space.y);
+                assert_eq!(hit, Some(5), "{alignment} {letter} {twips}");
+            }
+        }
     }
 }
 
@@ -680,7 +703,7 @@ fn wrapped_ligatures_keep_the_space_selectable_without_painting_its_marks() {
             assert!((glyph.advance - advance).abs() < 0.002);
         } else {
             assert!((edge - FRAG_X - 36.0).abs() < 0.002);
-            assert_eq!(glyph.advance, 0.001);
+            assert_eq!(glyph.advance, 0.003);
             assert_eq!(glyph.x, FRAG_X + 36.0);
         }
         assert!(glyph.x + glyph.advance > edge, "{alignment}");

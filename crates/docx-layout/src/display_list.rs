@@ -8240,7 +8240,8 @@ fn decode_inline_shape(value: &Value) -> Option<ShapeBlockIn> {
     Some(shape)
 }
 
-const MIN_HIT_TESTABLE_ADVANCE: f64 = 0.001;
+// Each rounded x + advance can miss by 0.001 px, so leave a third thousandth for hit testing.
+const MIN_HIT_TESTABLE_ADVANCE: f64 = 0.003;
 
 /// paint one typeset line: pen starts at the indent-derived x, runs advance by
 /// their resolved widths (tabs/images exact, text distributed over the measured
