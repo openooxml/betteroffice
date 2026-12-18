@@ -225,7 +225,7 @@ export async function onMutation(container: HTMLElement, matches: () => boolean)
       observer.disconnect();
       resolve();
     });
-    observer.observe(container, { childList: true, subtree: true });
+    observer.observe(container, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] });
     restorers.push(() => observer.disconnect());
   });
 }
@@ -242,6 +242,7 @@ export async function open(options: Partial<PptxAsyncEditorProps> = {}, budget: 
   const mounted = render(ui());
   const view = { ...mounted, ...within(mounted.container) };
   const api = await opened.promise;
+  await act(async () => {});
   expect(ready).toHaveBeenCalledTimes(1);
   const canvas = view.getByTestId('pptx-slide-canvas') as HTMLCanvasElement;
   const list = decodeCommandDisplayList(client.state.frame!);
@@ -262,7 +263,7 @@ export async function open(options: Partial<PptxAsyncEditorProps> = {}, budget: 
     act(() => { fireEvent.pointerDown(canvas, point()); fireEvent.pointerUp(stage, point()); });
     await whenClient(client, () => client.state.selection?.kind === 'object' && client.state.selection.shapeId === box.shapeId);
     expect(client.state.selection).toMatchObject({ kind: 'object', shapeId: box.shapeId });
-    await onMutation(view.container, () => view.queryAllByTestId(/pptx-resize-/).length > 0);
+    await onMutation(view.container, () => view.queryByTestId('pptx-shape-selection') !== null);
     expect(view.getAllByTestId(/pptx-resize-/)).toHaveLength(8);
   };
   return { view, stage, canvas, box, point, select, list, bytes, api, ui, client, commands, recoveryUpdate };

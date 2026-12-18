@@ -265,8 +265,8 @@ for (const engine of ['IN', 'PL'] as const) describe(`plugin anchor matrix (${en
       expect(await value.api().applyEdits({ expectVersion: beforeNotes.version,
         steps: [{ op: 'setSlideNotes', target: { slideId: beforeNotes.slides[0]!.id }, text: 'Speaker notes' }] })).toMatchObject({ ok: true });
     });
-    await probe.when(c => c.geometry?.layout.version === c.snapshot.version);
     const read = await content(value);
+    await probe.when(c => c.snapshot.version === read.version && c.geometry?.layout.version === read.version);
     const story = read.stories[0]!;
     await selectText(probe, read, story);
     const geometry = probe.context().geometry!;
@@ -300,13 +300,13 @@ for (const engine of ['IN', 'PL'] as const) describe(`plugin anchor matrix (${en
     await probe.presented();
     const read = await content(value);
     const values = targets(read, story);
-    await act(async () => { await value.api().clearSelection(); });
-    await probe.selected({ kind: 'slide' });
-    const retained = [probe.context().geometry!];
     await act(async () => {
       expect(await probe.context().navigation.selectShape(story, { expectVersion: read.version })).toEqual({ ok: true });
     });
     await probe.selected({ kind: 'shape', shapeId: story.shapeId });
+    const retained = [probe.context().geometry!];
+    await act(async () => { await value.api().clearSelection(); });
+    await probe.selected({ kind: 'slide' });
     retained.push(probe.context().geometry!);
     for (const [anchor, focus] of [[1, 4], [4, 1], [2, 2]]) {
       await selectText(probe, read, story, anchor, focus);
@@ -470,7 +470,8 @@ for (const engine of ['IN', 'PL'] as const) describe(`plugin anchor matrix (${en
     expect(probe.context().snapshot.selection?.target).toMatchObject({ kind: 'text', storyId: stories[1]!.storyId });
     expect('selectCells' in probe.context().navigation).toBe(false);
     expect(Object.keys(selectionKinds).sort()).toEqual(['shape', 'slide', 'text']);
-    await parity(probe.context().geometry!, [range(read, { ...stories[0]!, storyId: 'missing-cell' }, 0, 0)], ['missing-target']);
+    const [missing] = await parity(probe.context().geometry!, [range(read, { ...stories[0]!, storyId: 'missing-cell' }, 0, 0)], ['missing-target']);
+    expect(missing).toMatchObject({ failure: { message: 'The text range does not exist.' } });
   });
 
   test('empty text box caret uses paragraph line metrics', async () => {
