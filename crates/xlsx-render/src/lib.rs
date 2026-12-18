@@ -2150,7 +2150,9 @@ impl<'a> MergeIndex<'a> {
     }
 
     fn tall_in(&self, start: u32, end: u32) -> &[(u32, u32)] {
-        let first = self.tall.partition_point(|&(_, max)| merge_probe(max) < start);
+        let first = self
+            .tall
+            .partition_point(|&(_, max)| merge_probe(max) < start);
         let past = self
             .tall
             .partition_point(|&(i, _)| self.merges[merge_probe(i) as usize].start.col <= end);
@@ -2309,7 +2311,9 @@ impl<'a> MergeIndex<'a> {
             (link.range.start.row, link.range.start.col)
         });
         let mut starts = links.chain(ghosts.iter().map(|g| (g.row, g.col)));
-        while missing > 0 && let Some(at) = starts.next() {
+        while missing > 0
+            && let Some(at) = starts.next()
+        {
             if let Ok(i) = candidates.binary_search_by_key(&at, key)
                 && !candidates[i].1
             {
@@ -3189,7 +3193,9 @@ fn emit_borders(
     if let Some(&(m, first, _)) = scrolled {
         let mut neighbor = |row, col, pick: fn(&ResolvedBorder) -> bool| {
             let at = CellRef::new(row, col);
-            let range = merges.covering_in_view(at).unwrap_or(CellRange::new(at, at));
+            let range = merges
+                .covering_in_view(at)
+                .unwrap_or(CellRange::new(at, at));
             cols.span(col, range.end.col, |c| geom.col_x(c)).is_some()
                 && rows.span(row, range.end.row, |r| geom.row_y(r)).is_some()
                 && fx.xf_at(range.start).border.as_ref().is_some_and(pick)

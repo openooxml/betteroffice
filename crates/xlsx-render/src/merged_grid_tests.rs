@@ -2206,9 +2206,10 @@ mod lookup_bounds {
             };
             MERGE_PROBES.set(0);
             let frame = frame_with_geometry(&wb, &vp, &geom);
-            let labels = frame.commands.iter().filter(|cmd| {
-                matches!(cmd, DrawCmd::Text { text, .. } if &**text == "Jump")
-            });
+            let labels = frame
+                .commands
+                .iter()
+                .filter(|cmd| matches!(cmd, DrawCmd::Text { text, .. } if &**text == "Jump"));
             assert_eq!(labels.count(), count as usize);
             assert!(MERGE_PROBES.get() <= 4 * count as usize);
         }
