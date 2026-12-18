@@ -1631,6 +1631,65 @@ fn selective_save_keeps_permission_edges_and_untouched_paragraphs() {
     }
 }
 
+#[test]
+fn selective_save_keeps_multiple_permission_ranges_and_surrounding_markup() {
+    for content in [
+        r#"<w:permStart w:id="7"/><w:permStart w:id="8"/><w:r><w:t>Beta</w:t></w:r><w:permEnd w:id="8"/><w:permEnd w:id="7"/>"#,
+        r#"<w:permStart w:id="7"/><!--<w:r>--> <w:r><w:t>Beta</w:t></w:r><?x <y>?><w:permEnd w:id="7"/>"#,
+    ] {
+        let source = package(&permission_body("", content, ""));
+        let session = open(&source);
+        let beta = key(&session, "body", "Beta");
+        session
+            .insert_text("body", &beta, 0, "New ", None, None)
+            .unwrap();
+        let saved = session.save_docx(&selective_save(&source)).unwrap();
+        assert_eq!(
+            document_xml(&saved.bytes),
+            document_xml(&source).replace(">Beta<", ">New Beta<")
+        );
+    }
+}
+
+#[test]
+fn selective_save_keeps_a_permission_range_across_two_edited_paragraphs() {
+    let source = package(&permission_body(
+        PERM_START,
+        &format!("<w:r><w:t>Beta</w:t></w:r>{PERM_END}"),
+        "",
+    ));
+    let session = open(&source);
+    let options = SessionSaveOptions {
+        source_paragraphs: Some(S13SourceParagraphs {
+            paragraphs: vec![
+                S13SourceParagraph {
+                    path: vec![0, 0],
+                    block: 0,
+                },
+                S13SourceParagraph {
+                    path: vec![0, 1],
+                    block: 1,
+                },
+            ],
+            ..select_beta(&source)
+        }),
+        ..SessionSaveOptions::default()
+    };
+    for text in ["Alpha", "Beta"] {
+        let id = key(&session, "body", text);
+        session
+            .insert_text("body", &id, 0, "New ", None, None)
+            .unwrap();
+    }
+    let saved = session.save_docx(&options).unwrap();
+    assert_eq!(
+        document_xml(&saved.bytes),
+        document_xml(&source)
+            .replace(">Alpha<", ">New Alpha<")
+            .replace(">Beta<", ">New Beta<")
+    );
+}
+
 #[derive(Debug, Default, PartialEq)]
 struct PermissionParagraph {
     text: String,
@@ -1756,6 +1815,7 @@ fn selective_save_refuses_ambiguous_permissions_without_touching_the_session() {
     let end = r#"<w:permEnd w:id="7"/>"#;
     let run = "<w:r><w:t>Beta</w:t></w:r>";
     let tail = r#"<w:r><w:t xml:space="preserve"> tail</w:t></w:r>"#;
+    let tracked = format!(r#"<w:ins w:id="11" w:author="Source">{start}{run}{end}</w:ins>"#);
     let labeled = |label: &str, value: &str| {
         format!(
             r#"<w:r><w:t xml:space="preserve">{label} </w:t></w:r>{start}<w:r><w:t>{value}</w:t></w:r>{end}"#
@@ -1777,11 +1837,8 @@ fn selective_save_refuses_ambiguous_permissions_without_touching_the_session() {
         (start, format!("{end}{run}"), ""),
         ("", format!("{run}{start}"), end),
         ("", format!("{start}{run}{end}{tail}"), ""),
-        (
-            "",
-            format!(r#"<w:ins w:id="11" w:author="Source">{start}{run}{end}</w:ins>"#),
-            "",
-        ),
+        ("", format!("{PERM_START}{tracked}{PERM_END}"), ""),
+        ("", tracked, ""),
         ("", labeled("Please note:", "ok"), ""),
         ("", labeled("Name:", "Smith"), ""),
     ] {
@@ -1798,7 +1855,7 @@ fn selective_save_refuses_ambiguous_permissions_without_touching_the_session() {
             session
                 .set_hyperlink("body", &id, 0, &id, 4, "null", None, None)
                 .unwrap();
-        } else if content.starts_with("<w:ins") {
+        } else if content.contains("<w:ins ") {
             session.accept_change(&change_range(&id, 0, 4)).unwrap();
         }
         let at = text.find(": ").map_or(1, |colon| colon + 3);
@@ -1816,7 +1873,7 @@ fn selective_save_refuses_ambiguous_permissions_without_touching_the_session() {
         }
         let xml = document_xml(&save(&session).bytes);
         assert_eq!(permission_paragraphs(&xml)[1].text, text, "{xml}");
-        for marker in [start, end, "<w:permStart/>"] {
+        for marker in [start, end, "<w:permStart/>", PERM_START, PERM_END] {
             assert_eq!(
                 xml.matches(marker).count(),
                 body.matches(marker).count(),
@@ -1829,22 +1886,29 @@ fn selective_save_refuses_ambiguous_permissions_without_touching_the_session() {
 #[test]
 fn enclosing_permissions_preserve_the_selected_save_policy_for_bookmarks() {
     let bookmarked = r#"<w:bookmarkStart w:id="9" w:name="mark"/><w:r><w:t>Beta</w:t></w:r><w:bookmarkEnd w:id="9"/>"#;
-    let selected = |content: &str| {
+    for content in [bookmarked, &format!("{PERM_START}{bookmarked}{PERM_END}")] {
         let source = package(&permission_body("", content, ""));
         let session = open(&source);
         edit_beta(&session);
-        session.save_docx(&selective_save(&source))
-    };
-    let wrapped = selected(&format!("{PERM_START}{bookmarked}{PERM_END}"));
-    match selected(bookmarked) {
-        Ok(_) => {
-            let xml = document_xml(&wrapped.unwrap().bytes);
-            for name in ["permStart", "bookmarkStart", "bookmarkEnd", "permEnd"] {
-                assert_eq!(xml.matches(&format!("<w:{name} ")).count(), 1, "{xml}");
-            }
-            assert!(xml.contains("Beta revised"));
-        }
-        Err(error) => assert_eq!(wrapped.unwrap_err().to_string(), error.to_string()),
+        assert_selective_divergence(&session, &source);
+
+        let session = open(&source);
+        let beta = key(&session, "body", "Beta");
+        session
+            .insert_text("body", &beta, 4, " revised", None, None)
+            .unwrap();
+        let result = session.save_docx(&selective_save(&source));
+        assert!(
+            matches!(
+                &result,
+                Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
+                    family: ProjectionFamily::Markers,
+                    kind,
+                    paragraph: 1,
+                })) if kind == "bookmarks"
+            ),
+            "{result:?}"
+        );
     }
 }
 
