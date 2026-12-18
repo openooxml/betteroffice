@@ -861,6 +861,44 @@ fn scrolled_merge_yields_bottom_border_to_visible_cells_below() {
 }
 
 #[test]
+fn scrolled_border_yields_to_a_hidden_neighbor_only_if_its_merge_has_a_box() {
+    let mut wb = workbook("A1:D2");
+    wb.sheets[0]
+        .merges
+        .push(CellRange::parse_a1("B3:D67").unwrap());
+    set_bordered_cell(
+        &mut wb,
+        CellRef::new(0, 0),
+        Border {
+            bottom: Some(edge(BorderStyle::Thick, "#ff0000")),
+            ..Default::default()
+        },
+    );
+    set_bordered_cell(
+        &mut wb,
+        CellRef::new(2, 1),
+        Border {
+            top: Some(edge(BorderStyle::Thin, "#000000")),
+            ..Default::default()
+        },
+    );
+    for hidden in [1, 65] {
+        for row in 2..2 + hidden {
+            wb.sheets[0].row_heights.insert(row, 0.0);
+        }
+        let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+        let vp = Viewport {
+            x: geom.col_x(1),
+            ..viewport(&geom)
+        };
+        let frame = frame_with_geometry(&wb, &vp, &geom);
+        let y = geom.row_y(2);
+        assert_eq!(colored_line_covers(&frame, 10.0, y, "#ff0000"), hidden == 65);
+        assert_eq!(colored_line_covers(&frame, 10.0, y, "#000000"), hidden == 1);
+    }
+}
+
+#[test]
 fn scrolled_merge_yields_right_border_to_visible_merge_beside_it() {
     let mut wb = workbook("A5:B20");
     wb.sheets[0]
@@ -1233,10 +1271,14 @@ fn hostile_merges_preserve_every_cell_outside_validated_scrolled_anchors() {
             expected.push(label);
         }
         expected.push(header);
-        let accepted = case == 9;
-        if accepted {
+        let accepted = case == 9 || (case == 0 && !conflicting_rows);
+        if case == 9 {
             sheet.merges[0].end.row += 1;
             expected.push(sheet.merges[0]);
+        } else if accepted {
+            expected.push(target);
+        }
+        if accepted {
             sheet.set_cell(at, xlsx_model::Cell::default());
         }
         sheet.hyperlinks = vec![
@@ -1308,21 +1350,27 @@ fn hostile_merges_preserve_every_cell_outside_validated_scrolled_anchors() {
 }
 
 #[test]
-fn overlapping_anchor_outside_the_visible_rows_keeps_main_paint() {
+fn offscreen_overlap_preserves_the_visible_merges_own_range() {
     for (first, target, row) in [("A2:C3", "B2:D10", 5), ("A1:C65", "B2:D100", 70)] {
         let mut wb = styled_merge_workbook(target, "Banner", "#123456", "#ff0000");
         let sheet = &mut wb.sheets[0];
-        sheet.merges.insert(0, CellRange::parse_a1(first).unwrap());
         sheet.hyperlinks.push(display_link("B2"));
         let geom = GridGeometry::new(sheet, &wb.styles);
         let vp = Viewport {
             y: geom.row_y(row),
             ..viewport(&geom)
         };
-        let frame = frame_with_geometry(&wb, &vp, &geom);
-        wb.sheets[0].hyperlinks.clear();
-        wb.sheets[0].set_cell(CellRef::new(1, 1), xlsx_model::Cell::default());
-        assert_eq!(frame, frame_with_geometry(&wb, &vp, &geom));
+        let expected = frame_with_geometry(&wb, &vp, &geom);
+        let banner =
+            |cmd: &&DrawCmd| matches!(cmd, DrawCmd::Text { text, .. } if &**text == "Banner");
+        assert_eq!(expected.commands.iter().filter(banner).count(), 1);
+        let range = wb.sheets[0].merges[0];
+        let link = &expected.hyperlinks[0];
+        assert_eq!((link.bottom, link.right), (range.end.row, range.end.col));
+        wb.sheets[0]
+            .merges
+            .insert(0, CellRange::parse_a1(first).unwrap());
+        assert_eq!(frame_with_geometry(&wb, &vp, &geom), expected);
     }
 }
 
@@ -1331,7 +1379,7 @@ fn conflicting_scrolled_anchors_reject_duplicates_and_visible_overlaps() {
     let at = CellRef::new(1, 1);
     let ghost = banner_ghost(at);
     for (first, last, accepted) in [
-        ("B2:D3", "B2:B10", false),
+        ("B2:D3", "B2:B10", true),
         ("B2:B10", "B2:D3", true),
         ("B2:C10", "B2:E10", false),
         ("B2:B10", "B2:B10", false),
@@ -1347,10 +1395,11 @@ fn conflicting_scrolled_anchors_reject_duplicates_and_visible_overlaps() {
                 y: geom.row_y(5),
                 ..viewport(&geom)
             };
-            let mut baseline = wb.clone();
             wb.sheets[0].merges.push(CellRange::parse_a1(last).unwrap());
-            if !accepted {
-                baseline = wb.clone();
+            let mut baseline = wb.clone();
+            if accepted {
+                baseline.sheets[0].merges.retain(|m| m.end.row >= 5);
+            } else {
                 baseline.sheets[0].hyperlinks.clear();
                 baseline.sheets[0].set_cell(at, xlsx_model::Cell::default());
             }
@@ -1374,6 +1423,44 @@ fn conflicting_scrolled_anchors_reject_duplicates_and_visible_overlaps() {
             }
         }
     }
+}
+
+#[test]
+fn inherited_style_paints_only_the_visible_range_at_a_shared_anchor() {
+    let mut wb = styled_merge_workbook("A1:B20", "Banner", "#123456", "#ff0000");
+    let sheet = &mut wb.sheets[0];
+    let at = CellRef::new(0, 0);
+    let xf = sheet.cell(at).unwrap().style.unwrap();
+    sheet.set_cell(at, xlsx_model::Cell::default());
+    sheet.col_styles.push(ColStyle {
+        first: 0,
+        last: 0,
+        xf,
+    });
+    sheet.format.hide_gridlines = true;
+    let geom = GridGeometry::new(sheet, &wb.styles);
+    let vp = Viewport {
+        y: geom.row_y(10),
+        height: geom.row_y(20) - geom.row_y(10) - 1.0,
+        ..viewport(&geom)
+    };
+    let expected = frame_with_geometry(&wb, &vp, &geom);
+    let mut fills = 0;
+    let mut edges = 0;
+    for cmd in &expected.commands {
+        match cmd {
+            DrawCmd::FillRect { color, .. } if &**color == "#123456" => fills += 1,
+            DrawCmd::Line { color, .. } if &**color == "#ff0000" => edges += 1,
+            _ => {}
+        }
+    }
+    assert_eq!((fills, edges), (1, 3));
+    wb.sheets[0]
+        .merges
+        .resize(10_001, CellRange::parse_a1("A1:A3").unwrap());
+    let repeated = frame_with_geometry(&wb, &vp, &geom);
+    assert_eq!(repeated.commands.len(), expected.commands.len());
+    assert_eq!(repeated, expected);
 }
 
 #[test]
@@ -1935,6 +2022,108 @@ fn scrolled_out_merge_anchor_paints_ghosts() {
 mod lookup_bounds {
     use super::*;
 
+    fn frame_index<'a>(
+        sheet: &'a Sheet,
+        geom: &GridGeometry,
+        rows: &AxisLayout,
+        cols: &AxisLayout,
+    ) -> MergeIndex<'a> {
+        let last = rows.tracks.last().unwrap().index;
+        let mut index = MergeIndex::new(&sheet.merges, rows.start()..=last);
+        index.index_scrolled(sheet, geom, rows, cols);
+        index
+    }
+
+    #[test]
+    fn intersects_matches_a_scan_even_for_inverted_ranges() {
+        let mut wb = workbook("A1:A2");
+        let sheet = &mut wb.sheets[0];
+        for row in (3..1000).step_by(4) {
+            sheet.row_heights.insert(row, 0.0);
+        }
+        let geom = GridGeometry::new(sheet, &wb.styles);
+        let vp = Viewport {
+            height: geom.row_y(1000),
+            ..viewport(&geom)
+        };
+        let (rows, _, _, _) = viewport_axes(sheet, &vp, &geom, false, None);
+        for i in 0u32..512 {
+            let start = (i * 73) % 1024;
+            let end = (i * 31 + 1) % 1024;
+            for end in [end, start, start.saturating_sub(1), start + 1] {
+                let scan = rows.ranges.iter().any(|r| r.start <= end && r.end > start);
+                assert_eq!(rows.intersects(start, end), scan, "{start}..={end}");
+            }
+        }
+    }
+
+    #[test]
+    fn hidden_rows_between_visible_tracks_keep_no_tall_merges() {
+        let mut wb = workbook("A4:B68");
+        let sheet = &mut wb.sheets[0];
+        for row in 3..68 {
+            sheet.row_heights.insert(row, 0.0);
+        }
+        let geom = GridGeometry::new(sheet, &wb.styles);
+        let vp = Viewport {
+            y: geom.row_y(1),
+            ..viewport(&geom)
+        };
+        let (rows, cols, _, _) = viewport_axes(sheet, &vp, &geom, false, None);
+        assert!(rows.contains(2) && rows.contains(68));
+        let index = frame_index(sheet, &geom, &rows, &cols);
+        assert!(index.tall.indices.is_empty());
+    }
+
+    #[test]
+    fn bordered_banners_do_not_probe_offscreen_tall_merges_during_paint() {
+        let mut wb = workbook("A1:Z1");
+        wb.sheets[0].merges.clear();
+        for row in 0..40 {
+            let at = CellRef::new(row, 0);
+            wb.sheets[0]
+                .merges
+                .push(CellRange::new(at, CellRef::new(row, 25)));
+            set_bordered_cell(
+                &mut wb,
+                at,
+                Border {
+                    bottom: Some(edge(BorderStyle::Thin, "#ff0000")),
+                    right: Some(edge(BorderStyle::Thin, "#ff0000")),
+                    ..Default::default()
+                },
+            );
+        }
+        let geom = GridGeometry::new(&wb.sheets[0], &wb.styles);
+        let vp = Viewport {
+            x: geom.col_x(1),
+            width: geom.col_x(27),
+            height: geom.row_y(41),
+            ..viewport(&geom)
+        };
+        let counts = |wb: &Workbook| {
+            MERGE_LOOKUPS.set(0);
+            MERGE_CONTAINS_TESTS.set(0);
+            MERGE_OVERLAP_TESTS.set(0);
+            let frame = frame_with_geometry(wb, &vp, &geom);
+            let red = |cmd: &&DrawCmd| {
+                matches!(cmd, DrawCmd::Line { color, .. } if &**color == "#ff0000")
+            };
+            assert_eq!(frame.commands.iter().filter(red).count(), 80);
+            (
+                MERGE_LOOKUPS.get(),
+                MERGE_CONTAINS_TESTS.get(),
+                MERGE_OVERLAP_TESTS.get(),
+            )
+        };
+        let baseline = counts(&wb);
+        wb.sheets[0].merges.extend((1..=10_000).map(|i| {
+            let row = i * 65;
+            CellRange::new(CellRef::new(row, 0), CellRef::new(row + 64, 25))
+        }));
+        assert_eq!(counts(&wb), baseline);
+    }
+
     #[test]
     fn offscreen_links_skip_merge_lookups() {
         let mut wb = workbook("A1:D100");
@@ -1973,10 +2162,8 @@ mod lookup_bounds {
                 ..viewport(&geom)
             };
             let (rows, cols, _, _) = viewport_axes(sheet, &vp, &geom, false, None);
-            let last = rows.tracks.last().unwrap().index;
-            let index = MergeIndex::new(&sheet.merges, rows.start()..=last);
             MERGE_LOOKUPS.set(0);
-            let anchors = index.scrolled_anchors(sheet, &geom, &rows, &cols);
+            let anchors = frame_index(sheet, &geom, &rows, &cols).scrolled;
             assert!(!anchors.is_empty());
             let probes = MERGE_LOOKUPS.get();
             assert!(probes >= anchors.len());
@@ -2001,12 +2188,10 @@ mod lookup_bounds {
             };
             let (rows, cols, _, _) = viewport_axes(sheet, &vp, &geom, false, None);
             assert_eq!(cols.tracks.len(), count as usize);
-            let last = rows.tracks.last().unwrap().index;
-            let index = MergeIndex::new(&sheet.merges, rows.start()..=last);
             MERGE_LOOKUPS.set(0);
             MERGE_CONTAINS_TESTS.set(0);
             MERGE_OVERLAP_TESTS.set(0);
-            let anchors = index.scrolled_anchors(sheet, &geom, &rows, &cols);
+            let anchors = frame_index(sheet, &geom, &rows, &cols).scrolled;
             assert_eq!(anchors.len(), cols.tracks.len());
             assert!(MERGE_LOOKUPS.get() <= 2 * anchors.len());
             assert!(MERGE_CONTAINS_TESTS.get() <= MERGE_LOOKUPS.get());
@@ -2036,10 +2221,8 @@ mod lookup_bounds {
             };
             let (rows, cols, _, _) = viewport_axes(sheet, &vp, &geom, false, None);
             assert_eq!(cols.tracks.len(), 50);
-            let last = rows.tracks.last().unwrap().index;
-            let index = MergeIndex::new(&sheet.merges, rows.start()..=last);
             MERGE_OVERLAP_TESTS.set(0);
-            let anchors = index.scrolled_anchors(sheet, &geom, &rows, &cols);
+            let anchors = frame_index(sheet, &geom, &rows, &cols).scrolled;
             assert_eq!(anchors.len(), 50);
             let per_anchor = 2 * cols.tracks.len();
             assert_eq!(MERGE_OVERLAP_TESTS.get(), anchors.len() * per_anchor);
@@ -2060,14 +2243,9 @@ mod lookup_bounds {
                 ..viewport(&geom)
             };
             let (rows, cols, _, _) = viewport_axes(sheet, &vp, &geom, false, None);
-            let last = rows.tracks.last().unwrap().index;
-            let index = MergeIndex::new(&sheet.merges, rows.start()..=last);
             MERGE_OVERLAP_TESTS.set(0);
-            assert!(
-                index
-                    .scrolled_anchors(sheet, &geom, &rows, &cols)
-                    .is_empty()
-            );
+            let index = frame_index(sheet, &geom, &rows, &cols);
+            assert!(index.scrolled.is_empty());
             assert_eq!(MERGE_OVERLAP_TESTS.get(), tests);
         }
     }
