@@ -253,14 +253,16 @@ describe('native package release wiring', () => {
   const pendingCall = 'pending ["--pending"]';
   const post = (name: string) =>
     `api --method POST -H X-GitHub-Api-Version: 2026-03-10 repos/openooxml/betteroffice/actions/workflows/publish-native.yml/dispatches -f ref=main -f inputs[binding]=${name} -f inputs[sha]=${sha} -F inputs[dry_run]=false --jq .workflow_run_id`;
-  const watchRun = (id: number) => `api repos/openooxml/betteroffice/actions/runs/${id} --jq [.status, .conclusion] | @tsv --include`;
+  const watchRun = (id: number) => `api repos/openooxml/betteroffice/actions/runs/${id} --jq [.status, .conclusion, .run_attempt] | @tsv --include`;
+  const rerun = `api --method POST repos/openooxml/betteroffice/actions/runs/${runIds[0]}/rerun-failed-jobs --silent`;
   const watchFinished = 'watch finished';
   const visibility = (id: number) => `api repos/openooxml/betteroffice/actions/runs/${id} --jq .id // empty`;
   const runCalls = (ids: number[]) => ids.flatMap((id) => [visibility(id), watchRun(id)]).sort();
 
   function dispatch({
     publish = JSON.stringify(NATIVE_FORMATS), pending = publish, pendingStatus = 0, failCheckAt = 0,
-    dispatchStatus, visibilityDelay = 0, visibilityError = 'gh: Not Found (HTTP 404)', watchCountBeforeCompletion = 0
+    dispatchStatus, visibilityDelay = 0, visibilityError = 'gh: Not Found (HTTP 404)', watchCountBeforeCompletion = 0,
+    failFirstAttempt = false
   }: {
     publish?: string;
     pending?: string;
@@ -270,6 +272,7 @@ describe('native package release wiring', () => {
     visibilityDelay?: number;
     visibilityError?: string;
     watchCountBeforeCompletion?: number;
+    failFirstAttempt?: boolean;
   } = {}) {
     const directory = mkdtempSync(join(tmpdir(), 'native-dispatch-'));
     try {
@@ -287,16 +290,22 @@ describe('native package release wiring', () => {
           `      echo "${visibilityError}" >&2; exit 1`,
           '    fi',
           '    if [ "$4" = ".id // empty" ]; then echo "$id"; exit 0; fi',
+          ...(failFirstAttempt ? [
+            `    if [ "$id" = ${runIds[0]} ]; then`,
+            `      if grep -Fqx "${rerun}" "${log}"; then printf "completed\\tsuccess\\t2\\n"; else printf "completed\\tfailure\\t1\\n"; fi`,
+            '      exit 0',
+            '    fi'
+          ] : []),
           ...(watchCountBeforeCompletion ? [
             '    attempts=0',
             `    until [ "$(grep -c " --include$" "${log}")" -eq ${watchCountBeforeCompletion} ]; do`,
             '      attempts=$((attempts + 1))',
-            '      [ "$attempts" -le 40 ] || { printf "completed\\tfailure\\n"; exit 0; }',
+            '      [ "$attempts" -le 40 ] || { printf "completed\\tfailure\\t1\\n"; exit 0; }',
             '      sleep 0.05',
             '    done',
             `    echo "${watchFinished} $id" >> "${log}"`
           ] : []),
-          '    printf "HTTP/2 200 OK\\r\\n\\r\\ncompleted\\tsuccess\\n"',
+          '    printf "HTTP/2 200 OK\\r\\n\\r\\ncompleted\\tsuccess\\t1\\n"',
           '    ;;',
           ...NATIVE_FORMATS.map((name, index) => {
             const response = index === 1 && dispatchStatus !== undefined ? `exit ${dispatchStatus}` : `echo ${runIds[index]}`;
@@ -417,7 +426,7 @@ describe('native package release wiring', () => {
       "(needs.native-build.result == 'skipped' && needs.plan.outputs.native == '[]')) }}"
     ].join(' '));
     expect(job['runs-on']).toBe('ubuntu-latest');
-    expect(job['timeout-minutes']).toBe(135);
+    expect(job['timeout-minutes']).toBe(225);
     expect(job.permissions).toEqual({ contents: 'read', actions: 'write' });
     const step = dispatchStep;
     expect(step.env.SHA).toBe('${{ github.sha }}');
@@ -428,14 +437,14 @@ describe('native package release wiring', () => {
       ...dist.jobs.bindings.strategy.matrix.platform.map((platform: any) => platform.timeout ?? 45)
     );
     expect(dist.jobs.bindings['timeout-minutes']).toBe('${{ matrix.platform.timeout || 45 }}');
-    expect(watch).toBe(125);
+    expect(watch).toBe(215);
     const smoke = Math.max(
       dist.jobs['musl-smoke']['timeout-minutes'],
       dist.jobs['windows-arm64-smoke']['timeout-minutes']
     );
     const stablePublish = Number(publish.jobs.publish['timeout-minutes'].match(/\|\| (\d+) \}\}$/)?.[1]);
     expect(stablePublish).toBe(15);
-    expect(watch).toBeGreaterThanOrEqual(build + smoke + stablePublish + 20);
+    expect(watch).toBeGreaterThanOrEqual(2 * (build + smoke) + stablePublish + 20);
     expect(job['timeout-minutes']).toBeGreaterThanOrEqual(watch + 10);
   });
 
@@ -445,6 +454,14 @@ describe('native package release wiring', () => {
     const calls = [pendingCall, ...NATIVE_FORMATS.flatMap((name) => ['check-publisher-files', post(name)])];
     expect(result.log.slice(0, calls.length)).toEqual(calls);
     expect(result.log.slice(calls.length).sort()).toEqual(runCalls(runIds));
+  });
+
+  test('retries a failed stable native publish once', () => {
+    const result = dispatch({ failFirstAttempt: true });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.log.filter((call) => call.includes('/rerun-failed-jobs'))).toEqual([rerun]);
+    expect(result.log.filter((call) => call === watchRun(runIds[0]!))).toHaveLength(2);
+    expect(result.log.some((call) => call.startsWith('run cancel '))).toBe(false);
   });
 
   test('waits for the stable native run to appear before watching it', () => {
