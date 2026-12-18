@@ -8240,6 +8240,8 @@ fn decode_inline_shape(value: &Value) -> Option<ShapeBlockIn> {
     Some(shape)
 }
 
+const MIN_HIT_TESTABLE_ADVANCE: f64 = 0.001;
+
 /// paint one typeset line: pen starts at the indent-derived x, runs advance by
 /// their resolved widths (tabs/images exact, text distributed over the measured
 /// line width), decorations ride with their run in paint order (highlight and
@@ -8813,9 +8815,8 @@ fn emit_line<'a>(
                 let paint_width = if rule.is_some() && item.fmt.hidden == Some(true) {
                     0.0
                 } else if terminal {
-                    // A click right of the line must land after the space even after rounding.
                     (band_slack.max(item.width - stretch) - align_shift)
-                        .max(0.001)
+                        .max(MIN_HIT_TESTABLE_ADVANCE)
                         .min(item.width)
                 } else if item.exact_advance {
                     item.width
