@@ -4098,6 +4098,7 @@ fn build_selective_document_xml(
 
 /// The range boundaries inside the element at `path`, counted by name and the value of `w:id`.
 fn ranges<'a>(root: &'a XmlElement, path: &[u32]) -> BTreeMap<(&'a str, Option<String>), usize> {
+    const STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
     let mut counts = BTreeMap::new();
     let mut scope = Vec::new();
     let mut pending = vec![(root, 0)];
@@ -4120,7 +4121,8 @@ fn ranges<'a>(root: &'a XmlElement, path: &[u32]) -> BTreeMap<(&'a str, Option<S
             || name.strip_suffix("RangeEnd").is_some_and(range);
         let word = |prefix: Option<&str>| {
             let key = prefix.map_or_else(|| "xmlns".to_owned(), |p| format!("xmlns:{p}"));
-            scope.iter().rev().find_map(|e| e.attribute(None, &key)) == Some(namespaces::W)
+            let bound = scope.iter().rev().find_map(|e| e.attribute(None, &key));
+            bound.is_some_and(|uri| [namespaces::W, namespaces::W14, STRICT].contains(&uri))
         };
         if boundary && word(element.namespace_prefix()) {
             let id = element.attributes.iter().find_map(|(key, value)| {
@@ -5455,21 +5457,31 @@ mod tests {
             write_docx_s13(request, &base_package(&xml))
         };
         let edited = || text_paragraph("edited", None);
+        let marked = |id: u32| {
+            let mut model = edited();
+            let content = model["content"].as_array_mut().unwrap();
+            content.insert(0, json!({ "type": "bookmarkStart", "id": id, "name": "a" }));
+            content.push(json!({ "type": "bookmarkEnd", "id": id }));
+            model
+        };
         let start = r#"<x:permStart x:id='9' x:edGrp="everyone"/>"#;
         let lost = save(&format!("{start}<w:r><w:t>old</w:t></w:r>"), edited()).unwrap_err();
         assert!(lost.to_string().contains("permStart"));
         let lost = save(r#"<w:ins><x:customXmlInsRangeStart x:id="7"/></w:ins>"#, edited()).unwrap_err();
         assert!(lost.to_string().contains("customXmlInsRangeStart"));
+        for uri in [
+            crate::xml::namespaces::W14,
+            "http://purl.oclc.org/ooxml/wordprocessingml/main",
+        ] {
+            let range = format!(r#"<y:customXmlConflictInsRangeStart xmlns:y="{uri}" w:id="8"/>"#);
+            assert!(save(&range, edited()).is_err(), "{uri}");
+        }
         let foreign = save(r#"<x:permStart xmlns:x="urn:other" x:id="9"/>"#, edited()).unwrap();
         let xml = String::from_utf8(part_map(&foreign)["word/document.xml"].clone()).unwrap();
         assert!(!xml.contains("permStart"));
-        let mut marked = edited();
-        let content = marked["content"].as_array_mut().unwrap();
-        content.insert(0, json!({ "type": "bookmarkStart", "id": 5, "name": "a" }));
-        content.push(json!({ "type": "bookmarkEnd", "id": 5 }));
         let padded = r#"<w:bookmarkStart w:id="05" w:name="a"/><w:bookmarkEnd w:id="05"/>"#;
-        assert!(save(padded, marked).is_ok());
-        assert!(save(padded, edited()).is_err());
+        assert!(save(padded, marked(5)).is_ok());
+        assert!(save(padded, marked(6)).is_err());
     }
 
     #[test]
