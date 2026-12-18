@@ -1258,60 +1258,6 @@ pub(crate) fn normalize_deletion_element(element: &XmlElement) -> XmlElement {
     }
 }
 
-#[doc(hidden)]
-pub enum PermissionEdges {
-    Absent,
-    Around { first: u32, last: u32 },
-    Ambiguous,
-}
-
-#[doc(hidden)]
-pub fn permission_edges(paragraph: &XmlElement) -> PermissionEdges {
-    fn marker(node: &XmlElement) -> bool {
-        matches!(node.local_name(), "permStart" | "permEnd")
-    }
-    fn contains_marker(node: &XmlElement) -> bool {
-        marker(node) || node.child_elements().any(contains_marker)
-    }
-
-    let mut first = None;
-    let mut last = 0;
-    let mut marked = false;
-    let mut trailing = false;
-    for (index, node) in paragraph.child_elements().enumerate() {
-        if node.child_elements().any(contains_marker) {
-            return PermissionEdges::Ambiguous;
-        }
-        if marker(node) {
-            if node.namespace_prefix() != Some("w")
-                || node
-                    .attribute(Some("w"), "id")
-                    .is_none_or(|id| id.trim().is_empty())
-                || !node.children.is_empty()
-            {
-                return PermissionEdges::Ambiguous;
-            }
-            marked = true;
-            trailing = first.is_some();
-        } else if node.matches_name("w", "pPr") {
-            if index != 0 {
-                return PermissionEdges::Ambiguous;
-            }
-        } else {
-            if trailing {
-                return PermissionEdges::Ambiguous;
-            }
-            last = index as u32;
-            first.get_or_insert(last);
-        }
-    }
-    match (marked, first) {
-        (false, _) => PermissionEdges::Absent,
-        (true, Some(first)) => PermissionEdges::Around { first, last },
-        (true, None) => PermissionEdges::Ambiguous,
-    }
-}
-
 fn range_id(element: &XmlElement) -> Option<f64> {
     element
         .attribute(Some("w"), "id")

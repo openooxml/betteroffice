@@ -20,7 +20,7 @@ use crate::image::Image;
 use crate::inline::{Hyperlink, InlineNode, Run, RunContent};
 use crate::notes::Note;
 use crate::numbering::NumberingDefinitions;
-use crate::paragraph::{Paragraph, ParagraphContent, PermissionEdges, permission_edges};
+use crate::paragraph::{Paragraph, ParagraphContent};
 use crate::paragraph_identity::parse_paragraph_id;
 use crate::paragraph_patch::{ParagraphPatchError, PatchErrorCode};
 use crate::relationships::{
@@ -4211,12 +4211,9 @@ fn build_source_patched_document_xml(
         let span = element_span(original_xml, &target.path)
             .ok_or_else(|| save_error("an addressed paragraph has no lexical span"))?;
         let serialized = serialize_paragraph(paragraph, context)?;
-        let replacement = replace_paragraph_content(
-            &original_xml[span.clone()],
-            &serialized,
-            permission_edges(element),
-        )
-        .ok_or_else(|| save_error("an addressed paragraph cannot be patched"))?;
+        let replacement =
+            replace_paragraph_content(&original_xml[span.clone()], &serialized, element)
+                .ok_or_else(|| save_error("an addressed paragraph cannot be patched"))?;
         let counts = ranges(root, &target.path);
         if !counts.is_empty() {
             required.push((&target.path, counts));
@@ -4296,32 +4293,70 @@ pub(super) fn paragraph_content(xml: &str) -> Option<(usize, usize, bool)> {
     Some((content, close, false))
 }
 
-/// `original`, a source `w:p`, with its content after the start tag and `w:pPr` replaced by that
-/// of `serialized`.
+fn permission_marker(name: &str) -> bool {
+    matches!(crate::xml::local_name(name), "permStart" | "permEnd")
+}
+
+/// First and last content elements enclosed by leading permission starts or trailing ends.
+fn permission_content_span(paragraph: &XmlElement) -> Option<(u32, u32)> {
+    let mut first = None;
+    let mut last = 0;
+    let mut marked = false;
+    let mut trailing = false;
+    let mut pending: Vec<&XmlElement> = Vec::new();
+    for (index, child) in paragraph.child_elements().enumerate() {
+        pending.extend(child.child_elements());
+        while let Some(node) = pending.pop() {
+            if permission_marker(&node.name) {
+                return None;
+            }
+            pending.extend(node.child_elements());
+        }
+        if permission_marker(&child.name) {
+            trailing = first.is_some();
+            let expected = if trailing { "w:permEnd" } else { "w:permStart" };
+            if child.name != expected
+                || child.attributes.get("w:id")?.trim().is_empty()
+                || !child.children.is_empty()
+            {
+                return None;
+            }
+            marked = true;
+        } else if child.name == "w:pPr" {
+            if index != 0 {
+                return None;
+            }
+        } else {
+            if trailing {
+                return None;
+            }
+            last = index as u32;
+            first.get_or_insert(last);
+        }
+    }
+    marked.then_some((first?, last))
+}
+
+/// Replaces paragraph content while retaining source properties and enclosing permissions.
 fn replace_paragraph_content(
     original: &str,
     serialized: &str,
-    edges: PermissionEdges,
+    paragraph: &XmlElement,
 ) -> Option<String> {
     let (kept, _, self_closing) = paragraph_content(original)?;
     let (content, end, _) = paragraph_content(serialized)?;
-    if (serialized.contains("permStart") || serialized.contains("permEnd"))
-        && crate::paragraph_identity::tags(serialized)?
-            .iter()
-            .any(|tag| matches!(tag.name.rsplit(':').next(), Some("permStart" | "permEnd")))
+    let written = &serialized[content..end];
+    if super::permissions::has_markers(original)
+        && let Some((first, last)) = permission_content_span(paragraph)
+        && (!written.contains("perm")
+            || crate::paragraph_identity::tags(written)
+                .is_some_and(|tags| tags.iter().all(|tag| !permission_marker(tag.name))))
     {
-        return None;
-    }
-    match edges {
-        PermissionEdges::Absent => {}
-        PermissionEdges::Ambiguous => return None,
-        PermissionEdges::Around { first, last } => {
-            let from = element_span(original, &[first])?.start;
-            let to = element_span(original, &[last])?.end;
-            let mut xml = original.to_owned();
-            xml.replace_range(from..to, &serialized[content..end]);
-            return Some(xml);
-        }
+        let from = element_span(original, &[first])?.start;
+        let to = element_span(original, &[last])?.end;
+        let mut xml = original.to_owned();
+        xml.replace_range(from..to, written);
+        return Some(xml);
     }
     let mut patched = String::with_capacity(original.len() + serialized.len());
     if self_closing {
@@ -4334,7 +4369,7 @@ fn replace_paragraph_content(
     } else {
         patched.push_str(&original[..kept]);
     }
-    patched.push_str(&serialized[content..end]);
+    patched.push_str(written);
     patched.push_str("</w:p>");
     Some(patched)
 }
@@ -5512,6 +5547,51 @@ mod tests {
         let padded = r#"<w:bookmarkStart w:id="05" w:name="a"/><w:bookmarkEnd w:id="05"/>"#;
         assert!(save(padded, marked(5)).is_ok());
         assert!(save(padded, marked(6)).is_err());
+    }
+
+    fn save_source_paragraph(content: &str, model: serde_json::Value) -> String {
+        let xml = format!(
+            r#"<w:document xmlns:w="{}"><w:body><w:p>{content}</w:p></w:body></w:document>"#,
+            namespaces::W
+        );
+        let request = serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": { "content": [model] },
+            "options": { "updateModifiedDate": false },
+            "selective": { "sourceParagraphs": {
+                "partSha256": format!("{:x}", Sha256::digest(xml.as_bytes())),
+                "paragraphs": [{ "path": [0, 0], "block": 0 }]
+            }}
+        }))
+        .unwrap();
+        let saved = write_docx_s13(request, &base_package(&xml)).unwrap();
+        String::from_utf8(part_map(&saved)["word/document.xml"].clone()).unwrap()
+    }
+
+    #[test]
+    fn source_paragraph_save_replaces_a_foreign_perm_start_beside_text() {
+        let xml = save_source_paragraph(
+            r#"<x:permStart xmlns:x="urn:other" w:id="7"/><w:r><w:t>old</w:t></w:r>"#,
+            text_paragraph("edited", None),
+        );
+        assert!(xml.contains("<w:t>edited</w:t>"));
+        assert!(!xml.contains("permStart"));
+    }
+
+    #[test]
+    fn source_paragraph_save_uses_permission_markers_written_by_the_model_once() {
+        let mut model = text_paragraph("edited", None);
+        let content = model["content"].as_array_mut().unwrap();
+        let start = r#"<w:permStart w:id="7" w:edGrp="everyone"/>"#;
+        let end = r#"<w:permEnd w:id="7"/>"#;
+        content.insert(0, json!({"type": "rawXml", "xml": start}));
+        content.push(json!({"type": "rawXml", "xml": end}));
+        let xml = save_source_paragraph(
+            r#"<w:permStart w:id='7'/><w:r><w:t>old</w:t></w:r><w:permEnd w:id='7'/>"#,
+            model,
+        );
+        assert!(xml.contains(&format!("{start}<w:r><w:t>edited</w:t></w:r>{end}")));
+        assert_eq!(xml.matches("<w:perm").count(), 2);
     }
 
     #[test]

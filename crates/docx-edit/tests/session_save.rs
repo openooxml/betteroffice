@@ -916,11 +916,6 @@ fn selected_save_refuses_to_drop_a_range_boundary_that_default_save_keeps() {
             "w:perm",
         ),
         (
-            format!("<w:p>{start}{beta}</w:p><w:p>{moon}{end}</w:p>"),
-            [start, end],
-            "w:permStart",
-        ),
-        (
             format!(
                 "<w:p>{beta}{}{moon}{}</w:p>",
                 comment("Start"),
@@ -1587,20 +1582,30 @@ fn selective_save_refuses_table_width_edit_before_selected_paragraph() {
     );
 }
 
+const PERM_START: &str = concat!(
+    "<w:permStart w:id='17' w:edGrp='everyone' w:ed='Ada' ",
+    "w:colFirst='1' w:colLast='2' w:displacedByCustomXml='next'></w:permStart>"
+);
+const PERM_END: &str = "<w:permEnd w:id='17' w:displacedByCustomXml='prev'/>";
+
+fn permission_body(before: &str, current: &str, after: &str) -> String {
+    format!(
+        "<w:p>{before}<w:r><w:t>Alpha</w:t></w:r></w:p><w:p>{current}</w:p><w:p><w:r><w:t>Gamma</w:t></w:r>{after}</w:p>"
+    )
+}
+
+fn enclosing_permissions(text: &str) -> [String; 3] {
+    let run = format!("<w:r><w:t>{text}</w:t></w:r>");
+    [
+        permission_body("", &format!("<w:pPr/>{PERM_START}{run}{PERM_END}"), ""),
+        permission_body("", &format!("<w:pPr/>{PERM_START}{run}"), PERM_END),
+        permission_body(PERM_START, &format!("<w:pPr/>{run}{PERM_END}"), ""),
+    ]
+}
+
 #[test]
 fn selective_save_keeps_permission_edges_and_untouched_paragraphs() {
-    let start = r#"<w:permStart w:id='17' w:edGrp='everyone'></w:permStart>"#;
-    let end = r#"<w:permEnd w:id="17"/>"#;
-    let run = "<w:r><w:t>Beta</w:t></w:r>";
-    for (before, current, after) in [
-        ("", format!("{start}{run}{end}"), ""),
-        ("", format!("{start}{run}"), end),
-        ("", format!("{run}{start}"), end),
-        (start, format!("{run}{end}"), ""),
-    ] {
-        let body = format!(
-            "<w:p>{before}<w:r><w:t>Alpha</w:t></w:r></w:p><w:p><w:pPr/>{current}</w:p><w:p><w:r><w:t>Gamma</w:t></w:r>{after}</w:p>"
-        );
+    for body in enclosing_permissions("Beta") {
         let source = package(&body);
         let session = open(&source);
         let options = selective_save(&source);
@@ -1618,20 +1623,130 @@ fn selective_save_keeps_permission_edges_and_untouched_paragraphs() {
         let saved = session.save_docx(&options).unwrap();
         let xml = document_xml(&saved.bytes);
         assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
-        assert_eq!(xml.matches(start).count(), 1);
-        assert_eq!(xml.matches(end).count(), 1);
-        assert_eq!(
-            xml.find(start) < xml.find("New "),
-            !current.ends_with(start)
-        );
-        assert!(xml.find("Beta") < xml.find(end));
-        assert_eq!(
-            xml.replace("New ", "")
-                .replace(" xml:space=\"preserve\"", ""),
-            document_xml(&source)
-        );
+        assert_eq!(xml.matches(PERM_START).count(), 1);
+        assert_eq!(xml.matches(PERM_END).count(), 1);
+        assert_eq!(xml, document_xml(&source).replace(">Beta<", ">New Beta<"));
         let reopened = open(&saved.bytes);
         assert_eq!(save(&reopened).bytes, saved.bytes);
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct PermissionParagraph {
+    text: String,
+    markers: Vec<(String, Option<String>, usize)>,
+}
+
+fn permission_paragraphs(xml: &str) -> Vec<PermissionParagraph> {
+    use docx_parse::xml::{ParseBudget, ParseLimits, XmlElement, parse_xml};
+
+    fn read(node: &XmlElement, paragraph: &mut PermissionParagraph) {
+        match node.name.as_str() {
+            "w:t" => paragraph.text.push_str(&node.text_content()),
+            "w:permStart" | "w:permEnd" => paragraph.markers.push((
+                node.name.clone(),
+                node.attributes.get("w:id").cloned(),
+                paragraph.text.chars().count(),
+            )),
+            _ => {
+                for child in node.child_elements() {
+                    read(child, paragraph);
+                }
+            }
+        }
+    }
+
+    let limits = ParseLimits::default();
+    let mut budget = ParseBudget::new(&limits);
+    let document = parse_xml(xml.as_bytes(), "word/document.xml", &mut budget).unwrap();
+    let body = document.root().unwrap().child("w", "body").unwrap();
+    body.children_named("w", "p")
+        .map(|node| {
+            let mut paragraph = PermissionParagraph::default();
+            read(node, &mut paragraph);
+            paragraph
+        })
+        .collect()
+}
+
+#[test]
+fn selective_save_matches_default_permission_offsets_and_text() {
+    enum Insertion {
+        Plain,
+        Tracked,
+        Bold,
+    }
+    use Insertion::{Bold, Plain, Tracked};
+
+    let text = "Beta moon";
+    let end = text.len() as u32;
+    for body in enclosing_permissions(text) {
+        let source = package(&body);
+        let options = selective_save(&source);
+        for (delete, at, insert, style) in [
+            (0, 0, "X", Plain),
+            (0, 2, "X", Plain),
+            (0, end, "X", Plain),
+            (1, 0, "", Plain),
+            (end, 0, "", Plain),
+            (end, 0, "New", Plain),
+            (5, end - 5, " Beta", Plain),
+            (0, 0, "X", Tracked),
+            (0, end, "X", Tracked),
+            (0, 0, "X", Bold),
+            (0, end, "X", Bold),
+        ] {
+            let session = open(&source);
+            let id = key(&session, "body", text);
+            if delete > 0 {
+                session
+                    .delete_range("body", &id, 0, &id, delete, None, None)
+                    .unwrap();
+            }
+            if !insert.is_empty() {
+                let (author, date) = match style {
+                    Tracked => suggesting(),
+                    _ => (None, None),
+                };
+                session
+                    .insert_text("body", &id, at, insert, author, date)
+                    .unwrap();
+                if matches!(style, Bold) {
+                    session
+                        .toggle_mark(
+                            "body",
+                            &id,
+                            at,
+                            &id,
+                            at + insert.len() as u32,
+                            r#"{"type":"bold"}"#,
+                            None,
+                            None,
+                        )
+                        .unwrap();
+                }
+            }
+            let selected = document_xml(&session.save_docx(&options).unwrap().bytes);
+            let default = document_xml(&save(&session).bytes);
+            let paragraphs = permission_paragraphs(&selected);
+            assert_eq!(
+                paragraphs,
+                permission_paragraphs(&default),
+                "{selected}\n{default}"
+            );
+            let mut expected = text[delete as usize..].to_owned();
+            expected.insert_str(at as usize, insert);
+            assert_eq!(paragraphs[1].text, expected);
+            for xml in [&selected, &default] {
+                assert_eq!(xml.matches(PERM_START).count(), 1);
+                assert_eq!(xml.matches(PERM_END).count(), 1);
+                match style {
+                    Tracked => assert!(xml.contains("<w:ins "), "{xml}"),
+                    Bold => assert!(xml.contains("<w:b/>"), "{xml}"),
+                    Plain => {}
+                }
+            }
+        }
     }
 }
 
@@ -1639,31 +1754,95 @@ fn selective_save_keeps_permission_edges_and_untouched_paragraphs() {
 fn selective_save_refuses_ambiguous_permissions_without_touching_the_session() {
     let start = r#"<w:permStart w:id="7"/>"#;
     let end = r#"<w:permEnd w:id="7"/>"#;
-    for content in [
-        format!("<w:r><w:t>Beta</w:t></w:r>{start}<w:r><w:t> tail</w:t></w:r>{end}"),
+    let run = "<w:r><w:t>Beta</w:t></w:r>";
+    let tail = r#"<w:r><w:t xml:space="preserve"> tail</w:t></w:r>"#;
+    let labeled = |label: &str, value: &str| {
         format!(
-            r#"<w:hyperlink w:anchor="x">{start}<w:r><w:t>Beta</w:t></w:r>{end}</w:hyperlink>"#
+            r#"<w:r><w:t xml:space="preserve">{label} </w:t></w:r>{start}<w:r><w:t>{value}</w:t></w:r>{end}"#
+        )
+    };
+    for (before, content, after) in [
+        ("", format!("{run}{start}{tail}{end}"), ""),
+        (
+            "",
+            format!(r#"<w:hyperlink w:anchor="x">{start}{run}{end}</w:hyperlink>"#),
+            "",
         ),
-        format!("<w:permStart/><w:r><w:t>Beta</w:t></w:r>{end}"),
-        format!(r#"{start}<w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>Beta</w:t></w:r>{end}"#),
+        ("", format!("<w:permStart/>{run}{end}"), ""),
+        (
+            "",
+            format!(r#"{start}<w:pPr><w:jc w:val="center"/></w:pPr>{run}{end}"#),
+            "",
+        ),
+        (start, format!("{end}{run}"), ""),
+        ("", format!("{run}{start}"), end),
+        ("", format!("{start}{run}{end}{tail}"), ""),
+        (
+            "",
+            format!(r#"<w:ins w:id="11" w:author="Source">{start}{run}{end}</w:ins>"#),
+            "",
+        ),
+        ("", labeled("Please note:", "ok"), ""),
+        ("", labeled("Name:", "Smith"), ""),
     ] {
-        let source = package(&format!("{SELECTIVE_TABLE}<w:p>{content}</w:p>"));
+        let body = permission_body(before, &content, after);
+        let source = package(&body);
         let session = open(&source);
         let options = selective_save(&source);
         assert_eq!(session.save_docx(&options).unwrap().bytes, source);
-        session
-            .insert_text("body", &key(&session, "body", "Beta"), 1, "x", None, None)
-            .unwrap();
-        for _ in 0..2 {
-            assert!(matches!(
-                session.save_docx(&options),
-                Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
-                    family: ProjectionFamily::Markers,
-                    ref kind,
-                    paragraph: 0,
-                })) if kind == "permissionRange"
-            ));
+        let mut text = permission_paragraphs(&document_xml(&source))[1].text.clone();
+        let id = key(&session, "body", &text);
+        if content.starts_with("<w:hyperlink") {
+            session
+                .set_hyperlink("body", &id, 0, &id, 4, "null", None, None)
+                .unwrap();
+        } else if content.starts_with("<w:ins") {
+            session.accept_change(&change_range(&id, 0, 4)).unwrap();
         }
+        let at = text.find(": ").map_or(1, |colon| colon + 3);
+        session
+            .insert_text("body", &id, at as u32, "x", None, None)
+            .unwrap();
+        text.insert(at, 'x');
+        for _ in 0..2 {
+            match session.save_docx(&options) {
+                Err(SessionSaveError::Write(message)) => {
+                    assert!(message.contains("w:perm"), "{content}: {message}");
+                }
+                other => panic!("expected a permission error for {content}, got {other:?}"),
+            }
+        }
+        let xml = document_xml(&save(&session).bytes);
+        assert_eq!(permission_paragraphs(&xml)[1].text, text, "{xml}");
+        for marker in [start, end, "<w:permStart/>"] {
+            assert_eq!(
+                xml.matches(marker).count(),
+                body.matches(marker).count(),
+                "{xml}"
+            );
+        }
+    }
+}
+
+#[test]
+fn enclosing_permissions_preserve_the_selected_save_policy_for_bookmarks() {
+    let bookmarked = r#"<w:bookmarkStart w:id="9" w:name="mark"/><w:r><w:t>Beta</w:t></w:r><w:bookmarkEnd w:id="9"/>"#;
+    let selected = |content: &str| {
+        let source = package(&permission_body("", content, ""));
+        let session = open(&source);
+        edit_beta(&session);
+        session.save_docx(&selective_save(&source))
+    };
+    let wrapped = selected(&format!("{PERM_START}{bookmarked}{PERM_END}"));
+    match selected(bookmarked) {
+        Ok(_) => {
+            let xml = document_xml(&wrapped.unwrap().bytes);
+            for name in ["permStart", "bookmarkStart", "bookmarkEnd", "permEnd"] {
+                assert_eq!(xml.matches(&format!("<w:{name} ")).count(), 1, "{xml}");
+            }
+            assert!(xml.contains("Beta revised"));
+        }
+        Err(error) => assert_eq!(wrapped.unwrap_err().to_string(), error.to_string()),
     }
 }
 
