@@ -9,7 +9,7 @@ import { XlsxEditor } from '../XlsxEditor';
 import type { XlsxCommandArgs, XlsxCommandId, XlsxCommandResult } from '../commands/types';
 import type { XlsxWorkerEditorApi } from './createWorkerEditorApi';
 import { editableWorkbookSessionBackend } from './useEditableSessionWorkbook';
-import { mountedElement, workerFrames } from '../__fixtures__/workerFrames';
+import { workerFrames } from '../__fixtures__/workerFrames';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -107,7 +107,7 @@ async function mount(formatCells = false, held?: Promise<void>) {
   const input = async (col: number) => (await session.call.cellInputs(0, `${String.fromCharCode(65 + col)}1`)).cells[0][0].input;
   const enter = async (value: string) => {
     fireEvent.keyDown(surface, { key: 'F2' });
-    const editor = await mountedElement(view.container, '[data-testid="xlsx-cell-editor"]', restorers) as HTMLInputElement;
+    const editor = await frames.mountedElement(view.container, '[data-testid="xlsx-cell-editor"]') as HTMLInputElement;
     expect(editor.value).not.toBe('');
     fireEvent.change(editor, { target: { value } });
     fireEvent.keyDown(editor, { key: 'Enter' });
@@ -117,7 +117,7 @@ async function mount(formatCells = false, held?: Promise<void>) {
     await act(async () => { result = await api.commands.execute(id, args); });
     return result;
   };
-  const refusal = async () => (await mountedElement(view.container, '[data-testid="xlsx-input-refusal"]', restorers)).textContent;
+  const refusal = async () => (await frames.mountedElement(view.container, '[data-testid="xlsx-input-refusal"]')).textContent;
   const saved = async () => {
     expect(await execute('save', null)).toEqual({ ok: true, status: 'executed' });
     return xlsx.openWorkbook(saves[saves.length - 1]);

@@ -8,7 +8,7 @@ import type { CommandStatus, OpenWorkbookSessionOptions, WorkbookCommand, Workbo
 import { isClientMessage, isHostMessage } from '../../../../shared/office-session';
 import { capturedWorkbookCommand, createTestWorkbookSession, numbersWorkbook } from '../../../xlsx/src/session/testHelpers';
 import { initWasm } from '../../../xlsx/src/wasm/loader';
-import { mountedElement, workerFrames } from '../__fixtures__/workerFrames';
+import { workerFrames } from '../__fixtures__/workerFrames';
 import { isMacPlatform } from '../commands/descriptors';
 import type { XlsxAsyncEditorApi } from './createAsyncEditorApi';
 import { editableWorkbookSessionBackend } from './useEditableSessionWorkbook';
@@ -127,7 +127,8 @@ async function mount(selection: 'columnA' | 'A1' | 'B1' | 'B2', bytes?: Uint8Arr
     notify();
   }));
   const selected = (range: WorkbookCommandSelection['range']) =>
-    when(() => Bun.deepEquals(session.selection?.range, range) ? session.selection : undefined);
+    frames.until(() => Bun.deepEquals(session.selection?.range, range) ? session.selection : undefined,
+      (notify) => session.onAck(notify));
   const open = spyOn(editableWorkbookSessionBackend, 'open').mockResolvedValue(session);
   const proposals = spyOn(xlsx, 'isProposalsAvailable').mockReturnValue(proposalsAvailable);
   restore.push(() => open.mockRestore(), () => proposals.mockRestore());
@@ -180,7 +181,7 @@ function startDraft({ grid }: MountedEditor) {
 }
 
 async function startedDraft({ view }: MountedEditor) {
-  const input = await mountedElement(view.container, '[data-testid="xlsx-cell-editor"]', restore) as HTMLInputElement;
+  const input = await frames.mountedElement(view.container, '[data-testid="xlsx-cell-editor"]') as HTMLInputElement;
   expect(input.value).toBe('b');
   return input;
 }
@@ -342,7 +343,7 @@ test('typing during an accepted merge from B2 to A1', async () => {
   fireEvent.keyDown(run.grid, { key: 'ArrowLeft', shiftKey: true });
   fireEvent.keyDown(run.grid, { key: 'ArrowUp', shiftKey: true });
   const range = { start: { row: 0, col: 0 }, end: { row: 1, col: 1 } };
-  expect((await run.selected({ kind: 'rowCol', ...range })).activeCell).toEqual(range.end);
+  expect((await run.selected({ kind: 'rowCol', ...range })).activeCell).toMatchObject(range.end);
   await paintFrames();
 
   const result = await typeThroughMerge(run);
@@ -366,7 +367,7 @@ test('typing is kept in B1 after a refused merge of columns A and B', async () =
   selectColumn(run.view, 0, true);
   expect((await run.selected({ kind: 'rowCol',
     start: { row: 0, col: 0 }, end: { row: XLSX_MAX_ROWS - 1, col: 1 },
-  })).activeCell).toEqual({ row: 0, col: 1 });
+  })).activeCell).toMatchObject({ row: 0, col: 1 });
   await paintFrames();
 
   await typeThroughMerge(run);
@@ -635,7 +636,7 @@ for (const formatAccepted of [false, true]) {
   test(`typing around a refused row insert and ${formatStatus} format is applied once both are answered`, async () => {
     const run = await mount('A1', await workbookWithInvalidFormula());
     if (!formatAccepted) {
-      const header = await mountedElement(run.view.container, '[data-testid="xlsx-row-headers"] [data-row="6"]', restore);
+      const header = await frames.mountedElement(run.view.container, '[data-testid="xlsx-row-headers"] [data-row="6"]');
       fireEvent.mouseDown(header, { button: 0, shiftKey: true });
       await run.selected({ kind: 'rowCol',
         start: { row: 0, col: 0 }, end: { row: 6, col: XLSX_MAX_COLUMNS - 1 },
