@@ -295,6 +295,10 @@ pub struct GridMeta {
     pub row_sizes: Vec<f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub col_sizes: Vec<f32>,
+    /// the normal font's digit in points, the unit a stored column width
+    /// counts (ecma-376 §18.3.1.13).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_digit_pt: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -483,6 +487,11 @@ pub fn scaled(dl: DisplayList, factor: f32) -> DisplayList {
                 number_format: number_format.map(|mut layout| {
                     layout.left *= factor;
                     layout.width *= factor;
+                    if let Some(fit) = &mut layout.fit {
+                        fit.digit *= factor;
+                        fit.width *= factor;
+                        fit.room *= factor;
+                    }
                     layout
                 }),
                 ghost,
@@ -555,6 +564,7 @@ pub fn scaled(dl: DisplayList, factor: f32) -> DisplayList {
                 .collect(),
             row_sizes: dl.grid.row_sizes.into_iter().map(|v| v * factor).collect(),
             col_sizes: dl.grid.col_sizes.into_iter().map(|v| v * factor).collect(),
+            column_digit_pt: dl.grid.column_digit_pt,
         },
         hyperlinks: dl.hyperlinks,
         charts: dl
@@ -751,6 +761,7 @@ mod tests {
                 col_offsets: vec![0.0, 64.0],
                 row_sizes: vec![20.0],
                 col_sizes: vec![64.0],
+                column_digit_pt: Some(6.0),
             },
             hyperlinks: Vec::new(),
             charts: vec![ChartRegion {

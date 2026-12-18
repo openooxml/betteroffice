@@ -1664,6 +1664,7 @@ mod tests {
                 parts: Vec::new(),
                 general: None,
                 overflow: true,
+                fit: None,
             });
         }
         let (min_x, min_y, max_x, max_y) = ink_bounds(&dl);

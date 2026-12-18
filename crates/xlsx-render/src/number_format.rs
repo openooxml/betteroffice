@@ -12,6 +12,44 @@ pub struct NumberFormatLayout {
     pub general: Option<f64>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub overflow: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<NumberFit>,
+}
+
+/// Excel's fit test on screen, for a regular cell in the normal font: the text fits in
+/// `width` px when a General value's characters, each `digit` px, or another
+/// format's ASCII digits at `digit` px and its other characters as measured,
+/// take at most that, and the drawn text takes at most `room`, the cell less its
+/// indents, where it is then laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct NumberFit {
+    pub digit: f32,
+    pub width: f32,
+    pub room: f32,
+}
+
+impl NumberFit {
+    fn width_of(self, text: &str, general: bool, measure: &mut impl FnMut(&str) -> f32) -> f32 {
+        if general {
+            return text.chars().count() as f32 * self.digit;
+        }
+        let rest: String = text.chars().filter(|c| !c.is_ascii_digit()).collect();
+        (text.len() - rest.len()) as f32 * self.digit + measure(&rest)
+    }
+}
+
+/// Slack for float sums of digits that fill a fit's width exactly.
+const FIT_SLACK_PX: f32 = 0.01;
+
+/// where text `width` px wide is laid out: across the cell's room when a fit
+/// approved it wider than the padded width, else in the padded width.
+fn laid_out(layout: &NumberFormatLayout, width: f32) -> (f32, f32) {
+    match layout.fit {
+        Some(fit) if width > layout.width => {
+            (layout.left - (fit.room - layout.width) / 2.0, fit.room)
+        }
+        _ => (layout.left, layout.width),
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -25,24 +63,47 @@ pub fn paint_number_format(
     mut measure: impl FnMut(&str) -> f32,
     mut paint: impl FnMut(&str, f32),
 ) {
+    let budget = layout
+        .fit
+        .map_or(layout.width, |fit| fit.width + FIT_SLACK_PX);
+    let general = layout.general.is_some();
     let mut cursor = 0;
     let mut fixed = 0.0;
+    let mut counted = 0.0;
     let mut has_fill = false;
+    let mut add = |segment: &str| {
+        let width = measure(segment);
+        fixed += width;
+        counted += layout
+            .fit
+            .map_or(width, |fit| fit.width_of(segment, general, &mut measure));
+    };
     for part in &layout.parts {
-        fixed += measure(&text[cursor..part.offset]);
+        add(&text[cursor..part.offset]);
         if part.kind == FormatPartKind::Padding {
-            fixed += measure(part.character.encode_utf8(&mut [0; 4]));
+            add(part.character.encode_utf8(&mut [0; 4]));
             cursor = part.offset + 1;
         } else {
             has_fill = true;
             cursor = part.offset;
         }
     }
-    fixed += measure(&text[cursor..]);
-    if layout.overflow && fixed > layout.width {
-        let fitted = layout
-            .general
-            .and_then(|value| xlsx_model::numfmt::fit_general(value, layout.width, &mut measure));
+    add(&text[cursor..]);
+    let room = layout
+        .fit
+        .map_or(f32::INFINITY, |fit| fit.room + FIT_SLACK_PX);
+    if layout.overflow && (counted > budget || fixed > room) {
+        let fitted = layout.general.and_then(|value| match layout.fit {
+            Some(fit) => xlsx_model::numfmt::fit_general(value, budget, |candidate| {
+                if measure(candidate) > room {
+                    f32::INFINITY
+                } else {
+                    fit.width_of(candidate, true, &mut measure)
+                }
+            }),
+            None => xlsx_model::numfmt::fit_general(value, budget, &mut measure),
+        });
+        let candidate = fitted.is_some();
         let fitted = fitted.unwrap_or_else(|| {
             let advance = measure("#");
             let count = if advance > 0.0 && layout.width > 0.0 {
@@ -53,11 +114,16 @@ pub fn paint_number_format(
             "#".repeat(count)
         });
         let width = measure(&fitted);
-        let x = layout.left
+        let (left, span) = if candidate {
+            laid_out(layout, width)
+        } else {
+            (layout.left, layout.width)
+        };
+        let x = left
             + match align {
                 Align::Left => 0.0,
-                Align::Center => (layout.width - width) / 2.0,
-                Align::Right => layout.width - width,
+                Align::Center => (span - width) / 2.0,
+                Align::Right => span - width,
             };
         paint(&fitted, x);
         return;
@@ -68,11 +134,12 @@ pub fn paint_number_format(
         0.0
     };
     let width = fixed + extra;
-    let mut x = layout.left
+    let (left, span) = laid_out(layout, fixed);
+    let mut x = left
         + match align {
             Align::Left => 0.0,
-            Align::Center => (layout.width - width) / 2.0,
-            Align::Right => layout.width - width,
+            Align::Center => (span - width) / 2.0,
+            Align::Right => span - width,
         };
     cursor = 0;
     for part in &layout.parts {
@@ -107,6 +174,35 @@ mod tests {
     use xlsx_model::{CellValue, DateSystem};
 
     #[test]
+    fn a_general_fallback_takes_only_candidates_that_stay_in_the_room() {
+        let layout = NumberFormatLayout {
+            left: 2.0,
+            width: 62.0,
+            parts: Vec::new(),
+            general: Some(12_345_678.0),
+            overflow: true,
+            fit: Some(NumberFit {
+                digit: 8.0,
+                width: 64.0,
+                room: 66.0,
+            }),
+        };
+        let mut shown = String::new();
+        paint_number_format(
+            "12345678",
+            &layout,
+            Align::Right,
+            |text| {
+                text.chars()
+                    .map(|c| if c.is_ascii_digit() { 8.48 } else { 4.0 })
+                    .sum()
+            },
+            |run, _| shown.push_str(run),
+        );
+        assert_eq!(shown, "1.23E+07");
+    }
+
+    #[test]
     fn accounting_fill_uses_measured_padding_at_two_widths() {
         let formatted = xlsx_model::numfmt::format_value(
             &CellValue::Number { value: 12.0 },
@@ -120,6 +216,7 @@ mod tests {
                 parts: formatted.layout.clone(),
                 general: None,
                 overflow: true,
+                fit: None,
             };
             let mut runs = Vec::new();
             paint_number_format(
@@ -158,6 +255,7 @@ mod tests {
                 parts: Vec::new(),
                 general,
                 overflow: true,
+                fit: None,
             };
             let mut runs = Vec::new();
             paint_number_format(

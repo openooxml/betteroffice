@@ -1097,6 +1097,7 @@ mod tests {
                     parts: Vec::new(),
                     general: None,
                     overflow,
+                    fit: None,
                 });
             }
         }
