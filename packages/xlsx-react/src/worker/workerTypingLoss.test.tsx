@@ -49,6 +49,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  frames.abort();
   try {
     await act(async () => { cleanup(); });
     await sessionToDispose?.dispose();
@@ -85,24 +86,14 @@ async function mount(selection: 'columnA' | 'A1' | 'B1' | 'B2', bytes?: Uint8Arr
   options?: OpenWorkbookSessionOptions, proposalsAvailable = false) {
   bytes ??= await numbersWorkbook(1);
   const calls = new Map<number, WorkbookCommand>();
-  const findCommand = (match: CommandMatch, seq?: number) =>
-    [...calls.values()].find((item) => (seq === undefined || item.seq === seq) && match(item));
+  const findCommand = (match: CommandMatch, seq?: number, commands = calls.values()) =>
+    [...commands].find((item) => (seq === undefined || item.seq === seq) && match(item));
   const statuses = new Map<number, CommandStatus>();
-  const waiters = new Set<() => void>();
-  const notify = () => { for (const check of waiters) check(); };
-  restore.push(() => waiters.clear());
-  function when<T>(read: () => T | undefined) {
-    return new Promise<T>((resolve) => {
-      function check() {
-        const value = read();
-        if (value === undefined) return;
-        waiters.delete(check);
-        resolve(value);
-      }
-      waiters.add(check);
-      check();
-    });
-  }
+  const { when, notify } = frames;
+  const describe = (event: string, match: CommandMatch, seq?: number) => () => {
+    const target = seq ?? findCommand(match)?.seq;
+    return target === undefined ? `a matching worker command for ${event}` : `worker ${event} for seq ${target}`;
+  };
   let held: Map<WorkbookCommand, () => void> | undefined;
   const session = await createTestWorkbookSession(bytes, (transport) => ({
     ...transport,
@@ -122,18 +113,19 @@ async function mount(selection: 'columnA' | 'A1' | 'B1' | 'B2', bytes?: Uint8Arr
     },
   }), { ...options, includeEditState: true });
   sessionToDispose = session;
+  restore.push(session.onFailure(frames.onError));
   restore.push(session.onAck((ack) => {
     for (const status of ack.statuses) statuses.set(status.seq, status);
     notify();
   }));
   const selected = (range: WorkbookCommandSelection['range']) =>
     frames.until(() => Bun.deepEquals(session.selection?.range, range) ? session.selection : undefined,
-      (notify) => session.onAck(notify));
+      `selection ${JSON.stringify(range)}`);
   const open = spyOn(editableWorkbookSessionBackend, 'open').mockResolvedValue(session);
   const proposals = spyOn(xlsx, 'isProposalsAvailable').mockReturnValue(proposalsAvailable);
   restore.push(() => open.mockRestore(), () => proposals.mockRestore());
   const view = render(<XlsxWorkerEditor backend="peerless" file={bytes} showSheetHeaders
-    onReady={frames.onReady} />);
+    onReady={frames.onReady} onError={frames.onError} />);
   const api = await frames.ready();
 
   if (selection === 'columnA') {
@@ -158,16 +150,16 @@ async function mount(selection: 'columnA' | 'A1' | 'B1' | 'B2', bytes?: Uint8Arr
       return when(() => {
         const command = findCommand(match, seq);
         return command && statuses.get(command.seq);
-      });
+      }, describe('acknowledgement', match, seq));
     },
-    async withHeldReplies<T>(work: (reply: (match: CommandMatch) => Promise<WorkbookCommand>) => Promise<T>) {
+    async withHeldReplies<T>(work: (reply: (match: CommandMatch, seq?: number) => Promise<WorkbookCommand>) => Promise<T>) {
       const replies = new Map<WorkbookCommand, () => void>();
       held = replies;
       try {
-        return await work((match) => when(() => [...replies.keys()].find(match)));
+        return await work((match, seq) => when(() => findCommand(match, seq, replies.keys()), describe('reply', match, seq)));
       } finally {
         held = undefined;
-        for (const release of replies.values()) release();
+        if (!session.failure) for (const release of replies.values()) release();
       }
     },
   };
@@ -505,7 +497,7 @@ test('a draft survives proposal refreshes after its selection is applied', async
   await refreshWhileTyping(run, dependency.seq);
   commitDraft(input);
   await expectKeptAfterSelection(run);
-}, 45_000);
+}, 20_000);
 
 test('a draft survives proposal refreshes with updates in flight', async () => {
   const run = await mount('A1', undefined, { collaborative: true, clientId: 701 }, true);
@@ -517,16 +509,19 @@ test('a draft survives proposal refreshes with updates in flight', async () => {
 
   const before = run.session.throughSeq;
   const { updates } = await run.withHeldReplies(async (reply) => {
-    const updates = Promise.all([replica.applyUpdate(update), replica.applyUpdate(update)]);
-    void updates.catch(() => {});
-    await reply((command) => command.kind === 'applyUpdate' && command.seq === before + 2);
+    const count = 64;
+    const updates = Promise.all(Array.from({ length: count }, () => replica.applyUpdate(update)));
+    void updates.catch(frames.onError);
+    for (let seq = before + 1; seq <= before + count; seq++) {
+      await reply((command) => command.kind === 'applyUpdate', seq);
+    }
     expect(run.session.throughSeq).toBe(before);
     commitDraft(input);
     return { updates };
   });
   await updates;
   await expectKeptAfterSelection(run);
-}, 45_000);
+}, 20_000);
 
 test('a draft still depends on a refused command after proposal refreshes', async () => {
   const run = await mount('A1', await workbookWithInvalidFormula(), undefined, true);
@@ -543,17 +538,14 @@ test('a draft still depends on a refused command after proposal refreshes', asyn
   });
   expect(await run.status(edit('be'))).toMatchObject({ status: 'cancelled', reason: 'dependency-refused' });
   expect(await cellInput(run.session)).toBe('0');
-}, 45_000);
+}, 20_000);
 
 test('Enter submits afterSeq while the selection reply is still held', async () => {
   const run = await mount('A1');
-  let submitted!: (command: WorkbookCommand) => void;
-  const pending = new Promise<WorkbookCommand>((resolve) => { submitted = resolve; });
   const send = run.session.submit.bind(run.session);
   const submit = spyOn(run.session, 'submit').mockImplementation((command) => {
-    const result = send(command);
-    if (edit('be')(command)) submitted(command);
-    return result;
+    frames.notify();
+    return send(command);
   });
   restore.push(() => submit.mockRestore());
   const before = run.session.throughSeq;
@@ -561,7 +553,9 @@ test('Enter submits afterSeq while the selection reply is still held', async () 
     selectColumn(run.view, 0);
     const dependency = await reply((command) => select(command) && command.seq > before);
     commitDraft(await openDraft(run));
-    expect((await pending).afterSeq).toBe(dependency.seq);
+    const submitted = await frames.when(() => submit.mock.calls.map(([command]) => command).find(edit('be')),
+      () => `editCell submission after seq ${dependency.seq}`);
+    expect(submitted.afterSeq).toBe(dependency.seq);
     expect(run.session.throughSeq).toBeLessThan(dependency.seq);
   });
   await expectKept(run);

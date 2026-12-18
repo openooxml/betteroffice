@@ -1,5 +1,5 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import * as xlsx from '@betteroffice/xlsx';
@@ -14,17 +14,18 @@ import { workerFrames } from '../__fixtures__/workerFrames';
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
 const { act, cleanup, fireEvent, render } = await import('@testing-library/react');
+await import('../LegacyXlsxEditor');
+const { xlsxDefaultFontManager } = await import('../defaultFonts');
+if (typeof FontFace !== 'undefined' && document.fonts) await xlsxDefaultFontManager.load();
+const wasmBytes = await readFile(new URL('../../../xlsx/src/wasm/generated/xlsx_wasm_bg.wasm', import.meta.url));
+const wasm = await WebAssembly.compile(new Uint8Array(wasmBytes));
+await initWasm(wasm);
+const [protectedBook, formattableBook] = await Promise.all([workbook(false), workbook(true)]);
+
 const PROTECTED = 'This cell is on a protected sheet.';
 const restorers: (() => void)[] = [];
 let frames: ReturnType<typeof workerFrames<XlsxWorkerEditorApi>>;
 let sessionToDispose: xlsx.WorkbookSession | undefined;
-let wasm: WebAssembly.Module;
-
-beforeAll(async () => {
-  const bytes = await readFile(new URL('../../../xlsx/src/wasm/generated/xlsx_wasm_bg.wasm', import.meta.url));
-  wasm = await WebAssembly.compile(new Uint8Array(bytes));
-  await initWasm(wasm);
-});
 
 beforeEach(() => {
   frames = workerFrames<XlsxWorkerEditorApi>(act, restorers);
@@ -58,11 +59,14 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  await act(async () => { cleanup(); });
-  await sessionToDispose?.dispose();
-  sessionToDispose = undefined;
-  for (const restore of restorers.reverse()) restore();
-  restorers.length = 0;
+  frames.abort();
+  try {
+    await act(async () => { cleanup(); });
+    await sessionToDispose?.dispose();
+  } finally {
+    sessionToDispose = undefined;
+    for (const restore of restorers.splice(0).reverse()) restore();
+  }
 });
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
@@ -79,26 +83,29 @@ async function workbook(formatCells: boolean) {
 
 const pump = () => frames.paint();
 
-async function mount(formatCells = false, held?: Promise<void>) {
-  const bytes = await workbook(formatCells);
+async function mount(formatCells = false, holdHydration = false) {
+  const bytes = formatCells ? formattableBook : protectedBook;
   const session = await createTestWorkbookSession(bytes, undefined, { wasm, retainPeerHydration: true });
   sessionToDispose = session;
+  restorers.push(session.onFailure(frames.onError));
   const open = spyOn(editableWorkbookSessionBackend, 'open').mockResolvedValue(session);
   restorers.push(() => open.mockRestore());
-  if (held) {
+  let released = false;
+  const { when, notify } = frames;
+  if (holdHydration) {
     const hydratePeer = editableWorkbookSessionBackend.hydrate;
     const hydrate = spyOn(editableWorkbookSessionBackend, 'hydrate').mockImplementation(async (opened) => {
-      await held;
+      await when(() => released || undefined, () => 'peer hydration release');
       return hydratePeer(opened);
     });
     restorers.push(() => hydrate.mockRestore());
   }
   const saves: Uint8Array[] = [];
   const view = render(<XlsxEditor legacySyncApi experimentalWorkerOpen file={bytes}
-    onSave={(saved) => { saves.push(saved); }} onReady={frames.onReady} />);
+    onSave={(saved) => { saves.push(saved); }} onReady={frames.onReady} onError={frames.onError} />);
   const api = await frames.ready();
-  if (!held) await act(async () => { await api.whenHydrated(); });
-  expect(api.hydrated).toBe(!held);
+  if (!holdHydration) await act(async () => { await api.whenHydrated(); });
+  expect(api.hydrated).toBe(!holdHydration);
   const surface = view.getByTestId('xlsx-scroll');
   const select = async (col: number, to = col) => {
     await act(async () => { api.selectCells(0, { anchor: { row: 0, col }, focus: { row: 0, col: to } }); });
@@ -122,7 +129,8 @@ async function mount(formatCells = false, held?: Promise<void>) {
     expect(await execute('save', null)).toEqual({ ok: true, status: 'executed' });
     return xlsx.openWorkbook(saves[saves.length - 1]);
   };
-  return { view, session, surface, api: () => api, select, input, enter, execute, refusal, saved };
+  return { view, session, surface, api: () => api, select, input, enter, execute, refusal, saved,
+    release() { released = true; notify(); } };
 }
 
 describe('legacy worker editor on a protected sheet', () => {
@@ -151,8 +159,7 @@ describe('legacy worker editor on a protected sheet', () => {
   });
 
   it('returns the engine refusal of an API batch into a locked cell sent before hydration', async () => {
-    let release!: () => void;
-    const book = await mount(false, new Promise<void>((resolve) => { release = resolve; }));
+    const book = await mount(false, true);
     const { version } = await book.session.call.cellInputs(0, 'A1');
     let applied!: Promise<unknown>;
     await act(async () => {
@@ -162,7 +169,7 @@ describe('legacy worker editor on a protected sheet', () => {
     });
     await pump();
     expect(book.api().hydrated).toBe(false);
-    release();
+    book.release();
     let result: unknown;
     await act(async () => { result = await applied; });
     expect(result).toMatchObject({ ok: false, failure: { code: 'locked-target', message: 'A1 is locked on protected sheet "Data"' } });
