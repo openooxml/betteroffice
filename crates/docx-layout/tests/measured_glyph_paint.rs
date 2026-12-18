@@ -696,6 +696,78 @@ fn final_multiple_and_condensed_spaces_stay_in_the_centered_run() {
 }
 
 #[test]
+fn excluded_wrap_spaces_count_toward_the_centered_line_width() {
+    let fixture = fixture(LATIN);
+    let mut footnote = text_run("1", 2);
+    footnote["footnoteRefId"] = json!(1);
+    let mut endnote = text_run("1", 2);
+    endnote["endnoteRefId"] = json!(1);
+    let tab = json!({ "kind": "tab", "pmStart": 2, "pmEnd": 3 });
+    let field = json!({
+        "kind": "field", "fieldType": "MERGEFIELD", "fallback": "x",
+        "fontFamily": "Face", "fontSize": 12.0, "pmStart": 2, "pmEnd": 3
+    });
+    let image = json!({
+        "kind": "image", "src": "inline.png", "width": 24.0, "height": 16.0,
+        "displayMode": "inline", "pmStart": 2, "pmEnd": 3
+    });
+    let mut floating = image.clone();
+    floating["displayMode"] = json!("float");
+    floating["position"] = json!({});
+    let cases = [
+        ("rtl", "1", text_run("2", 2), "3 "),
+        ("tab", "a", tab, "b "),
+        ("field", "a", field, "b "),
+        ("inline image", "a", image, "b "),
+        ("floating image", "a", floating, "b "),
+        ("footnote", "a", footnote, "b "),
+        ("endnote", "a", endnote, "b "),
+        ("mixed bidi", "a", text_run("שלום", 2), "b "),
+        ("no-break space", "a", text_run("b", 2), "\u{a0} "),
+    ];
+    for (name, prefix, middle, suffix) in cases {
+        let last = text_run(suffix, middle["pmEnd"].as_i64().unwrap());
+        let end = last["pmEnd"].as_i64().unwrap();
+        let mut next = text_run("שלום", end + 1);
+        next["rtl"] = json!(true);
+        let built = build(
+            &fixture,
+            json!([
+                text_run(prefix, 1), middle, last,
+                { "kind": "lineBreak", "pmStart": end }, next
+            ]),
+            json!({ "alignment": "center" }),
+            FRAG_WIDTH,
+        );
+        let lines = built.measure["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 2, "{name}");
+        let slices = lines[0]["bidiSlices"].as_array().unwrap();
+        assert_eq!(
+            slices.iter().any(|slice| slice["bidiLevel"] != 0),
+            name == "mixed bidi",
+            "{name}"
+        );
+        let width = lines[0]["width"].as_f64().unwrap();
+        let list = painted(&fixture, &built);
+        let runs = glyph_runs(&list);
+        let first = runs[0];
+        assert_eq!(first.text, prefix, "{name}");
+        let expected = FRAG_X + (FRAG_WIDTH - width) / 2.0;
+        let x = first.glyphs[0].x;
+        assert!((x - expected).abs() < 0.002, "{name}: {x} != {expected}");
+        let space = runs
+            .iter()
+            .find(|run| run.attrs.doc_start == Some(end - 1))
+            .expect(name);
+        assert_eq!(space.text, " ", "{name}");
+        let glyph = &space.glyphs[0];
+        assert!(glyph.advance > 0.0, "{name}");
+        let edge = glyph.x + glyph.advance;
+        assert!((edge - expected - width).abs() < 0.002, "{name}");
+    }
+}
+
+#[test]
 fn latin_lines_paint_as_before_and_still_echo() {
     let fixture = fixture(LATIN);
     let built = build(
