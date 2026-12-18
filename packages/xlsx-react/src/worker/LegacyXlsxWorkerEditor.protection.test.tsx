@@ -9,25 +9,25 @@ import { XlsxEditor } from '../XlsxEditor';
 import type { XlsxCommandArgs, XlsxCommandId, XlsxCommandResult } from '../commands/types';
 import type { XlsxWorkerEditorApi } from './createWorkerEditorApi';
 import { editableWorkbookSessionBackend } from './useEditableSessionWorkbook';
-import { MOUNTED } from '../__fixtures__/mounted';
+import { mountedElement, workerFrames } from '../__fixtures__/workerFrames';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
-const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
+const { act, cleanup, fireEvent, render } = await import('@testing-library/react');
 const PROTECTED = 'This cell is on a protected sheet.';
 const restorers: (() => void)[] = [];
-let frames: Map<number, FrameRequestCallback>;
-let nextFrame = 0;
+let frames: ReturnType<typeof workerFrames<XlsxWorkerEditorApi>>;
 let sessionToDispose: xlsx.WorkbookSession | undefined;
-let wasm: Uint8Array;
+let wasm: WebAssembly.Module;
 
 beforeAll(async () => {
-  wasm = new Uint8Array(await readFile(new URL('../../../xlsx/src/wasm/generated/xlsx_wasm_bg.wasm', import.meta.url)));
-  await initWasm(wasm.slice());
+  const bytes = await readFile(new URL('../../../xlsx/src/wasm/generated/xlsx_wasm_bg.wasm', import.meta.url));
+  wasm = await WebAssembly.compile(new Uint8Array(bytes));
+  await initWasm(wasm);
 });
 
 beforeEach(() => {
-  frames = new Map();
+  frames = workerFrames<XlsxWorkerEditorApi>(act, restorers);
   for (const name of ['Worker', 'OffscreenCanvas'] as const) {
     const original = Object.getOwnPropertyDescriptor(globalThis, name);
     Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: class {} });
@@ -36,15 +36,9 @@ beforeEach(() => {
       else Reflect.deleteProperty(globalThis, name);
     });
   }
-  const raf = globalThis.requestAnimationFrame;
-  const cancel = globalThis.cancelAnimationFrame;
   const resize = globalThis.ResizeObserver;
-  globalThis.requestAnimationFrame = (callback) => { const id = ++nextFrame; frames.set(id, callback); return id; };
-  globalThis.cancelAnimationFrame = (id) => { frames.delete(id); };
   globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   restorers.push(() => {
-    globalThis.requestAnimationFrame = raf;
-    globalThis.cancelAnimationFrame = cancel;
     globalThis.ResizeObserver = resize;
   });
   for (const [key, value] of [['clientWidth', 800], ['clientHeight', 600]] as const) {
@@ -83,17 +77,11 @@ async function workbook(formatCells: boolean) {
   return zip.generateAsync({ type: 'uint8array' });
 }
 
-async function pump() {
-  await act(async () => {
-    const callbacks = [...frames.values()];
-    frames.clear();
-    for (const callback of callbacks) callback(0);
-  });
-}
+const pump = () => frames.paint();
 
 async function mount(formatCells = false, held?: Promise<void>) {
   const bytes = await workbook(formatCells);
-  const session = await createTestWorkbookSession(bytes, undefined, { wasm: wasm.slice().buffer, retainPeerHydration: true });
+  const session = await createTestWorkbookSession(bytes, undefined, { wasm, retainPeerHydration: true });
   sessionToDispose = session;
   const open = spyOn(editableWorkbookSessionBackend, 'open').mockResolvedValue(session);
   restorers.push(() => open.mockRestore());
@@ -106,38 +94,35 @@ async function mount(formatCells = false, held?: Promise<void>) {
     restorers.push(() => hydrate.mockRestore());
   }
   const saves: Uint8Array[] = [];
-  let api: XlsxWorkerEditorApi | undefined;
   const view = render(<XlsxEditor legacySyncApi experimentalWorkerOpen file={bytes}
-    onSave={(saved) => { saves.push(saved); }} onReady={(ready) => { api = ready; }} />);
-  await waitFor(async () => {
-    await pump();
-    expect(api).toBeDefined();
-    expect(api!.hydrated).toBe(!held);
-  }, MOUNTED);
+    onSave={(saved) => { saves.push(saved); }} onReady={frames.onReady} />);
+  const api = await frames.ready();
+  if (!held) await act(async () => { await api.whenHydrated(); });
+  expect(api.hydrated).toBe(!held);
   const surface = view.getByTestId('xlsx-scroll');
   const select = async (col: number, to = col) => {
-    await act(async () => { api!.selectCells(0, { anchor: { row: 0, col }, focus: { row: 0, col: to } }); });
+    await act(async () => { api.selectCells(0, { anchor: { row: 0, col }, focus: { row: 0, col: to } }); });
     await pump();
   };
   const input = async (col: number) => (await session.call.cellInputs(0, `${String.fromCharCode(65 + col)}1`)).cells[0][0].input;
   const enter = async (value: string) => {
     fireEvent.keyDown(surface, { key: 'F2' });
-    const editor = await waitFor(() => view.getByTestId('xlsx-cell-editor') as HTMLInputElement);
-    await waitFor(() => expect(editor.value).not.toBe(''));
+    const editor = await mountedElement(view.container, '[data-testid="xlsx-cell-editor"]', restorers) as HTMLInputElement;
+    expect(editor.value).not.toBe('');
     fireEvent.change(editor, { target: { value } });
     fireEvent.keyDown(editor, { key: 'Enter' });
   };
   const execute = async <K extends XlsxCommandId>(id: K, args: XlsxCommandArgs[K]) => {
     let result!: XlsxCommandResult;
-    await act(async () => { result = await api!.commands.execute(id, args); });
+    await act(async () => { result = await api.commands.execute(id, args); });
     return result;
   };
-  const refusal = () => view.queryByTestId('xlsx-input-refusal')?.textContent ?? null;
+  const refusal = async () => (await mountedElement(view.container, '[data-testid="xlsx-input-refusal"]', restorers)).textContent;
   const saved = async () => {
     expect(await execute('save', null)).toEqual({ ok: true, status: 'executed' });
     return xlsx.openWorkbook(saves[saves.length - 1]);
   };
-  return { view, session, surface, api: () => api!, select, input, enter, execute, refusal, saved };
+  return { view, session, surface, api: () => api, select, input, enter, execute, refusal, saved };
 }
 
 describe('legacy worker editor on a protected sheet', () => {
@@ -145,16 +130,19 @@ describe('legacy worker editor on a protected sheet', () => {
     const book = await mount();
     await book.select(1);
     await book.enter('unlocked');
-    await waitFor(async () => expect(await book.input(1)).toBe('unlocked'));
+    expect(book.view.queryByTestId('xlsx-cell-editor')).toBeNull();
+    await act(async () => { await book.api().flush(); });
+    expect(await book.input(1)).toBe('unlocked');
     await book.select(0);
     await book.enter('changed');
-    await waitFor(() => expect(book.refusal()).toBe(PROTECTED));
+    expect(await book.refusal()).toBe(PROTECTED);
     const editor = book.view.getByTestId('xlsx-cell-editor') as HTMLInputElement;
     expect(editor.value).toBe('changed');
     expect(await book.input(0)).toBe('1');
     expect(book.api().failure).toBeNull();
     expect(book.session.failure).toBeUndefined();
     fireEvent.keyDown(editor, { key: 'Escape' });
+    expect(book.view.queryByTestId('xlsx-cell-editor')).toBeNull();
     const reopened = await book.saved();
     try {
       expect(reopened.cell(0, 0, 0).input).toBe('1');
@@ -190,7 +178,7 @@ describe('legacy worker editor on a protected sheet', () => {
     const book = await mount();
     await book.select(0, 1);
     fireEvent.keyDown(book.surface, { key: 'Delete' });
-    await waitFor(() => expect(book.refusal()).toBe(PROTECTED));
+    expect(await book.refusal()).toBe(PROTECTED);
     expect([await book.input(0), await book.input(1)]).toEqual(['1', '2']);
     expect(book.api().failure).toBeNull();
     const reopened = await book.saved();
@@ -206,7 +194,7 @@ describe('legacy worker editor on a protected sheet', () => {
       const book = await mount();
       await book.select(1);
       fireEvent.keyDown(book.surface, { key: 'v', ctrlKey: true });
-      await waitFor(() => expect(book.refusal()).toBe(PROTECTED));
+      expect(await book.refusal()).toBe(PROTECTED);
       expect([await book.input(1), await book.input(2)]).toEqual(['2', '']);
       expect(book.api().failure).toBeNull();
       const reopened = await book.saved();
@@ -221,7 +209,7 @@ describe('legacy worker editor on a protected sheet', () => {
     const book = await mount(true);
     await book.select(0, 1);
     expect(await book.execute('merge', { value: 'all' })).toMatchObject({ ok: false, failure: { code: 'sheet-protected', message: PROTECTED } });
-    await waitFor(() => expect(book.refusal()).toBe(PROTECTED));
+    expect(await book.refusal()).toBe(PROTECTED);
     expect(book.api().failure).toBeNull();
     expect(await book.execute('save', null)).toMatchObject({ ok: false });
     const reopened = await book.saved();
@@ -232,7 +220,7 @@ describe('legacy worker editor on a protected sheet', () => {
     const book = await mount();
     await book.select(1);
     expect(await book.execute('bold', null)).toMatchObject({ ok: false, failure: { code: 'sheet-protected', message: PROTECTED } });
-    await waitFor(() => expect(book.refusal()).toBe(PROTECTED));
+    expect(await book.refusal()).toBe(PROTECTED);
     expect(book.api().failure).toBeNull();
     expect(await book.execute('save', null)).toMatchObject({ ok: false });
     const reopened = await book.saved();
