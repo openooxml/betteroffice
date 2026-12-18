@@ -7980,6 +7980,7 @@ fn attach_measured_glyphs<'a>(
     line: &LineIn,
     ctx: &RenderCtx<'_>,
     texts: &RunTexts<'a>,
+    keep_wrap_space: bool,
 ) -> Vec<LinePaintItem<'a>> {
     let (Some(packed), Some(shape)) = (line.glyph_runs.as_deref(), ctx.shape) else {
         return items;
@@ -8068,7 +8069,43 @@ fn attach_measured_glyphs<'a>(
                 LinePaintItem::Text(item)
             }));
         } else {
+            let trailing_space = if keep_wrap_space
+                && !rtl
+                && items.peek().is_none()
+                && group.len() > 1
+                && !group[group.len() - 2].text.ends_with(char::is_whitespace)
+                && group.last().is_some_and(|last| {
+                    last.text == " "
+                        && last.field.is_none()
+                        && last.level == 0
+                        && last.exact_advance
+                })
+                && out.iter().all(|item| {
+                    matches!(item, LinePaintItem::Text(t) if t.level == 0 && t.field.is_none())
+                }) {
+                group
+                    .last()
+                    .and_then(|last| {
+                        measured_slice(std::slice::from_ref(last), &last.text, glyph_run)
+                    })
+                    .and_then(|measured| {
+                        let mut space = group.pop()?;
+                        space.measured = Some(measured);
+                        Some(LinePaintItem::Text(space))
+                    })
+            } else {
+                None
+            };
+            let prefix_len = out.len();
             out.extend(merge_measured_items(group, block, glyph_run, texts));
+            if let Some(mut space) = trailing_space {
+                if out.len() != prefix_len + 1
+                    && let LinePaintItem::Text(item) = &mut space
+                {
+                    item.measured = None;
+                }
+                out.push(space);
+            }
         }
     }
     out
@@ -8297,8 +8334,11 @@ fn emit_line<'a>(
         leading_inline_box,
         texts,
     );
-    let authoritative_items =
-        authoritative_items.map(|items| attach_measured_glyphs(items, block, line, ctx, texts));
+    let keep_wrap_space = !geom.is_last_line
+        && !geom.is_rtl
+        && matches!(geom.alignment, Some("justify" | "center" | "right"));
+    let authoritative_items = authoritative_items
+        .map(|items| attach_measured_glyphs(items, block, line, ctx, texts, keep_wrap_space));
     let authoritative_active = authoritative_items.is_some();
     let authoritative_width = authoritative_items
         .as_ref()
@@ -16637,6 +16677,162 @@ mod tests {
         assert_eq!(width("a", " ", 1, true), 0.0);
         assert_eq!(width("a", " ", 0, false), 0.0);
         assert_eq!(width(" ", " ", 0, true), 0.0);
+    }
+
+    #[test]
+    fn emit_line_excludes_wrapped_space_when_ligatures_merge_measured_glyphs() {
+        use super::*;
+        let mut store = ooxml_text::FontStore::new();
+        let bytes = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+        let font = store.register(bytes.to_vec()).unwrap();
+        let shape = ShapeFonts {
+            store: &store,
+            chains: HashMap::from([(
+                "calibri|0|0".to_owned(),
+                ShapeFontChain::new(vec![font], false, false),
+            )]),
+            coverage_only: false,
+            paragraph_mark: None,
+        };
+        let packed = ooxml_text::pack_glyph_runs(&[ooxml_text::MeasuredGlyphRun {
+            head: ooxml_text::GlyphRunHead {
+                run_index: 0,
+                start_char: 0,
+                end_char: 6,
+                font_id: font.to_u32(),
+                bidi_level: 0,
+                x_offset: 0.0,
+                advance: 32.0,
+            },
+            glyphs: vec![
+                ooxml_text::MeasuredGlyph {
+                    id: 1,
+                    cluster: 0,
+                    advance: 12.0,
+                    dx: 0.0,
+                    dy: 0.0,
+                },
+                ooxml_text::MeasuredGlyph {
+                    id: 2,
+                    cluster: 2,
+                    advance: 4.0,
+                    dx: 0.0,
+                    dy: 0.0,
+                },
+                ooxml_text::MeasuredGlyph {
+                    id: 1,
+                    cluster: 3,
+                    advance: 12.0,
+                    dx: 0.0,
+                    dy: 0.0,
+                },
+                ooxml_text::MeasuredGlyph {
+                    id: 2,
+                    cluster: 5,
+                    advance: 4.0,
+                    dx: 0.0,
+                    dy: 0.0,
+                },
+            ],
+        }])
+        .unwrap();
+        let block: ParagraphBlockIn = serde_json::from_value(serde_json::json!({
+            "id": 1,
+            "runs": [{
+                "kind": "text",
+                "text": "fi fi ",
+                "ligatures": "standard"
+            }]
+        }))
+        .unwrap();
+        let line: LineIn = serde_json::from_value(serde_json::json!({
+            "startRun": 0,
+            "startChar": 0,
+            "endRun": 0,
+            "endChar": 6,
+            "width": 32.0,
+            "ascent": 12.0,
+            "descent": 3.0,
+            "lineHeight": 18.0,
+            "glyphRuns": packed,
+            "clusterAdvances": [
+                {"runIndex": 0, "startChar": 0, "endChar": 2, "advance": 12.0},
+                {"runIndex": 0, "startChar": 2, "endChar": 3, "advance": 4.0},
+                {"runIndex": 0, "startChar": 3, "endChar": 5, "advance": 12.0},
+                {"runIndex": 0, "startChar": 5, "endChar": 6, "advance": 4.0}
+            ]
+        }))
+        .unwrap();
+        let ctx = RenderCtx {
+            page_number: 1,
+            page_label: None,
+            page_index: 0,
+            total_pages: 1,
+            cached_page_totals: false,
+            shape: Some(&shape),
+            field_widths: None,
+            reservations: None,
+            gridlines: None,
+            change_bar_x: None,
+            mark_styles: appearance_mark_styles(None),
+        };
+        let block_ref = BlockRef::of(&serde_json::json!(1));
+        let scripts = paragraph_scripts(&block.runs);
+        let texts = RunTexts::new(block.runs.len());
+        let run = |alignment: &'static str, is_last_line: bool| {
+            let mut prims = Vec::new();
+            let (end_x, _) = emit_line(
+                &mut prims,
+                &block,
+                &line,
+                LineGeom {
+                    frag_x: 10.0,
+                    frag_width: 100.0,
+                    line_top: 0.0,
+                    indent_left: 0.0,
+                    indent_right: 0.0,
+                    hanging: 0.0,
+                    first_line: 0.0,
+                    is_first_line: true,
+                    is_last_line,
+                    is_rtl: false,
+                    alignment: Some(alignment),
+                    frag_pm_start: None,
+                    has_list_marker: false,
+                    para_ends_with_line_break: false,
+                },
+                &block_ref,
+                &ctx,
+                &scripts,
+                &texts,
+            );
+            let glyph_runs: Vec<_> = prims
+                .into_iter()
+                .filter_map(|p| match p {
+                    Primitive::GlyphRun(g) => Some(g),
+                    _ => None,
+                })
+                .collect();
+            (end_x, glyph_runs)
+        };
+
+        let (_, centered) = run("center", false);
+        assert_eq!(centered.len(), 2);
+        assert_eq!(centered[0].glyphs[0].x, 46.0);
+
+        let (right_end, right_aligned) = run("right", false);
+        assert_eq!(right_aligned.len(), 2);
+        assert_eq!(right_aligned[0].glyphs[0].x, 82.0);
+        assert_eq!(right_end, 110.0);
+
+        let (_, justified) = run("justify", false);
+        assert_eq!(justified.len(), 2);
+        assert_eq!(justified[0].glyphs[0].x, 10.0);
+        assert_eq!(justified[0].glyphs[2].x, 98.0);
+
+        let (_, final_centered) = run("center", true);
+        assert_eq!(final_centered.len(), 1);
+        assert_eq!(final_centered[0].glyphs[0].x, 44.0);
     }
 
     #[test]
