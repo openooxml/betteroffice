@@ -2039,8 +2039,7 @@ mod lookup_bounds {
         let mut index = MergeIndex::new(&sheet.merges, rows.start()..=last);
         let styles = Stylesheet::default();
         let mut fx = FrameStyles::new(&styles, sheet, &[], SheetId(0));
-        let links = HyperlinkIndex::new(&sheet.hyperlinks);
-        index.index_scrolled(sheet, geom, rows, cols, &mut fx, &links, &[]);
+        index.index_scrolled(sheet, geom, rows, cols, &mut fx, &[]);
         index
     }
 
@@ -2062,7 +2061,7 @@ mod lookup_bounds {
             let end = (i * 31 + 1) % 1024;
             for end in [end, start, start.saturating_sub(1), start + 1] {
                 let scan = rows.ranges.iter().any(|r| r.start <= end && r.end > start);
-                assert_eq!(rows.intersects(start, end), scan, "{start}..={end}");
+                assert_eq!(rows.intersects_sorted(start, end), scan, "{start}..={end}");
             }
         }
     }
@@ -2083,7 +2082,7 @@ mod lookup_bounds {
         let (rows, cols, _, _) = viewport_axes(sheet, &vp, &geom, false, None);
         assert!(rows.contains(2) && rows.contains(68));
         let index = frame_index(sheet, &geom, &rows, &cols);
-        assert!(index.tall.indices.is_empty());
+        assert!(index.tall.is_empty());
     }
 
     #[test]
@@ -2126,6 +2125,110 @@ mod lookup_bounds {
             CellRange::new(CellRef::new(row, 0), CellRef::new(row + 64, 25))
         }));
         assert_eq!(counts(&wb), baseline);
+    }
+
+    #[test]
+    fn blank_tall_merges_check_each_offscreen_link_once() {
+        let mut wb = workbook("A1:A65");
+        let sheet = &mut wb.sheets[0];
+        sheet.merges = (0..50)
+            .map(|c| CellRange::new(CellRef::new(0, c), CellRef::new(64, c)))
+            .collect();
+        sheet.hyperlinks = (1..=10_000)
+            .map(|i| Hyperlink {
+                range: CellRange::new(CellRef::new(i * 65, 0), CellRef::new(i * 65 + 64, 0)),
+                ..display_link("A1")
+            })
+            .collect();
+        let geom = GridGeometry::new(sheet, &wb.styles);
+        let vp = Viewport {
+            y: geom.row_y(1),
+            width: geom.col_x(50) - 1.0,
+            ..viewport(&geom)
+        };
+        let (rows, cols, _, _) = viewport_axes(sheet, &vp, &geom, false, None);
+        LINK_PROBES.set(0);
+        let index = frame_index(sheet, &geom, &rows, &cols);
+        assert_eq!(index.tall.len(), 50);
+        assert!(index.scrolled.is_empty());
+        assert_eq!(LINK_PROBES.get(), 10_000);
+        for col in 0..50 {
+            store(sheet, CellRef::new(0, col));
+        }
+        LINK_PROBES.set(0);
+        assert_eq!(frame_index(sheet, &geom, &rows, &cols).scrolled.len(), 50);
+        assert_eq!(LINK_PROBES.get(), 0);
+    }
+
+    #[test]
+    fn inverted_link_still_paints_at_its_scrolled_start() {
+        let mut wb = workbook("B2:D70");
+        let sheet = &mut wb.sheets[0];
+        let mut link = display_link("B2");
+        link.range.end = CellRef::new(0, 0);
+        sheet.hyperlinks.push(link);
+        let geom = GridGeometry::new(sheet, &wb.styles);
+        let vp = Viewport {
+            y: geom.row_y(3),
+            ..viewport(&geom)
+        };
+        let frame = frame_with_geometry(&wb, &vp, &geom);
+        assert_eq!(frame.hyperlinks.len(), 1);
+        let region = &frame.hyperlinks[0];
+        assert_eq!(
+            (region.top, region.left, region.bottom, region.right),
+            (1, 1, 69, 3)
+        );
+        assert!(frame.commands.iter().any(|cmd| matches!(
+            cmd, DrawCmd::Text { text, .. } if &**text == "Jump"
+        )));
+    }
+
+    #[test]
+    fn crossing_tall_stacks_paint_with_linear_probes() {
+        for count in [32, 512] {
+            let mut wb = workbook("A1:D65");
+            let sheet = &mut wb.sheets[0];
+            sheet.format.hide_gridlines = true;
+            sheet.merges.clear();
+            for i in 0..count {
+                let at = CellRef::new(i * 65, i % 2);
+                sheet
+                    .merges
+                    .push(CellRange::new(at, CellRef::new(at.row + 64, 4)));
+                sheet.hyperlinks.push(display_link(&at.to_a1()));
+            }
+            let geom = GridGeometry::new(sheet, &wb.styles);
+            let vp = Viewport {
+                x: geom.col_x(2),
+                height: geom.row_y(count * 65) - 1.0,
+                ..viewport(&geom)
+            };
+            MERGE_PROBES.set(0);
+            let frame = frame_with_geometry(&wb, &vp, &geom);
+            let labels = frame.commands.iter().filter(|cmd| {
+                matches!(cmd, DrawCmd::Text { text, .. } if &**text == "Jump")
+            });
+            assert_eq!(labels.count(), count as usize);
+            assert!(MERGE_PROBES.get() <= 4 * count as usize);
+        }
+    }
+
+    #[test]
+    fn nonadjacent_tall_overlap_disables_the_whole_search() {
+        let mut wb = workbook("A1:A3");
+        let sheet = &mut wb.sheets[0];
+        store(sheet, CellRef::new(0, 0));
+        for range in ["B1:F65", "C70:E134", "D2:G66"] {
+            sheet.merges.push(CellRange::parse_a1(range).unwrap());
+        }
+        let geom = GridGeometry::new(sheet, &wb.styles);
+        let vp = Viewport {
+            y: geom.row_y(1),
+            height: geom.row_y(80),
+            ..viewport(&geom)
+        };
+        compare_frame(&wb, &vp, &geom);
     }
 
     #[test]
@@ -2264,7 +2367,7 @@ mod lookup_bounds {
             MERGE_PROBES.set(0);
             let index = frame_index(sheet, &geom, &rows, &cols);
             assert_eq!(index.scrolled.len(), 50);
-            assert_eq!(index.tall.indices.len(), 100);
+            assert_eq!(index.tall.len(), 100);
             assert_eq!(MERGE_PROBES.get(), 100);
         }
     }
@@ -2439,6 +2542,88 @@ mod lookup_bounds {
     }
 
     #[test]
+    fn accepted_merges_match_a_plain_scan_of_valid_sheets() {
+        let mut seed = 3371u32;
+        let mut random = |bound: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) % bound
+        };
+        for case in 0..64 {
+            let mut wb = workbook("A1:A2");
+            let mut format = wb.styles.cell_format(None);
+            format.fill = Fill::Solid(xlsx_model::Color::Rgb("#123456".into()));
+            let xf = wb.styles.intern_cell_format(&format).unwrap().unwrap();
+            let sheet = &mut wb.sheets[0];
+            sheet.merges.clear();
+            let mut ghosts = Vec::new();
+            let (fr, fc) = (random(4), random(4));
+            sheet.freeze_pane = Some(FreezePane::new(fr, fc, CellRef::new(fr, fc)));
+            for band in 0..4 {
+                for block in 0..8 {
+                    let row = band * 80 + random(5);
+                    let col = block * 5 + random(2);
+                    let at = CellRef::new(row, col);
+                    let end = CellRef::new(row + 1 + random(74), col + 1 + random(3));
+                    sheet.merges.push(CellRange::new(at, end));
+                    match random(6) {
+                        0 => store(sheet, at),
+                        1 => sheet.hyperlinks.push(display_link(&at.to_a1())),
+                        2 => ghosts.push(banner_ghost(at)),
+                        3 => {
+                            sheet.row_styles.insert(row, xf);
+                        }
+                        _ => {}
+                    }
+                    if random(12) == 0 {
+                        sheet.row_heights.insert(row, 0.0);
+                    }
+                    if random(12) == 0 {
+                        sheet.col_widths.insert(col, 0.0);
+                    }
+                }
+            }
+            let geom = GridGeometry::new(sheet, &wb.styles);
+            let vp = Viewport {
+                x: geom.col_x(fc + random(20)) - geom.col_x(fc),
+                y: geom.row_y(fr + random(150)) - geom.row_y(fr),
+                width: geom.col_x(20),
+                height: geom.row_y(130),
+            };
+            let (rows, cols, _, _) = viewport_axes(sheet, &vp, &geom, false, None);
+            let mut expected = BTreeMap::new();
+            for &m in &sheet.merges {
+                let at = m.start;
+                let row = at.row >= fr && geom.row_y(at.row) < vp.y + geom.row_y(fr);
+                let col = at.col >= fc && geom.col_x(at.col) < vp.x + geom.col_x(fc);
+                let painted = sheet.cell(at).is_some()
+                    || sheet.row_styles.contains_key(&at.row)
+                    || sheet.hyperlinks.iter().any(|link| link.range.start == at)
+                    || ghosts.iter().any(|g| (g.row, g.col) == (at.row, at.col));
+                if painted
+                    && !sheet.row_hidden(at.row)
+                    && !sheet.col_hidden(at.col)
+                    && (row || col)
+                    && (row || rows.contains(at.row))
+                    && (col || cols.contains(at.col))
+                    && rows.intersects(at.row, m.end.row)
+                    && cols.intersects(at.col, m.end.col)
+                {
+                    expected.insert((at.row, at.col), m);
+                }
+            }
+            let mut fx = FrameStyles::new(&wb.styles, sheet, &[], SheetId(0));
+            let mut index = MergeIndex::new(&sheet.merges, rows.start()..=320);
+            index.index_scrolled(sheet, &geom, &rows, &cols, &mut fx, &ghosts);
+            let actual: BTreeMap<_, _> = index
+                .scrolled
+                .into_iter()
+                .map(|(key, (m, _, _))| (key, m))
+                .collect();
+            assert_eq!(actual, expected, "case {case}");
+        }
+    }
+
+    #[test]
     fn slice_lookup_matches_source_order_on_valid_and_overlapping_sheets() {
         let mut seed = 3371u32;
         let mut random = |bound: u32| {
@@ -2475,7 +2660,18 @@ mod lookup_bounds {
             };
             let (rows, cols, _, _) = viewport_axes(sheet, &vp, &geom, false, None);
             let mut index = MergeIndex::new(&sheet.merges, 0..=150);
-            index.tall = index.visible_tall(&rows, &cols).unwrap();
+            if case % 2 == 0 {
+                index.tall = index.visible_tall(&rows, &cols).unwrap();
+            } else {
+                assert!(index.visible_tall(&rows, &cols).is_none());
+                let mut indices = index.scanned.clone();
+                indices.sort_unstable_by_key(|&i| sheet.merges[i as usize].start.col);
+                let mut right = 0;
+                for i in indices {
+                    right = right.max(sheet.merges[i as usize].end.col);
+                    index.tall.push((i, right));
+                }
+            }
             for row in &rows.tracks {
                 for col in &cols.tracks {
                     let at = CellRef::new(row.index, col.index);
