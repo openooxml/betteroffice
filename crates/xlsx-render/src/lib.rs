@@ -147,7 +147,6 @@ struct AxisTrack {
 
 struct AxisLayout {
     tracks: Vec<AxisTrack>,
-    pinned_count: usize,
     ranges: Vec<Range<u32>>,
     divider: Option<f32>,
     frozen: u32,
@@ -203,7 +202,6 @@ impl AxisLayout {
             }
         }
 
-        let pinned_count = tracks.len();
         let sheet_extent = edge(limit);
         if let Some(last_sized) = last_sized
             && frozen < limit
@@ -248,7 +246,6 @@ impl AxisLayout {
         }
         Self {
             tracks,
-            pinned_count,
             ranges,
             divider: (frozen > 0 && frozen_extent < extent).then_some(frozen_extent),
             frozen,
@@ -293,25 +290,13 @@ impl AxisLayout {
     }
 
     fn intersects(&self, start: u32, end: u32) -> bool {
-        self.ranges
-            .iter()
-            .any(|range| range.start <= end && range.end > start)
-    }
-
-    fn bands(&self) -> [&[AxisTrack]; 2] {
-        let (pinned, body) = self.tracks.split_at(self.pinned_count);
-        [pinned, body]
-    }
-
-    fn reaches(&self, start: u32, end: u32) -> bool {
-        self.bands().into_iter().any(|band| {
-            band.first().is_some_and(|first| first.index <= end)
-                && band.last().is_some_and(|last| last.index >= start)
-        })
+        let i = self.ranges.partition_point(|range| range.end <= start);
+        self.ranges.get(i).is_some_and(|range| range.start <= end)
     }
 
     fn first_body(&self) -> Option<u32> {
-        self.tracks.get(self.pinned_count).map(|track| track.index)
+        let i = self.tracks.partition_point(|track| track.pinned);
+        self.tracks.get(i).map(|track| track.index)
     }
 
     fn scrolled_line(&self, edge: impl Fn(u32) -> f32) -> Option<u32> {
@@ -412,7 +397,8 @@ fn merge_grid_intervals(
     end: u32,
     edge: impl Fn(u32) -> f32,
 ) -> Vec<(f32, f32)> {
-    axis.bands()
+    let split = axis.tracks.partition_point(|track| track.pinned);
+    [&axis.tracks[..split], &axis.tracks[split..]]
         .into_iter()
         .filter_map(|tracks| {
             let first = tracks.first()?;
@@ -1081,7 +1067,7 @@ where
     };
     let mut merge_index = MergeIndex::new(&sheet_ref.merges, row_hint);
     if print.is_none() && !sheet_ref.merges.is_empty() {
-        merge_index.scrolled = merge_index.scrolled_anchors(sheet_ref, geom, &rows, &cols);
+        merge_index.index_scrolled(sheet_ref, geom, &rows, &cols);
     }
     let scrolled_anchors = &merge_index.scrolled;
     let mut hyperlinks = Vec::new();
@@ -1113,16 +1099,11 @@ where
     let link_index = HyperlinkIndex::new(&sheet_ref.hyperlinks);
     let mut anchors = visible_anchors(sheet_ref, &rows, &cols, &merge_index);
     for merge in &sheet_ref.merges {
-        if !rows.reaches(merge.start.row, merge.end.row)
-            || !cols.reaches(merge.start.col, merge.end.col)
-        {
-            continue;
-        }
-        if (print.is_some()
-            || sheet_ref.row_hidden(merge.start.row)
-            || sheet_ref.col_hidden(merge.start.col))
-            && rows.intersects(merge.start.row, merge.end.row)
+        if rows.intersects(merge.start.row, merge.end.row)
             && cols.intersects(merge.start.col, merge.end.col)
+            && (print.is_some()
+                || sheet_ref.row_hidden(merge.start.row)
+                || sheet_ref.col_hidden(merge.start.col))
             && let Some(cell) = sheet_ref.cell(merge.start)
         {
             anchors.push((merge.start, cell));
@@ -1944,6 +1925,7 @@ fn emit_inherited_fills(
         let at = merge.start;
         if sheet.cell(at).is_none()
             && (!rows.contains(at.row) || !cols.contains(at.col))
+            && merges.paints_range(merge)
             && let Some(bx) = cell_box(geom, rows, cols, merges, at)
             && let Some(fill) = &fx.xf_at(at).fill
         {
@@ -2051,7 +2033,10 @@ fn emit_inherited_borders(
     }
     for merge in &sheet.merges {
         let at = merge.start;
-        if sheet.cell(at).is_none() && (!rows.contains(at.row) || !cols.contains(at.col)) {
+        if sheet.cell(at).is_none()
+            && (!rows.contains(at.row) || !cols.contains(at.col))
+            && merges.paints_range(merge)
+        {
             let xf = fx.xf_at(at).clone();
             if let Some(border) = &xf.border {
                 emit_borders(commands, geom, rows, cols, merges, fx, at, border);
@@ -2105,6 +2090,7 @@ thread_local! {
 struct MergeIndex<'a> {
     merges: &'a [CellRange],
     scrolled: ScrolledAnchors,
+    tall: TallMerges,
     rows: BTreeMap<u32, MergeRow>,
     entries: Vec<(u32, u32, u32, u32)>,
     scanned: Vec<u32>,
@@ -2119,6 +2105,7 @@ struct MergeRow {
     by_col: bool,
 }
 
+#[derive(Default)]
 struct TallMerges {
     indices: Vec<u32>,
     by_col: bool,
@@ -2193,10 +2180,17 @@ impl<'a> MergeIndex<'a> {
         Self {
             merges,
             scrolled: ScrolledAnchors::new(),
+            tall: TallMerges::default(),
             rows,
             entries,
             scanned,
         }
+    }
+
+    fn paints_range(&self, merge: &CellRange) -> bool {
+        self.scrolled
+            .get(&(merge.start.row, merge.start.col))
+            .is_none_or(|(accepted, _)| accepted == merge)
     }
 
     fn visible_tall(&self, rows: &AxisLayout, cols: &AxisLayout) -> TallMerges {
@@ -2208,8 +2202,8 @@ impl<'a> MergeIndex<'a> {
                 let m = self.merges[i as usize];
                 m.start.row <= m.end.row
                     && m.start.col <= m.end.col
-                    && rows.reaches(m.start.row, m.end.row)
-                    && cols.reaches(m.start.col, m.end.col)
+                    && rows.intersects(m.start.row, m.end.row)
+                    && cols.intersects(m.start.col, m.end.col)
             })
             .collect();
         indices.sort_unstable_by_key(|&i| self.merges[i as usize].start.col);
@@ -2224,23 +2218,20 @@ impl<'a> MergeIndex<'a> {
         TallMerges { indices, by_col }
     }
 
-    fn scrolled_anchors(
-        &self,
+    fn index_scrolled(
+        &mut self,
         sheet: &Sheet,
         geom: &GridGeometry,
         rows: &AxisLayout,
         cols: &AxisLayout,
-    ) -> ScrolledAnchors {
-        let mut anchors = ScrolledAnchors::new();
+    ) {
         let row = rows.scrolled_line(|r| geom.row_y(r));
         let col = cols.scrolled_line(|c| geom.col_x(c));
-        if row.is_none() && col.is_none() {
-            return anchors;
+        if (row.is_none() && col.is_none()) || rows.tracks.is_empty() || cols.tracks.is_empty() {
+            return;
         }
-        if rows.tracks.is_empty() || cols.tracks.is_empty() {
-            return anchors;
-        }
-        let tall = self.visible_tall(rows, cols);
+        self.tall = self.visible_tall(rows, cols);
+        let mut anchors = ScrolledAnchors::new();
         for (line, across, horizontal) in [(row, cols, true), (col, rows, false)] {
             let Some(line) = line else { continue };
             let mut tracks = across.tracks.as_slice();
@@ -2250,8 +2241,7 @@ impl<'a> MergeIndex<'a> {
                 } else {
                     CellRef::new(track.index, line)
                 };
-                let scanned = tall.in_columns(self.merges, at.col, at.col);
-                let Some(merge) = self.covering_among(at, scanned) else {
+                let Some(merge) = self.covering_in_view(at) else {
                     tracks = &tracks[1..];
                     continue;
                 };
@@ -2263,13 +2253,13 @@ impl<'a> MergeIndex<'a> {
                 tracks = &tracks[tracks.partition_point(|t| t.index <= end)..];
                 let key = (merge.start.row, merge.start.col);
                 if let std::collections::btree_map::Entry::Vacant(slot) = anchors.entry(key)
-                    && let Some(bx) = self.scrolled_box(sheet, geom, rows, cols, merge, &tall)
+                    && let Some(bx) = self.scrolled_box(sheet, geom, rows, cols, merge)
                 {
                     slot.insert((merge, bx));
                 }
             }
         }
-        anchors
+        self.scrolled = anchors;
     }
 
     fn scrolled_box(
@@ -2279,17 +2269,12 @@ impl<'a> MergeIndex<'a> {
         rows: &AxisLayout,
         cols: &AxisLayout,
         merge: CellRange,
-        tall: &TallMerges,
     ) -> Option<CellBox> {
         let at = merge.start;
         let row = rows.scrolled_past(at.row, |r| geom.row_y(r));
         let col = cols.scrolled_past(at.col, |c| geom.col_x(c));
-        let candidate = match (row, col) {
-            (true, true) => true,
-            (true, false) => cols.contains(at.col),
-            (false, true) => rows.contains(at.row),
-            (false, false) => false,
-        };
+        let candidate =
+            (row || col) && (row || rows.contains(at.row)) && (col || cols.contains(at.col));
         if !candidate
             || merge.end.row >= MAX_ROWS
             || merge.end.col >= MAX_COLS
@@ -2297,29 +2282,27 @@ impl<'a> MergeIndex<'a> {
             || sheet.col_hidden(at.col)
             || geom.row_y(at.row + 1) <= geom.row_y(at.row)
             || geom.col_x(at.col + 1) <= geom.col_x(at.col)
-            || self.overlaps_in_view(merge, rows, tall)
+            || self.overlaps_in_view(merge, rows, cols)
         {
-            return None;
-        }
-        let scanned = if tall.indices.len() == self.scanned.len() {
-            tall.in_columns(self.merges, at.col, at.col)
-        } else {
-            &self.scanned
-        };
-        if self.covering_among(at, scanned) != Some(merge) {
             return None;
         }
         let bx = range_box(geom, rows, cols, at, merge.end, true)?;
         (bx.clip.w > 0.0 && bx.clip.h > 0.0).then_some(bx)
     }
 
-    fn overlaps_in_view(&self, merge: CellRange, rows: &AxisLayout, tall: &TallMerges) -> bool {
+    fn overlaps_in_view(&self, merge: CellRange, rows: &AxisLayout, cols: &AxisLayout) -> bool {
+        let tall = &self.tall;
         let overlaps = |other: CellRange| {
             #[cfg(test)]
             MERGE_OVERLAP_TESTS.set(MERGE_OVERLAP_TESTS.get() + 1);
-            other.start.row <= other.end.row
-                && other.start.col <= other.end.col
-                && merge.overlaps(&other)
+            let top = merge.start.row.max(other.start.row);
+            let bottom = merge.end.row.min(other.end.row);
+            let left = merge.start.col.max(other.start.col);
+            let right = merge.end.col.min(other.end.col);
+            top <= bottom
+                && left <= right
+                && rows.intersects(top, bottom)
+                && cols.intersects(left, right)
         };
         if !tall.by_col || merge.end.row - merge.start.row < MERGE_ROW_CAP {
             let mut seen_merge = false;
@@ -2361,6 +2344,10 @@ impl<'a> MergeIndex<'a> {
     /// the merge (if any) that covers `at`.
     fn covering(&self, at: CellRef) -> Option<CellRange> {
         self.covering_among(at, &self.scanned)
+    }
+
+    fn covering_in_view(&self, at: CellRef) -> Option<CellRange> {
+        self.covering_among(at, self.tall.in_columns(self.merges, at.col, at.col))
     }
 
     fn covering_among(&self, at: CellRef, scanned: &[u32]) -> Option<CellRange> {
@@ -3109,7 +3096,8 @@ fn emit_borders(
     let (mut x2, mut y2) = (x + bx.w, y + bx.h);
     let clip = bx.clip;
     let (clip_x2, clip_y2) = (clip.x + clip.w, clip.y + clip.h);
-    let (row, col, end) = if let Some(&(merge, _)) = merges.scrolled.get(&(at.row, at.col)) {
+    let scrolled = merges.scrolled.get(&(at.row, at.col));
+    let (row, col, end) = if let Some(&(merge, _)) = scrolled {
         if (x2 - clip_x2).abs() <= 0.5 {
             x2 = clip_x2;
         }
@@ -3125,6 +3113,27 @@ fn emit_borders(
         (at.row, at.col, merges.covering(at).map_or(at, |m| m.end))
     };
     let (end_col, end_row) = (end.col, end.row);
+    let mut neighbor_edge = |row, col, pick: fn(&ResolvedBorder) -> bool| {
+        if row >= MAX_ROWS || col >= MAX_COLS {
+            return false;
+        }
+        let at = CellRef::new(row, col);
+        let anchor = if merges.scrolled.contains_key(&(row, col)) {
+            at
+        } else {
+            let merge = if scrolled.is_some() {
+                merges.covering_in_view(at)
+            } else {
+                merges.covering(at)
+            };
+            let end = merge.map_or(at, |m| m.end);
+            if range_box(geom, rows, cols, at, end, false).is_none() {
+                return false;
+            }
+            merge.map_or(at, |m| m.start)
+        };
+        fx.xf_at(anchor).border.as_ref().is_some_and(pick)
+    };
 
     if let Some(edge) = &border.top
         && y >= clip.y
@@ -3141,41 +3150,23 @@ fn emit_borders(
     if let Some(edge) = &border.bottom
         && y2 >= clip.y
         && y2 <= clip_y2
-        && !(cell_box(geom, rows, cols, merges, CellRef::new(end_row + 1, col)).is_some()
-            && (at.row >= rows.frozen
-                || merges.scrolled.is_empty()
-                || !rows.scrolled_past(end_row + 1, |row| geom.row_y(row)))
-            && neighbor_edge(merges, fx, end_row + 1, col, |b| b.top.is_some()))
+        && !((at.row >= rows.frozen
+            || merges.scrolled.is_empty()
+            || !rows.scrolled_past(end_row + 1, |row| geom.row_y(row)))
+            && neighbor_edge(end_row + 1, col, |b| b.top.is_some()))
     {
         commands.push(border_line(clip.x, y2, clip_x2, y2, edge));
     }
     if let Some(edge) = &border.right
         && x2 >= clip.x
         && x2 <= clip_x2
-        && !(cell_box(geom, rows, cols, merges, CellRef::new(row, end_col + 1)).is_some()
-            && (at.col >= cols.frozen
-                || merges.scrolled.is_empty()
-                || !cols.scrolled_past(end_col + 1, |col| geom.col_x(col)))
-            && neighbor_edge(merges, fx, row, end_col + 1, |b| b.left.is_some()))
+        && !((at.col >= cols.frozen
+            || merges.scrolled.is_empty()
+            || !cols.scrolled_past(end_col + 1, |col| geom.col_x(col)))
+            && neighbor_edge(row, end_col + 1, |b| b.left.is_some()))
     {
         commands.push(border_line(x2, clip.y, x2, clip_y2, edge));
     }
-}
-
-/// true when the cell at `(row, col)` has a border satisfying `pick`.
-fn neighbor_edge(
-    merges: &MergeIndex,
-    fx: &mut FrameStyles,
-    row: u32,
-    col: u32,
-    pick: impl Fn(&ResolvedBorder) -> bool,
-) -> bool {
-    if row >= xlsx_model::MAX_ROWS || col >= xlsx_model::MAX_COLS {
-        return false;
-    }
-    let at = CellRef::new(row, col);
-    let at = merges.covering(at).map_or(at, |merge| merge.start);
-    fx.xf_at(at).border.as_ref().is_some_and(pick)
 }
 
 /// one border edge as a `Line`, carrying the resolved width, dash and color.
