@@ -7980,7 +7980,6 @@ fn attach_measured_glyphs<'a>(
     line: &LineIn,
     ctx: &RenderCtx<'_>,
     texts: &RunTexts<'a>,
-    keep_wrap_space: bool,
 ) -> Vec<LinePaintItem<'a>> {
     let (Some(packed), Some(shape)) = (line.glyph_runs.as_deref(), ctx.shape) else {
         return items;
@@ -8069,43 +8068,7 @@ fn attach_measured_glyphs<'a>(
                 LinePaintItem::Text(item)
             }));
         } else {
-            let trailing_space = if keep_wrap_space
-                && !rtl
-                && items.peek().is_none()
-                && group.len() > 1
-                && !group[group.len() - 2].text.ends_with(char::is_whitespace)
-                && group.last().is_some_and(|last| {
-                    last.text == " "
-                        && last.field.is_none()
-                        && last.level == 0
-                        && last.exact_advance
-                })
-                && out.iter().all(|item| {
-                    matches!(item, LinePaintItem::Text(t) if t.level == 0 && t.field.is_none())
-                }) {
-                group
-                    .last()
-                    .and_then(|last| {
-                        measured_slice(std::slice::from_ref(last), &last.text, glyph_run)
-                    })
-                    .and_then(|measured| {
-                        let mut space = group.pop()?;
-                        space.measured = Some(measured);
-                        Some(LinePaintItem::Text(space))
-                    })
-            } else {
-                None
-            };
-            let prefix_len = out.len();
             out.extend(merge_measured_items(group, block, glyph_run, texts));
-            if let Some(mut space) = trailing_space {
-                if out.len() != prefix_len + 1
-                    && let LinePaintItem::Text(item) = &mut space
-                {
-                    item.measured = None;
-                }
-                out.push(space);
-            }
         }
     }
     out
@@ -8224,28 +8187,6 @@ fn measured_slice(
         })
 }
 
-fn right_wrap_space_adjustment(visible_width: f64, usable_width: f64, space: f64) -> f64 {
-    (visible_width - usable_width).clamp(-space, 0.0)
-}
-
-fn wrapped_space_width(items: &[LinePaintItem<'_>]) -> f64 {
-    let Some((LinePaintItem::Text(last), rest)) = items.split_last() else {
-        return 0.0;
-    };
-    if last.text != " "
-        || last.field.is_some()
-        || last.level != 0
-        || !last.exact_advance
-        || !matches!(rest.last(), Some(LinePaintItem::Text(t)) if !t.text.ends_with(char::is_whitespace))
-        || rest.iter().any(
-            |item| !matches!(item, LinePaintItem::Text(t) if t.level == 0 && t.field.is_none()),
-        )
-    {
-        return 0.0;
-    }
-    last.width.max(0.0)
-}
-
 pub(crate) fn line_text_insets(
     indent_left: f64,
     hanging: f64,
@@ -8326,7 +8267,7 @@ fn emit_line<'a>(
         && attrs
             .and_then(|attrs| attrs.leading_inline_box.as_ref())
             .is_some();
-    let authoritative_items = authoritative_line_items(
+    let mut authoritative_items = authoritative_line_items(
         block,
         line,
         ctx,
@@ -8334,11 +8275,6 @@ fn emit_line<'a>(
         leading_inline_box,
         texts,
     );
-    let keep_wrap_space = !geom.is_last_line
-        && !geom.is_rtl
-        && matches!(geom.alignment, Some("justify" | "center" | "right"));
-    let authoritative_items = authoritative_items
-        .map(|items| attach_measured_glyphs(items, block, line, ctx, texts, keep_wrap_space));
     let authoritative_active = authoritative_items.is_some();
     let authoritative_width = authoritative_items
         .as_ref()
@@ -8445,17 +8381,29 @@ fn emit_line<'a>(
     let effective_line_width =
         authoritative_width.unwrap_or(pool_width + fixed_width + field_fixed);
 
+    // Keep the space in the measured width for echo, but out of alignment and glyph merging.
     let wrap_space = if !geom.is_last_line
         && !geom.is_rtl
         && matches!(geom.alignment, Some("justify" | "center" | "right"))
+        && let Some(items) = &mut authoritative_items
+        && let [.., LinePaintItem::Text(prev), LinePaintItem::Text(last)] = items.as_slice()
+        && last.text == " "
+        && last.width > 0.0
+        && !prev.text.ends_with(char::is_whitespace)
+        && items.iter().all(|item| {
+            matches!(item, LinePaintItem::Text(t) if t.level == 0 && t.field.is_none()
+                && t.fmt.footnote_ref_id.is_none() && t.fmt.endnote_ref_id.is_none())
+        })
+        && segments
+            .iter()
+            .all(|seg| matches!(seg.run, RunIn::Text(_) | RunIn::LineBreak(_)))
     {
-        authoritative_items
-            .as_deref()
-            .map_or(0.0, wrapped_space_width)
+        items.pop()
     } else {
-        0.0
+        None
     };
-    let alignment_width = (effective_line_width - wrap_space).max(0.0);
+    let alignment_width =
+        effective_line_width - wrap_space.as_ref().map_or(0.0, LinePaintItem::width);
 
     // Distribute justification slack across U+0020 clusters.
     let justified = geom.alignment == Some("justify")
@@ -8472,7 +8420,7 @@ fn emit_line<'a>(
         if slack > 0.0 {
             let mut space_count = 0usize;
             if let Some(items) = &authoritative_items {
-                space_count = items[..items.len() - usize::from(wrap_space > 0.0)]
+                space_count = items
                     .iter()
                     .map(|item| match item {
                         LinePaintItem::Text(text) => {
@@ -8700,7 +8648,15 @@ fn emit_line<'a>(
     }
     let line_levels = bidi_char_levels(&line_text, bidi_base);
     let mut level_cursor = 0usize;
-    let mut logical_items = authoritative_items.unwrap_or_default();
+    let mut logical_items = attach_measured_glyphs(
+        authoritative_items.unwrap_or_default(),
+        block,
+        line,
+        ctx,
+        texts,
+    );
+    let wrap_index = wrap_space.as_ref().map(|_| logical_items.len());
+    logical_items.extend(wrap_space);
 
     if logical_items.is_empty() {
         for seg in &segments {
@@ -8853,19 +8809,12 @@ fn emit_line<'a>(
                     }
                     emit_horizontal_rule(prims, rule, block_ref, text_x, baseline, available_width);
                 }
-                let terminal = wrap_space > 0.0 && item_idx + 1 == logical_items.len();
-                let word_space_extra = if !terminal {
-                    word_space_extra
-                } else if geom.alignment == Some("right") {
-                    right_wrap_space_adjustment(alignment_width, usable_width, wrap_space)
-                } else {
-                    0.0
-                };
+                let terminal = wrap_index == Some(item_idx);
                 let paint_width = if rule.is_some() && item.fmt.hidden == Some(true) {
                     0.0
                 } else {
                     item.width
-                        + if item.exact_advance {
+                        + if item.exact_advance && !terminal {
                             word_space_extra
                                 * item.text.chars().filter(|&ch| ch == ' ').count() as f64
                         } else {
@@ -8881,11 +8830,8 @@ fn emit_line<'a>(
                     text_x,
                     baseline,
                     paint_width,
-                    if terminal {
-                        None
-                    } else {
-                        word_space_px.clone()
-                    },
+                    !terminal,
+                    word_space_px.clone().filter(|_| !terminal),
                     item.level,
                     item.logical_order,
                     item.source_start,
@@ -9186,7 +9132,7 @@ fn emit_line<'a>(
     let echo_placement = match geom.alignment {
         _ if geom.is_rtl => None,
         None | Some("left") => Some((None, None)),
-        Some("justify") if justified => Some((Some(alignment_width), None)),
+        Some("justify") if justified => Some((Some(effective_line_width), None)),
         Some("justify") => Some((None, None)),
         Some("center") => Some((None, Some(usable_width))),
         _ => None,
@@ -9441,6 +9387,7 @@ fn emit_text_segment(
     x: f64,
     baseline: f64,
     width: f64,
+    decorate: bool,
     word_spacing: Option<Number>,
     bidi_level: u8,
     logical_order: Option<u64>,
@@ -9524,7 +9471,7 @@ fn emit_text_segment(
 
     // Highlight is the run font box, never the containing line band. Exact
     // slices carry their authoritative source boundaries for mirror/hit logic.
-    if let Some(hl) = &fmt.highlight {
+    if decorate && let Some(hl) = &fmt.highlight {
         let ascent = font_px * 0.8;
         let descent = font_px * 0.2;
         let mut highlight_attrs = attrs.clone();
@@ -9550,7 +9497,7 @@ fn emit_text_segment(
         }));
     }
     // Comment ranges tint behind the glyphs.
-    if comment_ids.is_some() {
+    if decorate && comment_ids.is_some() {
         prims.push(Primitive::Decoration(DecorationPrimitive {
             deco: DecoKind::CommentRange,
             x: px(x),
@@ -9573,7 +9520,8 @@ fn emit_text_segment(
         (is_insertion, insertion_style.backdrop, insertion_color),
         (is_deletion, deletion_style.backdrop, deletion_color),
     ] {
-        if active
+        if decorate
+            && active
             && let Some(backdrop) = backdrop
             && let Some(color) = backdrop.color.resolve(author_color)
         {
@@ -9686,6 +9634,9 @@ fn emit_text_segment(
         }));
     }
 
+    if !decorate {
+        return;
+    }
     let thickness = (font_px / 16.0).round().max(1.0);
     let insertion_line = insertion_style.underline;
     let deletion_line = deletion_style.strikethrough;
@@ -16637,203 +16588,6 @@ fn normalize_integral_json_numbers(value: &mut Value) {
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn right_aligned_wrapped_spaces_stop_at_the_larger_of_the_band_and_measured_line() {
-        for (visible, band, expected) in
-            [(82.0, 100.0, 0.0), (98.0, 100.0, 2.0), (102.0, 100.0, 4.0)]
-        {
-            let advance = 4.0 + super::right_wrap_space_adjustment(visible, band, 4.0);
-            assert_eq!(advance, expected);
-        }
-    }
-
-    #[test]
-    fn align_only_a_single_measured_wrap_space() {
-        use super::*;
-        let fmt = RunFormattingIn::default();
-        let item = |text: &str, level, exact_advance| {
-            LinePaintItem::Text(LineTextItem {
-                text: text.to_owned(),
-                fmt: &fmt,
-                pm_start: None,
-                pm_end: None,
-                width: 4.5,
-                level,
-                source_start: 0,
-                source_end: 1,
-                logical_order: None,
-                exact_advance,
-                field: None,
-                run_index: Some(0),
-                measured: None,
-            })
-        };
-        let width =
-            |a, b, level, exact| wrapped_space_width(&[item(a, 0, true), item(b, level, exact)]);
-        assert_eq!(width("a", " ", 0, true), 4.5);
-        assert_eq!(width("a", "b", 0, true), 0.0);
-        assert_eq!(width("a", "\u{a0}", 0, true), 0.0);
-        assert_eq!(width("a", " ", 1, true), 0.0);
-        assert_eq!(width("a", " ", 0, false), 0.0);
-        assert_eq!(width(" ", " ", 0, true), 0.0);
-    }
-
-    #[test]
-    fn emit_line_excludes_wrapped_space_when_ligatures_merge_measured_glyphs() {
-        use super::*;
-        let mut store = ooxml_text::FontStore::new();
-        let bytes = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
-        let font = store.register(bytes.to_vec()).unwrap();
-        let shape = ShapeFonts {
-            store: &store,
-            chains: HashMap::from([(
-                "calibri|0|0".to_owned(),
-                ShapeFontChain::new(vec![font], false, false),
-            )]),
-            coverage_only: false,
-            paragraph_mark: None,
-        };
-        let packed = ooxml_text::pack_glyph_runs(&[ooxml_text::MeasuredGlyphRun {
-            head: ooxml_text::GlyphRunHead {
-                run_index: 0,
-                start_char: 0,
-                end_char: 6,
-                font_id: font.to_u32(),
-                bidi_level: 0,
-                x_offset: 0.0,
-                advance: 32.0,
-            },
-            glyphs: vec![
-                ooxml_text::MeasuredGlyph {
-                    id: 1,
-                    cluster: 0,
-                    advance: 12.0,
-                    dx: 0.0,
-                    dy: 0.0,
-                },
-                ooxml_text::MeasuredGlyph {
-                    id: 2,
-                    cluster: 2,
-                    advance: 4.0,
-                    dx: 0.0,
-                    dy: 0.0,
-                },
-                ooxml_text::MeasuredGlyph {
-                    id: 1,
-                    cluster: 3,
-                    advance: 12.0,
-                    dx: 0.0,
-                    dy: 0.0,
-                },
-                ooxml_text::MeasuredGlyph {
-                    id: 2,
-                    cluster: 5,
-                    advance: 4.0,
-                    dx: 0.0,
-                    dy: 0.0,
-                },
-            ],
-        }])
-        .unwrap();
-        let block: ParagraphBlockIn = serde_json::from_value(serde_json::json!({
-            "id": 1,
-            "runs": [{
-                "kind": "text",
-                "text": "fi fi ",
-                "ligatures": "standard"
-            }]
-        }))
-        .unwrap();
-        let line: LineIn = serde_json::from_value(serde_json::json!({
-            "startRun": 0,
-            "startChar": 0,
-            "endRun": 0,
-            "endChar": 6,
-            "width": 32.0,
-            "ascent": 12.0,
-            "descent": 3.0,
-            "lineHeight": 18.0,
-            "glyphRuns": packed,
-            "clusterAdvances": [
-                {"runIndex": 0, "startChar": 0, "endChar": 2, "advance": 12.0},
-                {"runIndex": 0, "startChar": 2, "endChar": 3, "advance": 4.0},
-                {"runIndex": 0, "startChar": 3, "endChar": 5, "advance": 12.0},
-                {"runIndex": 0, "startChar": 5, "endChar": 6, "advance": 4.0}
-            ]
-        }))
-        .unwrap();
-        let ctx = RenderCtx {
-            page_number: 1,
-            page_label: None,
-            page_index: 0,
-            total_pages: 1,
-            cached_page_totals: false,
-            shape: Some(&shape),
-            field_widths: None,
-            reservations: None,
-            gridlines: None,
-            change_bar_x: None,
-            mark_styles: appearance_mark_styles(None),
-        };
-        let block_ref = BlockRef::of(&serde_json::json!(1));
-        let scripts = paragraph_scripts(&block.runs);
-        let texts = RunTexts::new(block.runs.len());
-        let run = |alignment: &'static str, is_last_line: bool| {
-            let mut prims = Vec::new();
-            let (end_x, _) = emit_line(
-                &mut prims,
-                &block,
-                &line,
-                LineGeom {
-                    frag_x: 10.0,
-                    frag_width: 100.0,
-                    line_top: 0.0,
-                    indent_left: 0.0,
-                    indent_right: 0.0,
-                    hanging: 0.0,
-                    first_line: 0.0,
-                    is_first_line: true,
-                    is_last_line,
-                    is_rtl: false,
-                    alignment: Some(alignment),
-                    frag_pm_start: None,
-                    has_list_marker: false,
-                    para_ends_with_line_break: false,
-                },
-                &block_ref,
-                &ctx,
-                &scripts,
-                &texts,
-            );
-            let glyph_runs: Vec<_> = prims
-                .into_iter()
-                .filter_map(|p| match p {
-                    Primitive::GlyphRun(g) => Some(g),
-                    _ => None,
-                })
-                .collect();
-            (end_x, glyph_runs)
-        };
-
-        let (_, centered) = run("center", false);
-        assert_eq!(centered.len(), 2);
-        assert_eq!(centered[0].glyphs[0].x, 46.0);
-
-        let (right_end, right_aligned) = run("right", false);
-        assert_eq!(right_aligned.len(), 2);
-        assert_eq!(right_aligned[0].glyphs[0].x, 82.0);
-        assert_eq!(right_end, 110.0);
-
-        let (_, justified) = run("justify", false);
-        assert_eq!(justified.len(), 2);
-        assert_eq!(justified[0].glyphs[0].x, 10.0);
-        assert_eq!(justified[0].glyphs[2].x, 98.0);
-
-        let (_, final_centered) = run("center", true);
-        assert_eq!(final_centered.len(), 1);
-        assert_eq!(final_centered[0].glyphs[0].x, 44.0);
-    }
 
     #[test]
     fn settled_cells_read_like_a_column_array_the_last_writer_fills() {

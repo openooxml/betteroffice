@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Wrapped DOCX lines now align the visible text at the margin when a space ends the line. This applies to justified, centered and right-aligned paragraphs.
+Justified, distributed, centered and right-aligned DOCX text now ignores a single trailing space when aligning left-to-right lines that wrap or end at a manual break. The space stays selectable without extending text decorations.

@@ -4,7 +4,7 @@ use betteroffice_fonts::{LastResortOffice, resolve_last_resort_face};
 use docx_layout::display_list::{
     DisplayList, GlyphRunPrimitive, Primitive, build_display_list_json_with_fonts,
 };
-use docx_layout::hit::{caret_rect, range_rects};
+use docx_layout::hit::{caret_rect, hit_test, range_rects};
 use ooxml_text::{FontId, FontStore, ShapeDirection, ShapeFeature, shape_with_direction};
 use serde_json::{Value, json};
 
@@ -586,6 +586,112 @@ fn joining_and_indic_runs_never_echo() {
             assert!(!runs.is_empty());
             assert!(runs.iter().all(|run| run.echo.is_none()), "{text}");
         }
+    }
+}
+
+fn wrapped(fixture: &Fixture, run: &Value, alignment: &str) -> Built {
+    let attrs = json!({ "alignment": alignment });
+    let mut built = build(fixture, json!([run]), attrs, 36.0);
+    built.input["layout"]["pages"][0]["fragments"][0]["width"] = json!(36.0);
+    assert_eq!(built.measure["lines"].as_array().unwrap().len(), 2);
+    built
+}
+
+#[test]
+fn echo_keeps_the_full_unstretched_width_of_a_justified_wrap() {
+    let fixture = fixture(LATIN);
+    let built = wrapped(&fixture, &text_run("a b WW", 1), "justify");
+    let list = painted(&fixture, &built);
+    let runs = glyph_runs(&list);
+    let space = runs[3];
+    assert_eq!(space.text, " ");
+    assert_eq!(space.glyphs[0].x, FRAG_X + 36.0);
+    assert!(space.word_spacing.is_none());
+    let measured = built.measure["lines"][0]["width"].as_f64().unwrap();
+    for run in &runs[..4] {
+        let stretch = run.echo.as_ref().unwrap().stretch.unwrap();
+        assert!((stretch - measured).abs() < 0.001);
+    }
+}
+
+#[test]
+fn wrapped_ligatures_keep_the_space_selectable_without_painting_its_marks() {
+    let fixture = fixture(include_bytes!(
+        "../../../packages/fonts/assets/Carlito-Regular.ttf"
+    ));
+    let mut run = text_run("fi ti WW", 1);
+    run["ligatures"] = json!("standardContextual");
+    run["commentIds"] = json!([1]);
+    run["isInsertion"] = json!(true);
+    run["highlight"] = json!("#FFFF00");
+    for alignment in ["justify", "center", "right"] {
+        let built = wrapped(&fixture, &run, alignment);
+        let list = painted(&fixture, &built);
+        let runs = glyph_runs(&list);
+        assert_eq!(runs[0].text, "fi ti");
+        assert!(runs[0].glyphs.len() < 5);
+        let space = runs[1];
+        assert_eq!(space.text, " ");
+        assert_eq!(space.attrs.doc_start, Some(6));
+        assert_eq!(space.attrs.doc_end, Some(7));
+        let glyph = &space.glyphs[0];
+        let edge = right_edge(&runs[..1]);
+        assert!((edge - glyph.x).abs() < 0.002);
+        if alignment != "center" {
+            assert!((edge - FRAG_X - 36.0).abs() < 0.002);
+        }
+        let caret = caret_rect(&list, 6).unwrap();
+        assert_eq!(caret.x, glyph.x);
+        let y = caret.y + caret.height / 2.0;
+        assert_eq!(hit_test(&list, 0, 200.0, y), Some(7));
+        let selection = range_rects(&list, 6, 7);
+        assert_eq!(selection.len(), 1);
+        let clusters = built.measure["lines"][0]["clusterAdvances"]
+            .as_array()
+            .unwrap();
+        let advance = clusters.last().unwrap()["advance"].as_f64().unwrap();
+        assert!((glyph.advance - advance).abs() < 0.002);
+        assert!((selection[0].width - glyph.advance).abs() < 0.002);
+        for primitive in &list.pages[0].primitives {
+            if let Primitive::Decoration(d) = primitive
+                && d.attrs.line_index == Some(0)
+            {
+                assert!(d.x.as_f64().unwrap() + d.w.as_f64().unwrap() <= edge + 0.002);
+            }
+        }
+    }
+}
+
+#[test]
+fn final_multiple_and_condensed_spaces_stay_in_the_centered_run() {
+    let fixture = fixture(LATIN);
+    let cases = [
+        ("a ", 0.0, true),
+        ("a  ", 0.0, false),
+        ("WWWW ", -6.0, false),
+    ];
+    for (text, spacing, final_line) in cases {
+        let mut run = text_run(text, 1);
+        run["ligatures"] = json!("standard");
+        run["letterSpacing"] = json!(spacing);
+        run["highlight"] = json!("#FFFF00");
+        let mut runs = vec![run];
+        if !final_line {
+            let end = 1 + text.len() as i64;
+            runs.push(json!({ "kind": "lineBreak", "pmStart": end }));
+            runs.push(text_run("b", end + 1));
+        }
+        let built = build(
+            &fixture,
+            json!(runs),
+            json!({ "alignment": "center" }),
+            FRAG_WIDTH,
+        );
+        let list = painted(&fixture, &built);
+        let first = glyph_runs(&list)[0];
+        assert_eq!(first.text, text);
+        let width = built.measure["lines"][0]["width"].as_f64().unwrap();
+        assert!((first.glyphs[0].x - FRAG_X - (FRAG_WIDTH - width) / 2.0).abs() < 0.002);
     }
 }
 
