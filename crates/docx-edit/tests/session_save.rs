@@ -1836,6 +1836,16 @@ fn selective_save_refuses_ambiguous_permissions_without_touching_the_session() {
         ),
         (start, format!("{end}{run}"), ""),
         ("", format!("{run}{start}"), end),
+        (
+            "",
+            format!(r#"<w:proofErr w:type="spellStart"/>{start}{run}{end}"#),
+            "",
+        ),
+        (
+            "",
+            format!(r#"{start}{run}{end}<w:proofErr w:type="spellEnd"/>"#),
+            "",
+        ),
         ("", format!("{start}{run}{end}{tail}"), ""),
         ("", format!("{PERM_START}{tracked}{PERM_END}"), ""),
         ("", tracked, ""),
@@ -1881,6 +1891,31 @@ fn selective_save_refuses_ambiguous_permissions_without_touching_the_session() {
             );
         }
     }
+}
+
+#[test]
+fn selective_save_refuses_a_paragraph_that_holds_only_permission_markers() {
+    let content = format!("{PERM_START}{PERM_END}");
+    let source = package(&permission_body("", &content, ""));
+    let session = open(&source);
+    let options = selective_save(&source);
+    assert_eq!(session.save_docx(&options).unwrap().bytes, source);
+    let paragraphs: Value = serde_json::from_str(&session.paragraphs("body").unwrap()).unwrap();
+    assert_eq!(paragraphs[1]["text"], "");
+    let id = paragraphs[1]["paraId"].as_str().unwrap();
+    session.insert_text("body", id, 0, "x", None, None).unwrap();
+    for _ in 0..2 {
+        match session.save_docx(&options) {
+            Err(SessionSaveError::Write(message)) => {
+                assert!(message.contains("w:perm"), "{message}");
+            }
+            other => panic!("expected a permission error, got {other:?}"),
+        }
+    }
+    let xml = document_xml(&save(&session).bytes);
+    assert_eq!(permission_paragraphs(&xml)[1].text, "x", "{xml}");
+    assert_eq!(xml.matches(PERM_START).count(), 1, "{xml}");
+    assert_eq!(xml.matches(PERM_END).count(), 1, "{xml}");
 }
 
 #[test]
