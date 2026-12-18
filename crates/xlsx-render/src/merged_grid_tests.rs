@@ -2165,7 +2165,7 @@ mod lookup_bounds {
         let mut wb = workbook("B2:D70");
         let sheet = &mut wb.sheets[0];
         let mut link = display_link("B2");
-        link.range.end = CellRef::new(0, 0);
+        link.range.end = CellRef::new(1, 0);
         sheet.hyperlinks.push(link);
         let geom = GridGeometry::new(sheet, &wb.styles);
         let vp = Viewport {
@@ -2220,7 +2220,8 @@ mod lookup_bounds {
         let mut wb = workbook("A1:A3");
         let sheet = &mut wb.sheets[0];
         store(sheet, CellRef::new(0, 0));
-        for range in ["B1:F65", "C70:E134", "D2:G66"] {
+        let visible_tall = ["B1:F65", "C70:E134", "D2:G66"];
+        for range in visible_tall {
             sheet.merges.push(CellRange::parse_a1(range).unwrap());
         }
         let geom = GridGeometry::new(sheet, &wb.styles);
@@ -2229,7 +2230,13 @@ mod lookup_bounds {
             height: geom.row_y(80),
             ..viewport(&geom)
         };
-        compare_frame(&wb, &vp, &geom);
+        MERGE_PROBES.set(0);
+        let expected = without_search(&wb, &vp, &geom);
+        let baseline = MERGE_PROBES.replace(0);
+        let frame = frame_with_geometry(&wb, &vp, &geom);
+        assert_eq!(frame.commands, expected.commands);
+        const FILTER_AND_SWEEP: usize = 1 + 2;
+        assert!(MERGE_PROBES.get() <= baseline + FILTER_AND_SWEEP * visible_tall.len());
     }
 
     #[test]
@@ -2542,6 +2549,128 @@ mod lookup_bounds {
         }
     }
 
+    fn paint_scanned(
+        wb: &Workbook,
+        vp: &Viewport,
+        geom: &GridGeometry,
+        rows: &AxisLayout,
+        cols: &AxisLayout,
+        merges: &MergeIndex,
+        ghosts: &[GhostEdit],
+    ) -> (Vec<DrawCmd>, Vec<HyperlinkRegion>) {
+        let sheet = &wb.sheets[0];
+        let mut fx = FrameStyles::new(&wb.styles, sheet, &[], SheetId(0));
+        let mut commands = vec![DrawCmd::FillRect {
+            x: 0.0,
+            y: 0.0,
+            w: vp.width,
+            h: vp.height,
+            color: BACKGROUND_COLOR.into(),
+            clip: None,
+        }];
+        let visible = |at: CellRef| rows.contains(at.row) && cols.contains(at.col);
+        let bx = |at| cell_box(geom, rows, cols, merges, at);
+        let mut borders = Vec::new();
+        let mut boxes = Vec::new();
+        emit_inherited_fills(&mut commands, sheet, &mut fx, rows, cols, merges, geom);
+        emit_inherited_borders(&mut borders, sheet, &mut fx, rows, cols, merges, geom);
+        for (at, _) in sheet.iter_cells() {
+            let rect = bx(at);
+            boxes.push(rect);
+            let Some(rect) = rect else {
+                continue;
+            };
+            let xf = fx.xf_at(at).clone();
+            if let Some(fill) = &xf.fill {
+                commands.push(fill.command(rect.clip, (0.0, 0.0)));
+            }
+            if let Some(border) = &xf.border {
+                emit_borders(&mut borders, geom, rows, cols, merges, &mut fx, at, border);
+            }
+        }
+        commands.extend(emit_grid_segments(
+            &sheet.merges,
+            geom,
+            rows,
+            cols,
+            None,
+            GRIDLINE_COLOR.into(),
+        ));
+        commands.extend(borders);
+        let mut full = wb.clone();
+        let source = &mut full.sheets[0];
+        source.row_heights.clear();
+        source.col_widths.clear();
+        source.row_styles.clear();
+        source.format.hide_gridlines = true;
+        let grid = GridGeometry::new(source, &full.styles);
+        let all = Viewport {
+            width: grid.col_x(40),
+            height: grid.row_y(320),
+            ..viewport(&grid)
+        };
+        let mut unscrolled = frame_with_geometry(&full, &all, &grid);
+        unscrolled.hyperlinks.retain_mut(|region| {
+            let at = CellRef::new(region.top, region.left);
+            if let Some((m, _, _)) = merges.scrolled_at(at) {
+                region.bottom = m.end.row;
+                region.right = m.end.col;
+            } else if !visible(at) {
+                boxes.push(None);
+                return false;
+            }
+            boxes.push(bx(at));
+            true
+        });
+        let mut labels = unscrolled
+            .commands
+            .into_iter()
+            .filter(|cmd| matches!(cmd, DrawCmd::Text { .. }));
+        for rect in boxes {
+            let mut label = labels.next().unwrap();
+            let Some(rect) = rect else {
+                continue;
+            };
+            let DrawCmd::Text {
+                x,
+                y,
+                clip,
+                font_size,
+                number_format,
+                ..
+            } = &mut label
+            else {
+                unreachable!()
+            };
+            *clip = rect.clip;
+            *y = text_baseline(rect, *font_size, None, None);
+            *x = rect.x + TEXT_PAD_PX;
+            if let Some(layout) = number_format {
+                layout.left = *x;
+                layout.width = (rect.w - 2.0 * TEXT_PAD_PX).max(0.0);
+                *x = rect.x + rect.w - TEXT_PAD_PX;
+            }
+            commands.push(label);
+        }
+        assert!(labels.next().is_none());
+        for ghost in ghosts {
+            let at = CellRef::new(ghost.row, ghost.col);
+            if visible(at) || merges.scrolled_at(at).is_some() {
+                let font = GhostFont {
+                    size: FONT_SIZE_PT,
+                    family: Some(geometry::normal_font_family(&wb.styles).into()),
+                    bold: false,
+                    italic: false,
+                    underline: false,
+                    underline_style: None,
+                };
+                emit_ghost(&mut commands, ghost, bx(at).unwrap(), font, Align::Left);
+            }
+        }
+        append_frame_edges(&mut commands, rows, cols, vp, None);
+        (commands, unscrolled.hyperlinks)
+    }
+
     #[test]
     fn accepted_merges_match_a_plain_scan_of_valid_sheets() {
         let mut seed = 3371u32;
@@ -2554,6 +2683,9 @@ mod lookup_bounds {
             let mut format = wb.styles.cell_format(None);
             format.fill = Fill::Solid(xlsx_model::Color::Rgb("#123456".into()));
             let xf = wb.styles.intern_cell_format(&format).unwrap().unwrap();
+            format.border.bottom = Some(edge(BorderStyle::Thin, "#ff0000"));
+            format.border.right = Some(edge(BorderStyle::Thin, "#ff0000"));
+            let bordered = wb.styles.intern_cell_format(&format).unwrap();
             let sheet = &mut wb.sheets[0];
             sheet.merges.clear();
             let mut ghosts = Vec::new();
@@ -2566,13 +2698,23 @@ mod lookup_bounds {
                     let at = CellRef::new(row, col);
                     let end = CellRef::new(row + 1 + random(74), col + 1 + random(3));
                     sheet.merges.push(CellRange::new(at, end));
-                    match random(6) {
+                    let kind = random(6);
+                    let kind = if band == 0 { block } else { kind };
+                    match kind {
                         0 => store(sheet, at),
                         1 => sheet.hyperlinks.push(display_link(&at.to_a1())),
                         2 => ghosts.push(banner_ghost(at)),
                         3 => {
                             sheet.row_styles.insert(row, xf);
                         }
+                        4 => sheet.set_cell(
+                            at,
+                            xlsx_model::Cell {
+                                value: CellValue::Text { value: at.to_a1() },
+                                style: bordered,
+                                ..Default::default()
+                            },
+                        ),
                         _ => {}
                     }
                     if random(12) == 0 {
@@ -2583,6 +2725,7 @@ mod lookup_bounds {
                     }
                 }
             }
+            let sheet = &wb.sheets[0];
             let geom = GridGeometry::new(sheet, &wb.styles);
             let vp = Viewport {
                 x: geom.col_x(fc + random(20)) - geom.col_x(fc),
@@ -2591,7 +2734,8 @@ mod lookup_bounds {
                 height: geom.row_y(130),
             };
             let (rows, cols, _, _) = viewport_axes(sheet, &vp, &geom, false, None);
-            let mut expected = BTreeMap::new();
+            let mut expected = MergeIndex::new(&sheet.merges, rows.start()..=320);
+            expected.tall = expected.visible_tall(&rows, &cols).unwrap();
             for &m in &sheet.merges {
                 let at = m.start;
                 let row = at.row >= fr && geom.row_y(at.row) < vp.y + geom.row_y(fr);
@@ -2609,18 +2753,30 @@ mod lookup_bounds {
                     && rows.intersects(at.row, m.end.row)
                     && cols.intersects(at.col, m.end.col)
                 {
-                    expected.insert((at.row, at.col), m);
+                    let (r, y) = rows
+                        .merge_span(at.row, m.end.row, |r| geom.row_y(r))
+                        .unwrap();
+                    let (c, x) = cols
+                        .merge_span(at.col, m.end.col, |c| geom.col_x(c))
+                        .unwrap();
+                    let bx = box_from_spans(x, y, geom.row_y(m.end.row + 1) - geom.row_y(at.row));
+                    expected
+                        .scrolled
+                        .insert((at.row, at.col), (m, CellRef::new(r, c), bx));
                 }
             }
             let mut fx = FrameStyles::new(&wb.styles, sheet, &[], SheetId(0));
             let mut index = MergeIndex::new(&sheet.merges, rows.start()..=320);
             index.index_scrolled(sheet, &geom, &rows, &cols, &mut fx, &ghosts);
-            let actual: BTreeMap<_, _> = index
-                .scrolled
-                .into_iter()
-                .map(|(key, (m, _, _))| (key, m))
-                .collect();
-            assert_eq!(actual, expected, "case {case}");
+            assert!(
+                index.scrolled.keys().eq(expected.scrolled.keys()),
+                "case {case}"
+            );
+            let (commands, links) =
+                paint_scanned(&wb, &vp, &geom, &rows, &cols, &expected, &ghosts);
+            let frame = build_display_list_with_ghosts(&wb, SheetId(0), &vp, &ghosts).unwrap();
+            assert_eq!(frame.commands, commands, "case {case}");
+            assert_eq!(frame.hyperlinks, links, "case {case}");
         }
     }
 
