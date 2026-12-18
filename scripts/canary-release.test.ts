@@ -101,11 +101,11 @@ describe('canary workflow', () => {
     expect(publisher.steps[1].uses).toBe('actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1');
     expect(publisher.steps[2].with.name).toBe('npm-canary');
     const dispatch = publisher.steps.find((candidate: any) => candidate.id === 'native');
-    expect(publisher['timeout-minutes']).toBe(200);
+    expect(publisher['timeout-minutes']).toBe(290);
     expect(dispatch.run.trim()).toBe([
       'CANARY_VERSIONS=$(node scripts/canary-release.mjs native-versions "$RUNNER_TEMP/canary")',
       'export CANARY_VERSIONS',
-      "bash scripts/dispatch-publishers.sh publish-native.yml 135 '@betteroffice/%s-native' docx xlsx pptx"
+      "bash scripts/dispatch-publishers.sh publish-native.yml 225 '@betteroffice/%s-native' docx xlsx pptx"
     ].join('\n'));
     expect(dispatch.env.SHA).toBe('${{ github.sha }}');
     expect(dispatch.env.DRY_RUN).toBe('${{ needs.canary.outputs.dry_run }}');
@@ -132,7 +132,7 @@ describe('canary workflow', () => {
     const wait = ACCEPTED_PACKAGE_PROCESSING_WAIT_MS / 60_000;
     expect(publish).toBe(40);
     expect(publish).toBeGreaterThanOrEqual(wait + 10);
-    expect(watch).toBeGreaterThanOrEqual(build + smoke + publish);
+    expect(watch).toBeGreaterThanOrEqual(2 * (build + smoke) + publish);
     expect(publisher['timeout-minutes']).toBeGreaterThanOrEqual(watch + wait + 30);
   });
 
@@ -187,7 +187,8 @@ describe('canary native dispatcher', () => {
     `Publish native canary @betteroffice/${binding}-native @ ${sha} (release ${parentRef}, ${version})`;
   const run = (id: number, display_title: string, login = 'github-actions[bot]') => ({ id, display_title, actor: { login } });
   const visibility = (id: number) => `api repos/${repo}/actions/runs/${id} --jq .id // empty`;
-  const watchRun = (id: number) => `api repos/${repo}/actions/runs/${id} --jq [.status, .conclusion] | @tsv --include`;
+  const watchRun = (id: number) => `api repos/${repo}/actions/runs/${id} --jq [.status, .conclusion, .run_attempt] | @tsv --include`;
+  const rerun = (id: number) => `api --method POST repos/${repo}/actions/runs/${id}/rerun-failed-jobs --silent`;
   const readsState = (id: number) => (call: string) => call === watchRun(id);
   const post = (binding: string) => [
     'api --method POST -H X-GitHub-Api-Version: 2026-03-10',
@@ -196,7 +197,7 @@ describe('canary native dispatcher', () => {
     `-F inputs[dry_run]=true -f inputs[canary_version]=${version} -f inputs[canary_parent]=${parent} --jq .workflow_run_id`
   ].join(' ');
 
-  function dispatch(env: Record<string, string> = {}, minutes = '135') {
+  function dispatch(env: Record<string, string> = {}, minutes = '225') {
     const directory = mkdtempSync(join(tmpdir(), 'canary-dispatch-'));
     try {
       const log = join(directory, 'gh.log');
@@ -227,6 +228,10 @@ describe('canary native dispatcher', () => {
         'echo "$@" >> "$GH_LOG"',
         'case "$1 $2" in',
         '  "api --method") case "$*" in',
+        '    */rerun-failed-jobs*) case "$WATCH_SCENARIO" in',
+        '      refused) echo "gh: Forbidden (HTTP 403)" >&2; exit 1 ;;',
+        '      rerun-502) echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1 ;;',
+        '    esac ;;',
         '    *"inputs[binding]=docx"*) [ "$POST_RESULT" != missing ] || exit 0; echo 4200 ;;',
         '    *"inputs[binding]=xlsx"*) [ "$POST_RESULT" != failed ] || exit 1; echo 4201 ;;',
         '    *"inputs[binding]=pptx"*) echo 4202 ;;',
@@ -248,6 +253,8 @@ describe('canary native dispatcher', () => {
         '    id=${2##*/}',
         '    if [ "$4" = ".id // empty" ]; then read_run "$id"; echo "$id"; exit 0; fi',
         '    attempt=$(grep -Fxc "$*" "$GH_LOG")',
+        '    run_attempt=1',
+        '    if grep -q "/actions/runs/$id/rerun-failed-jobs" "$GH_LOG"; then run_attempt=2; fi',
         '    case "$id:$WATCH_SCENARIO" in',
         '      4202:404-then-success) if [ "$attempt" -eq 1 ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi ;;',
         '      4202:502-then-success)',
@@ -256,7 +263,7 @@ describe('canary native dispatcher', () => {
         '        read -r recovery < "$GH_LOG.$id"',
         '        if [ "$now" -lt "$recovery" ]; then echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; fi ;;',
         '      4202:unreadable|4202:abort-retry) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;',
-        '      4202:unknown-status) printf "unknown\\t\\n"; exit 0 ;;',
+        '      4202:unknown-status) printf "unknown\\t\\t1\\n"; exit 0 ;;',
         '      4202:secondary-limit)',
         '        if [ "$attempt" -eq 1 ]; then',
         '          printf "HTTP/2 %s\\r\\nX-RateLimit-Remaining: 50\\r\\n\\r\\n" "$LIMIT_STATUS"',
@@ -283,12 +290,29 @@ describe('canary native dispatcher', () => {
         '        if [ "$attempt" -eq 2 ]; then printf "HTTP/2 429\\r\\nRetry-After: 1\\r\\n\\r\\n"; exit 1; fi ;;',
         '      *:long-running)',
         '        date +%s >> "$GH_LOG.$id"',
-        '        if [ "$attempt" -le 5 ]; then printf "in_progress\\t\\n"; exit 0; fi ;;',
+        '        if [ "$attempt" -le 5 ]; then printf "in_progress\\t\\t1\\n"; exit 0; fi ;;',
         '      4202:poll-then-fail)',
-        '        if [ "$attempt" -eq 1 ]; then printf "in_progress\\t\\n"; else printf "completed\\tfailure\\n"; fi',
+        '        if [ "$attempt" -eq 1 ]; then printf "in_progress\\t\\t1\\n"; else printf "completed\\tfailure\\t%s\\n" "$run_attempt"; fi',
+        '        exit 0 ;;',
+        '      4202:cancelled) printf "completed\\tcancelled\\t1\\n"; exit 0 ;;',
+        '      4202:failed-second) printf "completed\\tfailure\\t2\\n"; exit 0 ;;',
+        '      4202:rerun-502|4202:rerun-limit)',
+        '        if [ "$run_attempt" = 1 ]; then printf "completed\\tfailure\\t1\\n"; exit 0; fi',
+        '        if [ "$WATCH_SCENARIO" = rerun-limit ] && [ "$attempt" -eq 2 ]; then',
+        '          echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1',
+        '        fi ;;',
+        '      4202:stalled) printf "completed\\tfailure\\t1\\n"; exit 0 ;;',
+        '      4202:delayed)',
+        '        if [ "$attempt" -le 4 ]; then printf "completed\\tfailure\\t1\\n"; exit 0; fi',
+        '        if [ "$attempt" -eq 5 ]; then printf "in_progress\\t\\t2\\n"; exit 0; fi ;;',
+        '      4202:abort-rerun|4202:abort-stale)',
+        '        if [ "$run_attempt" = 1 ]; then printf "completed\\tfailure\\t1\\n"; exit 0; fi',
+        '        echo "retry running" >> "$GH_LOG"',
+        '        if [ "$WATCH_SCENARIO" = abort-stale ]; then printf "completed\\tfailure\\t1\\n"; exit 0; fi',
+        '        printf "in_progress\\t\\t2\\n"',
         '        exit 0 ;;',
         '    esac',
-        '    if [ "$WATCH_RESULT" = 0 ]; then printf "HTTP/2 200 OK\\r\\nX-RateLimit-Remaining: 50\\r\\n\\r\\ncompleted\\tsuccess\\n"; exit 0; fi',
+        '    if [ "$WATCH_RESULT" = 0 ]; then printf "HTTP/2 200 OK\\r\\nX-RateLimit-Remaining: 50\\r\\n\\r\\ncompleted\\tsuccess\\t%s\\n" "$run_attempt"; exit 0; fi',
         '    if [ "$id" = 4201 ]; then',
         '      case "$READ_BLOCK" in',
         '        request) docx_call="^api repos/.*/actions/runs/4200 " ;;',
@@ -296,7 +320,10 @@ describe('canary native dispatcher', () => {
         '        *) docx_call="^api repos/.*/actions/runs/4200 .* --include$" ;;',
         '      esac',
         '      until grep -q "$docx_call" "$GH_LOG" && grep -q "^api repos/.*/actions/runs/4202 .* --include$" "$GH_LOG"; do sleep 0.05; done',
-        '      printf "completed\\tfailure\\n"; exit 0',
+        '      case "$WATCH_SCENARIO" in',
+        '        abort-rerun|abort-stale) until grep -q "^retry running$" "$GH_LOG"; do sleep 0.05; done ;;',
+        '      esac',
+        '      printf "completed\\tfailure\\t%s\\n" "$run_attempt"; exit 0',
         '    fi',
         '    trap "exit 143" TERM',
         '    i=0',
@@ -306,6 +333,7 @@ describe('canary native dispatcher', () => {
         '  "run view")',
         '    if [ "$3" = 4200 ] && [ -n "$VIEW_ERROR" ]; then echo "$VIEW_ERROR" >&2; exit 1; fi',
         '    if [ "$3" = 4201 ] && [ "$WATCH_RESULT" = 1 ]; then echo failure; fi',
+        '    if [ "$3" = 4202 ] && [ "$WATCH_SCENARIO" = abort-stale ]; then echo failure; fi',
         '  ;;',
         '  "run cancel")',
         '    if [ "$3" = 4202 ] && [ "$WATCH_SCENARIO" = abort-retry ]; then sleep 1.2; fi',
@@ -392,6 +420,7 @@ describe('canary native dispatcher', () => {
           ? [4200, 4201, 4202].map((id) => readFileSync(`${log}.${id}`, 'utf8').trim().split('\n').map(Number))
           : [],
         posts: calls.filter((call) => call.startsWith('api --method POST')),
+        reruns: calls.filter((call) => call.includes('/rerun-failed-jobs')),
         watches: calls.filter((call) => call.endsWith(' --include')),
         cancels: calls.filter((call) => call.startsWith('run cancel '))
       };
@@ -509,11 +538,91 @@ describe('canary native dispatcher', () => {
     expect(result.calls.filter(readsState(4202)).length).toBeGreaterThanOrEqual(2);
   }, 30_000);
 
+  test('waits past stale results for a successful canary retry', () => {
+    const result = dispatch({ WATCH_SCENARIO: 'delayed', DISPATCH_WATCH_INTERVAL_SECONDS: '0' });
+    expect(result.status).toBe(0);
+    expect(result.reruns).toEqual([rerun(4202)]);
+    expect(result.calls.filter(readsState(4202))).toHaveLength(6);
+    expect(result.stdout).toContain('@betteroffice/pptx-native (run 4202) attempt 1 failed');
+    expect(result.stdout).toContain('@betteroffice/pptx-native succeeded');
+    expect(result.cancels).toEqual([]);
+  });
+
+  test('watches a successful retry after the POST returns HTTP 502', () => {
+    const result = dispatch({ WATCH_SCENARIO: 'rerun-502' });
+    expect(result.status).toBe(0);
+    expect(result.reruns).toEqual([rerun(4202)]);
+    expect(result.calls.filter(readsState(4202))).toHaveLength(2);
+    expect(result.stdout).toContain('@betteroffice/pptx-native succeeded');
+    expect(result.cancels).toEqual([]);
+  });
+
+  test('excludes rate limit delays from the retry wait', () => {
+    const result = dispatch({
+      WATCH_SCENARIO: 'rerun-limit', DISPATCH_WATCH_RETRY_SECONDS: '2', DISPATCH_WATCH_INTERVAL_SECONDS: '2'
+    });
+    expect(result.status).toBe(0);
+    expect(result.reruns).toEqual([rerun(4202)]);
+    expect(result.calls.filter(readsState(4202))).toHaveLength(3);
+    expect(result.elapsed).toBeGreaterThanOrEqual(2_000);
+    expect(result.cancels).toEqual([]);
+  });
+
+  test('reports the original failure when a retry never starts', () => {
+    const result = dispatch({ WATCH_SCENARIO: 'stalled', DISPATCH_WATCH_RETRY_SECONDS: '2' });
+    expect(result.status).toBe(1);
+    expect(result.reruns).toEqual([rerun(4202)]);
+    expect(result.calls.filter(readsState(4202)).length).toBeGreaterThan(1);
+    expect(result.elapsed).toBeLessThan(4_000);
+    expect(result.stdout).toContain('@betteroffice/pptx-native watch failed (failure, run 4202)');
+  });
+
+  test('fails immediately on a refused retry', () => {
+    const result = dispatch({ WATCH_RESULT: '1', WATCH_SCENARIO: 'refused' });
+    expect(result.status).toBe(1);
+    expect(result.reruns).toEqual([rerun(4201)]);
+    expect(result.calls.filter(readsState(4201))).toHaveLength(1);
+    expect(result.stdout).toContain('@betteroffice/xlsx-native watch failed (failure, run 4201)');
+    expect(result.cancels).toEqual(['run cancel 4200', 'run cancel 4202']);
+  });
+
+  test('never retries a run first seen at failed attempt 2', () => {
+    const result = dispatch({ WATCH_SCENARIO: 'failed-second' });
+    expect(result.status).toBe(1);
+    expect(result.reruns).toEqual([]);
+    expect(result.calls.filter(readsState(4202))).toHaveLength(1);
+    expect(result.stdout).toContain('@betteroffice/pptx-native watch failed (failure, run 4202)');
+  });
+
+  test('never retries a cancelled canary', () => {
+    const result = dispatch({ WATCH_SCENARIO: 'cancelled' });
+    expect(result.status).toBe(1);
+    expect(result.reruns).toEqual([]);
+    expect(result.stdout).toContain('@betteroffice/pptx-native watch failed (cancelled, run 4202)');
+  });
+
+  test('cancels a sibling during attempt 2', () => {
+    const result = dispatch({ WATCH_RESULT: '1', WATCH_SCENARIO: 'abort-rerun', DISPATCH_WATCH_INTERVAL_SECONDS: '60' });
+    expect(result.status).toBe(1);
+    expect(result.reruns).toEqual([rerun(4202), rerun(4201)]);
+    expect(result.cancels).toEqual(['run cancel 4200', 'run cancel 4202']);
+    expect(result.elapsed).toBeLessThan(3_000);
+  });
+
+  test('cancels a sibling while its retry still shows completed attempt 1', () => {
+    const result = dispatch({ WATCH_RESULT: '1', WATCH_SCENARIO: 'abort-stale', DISPATCH_WATCH_INTERVAL_SECONDS: '60' });
+    expect(result.status).toBe(1);
+    expect(result.reruns).toEqual([rerun(4202), rerun(4201)]);
+    expect(result.cancels).toEqual(['run cancel 4200', 'run cancel 4202']);
+    expect(result.elapsed).toBeLessThan(3_000);
+  });
+
   test('cancels siblings after the state read confirms a failed run', () => {
     const result = dispatch({ WATCH_RESULT: '1' });
     expect(result.status).toBe(1);
-    expect(result.watches).toHaveLength(3);
-    expect(result.calls.filter(readsState(4201))).toHaveLength(1);
+    expect(result.reruns).toEqual([rerun(4201)]);
+    expect(result.watches).toHaveLength(4);
+    expect(result.calls.filter(readsState(4201))).toHaveLength(2);
     expect(result.cancels).toEqual(['run cancel 4200', 'run cancel 4202']);
     expect(result.stdout).toContain('@betteroffice/xlsx-native watch failed (failure, run 4201)');
     expect(result.calls.some((call) => call.startsWith('watch finished '))).toBe(false);
@@ -581,7 +690,8 @@ describe('canary native dispatcher', () => {
   test('fails a stable publish that completes with failure after polling', () => {
     const result = dispatch({ CANARY_VERSIONS: '', WATCH_SCENARIO: 'poll-then-fail' });
     expect(result.status).toBe(1);
-    expect(result.calls.filter(readsState(4202))).toHaveLength(2);
+    expect(result.reruns).toEqual([rerun(4202)]);
+    expect(result.calls.filter(readsState(4202))).toHaveLength(3);
     expect(result.stdout).toContain('@betteroffice/pptx-native did not publish (failure, run 4202)');
     expect(result.cancels).toEqual([]);
   });

@@ -509,8 +509,8 @@ jobs:
       needs.native-build-retry.result == 'success' ||
       (needs.native-build.result == 'skipped' && needs.plan.outputs.native == '[]')) }}
     runs-on: ubuntu-latest
-    # Covers native-dist (75 minutes on the Intel Mac, then 15 for the smoke tests), publishing (15 minutes) and runner queueing.
-    timeout-minutes: 135
+    # Covers two builds with smoke tests (75 + 15 minutes each), publishing (15 minutes) and runner queueing.
+    timeout-minutes: 225
     permissions:
       contents: read
       actions: write
@@ -538,7 +538,7 @@ jobs:
             bindings=$(jq -nr --argjson built "$built" --argjson pending "$pending" '$built[] | select(. as $b | $pending | index($b))')
           fi
           # shellcheck disable=SC2086 # binding names contain no spaces
-          bash scripts/dispatch-publishers.sh publish-native.yml 125 '@betteroffice/%s-native' $bindings
+          bash scripts/dispatch-publishers.sh publish-native.yml 215 '@betteroffice/%s-native' $bindings
 
   held-npm:
     name: Publish packages that need the native packages
@@ -739,8 +739,8 @@ jobs:
     needs: canary
     if: needs.canary.outputs.publish == 'true' && (github.event_name != 'schedule' || vars.CANARY_RELEASE == 'true')
     runs-on: ubuntu-latest
-    # The 135-minute watches run in parallel, leaving 65 minutes for setup, dispatch, cleanup, both gates and the final publish.
-    timeout-minutes: 200
+    # The 225-minute watches run in parallel, leaving 65 minutes for setup, dispatch, cleanup, both gates and the final publish.
+    timeout-minutes: 290
     permissions:
       contents: read
       actions: write
@@ -783,7 +783,7 @@ jobs:
         run: |
           CANARY_VERSIONS=$(node scripts/canary-release.mjs native-versions "$RUNNER_TEMP/canary")
           export CANARY_VERSIONS
-          bash scripts/dispatch-publishers.sh publish-native.yml 135 '@betteroffice/%s-native' docx xlsx pptx
+          bash scripts/dispatch-publishers.sh publish-native.yml 225 '@betteroffice/%s-native' docx xlsx pptx
 
       - name: Check again after the native canaries
         id: final-gate
