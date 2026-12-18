@@ -22,7 +22,9 @@ import type { PptxAsyncEditorProps } from '../PptxEditor';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
-const { act, cleanup, fireEvent, render, waitFor, within } = await import('@testing-library/react');
+const { act, cleanup, fireEvent, render, within } = await import('@testing-library/react');
+export const fonts = [{ family: 'Liberation Sans', bytes: new Uint8Array(await readFile(
+  new URL('../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url))) }] as const;
 const restorers: (() => void)[] = [];
 let client: PresentationCommandClient;
 let recoveryUpdate: ArrayBuffer | undefined;
@@ -30,26 +32,45 @@ let commands: PresentationCommandEnvelope[];
 let owner: PptxWorkerSession | undefined;
 let holding = false;
 let unknownNext = false;
-let held: unknown[] = [];
+let held: (() => void)[] = [];
+let firstHeld = deferred();
 let releaseReplies = () => {};
 let crashWorker = () => {};
 let suspensions = 0;
 const suspended = new Promise<void>(() => {});
-let openBudgetMs = 5000;
+let openBudgetMs: number | undefined;
 
 function Suspend({ active }: { active: boolean }) {
   if (active) { suspensions++; throw suspended; }
   return null;
 }
 
-function bounded<T>(promise: Promise<T>, ms = 5000): Promise<T> {
+export function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+function bounded<T>(promise: Promise<T>, ms?: number): Promise<T> {
+  if (ms === undefined) return promise;
   let timer: ReturnType<typeof setTimeout>;
   return Promise.race([promise, new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error('Command timed out')), ms);
   })]).finally(() => clearTimeout(timer));
 }
 
+let standardDeck: Promise<Uint8Array> | undefined;
+
 export async function deck(small = false): Promise<Uint8Array> {
+  if (small) return buildDeck(true);
+  return (await (standardDeck ??= buildDeck(false))).slice();
+}
+
+export function singleSlideDeck(edit: (xml: string) => string = xml => xml) {
+  return buildDeck(false, edit);
+}
+
+async function buildDeck(small: boolean, singleSlide?: (xml: string) => string): Promise<Uint8Array> {
   const zip = new JSZip();
   const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const ns = `xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${rel}"`;
@@ -58,6 +79,11 @@ export async function deck(small = false): Promise<Uint8Array> {
   zip.file('ppt/presentation.xml', `<p:presentation ${ns}><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="9144000" cy="5143500"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`);
   zip.file('ppt/_rels/presentation.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/slide" Target="slides/slide1.xml"/></Relationships>`);
   zip.file('ppt/slides/slide1.xml', `<p:sld ${ns}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="100000" y="100000"/><a:ext cx="6000000" cy="2400000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>${['alpha beta', 'x', 'alpha beta'].map((text) => `<a:p><a:r><a:rPr sz="2400"><a:latin typeface="Liberation Sans"/></a:rPr><a:t>${text}</a:t></a:r></a:p>`).join('')}</p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`);
+  if (singleSlide) {
+    const path = 'ppt/slides/slide1.xml';
+    zip.file(path, singleSlide(await zip.file(path)!.async('string')));
+    return zip.generateAsync({ type: 'uint8array' });
+  }
   if (small) {
     const slide = await zip.file('ppt/slides/slide1.xml')!.async('string');
     zip.file('ppt/slides/slide1.xml', slide.replace('cx="6000000" cy="2400000"', 'cx="40000" cy="40000"'));
@@ -84,7 +110,7 @@ beforeEach(() => {
   });
   restorers.push(() => toolbarRect.mockRestore());
   commands = [];
-  openBudgetMs = 5000;
+  openBudgetMs = undefined;
   holding = false; unknownNext = false; held = []; suspensions = 0;
 
   owner = undefined;
@@ -112,9 +138,7 @@ beforeEach(() => {
   }
   const opener = spyOn(peerlessSessionOpener, 'open').mockImplementation((bytes, options = {}) => {
     const pair = createInProcessPair();
-    const registration = registerPresentationCommandHandlers({ initWasm: async () => {
-      await wasm.initWasm(await readFile(new URL('../../../pptx/src/wasm/generated/pptx_wasm_bg.wasm', import.meta.url)));
-    } });
+    const registration = registerPresentationCommandHandlers();
     const command = registration.handlers.command;
     const received = spyOn(registration.handlers, 'command').mockImplementation((context, envelope) => {
       commands.push(envelope);
@@ -135,7 +159,7 @@ beforeEach(() => {
     };
     const deliver = (message: unknown) => endpoint.dispatchEvent(new MessageEvent('message', { data: message }));
     crashWorker = () => { endpoint.dispatchEvent(Object.assign(new Event('error'), { message: 'Worker stopped' })); };
-    releaseReplies = () => { holding = false; for (const message of held.splice(0)) (message as () => void)(); };
+    releaseReplies = () => { holding = false; for (const deliver of held.splice(0)) deliver(); };
     const off = pair.client.listen((message) => {
       const reply = message as { kind: string; id: number; value?: { recoveryUpdate?: ArrayBuffer } };
       if (reply.value?.recoveryUpdate) recoveryUpdate = reply.value.recoveryUpdate;
@@ -144,24 +168,19 @@ beforeEach(() => {
         deliver({ ...reply, ok: false, error: { name: 'CommandOutcomeUnknown', message: 'Edit outcome is unknown', refusal: { seq: client.state.throughSeq + 1 } } });
         return;
       }
-      if (holding && reply.kind === 'reply' && commandIds.has(reply.id)) held.push(() => { deliver(message); });
-      else deliver(message);
+      if (holding && reply.kind === 'reply' && commandIds.has(reply.id)) {
+        held.push(() => { deliver(message); });
+        firstHeld.resolve();
+      } else deliver(message);
     });
     restorers.push(off);
-    const font = readFile(new URL('../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url));
-    let actual: PptxWorkerSession | undefined;
-    const value = font.then((font) => createPptxWorkerSession(bytes, { readOnly: options.readOnly, observeChanges: options.observeChanges,
+    const session = createPptxWorkerSession(bytes, { readOnly: options.readOnly, observeChanges: options.observeChanges,
       activeSlideIndex: options.activeSlideIndex, collaboration: options.collaboration, clientId: options.clientId, initialUpdate: options.initialUpdate, worker: () => endpoint as unknown as Worker,
-      fonts: [{ family: 'Liberation Sans', bytes: new Uint8Array(font) }] })).then((session) => { actual = session; return session; });
-    owner = { ready: bounded(value.then((session) => session.ready), openBudgetMs).then((value) => { client = value; return value; }),
-      get failure() { return actual?.failure; },
-      subscribeFailure(listener) {
-        let live = true;
-        let off: (() => void) | undefined;
-        void value.then((session) => { if (live) off = session.subscribeFailure(listener); });
-        return () => { live = false; off?.(); };
-      },
-      dispose: async () => { await (await value).dispose(); registration.dispose(); } };
+      fonts, defaultFonts: options.defaultFonts });
+    owner = { ready: bounded(session.ready, openBudgetMs).then((value) => { client = value; return value; }),
+      get failure() { return session.failure; },
+      subscribeFailure: session.subscribeFailure,
+      dispose: async () => { await session.dispose(); registration.dispose(); } };
     return owner;
   });
   restorers.push(() => opener.mockRestore());
@@ -186,20 +205,44 @@ afterAll(async () => {
   await GlobalRegistrator.unregister();
 });
 
+export async function whenClient(client: PresentationCommandClient, matches: () => boolean) {
+  if (matches()) return;
+  await new Promise<void>(resolve => {
+    const off = client.subscribe(() => {
+      if (!matches()) return;
+      off();
+      resolve();
+    });
+    restorers.push(off);
+  });
+}
+
+export async function onMutation(container: HTMLElement, matches: () => boolean) {
+  if (matches()) return;
+  await new Promise<void>(resolve => {
+    const observer = new MutationObserver(() => {
+      if (!matches()) return;
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(container, { childList: true, subtree: true });
+    restorers.push(() => observer.disconnect());
+  });
+}
+
 export async function open(options: Partial<PptxAsyncEditorProps> = {}, budget: { openMs?: number } = {}) {
-  openBudgetMs = budget.openMs ?? 5000;
-  let api!: PptxAsyncEditorApi;
-  const ready = mock((value: PptxAsyncEditorApi) => { api = value; });
-  const bytes = await bounded(deck());
-  const font = await readFile(new URL('../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url));
-  const fonts = [{ family: 'Liberation Sans', bytes: new Uint8Array(font) }];
+  openBudgetMs = budget.openMs;
+  const opened = deferred<PptxAsyncEditorApi>();
+  const ready = mock((value: PptxAsyncEditorApi) => opened.resolve(value));
+  const bytes = options.file instanceof ArrayBuffer ? new Uint8Array(options.file) : options.file ?? await deck();
   const ui = (readOnly = options.readOnly, suspend = false, overrides?: Partial<PptxAsyncEditorProps>) => <Suspense fallback={<div>Waiting</div>}>
     <PptxEditor fonts={fonts} file={bytes} onReady={ready} {...options} readOnly={readOnly} {...overrides} />
     <Suspend active={suspend} />
   </Suspense>;
   const mounted = render(ui());
   const view = { ...mounted, ...within(mounted.container) };
-  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: Math.max(10_000, openBudgetMs) });
+  const api = await opened.promise;
+  expect(ready).toHaveBeenCalledTimes(1);
   const canvas = view.getByTestId('pptx-slide-canvas') as HTMLCanvasElement;
   const list = decodeCommandDisplayList(client.state.frame!);
   const box = list.primitives.find((primitive) => primitive.kind === 'textBox') as TextBoxPrimitive;
@@ -217,8 +260,10 @@ export async function open(options: Partial<PptxAsyncEditorProps> = {}, budget: 
     ({ clientX: x, clientY: y, pointerId: 7, isPrimary: true, button: 0, detail: 1 });
   const select = async () => {
     act(() => { fireEvent.pointerDown(canvas, point()); fireEvent.pointerUp(stage, point()); });
-    await waitFor(() => expect(client.state.selection).toMatchObject({ kind: 'object', shapeId: box.shapeId }));
-    await waitFor(() => expect(view.getAllByTestId(/pptx-resize-/)).toHaveLength(8));
+    await whenClient(client, () => client.state.selection?.kind === 'object' && client.state.selection.shapeId === box.shapeId);
+    expect(client.state.selection).toMatchObject({ kind: 'object', shapeId: box.shapeId });
+    await onMutation(view.container, () => view.queryAllByTestId(/pptx-resize-/).length > 0);
+    expect(view.getAllByTestId(/pptx-resize-/)).toHaveLength(8);
   };
   return { view, stage, canvas, box, point, select, list, bytes, api, ui, client, commands, recoveryUpdate };
 }
@@ -234,7 +279,7 @@ export function type(input: HTMLElement, text: string): void {
   input.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: text, bubbles: true, cancelable: true }));
 }
 
-export const replyControl = { hold() { holding = true; }, count() { return held.length; }, release() { releaseReplies(); },
-  releaseNext() { (held.shift() as (() => void) | undefined)?.(); } };
+export const replyControl = { hold() { holding = true; firstHeld = deferred(); }, pending() { return firstHeld.promise; },
+  count() { return held.length; }, release() { releaseReplies(); }, releaseNext() { held.shift()?.(); } };
 
 export const faultControl = { unknown() { unknownNext = true; }, crash() { crashWorker(); } };
