@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -175,7 +175,7 @@ function flaky(respond: (name: string, call: number) => Response | Promise<Respo
 }
 
 function published(name: string) {
-  return versions(workspaceVersions.get(name)!);
+  return versions(workspaceVersions.get(name) ?? platformVersions.get(name)!);
 }
 
 const FULL_SCAN_BUDGET_MS = 30_000;
@@ -384,7 +384,7 @@ describe('native npm names the release publishes later', () => {
     expect(requested.sort()).toEqual([...packages, ...natives, ...platforms].map(({ name }) => name).sort());
   }, FULL_SCAN_BUDGET_MS);
 
-  test('a full repository scan that skips native packages asks npm for no platform package, and for the roots only as dependencies', async () => {
+  test('a full repository scan that skips native publishing checks roots and platforms needed by pending agents', async () => {
     const requested: string[] = [];
     const result = await withSkipNative('true', () => check('--npm', (name) => {
       requested.push(name);
@@ -392,7 +392,7 @@ describe('native npm names the release publishes later', () => {
     }));
     expect(result.status).toBe(0);
     expect(result.held).toEqual([]);
-    expect(requested.sort()).toEqual([...packages, ...natives].map(({ name }) => name).sort());
+    expect(requested.sort()).toEqual([...packages, ...natives, ...platforms].map(({ name }) => name).sort());
   }, FULL_SCAN_BUDGET_MS);
 
   test.each([
@@ -425,6 +425,13 @@ describe('workspace dependency versions', () => {
     for (const { name, version } of natives) {
       expect(without.stderr).toContain(`${releaseTag(agents)} depends on ${name}@^${version}`);
     }
+  });
+
+  test('holds agents and cli when only a platform version is missing', async () => {
+    const outdated = [agents.name, cliPackage.name, platforms[0]!.name];
+    const result = await check('--npm', (name) => outdated.includes(name) ? versions('0.0.0') : published(name), repository);
+    expect(result.status).toBe(0);
+    expect(result.held).toEqual([agents, cliPackage]);
   });
 
   test('allows agents to publish when the native manifest versions are already on npm', async () => {
@@ -935,6 +942,29 @@ describe('publishing held npm packages', () => {
     expect(response.calls.get(path)).toBe(1);
     expect(response.calls.has(agents.name)).toBe(false);
     expect(response.calls.has(cliPackage.name)).toBe(false);
+  }, SPAWN_BUDGET_MS);
+
+  test('rejects before any held lookup or upload when a platform times out after native success', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'held-npm-'));
+    fixtureDirectories.push(directory);
+    const marker = join(directory, 'npm-called');
+    writeFileSync(join(directory, 'npm'), '#!/bin/sh\n: > "$MARKER"\n', { mode: 0o755 });
+    const platform = platforms[0]!;
+    const path = `${platform.name}/${platform.version}`;
+    const response = flaky((name) => name === path ? notFound() : Response.json({}));
+    const result = await guard(['--input-type=module', '-e', `
+      import { publishHeld } from '${new URL('./held-npm-packages.mjs', import.meta.url)}';
+      import { workspaceEntries } from '${new URL('./published-packages.mjs', import.meta.url)}';
+      await publishHeld(JSON.parse(process.env.HELD_NPM_PACKAGES), workspaceEntries(), process.env.PATH, { maxWaitMs: 1_000 });
+    `], response.respond, {
+      PATH: directory, MARKER: marker, NATIVE_NPM_RESULT: 'success', HELD_NPM_PACKAGES: JSON.stringify([agents, cliPackage])
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`Held packages are waiting for npm: ${releaseTag(platform)}.`);
+    expect(response.calls.get(path)).toBeGreaterThan(1);
+    expect(response.calls.has(agents.name)).toBe(false);
+    expect(response.calls.has(cliPackage.name)).toBe(false);
+    expect(existsSync(marker)).toBe(false);
   }, SPAWN_BUDGET_MS);
 
   test('leaves at least ten minutes after the native wait in held-npm', () => {

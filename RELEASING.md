@@ -168,6 +168,10 @@ Once it succeeds, `held-npm` publishes the tarballs saved by that run, skipping
 versions already on npm. Verify each held package with
 `npm view <package>@<version> version`.
 
+If `held-npm` times out waiting for npm, it has published no held packages.
+Once npm lists the versions named in the error, choose **Re-run failed jobs**
+on the same **Release** run.
+
 Trusted Publishing cannot create a package: each of these names has to be on npm
 before the release that publishes it. Unless `RELEASE_SKIP_NATIVE` is `true`,
 read ignoring case as the workflow reads it, `scripts/check-publish-targets.mjs --npm`

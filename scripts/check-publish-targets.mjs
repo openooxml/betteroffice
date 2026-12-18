@@ -102,12 +102,12 @@ function workspaceDependencies(packages, workspaces) {
   });
 }
 
-function nativeDependencies(dependencies, natives) {
-  const byName = new Map(natives.map((native) => [native.name, native]));
-  return dependencies.flatMap(({ name, dependency }) => {
-    const native = byName.get(dependency);
-    return native ? [{ name, native }] : [];
-  });
+function nativeDependencies(dependencies, natives, platforms = platformPackageVersions()) {
+  const byName = new Map(natives.map((root) => [
+    root.name, [root, ...platforms.filter(({ name }) => name.startsWith(`${root.name}-`))]
+  ]));
+  return dependencies.flatMap(({ name, dependency }) =>
+    (byName.get(dependency) ?? []).map((native) => ({ name, native })));
 }
 
 function* sourceFiles(directory) {
@@ -172,8 +172,8 @@ export async function checkNpm({
   packages = publishedPackageVersions(),
   workspaces = workspaceEntries(),
   natives = nativeReleaseVersions(workspaces),
-  later = skipsNative() ? [] : natives,
-  platforms = skipsNative() ? [] : platformPackageVersions(),
+  later = natives,
+  platforms = platformPackageVersions(),
   holdNative = true,
   onHeld = (_held) => {},
   references
@@ -197,12 +197,12 @@ export async function checkNpm({
 
   const pending = audit.filter(({ state }) => state !== 'published').map(({ name, version }) => ({ name, version }));
   const dependencies = workspaceDependencies(pending, workspaces);
-  const nativeDeps = holdNative ? nativeDependencies(dependencies, natives) : [];
+  const nativeDeps = holdNative ? nativeDependencies(dependencies, natives, platforms) : [];
   const needsNativeVersion = new Set(nativeDeps.map(({ native }) => native.name));
   const packageExists = npmPackages(registry, timeoutMs, false);
   const nativeMissing = [];
   let lookupFailure;
-  for (const { name } of [...later, ...platforms]) {
+  for (const { name } of skipsNative() ? [] : [...later, ...platforms]) {
     try {
       const lookup = needsNativeVersion.has(name) ? fetchPackage : packageExists;
       if ((await lookup(name)) === null) nativeMissing.push(name);
@@ -362,10 +362,9 @@ export async function missingHeldNatives(packages, {
   wait = false
 } = {}) {
   const dependencies = workspaceDependencies(packages, workspaces);
-  const roots = [...new Set(nativeDependencies(dependencies, natives).map(({ native }) => native))];
-  const platforms = platformPackageVersions().filter(({ name }) => roots.some((root) => name.startsWith(`${root.name}-`)));
+  const required = [...new Set(nativeDependencies(dependencies, natives).map(({ native }) => native))];
   const deadline = Date.now() + maxWaitMs;
-  const missing = await Promise.all([...roots, ...platforms].map(async ({ name, version }) => {
+  const missing = await Promise.all(required.map(async ({ name, version }) => {
     const url = npmVersionUrl(registry, name, version);
     const found = wait
       ? await waitForPublished(url, 'GET', timeoutMs, deadline)
