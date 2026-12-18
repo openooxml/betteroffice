@@ -23,6 +23,7 @@ const CRATES_REGISTRY = process.env.CRATES_REGISTRY_URL ?? 'https://crates.io/ap
 const CDN_BASE = process.env.CDN_BASE_URL ?? 'https://cdn.jsdelivr.net/npm';
 const FONT_PACKAGES = new Set(['@betteroffice/fonts-latin', '@betteroffice/fonts-intl', '@betteroffice/fonts-cjk']);
 const VERIFY_WAIT_MS = 10 * 60_000;
+export const NATIVE_PROCESSING_WAIT_MS = 30 * 60_000;
 
 /** Bodies by name; with `readBody` false, `true` for a name that exists and `null` for one that does not. */
 function npmPackages(registry, timeoutMs, readBody = true) {
@@ -355,15 +356,16 @@ function cdnPublishTargets(packages, workspaces, baseUrl) {
 export async function missingHeldNatives(packages, {
   registry = NPM_REGISTRY,
   timeoutMs = REQUEST_TIMEOUT_MS,
-  maxWaitMs = VERIFY_WAIT_MS,
+  maxWaitMs = NATIVE_PROCESSING_WAIT_MS,
   workspaces = workspaceEntries(),
   natives = nativeReleaseVersions(workspaces),
   wait = false
 } = {}) {
   const dependencies = workspaceDependencies(packages, workspaces);
-  const required = [...new Set(nativeDependencies(dependencies, natives).map(({ native }) => native))];
+  const roots = [...new Set(nativeDependencies(dependencies, natives).map(({ native }) => native))];
+  const platforms = platformPackageVersions().filter(({ name }) => roots.some((root) => name.startsWith(`${root.name}-`)));
   const deadline = Date.now() + maxWaitMs;
-  const missing = await Promise.all(required.map(async ({ name, version }) => {
+  const missing = await Promise.all([...roots, ...platforms].map(async ({ name, version }) => {
     const url = npmVersionUrl(registry, name, version);
     const found = wait
       ? await waitForPublished(url, 'GET', timeoutMs, deadline)

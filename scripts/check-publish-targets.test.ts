@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { checkCrates, checkNpm, checkPlan, missingHeldNatives, nativeReleaseVersions, repositoryScan, unaskedMajors, siblingReferences, verifyPublished } from './check-publish-targets.mjs';
+import { checkCrates, checkNpm, checkPlan, missingHeldNatives, NATIVE_PROCESSING_WAIT_MS, nativeReleaseVersions, repositoryScan, unaskedMajors, siblingReferences, verifyPublished } from './check-publish-targets.mjs';
 import { releaseNotes, releaseTag } from './held-npm-packages.mjs';
 import { platformPackageVersions } from './native-bindings.mjs';
 import { publishedCrates, publishedPackageVersions, workspaceEntries } from './published-packages.mjs';
@@ -126,14 +126,15 @@ const SPAWN_BUDGET_MS = 30_000;
 
 // Bun.spawnSync would block the loop this fake registry answers on.
 async function guard(
-  mode: string,
+  mode: string | string[],
   respond: RegistryResponder,
   env: object = {}
 ) {
   const { server, origin } = registry(respond);
   try {
     const started = performance.now();
-    const child = Bun.spawn(['node', script, mode], {
+    const args = typeof mode === 'string' ? [script, mode] : mode;
+    const child = Bun.spawn([Bun.which('node')!, ...args], {
       stdout: 'pipe',
       stderr: 'pipe',
       env: {
@@ -861,7 +862,7 @@ describe('publishing held npm packages', () => {
     });
     try {
       expect(await missingHeldNatives([agents], { registry: origin })).toEqual([missing]);
-      expect(requested.sort()).toEqual(natives.map(({ name, version }) => `${name}/${version}`).sort());
+      expect(requested.sort()).toEqual([...natives, ...platforms].map(({ name, version }) => `${name}/${version}`).sort());
     } finally {
       server.stop(true);
     }
@@ -878,6 +879,67 @@ describe('publishing held npm packages', () => {
     } finally {
       server.stop(true);
     }
+  });
+
+  test('waits for a late platform version', async () => {
+    const platform = platforms[0]!;
+    const path = `${platform.name}/${platform.version}`;
+    const response = flaky((name, call) => name === path && call === 1 ? notFound() : Response.json({}));
+    const { server, origin } = registry(response.respond);
+    try {
+      expect(await missingHeldNatives([agents], { registry: origin, wait: true, maxWaitMs: 2_000 })).toEqual([]);
+      expect(response.calls.get(path)).toBe(2);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test('reports a missing platform version and resumes on rerun', async () => {
+    const platform = platforms[0]!;
+    const path = `${platform.name}/${platform.version}`;
+    let visible = false;
+    const { server, origin } = registry((name) => name === path && !visible ? notFound() : Response.json({}));
+    try {
+      const options = { registry: origin, wait: true, maxWaitMs: 500 };
+      expect(await missingHeldNatives([agents], options)).toEqual([platform]);
+      visible = true;
+      expect(await missingHeldNatives([agents], options)).toEqual([]);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test('ignores platforms of unused native roots', async () => {
+    const root = natives[0]!;
+    const workspaces = workspaceFixture([{ ...agents, dependencies: { [root.name]: 'workspace:^' } }, ...natives]);
+    const { server, origin } = registry((path) => path.startsWith(root.name) ? Response.json({}) : notFound());
+    try {
+      expect(await missingHeldNatives([agents], { registry: origin, workspaces, natives })).toEqual([]);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test('skips held uploads when a platform is missing and native publishing was skipped', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'held-npm-'));
+    fixtureDirectories.push(directory);
+    const publisher = fileURLToPath(new URL('./held-npm-packages.mjs', import.meta.url));
+    const platform = platforms[0]!;
+    const path = `${platform.name}/${platform.version}`;
+    const response = flaky((name) => name === path ? notFound() : Response.json({}));
+    const result = await guard([publisher, '--publish', directory], response.respond, {
+      PATH: directory, NATIVE_NPM_RESULT: 'skipped', HELD_NPM_PACKAGES: JSON.stringify([agents, cliPackage])
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain(`Held packages are waiting for npm: ${releaseTag(platform)}.`);
+    expect(response.calls.get(path)).toBe(1);
+    expect(response.calls.has(agents.name)).toBe(false);
+    expect(response.calls.has(cliPackage.name)).toBe(false);
+  }, SPAWN_BUDGET_MS);
+
+  test('leaves at least ten minutes after the native wait in held-npm', () => {
+    expect(NATIVE_PROCESSING_WAIT_MS).toBe(30 * 60_000);
+    expect(release.jobs['held-npm']['timeout-minutes'] * 60_000).toBeGreaterThanOrEqual(NATIVE_PROCESSING_WAIT_MS + 10 * 60_000);
   });
 
   test('uses the scoped package name and full version for the tag and release title', () => {
