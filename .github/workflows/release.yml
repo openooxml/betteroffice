@@ -550,7 +550,7 @@ jobs:
       (needs.native-npm.result == 'success' ||
       (needs.native-npm.result == 'skipped' && needs.plan.outputs.skip_native == 'true'))
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     permissions:
       contents: write
       id-token: write

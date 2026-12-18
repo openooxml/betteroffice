@@ -155,7 +155,8 @@ environment `npm-<format>`, refusing `NPM_TOKEN` and falling back to
 After a successful npm release, `release.yml`'s `native-npm` job dispatches that
 workflow for formats whose root version is missing and waits for every run.
 The release holds packages that need a native version missing from npm. The
-`held-npm` job publishes their tarballs after the required native versions appear.
+`held-npm` job publishes their tarballs once npm lists the required versions of
+each native root and all its platform packages.
 `RELEASE_SKIP_NATIVE=true` disables native publishing and leaves held packages
 unpublished while the required versions are missing.
 
@@ -166,6 +167,10 @@ dispatches only the formats whose root versions are still missing from npm.
 Once it succeeds, `held-npm` publishes the tarballs saved by that run, skipping
 versions already on npm. Verify each held package with
 `npm view <package>@<version> version`.
+
+If `held-npm` times out waiting for npm, it has published no held packages.
+Once npm lists the versions named in the error, choose **Re-run failed jobs**
+on the same **Release** run.
 
 Trusted Publishing cannot create a package: each of these names has to be on npm
 before the release that publishes it. Unless `RELEASE_SKIP_NATIVE` is `true`,
