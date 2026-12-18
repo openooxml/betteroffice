@@ -8187,6 +8187,28 @@ fn measured_slice(
         })
 }
 
+fn right_wrap_space_adjustment(visible_width: f64, usable_width: f64, space: f64) -> f64 {
+    (visible_width - usable_width).clamp(-space, 0.0)
+}
+
+fn wrapped_space_width(items: &[LinePaintItem<'_>]) -> f64 {
+    let Some((LinePaintItem::Text(last), rest)) = items.split_last() else {
+        return 0.0;
+    };
+    if last.text != " "
+        || last.field.is_some()
+        || last.level != 0
+        || !last.exact_advance
+        || !matches!(rest.last(), Some(LinePaintItem::Text(t)) if !t.text.ends_with(char::is_whitespace))
+        || rest.iter().any(
+            |item| !matches!(item, LinePaintItem::Text(t) if t.level == 0 && t.field.is_none()),
+        )
+    {
+        return 0.0;
+    }
+    last.width.max(0.0)
+}
+
 pub(crate) fn line_text_insets(
     indent_left: f64,
     hanging: f64,
@@ -8275,6 +8297,8 @@ fn emit_line<'a>(
         leading_inline_box,
         texts,
     );
+    let authoritative_items =
+        authoritative_items.map(|items| attach_measured_glyphs(items, block, line, ctx, texts));
     let authoritative_active = authoritative_items.is_some();
     let authoritative_width = authoritative_items
         .as_ref()
@@ -8381,6 +8405,18 @@ fn emit_line<'a>(
     let effective_line_width =
         authoritative_width.unwrap_or(pool_width + fixed_width + field_fixed);
 
+    let wrap_space = if !geom.is_last_line
+        && !geom.is_rtl
+        && matches!(geom.alignment, Some("justify" | "center" | "right"))
+    {
+        authoritative_items
+            .as_deref()
+            .map_or(0.0, wrapped_space_width)
+    } else {
+        0.0
+    };
+    let alignment_width = (effective_line_width - wrap_space).max(0.0);
+
     // Distribute justification slack across U+0020 clusters.
     let justified = geom.alignment == Some("justify")
         && ooxml_text::line_is_justified(
@@ -8392,11 +8428,11 @@ fn emit_line<'a>(
     let mut word_space_extra = 0.0_f64;
     let mut stretch = 0.0;
     if justified && (pool_estimate > 0.0 || authoritative_items.is_some()) {
-        let slack = (usable_width - effective_line_width).max(0.0);
+        let slack = (usable_width - alignment_width).max(0.0);
         if slack > 0.0 {
             let mut space_count = 0usize;
             if let Some(items) = &authoritative_items {
-                space_count = items
+                space_count = items[..items.len() - usize::from(wrap_space > 0.0)]
                     .iter()
                     .map(|item| match item {
                         LinePaintItem::Text(text) => {
@@ -8427,7 +8463,7 @@ fn emit_line<'a>(
         }
     }
 
-    let band_slack = band_width - (inline_advance + effective_line_width + stretch);
+    let band_slack = band_width - (inline_advance + alignment_width + stretch);
     let align_shift = match geom.alignment {
         Some("center") => (band_slack / 2.0).max(0.0),
         Some("right") => band_slack.max(0.0),
@@ -8624,13 +8660,7 @@ fn emit_line<'a>(
     }
     let line_levels = bidi_char_levels(&line_text, bidi_base);
     let mut level_cursor = 0usize;
-    let mut logical_items = attach_measured_glyphs(
-        authoritative_items.unwrap_or_default(),
-        block,
-        line,
-        ctx,
-        texts,
-    );
+    let mut logical_items = authoritative_items.unwrap_or_default();
 
     if logical_items.is_empty() {
         for seg in &segments {
@@ -8783,6 +8813,14 @@ fn emit_line<'a>(
                     }
                     emit_horizontal_rule(prims, rule, block_ref, text_x, baseline, available_width);
                 }
+                let terminal = wrap_space > 0.0 && item_idx + 1 == logical_items.len();
+                let word_space_extra = if !terminal {
+                    word_space_extra
+                } else if geom.alignment == Some("right") {
+                    right_wrap_space_adjustment(alignment_width, usable_width, wrap_space)
+                } else {
+                    0.0
+                };
                 let paint_width = if rule.is_some() && item.fmt.hidden == Some(true) {
                     0.0
                 } else {
@@ -8803,7 +8841,11 @@ fn emit_line<'a>(
                     text_x,
                     baseline,
                     paint_width,
-                    word_space_px.clone(),
+                    if terminal {
+                        None
+                    } else {
+                        word_space_px.clone()
+                    },
                     item.level,
                     item.logical_order,
                     item.source_start,
@@ -9104,7 +9146,7 @@ fn emit_line<'a>(
     let echo_placement = match geom.alignment {
         _ if geom.is_rtl => None,
         None | Some("left") => Some((None, None)),
-        Some("justify") if justified => Some((Some(effective_line_width), None)),
+        Some("justify") if justified => Some((Some(alignment_width), None)),
         Some("justify") => Some((None, None)),
         Some("center") => Some((None, Some(usable_width))),
         _ => None,
@@ -16555,6 +16597,47 @@ fn normalize_integral_json_numbers(value: &mut Value) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn right_aligned_wrapped_spaces_stop_at_the_larger_of_the_band_and_measured_line() {
+        for (visible, band, expected) in
+            [(82.0, 100.0, 0.0), (98.0, 100.0, 2.0), (102.0, 100.0, 4.0)]
+        {
+            let advance = 4.0 + super::right_wrap_space_adjustment(visible, band, 4.0);
+            assert_eq!(advance, expected);
+        }
+    }
+
+    #[test]
+    fn align_only_a_single_measured_wrap_space() {
+        use super::*;
+        let fmt = RunFormattingIn::default();
+        let item = |text: &str, level, exact_advance| {
+            LinePaintItem::Text(LineTextItem {
+                text: text.to_owned(),
+                fmt: &fmt,
+                pm_start: None,
+                pm_end: None,
+                width: 4.5,
+                level,
+                source_start: 0,
+                source_end: 1,
+                logical_order: None,
+                exact_advance,
+                field: None,
+                run_index: Some(0),
+                measured: None,
+            })
+        };
+        let width =
+            |a, b, level, exact| wrapped_space_width(&[item(a, 0, true), item(b, level, exact)]);
+        assert_eq!(width("a", " ", 0, true), 4.5);
+        assert_eq!(width("a", "b", 0, true), 0.0);
+        assert_eq!(width("a", "\u{a0}", 0, true), 0.0);
+        assert_eq!(width("a", " ", 1, true), 0.0);
+        assert_eq!(width("a", " ", 0, false), 0.0);
+        assert_eq!(width(" ", " ", 0, true), 0.0);
+    }
 
     #[test]
     fn settled_cells_read_like_a_column_array_the_last_writer_fills() {
