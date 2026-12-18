@@ -1790,7 +1790,9 @@ fn selective_save_refuses_ambiguous_permissions_without_touching_the_session() {
         let session = open(&source);
         let options = selective_save(&source);
         assert_eq!(session.save_docx(&options).unwrap().bytes, source);
-        let mut text = permission_paragraphs(&document_xml(&source))[1].text.clone();
+        let mut text = permission_paragraphs(&document_xml(&source))[1]
+            .text
+            .clone();
         let id = key(&session, "body", &text);
         if content.starts_with("<w:hyperlink") {
             session
