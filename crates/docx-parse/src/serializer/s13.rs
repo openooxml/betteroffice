@@ -28,7 +28,7 @@ use crate::relationships::{
 };
 use crate::table::{Table, TableCell};
 use crate::vml::Watermark;
-use crate::xml::ParseError;
+use crate::xml::{ParseBudget, ParseError, XmlElement, namespaces, parse_xml};
 
 use super::comment_references::{ParagraphLocation, normalize_comment_references};
 use super::context::{S13SaveReport, SerializerContext};
@@ -4096,6 +4096,42 @@ fn build_selective_document_xml(
     Ok(Some(patched))
 }
 
+/// The range boundaries inside the element at `path`, counted by name and `w:id`.
+fn ranges<'a>(root: &'a XmlElement, path: &[u32]) -> BTreeMap<(&'a str, Option<&'a str>), usize> {
+    let mut counts = BTreeMap::new();
+    let mut scope = Vec::new();
+    let mut pending = vec![(root, 0)];
+    while let Some((element, depth)) = pending.pop() {
+        scope.truncate(depth);
+        scope.push(element);
+        let mut children = element.child_elements().map(|child| (child, depth + 1));
+        if let Some(&index) = path.get(depth) {
+            pending.extend(children.nth(index as usize));
+            continue;
+        }
+        pending.extend(children);
+        let name = element.local_name();
+        let range = |kind: &str| {
+            matches!(kind, "comment" | "moveFrom" | "moveTo") || kind.starts_with("customXml")
+        };
+        let boundary = matches!(name, "permStart" | "permEnd")
+            || matches!(name, "bookmarkStart" | "bookmarkEnd")
+            || name.strip_suffix("RangeStart").is_some_and(range)
+            || name.strip_suffix("RangeEnd").is_some_and(range);
+        let word = |prefix: Option<&str>| {
+            let key = prefix.map_or_else(|| "xmlns".to_owned(), |p| format!("xmlns:{p}"));
+            scope.iter().rev().find_map(|e| e.attribute(None, &key)) == Some(namespaces::W)
+        };
+        if boundary && word(element.namespace_prefix()) {
+            let id = element.attributes.iter().find_map(|(key, value)| {
+                word(Some(key.strip_suffix(":id")?)).then_some(value.as_str())
+            });
+            *counts.entry((name, id)).or_default() += 1;
+        }
+    }
+    counts
+}
+
 /// Replaces the content of the `w:p` elements `sources` address in the original main document
 /// part with that of their serialized model paragraphs; every other byte of the part, the
 /// paragraphs' start tags and properties included, is kept.
@@ -4113,11 +4149,8 @@ fn build_source_patched_document_xml(
     let original_xml = std::str::from_utf8(original)
         .map_err(|_| save_error("the main document part is not UTF-8"))?;
     let limits = crate::xml::ParseLimits::default();
-    let parsed = crate::xml::parse_xml(
-        original,
-        "word/document.xml",
-        &mut crate::xml::ParseBudget::new(&limits),
-    )?;
+    let parse = |xml| parse_xml(xml, "word/document.xml", &mut ParseBudget::new(&limits));
+    let parsed = parse(original)?;
     let root = parsed
         .root()
         .ok_or_else(|| save_error("the main document part has no root element"))?;
@@ -4146,6 +4179,7 @@ fn build_source_patched_document_xml(
                 .is_some_and(|ordinal| selected.contains(&ordinal))
         });
     }
+    let mut required = Vec::new();
     let mut replacements = Vec::with_capacity(sources.paragraphs.len());
     for target in &sources.paragraphs {
         let Some((relative, element)) = blocks.get(target.block) else {
@@ -4174,6 +4208,10 @@ fn build_source_patched_document_xml(
         let serialized = serialize_paragraph(paragraph, context)?;
         let replacement = replace_paragraph_content(&original_xml[span.clone()], &serialized)
             .ok_or_else(|| save_error("an addressed paragraph cannot be patched"))?;
+        let counts = ranges(root, &target.path);
+        if !counts.is_empty() {
+            required.push((&target.path, counts));
+        }
         replacements.push((span, replacement));
     }
     replacements.sort_unstable_by(|(left, _), (right, _)| right.start.cmp(&left.start));
@@ -4186,6 +4224,18 @@ fn build_source_patched_document_xml(
     let mut patched = original_xml.to_owned();
     for (span, replacement) in replacements {
         patched.replace_range(span, &replacement);
+    }
+    if !required.is_empty() {
+        let saved = parse(patched.as_bytes())?;
+        let root = saved
+            .root()
+            .ok_or_else(|| save_error("missing w:document"))?;
+        for (path, before) in required {
+            let after = ranges(root, path);
+            if let Some((key, _)) = before.into_iter().find(|(k, n)| after.get(k) < Some(n)) {
+                return Err(save_error(format!("a selected paragraph would lose w:{}", key.0)));
+            }
+        }
     }
     Ok(patched)
 }
@@ -5377,6 +5427,35 @@ mod tests {
                 assert_eq!(actual, &bytes, "{path}");
             }
         }
+    }
+
+    #[test]
+    fn source_paragraph_save_resolves_range_boundaries_in_their_namespace() {
+        let save = |content: &str| {
+            let w = crate::xml::namespaces::W;
+            let xml = format!(
+                r#"<w:document xmlns:w="{w}" xmlns:x="{w}"><w:body><w:p>{content}</w:p></w:body></w:document>"#
+            );
+            let request = serde_json::from_value(json!({
+                "determinism": determinism(),
+                "document": { "content": [text_paragraph("edited", None)] },
+                "options": { "updateModifiedDate": false },
+                "selective": { "sourceParagraphs": {
+                    "partSha256": format!("{:x}", Sha256::digest(xml.as_bytes())),
+                    "paragraphs": [{ "path": [0, 0], "block": 0 }]
+                }}
+            }))
+            .unwrap();
+            write_docx_s13(request, &base_package(&xml))
+        };
+        let start = r#"<x:permStart x:id='9' x:edGrp="everyone"/>"#;
+        let lost = save(&format!("{start}<w:r><w:t>old</w:t></w:r>")).unwrap_err();
+        assert!(lost.to_string().contains("permStart"));
+        let lost = save(r#"<w:ins><x:customXmlInsRangeStart x:id="7"/></w:ins>"#).unwrap_err();
+        assert!(lost.to_string().contains("customXmlInsRangeStart"));
+        let foreign = save(r#"<x:permStart xmlns:x="urn:other" x:id="9"/>"#).unwrap();
+        let xml = String::from_utf8(part_map(&foreign)["word/document.xml"].clone()).unwrap();
+        assert!(!xml.contains("permStart"));
     }
 
     #[test]
