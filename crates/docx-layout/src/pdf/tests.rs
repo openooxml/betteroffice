@@ -481,6 +481,40 @@ fn runs(ops: &[Op]) -> impl Iterator<Item = &ooxml_pdf::GlyphRun> {
 mod measured {
     use crate as docx_layout;
     include!("../../tests/fixtures/base_latin.rs");
+
+    #[test]
+    fn justified_east_asian_text_keeps_its_source_across_a_half_em_gap() {
+        use super::{PT, Resources, paint_page, runs};
+
+        let mut fonts = FontStore::new();
+        let bytes =
+            include_bytes!("../../../../packages/fonts-cjk/assets/NotoSansJP-Regular.otf.zst");
+        let face = fonts
+            .register(betteroffice_fonts::decode(bytes, None, 64 << 20).unwrap())
+            .unwrap();
+        let block = json!({
+            "kind": "paragraph", "id": 0, "attrs": {"alignment": "justify"},
+            "runs": [{"kind": "text", "text": "中文日本", "fontFamily": "Face",
+                      "fontSize": 12, "pmStart": 1, "pmEnd": 5}]
+        });
+        let scene = measured_block(&fonts, block, json!({"face|0|0": [face.to_u32()]}), 40);
+        let mut res = Resources::new(None, None, None);
+        let page = paint_page(&scene.pages[0], 0, &fonts, &Default::default(), &mut res).unwrap();
+        let first = runs(&page.ops).next().unwrap();
+        assert_eq!(first.text, "中文");
+        assert_eq!(first.clusters[0].text, 0..3);
+        assert_eq!(first.clusters[1].text, 3..6);
+        assert_eq!(first.glyphs[0].advance, 24.0 * PT);
+        assert_eq!(first.glyphs[1].x, 24.0 * PT);
+        let text: String = runs(&page.ops).map(|run| run.text.as_str()).collect();
+        assert_eq!(text, "中文日本");
+        res.document.pages.push(page);
+        let output = ooxml_pdf::write(&res.document, &Default::default()).unwrap();
+        let pdf = String::from_utf8_lossy(&output.bytes).to_ascii_uppercase();
+        for ch in "中文日本".encode_utf16() {
+            assert!(pdf.contains(&format!("> <{ch:04X}>")));
+        }
+    }
 }
 
 #[test]

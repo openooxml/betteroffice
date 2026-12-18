@@ -14,6 +14,8 @@ const DEVANAGARI: &[u8] =
     include_bytes!("../../../packages/fonts-intl/assets/NotoSansDevanagari-Regular.ttf.zst");
 const SYRIAC: &[u8] =
     include_bytes!("../../../packages/fonts-intl/assets/NotoSansSyriac-Regular.ttf.zst");
+const JAPANESE: &[u8] =
+    include_bytes!("../../../packages/fonts-cjk/assets/NotoSansJP-Regular.otf.zst");
 const KERN_OFF: [ShapeFeature; 1] = [ShapeFeature {
     tag: *b"kern",
     value: 0,
@@ -595,6 +597,163 @@ fn wrapped(fixture: &Fixture, run: &Value, alignment: &str) -> Built {
     built.input["layout"]["pages"][0]["fragments"][0]["width"] = json!(36.0);
     assert_eq!(built.measure["lines"].as_array().unwrap().len(), 2);
     built
+}
+
+#[test]
+fn justified_east_asian_gaps_follow_the_shaped_clusters() {
+    let fixture = fixture(&compressed(JAPANESE));
+    let mut run = text_run("中、あ\u{3000}ア文日本", 1);
+    run["underline"] = json!(true);
+    run["strike"] = json!(true);
+    run["highlight"] = json!("#FFFF00");
+    let mut built = build(
+        &fixture,
+        json!([run]),
+        json!({ "alignment": "justify" }),
+        106.0,
+    );
+    built.input["layout"]["pages"][0]["fragments"][0]["width"] = json!(106.0);
+    let list = painted(&fixture, &built);
+    let runs = glyph_runs(&list);
+    assert_eq!(runs.len(), 8);
+    assert_eq!(right_edge(&runs[..6]), FRAG_X + 106.0);
+    assert_eq!(right_edge(&runs[6..]), FRAG_X + 32.0);
+    for (index, run) in runs.iter().enumerate() {
+        let glyph = &run.glyphs[0];
+        assert_eq!(glyph.cluster, 0);
+        assert!(run.word_spacing.is_none());
+        assert_eq!(glyph.advance, if index < 5 { 18.0 } else { 16.0 });
+        if index < 6 {
+            assert_eq!(run.echo.as_ref().unwrap().stretch, Some(96.0));
+            assert_eq!(glyph.x, FRAG_X + 18.0 * index as f64);
+        }
+    }
+    for pair in runs[..6].windows(2) {
+        let pos = pair[1].attrs.doc_start.unwrap();
+        let next = &pair[1].glyphs[0];
+        assert_eq!(caret_rect(&list, pos).unwrap().x, next.x);
+        assert_eq!(hit_test(&list, 0, next.x - 1.0, next.y), Some(pos));
+        let rects = range_rects(&list, pos - 1, pos);
+        assert_eq!(rects.len(), 1);
+        assert_eq!(rects[0].x, pair[0].glyphs[0].x);
+        assert_eq!(rects[0].x + rects[0].width, next.x);
+    }
+    let mut marks = 0;
+    for primitive in &list.pages[0].primitives {
+        if let Primitive::Decoration(mark) = primitive
+            && mark.attrs.doc_start == Some(1)
+        {
+            assert_eq!(mark.w.as_f64(), Some(18.0));
+            marks += 1;
+        }
+    }
+    assert_eq!(marks, 3);
+}
+
+#[test]
+fn east_asian_justification_distinguishes_wrap_and_internal_spaces() {
+    let fixture = fixture(&compressed(JAPANESE));
+    let built = wrapped(&fixture, &text_run("中文 日本", 1), "justify");
+    let list = painted(&fixture, &built);
+    let runs = glyph_runs(&list);
+    assert_eq!(runs[0].glyphs[0].advance, 20.0);
+    assert_eq!(runs[1].glyphs[0].advance, 16.0);
+    assert_eq!(runs[2].text, " ");
+    assert_eq!(runs[2].glyphs[0].x, FRAG_X + 36.0);
+    assert!(runs[..3].iter().all(|run| run.word_spacing.is_none()));
+
+    let mut built = build(
+        &fixture,
+        json!([text_run("中 文日本", 1)]),
+        json!({ "alignment": "justify" }),
+        44.0,
+    );
+    built.input["layout"]["pages"][0]["fragments"][0]["width"] = json!(44.0);
+    let list = painted(&fixture, &built);
+    let runs = glyph_runs(&list);
+    assert_eq!(runs[0].glyphs[0].advance, 16.0);
+    assert_eq!(runs[1].text, " ");
+    assert!(runs[1].word_spacing.is_some());
+    assert_eq!(runs[2].glyphs[0].advance, 16.0);
+    assert!((right_edge(&runs[..3]) - FRAG_X - 44.0).abs() < 0.002);
+}
+
+#[test]
+fn an_item_spanning_two_shaped_clusters_excludes_the_line() {
+    let fixture = fixture(&compressed(JAPANESE));
+    let mut built = build(
+        &fixture,
+        json!([text_run("中文日本", 1)]),
+        json!({ "alignment": "justify" }),
+        52.0,
+    );
+    let slices = built.input["measured"][0]["measure"]["lines"][0]["bidiSlices"]
+        .as_array_mut()
+        .unwrap();
+    assert_eq!(slices.len(), 3);
+    slices.remove(1);
+    slices[0]["endChar"] = json!(2);
+    slices[0]["advance"] = json!(32);
+    let list = painted(&fixture, &built);
+    let runs = glyph_runs(&list);
+    assert_eq!(runs[0].text, "中文");
+    assert_eq!(right_edge(&runs[..2]), FRAG_X + 48.0);
+}
+
+#[test]
+fn excluded_east_asian_lines_keep_their_measured_advances() {
+    let fixture = fixture(&compressed(JAPANESE));
+    let mut cases = vec![
+        ("latin", text_run("x", 3)),
+        ("digit", text_run("1", 3)),
+        ("hangul", text_run("한", 3)),
+        ("rtl", text_run("字", 3)),
+        ("break", json!({ "kind": "lineBreak", "pmStart": 3 })),
+        ("tab", json!({ "kind": "tab", "pmStart": 3, "pmEnd": 4 })),
+        (
+            "field",
+            json!({
+                "kind": "field", "fieldType": "MERGEFIELD", "fallback": "字",
+                "fontFamily": "Face", "fontSize": 12, "pmStart": 3, "pmEnd": 4
+            }),
+        ),
+    ];
+    for (key, value) in [
+        ("fontSize", json!(14)),
+        ("footnoteRefId", json!(1)),
+        ("endnoteRefId", json!(1)),
+        ("superscript", json!(true)),
+        ("subscript", json!(true)),
+        ("hidden", json!(true)),
+        ("positionPx", json!(2)),
+        ("horizontalScale", json!(90)),
+    ] {
+        let mut run = text_run("字", 3);
+        run[key] = value;
+        cases.push((key, run));
+    }
+    for (name, middle) in cases {
+        let mut built = build(
+            &fixture,
+            json!([text_run("中文", 1), middle, text_run("日本語日本語日本語", 4)]),
+            json!({ "alignment": "justify", "bidi": name == "rtl" }),
+            112.0,
+        );
+        assert!(built.measure["lines"].as_array().unwrap().len() > 1, "{name}");
+        let list = painted(&fixture, &built);
+        built.input["measured"][0]["block"]["attrs"]["alignment"] = json!("left");
+        let plain = painted(&fixture, &built);
+        let first = |list: &DisplayList| {
+            glyph_runs(list)
+                .into_iter()
+                .filter(|run| run.attrs.line_index == Some(0))
+                .flat_map(|run| run.glyphs.iter().cloned())
+                .collect::<Vec<_>>()
+        };
+        let glyphs = first(&list);
+        assert!(glyphs.len() >= 2, "{name}");
+        assert_eq!(glyphs, first(&plain), "{name}");
+    }
 }
 
 #[test]

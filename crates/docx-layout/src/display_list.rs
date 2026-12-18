@@ -8243,6 +8243,65 @@ fn decode_inline_shape(value: &Value) -> Option<ShapeBlockIn> {
 // Each rounded x + advance can miss by 0.001 px, so leave a third thousandth for hit testing.
 const MIN_HIT_TESTABLE_ADVANCE: f64 = 0.003;
 
+fn can_justify_east_asian(
+    block: &ParagraphBlockIn,
+    line: &LineIn,
+    geom: &LineGeom<'_>,
+    items: &[LinePaintItem<'_>],
+    wrap_space: bool,
+) -> bool {
+    let [LinePaintItem::Text(first), _, ..] = items else {
+        return false;
+    };
+    if geom.is_last_line
+        || geom.is_rtl
+        || line.cluster_advances.len() != items.len() + usize::from(wrap_space)
+    {
+        return false;
+    }
+    let Some(runs) = block.runs.get(line.head_run..=line.tail_run) else {
+        return false;
+    };
+    let rules = block
+        .attrs
+        .as_ref()
+        .map(|a| a.horizontal_rules.as_slice())
+        .unwrap_or_default();
+    let plain_text = |run: &RunIn| {
+        matches!(run, RunIn::Text(t) if t.fmt.hidden != Some(true)
+            && t.fmt.footnote_ref_id.is_none() && t.fmt.endnote_ref_id.is_none()
+            && rules.iter().all(|rule| t.pm_start != Some(rule.pm_start as i64)))
+    };
+    let east_asian = |ch: char| {
+        matches!(ch as u32,
+            0x3000..=0x303f | 0x3041..=0x3096 | 0x3099..=0x30ff | 0x31f0..=0x31ff
+            | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfa6d | 0xfa70..=0xfad9
+            | 0x20000..=0x2a6df | 0x2a700..=0x2b81d | 0x2b820..=0x2cead
+            | 0x2ceb0..=0x2ebe0 | 0x2ebf0..=0x2ee5d | 0x2f800..=0x2fa1d
+            | 0x30000..=0x3134a | 0x31350..=0x33479
+            | 0x1aff0..=0x1aff3 | 0x1aff5..=0x1affb | 0x1affd..=0x1affe
+            | 0x1b000..=0x1b122 | 0x1b132
+            | 0x1b150..=0x1b152 | 0x1b155 | 0x1b164..=0x1b167
+            | 0xff01..=0xff9f | 0xffe0..=0xffe6
+            | 0x2014 | 0x2026 | 0x00b7 | 0x2018 | 0x2019 | 0x201c | 0x201d
+        )
+    };
+    let size = font_px_of(first.fmt);
+    let mut clusters = items.iter().zip(&line.cluster_advances);
+    runs.iter().all(plain_text)
+        && clusters.all(|(item, cluster)| {
+            matches!(item, LinePaintItem::Text(t) if t.level == 0 && t.field.is_none()
+                && t.run_index == cluster.run_index
+                && Some(t.source_start) == cluster.start_char
+                && Some(t.source_end) == cluster.end_char
+                && font_px_of(t.fmt) == size
+                && t.fmt.superscript != Some(true) && t.fmt.subscript != Some(true)
+                && t.fmt.position_px.unwrap_or(0.0) == 0.0
+                && t.fmt.horizontal_scale.unwrap_or(100.0) == 100.0
+                && !t.text.is_empty() && t.text.chars().all(east_asian))
+        })
+}
+
 /// paint one typeset line: pen starts at the indent-derived x, runs advance by
 /// their resolved widths (tabs/images exact, text distributed over the measured
 /// line width), decorations ride with their run in paint order (highlight and
@@ -8408,7 +8467,6 @@ fn emit_line<'a>(
     let alignment_width =
         effective_line_width - wrap_space.as_ref().map_or(0.0, LinePaintItem::width);
 
-    // Distribute justification slack across U+0020 clusters.
     let justified = geom.alignment == Some("justify")
         && ooxml_text::line_is_justified(
             geom.is_last_line,
@@ -8450,6 +8508,17 @@ fn emit_line<'a>(
                 stretch = slack;
                 word_space_extra = slack / space_count as f64;
                 word_space_px = Some(px(word_space_extra));
+            } else if let Some(items) = &mut authoritative_items
+                && can_justify_east_asian(block, line, &geom, items, wrap_space.is_some())
+            {
+                let gaps = items.len() - 1;
+                let share = slack / gaps as f64;
+                for item in &mut items[..gaps] {
+                    if let LinePaintItem::Text(text) = item {
+                        text.width += share;
+                    }
+                }
+                stretch = slack;
             }
         }
     }
