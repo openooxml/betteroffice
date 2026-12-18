@@ -98,7 +98,7 @@ describe('canary workflow', () => {
 
   test('dispatches and waits for all three native publishers before publishing the other tarballs', () => {
     expect(publisher.steps[0].uses).toBe('actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1');
-    expect(publisher.steps[1].uses).toBe('actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1');
+    expect(publisher.steps[1].uses).toBe('actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce');
     expect(publisher.steps[2].with.name).toBe('npm-canary');
     const dispatch = publisher.steps.find((candidate: any) => candidate.id === 'native');
     expect(publisher['timeout-minutes']).toBe(290);

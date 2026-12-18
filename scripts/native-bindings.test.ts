@@ -853,7 +853,7 @@ describe('native package release wiring', () => {
           path: 'bindings/${{ inputs.binding }}-native'
         }
       },
-      { uses: 'actions/setup-node@v7.1.0', with: { 'node-version': '24', architecture: 'arm64' } },
+      { uses: 'actions/setup-node@v7.2.0', with: { 'node-version': '24', architecture: 'arm64' } },
       { name: 'Smoke test on Windows ARM64', run: 'node scripts/native-raw-smoke.mjs ${{ inputs.binding }}' }
     ]);
     for (const step of job.steps) expect(step.if).toBeUndefined();
