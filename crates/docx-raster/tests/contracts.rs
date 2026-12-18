@@ -24,9 +24,9 @@ fn justified_wrap_space_leaves_the_png_unchanged() {
     let resources = RenderResources::new(&fonts, &chains, &images);
     let png = render_png(&scene, 0, &resources).unwrap();
     let primitives = &mut scene.pages[0].primitives;
-    let index = primitives.iter().position(|p| {
-        matches!(p, Primitive::GlyphRun(r) if r.text == " " && r.glyphs[0].advance == 0.001)
-    });
+    let index = primitives.iter().position(
+        |p| matches!(p, Primitive::GlyphRun(r) if r.text == " " && r.glyphs[0].advance == 0.001),
+    );
     primitives.remove(index.unwrap());
     assert_eq!(png, render_png(&scene, 0, &resources).unwrap());
 }
