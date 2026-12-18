@@ -16,6 +16,7 @@ visible_interval=${DISPATCH_VISIBLE_INTERVAL_SECONDS:-3}
 watch_retry_seconds=${DISPATCH_WATCH_RETRY_SECONDS:-180}
 watch_interval=${DISPATCH_WATCH_INTERVAL_SECONDS:-60}
 http_not_found='^gh: .* \(HTTP 404\)$'
+http_client_error='^gh: .* \(HTTP 4[0-9][0-9]\)$'
 http_server_error='^gh: .* \(HTTP 5[0-9][0-9]\)$'
 
 watch_dir=$(mktemp -d)
@@ -89,7 +90,7 @@ watch_run() {
   local read_deadline=$deadline last_read=$SECONDS final=0
   local url="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$run" output="$watch_dir/state-$run"
   local state_pattern=$'^([a-z_]+)\t([a-z_]*)\t([1-9][0-9]*)$' state conclusion='' attempt now remaining delay
-  local rerun_requested=0 awaiting_rerun=0
+  local rerun="$watch_dir/rerun-$run" error rerun_requested=0 awaiting_rerun=0
   if [ -n "${CANARY_VERSIONS:-}" ]; then
     failure_message='watch failed'
   fi
@@ -112,10 +113,6 @@ watch_run() {
       state=${state##*$'\n'}
       state=${state%$'\r'}
     elif (( !final )) && delay=$(rate_limit_delay "$output" "$output.err"); then
-      if (( awaiting_rerun )); then
-        pause_for_watch "$read_deadline" "$delay"
-        continue
-      fi
       pause_for_watch "$deadline" "$delay"
       read_deadline=$((read_deadline + SECONDS - now))
       if (( read_deadline > deadline )); then read_deadline=$deadline; fi
@@ -131,12 +128,21 @@ watch_run() {
       case "${BASH_REMATCH[1]}" in
         completed)
           conclusion=${BASH_REMATCH[2]:-null}
+          if (( rerun_requested )); then rm -f "$rerun"; fi
           if [ "$conclusion" = success ]; then return 0; fi
           if [[ "$workflow" = publish-native.yml && "$conclusion" = failure ]] &&
             (( attempt == 1 && !rerun_requested && (remaining = deadline - SECONDS) > 0 )); then
+            : > "$rerun" || break
             timeout -k 5s "$((remaining < 10 ? remaining : 10))s" gh api --method POST \
-              "repos/$GH_REPO/actions/runs/$run/rerun-failed-jobs" --silent &
-            wait "$!" || break
+              "repos/$GH_REPO/actions/runs/$run/rerun-failed-jobs" --silent 2> "$rerun" &
+            if ! wait "$!"; then
+              error=$(<"$rerun")
+              if [ -n "$error" ]; then echo "$error" >&2; fi
+              if [[ "${error##*$'\n'}" =~ $http_client_error ]]; then
+                rm -f "$rerun"
+                break
+              fi
+            fi
             echo "$label (run $run) attempt 1 failed. Requested a re-run of failed jobs."
             rerun_requested=1
             awaiting_rerun=1
@@ -223,11 +229,13 @@ if [ -n "${CANARY_VERSIONS:-}" ]; then
     for entry in "$@"; do
       run=${entry%%:*}
       label=${entry#*:}
-      conclusion=$(timeout -k 5s 10s gh run view "$run" --json status,conclusion \
-        --jq 'if .status == "completed" then .conclusion else "" end') || conclusion=
-      if [ -n "$conclusion" ]; then
-        echo "$label already completed ($conclusion, run $run)."
-        continue
+      if [ ! -f "$watch_dir/rerun-$run" ]; then
+        conclusion=$(timeout -k 5s 10s gh run view "$run" --json status,conclusion \
+          --jq 'if .status == "completed" then .conclusion else "" end') || conclusion=
+        if [ -n "$conclusion" ]; then
+          echo "$label already completed ($conclusion, run $run)."
+          continue
+        fi
       fi
       cancelled=false
       for attempt in 1 2 3; do
@@ -370,6 +378,8 @@ for entry in "${runs[@]}"; do
     elif [ "$?" -eq 124 ]; then
       gh run cancel "$run" || true
       echo "::error::$label did not publish: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$run"
+    elif [ -f "$watch_dir/rerun-$run" ]; then
+      gh run cancel "$run" || true
     fi
     exit 1
   ) &

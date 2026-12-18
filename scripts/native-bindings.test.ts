@@ -262,7 +262,7 @@ describe('native package release wiring', () => {
   function dispatch({
     publish = JSON.stringify(NATIVE_FORMATS), pending = publish, pendingStatus = 0, failCheckAt = 0,
     dispatchStatus, visibilityDelay = 0, visibilityError = 'gh: Not Found (HTTP 404)', watchCountBeforeCompletion = 0,
-    failFirstAttempt = false
+    retry
   }: {
     publish?: string;
     pending?: string;
@@ -272,7 +272,7 @@ describe('native package release wiring', () => {
     visibilityDelay?: number;
     visibilityError?: string;
     watchCountBeforeCompletion?: number;
-    failFirstAttempt?: boolean;
+    retry?: 'success' | 'stalled';
   } = {}) {
     const directory = mkdtempSync(join(tmpdir(), 'native-dispatch-'));
     try {
@@ -290,9 +290,13 @@ describe('native package release wiring', () => {
           `      echo "${visibilityError}" >&2; exit 1`,
           '    fi',
           '    if [ "$4" = ".id // empty" ]; then echo "$id"; exit 0; fi',
-          ...(failFirstAttempt ? [
+          ...(retry ? [
             `    if [ "$id" = ${runIds[0]} ]; then`,
-            `      if grep -Fqx "${rerun}" "${log}"; then printf "completed\\tsuccess\\t2\\n"; else printf "completed\\tfailure\\t1\\n"; fi`,
+            `      if [ "${retry}" = success ] && grep -Fqx "${rerun}" "${log}"; then`,
+            '        printf "completed\\tsuccess\\t2\\n"',
+            '      else',
+            '        printf "completed\\tfailure\\t1\\n"',
+            '      fi',
             '      exit 0',
             '    fi'
           ] : []),
@@ -354,7 +358,7 @@ describe('native package release wiring', () => {
           DISPATCH_VISIBLE_SECONDS: '4',
           DISPATCH_VISIBLE_INTERVAL_SECONDS: '0',
           DISPATCH_WATCH_RETRY_SECONDS: '2',
-          DISPATCH_WATCH_INTERVAL_SECONDS: '0'
+          DISPATCH_WATCH_INTERVAL_SECONDS: retry === 'stalled' ? '1' : '0'
         }
       });
       return { ...result, log: readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) };
@@ -457,11 +461,21 @@ describe('native package release wiring', () => {
   });
 
   test('retries a failed stable native publish once', () => {
-    const result = dispatch({ failFirstAttempt: true });
+    const result = dispatch({ retry: 'success' });
     expect(result.status, result.stderr).toBe(0);
     expect(result.log.filter((call) => call.includes('/rerun-failed-jobs'))).toEqual([rerun]);
     expect(result.log.filter((call) => call === watchRun(runIds[0]!))).toHaveLength(2);
     expect(result.log.some((call) => call.startsWith('run cancel '))).toBe(false);
+  });
+
+  test('cancels a stable retry that never appears', () => {
+    const result = dispatch({ retry: 'stalled' });
+    const id = runIds[0]!;
+    expect(result.status).toBe(1);
+    expect(result.log.filter((call) => call.includes('/rerun-failed-jobs'))).toEqual([rerun]);
+    expect(result.log.filter((call) => call === watchRun(id)).length).toBeGreaterThan(1);
+    expect(result.stdout).toContain(`@betteroffice/${NATIVE_FORMATS[0]}-native did not publish (failure, run ${id})`);
+    expect(result.log.filter((call) => call.startsWith('run cancel '))).toEqual([`run cancel ${id}`]);
   });
 
   test('waits for the stable native run to appear before watching it', () => {
