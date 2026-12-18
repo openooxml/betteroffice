@@ -9,6 +9,7 @@ import { NATIVE_FORMATS, NATIVE_PACKAGES } from './native-bindings.mjs';
 import { workspaceEntries } from './published-packages.mjs';
 
 export const CANARY_TAG = 'canary';
+export const ACCEPTED_PACKAGE_PROCESSING_WAIT_MS = 30 * 60_000;
 const COMMIT_SHA = /^[0-9a-f]{40}$/i;
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
@@ -679,7 +680,7 @@ export function publishTarballs(destination, set, { view, upload, sleep, now, be
   }
   let problems = [];
   const moved = new Map();
-  const deadline = now() + 5 * 60_000;
+  const deadline = now() + ACCEPTED_PACKAGE_PROCESSING_WAIT_MS;
   for (let attempt = 0; attempt === 0 || now() < deadline; attempt += 1) {
     problems = [];
     for (const entry of set) {
