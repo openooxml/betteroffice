@@ -209,6 +209,7 @@ describe('canary native dispatcher', () => {
   }
 
   function dispatch(env: Record<string, string> = {}, minutes = '225') {
+    const timeoutSeconds = 8;
     const directory = mkdtempSync(join(tmpdir(), 'canary-dispatch-'));
     try {
       const log = join(directory, 'gh.log');
@@ -250,12 +251,17 @@ describe('canary native dispatcher', () => {
         'wait() {',
         '  local result_code=0 pause="$GH_LOG.sleep.$1"',
         '  builtin wait "$1" || result_code=$?',
-        '  if [ -f "$pause" ]; then advance_clock "$(<"$pause")"; fi',
+        '  if [ -f "$pause" ]; then',
+        '    advance_clock "$(<"$pause")"',
+        '    rm -f "$pause"',
+        '  fi',
+        // Stop the watcher before it blocks again on the frozen clock.
+        '  if (( WATCH_RESULT == 1 && BASH_SUBSHELL > 0 && result_code == 124 )); then exit 124; fi',
         '  return "$result_code"',
         '}',
         'if [ "$WATCH_RESULT" = 1 ]; then',
-        '  mkfifo "$GH_LOG.ready" "$GH_LOG.hold"',
-        '  exec 5<> "$GH_LOG.ready" 6<> "$GH_LOG.hold"',
+        '  mkfifo "$GH_LOG.ready"',
+        '  exec 5<> "$GH_LOG.ready"',
         '  kill() {',
         '    builtin kill "$@" || return',
         // Reap the watcher's child so its TERM log cannot race cancellation.
@@ -265,15 +271,14 @@ describe('canary native dispatcher', () => {
       ].join('\n'));
       writeFileSync(`${log}.block`, [
         '#!/usr/bin/env bash',
-        // Drop the inherited writer so the reader sees EOF if the dispatcher exits.
-        'exec 6< "$GH_LOG.hold"',
-        'cat <&6 &',
-        'reader=$!',
-        'trap \'kill "$reader"; wait "$reader"; echo "$1 terminated" >> "$GH_LOG"; exit 143\' TERM',
+        `command -p sleep ${timeoutSeconds} &`,
+        'sleeper=$!',
+        'trap \'kill "$sleeper"; wait "$sleeper"; echo "$1 terminated" >> "$GH_LOG"; exit 143\' TERM',
         'echo "$1 started" >> "$GH_LOG"',
         'echo ready >&5',
-        'wait "$reader"',
-        'echo "$1 finished" >> "$GH_LOG"'
+        'wait "$sleeper"',
+        'echo "$1 finished" >> "$GH_LOG"',
+        'exit 124'
       ].join('\n'), { mode: 0o755 });
       writeFileSync(join(directory, 'date'), [
         '#!/bin/sh',
@@ -413,7 +418,7 @@ describe('canary native dispatcher', () => {
       ], {
         cwd: fileURLToPath(new URL('..', import.meta.url)),
         encoding: 'utf8',
-        timeout: 8_000,
+        timeout: timeoutSeconds * 1_000,
         env: {
           ...process.env,
           BASH_ENV: clock,
