@@ -636,7 +636,10 @@ fn an_overhanging_wrap_space_ends_at_the_measured_width() {
             _ => (0.0, 0.0),
         };
         let edge = FRAG_X + 36.0 - right;
-        assert!((runs[0].glyphs[0].x - FRAG_X - left).abs() < 0.002, "{alignment}");
+        assert!(
+            (runs[0].glyphs[0].x - FRAG_X - left).abs() < 0.002,
+            "{alignment}"
+        );
         assert!((right_edge(&runs[..5]) - edge).abs() < 0.002, "{alignment}");
         assert_eq!(runs[5].text, " ");
         let glyph = &runs[5].glyphs[0];
