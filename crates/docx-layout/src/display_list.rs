@@ -8240,6 +8240,9 @@ fn decode_inline_shape(value: &Value) -> Option<ShapeBlockIn> {
     Some(shape)
 }
 
+// Each rounded x + advance can miss by 0.001 px, so leave a third thousandth for hit testing.
+const MIN_HIT_TESTABLE_ADVANCE: f64 = 0.003;
+
 /// paint one typeset line: pen starts at the indent-derived x, runs advance by
 /// their resolved widths (tabs/images exact, text distributed over the measured
 /// line width), decorations ride with their run in paint order (highlight and
@@ -8267,7 +8270,7 @@ fn emit_line<'a>(
         && attrs
             .and_then(|attrs| attrs.leading_inline_box.as_ref())
             .is_some();
-    let authoritative_items = authoritative_line_items(
+    let mut authoritative_items = authoritative_line_items(
         block,
         line,
         ctx,
@@ -8381,6 +8384,30 @@ fn emit_line<'a>(
     let effective_line_width =
         authoritative_width.unwrap_or(pool_width + fixed_width + field_fixed);
 
+    // Keep the space in the measured width for echo, but out of alignment and glyph merging.
+    let wrap_space = if !geom.is_last_line
+        && !geom.is_rtl
+        && matches!(geom.alignment, Some("justify" | "center" | "right"))
+        && let Some(items) = &mut authoritative_items
+        && let [.., LinePaintItem::Text(prev), LinePaintItem::Text(last)] = items.as_slice()
+        && last.text == " "
+        && last.width > 0.0
+        && !prev.text.ends_with(char::is_whitespace)
+        && items.iter().all(|item| {
+            matches!(item, LinePaintItem::Text(t) if t.level == 0 && t.field.is_none()
+                && t.fmt.footnote_ref_id.is_none() && t.fmt.endnote_ref_id.is_none())
+        })
+        && segments
+            .iter()
+            .all(|seg| matches!(seg.run, RunIn::Text(_) | RunIn::LineBreak(_)))
+    {
+        items.pop()
+    } else {
+        None
+    };
+    let alignment_width =
+        effective_line_width - wrap_space.as_ref().map_or(0.0, LinePaintItem::width);
+
     // Distribute justification slack across U+0020 clusters.
     let justified = geom.alignment == Some("justify")
         && ooxml_text::line_is_justified(
@@ -8392,7 +8419,7 @@ fn emit_line<'a>(
     let mut word_space_extra = 0.0_f64;
     let mut stretch = 0.0;
     if justified && (pool_estimate > 0.0 || authoritative_items.is_some()) {
-        let slack = (usable_width - effective_line_width).max(0.0);
+        let slack = (usable_width - alignment_width).max(0.0);
         if slack > 0.0 {
             let mut space_count = 0usize;
             if let Some(items) = &authoritative_items {
@@ -8427,7 +8454,7 @@ fn emit_line<'a>(
         }
     }
 
-    let band_slack = band_width - (inline_advance + effective_line_width + stretch);
+    let band_slack = band_width - (inline_advance + alignment_width + stretch);
     let align_shift = match geom.alignment {
         Some("center") => (band_slack / 2.0).max(0.0),
         Some("right") => band_slack.max(0.0),
@@ -8631,6 +8658,8 @@ fn emit_line<'a>(
         ctx,
         texts,
     );
+    let wrap_index = wrap_space.as_ref().map(|_| logical_items.len());
+    logical_items.extend(wrap_space);
 
     if logical_items.is_empty() {
         for seg in &segments {
@@ -8783,16 +8812,19 @@ fn emit_line<'a>(
                     }
                     emit_horizontal_rule(prims, rule, block_ref, text_x, baseline, available_width);
                 }
+                let terminal = wrap_index == Some(item_idx);
                 let paint_width = if rule.is_some() && item.fmt.hidden == Some(true) {
                     0.0
+                } else if terminal {
+                    (band_slack.max(item.width - stretch) - align_shift)
+                        .max(MIN_HIT_TESTABLE_ADVANCE)
+                        .min(item.width)
+                } else if item.exact_advance {
+                    item.width
+                        + word_space_extra
+                            * item.text.chars().filter(|&ch| ch == ' ').count() as f64
                 } else {
                     item.width
-                        + if item.exact_advance {
-                            word_space_extra
-                                * item.text.chars().filter(|&ch| ch == ' ').count() as f64
-                        } else {
-                            0.0
-                        }
                 };
                 emit_text_segment(
                     prims,
@@ -8803,7 +8835,8 @@ fn emit_line<'a>(
                     text_x,
                     baseline,
                     paint_width,
-                    word_space_px.clone(),
+                    !terminal,
+                    word_space_px.clone().filter(|_| !terminal),
                     item.level,
                     item.logical_order,
                     item.source_start,
@@ -9359,6 +9392,7 @@ fn emit_text_segment(
     x: f64,
     baseline: f64,
     width: f64,
+    decorate: bool,
     word_spacing: Option<Number>,
     bidi_level: u8,
     logical_order: Option<u64>,
@@ -9442,7 +9476,7 @@ fn emit_text_segment(
 
     // Highlight is the run font box, never the containing line band. Exact
     // slices carry their authoritative source boundaries for mirror/hit logic.
-    if let Some(hl) = &fmt.highlight {
+    if decorate && let Some(hl) = &fmt.highlight {
         let ascent = font_px * 0.8;
         let descent = font_px * 0.2;
         let mut highlight_attrs = attrs.clone();
@@ -9468,7 +9502,7 @@ fn emit_text_segment(
         }));
     }
     // Comment ranges tint behind the glyphs.
-    if comment_ids.is_some() {
+    if decorate && comment_ids.is_some() {
         prims.push(Primitive::Decoration(DecorationPrimitive {
             deco: DecoKind::CommentRange,
             x: px(x),
@@ -9491,7 +9525,8 @@ fn emit_text_segment(
         (is_insertion, insertion_style.backdrop, insertion_color),
         (is_deletion, deletion_style.backdrop, deletion_color),
     ] {
-        if active
+        if decorate
+            && active
             && let Some(backdrop) = backdrop
             && let Some(color) = backdrop.color.resolve(author_color)
         {
@@ -9604,6 +9639,9 @@ fn emit_text_segment(
         }));
     }
 
+    if !decorate {
+        return;
+    }
     let thickness = (font_px / 16.0).round().max(1.0);
     let insertion_line = insertion_style.underline;
     let deletion_line = deletion_style.strikethrough;
