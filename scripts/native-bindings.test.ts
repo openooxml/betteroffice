@@ -433,7 +433,9 @@ describe('native package release wiring', () => {
       dist.jobs['musl-smoke']['timeout-minutes'],
       dist.jobs['windows-arm64-smoke']['timeout-minutes']
     );
-    expect(watch).toBeGreaterThanOrEqual(build + smoke + publish.jobs.publish['timeout-minutes'] + 20);
+    const stablePublish = Number(publish.jobs.publish['timeout-minutes'].match(/\|\| (\d+) \}\}$/)?.[1]);
+    expect(stablePublish).toBe(15);
+    expect(watch).toBeGreaterThanOrEqual(build + smoke + stablePublish + 20);
     expect(job['timeout-minutes']).toBeGreaterThanOrEqual(watch + 10);
   });
 

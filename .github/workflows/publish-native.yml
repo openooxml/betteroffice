@@ -53,7 +53,7 @@ jobs:
     name: Publish @betteroffice/${{ inputs.binding }}-native
     needs: dist
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: ${{ inputs.canary_version != '' && 40 || 15 }}
     environment: npm-${{ inputs.binding }}
     permissions:
       contents: read
