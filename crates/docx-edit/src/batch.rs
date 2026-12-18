@@ -2388,9 +2388,17 @@ fn plan_control<T: ReadTxn>(
     }
     let locked = match edit {
         ControlEdit::Text(_) => control.effective_lock.content,
-        ControlEdit::Checkbox(_) => {
-            lock_state(control.metadata.lock.as_deref()).0 || locked_by_ancestor(&inventory, record)
-        }
+        ControlEdit::Checkbox(_) => match ancestor_lock(&inventory, record) {
+            AncestorLock::Unreadable => {
+                return Err(refuse(
+                    EditFailureCode::Unsupported,
+                    EditFailureReason::UnknownLock,
+                    "the lock or data binding of a control containing it cannot be read reliably from its XML",
+                ));
+            }
+            AncestorLock::Locked => true,
+            AncestorLock::Open => lock_state(control.metadata.lock.as_deref()).0,
+        },
     };
     if locked {
         return Err(refuse(
@@ -2661,10 +2669,17 @@ fn plan_inline_fill<T: ReadTxn>(
     })
 }
 
-/// Whether a control around `record` stops its value changing. A group control's lock protects
-/// the content around the controls it holds, not their values, so a box inside one can be
-/// ticked, as in Word; an ancestor the inventory cannot find counts as locking.
-fn locked_by_ancestor(inventory: &Inventory, record: &ControlRecord) -> bool {
+/// What the controls around a box say about changing its value.
+enum AncestorLock {
+    Open,
+    Locked,
+    /// One of them has a lock or data binding its XML and the parser disagree on.
+    Unreadable,
+}
+
+/// A group control's lock protects the content around the controls it holds, not their values,
+/// so a box inside one can be ticked, as in Word; an ancestor the inventory cannot find locks.
+fn ancestor_lock(inventory: &Inventory, record: &ControlRecord) -> AncestorLock {
     let mut parent = record.control.parent_control_id.as_deref();
     while let Some(id) = parent {
         let Some(ancestor) = inventory
@@ -2672,17 +2687,24 @@ fn locked_by_ancestor(inventory: &Inventory, record: &ControlRecord) -> bool {
             .iter()
             .find(|candidate| candidate.id() == id)
         else {
-            return true;
+            return AncestorLock::Locked;
         };
+        if ancestor
+            .safety
+            .as_ref()
+            .is_some_and(|safety| safety.uncertain)
+        {
+            return AncestorLock::Unreadable;
+        }
         let control = &ancestor.control;
         if lock_state(control.metadata.lock.as_deref()).0
             && control.metadata.control_type != "group"
         {
-            return true;
+            return AncestorLock::Locked;
         }
         parent = control.parent_control_id.as_deref();
     }
-    false
+    AncestorLock::Open
 }
 
 /// A `setCheckbox` step: the box and each copy other stories reading its part hold.

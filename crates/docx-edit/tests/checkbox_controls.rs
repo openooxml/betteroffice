@@ -407,6 +407,11 @@ fn a_lock_outside_the_group_or_one_that_cannot_be_read_refuses() {
         )
     };
     let locked = r#"<w:lock w:val="contentLocked"/>"#;
+    let unreadable = |kind: &str, content: &str| {
+        format!(
+            r#"<w:sdt xmlns:q="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:sdtPr><w:id w:val="40"/><w:lock q:val="contentLocked"/>{kind}</w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"#
+        )
+    };
     for (body, why) in [
         (
             block(
@@ -417,6 +422,24 @@ fn a_lock_outside_the_group_or_one_that_cannot_be_read_refuses() {
         ),
         (
             group(r#"<w:lock w:val="sealed"/>"#),
+            EditFailureReason::UnknownLock,
+        ),
+        (
+            unreadable(
+                "<w:richText/>",
+                &labelled("1B000001", &checkbox(11, false, "")),
+            ),
+            EditFailureReason::UnknownLock,
+        ),
+        (
+            unreadable(
+                "<w:group/>",
+                &labelled("1B000001", &checkbox(11, false, "")),
+            ),
+            EditFailureReason::UnknownLock,
+        ),
+        (
+            unreadable("<w:richText/>", &group(locked)),
             EditFailureReason::UnknownLock,
         ),
     ] {
