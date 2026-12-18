@@ -499,7 +499,7 @@ describe('CI runner routing', () => {
     ]);
     expect(integration.steps.map(stepLabel)).toEqual([
       ...setup,
-      'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1',
+      'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
       'Test',
       'Disk usage',
     ]);
@@ -518,7 +518,7 @@ describe('CI runner routing', () => {
       'Test XLSX stored formats with serde_json arbitrary_precision',
       'Read the locked wasm-bindgen version',
       'taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12',
-      'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1',
+      'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
       'Test JavaScript-free WebAssembly',
       'Check DOCX PDF text with PDFium',
     ]);
