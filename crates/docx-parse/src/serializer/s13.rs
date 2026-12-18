@@ -5467,7 +5467,11 @@ mod tests {
         let start = r#"<x:permStart x:id='9' x:edGrp="everyone"/>"#;
         let lost = save(&format!("{start}<w:r><w:t>old</w:t></w:r>"), edited()).unwrap_err();
         assert!(lost.to_string().contains("permStart"));
-        let lost = save(r#"<w:ins><x:customXmlInsRangeStart x:id="7"/></w:ins>"#, edited()).unwrap_err();
+        let lost = save(
+            r#"<w:ins><x:customXmlInsRangeStart x:id="7"/></w:ins>"#,
+            edited(),
+        )
+        .unwrap_err();
         assert!(lost.to_string().contains("customXmlInsRangeStart"));
         for uri in [
             crate::xml::namespaces::W14,

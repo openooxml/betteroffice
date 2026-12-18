@@ -908,19 +908,24 @@ fn selected_save_refuses_to_drop_a_range_boundary_that_default_save_keeps() {
     let start = r#"<w:permStart w:id="7" w:edGrp="everyone"/>"#;
     let end = r#"<w:permEnd w:id="7"/>"#;
     let comment = |edge: &str| format!(r#"<w:commentRange{edge} w:id="1"/>"#);
-    let (beta, moon) = (
-        "<w:r><w:t>Beta</w:t></w:r>",
-        "<w:r><w:t>moon</w:t></w:r>",
-    );
+    let (beta, moon) = ("<w:r><w:t>Beta</w:t></w:r>", "<w:r><w:t>moon</w:t></w:r>");
     for (body, kept, lost) in [
-        (format!("<w:p>{beta}{start}{moon}{end}</w:p>"), [start, end], "w:perm"),
+        (
+            format!("<w:p>{beta}{start}{moon}{end}</w:p>"),
+            [start, end],
+            "w:perm",
+        ),
         (
             format!("<w:p>{start}{beta}</w:p><w:p>{moon}{end}</w:p>"),
             [start, end],
             "w:permStart",
         ),
         (
-            format!("<w:p>{beta}{}{moon}{}</w:p>", comment("Start"), comment("End")),
+            format!(
+                "<w:p>{beta}{}{moon}{}</w:p>",
+                comment("Start"),
+                comment("End")
+            ),
             [&comment("Start"), &comment("End")],
             "w:commentRange",
         ),
