@@ -606,7 +606,8 @@ fn echo_keeps_the_full_unstretched_width_of_a_justified_wrap() {
     let space = runs[3];
     assert_eq!(space.text, " ");
     assert_eq!(space.glyphs[0].x, FRAG_X + 36.0);
-    assert_eq!(space.glyphs[0].advance, 0.0);
+    assert_eq!(space.glyphs[0].advance, 0.001);
+    assert!(space.glyphs[0].x + space.glyphs[0].advance > right_edge(&runs[..3]));
     assert!(space.word_spacing.is_none());
     let measured = built.measure["lines"][0]["width"].as_f64().unwrap();
     for run in &runs[..4] {
@@ -679,9 +680,10 @@ fn wrapped_ligatures_keep_the_space_selectable_without_painting_its_marks() {
             assert!((glyph.advance - advance).abs() < 0.002);
         } else {
             assert!((edge - FRAG_X - 36.0).abs() < 0.002);
-            assert_eq!(glyph.advance, 0.0);
-            assert_eq!(glyph.x + glyph.advance, FRAG_X + 36.0);
+            assert_eq!(glyph.advance, 0.001);
+            assert_eq!(glyph.x, FRAG_X + 36.0);
         }
+        assert!(glyph.x + glyph.advance > edge, "{alignment}");
         let caret = caret_rect(&list, 6).unwrap();
         assert_eq!(caret.x, glyph.x);
         let next = caret_rect(&list, 7).unwrap();
@@ -700,6 +702,25 @@ fn wrapped_ligatures_keep_the_space_selectable_without_painting_its_marks() {
                 assert!(d.x.as_f64().unwrap() + d.w.as_f64().unwrap() <= edge + 0.002);
             }
         }
+    }
+}
+
+#[test]
+fn clicks_past_a_condensed_line_stop_before_its_zero_width_space() {
+    let fixture = fixture(LATIN);
+    let mut run = text_run("W ", 1);
+    let natural = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
+    let space = &natural.measure["lines"][0]["clusterAdvances"][1];
+    run["letterSpacing"] = json!(-space["advance"].as_f64().unwrap());
+    for alignment in ["left", "right"] {
+        let attrs = json!({ "alignment": alignment });
+        let built = build(&fixture, json!([run]), attrs, FRAG_WIDTH);
+        let list = painted(&fixture, &built);
+        let runs = glyph_runs(&list);
+        assert_eq!(runs[1].text, " ");
+        assert_eq!(runs[1].glyphs[0].advance, 0.0);
+        let y = runs[1].glyphs[0].y;
+        assert_eq!(hit_test(&list, 0, FRAG_X + FRAG_WIDTH + 20.0, y), Some(2));
     }
 }
 

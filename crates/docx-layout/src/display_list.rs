@@ -8813,7 +8813,10 @@ fn emit_line<'a>(
                 let paint_width = if rule.is_some() && item.fmt.hidden == Some(true) {
                     0.0
                 } else if terminal {
-                    (band_slack.max(item.width - stretch) - align_shift).clamp(0.0, item.width)
+                    // A click right of the line must land after the space even after rounding.
+                    (band_slack.max(item.width - stretch) - align_shift)
+                        .max(0.001)
+                        .min(item.width)
                 } else if item.exact_advance {
                     item.width
                         + word_space_extra

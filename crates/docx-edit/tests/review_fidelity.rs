@@ -98,6 +98,13 @@ fn aligned_text_and_decorations_end_before_the_space_at_a_manual_break() {
         let space = paragraph["block"]["runs"][0]["pmStart"].as_f64().unwrap() as i64 + 3;
         let caret = docx_layout::hit::caret_rect(&list, space).unwrap();
         assert!((caret.x - edge).abs() < 0.01, "{alignment}");
+        let after = docx_layout::hit::caret_rect(&list, space + 1).unwrap();
+        let advance = if alignment == "center" {
+            space_width
+        } else {
+            0.001
+        };
+        assert!((after.x - caret.x - advance).abs() < 0.0005, "{alignment}");
         let y = caret.y + caret.height / 2.0;
         assert_eq!(
             docx_layout::hit::hit_test(&list, 0, edge + 20.0, y),

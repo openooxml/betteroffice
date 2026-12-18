@@ -559,17 +559,7 @@ where
     let mut best: Option<(f64, i64)> = None;
     for hit in hits {
         let candidate = position_and_distance(hit, x);
-        if let Some((distance, _)) = best
-            && hit.width == 0.0
-            && x > hit.x
-            && (candidate.0 - distance).abs() <= CARET_MIDPOINT_EPSILON
-            && match hit.stops_source {
-                StopsSource::Text(run) => run.text == " ",
-                StopsSource::Glyphs { text, .. } => text == " ",
-            }
-        {
-            best = Some((candidate.0, hit.doc_end));
-        } else if best.is_none_or(|current| candidate.0 < current.0) {
+        if best.is_none_or(|current| candidate.0 < current.0) {
             best = Some(candidate);
         }
     }
