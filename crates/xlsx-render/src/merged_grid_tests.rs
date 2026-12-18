@@ -1213,10 +1213,9 @@ fn hostile_merges_preserve_every_cell_outside_validated_scrolled_anchors() {
                 let width = if iteration % 20 == 7 { 0.0 } else { 0.01 };
                 sheet.col_widths.insert(col, width);
             }
-            8 => sheet.merges.insert(
-                0,
-                CellRange::new(CellRef::new(7, 7), CellRef::new(100, 8)),
-            ),
+            8 => sheet
+                .merges
+                .insert(0, CellRange::new(CellRef::new(7, 7), CellRef::new(100, 8))),
             _ => {}
         }
         let geom = GridGeometry::new(sheet, &wb.styles);
@@ -1274,8 +1273,14 @@ fn hostile_merges_preserve_every_cell_outside_validated_scrolled_anchors() {
             .unwrap();
             for merge in &expected {
                 let region = frame.hyperlinks.remove(0);
-                assert_eq!((region.top, region.left), (merge.start.row, merge.start.col));
-                assert_eq!((region.bottom, region.right), (merge.end.row, merge.end.col));
+                assert_eq!(
+                    (region.top, region.left),
+                    (merge.start.row, merge.start.col)
+                );
+                assert_eq!(
+                    (region.bottom, region.right),
+                    (merge.end.row, merge.end.col)
+                );
                 let (x, dx) = if *merge == label {
                     (0.0, 0.0)
                 } else {
@@ -1288,11 +1293,13 @@ fn hostile_merges_preserve_every_cell_outside_validated_scrolled_anchors() {
                 };
                 let right = geom.col_x(merge.end.col + 1) - dx;
                 let bottom = geom.row_y(merge.end.row + 1) - dy;
-                let index = frame.commands.iter().position(|cmd| matches!(
-                    cmd, DrawCmd::Text { text, clip, .. }
-                        if &**text == "Jump" && (clip.x, clip.y, clip.w, clip.h)
-                            == (x, y, right - x, bottom - y)
-                ));
+                let index = frame.commands.iter().position(|cmd| {
+                    matches!(
+                        cmd, DrawCmd::Text { text, clip, .. }
+                            if &**text == "Jump" && (clip.x, clip.y, clip.w, clip.h)
+                                == (x, y, right - x, bottom - y)
+                    )
+                });
                 frame.commands.remove(index.unwrap());
             }
             assert_eq!(frame, original, "{:?}", wb.sheets[0].merges);
@@ -1951,12 +1958,13 @@ mod lookup_bounds {
     fn scrolled_merge_lookups_are_bounded_by_visible_tracks() {
         let mut wb = workbook("A1:A2");
         let sheet = &mut wb.sheets[0];
-        sheet.merges = (0..100)
-            .map(|col| CellRange::new(CellRef::new(0, col), CellRef::new(MAX_ROWS - 1, col)))
-            .chain((0..2000).map(|i| {
-                CellRange::new(CellRef::new(2 * i, 100), CellRef::new(2 * i + 1, 110))
-            }))
-            .collect();
+        sheet.merges =
+            (0..100)
+                .map(|col| CellRange::new(CellRef::new(0, col), CellRef::new(MAX_ROWS - 1, col)))
+                .chain((0..2000).map(|i| {
+                    CellRange::new(CellRef::new(2 * i, 100), CellRef::new(2 * i + 1, 110))
+                }))
+                .collect();
         let geom = GridGeometry::new(sheet, &wb.styles);
         for col in [50, 97, 102] {
             let vp = Viewport {
@@ -2055,7 +2063,11 @@ mod lookup_bounds {
             let last = rows.tracks.last().unwrap().index;
             let index = MergeIndex::new(&sheet.merges, rows.start()..=last);
             MERGE_OVERLAP_TESTS.set(0);
-            assert!(index.scrolled_anchors(sheet, &geom, &rows, &cols).is_empty());
+            assert!(
+                index
+                    .scrolled_anchors(sheet, &geom, &rows, &cols)
+                    .is_empty()
+            );
             assert_eq!(MERGE_OVERLAP_TESTS.get(), tests);
         }
     }
