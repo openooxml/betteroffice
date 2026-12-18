@@ -17923,7 +17923,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
     }
 
     const HEADER_FOOTER_LINES_PT: [f64; 4] = [20.0, 23.0, 30.0, 20.0];
-    const BODY_NOTE_LINES_PT: [f64; 4] = [20.0, 36.0 * 1.15, 36.0 * 1.5, 36.0];
+    const BODY_NOTE_LINES_PT: [f64; 4] = [36.0; 4];
 
     fn grid_story_paragraphs(snap: &str) -> String {
         [("atLeast", 280), ("auto", 276), ("auto", 360), ("auto", 240)]
@@ -18076,7 +18076,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
     }
 
     #[test]
-    fn footnote_keeps_the_section_line_grid() {
+    fn footnote_lines_take_whole_grid_rows_like_word() {
         let body = r#"<w:p><w:r><w:footnoteReference w:id="5"/></w:r></w:p>"#;
         let output = grid_story_layout(body, "footnote", &grid_story_paragraphs(""), "lines");
         let note = &output["layout"]["pages"][0]["noteAreas"][0]["notes"][0];
