@@ -2389,6 +2389,13 @@ fn plan_control<T: ReadTxn>(
     let locked = match edit {
         ControlEdit::Text(_) => control.effective_lock.content,
         ControlEdit::Checkbox(_) => match ancestor_lock(&inventory, record) {
+            AncestorLock::Bound => {
+                return Err(refuse(
+                    EditFailureCode::Unsupported,
+                    EditFailureReason::BoundControl,
+                    "a control containing it is bound to custom XML data",
+                ));
+            }
             AncestorLock::Unreadable => {
                 return Err(refuse(
                     EditFailureCode::Unsupported,
@@ -2673,6 +2680,7 @@ fn plan_inline_fill<T: ReadTxn>(
 enum AncestorLock {
     Open,
     Locked,
+    Bound,
     /// One of them has a lock or data binding its XML and the parser disagree on.
     Unreadable,
 }
@@ -2689,6 +2697,10 @@ fn ancestor_lock(inventory: &Inventory, record: &ControlRecord) -> AncestorLock 
         else {
             return AncestorLock::Locked;
         };
+        let control = &ancestor.control;
+        if control.metadata.data_bound {
+            return AncestorLock::Bound;
+        }
         if ancestor
             .safety
             .as_ref()
@@ -2696,7 +2708,6 @@ fn ancestor_lock(inventory: &Inventory, record: &ControlRecord) -> AncestorLock 
         {
             return AncestorLock::Unreadable;
         }
-        let control = &ancestor.control;
         if lock_state(control.metadata.lock.as_deref()).0
             && control.metadata.control_type != "group"
         {

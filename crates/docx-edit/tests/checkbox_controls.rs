@@ -412,6 +412,12 @@ fn a_lock_outside_the_group_or_one_that_cannot_be_read_refuses() {
             r#"<w:sdt xmlns:q="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:sdtPr><w:id w:val="40"/><w:lock q:val="contentLocked"/>{kind}</w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"#
         )
     };
+    let bound = |binding: &str| {
+        block(
+            &format!(r#"<w:id w:val="40"/><{binding} w:xpath="/r/i" w:storeItemID="{{1}}"/>"#),
+            &labelled("1B000001", &checkbox(11, false, "")),
+        )
+    };
     for (body, why) in [
         (
             block(
@@ -441,6 +447,13 @@ fn a_lock_outside_the_group_or_one_that_cannot_be_read_refuses() {
         (
             unreadable("<w:richText/>", &group(locked)),
             EditFailureReason::UnknownLock,
+        ),
+        (bound("w:dataBinding"), EditFailureReason::BoundControl),
+        (
+            bound(
+                r#"w15:dataBinding xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml""#,
+            ),
+            EditFailureReason::BoundControl,
         ),
     ] {
         let doc = open(&body);
