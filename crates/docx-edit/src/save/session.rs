@@ -659,14 +659,6 @@ impl EditingDoc {
             ambiguous_permission,
         } = body;
         self.refuse_session_state(true)?;
-        if let Some(paragraph) = ambiguous_permission {
-            return Err(Unsupported::Paragraph {
-                family: ProjectionFamily::Markers,
-                kind: "permissionRange".to_owned(),
-                paragraph,
-            }
-            .into());
-        }
         let keys = self.body_keys()?;
         let identities = self.paragraph_identities();
         let synthetic = synthetic_keys(&identities);
@@ -686,6 +678,24 @@ impl EditingDoc {
                 .then_some((para_id.as_str(), source.paragraph_ordinal))
             })
             .collect();
+        if let Some(ordinal) = ambiguous_permission {
+            let paragraph = keys
+                .iter()
+                .position(|key| ordinals.get(key.as_str()) == Some(&ordinal))
+                .unwrap_or_else(|| {
+                    source_ordinals
+                        .iter()
+                        .flatten()
+                        .take_while(|&&at| at < ordinal)
+                        .count()
+                });
+            return Err(Unsupported::Paragraph {
+                family: ProjectionFamily::Markers,
+                kind: "permissionRange".to_owned(),
+                paragraph,
+            }
+            .into());
+        }
         let diverged = || {
             SessionSaveError::Write(
                 "the live body paragraphs have moved from their source blocks".to_owned(),
@@ -904,7 +914,7 @@ impl EditingDoc {
 
 #[derive(Default)]
 struct SelectiveBody {
-    ambiguous_permission: Option<usize>,
+    ambiguous_permission: Option<u32>,
     ordinals: Vec<Option<u32>>,
     property_children: BTreeMap<u32, u32>,
 }
@@ -976,7 +986,8 @@ fn validate_source_options(
             )));
         };
         if matches!(permission_edges(element), PermissionEdges::Ambiguous) {
-            ambiguous_permission.get_or_insert(ordinal as usize);
+            ambiguous_permission =
+                Some(ambiguous_permission.map_or(ordinal, |prev: u32| prev.min(ordinal)));
         }
         if let Some(child) = element
             .child_elements()

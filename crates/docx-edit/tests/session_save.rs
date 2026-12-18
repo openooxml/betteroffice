@@ -1588,7 +1588,7 @@ fn selective_save_refuses_ambiguous_permissions_without_touching_the_session() {
         format!("<w:permStart/><w:r><w:t>Beta</w:t></w:r>{end}"),
         format!(r#"{start}<w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>Beta</w:t></w:r>{end}"#),
     ] {
-        let source = package(&format!("<w:p/><w:p>{content}</w:p>"));
+        let source = package(&format!("{SELECTIVE_TABLE}<w:p>{content}</w:p>"));
         let session = open(&source);
         let options = selective_save(&source);
         assert_eq!(session.save_docx(&options).unwrap().bytes, source);
@@ -1598,7 +1598,11 @@ fn selective_save_refuses_ambiguous_permissions_without_touching_the_session() {
         for _ in 0..2 {
             assert!(matches!(
                 session.save_docx(&options),
-                Err(SessionSaveError::Unsupported(Unsupported::Paragraph {family: ProjectionFamily::Markers, ref kind, ..})) if kind == "permissionRange"
+                Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
+                    family: ProjectionFamily::Markers,
+                    ref kind,
+                    paragraph: 0,
+                })) if kind == "permissionRange"
             ));
         }
     }
