@@ -616,6 +616,36 @@ fn echo_keeps_the_full_unstretched_width_of_a_justified_wrap() {
 }
 
 #[test]
+fn an_overhanging_wrap_space_ends_at_the_measured_width() {
+    let fixture = fixture(LATIN);
+    let run = text_run("a cat WW", 1);
+    for alignment in ["right", "justify", "center"] {
+        let built = wrapped(&fixture, &run, alignment);
+        let line = &built.measure["lines"][0];
+        let measured = line["width"].as_f64().unwrap();
+        let clusters = line["clusterAdvances"].as_array().unwrap();
+        let space = clusters.last().unwrap()["advance"].as_f64().unwrap();
+        let slack = 36.0 - (measured - space);
+        assert!(0.0 < slack && slack < space);
+
+        let list = painted(&fixture, &built);
+        let runs = glyph_runs(&list);
+        let (left, right) = match alignment {
+            "right" => (slack, 0.0),
+            "center" => (slack / 2.0, slack / 2.0),
+            _ => (0.0, 0.0),
+        };
+        let edge = FRAG_X + 36.0 - right;
+        assert!((runs[0].glyphs[0].x - FRAG_X - left).abs() < 0.002, "{alignment}");
+        assert!((right_edge(&runs[..5]) - edge).abs() < 0.002, "{alignment}");
+        assert_eq!(runs[5].text, " ");
+        let glyph = &runs[5].glyphs[0];
+        let end = glyph.x + glyph.advance;
+        assert!((end - FRAG_X - measured).abs() < 0.002, "{alignment}");
+    }
+}
+
+#[test]
 fn wrapped_ligatures_keep_the_space_selectable_without_painting_its_marks() {
     let fixture = fixture(include_bytes!(
         "../../../packages/fonts/assets/Carlito-Regular.ttf"
