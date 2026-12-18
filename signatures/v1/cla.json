@@ -197,6 +197,12 @@
       "id": 396847,
       "signed_at": "2026-12-17T21:06:53Z",
       "pull_request_no": 3387
+    },
+    {
+      "name": "yipoai",
+      "id": 38052736,
+      "signed_at": "2026-12-18T03:53:45Z",
+      "pull_request_no": 3371
     }
   ]
 }
