@@ -1116,6 +1116,38 @@ pub fn resolve_table_column_widths(table_block: &TableBlock, content_width: f64)
     resolve_table_column_widths_with_content(table_block, content_width, None)
 }
 
+fn column_widths_from_cells(table: &TableBlock, count: usize) -> Option<Vec<f64>> {
+    if count < 2
+        || table.column_widths.as_ref().is_some_and(|v| !v.is_empty())
+        || table.grid_widths.as_ref().is_some_and(|v| !v.is_empty())
+        || table.width_algorithm.is_some()
+        || table.layout_mode.is_some()
+        || !matches!(table.table_layout.as_deref(), Some("fixed" | "autofit"))
+    {
+        return None;
+    }
+    let mut values = vec![None; count];
+    let entries = resolve_cell_grid(table);
+    for entry in &entries {
+        let c = &table.rows[entry.row_index].cells[entry.cell_index];
+        let value = c
+            .width_value
+            .filter(|v| v.is_finite() && *v > 0.0 && c.width_type.as_deref() == Some("dxa"))?;
+        if entry.col_span == 1 {
+            *values.get_mut(entry.column_index)? = Some(value);
+        }
+    }
+    let widths = values.into_iter().collect::<Option<Vec<f64>>>()?;
+    for entry in &entries {
+        let c = &table.rows[entry.row_index].cells[entry.cell_index];
+        let end = entry.column_index.checked_add(entry.col_span)?;
+        if widths.get(entry.column_index..end)?.iter().sum::<f64>() != c.width_value? {
+            return None;
+        }
+    }
+    Some(widths.into_iter().map(twips_to_pixels).collect())
+}
+
 fn legacy_table_column_widths(
     table_block: &TableBlock,
     content_width: f64,
@@ -1132,6 +1164,9 @@ fn legacy_table_column_widths(
     let col_count = count_table_columns(table_block);
     let target_width = explicit_width_px.unwrap_or(content_width);
 
+    if let Some(widths) = column_widths_from_cells(table_block, col_count) {
+        column_widths = widths;
+    }
     let algorithm = table_block
         .width_algorithm
         .as_deref()
@@ -1916,6 +1951,32 @@ mod tests {
             resolve_table_column_widths(&block, 600.0),
             vec![200.0, 100.0]
         );
+    }
+
+    #[test]
+    fn missing_grid_uses_consistent_cell_widths_through_spans() {
+        let cell = |id, width, span| json!({"id":id,"blocks":[],"widthType":"dxa","widthValue":width,"colSpan":span});
+        for layout in ["fixed", "autofit"] {
+            let mut table: TableBlock = serde_json::from_value(json!({
+                "id":0,"tableLayout":layout,
+                "rows":[
+                    {"id":1,"cells":[cell(1,2220,1),cell(2,3180,2)]},
+                    {"id":2,"cells":[cell(3,2220,1),cell(4,1080,1),cell(5,2100,1)]}
+                ]
+            }))
+            .unwrap();
+            assert_eq!(
+                resolve_table_column_widths(&table, 390.0),
+                vec![148.0, 72.0, 140.0]
+            );
+            table.rows[0].cells[1].width_value = Some(3000.0);
+            assert_eq!(resolve_table_column_widths(&table, 390.0), vec![130.0; 3]);
+            table.column_widths = Some(vec![180.0, 90.0, 100.0]);
+            assert_eq!(
+                resolve_table_column_widths(&table, 390.0),
+                vec![180.0, 90.0, 100.0]
+            );
+        }
     }
 
     #[test]
