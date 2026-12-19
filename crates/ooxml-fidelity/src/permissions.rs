@@ -158,6 +158,24 @@ fn same_paragraph(old: &Inventory, new: &Inventory, i: usize, j: usize) -> bool 
     i == j || old.paragraphs.len() - i == new.paragraphs.len() - j
 }
 
+struct CommonEdges {
+    prefix: usize,
+    suffix: usize,
+}
+
+impl CommonEdges {
+    fn between(a: &str, b: &str) -> Self {
+        let prefix = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
+        let suffix = a
+            .bytes()
+            .rev()
+            .zip(b.bytes().rev())
+            .take_while(|(x, y)| x == y)
+            .count();
+        Self { prefix, suffix }
+    }
+}
+
 fn same_placement(old: &Inventory, new: &Inventory) -> bool {
     if old.boundaries.len() != new.boundaries.len() {
         return false;
@@ -190,6 +208,7 @@ fn same_placement(old: &Inventory, new: &Inventory) -> bool {
     let old_pairs = pair_ends(old);
     let new_pairs = pair_ends(new);
     let mut paired_ends = BTreeSet::new();
+    let mut edges = BTreeMap::new();
 
     for (idx, (a, b)) in old.boundaries.iter().zip(&new.boundaries).enumerate() {
         if paired_ends.contains(&idx) {
@@ -208,24 +227,36 @@ fn same_placement(old: &Inventory, new: &Inventory) -> bool {
             if !same_paragraph(old, new, old_p_idx, new_p_idx) {
                 return false;
             }
-            if op.content == np.content {
-                if a.offset != b.offset || old_end.offset != new_end.offset {
-                    return false;
-                }
-            } else {
-                let before = &op.content[..a.offset];
-                let after = &op.content[old_end.offset..];
-                let new_before = &np.content[..b.offset];
-                let new_after = &np.content[new_end.offset..];
-                let inside = &op.content[a.offset..old_end.offset];
-                let same_occurrence = !inside.is_empty()
-                    && inside == &np.content[b.offset..new_end.offset]
-                    && before.matches(inside).count() == new_before.matches(inside).count()
-                    && after.matches(inside).count() == new_after.matches(inside).count();
-                let same_outside = before == new_before && after == new_after;
-                if !same_outside && !same_occurrence {
-                    return false;
-                }
+            let common = edges
+                .entry((old_p_idx, new_p_idx))
+                .or_insert_with(|| CommonEdges::between(&op.content, &np.content));
+            let left = a.offset == b.offset && a.offset <= common.prefix;
+            let right = op.content.len() - old_end.offset == np.content.len() - new_end.offset
+                && op.content.len() - old_end.offset <= common.suffix;
+            if left && right {
+                continue;
+            }
+            if common.prefix == op.content.len() && op.content.len() == np.content.len() {
+                return false;
+            }
+            let inside = &op.content[a.offset..old_end.offset];
+            let new_inside = &np.content[b.offset..new_end.offset];
+            if inside.len() == new_inside.len()
+                && ((left && old_end.offset <= common.prefix)
+                    || (right && op.content.len() - a.offset <= common.suffix))
+            {
+                continue;
+            }
+            if inside.is_empty()
+                || inside != new_inside
+                || (!left
+                    && op.content[..a.offset].matches(inside).count()
+                        != np.content[..b.offset].matches(inside).count())
+                || (!right
+                    && op.content[old_end.offset..].matches(inside).count()
+                        != np.content[new_end.offset..].matches(inside).count())
+            {
+                return false;
             }
             continue;
         }
@@ -237,15 +268,16 @@ fn same_placement(old: &Inventory, new: &Inventory) -> bool {
         if !same_paragraph(old, new, old_p_idx, new_p_idx) {
             return false;
         }
-        if op.content == np.content {
-            if a.offset != b.offset {
+        let common = edges
+            .entry((old_p_idx, new_p_idx))
+            .or_insert_with(|| CommonEdges::between(&op.content, &np.content));
+        if a.start {
+            if a.offset != b.offset || a.offset > common.prefix {
                 return false;
             }
-        } else if a.start {
-            if op.content[..a.offset] != np.content[..b.offset] {
-                return false;
-            }
-        } else if op.content[a.offset..] != np.content[b.offset..] {
+        } else if op.content.len() - a.offset != np.content.len() - b.offset
+            || op.content.len() - a.offset > common.suffix
+        {
             return false;
         }
     }
@@ -390,6 +422,28 @@ mod tests {
         assert!(!findings(&before, &moved).unwrap().is_empty());
         let inserted = package(&format!("{plain}{marked}{plain}"));
         assert_only_parts_changed(&before, &inserted, &["word/document.xml"]);
+    }
+
+    #[test]
+    fn many_ranges_share_an_unchanged_suffix_after_an_edit() {
+        let ranges = (0..1000)
+            .map(|id| {
+                format!(
+                    r#"<w:permStart w:id="{id}"/><w:r><w:t>X</w:t></w:r><w:permEnd w:id="{id}"/>"#
+                )
+            })
+            .collect::<String>();
+        let tail = "z".repeat(1 << 20);
+        let document = |prefix: &str| {
+            package(&format!(
+                "<w:p><w:r><w:t>{prefix}</w:t></w:r>{ranges}<w:r><w:t>{tail}</w:t></w:r></w:p>"
+            ))
+        };
+        assert!(
+            findings(&document("A"), &document("BB"))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
