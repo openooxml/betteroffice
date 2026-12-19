@@ -1151,34 +1151,40 @@ export function registerPresentationCommandHandlers(
       if (typeof slideId !== 'string' || !slideIndices.has(slideId) || slideId !== activeSlideId) return 'bad-target';
       if (command.basis.version !== version || presentation().version() !== version) return 'stale-basis';
       const draft = command.kind === 'insertPicture' ? command.payload : command.payload.draft;
-      if (!draft || !validText(draft.name) || !validShapeRectBase(draft.rect)) return 'invalid-payload';
+      if (!isPlainObject(draft) || !validText(draft.name) || !validShapeRectBase(draft.rect)) return 'invalid-payload';
       if (command.kind === 'insertTextBox') {
         const textDraft = command.payload.draft;
-        if (!validText(textDraft.text) || !validStyle(textDraft.style)) return 'invalid-payload';
-        if (textDraft.autofit != null && textDraft.autofit !== 'normal' && textDraft.autofit !== 'none') {
-          return 'invalid-payload';
-        }
-        const insets = textDraft.textInsets;
-        if (insets != null) {
-          if (typeof insets !== 'object' || Array.isArray(insets)) return 'invalid-payload';
-          const prototype = Object.getPrototypeOf(insets);
-          if (prototype !== Object.prototype && prototype !== null) return 'invalid-payload';
-          for (const [side, value] of Object.entries(insets)) {
-            if (side !== 'left' && side !== 'top' && side !== 'right' && side !== 'bottom') {
-              return 'invalid-payload';
-            }
-            if (value != null && (!Number.isSafeInteger(value) || value < 0 || value > 2_147_483_647)) {
-              return 'invalid-payload';
-            }
-          }
-        }
+        if (!Object.keys(textDraft).every((key) =>
+          ['name', 'rect', 'text', 'style', 'textAnchor', 'autofit', 'textInsets'].includes(key))) return 'invalid-payload';
+        if (!validText(textDraft.text) || textDraft.style == null || !validStyle(textDraft.style, true)) return 'invalid-payload';
+        if (!validTextAnchor(textDraft.textAnchor)) return 'invalid-payload';
+        if (!validAutofit(textDraft.autofit)) return 'invalid-payload';
+        if (!validTextInsets(textDraft.textInsets)) return 'invalid-payload';
         return { kind: 'insertion', slideId, draft: textDraft };
       }
       if (command.kind === 'insertShape') {
         const draft = command.payload.draft;
-        if (!['rect', 'roundRect', 'ellipse', 'triangle', 'rtTriangle', 'diamond', 'parallelogram', 'trapezoid',
+        if (!Object.keys(draft).every((key) =>
+          ['name', 'geometry', 'rect', 'fill', 'stroke', 'text', 'style', 'textAnchor', 'autofit', 'textInsets'].includes(key))) {
+          return 'invalid-payload';
+        }
+        if (typeof draft.geometry !== 'string' || !['rect', 'roundRect', 'ellipse', 'triangle', 'rtTriangle', 'diamond', 'parallelogram', 'trapezoid',
           'pentagon', 'hexagon', 'octagon', 'star5', 'rightArrow', 'leftArrow', 'upArrow', 'downArrow', 'chevron'].includes(draft.geometry) ||
-          draft.fill !== undefined && draft.fill !== null && !/^#[0-9a-f]{6}$/i.test(draft.fill)) return 'invalid-payload';
+          draft.fill !== undefined && draft.fill !== null && (typeof draft.fill !== 'string' || !/^#[0-9a-f]{6}$/i.test(draft.fill))) {
+          return 'invalid-payload';
+        }
+        if (draft.stroke != null && !validShapeStroke(draft.stroke)) return 'invalid-payload';
+        if (draft.text == null) {
+          if (draft.style != null || draft.textAnchor != null || draft.autofit != null || draft.textInsets != null) {
+            return 'invalid-payload';
+          }
+        } else {
+          if (!validText(draft.text)) return 'invalid-payload';
+          if (draft.style != null && !validStyle(draft.style, true)) return 'invalid-payload';
+          if (!validTextAnchor(draft.textAnchor)) return 'invalid-payload';
+          if (!validAutofit(draft.autofit)) return 'invalid-payload';
+          if (!validTextInsets(draft.textInsets)) return 'invalid-payload';
+        }
         return { kind: 'insertion', slideId, draft };
       }
       const { bytes, contentType } = command.payload;
@@ -1725,11 +1731,15 @@ export function registerPresentationCommandHandlers(
       objectSelection = command.kind === 'insertTextBox' ? null : object;
       selection = command.kind === 'insertTextBox' && object?.storyId ? { slideId: object.slideId, shapeId: object.shapeId,
         storyId: object.storyId, anchor: 0, focus: 0, affinity: 'downstream' } : object ? objectStory(object) : null;
-      if (command.kind === 'insertTextBox' && selection) {
-        const style = (admitted.draft as ShapeDraft).style;
+      const draftStyle = command.kind === 'insertTextBox'
+        ? (admitted.draft as ShapeDraft).style
+        : command.kind === 'insertShape' && (admitted.draft as PresetShapeDraft).text === ''
+          ? (admitted.draft as PresetShapeDraft).style
+          : undefined;
+      if (selection && draftStyle != null) {
         draftStyles.set(storyKey(selection), { ...DEFAULT_EDITOR_TEXT_STYLE,
-          ...Object.fromEntries(Object.entries(style).filter(([, value]) => value !== undefined && value !== null)),
-          fontSizePt: normalizeFontSize(style.fontSizePt ?? DEFAULT_EDITOR_TEXT_STYLE.fontSizePt) });
+          ...Object.fromEntries(Object.entries(draftStyle).filter(([, value]) => value !== undefined && value !== null)),
+          fontSizePt: normalizeFontSize(draftStyle.fontSizePt ?? DEFAULT_EDITOR_TEXT_STYLE.fontSizePt) });
       }
       clearMarks();
       return true;
@@ -2402,15 +2412,21 @@ function validText(value: unknown): value is string {
   return true;
 }
 
-function validStyle(value: unknown): value is TextStyle | undefined {
-  if (value === undefined) return true;
+function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function validStyle(value: unknown, allowNull = false): value is TextStyle | undefined {
+  if (value === undefined) return true;
+  if (!isPlainObject(value)) return false;
   const underlines = ['none', 'words', 'sng', 'dbl', 'heavy', 'dotted', 'dottedHeavy',
     'dash', 'dashHeavy', 'dashLong', 'dashLongHeavy', 'dotDash', 'dotDashHeavy',
     'dotDotDash', 'dotDotDashHeavy', 'wavy', 'wavyHeavy', 'wavyDbl'];
-  return Object.entries(value as Record<string, unknown>).every(([key, entry]) => {
+  return Object.entries(value).every(([key, entry]) => {
     if (!['bold', 'italic', 'fontFamily', 'underline', 'strike', 'color', 'fontSizePt', 'spacingPt', 'baselinePct'].includes(key)) return false;
-    if (entry === undefined) return true;
+    if (entry === undefined || (allowNull && entry === null)) return true;
     switch (key) {
       case 'bold':
       case 'italic': return typeof entry === 'boolean';
@@ -2427,9 +2443,56 @@ function validStyle(value: unknown): value is TextStyle | undefined {
   });
 }
 
+function validTextAnchor(value: unknown): boolean {
+  return value == null || value === 't' || value === 'ctr' || value === 'b';
+}
+
+function validAutofit(value: unknown): boolean {
+  return value == null || value === 'normal' || value === 'none';
+}
+
+function validTextInsets(insets: unknown): boolean {
+  if (insets == null) return true;
+  if (!isPlainObject(insets)) return false;
+  for (const [side, value] of Object.entries(insets)) {
+    if (side !== 'left' && side !== 'top' && side !== 'right' && side !== 'bottom') return false;
+    if (value != null && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > 2_147_483_647)) return false;
+  }
+  return true;
+}
+
+function validShapeStroke(value: unknown): boolean {
+  if (!isPlainObject(value)) return false;
+  const dashes = ['solid', 'dot', 'dash', 'lgDash', 'dashDot', 'lgDashDot', 'lgDashDotDot',
+    'sysDash', 'sysDot', 'sysDashDot', 'sysDashDotDot'];
+  const lineEndTypes = ['none', 'triangle', 'stealth', 'diamond', 'oval', 'arrow'];
+  const lineEndSizes = ['sm', 'med', 'lg'];
+  const validEnd = (end: unknown): boolean => {
+    if (end == null) return true;
+    if (!isPlainObject(end)) return false;
+    if (!Object.keys(end).every((key) => key === 'type' || key === 'width' || key === 'length')) return false;
+    if (typeof end.type !== 'string' || !lineEndTypes.includes(end.type)) return false;
+    if (end.width != null && (typeof end.width !== 'string' || !lineEndSizes.includes(end.width))) return false;
+    if (end.length != null && (typeof end.length !== 'string' || !lineEndSizes.includes(end.length))) return false;
+    return true;
+  };
+  return Object.entries(value).every(([key, entry]) => {
+    if (!['color', 'widthPt', 'dash', 'headEnd', 'tailEnd'].includes(key)) return false;
+    if (entry == null) return true;
+    switch (key) {
+      case 'color': return typeof entry === 'string' && /^#?[0-9a-f]{6}$/i.test(entry);
+      case 'widthPt': return typeof entry === 'number' && Number.isFinite(entry) && entry >= 0 && entry <= 1000;
+      case 'dash': return typeof entry === 'string' && dashes.includes(entry);
+      case 'headEnd':
+      case 'tailEnd': return validEnd(entry);
+      default: return false;
+    }
+  });
+}
+
 function validShapeRectBase(rect: unknown): rect is ShapeRect {
-  if (!rect || typeof rect !== 'object' || Array.isArray(rect)) return false;
-  const candidate = rect as ShapeRect;
+  if (!isPlainObject(rect)) return false;
+  const candidate = rect as unknown as ShapeRect;
   return [candidate.x, candidate.y, candidate.width, candidate.height].every(Number.isSafeInteger) &&
     candidate.width > 0 && candidate.height > 0;
 }

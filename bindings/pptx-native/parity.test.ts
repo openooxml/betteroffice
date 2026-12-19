@@ -73,7 +73,7 @@ describe('pptx native/wasm package parity', () => {
     });
   });
 
-  test('lines and dashed/arrowed strokes match wasm', async () => {
+  test('lines, dashed/arrowed strokes, and embedded-text shapes match wasm', async () => {
     await compare((presentation) => {
       const slideId = presentation.snapshot().slides[0].id;
       const straight = presentation.addLine(slideId, {
@@ -99,12 +99,22 @@ describe('pptx native/wasm package parity', () => {
         dash: 'lgDash',
         headEnd: { type: 'diamond', width: 'sm', length: 'sm' },
       });
+      const card = presentation.addShape(slideId, {
+        name: 'Parity card',
+        geometry: 'roundRect',
+        rect: { x: 800_000, y: 600_000, width: 2_400_000, height: 1_000_000 },
+        fill: '#EEF2FF',
+        stroke: { color: '#4F46E5', widthPt: 1.5, dash: 'dash' },
+        text: 'Service Node',
+        style: { bold: true, fontSizePt: 14, color: '#1E1B4B' },
+        textAnchor: 'ctr',
+      });
       const shapes = presentation.snapshot().slides[0].shapes.filter(
-        (shape) => shape.id === straight.shapeId || shape.id === bent.shapeId
+        (shape) => shape.id === straight.shapeId || shape.id === bent.shapeId || shape.id === card.shapeId
       );
       const primitives = presentation.layoutSlide(0).primitives.filter(
-        (primitive) => primitive.kind === 'shape' && (
-          primitive.shapeId === straight.shapeId || primitive.shapeId === bent.shapeId
+        (primitive) => (primitive.kind === 'shape' || primitive.kind === 'textBox') && (
+          primitive.shapeId === straight.shapeId || primitive.shapeId === bent.shapeId || primitive.shapeId === card.shapeId
         )
       );
       return { shapes, primitives };

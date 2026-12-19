@@ -1384,6 +1384,7 @@ impl<'a> TextScope<'a> {
     {
         BodyCascade {
             fit_to_box,
+            anchor_override: None,
             autofit_override: None,
             insets_override: None,
             primary: nodes[0].and_then(node_text),
@@ -2393,6 +2394,8 @@ impl<'a> LayoutBuilder<'a> {
             false,
         );
         if shape.source_id == 0 {
+            body_cascade.anchor_override =
+                shape.text_anchor.map(pptx_edit::TextVerticalAnchor::as_str);
             body_cascade.autofit_override = shape.autofit.map(|mode| match mode {
                 pptx_edit::TextAutofitMode::Normal => TextAutofit::Normal {
                     font_scale: None,
@@ -2432,7 +2435,7 @@ impl<'a> LayoutBuilder<'a> {
                 rect,
                 transform,
                 space,
-                if shape.placeholder.is_some() && shape.kind == ShapeKind::Shape {
+                if shape.kind == ShapeKind::Shape {
                     preset_text_inset(geometry, adjust_values.get("adj").copied(), rect.w, rect.h)
                         .unwrap_or_default()
                 } else {
@@ -2690,6 +2693,7 @@ impl<'a> LayoutBuilder<'a> {
                 content,
                 BodyCascade {
                     fit_to_box: fit_text,
+                    anchor_override: None,
                     autofit_override: None,
                     insets_override: None,
                     primary: Some(body),
@@ -3972,6 +3976,7 @@ fn direct_cell_style(cell: &TableCell) -> TableCellStyle {
 fn cell_cascade<'a>(text: &'a TextBody, inherited: &'a TextBody) -> BodyCascade<'a> {
     BodyCascade {
         fit_to_box: false,
+        anchor_override: None,
         autofit_override: None,
         insets_override: None,
         primary: Some(text),
@@ -4153,6 +4158,7 @@ fn text_transform(shape: Transform, flow: TextFlow) -> Transform {
 #[derive(Clone, Copy)]
 struct BodyCascade<'a> {
     fit_to_box: bool,
+    anchor_override: Option<&'a str>,
     autofit_override: Option<TextAutofit>,
     insets_override: Option<pptx_edit::TextInsets>,
     primary: Option<&'a TextBody>,
@@ -4215,8 +4221,8 @@ impl<'a> BodyCascade<'a> {
     }
 
     fn anchor(&self) -> Option<&str> {
-        self.primary
-            .and_then(|body| body.anchor.as_deref())
+        self.anchor_override
+            .or_else(|| self.primary.and_then(|body| body.anchor.as_deref()))
             .or_else(|| self.layout.and_then(|body| body.anchor.as_deref()))
             .or_else(|| self.master.and_then(|body| body.anchor.as_deref()))
     }
@@ -8600,7 +8606,7 @@ fn preset_text_inset(
     const DIAGONAL: f32 = std::f32::consts::FRAC_1_SQRT_2;
     match geometry {
         "roundRect" | "round1Rect" | "round2SameRect" | "round2DiagRect" => {
-            let adjust = adjust.unwrap_or(16_667.0).clamp(0.0, 50_000.0) as f32 / 100_000.0;
+            let adjust = adjust.unwrap_or(16_667.0 / 100_000.0).clamp(0.0, 0.5) as f32;
             let inset = width.min(height) * adjust * (1.0 - DIAGONAL);
             Some((inset, inset))
         }
@@ -10565,6 +10571,12 @@ mod tests {
         let (x, y) = preset_text_inset("roundRect", None, frame.w, frame.h).unwrap();
         assert!((x - 9.76).abs() < 0.05, "{x}");
         assert!((x - y).abs() < 1e-3);
+        let (x_adj, y_adj) =
+            preset_text_inset("roundRect", Some(16_667.0 / 100_000.0), frame.w, frame.h).unwrap();
+        assert!((x_adj - x).abs() < 1e-3, "{x_adj} vs {x}");
+        assert!((y_adj - y).abs() < 1e-3, "{y_adj} vs {y}");
+        let (x_pill, _) = preset_text_inset("roundRect", Some(0.5), frame.w, frame.h).unwrap();
+        assert!((x_pill - 29.29).abs() < 0.05, "{x_pill}");
         let (x, y) = preset_text_inset("ellipse", None, frame.w, frame.h).unwrap();
         assert!((x - 58.58).abs() < 0.05, "{x}");
         assert!((y - 29.29).abs() < 0.05, "{y}");
@@ -12792,6 +12804,12 @@ mod tests {
                         height: 952_500,
                     },
                     fill: None,
+                    stroke: None,
+                    text: None,
+                    style: None,
+                    text_anchor: None,
+                    autofit: None,
+                    text_insets: None,
                 },
             )
             .unwrap();
@@ -12860,6 +12878,12 @@ mod tests {
                         height: 952_500,
                     },
                     fill: None,
+                    stroke: None,
+                    text: None,
+                    style: None,
+                    text_anchor: None,
+                    autofit: None,
+                    text_insets: None,
                 },
             )
             .unwrap();
@@ -14338,6 +14362,9 @@ mod tests {
             inherited: None,
             hidden: false,
             text_box: false,
+            text_anchor: None,
+            autofit: None,
+            text_insets: None,
             aspect_ratio_locked: false,
             geometry: "rect".to_owned(),
             adjust_values: BTreeMap::new(),
@@ -14353,8 +14380,6 @@ mod tests {
             graphic: None,
             text_stories: Vec::new(),
             children: Vec::new(),
-            autofit: None,
-            text_insets: None,
         };
         let make_shapes = |count: u32| {
             let baseline: Vec<_> = (0..count)
@@ -14806,6 +14831,7 @@ mod tests {
                         bold: Some(true),
                         ..pptx_edit::TextStyle::default()
                     },
+                    text_anchor: Some(pptx_edit::TextVerticalAnchor::Top),
                     autofit: Some(pptx_edit::TextAutofitMode::Normal),
                     text_insets: Some(pptx_edit::TextInsets {
                         left: Some(0),
@@ -14835,6 +14861,7 @@ mod tests {
                         font_size_pt: Some(14.0),
                         ..pptx_edit::TextStyle::default()
                     },
+                    text_anchor: Some(pptx_edit::TextVerticalAnchor::Center),
                     autofit: Some(pptx_edit::TextAutofitMode::None),
                     text_insets: Some(pptx_edit::TextInsets {
                         left: Some(0),
@@ -14904,6 +14931,264 @@ mod tests {
         assert_eq!(narrow_body.autofit, Some(TextAutofit::None));
         assert_eq!(narrow_body.inset_left, Some(0));
         assert_eq!(narrow_body.inset_right, Some(0));
+    }
+
+    #[test]
+    fn added_shape_and_text_box_vertical_text_anchor_shifts_layout_before_and_after_save() {
+        let session = DeckSession::open(FIXTURE, 748).unwrap();
+        let ctx = EditCtx::local("test");
+        let slide = session.insert_slide(&ctx, 1, None).unwrap();
+        let rect = pptx_edit::ShapeRect {
+            x: 100 * 9_525,
+            y: 100 * 9_525,
+            width: 300 * 9_525,
+            height: 200 * 9_525,
+        };
+        let style = pptx_edit::TextStyle {
+            font_family: Some("Liberation Sans".to_owned()),
+            font_size_pt: Some(16.0),
+            ..pptx_edit::TextStyle::default()
+        };
+        let plain_top = session
+            .add_shape(
+                &ctx,
+                &slide.slide_id,
+                &pptx_edit::PresetShapeDraft {
+                    name: "Plain Top".to_owned(),
+                    geometry: "rect".to_owned(),
+                    rect,
+                    fill: Some("#EEF2FF".to_owned()),
+                    stroke: None,
+                    text: Some("Label".to_owned()),
+                    style: Some(style.clone()),
+                    text_anchor: Some(pptx_edit::TextVerticalAnchor::Top),
+                    autofit: None,
+                    text_insets: None,
+                },
+            )
+            .unwrap();
+        let top = session
+            .add_shape(
+                &ctx,
+                &slide.slide_id,
+                &pptx_edit::PresetShapeDraft {
+                    name: "Top Card".to_owned(),
+                    geometry: "roundRect".to_owned(),
+                    rect,
+                    fill: Some("#EEF2FF".to_owned()),
+                    stroke: None,
+                    text: Some("Label".to_owned()),
+                    style: Some(style.clone()),
+                    text_anchor: Some(pptx_edit::TextVerticalAnchor::Top),
+                    autofit: None,
+                    text_insets: None,
+                },
+            )
+            .unwrap();
+        let center = session
+            .add_shape(
+                &ctx,
+                &slide.slide_id,
+                &pptx_edit::PresetShapeDraft {
+                    name: "Center Card".to_owned(),
+                    geometry: "roundRect".to_owned(),
+                    rect,
+                    fill: Some("#EEF2FF".to_owned()),
+                    stroke: None,
+                    text: Some("Label".to_owned()),
+                    style: Some(style.clone()),
+                    text_anchor: Some(pptx_edit::TextVerticalAnchor::Center),
+                    autofit: None,
+                    text_insets: None,
+                },
+            )
+            .unwrap();
+        let ellipse_top = session
+            .add_shape(
+                &ctx,
+                &slide.slide_id,
+                &pptx_edit::PresetShapeDraft {
+                    name: "Ellipse Top".to_owned(),
+                    geometry: "ellipse".to_owned(),
+                    rect,
+                    fill: Some("#EEF2FF".to_owned()),
+                    stroke: None,
+                    text: Some("Label".to_owned()),
+                    style: Some(style.clone()),
+                    text_anchor: Some(pptx_edit::TextVerticalAnchor::Top),
+                    autofit: None,
+                    text_insets: None,
+                },
+            )
+            .unwrap();
+        let ellipse_center = session
+            .add_shape(
+                &ctx,
+                &slide.slide_id,
+                &pptx_edit::PresetShapeDraft {
+                    name: "Ellipse Center".to_owned(),
+                    geometry: "ellipse".to_owned(),
+                    rect,
+                    fill: Some("#EEF2FF".to_owned()),
+                    stroke: None,
+                    text: Some("Label".to_owned()),
+                    style: Some(style.clone()),
+                    text_anchor: Some(pptx_edit::TextVerticalAnchor::Center),
+                    autofit: None,
+                    text_insets: None,
+                },
+            )
+            .unwrap();
+        let ellipse_autofit = session
+            .add_shape(
+                &ctx,
+                &slide.slide_id,
+                &pptx_edit::PresetShapeDraft {
+                    name: "Ellipse Autofit".to_owned(),
+                    geometry: "ellipse".to_owned(),
+                    rect,
+                    fill: Some("#EEF2FF".to_owned()),
+                    stroke: None,
+                    text: Some("Overflowing label text inside a narrow curved ellipse ".repeat(8)),
+                    style: Some(pptx_edit::TextStyle {
+                        font_family: Some("Liberation Sans".to_owned()),
+                        font_size_pt: Some(24.0),
+                        ..pptx_edit::TextStyle::default()
+                    }),
+                    text_anchor: Some(pptx_edit::TextVerticalAnchor::Center),
+                    autofit: Some(pptx_edit::TextAutofitMode::Normal),
+                    text_insets: None,
+                },
+            )
+            .unwrap();
+        let bottom = session
+            .add_text_box(
+                &ctx,
+                &slide.slide_id,
+                &pptx_edit::ShapeDraft {
+                    name: "Bottom Box".to_owned(),
+                    rect,
+                    text: "Label".to_owned(),
+                    style,
+                    text_anchor: Some(pptx_edit::TextVerticalAnchor::Bottom),
+                    autofit: None,
+                    text_insets: None,
+                },
+            )
+            .unwrap();
+
+        let line_y = |primitives: &[Primitive], id: &str| -> f32 {
+            primitives
+                .iter()
+                .find_map(|primitive| match primitive {
+                    Primitive::TextBox {
+                        shape_id, lines, ..
+                    } if shape_id.as_deref() == Some(id) => Some(lines[0].y),
+                    _ => None,
+                })
+                .unwrap()
+        };
+
+        let renderer = renderer();
+        let before_snap = session.snapshot().unwrap();
+        let before_rendered = renderer
+            .layout_slide(session.package(), &before_snap, 1)
+            .unwrap();
+        let before_list = before_rendered.display_list;
+        let y_plain = line_y(&before_list.primitives, &plain_top.shape_id);
+        let y_top = line_y(&before_list.primitives, &top.shape_id);
+        let y_ctr = line_y(&before_list.primitives, &center.shape_id);
+        let y_ellipse_top = line_y(&before_list.primitives, &ellipse_top.shape_id);
+        let y_ellipse_ctr = line_y(&before_list.primitives, &ellipse_center.shape_id);
+        let y_ellipse_fit = line_y(&before_list.primitives, &ellipse_autofit.shape_id);
+        let y_bot = line_y(&before_list.primitives, &bottom.shape_id);
+        assert!(
+            y_top < y_ctr && y_ctr < y_bot,
+            "{y_top} < {y_ctr} < {y_bot}"
+        );
+        assert!(
+            y_ellipse_top < y_ellipse_ctr,
+            "{y_ellipse_top} < {y_ellipse_ctr}"
+        );
+        // roundRect corner inset for 300x200 at default adj=0.16667: 200 * 0.16667 * (1 - 1/sqrt(2)) ≈ 9.76 px
+        let round_inset = y_top - y_plain;
+        assert!(
+            (round_inset - 9.76).abs() < 0.05,
+            "roundRect top inset should be ~9.76 px, got {round_inset}"
+        );
+        // ellipse inset for 300x200: 200 * (1 - 1/sqrt(2)) / 2 ≈ 29.29 px
+        let ellipse_inset = y_ellipse_top - y_plain;
+        assert!(
+            (ellipse_inset - 29.29).abs() < 0.05,
+            "ellipse top inset should be ~29.29 px, got {ellipse_inset}"
+        );
+        let autofit_story_id = format!("story:{}:0", ellipse_autofit.shape_id);
+        let expected_autofit = before_rendered
+            .autofit
+            .get(&autofit_story_id)
+            .copied()
+            .unwrap();
+        assert!(
+            matches!(
+                expected_autofit,
+                TextAutofit::Normal {
+                    font_scale: Some(scale),
+                    ..
+                } if scale < 1.0
+            ),
+            "expected overflowing ellipse normAutofit to shrink, got {expected_autofit:?}"
+        );
+
+        let saved = renderer.save(&session).unwrap();
+        let reopened = DeckSession::open(&saved, 749).unwrap();
+        let after_snap = reopened.snapshot().unwrap();
+        let after_list = renderer
+            .layout_slide(reopened.package(), &after_snap, 1)
+            .unwrap()
+            .display_list;
+        let id_named = |name: &str| {
+            after_snap.slides[1]
+                .shapes
+                .iter()
+                .find(|shape| shape.name == name)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let r_plain = line_y(&after_list.primitives, &id_named("Plain Top"));
+        let r_top = line_y(&after_list.primitives, &id_named("Top Card"));
+        let r_ctr = line_y(&after_list.primitives, &id_named("Center Card"));
+        let r_ellipse_top = line_y(&after_list.primitives, &id_named("Ellipse Top"));
+        let r_ellipse_ctr = line_y(&after_list.primitives, &id_named("Ellipse Center"));
+        let r_ellipse_fit = line_y(&after_list.primitives, &id_named("Ellipse Autofit"));
+        let r_bot = line_y(&after_list.primitives, &id_named("Bottom Box"));
+        assert!((r_plain - y_plain).abs() < 1e-3, "{r_plain} vs {y_plain}");
+        assert!((r_top - y_top).abs() < 1e-3, "{r_top} vs {y_top}");
+        assert!((r_ctr - y_ctr).abs() < 1e-3, "{r_ctr} vs {y_ctr}");
+        assert!(
+            (r_ellipse_top - y_ellipse_top).abs() < 1e-3,
+            "{r_ellipse_top} vs {y_ellipse_top}"
+        );
+        assert!(
+            (r_ellipse_ctr - y_ellipse_ctr).abs() < 1e-3,
+            "{r_ellipse_ctr} vs {y_ellipse_ctr}"
+        );
+        assert!(
+            (r_ellipse_fit - y_ellipse_fit).abs() < 1e-3,
+            "{r_ellipse_fit} vs {y_ellipse_fit}"
+        );
+        assert!((r_bot - y_bot).abs() < 1e-3, "{r_bot} vs {y_bot}");
+        let reopened_ellipse_body = reopened.package().slides[1]
+            .shapes
+            .iter()
+            .find_map(|node| match node {
+                ShapeNode::Shape(shape) if shape.base.name == "Ellipse Autofit" => {
+                    shape.text.as_ref()
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(reopened_ellipse_body.autofit, Some(expected_autofit));
     }
 
     #[test]
@@ -15925,6 +16210,9 @@ mod tests {
             inherited: None,
             hidden: false,
             text_box: false,
+            text_anchor: None,
+            autofit: None,
+            text_insets: None,
             geometry: "rect".to_owned(),
             adjust_values: BTreeMap::new(),
             placeholder: Some(title.clone()),
@@ -15939,8 +16227,6 @@ mod tests {
             graphic: None,
             text_stories: Vec::new(),
             children: Vec::new(),
-            autofit: None,
-            text_insets: None,
         };
         let layout_shape = ShapeNode::Shape(pptx_parse::Shape {
             has_preset_geometry: true,
@@ -17542,6 +17828,7 @@ mod tests {
         };
         let cascade = BodyCascade {
             fit_to_box: true,
+            anchor_override: None,
             autofit_override: None,
             insets_override: None,
             primary: Some(&body),

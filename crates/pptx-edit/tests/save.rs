@@ -433,6 +433,7 @@ fn added_shapes_survive_reopen() {
                     color: Some("#112233".to_owned()),
                     ..TextStyle::default()
                 },
+                text_anchor: None,
                 autofit: None,
                 text_insets: None,
             },
@@ -454,6 +455,12 @@ fn added_shapes_survive_reopen() {
                     height: 1_000_000,
                 },
                 fill: Some("#00AAFF".to_owned()),
+                stroke: None,
+                text: None,
+                style: None,
+                text_anchor: None,
+                autofit: None,
+                text_insets: None,
             },
         )
         .unwrap();
@@ -544,6 +551,7 @@ fn slide_insert_delete_and_move_survive_reopen() {
                 },
                 text: "Inserted slide".to_owned(),
                 style: TextStyle::default(),
+                text_anchor: None,
                 autofit: None,
                 text_insets: None,
             },
