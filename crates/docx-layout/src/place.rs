@@ -4295,6 +4295,78 @@ mod pagination_rule_tests {
     }
 
     #[test]
+    fn carried_row_reserves_its_minimum_before_following_content() {
+        for (minimum, expected) in [(70.0, 70.0), (12.0, 20.0), (0.0, 20.0)] {
+            let table = json!({
+                "block": {"kind":"table", "id":1, "columnWidths":[100],
+                    "rows":[{"id":2, "height": minimum, "heightRule":"atLeast", "cells":[{
+                        "id":3, "padding":{"left":0,"right":0,"top":0,"bottom":0},
+                        "blocks":[{"kind":"paragraph","id":4,"attrs":{"widowControl":false},
+                            "runs":[{"kind":"text","text":"Garden"}]}]
+                    }]}]},
+                "measure":{"kind":"table","columnWidths":[100],"totalWidth":100,"totalHeight":120,
+                    "rows":[{"height":120,"cells":[{"width":100,"height":120,"blocks":[{
+                        "kind":"paragraph","totalHeight":120,"lines":vec![line(20.0); 6]
+                    }]}]}]}
+            });
+            let mut input: Input = serde_json::from_value(json!({
+                "measured":[table, paragraph(5, 1, 10.0, json!({}))],
+                "options":{"pageSize":{"w":400,"h":212},
+                    "margins":{"top":56,"bottom":56,"left":56,"right":56}}
+            }))
+            .unwrap();
+            let placed = layout_document(&mut input).unwrap();
+            assert_eq!(placed.pages.len(), 2);
+            let [Fragment::Table(first)] = placed.pages[0].fragments.as_slice() else {
+                panic!("expected first table fragment")
+            };
+            let [Fragment::Table(last), Fragment::Paragraph(after)] =
+                placed.pages[1].fragments.as_slice()
+            else {
+                panic!("expected continued row and following paragraph")
+            };
+            assert_eq!(first.height, 100.0);
+            assert_eq!(last.clip_top, Some(100.0));
+            assert_eq!(last.height, expected);
+            assert_eq!(after.y, 56.0 + expected);
+        }
+    }
+
+    #[test]
+    fn split_row_starts_where_its_minimum_height_fits() {
+        for (minimum, first_lines) in [(70.0, 0), (41.0, 0), (40.0, 2), (39.0, 2), (0.0, 2)] {
+            let table = json!({
+                "block": {"kind":"table", "id":2, "columnWidths":[100],
+                    "rows":[{"id":3, "height": minimum, "heightRule":"atLeast", "cells":[{
+                        "id":4, "blocks":[{"kind":"paragraph","id":5,"attrs":{"widowControl":false},
+                            "runs":[{"kind":"text","text":"Tree"}]}]
+                    }]}]},
+                "measure":{"kind":"table","columnWidths":[100],"totalWidth":100,"totalHeight":80,
+                    "rows":[{"height":80,"cells":[{"width":100,"height":80,"blocks":[{
+                        "kind":"paragraph","totalHeight":80,"lines":vec![line(20.0); 4]
+                    }]}]}]}
+            });
+            let mut input: Input = serde_json::from_value(json!({
+                "measured":[paragraph(1, 1, 60.0, json!({})), table],
+                "options":{"pageSize":{"w":400,"h":212},
+                    "margins":{"top":56,"bottom":56,"left":56,"right":56}}
+            }))
+            .unwrap();
+            let placed = layout_document(&mut input).unwrap();
+            assert_eq!(placed.pages.len(), 2);
+            let start = placed.pages[0].fragments.iter().find_map(|f| match f {
+                Fragment::Table(part) => Some(part.height),
+                _ => None,
+            });
+            assert_eq!(start.unwrap_or(0.0), f64::from(first_lines) * 20.0);
+            let [Fragment::Table(last)] = placed.pages[1].fragments.as_slice() else {
+                panic!("expected table on the second page")
+            };
+            assert_eq!(last.height, 80.0 - f64::from(first_lines) * 20.0);
+        }
+    }
+
+    #[test]
     fn a_carried_row_slice_that_rounding_fits_between_bands_is_placed() {
         let paragraphs = [
             (vec![10.3], false),

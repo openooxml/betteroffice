@@ -530,9 +530,26 @@ fn layout_table_with_position(
 
             if used + remaining <= available_height {
                 // The rest of this row fits whole.
-                used += remaining;
-                if let Some(tops) = active_tops {
-                    cell_clips.extend(breaks.cell_remainder(cur, tops).clips);
+                if start_off > 0.0
+                    && let Some(minimum) = breaks.split_minimum(cur)
+                    && remaining < minimum
+                    && used + minimum <= available_height
+                {
+                    used += minimum;
+                    for cell in 0..rows[cur].cells.len() {
+                        let top = active_tops.map_or(start_off, |tops| tops[cell]);
+                        cell_clips.push(crate::types::CellClip {
+                            row: cur,
+                            cell,
+                            top,
+                            bottom: top + minimum,
+                        });
+                    }
+                } else {
+                    used += remaining;
+                    if let Some(tops) = active_tops {
+                        cell_clips.extend(breaks.cell_remainder(cur, tops).clips);
+                    }
                 }
                 cur += 1;
                 row_end = cur;
@@ -574,6 +591,23 @@ fn layout_table_with_position(
                 && cur == header_row_count
                 && !cant_split
                 && breaks.kept_oversized(cur, 0.0, row_capacity);
+            if start_off == 0.0
+                && !limited_by_float
+                && !header_above_unavoidable_split
+                && let Some(minimum) = breaks.split_minimum(cur)
+                && minimum > budget
+                && minimum <= row_capacity
+            {
+                if row_end > start_row && (start_row > 0 || cur > header_row_count) {
+                    break;
+                }
+                if row_end == start_row
+                    && paginator.state(state_idx).pen_y != paginator.state(state_idx).content_top
+                    && fit_moved_cursor(paginator, minimum + header_overhead + pending_spacing)
+                {
+                    continue 'rows;
+                }
+            }
             let cell_slice = if active_tops.is_none() && limited_by_float {
                 None
             } else {
