@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'bun:test';
-import { deferred, open, replyControl, singleSlideDeck, story, type, whenClient } from './peerlessTestHarness';
+import { deferred, mockClipboard, open, replyControl, singleSlideDeck, story, type, whenClient } from './peerlessTestHarness';
 import { openPresentation, type AsyncCollaborationReplica } from '@betteroffice/pptx';
 import { PptxWorkerUnsupportedError } from '@betteroffice/pptx/worker';
 
@@ -16,7 +16,7 @@ async function collaborators() {
   const connected = deferred<AsyncCollaborationReplica>();
   const local = await open({ file: reviewDeck, showToolbar: false, defaultFonts: false,
     collaboration: { clientId: 2001, onReplica: (value) => { if (value) connected.resolve(value); } } });
-  const replica = await connected.promise;
+  const replica = await connected.wait('local collaboration replica');
   const localStory = await story(local.api);
   await local.api.selectText({ slide: 1, shapeId: localStory.shapeId, storyId: localStory.storyId, start: 2, end: 2 });
   const vector = await replica.encodeStateVector();
@@ -70,28 +70,21 @@ test('copy writes selected text and cut deletes it through a worker command', as
   const { api, view, client } = await open();
   const selected = await story(api);
   await api.selectText({ slide: 1, shapeId: selected.shapeId, storyId: selected.storyId, start: 0, end: 5 });
-  const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
   const copied = deferred();
   const writeText = mock(async (_text: string) => { copied.resolve(); });
-  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-  try {
-    const input = view.getByRole('textbox', { name: 'Slide text' });
-    act(() => { fireEvent.keyDown(input, { key: 'c', ctrlKey: true }); });
-    await copied.promise;
-    expect(writeText).toHaveBeenCalledWith('alpha');
-    expect((await story(api)).text).toBe(selected.text);
-    const throughSeq = client.state.throughSeq;
-    act(() => { fireEvent.keyDown(input, { key: 'x', metaKey: true }); });
-    await whenClient(client, () => client.state.throughSeq > throughSeq);
-    expect(writeText).toHaveBeenCalledTimes(2);
-    expect(client.state.throughSeq).toBeGreaterThan(throughSeq);
-    expect((await story(api)).text).toBe(selected.text.slice(5));
-    await act(async () => { await api.commands.execute('undo', null); });
-    expect((await story(api)).text).toBe(selected.text);
-  } finally {
-    if (original) Object.defineProperty(navigator, 'clipboard', original);
-    else Reflect.deleteProperty(navigator, 'clipboard');
-  }
+  mockClipboard(writeText);
+  const input = view.getByRole('textbox', { name: 'Slide text' });
+  act(() => { fireEvent.keyDown(input, { key: 'c', ctrlKey: true }); });
+  await copied.wait('copy to write to the clipboard');
+  expect(writeText).toHaveBeenCalledWith('alpha');
+  expect((await story(api)).text).toBe(selected.text);
+  const throughSeq = client.state.throughSeq;
+  act(() => { fireEvent.keyDown(input, { key: 'x', metaKey: true }); });
+  await whenClient(client, `cut throughSeq > ${throughSeq}`, () => client.state.throughSeq > throughSeq);
+  expect(writeText).toHaveBeenCalledTimes(2);
+  expect((await story(api)).text).toBe(selected.text.slice(5));
+  await act(async () => { await api.commands.execute('undo', null); });
+  expect((await story(api)).text).toBe(selected.text);
 });
 
 test('legacy sync members throw typed refusals naming their async replacements', async () => {
@@ -111,12 +104,11 @@ test('legacy sync members throw typed refusals naming their async replacements',
 test('cut waits for an unresolved selection before reading and deleting text', async () => {
   const { api, view, client } = await open();
   const selected = await story(api);
-  const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
   const writeText = mock(async (_text: string) => {});
-  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  mockClipboard(writeText);
   replyControl.hold();
-  const selecting = api.selectText({ slide: 1, shapeId: selected.shapeId, storyId: selected.storyId, start: 0, end: 5 });
   try {
+    const selecting = api.selectText({ slide: 1, shapeId: selected.shapeId, storyId: selected.storyId, start: 0, end: 5 });
     await replyControl.pending();
     expect(replyControl.count()).toBe(1);
     act(() => { fireEvent.keyDown(view.getByRole('textbox', { name: 'Slide text' }), { key: 'x', ctrlKey: true }); });
@@ -124,13 +116,8 @@ test('cut waits for an unresolved selection before reading and deleting text', a
     const throughSeq = client.state.throughSeq;
     replyControl.release();
     await act(async () => { await selecting; });
-    await whenClient(client, () => client.state.throughSeq > throughSeq + 1);
+    await whenClient(client, `cut throughSeq > ${throughSeq + 1}`, () => client.state.throughSeq > throughSeq + 1);
     expect(writeText).toHaveBeenCalledWith('alpha');
-    expect(client.state.throughSeq).toBeGreaterThan(throughSeq + 1);
     expect((await story(api)).text).toBe(selected.text.slice(5));
-  } finally {
-    replyControl.release();
-    if (original) Object.defineProperty(navigator, 'clipboard', original);
-    else Reflect.deleteProperty(navigator, 'clipboard');
-  }
+  } finally { replyControl.release(); }
 });

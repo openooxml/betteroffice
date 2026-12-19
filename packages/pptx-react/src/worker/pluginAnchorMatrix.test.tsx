@@ -1,4 +1,4 @@
-import { deck, deferred, fonts, onMutation, open, singleSlideDeck } from './peerlessTestHarness';
+import { deck, deferred, fonts, onMutation, open, singleSlideDeck, waits } from './peerlessTestHarness';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { isDeepStrictEqual } from 'node:util';
 import * as pptx from '@betteroffice/pptx';
@@ -50,30 +50,38 @@ function paintGate(engine: Engine) {
   }
   const release = () => { held?.resolve(); held = undefined; };
   restores.push(release);
-  return { block() { entered = deferred(); held = deferred(); }, release, pending: () => entered.promise };
+  return { block() { entered = deferred(); held = deferred(); }, release,
+    pending: () => entered.wait(`${engine} slide paint to reach the gate`) };
 }
 
 function anchorProbe(id = 'anchor-matrix') {
   let latest!: PptxPluginContext<null>;
-  let changed: ReturnType<typeof deferred<void>> | undefined;
+  const listeners = new Set<() => void>();
   function publish(context: PptxPluginContext<null>) {
     latest = context;
-    changed?.resolve();
-    changed = undefined;
+    for (const listener of listeners) listener();
   }
-  async function when(matches: (context: PptxPluginContext<null>) => boolean) {
-    while (!latest || !matches(latest)) await (changed ??= deferred()).promise;
+  async function when(expected: string, matches: (context: PptxPluginContext<null>) => boolean) {
+    if (latest && matches(latest)) return latest;
+    const matched = deferred<PptxPluginContext<null>>();
+    const check = () => { if (matches(latest)) matched.resolve(latest); };
+    listeners.add(check);
+    try {
+      return await matched.wait(`${id} ${expected}`, () => latest && ({
+        selection: latest.snapshot.selection?.target ?? null, version: latest.snapshot.version,
+        generation: latest.snapshot.generation, layout: latest.geometry?.layout ?? null,
+      }));
+    } finally { listeners.delete(check); }
   }
-  async function selected(target: NonNullable<PptxPluginSelection>['target']) {
-    await when(c => !!c.geometry && isDeepStrictEqual(c.snapshot.selection?.target, target));
-    expect(latest.snapshot.selection?.target).toEqual(target);
-    expect(latest.geometry).toBeTruthy();
+  function selected(target: NonNullable<PptxPluginSelection>['target']) {
+    return when(`geometry with selection ${JSON.stringify(target)}`,
+      c => !!c.geometry && isDeepStrictEqual(c.snapshot.selection?.target, target));
   }
   const plugin = definePptxPlugin({ id, createState: () => null,
     onEvent: publish,
     overlay({ context }) { publish(context); return <span data-testid={id} />; },
   });
-  return { plugin, context: () => latest, when, selected, presented: () => when(c => !!c.geometry) };
+  return { plugin, context: () => latest, when, selected, presented: () => when('presented geometry', c => !!c.geometry) };
 }
 
 async function mountAnchors(engine: Engine, options: Partial<PptxAsyncEditorProps> = {}) {
@@ -84,8 +92,10 @@ async function mountAnchors(engine: Engine, options: Partial<PptxAsyncEditorProp
     return new DOMRect(10, 20, 1000, 580);
   });
   restores.push(() => bounds.mockRestore());
-  const settings = { showToolbar: false, defaultFonts: false, ...options, file: bytes };
   const replacement = deferred();
+  const { wait, fail } = waits;
+  const settings = { showToolbar: false, defaultFonts: false, ...options, file: bytes,
+    onError(error: Error) { fail(error); options.onError?.(error); } };
   if (engine === 'PL') {
     const value = await open(settings);
     const canvasBounds = spyOn(value.canvas, 'getBoundingClientRect').mockImplementation(() =>
@@ -94,7 +104,7 @@ async function mountAnchors(engine: Engine, options: Partial<PptxAsyncEditorProp
     restores.push(() => canvasBounds.mockRestore());
     let currentApi: PptxAsyncEditorApi = value.api;
     settings.onReady = next => { currentApi = next; replacement.resolve(); };
-    return { ...value, api: () => currentApi, bytes, replacement: replacement.promise,
+    return { ...value, api: () => currentApi, bytes, replacement,
       rerender(patch: Partial<PptxAsyncEditorProps>) {
         Object.assign(settings, patch);
         value.view.rerender(value.ui(settings.readOnly));
@@ -109,10 +119,8 @@ async function mountAnchors(engine: Engine, options: Partial<PptxAsyncEditorProp
       ready.resolve();
     }} />;
   let view!: ReturnType<typeof render>;
-  await act(async () => { view = render(ui()); });
-  await ready.promise;
-  expect(api).toBeDefined();
-  return { view, api: () => api, bytes, client: undefined, replacement: replacement.promise,
+  await wait(Promise.all([ready.promise, act(async () => { view = render(ui()); })]), 'in-thread editor onReady and commit');
+  return { view, api: () => api, bytes, client: undefined, replacement,
     canvas: view.getByTestId('pptx-slide-canvas') as HTMLCanvasElement,
     stage: view.getByRole('application'),
     rerender(patch: Partial<PptxAsyncEditorProps>) { Object.assign(settings, patch); view.rerender(ui()); } };
@@ -169,18 +177,20 @@ function groupedSlide(xml: string) {
 }
 
 function tableSlide(xml: string) {
-  const cells = ['A1', 'B1'].map(text => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r>
+  const cell = (text: string, attributes = '') => `<a:tc${attributes}><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r>
     <a:rPr sz="2400"><a:latin typeface="Liberation Sans"/></a:rPr><a:t>${text}</a:t>
-    </a:r></a:p></a:txBody><a:tcPr/></a:tc>`).join('');
+    </a:r></a:p></a:txBody><a:tcPr/></a:tc>`;
   return xml.replace(/<p:sp>.*?<\/p:sp>/, `<p:graphicFrame>
     <p:nvGraphicFramePr><p:cNvPr id="2" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
     <p:xfrm><a:off x="952500" y="952500"/><a:ext cx="5715000" cy="857250"/></p:xfrm>
     <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/>
-    <a:tblGrid><a:gridCol w="2857500"/><a:gridCol w="2857500"/></a:tblGrid><a:tr h="857250">${cells}</a:tr>
+    <a:tblGrid><a:gridCol w="1905000"/><a:gridCol w="1905000"/><a:gridCol w="1905000"/></a:tblGrid>
+    <a:tr h="857250">${cell('A1', ' gridSpan="2"')}${cell('', ' hMerge="1"')}${cell('C1')}</a:tr>
     </a:tbl></a:graphicData></a:graphic></p:graphicFrame>`);
 }
 
-const [groupedDeck, tableDeck, emptyDeck] = await Promise.all([
+const [plainDeck, groupedDeck, tableDeck, emptyDeck] = await Promise.all([
+  singleSlideDeck(),
   singleSlideDeck(groupedSlide),
   singleSlideDeck(tableSlide),
   singleSlideDeck(xml => xml.replace(/<a:p>.*<\/a:p>/,
@@ -190,7 +200,7 @@ const [groupedDeck, tableDeck, emptyDeck] = await Promise.all([
 async function zoomWithCaret(value: Awaited<ReturnType<typeof mountAnchors>>, probe: ReturnType<typeof anchorProbe>,
   read: ReadContent, story: TextTarget, scale: number) {
   await act(async () => { expect(await value.api().commands.execute('zoom', { scale })).toMatchObject({ ok: true }); });
-  await probe.when(c => c.geometry?.layout.zoom === scale);
+  await probe.when(`zoom ${scale}`, c => c.geometry?.layout.zoom === scale);
   await selectText(probe, read, story, 2, 2);
 }
 
@@ -207,7 +217,7 @@ for (const engine of ['IN', 'PL'] as const) describe(`plugin anchor matrix (${en
     await selectText(probe, read, story);
     for (const earlier of matrixScales.slice(0, index)) await zoomWithCaret(value, probe, read, story, earlier);
     await act(async () => { expect(await value.api().commands.execute('zoom', { scale })).toMatchObject({ ok: true }); });
-    await probe.when(c => c.geometry?.layout.zoom === scale);
+    await probe.when(`zoom ${scale}`, c => c.geometry?.layout.zoom === scale);
     await act(async () => { await value.api().clearSelection(); });
     await probe.selected({ kind: 'slide' });
     const slide = probe.context().geometry!.getAnchorGeometry({ kind: 'selection' });
@@ -249,24 +259,28 @@ for (const engine of ['IN', 'PL'] as const) describe(`plugin anchor matrix (${en
     let navigation!: Promise<unknown>;
     act(() => { navigation = probe.context().navigation.goToSlide({ slideId: second.slideId }, { expectVersion: read.version }); });
     await gate.pending();
-    await probe.when(c => c.geometry === null);
+    await probe.when('no geometry', c => c.geometry === null);
     await parity(retained, [other, invalid, range(read, first)], ['layout-unavailable', 'layout-unavailable', 'layout-unavailable']);
     await act(async () => { gate.release(); await navigation; });
-    await probe.when(c => c.geometry?.layout.slideId === second.slideId);
+    await probe.when(`geometry on slide ${second.slideId}`, c => c.geometry?.layout.slideId === second.slideId);
     await parity(probe.context().geometry!, [other, invalid, range(read, first)], ['ok', 'missing-target', 'layout-unavailable']);
   });
 
   test('notes selection preserves slide geometry and rejects notes ranges', async () => {
     const probe = anchorProbe();
-    const value = await mountAnchors(engine, { showToolbar: true, plugins: [probe.plugin] });
+    const value = await mountAnchors(engine, { file: plainDeck, plugins: [probe.plugin] });
     await probe.presented();
-    const beforeNotes = await content(value);
-    await act(async () => {
-      expect(await value.api().applyEdits({ expectVersion: beforeNotes.version,
-        steps: [{ op: 'setSlideNotes', target: { slideId: beforeNotes.slides[0]!.id }, text: 'Speaker notes' }] })).toMatchObject({ ok: true });
-    });
+    const { version, slideId } = probe.context().geometry!.layout;
+    const [presented] = await Promise.all([
+      probe.when(`matching snapshot and geometry after version ${version}`,
+        c => c.snapshot.version !== version && c.geometry?.layout.version === c.snapshot.version),
+      act(async () => {
+        expect(await value.api().applyEdits({ expectVersion: version,
+          steps: [{ op: 'setSlideNotes', target: { slideId }, text: 'Speaker notes' }] })).toMatchObject({ ok: true, applied: true });
+      }),
+    ]);
     const read = await content(value);
-    await probe.when(c => c.snapshot.version === read.version && c.geometry?.layout.version === read.version);
+    expect(presented.snapshot.version).toBe(read.version);
     const story = read.stories[0]!;
     await selectText(probe, read, story);
     const geometry = probe.context().geometry!;
@@ -313,7 +327,7 @@ for (const engine of ['IN', 'PL'] as const) describe(`plugin anchor matrix (${en
       retained.push(probe.context().geometry!);
     }
     await act(async () => { expect(await value.api().commands.execute('proposalDiff', { enabled: true })).toMatchObject({ ok: true }); });
-    await probe.when(c => c.geometry === null);
+    await probe.when('no geometry', c => c.geometry === null);
     for (const geometry of retained) await parity(geometry, values, values.map(() => 'layout-unavailable'));
     await act(async () => { expect(await value.api().commands.execute('proposalDiff', { enabled: false })).toMatchObject({ ok: true }); });
     await probe.presented();
@@ -328,7 +342,7 @@ for (const engine of ['IN', 'PL'] as const) describe(`plugin anchor matrix (${en
     const read = await content(value);
     const story = read.stories[0]!;
     await selectText(owner, read, story);
-    await survivor.when(c => c.snapshot.selection?.target.kind === 'text');
+    await survivor.when('text selection', c => c.snapshot.selection?.target.kind === 'text');
     const context = owner.context();
     const retained = context.geometry!;
     const values = targets(read, story);
@@ -377,12 +391,12 @@ for (const engine of ['IN', 'PL'] as const) describe(`plugin anchor matrix (${en
       if (transition === 'replacement') {
         expect(retainedContext.lifetimeSignal.aborted).toBe(true);
         expect(value.view.queryByTestId('anchor-matrix')).toBeNull();
-      } else await probe.when(c => c.geometry === null);
+      } else await probe.when('no geometry', c => c.geometry === null);
       await parity(retained, values, values.map(() => 'layout-unavailable'));
       await act(async () => { gate.release(); await operation; });
       if (transition === 'replacement') {
-        await value.replacement;
-        await probe.when(c => c.snapshot.generation !== generation);
+        await value.replacement.wait(`${engine} replacement editor onReady`);
+        await probe.when(`generation other than ${generation}`, c => c.snapshot.generation !== generation);
         expect(value.api()).not.toBe(previousApi);
       }
       await probe.presented();
@@ -431,7 +445,7 @@ for (const engine of ['IN', 'PL'] as const) describe(`plugin anchor matrix (${en
     const table = snapshot.slides[0]!.shapes.find(shape => (shape.graphic as { type?: string } | null)?.type === 'table')!;
     expect(table).toBeDefined();
     const stories = read.stories.filter(story => story.shapeId === table.id && story.text.length > 0);
-    expect(stories.length).toBeGreaterThan(1);
+    expect(stories.map(story => story.text)).toEqual(['A1', 'C1']);
     const frame = value.client ? decodeCommandDisplayList(value.client.state.frame!) : (api as PptxEditorApi).handle.layoutSlide(0);
     const cells = (primitives: SlidePrimitive[], parents: SlidePrimitive[] = []):
       { box: TextBoxPrimitive; transforms: SlidePrimitive[] }[] => primitives.flatMap(primitive => {
@@ -440,7 +454,7 @@ for (const engine of ['IN', 'PL'] as const) describe(`plugin anchor matrix (${en
           : primitive.kind === 'table' || primitive.kind === 'chart' ? cells(primitive.primitives, transforms) : [];
       });
     const boxes = cells(frame.primitives);
-    for (const story of stories.slice(0, 2)) {
+    for (const story of stories) {
       const cell = boxes.find(({ box }) => box.shapeId === table.id && box.storyId === story.storyId)!;
       expect(cell).toBeDefined();
       const { box, transforms } = cell;
@@ -508,7 +522,7 @@ for (const engine of ['IN', 'PL'] as const) describe(`plugin anchor matrix (${en
     expect(probe.context().snapshot.readOnly).toBe(true);
     await parity(probe.context().geometry!, targets(read, read.stories[0]!), normalCodes);
     await act(async () => { expect(await value.api().commands.execute('slideshow', null)).toMatchObject({ ok: true }); });
-    await onMutation(document.body, () => value.view.queryByRole('dialog') !== null);
+    await onMutation(document.body, 'slideshow dialog to open', () => value.view.queryByRole('dialog') !== null);
     const dialog = value.view.getByRole('dialog');
     expect(dialog.querySelector('[data-testid="plugin-overlays"]')).toBeNull();
     expect(dialog.querySelector('[data-testid="pptx-slide-canvas"]')).toBeNull();
@@ -518,7 +532,7 @@ for (const engine of ['IN', 'PL'] as const) describe(`plugin anchor matrix (${en
     expect(probe.context().geometry!.layout.slide).toBe(1);
     expect(viewerHasNoPluginSlot).toBe(true);
     await act(async () => { fireEvent.keyDown(dialog, { key: 'Escape' }); });
-    await onMutation(document.body, () => value.view.queryByRole('dialog') === null);
+    await onMutation(document.body, 'slideshow dialog to close', () => value.view.queryByRole('dialog') === null);
     await parity(probe.context().geometry!, targets(read, read.stories[0]!), normalCodes);
   });
 });
