@@ -1818,6 +1818,41 @@ fn cycles_return_diagnostics() {
 }
 
 #[test]
+fn duplicate_nested_shape_ids_do_not_loop_the_enclosing_master_walk() {
+    let mut package = package();
+    // The two groups share id 900, so `enclosing_shape` reports the outer shape
+    // as the parent of id 900 — the shape is its own parent. The leaf asks for
+    // a MasterShape and has no enclosing Master; the walk up the tree must stop
+    // with a cycle error rather than follow 900 -> 900 forever.
+    let mut leaf = shape(4, vec![]);
+    leaf.master_shape = Some(51);
+    let group = shape(
+        3,
+        vec![ShapeChild::Shapes(vec![vsdx_parse::ShapesChild::Shape(
+            leaf,
+        )])],
+    );
+    let inner = shape(
+        900,
+        vec![ShapeChild::Shapes(vec![vsdx_parse::ShapesChild::Shape(
+            group,
+        )])],
+    );
+    let outer = shape(
+        900,
+        vec![ShapeChild::Shapes(vec![vsdx_parse::ShapesChild::Shape(
+            inner,
+        )])],
+    );
+    add_page(&mut package, outer);
+    let resolved = Resolver::new(&package).resolve_shape("page", 4);
+    assert!(
+        matches!(resolved, Err(ResolveError::Cycle(_))),
+        "{resolved:?}"
+    );
+}
+
+#[test]
 fn text_markers_fields_and_style_rows_are_merged() {
     let mut package = package();
     package.style_sheets = vec![sheet(
