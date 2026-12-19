@@ -122,8 +122,20 @@ impl RasterFonts {
     }
 
     fn chain(&self, family: &str, bold: bool, italic: bool) -> &[font::FontFace] {
+        let family = family.trim();
+        // ASCII family names fold case identically byte-wise, so the common
+        // path needs no allocation; anything else keeps the Unicode lowering.
+        if family.is_ascii() {
+            return self
+                .faces
+                .iter()
+                .find(|((key, key_bold, key_italic), _)| {
+                    *key_bold == bold && *key_italic == italic && key.eq_ignore_ascii_case(family)
+                })
+                .map_or(&[], |(_, chain)| chain.as_slice());
+        }
         self.faces
-            .get(&(family.trim().to_lowercase(), bold, italic))
+            .get(&(family.to_lowercase(), bold, italic))
             .map_or(&[], Vec::as_slice)
     }
 }
