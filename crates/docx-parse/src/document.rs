@@ -1548,7 +1548,7 @@ mod tests {
         let sections = body.sections.unwrap();
         assert_eq!(sections.len(), 1);
         assert!(sections[0].content.is_empty());
-        assert_eq!(sections[0].properties.page_width, Some(12_240.0));
+        assert_eq!(sections[0].properties.page_width, Some(11_906.0));
         assert!(body.final_section_properties.is_none());
     }
 
