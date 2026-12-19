@@ -21,12 +21,14 @@ const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-libr
 const restore: (() => void)[] = [];
 let frames: Map<number, FrameRequestCallback>;
 let sessionToDispose: xlsx.WorkbookSession | undefined;
+let statusWaits: AbortController;
 
 beforeAll(async () => {
   await initWasm(await readFile(new URL('../../../xlsx/src/wasm/generated/xlsx_wasm_bg.wasm', import.meta.url)));
 });
 
 beforeEach(() => {
+  statusWaits = new AbortController();
   frames = new Map();
   let nextFrame = 0;
   const raf = globalThis.requestAnimationFrame;
@@ -56,6 +58,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  statusWaits.abort();
   try {
     await act(async () => { cleanup(); });
     await sessionToDispose?.dispose();
@@ -96,16 +99,22 @@ function selectColumn(view: ReturnType<typeof render>, col: number, shiftKey = f
 
 async function mount(selection: 'columnA' | 'A1' | 'B1' | 'B2', bytes?: Uint8Array,
   options?: OpenWorkbookSessionOptions, proposalsAvailable = false) {
+  const { signal } = statusWaits;
   bytes ??= await numbersWorkbook(1);
   const calls = new Map<number, WorkbookCommand>();
+  const commandsBySeq = new Map<number, WorkbookCommand>();
   const statuses = new Map<number, CommandStatus>();
+  const statusWaiters = new Set<() => void>();
   let held: Map<WorkbookCommand, () => void> | undefined;
   const session = await createTestWorkbookSession(bytes, (transport) => ({
     ...transport,
     listen: (listener) => transport.listen((message) => {
       if (isClientMessage(message) && message.kind === 'call') {
         const command = capturedWorkbookCommand(message);
-        if (command) calls.set(message.id, command);
+        if (command) {
+          calls.set(message.id, command);
+          commandsBySeq.set(command.seq, command);
+        }
       }
       listener(message);
     }),
@@ -118,6 +127,7 @@ async function mount(selection: 'columnA' | 'A1' | 'B1' | 'B2', bytes?: Uint8Arr
   sessionToDispose = session;
   restore.push(session.onAck((ack) => {
     for (const status of ack.statuses) statuses.set(status.seq, status);
+    for (const check of statusWaiters) check();
   }));
   const open = spyOn(editableWorkbookSessionBackend, 'open').mockResolvedValue(session);
   const proposals = spyOn(xlsx, 'isProposalsAvailable').mockReturnValue(proposalsAvailable);
@@ -148,13 +158,36 @@ async function mount(selection: 'columnA' | 'A1' | 'B1' | 'B2', bytes?: Uint8Arr
 
   return {
     api: api!, view, session, grid,
-    status(match: CommandMatch) {
-      return waitFor(() => {
-        const command = [...calls.values()].find(match);
-        const status = command && statuses.get(command.seq);
-        expect(status).toBeDefined();
-        return status!;
-      }, MOUNTED);
+    status(match: CommandMatch, seq?: number) {
+      return new Promise<CommandStatus>((resolve, reject) => {
+        signal.throwIfAborted();
+        const timer = setTimeout(() => {
+          const target = seq ?? [...calls.values()].find(match)?.seq;
+          stop();
+          reject(new Error(target === undefined ? 'Timed out waiting for a matching worker command'
+            : `Timed out waiting for worker acknowledgement for seq ${target}`));
+        }, MOUNTED.timeout);
+        function stop() {
+          clearTimeout(timer);
+          statusWaiters.delete(check);
+          signal.removeEventListener('abort', cancel);
+        }
+        function cancel() {
+          stop();
+          reject(signal.reason);
+        }
+        function check() {
+          const command = seq === undefined ? [...calls.values()].find(match) : commandsBySeq.get(seq);
+          if (!command || (seq !== undefined && !match(command))) return;
+          const status = statuses.get(command.seq);
+          if (!status) return;
+          stop();
+          resolve(status);
+        }
+        signal.addEventListener('abort', cancel);
+        statusWaiters.add(check);
+        check();
+      });
     },
     async withHeldReplies<T>(work: (reply: (match: CommandMatch) => Promise<WorkbookCommand>) => Promise<T>) {
       const replies = new Map<WorkbookCommand, () => void>();
@@ -484,14 +517,14 @@ async function draftWhileSelecting(run: MountedEditor) {
 }
 
 async function refreshWhileTyping(run: MountedEditor, after: number, count: number) {
-  for (let seq = after + 1; seq <= after + count; seq++) {
-    await act(async () => {
+  await act(async () => {
+    for (let seq = after + 1; seq <= after + count; seq++) {
       expect(await run.api.commands.execute('proposalsPanel', { open: true })).toMatchObject({ ok: true });
-      expect(await run.status((command) => refreshProposals(command) && command.seq === seq))
+      expect(await run.status(refreshProposals, seq))
         .toMatchObject({ status: 'applied' });
       expect(await run.api.commands.execute('proposalsPanel', { open: false })).toMatchObject({ ok: true });
-    });
-  }
+    }
+  });
   expect(run.view.getByTestId('xlsx-cell-editor')).toHaveProperty('value', 'b');
   expect(await cellInput(run.session)).toBe('0');
 }
