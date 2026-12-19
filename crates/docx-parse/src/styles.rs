@@ -252,14 +252,23 @@ fn parse_doc_defaults(element: Option<&XmlElement>, theme: Option<&Theme>) -> Op
                 .and_then(|element| element.child("w", "rPr")),
             theme,
         ),
-        p_pr: parse_paragraph_properties(
-            element
-                .child("w", "pPrDefault")
-                .and_then(|element| element.child("w", "pPr")),
-            theme,
-        ),
+        p_pr: match element.child("w", "pPrDefault") {
+            Some(default) => parse_paragraph_properties(default.child("w", "pPr"), theme),
+            None => Some(word_paragraph_defaults()),
+        },
     };
     Some(value)
+}
+
+/// What Word lays out with when `w:docDefaults` has no `w:pPrDefault`: 8pt after,
+/// 1.15 lines. An empty `w:pPrDefault` means no spacing.
+fn word_paragraph_defaults() -> ParagraphFormatting {
+    ParagraphFormatting {
+        space_after: Some(160.0),
+        line_spacing: Some(276.0),
+        line_spacing_rule: Some("auto".to_owned()),
+        ..ParagraphFormatting::default()
+    }
 }
 
 fn resolve_style_inheritance(

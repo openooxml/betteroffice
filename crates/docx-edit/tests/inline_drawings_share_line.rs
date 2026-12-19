@@ -138,7 +138,11 @@ fn document(body: &str, page_w: u32, page_h: u32, margin: u32) -> Vec<u8> {
 fn pair_document(page_w: u32) -> Vec<u8> {
     let body = paragraph(
         "5F401DA4",
-        &format!("{}{}", run(&chart_drawing()), run(&text_box_drawing())),
+        &format!(
+            "<w:pPr><w:spacing w:line=\"240\" w:lineRule=\"auto\"/></w:pPr>{}{}",
+            run(&chart_drawing()),
+            run(&text_box_drawing())
+        ),
     );
     document(&body, page_w, 12240, 1080)
 }

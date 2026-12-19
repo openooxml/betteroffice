@@ -73,6 +73,6 @@ fn a_styles_part_without_doc_defaults_or_normal_keeps_words_normal_fallback() {
         let after = spacing["after"].as_f64().unwrap();
         assert!((after - 160.0 / 15.0).abs() < 1e-6, "{spacing}");
         let line = spacing["line"].as_f64().unwrap();
-        assert!((line - 259.0 / 240.0).abs() < 1e-9, "{spacing}");
+        assert!((line - 278.0 / 240.0).abs() < 1e-9, "{spacing}");
     }
 }
