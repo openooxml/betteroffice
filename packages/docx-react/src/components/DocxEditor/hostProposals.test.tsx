@@ -89,7 +89,7 @@ function observeSidebar() {
   let committed: sidebarProjection.TrackedChangesResult['entries'] | undefined;
   let check: (() => void) | undefined;
   let held = false;
-  let pending: (() => void) | undefined;
+  const pending: (() => void)[] = [];
   const { deliver } = SidebarRevisionReads.prototype;
   const reads = spyOn(SidebarRevisionReads.prototype, 'deliver').mockImplementation(function (
     this: SidebarRevisionReads,
@@ -100,9 +100,7 @@ function observeSidebar() {
       published = args;
       check?.();
     };
-    if (held) pending = () => {
-      if (args[2].version() === args[3]) publish();
-    };
+    if (held) pending.push(publish);
     else publish();
   });
   disposers.push(() => reads.mockRestore());
@@ -141,8 +139,7 @@ function observeSidebar() {
     held = true;
     return () => {
       held = false;
-      act(() => { pending?.(); });
-      pending = undefined;
+      for (const publish of pending.splice(0)) act(publish);
     };
   };
   return sidebarCommitted;
@@ -1104,6 +1101,28 @@ test('keepRevisions opens for the released cards before another delivery', async
   release();
 });
 
+test.each(['accepted', 'kept'])('withdrawing a visible %s proposal leaves unchanged cards closed', async (id) => {
+  const { ref, session, sidebar, propose, sidebarCommitted } = await projectedProposalEditor(true, false, true);
+  await propose(id);
+  const release = sidebarCommitted.hold();
+  if (id === 'accepted') {
+    const decided = await act(() => ref.current!.setProposalStates({
+      expectVersion: session.version(),
+      expectPreviewVersion: 0,
+      changes: [{ id, state: 'accepted' }],
+    }));
+    expect(decided.ok).toBe(true);
+  }
+  const withdrawn = await act(() => ref.current!.withdrawProposals({
+    expectVersion: session.version(), ids: [id], keepRevisions: id === 'kept',
+  }));
+  expect(withdrawn).toMatchObject({ ok: true, snapshot: { proposals: [] } });
+  expect(sidebar).toEqual([]);
+  release();
+  await sidebarCommitted(session);
+  expect(sidebar).toEqual([]);
+});
+
 test('a synchronous review refresh after withdrawal opens for the remaining user revision', async () => {
   const { ref, session, sidebar, propose, sidebarCommitted } = await projectedProposalEditor(false);
   await propose('hidden');
@@ -1473,6 +1492,48 @@ test('swapping to a document with its own revisions auto-opens the sidebar once'
   expect(ref.current!.commands.getState('commentsSidebar').active).toBe(false);
   expect(view.container.querySelector('.docx-tracked-change-card')).toBeNull();
 }, 15_000);
+
+test('closing the controlled sidebar on document replacement preserves the next auto-open', async () => {
+  const sidebar: boolean[] = [];
+  const ref = createRef<DocxEditorRef>();
+  const load = editorLoad();
+  const sidebarCommitted = observeSidebar();
+  const element = (documentBuffer: ArrayBuffer, open: boolean) => (
+    <DocxEditor
+      experimentalWorkerOpen={false}
+      ref={ref}
+      onReady={load.onReady}
+      onError={load.onError}
+      showToolbar={false}
+      documentBuffer={documentBuffer}
+      commentsSidebarOpen={open}
+      onCommentsSidebarOpenChange={value => sidebar.push(value)}
+    />
+  );
+  const view = render(element(fixture('Document A', true), true));
+  await load.wait();
+  const first = ref.current!.getEditorRef()!.getYrsSession()!;
+  await sidebarCommitted(first);
+  expect(view.container.querySelector('.docx-tracked-change-card')).not.toBeNull();
+  sidebar.length = 0;
+
+  view.rerender(element(fixture('Document B'), false));
+  await load.wait();
+  const editor = ref.current!.getEditorRef()!;
+  const session = editor.getYrsSession()!;
+  expect(session).not.toBe(first);
+  await sidebarCommitted(session);
+  expect(sidebar).toEqual([]);
+  const { paraId, text } = session.paragraphs('body')[0]!;
+  act(() => {
+    session.insertText({ story: 'body', paraId, offset: text.length }, ' added', {
+      name: 'User', date: '2026-09-29T00:00:00Z',
+    });
+    editor.syncYrsInputState(true, ['body']);
+  });
+  await sidebarCommitted(session);
+  expect(sidebar).toEqual([true]);
+});
 
 test('a user revision after a swap can auto-open the sidebar again', async () => {
   const sidebar: boolean[] = [];

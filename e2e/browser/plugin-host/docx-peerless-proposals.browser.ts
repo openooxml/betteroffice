@@ -2,7 +2,7 @@ import { expect, test, type Page } from 'playwright/test';
 import { pinnedEvaluate } from '../pinned-evaluate';
 
 interface PeerlessProposalProbe {
-  editor: { getTotalPages(): number; readSelectionInfo(): Promise<unknown> } | null;
+  editor: { getTotalPages(): number; readSelectionInfo(): Promise<unknown>; getEditorRef(): unknown } | null;
   propose(): Promise<{ ok: boolean }>;
   decide(ids: string[], state: 'proposed' | 'accepted' | 'rejected'): Promise<{ ok: boolean }>;
   undoDecision(): Promise<{ ok: boolean }>;
@@ -25,6 +25,10 @@ for (const arm of ['worker', 'hybrid']) {
       (window as unknown as ProbeWindow).__peerlessProposalProbe.withdrawAfterDelivery());
     expect(result).toEqual({ projected: arm === 'worker' ? 0 : 1, remaining: 0, sidebar: [], open: false });
     expect(await page.locator('[data-docx-worker-editor]').count()).toBe(arm === 'worker' ? 1 : 0);
+    if (arm === 'hybrid') {
+      expect(await page.evaluate(() =>
+        (window as unknown as ProbeWindow).__peerlessProposalProbe.editor!.getEditorRef() === null)).toBe(true);
+    }
     const edited = await pinnedEvaluate(page, () =>
       (window as unknown as ProbeWindow).__peerlessProposalProbe.insertRevision());
     expect(edited).toMatchObject({ ok: true, applied: true });

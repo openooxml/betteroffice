@@ -108,6 +108,13 @@ test('a session handoff keeps the sidebar closed on the first render with live p
   expect(opens).toEqual([]);
 });
 
+test('delivering the same sidebar result without withdrawals skips a render', () => {
+  const { result } = renderHook(useSidebarProjection);
+  const initial = result.current;
+  act(() => initial.beginRead().deliver(initial.result));
+  expect(result.current).toBe(initial);
+});
+
 test('a late read cannot confirm a later withdrawal', () => {
   const { result } = renderHook(() => {
     const projection = useSidebarProjection();

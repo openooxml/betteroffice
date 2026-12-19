@@ -79,7 +79,12 @@ export function useSidebarProjection() {
     if (epoch.current) return epoch.current;
     const started = {
       deliver(result: TrackedChangesResult) {
-        if (epoch.current === started) setProjection({ result, withdrawn: NO_REVISIONS });
+        if (epoch.current !== started) return;
+        setProjection(previous =>
+          previous.result === result && !previous.withdrawn.size
+            ? previous
+            : { result, withdrawn: NO_REVISIONS }
+        );
       },
     };
     epoch.current = started;

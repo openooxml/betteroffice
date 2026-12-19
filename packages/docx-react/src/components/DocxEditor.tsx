@@ -1137,6 +1137,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   // appears so users see the card without manually toggling. Latches so
   // a subsequent close stays closed; reset on doc reload.
   const sidebarAutoOpenedRef = useRef(false);
+  const pendingWithdrawnCards = useRef(false);
   const [expandedSidebarItem, setExpandedSidebarItem] = useState<string | null>(null);
   // PagedEditor ref declared early so comment management can read the live
   // Yrs session before the tracked-changes effect drives `setComments`.
@@ -1388,6 +1389,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     firstPagePendingRef.current = true;
     readyPendingRef.current = true;
     firstPageGenerationRef.current += 1;
+    pendingWithdrawnCards.current = false;
     resetEditorState();
     setViewerCommentRanges(new Map());
     resetSettled();
@@ -2688,23 +2690,24 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   // table: no cursor anchor exists yet (no inline marks at cursor), so the
   // cursor-driven open above doesn't fire. Latches via a ref so a later
   // manual close stays closed.
-  const lastCards = useRef<{ items: typeof commentSidebarItems; hadUnowned: boolean } | null>(null);
+  const autoOpen = { countsForAutoOpen, hostProposalRevisions, showCommentsSidebar };
+  const autoOpenRef = useRef(autoOpen);
+  autoOpenRef.current = autoOpen;
   useEffect(() => {
-    if (sidebarAutoOpenedRef.current) return;
-    if (lastCards.current?.items !== commentSidebarItems) {
-      lastCards.current = {
-        items: commentSidebarItems,
-        hadUnowned: commentSidebarItems.some(item => !hostProposalRevisions.has(item.anchorKey ?? '')),
-      };
-    }
-    if (!commentSidebarItems.length) return;
+    pendingWithdrawnCards.current = false;
+    if (sidebarAutoOpenedRef.current || !commentSidebarItems.length) return;
+    const { countsForAutoOpen, hostProposalRevisions, showCommentsSidebar } = autoOpenRef.current;
     if (commentSidebarItems.some(item => countsForAutoOpen(item.anchorKey))) {
       sidebarAutoOpenedRef.current = true;
       setShowCommentsSidebar(true);
-    } else if (showCommentsSidebar && lastCards.current?.hadUnowned) {
-      sidebarAutoOpenedRef.current = true;
+    } else if (commentSidebarItems.some(item => !hostProposalRevisions.has(item.anchorKey ?? ''))) {
+      if (showCommentsSidebar) sidebarAutoOpenedRef.current = true;
+      else pendingWithdrawnCards.current = true;
     }
-  }, [commentSidebarItems, countsForAutoOpen, hostProposalRevisions, showCommentsSidebar, setShowCommentsSidebar]);
+  }, [commentSidebarItems, setShowCommentsSidebar]);
+  useEffect(() => {
+    if (showCommentsSidebar && pendingWithdrawnCards.current) sidebarAutoOpenedRef.current = true;
+  }, [showCommentsSidebar]);
   // A document whose worker found tracked changes asks for the sidebar, as a loaded one does; a
   // host that keeps the sidebar closed keeps the replica unloaded.
   workerRevisionsRef.current = () => setShowCommentsSidebar(true);
