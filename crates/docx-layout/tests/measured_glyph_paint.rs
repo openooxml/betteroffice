@@ -591,10 +591,10 @@ fn joining_and_indic_runs_never_echo() {
     }
 }
 
-fn wrapped(fixture: &Fixture, run: &Value, alignment: &str) -> Built {
+fn wrapped(fixture: &Fixture, run: &Value, alignment: &str, width: f64) -> Built {
     let attrs = json!({ "alignment": alignment });
-    let mut built = build(fixture, json!([run]), attrs, 36.0);
-    built.input["layout"]["pages"][0]["fragments"][0]["width"] = json!(36.0);
+    let mut built = build(fixture, json!([run]), attrs, width);
+    built.input["layout"]["pages"][0]["fragments"][0]["width"] = json!(width);
     assert_eq!(built.measure["lines"].as_array().unwrap().len(), 2);
     built
 }
@@ -602,30 +602,24 @@ fn wrapped(fixture: &Fixture, run: &Value, alignment: &str) -> Built {
 #[test]
 fn justified_east_asian_gaps_follow_the_shaped_clusters() {
     let fixture = fixture(&compressed(JAPANESE));
-    let mut run = text_run("中、あ\u{3000}ア文日本", 1);
+    let mut run = text_run("中、あ\u{3000}ア文日本語日本語", 1);
     run["underline"] = json!(true);
     run["strike"] = json!(true);
     run["highlight"] = json!("#FFFF00");
-    let mut built = build(
-        &fixture,
-        json!([run]),
-        json!({ "alignment": "justify" }),
-        106.0,
-    );
-    built.input["layout"]["pages"][0]["fragments"][0]["width"] = json!(106.0);
+    let built = wrapped(&fixture, &run, "justify", 103.5);
     let list = painted(&fixture, &built);
     let runs = glyph_runs(&list);
-    assert_eq!(runs.len(), 8);
-    assert_eq!(right_edge(&runs[..6]), FRAG_X + 106.0);
-    assert_eq!(right_edge(&runs[6..]), FRAG_X + 32.0);
+    assert_eq!(runs.len(), 12);
+    assert_eq!(right_edge(&runs[..6]), FRAG_X + 103.5);
+    assert_eq!(right_edge(&runs[6..]), FRAG_X + 96.0);
     for (index, run) in runs.iter().enumerate() {
         let glyph = &run.glyphs[0];
         assert_eq!(glyph.cluster, 0);
         assert!(run.word_spacing.is_none());
-        assert_eq!(glyph.advance, if index < 5 { 18.0 } else { 16.0 });
+        assert_eq!(glyph.advance, if index < 5 { 17.5 } else { 16.0 });
         if index < 6 {
             assert_eq!(run.echo.as_ref().unwrap().stretch, Some(96.0));
-            assert_eq!(glyph.x, FRAG_X + 18.0 * index as f64);
+            assert_eq!(glyph.x, FRAG_X + 17.5 * index as f64);
         }
     }
     for pair in runs[..6].windows(2) {
@@ -643,7 +637,7 @@ fn justified_east_asian_gaps_follow_the_shaped_clusters() {
         if let Primitive::Decoration(mark) = primitive
             && mark.attrs.doc_start == Some(1)
         {
-            assert_eq!(mark.w.as_f64(), Some(18.0));
+            assert_eq!(mark.w.as_f64(), Some(17.5));
             marks += 1;
         }
     }
@@ -651,15 +645,60 @@ fn justified_east_asian_gaps_follow_the_shaped_clusters() {
 }
 
 #[test]
+fn east_asian_justification_includes_the_gap_limit() {
+    let fixture = fixture(&compressed(JAPANESE));
+    let run = text_run("中文日本", 1);
+    for (width, advance) in [(33.919, 17.919), (33.92, 17.92)] {
+        let list = painted(&fixture, &wrapped(&fixture, &run, "justify", width));
+        assert_eq!(glyph_runs(&list)[0].glyphs[0].advance, advance);
+    }
+
+    let mut built = wrapped(&fixture, &run, "justify", 33.921);
+    let mut list = painted(&fixture, &built);
+    assert_eq!(glyph_runs(&list)[0].glyphs[0].advance, 16.0);
+    for primitive in &mut list.pages[0].primitives {
+        if let Primitive::GlyphRun(run) = primitive
+            && run.attrs.line_index == Some(0)
+        {
+            let echo = run.echo.as_mut().unwrap();
+            assert_eq!(echo.stretch.take(), Some(32.0));
+        }
+    }
+    built.input["measured"][0]["block"]["attrs"]["alignment"] = json!("left");
+    assert_eq!(list, painted(&fixture, &built));
+}
+
+#[test]
+fn east_asian_gap_limit_includes_the_largest_run_letter_spacing() {
+    let fixture = fixture(&compressed(JAPANESE));
+    let mut middle = text_run("文", 2);
+    middle["letterSpacing"] = json!(0.5);
+    let mut built = build(
+        &fixture,
+        json!([text_run("中", 1), middle, text_run("字日本", 3)]),
+        json!({ "alignment": "justify" }),
+        51.5,
+    );
+    assert_eq!(built.measure["lines"][0]["width"].as_f64(), Some(48.5));
+    for (width, advance) in [(51.0, 17.25), (51.5, 16.0)] {
+        built.input["layout"]["pages"][0]["fragments"][0]["width"] = json!(width);
+        let list = painted(&fixture, &built);
+        let runs = glyph_runs(&list);
+        assert_eq!(runs[0].glyphs[0].advance, advance);
+        assert_eq!(runs[1].glyphs[0].advance, advance + 0.5);
+    }
+}
+
+#[test]
 fn east_asian_justification_distinguishes_wrap_and_internal_spaces() {
     let fixture = fixture(&compressed(JAPANESE));
-    let built = wrapped(&fixture, &text_run("中文 日本", 1), "justify");
+    let built = wrapped(&fixture, &text_run("中文 日本", 1), "justify", 33.5);
     let list = painted(&fixture, &built);
     let runs = glyph_runs(&list);
-    assert_eq!(runs[0].glyphs[0].advance, 20.0);
+    assert_eq!(runs[0].glyphs[0].advance, 17.5);
     assert_eq!(runs[1].glyphs[0].advance, 16.0);
     assert_eq!(runs[2].text, " ");
-    assert_eq!(runs[2].glyphs[0].x, FRAG_X + 36.0);
+    assert_eq!(runs[2].glyphs[0].x, FRAG_X + 33.5);
     assert!(runs[..3].iter().all(|run| run.word_spacing.is_none()));
 
     let mut built = build(
@@ -681,12 +720,7 @@ fn east_asian_justification_distinguishes_wrap_and_internal_spaces() {
 #[test]
 fn an_item_spanning_two_shaped_clusters_excludes_the_line() {
     let fixture = fixture(&compressed(JAPANESE));
-    let mut built = build(
-        &fixture,
-        json!([text_run("中文日本", 1)]),
-        json!({ "alignment": "justify" }),
-        52.0,
-    );
+    let mut built = wrapped(&fixture, &text_run("中文日本", 1), "justify", 49.5);
     let slices = built.input["measured"][0]["measure"]["lines"][0]["bidiSlices"]
         .as_array_mut()
         .unwrap();
@@ -703,7 +737,7 @@ fn an_item_spanning_two_shaped_clusters_excludes_the_line() {
 #[test]
 fn east_asian_justification_skips_lines_split_around_a_float() {
     let fixture = fixture(&compressed(JAPANESE));
-    let mut built = wrapped(&fixture, &text_run("中文日本", 1), "justify");
+    let mut built = wrapped(&fixture, &text_run("中文日本", 1), "justify", 33.5);
     built.input["measured"][0]["measure"]["lines"][0]["segments"] = json!([
         {
             "headRun": 0, "tailRun": 0, "headChar": 0, "tailChar": 1,
@@ -711,7 +745,7 @@ fn east_asian_justification_skips_lines_split_around_a_float() {
         },
         {
             "headRun": 0, "tailRun": 0, "headChar": 1, "tailChar": 2,
-            "leftOffset": 20, "availableWidth": 16, "width": 16
+            "leftOffset": 17.5, "availableWidth": 16, "width": 16
         }
     ]);
     let list = painted(&fixture, &built);
@@ -723,7 +757,7 @@ fn east_asian_emphasis_marks_keep_the_measured_run_width() {
     let fixture = fixture(&compressed(JAPANESE));
     let mut run = text_run("中文日本", 1);
     run["emphasisMark"] = json!("dot");
-    let list = painted(&fixture, &wrapped(&fixture, &run, "justify"));
+    let list = painted(&fixture, &wrapped(&fixture, &run, "justify", 33.5));
     let first = list.pages[0]
         .primitives
         .iter()
@@ -739,7 +773,11 @@ fn east_asian_emphasis_marks_keep_the_measured_run_width() {
 fn in_cell(built: &Built, border: f64, right: f64, direction: &str) -> Value {
     let mut input = built.input.clone();
     let paragraph = &built.input["measured"][0];
-    let width = 36.0 + right;
+    let inner = input["layout"]["pages"][0]["fragments"][0]["width"]
+        .as_f64()
+        .unwrap();
+    let width = inner + right;
+    let height = if direction == "lrTb" { 64.0 } else { inner };
     input["measured"][0] = json!({
         "block": {
             "kind": "table", "id": 1,
@@ -750,15 +788,15 @@ fn in_cell(built: &Built, border: f64, right: f64, direction: &str) -> Value {
             }] }]
         },
         "measure": {
-            "kind": "table", "columnWidths": [width], "totalWidth": width, "totalHeight": 64,
-            "rows": [{ "height": 64, "cells": [{
-                "width": width, "height": 64, "blocks": [paragraph["measure"]]
+            "kind": "table", "columnWidths": [width], "totalWidth": width, "totalHeight": height,
+            "rows": [{ "height": height, "cells": [{
+                "width": width, "height": height, "blocks": [paragraph["measure"]]
             }] }]
         }
     });
     input["layout"]["pages"][0]["fragments"][0] = json!({
         "kind": "table", "blockId": 1, "x": FRAG_X, "y": 96, "width": width,
-        "height": 64, "rowStart": 0, "rowEnd": 1
+        "height": height, "rowStart": 0, "rowEnd": 1
     });
     input
 }
@@ -766,25 +804,31 @@ fn in_cell(built: &Built, border: f64, right: f64, direction: &str) -> Value {
 #[test]
 fn east_asian_cell_stretch_respects_the_border_and_right_padding() {
     let fixture = fixture(&compressed(JAPANESE));
-    let built = wrapped(&fixture, &text_run("中文日本", 1), "justify");
+    let built = wrapped(&fixture, &text_run("中文日本", 1), "justify", 33.5);
     for (border, right, advance) in [
-        (2.0, 0.0, 18.0),
-        (2.0, 1.0, 19.0),
-        (2.0, 7.0, 20.0),
-        (4.0, 0.0, 16.0),
-        (5.0, 0.0, 16.0),
+        (1.0, 0.0, 16.5),
+        (1.0, 0.5, 17.0),
+        (1.0, 7.0, 17.5),
+        (1.5, 0.0, 16.0),
+        (2.0, 0.0, 16.0),
     ] {
         let list = list_of(&fixture, &in_cell(&built, border, right, "lrTb"));
         let runs = glyph_runs(&list);
         assert_eq!(runs[0].glyphs[0].advance, advance);
         assert_eq!(right_edge(&runs[..2]), FRAG_X + border + advance + 16.0);
     }
+
+    let built = wrapped(&fixture, &text_run("中文日本", 1), "justify", 35.0);
+    let list = list_of(&fixture, &in_cell(&built, 1.0, 0.0, "lrTb"));
+    let runs = glyph_runs(&list);
+    assert_eq!(runs[0].glyphs[0].advance, 16.0);
+    assert_eq!(runs[0].echo.as_ref().unwrap().right, FRAG_X + 36.0);
 }
 
 #[test]
 fn east_asian_text_box_stretch_stops_at_the_box_edge() {
     let fixture = fixture(&compressed(JAPANESE));
-    let built = wrapped(&fixture, &text_run("中文日本", 1), "justify");
+    let built = wrapped(&fixture, &text_run("中文日本", 1), "justify", 35.0);
     let mut input = built.input.clone();
     input["measured"][0] = json!({
         "block": {
@@ -792,22 +836,22 @@ fn east_asian_text_box_stretch_stops_at_the_box_edge() {
             "content": [built.input["measured"][0]["block"]]
         },
         "measure": {
-            "kind": "textBox", "width": 36, "height": 64, "innerMeasures": [built.measure]
+            "kind": "textBox", "width": 35, "height": 64, "innerMeasures": [built.measure]
         }
     });
     input["layout"]["pages"][0]["fragments"][0] = json!({
-        "kind": "textBox", "blockId": 1, "x": FRAG_X, "y": 96, "width": 36, "height": 64
+        "kind": "textBox", "blockId": 1, "x": FRAG_X, "y": 96, "width": 35, "height": 64
     });
     let list = list_of(&fixture, &input);
     let runs = glyph_runs(&list);
-    assert_eq!(right_edge(&runs[..2]), FRAG_X + 36.0);
-    assert_eq!(runs[0].echo.as_ref().unwrap().right, FRAG_X + 36.0);
+    assert_eq!(right_edge(&runs[..2]), FRAG_X + 35.0);
+    assert_eq!(runs[0].echo.as_ref().unwrap().right, FRAG_X + 35.0);
 }
 
 #[test]
 fn rotated_cells_keep_measured_east_asian_advances() {
     let fixture = fixture(&compressed(JAPANESE));
-    let built = wrapped(&fixture, &text_run("中文日本", 1), "justify");
+    let built = wrapped(&fixture, &text_run("中文日本", 1), "justify", 33.5);
     for direction in ["tbRl", "btLr"] {
         let list = list_of(&fixture, &in_cell(&built, 0.0, 0.0, direction));
         let runs = glyph_runs(&list);
@@ -819,9 +863,9 @@ fn rotated_cells_keep_measured_east_asian_advances() {
 #[test]
 fn shared_punctuation_needs_an_east_asian_character_on_the_same_line() {
     let fixture = fixture(&compressed(JAPANESE));
-    let mut built = wrapped(&fixture, &text_run("中文日本", 1), "justify");
+    let mut built = wrapped(&fixture, &text_run("中文日本", 1), "justify", 33.5);
     for mark in "—…·‘’“”".chars() {
-        for (start, advance) in [('—', 16.0), ('中', 20.0)] {
+        for (start, advance) in [('—', 16.0), ('中', 17.5)] {
             let text = format!("{start}{mark}日本");
             built.input["measured"][0]["block"]["runs"][0]["text"] = json!(text);
             let list = reshaped(&fixture, &built);
@@ -833,13 +877,13 @@ fn shared_punctuation_needs_an_east_asian_character_on_the_same_line() {
 #[test]
 fn combining_marks_exclude_stretch_but_half_width_voicing_marks_allow_it() {
     let fixture = fixture(&compressed(JAPANESE));
-    let mut built = wrapped(&fixture, &text_run("中文日本", 1), "justify");
+    let mut built = wrapped(&fixture, &text_run("中文日本", 1), "justify", 33.5);
     let voicing_marks = ['\u{3099}', '\u{309a}', '\u{ff9e}', '\u{ff9f}'];
     for mark in ('\u{302a}'..='\u{302f}').chain(voicing_marks) {
         let text = format!("中{mark}日本");
         built.input["measured"][0]["block"]["runs"][0]["text"] = json!(text);
         let list = reshaped(&fixture, &built);
-        let advance = if mark >= '\u{ff9e}' { 20.0 } else { 16.0 };
+        let advance = if mark >= '\u{ff9e}' { 17.5 } else { 16.0 };
         assert_eq!(glyph_runs(&list)[0].glyphs[0].advance, advance, "{mark:?}");
     }
 }
@@ -892,6 +936,8 @@ fn excluded_east_asian_lines_keep_their_measured_advances() {
             built.measure["lines"].as_array().unwrap().len() > 1,
             "{name}"
         );
+        let width = built.measure["lines"][0]["width"].as_f64().unwrap() + 1.0;
+        built.input["layout"]["pages"][0]["fragments"][0]["width"] = json!(width);
         let list = painted(&fixture, &built);
         built.input["measured"][0]["block"]["attrs"]["alignment"] = json!("left");
         let plain = painted(&fixture, &built);
@@ -911,7 +957,7 @@ fn excluded_east_asian_lines_keep_their_measured_advances() {
 #[test]
 fn echo_keeps_the_full_unstretched_width_of_a_justified_wrap() {
     let fixture = fixture(LATIN);
-    let built = wrapped(&fixture, &text_run("a b WW", 1), "justify");
+    let built = wrapped(&fixture, &text_run("a b WW", 1), "justify", 36.0);
     let list = painted(&fixture, &built);
     let runs = glyph_runs(&list);
     let space = runs[3];
@@ -955,7 +1001,7 @@ fn an_overhanging_wrap_space_ends_at_the_measured_width() {
     let fixture = fixture(LATIN);
     let run = text_run("a cat WW", 1);
     for alignment in ["right", "justify", "center"] {
-        let built = wrapped(&fixture, &run, alignment);
+        let built = wrapped(&fixture, &run, alignment, 36.0);
         let line = &built.measure["lines"][0];
         let measured = line["width"].as_f64().unwrap();
         let clusters = line["clusterAdvances"].as_array().unwrap();
@@ -994,7 +1040,7 @@ fn wrapped_ligatures_keep_the_space_selectable_without_painting_its_marks() {
     run["isInsertion"] = json!(true);
     run["highlight"] = json!("#FFFF00");
     for alignment in ["justify", "center", "right"] {
-        let built = wrapped(&fixture, &run, alignment);
+        let built = wrapped(&fixture, &run, alignment, 36.0);
         let list = painted(&fixture, &built);
         let runs = glyph_runs(&list);
         assert_eq!(runs[0].text, "fi ti");

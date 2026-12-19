@@ -8249,26 +8249,32 @@ fn decode_inline_shape(value: &Value) -> Option<ShapeBlockIn> {
 // Each rounded x + advance can miss by 0.001 px, so leave a third thousandth for hit testing.
 const MIN_HIT_TESTABLE_ADVANCE: f64 = 0.003;
 
-fn can_justify_east_asian(
+// Wider gaps read as spaces in exported PDF text.
+const MAX_EAST_ASIAN_GAP_EM: f64 = 0.12;
+
+fn east_asian_justify_share(
     block: &ParagraphBlockIn,
     line: &LineIn,
     geom: &LineGeom<'_>,
     items: &[LinePaintItem<'_>],
     wrap_space: bool,
-) -> bool {
+    slack: f64,
+) -> Option<f64> {
     let [LinePaintItem::Text(first), _, ..] = items else {
-        return false;
+        return None;
     };
-    if geom.is_last_line
+    if slack <= 0.0
+        || geom.is_last_line
         || geom.is_rtl
         || line.segments.as_ref().is_some_and(|s| s.len() > 1)
         || line.cluster_advances.len() != items.len() + usize::from(wrap_space)
     {
-        return false;
+        return None;
     }
-    let Some(runs) = block.runs.get(line.head_run..=line.tail_run) else {
-        return false;
-    };
+    let runs = block.runs.get(line.head_run..=line.tail_run)?;
+    let size = font_px_of(first.fmt);
+    let share = slack / (items.len() - 1) as f64;
+    let gap_limit = MAX_EAST_ASIAN_GAP_EM * size + 1e-9;
     let rules = block
         .attrs
         .as_ref()
@@ -8276,6 +8282,7 @@ fn can_justify_east_asian(
         .unwrap_or_default();
     let plain_text = |run: &RunIn| {
         matches!(run, RunIn::Text(t) if t.fmt.hidden != Some(true)
+            && share + t.fmt.letter_spacing.unwrap_or(0.0).max(0.0) <= gap_limit
             && t.fmt.emphasis_mark.is_none()
             && t.fmt.footnote_ref_id.is_none() && t.fmt.endnote_ref_id.is_none()
             && rules.iter().all(|rule| t.pm_start != Some(rule.pm_start as i64)))
@@ -8302,9 +8309,8 @@ fn can_justify_east_asian(
         }
         matches!(ch, '—' | '…' | '·' | '‘' | '’' | '“' | '”')
     };
-    let size = font_px_of(first.fmt);
     let mut clusters = items.iter().zip(&line.cluster_advances);
-    runs.iter().all(plain_text)
+    let eligible = runs.iter().all(plain_text)
         && clusters.all(|(item, cluster)| {
             matches!(item, LinePaintItem::Text(t) if t.level == 0 && t.field.is_none()
                 && t.run_index == cluster.run_index
@@ -8316,7 +8322,8 @@ fn can_justify_east_asian(
                 && t.fmt.horizontal_scale.unwrap_or(100.0) == 100.0
                 && !t.text.is_empty() && t.text.chars().all(&mut allowed))
         })
-        && has_east_asian
+        && has_east_asian;
+    eligible.then_some(share)
 }
 
 /// paint one typeset line: pen starts at the indent-derived x, runs advance by
@@ -8532,15 +8539,23 @@ fn emit_line<'a>(
                 word_space_px = Some(px(word_space_extra));
             } else if let Some(items) = &mut authoritative_items
                 && !ctx.rotated_cell
-                && can_justify_east_asian(block, line, &geom, items, wrap_space.is_some())
             {
+                let mut width = usable_width;
                 if let Some(right) = ctx.justify_right {
-                    usable_width = usable_width.min((right - echo_x).max(0.0));
+                    width = width.min((right - echo_x).max(0.0));
                 }
-                stretch = (usable_width - alignment_width).max(0.0);
-                if stretch > 0.0 {
+                let limited_slack = width - alignment_width;
+                if let Some(share) = east_asian_justify_share(
+                    block,
+                    line,
+                    &geom,
+                    items,
+                    wrap_space.is_some(),
+                    limited_slack,
+                ) {
+                    usable_width = width;
+                    stretch = limited_slack;
                     let gaps = items.len() - 1;
-                    let share = stretch / gaps as f64;
                     for item in &mut items[..gaps] {
                         if let LinePaintItem::Text(text) = item {
                             text.width += share;
