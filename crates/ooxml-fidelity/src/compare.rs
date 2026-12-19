@@ -50,7 +50,7 @@ pub struct PackageComparison {
     pub parts: Vec<PartComparison>,
     /// Element names whose count fell across the parts that changed or went away.
     pub losses: Vec<Loss>,
-    pub permission_findings: Vec<String>,
+    pub(crate) permission_findings: Vec<String>,
 }
 
 impl PackageComparison {
@@ -522,19 +522,14 @@ mod tests {
             ]
         );
     }
-}
 
-#[test]
-#[should_panic(expected = "permission boundaries changed")]
-fn permission_loss_in_an_expected_part_is_not_an_allowed_edit() {
-    let source = format!(
-        r#"<w:p xmlns:w="{}"><w:permStart w:id="7"/><w:permEnd w:id="7"/></w:p>"#,
-        crate::wml::W
-    );
-    let name = "word/document.xml";
-    assert_only_parts_changed(
-        &[(name.into(), source.into_bytes())],
-        &[(name.into(), b"<p/>".to_vec())],
-        &[name],
-    );
+    #[test]
+    #[should_panic(expected = "permission boundaries changed")]
+    fn permission_loss_in_an_expected_part_is_not_an_allowed_edit() {
+        let source = format!(
+            r#"<w:p xmlns:w="{}"><w:permStart w:id="7"/><w:permEnd w:id="7"/></w:p>"#,
+            crate::wml::W
+        );
+        assert_only_parts_changed(&package(&source), &package("<p/>"), &["word/document.xml"]);
+    }
 }

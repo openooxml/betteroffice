@@ -1,350 +1,185 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
+use quick_xml::events::Event;
+use quick_xml::name::{Namespace, ResolveResult};
+use quick_xml::{NsReader, XmlVersion};
+
+use crate::registry::MC_NAMESPACE;
 use crate::wml::W;
-use crate::{FidelityError, Part, XmlElement, XmlLimits, XmlNode, is_xml_part, parse_part};
+use crate::{FidelityError, Part, XmlLimits};
 
 const STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
-const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
 
-#[derive(Debug)]
+fn story_part(name: &str) -> bool {
+    matches!(
+        name,
+        "word/document.xml"
+            | "word/footnotes.xml"
+            | "word/endnotes.xml"
+            | "word/comments.xml"
+            | "word/glossary/document.xml"
+    ) || ["word/header", "word/footer"].into_iter().any(|stem| {
+        name.strip_prefix(stem)
+            .and_then(|tail| tail.strip_suffix(".xml"))
+            .is_some_and(|number| number.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+#[derive(Default, PartialEq, Eq)]
 struct Boundary {
-    story: usize,
-    same_paragraph_as_prev: bool,
     start: bool,
     id: String,
-    namespace: String,
-    attributes: BTreeMap<(String, String), String>,
-    para_index: Option<usize>,
-    offset: usize,
+    attributes: Vec<(Vec<u8>, String)>,
 }
 
-impl Boundary {
-    fn same_meta(&self, other: &Self) -> bool {
-        self.story == other.story
-            && self.same_paragraph_as_prev == other.same_paragraph_as_prev
-            && self.start == other.start
-            && self.namespace == other.namespace
-            && self.attributes == other.attributes
+fn boundaries(bytes: &[u8]) -> Option<Vec<Boundary>> {
+    let limits = XmlLimits::default();
+    if bytes.len() > limits.max_bytes {
+        return None;
     }
-}
-
-struct ParagraphData {
-    para_id: Option<String>,
-    content: String,
-}
-
-struct ParagraphState {
-    id: usize,
-    data_index: usize,
-}
-
-struct Inventory {
-    boundaries: Vec<Boundary>,
-    paragraphs: Vec<ParagraphData>,
-}
-
-#[derive(Default)]
-struct Ranges {
-    stories: usize,
-    next_para_id: usize,
-    last_boundary_paragraph: Option<usize>,
-    paragraph_stack: Vec<ParagraphState>,
-    paragraphs: Vec<ParagraphData>,
-    boundaries: Vec<Boundary>,
-    opened: BTreeSet<(usize, String)>,
-    closed: BTreeSet<(usize, String)>,
-    invalid: bool,
-}
-
-impl Ranges {
-    fn visit(&mut self, node: &XmlElement, mut story: usize) {
-        let mut entered_paragraph = false;
-        let in_wml = matches!(node.namespace.as_str(), W | STRICT);
-        if in_wml {
-            match node.local.as_str() {
-                "comment" | "footnote" | "endnote" | "txbxContent" => {
-                    self.stories += 1;
-                    story = self.stories;
+    if std::str::from_utf8(bytes)
+        .is_ok_and(|xml| !xml.contains("permStart") && !xml.contains("permEnd"))
+    {
+        return Some(Vec::new());
+    }
+    let mut reader = NsReader::from_reader(bytes);
+    let mut events = Vec::new();
+    let mut depth = 0usize;
+    for _ in 0..limits.max_events {
+        let event = reader.read_event().ok()?;
+        let tag = match event {
+            Event::Start(tag) => {
+                if tag.local_name().as_ref() == b"Fallback"
+                    && reader.resolver().resolve_element(tag.name()).0
+                        == ResolveResult::Bound(Namespace(MC_NAMESPACE.as_bytes()))
+                {
+                    reader.read_to_end(tag.name()).ok()?;
+                    continue;
                 }
-                "p" => {
-                    self.next_para_id += 1;
-                    let para_id = node.attribute(W14, "paraId").map(str::to_owned);
-                    let data_index = self.paragraphs.len();
-                    self.paragraphs.push(ParagraphData {
-                        para_id,
-                        content: String::new(),
-                    });
-                    self.paragraph_stack.push(ParagraphState {
-                        id: self.next_para_id,
-                        data_index,
-                    });
-                    entered_paragraph = true;
+                depth += 1;
+                if depth > limits.max_depth {
+                    return None;
                 }
-                "permStart" | "permEnd" => {
-                    let start = node.local == "permStart";
-                    let id = node.attribute(&node.namespace, "id").unwrap_or_default();
-                    let key = (story, id.to_owned());
-                    self.invalid |= id.trim().is_empty()
-                        || if start {
-                            !self.opened.insert(key)
-                        } else {
-                            !self.opened.contains(&key) || !self.closed.insert(key)
-                        };
-                    let current = self.paragraph_stack.last();
-                    let para_id = current.map(|state| state.id);
-                    let same_paragraph_as_prev =
-                        para_id.is_some() && para_id == self.last_boundary_paragraph;
-                    self.last_boundary_paragraph = para_id;
-                    let (para_index, offset) = match current {
-                        Some(state) => (
-                            Some(state.data_index),
-                            self.paragraphs[state.data_index].content.len(),
-                        ),
-                        None => (None, 0),
-                    };
-                    self.boundaries.push(Boundary {
-                        story,
-                        same_paragraph_as_prev,
-                        start,
-                        id: id.to_owned(),
-                        namespace: node.namespace.clone(),
-                        attributes: node
-                            .attributes
-                            .iter()
-                            .map(|a| ((a.namespace.clone(), a.local.clone()), a.value.clone()))
-                            .collect(),
-                        para_index,
-                        offset,
-                    });
-                }
-                "tab" | "br" | "cr" | "drawing" | "pict" | "object" | "sym" => {
-                    if let Some(state) = self.paragraph_stack.last() {
-                        let content = &mut self.paragraphs[state.data_index].content;
-                        content.push('\u{fffc}');
-                        content.push_str(&node.local);
-                        content.push('\u{fffc}');
-                    }
-                }
-                "t" | "delText" | "instrText" => {
-                    if let Some(state) = self.paragraph_stack.last() {
-                        let content = &mut self.paragraphs[state.data_index].content;
-                        for child in &node.children {
-                            if let XmlNode::Text(text) = child {
-                                content.push_str(text);
-                            }
-                        }
-                    }
+                tag
+            }
+            Event::Empty(tag) => tag,
+            Event::End(_) => {
+                depth = depth.checked_sub(1)?;
+                continue;
+            }
+            Event::DocType(_) => return None,
+            Event::Eof => return (depth == 0).then_some(events),
+            _ => continue,
+        };
+        let start = match tag.local_name().as_ref() {
+            b"permStart" => true,
+            b"permEnd" => false,
+            _ => continue,
+        };
+        let (ns, _) = reader.resolver().resolve_element(tag.name());
+        if ns != ResolveResult::Bound(Namespace(W.as_bytes()))
+            && ns != ResolveResult::Bound(Namespace(STRICT.as_bytes()))
+        {
+            continue;
+        }
+        let mut boundary = Boundary {
+            start,
+            ..Boundary::default()
+        };
+        for attr in tag.attributes() {
+            let attr = attr.ok()?;
+            let (namespace, local) = reader.resolver().resolve_attribute(attr.key);
+            if namespace != ns {
+                continue;
+            }
+            let value = attr
+                .decoded_and_normalized_value(XmlVersion::Implicit1_0, reader.decoder())
+                .ok()?;
+            match local.as_ref() {
+                b"id" => boundary.id = value.into_owned(),
+                b"ed" | b"edGrp" | b"colFirst" | b"colLast" | b"displacedByCustomXml" => {
+                    boundary
+                        .attributes
+                        .push((local.as_ref().to_vec(), value.into_owned()));
                 }
                 _ => {}
             }
         }
-        for child in node.element_children() {
-            self.visit(child, story);
-        }
-        if entered_paragraph {
-            self.paragraph_stack.pop();
-        }
+        boundary.attributes.sort_unstable();
+        events.push(boundary);
     }
+    None
 }
 
-fn has_permission_marker(bytes: &[u8]) -> bool {
-    bytes.windows(9).any(|s| s == b"permStart") || bytes.windows(7).any(|s| s == b"permEnd")
+#[derive(Default, PartialEq, Eq)]
+struct Counts {
+    open: usize,
+    orphan_ends: usize,
+    pairs: usize,
 }
 
-fn same_paragraph(old: &Inventory, new: &Inventory, i: usize, j: usize) -> bool {
-    if let (Some(a), Some(b)) = (&old.paragraphs[i].para_id, &new.paragraphs[j].para_id) {
-        return a == b;
-    }
-    i == j || old.paragraphs.len() - i == new.paragraphs.len() - j
-}
-
-struct CommonEdges {
-    prefix: usize,
-    suffix: usize,
-}
-
-impl CommonEdges {
-    fn between(a: &str, b: &str) -> Self {
-        let prefix = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
-        let suffix = a
-            .bytes()
-            .rev()
-            .zip(b.bytes().rev())
-            .take_while(|(x, y)| x == y)
-            .count();
-        Self { prefix, suffix }
-    }
-}
-
-fn same_placement(old: &Inventory, new: &Inventory) -> bool {
-    if old.boundaries.len() != new.boundaries.len() {
-        return false;
-    }
-    if old
-        .boundaries
-        .iter()
-        .zip(&new.boundaries)
-        .any(|(a, b)| !a.same_meta(b))
-    {
-        return false;
-    }
-    // Map each single-paragraph (story, id) start index to its matching end index.
-    let pair_ends = |inv: &Inventory| {
-        let mut starts = BTreeMap::<(usize, &str), usize>::new();
-        let mut ends = BTreeMap::<usize, usize>::new();
-        for (idx, b) in inv.boundaries.iter().enumerate() {
-            let key = (b.story, b.id.as_str());
-            if b.start {
-                starts.insert(key, idx);
-            } else if let Some(s_idx) = starts.remove(&key)
-                && inv.boundaries[s_idx].para_index.is_some()
-                && inv.boundaries[s_idx].para_index == b.para_index
-            {
-                ends.insert(s_idx, idx);
-            }
-        }
-        ends
-    };
-    let old_pairs = pair_ends(old);
-    let new_pairs = pair_ends(new);
-    let mut paired_ends = BTreeSet::new();
-    let mut edges = BTreeMap::new();
-
-    for (idx, (a, b)) in old.boundaries.iter().zip(&new.boundaries).enumerate() {
-        if paired_ends.contains(&idx) {
-            continue;
-        }
-        if let (Some(&old_end_idx), Some(&new_end_idx)) = (old_pairs.get(&idx), new_pairs.get(&idx))
-        {
-            paired_ends.insert(old_end_idx);
-            let old_end = &old.boundaries[old_end_idx];
-            let new_end = &new.boundaries[new_end_idx];
-            let (Some(old_p_idx), Some(new_p_idx)) = (a.para_index, b.para_index) else {
-                return false;
-            };
-            let op = &old.paragraphs[old_p_idx];
-            let np = &new.paragraphs[new_p_idx];
-            if !same_paragraph(old, new, old_p_idx, new_p_idx) {
-                return false;
-            }
-            let common = edges
-                .entry((old_p_idx, new_p_idx))
-                .or_insert_with(|| CommonEdges::between(&op.content, &np.content));
-            let left = a.offset == b.offset && a.offset <= common.prefix;
-            let right = op.content.len() - old_end.offset == np.content.len() - new_end.offset
-                && op.content.len() - old_end.offset <= common.suffix;
-            if left && right {
-                continue;
-            }
-            if common.prefix == op.content.len() && op.content.len() == np.content.len() {
-                return false;
-            }
-            let inside = &op.content[a.offset..old_end.offset];
-            let new_inside = &np.content[b.offset..new_end.offset];
-            if inside.len() == new_inside.len()
-                && ((left && old_end.offset <= common.prefix)
-                    || (right && op.content.len() - a.offset <= common.suffix))
-            {
-                continue;
-            }
-            if inside.is_empty()
-                || inside != new_inside
-                || (!left
-                    && op.content[..a.offset].matches(inside).count()
-                        != np.content[..b.offset].matches(inside).count())
-                || (!right
-                    && op.content[old_end.offset..].matches(inside).count()
-                        != np.content[new_end.offset..].matches(inside).count())
-            {
-                return false;
-            }
-            continue;
-        }
-        let (Some(old_p_idx), Some(new_p_idx)) = (a.para_index, b.para_index) else {
-            continue;
-        };
-        let op = &old.paragraphs[old_p_idx];
-        let np = &new.paragraphs[new_p_idx];
-        if !same_paragraph(old, new, old_p_idx, new_p_idx) {
+impl Counts {
+    fn only_existing_defects(&self, old: &Self) -> bool {
+        if self.open > old.open || self.orphan_ends > old.orphan_ends {
             return false;
         }
-        let common = edges
-            .entry((old_p_idx, new_p_idx))
-            .or_insert_with(|| CommonEdges::between(&op.content, &np.content));
-        if a.start {
-            if a.offset != b.offset || a.offset > common.prefix {
-                return false;
-            }
-        } else if op.content.len() - a.offset != np.content.len() - b.offset
-            || op.content.len() - a.offset > common.suffix
-        {
-            return false;
+        match (old.pairs, self.pairs) {
+            (0, 0) => true,
+            (0, 1) => self.open < old.open || self.orphan_ends < old.orphan_ends,
+            (_, 0) => false,
+            (before, after) => after <= before && self != old,
         }
     }
-    true
 }
 
-fn inventory(
-    parts: &[Part],
-    side: &str,
-    changed: &BTreeSet<&str>,
-    findings: &mut Vec<String>,
-) -> BTreeMap<String, Inventory> {
-    let mut result = BTreeMap::new();
-    for (part, bytes) in parts {
-        if !is_xml_part(part) || !has_permission_marker(bytes) {
-            continue;
-        }
-        let Ok(root) = parse_part(bytes, part, &XmlLimits::default()) else {
-            if changed.contains(part.as_str()) {
-                findings.push(format!("unparseable permission part in {side}: {part}"));
+fn changed(before: &[Boundary], after: &[Boundary]) -> bool {
+    if before == after {
+        return false;
+    }
+    let mut counts = BTreeMap::<&str, [Counts; 2]>::new();
+    for (side, events) in [before, after].into_iter().enumerate() {
+        for event in events {
+            let count = &mut counts.entry(&event.id).or_default()[side];
+            if event.start {
+                count.open += 1;
+            } else if count.open == 0 || event.id.trim().is_empty() {
+                count.orphan_ends += 1;
+            } else {
+                count.open -= 1;
+                count.pairs += 1;
             }
-            continue;
-        };
-        let mut ranges = Ranges::default();
-        ranges.visit(&root, 0);
-        if ranges.invalid || ranges.opened != ranges.closed {
-            findings.push(format!("invalid permission range in {side}: {part}"));
-        }
-        if !ranges.boundaries.is_empty()
-            && result
-                .insert(
-                    part.clone(),
-                    Inventory {
-                        boundaries: ranges.boundaries,
-                        paragraphs: ranges.paragraphs,
-                    },
-                )
-                .is_some()
-        {
-            findings.push(format!("duplicate permission part in {side}: {part}"));
         }
     }
-    result
+    counts.retain(|_, [old, new]| new.only_existing_defects(old));
+    let keep = |event: &&Boundary| !counts.contains_key(event.id.as_str());
+    before.iter().filter(keep).ne(after.iter().filter(keep))
 }
 
 pub(crate) fn findings(before: &[Part], after: &[Part]) -> Result<Vec<String>, FidelityError> {
-    let before_map: BTreeMap<&str, &[u8]> = before
-        .iter()
-        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
-        .collect();
-    let after_map: BTreeMap<&str, &[u8]> = after
-        .iter()
-        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
-        .collect();
-    let changed: BTreeSet<&str> = before_map
-        .keys()
-        .chain(after_map.keys())
-        .copied()
-        .filter(|name| before_map.get(name) != after_map.get(name))
-        .collect();
+    let mut stories = BTreeMap::<&str, [Vec<&[u8]>; 2]>::new();
+    for (side, parts) in [before, after].into_iter().enumerate() {
+        for (name, bytes) in parts {
+            if story_part(name) {
+                stories.entry(name).or_default()[side].push(bytes);
+            }
+        }
+    }
     let mut findings = Vec::new();
-    let old = inventory(before, "source", &changed, &mut findings);
-    let new = inventory(after, "output", &changed, &mut findings);
-    for part in old.keys().chain(new.keys()).collect::<BTreeSet<_>>() {
-        match (old.get(part), new.get(part)) {
-            (Some(a), Some(b)) if same_placement(a, b) => {}
-            _ => findings.push(format!("permission boundaries changed: {part}")),
+    for (part, [old, new]) in stories {
+        if old == new || old.len() > 1 {
+            continue;
+        }
+        let Some(a) = boundaries(old.first().copied().unwrap_or_default()) else {
+            continue;
+        };
+        let mut b = Vec::new();
+        for bytes in new {
+            if let Some(events) = boundaries(bytes) {
+                b.extend(events);
+            }
+        }
+        if changed(&a, &b) {
+            findings.push(format!("permission boundaries changed: {part}"));
         }
     }
     Ok(findings)
@@ -355,8 +190,10 @@ mod tests {
     use super::*;
     use crate::{assert_only_parts_changed, compare_packages, roundtrip_findings};
 
+    const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
     const START: &str = r#"<w:permStart w:id="7" w:edGrp="everyone"/>"#;
     const END: &str = r#"<w:permEnd w:id="7"/>"#;
+    const TEXT: &str = "<w:r><w:t>X</w:t></w:r>";
 
     fn package(body: &str) -> Vec<Part> {
         vec![(
@@ -364,6 +201,158 @@ mod tests {
             format!(r#"<w:document xmlns:w="{W}" xmlns:w14="{W14}"><w:body>{body}</w:body></w:document>"#)
                 .into_bytes(),
         )]
+    }
+
+    fn allowed(before: &str, after: &str) {
+        assert_only_parts_changed(&package(before), &package(after), &["word/document.xml"]);
+    }
+
+    #[test]
+    fn split_inside_range() {
+        let one = format!("<w:p>{START}{TEXT}{TEXT}{END}</w:p>");
+        let two = format!("<w:p>{START}{TEXT}</w:p><w:p>{TEXT}{END}</w:p>");
+        allowed(&one, &two);
+        allowed(&two, &one);
+    }
+
+    #[test]
+    fn edit_before_spanning_range() {
+        allowed(
+            &format!("<w:p>{START}{TEXT}</w:p><w:p>{TEXT}{END}</w:p>"),
+            &format!("<w:p>{TEXT}{START}{TEXT}</w:p><w:p>{TEXT}{END}</w:p>"),
+        );
+    }
+
+    #[test]
+    fn edit_after_spanning_range() {
+        allowed(
+            &format!("<w:p>{START}{TEXT}</w:p><w:p>{TEXT}{END}</w:p>"),
+            &format!("<w:p>{START}{TEXT}</w:p><w:p>{TEXT}{END}{TEXT}</w:p>"),
+        );
+    }
+
+    #[test]
+    fn edit_outside_table_range() {
+        let table = |prefix: &str| {
+            format!(
+                "<w:tbl><w:tr><w:tc><w:p>{prefix}{START}{TEXT}</w:p></w:tc>\
+                 <w:tc><w:p>{TEXT}{END}</w:p></w:tc></w:tr></w:tbl>"
+            )
+        };
+        allowed(&table(""), &table(TEXT));
+    }
+
+    #[test]
+    fn insert_on_both_sides_without_para_id() {
+        let marked = format!("<w:p>{START}{TEXT}{END}</w:p>");
+        allowed(&marked, &format!("<w:p/>{marked}<w:p/>"));
+    }
+
+    #[test]
+    fn replacement_across_marker() {
+        allowed(
+            &format!(
+                "<w:p><w:r><w:t>Before</w:t></w:r>{START}<w:r><w:t>After</w:t></w:r>{END}</w:p>"
+            ),
+            &format!("<w:p>{START}<w:r><w:t>Something else</w:t></w:r>{END}</w:p>"),
+        );
+    }
+
+    #[test]
+    fn insert_unrelated_footnote() {
+        let notes = |prefix: &str| {
+            vec![(
+                "word/footnotes.xml".into(),
+                format!(
+                    r#"<w:footnotes xmlns:w="{W}">{prefix}<w:footnote w:id="2"><w:p>{START}{TEXT}{END}</w:p></w:footnote></w:footnotes>"#
+                )
+                .into_bytes(),
+            )]
+        };
+        let after = notes(r#"<w:footnote w:id="1"><w:p/></w:footnote>"#);
+        assert_only_parts_changed(&notes(""), &after, &["word/footnotes.xml"]);
+    }
+
+    fn identical(parts: &[Part]) {
+        assert!(roundtrip_findings(parts, parts).unwrap().is_empty());
+        assert_only_parts_changed(parts, parts, &[]);
+    }
+
+    #[test]
+    fn alternate_content_uses_choice() {
+        let alternate = |fallback: &str| {
+            format!(
+                r#"<mc:AlternateContent xmlns:mc="{}"><mc:Choice Requires="w14">{START}{END}</mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"#,
+                crate::registry::MC_NAMESPACE
+            )
+        };
+        let both = alternate(&format!("{START}{END}"));
+        identical(&package(&both));
+        allowed(&both, &alternate(""));
+    }
+
+    #[test]
+    fn ignore_custom_xml() {
+        let part = |body: &str| {
+            vec![(
+                "customXml/item1.xml".into(),
+                format!(r#"<data xmlns:w="{W}">{body}</data>"#).into_bytes(),
+            )]
+        };
+        identical(&part(START));
+        assert_only_parts_changed(&part(""), &part(START), &["customXml/item1.xml"]);
+    }
+
+    #[test]
+    fn existing_defects_are_silent() {
+        for body in [START, END, &format!("{START}{END}{START}{END}")] {
+            identical(&package(body));
+            allowed(body, &format!("{body}<w:p/>"));
+        }
+        identical(&package("<w:permStart"));
+        allowed(START, &START.replace("everyone", "editors"));
+        allowed(START, &format!("{START}{END}"));
+        allowed(END, "<w:p/>");
+        let pair = format!("{START}{END}");
+        allowed(&format!("{pair}{pair}"), &pair);
+        let other = pair.replace('7', "8");
+        let before = package(&format!("{START}{other}"));
+        assert!(!findings(&before, &package(&pair)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn identical_duplicate_parts() {
+        identical(&[
+            ("customXml/item1.xml".into(), b"<a/>".to_vec()),
+            ("customXml/item1.xml".into(), b"<b/>".to_vec()),
+        ]);
+        let original = package(&format!("{START}{END}"));
+        let mut duplicate = original.clone();
+        duplicate.extend(package("<w:p/>"));
+        identical(&duplicate);
+        assert!(findings(&duplicate, &original).unwrap().is_empty());
+    }
+
+    #[test]
+    fn edit_both_ends_of_100_000_ranges() {
+        use std::fmt::Write as _;
+        use std::time::{Duration, Instant};
+
+        let mut ranges = String::new();
+        for id in 0..100_000 {
+            write!(
+                ranges,
+                r#"<w:permStart w:id="{id}"/>{TEXT}<w:permEnd w:id="{id}"/>"#
+            )
+            .unwrap();
+        }
+        let before = package(&format!("<w:p>{ranges}</w:p>"));
+        let after = package(&format!(
+            "<w:p><w:r><w:t>A</w:t></w:r>{ranges}<w:r><w:t>B</w:t></w:r></w:p>"
+        ));
+        let started = Instant::now();
+        assert!(findings(&before, &after).unwrap().is_empty());
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]
@@ -413,13 +402,13 @@ mod tests {
     }
 
     #[test]
-    fn identical_paragraphs_without_ids_cannot_exchange_permissions() {
+    fn identical_paragraphs_without_ids_allow_insertions_and_deletions() {
         let text = "<w:r><w:t>Alpha</w:t></w:r>";
         let plain = format!("<w:p>{text}</w:p>");
         let marked = format!("<w:p>{START}{text}{END}</w:p>");
         let before = package(&format!("{marked}{plain}"));
         let moved = package(&format!("{plain}{marked}"));
-        assert!(!findings(&before, &moved).unwrap().is_empty());
+        assert_only_parts_changed(&before, &moved, &["word/document.xml"]);
         let inserted = package(&format!("{plain}{marked}{plain}"));
         assert_only_parts_changed(&before, &inserted, &["word/document.xml"]);
     }
@@ -447,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn moving_to_another_occurrence_during_an_edit_is_flagged() {
+    fn repeated_text_around_a_range_can_change() {
         let marked = |left: &str, right: &str| {
             package(&format!(
                 r#"<w:p w14:paraId="00000001"><w:r><w:t>{left}</w:t></w:r>{START}<w:r><w:t>X</w:t></w:r>{END}<w:r><w:t>{right}</w:t></w:r></w:p>"#
@@ -455,61 +444,9 @@ mod tests {
         };
         let before = marked("A", "BXC");
         let moved = marked("AAXB", "C");
-        assert!(!findings(&before, &moved).unwrap().is_empty());
-        assert!(!findings(&moved, &before).unwrap().is_empty());
+        assert_only_parts_changed(&before, &moved, &["word/document.xml"]);
+        assert_only_parts_changed(&moved, &before, &["word/document.xml"]);
         assert_only_parts_changed(&before, &marked("AA", "BXCC"), &["word/document.xml"]);
-    }
-
-    #[test]
-    fn moving_a_boundary_across_a_run_or_to_another_paragraph_is_flagged() {
-        let before = package(&format!(
-            "<w:p>{START}<w:r><w:t>A</w:t></w:r>{END}<w:r><w:t>B</w:t></w:r></w:p>"
-        ));
-        let moved_end = package(&format!(
-            "<w:p>{START}<w:r><w:t>A</w:t></w:r><w:r><w:t>B</w:t></w:r>{END}</w:p>"
-        ));
-        assert!(
-            !compare_packages(&before, &moved_end)
-                .unwrap()
-                .permission_findings
-                .is_empty()
-        );
-        let before_start = package(&format!(
-            "<w:p><w:r><w:t>A</w:t></w:r>{START}<w:r><w:t>B</w:t></w:r>{END}</w:p>"
-        ));
-        let moved_start = package(&format!(
-            "<w:p>{START}<w:r><w:t>A</w:t></w:r><w:r><w:t>B</w:t></w:r>{END}</w:p>"
-        ));
-        assert!(
-            !compare_packages(&before_start, &moved_start)
-                .unwrap()
-                .permission_findings
-                .is_empty()
-        );
-        let alpha = package(&format!(
-            r#"<w:p w14:paraId="00000001">{START}<w:r><w:t>Alpha</w:t></w:r>{END}</w:p><w:p w14:paraId="00000002"><w:r><w:t>Beta</w:t></w:r></w:p>"#
-        ));
-        let moved_para = package(&format!(
-            r#"<w:p w14:paraId="00000001"><w:r><w:t>Alpha</w:t></w:r></w:p><w:p w14:paraId="00000002">{START}<w:r><w:t>Beta</w:t></w:r>{END}</w:p>"#
-        ));
-        assert!(
-            !compare_packages(&alpha, &moved_para)
-                .unwrap()
-                .permission_findings
-                .is_empty()
-        );
-        let alpha_no_id = package(&format!(
-            "<w:p>{START}<w:r><w:t>Alpha</w:t></w:r>{END}</w:p><w:p><w:r><w:t>Beta</w:t></w:r></w:p>"
-        ));
-        let moved_no_id = package(&format!(
-            "<w:p><w:r><w:t>Alpha</w:t></w:r></w:p><w:p>{START}<w:r><w:t>Beta</w:t></w:r>{END}</w:p>"
-        ));
-        assert!(
-            !compare_packages(&alpha_no_id, &moved_no_id)
-                .unwrap()
-                .permission_findings
-                .is_empty()
-        );
     }
 
     #[test]
@@ -546,7 +483,7 @@ mod tests {
             format!("{other}{pair}"),
             format!("{}{other}", pair.replace('7', "9")),
             format!("{}{other}", pair.replace("everyone", "editors")),
-            format!("{pair}</w:p><w:p>{other}"),
+            format!("{pair}{}", START.replace('7', "8")),
         ] {
             let after = package(&format!("<w:p>{changed}</w:p>"));
             assert!(
@@ -565,28 +502,26 @@ mod tests {
     }
 
     #[test]
-    fn permission_pairs_are_scoped_and_may_overlap() {
+    fn permission_pairs_may_overlap_but_must_remain_complete() {
         let crossed = format!(
             "{START}{}{END}{}",
             START.replace('7', "8"),
             END.replace('7', "8")
         );
-        let input = package(&crossed);
-        assert!(findings(&input, &input).unwrap().is_empty());
+        allowed(&crossed, &format!("<w:p>{crossed}</w:p>"));
+        let before = package(&format!("{START}{END}"));
         for malformed in [
             END.to_owned(),
             START.to_owned(),
             format!("{END}{START}"),
             format!("{START}{START}{END}{END}"),
             format!("{START}{}", END.replace('7', "8")),
-            format!("{START}<w:txbxContent>{END}</w:txbxContent>"),
             "<w:permStart/><w:permEnd/>".to_owned(),
             r#"<w:permStart id="7"/><w:permEnd id="7"/>"#.to_owned(),
         ] {
-            let input = package(&malformed);
-            let comparison = compare_packages(&input, &input).unwrap();
-            assert!(comparison.is_identical());
-            assert!(!comparison.permission_findings.is_empty());
+            let after = package(&malformed);
+            identical(&after);
+            assert!(!findings(&before, &after).unwrap().is_empty());
         }
     }
 }
