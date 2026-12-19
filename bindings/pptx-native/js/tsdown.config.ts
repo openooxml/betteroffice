@@ -1,14 +1,16 @@
-import { defineConfig } from 'tsup';
 import { rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { nativeEnginePlugin } from '../../../scripts/native-engine';
-import { packageBoundary } from '../../../scripts/package-boundary';
-import { buildWorkerStubs } from '../../../scripts/worker-stub';
+import { defineConfig } from 'tsdown';
+import { nativeEngineEsbuildPlugin, nativeEnginePlugin } from '../../../scripts/native-engine.ts';
+import { packageBoundary } from '../../../scripts/package-boundary.ts';
+import { buildWorkerStubs } from '../../../scripts/worker-stub.ts';
 
 const source = '../../../packages/pptx';
 const dist = '../dist';
-const external = ['node:*', '@betteroffice/fonts', '@betteroffice/fonts-cjk', '@betteroffice/fonts-intl', '@betteroffice/fonts-latin', '#session-worker'];
+const fonts = ['@betteroffice/fonts', '@betteroffice/fonts-cjk', '@betteroffice/fonts-intl', '@betteroffice/fonts-latin'];
+const external = ['node:*', /^@betteroffice\/fonts(-cjk|-intl|-latin)?(\/|$)/, '#session-worker'];
+export const esbuildExternal = ['node:*', ...fonts.flatMap((name) => [name, name + '/*']), '#session-worker'];
 const browser = 'throw new Error("@betteroffice/pptx-native runs on Node.js, Bun and Deno; use @betteroffice/pptx in browsers");\n';
 
 export default defineConfig({
@@ -23,28 +25,27 @@ export default defineConfig({
     'sessionWorker.missing': `${source}/src/session/sessionWorker.missing.ts`,
   },
   outDir: dist,
+  tsconfig: `${source}/tsconfig.json`,
   format: ['esm'],
+  fixedExtension: false,
   dts: {
+    sourcemap: false,
     compilerOptions: {
       paths: { '#session-worker': [fileURLToPath(new URL('../../../packages/pptx/src/session/sessionWorker.node.ts', import.meta.url))] },
     },
   },
-  tsconfig: `${source}/tsconfig.json`,
-  splitting: true,
   sourcemap: false,
   clean: true,
   treeshake: true,
   minify: true,
   external,
-  esbuildPlugins: [
+  plugins: [
     packageBoundary(fileURLToPath(new URL(`${source}/`, import.meta.url))),
     nativeEnginePlugin('pptx'),
   ],
-  esbuildOptions(options) {
-    options.chunkNames = 'chunk-[hash]';
-  },
+  outputOptions: { chunkFileNames: 'chunk-[hash].js' },
   onSuccess: async () => {
-    await buildWorkerStubs('pptx', dist, { plugins: [nativeEnginePlugin('pptx')], external: [...external, '@betteroffice/fonts/*'] });
+    await buildWorkerStubs('pptx', dist, { plugins: [nativeEngineEsbuildPlugin('pptx')], external: esbuildExternal });
     await rename(join(dist, 'pptxSessionWorker.node.js'), join(dist, 'pptxSessionWorker.node.mjs'));
     await writeFile(join(dist, 'package.json'), JSON.stringify({
       type: 'module',

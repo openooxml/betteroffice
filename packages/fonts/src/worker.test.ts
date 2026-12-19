@@ -237,10 +237,15 @@ test('the published main entry shares font options and leaves all five slice man
 test('the published font options entry has no module dependencies', async () => {
   const { dirname, extname } = await import('node:path');
   const { fileURLToPath } = await import('node:url');
-  const { default: config } = await import('../tsup.config');
-  const entries = typeof config === 'object' && !Array.isArray(config) ? config.entry : undefined;
-  const optionsEntry = entries && !Array.isArray(entries) ? entries.options : undefined;
-  if (!optionsEntry) throw new Error('Missing tsup options entry');
+  const { default: exported } = await import('../tsdown.config');
+  const loaded = typeof exported === 'function'
+    ? await (exported as unknown as (inline: Record<string, unknown>) => unknown)({})
+    : exported;
+  const entries = [loaded].flat()
+    .map((config) => (config as { entry?: unknown }).entry)
+    .find((entry): entry is Record<string, string> => entry !== null && typeof entry === 'object' && !Array.isArray(entry) && 'options' in entry);
+  const optionsEntry = entries?.options;
+  if (!optionsEntry) throw new Error('Missing tsdown options entry');
 
   const root = new URL('../', import.meta.url);
   const entry = fileURLToPath(new URL(optionsEntry, root));

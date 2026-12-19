@@ -91,7 +91,7 @@ describe('native package registry', () => {
       expect(config.compilerOptions.paths['#session-worker']).toEqual([`./src/${directory}/sessionWorker.node.ts`]);
       expect(config.compilerOptions.paths['#session-scope']).toBeUndefined();
       const worker = format === 'docx' ? "'yrs/docxWorker" : `${format}SessionWorker`;
-      for (const path of [`packages/${format}/tsup.config.ts`, `bindings/${format}-native/js/tsup.config.ts`]) {
+      for (const path of [`packages/${format}/tsdown.config.ts`, `bindings/${format}-native/js/tsdown.config.ts`]) {
         const url = new URL(`../${path}`, import.meta.url);
         const build = readFileSync(url, 'utf8');
         const { default: exported } = await import(fileURLToPath(url));
@@ -638,7 +638,7 @@ describe('native package release wiring', () => {
     expect(makePublic.if).toBeUndefined();
     const entries = steps.find((step: any) => step.name === 'Build the JS entries');
     const fontPackages = steps.find((step: any) => step.name === 'Build the font packages');
-    expect(fontPackages.run).toContain('(cd packages/fonts && bunx tsup)');
+    expect(fontPackages.run).toContain('(cd packages/fonts && bunx tsdown)');
     expect(steps.indexOf(fontPackages)).toBe(steps.indexOf(entries) - 1);
     expect(entries.run).toBe('bun run --cwd bindings/${{ inputs.binding }}-native --if-present build:js');
     const pin = steps.find((step: any) => step.name === 'Pin workspace dependencies');
@@ -903,13 +903,13 @@ describe('native package release wiring', () => {
     expect(dist.jobs.bindings['continue-on-error']).toBeUndefined();
     const entries = steps.find((step: any) => step.name === 'Build the JS entries');
     const fontPackages = steps.find((step: any) => step.name === 'Build the font packages');
-    expect(fontPackages.run).toContain('(cd packages/fonts && bunx tsup)');
+    expect(fontPackages.run).toContain('(cd packages/fonts && bunx tsdown)');
     expect(steps.indexOf(fontPackages)).toBe(steps.indexOf(entries) - 1);
     expect(entries.run).toBe('bun run --cwd bindings/${{ inputs.binding }}-native --if-present build:js');
     expect(steps.indexOf(entries)).toBeLessThan(steps.indexOf(testing));
     const fonts = steps.find((step: any) => step.name === 'Build the font packages');
     expect(fonts.run).toContain("bun run --filter '@betteroffice/fonts-latin' --filter '@betteroffice/fonts-intl' --filter '@betteroffice/fonts-cjk' build");
-    expect(fonts.run).toContain('(cd packages/fonts && bunx tsup)');
+    expect(fonts.run).toContain('(cd packages/fonts && bunx tsdown)');
     expect(fonts.shell).toBe('bash');
     expect(steps.indexOf(fonts)).toBeLessThan(steps.indexOf(testing));
     expect(steps.indexOf(loader)).toBe(steps.indexOf(binary) + 1);
@@ -1013,21 +1013,21 @@ describe('native package release wiring', () => {
     expect(featureGuard.run).toBe('node scripts/native-feature-guard.mjs');
     const build = buildJob.steps.find((step: any) => step.name === 'Build and test');
     expect(build.run).toContain('for package in $(node scripts/native-bindings.mjs --paths); do');
-    expect(build.run.indexOf('(cd packages/fonts && bunx tsup)')).toBeLessThan(build.run.indexOf('for package in'));
+    expect(build.run.indexOf('(cd packages/fonts && bunx tsdown)')).toBeLessThan(build.run.indexOf('for package in'));
     expect(build.run).toContain('bunx napi build --cwd "$package" --platform --release -- --locked');
     expect(build.run).not.toContain('bunx napi build --cwd "$package" --platform -- --locked');
     expect(build.run).toContain('bun run --cwd "$package" --if-present build:js');
     expect(build.run.indexOf('build:js')).toBeLessThan(build.run.indexOf('bun test "$package/index.test.ts"'));
-    expect(build.run.indexOf('(cd packages/fonts && bunx tsup)')).toBeGreaterThan(-1);
-    expect(build.run.indexOf('(cd packages/fonts && bunx tsup)')).toBeLessThan(build.run.indexOf('bun test "$package/index.test.ts"'));
+    expect(build.run.indexOf('(cd packages/fonts && bunx tsdown)')).toBeGreaterThan(-1);
+    expect(build.run.indexOf('(cd packages/fonts && bunx tsdown)')).toBeLessThan(build.run.indexOf('bun test "$package/index.test.ts"'));
     const nesting = buildJob.steps.find((step: any) => step.name === 'Test default and depth-128 DOCX native addons');
     expect(nesting.env).toEqual({ BETTEROFFICE_REQUIRE_NESTING_128: '1' });
     expect(nesting.run).toBe('bun test bindings/docx-native/deepNesting.test.ts\nbun scripts/build-docx-native-nesting-128.ts\nbun test bindings/docx-native/deepNesting128.test.ts\n');
     expect(buildJob.steps.indexOf(build)).toBeLessThan(buildJob.steps.indexOf(nesting));
     const nativeDeclarations = packageJob.steps.find((step: any) => step.name === 'Check native declarations');
-    expect(nativeDeclarations.run).toContain('(cd packages/xlsx && bunx tsup)');
+    expect(nativeDeclarations.run).toContain('(cd packages/xlsx && bunx tsdown)');
     expect(nativeDeclarations.run).toContain('cmp "packages/xlsx/dist/$file" "bindings/xlsx-native/dist/$file"');
-    expect(nativeDeclarations.run).toContain('(cd packages/pptx && bunx tsup)');
+    expect(nativeDeclarations.run).toContain('(cd packages/pptx && bunx tsdown)');
     expect(nativeDeclarations.run).toContain('declarations packages/pptx/dist >');
     expect(nativeDeclarations.run).toContain('declarations bindings/pptx-native/dist >');
     expect(nativeDeclarations.run).toContain('cmp "packages/pptx/dist/$file" "bindings/pptx-native/dist/$file"');
@@ -1087,7 +1087,7 @@ describe('native package release wiring', () => {
     const root = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     expect(root.scripts.test).not.toContain('bindings');
     expect(root.scripts.test).toContain('scripts');
-    expect(nativeDeclarations.run).toContain('(cd packages/docx && bunx tsup)');
+    expect(nativeDeclarations.run).toContain('(cd packages/docx && bunx tsdown)');
     expect(nativeDeclarations.run).toContain('for asset in edit/docx_edit parse/docx_parse query/docx_query opc/ooxml_opc preflight/docx_preflight; do');
     expect(nativeDeclarations.run).toContain('test "$(dirname "$chunk")" = packages/docx/dist');
     expect(nativeDeclarations.run).toContain("find . -type f");
@@ -1291,7 +1291,7 @@ describe('native package release wiring', () => {
     expect(job.steps.indexOf(makePublic)).toBeLessThan(job.steps.indexOf(validate));
     const entries = job.steps.find((step: any) => step.name === 'Build the JS entries');
     const fontPackages = job.steps.find((step: any) => step.name === 'Build the font packages');
-    expect(fontPackages.run).toContain('(cd packages/fonts && bunx tsup)');
+    expect(fontPackages.run).toContain('(cd packages/fonts && bunx tsdown)');
     expect(job.steps.indexOf(fontPackages)).toBe(job.steps.indexOf(entries) - 1);
     expect(entries.run).toBe('bun run --cwd bindings/${{ matrix.binding }}-native --if-present build:js');
     expect(job.steps.indexOf(artifacts)).toBeLessThan(job.steps.indexOf(entries));

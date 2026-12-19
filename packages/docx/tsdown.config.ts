@@ -1,7 +1,7 @@
-import { defineConfig } from 'tsup';
-import { buildWorkerStubs } from '../../scripts/worker-stub';
+import { defineConfig } from 'tsdown';
+import { buildWorkerStubs } from '../../scripts/worker-stub.ts';
 
-export default defineConfig((options) => [
+export default defineConfig((inline) => [
   {
     entry: {
       core: 'src/core.ts',
@@ -52,22 +52,16 @@ export default defineConfig((options) => [
       'wasm-query': 'src/wasm/query.ts',
     },
     format: ['esm'],
-    // cjs builds need the import.meta.url shim for the wasm asset URLs.
-    shims: true,
-    dts: true,
-    splitting: true,
+    dts: { sourcemap: false },
     external: ['@betteroffice/fonts', '#session-worker'],
     noExternal: ['@betteroffice/fonts/remote'],
     sourcemap: false,
     clean: true,
     treeshake: true,
     minify: true,
-    injectStyle: false,
-    esbuildOptions(options) {
-      options.chunkNames = 'chunk-[hash]';
-    },
+    outputOptions: { chunkFileNames: 'chunk-[hash].mjs' },
     onSuccess: async () => {
-      await buildWorkerStubs('docx', options.outDir ?? 'dist', { browserFonts: true });
+      await buildWorkerStubs('docx', inline.outDir ?? 'dist', { browserFonts: true });
     },
   },
 ]);
