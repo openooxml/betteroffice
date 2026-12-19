@@ -315,7 +315,7 @@ pub(crate) enum Restoration {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceStructure {
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     font_alternates: BTreeMap<String, String>,
     /// Source block order of the stories that hold raw XML blocks.
     #[serde(with = "crate::peer_bootstrap::sorted_map")]

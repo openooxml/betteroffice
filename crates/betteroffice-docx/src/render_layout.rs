@@ -107,9 +107,10 @@ impl Document {
                 .iter()
                 .map(|(key, (id, _))| (key.clone(), vec![id.to_u32()])),
         );
-        request["measurement"]["fontChains"] = json!(chains);
-        let request = request.to_string();
         let display_list = docx_layout::with_measure_font_store(&mut fonts.store, || {
+            engine.alternate_chains(&mut chains);
+            request["measurement"]["fontChains"] = json!(chains);
+            let request = request.to_string();
             layout(request.as_str(), &chains)
         });
         drop(fonts);
@@ -128,4 +129,43 @@ pub(crate) fn display_font_chains(
         chains.extend(aliases.into_iter().map(|(key, (id, _))| (key, vec![id])));
         Cow::Owned(chains)
     }
+}
+
+#[cfg(all(test, feature = "raster"))]
+#[test]
+fn review_case_saved_font_chains() {
+    let parts=[
+        ("[Content_Types].xml",r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/></Types>"#),
+        ("_rels/.rels",r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#),
+        ("word/_rels/document.xml.rels",r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="fonts" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable" Target="fontTable.xml"/></Relationships>"#),
+        ("word/document.xml",r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:rPr><w:rFonts w:ascii="Garden" w:hAnsi="Garden"/></w:rPr><w:t>Silver</w:t></w:r></w:p></w:body></w:document>"#),
+        ("word/fontTable.xml",r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:font w:name="Garden"><w:altName w:val="Orchard"/></w:font></w:fonts>"#),
+    ].map(|(name,xml)|(name.to_owned(),xml.as_bytes().to_vec()));
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    let mut doc = Document::open(&bytes).unwrap();
+    let face = doc
+        .register_font(
+            "Orchard",
+            false,
+            false,
+            include_bytes!("../../ooxml-text/tests/fonts/NotoSansKR-Subset.otf"),
+        )
+        .unwrap();
+    let engine = docx_edit::EngineSession::new(1);
+    docx_edit::seed_from_parsed_docx(
+        engine.doc(),
+        doc.envelope(),
+        doc.original_parts.clone(),
+        doc.source_bytes(),
+        doc.source_depth,
+    )
+    .unwrap();
+    let package = layout_package(doc.model()).unwrap();
+    doc.seeded_display_list(&engine, &package, Default::default(), |request, chains| {
+        assert_eq!(chains["garden|0|0"][0], face);
+        let input: Value = serde_json::from_str(request).unwrap();
+        assert_eq!(input["measurement"]["fontChains"]["garden|0|0"][0], face);
+        Ok(())
+    })
+    .unwrap();
 }
