@@ -1405,7 +1405,8 @@ function trackedContentForItem(
   const isMovePair = raw?.isMovePair === true;
   if (item.attributes.ins) {
     const del = item.attributes.del;
-    if (item.kind === 'text' && !isMovePair && del && asObject(del)?.isMovePair !== true) {
+    const textRun = item.kind === 'text' || item.embedKind === 'tab' || item.embedKind === 'break';
+    if (textRun && !isMovePair && del && asObject(del)?.isMovePair !== true) {
       const deletion = trackedInfo(del, false, mappedRevisionId(del, 'deletion', revisionIds));
       if (deletion) child = { type: 'deletion', info: deletion, content: [child] };
     }
@@ -1568,6 +1569,10 @@ function isTrackedWrapper(content: ParagraphContent | undefined): content is Tra
   );
 }
 
+function sameRevision(a: TrackedChangeInfo, b: TrackedChangeInfo): boolean {
+  return a.id === b.id && a.author === b.author && a.date === b.date;
+}
+
 function buildParagraphContent(
   items: InlineItem[],
   recovery: ChartRecovery,
@@ -1627,11 +1632,16 @@ function buildParagraphContent(
         isTrackedWrapper(previous) &&
         isTrackedWrapper(tracked) &&
         previous.type === tracked.type &&
-        previous.info.id === tracked.info.id &&
-        previous.info.author === tracked.info.author &&
-        previous.info.date === tracked.info.date
+        sameRevision(previous.info, tracked.info)
       ) {
-        previous.content.push(...tracked.content);
+        const last = previous.content.at(-1);
+        const first = tracked.content[0];
+        if (last?.type === 'deletion' && first?.type === 'deletion' && sameRevision(last.info, first.info)) {
+          last.content.push(...first.content);
+          previous.content.push(...tracked.content.slice(1));
+        } else {
+          previous.content.push(...tracked.content);
+        }
       } else {
         content.push(tracked);
       }

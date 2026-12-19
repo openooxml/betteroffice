@@ -392,6 +392,23 @@ describe('nested deletion in another author’s insertion', () => {
     }
   });
 
+  for (const tag of ['tab', 'br']) {
+    it(`keeps a deleted ${tag} with its text until acceptance after reopening`, async () => {
+      const inner = dt('left') + run(`<w:${tag}/>`) + dt('right');
+      const saved = await typedAndSaved(docx(paragraph(nested.replace(dt('struck'), inner))), 'X');
+      const xml = part(saved, 'word/document.xml');
+      expect(count(xml, /<w:del\b/g)).toBe(1);
+      expect(xml).toContain(`</w:delText></w:r><w:r><w:${tag}/></w:r><w:r><w:delText`);
+      const reopened = await opened(saved);
+      const deletion = reopened.listRevisions().find(r => r.kind === 'deletion' && r.author === 'Bob');
+      expect(deletion).toBeDefined();
+      reopened.acceptChange({ revisionId: deletion!.revisionId });
+      const accepted = part(await save(reopened), 'word/document.xml');
+      expect(accepted).not.toContain(`<w:${tag}`);
+      expect(render(body(accepted))).toBe('XHead tail');
+    });
+  }
+
   for (const edit of ['split heading', 'suggest deletion']) {
     it(edit, async () => {
       const session = await opened(source());
