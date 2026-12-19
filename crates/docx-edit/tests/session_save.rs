@@ -549,6 +549,103 @@ fn typing_after_an_untouched_content_control_keeps_it() {
 }
 
 #[test]
+fn typing_inside_a_plain_paragraph_preserves_its_boundary_bookmark() {
+    let run = "<w:r><w:t>Epsilon plain</w:t></w:r>";
+    let start = r#"<w:bookmarkStart w:id="9" w:name="mark"/>"#;
+    let end = r#"<w:bookmarkEnd w:id="9"/>"#;
+    for collapsed in [false, true] {
+        let marked = if collapsed {
+            format!("{start}{end}{run}")
+        } else {
+            format!("{start}{run}{end}")
+        };
+        let source = package(&body().replace(run, &marked));
+        let session = open(&source);
+        let id = key(&session, "body", "Epsilon");
+        session
+            .insert_text("body", &id, 0, "Fresh 🟠 ", None, None)
+            .unwrap();
+        let xml = document_xml(&save(&session).bytes);
+        assert_eq!(xml.matches("<w:bookmarkStart ").count(), 1);
+        assert_eq!(xml.matches("<w:bookmarkEnd ").count(), 1);
+        assert!(xml.contains(r#"w:name="mark""#));
+        assert!(xml.contains(UNTOUCHED));
+        let a = xml.find("<w:bookmarkStart ").unwrap();
+        let b = xml.find("<w:bookmarkEnd ").unwrap();
+        let text = xml.find("Fresh 🟠 ").unwrap();
+        assert!(a < b && a < text);
+        if collapsed {
+            assert!(b < text);
+        } else {
+            assert!(b > xml.find("Epsilon plain").unwrap());
+        }
+    }
+}
+
+#[test]
+fn boundary_bookmark_counts_utf16_across_runs() {
+    for value in ["A😀B", "A\u{0307}B", "A\u{00a0}B", "Łódź"] {
+        let marked = format!(
+            r#"<w:bookmarkStart w:id="7" w:name="Range"/><w:r><w:t>{value}</w:t></w:r><w:r><w:t>Elm</w:t></w:r><w:bookmarkEnd w:id="7"/>"#
+        );
+        let source = package(&body().replace("<w:r><w:t>Epsilon plain</w:t></w:r>", &marked));
+        let session = open(&source);
+        let id = key(&session, "body", value);
+        session
+            .insert_text("body", &id, 1, "Oak", None, None)
+            .unwrap();
+        let saved = save(&session);
+        assert_eq!(
+            document_xml(&saved.bytes).replacen("Oak", "", 1),
+            document_xml(&source)
+        );
+        let reopened = open(&saved.bytes);
+        assert_eq!(save(&reopened).bytes, saved.bytes);
+    }
+}
+
+#[test]
+fn a_collapsed_leading_bookmark_is_independent_of_later_line_breaks() {
+    let run = "<w:r><w:t>Epsilon plain</w:t></w:r>";
+    let start = r#"<w:bookmarkStart w:id="9" w:name="mark"/><w:bookmarkEnd w:id="9"/>"#;
+    let marked =
+        format!("{start}<w:r><w:t>Epsilon plain</w:t><w:br/><w:t>Copper lanterns</w:t></w:r>");
+    let source = package(&body().replace(run, &marked));
+    let session = open(&source);
+    let id = key(&session, "body", "Epsilon");
+    session
+        .insert_text("body", &id, 3, "Amber ", None, None)
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains(start));
+    assert_eq!(xml.replacen("Amber ", "", 1), document_xml(&source));
+    let source = package(&format!(
+        "<w:p><w:r><w:t>Beta</w:t></w:r></w:p><w:p>{marked}</w:p>"
+    ));
+    let session = open(&source);
+    let id = key(&session, "body", "Epsilon");
+    session
+        .insert_text("body", &id, 3, "Amber ", None, None)
+        .unwrap();
+    assert!(session.save_docx(&selective_save(&source)).is_err());
+}
+
+#[test]
+fn a_bookmark_ending_inside_the_paragraph_still_requires_projection() {
+    let run = "<w:r><w:t>Epsilon plain</w:t></w:r>";
+    let marked = r#"<w:bookmarkStart w:id="9" w:name="mark"/><w:r><w:t>Epsilon</w:t></w:r><w:bookmarkEnd w:id="9"/><w:r><w:t>plain</w:t></w:r>"#;
+    let source = package(&body().replace(run, marked));
+    let session = open(&source);
+    let id = key(&session, "body", "Epsilon");
+    session
+        .insert_text("body", &id, 1, "typed", None, None)
+        .unwrap();
+    assert!(
+        matches!(refusal(&session),Unsupported::Paragraph{family:ProjectionFamily::Markers,kind,..}if kind=="bookmarks")
+    );
+}
+
+#[test]
 fn typing_after_a_body_level_bookmark_keeps_it() {
     let marker = r#"<w:bookmarkStart w:id="9" w:name="mark"/><w:bookmarkEnd w:id="9"/>"#;
     let source = package(&body().replacen(
