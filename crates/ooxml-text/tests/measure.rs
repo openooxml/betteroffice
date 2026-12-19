@@ -712,12 +712,19 @@ fn empty_run_without_a_matching_face_uses_font_zero_at_the_run_size() {
         "default|0|0",
     ] {
         input.font_chains.insert(key.to_owned(), vec![id.to_u32()]);
-        assert!(!reads.matches(FontChains::Hash(&input.font_chains)), "{key}");
+        assert!(
+            !reads.matches(FontChains::Hash(&input.font_chains)),
+            "{key}"
+        );
         let warm = measure_paragraph(&fonts, &input).unwrap();
         let mut cold_fonts = store();
         assert_eq!(cold_fonts.register_slice(NOTO_NASKH_ARABIC).unwrap(), id);
         let cold = measure_paragraph(&cold_fonts, &input).unwrap();
-        assert_ne!(line_box(&warm.lines[0]), line_box(&cached.lines[0]), "{key}");
+        assert_ne!(
+            line_box(&warm.lines[0]),
+            line_box(&cached.lines[0]),
+            "{key}"
+        );
         assert_eq!(
             serde_json::to_vec(&warm).unwrap(),
             serde_json::to_vec(&cold).unwrap(),
