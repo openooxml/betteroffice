@@ -784,10 +784,10 @@ impl EditingDoc {
         let SelectiveBody {
             ordinals: source_ordinals,
             property_children,
-            comment_before_end,
+            comment_touches_selection,
         } = body;
         self.refuse_session_state(true)?;
-        if comment_before_end && self.refuse_comment_edits(false).is_err() {
+        if comment_touches_selection && self.refuse_comment_edits(false).is_err() {
             return Err(Unsupported::Comments.into());
         }
         let keys = self.body_keys()?;
@@ -1027,7 +1027,7 @@ impl EditingDoc {
 
 #[derive(Default)]
 struct SelectiveBody {
-    comment_before_end: bool,
+    comment_touches_selection: bool,
     ordinals: Vec<Option<u32>>,
     property_children: BTreeMap<u32, u32>,
 }
@@ -1104,29 +1104,43 @@ fn validate_source_options(
             property_children.insert(ordinal, child as u32);
         }
     }
-    let comment_before_end = sources
-        .paragraphs
-        .iter()
-        .filter_map(|source| source.path.get(1))
-        .max()
-        .is_some_and(|last| {
-            let mut pending = body
-                .child_elements()
-                .take(*last as usize + 1)
-                .collect::<Vec<_>>();
-            while let Some(node) = pending.pop() {
-                if matches!(
+    let mut selected_ordinals = BTreeSet::new();
+    for &index in &selected {
+        if let Some(ordinal) = blocks[index].1.paragraph_ordinal {
+            selected_ordinals.insert(ordinal);
+        }
+    }
+    let mut open_ranges = BTreeSet::new();
+    let mut pending = vec![(body, false)];
+    let mut comment_touches_selection = false;
+    while let Some((node, inside)) = pending.pop() {
+        let selected_node = inside
+            || node
+                .paragraph_ordinal
+                .is_some_and(|ordinal| selected_ordinals.contains(&ordinal));
+        if selected_node
+            && (!open_ranges.is_empty()
+                || matches!(
                     node.local_name(),
                     "commentRangeStart" | "commentRangeEnd" | "commentReference"
-                ) {
-                    return true;
-                }
-                pending.extend(node.child_elements());
+                ))
+        {
+            comment_touches_selection = true;
+            break;
+        }
+        if let Some(id) = node.attribute(Some("w"), "id") {
+            if node.matches_name("w", "commentRangeStart") {
+                open_ranges.insert(id);
+            } else if node.matches_name("w", "commentRangeEnd") {
+                open_ranges.remove(id);
             }
-            false
-        });
+        }
+        let offset = pending.len();
+        pending.extend(node.child_elements().map(|child| (child, selected_node)));
+        pending[offset..].reverse();
+    }
     Ok(SelectiveBody {
-        comment_before_end,
+        comment_touches_selection,
         ordinals: blocks
             .iter()
             .map(|(_, element)| element.paragraph_ordinal)
