@@ -1287,6 +1287,149 @@ fn translucent_synthetic_bold_uses_an_isolated_round_stroke() {
 
 #[cfg(feature = "base-latin")]
 #[test]
+fn synthetic_italic_shears_pdf_glyph_run_about_its_baseline() {
+    let plain = glyph("a", 0);
+    let mut italic = plain.clone();
+    italic["syntheticItalic"] = json!(true);
+    let mut resources = Resources::new(None, None, None);
+    let plain_page = paint_display(&display_page(vec![plain]), &mut resources).unwrap();
+    assert!(
+        !plain_page
+            .ops
+            .iter()
+            .any(|op| matches!(op, Op::Transform(_)))
+    );
+
+    let italic_page = paint_display(&display_page(vec![italic]), &mut resources).unwrap();
+    let run = runs(&italic_page.ops).next().unwrap();
+    let transform = italic_page
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            Op::Transform(affine) => Some(*affine),
+            _ => None,
+        })
+        .expect("synthetic italic emits a shear transform");
+    assert_eq!(transform.0[0], 1.0);
+    assert_eq!(transform.0[1], 0.0);
+    assert_eq!(transform.0[2], -0.21);
+    assert_eq!(transform.0[3], 1.0);
+    assert!((transform.0[4] - 0.21 * run.origin.y).abs() < 1e-4);
+    assert_eq!(transform.0[5], 0.0);
+
+    resources.document.pages.push(italic_page);
+    let pdf = ooxml_pdf::write(&resources.document, &ooxml_pdf::WriteOptions::default())
+        .expect("sheared glyph run writes a valid PDF");
+    assert!(pdf.bytes.starts_with(b"%PDF-"));
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn synthetic_italic_preserves_off_baseline_glyph_positions() {
+    let apply_affine = |affine: ooxml_pdf::Affine, x: f32, y: f32| {
+        let [a, b, c, d, e, f] = affine.0;
+        (a * x + c * y + e, b * x + d * y + f)
+    };
+
+    let mut run_prim = json!({
+        "kind": "glyphRun",
+        "fontId": ooxml_text::FontId::base_latin(false, false).to_u32(),
+        "size": 12,
+        "color": "#000000",
+        "text": "a\u{0301}",
+        "syntheticItalic": true,
+        "glyphs": [
+            {"id": 1, "x": 12.0, "y": 20.0, "cluster": 0, "advance": 6.0},
+            {"id": 2, "x": 15.0, "y": 12.0, "cluster": 0, "advance": 0.0}
+        ],
+    });
+    let mut resources = Resources::new(None, None, None);
+    let page = paint_display(&display_page(vec![run_prim.clone()]), &mut resources).unwrap();
+    let run = runs(&page.ops).next().unwrap();
+    let transform = page
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            Op::Transform(affine) => Some(*affine),
+            _ => None,
+        })
+        .expect("synthetic italic emits a shear transform");
+
+    let expected = [
+        (12.0_f32 * PT, 20.0_f32 * PT),
+        (15.0_f32 * PT, 12.0_f32 * PT),
+    ];
+    assert_eq!(run.glyphs.len(), expected.len());
+    for (glyph, (expected_x, expected_y)) in run.glyphs.iter().zip(expected) {
+        let (tx, ty) = apply_affine(transform, run.origin.x + glyph.x, run.origin.y + glyph.y);
+        assert!(
+            (tx - expected_x).abs() < 1e-4,
+            "transformed x {tx} != expected {expected_x}"
+        );
+        assert!(
+            (ty - expected_y).abs() < 1e-4,
+            "transformed y {ty} != expected {expected_y}"
+        );
+    }
+
+    resources.document.pages.push(page);
+    let pdf = ooxml_pdf::write(&resources.document, &ooxml_pdf::WriteOptions::default())
+        .expect("sheared glyph run with combining mark writes a valid PDF");
+    assert!(pdf.bytes.starts_with(b"%PDF-"));
+
+    let mut fonts = ooxml_text::FontStore::new();
+    let owner = fonts
+        .register_slice(ooxml_text::base_latin_face(false, false))
+        .unwrap();
+    let view = fonts
+        .register_named_substitute(owner, "Lucida Bright")
+        .unwrap();
+    assert_ne!(fonts.advance_scale(view).unwrap(), 1.0);
+    run_prim["fontId"] = json!(view.to_u32());
+    let mut scaled_resources = Resources::new(None, None, None);
+    let scaled_page = paint_page(
+        &display_page(vec![run_prim]),
+        0,
+        &fonts,
+        &Default::default(),
+        &mut scaled_resources,
+    )
+    .unwrap();
+    let scaled_run = runs(&scaled_page.ops).next().unwrap();
+    let scaled_transform = scaled_page
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            Op::Transform(affine) => Some(*affine),
+            _ => None,
+        })
+        .expect("scaled synthetic italic emits a combined transform");
+    for (glyph, (expected_x, expected_y)) in scaled_run.glyphs.iter().zip(expected) {
+        let (tx, ty) = apply_affine(
+            scaled_transform,
+            scaled_run.origin.x + glyph.x,
+            scaled_run.origin.y + glyph.y,
+        );
+        assert!(
+            (tx - expected_x).abs() < 1e-4,
+            "scaled transformed x {tx} != expected {expected_x}"
+        );
+        assert!(
+            (ty - expected_y).abs() < 1e-4,
+            "scaled transformed y {ty} != expected {expected_y}"
+        );
+    }
+    scaled_resources.document.pages.push(scaled_page);
+    let scaled_pdf = ooxml_pdf::write(
+        &scaled_resources.document,
+        &ooxml_pdf::WriteOptions::default(),
+    )
+    .expect("scaled sheared glyph run with combining mark writes a valid PDF");
+    assert!(scaled_pdf.bytes.starts_with(b"%PDF-"));
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
 fn glyph_budget_is_cumulative_and_resets_per_page() {
     let mut leader = text_run("\t", BASE_LATIN);
     leader["leaderGlyphs"] = json!({"glyph": ".", "count": 600_000, "advance": 0});
