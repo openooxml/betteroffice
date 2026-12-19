@@ -52,15 +52,20 @@ impl ControlSafety {
 }
 
 /// The key a control's safety is recorded under: its captured `w:sdtPr` with any
-/// `w:showingPlcHdr` removed, so filling the control keeps finding it.
+/// `w:showingPlcHdr` removed and a checkbox's state cleared, so filling or ticking the control
+/// keeps finding it.
 pub(crate) fn safety_key(raw_properties: Option<&str>) -> String {
     let Some(raw) = raw_properties else {
         return String::new();
     };
-    docx_parse::clear_showing_placeholder_xml(raw)
+    let shown = docx_parse::clear_showing_placeholder_xml(raw)
         .ok()
         .flatten()
-        .unwrap_or_else(|| raw.to_owned())
+        .unwrap_or_else(|| raw.to_owned());
+    if !shown.contains("checkbox") {
+        return shown;
+    }
+    docx_parse::set_checkbox_checked_xml(&shown, false).unwrap_or(shown)
 }
 
 const W_NAMESPACE: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";

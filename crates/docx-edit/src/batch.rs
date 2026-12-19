@@ -16,11 +16,12 @@ use yrs::updates::decoder::Decode;
 use yrs::{Any, Map, Out, ReadTxn, StateVector, Text, Transact, TransactionMut, Update};
 
 use crate::content_controls::{
-    ContentControlSelector, ControlRecord, ControlValue, Site, ValueUnavailable, content_items,
-    item_stamped,
+    ContentControlSelector, ControlRecord, ControlValue, Inventory, Site, ValueUnavailable,
+    checkbox_state, content_items, item_stamped, lock_state,
 };
 use crate::ops::content_control::{
     ControlFill, ParagraphFill, TextRefusal, fill_text, formatting, inline_content, property_patch,
+    unsupported_char,
 };
 use crate::ops::paragraph::{ParagraphRecord, StylePlan, plan_paragraph_style};
 use crate::ops::text::{OverlayRun, RichRun, validate_text};
@@ -250,6 +251,12 @@ pub enum EditOperation {
         target: ContentControlSelector,
         text: String,
     },
+    /// Ticks or clears a `w14:checkbox` content control: its `w14:checked` state and its glyph,
+    /// which takes the matching `w14:checkedState` or `w14:uncheckedState` character and font.
+    SetCheckbox {
+        target: ContentControlSelector,
+        checked: bool,
+    },
     /// Returns the `clear` marks to what the styles give, then writes the `set` marks, over a
     /// non-empty range of one paragraph.
     FormatText {
@@ -432,6 +439,10 @@ mod wire {
             target: ContentControlSelector,
             text: String,
         },
+        SetCheckbox {
+            target: ContentControlSelector,
+            checked: bool,
+        },
         FormatText {
             target: TextTarget,
             #[serde(default)]
@@ -573,7 +584,8 @@ impl<'a> BatchStep<'a> {
             | EditOperation::InsertSectionBreakAfter { target, .. } => Some(target.story.as_str()),
             EditOperation::DeleteParagraphs { story, .. } => Some(story.as_str()),
             EditOperation::SetSectionProperties { .. }
-            | EditOperation::SetContentControlText { .. } => None,
+            | EditOperation::SetContentControlText { .. }
+            | EditOperation::SetCheckbox { .. } => None,
         }
     }
 }
@@ -2256,13 +2268,20 @@ fn control_run_properties(payload: &HashMap<String, yrs::Any>) -> Option<Value> 
     .ok()
 }
 
+/// What a content-control step writes.
+#[derive(Clone, Copy)]
+enum ControlEdit<'a> {
+    Text(&'a str),
+    Checkbox(bool),
+}
+
 fn plan_control<T: ReadTxn>(
     views: &mut Views<'_, T>,
     source: Option<&SourceMetadata>,
     index: u32,
     step: &EditStep,
     selector: &ContentControlSelector,
-    text: &str,
+    edit: ControlEdit<'_>,
 ) -> Result<Vec<Planned>, EditFailure> {
     let requested = EditTarget::ContentControl {
         selector: selector.clone(),
@@ -2280,8 +2299,14 @@ fn plan_control<T: ReadTxn>(
     };
     let current = match &control.value {
         ControlValue::Text { text } => Some(text.as_str()),
-        ControlValue::Unavailable { .. } => None,
+        ControlValue::Checkbox { .. } | ControlValue::Unavailable { .. } => None,
     };
+    if matches!(edit, ControlEdit::Checkbox(_)) && step.expect.is_some() {
+        return Err(invalid(
+            "checkbox steps do not take expect".to_owned(),
+            &requested,
+        ));
+    }
     if let Some(expected) = &step.expect
         && current != Some(expected.text.as_str())
     {
@@ -2311,18 +2336,23 @@ fn plan_control<T: ReadTxn>(
             "the control lives in source content the session does not edit",
         ));
     }
-    if !matches!(
-        control.metadata.control_type.as_str(),
-        "plainText" | "richText"
-    ) {
-        return Err(refuse(
-            EditFailureCode::Unsupported,
-            EditFailureReason::UnsupportedControlType,
-            &format!(
-                "{} controls are not filled with text",
-                control.metadata.control_type
-            ),
-        ));
+    let control_type = control.metadata.control_type.as_str();
+    match edit {
+        ControlEdit::Text(_) if !matches!(control_type, "plainText" | "richText") => {
+            return Err(refuse(
+                EditFailureCode::Unsupported,
+                EditFailureReason::UnsupportedControlType,
+                &format!("{control_type} controls are not filled with text"),
+            ));
+        }
+        ControlEdit::Checkbox(_) if control_type != "checkbox" => {
+            return Err(refuse(
+                EditFailureCode::Unsupported,
+                EditFailureReason::UnsupportedControlType,
+                &format!("{control_type} controls are not checkboxes"),
+            ));
+        }
+        _ => {}
     }
     if control.metadata.data_bound {
         return Err(refuse(
@@ -2356,14 +2386,39 @@ fn plan_control<T: ReadTxn>(
             "the control's lock or data binding cannot be read reliably from its XML",
         ));
     }
-    if control.effective_lock.content {
+    let locked = match edit {
+        ControlEdit::Text(_) => control.effective_lock.content,
+        ControlEdit::Checkbox(_) => match ancestor_lock(&inventory, record) {
+            AncestorLock::Bound => {
+                return Err(refuse(
+                    EditFailureCode::Unsupported,
+                    EditFailureReason::BoundControl,
+                    "a control containing it is bound to custom XML data",
+                ));
+            }
+            AncestorLock::Unreadable => {
+                return Err(refuse(
+                    EditFailureCode::Unsupported,
+                    EditFailureReason::UnknownLock,
+                    "the lock or data binding of a control containing it cannot be read reliably from its XML",
+                ));
+            }
+            AncestorLock::Locked => true,
+            AncestorLock::Open => lock_state(control.metadata.lock.as_deref()).0,
+        },
+    };
+    if locked {
         return Err(refuse(
             EditFailureCode::LockedTarget,
             EditFailureReason::ContentLocked,
             "the control's content is locked",
         ));
     }
-    if control.parent_control_id.is_some() || record.children {
+    let nested = match edit {
+        ControlEdit::Text(_) => control.parent_control_id.is_some() || record.children,
+        ControlEdit::Checkbox(_) => record.children,
+    };
+    if nested {
         return Err(refuse(
             EditFailureCode::Unsupported,
             EditFailureReason::NestedControls,
@@ -2428,6 +2483,14 @@ fn plan_control<T: ReadTxn>(
             "the control holds content other than text, tabs and line breaks",
         ));
     }
+    let text = match edit {
+        ControlEdit::Text(text) => text,
+        ControlEdit::Checkbox(checked) => {
+            return plan_checkboxes(
+                views, source, index, &inventory, position, resolved, checked,
+            );
+        }
+    };
     let allow_breaks =
         control.metadata.control_type == "richText" || control.multi_line == Some(true);
     let text = fill_text(text, allow_breaks).map_err(|refusal| match refusal {
@@ -2457,7 +2520,7 @@ fn plan_control<T: ReadTxn>(
         })?;
         let unchanged = match &target.control.value {
             ControlValue::Text { text: current } => *current == text,
-            ControlValue::Unavailable { .. } => false,
+            ControlValue::Checkbox { .. } | ControlValue::Unavailable { .. } => false,
         };
         let fill = Fill {
             index,
@@ -2608,6 +2671,276 @@ fn plan_inline_fill<T: ReadTxn>(
         new_paragraph_count: 0,
         suggest: false,
         control,
+        also_changes: None,
+        companion: false,
+    })
+}
+
+/// What the controls around a box say about changing its value.
+enum AncestorLock {
+    Open,
+    Locked,
+    Bound,
+    /// One of them has a lock or data binding its XML and the parser disagree on.
+    Unreadable,
+}
+
+/// A group control's lock protects the content around the controls it holds, not their values,
+/// so a box inside one can be ticked, as in Word; an ancestor the inventory cannot find locks.
+fn ancestor_lock(inventory: &Inventory, record: &ControlRecord) -> AncestorLock {
+    let mut parent = record.control.parent_control_id.as_deref();
+    while let Some(id) = parent {
+        let Some(ancestor) = inventory
+            .records
+            .iter()
+            .find(|candidate| candidate.id() == id)
+        else {
+            return AncestorLock::Locked;
+        };
+        let control = &ancestor.control;
+        if control.metadata.data_bound {
+            return AncestorLock::Bound;
+        }
+        if ancestor
+            .safety
+            .as_ref()
+            .is_some_and(|safety| safety.uncertain)
+        {
+            return AncestorLock::Unreadable;
+        }
+        if lock_state(control.metadata.lock.as_deref()).0
+            && control.metadata.control_type != "group"
+        {
+            return AncestorLock::Locked;
+        }
+        parent = control.parent_control_id.as_deref();
+    }
+    AncestorLock::Open
+}
+
+/// A `setCheckbox` step: the box and each copy other stories reading its part hold.
+fn plan_checkboxes<T: ReadTxn>(
+    views: &mut Views<'_, T>,
+    source: &SourceMetadata,
+    index: u32,
+    inventory: &Inventory,
+    position: usize,
+    resolved: EditTarget,
+    checked: bool,
+) -> Result<Vec<Planned>, EditFailure> {
+    let copies = inventory.companions.get(&position).into_iter().flatten();
+    let mut planned = Vec::new();
+    for (copy, target) in std::iter::once(&inventory.records[position])
+        .chain(copies.map(|copy| &inventory.records[*copy]))
+        .enumerate()
+    {
+        let mut step = plan_checkbox(views, source, index, target, &resolved, checked)?;
+        step.companion = copy > 0;
+        planned.push(step);
+    }
+    Ok(planned)
+}
+
+/// Ticks or clears one inline box: its `w14:checked` state in the captured properties and the
+/// text of its one glyph run. The glyph renders in the state's font, in the three slots Word
+/// writes for it; the run's complex-script font and its other formatting stay as they are.
+fn plan_checkbox<T: ReadTxn>(
+    views: &mut Views<'_, T>,
+    source: &SourceMetadata,
+    index: u32,
+    record: &ControlRecord,
+    resolved: &EditTarget,
+    checked: bool,
+) -> Result<Planned, EditFailure> {
+    let refuse = |code: EditFailureCode, reason: EditFailureReason, message: &str| {
+        control_failure(code, reason, message, resolved)
+    };
+    let unsupported = |message: &str| {
+        refuse(
+            EditFailureCode::Unsupported,
+            EditFailureReason::UnsupportedChildren,
+            message,
+        )
+    };
+    let Site::Inline { raw, para_id } = &record.site else {
+        return Err(refuse(
+            EditFailureCode::Unsupported,
+            EditFailureReason::NestedControls,
+            "only a checkbox embedded in a paragraph can be set",
+        ));
+    };
+    if record.control.metadata.showing_placeholder {
+        return Err(unsupported("the checkbox shows its placeholder"));
+    }
+    let payload = &record.payload;
+    let unreadable = |message: String| {
+        refuse(
+            EditFailureCode::Unsupported,
+            EditFailureReason::UnsupportedControlType,
+            &format!("the checkbox state cannot be read: {message}"),
+        )
+    };
+    let Some(yrs::Any::String(raw_properties)) = payload.get("rawPropertiesXml") else {
+        return Err(unreadable("its properties were not captured".to_owned()));
+    };
+    let captured = docx_parse::checkbox_checked_xml(raw_properties)
+        .map_err(|error| unreadable(error.to_string()))?;
+    if payload.get("checked") != Some(&yrs::Any::Bool(captured)) {
+        return Err(unreadable(
+            "its captured properties and its parsed state disagree".to_owned(),
+        ));
+    }
+    let raw_properties = docx_parse::set_checkbox_checked_xml(raw_properties, checked)
+        .map_err(|error| unreadable(error.to_string()))?;
+    let Some(yrs::Any::String(json)) = payload.get("propertiesJson") else {
+        return Err(unreadable("its properties were not captured".to_owned()));
+    };
+    let mut properties: Value =
+        serde_json::from_str(json).map_err(|error| unreadable(error.to_string()))?;
+    let state = properties.get(if checked {
+        "checkedState"
+    } else {
+        "uncheckedState"
+    });
+    let code = state
+        .and_then(|state| state.get("value"))
+        .and_then(Value::as_str)
+        .unwrap_or(if checked { "2612" } else { "2610" });
+    let glyph = u32::from_str_radix(code, 16)
+        .ok()
+        .and_then(char::from_u32)
+        .filter(|glyph| !unsupported_char(*glyph) && !matches!(glyph, '\t' | '\n' | '\r'))
+        .ok_or_else(|| unreadable(format!("{code:?} is not a glyph's character code")))?;
+    let font = state
+        .and_then(|state| state.get("font"))
+        .and_then(Value::as_str)
+        .filter(|font| !font.is_empty());
+    let [yrs::Any::Map(run)] = content_items(payload) else {
+        return Err(unsupported("the checkbox glyph is not one text run"));
+    };
+    let one_character = |text: &str| text.chars().count() == 1;
+    if !matches!(run.get("kind"), Some(yrs::Any::String(kind)) if kind.as_ref() == "text")
+        || !matches!(run.get("text"), Some(yrs::Any::String(text)) if one_character(text))
+        || item_stamped(run)
+    {
+        return Err(unsupported("the checkbox glyph is not one text run"));
+    }
+    let unchanged = checkbox_state(payload) == Some(checked);
+    let effect = if unchanged {
+        None
+    } else {
+        let mut run = (**run).clone();
+        run.insert("text".to_owned(), yrs::Any::from(glyph.to_string()));
+        if let Some(font) = font {
+            let mut attrs = match run.get("attrs") {
+                Some(yrs::Any::Map(attrs)) => (**attrs).clone(),
+                _ => HashMap::new(),
+            };
+            let named = yrs::Any::from(font);
+            let mut family = match attrs.get("fontFamily") {
+                Some(yrs::Any::Map(family)) => (**family).clone(),
+                _ => HashMap::new(),
+            };
+            let mut changed = false;
+            for (slot, theme) in [
+                ("ascii", "asciiTheme"),
+                ("hAnsi", "hAnsiTheme"),
+                ("eastAsia", "eastAsiaTheme"),
+            ] {
+                if family.get(slot) != Some(&named) {
+                    family.insert(slot.to_owned(), named.clone());
+                    changed = true;
+                }
+                let themed = family
+                    .get(theme)
+                    .is_some_and(|font| !matches!(font, yrs::Any::Null | yrs::Any::Undefined));
+                if themed {
+                    family.remove(theme);
+                    changed = true;
+                }
+            }
+            if changed {
+                attrs.insert("fontFamily".to_owned(), yrs::Any::from(family));
+                run.insert("attrs".to_owned(), yrs::Any::from(attrs));
+            }
+        }
+        if let Some(object) = properties.as_object_mut() {
+            object.insert("checked".to_owned(), Value::Bool(checked));
+            if let Some(Value::Object(state)) = object.get_mut("controlState") {
+                state.insert("checked".to_owned(), Value::Bool(checked));
+            }
+            object.insert(
+                "rawPropertiesXml".to_owned(),
+                Value::String(raw_properties.clone()),
+            );
+        }
+        let mut patch = vec![
+            ("checked".to_owned(), yrs::Any::Bool(checked)),
+            (
+                "rawPropertiesXml".to_owned(),
+                yrs::Any::from(raw_properties),
+            ),
+            (
+                "propertiesJson".to_owned(),
+                yrs::Any::from(
+                    serde_json::to_string(&properties)
+                        .map_err(|error| unreadable(error.to_string()))?,
+                ),
+            ),
+        ];
+        let drop_value = payload
+            .get("value")
+            .is_some_and(|value| !matches!(value, yrs::Any::Null | yrs::Any::Undefined));
+        if drop_value {
+            patch.push(("value".to_owned(), yrs::Any::Null));
+        }
+        Some(Effect::Control(ControlFill::Inline {
+            raw: *raw,
+            content: Some(yrs::Any::from(vec![yrs::Any::from(run)])),
+            drop_value,
+            patch,
+        }))
+    };
+    let story = record.story.clone();
+    views
+        .check_story_settable(&story, resolved)
+        .map_err(|failure| match failure.code {
+            EditFailureCode::LockedTarget => failure.because(EditFailureReason::ContentLocked),
+            _ => failure,
+        })?;
+    check_opaque_order(views, Some(source), &story, resolved)?;
+    let (view, paragraph) = views.paragraph(
+        &ParagraphTarget {
+            story: story.clone(),
+            para_id: para_id.clone(),
+        },
+        EditTextView::Accepted,
+    )?;
+    if view.paragraphs[paragraph].run_revisions {
+        return Err(revision_conflict(
+            "the paragraph's runs carry tracked formatting changes",
+            resolved,
+        ));
+    }
+    Ok(Planned {
+        index,
+        story,
+        target: resolved.clone(),
+        claims: vec![Claim::Span(*raw, raw + 1)],
+        touched: vec![para_id.clone()],
+        exclusive: false,
+        effect,
+        shape: Shape::Raw {
+            start: *raw,
+            len: 1,
+        },
+        removed: Vec::new(),
+        new_paragraph_count: 0,
+        suggest: false,
+        control: Some(ResolvedControl {
+            control_id: record.id().to_owned(),
+            anchor: record.control.anchor.clone(),
+        }),
         also_changes: None,
         companion: false,
     })
@@ -3042,7 +3375,17 @@ fn plan_step<'a, T: ReadTxn>(
             plan_section(views, source, index, step, plan)
         }
         EditOperation::SetContentControlText { target, text } => {
-            return plan_control(views, source, index, step, target, text);
+            return plan_control(views, source, index, step, target, ControlEdit::Text(text));
+        }
+        EditOperation::SetCheckbox { target, checked } => {
+            return plan_control(
+                views,
+                source,
+                index,
+                step,
+                target,
+                ControlEdit::Checkbox(*checked),
+            );
         }
         EditOperation::FormatText {
             target,
