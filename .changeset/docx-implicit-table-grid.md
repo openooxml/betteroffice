@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Tables without a column grid now use consistent cell widths, including rows with merged cells. Existing column grids are preserved.
+Fixed-layout tables without a column grid now take their column widths from their cells' widths when every row agrees exactly.
