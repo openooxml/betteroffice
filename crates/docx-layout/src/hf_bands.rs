@@ -724,7 +724,17 @@ fn compose_region(
                 emit_paragraph_fragment(
                     // HF paragraphs surface as mirror paragraph wrappers inside
                     // the header/footer region — stamp the line range
-                    &mut prims, &frag, block, measure, ctx, frag.x, frag.y, None, None, true, true,
+                    &mut prims,
+                    &frag,
+                    block,
+                    measure,
+                    ctx,
+                    frag.x,
+                    frag.y,
+                    None,
+                    None,
+                    true,
+                    true,
                     &[],
                 );
                 cursor += measure.total_height;

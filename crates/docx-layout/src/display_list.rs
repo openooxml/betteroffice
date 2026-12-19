@@ -6541,8 +6541,18 @@ fn recompose_hf_region(
                     carried_to_next: None,
                 };
                 emit_paragraph_fragment(
-                    &mut flow, &fragment, block, measure, &ctx, fragment.x, fragment.y, None, None,
-                    true, true, &[],
+                    &mut flow,
+                    &fragment,
+                    block,
+                    measure,
+                    &ctx,
+                    fragment.x,
+                    fragment.y,
+                    None,
+                    None,
+                    true,
+                    true,
+                    &[],
                 );
                 emit_paragraph_floating_images(
                     &mut front,
@@ -14128,7 +14138,18 @@ fn emit_cell_content(
             emit_paragraph_fragment(
                 // cell paragraphs render as ARIA cells in the mirror, not
                 // paragraph fragments — no line-range node to stamp
-                prims, &synthetic, pb, pm, ctx, content_x, para_y, None, None, true, false, &[],
+                prims,
+                &synthetic,
+                pb,
+                pm,
+                ctx,
+                content_x,
+                para_y,
+                None,
+                None,
+                true,
+                false,
+                &[],
             );
             postprocess_cell_primitives(
                 prims,

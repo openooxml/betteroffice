@@ -741,7 +741,11 @@ fn block_sdt_break_uses_the_physical_sections_header_band() {
     wire["measured"] = json!(input.measured);
     wire["options"] = json!(input.options);
     wire["layout"] = json!(layout);
-    assert!(wire["layout"]["pages"][0].get("unobstructedLines").is_none());
+    assert!(
+        wire["layout"]["pages"][0]
+            .get("unobstructedLines")
+            .is_none()
+    );
     let saved = docx_layout::with_measure_font_store(&mut fixture.store, || {
         docx_layout::build_display_list_from_layout(wire).unwrap()
     });
@@ -956,7 +960,9 @@ fn assert_measured_advances(fixture: &Fixture, mut input: Value, paragraph: &str
             .collect::<Vec<_>>()
     };
     let justified = advances(&input);
-    let block = input["measured"][0]["block"].pointer_mut(paragraph).unwrap();
+    let block = input["measured"][0]["block"]
+        .pointer_mut(paragraph)
+        .unwrap();
     block["attrs"]["alignment"] = json!("left");
     assert_eq!(justified, [16.0; 4]);
     assert_eq!(justified, advances(&input));
@@ -1149,7 +1155,12 @@ fn multi_scalar_clusters_keep_measured_spacing_and_supplementary_ideographs_coun
     let fixture = fixture(&compressed(JAPANESE));
     for cluster in ["文\u{e0100}", "か\u{3099}", "ｶﾞ", "\u{2000b}"] {
         let run = text_run(&format!("中{cluster}字日本語日本語"), 1);
-        let built = build(&fixture, json!([run]), json!({"alignment": "justify"}), 48.0);
+        let built = build(
+            &fixture,
+            json!([run]),
+            json!({"alignment": "justify"}),
+            48.0,
+        );
         let line = &built.measure["lines"][0];
         let width = line["width"].as_f64().unwrap() + 1.0;
         let list = paginated(&fixture, &built, width);

@@ -48,8 +48,8 @@ use crate::resolve_lines::{ResolvedLine, ResolvedSegment, resolve_line_segments_
 use crate::section_breaks::resolve_page_margins;
 use crate::types::{
     BlockExtent, BlockId, ChartBlock, ChartExtent, ChartFragment, Fragment, ImageBlock,
-    ImageExtent, ImageFragment, ImageRunPosition, Input, Layout, LayoutBlock, MeasuredBlock,
-    Page, PageFloatBand, ParagraphBlock, ParagraphExtent, ParagraphFragment, ReservedBlock,
+    ImageExtent, ImageFragment, ImageRunPosition, Input, Layout, LayoutBlock, MeasuredBlock, Page,
+    PageFloatBand, ParagraphBlock, ParagraphExtent, ParagraphFragment, ReservedBlock,
     ReservedFragment, Run, SectionBreakType, ShapeBlock, ShapeExtent, ShapeFragment, Size,
     TextBoxBlock, TextBoxExtent, TextBoxFragment,
 };
@@ -1840,12 +1840,12 @@ fn finalize_body_lines(pages: &mut [Page], measured: &[MeasuredBlock]) {
                 if image_source != walk.current {
                     image_source = walk.current;
                     images.clear();
-                    images.extend(block.runs.iter().enumerate().filter_map(|(run, item)| {
-                        match item {
+                    images.extend(block.runs.iter().enumerate().filter_map(
+                        |(run, item)| match item {
                             Run::Image(image) if image_wraps_body(image) => Some((run, image)),
                             _ => None,
-                        }
-                    }));
+                        },
+                    ));
                 }
                 if last_paragraph != walk.current && !images.is_empty() {
                     paragraph_wrap_bands(page, index, extent, &images, &mut bands);
