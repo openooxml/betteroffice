@@ -670,6 +670,47 @@ fn empty_runs_still_contribute_metrics_before_a_wrap() {
 }
 
 #[test]
+fn empty_run_without_a_matching_face_uses_font_zero_at_the_run_size() {
+    use ooxml_text::measure::{FontChainDependencies, FontChains, MeasureInput};
+
+    let mut input: MeasureInput = serde_json::from_value(json!({
+        "block": {
+            "kind": "paragraph",
+            "attrs": {"defaultFontFamily": "Paragraph Mark"},
+            "runs": [
+                {"kind": "text", "text": "0", "fontFamily": "Liberation Sans"},
+                {"kind": "text", "text": "", "fontFamily": "Missing", "fontSize": 24}
+            ]
+        },
+        "maxWidth": 200,
+        "fontChains": {"liberation sans|0|0": [0]},
+        "defaults": {"fontSize": 12, "fontFamily": "Default"}
+    }))
+    .unwrap();
+    let store = store();
+    let (extent, reads) =
+        FontChainDependencies::capture(|| measure_paragraph(&store, &input).unwrap());
+    assert_eq!(
+        line_box(&extent.lines[0]),
+        (2.0 * ASC as f32, 2.0 * DESC as f32, 2.0 * LH as f32)
+    );
+    input
+        .font_chains
+        .insert("missing|0|0".to_owned(), vec![1, 0]);
+    assert!(!reads.matches(FontChains::Hash(&input.font_chains)));
+    let extent = measure_paragraph(&store, &input).unwrap();
+    assert_eq!(
+        line_box(&extent.lines[0]),
+        (ASC as f32, DESC as f32, LH as f32)
+    );
+    input.font_chains.remove("missing|0|0");
+    for key in ["@betteroffice/fonts/paragraph-mark", "default|0|0"] {
+        input.font_chains.insert(key.to_owned(), vec![0]);
+    }
+    assert!(reads.matches(FontChains::Hash(&input.font_chains)));
+}
+
+#[test]
 fn empty_run_metrics_are_independent_of_font_registration_order() {
     let metrics = |faces: [&[u8]; 2], mark: usize| {
         let mut store = FontStore::new();
@@ -692,15 +733,16 @@ fn empty_run_metrics_are_independent_of_font_registration_order() {
             let extent = measure_paragraph(&store, &input).unwrap();
             line_box(&extent.lines[0])
         };
-        let mut chains = json!({"liberation sans|0|0": [ids[mark]]});
-        let body = measure("Missing", "", &chains);
-        assert_eq!(body, (ASC as f32, DESC as f32, LH as f32));
-
-        chains["noto naskh arabic|0|0"] = json!([ids[1 - mark]]);
+        let mut chains = json!({
+            "liberation sans|0|0": [ids[mark]],
+            "noto naskh arabic|0|0": [ids[1 - mark]]
+        });
         let default = measure("Noto Naskh Arabic", "ا", &chains);
         assert_eq!(measure("Missing", "", &chains), default);
 
         chains["@betteroffice/fonts/paragraph-mark"] = json!([2]);
+        assert_eq!(measure("Missing", "", &chains), default);
+        chains["@betteroffice/fonts/paragraph-mark"] = json!([ids[mark], ids[1 - mark]]);
         assert_eq!(measure("Missing", "", &chains), default);
 
         chains["@betteroffice/fonts/paragraph-mark"] = json!([ids[mark]]);
@@ -714,6 +756,7 @@ fn empty_run_metrics_are_independent_of_font_registration_order() {
         assert_eq!(measure("Missing", "", &chains), missing);
         chains["paragraph mark|0|0"] = json!([ids[1 - mark], 2]);
         assert_eq!(measure("Missing", "", &chains), own);
+        assert_eq!(measure("Liberation Sans", "", &chains), missing);
         (missing, own)
     };
     assert_eq!(

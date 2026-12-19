@@ -184,7 +184,7 @@ pub(super) struct PreparedText {
     /// Points used for line-metric bookkeeping.
     pub font_size_pt: f32,
     /// Font whose tables drive this run's line metrics.
-    pub metrics_font: Option<FontId>,
+    pub metrics_font: FontId,
     pub baseline_shift_px: f32,
 }
 
@@ -1590,22 +1590,25 @@ fn prepare_text_run(
     }
 
     let first_font_size = chars.first().map_or(default_size_pt, |c| c.font_size_pt);
-    let first_metrics_font = chars.first().map(|c| c.metrics_font).or_else(|| {
-        let default = &input.defaults.font_family;
-        let family = run.font_family.as_deref().unwrap_or(default);
-        let registered = |id: &FontId| store.metrics(*id).is_ok();
-        let head = |family: &str, bold, italic| {
-            let chain = input.chain_for(family, bold, italic).ok()?;
-            Some(chain[0]).filter(registered)
-        };
-        head(family, run.bold, run.italic)
-            .or_else(|| {
-                let mark = input.block.attrs.as_ref()?.default_font_family.as_deref()?;
-                head(mark, false, false)
-            })
-            .or_else(|| input.font_chains.paragraph_mark_face().filter(registered))
-            .or_else(|| head(default, false, false))
-    });
+    let first_metrics_font = chars.first().map_or_else(
+        || {
+            let family = run
+                .font_family
+                .as_deref()
+                .unwrap_or(&input.defaults.font_family);
+            let own = input
+                .chain_for(family, run.bold, run.italic)
+                .map(|chain| chain[0]);
+            if store.font_count() > 0
+                && !own.as_ref().is_ok_and(|id| store.metrics(*id).is_ok())
+                && let Some(font) = input.empty_run_fallback(store)
+            {
+                return font;
+            }
+            own.unwrap_or(FontId(0))
+        },
+        |c| c.metrics_font,
+    );
     let first_baseline_shift = chars.first().map_or(0.0, |c| c.baseline_shift_px);
     Ok(PreparedText {
         chars,

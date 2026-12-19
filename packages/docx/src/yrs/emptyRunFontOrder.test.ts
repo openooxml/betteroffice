@@ -7,6 +7,7 @@ import {
   getLayoutKernelInputs,
 } from '../editor/computeLayout';
 import { createRustMeasureSource, type ResidentFontRequirement } from '../layout/measure';
+import { PARAGRAPH_MARK_FACE } from '../layout/measure/defaultFontProvider';
 import { preloadEditWasm } from '../wasm/edit';
 import { engineKind } from '../wasm/engineEdit';
 import { rezipContainer } from '../wasm/opc';
@@ -61,7 +62,7 @@ function fontBytes(file: string): ArrayBuffer {
   return Uint8Array.from(readFileSync(path)).buffer;
 }
 
-test.skipIf(engineKind !== 'wasm')('font order preserves empty lines and page starts', async () => {
+test.skipIf(engineKind !== 'wasm')('empty runs without a matching face use the first registered font', async () => {
   const wasm = new URL('../wasm/generated/edit/docx_edit_bg.wasm', import.meta.url);
   await preloadEditWasm(new Uint8Array(readFileSync(wasm)));
   const bytes = emptyParagraphDocument();
@@ -70,7 +71,7 @@ test.skipIf(engineKind !== 'wasm')('font order preserves empty lines and page st
     ['liberation sans', fontBytes('LiberationSans')],
   ]);
 
-  async function snapshot(order: string[]) {
+  async function snapshot(order: string[], markFamily?: string) {
     const session = await createYrsSession({ clientId: 24872 });
     const pending = new Map<string, (bytes: ArrayBuffer) => void>();
     const source = createRustMeasureSource({
@@ -99,6 +100,9 @@ test.skipIf(engineKind !== 'wasm')('font order preserves empty lines and page st
       await preparing;
       const measurement = source.measurementConfigForRequirements(requirements)!;
       expect(order.map(family => measurement.fontChains[`${family}|0|0`]?.[0])).toEqual([0, 1]);
+      expect(measurement.fontChains[PARAGRAPH_MARK_FACE]).toBeUndefined();
+      expect(measurement.fontChains[`${measurement.defaults.fontFamily.toLowerCase()}|0|0`]).toBeUndefined();
+      if (markFamily) measurement.fontChains[PARAGRAPH_MARK_FACE] = [order.indexOf(markFamily)];
 
       const { layout } = computeLayout({ document, pageGap: 24, session, renderEnv: {}, measurement });
       const { measured } = getLayoutKernelInputs(layout)!;
@@ -168,6 +172,10 @@ test.skipIf(engineKind !== 'wasm')('font order preserves empty lines and page st
   }
 
   const order = [...fonts.keys()];
+  const reverse = [...order].reverse();
   const forward = await snapshot(order);
-  expect(await snapshot(order.reverse())).toEqual(forward);
+  const backward = await snapshot(reverse);
+  expect(forward.lines[1]!.lineHeight).not.toBe(backward.lines[1]!.lineHeight);
+  expect(await snapshot(reverse, order[0])).toEqual(forward);
+  expect(await snapshot(order, reverse[0])).toEqual(backward);
 }, 20_000);
