@@ -286,13 +286,12 @@ fn cell_paints(cell: &TableCell) -> bool {
 /// Total grid columns: the furthest column any cell reaches, and every row's
 /// own end plus its `w:gridAfter` skip.
 pub fn count_table_columns(table_block: &TableBlock) -> usize {
-    resolved_table_grid(table_block).0
+    count_resolved_columns(table_block, &resolve_cell_grid(table_block))
 }
 
-fn resolved_table_grid(table_block: &TableBlock) -> (usize, Vec<ResolvedGridCell>) {
-    let resolved = resolve_cell_grid(table_block);
+fn count_resolved_columns(table_block: &TableBlock, resolved: &[ResolvedGridCell]) -> usize {
     let mut count = 1usize;
-    for cell in &resolved {
+    for cell in resolved {
         count = count.max(cell.column_index + cell.col_span);
     }
     for (row_index, row) in table_block.rows.iter().enumerate() {
@@ -303,7 +302,7 @@ fn resolved_table_grid(table_block: &TableBlock) -> (usize, Vec<ResolvedGridCell
             .fold(row.grid_before.unwrap_or(0) as usize, usize::max);
         count = count.max(row_end + row.grid_after.unwrap_or(0) as usize);
     }
-    (count.min(16_384), resolved)
+    count.min(16_384)
 }
 
 /// Resolves a width through the preferred element, then the flat value/type
@@ -441,12 +440,11 @@ fn resolve_fixed_column_widths(
     content_width: f64,
     explicit_width_px: Option<f64>,
 ) -> Vec<f64> {
-    let (col_count, grid) = resolved_table_grid(table_block);
-    if let Some(widths) =
-        recovered_column_widths(table_block, col_count, &grid, explicit_width_px, None)
-    {
+    let grid = resolve_cell_grid(table_block);
+    if let Some(widths) = recover_fixed_grid(table_block, &grid) {
         return widths;
     }
+    let col_count = count_resolved_columns(table_block, &grid);
     let source = table_block
         .grid_widths
         .as_deref()
@@ -701,6 +699,7 @@ fn autofit_content_widths(
 
 fn legacy_fixed_column_widths(
     table_block: &TableBlock,
+    grid: &[ResolvedGridCell],
     content_width: f64,
     col_count: usize,
     explicit_width_px: Option<f64>,
@@ -715,10 +714,7 @@ fn legacy_fixed_column_widths(
         col_count,
         explicit_width_px.unwrap_or(content_width),
     );
-    for grid_cell in resolve_cell_grid(table_block)
-        .into_iter()
-        .filter(|cell| cell.row_index == 0)
-    {
+    for grid_cell in grid.iter().filter(|cell| cell.row_index == 0) {
         let Some(cell) = table_block.rows[0].cells.get(grid_cell.cell_index) else {
             continue;
         };
@@ -744,6 +740,7 @@ fn legacy_fixed_column_widths(
 
 fn legacy_autofit_column_widths(
     table_block: &TableBlock,
+    grid: &[ResolvedGridCell],
     content_width: f64,
     col_count: usize,
     explicit_width_px: Option<f64>,
@@ -761,7 +758,7 @@ fn legacy_autofit_column_widths(
     );
     let mut minimums = vec![0.0; col_count];
     let mut maximums = vec![0.0; col_count];
-    for grid_cell in resolve_cell_grid(table_block) {
+    for grid_cell in grid {
         let Some(cell) = table_block
             .rows
             .get(grid_cell.row_index)
@@ -1129,30 +1126,46 @@ pub fn resolve_table_column_widths(table_block: &TableBlock, content_width: f64)
     resolve_table_column_widths_with_content(table_block, content_width, None)
 }
 
-fn recovered_column_widths(
-    table: &TableBlock,
-    count: usize,
-    entries: &[ResolvedGridCell],
-    explicit_width: Option<f64>,
-    autofit_budget: Option<f64>,
-) -> Option<Vec<f64>> {
-    if count < 2
-        || table.column_widths.as_ref().is_some_and(|v| !v.is_empty())
-        || table.grid_widths.as_ref().is_some_and(|v| !v.is_empty())
+fn recover_fixed_grid(table: &TableBlock, grid: &[ResolvedGridCell]) -> Option<Vec<f64>> {
+    if table.table_layout.as_deref() != Some("fixed")
         || table.width_algorithm.is_some()
         || table.layout_mode.is_some()
-        || !matches!(table.table_layout.as_deref(), Some("fixed" | "autofit"))
-        || explicit_width.is_some_and(|width| !width.is_finite() || width <= 0.0)
-        || autofit_budget.is_some_and(|budget| !budget.is_finite() || budget <= 0.0)
+        || table.grid_widths.as_ref().is_some_and(|v| !v.is_empty())
+        || table.column_widths.as_ref().is_some_and(|v| !v.is_empty())
     {
         return None;
     }
-    let mut values = vec![None; count];
-    for entry in entries {
+    let whole_twips = |value: f64| (1.0..=1_000_000.0).contains(&value) && value.fract() == 0.0;
+    let tbl_width = table.preferred_width.as_ref().map_or(
+        (table.width_type.as_deref(), table.width),
+        |width| (width.r#type.as_deref(), width.value),
+    );
+    let target = match tbl_width {
+        (None, None) if table.preferred_width.is_none() => None,
+        (Some("auto" | "nil"), None | Some(0.0)) => None,
+        (Some("dxa"), Some(value)) if whole_twips(value) => Some(value),
+        _ => return None,
+    };
+    if table
+        .rows
+        .iter()
+        .any(|row| row.grid_before.unwrap_or(0) > 0 || row.grid_after.unwrap_or(0) > 0)
+    {
+        return None;
+    }
+    let count = grid
+        .iter()
+        .map(|cell| cell.column_index + cell.col_span)
+        .max()?;
+    if !(2..=16_384).contains(&count) {
+        return None;
+    }
+    let mut widths = vec![0u64; count];
+    for entry in grid {
         let cell = &table.rows[entry.row_index].cells[entry.cell_index];
         let value = cell.width_value?;
         if cell.width_type.as_deref() != Some("dxa")
-            || !(1.0..=1_000_000.0).contains(&value)
+            || !whole_twips(value)
             || cell.preferred_width.as_ref().is_some_and(|width| {
                 width.r#type.as_deref() != Some("dxa") || width.value != Some(value)
             })
@@ -1160,42 +1173,34 @@ fn recovered_column_widths(
             return None;
         }
         if entry.col_span == 1 {
-            *values.get_mut(entry.column_index)? = Some(value);
+            widths[entry.column_index] = value as u64;
         }
     }
-    let mut widths = values.into_iter().collect::<Option<Vec<f64>>>()?;
-    let mut offsets = vec![0.0; count + 1];
+    let mut offsets = vec![0u64; count + 1];
     for (index, width) in widths.iter().enumerate() {
+        if *width == 0 {
+            return None;
+        }
         offsets[index + 1] = offsets[index] + width;
     }
-    for entry in entries {
+    for entry in grid {
         let value = table.rows[entry.row_index].cells[entry.cell_index].width_value?;
-        let start = *offsets.get(entry.column_index)?;
-        let end = *offsets.get(entry.column_index.checked_add(entry.col_span)?)?;
-        if end - start != value || end - value != start {
+        let start = entry.column_index;
+        if offsets[start + entry.col_span] - offsets[start] != value as u64 {
             return None;
         }
     }
-    for width in &mut widths {
-        *width = twips_to_pixels(*width);
-    }
-    let total: f64 = widths.iter().sum();
-    if !total.is_finite() || total <= 0.0 {
-        return None;
-    }
-    let target = explicit_width
-        .filter(|width| (total - *width).abs() > 1.0)
-        .or_else(|| autofit_budget.filter(|budget| total > *budget));
-    if let Some(target) = target {
-        let scale = target / total;
-        for width in &mut widths {
-            *width *= scale;
-            if !width.is_finite() || *width <= 0.0 {
-                return None;
-            }
-        }
-    }
-    Some(widths)
+    let twips_per_pixel = TWIPS_PER_INCH / PIXELS_PER_INCH;
+    let (numerator, denominator) = match target {
+        Some(width) => (width, offsets[count] as f64 * twips_per_pixel),
+        None => (1.0, twips_per_pixel),
+    };
+    Some(
+        widths
+            .into_iter()
+            .map(|width| width as f64 * numerator / denominator)
+            .collect(),
+    )
 }
 
 fn legacy_table_column_widths(
@@ -1203,6 +1208,10 @@ fn legacy_table_column_widths(
     content_width: f64,
     percentage_basis: f64,
 ) -> Vec<f64> {
+    let grid = resolve_cell_grid(table_block);
+    if let Some(widths) = recover_fixed_grid(table_block, &grid) {
+        return widths;
+    }
     let mut column_widths: Vec<f64> = table_block.column_widths.clone().unwrap_or_default();
     let explicit_width_px = legacy_preferred_width_px(
         table_block.preferred_width.as_ref(),
@@ -1211,22 +1220,9 @@ fn legacy_table_column_widths(
         percentage_basis,
         None,
     );
-    let (col_count, grid) = resolved_table_grid(table_block);
+    let col_count = count_resolved_columns(table_block, &grid);
     let target_width = explicit_width_px.unwrap_or(content_width);
 
-    let autofit_budget = (table_block.table_layout.as_deref() == Some("autofit")
-        && explicit_width_px.is_none())
-    .then(|| table_width_budget(table_block, content_width));
-    if let Some(widths) = recovered_column_widths(
-        table_block,
-        col_count,
-        &grid,
-        explicit_width_px,
-        autofit_budget,
-    ) {
-        return widths;
-    }
-    drop(grid);
     let algorithm = table_block
         .width_algorithm
         .as_deref()
@@ -1235,6 +1231,7 @@ fn legacy_table_column_widths(
     if !table_block.rows.is_empty() && algorithm == "fixed" {
         return legacy_fixed_column_widths(
             table_block,
+            &grid,
             content_width,
             col_count,
             explicit_width_px,
@@ -1243,6 +1240,7 @@ fn legacy_table_column_widths(
     if !table_block.rows.is_empty() && algorithm == "autofit" {
         return legacy_autofit_column_widths(
             table_block,
+            &grid,
             content_width,
             col_count,
             explicit_width_px,
@@ -2012,8 +2010,167 @@ mod tests {
         );
     }
 
-    fn column_widths_from_cells(table: &TableBlock, count: usize) -> Option<Vec<f64>> {
-        recovered_column_widths(table, count, &resolve_cell_grid(table), None, None)
+    fn gridless_rows(widths: &[u32]) -> TableBlock {
+        let row = |id: usize| {
+            let cells: Vec<_> = widths
+                .iter()
+                .enumerate()
+                .map(|(index, width)| {
+                    json!({
+                        "id": id * widths.len() + index, "blocks": [],
+                        "widthType": "dxa", "widthValue": width
+                    })
+                })
+                .collect();
+            json!({"id": id, "cells": cells})
+        };
+        serde_json::from_value(json!({
+            "id": 0, "tableLayout": "fixed", "rows": [row(0), row(1)]
+        }))
+        .unwrap()
+    }
+
+    fn assert_recovered_widths(table: &TableBlock, expected: &[f64]) {
+        let measured: Vec<_> = table
+            .rows
+            .iter()
+            .map(|row| vec![Some((10.0, 10.0)); row.cells.len()])
+            .collect();
+        let unknown = resolve_table_column_widths(table, 624.0);
+        let known = resolve_table_column_widths_with_content(table, 624.0, Some(&measured));
+        assert_eq!(known, unknown, "{table:?}");
+        assert_eq!(known, expected, "{table:?}");
+    }
+
+    #[test]
+    fn gridless_tables_recover_only_consistent_fixed_widths_with_or_without_measurements() {
+        let table_widths = [
+            (None, None, true),
+            (Some("auto"), Some(0.0), true),
+            (Some("auto"), Some(9000.0), false),
+            (Some("dxa"), Some(9000.0), true),
+            (Some("pct"), Some(5000.0), false),
+        ];
+        let cell_widths = [
+            (Some("dxa"), Some(1500.0), None, true),
+            (Some("dxa"), Some(1500.0), Some(1500.0), true),
+            (None, None, None, false),
+            (Some("dxa"), Some(1500.5), None, false),
+            (Some("pct"), Some(1500.0), None, false),
+            (Some("dxa"), Some(1500.0), Some(2000.0), false),
+            (Some("dxa"), Some(1501.0), None, false),
+        ];
+        for layout in ["fixed", "autofit"] {
+            for columns in 1..=5 {
+                for span in [false, true] {
+                    if span && columns == 1 {
+                        continue;
+                    }
+                    let mut base = gridless_rows(&[1500, 4500, 2000, 3000, 4360][..columns]);
+                    base.table_layout = Some(layout.into());
+                    if span {
+                        base.rows[0].cells.remove(1);
+                        base.rows[0].cells[0].col_span = Some(2.0);
+                        base.rows[0].cells[0].width_value = Some(6000.0);
+                    }
+                    for (kind, value, valid_width) in table_widths {
+                        base.width_type = kind.map(str::to_owned);
+                        base.width = value;
+                        for (before, after) in [(0, 0), (1, 0), (0, 1)] {
+                            base.rows[0].grid_before = Some(before);
+                            base.rows[0].grid_after = Some(after);
+                            for (unit, twips, preferred, valid_cell) in cell_widths {
+                                let mut table = base.clone();
+                                let cell = &mut table.rows[1].cells[0];
+                                cell.width_type = unit.map(str::to_owned);
+                                cell.width_value = twips;
+                                cell.preferred_width =
+                                    preferred.map(|value| crate::types::PreferredWidth {
+                                        r#type: Some("dxa".into()),
+                                        value: Some(value),
+                                    });
+                                let expected = layout == "fixed"
+                                    && columns >= 2
+                                    && valid_width
+                                    && before == 0
+                                    && after == 0
+                                    && valid_cell;
+                                let grid = resolve_cell_grid(&table);
+                                let recovered = recover_fixed_grid(&table, &grid);
+                                assert_eq!(recovered.is_some(), expected, "{table:?}");
+                                if let Some(widths) = recovered {
+                                    assert_recovered_widths(&table, &widths);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_rows_keep_cell_widths_without_a_table_width_and_through_vertical_merges() {
+        let mut table = gridless_rows(&[2000, 3000, 4360]);
+        let expected = [2000.0 / 15.0, 3000.0 / 15.0, 4360.0 / 15.0];
+        assert_recovered_widths(&table, &expected);
+        table.rows[1].cells[0].merge_continuation = Some(true);
+        assert_recovered_widths(&table, &expected);
+    }
+
+    #[test]
+    fn fixed_auto_table_width_keeps_cell_widths_only_when_zero_or_absent() {
+        let mut table = gridless_rows(&[1500, 4500]);
+        table.width_type = Some("auto".into());
+        for value in [None, Some(0.0)] {
+            table.width = value;
+            assert_recovered_widths(&table, &[100.0, 300.0]);
+        }
+        table.width = Some(9000.0);
+        assert_eq!(recover_fixed_grid(&table, &resolve_cell_grid(&table)), None);
+        assert_eq!(resolve_table_column_widths(&table, 624.0), vec![300.0; 2]);
+        let measured = vec![vec![Some((10.0, 10.0)); 2]; 2];
+        assert_eq!(
+            resolve_table_column_widths_with_content(&table, 600.0, Some(&measured)),
+            vec![100.0, 300.0]
+        );
+    }
+
+    #[test]
+    fn typed_table_width_governs_recovery_before_flat_width_fields() {
+        let mut table = fixed_table_without_grid(6000.0, 1500.0, 4500.0);
+        let grid = resolve_cell_grid(&table);
+        for (kind, value, expected) in [
+            ("dxa", Some(9000.0), Some([150.0, 450.0])),
+            ("nil", None, Some([100.0, 300.0])),
+            ("nil", Some(0.0), Some([100.0, 300.0])),
+            ("nil", Some(9000.0), None),
+            ("auto", Some(9000.0), None),
+            ("pct", Some(5000.0), None),
+            ("dxa", None, None),
+            ("dxa", Some(0.0), None),
+            ("dxa", Some(9000.5), None),
+            ("dxa", Some(1_000_001.0), None),
+        ] {
+            table.preferred_width = Some(crate::types::PreferredWidth {
+                r#type: Some(kind.into()),
+                value,
+            });
+            let recovered = recover_fixed_grid(&table, &grid);
+            assert_eq!(recovered.as_deref(), expected.as_ref().map(|w| w.as_slice()));
+            if let Some(widths) = expected {
+                assert_recovered_widths(&table, &widths);
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_spans_cannot_supply_individual_column_widths() {
+        let mut table = gridless_rows(&[6000, 3000]);
+        for row in &mut table.rows {
+            row.cells[0].col_span = Some(2.0);
+        }
+        assert_eq!(recover_fixed_grid(&table, &resolve_cell_grid(&table)), None);
     }
 
     fn fixed_table_without_grid(width: f64, left: f64, right: f64) -> TableBlock {
@@ -2031,7 +2188,7 @@ mod tests {
     fn sub_twip_widths_keep_even_columns() {
         let table = fixed_table_without_grid(9000.0, 1e-305, 1e-305);
         let measured = vec![vec![Some((10.0, 10.0)); 2]];
-        assert_eq!(column_widths_from_cells(&table, 2), None);
+        assert_eq!(recover_fixed_grid(&table, &resolve_cell_grid(&table)), None);
         assert_eq!(resolve_table_column_widths(&table, 624.0), vec![300.0; 2]);
         assert_eq!(
             resolve_table_column_widths_with_content(&table, 624.0, Some(&measured)),
@@ -2053,7 +2210,7 @@ mod tests {
             }))
             .unwrap();
             table.rows.push(row);
-            assert_eq!(column_widths_from_cells(&table, 2), None);
+            assert_eq!(recover_fixed_grid(&table, &resolve_cell_grid(&table)), None);
             assert_eq!(resolve_table_column_widths(&table, 624.0), vec![300.0; 2]);
         }
     }
@@ -2069,7 +2226,7 @@ mod tests {
             });
         }
         let measured = vec![vec![Some((10.0, 10.0)); 2]; 2];
-        assert_eq!(column_widths_from_cells(&table, 2), None);
+        assert_eq!(recover_fixed_grid(&table, &resolve_cell_grid(&table)), None);
         assert_eq!(resolve_table_column_widths(&table, 600.0), vec![200.0; 2]);
         assert_eq!(
             resolve_table_column_widths_with_content(&table, 600.0, Some(&measured)),
@@ -2078,35 +2235,10 @@ mod tests {
     }
 
     #[test]
-    fn exhausted_autofit_budget_keeps_even_columns() {
-        let table: TableBlock = serde_json::from_value(json!({
-            "id": 0, "tableLayout": "autofit", "indent": 600,
-            "rows": [{"id": 0, "cells": [
-                {"id": 0, "blocks": [], "widthType": "dxa", "widthValue": 1500},
-                {"id": 1, "blocks": [], "widthType": "dxa", "widthValue": 4500}
-            ]}]
-        }))
-        .unwrap();
-        assert_eq!(resolve_table_column_widths(&table, 600.0), vec![300.0; 2]);
-        assert_eq!(
-            resolve_table_column_widths(&table, f64::INFINITY),
-            vec![f64::INFINITY; 2]
-        );
-    }
-
-    #[test]
-    fn recovered_fixed_widths_tolerate_one_pixel() {
-        let measured = vec![vec![Some((10.0, 10.0)); 2]];
-        for width in [5985.0, 6015.0] {
+    fn recovered_fixed_widths_scale_even_for_a_one_pixel_difference() {
+        for (width, expected) in [(5985.0, [99.75, 299.25]), (6015.0, [100.25, 300.75])] {
             let table = fixed_table_without_grid(width, 1500.0, 4500.0);
-            assert_eq!(
-                resolve_table_column_widths(&table, 600.0),
-                vec![100.0, 300.0]
-            );
-            assert_eq!(
-                resolve_table_column_widths_with_content(&table, 600.0, Some(&measured)),
-                vec![100.0, 300.0]
-            );
+            assert_recovered_widths(&table, &expected);
         }
     }
 
@@ -2149,7 +2281,7 @@ mod tests {
         let spanning_row = table.rows[1].clone();
         table.rows.resize(10_001, spanning_row);
         assert_eq!(
-            column_widths_from_cells(&table, COLUMNS),
+            recover_fixed_grid(&table, &resolve_cell_grid(&table)),
             Some(vec![1.0 / 15.0; COLUMNS])
         );
     }
@@ -2178,31 +2310,6 @@ mod tests {
         assert_eq!(
             resolve_content_fitted_column_widths(&table, 390.0, None),
             (vec![180.0, 90.0, 100.0], false)
-        );
-    }
-
-    #[test]
-    fn recovered_autofit_columns_fit_the_available_width() {
-        let table: TableBlock = serde_json::from_value(json!({
-            "id": 0, "tableLayout": "autofit",
-            "rows": [{"id": 0, "cells": [
-                {"id": 0, "blocks": [], "widthType": "dxa", "widthValue": 3000},
-                {"id": 1, "blocks": [], "widthType": "dxa", "widthValue": 10500}
-            ]}]
-        }))
-        .unwrap();
-        let measured = vec![vec![Some((10.0, 10.0)); 2]];
-        assert_eq!(
-            resolve_content_fitted_column_widths(&table, 624.0, Some(&measured)),
-            (
-                vec![10.0 + 604.0 * 190.0 / 880.0, 10.0 + 604.0 * 690.0 / 880.0],
-                true
-            )
-        );
-        let scale = 624.0 / 900.0;
-        assert_eq!(
-            resolve_content_fitted_column_widths(&table, 624.0, None),
-            (vec![200.0 * scale, 700.0 * scale], false)
         );
     }
 
@@ -2236,7 +2343,7 @@ mod tests {
     fn non_dxa_preferences_prevent_cell_width_recovery() {
         for kind in ["auto", "pct", "nil"] {
             let table: TableBlock = serde_json::from_value(json!({
-                "id": 0, "tableLayout": "autofit",
+                "id": 0, "tableLayout": "fixed",
                 "rows": [{"id": 0, "cells": [
                     {"id": 0, "blocks": [], "widthType": "dxa", "widthValue": 1500,
                      "preferredWidth": {"type": kind, "value": 1500}},
@@ -2244,7 +2351,8 @@ mod tests {
                 ]}]
             }))
             .unwrap();
-            assert_eq!(column_widths_from_cells(&table, 2), None, "{kind}");
+            let grid = resolve_cell_grid(&table);
+            assert_eq!(recover_fixed_grid(&table, &grid), None, "{kind}");
         }
     }
 
@@ -2260,11 +2368,11 @@ mod tests {
                 ]
             }))
             .unwrap();
-            assert_eq!(
-                resolve_table_column_widths(&table, 390.0),
-                vec![148.0, 72.0, 140.0]
-            );
             if layout == "fixed" {
+                assert_eq!(
+                    resolve_table_column_widths(&table, 390.0),
+                    vec![148.0, 72.0, 140.0]
+                );
                 let measured = vec![
                     vec![Some((10.0, 10.0)), Some((10.0, 10.0))],
                     vec![Some((10.0, 10.0)), Some((10.0, 10.0)), Some((10.0, 10.0))],
@@ -2273,6 +2381,8 @@ mod tests {
                     resolve_table_column_widths_with_content(&table, 390.0, Some(&measured)),
                     vec![148.0, 72.0, 140.0]
                 );
+            } else {
+                assert_eq!(resolve_table_column_widths(&table, 390.0), vec![130.0; 3]);
             }
             table.rows[0].cells[1].width_value = Some(3000.0);
             assert_eq!(resolve_table_column_widths(&table, 390.0), vec![130.0; 3]);
