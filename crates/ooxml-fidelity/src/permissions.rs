@@ -16,8 +16,6 @@ struct Boundary {
     attributes: BTreeMap<(String, String), String>,
     para_index: Option<usize>,
     offset: usize,
-    at_start: bool,
-    at_end: bool,
 }
 
 impl Boundary {
@@ -38,7 +36,6 @@ struct ParagraphData {
 struct ParagraphState {
     id: usize,
     data_index: usize,
-    ends: Vec<(usize, usize)>,
 }
 
 struct Inventory {
@@ -80,7 +77,6 @@ impl Ranges {
                     self.paragraph_stack.push(ParagraphState {
                         id: self.next_para_id,
                         data_index,
-                        ends: Vec::new(),
                     });
                     entered_paragraph = true;
                 }
@@ -106,7 +102,6 @@ impl Ranges {
                         ),
                         None => (None, 0),
                     };
-                    let index = self.boundaries.len();
                     self.boundaries.push(Boundary {
                         story,
                         same_paragraph_as_prev,
@@ -120,12 +115,7 @@ impl Ranges {
                             .collect(),
                         para_index,
                         offset,
-                        at_start: offset == 0,
-                        at_end: true,
                     });
-                    if let Some(state) = self.paragraph_stack.last_mut() {
-                        state.ends.push((index, offset));
-                    }
                 }
                 "tab" | "br" | "cr" | "drawing" | "pict" | "object" | "sym" => {
                     if let Some(state) = self.paragraph_stack.last() {
@@ -151,17 +141,21 @@ impl Ranges {
         for child in node.element_children() {
             self.visit(child, story);
         }
-        if entered_paragraph && let Some(state) = self.paragraph_stack.pop() {
-            let total_len = self.paragraphs[state.data_index].content.len();
-            for (index, offset) in state.ends {
-                self.boundaries[index].at_end = offset == total_len;
-            }
+        if entered_paragraph {
+            self.paragraph_stack.pop();
         }
     }
 }
 
 fn has_permission_marker(bytes: &[u8]) -> bool {
     bytes.windows(9).any(|s| s == b"permStart") || bytes.windows(7).any(|s| s == b"permEnd")
+}
+
+fn same_paragraph(old: &Inventory, new: &Inventory, i: usize, j: usize) -> bool {
+    if let (Some(a), Some(b)) = (&old.paragraphs[i].para_id, &new.paragraphs[j].para_id) {
+        return a == b;
+    }
+    i == j || old.paragraphs.len() - i == new.paragraphs.len() - j
 }
 
 fn same_placement(old: &Inventory, new: &Inventory) -> bool {
@@ -211,9 +205,7 @@ fn same_placement(old: &Inventory, new: &Inventory) -> bool {
             };
             let op = &old.paragraphs[old_p_idx];
             let np = &new.paragraphs[new_p_idx];
-            if let (Some(oid), Some(nid)) = (&op.para_id, &np.para_id)
-                && oid != nid
-            {
+            if !same_paragraph(old, new, old_p_idx, new_p_idx) {
                 return false;
             }
             if op.content == np.content {
@@ -230,11 +222,8 @@ fn same_placement(old: &Inventory, new: &Inventory) -> bool {
                     && inside == &np.content[b.offset..new_end.offset]
                     && before.matches(inside).count() == new_before.matches(inside).count()
                     && after.matches(inside).count() == new_after.matches(inside).count();
-                let same_paragraph =
-                    old_p_idx == new_p_idx || (op.para_id.is_some() && op.para_id == np.para_id);
-                let whole = a.at_start && b.at_start && old_end.at_end && new_end.at_end;
                 let same_outside = before == new_before && after == new_after;
-                if (whole && !same_paragraph) || (!same_outside && !same_occurrence) {
+                if !same_outside && !same_occurrence {
                     return false;
                 }
             }
@@ -245,9 +234,7 @@ fn same_placement(old: &Inventory, new: &Inventory) -> bool {
         };
         let op = &old.paragraphs[old_p_idx];
         let np = &new.paragraphs[new_p_idx];
-        if let (Some(oid), Some(nid)) = (&op.para_id, &np.para_id)
-            && oid != nid
-        {
+        if !same_paragraph(old, new, old_p_idx, new_p_idx) {
             return false;
         }
         if op.content == np.content {
@@ -391,6 +378,18 @@ mod tests {
             ));
             assert_only_parts_changed(&before, &after, &["word/document.xml"]);
         }
+    }
+
+    #[test]
+    fn identical_paragraphs_without_ids_cannot_exchange_permissions() {
+        let text = "<w:r><w:t>Alpha</w:t></w:r>";
+        let plain = format!("<w:p>{text}</w:p>");
+        let marked = format!("<w:p>{START}{text}{END}</w:p>");
+        let before = package(&format!("{marked}{plain}"));
+        let moved = package(&format!("{plain}{marked}"));
+        assert!(!findings(&before, &moved).unwrap().is_empty());
+        let inserted = package(&format!("{plain}{marked}{plain}"));
+        assert_only_parts_changed(&before, &inserted, &["word/document.xml"]);
     }
 
     #[test]
