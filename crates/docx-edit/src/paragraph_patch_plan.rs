@@ -666,6 +666,27 @@ fn preserved_drawing(kind: &str, payload: &Attrs, depth: usize) -> bool {
     }
 }
 
+fn leading_atom_insertion(before: &[Token], after: &[Token]) -> Option<Vec<(usize, usize)>> {
+    let (atom, text) = before.split_first()?;
+    let (retained, target) = after.split_first()?;
+    let inserted = target.strip_suffix(text)?;
+    let donor = text.first()?;
+    if !matches!(&atom.content, Content::Atom(kind, _) if matches!(kind.as_str(),"image" | "sdt"))
+        || atom != retained
+        || inserted.is_empty()
+        || !target
+            .iter()
+            .all(|token| token.is_text() && same_attrs(&token.attrs, &donor.attrs))
+    {
+        return None;
+    }
+    Some(
+        std::iter::once((0, 0))
+            .chain((1..before.len()).map(|i| (i, i + inserted.len())))
+            .collect(),
+    )
+}
+
 fn drawing_text_alignment(
     before: &[Token],
     after: &[Token],
@@ -969,8 +990,27 @@ fn unsupported(snapshot: &Snapshot, depth: usize) -> Option<String> {
             } => {
                 let comment = atom_kind == "field"
                     && payload.get("modelKind").and_then(Value::as_str) == Some("commentReference");
-                let exempt =
-                    comment || (atom_kind == "field" && closed_complex_field(payload, depth));
+                let control = atom_kind == "sdt"
+                    && payload.get("sdtType").and_then(Value::as_str) == Some("plainText")
+                    && payload.get("lock").is_none_or(Value::is_null)
+                    && payload.get("dataBinding").is_none_or(Value::is_null)
+                    && payload
+                        .get("rawPropertiesXml")
+                        .is_some_and(Value::is_string)
+                    && payload
+                        .get("content")
+                        .and_then(Value::as_array)
+                        .is_some_and(|runs| {
+                            runs.iter().all(|run| {
+                                run["kind"] == "text"
+                                    && ["ins", "del", "hyperlink", "fieldResult", "fieldCode"]
+                                        .iter()
+                                        .all(|key| run["attrs"].get(*key).is_none())
+                            })
+                        });
+                let exempt = comment
+                    || control
+                    || (atom_kind == "field" && closed_complex_field(payload, depth));
                 if !matches!(
                     atom_kind.as_str(),
                     "break"
@@ -1351,6 +1391,7 @@ fn validate_carriers(
 
 struct DonorIndex {
     offsets: Vec<u32>,
+    leading_atom: bool,
     previous: Vec<Option<usize>>,
     next: Vec<Option<usize>>,
 }
@@ -1376,6 +1417,10 @@ impl DonorIndex {
             };
         }
         Self {
+            leading_atom: matches!(
+                tokens.first().map(|token| &token.content),
+                Some(Content::Atom(kind, _)) if matches!(kind.as_str(), "shape" | "image" | "sdt")
+            ),
             offsets,
             previous,
             next,
@@ -1387,6 +1432,8 @@ impl DonorIndex {
             self.next[from].filter(|&at| at < to)
         } else if from == 0 {
             self.next[0]
+        } else if from == 1 && self.leading_atom && self.next[from] == Some(from) {
+            Some(from)
         } else {
             self.previous[from]
         }
@@ -1712,7 +1759,8 @@ fn plan_paragraph(
     let align = || match alignment(&old, &new, &context) {
         Ok(retained) => Ok(retained),
         Err(detail @ "ambiguous: nonunique content alignment") => {
-            drawing_text_alignment(&old, &new, context.package_depth)
+            leading_atom_insertion(&old, &new)
+                .or_else(|| drawing_text_alignment(&old, &new, context.package_depth))
                 .or_else(|| {
                     patchable_restyle
                         .then(|| single_run_insertion_alignment(&before, &after))

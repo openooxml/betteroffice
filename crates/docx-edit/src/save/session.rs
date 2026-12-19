@@ -334,7 +334,7 @@ impl EditingDoc {
             .map_err(|error| SessionSaveError::Write(error.to_string()))?;
         let stamping = options.update_modified_date || options.modified_by.is_some();
         let Some(mut prepared) =
-            self.prepare_save(options, &index, unchanged, determinism, false)?
+            self.prepare_save(options, &index, unchanged, determinism, false, true)?
         else {
             let saved = if stamping {
                 save_stamp(&source, options)?
@@ -466,6 +466,7 @@ impl EditingDoc {
             unchanged,
             determinism,
             retain_plain_text_edits,
+            false,
         )?;
         if let Some(prepared) = &mut prepared
             && !prepared.session_revision_placeholders.is_empty()
@@ -490,6 +491,7 @@ impl EditingDoc {
         unchanged: bool,
         determinism: SerializerDeterminism,
         retain_plain_text_edits: bool,
+        verify_bytes: bool,
     ) -> Result<Option<PreparedSave>, SessionSaveError> {
         if options.source_paragraphs.is_some() || !options.revision_ids.is_empty() {
             let part = source.body_part_path().ok_or_else(|| {
@@ -516,7 +518,25 @@ impl EditingDoc {
         let identities = self.paragraph_identities();
         let plan = self.paragraph_save_plan();
         let body_part = body_part(&identities);
-        let written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
+        let plan = if verify_bytes
+            && plan
+                .spliced_parts
+                .iter()
+                .any(|part| part.part == body_part && !part.legacy_paragraphs.is_empty())
+        {
+            let recorded = self.paragraph_save_plan_from_records();
+            if retained_inline_insertion(&recorded, &body_part).is_some() {
+                recorded
+            } else {
+                plan
+            }
+        } else {
+            plan
+        };
+        let mut written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
+        if verify_bytes {
+            written.inline_insertion = retained_inline_insertion(&plan, &body_part);
+        }
         if let Some(kind) = self.first_unseeded_story() {
             return Err(Unsupported::Story {
                 family: ProjectionFamily::StoriesAux,
@@ -1175,6 +1195,7 @@ struct WrittenParagraphs {
     changed: BTreeSet<String>,
     property_children: BTreeMap<u32, u32>,
     plain_text: BTreeMap<String, (u32, bool)>,
+    inline_insertion: Option<InlineInsertion>,
     inserted: Vec<SpliceAnchor>,
     removed: BTreeSet<u32>,
 }
@@ -1183,6 +1204,92 @@ impl WrittenParagraphs {
     fn writes(&self, key: &str) -> bool {
         self.changed.contains(key) || (self.spliced && !self.seeded.contains_key(key))
     }
+}
+
+struct InlineInsertion {
+    key: String,
+    kind: String,
+    text: String,
+}
+
+fn retained_inline_insertion(plan: &ParagraphSavePlan, body_part: &str) -> Option<InlineInsertion> {
+    let part = plan.spliced_parts.iter().find(|p| p.part == body_part)?;
+    let [patch] = part.paragraph_patches.as_slice() else {
+        return None;
+    };
+    if part.changed.as_slice() != [patch.ordinal]
+        || !part.inserted.is_empty()
+        || !part.removed.is_empty()
+        || !part.legacy_paragraphs.is_empty()
+        || !part.table_patches.is_empty()
+        || !patch.para_deltas.is_empty()
+        || !patch.run_edits.is_empty()
+    {
+        return None;
+    }
+    let [edit] = patch.text_edits.as_slice() else {
+        return None;
+    };
+    let [insert] = edit.insert.as_slice() else {
+        return None;
+    };
+    if edit.from != edit.to
+        || edit.from == 0
+        || insert.text.is_empty()
+        || insert.text.contains(['<', '>', '&'])
+    {
+        return None;
+    }
+    let at = edit.from as usize;
+    let kind = match patch.seed.units.as_slice() {
+        [
+            UnitV1::Atom { atom_kind, .. },
+            UnitV1::Text { text, .. },
+            ..,
+        ] if matches!(atom_kind.as_str(), "shape" | "image" | "sdt")
+            && at <= text.encode_utf16().count() =>
+        {
+            atom_kind
+        }
+        [
+            UnitV1::Text { text, .. },
+            UnitV1::Atom { atom_kind, .. },
+            rest @ ..,
+        ] if at < text.encode_utf16().count()
+            && ((atom_kind == "image" && rest.is_empty())
+                || (atom_kind == "sdt" && matches!(rest, [] | [UnitV1::Text { .. }]))) =>
+        {
+            atom_kind
+        }
+        _ => return None,
+    };
+    Some(InlineInsertion {
+        key: patch.session_key.clone(),
+        kind: kind.clone(),
+        text: insert.text.clone(),
+    })
+}
+
+fn verifies_insertion(original: &str, saved: &str, insert: &str) -> bool {
+    if saved.len().checked_sub(original.len()) != Some(insert.len()) {
+        return false;
+    }
+    let first = original
+        .bytes()
+        .zip(saved.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let last = original
+        .bytes()
+        .rev()
+        .zip(saved.bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let from = original.len() - last;
+    from <= first
+        && saved.as_bytes()[from..first + insert.len()]
+            .windows(insert.len())
+            .any(|s| s == insert.as_bytes())
 }
 
 fn written_body_paragraphs(
@@ -1349,6 +1456,13 @@ fn refuse_deferrals(
                     continue;
                 };
                 if written.writes(key) {
+                    if deferral.family == ProjectionFamily::Fields
+                        && written.inline_insertion.as_ref().is_some_and(|insert| {
+                            insert.key == *key && insert.kind == deferral.kind
+                        })
+                    {
+                        continue;
+                    }
                     if deferral.kind == "sectionRanges" && written.plain_text.contains_key(key) {
                         continue;
                     }
@@ -1878,6 +1992,11 @@ fn keeps_body_source(
 ) -> Option<bool> {
     let original = std::str::from_utf8(original).ok()?;
     let saved = std::str::from_utf8(saved).ok()?;
+    if let Some(insert) = &written.inline_insertion
+        && !verifies_insertion(original, saved, &insert.text)
+    {
+        return Some(false);
+    }
     let original_paragraphs = paragraph_occurrences(original)?;
     let saved_paragraphs = paragraph_occurrences(saved)?;
     let mut anchors = written.inserted.iter().peekable();
