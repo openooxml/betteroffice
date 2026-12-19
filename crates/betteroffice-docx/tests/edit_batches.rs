@@ -1229,3 +1229,27 @@ fn empty_paragraph_typing_matches_the_saved_run() {
         }
     }
 }
+
+#[test]
+fn empty_paragraph_mark_applies_to_each_inserted_run() {
+    let source = package_with_styles(
+        r#"<w:p w14:paraId="1A000040"><w:pPr><w:rPr><w:lang w:val="fr-FR"/></w:rPr></w:pPr></w:p>"#,
+        None,
+    );
+    let mut document = Document::open(&source).unwrap();
+    let mut step = insert_text("1A000040", "");
+    step.as_object_mut().unwrap().remove("text");
+    step["runs"] = json!([
+        {"text":"A","marks":{"bold":true}},
+        {"text":"B","marks":{"italic":true}}
+    ]);
+    let batch = request(&document, json!([step]));
+    document.apply_edits(&batch).unwrap().unwrap();
+    let saved = document.save_report().unwrap();
+    assert!(!saved.whole_model_write);
+    let reopened = Document::open(&saved.bytes).unwrap();
+    let before = document.paragraph("1A000040").unwrap();
+    let after = reopened.paragraph("1A000040").unwrap();
+    assert_eq!(get_paragraph_text(after), "AB");
+    assert_eq!(before.content, after.content);
+}

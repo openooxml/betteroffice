@@ -1214,22 +1214,19 @@ fn reconcile_empty_insertions(
         let Some(original) = originals.get(&ordinal) else {
             return;
         };
-        let [insert] = patch.text_edits[0].insert.as_mut_slice() else {
-            return;
-        };
         let paragraph = Arc::make_mut(paragraph);
-        let [ParagraphContent::Inline(InlineNode::Run(run))] = paragraph.content.as_mut_slice()
-        else {
-            return;
-        };
-        match original.content.as_slice() {
-            [] => {
-                let Some(mark) = original
-                    .formatting
-                    .as_ref()
-                    .and_then(|f| f.run_properties.as_ref())
-                else {
-                    return;
+        if original.content.is_empty() {
+            let Some(mark) = original
+                .formatting
+                .as_ref()
+                .and_then(|f| f.run_properties.as_ref())
+            else {
+                return;
+            };
+            // write_empty uses the paragraph mark as a donor for every inserted run.
+            for item in &mut paragraph.content {
+                let ParagraphContent::Inline(InlineNode::Run(run)) = item else {
+                    continue;
                 };
                 let mut formatting = run.formatting.clone().unwrap_or_default();
                 formatting.language = formatting.language.or_else(|| mark.language.clone());
@@ -1240,6 +1237,16 @@ fn reconcile_empty_insertions(
                     run.formatting = Some(formatting);
                 }
             }
+            return;
+        }
+        let [insert] = patch.text_edits[0].insert.as_mut_slice() else {
+            return;
+        };
+        let [ParagraphContent::Inline(InlineNode::Run(run))] = paragraph.content.as_mut_slice()
+        else {
+            return;
+        };
+        match original.content.as_slice() {
             [link @ ParagraphContent::Inline(InlineNode::Hyperlink(_))] => {
                 paragraph.content.insert(0, link.clone());
             }
