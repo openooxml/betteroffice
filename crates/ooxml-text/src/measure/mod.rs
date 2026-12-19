@@ -679,7 +679,7 @@ fn regular_chain_head(
     input: &MeasureRequest<'_>,
     family: &str,
 ) -> Result<FontId, MeasureError> {
-    let chain = input.chain_for(family, false, false)?;
+    let chain = input.chain_for(store, family, false, false)?;
     prepare::validate_chain(store, &chain)?;
     Ok(chain[0])
 }

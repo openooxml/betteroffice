@@ -259,18 +259,49 @@ impl MeasureRequest<'_> {
     /// Look up the fallback chain for a `(family, bold, italic)` combination.
     pub(super) fn chain_for(
         &self,
+        store: &crate::FontStore,
         family: &str,
         bold: bool,
         italic: bool,
     ) -> Result<Vec<FontId>, MeasureError> {
-        self.font_chains.chain_for(family, bold, italic)
+        self.font_chains.chain_for(store, family, bold, italic)
     }
 }
 
 impl FontChains<'_> {
+    /// Resolve a compatibility alias only for a missing face.
+    pub fn word_substitute<'a>(
+        &'a self,
+        store: &crate::FontStore,
+        key: &str,
+        ids: &'a [u32],
+    ) -> &'a [u32] {
+        let Some((family, style)) = key.split_once('|') else {
+            return ids;
+        };
+        let Some(alias) = crate::word_fonts::missing_face_alias(family) else {
+            return ids;
+        };
+        if !matches!(style, "0|0" | "0|1" | "1|0" | "1|1") {
+            return ids;
+        }
+        let backstop = |id: &u32| store.backstop_style(FontId::from_u32(*id)).is_some();
+        if ids.first().is_some_and(|id| {
+            backstop(id) || matches!(store.family_widths(FontId::from_u32(*id)), Ok(Some(_)))
+        }) && let Some(local) = self.get(&format!("{}|{style}", alias.to_ascii_lowercase()))
+            && let Some(id) = local.first()
+            && !backstop(id)
+            && store.metrics(FontId::from_u32(*id)).is_ok()
+        {
+            return local;
+        }
+        ids
+    }
+
     /// The fallback chain for a `(family, bold, italic)` combination.
     pub(super) fn chain_for(
         &self,
+        store: &crate::FontStore,
         family: &str,
         bold: bool,
         italic: bool,
@@ -289,7 +320,11 @@ impl FontChains<'_> {
                 "empty font chain for key {key:?}"
             )));
         }
-        Ok(ids.iter().map(|&id| FontId(id)).collect())
+        Ok(self
+            .word_substitute(store, &key, ids)
+            .iter()
+            .map(|&id| FontId(id))
+            .collect())
     }
 }
 
@@ -775,6 +810,55 @@ pub(super) fn validate_pt_size(size_pt: f32, name: &str) -> Result<(), MeasureEr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrow_family_prefers_a_real_local_face_to_the_backstop() {
+        let mut store = crate::FontStore::new();
+        let base = store
+            .register(
+                include_bytes!("../../../base-latin/fonts/BetterOfficeBaseLatin-Regular.ttf")
+                    .to_vec(),
+            )
+            .unwrap();
+        let proxy = store
+            .register_named_substitute(base, "Aptos Narrow")
+            .unwrap()
+            .to_u32();
+        let local = store
+            .register(include_bytes!("../../tests/fonts/LiberationSans-Regular.ttf").to_vec())
+            .unwrap()
+            .to_u32();
+        let simulated = store
+            .register_named_substitute(FontId::from_u32(local), "Aptos Narrow")
+            .unwrap()
+            .to_u32();
+        let mut map = BTreeMap::from([
+            ("aptos narrow|0|0".to_owned(), vec![proxy]),
+            ("aptos narrow|0|1".to_owned(), vec![proxy]),
+            ("calibri|0|0".to_owned(), vec![local, base.to_u32()]),
+        ]);
+        let chain = |input: &BTreeMap<String, Vec<u32>>, italic: bool| {
+            FontChains::BTree(input)
+                .chain_for(&store, "Aptos Narrow", false, italic)
+                .unwrap()
+        };
+        let (resolved, deps) = FontChainDependencies::capture(|| chain(&map, false));
+        assert_eq!(resolved, [FontId::from_u32(local), base]);
+        assert_eq!(chain(&map, true), [FontId::from_u32(proxy)]);
+        map.insert("calibri|0|0".to_owned(), vec![base.to_u32()]);
+        assert!(!deps.matches(FontChains::BTree(&map)));
+        assert_eq!(chain(&map, false), [FontId::from_u32(proxy)]);
+        map.insert("calibri|0|0".to_owned(), vec![local, base.to_u32()]);
+        map.insert("aptos narrow|0|0".to_owned(), vec![simulated]);
+        assert_eq!(chain(&map, false), [FontId::from_u32(local), base]);
+        map.insert("aptos narrow|0|0".to_owned(), vec![local]);
+        assert_eq!(chain(&map, false), [FontId::from_u32(local)]);
+        map.insert("calibri|district|0|0".to_owned(), vec![local]);
+        assert_eq!(
+            FontChains::BTree(&map).word_substitute(&store, "aptos narrow|district|0|0", &[proxy]),
+            [proxy]
+        );
+    }
 
     #[test]
     fn captured_dependencies_share_chains_until_extended() {
