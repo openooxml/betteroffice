@@ -48,8 +48,5 @@
     "type": "git",
     "url": "https://github.com/openooxml/betteroffice.git",
     "directory": "packages/vsdx-i18n"
-  },
-  "publishConfig": {
-    "access": "public"
   }
 }
