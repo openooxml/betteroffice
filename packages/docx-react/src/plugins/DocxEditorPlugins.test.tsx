@@ -4665,6 +4665,24 @@ function placementRecorder() {
 }
 
 for (const engine of ['DI', 'DP'] as const) describe(`selection placement ${engine}`, () => {
+  test('the same range remains readable after repeated zoom changes', async () => {
+    const h = await matrixEditor(engine, documentBytes(), undefined, false, { overlay: () => null });
+    try {
+      const paraId = h.first.paraId;
+      const target = { kind: 'range', version: h.context().snapshot.version, range: {
+        story: 'body', start: { paraId, offset: 1 }, end: { paraId, offset: 3 }, view: 'accepted',
+      } } as const;
+      for (const zoom of [0.7, 1.5, 1]) {
+        await act(async () => { h.ref.current!.setZoom(zoom); });
+        await until(() => h.context().snapshot.layout?.zoom === zoom);
+        await h.selectionLayout();
+        await h.quiet();
+        expect(await h.context().geometry!.readAnchorGeometries([target])).toMatchObject([{ ok: true }]);
+        expect(h.context().geometry!.getAnchorGeometry(target)).toMatchObject({ ok: true });
+      }
+    } finally { h.dispose(); }
+  });
+
   test('the placement follows the selection, the viewport and a new zoom', async () => {
     const recorder = placementRecorder();
     const h = await matrixEditor(engine, documentBytes(), undefined, false, { overlay: recorder.overlay });
