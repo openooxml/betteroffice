@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use vsdx_parse::{
@@ -18,12 +19,16 @@ const GEOMETRY_SECTION_EDITING_CELLS: [&str; 2] = ["NoSnap", "NoQuickDrag"];
 pub struct Resolver<'a> {
     package: &'a VsdxPackage,
     defaults: BTreeMap<String, Cell>,
+    /// Per-page `shape id -> shape`, built on the first `resolve_shape` for a page
+    /// so repeated lookups do not re-walk the page's shape tree.
+    shape_index: RefCell<HashMap<String, HashMap<u32, &'a Shape>>>,
 }
 impl<'a> Resolver<'a> {
     pub fn new(package: &'a VsdxPackage) -> Self {
         Self {
             package,
             defaults: documented_display_defaults(),
+            shape_index: RefCell::new(HashMap::new()),
         }
     }
     pub fn with_defaults(mut self, defaults: impl IntoIterator<Item = Cell>) -> Self {
@@ -44,8 +49,9 @@ impl<'a> Resolver<'a> {
             .page_contents
             .get(page_part)
             .ok_or_else(|| ResolveError::MissingPage(page_part.into()))?;
-        let shape =
-            find_shape(page_contents, shape_id).ok_or(ResolveError::MissingShape(shape_id))?;
+        let shape = self
+            .indexed_shape(page_part, page_contents, shape_id)
+            .ok_or(ResolveError::MissingShape(shape_id))?;
         let page = self
             .package
             .page_part_ids
@@ -53,6 +59,21 @@ impl<'a> Resolver<'a> {
             .and_then(|id| self.package.page_sheets.get(id))
             .unwrap_or(page_contents);
         self.resolve_shape_ref(shape, page, page_contents)
+    }
+    fn indexed_shape(
+        &self,
+        page_part: &str,
+        page_contents: &'a Sheet,
+        shape_id: u32,
+    ) -> Option<&'a Shape> {
+        if let Some(shapes) = self.shape_index.borrow().get(page_part) {
+            return shapes.get(&shape_id).copied();
+        }
+        let mut index = self.shape_index.borrow_mut();
+        let shapes = index
+            .entry(page_part.to_owned())
+            .or_insert_with(|| index_shape_tree(page_contents));
+        shapes.get(&shape_id).copied()
     }
     pub fn resolve_shape_in_sheet(
         &self,
@@ -680,6 +701,20 @@ fn found(cell: &Cell, provenance: Provenance) -> Lookup {
             provenance,
         })
     }
+}
+/// Depth-first pre-order walk, first occurrence wins, matching `find_shape`.
+fn index_shape_tree(sheet: &Sheet) -> HashMap<u32, &Shape> {
+    fn visit<'s>(shape: &'s Shape, shapes: &mut HashMap<u32, &'s Shape>) {
+        shapes.entry(shape.id).or_insert(shape);
+        for child in shape.shapes() {
+            visit(child, shapes);
+        }
+    }
+    let mut shapes = HashMap::new();
+    for shape in sheet.shapes() {
+        visit(shape, &mut shapes);
+    }
+    shapes
 }
 fn find_shape(sheet: &Sheet, id: u32) -> Option<&Shape> {
     sheet.shapes().find_map(|shape| find_shape_in(shape, id))
