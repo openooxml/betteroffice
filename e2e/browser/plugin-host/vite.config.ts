@@ -6,7 +6,7 @@ import { xlsx } from '../../../scripts/compare/sheets/gen.mjs';
 
 const root = resolve(import.meta.dirname, '../../..');
 const fromReact = createRequire(resolve(root, 'packages/docx-react/package.json'));
-const tailwind = fromReact('tailwindcss');
+const tailwind = fromReact('@tailwindcss/postcss');
 const autoprefixer = fromReact('autoprefixer');
 const paintCapture = '?xlsx-paint';
 const paintCaptureImports = new Map([
@@ -136,7 +136,7 @@ export default defineConfig({
   css: {
     postcss: {
       plugins: [
-        tailwind({ config: resolve(root, 'packages/docx-react/tailwind.config.js') }),
+        tailwind(),
         autoprefixer(),
       ],
     },

@@ -15,8 +15,10 @@
  *
  * NOTE: `@tailwind utilities` lives here so the directive is shared; each
  * adapter's own Tailwind build (React via the CLI, Vue via vite PostCSS)
- * expands it against that adapter's component sources. We intentionally do NOT
- * include @tailwind base (preflight) to avoid resetting the host application.
+ * expands it against that adapter's component sources. Tailwind v4 treats this
+ * as the legacy alias for `@import "tailwindcss/utilities.css"`, which the
+ * adapter stylesheets import without the base/preflight layer so the host
+ * application is never reset.
  */
 
 @tailwind utilities;
