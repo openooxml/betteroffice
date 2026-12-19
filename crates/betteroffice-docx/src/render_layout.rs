@@ -93,6 +93,9 @@ impl Document {
         fonts.resolve(&self.font_manager, &requirements)?;
         let mut aliases = BackstopFonts::new();
         fonts.backstop(&requirements, policy, &mut aliases);
+        if policy == FontPolicy::Fallback {
+            fonts.table_aliases(engine, &requirements, &mut aliases);
+        }
         let report = fonts.substitutions(&crate::font::run_counts(&requirements), &aliases);
         #[cfg(feature = "fonts")]
         let mut chains = fonts.layout_chains(&requirements);
@@ -105,10 +108,9 @@ impl Document {
         chains.extend(
             aliases
                 .iter()
-                .map(|(key, (id, _))| (key.clone(), vec![id.to_u32()])),
+                .map(|(key, (ids, _))| (key.clone(), ids.iter().map(|id| id.to_u32()).collect())),
         );
         let display_list = docx_layout::with_measure_font_store(&mut fonts.store, || {
-            engine.alternate_chains(&mut chains);
             request["measurement"]["fontChains"] = json!(chains);
             let request = request.to_string();
             layout(request.as_str(), &chains)
@@ -126,7 +128,7 @@ pub(crate) fn display_font_chains(
         Cow::Borrowed(chains)
     } else {
         let mut chains = chains.clone();
-        chains.extend(aliases.into_iter().map(|(key, (id, _))| (key, vec![id])));
+        chains.extend(aliases.into_iter().map(|(key, (ids, _))| (key, ids)));
         Cow::Owned(chains)
     }
 }
@@ -161,11 +163,35 @@ fn review_case_saved_font_chains() {
     )
     .unwrap();
     let package = layout_package(doc.model()).unwrap();
-    doc.seeded_display_list(&engine, &package, Default::default(), |request, chains| {
-        assert_eq!(chains["garden|0|0"][0], face);
-        let input: Value = serde_json::from_str(request).unwrap();
-        assert_eq!(input["measurement"]["fontChains"]["garden|0|0"][0], face);
-        Ok(())
-    })
-    .unwrap();
+    let (_, aliases, report) = doc
+        .seeded_display_list(&engine, &package, Default::default(), |request, chains| {
+            assert_eq!(chains["garden|0|0"][0], face);
+            assert_eq!(chains["garden|0|0"], chains["orchard|0|0"]);
+            let input: Value = serde_json::from_str(request).unwrap();
+            assert_eq!(input["measurement"]["fontChains"]["garden|0|0"][0], face);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(aliases["garden|0|0"].0[0].to_u32(), face);
+    assert!(
+        report
+            .iter()
+            .any(|entry| entry.requested.eq_ignore_ascii_case("garden")
+                && entry.used.eq_ignore_ascii_case("orchard"))
+    );
+    let original = doc
+        .register_font(
+            "Garden",
+            false,
+            false,
+            include_bytes!("../../base-latin/fonts/BetterOfficeBaseLatin-Regular.ttf"),
+        )
+        .unwrap();
+    let (_, aliases, _) = doc
+        .seeded_display_list(&engine, &package, Default::default(), |_, chains| {
+            assert_eq!(chains["garden|0|0"][0], original);
+            Ok(())
+        })
+        .unwrap();
+    assert!(!aliases.contains_key("garden|0|0"));
 }
