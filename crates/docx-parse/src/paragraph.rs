@@ -795,7 +795,9 @@ fn parse_paragraph_contents(
                             ) => Some(node),
                             ParagraphContent::Tracked(change) => {
                                 let node = InlineNode::Tracked(Box::new(change));
-                                node.has_tracked_control(false, true).then_some(node)
+                                (child.local_name() == "ins" && node.is_deletion()
+                                    || node.has_tracked_control(false, true))
+                                .then_some(node)
                             }
                             _ => None,
                         })

@@ -4553,6 +4553,8 @@ fn tracked_to_units_in_control(
             units.extend(linked);
         } else if in_control
             || string(field(Some(child), "type")) == Some("inlineSdt")
+            || (content_type == "insertion"
+                && string(field(Some(child), "type")) == Some("deletion"))
             || has_tracked_control(child, false, true)
         {
             let inherited = marks_to_attrs(std::slice::from_ref(&marker));
@@ -5520,6 +5522,8 @@ fn content_breaks(
                     );
                 } else if in_control
                     || string(field(Some(child), "type")) == Some("inlineSdt")
+                    || (string(field(Some(content), "type")) == Some("insertion")
+                        && string(field(Some(child), "type")) == Some("deletion"))
                     || has_tracked_control(child, false, true)
                 {
                     let first = output.len();

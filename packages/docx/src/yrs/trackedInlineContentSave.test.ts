@@ -374,3 +374,44 @@ describe('a hyperlink inside a tracked change', () => {
     expect(part(await save(await opened(bytes)), 'word/document.xml')).toBe(part(bytes, 'word/document.xml'));
   });
 });
+
+describe('nested deletion in another author’s insertion', () => {
+  const heading = `<w:p w14:paraId="10000001"><w:bookmarkStart w:id="1" w:name="_Toc1"/>${t('First heading')}<w:bookmarkEnd w:id="1"/></w:p>`;
+  const nested = `<w:ins w:id="12" w:author="Alice"><w:del w:id="13" w:author="Bob">${dt('struck')}</w:del></w:ins>`;
+  const source = () => docx(heading + paragraph(tracked(INS, t('added text')) + nested));
+
+  it('keeps both authors with either seeder', async () => {
+    const bytes = source();
+    const engine = await opened(bytes);
+    const projected = await createYrsSession({ clientId: (clientId += 1) });
+    sessions.push(projected);
+    documentToYrs(projected, await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false }));
+    for (const session of [engine, projected]) {
+      const segment = session.storySegments('body').find(item => item.kind === 'text' && item.text === 'struck');
+      expect(segment?.attributes).toMatchObject({ ins: { author: 'Alice' }, del: { author: 'Bob' } });
+    }
+  });
+
+  for (const edit of ['split heading', 'suggest deletion']) {
+    it(edit, async () => {
+      const session = await opened(source());
+      if (edit === 'split heading') {
+        session.splitParagraph({ story: 'body', paraId: '10000001', offset: 5 });
+      } else {
+        const paraId = '1A2B3C01';
+        session.deleteRange({ story: 'body', start: { paraId, offset: 4 }, end: { paraId, offset: 9 } }, SUGGESTER);
+      }
+      const saved = await save(session);
+      const xml = part(saved, 'word/document.xml');
+      expect(count(xml, /<w:del\b/g)).toBe(edit === 'split heading' ? 1 : 2);
+      expect(trackedContent(xml, INS).content).toBe('added text');
+      if (edit === 'suggest deletion') {
+        expect(trackedContent(xml, INS).raw).toMatch(/<w:del [^>]*w:author="Ada"[^>]*><w:r[^>]*><w:delText[^>]*>added<\/w:delText><\/w:r><\/w:del>/);
+      }
+      expect(xml).toMatch(/<w:ins w:id="12" w:author="Alice"[^>]*><w:del w:id="13" w:author="Bob"[^>]*><w:r[^>]*><w:delText[^>]*>struck<\/w:delText><\/w:r><\/w:del><\/w:ins>/);
+      const reopened = await opened(saved);
+      expect(reopened.listRevisions().filter(r => r.kind === 'deletion').map(r => r.author).sort())
+        .toEqual(edit === 'split heading' ? ['Bob'] : ['Ada', 'Bob']);
+    });
+  }
+});

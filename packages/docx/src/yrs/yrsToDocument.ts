@@ -1364,7 +1364,10 @@ function tabRun(attributes: Attrs, format: RunFormatter): Run {
   };
 }
 
-function trackedContentForItem(item: InlineItem, info: TrackedChangeInfo, inControl: boolean, recovery: ChartRecovery, format: RunFormatter): ParagraphContent | null {
+function trackedContentForItem(
+  item: InlineItem, info: TrackedChangeInfo, inControl: boolean, recovery: ChartRecovery,
+  format: RunFormatter, revisionIds?: RevisionIds
+): ParagraphContent | null {
   let child: TrackedWrapper['content'][number];
   if (inControl) {
     const ordinary = ordinaryContentForItem(item, recovery, format);
@@ -1401,6 +1404,11 @@ function trackedContentForItem(item: InlineItem, info: TrackedChangeInfo, inCont
   const raw = asObject(item.attributes.ins) ?? asObject(item.attributes.del);
   const isMovePair = raw?.isMovePair === true;
   if (item.attributes.ins) {
+    const del = item.attributes.del;
+    if (item.kind === 'text' && !isMovePair && del && asObject(del)?.isMovePair !== true) {
+      const deletion = trackedInfo(del, false, mappedRevisionId(del, 'deletion', revisionIds));
+      if (deletion) child = { type: 'deletion', info: deletion, content: [child] };
+    }
     return isMovePair
       ? { type: 'moveTo', info, content: [child] }
       : { type: 'insertion', info, content: [child] };
@@ -1612,7 +1620,7 @@ function buildParagraphContent(
     if (revision) {
       flushRun();
       flushHyperlink();
-      const tracked = trackedContentForItem(item, revision, inControl, recovery, format);
+      const tracked = trackedContentForItem(item, revision, inControl, recovery, format, revisionIds);
       if (!tracked) continue;
       const previous = content[content.length - 1];
       if (
