@@ -55,8 +55,13 @@ js-sys = "0.3"
 wasm-bindgen = "0.2"
 
 [dev-dependencies]
+criterion.workspace = true
 betteroffice-fonts = { workspace = true, features = ["manager"] }
 # the glyph-run emission tests build an explicit FontStore (register the
 # Liberation fixture) and drive build_display_list_json_with_fonts directly
 ooxml-text.workspace = true
 png = "0.18"
+
+[[bench]]
+name = "frame"
+harness = false
