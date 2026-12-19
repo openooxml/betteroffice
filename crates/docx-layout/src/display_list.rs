@@ -3630,6 +3630,30 @@ pub(crate) struct TableFragmentIn {
 }
 
 impl TableFragmentIn {
+    fn restrict_nested_rows(&mut self, measure: &TableExtentIn, top: f64, bottom: f64) {
+        if self.row_end != measure.rows.len() {
+            return;
+        }
+        let mut y = 0.0;
+        let mut skipped = 0.0;
+        for (index, row) in measure.rows.iter().enumerate() {
+            let threshold = MIN_SHOWN_PX.min(row.height / 2.0);
+            if self.y + y >= bottom - threshold {
+                self.row_end = index;
+                break;
+            }
+            y += row.height;
+            if self.y + y <= top + threshold {
+                self.row_start = index + 1;
+                skipped = y;
+            }
+        }
+        self.y += skipped.round();
+        self.height = y - skipped;
+        self.carried_from_prev = (self.row_start > 0).then_some(true);
+        self.carried_to_next = (self.row_end < measure.rows.len()).then_some(true);
+    }
+
     fn cell_window(&self, g: &GridCell) -> Option<&crate::types::CellClip> {
         self.cell_clips
             .as_ref()?
@@ -14100,7 +14124,7 @@ fn emit_cell_content(
             }
         }
         if let (BlockIn::Paragraph(pb), MeasureIn::Paragraph(pm)) = (cell_block, m) {
-            // cell paragraphs never split; fabricate a whole-paragraph fragment
+            let clipped_lines = windowed_lines || (split_row && !rotated);
             let total_height: f64 = pm
                 .lines
                 .iter()
@@ -14109,7 +14133,7 @@ fn emit_cell_content(
             // y of this paragraph's first line = the collapsed-spacing stack
             // offset computed above (block_tops is index-aligned with cell.blocks)
             let para_y = content_top + block_tops[i];
-            let (lines, para_y, total_height) = if windowed_lines {
+            let (lines, para_y, total_height) = if clipped_lines {
                 let Some((lines, _)) = shown_line_window(pm, para_y, clip_top_y, clip_bottom_y)
                 else {
                     continue;
@@ -14137,8 +14161,8 @@ fn emit_cell_content(
                 to_line: lines.end,
                 pm_start: if selectable { pb.pm_start } else { None },
                 pm_end: if selectable { pb.pm_end } else { None },
-                carried_from_prev: windowed_lines.then_some(lines.start > 0),
-                carried_to_next: windowed_lines.then_some(lines.end < pm.lines.len()),
+                carried_from_prev: clipped_lines.then_some(lines.start > 0),
+                carried_to_next: clipped_lines.then_some(lines.end < pm.lines.len()),
             };
             let before = prims.len();
             emit_paragraph_fragment(
@@ -14168,7 +14192,7 @@ fn emit_cell_content(
             );
         } else if let (BlockIn::Table(tb), MeasureIn::Table(tm)) = (cell_block, m) {
             let table_y = content_top + block_tops[i];
-            let synthetic = TableFragmentIn {
+            let mut synthetic = TableFragmentIn {
                 block_id: tb.id.clone(),
                 x: content_x + nested_table_x_offset(tb, tm, content_width),
                 y: table_y,
@@ -14183,6 +14207,12 @@ fn emit_cell_content(
                 carried_from_prev: None,
                 carried_to_next: None,
             };
+            if split_row && !rotated && tb.floating.is_none() {
+                synthetic.restrict_nested_rows(tm, cull_top_y, cull_bottom_y);
+                if synthetic.row_start >= synthetic.row_end {
+                    continue;
+                }
+            }
             let before = prims.len();
             emit_table_fragment_inner(prims, &synthetic, tb, tm, ctx, true);
             // Preserve the nested table's own inner `cell` refs so the mirror can
@@ -19220,6 +19250,100 @@ mod tests {
         assert_eq!(change_bar_x(&page, 1, true, 2.5), 300.0 - 2.5);
         page.section_page_number = Some(8);
         assert_eq!(change_bar_x(&page, 2, true, width), 0.0);
+    }
+
+    #[test]
+    fn shared_row_cuts_emit_only_the_visible_paragraph_lines() {
+        let lines: Vec<_> = (0..3)
+            .map(|i| {
+                json!({
+                    "headRun": 0, "tailRun": 0, "headChar": i, "tailChar": i + 1,
+                    "width": 8, "ascent": 13, "descent": 3, "lineHeight": 16
+                })
+            })
+            .collect();
+        let mut input = json!({
+            "measured": [{
+                "block": {"kind": "table", "id": "t", "rows": [{
+                    "cells": [{"blocks": [{
+                        "kind": "paragraph", "id": "p",
+                        "runs": [{"kind": "text", "text": "ABC"}]
+                    }]}]
+                }]},
+                "measure": {"kind": "table", "columnWidths": [100], "totalHeight": 48,
+                    "rows": [{"height": 48, "cells": [{"width": 100, "height": 48,
+                        "blocks": [{"kind": "paragraph", "totalHeight": 48, "lines": lines}]
+                    }]}]}
+            }],
+            "layout": {"pages": [{
+                "number": 2, "size": {"w": 300, "h": 400},
+                "margins": {"top": 20, "right": 60, "bottom": 20, "left": 60},
+                "fragments": [{"kind": "table", "blockId": "t", "x": 60, "y": 20,
+                    "width": 100, "rowStart": 0, "rowEnd": 1,
+                    "carriedFromPrev": true, "carriedToNext": true}]
+            }]}
+        });
+        for (start, end, expected) in [(16, 32, "B"), (8, 40, "ABC")] {
+            let fragment = &mut input["layout"]["pages"][0]["fragments"][0];
+            fragment["clipTop"] = json!(start);
+            fragment["clipBottom"] = json!(end);
+            fragment["height"] = json!(end - start);
+            let display: Value =
+                serde_json::from_str(&build_display_list_json(&input.to_string()).unwrap())
+                    .unwrap();
+            let text: String = display["pages"][0]["primitives"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|p| p["text"].as_str())
+                .collect();
+            assert_eq!(text, expected);
+        }
+    }
+
+    #[test]
+    fn nested_rows_are_painted_only_in_their_parent_cell_slice() {
+        let mut input = json!({
+            "measured":[{"block":{"kind":"table","id":"outer","rows":[{"cells":[{"blocks":[{
+                "kind":"table","id":"inner","rows":[]
+            }]}]}]},"measure":{"kind":"table","columnWidths":[100],"totalHeight":48,
+                "rows":[{"height":48,"cells":[{"width":100,"height":48,"blocks":[{
+                    "kind":"table","columnWidths":[100],"totalHeight":48,"rows":[]
+                }]}]}]}}],
+            "layout":{"pages":[{"number":1,"size":{"w":300,"h":400},
+              "margins":{"top":20,"right":60,"bottom":20,"left":60},
+              "fragments":[{"kind":"table","blockId":"outer","x":60,"y":20,
+              "width":100,"height":16,"rowStart":0,"rowEnd":1}]}]}
+        });
+        let measured = &mut input["measured"][0];
+        for text in ["A", "B", "C"] {
+            measured["block"]["rows"][0]["cells"][0]["blocks"][0]["rows"].as_array_mut().unwrap().push(json!({
+                "cells":[{"blocks":[{"kind":"paragraph","id":text,"runs":[{"kind":"text","text":text}]}]}]
+            }));
+            measured["measure"]["rows"][0]["cells"][0]["blocks"][0]["rows"].as_array_mut().unwrap().push(json!({
+                "height":16,"cells":[{"width":100,"height":16,"blocks":[{
+                    "kind":"paragraph","totalHeight":16,"lines":[{"headRun":0,"tailRun":0,"headChar":0,
+                    "tailChar":1,"width":8,"ascent":13,"descent":3,"lineHeight":16}]
+                }]}]
+            }));
+        }
+        for (start, expected) in [(0, "A"), (16, "B"), (32, "C")] {
+            let outer = &mut input["layout"]["pages"][0]["fragments"][0];
+            outer["clipTop"] = json!(start);
+            outer["clipBottom"] = json!(start + 16);
+            outer["carriedFromPrev"] = json!(start > 0);
+            outer["carriedToNext"] = json!(start < 32);
+            let display: Value =
+                serde_json::from_str(&build_display_list_json(&input.to_string()).unwrap())
+                    .unwrap();
+            let text: String = display["pages"][0]["primitives"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|p| p["text"].as_str())
+                .collect();
+            assert_eq!(text, expected);
+        }
     }
 
     #[test]
