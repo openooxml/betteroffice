@@ -88,7 +88,7 @@ function observeSidebar() {
   let published: Delivery | undefined;
   let committed: sidebarProjection.TrackedChangesResult['entries'] | undefined;
   let check: (() => void) | undefined;
-  let held = false;
+  let held: ((result: Delivery[1]) => void) | undefined;
   const pending: (() => void)[] = [];
   const { deliver } = SidebarRevisionReads.prototype;
   const reads = spyOn(SidebarRevisionReads.prototype, 'deliver').mockImplementation(function (
@@ -100,8 +100,10 @@ function observeSidebar() {
       published = args;
       check?.();
     };
-    if (held) pending.push(publish);
-    else publish();
+    if (held) {
+      pending.push(publish);
+      held(args[1]);
+    } else publish();
   });
   disposers.push(() => reads.mockRestore());
 
@@ -135,10 +137,10 @@ function observeSidebar() {
       check();
     });
   };
-  sidebarCommitted.hold = () => {
-    held = true;
+  sidebarCommitted.hold = (onHeld: (result: Delivery[1]) => void = () => {}) => {
+    held = onHeld;
     return () => {
-      held = false;
+      held = undefined;
       for (const publish of pending.splice(0)) act(publish);
     };
   };
@@ -831,11 +833,11 @@ test('allowHostProposals admits only the proposal methods in a read-only editor'
   const session = ref.current!.getEditorRef()!.getYrsSession()!;
   const paragraph = session.paragraphs('body').find((candidate) => candidate.text.length >= 3)!;
   const word = paragraph.text.slice(0, 3);
-  const proposal = (): DocxProposalRequest => ({
+  const proposal = (id = 'p1', search = word): DocxProposalRequest => ({
     expectVersion: session.version(),
     proposals: [
       {
-        id: 'p1',
+        id,
         paragraph: {
           kind: 'session',
           sessionId: session.paragraphIdentities().sessionId,
@@ -844,7 +846,7 @@ test('allowHostProposals admits only the proposal methods in a read-only editor'
         },
         suggest: { author: 'Assistant', date: '2026-09-29T00:00:00Z' },
         op: 'replaceText',
-        search: word,
+        search,
         replaceWith: 'XYZ',
       },
     ],
@@ -854,13 +856,13 @@ test('allowHostProposals admits only the proposal methods in a read-only editor'
     failure: { code: 'read-only' },
   });
 
-  view.rerender(element({ allowHostProposals: true }));
-  const release = sidebarCommitted.hold();
+  view.rerender(element({ allowHostProposals: true, showHostProposalsInSidebar: true }));
   const proposed = await act(() => ref.current!.proposeChanges(proposal()));
   expect(proposed).toMatchObject({
     ok: true,
     snapshot: { proposals: [{ id: 'p1', changed: true }] },
   });
+  await sidebarCommitted(session);
   expect(
     session.paragraphs('body').find((candidate) => candidate.paraId === paragraph.paraId)!.text
   ).toContain('XYZ');
@@ -907,6 +909,22 @@ test('allowHostProposals admits only the proposal methods in a read-only editor'
   expect(
     session.paragraphs('body').find((candidate) => candidate.paraId === paragraph.paraId)!.text
   ).toStartWith('XYZ');
+  await sidebarCommitted(session);
+  expect(sidebar).not.toContain(true);
+
+  view.rerender(element({ allowHostProposals: true }));
+  const captured = Promise.withResolvers<void>();
+  const release = sidebarCommitted.hold(({ entries }) => {
+    if (entries.length) captured.resolve();
+  });
+  const pending = await act(() => ref.current!.proposeChanges(proposal('p2', 'world')));
+  expect(pending).toMatchObject({ ok: true, snapshot: { proposals: [{ id: 'p2', changed: true }] } });
+  await captured.promise;
+  const removed = await act(() =>
+    ref.current!.withdrawProposals({ expectVersion: session.version(), ids: ['p2'] })
+  );
+  expect(removed).toMatchObject({ ok: true, snapshot: { proposals: [] } });
+  expect(sidebar).not.toContain(true);
   release();
   await sidebarCommitted(session);
   expect(sidebar).not.toContain(true);
