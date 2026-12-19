@@ -2662,14 +2662,16 @@ fn repro_unedited_save_validates_options() {
     );
 }
 
-#[test]
-fn repro_m12_native_save_refuses_suggested_inline_image_deletion() {
-    let source = package(concat!(
-        r#"<w:p w14:paraId="1A000031"><w:r><w:t>A</w:t></w:r>"#,
-        r#"<w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="9" name="Image"/>"#,
-        r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">"#,
-        r#"<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="rIdImage"/></pic:blipFill></pic:pic>"#,
-        r#"</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
+fn inline_picture_fixture(word: &str) -> Vec<u8> {
+    let source = package(&format!(
+        concat!(
+            r#"<w:p w14:paraId="1A000031"><w:r><w:t>{}</w:t></w:r>"#,
+            r#"<w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="9" name="Image"/>"#,
+            r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">"#,
+            r#"<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="rIdImage"/></pic:blipFill></pic:pic>"#,
+            r#"</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
+        ),
+        word
     ));
     let mut image_parts = parts(&source);
     for (path, closing, entry) in [
@@ -2695,7 +2697,59 @@ fn repro_m12_native_save_refuses_suggested_inline_image_deletion() {
         "word/media/image.png".to_owned(),
         b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x04\0\0\0\xb5\x1c\x0c\x02\0\0\0\x0bIDAT\x78\xda\x63\x64\xf8\x0f\0\x01\x05\x01\x01\x27\x18\xe3\x66\0\0\0\0IEND\xae\x42\x60\x82".to_vec(),
     );
-    let source = ooxml_opc::rezip_parts(&image_parts.into_iter().collect::<Vec<_>>()).unwrap();
+    ooxml_opc::rezip_parts(&image_parts.into_iter().collect::<Vec<_>>()).unwrap()
+}
+
+#[test]
+fn native_insert_inside_text_before_an_image_keeps_the_picture() {
+    let source = inline_picture_fixture("Oryx");
+    let session = open(&source);
+    let id = key(&session, "body", "Oryx");
+    session
+        .insert_text("body", &id, 1, "Amber ", None, None)
+        .unwrap();
+    let saved = save(&session);
+    assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
+    assert_eq!(
+        document_xml(&saved.bytes).replacen("Amber ", "", 1),
+        document_xml(&source)
+    );
+}
+
+#[test]
+fn inserting_text_after_a_picture_keeps_the_leading_space_and_image() {
+    let source = inline_picture_fixture("Silver");
+    let mut files = parts(&source);
+    let path = "word/document.xml";
+    let xml = document_xml(&source)
+        .replace("<w:r><w:t>Silver</w:t></w:r>", "")
+        .replace(
+            "</w:drawing></w:r>",
+            r#"</w:drawing></w:r><w:r><w:t xml:space="preserve"> Silver</w:t></w:r>"#,
+        );
+    files.insert(path.to_owned(), xml.clone().into_bytes());
+    let source = ooxml_opc::rezip_parts(&files.into_iter().collect::<Vec<_>>()).unwrap();
+    let session = open(&source);
+    let id = key(&session, "body", " Silver");
+    session
+        .insert_text("body", &id, 1, "Amber ", None, None)
+        .unwrap();
+    let saved = save(&session);
+    assert_eq!(saved.report.changed_parts, [path]);
+    assert_eq!(
+        document_xml(&saved.bytes),
+        xml.replace("> Silver<", ">Amber  Silver<")
+    );
+    assert_eq!(
+        parts(&saved.bytes)["word/media/image.png"],
+        parts(&source)["word/media/image.png"]
+    );
+    assert_eq!(save(&open(&saved.bytes)).bytes, saved.bytes);
+}
+
+#[test]
+fn repro_m12_native_save_refuses_suggested_inline_image_deletion() {
+    let source = inline_picture_fixture("A");
     let session = open(&source);
     let id = key(&session, "body", "A");
     let spans: Value = serde_json::from_str(&session.paragraph_spans("body").unwrap()).unwrap();
@@ -2708,4 +2762,60 @@ fn repro_m12_native_save_refuses_suggested_inline_image_deletion() {
         refusal(&session),
         Unsupported::Paragraph { ref kind, .. } if kind == "image" || kind == "del"
     ));
+}
+
+#[test]
+fn inserting_beside_an_inline_text_control_keeps_its_source_bytes() {
+    let control = r#"<w:sdt><w:sdtPr><w:alias w:val="Silver"/><w:id w:val="9"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Violet</w:t></w:r></w:sdtContent></w:sdt>"#;
+    let right = r#"<w:r><w:t xml:space="preserve"> lanterns.</w:t></w:r>"#;
+    for (left, prefix, expect) in [
+        ("", " lanterns.", ">Amber  lanterns.<"),
+        (
+            r#"<w:r><w:t xml:space="preserve">Copper </w:t></w:r>"#,
+            "Copper",
+            ">CAmber opper <",
+        ),
+    ] {
+        let source = package(&format!("<w:p>{left}{control}{right}</w:p>"));
+        let session = open(&source);
+        let id = key(&session, "body", prefix);
+        session
+            .insert_text("body", &id, 1, "Amber ", None, None)
+            .unwrap();
+        let saved = save(&session);
+        assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
+        let xml = document_xml(&saved.bytes);
+        assert!(xml.contains(control) && xml.contains(expect));
+        assert_eq!(xml.replacen("Amber ", "", 1), document_xml(&source));
+        assert_eq!(save(&open(&saved.bytes)).bytes, saved.bytes);
+    }
+}
+
+#[test]
+fn inserting_beside_a_nested_or_locked_control_does_not_replace_it() {
+    for (extra, content) in [
+        (
+            r#"<w:dataBinding w:xpath="/test" w:storeItemID="{00000000-0000-0000-0000-000000000001}"/>"#,
+            "<w:r><w:t>Violet</w:t></w:r>",
+        ),
+        (
+            r#"<w:lock w:val="sdtContentLocked"/>"#,
+            "<w:r><w:t>Violet</w:t></w:r>",
+        ),
+        (
+            "",
+            "<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Violet</w:t></w:r></w:sdtContent></w:sdt>",
+        ),
+    ] {
+        let source = package(&format!(
+            r#"<w:p><w:r><w:t>Copper</w:t></w:r><w:sdt><w:sdtPr><w:id w:val="9"/>{extra}<w:text/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt></w:p>"#
+        ));
+        let session = open(&source);
+        let id = key(&session, "body", "Copper");
+        assert_eq!(save(&session).bytes, source);
+        session
+            .insert_text("body", &id, 1, "Amber ", None, None)
+            .unwrap();
+        assert!(matches!(refusal(&session), Unsupported::Paragraph {ref kind,..} if kind=="sdt"));
+    }
 }
