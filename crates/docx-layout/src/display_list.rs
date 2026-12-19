@@ -1643,10 +1643,31 @@ impl<'de> Deserialize<'de> for BuildInput {
 
 impl BuildInput {
     fn from_wire(
-        wire: BuildInputWire,
+        mut wire: BuildInputWire,
         headers_footers: Option<crate::hf_bands::HeadersFootersIn>,
         headers_footers_content: Option<HeadersFootersContentIn>,
     ) -> Self {
+        if let Some(sections) = wire.options["sectionPageFloatBands"].as_array() {
+            for (index, page) in wire.layout.pages.iter_mut().enumerate() {
+                let Some(bands) = sections.get(page.section_index.unwrap_or(0) as usize) else {
+                    continue;
+                };
+                let number = page.number.unwrap_or(index as u64 + 1);
+                let first = page.section_page_index.unwrap_or(number.saturating_sub(1)) == 0;
+                let even_label = page.section_page_number.unwrap_or(number).is_multiple_of(2);
+                let odd_page = !number.is_multiple_of(2);
+                let active = bands["first"]
+                    .as_array()
+                    .filter(|_| first)
+                    .or_else(|| bands["even"].as_array().filter(|_| even_label))
+                    .or_else(|| bands["default"].as_array());
+                page.has_float_bands |= active.is_some_and(|bands| {
+                    bands
+                        .iter()
+                        .any(|band| band["oddPage"].as_bool().unwrap_or(odd_page) == odd_page)
+                });
+            }
+        }
         Self {
             defer_stale_block_pruning: false,
             #[cfg(any(test, feature = "test-support"))]
@@ -3373,8 +3394,15 @@ pub(crate) struct PageIn {
     columns: Option<ColumnLayoutIn>,
     #[serde(default)]
     note_areas: Vec<NoteAreaIn>,
+    #[serde(default, rename = "floatBands", deserialize_with = "has_float_bands")]
+    has_float_bands: bool,
     #[serde(default)]
     fragments: Vec<FragmentIn>,
+}
+
+fn has_float_bands<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    let bands = Option::<Vec<serde::de::IgnoredAny>>::deserialize(deserializer)?;
+    Ok(bands.is_some_and(|bands| !bands.is_empty()))
 }
 
 #[derive(Deserialize, Default)]
@@ -3591,6 +3619,8 @@ pub(crate) struct ParagraphFragmentIn {
 pub(crate) struct TableFragmentIn {
     pub(crate) block_id: Value,
     #[serde(default)]
+    pub(crate) is_floating: Option<bool>,
+    #[serde(default)]
     pub(crate) x: f64,
     #[serde(default)]
     pub(crate) y: f64,
@@ -3640,6 +3670,8 @@ impl TableFragmentIn {
 struct ImageFragmentIn {
     block_id: Value,
     #[serde(default)]
+    is_anchored: Option<bool>,
+    #[serde(default)]
     x: f64,
     #[serde(default)]
     y: f64,
@@ -3669,9 +3701,7 @@ struct TextBoxFragmentIn {
     pm_start: Option<i64>,
     #[serde(default)]
     pm_end: Option<i64>,
-    /// Unused stacking hint.
     #[serde(default)]
-    #[allow(dead_code)]
     is_floating: Option<bool>,
     #[serde(default)]
     #[allow(dead_code)]
@@ -3699,7 +3729,6 @@ struct ShapeFragmentIn {
     #[serde(default)]
     pm_end: Option<i64>,
     #[serde(default)]
-    #[allow(dead_code)]
     is_anchored: Option<bool>,
     #[serde(default)]
     #[allow(dead_code)]
@@ -3710,6 +3739,8 @@ struct ShapeFragmentIn {
 #[serde(rename_all = "camelCase")]
 struct ChartFragmentIn {
     block_id: Value,
+    #[serde(default)]
+    is_anchored: Option<bool>,
     #[serde(default)]
     x: f64,
     #[serde(default)]
@@ -5231,8 +5262,7 @@ pub(crate) struct RenderCtx<'a> {
     /// Left edge of tracked-change bars; `None` paints none.
     pub(crate) change_bar_x: Option<f64>,
     pub(crate) mark_styles: &'static MarkStyles,
-    pub(crate) rotated_cell: bool,
-    pub(crate) justify_right: Option<f64>,
+    pub(crate) float_free_body: bool,
 }
 
 impl RenderCtx<'_> {
@@ -5241,6 +5271,7 @@ impl RenderCtx<'_> {
         RenderCtx {
             page_label: self.page_label.clone(),
             change_bar_x: None,
+            float_free_body: false,
             ..*self
         }
     }
@@ -6078,6 +6109,7 @@ fn emit_note_item(
             (BlockIn::Table(block), MeasureIn::Table(measure)) => {
                 let fragment = TableFragmentIn {
                     block_id: block.id.clone(),
+                    is_floating: None,
                     x,
                     y: y + cursor,
                     width: measure.total_width,
@@ -6164,6 +6196,7 @@ fn emit_note_item(
             (BlockIn::Chart(block), MeasureIn::Chart(measure)) => {
                 let fragment = ChartFragmentIn {
                     block_id: block.id.clone(),
+                    is_anchored: None,
                     x,
                     y: y + cursor,
                     width: measure.width,
@@ -6466,6 +6499,7 @@ fn recompose_hf_region(
     let ctx = RenderCtx {
         page_label: page_ctx.page_label.clone(),
         field_widths: (!field_widths.is_empty()).then_some(&field_widths),
+        float_free_body: false,
         ..*page_ctx
     };
     let content_width = page.size.w - page.margins.left - page.margins.right;
@@ -6573,6 +6607,7 @@ fn recompose_hf_region(
                 };
                 let fragment = TableFragmentIn {
                     block_id: block.id.clone(),
+                    is_floating: None,
                     x,
                     y,
                     width: measure.total_width,
@@ -6758,8 +6793,7 @@ fn build_display_list_selected(
                 )
             }),
             mark_styles,
-            rotated_cell: false,
-            justify_right: None,
+            float_free_body: false,
         };
         let mut prims: Vec<Primitive> = Vec::new();
         let mut page_borders: Vec<PageBorderPrimitive> = Vec::new();
@@ -6897,6 +6931,20 @@ fn build_display_list_selected(
             None
         };
 
+        let body_ctx = RenderCtx {
+            page_label: ctx.page_label.clone(),
+            float_free_body: !page.has_float_bands
+                && anchors.is_empty()
+                && page.fragments.iter().all(|fragment| match fragment {
+                    FragmentIn::Image(f) => f.is_anchored != Some(true),
+                    FragmentIn::Shape(f) => f.is_anchored != Some(true),
+                    FragmentIn::Chart(f) => f.is_anchored != Some(true),
+                    FragmentIn::TextBox(f) => f.is_floating != Some(true),
+                    FragmentIn::Table(f) => f.is_floating != Some(true),
+                    _ => true,
+                }),
+            ..ctx
+        };
         let mut prev_para_borders: Option<ParaBordersIn> = None;
         for (i, frag) in page.fragments.iter().enumerate() {
             match frag {
@@ -6917,7 +6965,7 @@ fn build_display_list_selected(
                         pf,
                         block,
                         measure,
-                        &ctx,
+                        &body_ctx,
                         pf.x,
                         pf.y,
                         prev_para_borders.as_ref(),
@@ -7434,6 +7482,7 @@ pub(crate) fn emit_paragraph_fragment(
         fallback_ctx = RenderCtx {
             shape: None,
             page_label: ctx.page_label.clone(),
+            float_free_body: false,
             ..*ctx
         };
         &fallback_ctx
@@ -8249,8 +8298,8 @@ fn decode_inline_shape(value: &Value) -> Option<ShapeBlockIn> {
 // Each rounded x + advance can miss by 0.001 px, so leave a third thousandth for hit testing.
 const MIN_HIT_TESTABLE_ADVANCE: f64 = 0.003;
 
-// Wider gaps read as spaces in exported PDF text.
-const MAX_EAST_ASIAN_GAP_EM: f64 = 0.12;
+// In default mode, pdftotext starts inserting spaces at about 0.094 em.
+const MAX_EAST_ASIAN_GAP_EM: f64 = 0.08;
 
 fn east_asian_justify_share(
     block: &ParagraphBlockIn,
@@ -8282,6 +8331,8 @@ fn east_asian_justify_share(
         .unwrap_or_default();
     let plain_text = |run: &RunIn| {
         matches!(run, RunIn::Text(t) if t.fmt.hidden != Some(true)
+            && t.fmt.complex_script != Some(true)
+            && t.fmt.font_size_cs.is_none_or(|size| Some(size) == t.fmt.font_size)
             && share + t.fmt.letter_spacing.unwrap_or(0.0).max(0.0) <= gap_limit
             && t.fmt.emphasis_mark.is_none()
             && t.fmt.footnote_ref_id.is_none() && t.fmt.endnote_ref_id.is_none()
@@ -8401,7 +8452,7 @@ fn emit_line<'a>(
     };
     let band_width =
         geom.frag_width - pad_left - text_indent - trailing_indent - left_offset - right_offset;
-    let mut usable_width = (band_width - inline_advance).max(0.0);
+    let usable_width = (band_width - inline_advance).max(0.0);
 
     // distribute the measured line width over runs whose advance we don't know
     // individually: fixed-width runs (tabs, inline images) subtract first, the
@@ -8537,29 +8588,22 @@ fn emit_line<'a>(
                 stretch = slack;
                 word_space_extra = slack / space_count as f64;
                 word_space_px = Some(px(word_space_extra));
-            } else if let Some(items) = &mut authoritative_items
-                && !ctx.rotated_cell
-            {
-                let mut width = usable_width;
-                if let Some(right) = ctx.justify_right {
-                    width = width.min((right - echo_x).max(0.0));
-                }
-                let limited_slack = width - alignment_width;
-                if let Some(share) = east_asian_justify_share(
+            } else if ctx.float_free_body
+                && let Some(line_items) = &mut authoritative_items
+                && let Some(share) = east_asian_justify_share(
                     block,
                     line,
                     &geom,
-                    items,
+                    line_items,
                     wrap_space.is_some(),
-                    limited_slack,
-                ) {
-                    usable_width = width;
-                    stretch = limited_slack;
-                    let gaps = items.len() - 1;
-                    for item in &mut items[..gaps] {
-                        if let LinePaintItem::Text(text) = item {
-                            text.width += share;
-                        }
+                    slack,
+                )
+            {
+                stretch = slack;
+                let gaps = line_items.len() - 1;
+                for item in &mut line_items[..gaps] {
+                    if let LinePaintItem::Text(text) = item {
+                        text.width += share;
                     }
                 }
             }
@@ -9108,6 +9152,7 @@ fn emit_line<'a>(
                     let stamp_from = prims.len();
                     let fragment = ChartFragmentIn {
                         block_id: chart_block.id.clone(),
+                        is_anchored: None,
                         x: pen_x,
                         y,
                         width: layout_width,
@@ -12358,8 +12403,7 @@ fn emit_text_box_fragment(
     let content_x = frag.x + border_w + margins.left;
     let content_top = frag.y + border_w + margins.top;
     let inner_width = (frag.width - margins.left - margins.right).max(0.0);
-    let mut box_ctx = ctx.without_change_bars();
-    box_ctx.justify_right = Some(frag.x + frag.width);
+    let box_ctx = ctx.without_change_bars();
 
     let mut y_offset = 0.0;
     for (i, para) in block.content.iter().enumerate() {
@@ -12382,17 +12426,7 @@ fn emit_text_box_fragment(
             carried_to_next: None,
         };
         emit_paragraph_fragment(
-            prims,
-            &synthetic,
-            para,
-            pm,
-            &box_ctx,
-            content_x,
-            para_y,
-            None,
-            None,
-            true,
-            true,
+            prims, &synthetic, para, pm, &box_ctx, content_x, para_y, None, None, true, true,
         );
         y_offset += pm.total_height;
     }
@@ -13998,12 +14032,6 @@ fn emit_cell_content(
         ..
     } = frame;
     let rotated = rotation != 0.0;
-    let ctx = &RenderCtx {
-        rotated_cell: ctx.rotated_cell || rotated,
-        justify_right: Some(physical.0 + physical.2),
-        page_label: ctx.page_label.clone(),
-        ..*ctx
-    };
     let windowed_lines = line_clip.is_some();
     let (cull_top_y, cull_bottom_y) = line_clip.unwrap_or((clip_top_y, clip_bottom_y));
     let reserved_from = ctx
@@ -14135,6 +14163,7 @@ fn emit_cell_content(
             let table_y = content_top + block_tops[i];
             let synthetic = TableFragmentIn {
                 block_id: tb.id.clone(),
+                is_floating: None,
                 x: content_x + nested_table_x_offset(tb, tm, content_width),
                 y: table_y,
                 width: table_total_width(tm),
@@ -14252,6 +14281,7 @@ fn emit_cell_content(
             let chart_y = content_top + block_tops[i];
             let synthetic = ChartFragmentIn {
                 block_id: cb.id.clone(),
+                is_anchored: None,
                 x: content_x,
                 y: chart_y,
                 width: if cm.width > 0.0 { cm.width } else { cb.width },
@@ -14882,6 +14912,7 @@ fn visit_table_fragment(
                 (BlockIn::Table(nested), MeasureIn::Table(nested_measure)) => {
                     let fragment = TableFragmentIn {
                         block_id: nested.id.clone(),
+                        is_floating: None,
                         x: frame.content_x
                             + nested_table_x_offset(nested, nested_measure, frame.content_width),
                         y,
@@ -15856,7 +15887,7 @@ fn convert_resident_page(
     if build {
         #[cfg(any(test, feature = "test-support"))]
         resident_conversion_test_support::count_pages(1);
-        return transcoder.convert(page).or_else(|error| {
+        let mut converted: PageIn = transcoder.convert(page).or_else(|error| {
             let mut readable = page.clone();
             readable.fragments.retain(|fragment| {
                 let Err(reason) = transcoder.convert::<_, FragmentIn>(fragment) else {
@@ -15876,7 +15907,9 @@ fn convert_resident_page(
                 return Err(error);
             }
             transcoder.convert(&readable)
-        });
+        })?;
+        converted.has_float_bands = page.has_float_bands();
+        return Ok(converted);
     }
     transcoder.convert(&ResidentPageMetadata {
         size: &page.size,

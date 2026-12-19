@@ -497,15 +497,15 @@ mod measured {
             "runs": [{"kind": "text", "text": "中文日本", "fontFamily": "Face",
                       "fontSize": 18.75, "pmStart": 1, "pmEnd": 5}]
         });
-        let scene = measured_block(&fonts, block, json!({"face|0|0": [face.to_u32()]}), 53);
+        let scene = measured_block(&fonts, block, json!({"face|0|0": [face.to_u32()]}), 52);
         let mut res = Resources::new(None, None, None);
         let page = paint_page(&scene.pages[0], 0, &fonts, &Default::default(), &mut res).unwrap();
         let first = runs(&page.ops).next().unwrap();
         assert_eq!(first.text, "中文");
         assert_eq!(first.clusters[0].text, 0..3);
         assert_eq!(first.clusters[1].text, 3..6);
-        assert_eq!(first.glyphs[0].advance, 28.0 * PT);
-        assert_eq!(first.glyphs[1].x, 28.0 * PT);
+        assert_eq!(first.glyphs[0].advance, 27.0 * PT);
+        assert_eq!(first.glyphs[1].x, 27.0 * PT);
         let text: String = runs(&page.ops).map(|run| run.text.as_str()).collect();
         assert_eq!(text, "中文日本");
         res.document.pages.push(page);

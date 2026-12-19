@@ -665,8 +665,7 @@ fn compose_region(
         gridlines: None,
         change_bar_x,
         mark_styles,
-        rotated_cell: false,
-        justify_right: None,
+        float_free_body: false,
     };
     let ctx = &ctx;
     let content_width = page.size.w - page.margins.left - page.margins.right;
@@ -740,6 +739,7 @@ fn compose_region(
                 };
                 let frag = TableFragmentIn {
                     block_id: block.id.clone(),
+                    is_floating: None,
                     x,
                     y,
                     width: table_total_width(measure),
