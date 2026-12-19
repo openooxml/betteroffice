@@ -116,6 +116,11 @@ impl EditSessionCore {
     ) -> EngineResult<std::cell::RefMut<'_, Option<crate::seed::StyleResolver>>> {
         let mut styles = self.paragraph_styles.borrow_mut();
         if styles.is_none()
+            && let Some(metadata) = self.engine.doc().source_metadata()
+        {
+            *styles = Some(metadata.story_styles("body").into_owned());
+        }
+        if styles.is_none()
             && let Some(source) = self.docx_source.borrow().as_ref()
         {
             let parts = ooxml_opc::unzip_parts_where(
@@ -381,4 +386,32 @@ impl EditSessionCore {
             paragraph_budget.map(|value| value as usize),
         )
     }
+}
+
+#[test]
+fn review_case_localized_style_after_open() {
+    use crate::seed::fixture;
+    use std::sync::Arc;
+    let styles = format!(
+        r#"<w:styles {}><w:style w:type="paragraph" w:styleId="Base" w:default="1"><w:name w:val="Normal"/><w:rPr><w:sz w:val="24"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Alternate"><w:name w:val="Normalny"/><w:rPr><w:sz w:val="20"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Child"><w:basedOn w:val="Base"/></w:style></w:styles>"#,
+        fixture::NS
+    );
+    let bytes = fixture::Package::new("<w:p/>")
+        .part("styles.xml", "rIdStyles", "styles", "styles", &styles)
+        .bytes();
+    let session = EditSessionCore::new(
+        1,
+        super::Host::new(Arc::new(|| 0), Arc::new(|| 7), Arc::new(|| 0.0)),
+    );
+    docx_parse::styles::with_localized_normal_name("Normalny", || {
+        session.seed_from_docx(&bytes, None)
+    })
+    .unwrap();
+    docx_parse::styles::with_localized_normal_name("", || {
+        let resolver = session.paragraph_style_resolver().unwrap();
+        assert_eq!(
+            resolver.as_ref().unwrap().run_attrs(Some("Child"), None)["fontSize"]["size"].as_f64(),
+            Some(20.)
+        );
+    });
 }
