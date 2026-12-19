@@ -3428,6 +3428,7 @@ fn extract_floating_zones_recorded(
                             .get(block_index)
                             .copied()
                             .filter(|_| frame.section_width_known),
+                        frame.horizontal_frame,
                         frame.allow_side_switch,
                         config,
                         &mut zones,
@@ -3714,6 +3715,7 @@ fn extract_table_zone(
     block_index: usize,
     content_width: f64,
     column_width: Option<f64>,
+    horizontal_frame: Option<crate::types::HorizontalFrame>,
     allow_side_switch: bool,
     config: &MeasurementConfig,
     zones: &mut Vec<AnchoredFloatingZone>,
@@ -3721,9 +3723,41 @@ fn extract_table_zone(
     if table.floating.is_none() {
         return Ok(());
     }
+    let body_width = horizontal_frame
+        .map(|frame| frame.content_width)
+        .unwrap_or(content_width);
     let content_width = column_width.unwrap_or(content_width);
     let mut measured_table = table.clone();
     let measure = measure_table(&mut measured_table, content_width, config)?;
+    if let (Some(frame), Some(floating)) = (horizontal_frame, table.floating.as_ref())
+        && !matches!(floating.horz_anchor.as_deref(), Some("text" | "page"))
+        && frame.column_width < frame.content_width
+        && let Some(page_x) =
+            crate::cell_layout::right_aligned_float_offset(table, body_width, measure.total_width)
+    {
+        let band_left = page_x - floating.left_from_text.unwrap_or(12.0);
+        let band_right = page_x + measure.total_width + floating.right_from_text.unwrap_or(12.0);
+        let col_left = frame.column_x - frame.margin_left;
+        let col_right = col_left + frame.column_width;
+        if band_right <= col_left || band_left >= col_right {
+            return Ok(());
+        }
+        let top_y = floating.tblp_y.unwrap_or(0.0);
+        let (_, right_margin) = clamp_margins(0.0, col_right - band_left, frame.column_width);
+        zones.push(AnchoredFloatingZone {
+            zone: FloatingZone {
+                left_margin: 0.0,
+                right_margin,
+                top_y: top_y - floating.top_from_text.unwrap_or(0.0),
+                bottom_y: top_y + measure.total_height + floating.bottom_from_text.unwrap_or(0.0),
+                segments: Vec::new(),
+                full_width_block: false,
+            },
+            anchor_block_index: block_index,
+            margin_relative: false,
+        });
+        return Ok(());
+    }
     if let Some(mut zone) = table_floating_zone(
         table,
         &measure,
@@ -5918,6 +5952,65 @@ mod tests {
                 assert_eq!((zone.left_margin, zone.right_margin), (0.0, margin));
             }
         }
+    }
+
+    #[test]
+    fn right_aligned_margin_table_wraps_only_overlapping_columns() {
+        let table: TableBlock = serde_json::from_value(json!({
+            "id":"float",
+            "rows":[],
+            "width":1500.0,
+            "widthType":"dxa",
+            "columnWidths":[100.0],
+            "justification":"right",
+            "floating":{"horzAnchor":"margin","vertAnchor":"text","tblpX":10.0,"leftFromText":12.0,"rightFromText":12.0}
+        }))
+        .unwrap();
+        let config = MeasurementConfig::default();
+        let col1 = crate::types::HorizontalFrame {
+            margin_left: 72.0,
+            content_width: 600.0,
+            column_x: 72.0,
+            column_width: 280.0,
+        };
+        let col2 = crate::types::HorizontalFrame {
+            column_x: 392.0,
+            ..col1
+        };
+        let mut zones_col1 = Vec::new();
+        extract_table_zone(
+            &table,
+            0,
+            600.0,
+            Some(280.0),
+            Some(col1),
+            false,
+            &config,
+            &mut zones_col1,
+        )
+        .unwrap();
+        assert!(zones_col1.is_empty());
+
+        let mut zones_col2 = Vec::new();
+        extract_table_zone(
+            &table,
+            0,
+            600.0,
+            Some(280.0),
+            Some(col2),
+            false,
+            &config,
+            &mut zones_col2,
+        )
+        .unwrap();
+        assert_eq!(zones_col2.len(), 1);
+        assert_eq!(
+            (
+                zones_col2[0].zone.left_margin,
+                zones_col2[0].zone.right_margin
+            ),
+            (0.0, 112.0)
+        );
     }
 
     #[test]
