@@ -8,10 +8,28 @@ import {
   preloadParseWasm,
   writeDocxS13WithWarningsWire,
 } from './parseWasm';
-import type { RustParagraphIds, RustSaveDeterminism, RustSaveOptions, RustSaveResult, RustSelectiveSave } from './rustSaveFacade';
+import { RELATIONSHIP_TYPES } from './relsParser';
+import type {
+  RustParagraphIds,
+  RustSaveDeterminism,
+  RustSaveOptions,
+  RustSaveResult,
+  RustSelectiveSave,
+} from './rustSaveFacade';
 import { withSessionRevisionIds } from './sessionRevisionIds';
-import { collectParts, headerFooterFilename, partText } from './rezip/parts';
+import { partText } from './rezip/parts';
 import { preloadOpcWasm, unzipContainer } from './wasm';
+
+const SVG_BLIP_EXTENSION_URI = '{96DAC541-7B7A-43D3-8B79-37D633B846F1}';
+const STRICT_OFFICE_DOCUMENT_TYPE =
+  'http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument';
+
+export interface SavedPictureRelationships {
+  /** Relationship the picture's `a:blip` embeds, or its `svgBlip` when that is the only one. */
+  primary: string;
+  /** `asvg:svgBlip` relationship Office stores beside a raster fallback. */
+  svg?: string;
+}
 
 function headerFooterSaveEntries(
   entries: Map<string, HeaderFooter> | undefined
@@ -96,39 +114,156 @@ export async function writeDocumentWithRustOrdinals(
   engineProgress();
   const buffer = exactArrayBuffer(bytes);
   if (yieldSave) await yieldSave();
-  if (!selective && !skipMutations) applyRustSaveMutations(document, originalBuffer, buffer);
+  if (!selective && !skipMutations) applyRustSaveMutations(document, originalBuffer, buffer, paragraphIds);
   return { buffer, determinism: fixed, warnings: [...(document.warnings ?? []), ...warnings] };
 }
 
+interface SavePart {
+  partPath: string;
+  relsPath: string;
+  blocks: BlockContent[];
+  imageBlocks: BlockContent[];
+}
+
+function relationshipPartPath(partPath: string): string {
+  const slash = partPath.lastIndexOf('/');
+  return slash >= 0
+    ? `${partPath.slice(0, slash)}/_rels/${partPath.slice(slash + 1)}.rels`
+    : `_rels/${partPath}.rels`;
+}
+
+function resolveRelativePartPath(basePart: string, target: string): string {
+  const clean = decodeXmlEntities(target);
+  if (clean.startsWith('/')) return clean.replace(/^\/+/, '');
+  const slash = basePart.lastIndexOf('/');
+  const baseParts = slash >= 0 ? basePart.slice(0, slash).split('/') : [];
+  for (const segment of clean.split('/')) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') baseParts.pop();
+    else baseParts.push(segment);
+  }
+  return baseParts.join('/');
+}
+
+function resolveDocumentPartPath(
+  savedParts: Record<string, Uint8Array>,
+  originalParts: Record<string, Uint8Array>
+): string {
+  const rootRels = partText(savedParts['_rels/.rels'] ?? originalParts['_rels/.rels']) ?? '';
+  const officeDocRel = relationshipTags(rootRels).find((tag) => {
+    const type = relationshipAttribute(tag, 'Type');
+    return (
+      (type === RELATIONSHIP_TYPES.officeDocument || type === STRICT_OFFICE_DOCUMENT_TYPE) &&
+      relationshipAttribute(tag, 'TargetMode') !== 'External'
+    );
+  });
+  const target = officeDocRel && relationshipAttribute(officeDocRel, 'Target');
+  if (target) {
+    const resolved = resolveRelativePartPath('', target);
+    if (resolved) return resolved;
+  }
+  return 'word/document.xml';
+}
+
+function collectSaveParts(doc: Document, documentPath: string): SavePart[] {
+  const parts: SavePart[] = [
+    {
+      partPath: documentPath,
+      relsPath: relationshipPartPath(documentPath),
+      blocks: doc.package.document.content,
+      imageBlocks: doc.package.document.content,
+    },
+  ];
+
+  const addNotesPart = (
+    partPath: string,
+    relsPath: string,
+    separators: { content: BlockContent[]; verbatimXml?: string }[] | undefined,
+    notes: { content: BlockContent[]; verbatimXml?: string }[] | undefined
+  ) => {
+    const all = [...(separators ?? []), ...(notes ?? [])];
+    const blocks = all.flatMap((note) => note.content);
+    if (blocks.length === 0) return;
+    const imageBlocks = all
+      .filter((note) => note.verbatimXml === undefined)
+      .flatMap((note) => note.content);
+    parts.push({ partPath, relsPath, blocks, imageBlocks });
+  };
+
+  addNotesPart(
+    'word/footnotes.xml',
+    'word/_rels/footnotes.xml.rels',
+    doc.package.footnoteSeparators,
+    doc.package.footnotes
+  );
+  addNotesPart(
+    'word/endnotes.xml',
+    'word/_rels/endnotes.xml.rels',
+    doc.package.endnoteSeparators,
+    doc.package.endnotes
+  );
+
+  const rels = doc.package.relationships;
+  if (!rels) return parts;
+
+  const addHeaderFooterParts = (map: Map<string, HeaderFooter> | undefined, type: string) => {
+    if (!map) return;
+    for (const [rId, hf] of map.entries()) {
+      if (isWrittenByCanonical(hf, map)) continue;
+      const rel = rels.get(rId);
+      if (!rel || rel.type !== type || !rel.target || rel.targetMode === 'External') continue;
+      const partPath = resolveRelativePartPath(documentPath, rel.target);
+      parts.push({
+        partPath,
+        relsPath: relationshipPartPath(partPath),
+        blocks: hf.content,
+        imageBlocks: hf.content,
+      });
+    }
+  };
+
+  addHeaderFooterParts(doc.package.headers, RELATIONSHIP_TYPES.header);
+  addHeaderFooterParts(doc.package.footers, RELATIONSHIP_TYPES.footer);
+
+  return parts;
+}
+
 /** Applies saved relationship IDs to bound model nodes. */
-function applyRustSaveMutations(
+export function applyRustSaveMutations(
   document: Document,
   originalBuffer: ArrayBuffer,
-  savedBuffer: ArrayBuffer
+  savedBuffer: ArrayBuffer,
+  paragraphIds?: RustParagraphIds
 ): void {
   const originalParts = unzipContainer(new Uint8Array(originalBuffer));
   const savedParts = unzipContainer(new Uint8Array(savedBuffer));
+  const documentPath = resolveDocumentPartPath(savedParts, originalParts);
+  const patchedParts = new Set(
+    (paragraphIds?.patchedParts ?? [])
+      .filter((entry) => entry.part !== 'word/comments.xml')
+      .map((entry) => (entry.part === 'word/document.xml' ? documentPath : entry.part))
+      .filter((partPath) => !paragraphIds?.sectionEdits || partPath !== documentPath)
+  );
 
-  for (const part of collectParts(document)) {
+  for (const part of collectSaveParts(document, documentPath)) {
     const originalRelationships = partText(originalParts[part.relsPath]) ?? '';
     const savedRelationships = partText(savedParts[part.relsPath]) ?? '';
-    const originalIds = new Set(
-      relationshipTags(originalRelationships).map((tag) => relationshipAttribute(tag, 'Id'))
-    );
-    const newImageIds = relationshipTags(savedRelationships)
-      .filter((tag) => relationshipAttribute(tag, 'Type')?.endsWith('/image'))
-      .map((tag) => relationshipAttribute(tag, 'Id'))
-      .filter((id): id is string => !!id && !originalIds.has(id));
-    const images = collectNewImages(part.blocks);
-    if (images.length > newImageIds.length) {
-      throw new Error(
-        `Rust save image mutation mismatch in ${part.relsPath}: ` +
-          `${images.length} model images, ${newImageIds.length} relationships`
+    if (!patchedParts.has(part.partPath)) {
+      const originalIds = new Set(
+        relationshipTags(originalRelationships).map((tag) => relationshipAttribute(tag, 'Id'))
       );
+      const newImageIds = new Set(
+        relationshipTags(savedRelationships)
+          .filter((tag) => relationshipAttribute(tag, 'Type')?.endsWith('/image'))
+          .map((tag) => relationshipAttribute(tag, 'Id'))
+          .filter((id): id is string => !!id && !originalIds.has(id))
+      );
+      const savedPartXml = partText(savedParts[part.partPath]) ?? '';
+      const newPictures = savedPictureRelationships(savedPartXml).filter((picture) =>
+        newImageIds.has(picture.primary)
+      );
+      assignNewImageRelationships(collectNewImages(part.imageBlocks), newPictures, part.relsPath);
     }
-    images.forEach((image, index) => {
-      image.rId = newImageIds[index];
-    });
 
     const savedHyperlinks = relationshipTags(savedRelationships).filter(
       (tag) =>
@@ -156,8 +291,8 @@ function applyRustSaveMutations(
     if (!watermark || watermark.kind !== 'picture') continue;
     const owner = relationships.get(ownerId);
     if (!owner?.target) continue;
-    const filename = headerFooterFilename(owner.target).replace(/^word\//, '');
-    const relsPath = `word/_rels/${filename}.rels`;
+    const headerPartPath = resolveRelativePartPath(documentPath, owner.target);
+    const relsPath = relationshipPartPath(headerPartPath);
     const savedRelationships = partText(savedParts[relsPath]) ?? '';
     if (relationshipForId(savedRelationships, watermark.relId)) continue;
     const mediaFilename = watermark.mediaPath?.split('/').pop();
@@ -168,6 +303,66 @@ function applyRustSaveMutations(
     });
     const id = match && relationshipAttribute(match, 'Id');
     if (id) watermark.relId = id;
+  }
+}
+
+function svgBlipRelationship(blipBody: string): string | undefined {
+  for (const extLst of blipBody.matchAll(
+    /<((?:[A-Za-z_][\w.-]*:)?)extLst(?=[\s>])(?![^>]*\/>)[^>]*>([\s\S]*?)<\/\1extLst>/g
+  )) {
+    for (const ext of extLst[2].matchAll(
+      /<((?:[A-Za-z_][\w.-]*:)?)ext(?=[\s>])(?![^>]*\/>)([^>]*)>([\s\S]*?)<\/\1ext>/g
+    )) {
+      const uri = ext[2].match(/(?:^|\s)uri="([^"]*)"/)?.[1];
+      if (!uri || uri.toUpperCase() !== SVG_BLIP_EXTENSION_URI) continue;
+      const svgBlip = ext[3].match(/<(?:[A-Za-z_][\w.-]*:)?svgBlip(?=[\s/>])[^>]*>/)?.[0];
+      const svg = relationshipAttribute(svgBlip ?? '', 'embed') || undefined;
+      if (svg) return svg;
+    }
+  }
+  return undefined;
+}
+
+export function savedPictureRelationships(xml: string): SavedPictureRelationships[] {
+  const pictures: SavedPictureRelationships[] = [];
+  for (const block of xml.matchAll(
+    /<((?:[A-Za-z_][\w.-]*:)?)pic(?=[\s>])(?![^>]*\/>)[^>]*>[\s\S]*?<\/\1pic>/g
+  )) {
+    const blipMatch = block[0].match(
+      /<((?:[A-Za-z_][\w.-]*:)?)blip(?=[\s/>])(?:([^>]*\/>)|([^>]*)>([\s\S]*?)<\/\1blip>)/
+    );
+    if (!blipMatch) continue;
+    const blipTag =
+      blipMatch[2] !== undefined
+        ? `<${blipMatch[1]}blip${blipMatch[2]}`
+        : `<${blipMatch[1]}blip${blipMatch[3] ?? ''}>`;
+    const blipBody = blipMatch[4] ?? '';
+    // An empty `r:embed` is no embed, so an SVG-only blip still resolves.
+    const primary = relationshipAttribute(blipTag, 'embed') || undefined;
+    const svg = blipBody ? svgBlipRelationship(blipBody) : undefined;
+    const embed = primary ?? svg;
+    if (embed) pictures.push(svg ? { primary: embed, svg } : { primary: embed });
+  }
+  return pictures;
+}
+
+export function assignNewImageRelationships(
+  images: Image[],
+  pictures: SavedPictureRelationships[],
+  relsPath: string
+): void {
+  const mismatch =
+    `Rust save image mutation mismatch in ${relsPath}: ` +
+    `${images.length} model images, ${pictures.length} pictures`;
+  if (images.length > pictures.length) throw new Error(mismatch);
+  for (const [index, image] of images.entries()) {
+    const picture = pictures[index];
+    if (!picture) throw new Error(mismatch);
+    image.rId = picture.primary;
+    // An SVG-only picture repeats its one relationship, matching the model
+    // shape a reader produces and keeping the extension on a later save.
+    if (picture.svg) image.svgRelationshipId = picture.svg;
+    else delete image.svgRelationshipId;
   }
 }
 
@@ -247,7 +442,7 @@ function relationshipTags(xml: string): string[] {
 }
 
 function relationshipAttribute(tag: string, name: string): string | undefined {
-  return tag.match(new RegExp(`\\b${name}="([^"]*)"`))?.[1];
+  return tag.match(new RegExp(`(?:^|[\\s<])(?:[A-Za-z_][\\w.-]*:)?${name}="([^"]*)"`))?.[1];
 }
 
 function relationshipForId(xml: string, id: string | undefined): string | undefined {

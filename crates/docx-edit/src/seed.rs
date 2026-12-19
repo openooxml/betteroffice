@@ -3464,6 +3464,7 @@ pub(crate) fn image_payload(image: &Value) -> JsonObject {
         "height": number(field(size, "height")).filter(|value| *value != 0.0).map(emu_to_pixels),
         "rId": nullish(field(Some(image), "rId")),
         "wrapType": wrap_type,
+        "svgRelationshipId": nullish(field(Some(image), "svgRelationshipId")),
         "displayMode": display_mode,
         "cssFloat": css_float,
         "transform": (!transforms.is_empty()).then(|| transforms.join(" ")),

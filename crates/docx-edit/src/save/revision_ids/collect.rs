@@ -1582,6 +1582,7 @@ record!(docx_parse::image::Image {
     id,
     name,
     relationship_id => "rId",
+    svg_relationship_id => "svgRelationshipId",
     src,
     mime_type => "mimeType",
     filename,
