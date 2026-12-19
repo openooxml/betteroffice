@@ -6,8 +6,15 @@ use std::collections::{BTreeMap, HashMap};
 pub(crate) struct PageReferences {
     targets: HashMap<String, Option<Target>>,
     entries: HashMap<String, Entry>,
+    has_bookmarks: bool,
 }
 
+pub(crate) fn in_body(story: &str) -> bool {
+    let mut parts = story.split(':');
+    parts.next() == Some("body") && parts.all(|part| part.starts_with("sdt"))
+}
+
+#[derive(Clone)]
 struct Target {
     paragraph: String,
     offset: u32,
@@ -202,7 +209,7 @@ impl PageReferences {
         let mut offset = 0;
         for (item, width) in nodes.iter().zip(widths) {
             match item["type"].as_str() {
-                Some("bookmarkStart") => self.target(key, item, offset),
+                Some("bookmarkStart") => self.has_bookmarks = true,
                 Some("hyperlink") => self.link_targets(key, item, offset),
                 _ => {}
             }
@@ -214,13 +221,56 @@ impl PageReferences {
     }
 
     pub(crate) fn active(&self) -> bool {
-        !self.entries.is_empty() && !self.targets.is_empty()
+        !self.entries.is_empty() && (self.has_bookmarks || !self.targets.is_empty())
     }
 
-    pub(crate) fn resolve(&self, layout: &Layout) -> Labels {
+    fn current_targets(&self, doc: &crate::EditingDoc) -> HashMap<String, Option<Target>> {
+        use yrs::{Any, Map, Out, ReadTxn, Transact};
+        let mut targets = self.targets.clone();
+        let txn = doc.doc.transact();
+        let Some(stories) = txn.get_map(crate::STORIES) else {
+            return targets;
+        };
+        for (id, value) in crate::live_stories(&stories, &txn) {
+            let Out::YText(story) = value else {
+                continue;
+            };
+            if !in_body(id) {
+                continue;
+            }
+            for (_, mark) in crate::pilcrows(&story, &txn) {
+                let Some(Out::Any(Any::Array(values))) = mark.get(&txn, "bookmarks") else {
+                    continue;
+                };
+                for value in values.iter() {
+                    let Any::Map(entry) = value else {
+                        continue;
+                    };
+                    let Some(Any::String(name)) = entry.get("name") else {
+                        continue;
+                    };
+                    let Some(paragraph) = crate::map_string(&mark, &txn, crate::PARA_ID) else {
+                        continue;
+                    };
+                    let offset = entry
+                        .get("offset")
+                        .and_then(|n| u32::try_from(n.clone()).ok())
+                        .unwrap_or_default();
+                    targets
+                        .entry(name.to_string())
+                        .and_modify(|stored| *stored = None)
+                        .or_insert(Some(Target { paragraph, offset }));
+                }
+            }
+        }
+        targets
+    }
+
+    pub(crate) fn resolve(&self, doc: &crate::EditingDoc, layout: &Layout) -> Labels {
+        let targets = self.current_targets(doc);
         let mut requests = HashMap::new();
         for (key, entry) in &self.entries {
-            if let Some(Some(target)) = self.targets.get(&entry.bookmark) {
+            if let Some(Some(target)) = targets.get(&entry.bookmark) {
                 requests
                     .entry(target.paragraph.as_str())
                     .or_insert_with(Vec::new)
@@ -286,18 +336,21 @@ pub(crate) enum Step {
 #[derive(Default)]
 pub(crate) struct Resolution {
     history: Vec<Labels>,
+    restored: bool,
 }
 
 impl Resolution {
     pub(crate) fn update(&mut self, next: Labels) -> Step {
-        if self
-            .history
-            .last()
-            .map_or(next.is_empty(), |current| *current == next)
+        if self.restored
+            || self
+                .history
+                .last()
+                .map_or(next.is_empty(), |current| *current == next)
         {
             return Step::Settled;
         }
         if next.is_empty() || self.history.contains(&next) || self.history.len() >= 4 {
+            self.restored = true;
             return Step::RestoreCache;
         }
         self.history.push(next.clone());

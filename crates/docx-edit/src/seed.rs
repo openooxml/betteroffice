@@ -7627,7 +7627,7 @@ fn visit_story(
                     breaks,
                     opaque_sequences,
                 } = paragraph_units(block, &context.styles, None, &context.source_json);
-                if story_id == "body" {
+                if crate::page_references::in_body(&story_id) {
                     let mut spans = units.iter();
                     let widths = unit_counts
                         .iter()
