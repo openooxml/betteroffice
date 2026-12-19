@@ -116,6 +116,10 @@ pub struct Image {
     pub name: Option<String>,
     #[serde(rename = "rId")]
     pub relationship_id: String,
+    /// The `asvg:svgBlip` relationship Office stores beside a raster fallback,
+    /// or as the only picture of an SVG authored by Office.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg_relationship_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub src: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -193,7 +197,7 @@ fn parse_inline(
     let padding = parse_effect_extent(container.child_by_full_name("wp:effectExtent"));
     let properties = parse_doc_properties(container.child_by_full_name("wp:docPr"));
     let (blip_fill, blip) = find_blip_chain(container);
-    let relationship_id = extract_blip_id(blip);
+    let (relationship_id, svg_relationship_id) = blip_relationships(blip);
     let resolved = resolve_image_data(&relationship_id, relationships, media);
     let transform = parse_picture_transform(container);
     let mut wrap = ImageWrap::named("inline");
@@ -202,6 +206,7 @@ fn parse_inline(
     wrap.dist_l = numeric_attr(Some(container), "distL");
     wrap.dist_r = numeric_attr(Some(container), "distR");
     let mut image = image_base(relationship_id, size, wrap);
+    image.svg_relationship_id = svg_relationship_id;
     apply_common_image_fields(
         &mut image,
         container,
@@ -285,10 +290,11 @@ fn parse_anchor(
         position.locked = locked.then_some(true);
     }
     let (blip_fill, blip) = find_blip_chain(container);
-    let relationship_id = extract_blip_id(blip);
+    let (relationship_id, svg_relationship_id) = blip_relationships(blip);
     let resolved = resolve_image_data(&relationship_id, relationships, media);
     let transform = parse_picture_transform(container);
     let mut image = image_base(relationship_id, size, wrap);
+    image.svg_relationship_id = svg_relationship_id;
     image.position = position;
     image.layout_in_cell = layout_in_cell;
     image.allow_overlap = allow_overlap;
@@ -312,6 +318,7 @@ fn image_base(relationship_id: String, size: ImageSize, wrap: ImageWrap) -> Imag
         id: None,
         name: None,
         relationship_id,
+        svg_relationship_id: None,
         src: None,
         mime_type: None,
         filename: None,
@@ -661,6 +668,41 @@ fn extract_blip_id(blip: Option<&XmlElement>) -> String {
     })
     .unwrap_or_default()
     .to_owned()
+}
+
+/// The `a:ext` uri Office writes a blip's SVG relationship under.
+pub(crate) const SVG_BLIP_EXTENSION_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
+
+/// The picture's own relationship and the SVG one Office stores in its
+/// `a:extLst`. An SVG-only picture takes the SVG relationship as its primary.
+fn blip_relationships(blip: Option<&XmlElement>) -> (String, Option<String>) {
+    let svg = svg_blip_id(blip);
+    let mut primary = extract_blip_id(blip);
+    if primary.is_empty()
+        && let Some(svg) = svg.as_ref()
+    {
+        primary = svg.clone();
+    }
+    (primary, svg)
+}
+
+fn svg_blip_id(blip: Option<&XmlElement>) -> Option<String> {
+    let extension = svg_blip(blip)?;
+    extension
+        .attribute(Some("r"), "embed")
+        .or_else(|| extension.attribute(None, "embed"))
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+fn svg_blip(blip: Option<&XmlElement>) -> Option<&XmlElement> {
+    let extensions = blip?.child("a", "extLst")?;
+    let extension = extensions.children_named("a", "ext").find(|extension| {
+        extension
+            .attribute(None, "uri")
+            .is_some_and(|uri| uri.eq_ignore_ascii_case(SVG_BLIP_EXTENSION_URI))
+    })?;
+    extension.child_by_local_name("svgBlip")
 }
 
 fn picture_properties(container: &XmlElement) -> Option<&XmlElement> {
@@ -1077,6 +1119,90 @@ mod tests {
                 assert_eq!(value["crop"]["left"], 0.1);
                 assert_eq!(value["size"]["width"], 1_000_000.0);
             }
+        }
+    }
+
+    #[test]
+    fn a_blip_svg_extension_keeps_its_relationship_beside_the_raster_one() {
+        for container in ["inline", "anchor"] {
+            let drawing = root(&format!(
+                r#"<w:drawing><wp:{container}><wp:extent cx="1000000" cy="500000"/><wp:docPr id="1"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rIdRaster"><a:extLst><a:ext uri="{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rIdSvg"/></a:ext></a:extLst></a:blip></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:{container}></w:drawing>"#
+            ));
+            let relationships = RelationshipMap::from([
+                (
+                    "rIdRaster".into(),
+                    Relationship {
+                        id: "rIdRaster".into(),
+                        relationship_type: "image".into(),
+                        target: "media/a.png".into(),
+                        target_mode: Some(TargetMode::Internal),
+                    },
+                ),
+                (
+                    "rIdSvg".into(),
+                    Relationship {
+                        id: "rIdSvg".into(),
+                        relationship_type: "image".into(),
+                        target: "media/b.svg".into(),
+                        target_mode: Some(TargetMode::Internal),
+                    },
+                ),
+            ]);
+            let media = build_media_map(&[
+                ("word/media/a.png".into(), vec![1, 2, 3]),
+                ("word/media/b.svg".into(), b"<svg/>".to_vec()),
+            ]);
+            let image = parse_drawing(&drawing, Some(&relationships), Some(&media)).unwrap();
+            assert_eq!(image.relationship_id, "rIdRaster");
+            assert_eq!(image.svg_relationship_id.as_deref(), Some("rIdSvg"));
+            assert_eq!(image.src.as_deref(), Some("data:image/png;base64,AQID"));
+        }
+    }
+
+    #[test]
+    fn an_svg_only_blip_takes_the_svg_relationship_as_its_picture() {
+        let drawing = root(
+            r#"<w:drawing><wp:inline><wp:extent cx="1000000" cy="500000"/><wp:docPr id="1"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rIdSvg"/></a:ext></a:extLst></a:blip></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"#,
+        );
+        let relationships = RelationshipMap::from([(
+            "rIdSvg".into(),
+            Relationship {
+                id: "rIdSvg".into(),
+                relationship_type: "image".into(),
+                target: "media/b.svg".into(),
+                target_mode: Some(TargetMode::Internal),
+            },
+        )]);
+        let media = build_media_map(&[("word/media/b.svg".into(), b"<svg/>".to_vec())]);
+        let image = parse_drawing(&drawing, Some(&relationships), Some(&media)).unwrap();
+        assert_eq!(image.relationship_id, "rIdSvg");
+        assert_eq!(image.svg_relationship_id.as_deref(), Some("rIdSvg"));
+        assert!(
+            image
+                .src
+                .as_deref()
+                .is_some_and(|src| src.starts_with("data:image/svg+xml;base64,"))
+        );
+    }
+
+    #[test]
+    fn an_empty_svg_blip_embed_falls_back_to_the_primary_relationship() {
+        for (uri, svg_blip) in [
+            (
+                "{96DAC541-7B7A-43D3-8B79-37D633B846F1}",
+                r#"<asvg:svgBlip r:embed=""/>"#,
+            ),
+            (
+                "{28A0092B-C50C-407E-A947-70E740481C1C}",
+                r#"<asvg:svgBlip r:embed="rIdSvg"/>"#,
+            ),
+        ] {
+            let drawing = root(&format!(
+                r#"<w:drawing><wp:inline><wp:extent cx="1000000" cy="500000"/><wp:docPr id="1"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rIdRaster"><a:extLst><a:ext uri="{uri}">{svg_blip}</a:ext></a:extLst></a:blip></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"#
+            ));
+            let image = parse_drawing(&drawing, None, None).unwrap();
+            assert_eq!(image.relationship_id, "rIdRaster");
+            assert_eq!(image.svg_relationship_id, None, "{uri}");
         }
     }
 

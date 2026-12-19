@@ -186,6 +186,7 @@ dependencies = [
  "betteroffice-docx-layout",
  "betteroffice-drawingml",
  "betteroffice-metafile",
+ "betteroffice-ooxml-raster",
  "betteroffice-opc",
  "indexmap",
  "js-sys",
@@ -466,6 +467,7 @@ version = "0.7.1"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
+ "betteroffice-ooxml-raster",
  "betteroffice-opc",
  "libm",
  "proptest",

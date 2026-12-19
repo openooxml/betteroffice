@@ -170,6 +170,12 @@ export interface Image {
   id?: string;
   /** Relationship ID for the image data */
   rId: string;
+  /**
+   * `asvg:svgBlip` relationship Office stores beside a raster fallback
+   * (`rId`), or the same relationship as `rId` when the SVG is the only
+   * picture. Undefined = no SVG extension.
+   */
+  svgRelationshipId?: string;
   /** Resolved image data (base64 or blob URL) */
   src?: string;
   /** Image MIME type */

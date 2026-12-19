@@ -525,7 +525,7 @@ fn write_parts(
     if request.selective.is_some() {
         validate_selective_header_footer_parts(&package, &relationships)?;
     } else {
-        process_new_images(&mut request, &relationships, &mut package)?;
+        process_new_images(&mut request, &relationships, &mut package, &patched_parts)?;
         process_new_watermark_images(&mut request, &relationships, &mut package)?;
         process_new_hyperlinks(&mut request, &relationships, &mut package)?;
     }
@@ -2892,39 +2892,49 @@ fn process_new_images(
     request: &mut S13SaveRequest,
     relationships: &IndexMap<String, Relationship>,
     package: &mut Package,
+    patched_parts: &HashMap<String, Vec<u8>>,
 ) -> Result<(), ParseError> {
     let mut image_number = find_max_image_number(package);
     let mut extensions = HashSet::new();
 
-    process_image_part(
-        package,
-        "word/_rels/document.xml.rels",
-        std::iter::once(&mut request.document.content),
-        &mut image_number,
-        &mut extensions,
-    )?;
-    process_image_part(
-        package,
-        "word/_rels/footnotes.xml.rels",
-        request
-            .footnote_separators
-            .iter_mut()
-            .chain(request.footnotes.iter_mut())
-            .map(|note| &mut note.content),
-        &mut image_number,
-        &mut extensions,
-    )?;
-    process_image_part(
-        package,
-        "word/_rels/endnotes.xml.rels",
-        request
-            .endnote_separators
-            .iter_mut()
-            .chain(request.endnotes.iter_mut())
-            .map(|note| &mut note.content),
-        &mut image_number,
-        &mut extensions,
-    )?;
+    if !patched_parts.contains_key(&package.document_path) {
+        let document_rels = package.document_relationships_path.clone();
+        process_image_part(
+            package,
+            &document_rels,
+            std::iter::once(&mut request.document.content),
+            &mut image_number,
+            &mut extensions,
+        )?;
+    }
+    if !patched_parts.contains_key("word/footnotes.xml") {
+        process_image_part(
+            package,
+            "word/_rels/footnotes.xml.rels",
+            request
+                .footnote_separators
+                .iter_mut()
+                .chain(request.footnotes.iter_mut())
+                .filter(|note| note.verbatim_xml.is_none())
+                .map(|note| &mut note.content),
+            &mut image_number,
+            &mut extensions,
+        )?;
+    }
+    if !patched_parts.contains_key("word/endnotes.xml") {
+        process_image_part(
+            package,
+            "word/_rels/endnotes.xml.rels",
+            request
+                .endnote_separators
+                .iter_mut()
+                .chain(request.endnotes.iter_mut())
+                .filter(|note| note.verbatim_xml.is_none())
+                .map(|note| &mut note.content),
+            &mut image_number,
+            &mut extensions,
+        )?;
+    }
 
     for (entries, relationship_type) in [
         (&mut request.header_entries, relationship_types::HEADER),
@@ -2939,9 +2949,13 @@ fn process_new_images(
             {
                 continue;
             }
+            let story_path = resolve_relative_path(&package.document_path, &relationship.target)?;
+            if patched_parts.contains_key(&story_path) {
+                continue;
+            }
             process_image_part(
                 package,
-                &owner_relationships_path(package, &relationship.target)?,
+                &relationship_part_path(&story_path),
                 std::iter::once(&mut story.content),
                 &mut image_number,
                 &mut extensions,
@@ -2972,18 +2986,41 @@ fn process_image_part<'a>(
                 return Ok(());
             };
             let (bytes, extension) = decode_image_data_url(source)?;
-            *image_number += 1;
-            let filename = format!("image{image_number}.{extension}");
-            let new_relationship_id = relationships.next_id();
-            package.set(format!("word/media/{filename}"), bytes);
-            relationships.push_new(
-                new_relationship_id.clone(),
-                relationship_types::IMAGE,
-                format!("media/{filename}"),
-                None,
+            #[cfg(feature = "svg-fallback")]
+            if extension == "svg"
+                && let Some(png) = svg_fallback_png(&bytes)
+            {
+                // Office writes the raster first and keeps the SVG beside it,
+                // so a reader that cannot draw SVG still shows the picture.
+                let png_relationship_id = write_media_part(
+                    package,
+                    &mut relationships,
+                    image_number,
+                    extensions,
+                    "png",
+                    png,
+                );
+                let svg_relationship_id = write_media_part(
+                    package,
+                    &mut relationships,
+                    image_number,
+                    extensions,
+                    "svg",
+                    bytes,
+                );
+                image.relationship_id = png_relationship_id;
+                image.svg_relationship_id = Some(svg_relationship_id);
+                return Ok(());
+            }
+            image.relationship_id = write_media_part(
+                package,
+                &mut relationships,
+                image_number,
+                extensions,
+                &extension,
+                bytes,
             );
-            extensions.insert(extension);
-            image.relationship_id = new_relationship_id;
+            image.svg_relationship_id = None;
             Ok(())
         })?;
     }
@@ -2991,6 +3028,38 @@ fn process_image_part<'a>(
         package.set_text(relationships_path, updated);
     }
     Ok(())
+}
+
+/// Adds one new media part and its relationship, and returns the relationship
+/// id the picture embeds.
+fn write_media_part(
+    package: &mut Package,
+    relationships: &mut RelationshipsIndex,
+    image_number: &mut u64,
+    extensions: &mut HashSet<String>,
+    extension: &str,
+    bytes: Vec<u8>,
+) -> String {
+    *image_number += 1;
+    let filename = format!("image{image_number}.{extension}");
+    let relationship_id = relationships.next_id();
+    package.set(format!("word/media/{filename}"), bytes);
+    relationships.push_new(
+        relationship_id.clone(),
+        relationship_types::IMAGE,
+        format!("media/{filename}"),
+        None,
+    );
+    extensions.insert(extension.to_owned());
+    relationship_id
+}
+
+/// Rasterizes an inserted SVG so the saved picture keeps a bitmap Office can
+/// draw. `None` keeps the picture SVG-only when the markup is not a bounded,
+/// renderable SVG.
+#[cfg(feature = "svg-fallback")]
+fn svg_fallback_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    ooxml_raster::svg::render_png(bytes).ok()
 }
 
 fn run_has_drawing_image(run: &Run) -> bool {
@@ -5993,6 +6062,335 @@ mod tests {
             String::from_utf8_lossy(&parts["word/_rels/document.xml.rels"])
                 .contains("Id=\"rIdHeader\"")
         );
+    }
+
+    const SVG_PICTURE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#336699"/></svg>"##;
+
+    fn svg_data_url(svg: &str) -> String {
+        format!(
+            "data:image/svg+xml;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(svg)
+        )
+    }
+
+    /// The `a:blip` embeds and the `asvg:svgBlip` embeds a saved part writes.
+    fn saved_picture_relationships(document: &str) -> (Vec<String>, Vec<String>) {
+        let embeds = XmlTagIter::new(document, "a:blip")
+            .filter_map(|tag| xml_attribute(tag, "r:embed").map(str::to_owned))
+            .collect();
+        let svg_embeds = XmlTagIter::new(document, "asvg:svgBlip")
+            .filter_map(|tag| xml_attribute(tag, "r:embed").map(str::to_owned))
+            .collect();
+        (embeds, svg_embeds)
+    }
+
+    fn relationship_target<'a>(relationships: &'a str, id: &str) -> Option<&'a str> {
+        relationship_tags(relationships)
+            .find(|tag| xml_attribute(tag, "Id") == Some(id))
+            .and_then(|tag| xml_attribute(tag, "Target"))
+    }
+
+    fn save_svg_picture(svg: &str) -> IndexMap<String, Vec<u8>> {
+        let original = base_package(
+            "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body/></w:document>",
+        );
+        let request: S13SaveRequest = serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": { "content": [image_paragraph(&svg_data_url(svg))] },
+            "options": { "updateModifiedDate": false }
+        }))
+        .expect("request");
+        let saved = write_docx_s13(request, &original).expect("save");
+        part_map(&saved)
+    }
+
+    #[cfg(feature = "svg-fallback")]
+    #[test]
+    fn an_inserted_svg_picture_saves_a_png_fallback_beside_it() {
+        let parts = save_svg_picture(SVG_PICTURE);
+        let document = String::from_utf8_lossy(&parts["word/document.xml"]);
+        let relationships = String::from_utf8_lossy(&parts["word/_rels/document.xml.rels"]);
+        let (embeds, svg_embeds) = saved_picture_relationships(&document);
+
+        assert_eq!(embeds.len(), 1, "{document}");
+        assert_eq!(svg_embeds.len(), 1, "{document}");
+        assert_eq!(
+            relationship_target(&relationships, &embeds[0]),
+            Some("media/image1.png")
+        );
+        assert_eq!(
+            relationship_target(&relationships, &svg_embeds[0]),
+            Some("media/image2.svg")
+        );
+        assert_ne!(embeds[0], svg_embeds[0]);
+        assert!(parts["word/media/image1.png"].starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(parts["word/media/image2.svg"], SVG_PICTURE.as_bytes());
+        let content_types = String::from_utf8_lossy(&parts["[Content_Types].xml"]);
+        assert!(
+            content_types.contains(r#"Extension="png""#),
+            "{content_types}"
+        );
+        assert!(
+            content_types.contains(r#"Extension="svg""#),
+            "{content_types}"
+        );
+
+        let saved = ooxml_opc::rezip_parts(
+            &parts
+                .iter()
+                .map(|(path, bytes)| (path.clone(), bytes.clone()))
+                .collect::<Vec<_>>(),
+        )
+        .expect("repack saved DOCX");
+        let parsed =
+            crate::parse_docx_s9_wire(&saved, Default::default()).expect("reparse saved DOCX");
+        let parsed_content =
+            serde_json::to_value(&parsed.document.package.document.content).expect("image model");
+        fn contains_fallback_image(value: &serde_json::Value, svg_relationship_id: &str) -> bool {
+            match value {
+                serde_json::Value::Object(fields) => {
+                    (fields
+                        .get("svgRelationshipId")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(svg_relationship_id)
+                        && fields
+                            .get("src")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|src| src.starts_with("data:image/png;base64,")))
+                        || fields
+                            .values()
+                            .any(|value| contains_fallback_image(value, svg_relationship_id))
+                }
+                serde_json::Value::Array(values) => values
+                    .iter()
+                    .any(|value| contains_fallback_image(value, svg_relationship_id)),
+                _ => false,
+            }
+        }
+        assert!(
+            contains_fallback_image(&parsed_content, &svg_embeds[0]),
+            "{parsed_content}"
+        );
+    }
+
+    #[cfg(feature = "svg-fallback")]
+    #[test]
+    fn an_unrenderable_inserted_svg_saves_without_a_png_fallback() {
+        let parts = save_svg_picture("not an svg document");
+        let document = String::from_utf8_lossy(&parts["word/document.xml"]);
+        let relationships = String::from_utf8_lossy(&parts["word/_rels/document.xml.rels"]);
+        let (embeds, svg_embeds) = saved_picture_relationships(&document);
+
+        assert_eq!(embeds.len(), 1, "{document}");
+        assert!(svg_embeds.is_empty(), "{document}");
+        assert_eq!(
+            relationship_target(&relationships, &embeds[0]),
+            Some("media/image1.svg")
+        );
+        assert_eq!(parts["word/media/image1.svg"], b"not an svg document");
+    }
+
+    #[cfg(feature = "svg-fallback")]
+    #[test]
+    fn an_inserted_svg_with_text_or_image_saves_without_a_png_fallback() {
+        const TEXT_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="24" viewBox="0 0 80 24"><text x="4" y="18">Hello</text></svg>"#;
+        const IMAGE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><image href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==" width="16" height="16"/></svg>"#;
+
+        for svg in [TEXT_SVG, IMAGE_SVG] {
+            let parts = save_svg_picture(svg);
+            let document = String::from_utf8_lossy(&parts["word/document.xml"]);
+            let relationships = String::from_utf8_lossy(&parts["word/_rels/document.xml.rels"]);
+            let content_types = String::from_utf8_lossy(&parts["[Content_Types].xml"]);
+            let (embeds, svg_embeds) = saved_picture_relationships(&document);
+
+            assert!(
+                !parts
+                    .keys()
+                    .any(|path| path.starts_with("word/media/") && path.ends_with(".png")),
+                "no PNG fallback part should be written for {svg}"
+            );
+            assert_eq!(embeds.len(), 1, "{document}");
+            assert!(svg_embeds.is_empty(), "{document}");
+            assert!(!document.contains("asvg:svgBlip"), "{document}");
+            assert_eq!(
+                relationship_target(&relationships, &embeds[0]),
+                Some("media/image1.svg")
+            );
+            assert_eq!(parts["word/media/image1.svg"], svg.as_bytes());
+            assert!(
+                content_types.contains(r#"Extension="svg""#),
+                "{content_types}"
+            );
+            assert!(
+                !content_types.contains(r#"Extension="png""#),
+                "{content_types}"
+            );
+
+            let saved = ooxml_opc::rezip_parts(
+                &parts
+                    .iter()
+                    .map(|(path, bytes)| (path.clone(), bytes.clone()))
+                    .collect::<Vec<_>>(),
+            )
+            .expect("repack saved DOCX");
+            let parsed =
+                crate::parse_docx_s9_wire(&saved, Default::default()).expect("reparse saved DOCX");
+            let BlockContent::Paragraph(paragraph) = &parsed.document.package.document.content[0]
+            else {
+                panic!("expected reparsed paragraph");
+            };
+            let ParagraphContent::Inline(InlineNode::Run(run)) = &paragraph.content[0] else {
+                panic!("expected reparsed run");
+            };
+            let RunContent::Drawing { image, .. } = &run.content[0] else {
+                panic!("expected reparsed drawing");
+            };
+            assert_eq!(image.svg_relationship_id, None);
+            assert_eq!(image.src.as_deref(), Some(svg_data_url(svg).as_str()));
+        }
+    }
+
+    #[cfg(not(feature = "svg-fallback"))]
+    #[test]
+    fn an_inserted_svg_picture_saves_one_svg_part_without_the_fallback_feature() {
+        let parts = save_svg_picture(SVG_PICTURE);
+        let document = String::from_utf8_lossy(&parts["word/document.xml"]);
+        let relationships = String::from_utf8_lossy(&parts["word/_rels/document.xml.rels"]);
+        let (embeds, svg_embeds) = saved_picture_relationships(&document);
+
+        assert_eq!(embeds.len(), 1, "{document}");
+        assert!(svg_embeds.is_empty(), "{document}");
+        assert_eq!(
+            relationship_target(&relationships, &embeds[0]),
+            Some("media/image1.svg")
+        );
+        assert_eq!(parts["word/media/image1.svg"], SVG_PICTURE.as_bytes());
+    }
+
+    #[test]
+    fn replacing_an_image_with_png_data_clears_stale_svg_relationship_id() {
+        let original = base_package(
+            "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body/></w:document>",
+        );
+        let stale_paragraph = json!({
+            "type": "paragraph",
+            "content": [{
+                "type": "run",
+                "content": [{
+                    "type": "drawing",
+                    "image": {
+                        "type": "image",
+                        "rId": "",
+                        "svgRelationshipId": "rIdStale",
+                        "src": "data:image/png;base64,AQID",
+                        "size": { "width": 914400, "height": 914400 },
+                        "wrap": { "type": "inline" }
+                    }
+                }]
+            }]
+        });
+        let request: S13SaveRequest = serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": { "content": [stale_paragraph] },
+            "options": { "updateModifiedDate": false }
+        }))
+        .expect("request");
+
+        let mut in_memory = request.clone();
+        let original_parts = ooxml_opc::unzip_parts(&original).expect("unzip");
+        let mut package = Package::new(&original_parts, "word/document.xml".to_owned());
+        process_new_images(
+            &mut in_memory,
+            &IndexMap::new(),
+            &mut package,
+            &HashMap::new(),
+        )
+        .expect("process_new_images");
+        let BlockContent::Paragraph(paragraph) = &in_memory.document.content[0] else {
+            panic!("expected paragraph");
+        };
+        let ParagraphContent::Inline(InlineNode::Run(run)) = &paragraph.content[0] else {
+            panic!("expected run");
+        };
+        let RunContent::Drawing { image, .. } = &run.content[0] else {
+            panic!("expected drawing");
+        };
+        assert!(!image.relationship_id.is_empty());
+        assert_eq!(image.svg_relationship_id, None);
+
+        let saved = write_docx_s13(request, &original).expect("save");
+        let parts = part_map(&saved);
+        let document = String::from_utf8_lossy(&parts["word/document.xml"]);
+        let relationships = String::from_utf8_lossy(&parts["word/_rels/document.xml.rels"]);
+        let (embeds, svg_embeds) = saved_picture_relationships(&document);
+
+        assert_eq!(embeds.len(), 1, "{document}");
+        assert!(svg_embeds.is_empty(), "{document}");
+        assert!(!document.contains("asvg:svgBlip"), "{document}");
+        assert!(!document.contains("rIdStale"), "{document}");
+        assert_eq!(
+            relationship_target(&relationships, &embeds[0]),
+            Some("media/image1.png")
+        );
+        assert_eq!(parts["word/media/image1.png"], [1, 2, 3]);
+
+        let parsed =
+            crate::parse_docx_s9_wire(&saved, Default::default()).expect("reparse saved DOCX");
+        let BlockContent::Paragraph(reparsed_paragraph) =
+            &parsed.document.package.document.content[0]
+        else {
+            panic!("expected reparsed paragraph");
+        };
+        let ParagraphContent::Inline(InlineNode::Run(reparsed_run)) =
+            &reparsed_paragraph.content[0]
+        else {
+            panic!("expected reparsed run");
+        };
+        let RunContent::Drawing {
+            image: reparsed_image,
+            ..
+        } = &reparsed_run.content[0]
+        else {
+            panic!("expected reparsed drawing");
+        };
+        assert_eq!(reparsed_image.svg_relationship_id, None);
+    }
+
+    #[test]
+    fn process_new_images_skips_patched_parts_and_verbatim_notes() {
+        let original = base_package(
+            "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p/></w:body></w:document>",
+        );
+        let original_parts = ooxml_opc::unzip_parts(&original).expect("unzip");
+        let mut package = Package::new(&original_parts, "word/document.xml".to_owned());
+        let mut request: S13SaveRequest = serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": { "content": [image_paragraph("data:image/png;base64,AQID")] },
+            "footnotes": [{
+                "type": "footnote",
+                "id": 1,
+                "noteType": "normal",
+                "verbatimXml": "<w:footnote w:id=\"1\"><w:p/></w:footnote>",
+                "content": [image_paragraph("data:image/png;base64,BAUG")]
+            }],
+            "options": { "updateModifiedDate": false }
+        }))
+        .expect("request");
+        let patched_parts = HashMap::from([(
+            "word/document.xml".to_owned(),
+            b"<w:document><w:body><w:p/></w:body></w:document>".to_vec(),
+        )]);
+
+        process_new_images(&mut request, &IndexMap::new(), &mut package, &patched_parts)
+            .expect("process_new_images");
+
+        assert!(
+            !package
+                .paths()
+                .any(|path| path.starts_with("word/media/image")),
+            "patched body and verbatim note should mint no media parts"
+        );
+        assert!(package.bytes("word/_rels/footnotes.xml.rels").is_none());
     }
 
     #[test]

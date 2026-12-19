@@ -3,7 +3,7 @@
 use crate::block::BlockContent;
 use crate::drawingml::{ShapeFill, ShapeOutline};
 use crate::formatting::TextFormatting;
-use crate::image::{Image, ImagePosition, ImageWrap};
+use crate::image::{Image, ImagePosition, ImageWrap, SVG_BLIP_EXTENSION_URI};
 use crate::inline::{Run, RunContent, RunPropertyChange};
 use crate::scalars::{ColorValue, ShadingProperties};
 use crate::shape::Shape;
@@ -1079,19 +1079,41 @@ fn serialize_picture_graphic(image: &Image, id: &str) -> String {
         .start_element("pic:cNvPr")
         .attribute("id", id)
         .attribute("name", &name);
+    let svg_relationship_id = image
+        .svg_relationship_id
+        .as_deref()
+        .filter(|id| !id.is_empty());
+    let svg_only = svg_relationship_id == Some(relationship_id);
     writer
         .end_element()
         .start_element("pic:cNvPicPr")
         .end_element()
         .end_element()
         .start_element("pic:blipFill")
-        .start_element("a:blip")
-        .attribute("r:embed", relationship_id);
+        .start_element("a:blip");
+    if !svg_only {
+        writer.attribute("r:embed", relationship_id);
+    }
     if image.opacity.is_some_and(|opacity| opacity < 1.0) {
         let amount = image.opacity.unwrap_or_default().clamp(0.0, 1.0) * 100_000.0;
         writer
             .start_element("a:alphaModFix")
             .attribute("amt", &int_attr(Some(amount)))
+            .end_element();
+    }
+    if let Some(svg_relationship_id) = svg_relationship_id {
+        writer
+            .start_element("a:extLst")
+            .start_element("a:ext")
+            .attribute("uri", SVG_BLIP_EXTENSION_URI)
+            .start_element("asvg:svgBlip")
+            .attribute(
+                "xmlns:asvg",
+                "http://schemas.microsoft.com/office/drawing/2016/SVG/main",
+            )
+            .attribute("r:embed", svg_relationship_id)
+            .end_element()
+            .end_element()
             .end_element();
     }
     writer.end_element();
@@ -1995,6 +2017,27 @@ mod tests {
     }
 
     #[test]
+    fn an_svg_fallback_blip_survives_drawing_serialization() {
+        let source = r#"<w:drawing><wp:inline><wp:extent cx="381000" cy="190500"/><wp:docPr id="1" name="Picture 1"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rId2"><a:alphaModFix amt="50000"/><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rId4"/></a:ext></a:extLst></a:blip></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"#;
+        let image = crate::image::parse_drawing(&drawing_root(source), None, None).unwrap();
+        assert_eq!(image.svg_relationship_id.as_deref(), Some("rId4"));
+        let xml = serialize_drawing_content(&image, &mut context()).unwrap();
+        assert!(
+            xml.contains(
+                r#"<a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rId4"/></a:ext></a:extLst>"#
+            ),
+            "{xml}"
+        );
+        assert!(
+            xml.find("<a:alphaModFix").unwrap() < xml.find("<a:extLst>").unwrap(),
+            "{xml}"
+        );
+        let reopened = crate::image::parse_drawing(&drawing_root(&xml), None, None).unwrap();
+        assert_eq!(reopened.relationship_id, "rId2");
+        assert_eq!(reopened.svg_relationship_id.as_deref(), Some("rId4"));
+    }
+
+    #[test]
     fn drawing_aspect_lock_serializes_only_when_the_picture_is_locked() {
         for (locks, locked) in [
             ("", false),
@@ -2271,6 +2314,73 @@ mod tests {
         assert_eq!(
             serialize_deleted_run(&run, &mut context()).unwrap(),
             "<w:r><w:tab/><w:delText xml:space=\"preserve\"> deleted </w:delText></w:r>"
+        );
+    }
+
+    #[test]
+    fn svg_only_blip_round_trips_without_r_embed_on_a_blip() {
+        let mut svg_only = crate::image::placeholder_image("rIdSvg");
+        svg_only.svg_relationship_id = Some("rIdSvg".to_owned());
+        let run = Run {
+            node_type: RunType::Run,
+            formatting: None,
+            property_changes: None,
+            content: vec![RunContent::Drawing {
+                image: Box::new(svg_only),
+                drawing_properties: None,
+            }],
+            direction_scopes: Vec::new(),
+        };
+        let saved = serialize_run(&run, &mut context()).unwrap();
+        let expected_blip = concat!(
+            r#"<a:blip><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}">"#,
+            r#"<asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rIdSvg"/>"#,
+            r#"</a:ext></a:extLst></a:blip>"#,
+        );
+        assert!(saved.contains(expected_blip), "{saved}");
+        assert!(!saved.contains(r#"<a:blip r:embed="#), "{saved}");
+
+        let limits = ParseLimits::default();
+        let wrapped = format!(
+            r#"<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">{saved}</w:p>"#
+        );
+        let parsed = parse_xml(
+            wrapped.as_bytes(),
+            "run.xml",
+            &mut ParseBudget::new(&limits),
+        )
+        .unwrap();
+        let drawing = parsed
+            .root()
+            .unwrap()
+            .child_by_full_name("w:r")
+            .unwrap()
+            .child_by_full_name("w:drawing")
+            .unwrap();
+        let reparsed = crate::image::parse_drawing(drawing, None, None).unwrap();
+        assert_eq!(reparsed.relationship_id, "rIdSvg");
+        assert_eq!(reparsed.svg_relationship_id.as_deref(), Some("rIdSvg"));
+
+        let mut with_fallback = crate::image::placeholder_image("rIdPng");
+        with_fallback.svg_relationship_id = Some("rIdSvg".to_owned());
+        let fallback_run = Run {
+            node_type: RunType::Run,
+            formatting: None,
+            property_changes: None,
+            content: vec![RunContent::Drawing {
+                image: Box::new(with_fallback),
+                drawing_properties: None,
+            }],
+            direction_scopes: Vec::new(),
+        };
+        let fallback_saved = serialize_run(&fallback_run, &mut context()).unwrap();
+        assert!(
+            fallback_saved.contains(r#"<a:blip r:embed="rIdPng"><a:extLst>"#),
+            "{fallback_saved}"
+        );
+        assert!(
+            fallback_saved.contains(r#"<asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rIdSvg"/>"#),
+            "{fallback_saved}"
         );
     }
 }
