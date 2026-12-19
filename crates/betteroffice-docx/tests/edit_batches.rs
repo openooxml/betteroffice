@@ -1163,3 +1163,69 @@ fn a_no_op_after_an_edit_keeps_the_version() {
     assert_ne!(document.version(), version);
     assert!(texts(&document).contains(&"Epsilon plain".to_owned()));
 }
+
+#[test]
+fn empty_paragraph_typing_matches_the_saved_run() {
+    let style = r#"<w:style w:type="paragraph" w:styleId="Strong"><w:name w:val="Strong"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>"#;
+    for content in [
+        r#"<w:pPr><w:rPr><w:lang w:val="fr-FR"/></w:rPr></w:pPr>"#,
+        "<w:pPr><w:rPr><w:bCs/></w:rPr></w:pPr>",
+        "<w:pPr><w:rPr><w:cs/></w:rPr></w:pPr>",
+        r#"<w:pPr><w:rPr><w:bCs w:val="0"/></w:rPr></w:pPr>"#,
+        r#"<w:pPr><w:pStyle w:val="Strong"/><w:rPr><w:bCs w:val="0"/></w:rPr></w:pPr>"#,
+        "<w:r><w:rPr><w:b/></w:rPr><w:t></w:t></w:r>",
+        "<w:r><w:rPr><w:i/></w:rPr><w:t/></w:r>",
+        r#"<w:hyperlink w:anchor="x"><w:r><w:t></w:t></w:r></w:hyperlink>"#,
+    ] {
+        for cell in [true, false] {
+            if cell && content.contains("pStyle") {
+                continue;
+            }
+            let body = if cell {
+                CELL.replace("<w:r><w:t>Cell text</w:t></w:r>", content)
+            } else {
+                format!(r#"<w:p w14:paraId="1A000040">{content}</w:p>"#)
+            };
+            let source = package_with_styles(
+                &[UNTOUCHED, &body].concat(),
+                content.contains("pStyle").then_some(style),
+            );
+            let mut document = Document::open(&source).unwrap();
+            let mut step = insert_text("1A000040", "Answer");
+            if cell {
+                step["target"]["story"] = json!("body:t0:r0c0");
+            }
+            let batch = request(&document, json!([step]));
+            if cell && content.starts_with("<w:hyperlink") {
+                assert!(matches!(
+                    document.apply_edits(&batch),
+                    Err(Error::SessionSave(SessionSaveError::Unsupported(
+                        Unsupported::NestedParagraph
+                    )))
+                ));
+                assert_eq!(document.save().unwrap(), source);
+                continue;
+            }
+            document.apply_edits(&batch).unwrap().unwrap();
+            let saved = document.save_report().unwrap();
+            assert!(!saved.whole_model_write);
+            let xml = document_xml(&saved.bytes);
+            assert!(xml.contains(UNTOUCHED));
+            if cell && content.starts_with("<w:r>") {
+                assert!(
+                    xml.contains(
+                        &content
+                            .replace("<w:t></w:t>", "<w:t>Answer</w:t>")
+                            .replace("<w:t/>", "<w:t>Answer</w:t>")
+                    ),
+                    "{xml}"
+                );
+            }
+            let reopened = Document::open(&saved.bytes).unwrap();
+            let before = document.paragraph("1A000040").unwrap();
+            let after = reopened.paragraph("1A000040").unwrap();
+            assert_eq!(get_paragraph_text(after), "Answer");
+            assert_eq!(before.content, after.content, "cell={cell} {content}");
+        }
+    }
+}

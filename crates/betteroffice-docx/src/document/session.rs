@@ -807,6 +807,7 @@ impl Document {
             &body_part,
             source,
         );
+        reconcile_empty_insertions(&mut request, source, &body_part);
         let authored_ids = self.adopt_paragraph_ids(
             &mut request.document,
             &mut request.paragraph_ids,
@@ -1166,6 +1167,106 @@ impl Document {
             version: self.version(),
             failure,
         }
+    }
+}
+
+fn reconcile_empty_insertions(
+    request: &mut S13SaveRequest,
+    source: &DocumentBody,
+    body_part: &str,
+) {
+    use docx_parse::inline::InlineNode;
+    use docx_parse::paragraph::ParagraphContent;
+    use docx_parse::paragraph_patch::{UnitV1, result_sha256};
+
+    let Some(plan) = &mut request.paragraph_ids else {
+        return;
+    };
+    let mut patches: BTreeMap<_, _> = plan
+        .spliced_parts
+        .iter_mut()
+        .filter(|part| part.part == body_part)
+        .flat_map(|part| &mut part.paragraph_patches)
+        .filter(|patch| {
+            patch.seed.units.is_empty()
+                && patch.text_edits.len() == 1
+                && patch.para_deltas.is_empty()
+                && patch.run_edits.is_empty()
+        })
+        .map(|patch| (patch.ordinal, patch))
+        .collect();
+    if patches.is_empty() {
+        return;
+    }
+    let mut originals = Vec::new();
+    collect_paragraphs(&source.content, &mut originals);
+    let originals: BTreeMap<_, _> = originals
+        .into_iter()
+        .filter_map(|p| Some((p.source_ordinal?, p)))
+        .collect();
+    let mut reconcile = |paragraph: &mut Arc<Paragraph>| {
+        let Some(ordinal) = paragraph.source_ordinal else {
+            return;
+        };
+        let Some(patch) = patches.get_mut(&ordinal) else {
+            return;
+        };
+        let Some(original) = originals.get(&ordinal) else {
+            return;
+        };
+        let [insert] = patch.text_edits[0].insert.as_mut_slice() else {
+            return;
+        };
+        let paragraph = Arc::make_mut(paragraph);
+        let [ParagraphContent::Inline(InlineNode::Run(run))] = paragraph.content.as_mut_slice()
+        else {
+            return;
+        };
+        match original.content.as_slice() {
+            [] => {
+                let Some(mark) = original
+                    .formatting
+                    .as_ref()
+                    .and_then(|f| f.run_properties.as_ref())
+                else {
+                    return;
+                };
+                let mut formatting = run.formatting.clone().unwrap_or_default();
+                formatting.language = formatting.language.or_else(|| mark.language.clone());
+                formatting.cs = formatting.cs.or(mark.cs);
+                formatting.bold_cs = formatting.bold_cs.or(mark.bold_cs);
+                formatting.italic_cs = formatting.italic_cs.or(mark.italic_cs);
+                if formatting != Default::default() {
+                    run.formatting = Some(formatting);
+                }
+            }
+            [link @ ParagraphContent::Inline(InlineNode::Hyperlink(_))] => {
+                paragraph.content.insert(0, link.clone());
+            }
+            [ParagraphContent::Inline(InlineNode::Run(_))]
+                if insert.attrs.is_empty() && insert.inherit.is_empty() =>
+            {
+                if let Some(formatting) = &run.formatting {
+                    for (key, value) in [("bold", formatting.bold), ("italic", formatting.italic)] {
+                        if let Some(value) = value {
+                            insert.attrs.insert(key.into(), value.into());
+                        }
+                    }
+                    patch.result_sha256 = result_sha256(
+                        &[UnitV1::Text {
+                            text: insert.text.clone(),
+                            attrs: insert.attrs.clone(),
+                        }],
+                        &patch.seed.properties,
+                    );
+                }
+            }
+            _ => {}
+        }
+    };
+    visit_paragraphs_mut(&mut request.document.content, &mut reconcile);
+    for section in request.document.sections.iter_mut().flatten() {
+        visit_paragraphs_mut(&mut section.content, &mut reconcile);
     }
 }
 
