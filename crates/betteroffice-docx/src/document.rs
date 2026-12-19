@@ -65,6 +65,7 @@ pub struct Document {
     /// Inflated package parts retained from open for `save` to reuse.
     pub(crate) original_parts: Vec<(String, Vec<u8>)>,
     source: Vec<u8>,
+    tracked_marks: Option<BTreeSet<u32>>,
     seed: String,
     model: ModelSlot,
     pub(crate) nesting_depth: usize,
@@ -213,6 +214,7 @@ impl Document {
             let document = Self {
                 original_parts,
                 source: bytes.to_vec(),
+                tracked_marks: None,
                 seed: format!("{:x}", Sha256::digest(bytes)),
                 session_baseline: Some(SavedFields::of(&model)),
                 source_body: None,
@@ -451,7 +453,13 @@ impl Document {
                     return self.replace_in_session(locator, label, text, client_id, context);
                 }
                 (Err(error), _) => return Err(error),
-                (Ok(_), _) => {}
+                (Ok(paragraph), _) => {
+                    if let Some(ordinal) = paragraph.source_ordinal
+                        && self.has_tracked_mark(ordinal)?
+                    {
+                        return Err(Error::UnsupportedParagraphEdit(label.to_owned()));
+                    }
+                }
             }
             let paragraph = find_paragraph_mut(&mut self.model.body.content, locator)
                 .ok_or_else(|| Error::ParagraphNotFound(label.to_owned()))?;

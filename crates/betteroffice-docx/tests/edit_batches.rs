@@ -1867,3 +1867,28 @@ fn session_replacement_refuses_mixed_paragraphs() {
         assert_eq!(document.version(), version);
     }
 }
+
+#[test]
+fn direct_replacement_refuses_tracked_mark_formatting_before_mutation() {
+    let marked = r#"<w:p w14:paraId="1A000070"><w:pPr><w:rPr><w:i/><w:rPrChange w:id="6" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:rPr/></w:rPrChange></w:rPr></w:pPr><w:r><w:t>Zeta</w:t></w:r></w:p>"#;
+    let source = package_with(&[UNTOUCHED, marked].concat());
+    let mut document = Document::open(&source).unwrap();
+    let version = document.version();
+    assert!(matches!(
+        document.replace_paragraph_text("1A000070", "Omega"),
+        Err(Error::UnsupportedParagraphEdit(_))
+    ));
+    assert!(matches!(
+        document.replace_paragraph_text_at(1, "Omega"),
+        Err(Error::UnsupportedParagraphEdit(_))
+    ));
+    assert_eq!(document.version(), version);
+    assert_eq!(
+        document_xml(&document.save().unwrap()),
+        document_xml(&source)
+    );
+    document.replace_paragraph_text_at(0, "Other").unwrap();
+    let saved = document.save().unwrap();
+    assert!(document_xml(&saved).contains(marked));
+    assert_eq!(texts(&Document::open(&saved).unwrap()), ["Other", "Zeta"]);
+}

@@ -522,6 +522,37 @@ impl Document {
         Ok(())
     }
 
+    pub(super) fn has_tracked_mark(&mut self, ordinal: u32) -> Result<bool> {
+        if let Some(marks) = &self.tracked_marks {
+            return Ok(marks.contains(&ordinal));
+        }
+        let mut budget = ParseBudget::new(&self.parse_limits);
+        let path = office_document_path(&self.original_parts, &mut budget)?;
+        let mut marks = BTreeSet::new();
+        if let Some((part, xml)) = self
+            .original_parts
+            .iter()
+            .find(|(part, _)| part.eq_ignore_ascii_case(&path))
+            && String::from_utf8_lossy(xml).contains("rPrChange")
+        {
+            budget.record_source_ordinals();
+            let document = parse_xml(xml, part, &mut budget)?;
+            let mut pending = document.root().into_iter().collect::<Vec<_>>();
+            while let Some(node) = pending.pop() {
+                if let Some(id) = node.paragraph_ordinal
+                    && node
+                        .child("w", "pPr")
+                        .and_then(|properties| properties.child("w", "rPr"))
+                        .is_some_and(|mark| mark.child("w", "rPrChange").is_some())
+                {
+                    marks.insert(id);
+                }
+                pending.extend(node.child_elements());
+            }
+        }
+        Ok(self.tracked_marks.insert(marks).contains(&ordinal))
+    }
+
     pub(super) fn check_collaborative_source(&self) -> Result<()> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             let mut budget = ParseBudget::new(&self.parse_limits);
