@@ -62,7 +62,7 @@ fn border_brightness_key(edge: &BorderEdgeIn) -> (u32, u32, u32) {
 }
 
 /// Resolves a shared cell edge from both neighbours per ECMA-376 Part 1 §17.4.66.
-pub(crate) fn resolve_shared_border<'a>(
+fn resolve_shared_border<'a>(
     first: Option<&'a BorderEdgeIn>,
     second: Option<&'a BorderEdgeIn>,
 ) -> Option<&'a BorderEdgeIn> {
@@ -455,67 +455,68 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn edge(style: &str, width: f64, color: &str) -> BorderEdgeIn {
-        BorderEdgeIn {
-            style: Some(style.into()),
-            width: Some(width),
-            color: Some(color.into()),
-            ..Default::default()
+    #[test]
+    fn shared_border_resolver_matches_word_conflict_and_equal_weight_rules() {
+        let edge = |ooxml: &str, sz: u32, color: &str| -> BorderEdgeIn {
+            let style = match ooxml {
+                "double" | "triple" | "thinThickSmallGap" => "double",
+                "dotted" => "dotted",
+                "dashed" => "dashed",
+                "nil" | "none" => "none",
+                _ => "solid",
+            };
+            serde_json::from_value(json!({
+                "color": format!("#{color}"),
+                "style": style,
+                "ooxmlStyle": ooxml,
+                "width": f64::from(sz) / 6.0,
+            }))
+            .unwrap()
+        };
+        let (red, blue, gray, black) = ("FF0000", "0000FF", "808080", "000000");
+        let cases: &[((&str, u32, &str), (&str, u32, &str), bool)] = &[
+            (("single", 4, red), ("single", 24, blue), false),
+            (("double", 4, red), ("single", 8, blue), true),
+            (("single", 12, gray), ("single", 12, black), false),
+            (("single", 24, red), ("single", 4, blue), true),
+            (("single", 12, red), ("double", 4, blue), false),
+            (("double", 4, red), ("single", 12, blue), true),
+            (("dotted", 6, red), ("double", 8, blue), false),
+            (("dotted", 3, red), ("single", 12, blue), false),
+            (("single", 12, red), ("dotted", 3, blue), true),
+            (("dashed", 6, red), ("double", 10, blue), false),
+            (("dotted", 6, red), ("thick", 12, blue), false),
+            (("thick", 6, red), ("single", 12, blue), true),
+            (("triple", 3, red), ("double", 8, blue), true),
+            (("thinThickSmallGap", 4, red), ("double", 12, blue), true),
+            (("dashed", 4, red), ("dotted", 5, blue), true),
+            (("single", 12, red), ("single", 12, blue), true),
+            (("nil", 0, black), ("single", 6, black), false),
+            (("single", 6, black), ("nil", 0, black), true),
+        ];
+        for &(left, right, left_wins) in cases {
+            let l = edge(left.0, left.1, left.2);
+            let r = edge(right.0, right.1, right.2);
+            let expected = if left_wins { &l } else { &r };
+            let resolved = resolve_shared_border(Some(&l), Some(&r)).expect("visible winner");
+            assert_eq!(resolved, expected, "{left:?} vs {right:?}");
         }
+        let odd = edge("single", 12, "\u{20ac}\u{20ac}");
+        assert!(resolve_shared_border(Some(&odd), Some(&odd)).is_some());
+        let nil = edge("nil", 0, black);
+        assert!(resolve_shared_border(Some(&nil), None).is_none());
+        assert!(resolve_shared_border(None, Some(&nil)).is_none());
     }
 
     #[test]
-    fn weight_precedes_style_and_color() {
-        let single = edge("single", 9.0, "#ffffff");
-        let triple = edge("triple", 1.0, "#000000");
-        assert_eq!(
-            resolve_shared_border(Some(&triple), Some(&single)),
-            Some(&single)
-        );
-    }
-
-    #[test]
-    fn equal_weight_prefers_compound_lines_over_dots_then_higher_rank() {
-        let dotted = edge("dotted", 6.0, "#000000");
-        let double = edge("double", 8.0, "#888888");
-        let triple = edge("triple", 3.0, "#ffffff");
-        for (first, second) in [(&dotted, &double), (&double, &triple)] {
-            assert_eq!(
-                resolve_shared_border(Some(first), Some(second)),
-                Some(second)
-            );
-            assert_eq!(
-                resolve_shared_border(Some(second), Some(first)),
-                Some(second)
-            );
-        }
-    }
-
-    #[test]
-    fn brightness_breaks_style_ties_and_identical_colors_keep_the_first_edge() {
-        let blue = edge("single", 2.0, "#0000FF");
-        let red = edge("single", 2.0, "#FF0000");
+    fn identical_edges_keep_the_first_edge() {
+        let red: BorderEdgeIn = serde_json::from_value(json!({
+            "style": "single", "width": 2.0, "color": "#FF0000"
+        }))
+        .unwrap();
         let same = red.clone();
-        assert_eq!(resolve_shared_border(Some(&blue), Some(&red)), Some(&red));
         let selected = resolve_shared_border(Some(&red), Some(&same)).unwrap();
         assert!(std::ptr::eq(selected, &red));
-    }
-
-    #[test]
-    fn nil_and_none_suppress_either_style_field() {
-        let visible = edge("single", 1.0, "#ffffff");
-        for style in ["nil", "none"] {
-            let hidden = edge(style, 10.0, "#000000");
-            let raw = BorderEdgeIn {
-                ooxml_style: Some(style.into()),
-                ..edge("double", 10.0, "#000000")
-            };
-            assert!(resolve_shared_border(Some(&hidden), Some(&raw)).is_none());
-            assert_eq!(
-                resolve_shared_border(Some(&raw), Some(&visible)),
-                Some(&visible)
-            );
-        }
     }
 
     #[test]
@@ -543,13 +544,15 @@ mod tests {
         let merged = borders.cells().next().unwrap();
         let mut segments = Vec::new();
         merged.for_each_segment(Some(()), |side, coords, visible| {
-            segments.push((side, coords, visible.map(|(cell, _)| cell.cell_index)));
+            let source =
+                visible.map(|(cell, stroke)| (cell.row_index, cell.cell_index, stroke.width()));
+            segments.push((side, coords, source));
         });
         assert_eq!(
             segments,
             [
-                (Side::Right, [20.0, 0.0, 20.0, 6.0], Some(1)),
-                (Side::Right, [20.0, 6.0, 20.0, 18.0], Some(0)),
+                (Side::Right, [20.0, 0.0, 20.0, 6.0], Some((0, 1, 3.0))),
+                (Side::Right, [20.0, 6.0, 20.0, 18.0], Some((0, 0, 2.0))),
                 (Side::Bottom, [0.0, 18.0, 20.0, 18.0], None),
                 (Side::Left, [0.0, 0.0, 0.0, 18.0], None),
             ]

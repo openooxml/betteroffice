@@ -82,8 +82,6 @@ use crate::fmath;
 use crate::mark_style::{
     BarPaint, Line, LineStyle, MarkBase, MarkColor, MarkStyle, MarkStyles, preset,
 };
-#[cfg(test)]
-use crate::table_borders::resolve_shared_border;
 use crate::table_borders::{is_first_grid_column, resolve_fragment_borders};
 use crate::table_grid::MergedColumns;
 use crate::types::RevisionPaint;
@@ -2456,7 +2454,7 @@ pub(crate) struct BorderEdgeIn {
     #[serde(default)]
     pub(crate) width: Option<f64>,
     #[serde(default)]
-    pub(crate) space: Option<f64>,
+    space: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -20675,62 +20673,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("intro", Some(0))]
         );
-    }
-
-    #[test]
-    fn shared_border_resolver_matches_word_conflict_and_equal_weight_rules() {
-        let edge = |ooxml: &str, sz: u32, color: &str| BorderEdgeIn {
-            color: Some(format!("#{color}")),
-            style: Some(
-                match ooxml {
-                    "double" | "triple" | "thinThickSmallGap" => "double",
-                    "dotted" => "dotted",
-                    "dashed" => "dashed",
-                    "nil" | "none" => "none",
-                    _ => "solid",
-                }
-                .to_string(),
-            ),
-            ooxml_style: Some(ooxml.to_string()),
-            width: Some(f64::from(sz) / 6.0),
-            space: None,
-        };
-        let (red, blue, gray, black) = ("FF0000", "0000FF", "808080", "000000");
-        let cases: &[((&str, u32, &str), (&str, u32, &str), bool)] = &[
-            (("single", 4, red), ("single", 24, blue), false),
-            (("double", 4, red), ("single", 8, blue), true),
-            (("single", 12, gray), ("single", 12, black), false),
-            (("single", 24, red), ("single", 4, blue), true),
-            (("single", 12, red), ("double", 4, blue), false),
-            (("double", 4, red), ("single", 12, blue), true),
-            (("dotted", 6, red), ("double", 8, blue), false),
-            (("dotted", 3, red), ("single", 12, blue), false),
-            (("single", 12, red), ("dotted", 3, blue), true),
-            (("dashed", 6, red), ("double", 10, blue), false),
-            (("dotted", 6, red), ("thick", 12, blue), false),
-            (("thick", 6, red), ("single", 12, blue), true),
-            (("triple", 3, red), ("double", 8, blue), true),
-            (("thinThickSmallGap", 4, red), ("double", 12, blue), true),
-            (("dashed", 4, red), ("dotted", 5, blue), true),
-            (("single", 12, red), ("single", 12, blue), true),
-            (("nil", 0, black), ("single", 6, black), false),
-            (("single", 6, black), ("nil", 0, black), true),
-        ];
-        for &(left, right, left_wins) in cases {
-            let l = edge(left.0, left.1, left.2);
-            let r = edge(right.0, right.1, right.2);
-            let expected = if left_wins { &l } else { &r };
-            let resolved = resolve_shared_border(Some(&l), Some(&r)).expect("visible winner");
-            assert_eq!(resolved, expected, "{left:?} vs {right:?}");
-        }
-        let odd = BorderEdgeIn {
-            color: Some("#\u{20ac}\u{20ac}".to_string()),
-            ..edge("single", 12, black)
-        };
-        assert!(resolve_shared_border(Some(&odd), Some(&odd)).is_some());
-        let nil = edge("nil", 0, black);
-        assert!(resolve_shared_border(Some(&nil), None).is_none());
-        assert!(resolve_shared_border(None, Some(&nil)).is_none());
     }
 
     #[test]
