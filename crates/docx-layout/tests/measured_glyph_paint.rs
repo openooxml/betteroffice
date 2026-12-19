@@ -760,7 +760,7 @@ fn block_sdt_break_uses_the_physical_sections_header_band() {
 #[test]
 fn justified_east_asian_gaps_follow_the_shaped_clusters() {
     let fixture = fixture(&compressed(JAPANESE));
-    let mut run = text_run("中、あ\u{3000}ア文日本語日本語", 1);
+    let mut run = text_run("中、あ字ア文日本語日本語", 1);
     run["underline"] = json!(true);
     run["strike"] = json!(true);
     run["highlight"] = json!("#FFFF00");
@@ -800,6 +800,27 @@ fn justified_east_asian_gaps_follow_the_shaped_clusters() {
         }
     }
     assert_eq!(marks, 3);
+}
+
+#[test]
+fn ideographic_space_between_han_words_keeps_measured_glyph_positions() {
+    let fixture = fixture(&compressed(JAPANESE));
+    let run = text_run("中文\u{3000}日本語文章", 1);
+    let built = wrapped(&fixture, &run, "justify", 84.0);
+    assert_eq!(built.measure["lines"][0]["tailChar"], 5);
+    let typed = paginated(&fixture, &built, 84.0);
+    let saved = painted(&fixture, &built);
+    let first_line = |list: &DisplayList| {
+        glyph_runs(list)
+            .into_iter()
+            .filter(|run| run.attrs.line_index == Some(0))
+            .flat_map(|run| run.glyphs.iter().cloned())
+            .collect::<Vec<_>>()
+    };
+    let glyphs = first_line(&typed);
+    assert_eq!(glyphs.len(), 5);
+    assert_eq!(glyphs[4].x, FRAG_X + 64.0);
+    assert_eq!(glyphs, first_line(&saved));
 }
 
 #[test]
