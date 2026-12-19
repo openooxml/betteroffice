@@ -431,10 +431,18 @@ fn resolve_fixed_column_widths(
     col_count: usize,
     explicit_width_px: Option<f64>,
 ) -> Vec<f64> {
+    let recovered = column_widths_from_cells(table_block, col_count);
     let source = table_block
         .grid_widths
         .as_deref()
-        .or(table_block.column_widths.as_deref())
+        .filter(|widths| !widths.is_empty())
+        .or_else(|| {
+            table_block
+                .column_widths
+                .as_deref()
+                .filter(|widths| !widths.is_empty())
+        })
+        .or(recovered.as_deref())
         .unwrap_or(&[]);
     let mut widths = normalize_table_column_widths(
         source,
@@ -1969,6 +1977,16 @@ mod tests {
                 resolve_table_column_widths(&table, 390.0),
                 vec![148.0, 72.0, 140.0]
             );
+            if layout == "fixed" {
+                let measured = vec![
+                    vec![Some((10.0, 10.0)), Some((10.0, 10.0))],
+                    vec![Some((10.0, 10.0)), Some((10.0, 10.0)), Some((10.0, 10.0))],
+                ];
+                assert_eq!(
+                    resolve_table_column_widths_with_content(&table, 390.0, Some(&measured)),
+                    vec![148.0, 72.0, 140.0]
+                );
+            }
             table.rows[0].cells[1].width_value = Some(3000.0);
             assert_eq!(resolve_table_column_widths(&table, 390.0), vec![130.0; 3]);
             table.column_widths = Some(vec![180.0, 90.0, 100.0]);
