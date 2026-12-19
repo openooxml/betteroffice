@@ -87,11 +87,70 @@ fn donor_error(detail: &str) -> Failure {
     Failure::new(PatchErrorCode::AmbiguousDonor, detail)
 }
 
+fn fill_control(
+    source: &str,
+    lowered: &Lowered,
+    patch: &ParagraphPatchV1,
+    text: &str,
+) -> Result<(String, Vec<UnitV1>), Failure> {
+    let invalid = || Failure::structure("sdt: expected a single plain text run");
+    if !patch.text_edits.is_empty()
+        || !patch.run_edits.is_empty()
+        || text.is_empty()
+        || text.chars().any(char::is_control)
+    {
+        return Err(invalid());
+    }
+    let xml = &lowered.xml;
+    let control = xml.child(0, "sdt")?.ok_or_else(invalid)?;
+    let props = xml.child(control, "sdtPr")?.ok_or_else(invalid)?;
+    let content = xml.child(control, "sdtContent")?.ok_or_else(invalid)?;
+    let [run] = xml.nodes[content].children.as_slice() else {
+        return Err(invalid());
+    };
+    let at = xml.child(*run, "t")?.ok_or_else(invalid)?;
+    let node = &xml.nodes[at];
+    if node.empty || !node.children.is_empty() || xml.child(props, "showingPlcHdr")?.is_some() {
+        return Err(invalid());
+    }
+    let mut units = patch.seed.units.clone();
+    let mut controls = units.iter_mut().filter_map(|unit| match unit {
+        UnitV1::Atom {
+            atom_kind, payload, ..
+        } if atom_kind == "sdt" => Some(payload),
+        _ => None,
+    });
+    let payload = controls.next().ok_or_else(invalid)?;
+    if controls.next().is_some() || payload.get("sdtType") != Some(&json!("plainText")) {
+        return Err(invalid());
+    }
+    let runs = payload
+        .get_mut("content")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(invalid)?;
+    let [run] = runs.as_mut_slice() else {
+        return Err(invalid());
+    };
+    let old = &source[node.open.end..node.close.start];
+    if old.contains('<') || run["kind"] != "text" || run["text"] != super::lower::decode(old)? {
+        return Err(invalid());
+    }
+    run["text"] = json!(text);
+    let replacement = text_element(source, node, &escape_text(text), text)?;
+    Ok((
+        apply_bytes(source, vec![(node.span.clone(), replacement)])?,
+        units,
+    ))
+}
+
 pub(super) fn write(
     source: &str,
     lowered: &Lowered,
     patch: &ParagraphPatchV1,
 ) -> Result<(String, Vec<UnitV1>), Failure> {
+    if let Some(text) = &patch.control_text {
+        return fill_control(source, lowered, patch, text);
+    }
     let current = patch.inheritance.is_current();
     let boundary = |offset| {
         offset == lowered.len
@@ -1244,6 +1303,7 @@ mod tests {
                 properties: Attrs::new(),
                 inherit: InheritanceV1::default(),
             },
+            control_text: None,
             text_edits: edits
                 .iter()
                 .map(|(from, to, value, marks)| TextEditV1 {

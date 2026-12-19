@@ -26,6 +26,7 @@ fn patch(seed: Vec<UnitV1>, result: Vec<UnitV1>) -> ParagraphPatchV1 {
             properties: Attrs::new(),
             inherit: InheritanceV1::default(),
         },
+        control_text: None,
         text_edits: Vec::new(),
         run_edits: Vec::new(),
         para_deltas: Vec::new(),

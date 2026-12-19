@@ -3817,10 +3817,25 @@ fn concrete_paragraph_property_change_still_patches() {
 }
 
 #[test]
+fn replacing_text_beside_a_plain_control_keeps_the_control_bytes() {
+    let control = r#"<w:sdt><w:sdtPr><w:id w:val="1"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>"#;
+    let content = format!("{}{control}", text("abc"));
+    let doc = open(&content);
+    replace(&doc, 1, 2, "X");
+    let plan = patch(&doc);
+    assert!(plan.control_text.is_none());
+    let (xml, warnings) = save_paragraph(&doc, &content, |paragraph| {
+        paragraph["content"][0]["content"][0]["text"] = json!("aXc");
+    });
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(xml, document_xml(&content).replace("abc", "aXc"));
+}
+
+#[test]
 fn unsupported_source_structures_have_typed_reason_prefixes() {
     for (content, prefix) in [
         (
-            r#"<w:sdt><w:sdtPr><w:id w:val="1"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>"#,
+            r#"<w:sdt><w:sdtPr><w:id w:val="1"/><w:lock w:val="contentLocked"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>"#,
             "sdt:",
         ),
         (
@@ -5220,4 +5235,24 @@ fn bootstrap_sidecar_rejects_state_from_another_moment_or_document() {
             bootstrap_body_plan(&source, &state, &metadata, &sidecar, false)
         );
     }
+}
+
+#[test]
+fn filling_inline_text_keeps_run_properties_and_bookmark_edges() {
+    let source = concat!(
+        r#"<w:bookmarkStart w:id="1" w:name="box"/><w:sdt><w:sdtPr><w:id w:val="21"/><w:tag w:val="name"/><w:text/></w:sdtPr><w:sdtContent>"#,
+        r#"<w:r w:rsidR="00AA0002" w:rsidRPr="00AA0003"><w:rPr><w:rFonts w:ascii="MS Gothic" w:eastAsia="MS Gothic" w:hAnsi="MS Gothic" w:hint="eastAsia"/><w:bCs/><w:noProof/><w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/><w:lang w:val="en-AU"/></w:rPr><w:t>old</w:t></w:r>"#,
+        r#"</w:sdtContent></w:sdt><w:bookmarkEnd w:id="1"/><w:proofErr w:type="spellStart"/><w:r w:rsidR="00AA0004"><w:rPr><w:noProof/></w:rPr><w:t xml:space="preserve"> Yess</w:t></w:r><w:proofErr w:type="spellEnd"/>"#
+    );
+    let doc = open(source);
+    let request: EditRequest = serde_json::from_value(json!({"expectVersion": doc.version().as_str(), "steps": [{"op":"setContentControlText","target":{"kind":"ooxmlId","ooxmlId":"21"},"text":"new"}]})).unwrap();
+    doc.apply_edits(&request, &UndoSession::new())
+        .unwrap()
+        .unwrap();
+    let (saved, warnings) = save_recorded_paragraph(&doc, source);
+    assert_eq!(
+        saved,
+        document_xml(source).replace(">old<", ">new<"),
+        "{warnings:?}"
+    );
 }

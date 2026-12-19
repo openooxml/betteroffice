@@ -969,8 +969,27 @@ fn unsupported(snapshot: &Snapshot, depth: usize) -> Option<String> {
             } => {
                 let comment = atom_kind == "field"
                     && payload.get("modelKind").and_then(Value::as_str) == Some("commentReference");
-                let exempt =
-                    comment || (atom_kind == "field" && closed_complex_field(payload, depth));
+                let control = atom_kind == "sdt"
+                    && payload.get("sdtType").and_then(Value::as_str) == Some("plainText")
+                    && payload.get("lock").is_none_or(Value::is_null)
+                    && payload.get("dataBinding").is_none_or(Value::is_null)
+                    && payload
+                        .get("rawPropertiesXml")
+                        .is_some_and(Value::is_string)
+                    && payload
+                        .get("content")
+                        .and_then(Value::as_array)
+                        .is_some_and(|runs| {
+                            runs.iter().all(|run| {
+                                run["kind"] == "text"
+                                    && ["ins", "del", "hyperlink", "fieldResult", "fieldCode"]
+                                        .iter()
+                                        .all(|key| run["attrs"].get(*key).is_none())
+                            })
+                        });
+                let exempt = comment
+                    || control
+                    || (atom_kind == "field" && closed_complex_field(payload, depth));
                 if !matches!(
                     atom_kind.as_str(),
                     "break"
@@ -1530,6 +1549,46 @@ fn widens(changes: &[AttrDeltaV1]) -> bool {
     })
 }
 
+fn single_control_fill(before: &[UnitV1], after: &[UnitV1]) -> Option<String> {
+    if before.len() != after.len() {
+        return None;
+    }
+    let mut fill = None;
+    for (old, new) in before.iter().zip(after) {
+        if let UnitV1::Atom {
+            atom_kind, payload, ..
+        } = old
+            && atom_kind == "sdt"
+        {
+            if fill.is_some() || payload.get("content")?.as_array()?.len() != 1 {
+                return None;
+            }
+            let UnitV1::Atom {
+                payload: updated, ..
+            } = new
+            else {
+                return None;
+            };
+            let text = updated.get("content")?[0]["text"].as_str()?;
+            if text.is_empty() || text.chars().any(char::is_control) {
+                return None;
+            }
+            let mut expected = old.clone();
+            let UnitV1::Atom { payload, .. } = &mut expected else {
+                unreachable!()
+            };
+            payload.get_mut("content")?[0]["text"] = json!(text);
+            if &expected != new || old == new {
+                return None;
+            }
+            fill = Some(text.to_owned());
+        } else if old != new {
+            return None;
+        }
+    }
+    fill
+}
+
 fn plan_paragraph(
     seeded: &[StorySegment],
     live: &[StorySegment],
@@ -1706,7 +1765,12 @@ fn plan_paragraph(
         ));
     }
     let old = tokens(&before.units);
-    let new = tokens(&after.units);
+    let control_text = single_control_fill(&before.units, &after.units);
+    let new = if control_text.is_some() {
+        tokens(&before.units)
+    } else {
+        tokens(&after.units)
+    };
     let old_inherit = inherited_runs(&context, &before.properties, &old);
     let new_inherit = inherited_runs(&context, &after.properties, &new);
     let align = || match alignment(&old, &new, &context) {
@@ -2013,12 +2077,17 @@ fn plan_paragraph(
         ordinal: context.ordinal,
         session_key: context.session_key.to_owned(),
         seed,
+        control_text: control_text.clone(),
         text_edits,
         run_edits,
         para_deltas,
         para_inherit,
         mark_inherit,
-        result_sha256: result_sha256(&units(&replay), &result_properties),
+        result_sha256: if control_text.is_some() {
+            result_sha256(&after.units, &result_properties)
+        } else {
+            result_sha256(&units(&replay), &result_properties)
+        },
         inheritance: if context.metadata.is_some() && !context.stale_inheritance {
             InheritanceStateV1::Current
         } else {
