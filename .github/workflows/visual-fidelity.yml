@@ -388,7 +388,7 @@ jobs:
           override: 'true'
           targets: wasm32-unknown-unknown
 
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
         id: mbx
         continue-on-error: true
         with:
@@ -582,7 +582,7 @@ jobs:
         with:
           override: 'true'
 
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
         id: mbx
         continue-on-error: true
         with:
@@ -665,7 +665,7 @@ jobs:
         with:
           override: 'true'
 
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
         id: mbx
         continue-on-error: true
         with:
@@ -851,7 +851,7 @@ jobs:
           override: 'true'
           targets: wasm32-unknown-unknown
 
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
         id: mbx
         continue-on-error: true
         with:
@@ -1022,7 +1022,7 @@ jobs:
       - uses: ./.workflow-tools/.github/actions/rust-toolchain
         with:
           override: 'true'
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
         id: mbx
         continue-on-error: true
         with:
@@ -1206,7 +1206,7 @@ jobs:
       - uses: ./.workflow-tools/.github/actions/rust-toolchain
         with:
           override: 'true'
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
         id: mbx
         continue-on-error: true
         with:
@@ -1511,7 +1511,7 @@ jobs:
       - uses: ./.workflow-tools/.github/actions/rust-toolchain
         with:
           override: 'true'
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
         id: mbx
         continue-on-error: true
         with:
