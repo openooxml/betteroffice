@@ -65,6 +65,27 @@ pub fn parse_tab_stops_from_paragraph_properties(
     (!stops.is_empty()).then_some(stops)
 }
 
+/// Overlay stops by position, keeping clear markers that also suppress implicit stops.
+pub fn cascade_tab_stops<T: Clone>(
+    inherited: &[T],
+    direct: &[T],
+    position: impl Fn(&T) -> Option<f64>,
+) -> Vec<T> {
+    let mut stops: Vec<_> = inherited
+        .iter()
+        .chain(direct)
+        .rev()
+        .filter_map(|tab| {
+            position(tab)
+                .filter(|p| p.is_finite())
+                .map(|pos| (pos, tab))
+        })
+        .collect();
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    stops.dedup_by(|a, b| a.0 == b.0);
+    stops.into_iter().map(|(_, tab)| tab.clone()).collect()
+}
+
 pub fn merge_tab_stops(style: Option<&[TabStop]>, direct: Option<&[TabStop]>) -> Vec<TabStop> {
     match (style, direct) {
         (None, None) => Vec::new(),

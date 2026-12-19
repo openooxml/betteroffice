@@ -2314,6 +2314,17 @@ fn merge_style_run_formatting(target: Option<&Value>, source: Option<&Value>) ->
     Some(result)
 }
 
+fn paragraph_tabs(base: Option<&Value>, direct: Option<&Value>) -> Value {
+    match (base, direct) {
+        (Some(Value::Array(inherited)), Some(Value::Array(own))) => {
+            Value::Array(docx_parse::tabs::cascade_tab_stops(inherited, own, |tab| {
+                tab.get("position").or_else(|| tab.get("pos"))?.as_f64()
+            }))
+        }
+        _ => direct.or(base).cloned().unwrap_or(Value::Null),
+    }
+}
+
 fn merge_paragraph_formatting(target: Option<&Value>, source: Option<&Value>) -> Option<Value> {
     let Some(source) = object(source) else {
         return target.cloned();
@@ -2338,6 +2349,8 @@ fn merge_paragraph_formatting(target: Option<&Value>, source: Option<&Value>) ->
             if let Some(merged) = merge_text_formatting(result.get(key), Some(value)) {
                 result.insert(key.clone(), merged);
             }
+        } else if key == "tabs" {
+            result.insert(key.clone(), paragraph_tabs(result.get(key), Some(value)));
         } else if ["borders", "numPr", "frame"].contains(&key.as_str()) {
             result.insert(
                 key.clone(),
@@ -4999,6 +5012,13 @@ fn paragraph_attrs(
         let style = styles.resolve_paragraph_style(style_id);
         let style_ppr_ref = style.paragraph.as_ref();
         for key in STYLE_FALLBACK_KEYS {
+            if key == "tabs" {
+                attrs.insert(
+                    key.to_owned(),
+                    paragraph_tabs(field(style_ppr_ref, key), field(formatting, key)),
+                );
+                continue;
+            }
             attrs.insert(
                 key.to_owned(),
                 field(formatting, key)
@@ -12673,6 +12693,34 @@ mod tests {
         assert_eq!(properties["indentLeft"], json!(2145));
         assert_eq!(properties["indentFirstLine"], json!(-720));
         assert_eq!(properties["hangingIndent"], json!(true));
+    }
+
+    #[test]
+    fn tab_cascade_keeps_style_stop_and_direct_overrides() {
+        let trailing = json!({"alignment":"right","position":7200,"leader":"dot"});
+        let styles = StyleResolver::new(Some(&json!({
+            "docDefaults":{"pPr":{"tabs":[{"position":1440,"alignment":"center"}]}},
+            "styles":[{"styleId":"Entry","type":"paragraph","pPr":{"tabs":[
+                {"position":720,"alignment":"left"},trailing
+            ]}}]
+        })));
+        let direct = json!([
+            {"position":720,"alignment":"clear"},
+            {"position":1440,"alignment":"right"},
+            {"position":360,"alignment":"left"}
+        ]);
+        let paragraph = json!({"formatting":{"styleId":"Entry","tabs":direct},"content":[]});
+        let properties = paragraph_attrs(&paragraph, &styles, &[], &[], None);
+        assert_eq!(
+            properties["tabs"],
+            json!([direct[2], direct[0], direct[1], trailing])
+        );
+        assert_eq!(properties["_originalFormatting"]["tabs"], direct);
+
+        let plain = json!({"formatting":{"styleId":"Entry"},"content":[]});
+        let inherited = paragraph_attrs(&plain, &styles, &[], &[], None);
+        assert_eq!(inherited["tabs"][1]["position"], 1440);
+        assert_eq!(inherited["tabs"][2], trailing);
     }
 
     #[test]
