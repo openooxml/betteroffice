@@ -99,6 +99,7 @@ use serde_json::{Number, Value};
 use std::borrow::Cow;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// A compiled document: one entry per laid-out page, in document order.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -1643,31 +1644,10 @@ impl<'de> Deserialize<'de> for BuildInput {
 
 impl BuildInput {
     fn from_wire(
-        mut wire: BuildInputWire,
+        wire: BuildInputWire,
         headers_footers: Option<crate::hf_bands::HeadersFootersIn>,
         headers_footers_content: Option<HeadersFootersContentIn>,
     ) -> Self {
-        if let Some(sections) = wire.options["sectionPageFloatBands"].as_array() {
-            for (index, page) in wire.layout.pages.iter_mut().enumerate() {
-                let Some(bands) = sections.get(page.section_index.unwrap_or(0) as usize) else {
-                    continue;
-                };
-                let number = page.number.unwrap_or(index as u64 + 1);
-                let first = page.section_page_index.unwrap_or(number.saturating_sub(1)) == 0;
-                let even_label = page.section_page_number.unwrap_or(number).is_multiple_of(2);
-                let odd_page = !number.is_multiple_of(2);
-                let active = bands["first"]
-                    .as_array()
-                    .filter(|_| first)
-                    .or_else(|| bands["even"].as_array().filter(|_| even_label))
-                    .or_else(|| bands["default"].as_array());
-                page.has_float_bands |= active.is_some_and(|bands| {
-                    bands
-                        .iter()
-                        .any(|band| band["oddPage"].as_bool().unwrap_or(odd_page) == odd_page)
-                });
-            }
-        }
         Self {
             defer_stale_block_pruning: false,
             #[cfg(any(test, feature = "test-support"))]
@@ -3242,8 +3222,6 @@ pub(crate) struct LineIn {
     #[serde(default)]
     right_offset: Option<f64>,
     #[serde(default)]
-    segments: Option<Vec<serde::de::IgnoredAny>>,
-    #[serde(default)]
     float_skip_before: Option<f64>,
     /// Extra first-line px after a marker overruns its hanging indent.
     #[serde(default)]
@@ -3394,15 +3372,10 @@ pub(crate) struct PageIn {
     columns: Option<ColumnLayoutIn>,
     #[serde(default)]
     note_areas: Vec<NoteAreaIn>,
-    #[serde(default, rename = "floatBands", deserialize_with = "has_float_bands")]
-    has_float_bands: bool,
+    #[serde(skip)]
+    unobstructed_lines: Vec<Vec<bool>>,
     #[serde(default)]
     fragments: Vec<FragmentIn>,
-}
-
-fn has_float_bands<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-    let bands = Option::<Vec<serde::de::IgnoredAny>>::deserialize(deserializer)?;
-    Ok(bands.is_some_and(|bands| !bands.is_empty()))
 }
 
 #[derive(Deserialize, Default)]
@@ -3619,8 +3592,6 @@ pub(crate) struct ParagraphFragmentIn {
 pub(crate) struct TableFragmentIn {
     pub(crate) block_id: Value,
     #[serde(default)]
-    pub(crate) is_floating: Option<bool>,
-    #[serde(default)]
     pub(crate) x: f64,
     #[serde(default)]
     pub(crate) y: f64,
@@ -3670,8 +3641,6 @@ impl TableFragmentIn {
 struct ImageFragmentIn {
     block_id: Value,
     #[serde(default)]
-    is_anchored: Option<bool>,
-    #[serde(default)]
     x: f64,
     #[serde(default)]
     y: f64,
@@ -3701,7 +3670,9 @@ struct TextBoxFragmentIn {
     pm_start: Option<i64>,
     #[serde(default)]
     pm_end: Option<i64>,
+    /// Unused stacking hint.
     #[serde(default)]
+    #[allow(dead_code)]
     is_floating: Option<bool>,
     #[serde(default)]
     #[allow(dead_code)]
@@ -3729,6 +3700,7 @@ struct ShapeFragmentIn {
     #[serde(default)]
     pm_end: Option<i64>,
     #[serde(default)]
+    #[allow(dead_code)]
     is_anchored: Option<bool>,
     #[serde(default)]
     #[allow(dead_code)]
@@ -3739,8 +3711,6 @@ struct ShapeFragmentIn {
 #[serde(rename_all = "camelCase")]
 struct ChartFragmentIn {
     block_id: Value,
-    #[serde(default)]
-    is_anchored: Option<bool>,
     #[serde(default)]
     x: f64,
     #[serde(default)]
@@ -5262,7 +5232,6 @@ pub(crate) struct RenderCtx<'a> {
     /// Left edge of tracked-change bars; `None` paints none.
     pub(crate) change_bar_x: Option<f64>,
     pub(crate) mark_styles: &'static MarkStyles,
-    pub(crate) float_free_body: bool,
 }
 
 impl RenderCtx<'_> {
@@ -5271,7 +5240,6 @@ impl RenderCtx<'_> {
         RenderCtx {
             page_label: self.page_label.clone(),
             change_bar_x: None,
-            float_free_body: false,
             ..*self
         }
     }
@@ -6058,6 +6026,7 @@ fn emit_note_item(
                     None,
                     true,
                     true,
+                    &[],
                 );
                 cursor += shown;
                 if lines.end == count {
@@ -6103,13 +6072,13 @@ fn emit_note_item(
                     None,
                     true,
                     true,
+                    &[],
                 );
                 cursor += measure.total_height;
             }
             (BlockIn::Table(block), MeasureIn::Table(measure)) => {
                 let fragment = TableFragmentIn {
                     block_id: block.id.clone(),
-                    is_floating: None,
                     x,
                     y: y + cursor,
                     width: measure.total_width,
@@ -6196,7 +6165,6 @@ fn emit_note_item(
             (BlockIn::Chart(block), MeasureIn::Chart(measure)) => {
                 let fragment = ChartFragmentIn {
                     block_id: block.id.clone(),
-                    is_anchored: None,
                     x,
                     y: y + cursor,
                     width: measure.width,
@@ -6499,7 +6467,6 @@ fn recompose_hf_region(
     let ctx = RenderCtx {
         page_label: page_ctx.page_label.clone(),
         field_widths: (!field_widths.is_empty()).then_some(&field_widths),
-        float_free_body: false,
         ..*page_ctx
     };
     let content_width = page.size.w - page.margins.left - page.margins.right;
@@ -6575,7 +6542,7 @@ fn recompose_hf_region(
                 };
                 emit_paragraph_fragment(
                     &mut flow, &fragment, block, measure, &ctx, fragment.x, fragment.y, None, None,
-                    true, true,
+                    true, true, &[],
                 );
                 emit_paragraph_floating_images(
                     &mut front,
@@ -6607,7 +6574,6 @@ fn recompose_hf_region(
                 };
                 let fragment = TableFragmentIn {
                     block_id: block.id.clone(),
-                    is_floating: None,
                     x,
                     y,
                     width: measure.total_width,
@@ -6793,7 +6759,6 @@ fn build_display_list_selected(
                 )
             }),
             mark_styles,
-            float_free_body: false,
         };
         let mut prims: Vec<Primitive> = Vec::new();
         let mut page_borders: Vec<PageBorderPrimitive> = Vec::new();
@@ -6830,9 +6795,11 @@ fn build_display_list_selected(
         let mut pending = HashMap::new();
         let mut front_images = Vec::new();
         let mut behind_objects = Vec::new();
+        let mut paragraph_count = 0;
         for fragment in &page.fragments {
             match fragment {
                 FragmentIn::Paragraph(fragment) => {
+                    paragraph_count += 1;
                     let Some((key, measured)) =
                         by_id.get_key_value(block_key(&fragment.block_id).as_ref())
                     else {
@@ -6931,24 +6898,16 @@ fn build_display_list_selected(
             None
         };
 
-        let body_ctx = RenderCtx {
-            page_label: ctx.page_label.clone(),
-            float_free_body: !page.has_float_bands
-                && anchors.is_empty()
-                && page.fragments.iter().all(|fragment| match fragment {
-                    FragmentIn::Image(f) => f.is_anchored != Some(true),
-                    FragmentIn::Shape(f) => f.is_anchored != Some(true),
-                    FragmentIn::Chart(f) => f.is_anchored != Some(true),
-                    FragmentIn::TextBox(f) => f.is_floating != Some(true),
-                    FragmentIn::Table(f) => f.is_floating != Some(true),
-                    _ => true,
-                }),
-            ..ctx
+        let mut body_lines = if page.unobstructed_lines.len() == paragraph_count {
+            page.unobstructed_lines.iter()
+        } else {
+            [].iter()
         };
         let mut prev_para_borders: Option<ParaBordersIn> = None;
         for (i, frag) in page.fragments.iter().enumerate() {
             match frag {
                 FragmentIn::Paragraph(pf) => {
+                    let lines = body_lines.next().map(Vec::as_slice).unwrap_or_default();
                     let Some(mb) = by_id.get(block_key(&pf.block_id).as_ref()) else {
                         prev_para_borders = None;
                         continue;
@@ -6965,7 +6924,7 @@ fn build_display_list_selected(
                         pf,
                         block,
                         measure,
-                        &body_ctx,
+                        &ctx,
                         pf.x,
                         pf.y,
                         prev_para_borders.as_ref(),
@@ -6973,6 +6932,7 @@ fn build_display_list_selected(
                         true,
                         // body fragments surface as mirror paragraph wrappers
                         true,
+                        lines,
                     );
                     prev_para_borders = block.attrs.as_ref().and_then(|a| a.borders.clone());
                 }
@@ -7474,15 +7434,16 @@ pub(crate) fn emit_paragraph_fragment(
     next_borders: Option<&ParaBordersIn>,
     emit_block_chrome: bool,
     stamp_line_range: bool,
+    mut unobstructed_lines: &[bool],
 ) {
     let fallback_ctx;
     let ctx = if ctx.shape.is_some_and(|fonts| fonts.coverage_only)
         && measure.lines.iter().any(|line| line.synthetic_fallback)
     {
+        unobstructed_lines = &[];
         fallback_ctx = RenderCtx {
             shape: None,
             page_label: ctx.page_label.clone(),
-            float_free_body: false,
             ..*ctx
         };
         &fallback_ctx
@@ -7625,6 +7586,7 @@ pub(crate) fn emit_paragraph_fragment(
                 first_line,
                 is_first_line,
                 is_last_line,
+                unobstructed: unobstructed_lines.get(idx - frag.from_line) == Some(&true),
                 is_rtl,
                 alignment,
                 frag_pm_start: frag.pm_start,
@@ -7866,6 +7828,7 @@ struct LineGeom<'a> {
     first_line: f64,
     is_first_line: bool,
     is_last_line: bool,
+    unobstructed: bool,
     is_rtl: bool,
     alignment: Option<&'a str>,
     frag_pm_start: Option<i64>,
@@ -8315,7 +8278,6 @@ fn east_asian_justify_share(
     if slack <= 0.0
         || geom.is_last_line
         || geom.is_rtl
-        || line.segments.as_ref().is_some_and(|s| s.len() > 1)
         || line.cluster_advances.len() != items.len() + usize::from(wrap_space)
     {
         return None;
@@ -8333,7 +8295,8 @@ fn east_asian_justify_share(
         matches!(run, RunIn::Text(t) if t.fmt.hidden != Some(true)
             && t.fmt.complex_script != Some(true)
             && t.fmt.font_size_cs.is_none_or(|size| Some(size) == t.fmt.font_size)
-            && share + t.fmt.letter_spacing.unwrap_or(0.0).max(0.0) <= gap_limit
+            && t.fmt.letter_spacing.unwrap_or(0.0) >= 0.0
+            && share + t.fmt.letter_spacing.unwrap_or(0.0) <= gap_limit
             && t.fmt.emphasis_mark.is_none()
             && t.fmt.footnote_ref_id.is_none() && t.fmt.endnote_ref_id.is_none()
             && rules.iter().all(|rule| t.pm_start != Some(rule.pm_start as i64)))
@@ -8353,7 +8316,13 @@ fn east_asian_justify_share(
         )
     };
     let mut has_east_asian = false;
-    let mut allowed = |ch| {
+    let mut text = String::new();
+    let mut allowed = |item: &str| {
+        let mut chars = item.chars();
+        let (Some(ch), None) = (chars.next(), chars.next()) else {
+            return false;
+        };
+        text.push(ch);
         if east_asian(ch) {
             has_east_asian = true;
             return true;
@@ -8371,9 +8340,10 @@ fn east_asian_justify_share(
                 && t.fmt.superscript != Some(true) && t.fmt.subscript != Some(true)
                 && t.fmt.position_px.unwrap_or(0.0) == 0.0
                 && t.fmt.horizontal_scale.unwrap_or(100.0) == 100.0
-                && !t.text.is_empty() && t.text.chars().all(&mut allowed))
+                && allowed(&t.text))
         })
-        && has_east_asian;
+        && has_east_asian
+        && text.graphemes(true).count() == items.len();
     eligible.then_some(share)
 }
 
@@ -8588,7 +8558,7 @@ fn emit_line<'a>(
                 stretch = slack;
                 word_space_extra = slack / space_count as f64;
                 word_space_px = Some(px(word_space_extra));
-            } else if ctx.float_free_body
+            } else if geom.unobstructed
                 && let Some(line_items) = &mut authoritative_items
                 && let Some(share) = east_asian_justify_share(
                     block,
@@ -9152,7 +9122,6 @@ fn emit_line<'a>(
                     let stamp_from = prims.len();
                     let fragment = ChartFragmentIn {
                         block_id: chart_block.id.clone(),
-                        is_anchored: None,
                         x: pen_x,
                         y,
                         width: layout_width,
@@ -11591,6 +11560,7 @@ fn emit_shape_fragment_with_clip(
                 None,
                 true,
                 true,
+                &[],
             );
         }
         let shape_rotation = if properties
@@ -12403,7 +12373,6 @@ fn emit_text_box_fragment(
     let content_x = frag.x + border_w + margins.left;
     let content_top = frag.y + border_w + margins.top;
     let inner_width = (frag.width - margins.left - margins.right).max(0.0);
-    let box_ctx = ctx.without_change_bars();
 
     let mut y_offset = 0.0;
     for (i, para) in block.content.iter().enumerate() {
@@ -12426,7 +12395,18 @@ fn emit_text_box_fragment(
             carried_to_next: None,
         };
         emit_paragraph_fragment(
-            prims, &synthetic, para, pm, &box_ctx, content_x, para_y, None, None, true, true,
+            prims,
+            &synthetic,
+            para,
+            pm,
+            &ctx.without_change_bars(),
+            content_x,
+            para_y,
+            None,
+            None,
+            true,
+            true,
+            &[],
         );
         y_offset += pm.total_height;
     }
@@ -14148,7 +14128,7 @@ fn emit_cell_content(
             emit_paragraph_fragment(
                 // cell paragraphs render as ARIA cells in the mirror, not
                 // paragraph fragments — no line-range node to stamp
-                prims, &synthetic, pb, pm, ctx, content_x, para_y, None, None, true, false,
+                prims, &synthetic, pb, pm, ctx, content_x, para_y, None, None, true, false, &[],
             );
             postprocess_cell_primitives(
                 prims,
@@ -14163,7 +14143,6 @@ fn emit_cell_content(
             let table_y = content_top + block_tops[i];
             let synthetic = TableFragmentIn {
                 block_id: tb.id.clone(),
-                is_floating: None,
                 x: content_x + nested_table_x_offset(tb, tm, content_width),
                 y: table_y,
                 width: table_total_width(tm),
@@ -14281,7 +14260,6 @@ fn emit_cell_content(
             let chart_y = content_top + block_tops[i];
             let synthetic = ChartFragmentIn {
                 block_id: cb.id.clone(),
-                is_anchored: None,
                 x: content_x,
                 y: chart_y,
                 width: if cm.width > 0.0 { cm.width } else { cb.width },
@@ -14912,7 +14890,6 @@ fn visit_table_fragment(
                 (BlockIn::Table(nested), MeasureIn::Table(nested_measure)) => {
                     let fragment = TableFragmentIn {
                         block_id: nested.id.clone(),
-                        is_floating: None,
                         x: frame.content_x
                             + nested_table_x_offset(nested, nested_measure, frame.content_width),
                         y,
@@ -15887,10 +15864,27 @@ fn convert_resident_page(
     if build {
         #[cfg(any(test, feature = "test-support"))]
         resident_conversion_test_support::count_pages(1);
+        let paragraph_count = page
+            .fragments
+            .iter()
+            .filter(|f| matches!(f, crate::types::Fragment::Paragraph(_)))
+            .count();
+        let mut marks = if page.unobstructed_lines.len() == paragraph_count {
+            page.unobstructed_lines.clone()
+        } else {
+            Vec::new()
+        };
         let mut converted: PageIn = transcoder.convert(page).or_else(|error| {
             let mut readable = page.clone();
+            let mut paragraphs = std::mem::take(&mut marks).into_iter();
             readable.fragments.retain(|fragment| {
+                let lines = if matches!(fragment, crate::types::Fragment::Paragraph(_)) {
+                    paragraphs.next()
+                } else {
+                    None
+                };
                 let Err(reason) = transcoder.convert::<_, FragmentIn>(fragment) else {
+                    marks.extend(lines);
                     return true;
                 };
                 record_unreadable(
@@ -15908,7 +15902,7 @@ fn convert_resident_page(
             }
             transcoder.convert(&readable)
         })?;
-        converted.has_float_bands = page.has_float_bands();
+        converted.unobstructed_lines = marks;
         return Ok(converted);
     }
     transcoder.convert(&ResidentPageMetadata {

@@ -3,6 +3,7 @@
 use betteroffice_fonts::{LastResortOffice, resolve_last_resort_face};
 use docx_layout::display_list::{
     DisplayList, GlyphRunPrimitive, Primitive, build_display_list_json_with_fonts,
+    build_display_list_value_from_resident_with_fonts,
 };
 use docx_layout::hit::{caret_rect, hit_test, range_rects};
 use ooxml_text::{FontId, FontStore, ShapeDirection, ShapeFeature, shape_with_direction};
@@ -599,6 +600,163 @@ fn wrapped(fixture: &Fixture, run: &Value, alignment: &str, width: f64) -> Built
     built
 }
 
+fn pagination_input(built: &Built, width: f64) -> docx_layout::types::Input {
+    let mut input: docx_layout::types::Input = serde_json::from_value(built.input.clone()).unwrap();
+    input.options.page_size = Some(docx_layout::types::Size {
+        w: FRAG_X + width,
+        h: 1056.0,
+    });
+    input.options.margins = Some(
+        serde_json::from_value(json!({
+            "top": 96, "right": 0, "bottom": 96, "left": FRAG_X
+        }))
+        .unwrap(),
+    );
+    input
+}
+
+fn paginated(fixture: &Fixture, built: &Built, width: f64) -> DisplayList {
+    let mut input = pagination_input(built, width);
+    let layout = docx_layout::compute_layout_input(&mut input).unwrap();
+    build_display_list_value_from_resident_with_fonts(
+        &input,
+        &layout,
+        &json!({"fontChains": built.input["fontChains"]}).to_string(),
+        &fixture.store,
+    )
+    .unwrap()
+}
+
+#[test]
+fn inserting_a_paragraph_without_marks_disables_stretch_for_the_page() {
+    let fixture = fixture(&compressed(JAPANESE));
+    let built = wrapped(&fixture, &text_run("中文日本", 1), "justify", 33.25);
+    let mut input = pagination_input(&built, 33.25);
+    let mut layout = docx_layout::compute_layout_input(&mut input).unwrap();
+    let extras = json!({"fontChains": built.input["fontChains"]}).to_string();
+    let paint = |layout: &docx_layout::types::Layout| {
+        build_display_list_value_from_resident_with_fonts(&input, layout, &extras, &fixture.store)
+            .unwrap()
+    };
+    assert_eq!(glyph_runs(&paint(&layout))[0].glyphs[0].advance, 17.25);
+    let fragments = &mut layout.pages[0].fragments;
+    let extra = fragments[0].clone();
+    fragments[0].shift_y(100.0);
+    fragments.insert(0, extra);
+    let list = paint(&layout);
+    let advances: Vec<_> = glyph_runs(&list)
+        .iter()
+        .map(|run| run.glyphs[0].advance)
+        .collect();
+    assert_eq!(advances, [16.0; 8]);
+}
+
+#[test]
+fn hand_built_json_cannot_mark_body_lines() {
+    let fixture = fixture(&compressed(JAPANESE));
+    let mut built = wrapped(&fixture, &text_run("中文日本", 1), "justify", 33.25);
+    built.input["layout"]["pages"][0]["unobstructedLines"] = json!([[true, true]]);
+    assert_measured_advances(&fixture, built.input, "");
+}
+
+#[test]
+fn block_sdt_break_uses_the_physical_sections_header_band() {
+    use docx_layout::header_footer::{
+        HeaderFooterKind, HeaderFooterMetrics, HeaderFooterType, header_footer_float_bands,
+        measure_header_footer,
+    };
+    use docx_layout::regions::{apply_document_regions, apply_section_geometry};
+
+    let mut fixture = fixture(&compressed(JAPANESE));
+    let built = wrapped(&fixture, &text_run("中文日本", 1), "justify", 33.25);
+    let size = docx_layout::types::Size {
+        w: 225.25,
+        h: 300.0,
+    };
+    let margins = serde_json::from_value(json!({
+        "top": 96, "right": 96, "bottom": 96, "left": 96
+    }))
+    .unwrap();
+    let metrics = HeaderFooterMetrics {
+        kind: HeaderFooterKind::Header,
+        page_size: &size,
+        margins: &margins,
+    };
+    let header = measure_header_footer(
+        "header".into(),
+        HeaderFooterKind::Header,
+        HeaderFooterType::Default,
+        0,
+        serde_json::from_value(json!([{
+            "kind": "image", "id": "picture", "src": "picture", "width": 33, "height": 300,
+            "anchor": {"isAnchored": true, "wrapType": "topAndBottom",
+                       "position": {"vertical": {"relativeTo": "page", "align": "top"}}}
+        }]))
+        .unwrap(),
+        33.25,
+        metrics,
+        &Default::default(),
+    )
+    .unwrap()
+    .unwrap();
+    let bands = header_footer_float_bands(&header, metrics);
+    let mut body = built.input["measured"][0].clone();
+    body["block"]["id"] = json!("under-header");
+    body["block"]["attrs"]["widowControl"] = json!(false);
+    let mut input = serde_json::from_value(json!({
+        "measured": [
+            built.input["measured"][0],
+            {"block": {"kind": "sectionBreak", "id": "break", "type": "nextPage",
+                       "sdtGroups": [{"id": "sdt@0", "sdtType": "richText"}],
+                       "pageSize": size, "margins": margins},
+             "measure": {"kind": "sectionBreak"}},
+            body
+        ],
+        "options": {"sectionPageFloatBands": [{}, {"default": bands}]}
+    }))
+    .unwrap();
+    let regions = serde_json::from_value(json!({"sections": [{
+        "pageSize": size, "margins": margins, "sectionStart": "nextPage",
+        "titlePg": true, "headerFooterRefs": {"headerDefault": "header"}
+    }]}))
+    .unwrap();
+    apply_section_geometry(&mut input, &regions);
+    let mut layout = docx_layout::compute_layout_input(&mut input).unwrap();
+    apply_document_regions(&mut layout, &regions);
+    assert!(!layout.pages[0].has_float_bands());
+    assert!(layout.pages[1].has_float_bands());
+    assert_eq!(layout.pages[1].section_index, Some(0));
+    let extras = json!({
+        "fontChains": built.input["fontChains"],
+        "headersFooters": {"titlePg": true, "variants": [header]}
+    });
+    let typed = build_display_list_value_from_resident_with_fonts(
+        &input,
+        &layout,
+        &extras.to_string(),
+        &fixture.store,
+    )
+    .unwrap();
+    let mut wire = extras;
+    wire["measured"] = json!(input.measured);
+    wire["options"] = json!(input.options);
+    wire["layout"] = json!(layout);
+    assert!(wire["layout"]["pages"][0].get("unobstructedLines").is_none());
+    let saved = docx_layout::with_measure_font_store(&mut fixture.store, || {
+        docx_layout::build_display_list_from_layout(wire).unwrap()
+    });
+    assert_eq!(glyph_runs(&typed)[0].glyphs[0].advance, 17.25);
+    assert_eq!(glyph_runs(&saved)[0].glyphs[0].advance, 16.0);
+    for list in [&typed, &saved] {
+        assert!(list.pages[1].header.is_some());
+        let line = list.pages[1].primitives.iter().filter_map(|p| match p {
+            Primitive::GlyphRun(run) => Some(run.glyphs[0].x),
+            _ => None,
+        });
+        assert_eq!(line.collect::<Vec<_>>(), [FRAG_X, FRAG_X + 16.0]);
+    }
+}
+
 #[test]
 fn justified_east_asian_gaps_follow_the_shaped_clusters() {
     let fixture = fixture(&compressed(JAPANESE));
@@ -607,7 +765,7 @@ fn justified_east_asian_gaps_follow_the_shaped_clusters() {
     run["strike"] = json!(true);
     run["highlight"] = json!("#FFFF00");
     let built = wrapped(&fixture, &run, "justify", 102.25);
-    let list = painted(&fixture, &built);
+    let list = paginated(&fixture, &built, 102.25);
     let runs = glyph_runs(&list);
     assert_eq!(runs.len(), 12);
     assert_eq!(right_edge(&runs[..6]), FRAG_X + 102.25);
@@ -649,12 +807,12 @@ fn east_asian_justification_includes_the_gap_limit() {
     let fixture = fixture(&compressed(JAPANESE));
     let run = text_run("中文日本", 1);
     for (width, advance) in [(33.279, 17.279), (33.28, 17.28)] {
-        let list = painted(&fixture, &wrapped(&fixture, &run, "justify", width));
+        let list = paginated(&fixture, &wrapped(&fixture, &run, "justify", width), width);
         assert_eq!(glyph_runs(&list)[0].glyphs[0].advance, advance);
     }
 
     let mut built = wrapped(&fixture, &run, "justify", 33.281);
-    let mut list = painted(&fixture, &built);
+    let mut list = paginated(&fixture, &built, 33.281);
     assert_eq!(glyph_runs(&list)[0].glyphs[0].advance, 16.0);
     for primitive in &mut list.pages[0].primitives {
         if let Primitive::GlyphRun(run) = primitive
@@ -665,7 +823,7 @@ fn east_asian_justification_includes_the_gap_limit() {
         }
     }
     built.input["measured"][0]["block"]["attrs"]["alignment"] = json!("left");
-    assert_eq!(list, painted(&fixture, &built));
+    assert_eq!(list, paginated(&fixture, &built, 33.281));
 }
 
 #[test]
@@ -673,7 +831,7 @@ fn east_asian_gap_limit_includes_the_largest_run_letter_spacing() {
     let fixture = fixture(&compressed(JAPANESE));
     let mut middle = text_run("文", 2);
     middle["letterSpacing"] = json!(0.5);
-    let mut built = build(
+    let built = build(
         &fixture,
         json!([text_run("中", 1), middle, text_run("字日本", 3)]),
         json!({ "alignment": "justify" }),
@@ -681,8 +839,7 @@ fn east_asian_gap_limit_includes_the_largest_run_letter_spacing() {
     );
     assert_eq!(built.measure["lines"][0]["width"].as_f64(), Some(48.5));
     for (width, advance) in [(50.06, 16.78), (50.062, 16.0)] {
-        built.input["layout"]["pages"][0]["fragments"][0]["width"] = json!(width);
-        let list = painted(&fixture, &built);
+        let list = paginated(&fixture, &built, width);
         let runs = glyph_runs(&list);
         assert_eq!(runs[0].glyphs[0].advance, advance);
         assert_eq!(runs[1].glyphs[0].advance, advance + 0.5);
@@ -693,7 +850,7 @@ fn east_asian_gap_limit_includes_the_largest_run_letter_spacing() {
 fn east_asian_justification_distinguishes_wrap_and_internal_spaces() {
     let fixture = fixture(&compressed(JAPANESE));
     let built = wrapped(&fixture, &text_run("中文 日本", 1), "justify", 33.25);
-    let list = painted(&fixture, &built);
+    let list = paginated(&fixture, &built, 33.25);
     let runs = glyph_runs(&list);
     assert_eq!(runs[0].glyphs[0].advance, 17.25);
     assert_eq!(runs[1].glyphs[0].advance, 16.0);
@@ -701,14 +858,13 @@ fn east_asian_justification_distinguishes_wrap_and_internal_spaces() {
     assert_eq!(runs[2].glyphs[0].x, FRAG_X + 33.25);
     assert!(runs[..3].iter().all(|run| run.word_spacing.is_none()));
 
-    let mut built = build(
+    let built = build(
         &fixture,
         json!([text_run("中 文日本", 1)]),
         json!({ "alignment": "justify" }),
         44.0,
     );
-    built.input["layout"]["pages"][0]["fragments"][0]["width"] = json!(44.0);
-    let list = painted(&fixture, &built);
+    let list = paginated(&fixture, &built, 44.0);
     let runs = glyph_runs(&list);
     assert_eq!(runs[0].glyphs[0].advance, 16.0);
     assert_eq!(runs[1].text, " ");
@@ -728,7 +884,7 @@ fn an_item_spanning_two_shaped_clusters_excludes_the_line() {
     slices.remove(1);
     slices[0]["endChar"] = json!(2);
     slices[0]["advance"] = json!(32);
-    let list = painted(&fixture, &built);
+    let list = paginated(&fixture, &built, 49.25);
     let runs = glyph_runs(&list);
     assert_eq!(runs[0].text, "中文");
     assert_eq!(right_edge(&runs[..2]), FRAG_X + 48.0);
@@ -748,7 +904,7 @@ fn east_asian_justification_skips_lines_split_around_a_float() {
             "leftOffset": 17.25, "availableWidth": 16, "width": 16
         }
     ]);
-    let list = painted(&fixture, &built);
+    let list = paginated(&fixture, &built, 33.25);
     assert_eq!(right_edge(&glyph_runs(&list)[..2]), FRAG_X + 32.0);
 }
 
@@ -757,7 +913,7 @@ fn east_asian_emphasis_marks_keep_the_measured_run_width() {
     let fixture = fixture(&compressed(JAPANESE));
     let mut run = text_run("中文日本", 1);
     run["emphasisMark"] = json!("dot");
-    let list = painted(&fixture, &wrapped(&fixture, &run, "justify", 33.25));
+    let list = paginated(&fixture, &wrapped(&fixture, &run, "justify", 33.25), 33.25);
     let first = list.pages[0]
         .primitives
         .iter()
@@ -840,35 +996,90 @@ fn east_asian_text_in_a_text_box_or_shape_keeps_measured_advances() {
 }
 
 #[test]
-fn east_asian_body_text_keeps_measured_advances_on_pages_with_floats() {
+fn east_asian_body_lines_clear_of_a_band_stretch_on_the_same_page() {
     let fixture = fixture(&compressed(JAPANESE));
-    let built = wrapped(&fixture, &text_run("中文日本", 1), "justify", 33.25);
-    let list = painted(&fixture, &built);
-    assert_eq!(glyph_runs(&list)[0].glyphs[0].advance, 17.25);
-    for (kind, flag) in [
-        ("image", "isAnchored"),
-        ("shape", "isAnchored"),
-        ("chart", "isAnchored"),
-        ("textBox", "isFloating"),
-        ("table", "isFloating"),
-    ] {
-        let mut input = built.input.clone();
-        let page = &mut input["layout"]["pages"][0];
-        let fragments = page["fragments"].as_array_mut().unwrap();
-        fragments.push(json!({
-            "kind": kind, "blockId": 1, "x": 200, "y": 96, "width": 20, "height": 20,
-            (flag): true
-        }));
-        assert_measured_advances(&fixture, input, "");
+    let mut built = build(
+        &fixture,
+        json!([text_run("中文日本中文", 1)]),
+        json!({"alignment": "justify", "widowControl": false}),
+        33.25,
+    );
+    built.input["options"]["sectionPageFloatBands"] =
+        json!([{"default": [{"top": 180, "bottom": 220}]}]);
+    for offset in ["leftOffset", "rightOffset"] {
+        built.input["measured"][0]["measure"]["lines"][0][offset] = json!(1);
+        let list = paginated(&fixture, &built, 33.25);
+        let runs = glyph_runs(&list);
+        assert_eq!(runs[0].glyphs[0].advance, 16.0);
+        assert_eq!(runs[2].glyphs[0].advance, 17.25);
+        built.input["measured"][0]["measure"]["lines"][0][offset] = Value::Null;
     }
+}
 
-    let mut input = built.input;
-    let bands = json!([{ "top": 200, "bottom": 220 }]);
-    input["layout"]["pages"][0]["floatBands"] = bands.clone();
-    assert_measured_advances(&fixture, input.clone(), "");
-    input["layout"]["pages"][0]["floatBands"] = json!([]);
-    input["options"]["sectionPageFloatBands"] = json!([{ "default": bands }]);
-    assert_measured_advances(&fixture, input, "");
+#[test]
+fn square_wrap_preserves_the_line_beside_the_anchor_and_stretches_below() {
+    use docx_layout::measure_blocks::measure_blocks_with_floats;
+
+    let mut fixture = fixture(&compressed(JAPANESE));
+    let mut built = build(
+        &fixture,
+        json!([text_run("中文日本中文日本中文", 1)]),
+        json!({"alignment": "justify"}),
+        49.25,
+    );
+    let mut blocks = serde_json::from_value::<Vec<docx_layout::types::LayoutBlock>>(json!([
+        {"kind": "shape", "id": 1, "shapeType": "rect", "geometryPath": [], "children": [],
+         "width": 16, "height": 10, "wrapType": "square",
+         "position": {"horizontal": {"relativeTo": "margin", "align": "left"},
+                      "vertical": {"relativeTo": "paragraph", "posOffset": 0}}},
+        built.input["measured"][0]["block"]
+    ]))
+    .unwrap();
+    let config = serde_json::from_value(json!({
+        "fontChains": built.input["fontChains"],
+        "defaults": {"fontFamily": "Face", "fontSize": 12}, "authoritativeShaping": true
+    }))
+    .unwrap();
+    let measures = docx_layout::with_measure_font_store(&mut fixture.store, || {
+        measure_blocks_with_floats(&mut blocks, &[49.25; 2], &config, None).unwrap()
+    });
+    built.input["measured"] = json!([
+        {"block": blocks[0], "measure": measures[0]},
+        {"block": blocks[1], "measure": measures[1]}
+    ]);
+    let lines = &built.input["measured"][1]["measure"]["lines"];
+    assert_eq!(lines[0]["leftOffset"].as_f64(), Some(16.0));
+    assert_eq!(lines[1]["leftOffset"].as_f64().unwrap_or_default(), 0.0);
+    let list = paginated(&fixture, &built, 49.25);
+    let runs = glyph_runs(&list);
+    assert_eq!(runs[0].glyphs[0].x, FRAG_X + 16.0);
+    assert_eq!(runs[0].glyphs[0].advance, 16.0);
+    assert_eq!(runs[2].glyphs[0].advance, 16.625);
+}
+
+#[test]
+fn later_paragraph_anchor_reaches_back_over_only_the_first_line() {
+    let fixture = fixture(&compressed(JAPANESE));
+    let mut built = build(
+        &fixture,
+        json!([text_run("中文日本中文", 1)]),
+        json!({"alignment": "justify"}),
+        33.25,
+    );
+    let mut anchor = built.input["measured"][0].clone();
+    anchor["block"]["id"] = json!(1);
+    anchor["block"]["runs"].as_array_mut().unwrap().push(json!({
+        "kind": "image", "src": "float", "width": 10, "height": 8, "displayMode": "float",
+        "position": {"vertical": {"relativeTo": "margin", "align": "top"}}
+    }));
+    built.input["measured"].as_array_mut().unwrap().push(anchor);
+    for (wrap, first) in [("square", 16.0), ("behind", 17.25), ("inFront", 17.25)] {
+        built.input["measured"][1]["block"]["runs"][1]["wrapType"] = json!(wrap);
+        let list = paginated(&fixture, &built, 33.25);
+        let runs = glyph_runs(&list);
+        assert_eq!(runs[0].glyphs[0].advance, first, "{wrap}");
+        assert_eq!(runs[2].glyphs[0].advance, 17.25, "{wrap}");
+    }
 }
 
 #[test]
@@ -878,7 +1089,8 @@ fn east_asian_text_with_complex_script_formatting_keeps_measured_advances() {
         let mut run = text_run("中文日本", 1);
         run[key] = value;
         let built = wrapped(&fixture, &run, "justify", 33.25);
-        assert_measured_advances(&fixture, built.input, "");
+        let list = paginated(&fixture, &built, 33.25);
+        assert_eq!(glyph_runs(&list)[0].glyphs[0].advance, 16.0);
     }
 }
 
@@ -890,24 +1102,64 @@ fn shared_punctuation_needs_an_east_asian_character_on_the_same_line() {
         for (start, advance) in [('—', 16.0), ('中', 17.25)] {
             let text = format!("{start}{mark}日本");
             built.input["measured"][0]["block"]["runs"][0]["text"] = json!(text);
-            let list = reshaped(&fixture, &built);
+            built.input["measured"][0]["measure"]["lines"][0]["glyphRuns"] = Value::Null;
+            let list = paginated(&fixture, &built, 33.25);
             assert_eq!(glyph_runs(&list)[0].glyphs[0].advance, advance, "{mark}");
         }
     }
 }
 
 #[test]
-fn combining_marks_exclude_stretch_but_half_width_voicing_marks_allow_it() {
+fn combining_marks_exclude_stretch_even_in_separate_paint_items() {
     let fixture = fixture(&compressed(JAPANESE));
     let mut built = wrapped(&fixture, &text_run("中文日本", 1), "justify", 33.25);
     let voicing_marks = ['\u{3099}', '\u{309a}', '\u{ff9e}', '\u{ff9f}'];
     for mark in ('\u{302a}'..='\u{302f}').chain(voicing_marks) {
         let text = format!("中{mark}日本");
         built.input["measured"][0]["block"]["runs"][0]["text"] = json!(text);
-        let list = reshaped(&fixture, &built);
-        let advance = if mark >= '\u{ff9e}' { 17.25 } else { 16.0 };
-        assert_eq!(glyph_runs(&list)[0].glyphs[0].advance, advance, "{mark:?}");
+        built.input["measured"][0]["measure"]["lines"][0]["glyphRuns"] = Value::Null;
+        let list = paginated(&fixture, &built, 33.25);
+        assert_eq!(glyph_runs(&list)[0].glyphs[0].advance, 16.0, "{mark:?}");
     }
+}
+
+#[test]
+fn multi_scalar_clusters_keep_measured_spacing_and_supplementary_ideographs_count_once() {
+    let fixture = fixture(&compressed(JAPANESE));
+    for cluster in ["文\u{e0100}", "か\u{3099}", "ｶﾞ", "\u{2000b}"] {
+        let run = text_run(&format!("中{cluster}字日本語日本語"), 1);
+        let built = build(&fixture, json!([run]), json!({"alignment": "justify"}), 48.0);
+        let line = &built.measure["lines"][0];
+        let width = line["width"].as_f64().unwrap() + 1.0;
+        let list = paginated(&fixture, &built, width);
+        let runs = glyph_runs(&list);
+        if cluster == "\u{2000b}" {
+            assert_eq!(line["tailChar"], 4);
+            assert_eq!(runs[1].text, cluster);
+            assert_eq!(runs[0].glyphs[0].advance, 16.5);
+            assert_eq!(runs[2].glyphs[0].x, FRAG_X + 33.0);
+        } else {
+            assert_eq!(runs[0].glyphs[0].advance, 16.0, "{cluster:?}");
+        }
+    }
+}
+
+#[test]
+fn negative_letter_spacing_in_one_run_excludes_the_whole_line() {
+    let fixture = fixture(&compressed(JAPANESE));
+    let mut middle = text_run("文", 2);
+    middle["letterSpacing"] = json!(-0.5);
+    let built = build(
+        &fixture,
+        json!([text_run("中", 1), middle, text_run("字日本", 3)]),
+        json!({"alignment": "justify"}),
+        48.5,
+    );
+    assert_eq!(built.measure["lines"][0]["width"].as_f64(), Some(47.5));
+    let list = paginated(&fixture, &built, 48.5);
+    let runs = glyph_runs(&list);
+    assert_eq!(runs[0].glyphs[0].advance, 16.0);
+    assert_eq!(runs[1].glyphs[0].advance, 15.5);
 }
 
 #[test]
@@ -959,10 +1211,9 @@ fn excluded_east_asian_lines_keep_their_measured_advances() {
             "{name}"
         );
         let width = built.measure["lines"][0]["width"].as_f64().unwrap() + 1.0;
-        built.input["layout"]["pages"][0]["fragments"][0]["width"] = json!(width);
-        let list = painted(&fixture, &built);
+        let list = paginated(&fixture, &built, width);
         built.input["measured"][0]["block"]["attrs"]["alignment"] = json!("left");
-        let plain = painted(&fixture, &built);
+        let plain = paginated(&fixture, &built, width);
         let first = |list: &DisplayList| {
             glyph_runs(list)
                 .into_iter()

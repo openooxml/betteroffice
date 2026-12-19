@@ -665,7 +665,6 @@ fn compose_region(
         gridlines: None,
         change_bar_x,
         mark_styles,
-        float_free_body: false,
     };
     let ctx = &ctx;
     let content_width = page.size.w - page.margins.left - page.margins.right;
@@ -726,6 +725,7 @@ fn compose_region(
                     // HF paragraphs surface as mirror paragraph wrappers inside
                     // the header/footer region — stamp the line range
                     &mut prims, &frag, block, measure, ctx, frag.x, frag.y, None, None, true, true,
+                    &[],
                 );
                 cursor += measure.total_height;
             }
@@ -739,7 +739,6 @@ fn compose_region(
                 };
                 let frag = TableFragmentIn {
                     block_id: block.id.clone(),
-                    is_floating: None,
                     x,
                     y,
                     width: table_total_width(measure),

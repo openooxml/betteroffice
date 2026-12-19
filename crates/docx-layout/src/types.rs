@@ -2697,6 +2697,9 @@ pub struct Page {
     pub fragments: Vec<Fragment>,
     #[serde(skip)]
     pub(crate) float_bands: Vec<PageFloatBand>,
+    /// In paragraph fragment order, then relative to each fragment's first line.
+    #[serde(skip)]
+    pub(crate) unobstructed_lines: Vec<Vec<bool>>,
     #[serde(skip)]
     pub(crate) opening_fragment_geometry: Option<Box<crate::page_flow::OpeningFragmentGeometry>>,
     pub margins: PageMargins,
