@@ -1,6 +1,6 @@
 {
   "name": "@betteroffice/docx",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "sideEffects": [
     "**/docxWorker.*"
   ],

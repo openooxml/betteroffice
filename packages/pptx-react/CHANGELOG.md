@@ -1,5 +1,12 @@
 # @betteroffice/pptx-react
 
+## 0.7.2
+
+### Patch Changes
+
+- @betteroffice/pptx@0.7.2
+- @betteroffice/pptx-i18n@0.7.2
+
 ## 0.7.1
 
 ### Patch Changes
