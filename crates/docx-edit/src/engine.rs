@@ -9697,6 +9697,16 @@ impl EngineSession {
         prefix: Option<PagePrefix>,
         trigger: RelayoutTrigger,
     ) -> Result<PreparedRegionLayout, String> {
+        self.prepare_numbered_layout(input_json, prefix, trigger, None)
+    }
+
+    fn prepare_numbered_layout(
+        &self,
+        input_json: &str,
+        prefix: Option<PagePrefix>,
+        trigger: RelayoutTrigger,
+        labels: Option<&crate::page_references::Labels>,
+    ) -> Result<PreparedRegionLayout, String> {
         self.certified_measurement_epoch.set(None);
         if trigger != RelayoutTrigger::Interactive {
             self.pagination.borrow_mut().note_passes = None;
@@ -9786,9 +9796,13 @@ impl EngineSession {
             env.note_numbering =
                 docx_layout::footnotes::SectionNoteNumbering::for_regions(&regions);
         }
+        let page_source = self.doc.source_metadata().filter(|source| {
+            body_story.as_deref() == Some("body") && source.page_references().active()
+        });
         let prefix = match prefix {
             Some(PagePrefix { exact: true, .. })
-                if body_story.as_deref() != Some("body")
+                if page_source.is_some()
+                    || body_story.as_deref() != Some("body")
                     || !parsed_render_env.as_ref().is_some_and(|env| {
                         self.exact_prefix_context(&input.options, &regions, &notes, env)
                     }) =>
@@ -9888,6 +9902,9 @@ impl EngineSession {
                         if margin_floats || (floats && blocks.iter().any(|block| matches!(block, LayoutBlock::Shape(shape) if wraps_by_page_side(shape)))) {
                             return Ok(Arena::Full(blocks.to_vec(), true));
                         }
+                        if page_source.is_some() {
+                            return Ok(Arena::Full(blocks.to_vec(), false));
+                        }
                         match self.resident_region_measured(
                             blocks,
                             self.render
@@ -9939,6 +9956,9 @@ impl EngineSession {
                     }
                 }
                 Arena::Full(mut blocks, coupled) => {
+                    if let (Some(source), Some(labels)) = (page_source, labels) {
+                        source.page_references().apply(&mut blocks, labels);
+                    }
                     self.pagination.borrow_mut().measured_shift_safe.clear();
                     #[cfg(test)]
                     BODY_MEASUREMENT_WORK.with(|work| work.borrow_mut().1 += 1);
@@ -10881,6 +10901,44 @@ impl EngineSession {
     }
 
     fn finish_region_layout(&self, prepared: PreparedRegionLayout) -> Result<RegionPass, String> {
+        use crate::page_references::{Resolution, Step};
+        let Some(source) = self.doc.source_metadata().filter(|source| {
+            prepared.main_body
+                && !prepared.provisional
+                && prepared.exact_cut.is_none()
+                && source.page_references().active()
+        }) else {
+            return self.finish_region_pass(prepared);
+        };
+        let input = prepared.input_json.clone();
+        let trigger = prepared.trigger;
+        let references = source.page_references();
+        let mut resolution = Resolution::default();
+        let mut pass = self.finish_region_pass(prepared)?;
+        while pass.notes_converged && !pass.provisional {
+            let labels = {
+                let state = self.pagination.borrow();
+                let Some(layout) = state.layout.as_ref() else {
+                    break;
+                };
+                references.resolve(layout)
+            };
+            let labels = match resolution.update(labels) {
+                Step::Settled => break,
+                Step::Remeasure(values) => Some(values),
+                Step::RestoreCache => None,
+            };
+            let mut next = self.prepare_numbered_layout(&input, None, trigger, labels.as_ref())?;
+            next.measure(usize::MAX)?;
+            pass = self.finish_region_pass(next)?;
+            if labels.is_none() {
+                break;
+            }
+        }
+        Ok(pass)
+    }
+
+    fn finish_region_pass(&self, prepared: PreparedRegionLayout) -> Result<RegionPass, String> {
         if !prepared.trigger.uses_region_path() {
             return self.finish_region_layout_plain(prepared);
         }
@@ -14055,6 +14113,13 @@ impl EngineSession {
         phase: &mut impl FnMut(RegionResidentPhase),
         trigger: RelayoutTrigger,
     ) -> Result<bool, String> {
+        if self
+            .doc
+            .source_metadata()
+            .is_some_and(|source| source.page_references().active())
+        {
+            return Ok(false);
+        }
         if !trigger.uses_region_path() {
             self.clear_region_retention();
         }
@@ -17147,6 +17212,111 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             serde_json::to_value(&actual.input.as_ref().unwrap().measured).unwrap(),
             serde_json::to_value(&expected.input.as_ref().unwrap().measured).unwrap(),
         );
+    }
+
+    fn measured_reference(engine: &EngineSession) -> String {
+        let pages = engine.pagination.borrow();
+        let LayoutBlock::Paragraph(p) = &pages.input.as_ref().unwrap().measured[0].block else {
+            panic!("expected entry")
+        };
+        let tab = p
+            .runs
+            .iter()
+            .rposition(|r| matches!(r, Run::Tab(_)))
+            .unwrap();
+        match &p.runs[tab + 1] {
+            Run::Text(text) => text.text.clone(),
+            Run::Field(field) => field.fallback.clone().unwrap(),
+            _ => panic!("expected page result"),
+        }
+    }
+
+    #[test]
+    fn tabbed_toc_references_use_the_bookmarks_section_label_in_layout_only() {
+        let font = docx_layout::register_measure_font(lowering_pages::FONT).unwrap();
+        for (start, format, locked, target, expected) in [
+            (107, "decimal", false, "Silver", "107"),
+            (12, "lowerRoman", false, "Silver", "xii"),
+            (3, "decimal", true, "Silver", "Ox"),
+            (2, "decimal", false, "Copper", "Ox"),
+        ] {
+            let xml = format!(
+                r#"<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="4800" w:leader="dot"/></w:tabs></w:pPr>
+                <w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> TOC \h </w:instrText></w:r>
+                <w:r><w:fldChar w:fldCharType="separate"/></w:r><w:hyperlink w:anchor="Silver">
+                <w:r><w:t>Chapter</w:t><w:tab/></w:r><w:r><w:fldChar w:fldCharType="begin" w:fldLock="{locked}"/></w:r>
+                <w:r><w:instrText> PAGEREF Silver \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>
+                <w:r><w:t>Ox</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink>
+                <w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+                <w:p><w:pPr><w:sectPr><w:pgNumType w:start="5"/></w:sectPr></w:pPr></w:p>
+                <w:p><w:bookmarkStart w:id="0" w:name="{target}"/><w:r><w:t>Chapter</w:t></w:r><w:bookmarkEnd w:id="0"/></w:p>
+                <w:sectPr><w:pgNumType w:start="{start}" w:fmt="{format}"/></w:sectPr>"#
+            );
+            let bytes = lowering_fixture::Package::new(&xml).bytes();
+            let engine = EngineSession::new(1);
+            crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+            let package = docx_parse::parse_docx_s9_wire(&bytes, Default::default())
+                .unwrap()
+                .document
+                .package;
+            let package = serde_json::to_value(package).unwrap();
+            let mut request = crate::layout_request::region_layout_request(&package, 24.0);
+            request["measurement"] = crate::layout_request::measurement(&package);
+            request["measurement"]["fontChains"] = json!({"calibri|0|0": [font]});
+            let input = request.to_string();
+            for _ in 0..2 {
+                engine
+                    .layout_document_with_regions_retained(&input)
+                    .unwrap();
+                assert_eq!(measured_reference(&engine), expected);
+                assert_eq!(engine.doc().save_docx().unwrap().bytes, bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn tabbed_toc_references_follow_a_bookmark_after_an_edit() {
+        let xml = r#"<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="4300"/></w:tabs></w:pPr>
+            <w:hyperlink w:anchor="Silver"><w:r><w:t>Chapter</w:t><w:tab/></w:r>
+            <w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGEREF Silver \h </w:instrText></w:r>
+            <w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r>
+            <w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink></w:p>
+            <w:p><w:r><w:t>Intro</w:t></w:r></w:p>
+            <w:p><w:hyperlink w:anchor="Copper"><w:bookmarkStart w:id="0" w:name="Silver"/><w:r><w:t>Chapter</w:t></w:r></w:hyperlink><w:bookmarkEnd w:id="0"/></w:p>
+            <w:sectPr><w:pgSz w:w="6400" w:h="4800"/><w:pgMar w:top="480" w:right="600" w:bottom="480" w:left="600"/></w:sectPr>"#;
+        let bytes = lowering_fixture::Package::new(xml).bytes();
+        let engine = EngineSession::new(1);
+        crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+        let font = docx_layout::register_measure_font(lowering_pages::FONT).unwrap();
+        let input = lowering_pages::region_request(&engine, &bytes, font).to_string();
+        engine
+            .layout_document_with_regions_retained(&input)
+            .unwrap();
+        assert_eq!(measured_reference(&engine), "1");
+        assert_eq!(engine.doc().save_docx().unwrap().bytes, bytes);
+        let point = engine.doc().paragraph_mark_position("body:p1").unwrap();
+        engine
+            .doc()
+            .insert_text(
+                &crate::EditCtx::local("", ""),
+                point,
+                &" Copper lanterns and silver skies.".repeat(80),
+                crate::FormatPolicy::Inherit,
+            )
+            .unwrap();
+        engine
+            .layout_document_with_regions_retained(&input)
+            .unwrap();
+        let pages = engine
+            .pagination
+            .borrow()
+            .layout
+            .as_ref()
+            .unwrap()
+            .pages
+            .len();
+        assert!(pages > 1);
+        assert_eq!(measured_reference(&engine), pages.to_string());
     }
 
     #[test]
