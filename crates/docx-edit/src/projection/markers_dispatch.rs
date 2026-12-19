@@ -202,7 +202,7 @@ fn restore_boundary_bookmark(
     } else {
         &source[1..end]
     };
-    if stop.id != mark.id || runs.is_empty() || paragraph.content.is_empty() {
+    if stop.id != mark.id || runs.is_empty() {
         return None;
     }
     let end_offset = if collapsed && direct {

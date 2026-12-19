@@ -549,6 +549,26 @@ fn typing_after_an_untouched_content_control_keeps_it() {
 }
 
 #[test]
+fn review_case_clear_boundary_bookmark() {
+    let source = package(
+        r#"<w:p><w:bookmarkStart w:id="9" w:name="mark"/><w:r><w:t>Beta</w:t></w:r><w:bookmarkEnd w:id="9"/></w:p>"#,
+    );
+    let session = open(&source);
+    let id = key(&session, "body", "Beta");
+    session
+        .delete_range("body", &id, 0, &id, 4, None, None)
+        .unwrap();
+    let saved = save(&session);
+    let xml = document_xml(&saved.bytes);
+    assert!(!xml.contains("Beta"));
+    assert_eq!(xml.matches("<w:bookmarkStart ").count(), 1);
+    assert_eq!(xml.matches("<w:bookmarkEnd ").count(), 1);
+    assert!(xml.contains(r#"w:name="mark""#));
+    assert!(xml.find("<w:bookmarkStart ").unwrap() < xml.find("<w:bookmarkEnd ").unwrap());
+    assert_eq!(save(&open(&saved.bytes)).bytes, saved.bytes);
+}
+
+#[test]
 fn typing_inside_a_plain_paragraph_preserves_its_boundary_bookmark() {
     let run = "<w:r><w:t>Epsilon plain</w:t></w:r>";
     let start = r#"<w:bookmarkStart w:id="9" w:name="mark"/>"#;
