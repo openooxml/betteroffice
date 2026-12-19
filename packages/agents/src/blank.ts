@@ -1,5 +1,5 @@
-import JSZip from 'jszip';
 import type { OfficeFormat } from './tool-filter';
+import { writeZip } from './zip';
 import { DocumentToolError } from './types';
 
 const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
@@ -143,9 +143,5 @@ function pptx(): Record<string, string> {
 export async function blankDocument(format: OfficeFormat): Promise<Uint8Array> {
   const builders = { docx, xlsx, pptx };
   if (!Object.hasOwn(builders, format)) throw new DocumentToolError('UNSUPPORTED_FORMAT', 'Format must be docx, xlsx, or pptx.');
-  const zip = new JSZip();
-  const parts = builders[format]();
-  const date = new Date(Date.UTC(1980, 0, 1));
-  for (const [name, xml] of Object.entries(parts)) zip.file(name, xml, { date, createFolders: false });
-  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+  return writeZip(builders[format]());
 }
