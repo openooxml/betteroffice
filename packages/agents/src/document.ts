@@ -1543,6 +1543,24 @@ export class DocxAgentDocument {
     return raw;
   }
 
+  private unsafeTableDeletion(draft: YrsSession, edits: DocxAgentEditInput[]): number | undefined {
+    let identities: ReturnType<YrsSession['paragraphIdentities']> | undefined;
+    let plan: ReturnType<YrsSession['paragraphSavePlanWithLocalProvenance']> | undefined;
+    for (const [index, edit] of edits.entries()) {
+      if (edit.op !== 'delete_paragraph') continue;
+      const { story, paraId, table } = this.get(edit.paragraph);
+      if (!table && !this.session.paragraphSegments(story, paraId)?.some(segment => segment.kind === 'embed' && segment.embedKind === 'table')) continue;
+      identities ??= this.session.paragraphIdentities();
+      const source = identities.paragraphs.find(p => p.session?.story === story && p.session.paraId === paraId)?.source;
+      if (!source) continue;
+      plan ??= draft.paragraphSavePlanWithLocalProvenance();
+      if (!plan.splicedParts?.some(part => part.part === source.partUri.slice(1) && part.removed?.includes(source.paragraphOrdinal))) {
+        return index;
+      }
+    }
+    return undefined;
+  }
+
   private async commit(version: number, edits: DocxAgentEditInput[]) {
     let failed: number | undefined;
     try {
@@ -1563,7 +1581,10 @@ export class DocxAgentDocument {
         let resetCommentBaseline = false;
         const doneBefore = edits.some(edit => edit.op === 'resolve_comment') ? new Map(draft.listComments().map(comment => [comment.id, comment.done])) : undefined;
         for (const [index, step] of steps.entries()) { failed = index; outcomes.push(step(draft)); }
-        failed = undefined;
+        failed = this.unsafeTableDeletion(draft, edits);
+        if (failed !== undefined) {
+          throw new DocumentToolError('UNSUPPORTED_TARGET', 'Deleting this paragraph could rewrite the whole document part and change other paragraphs.');
+        }
         if (edits.some(edit => edit.op === 'add_comment' || edit.op === 'reply_comment' || edit.op === 'resolve_comment' || edit.op === 'replace_comment_text' || edit.op === 'delete_comment')) {
           failed = edits.findIndex(edit => edit.op === 'add_comment' || edit.op === 'reply_comment' || edit.op === 'resolve_comment' || edit.op === 'replace_comment_text' || edit.op === 'delete_comment');
           try {
