@@ -39,7 +39,7 @@ use crate::keep_together::{
     paragraph_min_trailing_slice, paragraph_widow_control,
 };
 use crate::line_fit::{slice_fit_height, trailing_leading};
-use crate::page_flow::{PageFlowGeometry, Paginator};
+use crate::page_flow::{PageFlowGeometry, Paginator, exclude_bands, normalize_page_float_bands};
 use crate::paragraph_spacing::{
     apply_contextual_spacing_measured, get_spacing_after, get_spacing_before,
 };
@@ -48,10 +48,10 @@ use crate::resolve_lines::{ResolvedLine, ResolvedSegment, resolve_line_segments_
 use crate::section_breaks::resolve_page_margins;
 use crate::types::{
     BlockExtent, BlockId, ChartBlock, ChartExtent, ChartFragment, Fragment, ImageBlock,
-    ImageExtent, ImageFragment, ImageRunPosition, Input, Layout, LayoutBlock, MeasuredBlock,
-    ParagraphBlock, ParagraphExtent, ParagraphFragment, ReservedBlock, ReservedFragment, Run,
-    SectionBreakType, ShapeBlock, ShapeExtent, ShapeFragment, Size, TextBoxBlock, TextBoxExtent,
-    TextBoxFragment,
+    ImageExtent, ImageFragment, ImageRunPosition, Input, Layout, LayoutBlock, MeasuredBlock, Page,
+    PageFloatBand, ParagraphBlock, ParagraphExtent, ParagraphFragment, ReservedBlock,
+    ReservedFragment, Run, SectionBreakType, ShapeBlock, ShapeExtent, ShapeFragment, Size,
+    TextBoxBlock, TextBoxExtent, TextBoxFragment,
 };
 use crate::utf16_index::RunTexts;
 
@@ -703,6 +703,7 @@ fn layout_document_recording_columns(
         paginator.get_current();
     }
 
+    finalize_body_lines(&mut paginator.pages, measured);
     let page_count = paginator.pages.len();
     if let Some(widths) = column_widths {
         *widths = paginator.fragment_column_widths.take().unwrap_or_default();
@@ -1006,6 +1007,7 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
             }
             _ => None,
         };
+        finalize_body_lines(&mut paginator.pages, &input.measured[block_index..]);
         segments.push((page_index, paginator.pages, placement.converged));
         match next {
             Some(resume) => start = Some(resume),
@@ -1738,6 +1740,7 @@ fn settled_as_retained(
     let matches = shape_offsets_match
         && next.number == refreshed.number
         && next.float_bands == refreshed.float_bands
+        && next.unobstructed_lines == refreshed.unobstructed_lines
         && next.opening_fragment_geometry == refreshed.opening_fragment_geometry
         && next.margins == refreshed.margins
         && next.body_margins == refreshed.body_margins
@@ -1802,6 +1805,336 @@ impl ReusedBlocks {
         self.current = Some(index);
         self.next = index + 1;
         Some(&measured[index])
+    }
+}
+
+/// Rechecks placed lines against final bands, including later body anchors.
+fn finalize_body_lines(pages: &mut [Page], measured: &[MeasuredBlock]) {
+    let mut walk = ReusedBlocks {
+        next: 0,
+        current: None,
+    };
+    let mut image_source = None;
+    let mut images = Vec::new();
+    for page in pages {
+        let mut bands = Vec::new();
+        let mut paragraphs = Vec::with_capacity(page.unobstructed_lines.len());
+        let mut last_paragraph = None;
+        for (index, fragment) in page.fragments.iter().enumerate() {
+            let source = walk.block(fragment, measured);
+            if let Fragment::Paragraph(p) = fragment {
+                let Some(MeasuredBlock {
+                    block: LayoutBlock::Paragraph(block),
+                    measure: BlockExtent::Paragraph(extent),
+                }) = source
+                else {
+                    page.unobstructed_lines.remove(&p.line_key());
+                    continue;
+                };
+                paragraphs.push((p, extent));
+                if image_source != walk.current {
+                    image_source = walk.current;
+                    images.clear();
+                    images.extend(block.runs.iter().enumerate().filter_map(
+                        |(run, item)| match item {
+                            Run::Image(image) if image_wraps_body(image) => Some((run, image)),
+                            _ => None,
+                        },
+                    ));
+                }
+                if last_paragraph != walk.current && !images.is_empty() {
+                    if images.iter().any(|(_, image)| {
+                        image
+                            .inline_shape
+                            .as_ref()
+                            .is_some_and(|shape| !shape.children.is_empty())
+                    }) {
+                        page.unobstructed_lines.clear();
+                    } else {
+                        paragraph_wrap_bands(page, index, extent, &images, &mut bands);
+                    }
+                }
+                last_paragraph = walk.current;
+                continue;
+            }
+            let block = source.map(|s| &s.block);
+            if let Some(band) = fragment_wrap_band(page, fragment, block) {
+                if matches!(block, Some(LayoutBlock::Shape(shape)) if !shape.children.is_empty()) {
+                    page.unobstructed_lines.clear();
+                }
+                bands.push(band);
+            }
+        }
+        let bands = normalize_page_float_bands(bands);
+        for (p, extent) in paragraphs {
+            let key = p.line_key();
+            let Some(lines) = extent.lines.get(p.from_line..p.to_line) else {
+                page.unobstructed_lines.remove(&key);
+                continue;
+            };
+            if let Some(marks) = page.unobstructed_lines.get_mut(&key) {
+                exclude_bands(marks, p.y, lines, &page.float_bands);
+                exclude_bands(marks, p.y, lines, &bands);
+            }
+        }
+    }
+}
+
+fn wraps_body(wrap: Option<&str>) -> bool {
+    !matches!(
+        wrap,
+        Some(
+            "none"
+                | "wrapNone"
+                | "behind"
+                | "behindDoc"
+                | "behindText"
+                | "inFront"
+                | "inFrontOfText"
+        )
+    )
+}
+
+fn image_wraps_body(image: &crate::types::ImageRun) -> bool {
+    let wrap = image.wrap_type.as_deref();
+    (image.position.is_some()
+        || image.display_mode.as_deref() == Some("float")
+        || matches!(image.css_float.as_deref(), Some("left" | "right"))
+        || wrap.is_some_and(|w| w != "inline"))
+        && wraps_body(wrap)
+}
+
+fn rotation_bounds(bounds: Option<&serde_json::Value>) -> (Option<f64>, Option<f64>) {
+    let Some(bounds) = bounds else {
+        return (None, None);
+    };
+    if bounds.is_array() {
+        (bounds[0].as_f64(), bounds[1].as_f64())
+    } else {
+        (bounds["width"].as_f64(), bounds["height"].as_f64())
+    }
+}
+
+fn rotated_band_height(width: f64, height: f64, rotation: f64, bound: Option<f64>) -> f64 {
+    bound.unwrap_or_else(|| {
+        if rotation % 360.0 == 0.0 {
+            height
+        } else {
+            width.hypot(height)
+        }
+    })
+}
+
+fn shape_stroke_width(shape: &ShapeBlock) -> f64 {
+    shape
+        .stroke
+        .as_ref()
+        .and_then(|stroke| stroke["width"].as_f64())
+        .unwrap_or_default()
+}
+
+fn body_wrap_band(
+    y: f64,
+    height: f64,
+    band_height: f64,
+    stroke_width: f64,
+    above: f64,
+    below: f64,
+) -> PageFloatBand {
+    let band_height = band_height.max(stroke_width).max(4.0 / 3.0);
+    let top = y + (height - band_height) / 2.0;
+    PageFloatBand {
+        top: top - above,
+        bottom: top + band_height + below,
+        odd_page: None,
+    }
+}
+
+fn fragment_wrap_band(
+    page: &Page,
+    fragment: &Fragment,
+    source: Option<&LayoutBlock>,
+) -> Option<PageFloatBand> {
+    let (x, mut y, width, height, flag) = match fragment {
+        Fragment::Shape(f) => (f.x, f.y, f.width, f.height, f.is_anchored),
+        Fragment::Chart(f) => (f.x, f.y, f.width, f.height, f.is_anchored),
+        Fragment::Image(f) => (f.x, f.y, f.width, f.height, f.is_anchored),
+        Fragment::TextBox(f) => (f.x, f.y, f.width, f.height, f.is_floating),
+        Fragment::Table(f) => (f.x, f.y, f.width, f.height, f.is_floating),
+        Fragment::Paragraph(_) | Fragment::Reserved(_) => return None,
+    };
+    let mut above = 0.0;
+    let mut below = 0.0;
+    let mut floating = flag == Some(true);
+    let mut band_height = height;
+    let mut stroke_width = 0.0;
+    let (position, wrap) = match source {
+        Some(LayoutBlock::Shape(shape)) => {
+            stroke_width = shape_stroke_width(shape);
+            if let Some(gap) = &shape.wrap_distances {
+                above = gap.top;
+                below = gap.bottom;
+            }
+            if let Some(transform) = &shape.transform {
+                band_height = rotated_band_height(
+                    width,
+                    height,
+                    transform["rotation"].as_f64().unwrap_or_default(),
+                    rotation_bounds(transform.get("rotationBounds")).1,
+                );
+            }
+            (shape.position.as_ref(), shape.wrap_type.as_deref())
+        }
+        Some(LayoutBlock::Chart(chart)) => (chart.position.as_ref(), chart.wrap_type.as_deref()),
+        Some(LayoutBlock::TextBox(text)) => {
+            stroke_width = text.outline_width.unwrap_or_default();
+            above = text.dist_top.unwrap_or_default();
+            below = text.dist_bottom.unwrap_or_default();
+            floating |= is_floating_text_box_block(text);
+            (text.position.as_ref(), text.wrap_type.as_deref())
+        }
+        Some(LayoutBlock::Image(image)) => {
+            let anchor = image.anchor.as_ref()?;
+            stroke_width = image
+                .outline
+                .as_ref()
+                .and_then(|o| o.width)
+                .unwrap_or_default();
+            floating |= anchor.is_anchored == Some(true);
+            band_height = rotated_band_height(
+                width,
+                height,
+                image.rotation_deg.unwrap_or_else(|| {
+                    crate::display_list::rotation_degrees(image.transform.as_deref())
+                }),
+                rotation_bounds(image.rotation_bounds.as_ref()).1,
+            );
+            (anchor.position.as_ref(), anchor.wrap_type.as_deref())
+        }
+        Some(LayoutBlock::Table(crate::types::TableBlock {
+            floating: Some(pos),
+            ..
+        })) => {
+            above = pos.top_from_text.unwrap_or_default();
+            below = pos.bottom_from_text.unwrap_or_default();
+            floating = true;
+            (None, None)
+        }
+        _ => (None, None),
+    };
+    if !wraps_body(wrap) || (!floating && position.is_none()) {
+        return None;
+    }
+    if flag != Some(true) && position.is_some() {
+        let margins = page.body_anchor_margins.as_ref().unwrap_or(&page.margins);
+        let frame = crate::anchor::AnchorFrame {
+            page_width: page.size.w,
+            page_height: page.size.h,
+            margin_left: margins.left,
+            margin_right: margins.right,
+            margin_top: margins.top,
+            margin_bottom: margins.bottom,
+            flow_x: x,
+            flow_y: y,
+            flow_width: page.size.w - margins.left - margins.right,
+            flow_height: page.size.h - margins.bottom - y,
+            odd_page: page.number % 2 == 1,
+        };
+        y = crate::anchor::resolve_position(position, width, height, &frame).1;
+    }
+    Some(body_wrap_band(
+        y,
+        height,
+        band_height,
+        stroke_width,
+        above,
+        below,
+    ))
+}
+
+fn paragraph_wrap_bands(
+    page: &Page,
+    first: usize,
+    extent: &ParagraphExtent,
+    images: &[(usize, &crate::types::ImageRun)],
+    bands: &mut Vec<PageFloatBand>,
+) {
+    let Fragment::Paragraph(opening) = &page.fragments[first] else {
+        return;
+    };
+    let margins = page.body_anchor_margins.as_ref().unwrap_or(&page.margins);
+    let mut fragments = page.fragments[first..]
+        .iter()
+        .map_while(|fragment| match fragment {
+            Fragment::Paragraph(p) if p.block_id == opening.block_id => Some(p),
+            _ => None,
+        })
+        .filter_map(|p| {
+            let lines = extent.lines.get(p.from_line..p.to_line)?;
+            Some((p, lines.first()?.head_run, lines.last()?.tail_run))
+        })
+        .peekable();
+    for &(run, image) in images {
+        while fragments.peek().is_some_and(|&(_, _, end)| end < run) {
+            fragments.next();
+        }
+        let owner = fragments
+            .peek()
+            .filter(|&&(_, start, _)| start <= run)
+            .map(|&(p, _, _)| p)
+            .unwrap_or(opening);
+        let geom = crate::display_list::PageFloatGeom {
+            horizontal_frame: owner.horizontal_frame,
+            page_width: page.size.w,
+            page_height: page.size.h,
+            margin_left: margins.left,
+            margin_top: margins.top,
+            content_width: page.size.w - margins.left - margins.right,
+            content_height: page.size.h - margins.top - margins.bottom,
+        };
+        let (bound_width, bound_height) = rotation_bounds(image.rotation_bounds.as_ref());
+        let height = bound_height.unwrap_or(image.height);
+        let (_, y) = crate::display_list::resolve_anchored_position(
+            image.position.as_ref(),
+            image.css_float.as_deref(),
+            bound_width.unwrap_or(image.width),
+            height,
+            owner.y - geom.margin_top,
+            &geom,
+        );
+        let y = crate::display_list::clamp_wrapped_float_y(
+            geom.margin_top + y,
+            height,
+            image.wrap_type.as_deref(),
+            geom.page_height,
+        );
+        let band_height = rotated_band_height(
+            image.width,
+            image.height,
+            image.rotation_deg.unwrap_or_else(|| {
+                crate::display_list::rotation_degrees(image.transform.as_deref())
+            }),
+            bound_height,
+        );
+        let stroke_width = image
+            .outline
+            .as_ref()
+            .and_then(|o| o.width)
+            .unwrap_or_default()
+            .max(
+                image
+                    .inline_shape
+                    .as_deref()
+                    .map_or(0.0, shape_stroke_width),
+            );
+        bands.push(body_wrap_band(
+            y,
+            height,
+            band_height,
+            stroke_width,
+            image.dist_top.unwrap_or_default(),
+            image.dist_bottom.unwrap_or_default(),
+        ));
     }
 }
 
@@ -2373,15 +2706,19 @@ fn layout_paragraph(
             effective_space_before,
             effective_space_after,
             trailing_leading(block, &lines[current_line_index + fitting_lines - 1]),
+            &lines[current_line_index..current_line_index + fitting_lines],
         );
         if paint_skip > 0.0 {
             // Painting still reads the measured skip; only its origin compensates.
-            paginator
+            let page = paginator
                 .pages
                 .last_mut()
-                .and_then(|page| page.fragments.last_mut())
-                .expect("a paragraph was just added")
-                .shift_y(-paint_skip);
+                .expect("a paragraph was just added");
+            let fragment = page.fragments.last_mut().unwrap();
+            fragment.shift_y(-paint_skip);
+            if let Fragment::Paragraph(p) = fragment {
+                page.unobstructed_lines.remove(&p.line_key());
+            }
         }
 
         current_line_index += fitting_lines;
@@ -4519,6 +4856,8 @@ mod pagination_rule_tests {
             panic!("both later paragraphs share the second page")
         };
         assert_eq!((moved.y + 45.0, after.y), (10.0, 40.0));
+        assert!(line_marks(&result.pages[1], 0).is_empty());
+        assert_eq!(line_marks(&result.pages[1], 1), [true]);
     }
 
     #[test]
@@ -6114,6 +6453,9 @@ mod pagination_rule_tests {
             )
             .unwrap();
             let full = layout_document_checkpointed(&mut input(next)).unwrap();
+            for (page, fresh) in incremental.layout.pages.iter().zip(&full.layout.pages) {
+                assert_eq!(page.unobstructed_lines, fresh.unobstructed_lines);
+            }
             assert_eq!(
                 serde_json::to_string(&incremental.layout).unwrap(),
                 serde_json::to_string(&full.layout).unwrap(),
@@ -6855,6 +7197,212 @@ mod pagination_rule_tests {
             },
             "measure": { "kind": "image", "width": 50, "height": 20 }
         })
+    }
+
+    fn line_marks(page: &Page, index: usize) -> &[bool] {
+        let Fragment::Paragraph(p) = &page.fragments[index] else {
+            panic!("expected paragraph");
+        };
+        page.unobstructed_lines
+            .get(&p.line_key())
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn page_debug_ignores_body_line_marks() {
+        let mut result = layout(vec![paragraph(1, 2, 20.0, json!({}))]);
+        let page = &mut result.pages[0];
+        assert!(!page.unobstructed_lines.is_empty());
+        let marked = format!("{page:?}");
+        page.unobstructed_lines.clear();
+        assert_eq!(marked, format!("{page:?}"));
+    }
+
+    fn split_cjk_layout(
+        anchor: Option<serde_json::Value>,
+    ) -> (Layout, impl Fn(&Layout, usize) -> Vec<f64>) {
+        use crate::display_list::Primitive;
+        use crate::display_list::build_display_list_value_from_resident_with_fonts as paint;
+
+        let mut fonts = ooxml_text::FontStore::new();
+        let bytes = include_bytes!("../../../packages/fonts-cjk/assets/NotoSansJP-Regular.otf.zst");
+        let face = fonts
+            .register(betteroffice_fonts::decode(bytes, None, 64 << 20).unwrap())
+            .unwrap();
+        let chains = json!({"face|0|0": [face.to_u32()]});
+        let block = json!({
+            "kind": "paragraph", "id": "split", "attrs": {"alignment": "justify"},
+            "runs": [{"kind": "text", "text": "中文日本中文日本", "fontFamily": "Face",
+                      "fontSize": 12, "pmStart": 1, "pmEnd": 9}]
+        });
+        let request = json!({
+            "block": block, "maxWidth": 33.25, "fontChains": chains,
+            "authoritativeShaping": true, "defaults": {"fontFamily": "Face", "fontSize": 12}
+        });
+        let measure: serde_json::Value = serde_json::from_str(
+            &ooxml_text::measure_paragraph_json(&fonts, &request.to_string()).unwrap(),
+        )
+        .unwrap();
+        let height = measure["lines"][0]["lineHeight"].as_f64().unwrap();
+        let mut measured = Vec::new();
+        measured.extend(anchor);
+        measured.push(json!({"block": block, "measure": measure}));
+        let mut input = input(measured);
+        input.options.page_size = Some(Size {
+            w: 53.25,
+            h: 20.5 + 2.0 * height,
+        });
+        let layout = layout_document(&mut input).unwrap();
+        let extras = json!({"fontChains": chains}).to_string();
+        let advances = move |layout: &Layout, index: usize| {
+            let list = paint(&input, layout, &extras, &fonts).unwrap();
+            list.pages[index]
+                .primitives
+                .iter()
+                .filter_map(|p| match p {
+                    Primitive::GlyphRun(run) => Some(run.glyphs[0].advance),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        (layout, advances)
+    }
+
+    #[test]
+    fn zero_height_connector_prevents_cjk_stretch_only_on_the_crossed_line() {
+        let connector = json!({
+            "block": {
+                "kind": "shape", "id": "connector", "shapeType": "straightConnector1",
+                "width": 32, "height": 0, "children": [], "wrapType": "square",
+                "position": {"vertical": {"relativeTo": "page", "posOffset": 18}},
+                "stroke": {"width": 1, "color": "#000000"},
+                "geometryPath": [{"type": "move", "x": 0, "y": 0}, {"type": "line", "x": 1, "y": 0}]
+            },
+            "measure": {"kind": "shape", "width": 32, "height": 0}
+        });
+        let (layout, advances) = split_cjk_layout(Some(connector));
+        assert_eq!(advances(&layout, 0), [16.0, 16.0, 17.25, 16.0]);
+    }
+
+    #[test]
+    fn wrapping_group_with_overflowing_child_prevents_cjk_stretch_on_its_page() {
+        let group = json!({
+            "block": {
+                "kind": "shape", "id": "group", "shapeType": "group", "geometryPath": [],
+                "width": 32, "height": 4, "wrapType": "square",
+                "position": {"vertical": {"relativeTo": "bottomMargin", "posOffset": 0}},
+                "children": [{
+                    "id": "child", "shapeType": "line", "x": 0, "y": -12,
+                    "width": 32, "height": 0, "children": [],
+                    "stroke": {"width": 2, "color": "#000000"},
+                    "geometryPath": [{"type": "move", "x": 0, "y": 0}, {"type": "line", "x": 1, "y": 0}]
+                }]
+            },
+            "measure": {"kind": "shape", "width": 32, "height": 4}
+        });
+        let (layout, advances) = split_cjk_layout(Some(group));
+        assert_eq!(advances(&layout, 0), [16.0; 4]);
+        assert!(layout.pages[0].unobstructed_lines.is_empty());
+        assert_eq!(advances(&layout, 1), [17.25, 16.0, 16.0, 16.0]);
+    }
+
+    fn assert_other_page_marks_miss(replace: impl FnOnce(&mut Page, &Page)) {
+        let (mut layout, advances) = split_cjk_layout(None);
+        assert_eq!(advances(&layout, 0), [17.25, 16.0, 17.25, 16.0]);
+        assert_eq!(advances(&layout, 1), [17.25, 16.0, 16.0, 16.0]);
+        let [first, second] = &mut layout.pages[..] else {
+            panic!("expected a two-page paragraph");
+        };
+        replace(second, first);
+        assert_eq!(advances(&layout, 1), [16.0; 4]);
+    }
+
+    #[test]
+    fn replacing_fragments_from_another_page_cannot_reuse_marks() {
+        assert_other_page_marks_miss(|page, other| page.fragments.clone_from(&other.fragments));
+    }
+
+    #[test]
+    fn restored_page_ignores_another_pages_marks() {
+        assert_other_page_marks_miss(|page, other| {
+            page.unobstructed_lines
+                .clone_from(&other.unobstructed_lines);
+        });
+    }
+
+    #[test]
+    fn finalization_discards_misaligned_paragraph_marks() {
+        let mut input = input(vec![paragraph(1, 2, 20.0, json!({}))]);
+        let mut layout = layout_document(&mut input).unwrap();
+        let page = &mut layout.pages[0];
+        assert_eq!(line_marks(page, 0), [true; 2]);
+        page.fragments.push(page.fragments[0].clone());
+        finalize_body_lines(&mut layout.pages, &input.measured);
+        assert!(layout.pages[0].unobstructed_lines.is_empty());
+    }
+
+    #[test]
+    fn positioned_chart_excludes_earlier_lines_unless_explicitly_nonwrapping() {
+        for (wrap, clear) in [
+            (None, false),
+            (Some("unknown"), false),
+            (Some("square"), false),
+            (Some("none"), true),
+            (Some("behindDoc"), true),
+            (Some("inFrontOfText"), true),
+        ] {
+            let mut chart = json!({
+                "block": {
+                    "kind": "chart", "id": 2, "chart": {}, "width": 20, "height": 20,
+                    "position": {"vertical": {"relativeTo": "page", "posOffset": 10}}
+                },
+                "measure": {"kind": "chart", "width": 20, "height": 20}
+            });
+            if let Some(wrap) = wrap {
+                chart["block"]["wrapType"] = json!(wrap);
+            }
+            let result = layout(vec![paragraph(1, 3, 20.0, json!({})), chart]);
+            assert_eq!(
+                line_marks(&result.pages[0], 0),
+                [clear, true, true],
+                "{wrap:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn final_page_bands_clear_only_overlapping_body_lines() {
+        let mut input = input(vec![paragraph(1, 3, 20.0, json!({}))]);
+        let mut layout = layout_document(&mut input).unwrap();
+        let page = &mut layout.pages[0];
+        assert_eq!(line_marks(page, 0), [true; 3]);
+        page.float_bands.push(PageFloatBand {
+            top: 30.0,
+            bottom: 50.0,
+            odd_page: None,
+        });
+        finalize_body_lines(&mut layout.pages, &input.measured);
+        assert_eq!(line_marks(&layout.pages[0], 0), [true, false, true]);
+    }
+
+    #[test]
+    fn floating_table_reflow_clears_only_the_moved_paragraphs_marks() {
+        let mut table = positioned_floating_table();
+        table["block"]["floating"] = json!({"vertAnchor": "page", "tblpY": 30});
+        table["measure"]["totalWidth"] = json!(180);
+        let result = layout(vec![
+            paragraph(1, 1, 20.0, json!({})),
+            paragraph(2, 1, 20.0, json!({})),
+            table,
+        ]);
+        let page = &result.pages[0];
+        let Fragment::Paragraph(moved) = &page.fragments[1] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(moved.y, 70.0);
+        assert_eq!(line_marks(page, 0), [true]);
+        assert!(line_marks(page, 1).is_empty());
     }
 
     #[test]
