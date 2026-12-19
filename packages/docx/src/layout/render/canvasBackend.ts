@@ -18,6 +18,7 @@ import type {
   DisplayBorderStyle,
   DisplayPaintClip,
 } from './displayList';
+import { stemEdge } from '../../../../../shared/glyphStem';
 import type { GlyphCache } from '../../../../../shared/glyphCache';
 import { glyphRunRect, textRunRect, type GeoRect } from './displayListGeometry';
 
@@ -477,14 +478,12 @@ function warnSyntheticPaintClipOnce(): void {
   );
 }
 
-/** Paints cached glyph outlines, falling back to `fillText` for unresolved runs. */
-function baselineSnapOffset(ctx: CanvasRenderingContext2D, y: number): number {
-  let m: DOMMatrix | null | undefined;
-  try {
-    m = typeof ctx.getTransform === 'function' ? ctx.getTransform() : undefined;
-  } catch {
-    return 0;
-  }
+function paintMatrix(ctx: CanvasRenderingContext2D): DOMMatrix | undefined {
+  try { return ctx.getTransform?.(); }
+  catch { return undefined; }
+}
+
+function baselineSnapOffset(m: DOMMatrix | undefined, y: number): number {
   if (!m || m.b !== 0 || m.c !== 0 || m.d === 0 || !Number.isFinite(m.d) || !Number.isFinite(m.f)) return 0;
   const scaleY = Math.abs(m.d);
   if (Math.abs(scaleY - Math.round(scaleY)) <= 1e-6) return 0;
@@ -519,14 +518,25 @@ function drawGlyphRun(
       const paint = modernTextFillStyle(ctx, effects, rect, run.color);
       const paintOutlines = (): void => {
         const anchor = run.glyphs.find((_, i) => outlines[i].path);
-        const dy = anchor ? baselineSnapOffset(ctx, anchor.y) : 0;
+        const matrix = paintMatrix(ctx);
+        const dy = anchor ? baselineSnapOffset(matrix, anchor.y) : 0;
+        const fit = matrix && matrix.a > 0 && matrix.a < 1 && matrix.a === matrix.d &&
+          matrix.b === 0 && matrix.c === 0 && Number.isFinite(matrix.e) &&
+          run.size * matrix.a >= 8 && run.size * matrix.a <= 15 &&
+          /^[\u0020-\u007e\u00c0-\u024f]+$/.test(run.text);
+        let dx = 0;
         for (let i = 0; i < run.glyphs.length; i++) {
           const { path, upem } = outlines[i];
           if (!path) continue; // whitespace / empty-contour glyph
           const g = run.glyphs[i];
           const scale = run.size / upem;
           ctx.save();
-          ctx.translate(g.x, dy === 0 ? g.y : g.y + dy);
+          if (fit && (i === 0 || run.glyphs[i - 1].cluster !== g.cluster)) {
+            const edge = stemEdge(path);
+            const device = (g.x + (edge ?? 0) * scale) * matrix.a + matrix.e;
+            dx = edge === undefined ? 0 : Math.max(-0.25, Math.min(0.25, Math.round(device) - device)) / matrix.a;
+          }
+          ctx.translate(g.x + dx, dy === 0 ? g.y : g.y + dy);
           ctx.scale(scale, -scale);
           const modernOutline = effects?.textOutline;
           if (run.textOutline || modernOutline) {

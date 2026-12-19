@@ -418,6 +418,22 @@ describe('Canvas glyph baselines', () => {
     });
   });
 
+  it('moves a small Latin stem towards a pixel edge without changing its layout', () => {
+    const cache = new GlyphCache({
+      provider: () => JSON.stringify({ upem: 1000, cmds: [{ t: 'M', x: 100, y: 0 }, { t: 'L', x: 100, y: 600 }] }),
+      createPath: () => ({ moveTo() {}, lineTo() {} }) as unknown as Path2D,
+    });
+    for (const zoom of [0.75, 1, 1.5]) {
+      const { ctx } = recordingContext(new Map());
+      ctx.scale(zoom, zoom);
+      const positions: number[] = [];
+      ctx.fill = () => { positions.push(ctx.getTransform().e); };
+      drawGlyphRunPrimitive(ctx, run, { glyphCache: cache });
+      const edge = (run.glyphs[0].x + 1.6) * zoom;
+      expect(positions[0] + 1.6 * zoom).toBeCloseTo(zoom < 1 ? Math.round(edge) : edge);
+    }
+  });
+
   it('moves a combining mark with its base, keeping their shaped separation', () => {
     const { ctx } = recordingContext(new Map());
     ctx.scale(0.75, 0.75);

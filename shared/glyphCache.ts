@@ -1,3 +1,5 @@
+import { rememberStem } from './glyphStem';
+
 // LRU cache of glyph outlines for the canvas backend. Each entry is a
 // size-independent `Path2D` built ONCE from a glyph's contours in FONT UNITS
 // (y-up, the font convention) — the backend scales it per draw (`size`/upem)
@@ -119,7 +121,9 @@ export class GlyphCache {
     // empty-contour glyphs (spaces) cache as a null path so the backend skips
     // them without re-fetching
     if (cmds.length === 0) return { path: null, upem };
-    return { path: buildGlyphPath(cmds, this.createPath), upem };
+    const path = buildGlyphPath(cmds, this.createPath);
+    rememberStem(path, cmds, upem);
+    return { path, upem };
   }
 }
 
