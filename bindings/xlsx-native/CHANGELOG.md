@@ -1,5 +1,45 @@
 # @betteroffice/xlsx-native
 
+## 0.7.1
+
+### Patch Changes
+
+- 1f9e08c: Charts now follow their data after row and column insertions, deletions, and sheet renames.
+
+## 0.7.0
+
+### Minor Changes
+
+- fa0b02d: `readCells` returns each cell’s editable `input` when you opt in with `include: ["input"]`. Rust code constructing `CellRead` or `ReadRequest` with struct literals must set the new `input` or `include` field, respectively.
+
+  **Breaking:** In `betteroffice-xlsx`, add `include: vec![]` to `ReadRequest` and `input: None` to `CellRead` literals.
+
+### Patch Changes
+
+- 305d381: A font picked for Chinese, Japanese or Korean text in a document now stays after saving and reopening in Word, and Latin text keeps its East Asian font. Spreadsheet cells given a font no longer follow the theme font in Excel.
+- 926fbd3: `fontPreflight` and `preloadPreflightWasm` are no longer marked experimental.
+- 8475b31: The Linux GNU binaries load again on glibc 2.17 and newer on both supported architectures.
+- a42798b: Documents saved on Windows are now byte-identical to the same documents saved on Linux and macOS. Saved content does not change.
+- 5abf26b: Workbooks with tens of thousands of merged ranges open and save without comparing every range with every other one.
+- 9e2c03b: On the native engine, `renderPng` now draws WOFF2 faces passed in `fonts`, within the same size limits, and `decodeFontFace` accepts `'woff2'`. A WOFF2 face that cannot be decoded still fails with `font-unavailable`.
+- e8d543a: Spreadsheet PNG export now reports `unsupported font face codec: woff2` when it selects a supplied WOFF2 face for native rendering.
+- 372e1e3: Printed sheets keep their stored row heights when the default row height is below the font's natural height, so they paginate closer to Excel.
+- Updated dependencies [7b2aee7]
+- Updated dependencies [3a284a9]
+- Updated dependencies [a252262]
+- Updated dependencies [e3868a7]
+- Updated dependencies [ca6d115]
+- Updated dependencies [e452fb5]
+- Updated dependencies [2fe9952]
+- Updated dependencies [71c52b6]
+- Updated dependencies [21815d4]
+- Updated dependencies [e163044]
+- Updated dependencies [662a971]
+  - @betteroffice/fonts@0.6.0
+  - @betteroffice/fonts-cjk@0.6.0
+  - @betteroffice/fonts-intl@0.6.0
+  - @betteroffice/fonts-latin@0.6.0
+
 ## 0.6.1
 
 ### Patch Changes
