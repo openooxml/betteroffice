@@ -611,11 +611,11 @@ fn a_model_change_after_session_edits_saves_what_the_model_holds() {
     assert_eq!(revision_ids(&xml), revision_ids(&session_xml));
 }
 
-#[test]
-fn a_suggesting_edit_of_a_text_box_paragraph_is_refused() {
+fn text_box_package(mark: &str, outside: &str) -> Vec<u8> {
     let text_box = r#"<w:p w14:paraId="1A000060"><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="457200"/><wp:docPr id="31" name="Text Box 31"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent><w:p w14:paraId="1A000050"><w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
-    let source = {
-        let mut parts = parts(&package_with(&format!("{}{text_box}", body())));
+    let text_box = text_box.replace("<w:r><w:t>Boxed", &format!("{mark}<w:r><w:t>Boxed"));
+    {
+        let mut parts = parts(&package_with(&format!("{}{outside}{text_box}", body())));
         let xml = String::from_utf8(parts.remove("word/document.xml").unwrap()).unwrap();
         let xml = xml.replacen(
             "<w:document ",
@@ -624,7 +624,28 @@ fn a_suggesting_edit_of_a_text_box_paragraph_is_refused() {
         );
         parts.insert("word/document.xml".to_owned(), xml.into_bytes());
         ooxml_opc::rezip_parts(&parts.into_iter().collect::<Vec<_>>()).unwrap()
-    };
+    }
+}
+
+#[test]
+fn text_box_replacement_refuses_tracked_mark_formatting_before_mutation() {
+    let mark = r#"<w:pPr><w:rPr><w:i/><w:rPrChange w:id="6" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:rPr/></w:rPrChange></w:rPr></w:pPr>"#;
+    let outside =
+        format!(r#"<w:p w14:paraId="1A000070">{mark}<w:r><w:t>Outside</w:t></w:r></w:p>"#);
+    for source in [text_box_package(mark, ""), text_box_package("", &outside)] {
+        let mut document = Document::open(&source).unwrap();
+        let version = document.version();
+        let result = document.replace_paragraph_text("1A000050", "Edited");
+        assert!(document_xml(&document.save().unwrap()).contains("w:rPrChange"));
+        assert!(matches!(result, Err(Error::UnsupportedParagraphEdit(_))));
+        assert_eq!(document.version(), version);
+        assert_eq!(document.save().unwrap(), source);
+    }
+}
+
+#[test]
+fn a_suggesting_edit_of_a_text_box_paragraph_is_refused() {
+    let source = text_box_package("", "");
     let mut document = Document::open(&source).unwrap();
     let context = EditCtx::local(REVIEWER, DATE).suggesting();
     assert!(matches!(

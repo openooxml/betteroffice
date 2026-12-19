@@ -38,6 +38,10 @@ impl Document {
         let Some(body) = body else {
             return Ok(None);
         };
+        // A text box edit rewrites the entire body, including marks outside the box.
+        if !self.tracked_mark_ordinals()?.is_empty() {
+            return Err(Error::UnsupportedParagraphEdit(id.to_owned()));
+        }
         let mut sections = self.model.body.sections.clone();
         if let Some(sections) = &mut sections {
             let mut start = 0;

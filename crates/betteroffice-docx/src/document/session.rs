@@ -522,9 +522,9 @@ impl Document {
         Ok(())
     }
 
-    pub(super) fn has_tracked_mark(&mut self, ordinal: u32) -> Result<bool> {
-        if let Some(marks) = &self.tracked_marks {
-            return Ok(marks.contains(&ordinal));
+    pub(super) fn tracked_mark_ordinals(&mut self) -> Result<&BTreeSet<u32>> {
+        if let Some(ref mut marks) = self.tracked_marks {
+            return Ok(marks);
         }
         let mut budget = ParseBudget::new(&self.parse_limits);
         let path = office_document_path(&self.original_parts, &mut budget)?;
@@ -550,7 +550,7 @@ impl Document {
                 pending.extend(node.child_elements());
             }
         }
-        Ok(self.tracked_marks.insert(marks).contains(&ordinal))
+        Ok(self.tracked_marks.insert(marks))
     }
 
     pub(super) fn check_collaborative_source(&self) -> Result<()> {
