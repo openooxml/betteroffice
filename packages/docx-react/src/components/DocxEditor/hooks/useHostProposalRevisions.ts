@@ -1,28 +1,60 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { DocxProposalSnapshot, YrsSession } from '@betteroffice/docx/yrs';
-import type { TrackedChangesResult } from '@betteroffice/docx/layout/render';
+import { proposalRevisionPreview, type DocxProposalSnapshot, type YrsSession } from '@betteroffice/docx/yrs';
+import { yrsIdToNumericId, type TrackedChangesResult } from '@betteroffice/docx/layout/render';
 import { proposalAnchorKeys } from '../internals/sidebarAutoOpen';
 import { EMPTY_TRACKED_CHANGES_RESULT } from '../internals/viewerSidebarReads';
 import { hasEditorWorkerProposalRounds, registeredWorkerProposalAuthority, subscribeEditorWorkerProposalAuthority } from '../internals/workerProposalAuthority';
 
 const NO_REVISIONS = new Set<string>();
 
+function ownership(session: YrsSession, snapshot: DocxProposalSnapshot) {
+  const worker = hasEditorWorkerProposalRounds(session)
+    ? registeredWorkerProposalAuthority(session)?.snapshot()
+    : null;
+  const proposals = worker ? [...snapshot.proposals, ...worker.proposals] : snapshot.proposals;
+  return { keys: proposalAnchorKeys(proposals), snapshot, worker };
+}
+
+function withdrawnKeys(before?: DocxProposalSnapshot | null, after?: DocxProposalSnapshot | null) {
+  if (!before || !after?.withdrawn?.length) return NO_REVISIONS;
+  const withdrawn = new Set(after.withdrawn.map(record => record.id));
+  if (!before.proposals.some(record => withdrawn.has(record.id))) return NO_REVISIONS;
+  const decisions = proposalRevisionPreview(before);
+  const remaining = new Set(after.proposals.map(record => record.id));
+  const keys = new Set<string>();
+  for (const record of before.proposals) {
+    if (remaining.has(record.id)) continue;
+    for (const id of record.revisionIds) {
+      if (decisions?.[id] !== 'accepted') keys.add(`revision-${yrsIdToNumericId(id)}`);
+    }
+  }
+  return keys;
+}
+
 /** Sidebar anchor keys of the session's host-proposal revisions, updated as proposals change. */
 export function useHostProposalRevisions(session: YrsSession | null, onWithdrawal?: (keys: string[]) => void): Set<string> {
   const [state, setState] = useState<{ session: YrsSession; keys: Set<string> } | null>(null);
   useEffect(() => {
     if (!session) return;
-    let owned: Set<string> | undefined;
+    let owned: ReturnType<typeof ownership> | undefined;
     const update = (snapshot: DocxProposalSnapshot): void => {
-      const workerSnapshot = hasEditorWorkerProposalRounds(session)
-        ? registeredWorkerProposalAuthority(session)?.snapshot()
-        : null;
-      const proposals = workerSnapshot ? [...snapshot.proposals, ...workerSnapshot.proposals] : snapshot.proposals;
-      const keys = proposalAnchorKeys(proposals);
-      const removed = owned ? [...owned].filter(key => !keys.has(key)) : [];
-      if (!removed.length && owned?.size === keys.size) return;
-      owned = keys;
-      if (removed.length) onWithdrawal?.(removed);
+      const previous = owned;
+      owned = ownership(session, snapshot);
+      const { keys, worker } = owned;
+      const removed = previous ? [...previous.keys].filter(key => !keys.has(key)) : [];
+      if (!removed.length && previous?.keys.size === keys.size) return;
+      if (removed.length && onWithdrawal) {
+        const local = withdrawnKeys(previous?.snapshot, snapshot);
+        const remote = withdrawnKeys(previous?.worker, worker);
+        const candidates = removed.filter(key => local.has(key) || remote.has(key));
+        if (candidates.length && session.workerDocumentMirrored()) {
+          if (registeredWorkerProposalAuthority(session)?.removingRevisions) onWithdrawal(candidates);
+        } else if (candidates.length) {
+          const live = new Set(session.listRevisions().map(({ revisionId }) => `revision-${yrsIdToNumericId(revisionId)}`));
+          const absent = candidates.filter(key => !live.has(key));
+          if (absent.length) onWithdrawal(absent);
+        }
+      }
       setState({ session, keys });
     };
     update(session.getProposals());
@@ -30,42 +62,36 @@ export function useHostProposalRevisions(session: YrsSession | null, onWithdrawa
     const unsubscribeWorker = subscribeEditorWorkerProposalAuthority(session, () => update(session.getProposals()));
     return () => { unsubscribe(); unsubscribeWorker(); };
   }, [session, onWithdrawal]);
-  return state && state.session === session && state.keys.size > 0 ? state.keys : NO_REVISIONS;
+  if (!session) return NO_REVISIONS;
+  const keys = state?.session === session ? state.keys : ownership(session, session.getProposals()).keys;
+  return keys.size ? keys : NO_REVISIONS;
 }
 
 const emptyProjection = {
   result: EMPTY_TRACKED_CHANGES_RESULT,
-  version: 0,
-  lastWithdrawal: 0,
-  withdrawn: new Map<string, number>(),
+  withdrawn: NO_REVISIONS,
 };
 
 export function useSidebarProjection() {
-  const sequence = useRef(0);
   const [projection, setProjection] = useState(emptyProjection);
+  const epoch = useRef<{ deliver(result: TrackedChangesResult): void } | null>(null);
+  const beginRead = useCallback(() => {
+    if (epoch.current) return epoch.current;
+    const started = {
+      deliver(result: TrackedChangesResult) {
+        if (epoch.current === started) setProjection({ result, withdrawn: NO_REVISIONS });
+      },
+    };
+    epoch.current = started;
+    return started;
+  }, []);
   const reset = useCallback(() => {
-    const version = ++sequence.current;
-    setProjection({ ...emptyProjection, version, lastWithdrawal: version });
+    epoch.current = null;
+    setProjection(emptyProjection);
   }, []);
   const withdraw = useCallback((keys: string[]) => {
-    const lastWithdrawal = ++sequence.current;
-    setProjection(previous => {
-      const withdrawn = new Map(previous.withdrawn);
-      for (const key of keys) withdrawn.set(key, lastWithdrawal);
-      return { ...previous, withdrawn, lastWithdrawal };
-    });
+    epoch.current = null;
+    setProjection(previous => ({ ...previous, withdrawn: new Set([...previous.withdrawn, ...keys]) }));
   }, []);
-  // Keeping revisions can release ownership without changing the document version.
-  const { lastWithdrawal } = projection;
-  const deliver = useCallback((result: TrackedChangesResult) => {
-    const version = ++sequence.current;
-    setProjection(previous => {
-      if (lastWithdrawal !== previous.lastWithdrawal || version <= previous.version) return previous;
-      const withdrawn = previous.withdrawn.size
-        ? new Map([...previous.withdrawn].filter(([, at]) => at >= version))
-        : previous.withdrawn;
-      return { ...previous, result, version, withdrawn };
-    });
-  }, [lastWithdrawal]);
-  return { ...projection, reset, withdraw, deliver };
+  return { ...projection, reset, withdraw, beginRead };
 }

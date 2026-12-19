@@ -2324,7 +2324,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
 
   // --- Unified sidebar items ---
   const refreshTrackedChanges = (session: YrsSession): void => {
-    projection.deliver(
+    projection.beginRead().deliver(
       extractTrackedChangesFromYrs(session.listRevisions(), createYrsSidebarProjection(session))
     );
   };
@@ -2688,17 +2688,23 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   // table: no cursor anchor exists yet (no inline marks at cursor), so the
   // cursor-driven open above doesn't fire. Latches via a ref so a later
   // manual close stays closed.
+  const lastCards = useRef<{ items: typeof commentSidebarItems; hadUnowned: boolean } | null>(null);
   useEffect(() => {
-    if (sidebarAutoOpenedRef.current || commentSidebarItems.length === 0) return;
+    if (sidebarAutoOpenedRef.current) return;
+    if (lastCards.current?.items !== commentSidebarItems) {
+      lastCards.current = {
+        items: commentSidebarItems,
+        hadUnowned: commentSidebarItems.some(item => !hostProposalRevisions.has(item.anchorKey ?? '')),
+      };
+    }
+    if (!commentSidebarItems.length) return;
     if (commentSidebarItems.some(item => countsForAutoOpen(item.anchorKey))) {
       sidebarAutoOpenedRef.current = true;
       setShowCommentsSidebar(true);
-    } else if (showCommentsSidebar && commentSidebarItems.some(({ anchorKey }) =>
-      anchorKey && projection.withdrawn.has(anchorKey) && !hostProposalRevisions.has(anchorKey)
-    )) {
+    } else if (showCommentsSidebar && lastCards.current?.hadUnowned) {
       sidebarAutoOpenedRef.current = true;
     }
-  }, [commentSidebarItems, countsForAutoOpen, projection.withdrawn, hostProposalRevisions, showCommentsSidebar, setShowCommentsSidebar]);
+  }, [commentSidebarItems, countsForAutoOpen, hostProposalRevisions, showCommentsSidebar, setShowCommentsSidebar]);
   // A document whose worker found tracked changes asks for the sidebar, as a loaded one does; a
   // host that keeps the sidebar closed keeps the replica unloaded.
   workerRevisionsRef.current = () => setShowCommentsSidebar(true);
@@ -2961,7 +2967,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
               sidebarItems={allSidebarItems}
               anchorPositions={anchorPositions}
               onAnchorPositionsChange={setAnchorPositions}
-              onYrsTrackedChangesChange={projection.deliver}
+              beginTrackedChangesRead={projection.beginRead}
               onViewerCommentRangesChange={setViewerCommentRanges}
               viewerSidebarActive={showCommentsSidebar || sidebarOpen}
               pluginRenderedDomContext={sidebarDomContext}

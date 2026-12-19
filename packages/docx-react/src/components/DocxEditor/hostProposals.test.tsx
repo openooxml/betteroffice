@@ -858,12 +858,12 @@ test('allowHostProposals admits only the proposal methods in a read-only editor'
   });
 
   view.rerender(element({ allowHostProposals: true }));
+  const release = sidebarCommitted.hold();
   const proposed = await act(() => ref.current!.proposeChanges(proposal()));
   expect(proposed).toMatchObject({
     ok: true,
     snapshot: { proposals: [{ id: 'p1', changed: true }] },
   });
-  await sidebarCommitted(session);
   expect(
     session.paragraphs('body').find((candidate) => candidate.paraId === paragraph.paraId)!.text
   ).toContain('XYZ');
@@ -910,6 +910,7 @@ test('allowHostProposals admits only the proposal methods in a read-only editor'
   expect(
     session.paragraphs('body').find((candidate) => candidate.paraId === paragraph.paraId)!.text
   ).toStartWith('XYZ');
+  release();
   await sidebarCommitted(session);
   expect(sidebar).not.toContain(true);
 });
@@ -980,7 +981,7 @@ test('showHostProposalsInSidebar keeps a replacement with a proposal-owned ancho
   );
 });
 
-async function projectedProposalEditor(readOnly: boolean, controlled = false) {
+async function projectedProposalEditor(readOnly: boolean, controlled = false, showHostProposalsInSidebar = false) {
   const sidebar: boolean[] = [];
   const opened = Promise.withResolvers<void>();
   const ref = createRef<DocxEditorRef>();
@@ -998,6 +999,7 @@ async function projectedProposalEditor(readOnly: boolean, controlled = false) {
       commentsSidebarOpen={controlled ? open : undefined}
       readOnly={readOnly}
       allowHostProposals
+      showHostProposalsInSidebar={showHostProposalsInSidebar}
       onCommentsSidebarOpenChange={(open) => {
         sidebar.push(open);
         if (open) opened.resolve();
@@ -1059,14 +1061,33 @@ async function projectedProposalEditor(readOnly: boolean, controlled = false) {
   return { ref, session, sidebar, opened: opened.promise, propose, withdraw, sidebarCommitted, edit, setOpen };
 }
 
-test('withdrawing a projected proposal leaves the sidebar closed and able to auto-open', async () => {
-  const { ref, session, sidebar, opened, propose, withdraw, sidebarCommitted } = await projectedProposalEditor(true);
+test('withdrawing a projected proposal leaves the sidebar closed', async () => {
+  const { ref, sidebar, propose, withdraw } = await projectedProposalEditor(true);
   await propose('withdrawn');
   expect(sidebar).toEqual([]);
   await withdraw('withdrawn');
   expect(sidebar).toEqual([]);
   expect(ref.current!.commands.getState('commentsSidebar').active).toBe(false);
+});
 
+test('withdrawing an accepted proposal opens for its projected cards before another delivery', async () => {
+  const { ref, session, sidebar, propose, withdraw, sidebarCommitted } = await projectedProposalEditor(false);
+  await propose('accepted');
+  const release = sidebarCommitted.hold();
+  const decided = await act(() => ref.current!.setProposalStates({
+    expectVersion: session.version(),
+    expectPreviewVersion: 0,
+    changes: [{ id: 'accepted', state: 'accepted' }],
+  }));
+  expect(decided.ok).toBe(true);
+  expect(sidebar).toEqual([]);
+  await withdraw('accepted', false);
+  expect(sidebar).toEqual([true]);
+  release();
+});
+
+test('keepRevisions opens for the released cards before another delivery', async () => {
+  const { ref, session, sidebar, propose, sidebarCommitted } = await projectedProposalEditor(true);
   await propose('kept');
   expect(sidebar).toEqual([]);
   const release = sidebarCommitted.hold();
@@ -1079,10 +1100,39 @@ test('withdrawing a projected proposal leaves the sidebar closed and able to aut
   );
   expect(kept).toMatchObject({ ok: true, snapshot: { proposals: [] } });
   expect(session.listRevisions().length).toBeGreaterThan(0);
-  expect(sidebar).toEqual([]);
-  release();
-  await opened;
   expect(sidebar).toEqual([true]);
+  release();
+});
+
+test('a synchronous review refresh after withdrawal opens for the remaining user revision', async () => {
+  const { ref, session, sidebar, propose, sidebarCommitted } = await projectedProposalEditor(false);
+  await propose('hidden');
+  const release = sidebarCommitted.hold();
+  await act(async () => {
+    expect(session.withdrawProposals({ expectVersion: session.version(), ids: ['hidden'] }).ok).toBe(true);
+    const { paraId, text } = session.paragraphs('body')[0]!;
+    const date = '2026-09-29T00:00:00Z';
+    session.insertText({ story: 'body', paraId, offset: text.length }, ' added', { name: 'User', date });
+    const { revisionId } = session.insertText({ story: 'body', paraId, offset: 0 }, 'Start ', { name: 'Other', date });
+    expect(await ref.current!.commands.execute('reviewAccept', { revisionId: revisionId! })).toMatchObject({ ok: true });
+  });
+  expect(session.listRevisions().map(revision => revision.author)).toEqual(['User']);
+  expect(sidebar).toEqual([true]);
+  release();
+});
+
+test('withdrawing unchanged visible cards while open leaves the next user revision able to open', async () => {
+  const { ref, session, sidebar, propose, withdraw, sidebarCommitted, edit } =
+    await projectedProposalEditor(false, false, true);
+  const { commands } = ref.current!;
+  await act(() => commands.execute('commentsSidebar', null));
+  await propose('visible');
+  await withdraw('visible');
+  await act(() => commands.execute('commentsSidebar', null));
+  expect(sidebar).toEqual([true, false]);
+  await edit();
+  await sidebarCommitted(session);
+  expect(sidebar).toEqual([true, false, true]);
 });
 
 test('withdrawing a hidden proposal while open respects a later manual close', async () => {

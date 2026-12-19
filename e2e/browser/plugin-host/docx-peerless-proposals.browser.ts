@@ -21,14 +21,14 @@ const ids = ['change-0', 'change-1', 'change-2', 'change-3'];
 for (const arm of ['worker', 'hybrid']) {
   test(`${arm} withdrawal keeps the sidebar closed until a user revision arrives`, async ({ page }) => {
     await page.goto(`/docx-peerless-proposals.html?arm=${arm}&sidebar`);
-    if (arm === 'worker') await expect(page.locator('[data-docx-worker-editor]')).toBeAttached();
     const result = await pinnedEvaluate(page, () =>
       (window as unknown as ProbeWindow).__peerlessProposalProbe.withdrawAfterDelivery());
-    expect(result).toEqual({ projected: 1, remaining: 0, sidebar: [], open: false });
+    expect(result).toEqual({ projected: arm === 'worker' ? 0 : 1, remaining: 0, sidebar: [], open: false });
+    expect(await page.locator('[data-docx-worker-editor]').count()).toBe(arm === 'worker' ? 1 : 0);
     const edited = await pinnedEvaluate(page, () =>
       (window as unknown as ProbeWindow).__peerlessProposalProbe.insertRevision());
     expect(edited).toMatchObject({ ok: true, applied: true });
-    await expect(page.locator('.docx-tracked-change-card')).toHaveCount(1);
+    expect(await page.locator('.docx-tracked-change-card').count()).toBe(1);
     expect(await page.evaluate(() => (window as unknown as ProbeWindow).__peerlessProposalProbe.sidebar)).toEqual([true]);
     expect(await page.evaluate(() => (window as unknown as ProbeWindow).__peerlessProposalProbe.errors)).toEqual([]);
   });

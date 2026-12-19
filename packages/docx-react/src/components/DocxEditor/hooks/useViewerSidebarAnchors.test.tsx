@@ -34,12 +34,13 @@ function setup(read: ResidentEngineWorkerClient['documentRead']) {
     host.append(canvas);
   }
   const tracked: TrackedChangesResult[] = [];
+  const scope = { deliver(result: TrackedChangesResult) { tracked.push(result); } };
   const positions: Map<string, number>[] = [];
   const ranges: ViewerCommentRanges[] = [];
   const options = {
     read, zoom: 1, commentIds: [7],
     canvasHostRef: { current: host }, pagesContainerRef: { current: null }, overlayTarget: target,
-    onTracked: (result: TrackedChangesResult) => { tracked.push(result); },
+    beginTrackedChangesRead: () => scope,
     onPositions: (result: Map<string, number>) => { positions.push(result); },
     onRanges: (result: ViewerCommentRanges) => { ranges.push(result); },
   };

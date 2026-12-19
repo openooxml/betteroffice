@@ -1,5 +1,6 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, expect, spyOn, test } from 'bun:test';
+import { useEffect } from 'react';
 import { proposalSetIdentity, type DocxProposalSnapshot, type ResidentProposalReply, type YrsSession } from '@betteroffice/docx/yrs';
 import { createProposalRegistry, type DocxProposalRegistry, type DocxProposalSession } from '@betteroffice/docx/yrs/proposals';
 import { yrsIdToNumericId } from '@betteroffice/docx/layout/render';
@@ -91,25 +92,39 @@ test('proposal keys update on notifications, stay stable for decisions and follo
   expect(second.listeners.size).toBe(0);
 });
 
+test('a session handoff keeps the sidebar closed on the first render with live proposal cards', () => {
+  const first = proposalSession();
+  const second = proposalSession();
+  first.publish(['7']);
+  second.publish(['7']);
+  const opens: YrsSession[] = [];
+  const view = renderHook((session: YrsSession) => {
+    const owned = useHostProposalRevisions(session);
+    useEffect(() => {
+      if (session === second.session && countsForSidebarAutoOpen('revision-7', owned)) opens.push(session);
+    }, [owned, session]);
+  }, { initialProps: first.session });
+  view.rerender(second.session);
+  expect(opens).toEqual([]);
+});
+
 test('a late read cannot confirm a later withdrawal', () => {
-  const { session, publish } = proposalSession();
   const { result } = renderHook(() => {
     const projection = useSidebarProjection();
-    const owned = useHostProposalRevisions(session, projection.withdraw);
+    const owned = new Set<string>();
     return { ...projection, counts: (id: number) =>
       countsForSidebarAutoOpen(`revision-${id}`, owned, projection.withdrawn) };
   });
-  act(() => publish(['7', '8']));
-  act(() => publish(['8']));
+  act(() => result.current.withdraw(['revision-7']));
   const first = result.current;
   expect(first.counts(7)).toBe(false);
-  expect(first.counts(8)).toBe(false);
-  act(() => publish([]));
-  act(() => first.deliver(first.result));
+  const late = first.beginRead();
+  act(() => result.current.withdraw(['revision-8']));
+  act(() => late.deliver(first.result));
+  expect(result.current.counts(7)).toBe(false);
   expect(result.current.counts(8)).toBe(false);
   expect(result.current.counts(9)).toBe(true);
-  act(() => result.current.deliver(first.result));
-  expect(result.current.version).toBeGreaterThan(first.version);
+  act(() => first.beginRead().deliver(first.result));
   expect(result.current.withdrawn.size).toBe(0);
   expect(result.current.counts(7)).toBe(true);
   expect(result.current.counts(8)).toBe(true);

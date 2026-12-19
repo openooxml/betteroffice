@@ -12,7 +12,7 @@ export function proposalAnchorKeys(proposals: DocxProposalSnapshot['proposals'])
 export function countsForSidebarAutoOpen(
   anchor: string | undefined,
   owned: ReadonlySet<string>,
-  withdrawn?: ReadonlyMap<string, number>
+  withdrawn?: ReadonlySet<string>
 ): boolean {
   return !anchor || (!owned.has(anchor) && !withdrawn?.has(anchor));
 }
