@@ -3760,12 +3760,17 @@ export interface StrokeLineEnd {
     length?: LineEndSize | null;
 }
 export type ConnectorGeometry = 'line' | 'straightConnector1' | 'bentConnector2' | 'bentConnector3' | 'bentConnector4' | 'bentConnector5' | 'curvedConnector2' | 'curvedConnector3' | 'curvedConnector4' | 'curvedConnector5';
+export type ConnectorSide = 'top' | 'right' | 'bottom' | 'left';
 export interface LineDraft {
     name?: string;
     from: ShapePoint;
     to: ShapePoint;
     geometry?: ConnectorGeometry;
     stroke?: ShapeStroke;
+    fromSide?: ConnectorSide;
+    toSide?: ConnectorSide;
+    detour?: number;
+    adjustValues?: Record<string, number>;
 }
 export interface PresetShapeDraft {
     name: string;

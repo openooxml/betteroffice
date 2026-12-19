@@ -31,11 +31,12 @@ use crate::inherit::{
 };
 use crate::story::{baseline_story, seed_plain_story, seed_story, snapshot_story, validate_story};
 use crate::{
-    DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, LineDraft, META, MIGRATE_ORIGIN,
-    PendingMedia, PictureDraft, PresetShapeDraft, SHAPES, SLIDE_ORDER, SLIDES, STORIES,
-    ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeKind, ShapeReceipt, ShapeRect,
-    ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideBackgroundReceipt,
-    SlideReceipt, SlideScope, SlideSnapshot, TextAutofitMode, TextInsets, TransformReceipt,
+    ConnectorSide, DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, LineDraft, META,
+    MIGRATE_ORIGIN, PendingMedia, PictureDraft, PresetShapeDraft, SHAPES, SLIDE_ORDER, SLIDES,
+    STORIES, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeKind, ShapePoint, ShapeReceipt,
+    ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt,
+    SlideBackgroundReceipt, SlideReceipt, SlideScope, SlideSnapshot, TextAutofitMode, TextInsets,
+    TransformReceipt,
 };
 
 const SCHEMA_VERSION: f64 = 2.4;
@@ -1044,10 +1045,21 @@ impl DeckSession {
         draft: &LineDraft,
     ) -> EditResult<ShapeReceipt> {
         crate::model::validate_xml_text(&draft.name)?;
-        let geometry = draft.geometry.as_deref().unwrap_or("line");
+        let has_routing_options =
+            draft.from_side.is_some() || draft.to_side.is_some() || draft.detour.is_some();
+        let geometry = draft.geometry.as_deref().unwrap_or(if has_routing_options {
+            "bentConnector3"
+        } else {
+            "line"
+        });
         if !is_connector_geometry(geometry) {
             return Err(EditError::InvalidGeometry(format!(
                 "unsupported connector geometry {geometry}"
+            )));
+        }
+        if has_routing_options && !supports_side_routing(geometry) {
+            return Err(EditError::InvalidGeometry(format!(
+                "connector side routing is not supported for geometry {geometry}"
             )));
         }
         validate_coordinate(draft.from.x)?;
@@ -1059,8 +1071,6 @@ impl DeckSession {
                 "line endpoints must differ".to_owned(),
             ));
         }
-        let x = draft.from.x.min(draft.to.x);
-        let y = draft.from.y.min(draft.to.y);
         let width_u = draft.from.x.abs_diff(draft.to.x);
         let height_u = draft.from.y.abs_diff(draft.to.y);
         if width_u > MAX_GEOMETRY as u64 || height_u > MAX_GEOMETRY as u64 {
@@ -1068,10 +1078,15 @@ impl DeckSession {
                 "line span exceeds the safe range".to_owned(),
             ));
         }
-        let width = width_u as i64;
-        let height = height_u as i64;
-        let flip_h = draft.to.x < draft.from.x;
-        let flip_v = draft.to.y < draft.from.y;
+        let detour = draft.detour.unwrap_or(DEFAULT_CONNECTOR_DETOUR_EMU);
+        if !(1..=MAX_CONNECTOR_DETOUR_EMU).contains(&detour) {
+            return Err(EditError::InvalidGeometry(format!(
+                "connector detour must be between 1 and {MAX_CONNECTOR_DETOUR_EMU} EMU"
+            )));
+        }
+        if let Some(custom_adjusts) = &draft.adjust_values {
+            validate_adjustments(custom_adjusts)?;
+        }
         let default_stroke = ShapeStroke {
             color: Some("#000000".to_owned()),
             width_pt: Some(1.0),
@@ -1084,18 +1099,42 @@ impl DeckSession {
         let outline = stroked_outline(None, stroke)?;
         let outline_json =
             serde_json::to_string(&outline).map_err(|error| EditError::Json(error.to_string()))?;
-        let adjust_values = preset_geometry_default_adjustments(geometry)
-            .into_iter()
-            .collect::<BTreeMap<_, _>>();
-        let adjust_values_json = serde_json::to_string(&adjust_values)
-            .map_err(|error| EditError::Json(error.to_string()))?;
-        let (order, index, shapes) = {
+        let (order, index, shapes, placement) = {
             let txn = self.doc.transact();
             let slide = slide_ref(&txn, slide_id)?;
             let order = slide_shape_order(&slide, &txn)?;
             let index = order.len(&txn);
-            (order, index, required_map(&txn, SHAPES)?)
+            let shapes = required_map(&txn, SHAPES)?;
+            let placement =
+                resolve_connector_placement(&txn, &order, &shapes, draft, geometry, detour)?;
+            (order, index, shapes, placement)
         };
+        validate_shape_rect(
+            ShapeRect {
+                x: placement.x,
+                y: placement.y,
+                width: placement.width,
+                height: placement.height,
+            },
+            true,
+        )?;
+        let mut adjust_values = preset_geometry_default_adjustments(&placement.geometry)
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        for (key, value) in placement.adjust_values {
+            let clamped = clamp_adjustment(&placement.geometry, &key, value);
+            adjust_values.insert(key, clamped);
+        }
+        if let Some(custom_adjusts) = &draft.adjust_values {
+            for (key, value) in custom_adjusts {
+                adjust_values.insert(
+                    key.clone(),
+                    clamp_adjustment(&placement.geometry, key, *value),
+                );
+            }
+        }
+        let adjust_values_json = serde_json::to_string(&adjust_values)
+            .map_err(|error| EditError::Json(error.to_string()))?;
         let shape_id = self.next_id("shape");
         let mut txn = self.transact_for(context);
         let shape = shapes.insert(&mut txn, shape_id.as_str(), MapPrelim::default());
@@ -1103,14 +1142,14 @@ impl DeckSession {
         shape.insert(&mut txn, "sourceId", 0_f64);
         shape.insert(&mut txn, "kind", "shape");
         shape.insert(&mut txn, "name", draft.name.as_str());
-        shape.insert(&mut txn, "x", x as f64);
-        shape.insert(&mut txn, "y", y as f64);
-        shape.insert(&mut txn, "width", width as f64);
-        shape.insert(&mut txn, "height", height as f64);
-        shape.insert(&mut txn, "rotationDeg", 0_f64);
-        shape.insert(&mut txn, "flipH", flip_h);
-        shape.insert(&mut txn, "flipV", flip_v);
-        shape.insert(&mut txn, "geometry", geometry);
+        shape.insert(&mut txn, "x", placement.x as f64);
+        shape.insert(&mut txn, "y", placement.y as f64);
+        shape.insert(&mut txn, "width", placement.width as f64);
+        shape.insert(&mut txn, "height", placement.height as f64);
+        shape.insert(&mut txn, "rotationDeg", placement.rotation_deg);
+        shape.insert(&mut txn, "flipH", placement.flip_h);
+        shape.insert(&mut txn, "flipV", placement.flip_v);
+        shape.insert(&mut txn, "geometry", placement.geometry.as_str());
         shape.insert(&mut txn, "adjustValuesJson", adjust_values_json);
         shape.insert(&mut txn, "outlineJson", outline_json);
         shape.insert(&mut txn, "textStories", string_array(&[]));
@@ -1287,12 +1326,7 @@ impl DeckSession {
         let before = optional_json(&shape, &txn, "adjustValuesJson")?.unwrap_or_else(BTreeMap::new);
         let mut after = BTreeMap::new();
         for (name, value) in adjustments {
-            let maximum = if geometry == "roundRect" && name == "adj" {
-                0.5
-            } else {
-                1.0
-            };
-            after.insert(name.clone(), value.clamp(0.0, maximum));
+            after.insert(name.clone(), clamp_adjustment(&geometry, name, *value));
         }
         insert_json(&shape, &mut txn, "adjustValuesJson", Some(&after))?;
         Ok(ShapeAdjustReceipt {
@@ -3864,6 +3898,642 @@ pub(crate) fn is_connector_geometry(geometry: &str) -> bool {
             | "curvedConnector4"
             | "curvedConnector5"
     )
+}
+
+// PowerPoint evaluates <a:gd fmla="val N"/> as a 32-bit signed integer
+// (N = adj * 100_000), so |adj| <= 21_474 keeps N <= 2_147_400_000 < i32::MAX.
+const MAX_CONNECTOR_ADJUSTMENT: f64 = 21_474.0;
+// 50,000,000 EMU (~5,249px / 54.7in); even with MIN_COLLINEAR_EXTENT_EMU,
+// 1 + detour / MIN_COLLINEAR_EXTENT_EMU = 20_001 < MAX_CONNECTOR_ADJUSTMENT.
+const MAX_CONNECTOR_DETOUR_EMU: i64 = 50_000_000;
+const MIN_COLLINEAR_EXTENT_EMU: i64 = 2_500; // ~0.26px (~0.13px centered endpoint offset)
+const DEFAULT_CONNECTOR_DETOUR_EMU: i64 = 342_900; // 36px at 96 dpi
+const MIN_SNAP_NODE_EXTENT_EMU: i64 = 114_300; // 12px (skip thin rules and accent bars)
+const EDGE_SNAP_TOLERANCE_EMU: i64 = 152_400; // 16px
+
+fn supports_side_routing(geometry: &str) -> bool {
+    matches!(
+        geometry,
+        "bentConnector2"
+            | "bentConnector3"
+            | "bentConnector4"
+            | "bentConnector5"
+            | "curvedConnector2"
+    )
+}
+
+pub(crate) fn clamp_adjustment(geometry: &str, name: &str, value: f64) -> f64 {
+    if geometry.starts_with("bentConnector") {
+        value.clamp(-MAX_CONNECTOR_ADJUSTMENT, MAX_CONNECTOR_ADJUSTMENT)
+    } else if geometry == "roundRect" && name == "adj" {
+        value.clamp(0.0, 0.5)
+    } else {
+        value.clamp(0.0, 1.0)
+    }
+}
+
+struct ConnectorPlacement {
+    geometry: String,
+    x: i64,
+    y: i64,
+    width: i64,
+    height: i64,
+    rotation_deg: f64,
+    flip_h: bool,
+    flip_v: bool,
+    adjust_values: BTreeMap<String, f64>,
+}
+
+fn opposite_side(side: ConnectorSide) -> ConnectorSide {
+    match side {
+        ConnectorSide::Top => ConnectorSide::Bottom,
+        ConnectorSide::Bottom => ConnectorSide::Top,
+        ConnectorSide::Left => ConnectorSide::Right,
+        ConnectorSide::Right => ConnectorSide::Left,
+    }
+}
+
+fn connector_variant(requested: &str, segments: u8) -> String {
+    let clamped = segments.clamp(2, 5);
+    if requested == "curvedConnector2" && clamped == 2 {
+        return "curvedConnector2".to_owned();
+    }
+    let req_seg = requested
+        .strip_prefix("bentConnector")
+        .and_then(|s| s.parse::<u8>().ok());
+    if let Some(existing) = req_seg
+        && existing >= clamped
+        && (existing % 2) == (clamped % 2)
+    {
+        return format!("bentConnector{existing}");
+    }
+    format!("bentConnector{clamped}")
+}
+
+fn shape_has_box_chrome<T: ReadTxn>(shape: &MapRef, txn: &T) -> bool {
+    if let Ok(Some(fill)) = optional_json::<ShapeFill, _>(shape, txn, "fillJson")
+        && fill.fill_type != "none"
+    {
+        return true;
+    }
+    if let Ok(Some(outline)) = optional_json::<ShapeOutline, _>(shape, txn, "outlineJson")
+        && (outline.color.is_some() || outline.gradient.is_some())
+    {
+        return true;
+    }
+    !map_bool(shape, txn, "textBox").unwrap_or(false)
+}
+
+fn infer_endpoint_side<T: ReadTxn>(
+    txn: &T,
+    order: &ArrayRef,
+    shapes: &MapRef,
+    point: ShapePoint,
+    other: ShapePoint,
+) -> Option<ConnectorSide> {
+    type SnapKey = (i64, i128, u8, std::cmp::Reverse<usize>);
+    let tol = EDGE_SNAP_TOLERANCE_EMU;
+    let mut best: Option<(SnapKey, ConnectorSide)> = None;
+    let vertical_dominant = point.y.abs_diff(other.y) >= point.x.abs_diff(other.x);
+
+    for (shape_index, value) in order.iter(txn).enumerate() {
+        let yrs::Out::Any(yrs::Any::String(id)) = value else {
+            continue;
+        };
+        if entry_is_deleted(shapes, txn, id.as_ref()) {
+            continue;
+        }
+        let Ok(shape) = shape_ref_from_map(shapes, txn, id.as_ref()) else {
+            continue;
+        };
+        if map_bool(&shape, txn, "hidden").unwrap_or(false) {
+            continue;
+        }
+        let rotation_deg = map_number(&shape, txn, "rotationDeg").unwrap_or_default();
+        if !rotation_deg.is_finite() {
+            continue;
+        }
+        let norm_rot = rotation_deg.rem_euclid(360.0);
+        if norm_rot > 1e-3 && (360.0 - norm_rot) > 1e-3 {
+            continue;
+        }
+        let Ok(kind) = required_string(&shape, txn, "kind") else {
+            continue;
+        };
+        if kind != "shape" && kind != "picture" {
+            continue;
+        }
+        if kind == "shape" {
+            let Ok(geom) = required_string(&shape, txn, "geometry") else {
+                continue;
+            };
+            if is_connector_geometry(&geom) || !shape_has_box_chrome(&shape, txn) {
+                continue;
+            }
+        }
+        let (Ok(sx), Ok(sy), Ok(sw), Ok(sh)) = (
+            required_i64(&shape, txn, "x"),
+            required_i64(&shape, txn, "y"),
+            required_i64(&shape, txn, "width"),
+            required_i64(&shape, txn, "height"),
+        ) else {
+            continue;
+        };
+        if sw < MIN_SNAP_NODE_EXTENT_EMU || sh < MIN_SNAP_NODE_EXTENT_EMU {
+            continue;
+        }
+        let sx2 = sx.saturating_add(sw);
+        let sy2 = sy.saturating_add(sh);
+        // Skip outer container/lane shapes that enclose the other endpoint as well.
+        if other.x > sx && other.x < sx2 && other.y > sy && other.y < sy2 {
+            continue;
+        }
+        let clamp_excess = |v: i64, lo: i64, hi: i64| -> i64 {
+            if v < lo {
+                lo.saturating_sub(v)
+            } else if v > hi {
+                v.saturating_sub(hi)
+            } else {
+                0
+            }
+        };
+        let area = i128::from(sw).saturating_mul(i128::from(sh));
+        let candidates = [
+            (
+                ConnectorSide::Top,
+                (point.y - sy).abs(),
+                clamp_excess(point.x, sx, sx2),
+                u8::from(!vertical_dominant),
+            ),
+            (
+                ConnectorSide::Bottom,
+                (point.y - sy2).abs(),
+                clamp_excess(point.x, sx, sx2),
+                u8::from(!vertical_dominant),
+            ),
+            (
+                ConnectorSide::Left,
+                (point.x - sx).abs(),
+                clamp_excess(point.y, sy, sy2),
+                u8::from(vertical_dominant),
+            ),
+            (
+                ConnectorSide::Right,
+                (point.x - sx2).abs(),
+                clamp_excess(point.y, sy, sy2),
+                u8::from(vertical_dominant),
+            ),
+        ];
+        for (side, perp_dist, tang_dist, axis_tie) in candidates {
+            if perp_dist > tol || tang_dist > tol {
+                continue;
+            }
+            let key = (
+                perp_dist.saturating_add(tang_dist),
+                area,
+                axis_tie,
+                std::cmp::Reverse(shape_index),
+            );
+            if best.as_ref().is_none_or(|(prev_key, _)| key < *prev_key) {
+                best = Some((key, side));
+            }
+        }
+    }
+    best.map(|(_, side)| side)
+}
+
+fn shape_ref_from_map<T: ReadTxn>(shapes: &MapRef, txn: &T, shape_id: &str) -> EditResult<MapRef> {
+    match shapes.get(txn, shape_id) {
+        Some(yrs::Out::YMap(map)) => Ok(map),
+        _ => Err(EditError::ShapeNotFound(shape_id.to_owned())),
+    }
+}
+
+fn centered_origin(center_twice: i128, extent: i64) -> i64 {
+    ((center_twice - i128::from(extent)).div_euclid(2)) as i64
+}
+
+fn axis_adjustment(target: i64, center_twice: i128, extent: i64, direction_sign: f64) -> f64 {
+    0.5 + direction_sign * ((2 * i128::from(target) - center_twice) as f64) / (2.0 * extent as f64)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rot90_placement(
+    geometry: String,
+    cx_twice: i128,
+    cy_twice: i128,
+    w_vert: i64,
+    h_horiz: i64,
+    flip_h: bool,
+    flip_v: bool,
+    adjust_values: BTreeMap<String, f64>,
+) -> ConnectorPlacement {
+    ConnectorPlacement {
+        geometry,
+        x: centered_origin(cx_twice, w_vert),
+        y: centered_origin(cy_twice, h_horiz),
+        width: w_vert,
+        height: h_horiz,
+        rotation_deg: 90.0,
+        flip_h,
+        flip_v,
+        adjust_values,
+    }
+}
+
+fn resolve_connector_placement<T: ReadTxn>(
+    txn: &T,
+    order: &ArrayRef,
+    shapes: &MapRef,
+    draft: &LineDraft,
+    requested_geometry: &str,
+    detour: i64,
+) -> EditResult<ConnectorPlacement> {
+    let (x1, y1) = (draft.from.x, draft.from.y);
+    let (x2, y2) = (draft.to.x, draft.to.y);
+    let dx = x2 - x1;
+    let dy = y2 - y1;
+    let cx_twice = i128::from(x1) + i128::from(x2);
+    let cy_twice = i128::from(y1) + i128::from(y2);
+    let default_placement = |geom: &str| ConnectorPlacement {
+        geometry: geom.to_owned(),
+        x: x1.min(x2),
+        y: y1.min(y2),
+        width: x1.abs_diff(x2) as i64,
+        height: y1.abs_diff(y2) as i64,
+        rotation_deg: 0.0,
+        flip_h: x2 < x1,
+        flip_v: y2 < y1,
+        adjust_values: BTreeMap::new(),
+    };
+
+    if !supports_side_routing(requested_geometry) {
+        return Ok(default_placement(requested_geometry));
+    }
+
+    let has_routing_options =
+        draft.from_side.is_some() || draft.to_side.is_some() || draft.detour.is_some();
+    let raw_from = draft
+        .from_side
+        .or_else(|| infer_endpoint_side(txn, order, shapes, draft.from, draft.to));
+    let raw_to = draft
+        .to_side
+        .or_else(|| infer_endpoint_side(txn, order, shapes, draft.to, draft.from));
+
+    let lbend_preferred = requested_geometry.ends_with('2') && dx != 0 && dy != 0;
+    let (from_side, to_side) = match (raw_from, raw_to) {
+        (None, None) => return Ok(default_placement(requested_geometry)),
+        (Some(s), Some(e)) => (s, e),
+        (Some(s), None) => {
+            let inferred_end = if lbend_preferred {
+                match s {
+                    ConnectorSide::Top | ConnectorSide::Bottom => {
+                        if dx > 0 {
+                            ConnectorSide::Left
+                        } else {
+                            ConnectorSide::Right
+                        }
+                    }
+                    ConnectorSide::Left | ConnectorSide::Right => {
+                        if dy > 0 {
+                            ConnectorSide::Top
+                        } else {
+                            ConnectorSide::Bottom
+                        }
+                    }
+                }
+            } else {
+                opposite_side(s)
+            };
+            (s, inferred_end)
+        }
+        (None, Some(e)) => {
+            let inferred_start = if lbend_preferred {
+                match e {
+                    ConnectorSide::Top | ConnectorSide::Bottom => {
+                        if dx > 0 {
+                            ConnectorSide::Right
+                        } else {
+                            ConnectorSide::Left
+                        }
+                    }
+                    ConnectorSide::Left | ConnectorSide::Right => {
+                        if dy > 0 {
+                            ConnectorSide::Bottom
+                        } else {
+                            ConnectorSide::Top
+                        }
+                    }
+                }
+            } else {
+                opposite_side(e)
+            };
+            (inferred_start, e)
+        }
+    };
+
+    let start_vertical = matches!(from_side, ConnectorSide::Top | ConnectorSide::Bottom);
+    let end_vertical = matches!(to_side, ConnectorSide::Top | ConnectorSide::Bottom);
+    let step = detour;
+
+    let placement = match (start_vertical, end_vertical) {
+        // Horizontal exit -> Horizontal entry
+        (false, false) => {
+            if from_side == to_side {
+                let geom = connector_variant(requested_geometry, 3);
+                let w = (x1.abs_diff(x2) as i64).max(MIN_COLLINEAR_EXTENT_EMU);
+                let flip_h = if dx != 0 {
+                    dx < 0
+                } else {
+                    from_side == ConnectorSide::Left
+                };
+                let sx = if flip_h { -1.0 } else { 1.0 };
+                let x_turn = if from_side == ConnectorSide::Right {
+                    x1.max(x2).saturating_add(step)
+                } else {
+                    x1.min(x2).saturating_sub(step)
+                };
+                let adj1 = axis_adjustment(x_turn, cx_twice, w, sx);
+                let mut adjusts = BTreeMap::new();
+                adjusts.insert("adj1".to_owned(), adj1);
+                if geom.ends_with('5') {
+                    adjusts.insert("adj3".to_owned(), adj1);
+                }
+                ConnectorPlacement {
+                    geometry: geom,
+                    x: centered_origin(cx_twice, w),
+                    y: y1.min(y2),
+                    width: w,
+                    height: y1.abs_diff(y2) as i64,
+                    rotation_deg: 0.0,
+                    flip_h,
+                    flip_v: y2 < y1,
+                    adjust_values: adjusts,
+                }
+            } else if (from_side == ConnectorSide::Right && dx > 0)
+                || (from_side == ConnectorSide::Left && dx < 0)
+            {
+                let mut out = default_placement(&connector_variant(requested_geometry, 3));
+                out.flip_h = from_side == ConnectorSide::Left;
+                out
+            } else {
+                let w = (x1.abs_diff(x2) as i64).max(MIN_COLLINEAR_EXTENT_EMU);
+                let flip_h = from_side == ConnectorSide::Right;
+                let sx = if flip_h { -1.0 } else { 1.0 };
+                let x_out = if from_side == ConnectorSide::Right {
+                    x1.saturating_add(step)
+                } else {
+                    x1.saturating_sub(step)
+                };
+                let x_in = if to_side == ConnectorSide::Left {
+                    x2.saturating_sub(step)
+                } else {
+                    x2.saturating_add(step)
+                };
+                let adj1 = axis_adjustment(x_out, cx_twice, w, sx);
+                let adj3 = axis_adjustment(x_in, cx_twice, w, sx);
+
+                let flip_v = dy < 0;
+                let (h, adj2) = if y1.abs_diff(y2) >= MIN_COLLINEAR_EXTENT_EMU as u64 {
+                    (y1.abs_diff(y2) as i64, 0.5)
+                } else {
+                    let h = MIN_COLLINEAR_EXTENT_EMU;
+                    let sy = if flip_v { -1.0 } else { 1.0 };
+                    let y_detour = y1.max(y2).saturating_add(step);
+                    (h, axis_adjustment(y_detour, cy_twice, h, sy))
+                };
+                let mut adjusts = BTreeMap::new();
+                adjusts.insert("adj1".to_owned(), adj1);
+                adjusts.insert("adj2".to_owned(), adj2);
+                adjusts.insert("adj3".to_owned(), adj3);
+                ConnectorPlacement {
+                    geometry: connector_variant(requested_geometry, 5),
+                    x: centered_origin(cx_twice, w),
+                    y: centered_origin(cy_twice, h),
+                    width: w,
+                    height: h,
+                    rotation_deg: 0.0,
+                    flip_h,
+                    flip_v,
+                    adjust_values: adjusts,
+                }
+            }
+        }
+
+        // Vertical exit -> Vertical entry (rot = 90deg + swapped w/h)
+        (true, true) => {
+            if from_side == to_side {
+                let geom = connector_variant(requested_geometry, 3);
+                let w = (y1.abs_diff(y2) as i64).max(MIN_COLLINEAR_EXTENT_EMU);
+                let flip_h = if dy != 0 {
+                    dy < 0
+                } else {
+                    from_side == ConnectorSide::Top
+                };
+                let sx = if flip_h { -1.0 } else { 1.0 };
+                let y_turn = if from_side == ConnectorSide::Bottom {
+                    y1.max(y2).saturating_add(step)
+                } else {
+                    y1.min(y2).saturating_sub(step)
+                };
+                let adj1 = axis_adjustment(y_turn, cy_twice, w, sx);
+                let mut adjusts = BTreeMap::new();
+                adjusts.insert("adj1".to_owned(), adj1);
+                if geom.ends_with('5') {
+                    adjusts.insert("adj3".to_owned(), adj1);
+                }
+                rot90_placement(
+                    geom,
+                    cx_twice,
+                    cy_twice,
+                    w,
+                    x1.abs_diff(x2) as i64,
+                    flip_h,
+                    dx > 0,
+                    adjusts,
+                )
+            } else if (from_side == ConnectorSide::Bottom && dy > 0)
+                || (from_side == ConnectorSide::Top && dy < 0)
+            {
+                let w = y1.abs_diff(y2) as i64;
+                let flip_h = from_side == ConnectorSide::Top;
+                rot90_placement(
+                    connector_variant(requested_geometry, 3),
+                    cx_twice,
+                    cy_twice,
+                    w,
+                    x1.abs_diff(x2) as i64,
+                    flip_h,
+                    dx > 0,
+                    BTreeMap::new(),
+                )
+            } else {
+                let w = (y1.abs_diff(y2) as i64).max(MIN_COLLINEAR_EXTENT_EMU);
+                let flip_h = from_side == ConnectorSide::Bottom;
+                let sx = if flip_h { -1.0 } else { 1.0 };
+                let y_out = if from_side == ConnectorSide::Bottom {
+                    y1.saturating_add(step)
+                } else {
+                    y1.saturating_sub(step)
+                };
+                let y_in = if to_side == ConnectorSide::Top {
+                    y2.saturating_sub(step)
+                } else {
+                    y2.saturating_add(step)
+                };
+                let adj1 = axis_adjustment(y_out, cy_twice, w, sx);
+                let adj3 = axis_adjustment(y_in, cy_twice, w, sx);
+
+                let flip_v = dx > 0;
+                let (h, adj2) = if x1.abs_diff(x2) >= MIN_COLLINEAR_EXTENT_EMU as u64 {
+                    (x1.abs_diff(x2) as i64, 0.5)
+                } else {
+                    let h = MIN_COLLINEAR_EXTENT_EMU;
+                    let x_dir = if flip_v { 1.0 } else { -1.0 };
+                    let x_detour = x1.max(x2).saturating_add(step);
+                    (h, axis_adjustment(x_detour, cx_twice, h, x_dir))
+                };
+                let mut adjusts = BTreeMap::new();
+                adjusts.insert("adj1".to_owned(), adj1);
+                adjusts.insert("adj2".to_owned(), adj2);
+                adjusts.insert("adj3".to_owned(), adj3);
+                rot90_placement(
+                    connector_variant(requested_geometry, 5),
+                    cx_twice,
+                    cy_twice,
+                    w,
+                    h,
+                    flip_h,
+                    flip_v,
+                    adjusts,
+                )
+            }
+        }
+
+        // Horizontal exit -> Vertical entry (L-bend H -> V, or 4-segment wrap)
+        (false, true) => {
+            let x_ok = (from_side == ConnectorSide::Right && dx > 0)
+                || (from_side == ConnectorSide::Left && dx < 0);
+            let y_ok = (to_side == ConnectorSide::Top && dy > 0)
+                || (to_side == ConnectorSide::Bottom && dy < 0);
+            if x_ok && y_ok {
+                let mut out = default_placement(&connector_variant(requested_geometry, 2));
+                out.flip_h = from_side == ConnectorSide::Left;
+                out.flip_v = to_side == ConnectorSide::Bottom;
+                out
+            } else {
+                let mut adjusts = BTreeMap::new();
+                let (w, flip_h) = if x_ok {
+                    (x1.abs_diff(x2) as i64, dx < 0)
+                } else {
+                    let w = (x1.abs_diff(x2) as i64).max(MIN_COLLINEAR_EXTENT_EMU);
+                    let flip_h = from_side == ConnectorSide::Right;
+                    let sx = if flip_h { -1.0 } else { 1.0 };
+                    let x_out = if from_side == ConnectorSide::Right {
+                        x1.saturating_add(step)
+                    } else {
+                        x1.saturating_sub(step)
+                    };
+                    adjusts.insert("adj1".to_owned(), axis_adjustment(x_out, cx_twice, w, sx));
+                    (w, flip_h)
+                };
+                let (h, flip_v) = if y_ok {
+                    (y1.abs_diff(y2) as i64, dy < 0)
+                } else {
+                    let h = (y1.abs_diff(y2) as i64).max(MIN_COLLINEAR_EXTENT_EMU);
+                    let flip_v = to_side == ConnectorSide::Top;
+                    let sy = if flip_v { -1.0 } else { 1.0 };
+                    let y_in = if to_side == ConnectorSide::Top {
+                        y2.saturating_sub(step)
+                    } else {
+                        y2.saturating_add(step)
+                    };
+                    adjusts.insert("adj2".to_owned(), axis_adjustment(y_in, cy_twice, h, sy));
+                    (h, flip_v)
+                };
+                ConnectorPlacement {
+                    geometry: connector_variant(requested_geometry, 4),
+                    x: centered_origin(cx_twice, w),
+                    y: centered_origin(cy_twice, h),
+                    width: w,
+                    height: h,
+                    rotation_deg: 0.0,
+                    flip_h,
+                    flip_v,
+                    adjust_values: adjusts,
+                }
+            }
+        }
+
+        // Vertical exit -> Horizontal entry (L-bend V -> H via rot=90deg, or 4-segment wrap)
+        (true, false) => {
+            let y_ok = (from_side == ConnectorSide::Bottom && dy > 0)
+                || (from_side == ConnectorSide::Top && dy < 0);
+            let x_ok = (to_side == ConnectorSide::Left && dx > 0)
+                || (to_side == ConnectorSide::Right && dx < 0);
+            if y_ok && x_ok {
+                rot90_placement(
+                    connector_variant(requested_geometry, 2),
+                    cx_twice,
+                    cy_twice,
+                    y1.abs_diff(y2) as i64,
+                    x1.abs_diff(x2) as i64,
+                    from_side == ConnectorSide::Top,
+                    to_side == ConnectorSide::Left,
+                    BTreeMap::new(),
+                )
+            } else {
+                let mut adjusts = BTreeMap::new();
+                let (w, flip_h) = if y_ok {
+                    (y1.abs_diff(y2) as i64, dy < 0)
+                } else {
+                    let w = (y1.abs_diff(y2) as i64).max(MIN_COLLINEAR_EXTENT_EMU);
+                    let flip_h = from_side == ConnectorSide::Bottom;
+                    let sx = if flip_h { -1.0 } else { 1.0 };
+                    let y_out = if from_side == ConnectorSide::Bottom {
+                        y1.saturating_add(step)
+                    } else {
+                        y1.saturating_sub(step)
+                    };
+                    adjusts.insert("adj1".to_owned(), axis_adjustment(y_out, cy_twice, w, sx));
+                    (w, flip_h)
+                };
+                let (h, flip_v) = if x_ok {
+                    (x1.abs_diff(x2) as i64, dx > 0)
+                } else {
+                    let h = (x1.abs_diff(x2) as i64).max(MIN_COLLINEAR_EXTENT_EMU);
+                    let flip_v = to_side == ConnectorSide::Right;
+                    let x_dir = if flip_v { 1.0 } else { -1.0 };
+                    let x_in = if to_side == ConnectorSide::Left {
+                        x2.saturating_sub(step)
+                    } else {
+                        x2.saturating_add(step)
+                    };
+                    adjusts.insert("adj2".to_owned(), axis_adjustment(x_in, cx_twice, h, x_dir));
+                    (h, flip_v)
+                };
+                rot90_placement(
+                    connector_variant(requested_geometry, 4),
+                    cx_twice,
+                    cy_twice,
+                    w,
+                    h,
+                    flip_h,
+                    flip_v,
+                    adjusts,
+                )
+            }
+        }
+    };
+
+    if requested_geometry == "curvedConnector2"
+        && !has_routing_options
+        && placement.geometry != "curvedConnector2"
+    {
+        return Ok(default_placement("curvedConnector2"));
+    }
+
+    Ok(placement)
 }
 
 pub(crate) fn validate_rect(rect: ShapeRect) -> EditResult<()> {

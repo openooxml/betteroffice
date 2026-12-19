@@ -526,6 +526,10 @@ class Presentation:
         dash: str | None = ...,
         head_end: dict[str, Any] | None = ...,
         tail_end: dict[str, Any] | None = ...,
+        from_side: Literal['top', 'right', 'bottom', 'left'] | None = ...,
+        to_side: Literal['top', 'right', 'bottom', 'left'] | None = ...,
+        detour: int | None = ...,
+        adjust_values: dict[str, float] | None = ...,
     ) -> ShapeEdit: ...
     def set_shape_fill(
         self, slide: int | str, shape_id: str, color: str | None

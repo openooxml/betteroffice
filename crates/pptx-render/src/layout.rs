@@ -12910,6 +12910,7 @@ mod tests {
                             width_pt: Some(1.5),
                             ..Default::default()
                         }),
+                        ..Default::default()
                     },
                 )
                 .unwrap()
@@ -12936,6 +12937,237 @@ mod tests {
             rendered.hit_test(102.0, 150.0),
             Some(HitTestResult::Shape { shape_id: vertical })
         );
+    }
+
+    #[test]
+    fn collinear_side_routed_connectors_render_exact_exit_and_entry_sides() {
+        use pptx_edit::{ConnectorSide, LineDraft, ShapePoint, ShapeStroke};
+
+        let session = DeckSession::open(FIXTURE, 8_016).unwrap();
+        let slide_id = session.slide_ids().unwrap().remove(0);
+        let cases = [
+            (
+                "Top->Right dx==0",
+                ShapePoint {
+                    x: 2_000_000,
+                    y: 3_000_000,
+                },
+                ShapePoint {
+                    x: 2_000_000,
+                    y: 1_500_000,
+                },
+                ConnectorSide::Top,
+                ConnectorSide::Right,
+                400_000,
+            ),
+            (
+                "Right->Top dx==0",
+                ShapePoint {
+                    x: 2_000_000,
+                    y: 1_500_000,
+                },
+                ShapePoint {
+                    x: 2_000_000,
+                    y: 3_000_000,
+                },
+                ConnectorSide::Right,
+                ConnectorSide::Top,
+                400_000,
+            ),
+            (
+                "Right->Top dy==0",
+                ShapePoint {
+                    x: 1_500_000,
+                    y: 2_000_000,
+                },
+                ShapePoint {
+                    x: 3_000_000,
+                    y: 2_000_000,
+                },
+                ConnectorSide::Right,
+                ConnectorSide::Top,
+                400_000,
+            ),
+            (
+                "Right->Left dy==0",
+                ShapePoint {
+                    x: 3_000_000,
+                    y: 2_000_000,
+                },
+                ShapePoint {
+                    x: 1_500_000,
+                    y: 2_000_000,
+                },
+                ConnectorSide::Right,
+                ConnectorSide::Left,
+                400_000,
+            ),
+            (
+                "Bottom->Top dx==0",
+                ShapePoint {
+                    x: 2_000_000,
+                    y: 3_000_000,
+                },
+                ShapePoint {
+                    x: 2_000_000,
+                    y: 1_500_000,
+                },
+                ConnectorSide::Bottom,
+                ConnectorSide::Top,
+                400_000,
+            ),
+            (
+                "Bottom->Bottom dy==0",
+                ShapePoint {
+                    x: 3_000_000,
+                    y: 2_000_000,
+                },
+                ShapePoint {
+                    x: 1_500_000,
+                    y: 2_000_000,
+                },
+                ConnectorSide::Bottom,
+                ConnectorSide::Bottom,
+                400_000,
+            ),
+            (
+                "Right->Right dx==0",
+                ShapePoint {
+                    x: 2_000_000,
+                    y: 1_500_000,
+                },
+                ShapePoint {
+                    x: 2_000_000,
+                    y: 3_000_000,
+                },
+                ConnectorSide::Right,
+                ConnectorSide::Right,
+                400_000,
+            ),
+        ];
+
+        let mut created = Vec::new();
+        for (name, from, to, from_side, to_side, detour) in cases {
+            let receipt = session
+                .add_line(
+                    &EditCtx::local("test"),
+                    &slide_id,
+                    &LineDraft {
+                        name: name.to_owned(),
+                        from,
+                        to,
+                        geometry: Some("bentConnector3".to_owned()),
+                        from_side: Some(from_side),
+                        to_side: Some(to_side),
+                        detour: Some(detour),
+                        stroke: Some(ShapeStroke {
+                            color: Some("#2563EB".to_owned()),
+                            width_pt: Some(2.0),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            created.push((receipt.shape_id, name, from_side, to_side));
+        }
+
+        let ids: Vec<String> = created.iter().map(|(id, ..)| id.clone()).collect();
+        let mut snapshot = session.snapshot().unwrap();
+        snapshot.slides[0]
+            .shapes
+            .retain(|shape| ids.contains(&shape.id));
+
+        let rendered = SlideRenderer::new()
+            .layout_slide(&PptxPackage::default(), &snapshot, 0)
+            .unwrap();
+
+        let dir_ok = |a: (f64, f64), b: (f64, f64), sx: i8, sy: i8| {
+            let dx = b.0 - a.0;
+            let dy = b.1 - a.1;
+            if sx > 0 {
+                dx > 5.0 && dy.abs() < 0.5
+            } else if sx < 0 {
+                dx < -5.0 && dy.abs() < 0.5
+            } else if sy > 0 {
+                dy > 5.0 && dx.abs() < 0.5
+            } else {
+                dy < -5.0 && dx.abs() < 0.5
+            }
+        };
+
+        for (shape_id, name, from_side, to_side) in created {
+            let primitive = rendered
+                .display_list
+                .primitives
+                .iter()
+                .find(|primitive| {
+                    matches!(primitive, Primitive::Shape { shape_id: Some(id), .. } if id == &shape_id)
+                })
+                .unwrap_or_else(|| panic!("missing rendered primitive for {name}"));
+            let Primitive::Shape {
+                x,
+                y,
+                w,
+                h,
+                transform,
+                path,
+                ..
+            } = primitive
+            else {
+                unreachable!()
+            };
+            let cx = f64::from(*x) + f64::from(*w) / 2.0;
+            let cy = f64::from(*y) + f64::from(*h) / 2.0;
+            let angle = f64::from(transform.rotation_deg).to_radians();
+            let (sin, cos) = angle.sin_cos();
+            let sx = if transform.flip_h { -1.0 } else { 1.0 };
+            let sy = if transform.flip_v { -1.0 } else { 1.0 };
+            let mut vertices: Vec<(f64, f64)> = Vec::new();
+            for cmd in path {
+                let (u, v) = match *cmd {
+                    ooxml_drawingml::GeometryPathCommand::Move { x, y }
+                    | ooxml_drawingml::GeometryPathCommand::Line { x, y } => (x, y),
+                    _ => continue,
+                };
+                let px = f64::from(*x) + u * f64::from(*w);
+                let py = f64::from(*y) + v * f64::from(*h);
+                let dx = (px - cx) * sx;
+                let dy = (py - cy) * sy;
+                let pt = (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos);
+                if vertices
+                    .last()
+                    .is_none_or(|&(lx, ly)| (lx - pt.0).abs() > 0.5 || (ly - pt.1).abs() > 0.5)
+                {
+                    vertices.push(pt);
+                }
+            }
+            assert!(
+                vertices.len() >= 2,
+                "{name}: rendered too few vertices: {vertices:?}"
+            );
+            let (ex_sx, ex_sy) = match from_side {
+                ConnectorSide::Right => (1, 0),
+                ConnectorSide::Left => (-1, 0),
+                ConnectorSide::Bottom => (0, 1),
+                ConnectorSide::Top => (0, -1),
+            };
+            assert!(
+                dir_ok(vertices[0], vertices[1], ex_sx, ex_sy),
+                "{name}: wrong rendered exit for {from_side:?}: {vertices:?}"
+            );
+            let (en_sx, en_sy) = match to_side {
+                ConnectorSide::Left => (1, 0),
+                ConnectorSide::Right => (-1, 0),
+                ConnectorSide::Top => (0, 1),
+                ConnectorSide::Bottom => (0, -1),
+            };
+            let n = vertices.len();
+            assert!(
+                dir_ok(vertices[n - 2], vertices[n - 1], en_sx, en_sy),
+                "{name}: wrong rendered entry for {to_side:?}: {vertices:?}"
+            );
+        }
     }
 
     #[test]
