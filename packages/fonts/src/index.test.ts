@@ -98,6 +98,7 @@ describe('resolution', () => {
         expect(face?.file).toBe(file);
         expect(face?.style).toBe('normal');
         expect(resolveBundledFamilyFace(family, bold, false)?.file).toBe(file);
+        expect(resolveBundledFamilyFace(family, bold, true)).toBeUndefined();
         for (const office of ['word', 'powerpoint'] as const) {
           const coverageBold = / (Light|Semilight)$/.test(family) ? false : bold;
           const base = resolveMetricCompatFace(office === 'word' ? 'Arial' : 'Calibri', coverageBold, false)!;
@@ -107,6 +108,13 @@ describe('resolution', () => {
       }
     });
   }
+
+  test('direct Selawik resolves upright faces and omits italic', () => {
+    expect(resolveBundledFamilyFace('Selawik', false, false)?.file).toBe('Selawik-Regular.ttf.zst');
+    expect(resolveBundledFamilyFace('Selawik', true, false)?.file).toBe('Selawik-Bold.ttf.zst');
+    expect(resolveBundledFamilyFace('Selawik', false, true)).toBeUndefined();
+    expect(resolveBundledFamilyFace('Selawik', true, true)).toBeUndefined();
+  });
 
   test('every metric-compatible request has a different last-resort file', () => {
     for (const face of BUNDLED_FONTS) {

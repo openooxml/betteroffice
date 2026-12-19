@@ -996,6 +996,9 @@ pub struct GlyphRunPrimitive {
     /// Requested bold painted from a regular face without changing its advance.
     #[serde(default, skip_serializing_if = "is_false")]
     pub synthetic_bold: bool,
+    /// Requested italic painted by shearing an upright face without changing its advance.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub synthetic_italic: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_shadow: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1995,6 +1998,10 @@ struct RunFormattingIn {
     bold: Option<bool>,
     #[serde(default)]
     italic: Option<bool>,
+    #[serde(default)]
+    bold_cs: Option<bool>,
+    #[serde(default)]
+    italic_cs: Option<bool>,
     /// bool or { style, color }
     #[serde(default)]
     underline: Option<Value>,
@@ -4150,6 +4157,35 @@ fn paragraph_scripts(runs: &[RunIn]) -> Vec<String> {
     )
 }
 
+fn complex_script_slice(text: &str, fmt: &RunFormattingIn) -> bool {
+    ooxml_text::font_slot_use(
+        text,
+        fmt.complex_script == Some(true),
+        fmt.font_slots
+            .as_ref()
+            .and_then(|slots| slots.hint.as_deref()),
+    )
+    .complex_script
+}
+
+fn requested_bold(text: &str, fmt: &RunFormattingIn) -> bool {
+    let bold = if complex_script_slice(text, fmt) {
+        fmt.bold_cs.or(fmt.bold)
+    } else {
+        fmt.bold
+    };
+    bold == Some(true)
+}
+
+fn requested_italic(text: &str, fmt: &RunFormattingIn) -> bool {
+    let italic = if complex_script_slice(text, fmt) {
+        fmt.italic_cs.or(fmt.italic)
+    } else {
+        fmt.italic
+    };
+    italic == Some(true)
+}
+
 fn css_font(fmt: &RunFormattingIn) -> String {
     styled_css_font(
         fmt,
@@ -4175,14 +4211,15 @@ fn styled_css_font(fmt: &RunFormattingIn, family: &str, bold: bool, italic: bool
 }
 
 fn resolved_css_font(shape: Option<&ShapeFonts<'_>>, text: &str, fmt: &RunFormattingIn) -> String {
-    let Some(shape) = shape else {
-        return css_font(fmt);
-    };
-    let bold = fmt.bold == Some(true);
-    let italic = fmt.italic == Some(true);
     let family = fmt.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
+    let bold = requested_bold(text, fmt);
+    let italic = requested_italic(text, fmt);
+    let fallback = || styled_css_font(fmt, family, bold, italic);
+    let Some(shape) = shape else {
+        return fallback();
+    };
     let Some(chain) = shape.chain_for(family, bold, italic) else {
-        return css_font(fmt);
+        return fallback();
     };
     #[cfg(not(feature = "base-latin"))]
     if !chain
@@ -4190,17 +4227,17 @@ fn resolved_css_font(shape: Option<&ShapeFonts<'_>>, text: &str, fmt: &RunFormat
         .iter()
         .any(|&id| shape.store.backstop_style(id).is_some())
     {
-        return css_font(fmt);
+        return fallback();
     }
     if chain.ids.iter().any(|&id| shape.store.metrics(id).is_err()) {
-        return css_font(fmt);
+        return fallback();
     }
     let Some(fonts): Option<Vec<_>> = text
         .chars()
         .map(|ch| chain.resolve_with_style(shape.store, ch, bold, italic, family))
         .collect()
     else {
-        return css_font(fmt);
+        return fallback();
     };
     if let Some(&font) = fonts.first()
         && fonts.iter().all(|&id| id == font)
@@ -4209,7 +4246,7 @@ fn resolved_css_font(shape: Option<&ShapeFonts<'_>>, text: &str, fmt: &RunFormat
     {
         return styled_css_font(fmt, ooxml_text::BASE_LATIN_FAMILY, bold, italic);
     }
-    let css = css_font(fmt);
+    let css = fallback();
     if fonts
         .iter()
         .any(|&id| shape.store.backstop_style(id).is_some())
@@ -4642,6 +4679,7 @@ fn emit_text_watermark(
             small_caps: false,
             hidden: false,
             synthetic_bold: false,
+            synthetic_italic: false,
             text_shadow: None,
             text_outline: false,
             emphasis_mark: None,
@@ -8195,16 +8233,7 @@ fn measured_slice(
             logical_order: item.logical_order,
         });
     }
-    let complex = ooxml_text::font_slot_use(
-        text,
-        first.fmt.complex_script == Some(true),
-        first
-            .fmt
-            .font_slots
-            .as_ref()
-            .and_then(|slots| slots.hint.as_deref()),
-    )
-    .complex_script;
+    let complex = complex_script_slice(text, first.fmt);
     // Segments split where sizes differ, so one slice has one size.
     let points = first
         .fmt
@@ -10030,12 +10059,19 @@ fn glyph_run_primitive(
     mut attrs: DocAttrs,
     paint_clip: &Option<ClipRect>,
 ) -> GlyphRunPrimitive {
+    let bold = requested_bold(&text, fmt);
+    let italic = requested_italic(&text, fmt);
     // the resolved CSS face for the canvas fillText safety net (glyph
     // outlines unavailable) — same shorthand the TextRunPrimitive would
     // carry, so the fallback keeps family/weight/style
     attrs.fallback_font = Some(match store.backstop_style(font) {
         Some((bold, italic)) => styled_css_font(fmt, ooxml_text::BASE_LATIN_FAMILY, bold, italic),
-        None => css_font(fmt),
+        None => styled_css_font(
+            fmt,
+            fmt.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY),
+            bold,
+            italic,
+        ),
     });
     attrs.modern_effects = fmt.modern_effects.clone().map(Box::new);
     attrs.font_features = primitive_features(&kern_features_of(fmt, size_px));
@@ -10056,7 +10092,8 @@ fn glyph_run_primitive(
         all_caps: fmt.all_caps == Some(true),
         small_caps: fmt.small_caps == Some(true),
         hidden: fmt.hidden == Some(true),
-        synthetic_bold: fmt.bold == Some(true) && !store.face_is_bold(font).unwrap_or(false),
+        synthetic_bold: bold && !store.face_is_bold(font).unwrap_or(false),
+        synthetic_italic: italic && !store.face_is_italic(font).unwrap_or(false),
         text_shadow: text_shadow_of(fmt),
         text_outline: fmt.text_outline == Some(true),
         emphasis_mark: fmt.emphasis_mark.clone(),
@@ -10181,8 +10218,8 @@ fn try_emit_glyph_runs(
         return false;
     }
     let family = fmt.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
-    let bold = fmt.bold == Some(true);
-    let italic = fmt.italic == Some(true);
+    let bold = requested_bold(text, fmt);
+    let italic = requested_italic(text, fmt);
     let Some(chain) = shape_fonts.chain_for(family, bold, italic) else {
         return false;
     };
@@ -21633,5 +21670,126 @@ mod tests {
         assert_eq!(hit.region, crate::hit::HitRegion::Body);
         assert_eq!(hit.target, crate::hit::HoverTarget::Image);
         assert_eq!(hit.pos, Some(10));
+    }
+
+    #[test]
+    fn italic_cs_controls_synthetic_italic_for_complex_script_and_mixed_slices() {
+        let mut store = ooxml_text::FontStore::new();
+        let latin = store
+            .register(include_bytes!("../../../packages/fonts/assets/Carlito-Regular.ttf").to_vec())
+            .unwrap();
+        let arabic = store
+            .register(
+                include_bytes!("../../../packages/fonts/assets/NotoSansArabic-Regular.ttf")
+                    .to_vec(),
+            )
+            .unwrap();
+        let hebrew = store
+            .register(
+                include_bytes!("../../../packages/fonts/assets/NotoSansHebrew-Regular.ttf")
+                    .to_vec(),
+            )
+            .unwrap();
+        let chains = serde_json::json!({
+            "face|0|0": [latin.to_u32(), arabic.to_u32(), hebrew.to_u32()],
+            "face|0|1": [latin.to_u32(), arabic.to_u32(), hebrew.to_u32()],
+        });
+
+        let build_runs = |run: Value| -> Vec<GlyphRunPrimitive> {
+            let block = serde_json::json!({
+                "kind": "paragraph", "id": 0, "runs": [run], "attrs": {}, "pmStart": 1, "pmEnd": 100
+            });
+            let measure: Value = serde_json::from_str(
+                &ooxml_text::measure_paragraph_json(
+                    &store,
+                    &serde_json::json!({
+                        "block": block,
+                        "maxWidth": 400.0,
+                        "fontChains": chains,
+                        "authoritativeShaping": true,
+                        "defaults": { "fontSize": 12.0, "fontFamily": "Face" }
+                    })
+                    .to_string(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let line_count = measure["lines"].as_array().unwrap().len();
+            let input = serde_json::json!({
+                "measured": [{ "block": block, "measure": measure }],
+                "fontChains": chains,
+                "options": {},
+                "layout": { "pages": [{
+                    "size": { "w": 600.0, "h": 400.0 },
+                    "margins": { "top": 48.0, "right": 48.0, "bottom": 48.0, "left": 48.0 },
+                    "number": 1,
+                    "fragments": [{
+                        "kind": "paragraph", "blockId": 0,
+                        "x": 48.0, "y": 48.0, "width": 400.0, "height": 24.0 * line_count as f64,
+                        "fromLine": 0, "toLine": line_count, "pmStart": 1, "pmEnd": 100
+                    }]
+                }] }
+            });
+            let list = build_display_list_value_with_fonts(&input.to_string(), &store).unwrap();
+            list.pages
+                .into_iter()
+                .flat_map(|page| page.primitives)
+                .filter_map(|primitive| match primitive {
+                    Primitive::GlyphRun(run) => Some(run),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // <w:iCs/> alone on Arabic and Hebrew sets synthetic_italic on upright complex-script faces
+        for (label, text, expected_font) in
+            [("Arabic", "مرحبا", arabic), ("Hebrew", "שלום", hebrew)]
+        {
+            let runs = build_runs(serde_json::json!({
+                "kind": "text", "text": text, "fontFamily": "Face", "fontSize": 12.0,
+                "italicCs": true, "pmStart": 1, "pmEnd": 1 + text.encode_utf16().count() as i64
+            }));
+            assert!(!runs.is_empty(), "{label} should emit glyph runs");
+            for run in &runs {
+                assert_eq!(run.font_id, expected_font.to_u32(), "{label} font");
+                assert!(
+                    run.synthetic_italic,
+                    "{label} with italicCs=true should set synthetic_italic"
+                );
+            }
+        }
+
+        // <w:i/><w:iCs w:val="0"/> on mixed Latin + Arabic: Latin shears, Arabic stays upright
+        let mixed_text = "Hello مرحبا";
+        let mixed = build_runs(serde_json::json!({
+            "kind": "text", "text": mixed_text, "fontFamily": "Face", "fontSize": 12.0,
+            "italic": true, "italicCs": false,
+            "pmStart": 1, "pmEnd": 1 + mixed_text.encode_utf16().count() as i64
+        }));
+        let latin_runs: Vec<_> = mixed
+            .iter()
+            .filter(|run| run.font_id == latin.to_u32())
+            .collect();
+        let arabic_runs: Vec<_> = mixed
+            .iter()
+            .filter(|run| run.font_id == arabic.to_u32())
+            .collect();
+        assert!(!latin_runs.is_empty(), "mixed run should emit Latin slices");
+        assert!(
+            !arabic_runs.is_empty(),
+            "mixed run should emit Arabic slices"
+        );
+        for run in latin_runs {
+            assert!(
+                run.synthetic_italic,
+                "Latin slice with italic=true should set synthetic_italic"
+            );
+        }
+        for run in arabic_runs {
+            assert!(
+                !run.synthetic_italic,
+                "Arabic slice with italicCs=false must not set synthetic_italic"
+            );
+        }
     }
 }

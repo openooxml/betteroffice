@@ -551,6 +551,115 @@ fn a_complex_script_size_paints_at_that_size() {
 }
 
 #[test]
+fn complex_script_italic_cs_controls_synthetic_italic_across_measured_and_reshaped_paths() {
+    const CARLITO: &[u8] = include_bytes!("../../../packages/fonts/assets/Carlito-Regular.ttf");
+    const HEBREW: &[u8] =
+        include_bytes!("../../../packages/fonts/assets/NotoSansHebrew-Regular.ttf");
+
+    let mut store = FontStore::new();
+    let latin = store.register(CARLITO.to_vec()).unwrap();
+    let arabic = store.register(NASKH.to_vec()).unwrap();
+    let hebrew = store.register(HEBREW.to_vec()).unwrap();
+    let fixture = Fixture {
+        store,
+        latin,
+        face: arabic,
+    };
+    let chains = json!({
+        "face|0|0": [latin.to_u32(), arabic.to_u32(), hebrew.to_u32()],
+        "face|0|1": [latin.to_u32(), arabic.to_u32(), hebrew.to_u32()],
+    });
+    let build_with_chains = |run: Value| -> Built {
+        let block = json!({
+            "kind": "paragraph", "id": 0, "runs": [run], "attrs": {}, "pmStart": 1, "pmEnd": 200
+        });
+        let measure: Value = serde_json::from_str(
+            &ooxml_text::measure_paragraph_json(
+                &fixture.store,
+                &json!({
+                    "block": block,
+                    "maxWidth": FRAG_WIDTH,
+                    "fontChains": chains,
+                    "authoritativeShaping": true,
+                    "defaults": { "fontSize": 12.0, "fontFamily": "Face" }
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let line_count = measure["lines"].as_array().unwrap().len();
+        let input = json!({
+            "measured": [{ "block": block, "measure": measure }],
+            "fontChains": chains,
+            "options": {},
+            "layout": { "pages": [{
+                "size": { "w": 816.0, "h": 1056.0 },
+                "margins": { "top": 96.0, "right": 96.0, "bottom": 96.0, "left": 96.0 },
+                "number": 1,
+                "fragments": [{
+                    "kind": "paragraph", "blockId": 0,
+                    "x": FRAG_X, "y": 96.0, "width": FRAG_WIDTH, "height": 20.0 * line_count as f64,
+                    "fromLine": 0, "toLine": line_count, "pmStart": 1, "pmEnd": 200
+                }]
+            }] }
+        });
+        Built { measure, input }
+    };
+
+    for (label, text, expected_font) in [("Arabic", "مرحبا", arabic), ("Hebrew", "שלום", hebrew)]
+    {
+        let mut run = text_run(text, 1);
+        run["italicCs"] = json!(true);
+        let built = build_with_chains(run);
+        for (path, list) in [
+            ("painted", painted(&fixture, &built)),
+            ("reshaped", reshaped(&fixture, &built)),
+        ] {
+            let runs = glyph_runs(&list);
+            assert!(!runs.is_empty(), "{label} ({path})");
+            for glyph_run in runs {
+                assert_eq!(
+                    glyph_run.font_id,
+                    expected_font.to_u32(),
+                    "{label} ({path})"
+                );
+                assert!(glyph_run.synthetic_italic, "{label} ({path}) <w:iCs/>");
+            }
+        }
+    }
+
+    let mut mixed = text_run("Hello مرحبا", 1);
+    mixed["italic"] = json!(true);
+    mixed["italicCs"] = json!(false);
+    let built = build_with_chains(mixed);
+    for (path, list) in [
+        ("painted", painted(&fixture, &built)),
+        ("reshaped", reshaped(&fixture, &built)),
+    ] {
+        let runs = glyph_runs(&list);
+        let latin_runs: Vec<_> = runs
+            .iter()
+            .filter(|run| run.font_id == latin.to_u32())
+            .collect();
+        let arabic_runs: Vec<_> = runs
+            .iter()
+            .filter(|run| run.font_id == arabic.to_u32())
+            .collect();
+        assert!(!latin_runs.is_empty(), "Latin ({path})");
+        assert!(!arabic_runs.is_empty(), "Arabic ({path})");
+        assert!(
+            latin_runs.iter().all(|run| run.synthetic_italic),
+            "Latin ({path})"
+        );
+        assert!(
+            arabic_runs.iter().all(|run| !run.synthetic_italic),
+            "Arabic ({path})"
+        );
+    }
+}
+
+#[test]
 fn carets_and_ranges_resolve_inside_a_merged_run() {
     let fixture = fixture(NASKH);
     let built = build(
