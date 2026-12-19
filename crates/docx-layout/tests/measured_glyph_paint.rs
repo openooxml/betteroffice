@@ -1181,8 +1181,9 @@ fn swapped_paragraphs_keep_their_own_float_exclusions() {
     let extras = json!({"fontChains": built.input["fontChains"]}).to_string();
     let advances = |layout: &docx_layout::types::Layout| {
         let fonts = &fixture.store;
-        let list = build_display_list_value_from_resident_with_fonts(&input, layout, &extras, fonts)
-            .unwrap();
+        let list =
+            build_display_list_value_from_resident_with_fonts(&input, layout, &extras, fonts)
+                .unwrap();
         let runs = glyph_runs(&list);
         [runs[0].glyphs[0].advance, runs[6].glyphs[0].advance]
     };

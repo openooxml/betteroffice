@@ -1871,7 +1871,12 @@ fn wraps_body(wrap: Option<&str>) -> bool {
     !matches!(
         wrap,
         Some(
-            "none" | "wrapNone" | "behind" | "behindDoc" | "behindText" | "inFront"
+            "none"
+                | "wrapNone"
+                | "behind"
+                | "behindDoc"
+                | "behindText"
+                | "inFront"
                 | "inFrontOfText"
         )
     )
@@ -7158,8 +7163,7 @@ mod pagination_rule_tests {
         use crate::display_list::build_display_list_value_from_resident_with_fonts as paint;
 
         let mut fonts = ooxml_text::FontStore::new();
-        let bytes =
-            include_bytes!("../../../packages/fonts-cjk/assets/NotoSansJP-Regular.otf.zst");
+        let bytes = include_bytes!("../../../packages/fonts-cjk/assets/NotoSansJP-Regular.otf.zst");
         let face = fonts
             .register(betteroffice_fonts::decode(bytes, None, 64 << 20).unwrap())
             .unwrap();
@@ -7213,7 +7217,8 @@ mod pagination_rule_tests {
     #[test]
     fn restored_page_ignores_another_pages_marks() {
         assert_other_page_marks_miss(|page, other| {
-            page.unobstructed_lines.clone_from(&other.unobstructed_lines);
+            page.unobstructed_lines
+                .clone_from(&other.unobstructed_lines);
         });
     }
 
@@ -7249,7 +7254,11 @@ mod pagination_rule_tests {
                 chart["block"]["wrapType"] = json!(wrap);
             }
             let result = layout(vec![paragraph(1, 3, 20.0, json!({})), chart]);
-            assert_eq!(line_marks(&result.pages[0], 0), [clear, true, true], "{wrap:?}");
+            assert_eq!(
+                line_marks(&result.pages[0], 0),
+                [clear, true, true],
+                "{wrap:?}"
+            );
         }
     }
 
