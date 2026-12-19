@@ -1363,7 +1363,39 @@ fn retained_inline_insertion(plan: &ParagraphSavePlan, body_part: &str) -> Optio
 
 fn verifies_insertion(original: &str, saved: &str, insert: &str) -> bool {
     if saved.len().checked_sub(original.len()) != Some(insert.len()) {
-        return false;
+        let first = original
+            .bytes()
+            .zip(saved.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let Some((prefix, before)) = original.split_at_checked(first) else {
+            return false;
+        };
+        let Some((_, after)) = saved.split_at_checked(first) else {
+            return false;
+        };
+        let Some(tag) = prefix
+            .rsplit('<')
+            .next()
+            .and_then(|open| open.split_whitespace().next())
+        else {
+            return false;
+        };
+        if tag != "w:t" || !before.starts_with('>') {
+            return false;
+        }
+        let Some(after) = after.strip_prefix(r#" xml:space="preserve""#) else {
+            return false;
+        };
+        let Some((old, suffix)) = before.split_once('<') else {
+            return false;
+        };
+        let Some((new, tail)) = after.split_once('<') else {
+            return false;
+        };
+        return suffix == tail
+            && new.len() == old.len() + insert.len()
+            && verifies_insertion(old, new, insert);
     }
     let first = original
         .bytes()
