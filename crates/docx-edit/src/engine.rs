@@ -22069,8 +22069,11 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             ]
         }]))
         .unwrap();
-        let mut request = json!({
-            "measurement": {"defaults": {"fontFamily": "Requested", "fontSize": 12}}
+        let request = json!({
+            "measurement": {
+                "defaults": {"fontFamily": "Requested", "fontSize": 12},
+                "fontChains": {"@betteroffice/fonts/paragraph-mark": [0]}
+            }
         });
         let prepared = engine
             .prepare_region_layout(&request.to_string(), None, RelayoutTrigger::Preview)
@@ -22121,7 +22124,6 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         }
         let font = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
         assert_eq!(docx_layout::register_measure_font_bytes(font).unwrap(), 0);
-        request["measurement"]["fontChains"] = json!({"unrelated|0|0": [0]});
         let prepared = engine
             .prepare_region_layout(&request.to_string(), None, RelayoutTrigger::Preview)
             .unwrap();

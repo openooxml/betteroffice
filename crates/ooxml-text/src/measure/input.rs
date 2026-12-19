@@ -203,10 +203,8 @@ impl FontChainDependencies {
 
 impl FontChains<'_> {
     pub(super) fn paragraph_mark_face(&self) -> Option<FontId> {
-        let [id] = self.get("@betteroffice/fonts/paragraph-mark")? else {
-            return None;
-        };
-        Some(FontId(*id))
+        let ids = self.get("@betteroffice/fonts/paragraph-mark")?;
+        ids.first().copied().map(FontId)
     }
 
     pub(super) fn symbols_shape(&self) -> bool {

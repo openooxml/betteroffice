@@ -1593,12 +1593,18 @@ fn prepare_text_run(
     let first_metrics_font = chars.first().map(|c| c.metrics_font).or_else(|| {
         let default = &input.defaults.font_family;
         let family = run.font_family.as_deref().unwrap_or(default);
-        input
-            .chain_for(family, run.bold, run.italic)
-            .ok()
-            .map(|chain| chain[0])
-            .or_else(|| input.font_chains.paragraph_mark_face())
-            .or_else(|| super::regular_chain_head(store, input, default).ok())
+        let registered = |id: &FontId| store.metrics(*id).is_ok();
+        let head = |family: &str, bold, italic| {
+            let chain = input.chain_for(family, bold, italic).ok()?;
+            Some(chain[0]).filter(registered)
+        };
+        head(family, run.bold, run.italic)
+            .or_else(|| {
+                let mark = input.block.attrs.as_ref()?.default_font_family.as_deref()?;
+                head(mark, false, false)
+            })
+            .or_else(|| input.font_chains.paragraph_mark_face().filter(registered))
+            .or_else(|| head(default, false, false))
     });
     let first_baseline_shift = chars.first().map_or(0.0, |c| c.baseline_shift_px);
     Ok(PreparedText {

@@ -155,7 +155,12 @@ test.skipIf(engineKind !== 'wasm')('font order preserves empty lines and page st
       expect(lineAt(-1).syntheticFallback).toBe(true);
       const indices = new Map(measured.map(({ block }, index) => [block.id, index]));
       const pageStarts = layout.pages.map(page => indices.get(page.fragments[0]!.blockId));
-      return { lines, pageStarts };
+      return {
+        lines,
+        pageStarts,
+        mixed: { width: mixed.width, advances: mixed.runAdvances },
+        plain: { width: plain.width, advances: plain.runAdvances },
+      };
     } finally {
       source.clear();
       session.destroy();

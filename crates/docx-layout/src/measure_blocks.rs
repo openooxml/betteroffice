@@ -5640,7 +5640,11 @@ mod tests {
     fn first_font_invalidates_extents_without_a_matching_chain() {
         let fonts = crate::MeasureFonts::default();
         let _scope = fonts.enter();
-        let mut config = MeasurementConfig {
+        let config = MeasurementConfig {
+            font_chains: BTreeMap::from([(
+                crate::display_list::PARAGRAPH_MARK_FACE.to_owned(),
+                vec![0],
+            )]),
             defaults: json!({"fontFamily": "Requested", "fontSize": 12}),
             ..Default::default()
         };
@@ -5662,9 +5666,6 @@ mod tests {
         ));
         let font = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
         assert_eq!(crate::register_measure_font_bytes(font).unwrap(), 0);
-        config
-            .font_chains
-            .insert("unrelated|0|0".to_owned(), vec![0]);
         assert!(dependencies.matches(FontChains::BTree(&config.font_chains)));
         assert!(matches!(
             extent_cache_lookup(&paragraph, 300.0, &config, Default::default()),

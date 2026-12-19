@@ -676,10 +676,14 @@ fn empty_run_metrics_are_independent_of_font_registration_order() {
         let ids = faces.map(|face| store.register_slice(face).unwrap().to_u32());
         let measure = |family: &str, text: &str, chains: &Value| {
             let input = json!({
-                "block": {"kind": "paragraph", "runs": [
-                    {"kind": "text", "text": "0", "fontFamily": "Liberation Sans"},
-                    {"kind": "text", "text": text, "fontFamily": family, "fontSize": 24}
-                ]},
+                "block": {
+                    "kind": "paragraph",
+                    "attrs": {"defaultFontFamily": "Paragraph Mark"},
+                    "runs": [
+                        {"kind": "text", "text": "0", "fontFamily": "Liberation Sans"},
+                        {"kind": "text", "text": text, "fontFamily": family, "fontSize": 24}
+                    ]
+                },
                 "maxWidth": 200,
                 "fontChains": chains,
                 "defaults": {"fontSize": 12, "fontFamily": "Noto Naskh Arabic"}
@@ -696,12 +700,20 @@ fn empty_run_metrics_are_independent_of_font_registration_order() {
         let default = measure("Noto Naskh Arabic", "ا", &chains);
         assert_eq!(measure("Missing", "", &chains), default);
 
+        chains["@betteroffice/fonts/paragraph-mark"] = json!([2]);
+        assert_eq!(measure("Missing", "", &chains), default);
+
         chains["@betteroffice/fonts/paragraph-mark"] = json!([ids[mark]]);
         let missing = measure("Missing", "", &chains);
         let own = measure("Noto Naskh Arabic", "", &chains);
         assert_eq!(missing, measure("Liberation Sans", "0", &chains));
         assert_eq!(own, default);
         assert_ne!(missing, own);
+
+        chains["paragraph mark|0|0"] = json!([2]);
+        assert_eq!(measure("Missing", "", &chains), missing);
+        chains["paragraph mark|0|0"] = json!([ids[1 - mark], 2]);
+        assert_eq!(measure("Missing", "", &chains), own);
         (missing, own)
     };
     assert_eq!(
