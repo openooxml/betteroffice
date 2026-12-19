@@ -82,6 +82,9 @@ use crate::fmath;
 use crate::mark_style::{
     BarPaint, Line, LineStyle, MarkBase, MarkColor, MarkStyle, MarkStyles, preset,
 };
+#[cfg(test)]
+use crate::table_borders::resolve_shared_border;
+use crate::table_borders::{is_first_grid_column, resolve_fragment_borders};
 use crate::table_grid::MergedColumns;
 use crate::types::RevisionPaint;
 use crate::utf16_index::RunTexts;
@@ -98,7 +101,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 use std::borrow::Cow;
 use std::collections::{BinaryHeap, HashMap, HashSet};
-use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// A compiled document: one entry per laid-out page, in document order.
@@ -2444,17 +2446,17 @@ pub(crate) struct ParaBordersIn {
 }
 
 #[derive(Deserialize, Default, Clone, PartialEq, Debug)]
-struct BorderEdgeIn {
+pub(crate) struct BorderEdgeIn {
     #[serde(default)]
-    color: Option<String>,
+    pub(crate) color: Option<String>,
     #[serde(default)]
-    style: Option<String>,
+    pub(crate) style: Option<String>,
     #[serde(rename = "ooxmlStyle", default)]
-    ooxml_style: Option<String>,
+    pub(crate) ooxml_style: Option<String>,
     #[serde(default)]
-    width: Option<f64>,
+    pub(crate) width: Option<f64>,
     #[serde(default)]
-    space: Option<f64>,
+    pub(crate) space: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -2466,7 +2468,7 @@ pub(crate) struct TableBlockIn {
     #[serde(default)]
     pub(crate) rows: Vec<TableRowIn>,
     #[serde(default)]
-    bidi: Option<bool>,
+    pub(crate) bidi: Option<bool>,
     #[serde(default)]
     justification: Option<String>,
     #[serde(default)]
@@ -2484,7 +2486,7 @@ pub(crate) struct TableBlockIn {
     #[serde(default)]
     pub(crate) floating: Option<FloatingTablePositionIn>,
     #[serde(default)]
-    gridlines: Option<bool>,
+    pub(crate) gridlines: Option<bool>,
     /// The table's own `w:tblLook` asks for first-column formatting.
     #[serde(default)]
     first_column: Option<bool>,
@@ -2526,13 +2528,13 @@ pub(crate) type FloatingTablePositionIn = crate::types::FloatingTablePosition;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TableRowIn {
     #[serde(default)]
-    cells: Vec<TableCellIn>,
+    pub(crate) cells: Vec<TableCellIn>,
     #[serde(default)]
     source_row: Option<u64>,
     #[serde(default)]
-    grid_before: Option<u64>,
+    pub(crate) grid_before: Option<u64>,
     #[serde(default)]
-    grid_after: Option<u64>,
+    pub(crate) grid_after: Option<u64>,
     #[serde(default)]
     is_header: Option<bool>,
     #[serde(default)]
@@ -2543,7 +2545,7 @@ pub(crate) struct TableRowIn {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct TableCellIn {
+pub(crate) struct TableCellIn {
     #[serde(default)]
     text_direction: Option<String>,
     #[serde(default)]
@@ -2555,7 +2557,7 @@ struct TableCellIn {
     #[serde(default)]
     background: Option<String>,
     #[serde(default)]
-    borders: Option<CellBordersIn>,
+    pub(crate) borders: Option<CellBordersIn>,
     #[serde(default)]
     padding: Option<CellPaddingIn>,
     /// Cell content vertical alignment.
@@ -2577,15 +2579,15 @@ struct CellMarkerIn {
 }
 
 #[derive(Deserialize, Default)]
-struct CellBordersIn {
+pub(crate) struct CellBordersIn {
     #[serde(default)]
-    top: Option<BorderEdgeIn>,
+    pub(crate) top: Option<BorderEdgeIn>,
     #[serde(default)]
-    right: Option<BorderEdgeIn>,
+    pub(crate) right: Option<BorderEdgeIn>,
     #[serde(default)]
-    bottom: Option<BorderEdgeIn>,
+    pub(crate) bottom: Option<BorderEdgeIn>,
     #[serde(default)]
-    left: Option<BorderEdgeIn>,
+    pub(crate) left: Option<BorderEdgeIn>,
 }
 
 #[derive(Deserialize, Default, Clone, Copy)]
@@ -3298,7 +3300,7 @@ pub(crate) struct TableExtentIn {
     #[serde(default)]
     pub(crate) rows: Vec<TableRowExtentIn>,
     #[serde(default)]
-    column_widths: Vec<f64>,
+    pub(crate) column_widths: Vec<f64>,
     #[serde(default)]
     total_width: f64,
     #[serde(default)]
@@ -10487,7 +10489,7 @@ fn field_metadata(f: &FieldRunIn) -> FieldMetadata {
     }
 }
 
-fn border_visible(b: &BorderEdgeIn) -> bool {
+pub(crate) fn border_visible(b: &BorderEdgeIn) -> bool {
     border_paints(b.style.as_deref(), b.ooxml_style.as_deref(), b.width)
 }
 
@@ -10502,97 +10504,7 @@ pub(crate) fn border_paints(
         && width.unwrap_or(1.0) > 0.0
 }
 
-fn border_number(b: &BorderEdgeIn) -> u8 {
-    match b
-        .ooxml_style
-        .as_deref()
-        .or(b.style.as_deref())
-        .unwrap_or("single")
-    {
-        "single" | "solid" => 1,
-        "thick" => 2,
-        "double" => 3,
-        "dotted" => 4,
-        "dashed" => 5,
-        "dotDash" => 6,
-        "dotDotDash" => 7,
-        "triple" => 8,
-        "thinThickSmallGap" => 9,
-        "thickThinSmallGap" => 10,
-        "thinThickThinSmallGap" => 11,
-        "thinThickMediumGap" => 12,
-        "thickThinMediumGap" => 13,
-        "thinThickThinMediumGap" => 14,
-        "thinThickLargeGap" => 15,
-        "thickThinLargeGap" => 16,
-        "thinThickThinLargeGap" => 17,
-        "wave" => 18,
-        "doubleWave" => 19,
-        "dashSmallGap" => 20,
-        "dashDotStroked" => 21,
-        "threeDEmboss" | "ridge" => 22,
-        "threeDEngrave" | "groove" => 23,
-        "outset" => 24,
-        "inset" => 25,
-        _ => 1,
-    }
-}
-
-fn is_dot_dash_border(border_num: u8) -> bool {
-    matches!(border_num, 4..=7 | 20 | 21)
-}
-
-fn border_brightness_key(edge: &BorderEdgeIn) -> (u32, u32, u32) {
-    let (r, g, b) = edge
-        .color
-        .as_deref()
-        .map(|raw| raw.strip_prefix('#').unwrap_or(raw))
-        .filter(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .and_then(|hex| {
-            Some((
-                u32::from(u8::from_str_radix(&hex[0..2], 16).ok()?),
-                u32::from(u8::from_str_radix(&hex[2..4], 16).ok()?),
-                u32::from(u8::from_str_radix(&hex[4..6], 16).ok()?),
-            ))
-        })
-        .unwrap_or((0, 0, 0));
-    (r + b + 2 * g, b + 2 * g, g)
-}
-
-/// Resolves a shared cell edge from both neighbours per ECMA-376 Part 1 §17.4.66.
-fn resolve_shared_border<'a>(
-    first: Option<&'a BorderEdgeIn>,
-    second: Option<&'a BorderEdgeIn>,
-) -> Option<&'a BorderEdgeIn> {
-    let first = first.filter(|edge| border_visible(edge));
-    let second = second.filter(|edge| border_visible(edge));
-    let (Some(a), Some(b)) = (first, second) else {
-        return first.or(second);
-    };
-    let num_a = border_number(a);
-    let num_b = border_number(b);
-    let weight_a = a.width.unwrap_or(1.0) * f64::from(num_a);
-    let weight_b = b.width.unwrap_or(1.0) * f64::from(num_b);
-    if (weight_a - weight_b).abs() > 1e-9 {
-        return if weight_a > weight_b {
-            Some(a)
-        } else {
-            Some(b)
-        };
-    }
-    let rank_a = (!is_dot_dash_border(num_a), num_a);
-    let rank_b = (!is_dot_dash_border(num_b), num_b);
-    if rank_a != rank_b {
-        return if rank_a > rank_b { Some(a) } else { Some(b) };
-    }
-    if border_brightness_key(b) < border_brightness_key(a) {
-        Some(b)
-    } else {
-        Some(a)
-    }
-}
-
-fn display_border_style(style: Option<&str>) -> DisplayBorderStyle {
+pub(crate) fn display_border_style(style: Option<&str>) -> DisplayBorderStyle {
     match style.unwrap_or("single") {
         "double" => DisplayBorderStyle::Double,
         "dotted" => DisplayBorderStyle::Dotted,
@@ -10641,7 +10553,7 @@ fn border_dash(style: DisplayBorderStyle, width: f64) -> Option<Vec<Number>> {
     }
 }
 
-fn borders_edge_equal(a: Option<&BorderEdgeIn>, b: Option<&BorderEdgeIn>) -> bool {
+pub(crate) fn borders_edge_equal(a: Option<&BorderEdgeIn>, b: Option<&BorderEdgeIn>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(a), Some(b)) => a.style == b.style && a.width == b.width && a.color == b.color,
@@ -12434,14 +12346,14 @@ fn emit_text_box_fragment(
 // ---------------------------------------------------------------------------
 
 /// A cell resolved onto the column grid.
-struct GridCell {
-    row_index: usize,
-    cell_index: usize,
-    column_index: usize,
-    col_span: usize,
-    row_span: usize,
-    x: f64,
-    width: f64,
+pub(crate) struct GridCell {
+    pub(crate) row_index: usize,
+    pub(crate) cell_index: usize,
+    pub(crate) column_index: usize,
+    pub(crate) col_span: usize,
+    pub(crate) row_span: usize,
+    pub(crate) x: f64,
+    pub(crate) width: f64,
 }
 
 /// Resolves every cell onto the column grid and gives it a pixel `x` and width
@@ -12496,10 +12408,10 @@ fn compute_cell_grid(block: &TableBlockIn, column_widths: &[f64]) -> Vec<GridCel
 
 /// The columns one cell holds in one row of the table.
 #[derive(Clone, Copy)]
-struct CellColumns {
-    start: usize,
-    end: usize,
-    grid_index: usize,
+pub(crate) struct CellColumns {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) grid_index: usize,
 }
 
 /// Makes a row's cells, listed in grid order, disjoint and ascending; where
@@ -12633,40 +12545,44 @@ struct VisibleRow {
 
 /// A cell a table fragment paints: a grid cell, its box in fragment coordinates, and whether it
 /// carries document positions (a vertical-merge continuation re-paint does not).
-struct CellPaint {
-    grid_index: usize,
-    cell_y: f64,
-    cell_h: f64,
+pub(crate) struct CellPaint {
+    pub(crate) grid_index: usize,
+    pub(crate) cell_y: f64,
+    pub(crate) cell_h: f64,
     content_h: f64,
     collapsed_mark: bool,
-    is_first_row: bool,
+    pub(crate) is_first_row: bool,
     selectable: bool,
 }
 
 /// What one table fragment paints: the repeated header band and row window, every cell painted
 /// in them and the band everything clips to. Painting and page export both read it, so a
 /// fragment's exported content is exactly what it paints.
-struct TablePaintPlan {
-    row_tops: Vec<f64>,
-    grid: Vec<GridCell>,
-    row_count: usize,
-    row_cells: Vec<Vec<CellColumns>>,
-    carried: bool,
-    header_row_count: usize,
+pub(crate) struct TablePaintPlan {
+    pub(crate) row_tops: Vec<f64>,
+    pub(crate) grid: Vec<GridCell>,
+    pub(crate) row_count: usize,
+    pub(crate) row_cells: Vec<Vec<CellColumns>>,
+    pub(crate) carried: bool,
+    pub(crate) header_row_count: usize,
     semantic_header_count: usize,
     header_height: f64,
     visible_height: f64,
-    full_bottom_border: bool,
+    pub(crate) full_bottom_border: bool,
     /// Clip band in page coordinates; every emitted rect and text clips to it,
     /// so a row sliced by the page break cannot paint past the fragment.
     clip_top_y: f64,
-    clip_bottom_y: f64,
+    pub(crate) clip_bottom_y: f64,
     visible: Vec<VisibleRow>,
-    paints: Vec<CellPaint>,
+    pub(crate) paints: Vec<CellPaint>,
 }
 
 impl TablePaintPlan {
-    fn new(frag: &TableFragmentIn, block: &TableBlockIn, measure: &TableExtentIn) -> Self {
+    pub(crate) fn new(
+        frag: &TableFragmentIn,
+        block: &TableBlockIn,
+        measure: &TableExtentIn,
+    ) -> Self {
         let row_tops = row_y_positions(&measure.rows);
         let grid = compute_cell_grid(block, &measure.column_widths);
         let row_count = block.rows.len();
@@ -12871,59 +12787,8 @@ impl TablePaintPlan {
         }
     }
 
-    fn cell_at(&self, row: usize, col: usize) -> Option<&GridCell> {
-        let cells = self.row_cells.get(row)?;
-        let cell = cells.get(cells.partition_point(|cell| cell.end <= col))?;
-        (cell.start <= col).then(|| &self.grid[cell.grid_index])
-    }
-
-    fn cell_starting_at(&self, row: usize, col: usize) -> Option<&GridCell> {
-        self.cell_at(row, col).filter(|g| g.row_index == row)
-    }
-
-    /// The columns around `col` that the same cell holds in `row`, or the gap there.
-    fn columns_held_with(&self, row: usize, col: usize) -> Range<usize> {
-        let cells = self.row_cells.get(row).map_or(&[][..], Vec::as_slice);
-        let next = cells.partition_point(|cell| cell.end <= col);
-        match cells.get(next) {
-            Some(cell) if cell.start <= col => cell.start..cell.end,
-            after => {
-                let start = cells[..next].last().map_or(0, |cell| cell.end);
-                start..after.map_or(usize::MAX, |cell| cell.start)
-            }
-        }
-    }
-
-    fn right_neighbour(&self, g: &GridCell, row: usize, bidi: bool) -> Option<&GridCell> {
-        let right_col = if bidi {
-            g.column_index.checked_sub(1)?
-        } else {
-            g.column_index + g.col_span
-        };
-        let ng = self.cell_at(row, right_col)?;
-        ((ng.x - (g.x + g.width)).abs() < 1e-4).then_some(ng)
-    }
-
-    /// The grid row this fragment paints directly below `g`: the next row in the same band, or
-    /// the first body row under a repeated header band.
-    fn row_painted_below(&self, g: &GridCell, frag: &TableFragmentIn) -> Option<usize> {
-        let below_row = g.row_index + g.row_span;
-        let body_end = frag.row_end.min(self.row_count);
-        if g.row_index < self.header_row_count {
-            if below_row < self.header_row_count {
-                return Some(below_row);
-            }
-            return (below_row == self.header_row_count
-                && frag.row_start >= self.header_row_count
-                && frag.row_start < body_end
-                && frag.clip_top.unwrap_or(0.0) == 0.0)
-                .then_some(frag.row_start);
-        }
-        (below_row >= frag.row_start && below_row < body_end).then_some(below_row)
-    }
-
     /// The top of the band a cell clips to: header rows paint above the window.
-    fn cell_clip_top(&self, g: &GridCell) -> f64 {
+    pub(crate) fn cell_clip_top(&self, g: &GridCell) -> f64 {
         if g.row_index < self.header_row_count {
             self.clip_top_y
         } else {
@@ -12994,17 +12859,6 @@ impl TablePaintPlan {
     }
 }
 
-/// Whether a grid cell is on the table's outer leading edge, whose border insets content.
-fn is_first_grid_column(g: &GridCell, block: &TableBlockIn, measure: &TableExtentIn) -> bool {
-    let row = &block.rows[g.row_index];
-    if block.bidi == Some(true) {
-        g.column_index + g.col_span + row.grid_after.unwrap_or(0).min(16_384) as usize
-            >= measure.column_widths.len()
-    } else {
-        g.column_index == row.grid_before.unwrap_or(0).min(16_384) as usize
-    }
-}
-
 /// Paints the row window this page shows of a table: the repeated header band,
 /// the visible rows, re-emitted vertical merges, collapsed shared borders, and
 /// the cut edges that close the fragment where a page break sliced it.
@@ -13028,7 +12882,8 @@ fn emit_table_fragment_inner(
 ) {
     let stamp_from = prims.len();
     let table_id = block_key(&frag.block_id);
-    let plan = TablePaintPlan::new(frag, block, measure);
+    let borders = resolve_fragment_borders(frag, block, measure);
+    let plan = &borders.plan;
     let TablePaintPlan {
         row_tops,
         grid,
@@ -13040,7 +12895,7 @@ fn emit_table_fragment_inner(
         clip_top_y,
         clip_bottom_y,
         ..
-    } = &plan;
+    } = plan;
     let (carried, header_row_count, semantic_header_count, header_height, visible_height) = (
         *carried,
         *header_row_count,
@@ -13049,12 +12904,6 @@ fn emit_table_fragment_inner(
         *visible_height,
     );
     let (clip_top_y, clip_bottom_y) = (*clip_top_y, *clip_bottom_y);
-    struct PaintedCell<'a> {
-        g: &'a GridCell,
-        cell_h: f64,
-        is_first_row: bool,
-        selectable: bool,
-    }
 
     let block_ref = BlockRef::of(&frag.block_id);
     let table_revision = whole_table_revision(block);
@@ -13106,21 +12955,12 @@ fn emit_table_fragment_inner(
 
     // per cell: background, collapsed borders, then content — clipped to the
     // fragment window
-    for paint in &plan.paints {
+    for p in borders.cells() {
         let cell_stamp_from = prims.len();
-        let g = &grid[paint.grid_index];
-        let cell = &block.rows[g.row_index].cells[g.cell_index];
-        let cx = frag.x + g.x;
-        let cy = frag.y + paint.cell_y;
-        let clip_top_y = plan.cell_clip_top(g);
-        // The outer left border insets cell content by its width.
-        let is_first_col = is_first_grid_column(g, block, measure);
-        let p = PaintedCell {
-            g,
-            cell_h: paint.cell_h,
-            is_first_row: paint.is_first_row,
-            selectable: paint.selectable,
-        };
+        let (paint, g, cell) = (p.paint, p.g, p.cell);
+        let (cx, cy) = (p.cx, p.cy);
+        let clip_top_y = p.clip_top_y;
+        let is_first_col = p.is_first_col;
         // Grid position stamped on every primitive inside this cell. A vertical
         // merge continuation keeps the anchor cell's row and column and flags
         // itself so consumers know it is a re-paint.
@@ -13179,14 +13019,14 @@ fn emit_table_fragment_inner(
             col: p.g.column_index as u64,
             row_span: block.source_span(p.g.row_index, p.g.row_span),
             col_span: p.g.col_span as u64,
-            continuation: if p.selectable { None } else { Some(true) },
+            continuation: if paint.selectable { None } else { Some(true) },
             cell_id: Some(cell_id),
             is_header: is_header.then_some(true),
             is_row_header: is_row_header.then_some(true),
             repeated_header: (carried && p.g.row_index < header_row_count).then_some(true),
             no_wrap: cell.no_wrap.filter(|value| *value),
             header_ids,
-            owns_top_border: (p.is_first_row
+            owns_top_border: (paint.is_first_row
                 && cell
                     .borders
                     .as_ref()
@@ -13220,7 +13060,7 @@ fn emit_table_fragment_inner(
         };
 
         if let Some(bg) = &cell.background
-            && let Some((t, b)) = clip(cy, cy + p.cell_h)
+            && let Some((t, b)) = clip(cy, cy + paint.cell_h)
         {
             let mut bg_attrs = block_ref.attrs();
             bg_attrs.cell = Some(Box::new(cell_ref.clone()));
@@ -13237,7 +13077,7 @@ fn emit_table_fragment_inner(
         if let Some(marker) = &cell.tracked_marker {
             let parent_row_revision_id = row_parent_revision_id(&block.rows[p.g.row_index]);
             let height = if ctx.mark_styles.is_word() {
-                p.cell_h
+                paint.cell_h
             } else {
                 CELL_STRUCTURAL_BAR_HEIGHT
             };
@@ -13266,27 +13106,9 @@ fn emit_table_fragment_inner(
             }
         }
 
-        // shared-edge collapse: every cell owns bottom and right, resolved against
-        // the neighbour's facing edge; top and left draw only on the outer boundary
-        let borders = cell.borders.as_ref();
-        let bidi = block.bidi == Some(true);
-        let gridlines = ctx.gridlines.filter(|_| block.gridlines == Some(true));
-        let mut push_edge = |x1: f64, y1: f64, x2: f64, y2: f64, e: Option<&BorderEdgeIn>| {
-            let visible = e.filter(|e| border_visible(e));
-            if visible.is_none() && gridlines.is_none() {
-                return;
-            }
-            // clip vertically to the window band
-            let (y1c, y2c) = (y1.max(clip_top_y), y2.min(clip_bottom_y));
-            if y1 != y2 && y2c - y1c <= 0.0 {
-                return;
-            }
-            if y1 == y2 && (y1 < clip_top_y || y1 > clip_bottom_y) {
-                return;
-            }
-            let (y1, y2) = if y1 == y2 { (y1, y2) } else { (y1c, y2c) };
-            let Some(e) = visible else {
-                if let Some(gridlines) = gridlines {
+        p.for_each_segment(ctx.gridlines, |_side, [x1, y1, x2, y2], visible| {
+            let Some((_winner, e)) = visible else {
+                if let Some(gridlines) = ctx.gridlines {
                     gridlines.borrow_mut().push(DisplayGridline {
                         x1: px(x1),
                         y1: px(y1),
@@ -13296,8 +13118,8 @@ fn emit_table_fragment_inner(
                 }
                 return;
             };
-            let style = display_border_style(e.style.as_deref());
-            let width = e.width.unwrap_or(1.0);
+            let style = e.style();
+            let width = e.width();
             // explicit ownership: the owning grid cell rides on the line so
             // consumers associate borders exactly (no geometric fallback)
             let line_attrs = DocAttrs {
@@ -13310,7 +13132,7 @@ fn emit_table_fragment_inner(
                 x2: px(x2),
                 y2: px(y2),
                 stroke_width: px(width),
-                color: e.color.clone().unwrap_or_else(|| "#000000".to_string()),
+                color: e.color(),
                 dash: border_dash(style, width),
                 role: Some(LineRole::TableBorder),
                 border_style: Some(style),
@@ -13318,165 +13140,7 @@ fn emit_table_fragment_inner(
                 attrs: line_attrs,
                 ..LinePrimitive::contract_defaults()
             }));
-        };
-        if p.is_first_row {
-            let e = borders.and_then(|b| b.top.as_ref());
-            let starts_table = if carried {
-                plan.header_row_count > 0
-            } else {
-                frag.clip_top.unwrap_or(0.0) == 0.0
-            };
-            let inset = match e {
-                Some(e) if p.g.row_index == 0 && starts_table => e.width.unwrap_or(1.0) / 2.0,
-                _ => 0.0,
-            };
-            push_edge(cx, cy + inset, cx + p.g.width, cy + inset, e);
-        }
-        let own_right = borders.and_then(|b| b.right.as_ref());
-        let span_end_row = (p.g.row_index + p.g.row_span).min(block.rows.len());
-        if p.g.row_span <= 1 || span_end_row <= p.g.row_index + 1 {
-            let neighbour_left = plan
-                .right_neighbour(p.g, p.g.row_index, bidi)
-                .and_then(|ng| {
-                    block.rows[ng.row_index].cells[ng.cell_index]
-                        .borders
-                        .as_ref()
-                })
-                .and_then(|b| b.left.as_ref());
-            let e = resolve_shared_border(own_right, neighbour_left);
-            push_edge(cx + p.g.width, cy, cx + p.g.width, cy + p.cell_h, e);
-        } else {
-            let base_top = row_tops.get(p.g.row_index).copied().unwrap_or(0.0);
-            let mut run_start_row = p.g.row_index;
-            let first_left = plan
-                .right_neighbour(p.g, p.g.row_index, bidi)
-                .and_then(|ng| {
-                    block.rows[ng.row_index].cells[ng.cell_index]
-                        .borders
-                        .as_ref()
-                })
-                .and_then(|b| b.left.as_ref());
-            let mut run_resolved = resolve_shared_border(own_right, first_left);
-            let mut uniform = true;
-            for r in (p.g.row_index + 1)..span_end_row {
-                let next_left = plan
-                    .right_neighbour(p.g, r, bidi)
-                    .and_then(|ng| {
-                        block.rows[ng.row_index].cells[ng.cell_index]
-                            .borders
-                            .as_ref()
-                    })
-                    .and_then(|b| b.left.as_ref());
-                let next_resolved = resolve_shared_border(own_right, next_left);
-                if !borders_edge_equal(run_resolved, next_resolved) {
-                    uniform = false;
-                    let y1 =
-                        cy + (row_tops.get(run_start_row).copied().unwrap_or(base_top) - base_top);
-                    let y2 = cy + (row_tops.get(r).copied().unwrap_or(base_top) - base_top);
-                    push_edge(cx + p.g.width, y1, cx + p.g.width, y2, run_resolved);
-                    run_start_row = r;
-                    run_resolved = next_resolved;
-                }
-            }
-            let y1 = if uniform {
-                cy
-            } else {
-                cy + (row_tops.get(run_start_row).copied().unwrap_or(base_top) - base_top)
-            };
-            push_edge(
-                cx + p.g.width,
-                y1,
-                cx + p.g.width,
-                cy + p.cell_h,
-                run_resolved,
-            );
-        }
-        let own_bottom = borders.and_then(|b| b.bottom.as_ref());
-        let bottom_y = |e: Option<&BorderEdgeIn>| {
-            if plan.full_bottom_border && p.g.row_index + p.g.row_span >= block.rows.len() {
-                frag.y + frag.height - e.map_or(0.0, |e| e.width.unwrap_or(1.0)) / 2.0
-            } else {
-                cy + p.cell_h
-            }
-        };
-        let below_row = plan.row_painted_below(p.g, frag);
-        if below_row.is_none() {
-            let y = bottom_y(own_bottom);
-            push_edge(cx, y, cx + p.g.width, y, own_bottom);
-        } else if p.g.col_span <= 1 {
-            let neighbour_top = below_row
-                .and_then(|row| plan.cell_starting_at(row, p.g.column_index))
-                .and_then(|ng| {
-                    block.rows[ng.row_index].cells[ng.cell_index]
-                        .borders
-                        .as_ref()
-                })
-                .and_then(|b| b.top.as_ref());
-            let e = resolve_shared_border(own_bottom, neighbour_top);
-            let y = bottom_y(e);
-            push_edge(cx, y, cx + p.g.width, y, e);
-        } else {
-            let col_at = |offset: usize| {
-                if bidi {
-                    p.g.column_index + p.g.col_span - 1 - offset
-                } else {
-                    p.g.column_index + offset
-                }
-            };
-            let col_width = |col: usize| measure.column_widths.get(col).copied().unwrap_or(0.0);
-            let first_col = col_at(0);
-            let first_top = below_row
-                .and_then(|row| plan.cell_starting_at(row, first_col))
-                .and_then(|ng| {
-                    block.rows[ng.row_index].cells[ng.cell_index]
-                        .borders
-                        .as_ref()
-                })
-                .and_then(|b| b.top.as_ref());
-            let mut run_resolved = resolve_shared_border(own_bottom, first_top);
-            let mut run_x1 = cx;
-            let mut cursor_x = cx + col_width(first_col);
-            let mut uniform = true;
-            let held_with = |col| below_row.map_or(0..0, |row| plan.columns_held_with(row, col));
-            let mut resolved_columns = held_with(first_col);
-            for offset in 1..p.g.col_span {
-                let c = col_at(offset);
-                if resolved_columns.contains(&c) {
-                    cursor_x += col_width(c);
-                    continue;
-                }
-                resolved_columns = held_with(c);
-                let next_top = below_row
-                    .and_then(|row| plan.cell_starting_at(row, c))
-                    .and_then(|ng| {
-                        block.rows[ng.row_index].cells[ng.cell_index]
-                            .borders
-                            .as_ref()
-                    })
-                    .and_then(|b| b.top.as_ref());
-                let next_resolved = resolve_shared_border(own_bottom, next_top);
-                if !borders_edge_equal(run_resolved, next_resolved) {
-                    uniform = false;
-                    let y = bottom_y(run_resolved);
-                    push_edge(run_x1, y, cursor_x, y, run_resolved);
-                    run_x1 = cursor_x;
-                    run_resolved = next_resolved;
-                }
-                cursor_x += col_width(c);
-            }
-            let y = bottom_y(run_resolved);
-            let x2 = if uniform { cx + p.g.width } else { cursor_x };
-            push_edge(run_x1, y, x2, y, run_resolved);
-        }
-        if is_first_col {
-            push_edge(
-                cx,
-                cy,
-                cx,
-                cy + p.cell_h,
-                borders.and_then(|b| b.left.as_ref()),
-            );
-        }
+        });
 
         let content_stamp_from = prims.len();
         let cell_window = frag.cell_window(g);
@@ -13505,7 +13169,7 @@ fn emit_table_fragment_inner(
                 .is_some_and(|(frame, _)| frame.content_end > frame.clip_bottom_y + 1e-6);
 
         let cell_clip_top = cy.max(clip_top_y);
-        let cell_clip_bottom = (cy + p.cell_h).min(clip_bottom_y);
+        let cell_clip_bottom = (cy + paint.cell_h).min(clip_bottom_y);
         let cell_clip = ClipRect {
             x: Some(px(cx)),
             y: Some(px(cell_clip_top)),
@@ -13537,7 +13201,7 @@ fn emit_table_fragment_inner(
                 (windowed_lines && !collapsed).then_some((line_clip_top, line_clip_bottom)),
                 content_cuts.0 || content_cuts.1,
                 ctx,
-                p.selectable,
+                paint.selectable,
                 &cell_ref,
                 &block_ref,
                 place_cell_shapes,

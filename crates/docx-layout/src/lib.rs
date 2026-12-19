@@ -82,6 +82,7 @@ pub mod progress;
 pub mod regions;
 pub mod resolve_lines;
 mod revision_colors;
+mod table_borders;
 mod transcode;
 pub mod types;
 mod utf16_index;
