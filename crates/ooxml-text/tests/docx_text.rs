@@ -901,7 +901,7 @@ fn kern_enabled_truth_table() {
     assert!(kern_enabled(40, 20));
 }
 
-// end-to-end proof that the kern_features contract holds through rustybuzz:
+// end-to-end proof that the kern_features contract holds through the shaper:
 // kern-on shaping tightens "AV" below the plain hmtx sum, kern-off equals it
 #[test]
 fn kern_features_gate_pair_kerning_in_shaping() {
@@ -931,9 +931,9 @@ fn kern_features_gate_pair_kerning_in_shaping() {
     );
 }
 
-/// Turning kerning off routes rustybuzz 0.20.1 through the legacy `kern`
-/// table, which reverses a backward buffer and then skips the un-reverse.
-/// RTL glyphs must still come back in visual order.
+/// Kerning off on an RTL run still comes back in visual order. rustybuzz
+/// 0.20.1 needed a post-shape reverse here (it un-reversed only when kerning
+/// was on); harfrust returns visual order directly.
 #[test]
 fn kern_off_keeps_rtl_glyphs_in_visual_order() {
     let (store, id) = store_with_font();
