@@ -2548,6 +2548,47 @@ fn native_insert_inside_text_before_an_image_keeps_the_picture() {
 }
 
 #[test]
+fn inserting_double_spaces_before_a_picture_preserves_the_run() {
+    let source = inline_picture_fixture("Oryx");
+    let session = open(&source);
+    let id = key(&session, "body", "Oryx");
+    session
+        .insert_text("body", &id, 1, "Amber  ", None, None)
+        .unwrap();
+    assert_eq!(
+        document_xml(&save(&session).bytes),
+        document_xml(&source).replace("<w:t>Oryx", r#"<w:t xml:space="preserve">OAmber  ryx"#)
+    );
+}
+
+#[test]
+fn inserting_after_a_mid_paragraph_picture_keeps_left_formatting() {
+    let source = inline_picture_fixture("Oryx");
+    let mut files = parts(&source);
+    let xml = document_xml(&source).replace(
+        "</w:drawing></w:r>",
+        "</w:drawing></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>Gold</w:t></w:r>",
+    );
+    files.insert("word/document.xml".to_owned(), xml.into_bytes());
+    let bytes = ooxml_opc::rezip_parts(&files.into_iter().collect::<Vec<_>>()).unwrap();
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &bytes).unwrap();
+    doc.insert_text(
+        &EditCtx::local("", ""),
+        Position::new("body", 5),
+        "Amber",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let runs = doc.story_segments("body").unwrap();
+    let inserted = runs
+        .iter()
+        .find(|r| matches!(&r.content, docx_edit::SegmentContent::Text(t) if t.contains("Amber")))
+        .unwrap();
+    assert!(!inserted.attributes.contains_key("bold"));
+}
+
+#[test]
 fn inserting_text_after_a_picture_keeps_the_leading_space_and_image() {
     let source = inline_picture_fixture("Silver");
     let mut files = parts(&source);

@@ -295,10 +295,11 @@ fn insertion_attrs<T: ReadTxn>(
             at.checked_sub(1).and_then(unit_at).map(|c| &c.kind)
             && crate::map_string(map, txn, KIND_KEY)
                 .is_some_and(|kind| matches!(kind.as_str(), "shape" | "image" | "sdt"))
-            && at
-                .checked_sub(2)
-                .and_then(unit_at)
-                .is_none_or(|c| matches!(c.kind, ChunkKind::Pilcrow(_)))
+            && (at == 1
+                || at
+                    .checked_sub(2)
+                    .and_then(unit_at)
+                    .is_some_and(|c| matches!(c.kind, ChunkKind::Pilcrow(_))))
             && let Some(right) = unit_at(at)
             && matches!(right.kind, ChunkKind::Text(_))
             && !right.attrs.contains_key(HYPERLINK)
