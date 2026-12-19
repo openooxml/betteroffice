@@ -15,11 +15,11 @@ use pyo3::types::{PyBool, PyBytes, PyDict, PyInt};
 use python_common::{generated_client_id, host_font, map_io_error};
 
 use betteroffice_pptx::{
-    Background, CaretAnchor, CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, EditCtx,
-    EditError, EditOrigin, EditRequest, Error as CoreError, ExportError as CoreExportError,
-    FindRequest, FontPolicy, LineDraft, LineEnd, MAX_COLLABORATION_BYTES,
-    MAX_COLLABORATION_CLIENT_ID, MAX_REQUEST_BYTES, ParagraphSnapshot, ParseLimits, PictureDraft,
-    PptxExportOptions, PptxMarkdownOptions, PptxStructuredContent,
+    Background, CaretAnchor, CommentFlavor, CommentReceipt, CommentSnapshot, ConnectorSide,
+    DeckSnapshot, EditCtx, EditError, EditOrigin, EditRequest, Error as CoreError,
+    ExportError as CoreExportError, FindRequest, FontPolicy, LineDraft, LineEnd,
+    MAX_COLLABORATION_BYTES, MAX_COLLABORATION_CLIENT_ID, MAX_REQUEST_BYTES, ParagraphSnapshot,
+    ParseLimits, PictureDraft, PptxExportOptions, PptxMarkdownOptions, PptxStructuredContent,
     Presentation as CorePresentation, PresetShapeDraft, ProposalError, ProposalRequest,
     ReadRequest, RenderOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
     ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt,
@@ -337,6 +337,19 @@ fn autofit_name(autofit: TextAutofitMode) -> &'static str {
         TextAutofitMode::Normal => "normal",
         TextAutofitMode::None => "none",
     }
+}
+
+fn parse_connector_side(side: Option<&str>, field: &str) -> PyResult<Option<ConnectorSide>> {
+    side.map(|value| match value {
+        "top" => Ok(ConnectorSide::Top),
+        "right" => Ok(ConnectorSide::Right),
+        "bottom" => Ok(ConnectorSide::Bottom),
+        "left" => Ok(ConnectorSide::Left),
+        other => Err(PyValueError::new_err(format!(
+            "{field} must be top, right, bottom, or left, not {other:?}"
+        ))),
+    })
+    .transpose()
 }
 
 fn parse_line_end(end: Option<&Bound<'_, PyDict>>, field: &str) -> PyResult<Option<LineEnd>> {
@@ -2099,7 +2112,8 @@ impl PyPresentation {
     #[pyo3(signature = (
         slide, *, from_x, from_y, to_x, to_y,
         geometry = None, name = None, color = None, width_pt = None,
-        dash = None, head_end = None, tail_end = None
+        dash = None, head_end = None, tail_end = None,
+        from_side = None, to_side = None, detour = None, adjust_values = None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn add_line(
@@ -2116,10 +2130,16 @@ impl PyPresentation {
         dash: Option<String>,
         head_end: Option<&Bound<'_, PyDict>>,
         tail_end: Option<&Bound<'_, PyDict>>,
+        from_side: Option<&str>,
+        to_side: Option<&str>,
+        detour: Option<i64>,
+        adjust_values: Option<BTreeMap<String, f64>>,
     ) -> PyResult<PyShapeEdit> {
         let slide_id = self.resolve_slide_id(slide)?;
         let head_end = parse_line_end(head_end, "head_end")?;
         let tail_end = parse_line_end(tail_end, "tail_end")?;
+        let from_side = parse_connector_side(from_side, "from_side")?;
+        let to_side = parse_connector_side(to_side, "to_side")?;
         let has_stroke = color.is_some()
             || width_pt.is_some()
             || dash.is_some()
@@ -2140,6 +2160,10 @@ impl PyPresentation {
                 head_end,
                 tail_end,
             }),
+            from_side,
+            to_side,
+            detour,
+            adjust_values,
         };
         let receipt = self.committed(self.presentation.add_line(
             &self.edit_ctx(),

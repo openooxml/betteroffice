@@ -20,6 +20,7 @@ import {
   pointerTargetAtPoint,
   movedShapeRect,
   passedDragThreshold,
+  renderedShapeBounds,
   resizeCommitDelta,
   resizeCursor,
   resizedBounds,
@@ -698,5 +699,97 @@ describe('zero-axis connector lines', () => {
       width: 1_219_200,
       height: 2_500_000,
     });
+  });
+
+  it('expands renderedShapeBounds over unpinned connector paths before flip and rotation', () => {
+    const connectorShape = { ...shape('connector', 0, 0, 100, 100), geometry: 'bentConnector3' };
+
+    // Rotated 90deg + flipH U-turn with adj1 = 1.5 -> detour leg at slide y = 50, x in [100, 200]
+    const rotatedUTurn: SlideDisplayList = {
+      ...frame,
+      primitives: [{
+        kind: 'shape',
+        objectId: 10,
+        shapeId: 'connector',
+        name: 'UTurn',
+        x: 100,
+        y: 100,
+        w: 100,
+        h: 100,
+        geometry: 'bentConnector3',
+        transform: { rotationDeg: 90, flipH: true },
+        stroke: { color: '#000000', width: 2 },
+        path: [
+          { type: 'move', x: 0, y: 0 },
+          { type: 'line', x: 1.5, y: 0 },
+          { type: 'line', x: 1.5, y: 1 },
+          { type: 'line', x: 1, y: 1 },
+        ],
+      }],
+    };
+    const uTurnBounds = renderedShapeBounds(rotatedUTurn, connectorShape)!;
+    expect(uTurnBounds.x).toBeCloseTo(100);
+    expect(uTurnBounds.y).toBeCloseTo(50);
+    expect(uTurnBounds.width).toBeCloseTo(100);
+    expect(uTurnBounds.height).toBeCloseTo(150);
+
+    // Back-wrap connector with adj1 = -0.5, adj3 = 1.5 and flipH: true
+    // Frame x: [300, 500], local x in [200, 600] mirrored around cx=400 -> slide x in [200, 600]
+    const backWrap: SlideDisplayList = {
+      ...frame,
+      primitives: [{
+        kind: 'shape',
+        objectId: 11,
+        shapeId: 'connector',
+        name: 'BackWrap',
+        x: 300,
+        y: 200,
+        w: 200,
+        h: 100,
+        geometry: 'bentConnector5',
+        transform: { flipH: true },
+        stroke: { color: '#000000', width: 2 },
+        path: [
+          { type: 'move', x: 0, y: 0 },
+          { type: 'line', x: -0.5, y: 0 },
+          { type: 'line', x: -0.5, y: 0.5 },
+          { type: 'line', x: 1.5, y: 0.5 },
+          { type: 'line', x: 1.5, y: 1 },
+          { type: 'line', x: 1, y: 1 },
+        ],
+      }],
+    };
+    const backBounds = renderedShapeBounds(backWrap, connectorShape)!;
+    expect(backBounds.x).toBeCloseTo(200);
+    expect(backBounds.y).toBeCloseTo(200);
+    expect(backBounds.width).toBeCloseTo(400);
+    expect(backBounds.height).toBeCloseTo(100);
+
+    // Zero-height connector with unpinned x and cubic/quad control points
+    const flatConnector: SlideDisplayList = {
+      ...frame,
+      primitives: [{
+        kind: 'shape',
+        objectId: 12,
+        shapeId: 'connector',
+        name: 'Flat',
+        x: 100,
+        y: 200,
+        w: 100,
+        h: 0,
+        geometry: 'bentConnector3',
+        stroke: { color: '#000000', width: 2 },
+        path: [
+          { type: 'move', x: 0, y: 0 },
+          { type: 'line', x: 1.5, y: 0 },
+          { type: 'line', x: 1, y: 1 },
+        ],
+      }],
+    };
+    const flatBounds = renderedShapeBounds(flatConnector, connectorShape)!;
+    expect(flatBounds.x).toBeCloseTo(100);
+    expect(flatBounds.y).toBeCloseTo(200);
+    expect(flatBounds.width).toBeCloseTo(150);
+    expect(flatBounds.height).toBeCloseTo(0);
   });
 });

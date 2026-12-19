@@ -18,8 +18,22 @@ interface RasterTextBox extends RasterPrimitiveBase {
   lines: RasterTextLine[];
   textShadow?: RasterShadow;
 }
+type RasterPathCommand =
+  | { type: 'move'; x: number; y: number }
+  | { type: 'line'; x: number; y: number }
+  | { type: 'quad'; cpx: number; cpy: number; x: number; y: number }
+  | {
+      type: 'cubic';
+      cp1x: number;
+      cp1y: number;
+      cp2x: number;
+      cp2y: number;
+      x: number;
+      y: number;
+    }
+  | { type: 'close' };
 type RasterPrimitive = RasterTextBox
-  | (RasterPrimitiveBase & { kind: 'shape' | 'image'; assetId?: string; shadow?: RasterShadow; stroke?: RasterStroke })
+  | (RasterPrimitiveBase & { kind: 'shape' | 'image'; assetId?: string; shadow?: RasterShadow; stroke?: RasterStroke; path?: readonly RasterPathCommand[] })
   | (RasterPrimitiveBase & { kind: 'chart' | 'table'; primitives: RasterPrimitive[] })
   | (RasterPrimitiveBase & { kind: 'placeholder' });
 interface RasterDisplayList { width: number; height: number; background?: unknown; primitives: RasterPrimitive[] }
@@ -619,7 +633,37 @@ export function applyPrimitiveTransform(ctx: CanvasRenderingContext2D, primitive
   ctx.translate(-cx, -cy);
 }
 
-function layerBounds(
+function localPrimitiveRect(primitive: RasterPrimitive): { x: number; y: number; w: number; h: number } {
+  let minX = Math.min(primitive.x, primitive.x + primitive.w);
+  let maxX = Math.max(primitive.x, primitive.x + primitive.w);
+  let minY = Math.min(primitive.y, primitive.y + primitive.h);
+  let maxY = Math.max(primitive.y, primitive.y + primitive.h);
+  if (primitive.kind === 'shape' && primitive.path?.length) {
+    const include = (nx: number, ny: number) => {
+      if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
+      const px = primitive.x + nx * primitive.w;
+      const py = primitive.y + ny * primitive.h;
+      if (!Number.isFinite(px) || !Number.isFinite(py)) return;
+      minX = Math.min(minX, px);
+      maxX = Math.max(maxX, px);
+      minY = Math.min(minY, py);
+      maxY = Math.max(maxY, py);
+    };
+    for (const command of primitive.path) {
+      if (command.type === 'close') continue;
+      if (command.type === 'quad') {
+        include(command.cpx, command.cpy);
+      } else if (command.type === 'cubic') {
+        include(command.cp1x, command.cp1y);
+        include(command.cp2x, command.cp2y);
+      }
+      include(command.x, command.y);
+    }
+  }
+  return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+}
+
+export function layerBounds(
   primitive: RasterPrimitive, parents: readonly RasterPrimitive[], factor: number, list: RasterDisplayList,
 ): RasterRect | null {
   const line = primitive.kind === 'textBox' ? primitive.lines[0] : undefined;
@@ -632,7 +676,7 @@ function layerBounds(
   const spread = outline + Math.abs(shadow?.dx ?? 0) + Math.abs(shadow?.dy ?? 0) + (shadow?.blur ?? 0) * 3 + 2;
   const rect = line ? { x: Math.min(primitive.x, line.x), y: line.y,
     w: Math.max(primitive.x + primitive.w, line.x + line.width) - Math.min(primitive.x, line.x),
-    h: line.height } : primitive;
+    h: line.height } : localPrimitiveRect(primitive);
   const points = [{ x: rect.x - spread, y: rect.y - spread },
     { x: rect.x + rect.w + spread, y: rect.y - spread },
     { x: rect.x - spread, y: rect.y + rect.h + spread },

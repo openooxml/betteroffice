@@ -200,15 +200,60 @@ export function renderedShapeBounds(
   );
   if (primitives.length === 0) return null;
   const bounds = primitives.map((primitive) => {
+    let minX = Math.min(primitive.x, primitive.x + primitive.w);
+    let maxX = Math.max(primitive.x, primitive.x + primitive.w);
+    let minY = Math.min(primitive.y, primitive.y + primitive.h);
+    let maxY = Math.max(primitive.y, primitive.y + primitive.h);
+    if (primitive.kind === 'shape' && primitive.path.length > 0) {
+      const include = (nx: number, ny: number) => {
+        if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
+        const px = primitive.x + nx * primitive.w;
+        const py = primitive.y + ny * primitive.h;
+        if (!Number.isFinite(px) || !Number.isFinite(py)) return;
+        minX = Math.min(minX, px);
+        maxX = Math.max(maxX, px);
+        minY = Math.min(minY, py);
+        maxY = Math.max(maxY, py);
+      };
+      for (const command of primitive.path) {
+        if (command.type === 'close') continue;
+        if (command.type === 'quad') {
+          include(command.cpx, command.cpy);
+        } else if (command.type === 'cubic') {
+          include(command.cp1x, command.cp1y);
+          include(command.cp2x, command.cp2y);
+        }
+        include(command.x, command.y);
+      }
+    }
+    const cx = primitive.x + primitive.w / 2;
+    const cy = primitive.y + primitive.h / 2;
     const angle = ((primitive.transform?.rotationDeg ?? 0) * Math.PI) / 180;
-    const width = Math.abs(primitive.w * Math.cos(angle)) + Math.abs(primitive.h * Math.sin(angle));
-    const height = Math.abs(primitive.w * Math.sin(angle)) + Math.abs(primitive.h * Math.cos(angle));
-    return {
-      x: primitive.x + (primitive.w - width) / 2,
-      y: primitive.y + (primitive.h - height) / 2,
-      width,
-      height,
-    };
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const sx = primitive.transform?.flipH ? -1 : 1;
+    const sy = primitive.transform?.flipV ? -1 : 1;
+    const corners = [
+      { x: minX, y: minY },
+      { x: maxX, y: minY },
+      { x: minX, y: maxY },
+      { x: maxX, y: maxY },
+    ];
+    let left = Infinity;
+    let top = Infinity;
+    let right = -Infinity;
+    let bottom = -Infinity;
+    for (const corner of corners) {
+      const dx = (corner.x - cx) * sx;
+      const dy = (corner.y - cy) * sy;
+      const x = cx + dx * cos - dy * sin;
+      const y = cy + dx * sin + dy * cos;
+      left = Math.min(left, x);
+      top = Math.min(top, y);
+      right = Math.max(right, x);
+      bottom = Math.max(bottom, y);
+    }
+    return { x: left, y: top, width: right - left, height: bottom - top };
   });
   const left = Math.min(...bounds.map((bound) => bound.x));
   const top = Math.min(...bounds.map((bound) => bound.y));

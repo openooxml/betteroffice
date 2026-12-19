@@ -1,8 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
+use ooxml_drawingml::{GeometryPathCommand, connector_geometry_for_rendering};
 use pptx_edit::{
-    DeckSession, EditCtx, LineDraft, LineEnd, ProposalChangeKind, ProposalEdit, ProposalRequest,
-    ShapePoint, ShapeRect, ShapeSnapshot, ShapeStroke,
+    ConnectorSide, DeckSession, EditCtx, LineDraft, LineEnd, PresetShapeDraft, ProposalChangeKind,
+    ProposalEdit, ProposalRequest, ShapePoint, ShapeRect, ShapeSnapshot, ShapeStroke,
 };
 use yrs::{Map, MapRef, ReadTxn, Transact};
 
@@ -270,6 +271,7 @@ fn add_line_supports_all_directions_connectors_dashes_arrows_and_round_trips() {
                             length: Some("lg".to_owned()),
                         }),
                     }),
+                    ..LineDraft::default()
                 },
             )
             .unwrap();
@@ -312,6 +314,7 @@ fn add_line_supports_all_directions_connectors_dashes_arrows_and_round_trips() {
                 },
                 geometry: Some("bentConnector3".to_owned()),
                 stroke: None,
+                ..LineDraft::default()
             },
         )
         .unwrap();
@@ -360,6 +363,7 @@ fn add_line_supports_all_directions_connectors_dashes_arrows_and_round_trips() {
                     to: ShapePoint { x: 100, y: 100 },
                     geometry: None,
                     stroke: None,
+                    ..LineDraft::default()
                 },
             )
             .is_err()
@@ -375,6 +379,7 @@ fn add_line_supports_all_directions_connectors_dashes_arrows_and_round_trips() {
                     to: ShapePoint { x: 100, y: 100 },
                     geometry: Some("rect".to_owned()),
                     stroke: None,
+                    ..LineDraft::default()
                 },
             )
             .is_err()
@@ -625,6 +630,7 @@ fn add_line_proposal_previews_accepts_and_undoes_with_refs() {
                             width_pt: Some(2.0),
                             ..ShapeStroke::default()
                         }),
+                        ..LineDraft::default()
                     },
                 },
                 ProposalEdit::SetShapeStroke {
@@ -683,6 +689,1079 @@ fn add_line_proposal_previews_accepts_and_undoes_with_refs() {
 }
 
 #[test]
+fn elbow_connectors_route_vertical_swimlanes_and_same_side_uturns() {
+    let session = DeckSession::open(SOURCE, 41).unwrap();
+    let slide_id = session.snapshot().unwrap().slides[0].id.clone();
+
+    // Two swimlane boxes stacked across rows: Node1 (top-left) -> Node2 (bottom-right)
+    session
+        .add_shape(
+            &context(),
+            &slide_id,
+            &PresetShapeDraft {
+                name: "Node1".to_owned(),
+                geometry: "rect".to_owned(),
+                rect: ShapeRect {
+                    x: 222 * 9525,
+                    y: 158 * 9525,
+                    width: 124 * 9525,
+                    height: 76 * 9525,
+                },
+                fill: Some("#FFFFFF".to_owned()),
+            },
+        )
+        .unwrap();
+    session
+        .add_shape(
+            &context(),
+            &slide_id,
+            &PresetShapeDraft {
+                name: "Node2".to_owned(),
+                geometry: "rect".to_owned(),
+                rect: ShapeRect {
+                    x: 394 * 9525,
+                    y: 310 * 9525,
+                    width: 124 * 9525,
+                    height: 76 * 9525,
+                },
+                fill: Some("#FFFFFF".to_owned()),
+            },
+        )
+        .unwrap();
+
+    // 1. Auto-inferred Bottom -> Top swimlane handoff rotates 90 deg (V -> H -> V)
+    session
+        .add_line(
+            &context(),
+            &slide_id,
+            &LineDraft {
+                name: "Swimlane Handoff".to_owned(),
+                from: ShapePoint {
+                    x: 284 * 9525,
+                    y: 234 * 9525,
+                },
+                to: ShapePoint {
+                    x: 456 * 9525,
+                    y: 310 * 9525,
+                },
+                geometry: Some("bentConnector3".to_owned()),
+                stroke: Some(ShapeStroke {
+                    color: Some("#2563EB".to_owned()),
+                    width_pt: Some(2.0),
+                    tail_end: Some(LineEnd {
+                        end_type: "triangle".to_owned(),
+                        width: Some("med".to_owned()),
+                        length: Some("med".to_owned()),
+                    }),
+                    ..ShapeStroke::default()
+                }),
+                ..LineDraft::default()
+            },
+        )
+        .unwrap();
+
+    let (_, handoff) = shape_named(&session, "Swimlane Handoff");
+    assert_eq!(handoff.geometry, "bentConnector3");
+    assert_eq!(handoff.rotation_deg, 90.0);
+    assert!(!handoff.flip_h);
+    assert!(handoff.flip_v);
+    assert_eq!(handoff.width, 76 * 9525);
+    assert_eq!(handoff.height, 172 * 9525);
+
+    // 2. Same-side Bottom -> Bottom U-turn uses rot=90 deg + unpinned adj1 > 1.0
+    session
+        .add_line(
+            &context(),
+            &slide_id,
+            &LineDraft {
+                name: "Return Loop".to_owned(),
+                from: ShapePoint {
+                    x: 787 * 9525,
+                    y: 306 * 9525,
+                },
+                to: ShapePoint {
+                    x: 560 * 9525,
+                    y: 306 * 9525,
+                },
+                geometry: Some("bentConnector3".to_owned()),
+                from_side: Some(ConnectorSide::Bottom),
+                to_side: Some(ConnectorSide::Bottom),
+                detour: Some(48 * 9525),
+                stroke: Some(ShapeStroke {
+                    color: Some("#38BDF8".to_owned()),
+                    width_pt: Some(2.0),
+                    tail_end: Some(LineEnd {
+                        end_type: "triangle".to_owned(),
+                        width: Some("med".to_owned()),
+                        length: Some("med".to_owned()),
+                    }),
+                    ..ShapeStroke::default()
+                }),
+                ..LineDraft::default()
+            },
+        )
+        .unwrap();
+
+    let (_, uturn) = shape_named(&session, "Return Loop");
+    assert_eq!(uturn.geometry, "bentConnector3");
+    assert_eq!(uturn.rotation_deg, 90.0);
+    assert!(*uturn.adjust_values.get("adj1").unwrap() > 1.0);
+
+    // 3. Round-trip save & reopen preserves rot="5400000" and unpinned adj1
+    let saved = session.save().unwrap();
+    let xml = slide_xml(&saved);
+    assert!(xml.contains(r#"rot="5400000""#), "{xml}");
+    let reopened = DeckSession::open(&saved, 42).unwrap();
+    let (_, reopened_handoff) = shape_named(&reopened, "Swimlane Handoff");
+    assert_eq!(reopened_handoff.rotation_deg, 90.0);
+    let (_, reopened_uturn) = shape_named(&reopened, "Return Loop");
+    assert_eq!(reopened_uturn.rotation_deg, 90.0);
+    assert!(*reopened_uturn.adjust_values.get("adj1").unwrap() > 1.0);
+}
+
+#[test]
+fn connector_side_routing_covers_wraps_lbends_overrides_and_validation() {
+    let session = DeckSession::open(SOURCE, 43).unwrap();
+    let slide_id = session.snapshot().unwrap().slides[0].id.clone();
+
+    // Horizontal same-side Right -> Right U-turn
+    session
+        .add_line(
+            &context(),
+            &slide_id,
+            &LineDraft {
+                name: "Right UTurn".to_owned(),
+                from: ShapePoint {
+                    x: 400_000,
+                    y: 200_000,
+                },
+                to: ShapePoint {
+                    x: 600_000,
+                    y: 500_000,
+                },
+                geometry: Some("bentConnector3".to_owned()),
+                from_side: Some(ConnectorSide::Right),
+                to_side: Some(ConnectorSide::Right),
+                detour: Some(200_000),
+                ..LineDraft::default()
+            },
+        )
+        .unwrap();
+    let (_, right_uturn) = shape_named(&session, "Right UTurn");
+    assert_eq!(right_uturn.geometry, "bentConnector3");
+    assert_eq!(right_uturn.rotation_deg, 0.0);
+    assert!(!right_uturn.flip_h);
+    assert_eq!(right_uturn.adjust_values.get("adj1").copied(), Some(2.0));
+
+    // Backwards horizontal Right -> Left upgrades to bentConnector5 wrap
+    session
+        .add_line(
+            &context(),
+            &slide_id,
+            &LineDraft {
+                name: "Back Wrap H".to_owned(),
+                from: ShapePoint {
+                    x: 800_000,
+                    y: 200_000,
+                },
+                to: ShapePoint {
+                    x: 400_000,
+                    y: 600_000,
+                },
+                geometry: Some("bentConnector3".to_owned()),
+                from_side: Some(ConnectorSide::Right),
+                to_side: Some(ConnectorSide::Left),
+                detour: Some(200_000),
+                ..LineDraft::default()
+            },
+        )
+        .unwrap();
+    let (_, back_h) = shape_named(&session, "Back Wrap H");
+    assert_eq!(back_h.geometry, "bentConnector5");
+    assert_eq!(back_h.rotation_deg, 0.0);
+    assert!(back_h.flip_h);
+    assert_eq!(back_h.adjust_values.get("adj1").copied(), Some(-0.5));
+    assert_eq!(back_h.adjust_values.get("adj2").copied(), Some(0.5));
+    assert_eq!(back_h.adjust_values.get("adj3").copied(), Some(1.5));
+
+    // Perpendicular forward Right -> Top produces a 2-segment L-bend
+    session
+        .add_line(
+            &context(),
+            &slide_id,
+            &LineDraft {
+                name: "L-Bend HV".to_owned(),
+                from: ShapePoint {
+                    x: 200_000,
+                    y: 200_000,
+                },
+                to: ShapePoint {
+                    x: 600_000,
+                    y: 500_000,
+                },
+                geometry: Some("bentConnector3".to_owned()),
+                from_side: Some(ConnectorSide::Right),
+                to_side: Some(ConnectorSide::Top),
+                ..LineDraft::default()
+            },
+        )
+        .unwrap();
+    let (_, lbend_hv) = shape_named(&session, "L-Bend HV");
+    assert_eq!(lbend_hv.geometry, "bentConnector2");
+    assert_eq!(lbend_hv.rotation_deg, 0.0);
+    assert!(!lbend_hv.flip_h);
+    assert!(!lbend_hv.flip_v);
+
+    // Perpendicular forward Bottom -> Left rotates 90 deg for V -> H L-bend
+    session
+        .add_line(
+            &context(),
+            &slide_id,
+            &LineDraft {
+                name: "L-Bend VH".to_owned(),
+                from: ShapePoint {
+                    x: 200_000,
+                    y: 200_000,
+                },
+                to: ShapePoint {
+                    x: 600_000,
+                    y: 500_000,
+                },
+                geometry: Some("bentConnector2".to_owned()),
+                from_side: Some(ConnectorSide::Bottom),
+                to_side: Some(ConnectorSide::Left),
+                ..LineDraft::default()
+            },
+        )
+        .unwrap();
+    let (_, lbend_vh) = shape_named(&session, "L-Bend VH");
+    assert_eq!(lbend_vh.geometry, "bentConnector2");
+    assert_eq!(lbend_vh.rotation_deg, 90.0);
+    assert!(!lbend_vh.flip_h);
+    assert!(lbend_vh.flip_v);
+
+    // Perpendicular backwards Left -> Bottom wraps with bentConnector4
+    session
+        .add_line(
+            &context(),
+            &slide_id,
+            &LineDraft {
+                name: "Wrap HV".to_owned(),
+                from: ShapePoint {
+                    x: 200_000,
+                    y: 200_000,
+                },
+                to: ShapePoint {
+                    x: 600_000,
+                    y: 600_000,
+                },
+                geometry: Some("bentConnector2".to_owned()),
+                from_side: Some(ConnectorSide::Left),
+                to_side: Some(ConnectorSide::Bottom),
+                detour: Some(200_000),
+                ..LineDraft::default()
+            },
+        )
+        .unwrap();
+    let (_, wrap_hv) = shape_named(&session, "Wrap HV");
+    assert_eq!(wrap_hv.geometry, "bentConnector4");
+    assert_eq!(wrap_hv.adjust_values.get("adj1").copied(), Some(-0.5));
+    assert_eq!(wrap_hv.adjust_values.get("adj2").copied(), Some(1.5));
+
+    // Caller adjust_values override computed placement adjustments, and set_shape_adjust stays unpinned
+    let custom = session
+        .add_line(
+            &context(),
+            &slide_id,
+            &LineDraft {
+                name: "Custom Adj".to_owned(),
+                from: ShapePoint {
+                    x: 200_000,
+                    y: 200_000,
+                },
+                to: ShapePoint {
+                    x: 600_000,
+                    y: 500_000,
+                },
+                geometry: Some("bentConnector3".to_owned()),
+                from_side: Some(ConnectorSide::Right),
+                to_side: Some(ConnectorSide::Left),
+                adjust_values: Some(BTreeMap::from([("adj1".to_owned(), 1.75)])),
+                ..LineDraft::default()
+            },
+        )
+        .unwrap();
+    let (_, custom_shape) = shape_named(&session, "Custom Adj");
+    assert_eq!(custom_shape.adjust_values.get("adj1").copied(), Some(1.75));
+
+    let adjusted = session
+        .set_shape_adjust(
+            &context(),
+            &slide_id,
+            &custom.shape_id,
+            &BTreeMap::from([("adj1".to_owned(), -2.25)]),
+        )
+        .unwrap();
+    assert_eq!(adjusted.after.get("adj1").copied(), Some(-2.25));
+
+    // Negative, zero, or excessive detour and invalid adjust_values are rejected
+    for bad_detour in [-1, 0, 50_000_001] {
+        assert!(
+            session
+                .add_line(
+                    &context(),
+                    &slide_id,
+                    &LineDraft {
+                        name: "Bad Detour".to_owned(),
+                        from: ShapePoint { x: 0, y: 0 },
+                        to: ShapePoint {
+                            x: 500_000,
+                            y: 500_000,
+                        },
+                        geometry: Some("bentConnector3".to_owned()),
+                        detour: Some(bad_detour),
+                        ..LineDraft::default()
+                    },
+                )
+                .is_err(),
+            "expected detour {bad_detour} to be rejected"
+        );
+    }
+    assert!(
+        session
+            .add_line(
+                &context(),
+                &slide_id,
+                &LineDraft {
+                    name: "Bad Adjust".to_owned(),
+                    from: ShapePoint { x: 0, y: 0 },
+                    to: ShapePoint {
+                        x: 500_000,
+                        y: 500_000,
+                    },
+                    geometry: Some("bentConnector3".to_owned()),
+                    adjust_values: Some(BTreeMap::from([("bogus".to_owned(), 0.5)])),
+                    ..LineDraft::default()
+                },
+            )
+            .is_err()
+    );
+}
+
+fn rendered_connector_vertices(shape: &ShapeSnapshot) -> Vec<(f64, f64)> {
+    let adjustments: HashMap<String, f64> = shape
+        .adjust_values
+        .iter()
+        .map(|(k, v)| (k.clone(), *v))
+        .collect();
+    let commands = connector_geometry_for_rendering(&shape.geometry, &adjustments)
+        .unwrap_or_else(|| panic!("unsupported connector geometry {}", shape.geometry));
+    let cx = shape.x as f64 + shape.width as f64 / 2.0;
+    let cy = shape.y as f64 + shape.height as f64 / 2.0;
+    let angle = shape.rotation_deg.to_radians();
+    let (sin, cos) = angle.sin_cos();
+    let sx = if shape.flip_h { -1.0 } else { 1.0 };
+    let sy = if shape.flip_v { -1.0 } else { 1.0 };
+
+    let mut vertices = Vec::new();
+    for cmd in commands {
+        let (u, v) = match cmd {
+            GeometryPathCommand::Move { x, y } | GeometryPathCommand::Line { x, y } => (x, y),
+            GeometryPathCommand::Cubic { x, y, .. } | GeometryPathCommand::Quad { x, y, .. } => {
+                (x, y)
+            }
+            GeometryPathCommand::Close => continue,
+        };
+        let px = shape.x as f64 + u * shape.width as f64;
+        let py = shape.y as f64 + v * shape.height as f64;
+        let dx = (px - cx) * sx;
+        let dy = (py - cy) * sy;
+        let out = (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos);
+        if vertices.last().is_none_or(|&(lx, ly): &(f64, f64)| {
+            (lx - out.0).abs() > 1.0 || (ly - out.1).abs() > 1.0
+        }) {
+            vertices.push(out);
+        }
+    }
+    vertices
+}
+
+fn assert_segment_direction(
+    label: &str,
+    a: (f64, f64),
+    b: (f64, f64),
+    expected_dx_sign: i8,
+    expected_dy_sign: i8,
+) {
+    let dx = b.0 - a.0;
+    let dy = b.1 - a.1;
+    if expected_dx_sign > 0 {
+        assert!(
+            dx > 1_000.0 && dy.abs() < 10.0,
+            "{label}: expected +X, got ({dx}, {dy})"
+        );
+    } else if expected_dx_sign < 0 {
+        assert!(
+            dx < -1_000.0 && dy.abs() < 10.0,
+            "{label}: expected -X, got ({dx}, {dy})"
+        );
+    } else if expected_dy_sign > 0 {
+        assert!(
+            dy > 1_000.0 && dx.abs() < 10.0,
+            "{label}: expected +Y, got ({dx}, {dy})"
+        );
+    } else {
+        assert!(
+            dy < -1_000.0 && dx.abs() < 10.0,
+            "{label}: expected -Y, got ({dx}, {dy})"
+        );
+    }
+}
+
+fn assert_exit_side(label: &str, vertices: &[(f64, f64)], side: ConnectorSide) {
+    assert!(vertices.len() >= 2, "{label}: expected at least 2 vertices");
+    let (sx, sy) = match side {
+        ConnectorSide::Right => (1, 0),
+        ConnectorSide::Left => (-1, 0),
+        ConnectorSide::Bottom => (0, 1),
+        ConnectorSide::Top => (0, -1),
+    };
+    assert_segment_direction(
+        &format!("{label} exit {side:?}"),
+        vertices[0],
+        vertices[1],
+        sx,
+        sy,
+    );
+}
+
+fn assert_entry_side(label: &str, vertices: &[(f64, f64)], side: ConnectorSide) {
+    assert!(vertices.len() >= 2, "{label}: expected at least 2 vertices");
+    let n = vertices.len();
+    let (sx, sy) = match side {
+        ConnectorSide::Left => (1, 0),
+        ConnectorSide::Right => (-1, 0),
+        ConnectorSide::Top => (0, 1),
+        ConnectorSide::Bottom => (0, -1),
+    };
+    assert_segment_direction(
+        &format!("{label} entry {side:?}"),
+        vertices[n - 2],
+        vertices[n - 1],
+        sx,
+        sy,
+    );
+}
+
+fn assert_all_guide_vals_fit_i32(xml: &str) {
+    let mut rest = xml;
+    let mut count = 0usize;
+    while let Some(pos) = rest.find(r#"fmla="val "#) {
+        let after = &rest[pos + r#"fmla="val "#.len()..];
+        let end = after.find('"').expect("unterminated fmla attribute");
+        let num = &after[..end];
+        num.parse::<i32>()
+            .unwrap_or_else(|e| panic!("guide fmla=\"val {num}\" overflows i32: {e}"));
+        count += 1;
+        rest = &after[end + 1..];
+    }
+    assert!(
+        count > 0,
+        "expected at least one <a:gd fmla=\"val N\"/> in saved XML"
+    );
+}
+
+#[test]
+fn collinear_connectors_route_exact_sides_detour_cleanly_and_stay_within_i32_guides() {
+    let session = DeckSession::open(SOURCE, 44).unwrap();
+    let slide_id = session.snapshot().unwrap().slides[0].id.clone();
+
+    let cases: [(
+        &str,
+        ShapePoint,
+        ShapePoint,
+        ConnectorSide,
+        ConnectorSide,
+        i64,
+    ); 10] = [
+        (
+            "Top->Right dx==0",
+            ShapePoint {
+                x: 400_000,
+                y: 500_000,
+            },
+            ShapePoint {
+                x: 400_000,
+                y: 200_000,
+            },
+            ConnectorSide::Top,
+            ConnectorSide::Right,
+            200_000,
+        ),
+        (
+            "Right->Top dx==0",
+            ShapePoint {
+                x: 400_000,
+                y: 200_000,
+            },
+            ShapePoint {
+                x: 400_000,
+                y: 500_000,
+            },
+            ConnectorSide::Right,
+            ConnectorSide::Top,
+            200_000,
+        ),
+        (
+            "Right->Top dy==0",
+            ShapePoint {
+                x: 200_000,
+                y: 300_000,
+            },
+            ShapePoint {
+                x: 600_000,
+                y: 300_000,
+            },
+            ConnectorSide::Right,
+            ConnectorSide::Top,
+            200_000,
+        ),
+        (
+            "Right->Left dy==0 back-wrap",
+            ShapePoint {
+                x: 800_000,
+                y: 300_000,
+            },
+            ShapePoint {
+                x: 400_000,
+                y: 300_000,
+            },
+            ConnectorSide::Right,
+            ConnectorSide::Left,
+            200_000,
+        ),
+        (
+            "Right->Left dx==0",
+            ShapePoint {
+                x: 400_000,
+                y: 200_000,
+            },
+            ShapePoint {
+                x: 400_000,
+                y: 600_000,
+            },
+            ConnectorSide::Right,
+            ConnectorSide::Left,
+            200_000,
+        ),
+        (
+            "Bottom->Top dx==0 back-wrap",
+            ShapePoint {
+                x: 400_000,
+                y: 600_000,
+            },
+            ShapePoint {
+                x: 400_000,
+                y: 200_000,
+            },
+            ConnectorSide::Bottom,
+            ConnectorSide::Top,
+            200_000,
+        ),
+        (
+            "Bottom->Top dy==0",
+            ShapePoint {
+                x: 200_000,
+                y: 300_000,
+            },
+            ShapePoint {
+                x: 600_000,
+                y: 300_000,
+            },
+            ConnectorSide::Bottom,
+            ConnectorSide::Top,
+            200_000,
+        ),
+        (
+            "Bottom->Bottom dy==0 U-turn",
+            ShapePoint {
+                x: 787 * 9525,
+                y: 306 * 9525,
+            },
+            ShapePoint {
+                x: 560 * 9525,
+                y: 306 * 9525,
+            },
+            ConnectorSide::Bottom,
+            ConnectorSide::Bottom,
+            48 * 9525,
+        ),
+        (
+            "Right->Right dx==0 U-turn",
+            ShapePoint {
+                x: 500_000,
+                y: 200_000,
+            },
+            ShapePoint {
+                x: 500_000,
+                y: 600_000,
+            },
+            ConnectorSide::Right,
+            ConnectorSide::Right,
+            200_000,
+        ),
+        (
+            "Nearly collinear Right->Right dx==10",
+            ShapePoint {
+                x: 500_000,
+                y: 200_000,
+            },
+            ShapePoint {
+                x: 500_010,
+                y: 600_000,
+            },
+            ConnectorSide::Right,
+            ConnectorSide::Right,
+            457_200,
+        ),
+    ];
+
+    for (name, from, to, from_side, to_side, detour) in cases {
+        session
+            .add_line(
+                &context(),
+                &slide_id,
+                &LineDraft {
+                    name: name.to_owned(),
+                    from,
+                    to,
+                    geometry: Some("bentConnector3".to_owned()),
+                    from_side: Some(from_side),
+                    to_side: Some(to_side),
+                    detour: Some(detour),
+                    ..LineDraft::default()
+                },
+            )
+            .unwrap();
+        let (_, shape) = shape_named(&session, name);
+        let vertices = rendered_connector_vertices(&shape);
+        let first = vertices.first().copied().unwrap();
+        let last = vertices.last().copied().unwrap();
+        assert!(
+            (first.0 - from.x as f64).abs() <= 1_300.0
+                && (first.1 - from.y as f64).abs() <= 1_300.0,
+            "{name}: start vertex {first:?} too far from {from:?}"
+        );
+        assert!(
+            (last.0 - to.x as f64).abs() <= 1_300.0 && (last.1 - to.y as f64).abs() <= 1_300.0,
+            "{name}: end vertex {last:?} too far from {to:?}"
+        );
+        assert_exit_side(name, &vertices, from_side);
+        assert_entry_side(name, &vertices, to_side);
+
+        // Collinear bentConnector5 back-wraps must detour off the shared axis (not a 1D spike)
+        if name == "Right->Left dy==0 back-wrap" {
+            let max_y_offset = vertices
+                .iter()
+                .map(|&(_, y)| (y - from.y as f64).abs())
+                .fold(0.0_f64, f64::max);
+            assert!(
+                max_y_offset >= (detour as f64) - 2_000.0,
+                "{name}: expected cross-axis detour >= {detour}, got {max_y_offset}"
+            );
+        }
+        if name == "Bottom->Top dx==0 back-wrap" {
+            let max_x_offset = vertices
+                .iter()
+                .map(|&(x, _)| (x - from.x as f64).abs())
+                .fold(0.0_f64, f64::max);
+            assert!(
+                max_x_offset >= (detour as f64) - 2_000.0,
+                "{name}: expected cross-axis detour >= {detour}, got {max_x_offset}"
+            );
+        }
+    }
+
+    // Clamp extreme explicit adjust_values and set_shape_adjust strictly inside PowerPoint's i32 limit
+    let extreme = session
+        .add_line(
+            &context(),
+            &slide_id,
+            &LineDraft {
+                name: "Extreme Adj".to_owned(),
+                from: ShapePoint {
+                    x: 100_000,
+                    y: 100_000,
+                },
+                to: ShapePoint {
+                    x: 500_000,
+                    y: 400_000,
+                },
+                geometry: Some("bentConnector3".to_owned()),
+                adjust_values: Some(BTreeMap::from([("adj1".to_owned(), 1_000_000.0)])),
+                ..LineDraft::default()
+            },
+        )
+        .unwrap();
+    let (_, extreme_shape) = shape_named(&session, "Extreme Adj");
+    assert_eq!(
+        extreme_shape.adjust_values.get("adj1").copied(),
+        Some(21_474.0)
+    );
+    let clamped_set = session
+        .set_shape_adjust(
+            &context(),
+            &slide_id,
+            &extreme.shape_id,
+            &BTreeMap::from([("adj1".to_owned(), -500_000.0)]),
+        )
+        .unwrap();
+    assert_eq!(clamped_set.after.get("adj1").copied(), Some(-21_474.0));
+
+    let xml = slide_xml(&session.save().unwrap());
+    assert_all_guide_vals_fit_i32(&xml);
+}
+
+#[test]
+fn connector_routing_scope_inference_symmetry_rotation_skip_and_defaults() {
+    let session = DeckSession::open(SOURCE, 45).unwrap();
+    let slide_id = session.snapshot().unwrap().slides[0].id.clone();
+
+    // [m2] Omitting geometry with side-routing options defaults to bentConnector3;
+    // explicit straight or curvedConnector3..5 rejects side-routing options.
+    session
+        .add_line(
+            &context(),
+            &slide_id,
+            &LineDraft {
+                name: "Default Bent".to_owned(),
+                from: ShapePoint {
+                    x: 200_000,
+                    y: 200_000,
+                },
+                to: ShapePoint {
+                    x: 600_000,
+                    y: 500_000,
+                },
+                from_side: Some(ConnectorSide::Right),
+                to_side: Some(ConnectorSide::Right),
+                detour: Some(200_000),
+                ..LineDraft::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        shape_named(&session, "Default Bent").1.geometry,
+        "bentConnector3"
+    );
+
+    for unsupported in [
+        "line",
+        "straightConnector1",
+        "curvedConnector3",
+        "curvedConnector4",
+        "curvedConnector5",
+    ] {
+        assert!(
+            session
+                .add_line(
+                    &context(),
+                    &slide_id,
+                    &LineDraft {
+                        name: format!("Reject {unsupported}"),
+                        from: ShapePoint {
+                            x: 200_000,
+                            y: 200_000
+                        },
+                        to: ShapePoint {
+                            x: 600_000,
+                            y: 500_000
+                        },
+                        geometry: Some(unsupported.to_owned()),
+                        from_side: Some(ConnectorSide::Right),
+                        ..LineDraft::default()
+                    },
+                )
+                .is_err(),
+            "expected routing options on {unsupported} to be rejected"
+        );
+    }
+
+    // [M1] curvedConnector2 preserves curvedConnector2 on a 2-segment L-bend and never emits curvedConnector3..5
+    session
+        .add_line(
+            &context(),
+            &slide_id,
+            &LineDraft {
+                name: "Curved L-Bend".to_owned(),
+                from: ShapePoint {
+                    x: 200_000,
+                    y: 200_000,
+                },
+                to: ShapePoint {
+                    x: 600_000,
+                    y: 500_000,
+                },
+                geometry: Some("curvedConnector2".to_owned()),
+                from_side: Some(ConnectorSide::Bottom),
+                to_side: Some(ConnectorSide::Left),
+                ..LineDraft::default()
+            },
+        )
+        .unwrap();
+    let (_, curved_lbend) = shape_named(&session, "Curved L-Bend");
+    assert_eq!(curved_lbend.geometry, "curvedConnector2");
+    assert_eq!(curved_lbend.rotation_deg, 90.0);
+
+    session
+        .add_line(
+            &context(),
+            &slide_id,
+            &LineDraft {
+                name: "Curved Fallback UTurn".to_owned(),
+                from: ShapePoint {
+                    x: 200_000,
+                    y: 200_000,
+                },
+                to: ShapePoint {
+                    x: 600_000,
+                    y: 500_000,
+                },
+                geometry: Some("curvedConnector2".to_owned()),
+                from_side: Some(ConnectorSide::Right),
+                to_side: Some(ConnectorSide::Right),
+                detour: Some(200_000),
+                ..LineDraft::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        shape_named(&session, "Curved Fallback UTurn").1.geometry,
+        "bentConnector3"
+    );
+
+    // [M3] Arrowheads never alter connector topology, and single-endpoint inference is symmetric across all 4 sides
+    let box_receipt = session
+        .add_shape(
+            &context(),
+            &slide_id,
+            &PresetShapeDraft {
+                name: "AnchorBox".to_owned(),
+                geometry: "rect".to_owned(),
+                rect: ShapeRect {
+                    x: 2_000_000,
+                    y: 2_000_000,
+                    width: 800_000,
+                    height: 400_000,
+                },
+                fill: Some("#FFFFFF".to_owned()),
+            },
+        )
+        .unwrap();
+    let arrow_stroke = Some(ShapeStroke {
+        color: Some("#000000".to_owned()),
+        width_pt: Some(2.0),
+        head_end: Some(LineEnd {
+            end_type: "oval".to_owned(),
+            width: None,
+            length: None,
+        }),
+        tail_end: Some(LineEnd {
+            end_type: "triangle".to_owned(),
+            width: None,
+            length: None,
+        }),
+        ..ShapeStroke::default()
+    });
+    for geom in ["bentConnector2", "bentConnector3"] {
+        session
+            .add_line(
+                &context(),
+                &slide_id,
+                &LineDraft {
+                    name: format!("NoArrow-{geom}"),
+                    from: ShapePoint {
+                        x: 2_400_000,
+                        y: 2_400_000,
+                    },
+                    to: ShapePoint {
+                        x: 3_500_000,
+                        y: 3_000_000,
+                    },
+                    geometry: Some(geom.to_owned()),
+                    ..LineDraft::default()
+                },
+            )
+            .unwrap();
+        session
+            .add_line(
+                &context(),
+                &slide_id,
+                &LineDraft {
+                    name: format!("WithArrow-{geom}"),
+                    from: ShapePoint {
+                        x: 2_400_000,
+                        y: 2_400_000,
+                    },
+                    to: ShapePoint {
+                        x: 3_500_000,
+                        y: 3_000_000,
+                    },
+                    geometry: Some(geom.to_owned()),
+                    stroke: arrow_stroke.clone(),
+                    ..LineDraft::default()
+                },
+            )
+            .unwrap();
+        let (_, plain) = shape_named(&session, &format!("NoArrow-{geom}"));
+        let (_, arrowed) = shape_named(&session, &format!("WithArrow-{geom}"));
+        assert_eq!(
+            (
+                &plain.geometry,
+                plain.x,
+                plain.y,
+                plain.width,
+                plain.height,
+                plain.rotation_deg,
+                plain.flip_h,
+                plain.flip_v,
+                &plain.adjust_values
+            ),
+            (
+                &arrowed.geometry,
+                arrowed.x,
+                arrowed.y,
+                arrowed.width,
+                arrowed.height,
+                arrowed.rotation_deg,
+                arrowed.flip_h,
+                arrowed.flip_v,
+                &arrowed.adjust_values
+            ),
+            "arrowheads changed connector topology for {geom}"
+        );
+    }
+    // Single-endpoint bentConnector2 infers perpendicular L-bend symmetrically for (None, Some(Left))
+    session
+        .add_line(
+            &context(),
+            &slide_id,
+            &LineDraft {
+                name: "SingleToLeft".to_owned(),
+                from: ShapePoint {
+                    x: 1_200_000,
+                    y: 1_200_000,
+                },
+                to: ShapePoint {
+                    x: 2_000_000,
+                    y: 2_200_000,
+                },
+                geometry: Some("bentConnector2".to_owned()),
+                ..LineDraft::default()
+            },
+        )
+        .unwrap();
+    let (_, single_to_left) = shape_named(&session, "SingleToLeft");
+    assert_eq!(single_to_left.geometry, "bentConnector2");
+    assert_eq!(single_to_left.rotation_deg, 90.0);
+
+    // [m1] Rotated shapes are skipped by infer_endpoint_side
+    {
+        let mut txn = session.yrs_doc().transact_mut();
+        let shapes = txn.get_map("pptx:shapes").unwrap();
+        let shape = shapes
+            .get(&txn, &box_receipt.shape_id)
+            .unwrap()
+            .cast::<MapRef>()
+            .unwrap();
+        shape.insert(&mut txn, "rotationDeg", 45.0_f64);
+    }
+    session
+        .add_line(
+            &context(),
+            &slide_id,
+            &LineDraft {
+                name: "IgnoresRotated".to_owned(),
+                from: ShapePoint {
+                    x: 2_400_000,
+                    y: 2_400_000,
+                },
+                to: ShapePoint {
+                    x: 3_500_000,
+                    y: 3_000_000,
+                },
+                geometry: Some("bentConnector3".to_owned()),
+                ..LineDraft::default()
+            },
+        )
+        .unwrap();
+    let (_, ignores_rotated) = shape_named(&session, "IgnoresRotated");
+    assert_eq!(ignores_rotated.rotation_deg, 0.0);
+
+    // [m1] Exact tie between two visible boxes prefers the top-most (latest in slide order)
+    session
+        .add_shape(
+            &context(),
+            &slide_id,
+            &PresetShapeDraft {
+                name: "BottomBox".to_owned(),
+                geometry: "rect".to_owned(),
+                rect: ShapeRect {
+                    x: 5_000_000,
+                    y: 4_000_000,
+                    width: 600_000,
+                    height: 600_000,
+                },
+                fill: Some("#FFFFFF".to_owned()),
+            },
+        )
+        .unwrap();
+    session
+        .add_shape(
+            &context(),
+            &slide_id,
+            &PresetShapeDraft {
+                name: "TopBox".to_owned(),
+                geometry: "rect".to_owned(),
+                rect: ShapeRect {
+                    x: 5_600_000,
+                    y: 3_400_000,
+                    width: 600_000,
+                    height: 600_000,
+                },
+                fill: Some("#FFFFFF".to_owned()),
+            },
+        )
+        .unwrap();
+    // Point (5_600_000, 4_000_000) is on TopBox's Bottom/Left AND BottomBox's Top/Right with identical area & distance.
+    // With horizontal_dominant (dx=900k > dy=200k), BottomBox offers Right (axis_tie=0) and TopBox offers Left (axis_tie=0);
+    // TopBox is top-most so it wins -> Left exit!
+    session
+        .add_line(
+            &context(),
+            &slide_id,
+            &LineDraft {
+                name: "TopMostTie".to_owned(),
+                from: ShapePoint {
+                    x: 5_600_000,
+                    y: 4_000_000,
+                },
+                to: ShapePoint {
+                    x: 6_500_000,
+                    y: 4_200_000,
+                },
+                geometry: Some("bentConnector3".to_owned()),
+                to_side: Some(ConnectorSide::Left),
+                ..LineDraft::default()
+            },
+        )
+        .unwrap();
+    let (_, topmost_tie) = shape_named(&session, "TopMostTie");
+    let vertices = rendered_connector_vertices(&topmost_tie);
+    assert_exit_side("TopMostTie", &vertices, ConnectorSide::Left);
+}
+
+#[test]
 fn line_draft_and_shape_point_reject_unknown_fields() {
     assert!(
         serde_json::from_str::<ShapePoint>(r#"{"x":1,"y":2,"z":3}"#)
@@ -697,6 +1776,23 @@ fn line_draft_and_shape_point_reject_unknown_fields() {
         .unwrap_err()
         .to_string()
         .contains("unknown field `unknown`")
+    );
+    assert!(
+        serde_json::from_str::<LineDraft>(
+            r#"{"from":{"x":0,"y":0},"to":{"x":10,"y":10},"fromSide":"center"}"#
+        )
+        .is_err()
+    );
+    let parsed: LineDraft = serde_json::from_str(
+        r#"{"from":{"x":0,"y":0},"to":{"x":100,"y":200},"geometry":"bentConnector3","fromSide":"bottom","toSide":"top","detour":342900,"adjustValues":{"adj1":0.75}}"#,
+    )
+    .unwrap();
+    assert_eq!(parsed.from_side, Some(ConnectorSide::Bottom));
+    assert_eq!(parsed.to_side, Some(ConnectorSide::Top));
+    assert_eq!(parsed.detour, Some(342_900));
+    assert_eq!(
+        parsed.adjust_values,
+        Some(BTreeMap::from([("adj1".to_owned(), 0.75)]))
     );
 }
 
