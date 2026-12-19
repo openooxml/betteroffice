@@ -3221,6 +3221,8 @@ pub(crate) struct LineIn {
     #[serde(default)]
     right_offset: Option<f64>,
     #[serde(default)]
+    segments: Option<Vec<serde::de::IgnoredAny>>,
+    #[serde(default)]
     float_skip_before: Option<f64>,
     /// Extra first-line px after a marker overruns its hanging indent.
     #[serde(default)]
@@ -5229,6 +5231,8 @@ pub(crate) struct RenderCtx<'a> {
     /// Left edge of tracked-change bars; `None` paints none.
     pub(crate) change_bar_x: Option<f64>,
     pub(crate) mark_styles: &'static MarkStyles,
+    pub(crate) rotated_cell: bool,
+    pub(crate) justify_right: Option<f64>,
 }
 
 impl RenderCtx<'_> {
@@ -6754,6 +6758,8 @@ fn build_display_list_selected(
                 )
             }),
             mark_styles,
+            rotated_cell: false,
+            justify_right: None,
         };
         let mut prims: Vec<Primitive> = Vec::new();
         let mut page_borders: Vec<PageBorderPrimitive> = Vec::new();
@@ -8255,6 +8261,7 @@ fn can_justify_east_asian(
     };
     if geom.is_last_line
         || geom.is_rtl
+        || line.segments.as_ref().is_some_and(|s| s.len() > 1)
         || line.cluster_advances.len() != items.len() + usize::from(wrap_space)
     {
         return false;
@@ -8269,12 +8276,14 @@ fn can_justify_east_asian(
         .unwrap_or_default();
     let plain_text = |run: &RunIn| {
         matches!(run, RunIn::Text(t) if t.fmt.hidden != Some(true)
+            && t.fmt.emphasis_mark.is_none()
             && t.fmt.footnote_ref_id.is_none() && t.fmt.endnote_ref_id.is_none()
             && rules.iter().all(|rule| t.pm_start != Some(rule.pm_start as i64)))
     };
     let east_asian = |ch: char| {
         matches!(ch as u32,
-            0x3000..=0x303f | 0x3041..=0x3096 | 0x3099..=0x30ff | 0x31f0..=0x31ff
+            0x3000..=0x3029 | 0x3030..=0x303f | 0x3041..=0x3096 | 0x309b..=0x30ff
+            | 0x31f0..=0x31ff
             | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfa6d | 0xfa70..=0xfad9
             | 0x20000..=0x2a6df | 0x2a700..=0x2b81d | 0x2b820..=0x2cead
             | 0x2ceb0..=0x2ebe0 | 0x2ebf0..=0x2ee5d | 0x2f800..=0x2fa1d
@@ -8283,8 +8292,15 @@ fn can_justify_east_asian(
             | 0x1b000..=0x1b122 | 0x1b132
             | 0x1b150..=0x1b152 | 0x1b155 | 0x1b164..=0x1b167
             | 0xff01..=0xff9f | 0xffe0..=0xffe6
-            | 0x2014 | 0x2026 | 0x00b7 | 0x2018 | 0x2019 | 0x201c | 0x201d
         )
+    };
+    let mut has_east_asian = false;
+    let mut allowed = |ch| {
+        if east_asian(ch) {
+            has_east_asian = true;
+            return true;
+        }
+        matches!(ch, '—' | '…' | '·' | '‘' | '’' | '“' | '”')
     };
     let size = font_px_of(first.fmt);
     let mut clusters = items.iter().zip(&line.cluster_advances);
@@ -8298,8 +8314,9 @@ fn can_justify_east_asian(
                 && t.fmt.superscript != Some(true) && t.fmt.subscript != Some(true)
                 && t.fmt.position_px.unwrap_or(0.0) == 0.0
                 && t.fmt.horizontal_scale.unwrap_or(100.0) == 100.0
-                && !t.text.is_empty() && t.text.chars().all(east_asian))
+                && !t.text.is_empty() && t.text.chars().all(&mut allowed))
         })
+        && has_east_asian
 }
 
 /// paint one typeset line: pen starts at the indent-derived x, runs advance by
@@ -8377,7 +8394,7 @@ fn emit_line<'a>(
     };
     let band_width =
         geom.frag_width - pad_left - text_indent - trailing_indent - left_offset - right_offset;
-    let usable_width = (band_width - inline_advance).max(0.0);
+    let mut usable_width = (band_width - inline_advance).max(0.0);
 
     // distribute the measured line width over runs whose advance we don't know
     // individually: fixed-width runs (tabs, inline images) subtract first, the
@@ -8466,6 +8483,11 @@ fn emit_line<'a>(
     };
     let alignment_width =
         effective_line_width - wrap_space.as_ref().map_or(0.0, LinePaintItem::width);
+    let echo_x = geom.frag_x
+        + pad_left
+        + text_indent
+        + left_offset
+        + if rtl_inline { 0.0 } else { inline_advance };
 
     let justified = geom.alignment == Some("justify")
         && ooxml_text::line_is_justified(
@@ -8509,16 +8531,22 @@ fn emit_line<'a>(
                 word_space_extra = slack / space_count as f64;
                 word_space_px = Some(px(word_space_extra));
             } else if let Some(items) = &mut authoritative_items
+                && !ctx.rotated_cell
                 && can_justify_east_asian(block, line, &geom, items, wrap_space.is_some())
             {
-                let gaps = items.len() - 1;
-                let share = slack / gaps as f64;
-                for item in &mut items[..gaps] {
-                    if let LinePaintItem::Text(text) = item {
-                        text.width += share;
+                if let Some(right) = ctx.justify_right {
+                    usable_width = usable_width.min((right - echo_x).max(0.0));
+                }
+                stretch = (usable_width - alignment_width).max(0.0);
+                if stretch > 0.0 {
+                    let gaps = items.len() - 1;
+                    let share = stretch / gaps as f64;
+                    for item in &mut items[..gaps] {
+                        if let LinePaintItem::Text(text) = item {
+                            text.width += share;
+                        }
                     }
                 }
-                stretch = slack;
             }
         }
     }
@@ -8531,11 +8559,6 @@ fn emit_line<'a>(
         Some("justify") if rtl_inline => band_slack.max(0.0),
         _ => 0.0,
     };
-    let echo_x = geom.frag_x
-        + pad_left
-        + text_indent
-        + left_offset
-        + if rtl_inline { 0.0 } else { inline_advance };
     let mut pen_x = echo_x + align_shift;
     let line_bottom = geom.line_top + line.line_height;
     // Word hangs the baseline off the box top: whatever the spacing rule adds
@@ -12320,6 +12343,8 @@ fn emit_text_box_fragment(
     let content_x = frag.x + border_w + margins.left;
     let content_top = frag.y + border_w + margins.top;
     let inner_width = (frag.width - margins.left - margins.right).max(0.0);
+    let mut box_ctx = ctx.without_change_bars();
+    box_ctx.justify_right = Some(frag.x + frag.width);
 
     let mut y_offset = 0.0;
     for (i, para) in block.content.iter().enumerate() {
@@ -12346,7 +12371,7 @@ fn emit_text_box_fragment(
             &synthetic,
             para,
             pm,
-            &ctx.without_change_bars(),
+            &box_ctx,
             content_x,
             para_y,
             None,
@@ -13958,6 +13983,12 @@ fn emit_cell_content(
         ..
     } = frame;
     let rotated = rotation != 0.0;
+    let ctx = &RenderCtx {
+        rotated_cell: ctx.rotated_cell || rotated,
+        justify_right: Some(physical.0 + physical.2),
+        page_label: ctx.page_label.clone(),
+        ..*ctx
+    };
     let windowed_lines = line_clip.is_some();
     let (cull_top_y, cull_bottom_y) = line_clip.unwrap_or((clip_top_y, clip_bottom_y));
     let reserved_from = ctx

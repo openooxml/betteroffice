@@ -665,6 +665,8 @@ fn compose_region(
         gridlines: None,
         change_bar_x,
         mark_styles,
+        rotated_cell: false,
+        justify_right: None,
     };
     let ctx = &ctx;
     let content_width = page.size.w - page.margins.left - page.margins.right;
