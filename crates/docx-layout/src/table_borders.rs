@@ -1,6 +1,7 @@
 use crate::display_list::{
-    BorderEdgeIn, CellPaint, DisplayBorderStyle, GridCell, TableBlockIn, TableCellIn, TableExtentIn,
-    TableFragmentIn, TablePaintPlan, border_visible, borders_edge_equal, display_border_style,
+    BorderEdgeIn, CellPaint, DisplayBorderStyle, GridCell, TableBlockIn, TableCellIn,
+    TableExtentIn, TableFragmentIn, TablePaintPlan, border_visible, borders_edge_equal,
+    display_border_style,
 };
 use std::ops::Range;
 
@@ -237,7 +238,10 @@ impl Stroke<'_> {
     }
 
     pub(crate) fn color(&self) -> String {
-        self.0.color.clone().unwrap_or_else(|| "#000000".to_string())
+        self.0
+            .color
+            .clone()
+            .unwrap_or_else(|| "#000000".to_string())
     }
 }
 
@@ -333,10 +337,8 @@ impl<'a> CellBorders<'a> {
             for r in (p.g.row_index + 1)..span_end_row {
                 let next_left = right(r);
                 let next_resolved = winner(own_right, next_left);
-                if !borders_edge_equal(
-                    run_resolved.map(|(_, e)| e),
-                    next_resolved.map(|(_, e)| e),
-                ) {
+                if !borders_edge_equal(run_resolved.map(|(_, e)| e), next_resolved.map(|(_, e)| e))
+                {
                     uniform = false;
                     let y1 =
                         cy + (row_tops.get(run_start_row).copied().unwrap_or(base_top) - base_top);
@@ -421,10 +423,8 @@ impl<'a> CellBorders<'a> {
                 resolved_columns = held_with(c);
                 let next_top = below(c);
                 let next_resolved = winner(own_bottom, next_top);
-                if !borders_edge_equal(
-                    run_resolved.map(|(_, e)| e),
-                    next_resolved.map(|(_, e)| e),
-                ) {
+                if !borders_edge_equal(run_resolved.map(|(_, e)| e), next_resolved.map(|(_, e)| e))
+                {
                     uniform = false;
                     let y = bottom_y(run_resolved);
                     push_edge(Side::Bottom, run_x1, y, cursor_x, y, run_resolved);
