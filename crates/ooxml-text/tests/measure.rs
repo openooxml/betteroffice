@@ -670,6 +670,154 @@ fn empty_runs_still_contribute_metrics_before_a_wrap() {
 }
 
 #[test]
+fn empty_run_without_a_matching_face_uses_font_zero_at_the_run_size() {
+    use ooxml_text::measure::{FontChainDependencies, FontChains, MeasureInput};
+
+    let mut input: MeasureInput = serde_json::from_value(json!({
+        "block": {
+            "kind": "paragraph",
+            "attrs": {"defaultFontFamily": "Paragraph Mark"},
+            "runs": [
+                {"kind": "text", "text": "0", "fontFamily": "Liberation Sans"},
+                {"kind": "text", "text": "", "fontFamily": "Missing", "fontSize": 24}
+            ]
+        },
+        "maxWidth": 200,
+        "fontChains": {"liberation sans|0|0": [0]},
+        "defaults": {"fontSize": 12, "fontFamily": "Default"}
+    }))
+    .unwrap();
+    let mut fonts = store();
+    let (cached, reads) =
+        FontChainDependencies::capture(|| measure_paragraph(&fonts, &input).unwrap());
+    assert_eq!(
+        line_box(&cached.lines[0]),
+        (2.0 * ASC as f32, 2.0 * DESC as f32, 2.0 * LH as f32)
+    );
+    input
+        .font_chains
+        .insert("missing|0|0".to_owned(), vec![1, 0]);
+    assert!(!reads.matches(FontChains::Hash(&input.font_chains)));
+    let extent = measure_paragraph(&fonts, &input).unwrap();
+    assert_eq!(
+        line_box(&extent.lines[0]),
+        (ASC as f32, DESC as f32, LH as f32)
+    );
+    input.font_chains.remove("missing|0|0");
+    let id = fonts.register_slice(NOTO_NASKH_ARABIC).unwrap();
+    assert!(reads.matches(FontChains::Hash(&input.font_chains)));
+    for key in [
+        "paragraph mark|0|0",
+        "@betteroffice/fonts/paragraph-mark",
+        "default|0|0",
+    ] {
+        input.font_chains.insert(key.to_owned(), vec![id.to_u32()]);
+        assert!(
+            !reads.matches(FontChains::Hash(&input.font_chains)),
+            "{key}"
+        );
+        let warm = measure_paragraph(&fonts, &input).unwrap();
+        let mut cold_fonts = store();
+        assert_eq!(cold_fonts.register_slice(NOTO_NASKH_ARABIC).unwrap(), id);
+        let cold = measure_paragraph(&cold_fonts, &input).unwrap();
+        assert_ne!(
+            line_box(&warm.lines[0]),
+            line_box(&cached.lines[0]),
+            "{key}"
+        );
+        assert_eq!(
+            serde_json::to_vec(&warm).unwrap(),
+            serde_json::to_vec(&cold).unwrap(),
+            "{key}"
+        );
+        input.font_chains.remove(key);
+    }
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn empty_run_uses_the_builtin_paragraph_mark_without_registered_fonts() {
+    let store = FontStore::new();
+    let id = FontId::base_latin(false, false).to_u32();
+    let measure = |text: &str, chains: Value| {
+        let input = serde_json::from_value(json!({
+            "block": {
+                "kind": "paragraph",
+                "runs": [
+                    {"kind": "text", "text": text, "fontFamily": "Run", "fontSize": 24},
+                    {"kind": "lineBreak"}
+                ]
+            },
+            "maxWidth": 200,
+            "fontChains": chains,
+            "defaults": {"fontSize": 12, "fontFamily": "Default"}
+        }))
+        .unwrap();
+        let extent = measure_paragraph(&store, &input).unwrap();
+        line_box(&extent.lines[0])
+    };
+    let mark = measure("", json!({"@betteroffice/fonts/paragraph-mark": [id]}));
+    assert_eq!(mark, measure("0", json!({"run|0|0": [id]})));
+    assert_ne!(mark, measure("", json!({})));
+    assert_eq!(store.font_count(), 0);
+}
+
+#[test]
+fn empty_run_metrics_are_independent_of_font_registration_order() {
+    let metrics = |faces: [&[u8]; 2], mark: usize| {
+        let mut store = FontStore::new();
+        let ids = faces.map(|face| store.register_slice(face).unwrap().to_u32());
+        let measure = |family: &str, text: &str, chains: &Value| {
+            let input = json!({
+                "block": {
+                    "kind": "paragraph",
+                    "attrs": {"defaultFontFamily": "Paragraph Mark"},
+                    "runs": [
+                        {"kind": "text", "text": "0", "fontFamily": "Liberation Sans"},
+                        {"kind": "text", "text": text, "fontFamily": family, "fontSize": 24}
+                    ]
+                },
+                "maxWidth": 200,
+                "fontChains": chains,
+                "defaults": {"fontSize": 12, "fontFamily": "Noto Naskh Arabic"}
+            });
+            let input = serde_json::from_value(input).unwrap();
+            let extent = measure_paragraph(&store, &input).unwrap();
+            line_box(&extent.lines[0])
+        };
+        let mut chains = json!({
+            "liberation sans|0|0": [ids[mark]],
+            "noto naskh arabic|0|0": [ids[1 - mark]]
+        });
+        let default = measure("Noto Naskh Arabic", "ا", &chains);
+        assert_eq!(measure("Missing", "", &chains), default);
+
+        chains["@betteroffice/fonts/paragraph-mark"] = json!([2]);
+        assert_eq!(measure("Missing", "", &chains), default);
+        chains["@betteroffice/fonts/paragraph-mark"] = json!([ids[mark], ids[1 - mark]]);
+        assert_eq!(measure("Missing", "", &chains), default);
+
+        chains["@betteroffice/fonts/paragraph-mark"] = json!([ids[mark]]);
+        let missing = measure("Missing", "", &chains);
+        let own = measure("Noto Naskh Arabic", "", &chains);
+        assert_eq!(missing, measure("Liberation Sans", "0", &chains));
+        assert_eq!(own, default);
+        assert_ne!(missing, own);
+
+        chains["paragraph mark|0|0"] = json!([2]);
+        assert_eq!(measure("Missing", "", &chains), missing);
+        chains["paragraph mark|0|0"] = json!([ids[1 - mark], 2]);
+        assert_eq!(measure("Missing", "", &chains), own);
+        assert_eq!(measure("Liberation Sans", "", &chains), missing);
+        (missing, own)
+    };
+    assert_eq!(
+        metrics([FIXTURE, NOTO_NASKH_ARABIC], 0),
+        metrics([NOTO_NASKH_ARABIC, FIXTURE], 1)
+    );
+}
+
+#[test]
 fn tall_plain_spaces_at_line_start_keep_visible_metrics() {
     let runs = json!([
         { "kind": "text", "text": "  ", "fontSize": 20.0 },
