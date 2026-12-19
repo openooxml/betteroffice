@@ -1015,6 +1015,19 @@ pub fn layout_floating_table(
         clip_bottom: None,
         cell_clips: None,
     });
+    if horizontal == "margin"
+        && let Some(frames) = &mut paginator.float_frames
+    {
+        frames.push((
+            block.id.clone(),
+            crate::types::HorizontalFrame {
+                margin_left: h_start,
+                content_width: h_end - h_start,
+                column_x,
+                column_width,
+            },
+        ));
+    }
     paginator.push_fragment_direct(fragment);
 
     if full_width {

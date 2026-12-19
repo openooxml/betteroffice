@@ -63,18 +63,22 @@ pub(crate) fn table_compat_leading_shift(
     }
 }
 
+pub fn is_right_aligned_float(table: &crate::types::TableBlock) -> bool {
+    table.justification.as_deref() == Some("right")
+        && table.bidi != Some(true)
+        && table.floating.as_ref().is_some_and(|pos| {
+            pos.tblp_x_spec.is_none()
+                && pos.tblp_x.is_some_and(f64::is_finite)
+                && matches!(pos.horz_anchor.as_deref(), None | Some("margin" | "text"))
+        })
+}
+
 pub(crate) fn right_aligned_float_offset(
     table: &crate::types::TableBlock,
     available: f64,
     width: f64,
 ) -> Option<f64> {
-    let pos = table.floating.as_ref()?;
-    if table.justification.as_deref() != Some("right")
-        || pos.tblp_x_spec.is_some()
-        || !pos.tblp_x.is_some_and(f64::is_finite)
-        || !matches!(pos.horz_anchor.as_deref(), None | Some("margin" | "text"))
-        || table.bidi == Some(true)
-    {
+    if !is_right_aligned_float(table) {
         return None;
     }
     let padding =
