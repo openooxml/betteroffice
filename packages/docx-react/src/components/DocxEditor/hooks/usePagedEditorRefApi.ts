@@ -1,3 +1,4 @@
+import { type ParagraphScroll } from '../internals/paragraphScroll';
 import { useEffect, useImperativeHandle, useRef } from 'react';
 
 import type { Layout } from '@betteroffice/docx/layout/pagination';
@@ -78,7 +79,7 @@ interface RefApiInputs {
   getLayoutRequest: () => string | null;
   readLayoutRequest: () => Promise<string | null>;
   scrollToPositionImpl: (pmPos: number, forParaIdScroll?: boolean) => void;
-  revealPositionImpl: (position: number, signal?: AbortSignal) => RevealPositionOutcome;
+  revealPositionImpl: (position: number, signal?: AbortSignal, alignment?: ParagraphScroll) => RevealPositionOutcome;
   scrollToParaIdImpl: (paraId: string, options?: ScrollToParaIdOptions) => boolean;
   scrollToPageImpl: (pageNumber: number) => void;
   setIsFocused: React.Dispatch<React.SetStateAction<boolean>>;
@@ -297,9 +298,9 @@ function buildRefApi(inputs: RefApiInputs): PagedEditorRef {
       beforeNavigation();
       scrollToPositionImpl(position);
     },
-    revealDisplayPosition: (position, signal) => {
+    revealDisplayPosition: (position, signal, alignment) => {
       beforeNavigation();
-      return revealPositionImpl(position, signal);
+      return revealPositionImpl(position, signal, alignment);
     },
     scrollToParaId: (paraId, options) => {
       beforeNavigation();
@@ -372,7 +373,7 @@ export interface UsePagedEditorRefApiOptions {
   getLayoutRequest: () => string | null;
   readLayoutRequest: () => Promise<string | null>;
   scrollToPositionImpl: (pmPos: number, forParaIdScroll?: boolean) => void;
-  revealPositionImpl: (position: number, signal?: AbortSignal) => RevealPositionOutcome;
+  revealPositionImpl: (position: number, signal?: AbortSignal, alignment?: ParagraphScroll) => RevealPositionOutcome;
   scrollToParaIdImpl: (paraId: string, options?: ScrollToParaIdOptions) => boolean;
   scrollToPageImpl: (pageNumber: number) => void;
   setIsFocused: React.Dispatch<React.SetStateAction<boolean>>;

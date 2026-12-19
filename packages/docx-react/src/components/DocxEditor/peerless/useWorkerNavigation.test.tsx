@@ -863,3 +863,12 @@ for (const [name, throughSeq, final, y] of [
     } finally { navigation.dispose(); }
   });
 }
+
+test('focused plugin navigation leaves the requested toolbar inset', async () => {
+  const nav = paragraphNavigation({ ...paragraphFallback,
+    navigationTarget: { loc: { story: 'body', paraId: 'target', offset: 0 }, position: 50 } });
+  try {
+    expect(await nav.navigation().revealParagraph('target', 'body', true, undefined, { offset: 48 })).toBe(true);
+    expect(nav.scroller.scrollTop).toBe(382);
+  } finally { nav.dispose(); }
+});

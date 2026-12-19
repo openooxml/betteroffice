@@ -526,7 +526,9 @@ export function createPluginClients(
           }
         }
         const editor = access.pagedEditorRef.current!;
-        const outcome = editor.revealDisplayPosition(located.position);
+        const outcome = options.block === undefined && options.offset === undefined
+          ? editor.revealDisplayPosition(located.position)
+          : editor.revealDisplayPosition(located.position, undefined, options);
         if (outcome !== 'scrolled') {
           return navigationFailure(
             outcome,

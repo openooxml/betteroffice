@@ -312,7 +312,13 @@ export interface DocxPluginNavigation {
    */
   scrollToParagraph(
     target: { story: string; paraId: string },
-    options: { expectVersion: string; focus?: boolean }
+    options: {
+      expectVersion: string;
+      focus?: boolean;
+      block?: 'start' | 'center' | 'nearest';
+      /** Top inset in CSS pixels. Supplying only an inset selects start alignment. */
+      offset?: number;
+    }
   ): Promise<
     | { ok: true }
     | DocxPluginRefusal

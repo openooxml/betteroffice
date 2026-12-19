@@ -1,5 +1,6 @@
 /** Display-list-backed scroll/ref API for PagedEditor. */
 
+import { paragraphDelta, type ParagraphScroll } from '../internals/paragraphScroll';
 import { useCallback, useEffect, useRef } from 'react';
 import {
   resolveDisplayPageClientRect,
@@ -48,7 +49,7 @@ export interface UsePagedScrollApiReturn {
    * Scrolls a position into view without touching focus or selection. Aborting `signal` stops
    * following the position while its page is still being built.
    */
-  revealPositionImpl: (position: number, signal?: AbortSignal) => RevealPositionOutcome;
+  revealPositionImpl: (position: number, signal?: AbortSignal, alignment?: ParagraphScroll) => RevealPositionOutcome;
   scrollToPageImpl: (pageNumber: number) => void;
   scrollToParaIdImpl: (paraId: string, options?: ScrollToParaIdOptions) => boolean;
 }
@@ -59,6 +60,7 @@ const SCROLL_EPSILON = 1;
 const USER_SCROLL_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 
 interface PendingRefine {
+  alignment?: ParagraphScroll;
   position: number;
   pageIndex: number;
   until: number;
@@ -147,7 +149,7 @@ export function usePagedScrollApi(opts: UsePagedScrollApiOptions): UsePagedScrol
   );
 
   const scrollRectIntoView = useCallback(
-    (rect: DisplayListRect, smooth: boolean, queries = displayListQueries): boolean => {
+    (rect: DisplayListRect, smooth: boolean, queries = displayListQueries, alignment?: ParagraphScroll): boolean => {
       const host = canvasHostRef?.current ?? pagesContainerRef.current;
       if (!queries || !host) return false;
       const pageRect = resolveDisplayPageClientRect(host, queries, rect.pageIndex);
@@ -157,8 +159,10 @@ export function usePagedScrollApi(opts: UsePagedScrollApiOptions): UsePagedScrol
       const viewport = scrollViewport(scroller);
       const scaleY = pageSize.height > 0 ? pageRect.height / pageSize.height : 1;
       const clientY = pageRect.top + (rect.y + rect.height / 2) * scaleY;
-      const top =
-        scroller.scrollTop +
+      const top = alignment ? scroller.scrollTop + paragraphDelta(
+        (pageRect.top + rect.y * scaleY - viewport.top) / viewport.zoom,
+        rect.height * scaleY / viewport.zoom, viewport.height, alignment
+      ) : scroller.scrollTop +
         clientY / viewport.zoom -
         viewport.top / viewport.zoom -
         viewport.height / 2;
@@ -184,7 +188,7 @@ export function usePagedScrollApi(opts: UsePagedScrollApiOptions): UsePagedScrol
   );
 
   const scrollAnchorIntoView = useCallback(
-    (queries: DisplayListQueries, rect: DisplayListRect, position: number, smooth: boolean) => {
+    (queries: DisplayListQueries, rect: DisplayListRect, position: number, smooth: boolean, alignment?: ParagraphScroll) => {
       clearPendingRefine();
       const host = canvasHostRef?.current ?? pagesContainerRef.current;
       if (host && isUnbuiltPage(queries, rect.pageIndex)) {
@@ -209,6 +213,7 @@ export function usePagedScrollApi(opts: UsePagedScrollApiOptions): UsePagedScrol
         });
         const until = performance.now() + REFINE_WINDOW_MS;
         pendingRefineRef.current = {
+          alignment,
           position,
           pageIndex: rect.pageIndex,
           until,
@@ -218,7 +223,7 @@ export function usePagedScrollApi(opts: UsePagedScrollApiOptions): UsePagedScrol
           compensationSequence: layoutScrollCompensation(scroller)?.sequence ?? 0,
         };
       }
-      const scrolled = scrollRectIntoView(rect, smooth);
+      const scrolled = scrollRectIntoView(rect, smooth, queries, alignment);
       if (pendingRefineRef.current) pageNavigation?.buildPages([rect.pageIndex]);
       return scrolled;
     },
@@ -255,7 +260,7 @@ export function usePagedScrollApi(opts: UsePagedScrollApiOptions): UsePagedScrol
       } else {
         clearPendingRefine();
       }
-      scrollRectIntoView(rect, false, queries);
+      scrollRectIntoView(rect, false, queries, pending.alignment);
     },
     [checkPendingScroll, clearPendingRefine, pageNavigation, scrollRectIntoView, yrsSession]
   );
@@ -348,7 +353,7 @@ export function usePagedScrollApi(opts: UsePagedScrollApiOptions): UsePagedScrol
   ]);
 
   const revealPositionImpl = useCallback(
-    (position: number, signal?: AbortSignal): RevealPositionOutcome => {
+    (position: number, signal?: AbortSignal, alignment?: ParagraphScroll): RevealPositionOutcome => {
       clearPendingPosition();
       if (!Number.isInteger(position) || position < 0) return 'unsupported';
       if (!displayListQueries) return 'layout-unavailable';
@@ -358,7 +363,7 @@ export function usePagedScrollApi(opts: UsePagedScrollApiOptions): UsePagedScrol
       onNavigationIntent?.();
       scrollAbortRef.current?.abort();
       scrollAbortRef.current = new AbortController();
-      const scrolled = scrollAnchorIntoView(displayListQueries, rect, position, true);
+      const scrolled = scrollAnchorIntoView(displayListQueries, rect, position, true, alignment);
       const pending = pendingRefineRef.current;
       if (pending) pending.version = yrsSession?.version();
       if (pending && signal) {

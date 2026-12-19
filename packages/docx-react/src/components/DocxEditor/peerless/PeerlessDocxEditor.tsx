@@ -296,7 +296,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       if (element) element.scrollTop += (host.current?.getBoundingClientRect().top ?? 0) - element.getBoundingClientRect().top + rect.y * controller.ref.getZoom() - element.clientHeight / 2;
     });
     const pluginGeometry = createWorkerPluginGeometry(controller, () => host.current, () => overlayRef.current, () => redrawGeometry(value => value + 1),
-      (target, focus, expectVersion) => revealParagraph.current(target.paraId, target.story, focus, expectVersion), () => sentReservationsRef.current(),
+      (target, focus, expectVersion, alignment) => revealParagraph.current(target.paraId, target.story, focus, expectVersion, alignment), () => sentReservationsRef.current(),
       (overlay) => visibleViewport(scroller.current ?? overlay, container.current ?? overlay, overlay), () => pluginHost.flushSelection());
     const pluginHost: DocxPluginHost = createDocxPluginHost({
       readSelection: () => {
