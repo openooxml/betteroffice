@@ -184,7 +184,7 @@ pub(super) struct PreparedText {
     /// Points used for line-metric bookkeeping.
     pub font_size_pt: f32,
     /// Font whose tables drive this run's line metrics.
-    pub metrics_font: FontId,
+    pub metrics_font: Option<FontId>,
     pub baseline_shift_px: f32,
 }
 
@@ -1590,19 +1590,16 @@ fn prepare_text_run(
     }
 
     let first_font_size = chars.first().map_or(default_size_pt, |c| c.font_size_pt);
-    let first_metrics_font = chars.first().map_or_else(
-        || {
-            let family = run
-                .font_family
-                .as_deref()
-                .unwrap_or(&input.defaults.font_family);
-            input
-                .chain_for(family, run.bold, run.italic)
-                .map(|chain| chain[0])
-                .unwrap_or(FontId(0))
-        },
-        |c| c.metrics_font,
-    );
+    let first_metrics_font = chars.first().map(|c| c.metrics_font).or_else(|| {
+        let default = &input.defaults.font_family;
+        let family = run.font_family.as_deref().unwrap_or(default);
+        input
+            .chain_for(family, run.bold, run.italic)
+            .ok()
+            .map(|chain| chain[0])
+            .or_else(|| input.font_chains.paragraph_mark_face())
+            .or_else(|| super::regular_chain_head(store, input, default).ok())
+    });
     let first_baseline_shift = chars.first().map_or(0.0, |c| c.baseline_shift_px);
     Ok(PreparedText {
         chars,

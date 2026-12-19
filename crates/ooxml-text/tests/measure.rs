@@ -670,6 +670,47 @@ fn empty_runs_still_contribute_metrics_before_a_wrap() {
 }
 
 #[test]
+fn empty_run_metrics_are_independent_of_font_registration_order() {
+    let metrics = |faces: [&[u8]; 2], mark: usize| {
+        let mut store = FontStore::new();
+        let ids = faces.map(|face| store.register_slice(face).unwrap().to_u32());
+        let measure = |family: &str, text: &str, chains: &Value| {
+            let input = json!({
+                "block": {"kind": "paragraph", "runs": [
+                    {"kind": "text", "text": "0", "fontFamily": "Liberation Sans"},
+                    {"kind": "text", "text": text, "fontFamily": family, "fontSize": 24}
+                ]},
+                "maxWidth": 200,
+                "fontChains": chains,
+                "defaults": {"fontSize": 12, "fontFamily": "Noto Naskh Arabic"}
+            });
+            let input = serde_json::from_value(input).unwrap();
+            let extent = measure_paragraph(&store, &input).unwrap();
+            line_box(&extent.lines[0])
+        };
+        let mut chains = json!({"liberation sans|0|0": [ids[mark]]});
+        let body = measure("Missing", "", &chains);
+        assert_eq!(body, (ASC as f32, DESC as f32, LH as f32));
+
+        chains["noto naskh arabic|0|0"] = json!([ids[1 - mark]]);
+        let default = measure("Noto Naskh Arabic", "ا", &chains);
+        assert_eq!(measure("Missing", "", &chains), default);
+
+        chains["@betteroffice/fonts/paragraph-mark"] = json!([ids[mark]]);
+        let missing = measure("Missing", "", &chains);
+        let own = measure("Noto Naskh Arabic", "", &chains);
+        assert_eq!(missing, measure("Liberation Sans", "0", &chains));
+        assert_eq!(own, default);
+        assert_ne!(missing, own);
+        (missing, own)
+    };
+    assert_eq!(
+        metrics([FIXTURE, NOTO_NASKH_ARABIC], 0),
+        metrics([NOTO_NASKH_ARABIC, FIXTURE], 1)
+    );
+}
+
+#[test]
 fn tall_plain_spaces_at_line_start_keep_visible_metrics() {
     let runs = json!([
         { "kind": "text", "text": "  ", "fontSize": 20.0 },

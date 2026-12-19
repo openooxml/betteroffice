@@ -677,7 +677,9 @@ impl Filler<'_> {
     /// forced minimum of one cluster per line.
     fn fill_text_run(&mut self, ri: u32, t: &PreparedText) -> Result<(), MeasureError> {
         if t.chars.is_empty() {
-            self.update_max_font(t.font_size_pt, t.metrics_font, t.baseline_shift_px);
+            if let Some(font) = t.metrics_font {
+                self.update_max_font(t.font_size_pt, font, t.baseline_shift_px);
+            }
             self.cur.tail_run = ri;
             self.cur.tail_char = 0;
             return Ok(());
@@ -991,7 +993,9 @@ impl Filler<'_> {
         for (index, run) in self.line_runs() {
             match run {
                 PreparedRun::Text(text) if text.chars.is_empty() => {
-                    include(text.font_size_pt, text.metrics_font, text.baseline_shift_px);
+                    if let Some(font) = text.metrics_font {
+                        include(text.font_size_pt, font, text.baseline_shift_px);
+                    }
                 }
                 PreparedRun::Text(text) => {
                     let clusters = self.line_clusters(index, text);
@@ -1800,7 +1804,7 @@ mod tests {
             breaks: vec![],
             letter_spacing: 0.0,
             font_size_pt: 12.0,
-            metrics_font: id,
+            metrics_font: Some(id),
             baseline_shift_px: 0.0,
         };
         (PreparedRun::Text(t), id)
@@ -1886,7 +1890,7 @@ mod tests {
             breaks,
             letter_spacing: spacing,
             font_size_pt: 12.0,
-            metrics_font: font,
+            metrics_font: Some(font),
             baseline_shift_px: 0.0,
         })
     }
