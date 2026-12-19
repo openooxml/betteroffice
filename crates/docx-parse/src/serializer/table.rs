@@ -273,7 +273,18 @@ fn write_row(
         row.property_changes.as_deref(),
         row.structural_change.as_ref(),
     );
-    let mut content = properties;
+    let mut content = if let Some(margins) = row
+        .formatting
+        .as_ref()
+        .and_then(|f| f.cell_margins.as_ref())
+    {
+        let mut body = XmlWriter::with_capacity(160);
+        write_margins(&mut body, Some(margins), "w:tblCellMar");
+        wrap_properties("w:tblPrEx", body.finish())
+    } else {
+        String::new()
+    };
+    content.push_str(&properties);
     for (index, cell) in row.cells.iter().enumerate() {
         content.push_str(&bookmarks(cell.leading_bookmarks.as_deref())?);
         let covered = covered.get(index).copied().unwrap_or(false);
@@ -838,6 +849,16 @@ mod tests {
              <w:bottom w:w=\"30\" w:type=\"dxa\"/><w:right w:w=\"40\" w:type=\"dxa\"/>\
              </w:tcMar></w:tcPr><w:p/></w:tc>"
         );
+    }
+
+    #[test]
+    fn row_margin_exceptions_precede_row_properties() {
+        let row: TableRow=serde_json::from_value(serde_json::json!({
+            "type":"tableRow","formatting":{"header":true,"cellMargins":{"left":{"value":180,"type":"dxa"}}},"cells":[]
+        })).unwrap();
+        let xml = serialize_table_row(&row, &mut context()).unwrap();
+        assert!(xml.starts_with("<w:tr><w:tblPrEx><w:tblCellMar><w:left "));
+        assert!(xml.contains("</w:tblCellMar></w:tblPrEx><w:trPr>"));
     }
 
     #[test]

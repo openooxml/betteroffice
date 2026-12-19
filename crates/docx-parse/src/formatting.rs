@@ -1032,6 +1032,8 @@ pub struct TableFormatting {
 #[serde(rename_all = "camelCase")]
 pub struct TableRowFormatting {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_margins: Option<CellMargins>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<TableMeasurement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height_rule: Option<String>,

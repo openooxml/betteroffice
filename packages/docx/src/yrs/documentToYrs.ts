@@ -1738,6 +1738,28 @@ function cellBorders(
     : undefined;
 }
 
+function cellMarginSides(
+  margins: CellMargins | undefined,
+  tableBidi: boolean
+): [number | undefined, number | undefined, number | undefined, number | undefined] {
+  const logicalLeft = tableBidi ? margins?.end : margins?.start;
+  const logicalRight = tableBidi ? margins?.start : margins?.end;
+  const side = (primary?: { value?: number }, fallback?: { value?: number }): number | undefined => {
+    for (const candidate of [primary?.value, fallback?.value]) {
+      if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate >= 0) {
+        return candidate;
+      }
+    }
+    return undefined;
+  };
+  return [
+    side(margins?.top),
+    side(margins?.right, logicalRight),
+    side(margins?.bottom),
+    side(margins?.left, logicalLeft),
+  ];
+}
+
 function projectCell(
   cell: TableCell,
   options: {
@@ -1751,6 +1773,7 @@ function projectCell(
     tableBorders?: TableBorders;
     styleCell?: Pick<TableCellFormatting, 'shading' | 'borders'>;
     defaultMargins?: { top?: number; bottom?: number; left?: number; right?: number };
+    rowMargins?: CellMargins;
     theme: Theme | null;
     tableBidi: boolean;
   }
@@ -1780,7 +1803,18 @@ function projectCell(
         options.firstColumn,
         options.lastColumn
       ) ?? null,
-    margins: formatting?.margins
+    margins: options.rowMargins
+      ? (() => {
+          const cellSides = cellMarginSides(formatting?.margins, options.tableBidi);
+          const rowSides = cellMarginSides(options.rowMargins, options.tableBidi);
+          return {
+            top: cellSides[0] ?? rowSides[0],
+            right: cellSides[1] ?? rowSides[1],
+            bottom: cellSides[2] ?? rowSides[2],
+            left: cellSides[3] ?? rowSides[3],
+          };
+        })()
+      : formatting?.margins
       ? {
           top: formatting.margins.top?.value,
           bottom: formatting.margins.bottom?.value,
@@ -1909,6 +1943,7 @@ function projectRow(
           outer
         ),
         defaultMargins,
+        rowMargins: row.formatting?.cellMargins,
         theme,
         tableBidi: Boolean(table.formatting?.bidi),
       }),
@@ -1943,6 +1978,7 @@ function projectRow(
           tableBorders,
           styleCell: tableCellStyleProperties(table, tableStyle, rowIndex, 0, totalColumns, styleColumns, 1, outer),
           defaultMargins,
+          rowMargins: row.formatting?.cellMargins,
           theme,
           tableBidi: Boolean(table.formatting?.bidi),
         }
