@@ -1723,6 +1723,19 @@ impl PyDocument {
             .map_err(map_error)
     }
 
+    fn page_guide_json(
+        &self,
+        py: Python<'_>,
+        start: &Bound<'_, PyAny>,
+        limit: &Bound<'_, PyAny>,
+    ) -> PyResult<String> {
+        let invalid = || PyValueError::new_err("start and limit must be nonnegative integers");
+        let start = page_index(start, invalid)?;
+        let limit = page_index(limit, invalid)?;
+        py.detach(|| self.inner.page_guide_json(start, limit))
+            .map_err(map_error)
+    }
+
     #[pyo3(signature = (target, *, scale = 1.0))]
     fn render_png(&self, py: Python<'_>, target: &Bound<'_, PyAny>, scale: f32) -> PyResult<PyPng> {
         let target = betteroffice_docx::PngTarget {
