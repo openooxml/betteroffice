@@ -225,6 +225,7 @@ export declare class DocxAgentDocument {
     private projectProposals;
     private apply;
     private previewOffset;
+    private unsafeTableDeletion;
     private commit;
     private plan;
     private checkCommentPart;
