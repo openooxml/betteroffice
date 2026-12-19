@@ -888,7 +888,10 @@ pub fn layout_floating_table(
     let inside_is_start = page.number % 2 == 1;
 
     let mut x = h_start;
-    if let Some(offset) = floating.tblp_x.filter(|value| value.is_finite()) {
+    if let Some(offset) =
+        crate::cell_layout::right_aligned_float_offset(block, h_end - h_start, measure.total_width)
+            .or_else(|| floating.tblp_x.filter(|value| value.is_finite()))
+    {
         x = h_start + offset;
     } else if let Some(spec) = floating.tblp_x_spec.as_deref() {
         let start_aligned = spec == "left"
@@ -1012,6 +1015,19 @@ pub fn layout_floating_table(
         clip_bottom: None,
         cell_clips: None,
     });
+    if horizontal == "margin"
+        && let Some(frames) = &mut paginator.float_frames
+    {
+        frames.push((
+            block.id.clone(),
+            crate::types::HorizontalFrame {
+                margin_left: h_start,
+                content_width: h_end - h_start,
+                column_x,
+                column_width,
+            },
+        ));
+    }
     paginator.push_fragment_direct(fragment);
 
     if full_width {
