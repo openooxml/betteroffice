@@ -1843,12 +1843,25 @@ fn finalize_body_lines(pages: &mut [Page], measured: &[MeasuredBlock]) {
                     ));
                 }
                 if last_paragraph != walk.current && !images.is_empty() {
-                    paragraph_wrap_bands(page, index, extent, &images, &mut bands);
+                    if images.iter().any(|(_, image)| {
+                        image
+                            .inline_shape
+                            .as_ref()
+                            .is_some_and(|shape| !shape.children.is_empty())
+                    }) {
+                        page.unobstructed_lines.clear();
+                    } else {
+                        paragraph_wrap_bands(page, index, extent, &images, &mut bands);
+                    }
                 }
                 last_paragraph = walk.current;
                 continue;
             }
-            if let Some(band) = fragment_wrap_band(page, fragment, source.map(|s| &s.block)) {
+            let block = source.map(|s| &s.block);
+            if let Some(band) = fragment_wrap_band(page, fragment, block) {
+                if matches!(block, Some(LayoutBlock::Shape(shape)) if !shape.children.is_empty()) {
+                    page.unobstructed_lines.clear();
+                }
                 bands.push(band);
             }
         }
@@ -1912,6 +1925,31 @@ fn rotated_band_height(width: f64, height: f64, rotation: f64, bound: Option<f64
     })
 }
 
+fn shape_stroke_width(shape: &ShapeBlock) -> f64 {
+    shape
+        .stroke
+        .as_ref()
+        .and_then(|stroke| stroke["width"].as_f64())
+        .unwrap_or_default()
+}
+
+fn body_wrap_band(
+    y: f64,
+    height: f64,
+    band_height: f64,
+    stroke_width: f64,
+    above: f64,
+    below: f64,
+) -> PageFloatBand {
+    let band_height = band_height.max(stroke_width).max(4.0 / 3.0);
+    let top = y + (height - band_height) / 2.0;
+    PageFloatBand {
+        top: top - above,
+        bottom: top + band_height + below,
+        odd_page: None,
+    }
+}
+
 fn fragment_wrap_band(
     page: &Page,
     fragment: &Fragment,
@@ -1929,8 +1967,10 @@ fn fragment_wrap_band(
     let mut below = 0.0;
     let mut floating = flag == Some(true);
     let mut band_height = height;
+    let mut stroke_width = 0.0;
     let (position, wrap) = match source {
         Some(LayoutBlock::Shape(shape)) => {
+            stroke_width = shape_stroke_width(shape);
             if let Some(gap) = &shape.wrap_distances {
                 above = gap.top;
                 below = gap.bottom;
@@ -1947,6 +1987,7 @@ fn fragment_wrap_band(
         }
         Some(LayoutBlock::Chart(chart)) => (chart.position.as_ref(), chart.wrap_type.as_deref()),
         Some(LayoutBlock::TextBox(text)) => {
+            stroke_width = text.outline_width.unwrap_or_default();
             above = text.dist_top.unwrap_or_default();
             below = text.dist_bottom.unwrap_or_default();
             floating |= is_floating_text_box_block(text);
@@ -1954,6 +1995,11 @@ fn fragment_wrap_band(
         }
         Some(LayoutBlock::Image(image)) => {
             let anchor = image.anchor.as_ref()?;
+            stroke_width = image
+                .outline
+                .as_ref()
+                .and_then(|o| o.width)
+                .unwrap_or_default();
             floating |= anchor.is_anchored == Some(true);
             band_height = rotated_band_height(
                 width,
@@ -1996,12 +2042,9 @@ fn fragment_wrap_band(
         };
         y = crate::anchor::resolve_position(position, width, height, &frame).1;
     }
-    y += (height - band_height) / 2.0;
-    Some(PageFloatBand {
-        top: y - above,
-        bottom: y + band_height + below,
-        odd_page: None,
-    })
+    Some(body_wrap_band(
+        y, height, band_height, stroke_width, above, below,
+    ))
 }
 
 fn paragraph_wrap_bands(
@@ -2068,12 +2111,20 @@ fn paragraph_wrap_bands(
             }),
             bound_height,
         );
-        let top = y + (height - band_height) / 2.0;
-        bands.push(PageFloatBand {
-            top: top - image.dist_top.unwrap_or(0.0),
-            bottom: top + band_height + image.dist_bottom.unwrap_or(0.0),
-            odd_page: None,
-        });
+        let stroke_width = image
+            .outline
+            .as_ref()
+            .and_then(|o| o.width)
+            .unwrap_or_default()
+            .max(image.inline_shape.as_deref().map_or(0.0, shape_stroke_width));
+        bands.push(body_wrap_band(
+            y,
+            height,
+            band_height,
+            stroke_width,
+            image.dist_top.unwrap_or_default(),
+            image.dist_bottom.unwrap_or_default(),
+        ));
     }
 }
 
@@ -7158,7 +7209,9 @@ mod pagination_rule_tests {
         assert_eq!(marked, format!("{page:?}"));
     }
 
-    fn assert_other_page_marks_miss(replace: impl FnOnce(&mut Page, &Page)) {
+    fn split_cjk_layout(
+        anchor: Option<serde_json::Value>,
+    ) -> (Layout, impl Fn(&Layout, usize) -> Vec<f64>) {
         use crate::display_list::Primitive;
         use crate::display_list::build_display_list_value_from_resident_with_fonts as paint;
 
@@ -7182,14 +7235,17 @@ mod pagination_rule_tests {
         )
         .unwrap();
         let height = measure["lines"][0]["lineHeight"].as_f64().unwrap();
-        let mut input = input(vec![json!({"block": block, "measure": measure})]);
+        let mut measured = Vec::new();
+        measured.extend(anchor);
+        measured.push(json!({"block": block, "measure": measure}));
+        let mut input = input(measured);
         input.options.page_size = Some(Size {
             w: 53.25,
             h: 20.5 + 2.0 * height,
         });
-        let mut layout = layout_document(&mut input).unwrap();
+        let layout = layout_document(&mut input).unwrap();
         let extras = json!({"fontChains": chains}).to_string();
-        let advances = |layout: &Layout, index: usize| {
+        let advances = move |layout: &Layout, index: usize| {
             let list = paint(&input, layout, &extras, &fonts).unwrap();
             list.pages[index]
                 .primitives
@@ -7200,6 +7256,49 @@ mod pagination_rule_tests {
                 })
                 .collect::<Vec<_>>()
         };
+        (layout, advances)
+    }
+
+    #[test]
+    fn zero_height_connector_prevents_cjk_stretch_only_on_the_crossed_line() {
+        let connector = json!({
+            "block": {
+                "kind": "shape", "id": "connector", "shapeType": "straightConnector1",
+                "width": 32, "height": 0, "children": [], "wrapType": "square",
+                "position": {"vertical": {"relativeTo": "page", "posOffset": 18}},
+                "stroke": {"width": 1, "color": "#000000"},
+                "geometryPath": [{"type": "move", "x": 0, "y": 0}, {"type": "line", "x": 1, "y": 0}]
+            },
+            "measure": {"kind": "shape", "width": 32, "height": 0}
+        });
+        let (layout, advances) = split_cjk_layout(Some(connector));
+        assert_eq!(advances(&layout, 0), [16.0, 16.0, 17.25, 16.0]);
+    }
+
+    #[test]
+    fn wrapping_group_with_overflowing_child_prevents_cjk_stretch_on_its_page() {
+        let group = json!({
+            "block": {
+                "kind": "shape", "id": "group", "shapeType": "group", "geometryPath": [],
+                "width": 32, "height": 4, "wrapType": "square",
+                "position": {"vertical": {"relativeTo": "bottomMargin", "posOffset": 0}},
+                "children": [{
+                    "id": "child", "shapeType": "line", "x": 0, "y": -12,
+                    "width": 32, "height": 0, "children": [],
+                    "stroke": {"width": 2, "color": "#000000"},
+                    "geometryPath": [{"type": "move", "x": 0, "y": 0}, {"type": "line", "x": 1, "y": 0}]
+                }]
+            },
+            "measure": {"kind": "shape", "width": 32, "height": 4}
+        });
+        let (layout, advances) = split_cjk_layout(Some(group));
+        assert_eq!(advances(&layout, 0), [16.0; 4]);
+        assert!(layout.pages[0].unobstructed_lines.is_empty());
+        assert_eq!(advances(&layout, 1), [17.25, 16.0, 16.0, 16.0]);
+    }
+
+    fn assert_other_page_marks_miss(replace: impl FnOnce(&mut Page, &Page)) {
+        let (mut layout, advances) = split_cjk_layout(None);
         assert_eq!(advances(&layout, 0), [17.25, 16.0, 17.25, 16.0]);
         assert_eq!(advances(&layout, 1), [17.25, 16.0, 16.0, 16.0]);
         let [first, second] = &mut layout.pages[..] else {
