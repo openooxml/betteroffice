@@ -2043,7 +2043,12 @@ fn fragment_wrap_band(
         y = crate::anchor::resolve_position(position, width, height, &frame).1;
     }
     Some(body_wrap_band(
-        y, height, band_height, stroke_width, above, below,
+        y,
+        height,
+        band_height,
+        stroke_width,
+        above,
+        below,
     ))
 }
 
@@ -2116,7 +2121,12 @@ fn paragraph_wrap_bands(
             .as_ref()
             .and_then(|o| o.width)
             .unwrap_or_default()
-            .max(image.inline_shape.as_deref().map_or(0.0, shape_stroke_width));
+            .max(
+                image
+                    .inline_shape
+                    .as_deref()
+                    .map_or(0.0, shape_stroke_width),
+            );
         bands.push(body_wrap_band(
             y,
             height,
