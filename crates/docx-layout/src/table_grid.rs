@@ -2099,7 +2099,10 @@ mod tests {
         let measured = vec![vec![Some((10.0, 10.0)); 2]];
         for width in [5985.0, 6015.0] {
             let table = fixed_table_without_grid(width, 1500.0, 4500.0);
-            assert_eq!(resolve_table_column_widths(&table, 600.0), vec![100.0, 300.0]);
+            assert_eq!(
+                resolve_table_column_widths(&table, 600.0),
+                vec![100.0, 300.0]
+            );
             assert_eq!(
                 resolve_table_column_widths_with_content(&table, 600.0, Some(&measured)),
                 vec![100.0, 300.0]
