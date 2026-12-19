@@ -1146,9 +1146,45 @@ fn collect_paragraph_font_requirements(
     }
 }
 
+/// Include every requested character and script for each shared substitute.
+pub fn add_font_alternates(
+    requirements: &mut BTreeMap<String, FontRequirement>,
+    alternatives: &BTreeMap<String, String>,
+) {
+    let pending: Vec<_> = requirements
+        .values()
+        .filter_map(|r| {
+            let alternate = alternatives.get(&r.family.to_lowercase())?;
+            Some((alternate, r.clone()))
+        })
+        .collect();
+    for (name, r) in pending {
+        let key = add_font_requirement(name, r.bold, r.italic, &r.scripts, requirements);
+        requirements
+            .get_mut(&key)
+            .unwrap()
+            .characters
+            .extend(&r.characters);
+    }
+}
+
 /// Adds the family each compound or quoted name paints under, which only the
 /// rasterizer looks up.
 fn add_painted_aliases(requirements: &mut BTreeMap<String, FontRequirement>) {
+    let aliases: Vec<_> = requirements
+        .values()
+        .filter_map(|q| {
+            ooxml_text::word_fonts::missing_face_alias(&q.family).map(|name| (name, q.clone()))
+        })
+        .collect();
+    for (name, q) in aliases {
+        let key = add_font_requirement(name, q.bold, q.italic, &q.scripts, requirements);
+        requirements
+            .get_mut(&key)
+            .unwrap()
+            .characters
+            .extend(&q.characters);
+    }
     let painted: Vec<FontRequirement> = requirements
         .values()
         .filter(|requirement| {
@@ -9406,6 +9442,44 @@ mod tests {
             .into_iter()
             .map(|requirement| requirement.key)
             .collect()
+    }
+
+    #[test]
+    fn shared_alternate_keeps_all_required_characters_and_scripts() {
+        let mut requirements = BTreeMap::new();
+        for (face, ch, script) in [
+            ("Oak", 'a', "latin"),
+            ("Birch", 'b', "greek"),
+            ("Maple", 'c', "cyrillic"),
+        ] {
+            let key =
+                add_font_requirement(face, false, false, &[script.to_owned()], &mut requirements);
+            requirements.get_mut(&key).unwrap().characters.insert(ch);
+        }
+        let aliases = BTreeMap::from([
+            ("oak".to_owned(), "maple".to_owned()),
+            ("birch".to_owned(), "maple".to_owned()),
+        ]);
+        add_font_alternates(&mut requirements, &aliases);
+        let shared = &requirements["maple|0|0"];
+        assert_eq!(shared.characters.iter().collect::<String>(), "abc");
+        assert_eq!(shared.scripts.len(), 3);
+        assert_eq!(
+            requirements["oak|0|0"]
+                .characters
+                .iter()
+                .collect::<String>(),
+            "a"
+        );
+    }
+
+    #[test]
+    fn narrow_runs_request_the_matching_calibri_style_for_a_local_substitute() {
+        let keys = font_requirement_keys(
+            json!({"kind":"text","text":"Garden","fontFamily":"Aptos Narrow","italic":true}),
+        );
+        assert!(keys.contains(&"aptos narrow|0|1".to_owned()));
+        assert!(keys.contains(&"calibri|0|1".to_owned()));
     }
 
     #[test]

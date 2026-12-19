@@ -5427,10 +5427,12 @@ impl<'a> ShapeFonts<'a> {
             Some(ids) if ids.len() == 1 => Some(ooxml_text::FontId::from_u32(ids[0])),
             _ => None,
         };
+        let source = ooxml_text::measure::FontChains::Hash(font_chains);
         let chains = font_chains
             .iter()
             .filter(|(k, _)| k.as_str() != PARAGRAPH_MARK_FACE)
             .map(|(k, ids)| {
+                let ids = source.word_substitute(store, k, ids);
                 (
                     k.clone(),
                     ShapeFontChain::new(
