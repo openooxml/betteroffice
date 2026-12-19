@@ -1,6 +1,7 @@
 //! Font registry over raw font bytes.
 
 use std::cell::{Cell, RefCell};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
@@ -14,7 +15,7 @@ use skrifa::{FontRef, MetadataProvider};
 use crate::family_metrics::{
     FamilyMetrics, family_advance, family_cluster_advance, family_metrics, runs_at_own_widths,
 };
-use crate::shape::ShapedGlyph;
+use crate::shape::{ShapeFeature, ShapedGlyph};
 
 const MAX_SHAPE_CACHE_ENTRIES: usize = 4_096;
 pub(crate) const MAX_CACHED_SHAPE_TEXT_BYTES: usize = 64 * 1024;
@@ -30,16 +31,86 @@ const MAX_BASE_LATIN_MISSES: usize = 4_096;
 /// table directory up front carries every table's checksum.
 const FACE_KEY_SPAN: usize = 4 * 1024;
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ShapeCacheKey {
     pub font: FontId,
     pub text: String,
     pub size_bits: u32,
-    pub features: Vec<([u8; 4], u32)>,
+    pub features: Vec<ShapeFeature>,
     pub direction: u8,
     pub language: Option<String>,
     pub before: String,
     pub after: String,
+}
+
+/// Borrowed view of a [`ShapeCacheKey`]. Probes hash and compare through this
+/// so a cache lookup never allocates the owned text, features, language or
+/// context strings.
+pub(crate) struct ShapeCacheKeyRef<'a> {
+    pub font: FontId,
+    pub text: &'a str,
+    pub size_bits: u32,
+    pub features: &'a [ShapeFeature],
+    pub direction: u8,
+    pub language: Option<&'a str>,
+    pub before: &'a str,
+    pub after: &'a str,
+}
+
+fn hash_features<H: Hasher>(state: &mut H, features: &[ShapeFeature]) {
+    features.len().hash(state);
+    for feature in features {
+        feature.tag.hash(state);
+        feature.value.hash(state);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hash_fields<H: Hasher>(
+    state: &mut H,
+    font: FontId,
+    text: &str,
+    size_bits: u32,
+    features: &[ShapeFeature],
+    direction: u8,
+    language: Option<&str>,
+    before: &str,
+    after: &str,
+) {
+    font.hash(state);
+    text.as_bytes().hash(state);
+    size_bits.hash(state);
+    hash_features(state, features);
+    direction.hash(state);
+    language.hash(state);
+    before.as_bytes().hash(state);
+    after.as_bytes().hash(state);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shape_key_hash(
+    font: FontId,
+    text: &str,
+    size_bits: u32,
+    features: &[ShapeFeature],
+    direction: u8,
+    language: Option<&str>,
+    before: &str,
+    after: &str,
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hash_fields(
+        &mut hasher,
+        font,
+        text,
+        size_bits,
+        features,
+        direction,
+        language,
+        before,
+        after,
+    );
+    hasher.finish()
 }
 
 impl ShapeCacheKey {
@@ -50,14 +121,61 @@ impl ShapeCacheKey {
             + self.language.as_ref().map_or(0, String::len)
             + self.before.len()
             + self.after.len()
-            + self.features.len() * std::mem::size_of::<([u8; 4], u32)>()
+            + self.features.len() * std::mem::size_of::<ShapeFeature>()
+    }
+
+    fn hash(&self) -> u64 {
+        shape_key_hash(
+            self.font,
+            &self.text,
+            self.size_bits,
+            &self.features,
+            self.direction,
+            self.language.as_deref(),
+            &self.before,
+            &self.after,
+        )
+    }
+}
+
+impl ShapeCacheKeyRef<'_> {
+    fn hash(&self) -> u64 {
+        shape_key_hash(
+            self.font,
+            self.text,
+            self.size_bits,
+            self.features,
+            self.direction,
+            self.language,
+            self.before,
+            self.after,
+        )
+    }
+
+    fn matches(&self, key: &ShapeCacheKey) -> bool {
+        self.font == key.font
+            && self.text.len() == key.text.len()
+            && self.text == key.text
+            && self.size_bits == key.size_bits
+            && self.features.len() == key.features.len()
+            && self
+                .features
+                .iter()
+                .zip(&key.features)
+                .all(|(a, b)| a.tag == b.tag && a.value == b.value)
+            && self.direction == key.direction
+            && self.language == key.language.as_deref()
+            && self.before == key.before
+            && self.after == key.after
     }
 }
 
 /// One generation of the segmented shape cache, with its size accounting.
+/// Buckets key on the key hash so lookups can probe with a borrowed view; the
+/// owned key sits beside its glyphs inside the bucket for equality and weight.
 #[derive(Default)]
 struct ShapeCacheGeneration {
-    entries: HashMap<ShapeCacheKey, Vec<ShapedGlyph>>,
+    entries: HashMap<u64, Vec<(ShapeCacheKey, Vec<ShapedGlyph>)>>,
     text_bytes: usize,
     glyphs: usize,
 }
@@ -70,20 +188,45 @@ impl ShapeCacheGeneration {
     }
 
     fn insert(&mut self, key: ShapeCacheKey, glyphs: Vec<ShapedGlyph>) {
-        if let Some(replaced) = self.entries.remove(&key) {
-            self.text_bytes = self.text_bytes.saturating_sub(key.weight());
-            self.glyphs = self.glyphs.saturating_sub(replaced.len());
+        let hash = key.hash();
+        let weight = key.weight();
+        let glyph_count = glyphs.len();
+        let bucket = self.entries.entry(hash).or_default();
+        if let Some((existing_key, existing_glyphs)) =
+            bucket.iter_mut().find(|(existing, _)| *existing == key)
+        {
+            self.text_bytes = self.text_bytes.saturating_sub(existing_key.weight());
+            self.glyphs = self.glyphs.saturating_sub(existing_glyphs.len());
+            *existing_key = key;
+            *existing_glyphs = glyphs;
+        } else {
+            bucket.push((key, glyphs));
         }
-        self.text_bytes += key.weight();
-        self.glyphs += glyphs.len();
-        self.entries.insert(key, glyphs);
+        self.text_bytes += weight;
+        self.glyphs += glyph_count;
     }
 
-    fn remove(&mut self, key: &ShapeCacheKey) -> Option<Vec<ShapedGlyph>> {
-        let glyphs = self.entries.remove(key)?;
-        self.text_bytes = self.text_bytes.saturating_sub(key.weight());
+    fn find(&self, key: &ShapeCacheKeyRef<'_>) -> Option<&Vec<ShapedGlyph>> {
+        let bucket = self.entries.get(&key.hash())?;
+        bucket
+            .iter()
+            .find(|(existing, _)| key.matches(existing))
+            .map(|(_, glyphs)| glyphs)
+    }
+
+    fn remove(&mut self, key: &ShapeCacheKeyRef<'_>) -> Option<(ShapeCacheKey, Vec<ShapedGlyph>)> {
+        let hash = key.hash();
+        let bucket = self.entries.get_mut(&hash)?;
+        let position = bucket
+            .iter()
+            .position(|(existing, _)| key.matches(existing))?;
+        let (stored_key, glyphs) = bucket.remove(position);
+        if bucket.is_empty() {
+            self.entries.remove(&hash);
+        }
+        self.text_bytes = self.text_bytes.saturating_sub(stored_key.weight());
         self.glyphs = self.glyphs.saturating_sub(glyphs.len());
-        Some(glyphs)
+        Some((stored_key, glyphs))
     }
 }
 
@@ -955,14 +1098,14 @@ impl FontStore {
         self.byte_entry(id).map(|e| e.face.as_deref())
     }
 
-    pub(crate) fn cached_shape(&self, key: &ShapeCacheKey) -> Option<Vec<ShapedGlyph>> {
+    pub(crate) fn cached_shape(&self, key: &ShapeCacheKeyRef<'_>) -> Option<Vec<ShapedGlyph>> {
         let mut cache = self.shape_cache.borrow_mut();
-        if let Some(glyphs) = cache.hot.entries.get(key) {
+        if let Some(glyphs) = cache.hot.find(key) {
             return Some(glyphs.clone());
         }
-        let glyphs = cache.cold.remove(key)?;
+        let (stored_key, glyphs) = cache.cold.remove(key)?;
         let cloned = glyphs.clone();
-        cache.insert_hot(key.clone(), glyphs);
+        cache.insert_hot(stored_key, glyphs);
         Some(cloned)
     }
 
@@ -974,7 +1117,17 @@ impl FontStore {
             return;
         }
         let mut cache = self.shape_cache.borrow_mut();
-        cache.cold.remove(&key);
+        let view = ShapeCacheKeyRef {
+            font: key.font,
+            text: &key.text,
+            size_bits: key.size_bits,
+            features: &key.features,
+            direction: key.direction,
+            language: key.language.as_deref(),
+            before: &key.before,
+            after: &key.after,
+        };
+        cache.cold.remove(&view);
         cache.insert_hot(key, glyphs.to_vec());
     }
 
@@ -1290,6 +1443,21 @@ mod tests {
         }
     }
 
+    impl ShapeCacheKey {
+        fn view(&self) -> ShapeCacheKeyRef<'_> {
+            ShapeCacheKeyRef {
+                font: self.font,
+                text: &self.text,
+                size_bits: self.size_bits,
+                features: &self.features,
+                direction: self.direction,
+                language: self.language.as_deref(),
+                before: &self.before,
+                after: &self.after,
+            }
+        }
+    }
+
     const GLYPH: ShapedGlyph = ShapedGlyph {
         glyph_id: 1,
         cluster: 0,
@@ -1308,7 +1476,9 @@ mod tests {
             }
             // touching the survivor after each wave promotes it back to hot
             assert!(
-                store.cached_shape(&key("survivor".to_owned())).is_some(),
+                store
+                    .cached_shape(&key("survivor".to_owned()).view())
+                    .is_some(),
                 "a recently used entry survives generation rotation"
             );
         }
@@ -1317,7 +1487,9 @@ mod tests {
             "the segmented cache is bounded"
         );
         assert!(
-            store.cached_shape(&key("filler 0 0".to_owned())).is_none(),
+            store
+                .cached_shape(&key("filler 0 0".to_owned()).view())
+                .is_none(),
             "entries untouched for a full generation age out"
         );
     }
