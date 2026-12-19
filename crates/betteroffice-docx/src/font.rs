@@ -48,7 +48,7 @@ pub(crate) struct Substituted {
 }
 
 #[cfg(any(feature = "raster", feature = "pdf"))]
-pub(crate) type BackstopFonts = HashMap<String, (ooxml_text::FontId, Substituted)>;
+pub(crate) type BackstopFonts = HashMap<String, (Vec<ooxml_text::FontId>, Substituted)>;
 
 impl FontRegistry {
     fn register(
@@ -226,6 +226,51 @@ impl FontRegistry {
             });
     }
 
+    #[cfg(any(feature = "raster", feature = "pdf"))]
+    fn family_chain(&self, key: &str) -> Option<&[ooxml_text::FontId]> {
+        let chain = self.chains.get(key)?.as_slice();
+        if chain.is_empty() {
+            return None;
+        }
+        #[cfg(feature = "fonts")]
+        if !self.own.contains(&(key.to_owned(), chain[0])) {
+            return None;
+        }
+        Some(chain)
+    }
+
+    #[cfg(any(feature = "raster", feature = "pdf"))]
+    pub(crate) fn table_aliases(
+        &self,
+        engine: &docx_edit::EngineSession,
+        needs: &[FontRequirement],
+        aliases: &mut BackstopFonts,
+    ) {
+        for need in needs {
+            let Some(used) = engine.font_table_alternate(&need.family) else {
+                continue;
+            };
+            let key = chain_key(&need.family, need.bold, need.italic);
+            if self.family_chain(&key).is_some() {
+                continue;
+            }
+            let alternate = chain_key(&used, need.bold, need.italic);
+            if let Some(chain) = self.family_chain(&alternate) {
+                aliases.insert(
+                    key,
+                    (
+                        chain.to_vec(),
+                        Substituted {
+                            requested: need.family.clone(),
+                            used,
+                            reason: SubstitutionReason::Fallback,
+                        },
+                    ),
+                );
+            }
+        }
+    }
+
     #[cfg(feature = "raster")]
     pub(crate) fn backstop(
         &self,
@@ -251,7 +296,7 @@ impl FontRegistry {
             }
             aliases.entry(key).or_insert_with(|| {
                 (
-                    ooxml_text::FontId::base_latin(need.bold, need.italic),
+                    vec![ooxml_text::FontId::base_latin(need.bold, need.italic)],
                     Substituted {
                         requested: family.trim().to_owned(),
                         used: ooxml_text::BASE_LATIN_FAMILY.to_owned(),

@@ -6924,8 +6924,16 @@ fn use_alternate_faces(
 }
 
 impl EngineSession {
-    /// Resolve DOCX font table substitutes with the active measurement font store.
-    pub fn alternate_chains(&self, chains: &mut BTreeMap<String, Vec<u32>>) -> bool {
+    /// The document's alternate family for a requested font.
+    pub fn font_table_alternate(&self, family: &str) -> Option<String> {
+        self.doc
+            .source_metadata()?
+            .font_alternates()
+            .get(&family.trim().to_lowercase())
+            .cloned()
+    }
+
+    fn alternate_chains(&self, chains: &mut BTreeMap<String, Vec<u32>>) -> bool {
         let Some(source) = self.doc.source_metadata() else {
             return false;
         };
