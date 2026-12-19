@@ -12,7 +12,7 @@ type Context = DocxPluginContext<DocxProposalSnapshot | null>;
 const params = new URLSearchParams(location.search);
 const arm = params.get('arm') ?? 'worker';
 const sidebarCase = params.has('sidebar');
-const ready = Promise.withResolvers<DocxEditorRef>();
+const ready = Promise.withResolvers<{ editor: DocxEditorRef }>();
 const projected = Promise.withResolvers<number>();
 const cleared = Promise.withResolvers<number>();
 const editable = Promise.withResolvers<void>();
@@ -35,7 +35,7 @@ const probe = {
   sidebar: [] as boolean[],
   enableEditing() {},
   async withdrawAfterDelivery() {
-    const editor = await ready.promise;
+    const { editor } = await ready.promise;
     const result = await this.propose();
     if (!result.ok) throw new Error(result.failure.message);
     const { version, proposals } = result.snapshot;
@@ -148,7 +148,7 @@ function Harness() {
     allowHostProposals showHostProposalsInSidebar={!sidebarCase} commentsSidebarOpen={sidebarCase ? undefined : true}
     readOnly={readOnly} plugins={plugins} fonts={fonts}
     pluginSidebarItems={sidebarCase && arm === 'hybrid' ? [{ id: 'note', anchorPos: 1, render: () => <div>Host note</div> }] : undefined}
-    onReady={ready.resolve} onCommentsSidebarOpenChange={open => probe.sidebar.push(open)}
+    onReady={editor => ready.resolve({ editor })} onCommentsSidebarOpenChange={open => probe.sidebar.push(open)}
     measurementFontProvider={measurementFontProvider} showToolbar={false}
     onError={error => probe.errors.push(error.message)} onPluginError={error => probe.errors.push(String(error.error))} />;
 }
