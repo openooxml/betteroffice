@@ -1200,7 +1200,10 @@ fn assert_spanning_columns(output: &Value) {
         .unwrap()
         .iter()
         .flat_map(|page| page["fragments"].as_array().unwrap())
-        .filter(|fragment| fragment["kind"] == "paragraph")
+        .filter(|fragment| {
+            fragment["kind"] == "paragraph"
+                && fragment["blockId"] == output["measured"][0]["block"]["id"]
+        })
     {
         let x = fragment["x"].as_f64().unwrap();
         let column = usize::from(x > 73.0);
@@ -1295,7 +1298,31 @@ fn balancing_rewraps_a_paragraph_in_each_unequal_column() {
             fixture::r(&"Words continue through columns with different widths. ".repeat(6))
         ),
     );
-    let output = layout_page_body(12240, 15840, UNEQUAL_COLUMNS, &body);
+    let last = layout_page_body(12240, 15840, UNEQUAL_COLUMNS, &body);
+    let pages = last["layout"]["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), 1);
+    let fragments: Vec<_> = pages[0]["fragments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["kind"] == "paragraph")
+        .collect();
+    assert_eq!(fragments.len(), 1);
+    assert_eq!(fragments[0]["x"], 72.0);
+    assert_eq!(fragments[0]["fromLine"], 0);
+    assert_eq!(
+        fragments[0]["toLine"],
+        last["measured"][0]["measure"]["lines"]
+            .as_array()
+            .unwrap()
+            .len()
+    );
+
+    let section = format!(
+        r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080"/>{UNEQUAL_COLUMNS}</w:sectPr>"#
+    );
+    let body = body.replace("</w:pPr>", &format!("{section}</w:pPr>")) + "<w:p/>";
+    let output = layout_page_body(12240, 15840, r#"<w:type w:val="continuous"/>"#, &body);
     assert_eq!(output["layout"]["pages"].as_array().unwrap().len(), 1);
     assert_spanning_columns(&output);
 }
