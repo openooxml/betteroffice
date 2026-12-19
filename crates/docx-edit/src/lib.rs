@@ -96,6 +96,7 @@ pub mod layout_request;
 mod list_definitions;
 mod list_marker;
 pub mod media;
+mod page_references;
 mod paragraph_facts;
 mod resident_font;
 #[cfg_attr(not(feature = "wasm"), allow(dead_code))]

@@ -315,6 +315,8 @@ pub(crate) enum Restoration {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceStructure {
+    #[serde(skip)]
+    page_references: crate::page_references::PageReferences,
     /// Source block order of the stories that hold raw XML blocks.
     #[serde(with = "crate::peer_bootstrap::sorted_map")]
     blocks: HashMap<String, Vec<SourceBlock>>,
@@ -748,6 +750,10 @@ impl CellTextStyle {
 }
 
 impl SourceMetadata {
+    pub(crate) fn page_references(&self) -> &crate::page_references::PageReferences {
+        &self.structure.page_references
+    }
+
     /// Style resolution for the cells of `table`, a table the seed never projected, in the parsed
     /// model shape: `formatting`, `columnWidths` and `rows` with their `formatting` and `cells`.
     pub(crate) fn unseeded_table_style(
@@ -4071,7 +4077,7 @@ fn run_content_unit_count(content: &Value) -> usize {
 }
 
 /// Measures emitted UTF-16 text and single-width embeds without lowering.
-fn run_content_width(content: &Value) -> u32 {
+pub(crate) fn run_content_width(content: &Value) -> u32 {
     match string(field(Some(content), "type")).unwrap_or_default() {
         "text" => run_content_text(content).map(utf16_len).unwrap_or_default(),
         "symbol" => run_content_symbol_char(content)
@@ -7621,6 +7627,16 @@ fn visit_story(
                     breaks,
                     opaque_sequences,
                 } = paragraph_units(block, &context.styles, None, &context.source_json);
+                if crate::page_references::in_body(&story_id) {
+                    let mut spans = units.iter();
+                    let widths = unit_counts
+                        .iter()
+                        .map(|&len| spans.by_ref().take(len).map(unit_width).sum());
+                    context
+                        .source
+                        .page_references
+                        .record(&block_id, block, widths);
+                }
                 if ppr.contains_key("numPr") && !ppr.contains_key("_originalRunBoundaries") {
                     let runs = units
                         .iter()
