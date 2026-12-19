@@ -291,6 +291,28 @@ fn insertion_attrs<T: ReadTxn>(
                 .iter()
                 .find(|chunk| chunk.start <= index && index < chunk.end())
         };
+        if let Some(ChunkKind::Embed(Some(map))) =
+            at.checked_sub(1).and_then(unit_at).map(|c| &c.kind)
+            && crate::map_string(map, txn, KIND_KEY)
+                .is_some_and(|kind| matches!(kind.as_str(), "shape" | "image" | "sdt"))
+            && (at == 1
+                || at
+                    .checked_sub(2)
+                    .and_then(unit_at)
+                    .is_some_and(|c| matches!(c.kind, ChunkKind::Pilcrow(_))))
+            && let Some(right) = unit_at(at)
+            && matches!(right.kind, ChunkKind::Text(_))
+            && !right.attrs.contains_key(HYPERLINK)
+            && right.attrs.iter().all(|(key, value)| {
+                *value == Any::Null
+                    || matches!(
+                        key.as_str(),
+                        "fontFamily" | "fontSize" | "bold" | "italic" | "color"
+                    )
+            })
+        {
+            return policy_attrs(std::slice::from_ref(right), at, policy);
+        }
         let opens_paragraph = at
             .checked_sub(1)
             .and_then(unit_at)

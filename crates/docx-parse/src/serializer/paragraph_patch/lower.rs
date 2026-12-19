@@ -239,7 +239,7 @@ pub(super) fn lower(
     for node in &xml.nodes {
         #[cfg(test)]
         super::work::add(1);
-        if node.span.start < drawing_end {
+        if node.span.start < drawing_end || (node.word("sdt") && node.parent == Some(0)) {
             continue;
         }
         if drawing(node) || (language_only && node.word("rPrChange")) {
@@ -325,6 +325,8 @@ fn visit(
             visit(source, at, scope, units, result)?;
         } else if node.word("proofErr") || node.word("smartTagPr") {
             continue;
+        } else if node.word("sdt") && parent == 0 {
+            retain_text_control(at, units, result)?;
         } else if node.word("r") {
             lower_run(source, at, scope, units, result)?;
         } else if node.is_range_marker() {
@@ -336,6 +338,51 @@ fn visit(
             )));
         }
     }
+    Ok(())
+}
+
+fn retain_text_control(at: usize, units: &[UnitV1], result: &mut Lowered) -> Result<(), Failure> {
+    let invalid = || Failure::structure("sdt: expected a retained inline text control");
+    let xml = &result.xml;
+    let props = xml.child(at, "sdtPr")?.ok_or_else(invalid)?;
+    let content = xml.child(at, "sdtContent")?.ok_or_else(invalid)?;
+    if !result.fields.is_empty()
+        || xml.nodes[at].children != [props, content]
+        || xml.child(props, "text")?.is_none()
+        || xml.child(props, "dataBinding")?.is_some()
+        || xml.child(props, "lock")?.is_some()
+        || xml.nodes[content].children.iter().any(|&child| {
+            let run = &xml.nodes[child];
+            !run.word("r")
+                || run.children.iter().any(|&key| {
+                    let element = &xml.nodes[key];
+                    !element.word("t") && !element.word("rPr")
+                })
+        })
+    {
+        return Err(invalid());
+    }
+    let unit = units
+        .get(result.cells.len())
+        .filter(|unit| matches!(unit, UnitV1::Atom{atom_kind,..} if atom_kind == "sdt"))
+        .ok_or_else(invalid)?;
+    result.cells.push(Cell {
+        from: result.len,
+        to: result.len + 1,
+        run: result.runs.len(),
+        node: at,
+        raw: xml.nodes[at].span.clone(),
+        unit: unit.clone(),
+        retained: true,
+    });
+    result.runs.push(SourceRun {
+        node: at,
+        properties: None,
+        scope: at,
+        from: result.len,
+        to: result.len + 1,
+    });
+    result.len += 1;
     Ok(())
 }
 
