@@ -1599,8 +1599,7 @@ fn prepare_text_run(
             let own = input
                 .chain_for(family, run.bold, run.italic)
                 .map(|chain| chain[0]);
-            if store.font_count() > 0
-                && !own.as_ref().is_ok_and(|id| store.metrics(*id).is_ok())
+            if !own.as_ref().is_ok_and(|id| store.metrics(*id).is_ok())
                 && let Some(font) = input.empty_run_fallback(store)
             {
                 return font;

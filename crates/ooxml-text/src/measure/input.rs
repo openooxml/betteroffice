@@ -147,18 +147,13 @@ impl FontChainDependencies {
     }
 
     pub fn capture<T>(measure: impl FnOnce() -> T) -> (T, Self) {
-        let (measured, dependencies) = Self::collect(measure);
-        dependencies.record();
-        (measured, dependencies)
-    }
-
-    fn collect<T>(measure: impl FnOnce() -> T) -> (T, Self) {
         FONT_CHAIN_READS.with(|reads| reads.borrow_mut().push(Self::default()));
         let scope = FontChainReadScope;
         let measured = measure();
         let dependencies = FONT_CHAIN_READS
             .with(|reads| std::mem::take(reads.borrow_mut().last_mut().expect("font read scope")));
         drop(scope);
+        dependencies.record();
         (measured, dependencies)
     }
 
@@ -252,18 +247,13 @@ impl MeasureRequest<'_> {
             let id = self.font_chains.get(&key)?.first()?;
             Some(FontId(*id)).filter(registered)
         };
-        let (font, reads) = FontChainDependencies::collect(|| {
-            self.block
-                .attrs
-                .as_ref()
-                .and_then(|attrs| attrs.default_font_family.as_deref())
-                .and_then(head)
-                .or_else(|| self.font_chains.paragraph_mark_face().filter(registered))
-                .or_else(|| head(&self.defaults.font_family))
-        });
-        let font = font?;
-        reads.record();
-        Some(font)
+        self.block
+            .attrs
+            .as_ref()
+            .and_then(|attrs| attrs.default_font_family.as_deref())
+            .and_then(head)
+            .or_else(|| self.font_chains.paragraph_mark_face().filter(registered))
+            .or_else(|| head(&self.defaults.font_family))
     }
 
     /// Look up the fallback chain for a `(family, bold, italic)` combination.
