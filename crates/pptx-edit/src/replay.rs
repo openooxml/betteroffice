@@ -82,7 +82,7 @@ enum Op {
     SetSlideNotes(String, String),
     SetSlideLayout(String, String, Vec<(String, u32)>),
     AddTextBox(String, ShapeDraft),
-    AddShape(String, PresetShapeDraft),
+    AddShape(String, Box<PresetShapeDraft>),
     AddLine(String, Box<LineDraft>),
     AddPicture(String, PictureDraft),
     RemoveShape(String, String),
@@ -270,6 +270,7 @@ fn validate_nested(value: &Value) -> Result<(), PeerError> {
                                 "strike",
                                 "spacingPt",
                                 "baselinePct",
+                                "kernPt",
                                 "caps",
                             ],
                         )?,
@@ -336,12 +337,71 @@ impl WireOp {
                     "baselinePct",
                 ],
             )?,
-            "addTextBox" if self.args.len() >= 2 => fields(
-                &self.args[1],
-                &["name", "rect", "text", "style", "autofit", "textInsets"],
-            )?,
+            "addTextBox" if self.args.len() >= 2 => {
+                fields(
+                    &self.args[1],
+                    &[
+                        "name",
+                        "rect",
+                        "text",
+                        "style",
+                        "textAnchor",
+                        "autofit",
+                        "textInsets",
+                    ],
+                )?;
+                if let Some(insets) = self.args[1].get("textInsets")
+                    && !insets.is_null()
+                {
+                    fields(insets, &["left", "top", "right", "bottom"])?;
+                }
+            }
             "addShape" if self.args.len() >= 2 => {
-                fields(&self.args[1], &["name", "geometry", "rect", "fill"])?
+                fields(
+                    &self.args[1],
+                    &[
+                        "name",
+                        "geometry",
+                        "rect",
+                        "fill",
+                        "stroke",
+                        "text",
+                        "style",
+                        "textAnchor",
+                        "autofit",
+                        "textInsets",
+                    ],
+                )?;
+                if let Some(insets) = self.args[1].get("textInsets")
+                    && !insets.is_null()
+                {
+                    fields(insets, &["left", "top", "right", "bottom"])?;
+                }
+                if let Some(stroke) = self.args[1].get("stroke")
+                    && !stroke.is_null()
+                {
+                    validate_stroke_fields(stroke)?;
+                }
+                if let Some(style) = self.args[1].get("style")
+                    && !style.is_null()
+                {
+                    fields(
+                        style,
+                        &[
+                            "bold",
+                            "italic",
+                            "fontSizePt",
+                            "color",
+                            "fontFamily",
+                            "underline",
+                            "strike",
+                            "spacingPt",
+                            "baselinePct",
+                            "kernPt",
+                            "caps",
+                        ],
+                    )?;
+                }
             }
             "addLine" if self.args.len() >= 2 => {
                 fields(&self.args[1], &["name", "from", "to", "geometry", "stroke"])?;
@@ -481,7 +541,7 @@ impl WireOp {
             }
             "addShape" => {
                 let (id, draft) = tuple(a, 2, 2)?;
-                Op::AddShape(id, draft)
+                Op::AddShape(id, Box::new(draft))
             }
             "addLine" => {
                 let (id, draft) = tuple(a, 2, 2)?;
@@ -1567,6 +1627,73 @@ mod tests {
                 right: Some(0),
                 bottom: Some(0),
             })
+        );
+    }
+
+    #[test]
+    fn add_shape_replay_accepts_embedded_text_stroke_and_anchor_and_rejects_unknown_fields() {
+        let (worker, peer) = pair();
+        let slide = worker.snapshot().unwrap().slides[0].id.clone();
+        let rect = json!({"x": 100, "y": 200, "width": 1_200_000, "height": 600_000});
+        let bad = json!({
+            "sequence": 1,
+            "baseVersion": worker.version(),
+            "op": {
+                "method": "addShape",
+                "args": [slide, {
+                    "name": "Bad",
+                    "geometry": "roundRect",
+                    "rect": rect,
+                    "text": "Card",
+                    "unknownField": true
+                }]
+            }
+        });
+        assert!(worker.replay_json(&bad.to_string()).is_err());
+
+        let result = apply_pair(
+            &worker,
+            &peer,
+            &json!({
+                "method": "addShape",
+                "args": [slide, {
+                    "name": "Card",
+                    "geometry": "roundRect",
+                    "rect": rect,
+                    "fill": "#EEF2FF",
+                    "stroke": {"color": "#4F46E5", "widthPt": 1.5, "dash": "dash"},
+                    "text": "Service Node",
+                    "style": {"bold": true, "fontSizePt": 14, "kernPt": 12},
+                    "textAnchor": "ctr",
+                    "autofit": "none",
+                    "textInsets": {"left": 19050, "right": 19050}
+                }]
+            }),
+        );
+        let shape_id = result["outcome"]["result"]["shapeId"].as_str().unwrap();
+        let shape = worker.snapshot().unwrap().slides[0]
+            .shapes
+            .iter()
+            .find(|shape| shape.id == shape_id)
+            .cloned()
+            .unwrap();
+        assert!(!shape.text_box);
+        assert_eq!(shape.text_anchor, Some(crate::TextVerticalAnchor::Center));
+        assert_eq!(shape.autofit, Some(crate::TextAutofitMode::None));
+        assert_eq!(
+            shape.text_insets,
+            Some(crate::TextInsets {
+                left: Some(19_050),
+                top: None,
+                right: Some(19_050),
+                bottom: None,
+            })
+        );
+        assert_eq!(shape.text_stories.len(), 1);
+        assert_eq!(shape.text_stories[0].plain_text(), "Service Node");
+        assert_eq!(
+            shape.outline.as_ref().unwrap().style.as_deref(),
+            Some("dash")
         );
     }
 }

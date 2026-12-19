@@ -824,6 +824,7 @@ mod tests {
                         font_size_pt: Some(24.0),
                         ..TextStyle::default()
                     },
+                    text_anchor: None,
                     autofit: None,
                     text_insets: None,
                 },
@@ -1311,6 +1312,12 @@ mod tests {
                         height: 1_000_000,
                     },
                     fill: Some("#123456".to_owned()),
+                    stroke: None,
+                    text: None,
+                    style: None,
+                    text_anchor: None,
+                    autofit: None,
+                    text_insets: None,
                 },
             )
             .unwrap();

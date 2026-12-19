@@ -160,6 +160,8 @@ class Shape:
     @property
     def media_path(self) -> str | None: ...
     @property
+    def text_anchor(self) -> Literal['t', 'ctr', 'b'] | None: ...
+    @property
     def autofit(self) -> Literal['normal', 'none'] | None: ...
     @property
     def text_insets(self) -> dict[str, int] | None: ...
@@ -496,6 +498,7 @@ class Presentation:
         baseline_pct: float | None = ...,
         kern_pt: float | None = ...,
         caps: Literal['none', 'small', 'all'] | None = ...,
+        text_anchor: Literal['t', 'ctr', 'b'] | None = ...,
         autofit: Literal['normal', 'none'] | None = ...,
         text_insets: dict[str, Any] | None = ...,
     ) -> ShapeEdit: ...
@@ -510,6 +513,22 @@ class Presentation:
         height: int,
         fill: str | None = ...,
         name: str | None = ...,
+        stroke: dict[str, Any] | None = ...,
+        text: str | None = ...,
+        bold: bool | None = ...,
+        italic: bool | None = ...,
+        font_size: float | None = ...,
+        color: str | None = ...,
+        font_family: str | None = ...,
+        underline: str | None = ...,
+        strike: str | None = ...,
+        spacing_pt: float | None = ...,
+        baseline_pct: float | None = ...,
+        kern_pt: float | None = ...,
+        caps: Literal['none', 'small', 'all'] | None = ...,
+        text_anchor: Literal['t', 'ctr', 'b'] | None = ...,
+        autofit: Literal['normal', 'none'] | None = ...,
+        text_insets: dict[str, Any] | None = ...,
     ) -> ShapeEdit: ...
     def add_line(
         self,

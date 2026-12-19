@@ -156,6 +156,8 @@ pub struct ShapeSnapshot {
     #[serde(default, skip_serializing_if = "is_false")]
     pub text_box: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_anchor: Option<TextVerticalAnchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autofit: Option<TextAutofitMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_insets: Option<TextInsets>,
@@ -379,6 +381,27 @@ pub struct TextReceipt {
     pub text: String,
 }
 
+/// Vertical text alignment (`a:bodyPr/@anchor`) for a text body.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum TextVerticalAnchor {
+    #[serde(rename = "t")]
+    Top,
+    #[serde(rename = "ctr")]
+    Center,
+    #[serde(rename = "b")]
+    Bottom,
+}
+
+impl TextVerticalAnchor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Top => "t",
+            Self::Center => "ctr",
+            Self::Bottom => "b",
+        }
+    }
+}
+
 /// Text autofit mode (`a:normAutofit` or `a:noAutofit`) for an added text box.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -417,12 +440,14 @@ impl TextInsets {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ShapeDraft {
     pub name: String,
     pub rect: ShapeRect,
     pub text: String,
     pub style: TextStyle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_anchor: Option<TextVerticalAnchor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autofit: Option<TextAutofitMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -454,12 +479,25 @@ fn default_line_name() -> String {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PresetShapeDraft {
     pub name: String,
     pub geometry: String,
     pub rect: ShapeRect,
+    #[serde(default)]
     pub fill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<ShapeStroke>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<TextStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_anchor: Option<TextVerticalAnchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autofit: Option<TextAutofitMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_insets: Option<TextInsets>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -489,7 +527,7 @@ mod picture_media_base64 {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ShapeStroke {
     pub color: Option<String>,
     pub width_pt: Option<f64>,

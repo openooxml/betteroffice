@@ -31,6 +31,12 @@ fn shape_operations_round_trip_through_history_and_updates() {
                     height: 1_400_000,
                 },
                 fill: Some("#D9EAF7".to_owned()),
+                stroke: None,
+                text: None,
+                style: None,
+                text_anchor: None,
+                autofit: None,
+                text_insets: None,
             },
         )
         .unwrap();
@@ -157,6 +163,12 @@ fn add_shape_rejects_unknown_geometry_and_invalid_colors() {
             height: 1_000_000,
         },
         fill: None,
+        stroke: None,
+        text: None,
+        style: None,
+        text_anchor: None,
+        autofit: None,
+        text_insets: None,
     };
     assert!(session.add_shape(&context, &slide_id, &draft).is_err());
 
@@ -189,6 +201,12 @@ fn adjustable_presets_expose_engine_defaults() {
                     height: 1_000_000,
                 },
                 fill: None,
+                stroke: None,
+                text: None,
+                style: None,
+                text_anchor: None,
+                autofit: None,
+                text_insets: None,
             },
         )
         .unwrap();
@@ -221,6 +239,12 @@ fn set_shape_adjust_rejects_unknown_names_and_oversized_maps() {
                     height: 1_000_000,
                 },
                 fill: None,
+                stroke: None,
+                text: None,
+                style: None,
+                text_anchor: None,
+                autofit: None,
+                text_insets: None,
             },
         )
         .unwrap();
@@ -372,6 +396,12 @@ fn a_deck_without_any_text_opens_and_accepts_edits() {
                     height: 400_000,
                 },
                 fill: None,
+                stroke: None,
+                text: None,
+                style: None,
+                text_anchor: None,
+                autofit: None,
+                text_insets: None,
             },
         )
         .unwrap();
@@ -474,6 +504,12 @@ fn layered_presets_can_be_inserted() {
                         height: 952_500,
                     },
                     fill: Some("#DCE9F7".to_owned()),
+                    stroke: None,
+                    text: None,
+                    style: None,
+                    text_anchor: None,
+                    autofit: None,
+                    text_insets: None,
                 },
             )
             .unwrap();
@@ -511,6 +547,7 @@ fn text_box_autofit_and_insets_validate_roundtrip_and_sync() {
                     },
                     text: "Hi".to_owned(),
                     style: TextStyle::default(),
+                    text_anchor: None,
                     autofit: None,
                     text_insets: Some(TextInsets {
                         left: Some(-1),
@@ -544,6 +581,7 @@ fn text_box_autofit_and_insets_validate_roundtrip_and_sync() {
                     font_size_pt: Some(88.0),
                     ..TextStyle::default()
                 },
+                text_anchor: None,
                 autofit: Some(TextAutofitMode::Normal),
                 text_insets: Some(zero_insets),
             },
@@ -573,6 +611,7 @@ fn text_box_autofit_and_insets_validate_roundtrip_and_sync() {
                     font_size_pt: Some(12.0),
                     ..TextStyle::default()
                 },
+                text_anchor: None,
                 autofit: Some(TextAutofitMode::None),
                 text_insets: Some(horizontal_insets),
             },
@@ -633,6 +672,7 @@ fn text_box_autofit_and_insets_validate_roundtrip_and_sync() {
                     },
                     text: "Proposed".to_owned(),
                     style: TextStyle::default(),
+                    text_anchor: None,
                     autofit: Some(TextAutofitMode::Normal),
                     text_insets: Some(zero_insets),
                 },
