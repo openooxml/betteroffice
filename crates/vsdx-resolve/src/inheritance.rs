@@ -190,11 +190,33 @@ impl<'a> Resolver<'a> {
             names.extend(source.cells().map(|c| c.name.clone()));
         }
         names.extend(self.defaults.keys().cloned());
+        let local_cells = Self::cell_index(shape.cells());
+        let master_cells: Vec<(Provenance, HashMap<&str, &Cell>)> = masters
+            .iter()
+            .map(|(p, s)| (*p, Self::cell_index(s.cells())))
+            .collect();
+        let style_cells: Vec<(Provenance, Vec<HashMap<&str, &Cell>>)> = styles
+            .iter()
+            .map(|(p, sheets)| (*p, sheets.iter().map(|s| Self::cell_index(s.cells())).collect()))
+            .collect();
+        let page_cells = Self::cell_index(page.cells());
+        let document_cells = self
+            .package
+            .document_sheet
+            .as_ref()
+            .map(|s| Self::cell_index(s.cells()));
         let mut out = ResolvedShape::default();
         for name in names {
             out.cells.insert(
                 name.clone(),
-                self.resolve_cell(shape, &masters, &styles, page, &name),
+                self.resolve_cell(
+                    &local_cells,
+                    &master_cells,
+                    &style_cells,
+                    &page_cells,
+                    document_cells.as_ref(),
+                    &name,
+                ),
             );
         }
         let mut sections = HashSet::new();
@@ -227,6 +249,15 @@ impl<'a> Resolver<'a> {
         }
         Ok(out)
     }
+    /// First cell per name, preserving the source order `.find` used to provide.
+    fn cell_index<'c>(cells: impl Iterator<Item = &'c Cell>) -> HashMap<&'c str, &'c Cell> {
+        let mut map = HashMap::new();
+        for cell in cells {
+            map.entry(cell.name.as_str()).or_insert(cell);
+        }
+        map
+    }
+
     /// `lookup` is the shape-lookup sheet holding `shape` for group traversal.
     fn master_chain(
         &self,
@@ -329,35 +360,29 @@ impl<'a> Resolver<'a> {
     }
     fn resolve_cell(
         &self,
-        shape: &Shape,
-        masters: &[(Provenance, &'a Shape)],
-        styles: &[(Provenance, Vec<&'a Sheet>)],
-        page: &Sheet,
+        local: &HashMap<&str, &Cell>,
+        masters: &[(Provenance, HashMap<&str, &Cell>)],
+        styles: &[(Provenance, Vec<HashMap<&str, &Cell>>)],
+        page: &HashMap<&str, &Cell>,
+        document: Option<&HashMap<&str, &Cell>>,
         name: &str,
     ) -> Lookup {
         let mut sources: Vec<(Provenance, Option<&Cell>)> =
-            vec![(Provenance::Local, shape.cells().find(|c| c.name == name))];
+            vec![(Provenance::Local, local.get(name).copied())];
         sources.extend(
             masters
                 .iter()
-                .map(|(p, s)| (*p, s.cells().find(|c| c.name == name))),
+                .map(|(p, cells)| (*p, cells.get(name).copied())),
         );
         if let Some(owner) = style_owner(name)
             && let Some((p, chain)) = styles.iter().find(|(p, _)| *p == owner)
         {
-            sources.extend(
-                chain
-                    .iter()
-                    .map(|s| (*p, s.cells().find(|c| c.name == name))),
-            );
+            sources.extend(chain.iter().map(|cells| (*p, cells.get(name).copied())));
         }
-        sources.push((Provenance::Page, page.cells().find(|c| c.name == name)));
+        sources.push((Provenance::Page, page.get(name).copied()));
         sources.push((
             Provenance::Document,
-            self.package
-                .document_sheet
-                .as_ref()
-                .and_then(|s| s.cells().find(|c| c.name == name)),
+            document.and_then(|cells| cells.get(name).copied()),
         ));
         let mut inherited = None;
         for (provenance, cell) in sources {
