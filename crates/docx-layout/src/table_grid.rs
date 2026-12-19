@@ -2002,13 +2002,22 @@ mod tests {
     fn empty_grid_preserves_fixed_width_precedence() {
         let table: TableBlock = serde_json::from_value(json!({
             "id": 0, "tableLayout": "fixed", "gridWidths": [], "columnWidths": [180, 90, 100],
-            "rows": [{"id": 0, "cells": [plain_cell(), plain_cell(), plain_cell()]}]
+            "rows": [
+                {"id": 0, "gridAfter": 2, "cells": [
+                    {"id": 0, "blocks": [], "widthType": "dxa", "widthValue": 1500}
+                ]},
+                {"id": 1, "cells": [
+                    {"id": 1, "blocks": [], "widthType": "dxa", "widthValue": 1500},
+                    {"id": 2, "blocks": [], "widthType": "dxa", "widthValue": 1500},
+                    {"id": 3, "blocks": [], "widthType": "dxa", "widthValue": 1500}
+                ]}
+            ]
         }))
         .unwrap();
-        let measured = vec![vec![Some((10.0, 10.0)); 3]];
+        let measured = vec![vec![Some((10.0, 10.0))], vec![Some((10.0, 10.0)); 3]];
         assert_eq!(
             resolve_content_fitted_column_widths(&table, 390.0, Some(&measured)),
-            (vec![130.0; 3], true)
+            (vec![100.0, 130.0, 130.0], true)
         );
         assert_eq!(
             resolve_content_fitted_column_widths(&table, 390.0, None),
@@ -2021,19 +2030,23 @@ mod tests {
         let table: TableBlock = serde_json::from_value(json!({
             "id": 0, "tableLayout": "autofit",
             "rows": [{"id": 0, "cells": [
-                {"id": 0, "blocks": [], "widthType": "dxa", "widthValue": 6750},
-                {"id": 1, "blocks": [], "widthType": "dxa", "widthValue": 6750}
+                {"id": 0, "blocks": [], "widthType": "dxa", "widthValue": 3000},
+                {"id": 1, "blocks": [], "widthType": "dxa", "widthValue": 10500}
             ]}]
         }))
         .unwrap();
         let measured = vec![vec![Some((10.0, 10.0)); 2]];
         assert_eq!(
             resolve_content_fitted_column_widths(&table, 624.0, Some(&measured)),
-            (vec![312.0, 312.0], true)
+            (
+                vec![10.0 + 604.0 * 190.0 / 880.0, 10.0 + 604.0 * 690.0 / 880.0],
+                true
+            )
         );
+        let scale = 624.0 / 900.0;
         assert_eq!(
             resolve_content_fitted_column_widths(&table, 624.0, None),
-            (vec![312.0, 312.0], false)
+            (vec![200.0 * scale, 700.0 * scale], false)
         );
     }
 
