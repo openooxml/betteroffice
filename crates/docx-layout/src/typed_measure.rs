@@ -356,10 +356,27 @@ fn bare_run(kind: &str) -> RunIn {
     }
 }
 
+/// Word's line box around an inline picture includes its effect extent above and below.
+fn inline_effect_extent(image: &ImageRun) -> f64 {
+    if image.position.is_some() {
+        return 0.0;
+    }
+    let side = |key: &str| {
+        image
+            .effect_extent
+            .as_ref()
+            .and_then(|extent| extent.get(key))
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or(0.0)
+    };
+    side("top") + side("bottom")
+}
+
 fn image_run(image: &ImageRun) -> Option<RunIn> {
     let mut out = bare_run("image");
     out.width = finite(image.width);
-    out.height = finite(image.height);
+    out.height = finite(image.height).map(|height| height + inline_effect_extent(image) as f32);
     out.rotation_bounds = rotation_bounds_in(image.rotation_bounds.as_ref())?;
     out.dist_top = image.dist_top.and_then(finite);
     out.dist_bottom = image.dist_bottom.and_then(finite);
