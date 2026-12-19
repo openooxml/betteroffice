@@ -64,9 +64,11 @@ function testWaits() {
 
 export function deferred<T = void>() {
   const { wait } = waits;
+  let resolved = false;
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>(done => { resolve = done; });
-  return { promise, resolve, wait: (expected: string, received?: () => unknown) => wait(promise, expected, received) };
+  const promise = new Promise<T>(done => { resolve = value => { resolved = true; done(value); }; });
+  return { promise, resolve, wait: (expected: string, received?: () => unknown) =>
+    wait(promise, expected, received ?? (() => ({ resolved }))) };
 }
 
 let standardDeck: Promise<Uint8Array> | undefined;
@@ -229,11 +231,15 @@ export async function whenClient(client: PresentationCommandClient, expected: st
 }
 
 export async function onMutation(container: HTMLElement, expected: string, matches: () => boolean) {
-  if (matches()) return;
+  let last = matches();
+  if (last) return;
   const matched = deferred();
-  const observer = new MutationObserver(() => { if (matches()) matched.resolve(); });
+  const observer = new MutationObserver(() => {
+    last = matches();
+    if (last) matched.resolve();
+  });
   observer.observe(container, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] });
-  try { await matched.wait(expected); } finally { observer.disconnect(); }
+  try { await matched.wait(expected, () => ({ matches: last })); } finally { observer.disconnect(); }
 }
 
 export async function open(options: Partial<PptxAsyncEditorProps> = {}, budget: { openMs?: number } = {}) {
@@ -244,7 +250,7 @@ export async function open(options: Partial<PptxAsyncEditorProps> = {}, budget: 
   const ui = (readOnly = options.readOnly, suspend = false, overrides?: Partial<PptxAsyncEditorProps>) => <Suspense fallback={<div>Waiting</div>}>
     <PptxEditor fonts={fonts} file={bytes} onReady={ready} {...options} readOnly={readOnly} {...overrides}
       onError={error => {
-        if (!ready.mock.calls.length) fail(error);
+        fail(error);
         (overrides?.onError ?? options.onError)?.(error);
       }} />
     <Suspend active={suspend} />
@@ -256,7 +262,7 @@ export async function open(options: Partial<PptxAsyncEditorProps> = {}, budget: 
   const api = await wait(opened.promise.then(async value => {
     await act(async () => {});
     return value;
-  }), 'worker editor onReady and commit').finally(() => clearTimeout(timer));
+  }), 'worker editor onReady and commit', () => ({ onReadyCalls: ready.mock.calls.length })).finally(() => clearTimeout(timer));
   expect(ready).toHaveBeenCalledTimes(1);
   const canvas = view.getByTestId('pptx-slide-canvas') as HTMLCanvasElement;
   const list = decodeCommandDisplayList(client.state.frame!);
@@ -303,7 +309,8 @@ export function mockClipboard(writeText: (text: string) => Promise<void>) {
   });
 }
 
-export const replyControl = { hold() { holding = true; firstHeld = deferred(); }, pending() { return firstHeld.wait('a held command reply'); },
+export const replyControl = { hold() { holding = true; firstHeld = deferred(); },
+  pending() { return firstHeld.wait('a held command reply', () => ({ held: held.length })); },
   count() { return held.length; }, release() { releaseReplies(); }, releaseNext() { held.shift()?.(); } };
 
 export const faultControl = { unknown() { unknownNext = true; }, crash() { crashWorker(); } };
