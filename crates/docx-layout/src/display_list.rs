@@ -8310,7 +8310,6 @@ fn east_asian_justify_share(
     let plain_text = |run: &RunIn| {
         matches!(run, RunIn::Text(t) if t.fmt.hidden != Some(true)
             && t.fmt.complex_script != Some(true)
-            && t.fmt.font_size_cs.is_none_or(|size| Some(size) == t.fmt.font_size)
             && t.fmt.letter_spacing.unwrap_or(0.0) >= 0.0
             && share + t.fmt.letter_spacing.unwrap_or(0.0) <= gap_limit
             && t.fmt.emphasis_mark.is_none()
