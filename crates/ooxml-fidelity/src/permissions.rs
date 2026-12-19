@@ -4,29 +4,55 @@ use crate::wml::W;
 use crate::{FidelityError, Part, XmlElement, XmlLimits, XmlNode, is_xml_part, parse_part};
 
 const STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 struct Boundary {
     story: usize,
     same_paragraph_as_prev: bool,
     start: bool,
-    anchor: String,
+    id: String,
     namespace: String,
     attributes: BTreeMap<(String, String), String>,
+    para_index: Option<usize>,
+    offset: usize,
+    at_start: bool,
+    at_end: bool,
+}
+
+impl Boundary {
+    fn same_meta(&self, other: &Self) -> bool {
+        self.story == other.story
+            && self.same_paragraph_as_prev == other.same_paragraph_as_prev
+            && self.start == other.start
+            && self.namespace == other.namespace
+            && self.attributes == other.attributes
+    }
+}
+
+struct ParagraphData {
+    para_id: Option<String>,
+    content: String,
 }
 
 struct ParagraphState {
     id: usize,
-    content: String,
+    data_index: usize,
     ends: Vec<(usize, usize)>,
+}
+
+struct Inventory {
+    boundaries: Vec<Boundary>,
+    paragraphs: Vec<ParagraphData>,
 }
 
 #[derive(Default)]
 struct Ranges {
     stories: usize,
-    paragraphs: usize,
+    next_para_id: usize,
     last_boundary_paragraph: Option<usize>,
     paragraph_stack: Vec<ParagraphState>,
+    paragraphs: Vec<ParagraphData>,
     boundaries: Vec<Boundary>,
     opened: BTreeSet<(usize, String)>,
     closed: BTreeSet<(usize, String)>,
@@ -44,10 +70,16 @@ impl Ranges {
                     story = self.stories;
                 }
                 "p" => {
-                    self.paragraphs += 1;
-                    self.paragraph_stack.push(ParagraphState {
-                        id: self.paragraphs,
+                    self.next_para_id += 1;
+                    let para_id = node.attribute(W14, "paraId").map(str::to_owned);
+                    let data_index = self.paragraphs.len();
+                    self.paragraphs.push(ParagraphData {
+                        para_id,
                         content: String::new(),
+                    });
+                    self.paragraph_stack.push(ParagraphState {
+                        id: self.next_para_id,
+                        data_index,
                         ends: Vec::new(),
                     });
                     entered_paragraph = true;
@@ -62,47 +94,53 @@ impl Ranges {
                         } else {
                             !self.opened.contains(&key) || !self.closed.insert(key)
                         };
-                    let current_para = self.paragraph_stack.last();
-                    let paragraph_id = current_para.map(|para| para.id);
+                    let current = self.paragraph_stack.last();
+                    let para_id = current.map(|state| state.id);
                     let same_paragraph_as_prev =
-                        paragraph_id.is_some() && paragraph_id == self.last_boundary_paragraph;
-                    self.last_boundary_paragraph = paragraph_id;
-                    let anchor = if start {
-                        current_para
-                            .map(|para| para.content.clone())
-                            .unwrap_or_default()
-                    } else {
-                        String::new()
+                        para_id.is_some() && para_id == self.last_boundary_paragraph;
+                    self.last_boundary_paragraph = para_id;
+                    let (para_index, offset) = match current {
+                        Some(state) => (
+                            Some(state.data_index),
+                            self.paragraphs[state.data_index].content.len(),
+                        ),
+                        None => (None, 0),
                     };
                     let index = self.boundaries.len();
                     self.boundaries.push(Boundary {
                         story,
                         same_paragraph_as_prev,
                         start,
-                        anchor,
+                        id: id.to_owned(),
                         namespace: node.namespace.clone(),
                         attributes: node
                             .attributes
                             .iter()
                             .map(|a| ((a.namespace.clone(), a.local.clone()), a.value.clone()))
                             .collect(),
+                        para_index,
+                        offset,
+                        at_start: offset == 0,
+                        at_end: true,
                     });
-                    if !start && let Some(para) = self.paragraph_stack.last_mut() {
-                        para.ends.push((index, para.content.len()));
+                    if let Some(state) = self.paragraph_stack.last_mut() {
+                        state.ends.push((index, offset));
                     }
                 }
                 "tab" | "br" | "cr" | "drawing" | "pict" | "object" | "sym" => {
-                    if let Some(para) = self.paragraph_stack.last_mut() {
-                        para.content.push('\u{fffc}');
-                        para.content.push_str(&node.local);
-                        para.content.push('\u{fffc}');
+                    if let Some(state) = self.paragraph_stack.last() {
+                        let content = &mut self.paragraphs[state.data_index].content;
+                        content.push('\u{fffc}');
+                        content.push_str(&node.local);
+                        content.push('\u{fffc}');
                     }
                 }
                 "t" | "delText" | "instrText" => {
-                    if let Some(para) = self.paragraph_stack.last_mut() {
+                    if let Some(state) = self.paragraph_stack.last() {
+                        let content = &mut self.paragraphs[state.data_index].content;
                         for child in &node.children {
                             if let XmlNode::Text(text) = child {
-                                para.content.push_str(text);
+                                content.push_str(text);
                             }
                         }
                     }
@@ -113,9 +151,10 @@ impl Ranges {
         for child in node.element_children() {
             self.visit(child, story);
         }
-        if entered_paragraph && let Some(para) = self.paragraph_stack.pop() {
-            for (index, end_pos) in para.ends {
-                self.boundaries[index].anchor = para.content[end_pos..].to_owned();
+        if entered_paragraph && let Some(state) = self.paragraph_stack.pop() {
+            let total_len = self.paragraphs[state.data_index].content.len();
+            for (index, offset) in state.ends {
+                self.boundaries[index].at_end = offset == total_len;
             }
         }
     }
@@ -125,12 +164,113 @@ fn has_permission_marker(bytes: &[u8]) -> bool {
     bytes.windows(9).any(|s| s == b"permStart") || bytes.windows(7).any(|s| s == b"permEnd")
 }
 
+fn same_placement(old: &Inventory, new: &Inventory) -> bool {
+    if old.boundaries.len() != new.boundaries.len() {
+        return false;
+    }
+    if old
+        .boundaries
+        .iter()
+        .zip(&new.boundaries)
+        .any(|(a, b)| !a.same_meta(b))
+    {
+        return false;
+    }
+    // Map each single-paragraph (story, id) start index to its matching end index.
+    let pair_ends = |inv: &Inventory| {
+        let mut starts = BTreeMap::<(usize, &str), usize>::new();
+        let mut ends = BTreeMap::<usize, usize>::new();
+        for (idx, b) in inv.boundaries.iter().enumerate() {
+            let key = (b.story, b.id.as_str());
+            if b.start {
+                starts.insert(key, idx);
+            } else if let Some(s_idx) = starts.remove(&key)
+                && inv.boundaries[s_idx].para_index.is_some()
+                && inv.boundaries[s_idx].para_index == b.para_index
+            {
+                ends.insert(s_idx, idx);
+            }
+        }
+        ends
+    };
+    let old_pairs = pair_ends(old);
+    let new_pairs = pair_ends(new);
+    let mut paired_ends = BTreeSet::new();
+
+    for (idx, (a, b)) in old.boundaries.iter().zip(&new.boundaries).enumerate() {
+        if paired_ends.contains(&idx) {
+            continue;
+        }
+        if let (Some(&old_end_idx), Some(&new_end_idx)) = (old_pairs.get(&idx), new_pairs.get(&idx))
+        {
+            paired_ends.insert(old_end_idx);
+            let old_end = &old.boundaries[old_end_idx];
+            let new_end = &new.boundaries[new_end_idx];
+            let (Some(old_p_idx), Some(new_p_idx)) = (a.para_index, b.para_index) else {
+                return false;
+            };
+            let op = &old.paragraphs[old_p_idx];
+            let np = &new.paragraphs[new_p_idx];
+            if let (Some(oid), Some(nid)) = (&op.para_id, &np.para_id)
+                && oid != nid
+            {
+                return false;
+            }
+            if op.content == np.content {
+                if a.offset != b.offset || old_end.offset != new_end.offset {
+                    return false;
+                }
+            } else {
+                let inside_same =
+                    op.content[a.offset..old_end.offset] == np.content[b.offset..new_end.offset];
+                let outside_before = &op.content[..a.offset];
+                let outside_after = &op.content[old_end.offset..];
+                let outside_same = (!outside_before.is_empty() || !outside_after.is_empty())
+                    && outside_before == &np.content[..b.offset]
+                    && outside_after == &np.content[new_end.offset..];
+                let same_whole_para = a.at_start
+                    && b.at_start
+                    && old_end.at_end
+                    && new_end.at_end
+                    && op.para_id.is_some()
+                    && op.para_id == np.para_id;
+                if !inside_same && !outside_same && !same_whole_para {
+                    return false;
+                }
+            }
+            continue;
+        }
+        let (Some(old_p_idx), Some(new_p_idx)) = (a.para_index, b.para_index) else {
+            continue;
+        };
+        let op = &old.paragraphs[old_p_idx];
+        let np = &new.paragraphs[new_p_idx];
+        if let (Some(oid), Some(nid)) = (&op.para_id, &np.para_id)
+            && oid != nid
+        {
+            return false;
+        }
+        if op.content == np.content {
+            if a.offset != b.offset {
+                return false;
+            }
+        } else if a.start {
+            if op.content[..a.offset] != np.content[..b.offset] {
+                return false;
+            }
+        } else if op.content[a.offset..] != np.content[b.offset..] {
+            return false;
+        }
+    }
+    true
+}
+
 fn inventory(
     parts: &[Part],
     side: &str,
     changed: &BTreeSet<&str>,
     findings: &mut Vec<String>,
-) -> BTreeMap<String, Vec<Boundary>> {
+) -> BTreeMap<String, Inventory> {
     let mut result = BTreeMap::new();
     for (part, bytes) in parts {
         if !is_xml_part(part) || !has_permission_marker(bytes) {
@@ -147,7 +287,16 @@ fn inventory(
         if ranges.invalid || ranges.opened != ranges.closed {
             findings.push(format!("invalid permission range in {side}: {part}"));
         }
-        if !ranges.boundaries.is_empty() && result.insert(part.clone(), ranges.boundaries).is_some()
+        if !ranges.boundaries.is_empty()
+            && result
+                .insert(
+                    part.clone(),
+                    Inventory {
+                        boundaries: ranges.boundaries,
+                        paragraphs: ranges.paragraphs,
+                    },
+                )
+                .is_some()
         {
             findings.push(format!("duplicate permission part in {side}: {part}"));
         }
@@ -174,8 +323,9 @@ pub(crate) fn findings(before: &[Part], after: &[Part]) -> Result<Vec<String>, F
     let old = inventory(before, "source", &changed, &mut findings);
     let new = inventory(after, "output", &changed, &mut findings);
     for part in old.keys().chain(new.keys()).collect::<BTreeSet<_>>() {
-        if old.get(part) != new.get(part) {
-            findings.push(format!("permission boundaries changed: {part}"));
+        match (old.get(part), new.get(part)) {
+            (Some(a), Some(b)) if same_placement(a, b) => {}
+            _ => findings.push(format!("permission boundaries changed: {part}")),
         }
     }
     Ok(findings)
@@ -192,7 +342,7 @@ mod tests {
     fn package(body: &str) -> Vec<Part> {
         vec![(
             "word/document.xml".into(),
-            format!(r#"<w:document xmlns:w="{W}"><w:body>{body}</w:body></w:document>"#)
+            format!(r#"<w:document xmlns:w="{W}" xmlns:w14="{W14}"><w:body>{body}</w:body></w:document>"#)
                 .into_bytes(),
         )]
     }
@@ -212,18 +362,26 @@ mod tests {
     }
 
     #[test]
-    fn unrelated_paragraph_insertion_and_inner_edits_keep_ranges_intact() {
+    fn unrelated_paragraph_insertion_and_edits_around_or_inside_range_pass() {
         let before = package(&format!(
             "<w:p><w:r><w:t>A</w:t></w:r>{START}<w:r><w:t>X</w:t></w:r>{END}<w:r><w:t>B</w:t></w:r></w:p>"
         ));
-        let after = package(&format!(
+        let inner_edit = package(&format!(
             "<w:p><w:r><w:t>Intro</w:t></w:r></w:p><w:p><w:r><w:t>A</w:t></w:r>{START}<w:r><w:t>XY</w:t></w:r>{END}<w:r><w:t>B</w:t></w:r></w:p>"
         ));
-        assert_only_parts_changed(&before, &after, &["word/document.xml"]);
+        let before_edit = package(&format!(
+            "<w:p><w:r><w:t>AA</w:t></w:r>{START}<w:r><w:t>X</w:t></w:r>{END}<w:r><w:t>B</w:t></w:r></w:p>"
+        ));
+        let after_edit = package(&format!(
+            "<w:p><w:r><w:t>A</w:t></w:r>{START}<w:r><w:t>X</w:t></w:r>{END}<w:r><w:t>BB</w:t></w:r></w:p>"
+        ));
+        assert_only_parts_changed(&before, &inner_edit, &["word/document.xml"]);
+        assert_only_parts_changed(&before, &before_edit, &["word/document.xml"]);
+        assert_only_parts_changed(&before, &after_edit, &["word/document.xml"]);
     }
 
     #[test]
-    fn moving_a_boundary_across_a_run_is_flagged() {
+    fn moving_a_boundary_across_a_run_or_to_another_paragraph_is_flagged() {
         let before = package(&format!(
             "<w:p>{START}<w:r><w:t>A</w:t></w:r>{END}<w:r><w:t>B</w:t></w:r></w:p>"
         ));
@@ -244,6 +402,30 @@ mod tests {
         ));
         assert!(
             !compare_packages(&before_start, &moved_start)
+                .unwrap()
+                .permission_findings
+                .is_empty()
+        );
+        let alpha = package(&format!(
+            r#"<w:p w14:paraId="00000001">{START}<w:r><w:t>Alpha</w:t></w:r>{END}</w:p><w:p w14:paraId="00000002"><w:r><w:t>Beta</w:t></w:r></w:p>"#
+        ));
+        let moved_para = package(&format!(
+            r#"<w:p w14:paraId="00000001"><w:r><w:t>Alpha</w:t></w:r></w:p><w:p w14:paraId="00000002">{START}<w:r><w:t>Beta</w:t></w:r>{END}</w:p>"#
+        ));
+        assert!(
+            !compare_packages(&alpha, &moved_para)
+                .unwrap()
+                .permission_findings
+                .is_empty()
+        );
+        let alpha_no_id = package(&format!(
+            "<w:p>{START}<w:r><w:t>Alpha</w:t></w:r>{END}</w:p><w:p><w:r><w:t>Beta</w:t></w:r></w:p>"
+        ));
+        let moved_no_id = package(&format!(
+            "<w:p><w:r><w:t>Alpha</w:t></w:r></w:p><w:p>{START}<w:r><w:t>Beta</w:t></w:r>{END}</w:p>"
+        ));
+        assert!(
+            !compare_packages(&alpha_no_id, &moved_no_id)
                 .unwrap()
                 .permission_findings
                 .is_empty()
