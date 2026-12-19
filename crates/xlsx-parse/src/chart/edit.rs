@@ -591,6 +591,7 @@ fn cache_markup(
 ) -> Result<String, ParseError> {
     let local = if numeric { "numCache" } else { "strCache" };
     let cache = CacheSite {
+        numeric,
         local: local.into(),
         prefix: p.into(),
         span: None,

@@ -1295,6 +1295,9 @@ test('worker handleAsync keeps text typed while a refused addTextBox is in fligh
     await act(async () => { await api.flushPendingInput(); });
     expect(commands.slice(start).filter((command) => command.kind === 'insertText')).toMatchObject([{ payload: { text: 'x' } }]);
     expect(await story(api)).toMatchObject({ storyId, text: `x${text}` });
+    direct.applyUpdate(await access.encodeStateAsUpdate(direct.encodeStateVector()));
+    const peer = direct.readContent();
+    expect(peer.ok && peer.stories[0]?.text).toBe(`x${text}`);
   } finally { direct.dispose(); replyControl.release(); view.unmount(); }
 }, 30_000);
 
