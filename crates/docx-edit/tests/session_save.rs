@@ -346,6 +346,30 @@ fn typing_beside_a_field_keeps_its_field_characters() {
 }
 
 #[test]
+fn typing_in_the_text_closing_an_unchanged_section_keeps_the_break() {
+    for kind in ["continuous", "nextPage", "oddPage", "evenPage"] {
+        let section = format!(
+            r#"<w:sectPr><w:type w:val="{kind}"/><w:pgSz w:w="8160" w:h="5580"/><w:cols w:num="1"/></w:sectPr>"#
+        );
+        let body = format!(
+            "<w:p><w:pPr>{section}</w:pPr><w:r><w:t>Silver sparrows.</w:t></w:r></w:p><w:p><w:r><w:t>Copper lanterns.</w:t></w:r></w:p>"
+        );
+        let source = package(&body);
+        let session = open(&source);
+        let id = key(&session, "body", "Silver");
+        session
+            .insert_text("body", &id, 2, "Amber ", None, None)
+            .unwrap();
+        let xml = document_xml(&save(&session).bytes);
+        assert_eq!(xml.replacen("Amber ", "", 1), document_xml(&source));
+        session
+            .set_section_margins("final", r#"{"marginLeft":2880}"#)
+            .unwrap();
+        assert_eq!(refusal(&session), Unsupported::Sections);
+    }
+}
+
+#[test]
 fn refuses_final_section_margins() {
     let session = open(&package(&body()));
     assert!(
@@ -939,6 +963,43 @@ fn selected_save_refuses_to_drop_a_range_boundary_that_default_save_keeps() {
         assert!(xml.contains("BeXta"));
         assert!(kept.iter().all(|marker| xml.contains(marker)), "{xml}");
     }
+}
+
+#[test]
+fn review_case_select_after_closed_comment() {
+    let body=SELECTIVE_BODY.replace("<w:r><w:t>Alpha</w:t></w:r>",r#"<w:commentRangeStart w:id="7"/><w:r><w:t>Alpha</w:t></w:r><w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r>"#);
+    let mut expected = parts(&package(&body));
+    expected.insert(
+            "word/comments.xml".to_owned(),
+            format!(r#"<w:comments {NS}><w:comment w:id="7" w:author="Source"><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:comment></w:comments>"#).into_bytes(),
+        );
+    let types = expected.get_mut("[Content_Types].xml").unwrap();
+    *types = std::str::from_utf8(types)
+            .unwrap()
+            .replace(
+                "</Types>",
+                r#"<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/></Types>"#,
+            )
+            .into_bytes();
+    let rels = expected.get_mut("word/_rels/document.xml.rels").unwrap();
+    *rels = std::str::from_utf8(rels)
+            .unwrap()
+            .replace(
+                "</Relationships>",
+                r#"<Relationship Id="rIdComments" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>"#,
+            )
+            .into_bytes();
+    let source = ooxml_opc::rezip_parts(&expected.clone().into_iter().collect::<Vec<_>>()).unwrap();
+    let session = open(&source);
+    edit_beta(&session);
+    let saved = session.save_docx(&selective_save(&source)).unwrap();
+    expected.insert(
+        "word/document.xml".into(),
+        document_xml(&source)
+            .replace(">Beta</w:t>", ">Beta revised</w:t>")
+            .into_bytes(),
+    );
+    assert_eq!(parts(&saved.bytes), expected);
 }
 
 #[test]
