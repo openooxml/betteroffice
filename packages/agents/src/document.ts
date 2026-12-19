@@ -44,6 +44,8 @@ interface Paragraph extends ParagraphRef {
   headingLevel: number | null;
   runs: TextRun[];
   fingerprint: string;
+  /** Whether the source paragraph holds runs, including ones without text such as a page break. */
+  holdsRuns: boolean;
   table?: TableCellPosition;
   list?: { level: number };
 }
@@ -450,7 +452,16 @@ export class DocxAgentDocument {
     for (const inputEdit of input.edits) {
       let edit: ExactTextEdit;
       if ('oldText' in inputEdit) edit = inputEdit;
-      else {
+      else if (!('match' in inputEdit)) {
+        const target = this.get(inputEdit.paragraph);
+        if (target.revision === inputEdit.revision && target.text) {
+          throw new DocumentToolError('TEXT_MISMATCH', 'This paragraph holds text. Grep the text to change and propose with its match ID.', { ref: target.ref });
+        }
+        if (target.revision === inputEdit.revision && target.holdsRuns) {
+          throw new DocumentToolError('UNSUPPORTED_TARGET', 'This paragraph holds runs without text, such as a page break; typing into it is not supported.', { ref: target.ref });
+        }
+        edit = { ref: target.ref, revision: inputEdit.revision, start: 0, oldText: '', newText: inputEdit.newText };
+      } else {
         const target = this.matches.get(inputEdit.match);
         if (!target) throw unknownMatchError(inputEdit.match, 'm1', /^m\d+$/u, 'Match expired or belongs to another document. Run grep again and copy its match ID.');
         edit = { ...target, newText: inputEdit.newText };
@@ -947,6 +958,7 @@ export class DocxAgentDocument {
             ref: previous?.ref ?? `p${this.nextRef++}`,
             revision: previous ? previous.revision + Number(previous.fingerprint !== fingerprint) : 1,
             story, paraId: segment.paraId, paragraph: ++ordinal, text, runs, fingerprint,
+            holdsRuns: Array.isArray(segment.properties._originalRunBoundaries) && segment.properties._originalRunBoundaries.length > 0,
             style: typeof segment.properties.pStyle === 'string' ? segment.properties.pStyle : null,
             headingLevel: headings.get(segment.paraId) ?? null,
             ...(level !== undefined && { list: { level } }),
