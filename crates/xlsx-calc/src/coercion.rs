@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use hashbrown::HashSet;
 
 use xlsx_model::Workbook;
 use xlsx_model::numfmt::builtin_format_code;
