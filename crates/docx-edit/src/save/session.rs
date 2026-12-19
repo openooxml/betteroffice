@@ -334,7 +334,7 @@ impl EditingDoc {
             .map_err(|error| SessionSaveError::Write(error.to_string()))?;
         let stamping = options.update_modified_date || options.modified_by.is_some();
         let Some(mut prepared) =
-            self.prepare_save(options, &index, unchanged, determinism, false)?
+            self.prepare_save(options, &index, unchanged, determinism, false, true)?
         else {
             let saved = if stamping {
                 save_stamp(&source, options)?
@@ -466,6 +466,7 @@ impl EditingDoc {
             unchanged,
             determinism,
             retain_plain_text_edits,
+            false,
         )?;
         if let Some(prepared) = &mut prepared
             && !prepared.session_revision_placeholders.is_empty()
@@ -490,6 +491,7 @@ impl EditingDoc {
         unchanged: bool,
         determinism: SerializerDeterminism,
         retain_plain_text_edits: bool,
+        verify_bytes: bool,
     ) -> Result<Option<PreparedSave>, SessionSaveError> {
         if options.source_paragraphs.is_some() || !options.revision_ids.is_empty() {
             let part = source.body_part_path().ok_or_else(|| {
@@ -511,12 +513,30 @@ impl EditingDoc {
         if unchanged {
             return Ok(None);
         }
-        self.refuse_comment_edits(false)?;
+        let prefix = if verify_bytes && self.refuse_comment_edits(false).is_err() {
+            self.refuse_comment_edits(true)?;
+            Some(source.before_first_comment().ok_or(Unsupported::Comments)?)
+        } else {
+            self.refuse_comment_edits(false)?;
+            None
+        };
         self.refuse_session_state(false)?;
         let identities = self.paragraph_identities();
-        let plan = self.paragraph_save_plan();
+        let plan = if prefix.is_some() {
+            self.paragraph_save_plan_from_records()
+        } else {
+            self.paragraph_save_plan()
+        };
         let body_part = body_part(&identities);
-        let written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
+        let mut written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
+        if let Some(keys) = prefix {
+            if !text_before_comments(&plan, &body_part, &keys)
+                || !self.matches_selective_save_seed(source, &written.changed)
+            {
+                return Err(Unsupported::Comments.into());
+            }
+            written.later_comments = true;
+        }
         if let Some(kind) = self.first_unseeded_story() {
             return Err(Unsupported::Story {
                 family: ProjectionFamily::StoriesAux,
@@ -541,6 +561,23 @@ impl EditingDoc {
             return Err(Unsupported::Sections.into());
         }
         let keys = self.body_keys()?;
+        if !retain_plain_text_edits
+            && output.deferred.iter().any(|deferred| {
+                deferred.story_id == BODY_STORY
+                    && deferred.kind == "sectionRanges"
+                    && deferred
+                        .paragraph
+                        .and_then(|i| keys.get(i))
+                        .is_some_and(|key| written.writes(key))
+            })
+        {
+            self.refuse_paragraph_section_edits(&source_body.content, &keys)?;
+            let plain = written_body_paragraphs(&plan, &body_part, true)?.plain_text;
+            written.plain_text = plain
+                .into_iter()
+                .filter(|(key, _)| keys.contains(key))
+                .collect();
+        }
         refuse_deferrals(&output, &keys, &written, false)?;
         refuse_spanning_fields(&output, &keys, &written)?;
         if !output.created_list_sites.is_empty() {
@@ -656,8 +693,12 @@ impl EditingDoc {
         let SelectiveBody {
             ordinals: source_ordinals,
             property_children,
+            comment_before_end,
         } = body;
         self.refuse_session_state(true)?;
+        if comment_before_end && self.refuse_comment_edits(false).is_err() {
+            return Err(Unsupported::Comments.into());
+        }
         let keys = self.body_keys()?;
         let identities = self.paragraph_identities();
         let synthetic = synthetic_keys(&identities);
@@ -895,6 +936,7 @@ impl EditingDoc {
 
 #[derive(Default)]
 struct SelectiveBody {
+    comment_before_end: bool,
     ordinals: Vec<Option<u32>>,
     property_children: BTreeMap<u32, u32>,
 }
@@ -971,7 +1013,29 @@ fn validate_source_options(
             property_children.insert(ordinal, child as u32);
         }
     }
+    let comment_before_end = sources
+        .paragraphs
+        .iter()
+        .filter_map(|source| source.path.get(1))
+        .max()
+        .is_some_and(|last| {
+            let mut pending = body
+                .child_elements()
+                .take(*last as usize + 1)
+                .collect::<Vec<_>>();
+            while let Some(node) = pending.pop() {
+                if matches!(
+                    node.local_name(),
+                    "commentRangeStart" | "commentRangeEnd" | "commentReference"
+                ) {
+                    return true;
+                }
+                pending.extend(node.child_elements());
+            }
+            false
+        });
     Ok(SelectiveBody {
+        comment_before_end,
         ordinals: blocks
             .iter()
             .map(|(_, element)| element.paragraph_ordinal)
@@ -1175,6 +1239,7 @@ struct WrittenParagraphs {
     changed: BTreeSet<String>,
     property_children: BTreeMap<u32, u32>,
     plain_text: BTreeMap<String, (u32, bool)>,
+    later_comments: bool,
     inserted: Vec<SpliceAnchor>,
     removed: BTreeSet<u32>,
 }
@@ -1183,6 +1248,43 @@ impl WrittenParagraphs {
     fn writes(&self, key: &str) -> bool {
         self.changed.contains(key) || (self.spliced && !self.seeded.contains_key(key))
     }
+}
+
+fn text_before_comments(
+    plan: &ParagraphSavePlan,
+    body_part: &str,
+    keys: &BTreeSet<String>,
+) -> bool {
+    let Some(part) = plan.spliced_parts.iter().find(|p| p.part == body_part) else {
+        return false;
+    };
+    let [patch] = part.paragraph_patches.as_slice() else {
+        return false;
+    };
+    let supported = match patch.seed.units.as_slice() {
+        [
+            UnitV1::Atom { atom_kind: a, .. },
+            UnitV1::Text { text, .. },
+            UnitV1::Atom { atom_kind: b, .. },
+        ] if a == "field" && b == "field" => {
+            let end = text.encode_utf16().count();
+            patch
+                .text_edits
+                .iter()
+                .all(|edit| edit.from > 1 && edit.to as usize <= end)
+        }
+        units => !units.is_empty() && units.iter().all(|u| matches!(u, UnitV1::Text { .. })),
+    };
+    supported
+        && keys.contains(&patch.session_key)
+        && part.changed.as_slice() == [patch.ordinal]
+        && part.inserted.is_empty()
+        && part.removed.is_empty()
+        && part.legacy_paragraphs.is_empty()
+        && part.table_patches.is_empty()
+        && patch.para_deltas.is_empty()
+        && patch.run_edits.is_empty()
+        && !patch.text_edits.is_empty()
 }
 
 fn written_body_paragraphs(
@@ -1332,6 +1434,7 @@ fn refuse_deferrals(
             });
         }
         match deferral.paragraph {
+            None if (selective || written.later_comments) && deferral.kind == "commentRanges" => {}
             None if STORY_DEFERRALS_KEPT.contains(&deferral.kind.as_str()) => {}
             None => {
                 return Err(Unsupported::Story {
