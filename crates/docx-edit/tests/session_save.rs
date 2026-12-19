@@ -2562,30 +2562,43 @@ fn inserting_double_spaces_before_a_picture_preserves_the_run() {
 }
 
 #[test]
-fn inserting_after_a_mid_paragraph_picture_keeps_left_formatting() {
+fn picture_insertion_and_replacement_agree_on_paragraph_boundaries() {
     let source = inline_picture_fixture("Oryx");
-    let mut files = parts(&source);
-    let xml = document_xml(&source).replace(
-        "</w:drawing></w:r>",
-        "</w:drawing></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>Gold</w:t></w:r>",
-    );
-    files.insert("word/document.xml".to_owned(), xml.into_bytes());
-    let bytes = ooxml_opc::rezip_parts(&files.into_iter().collect::<Vec<_>>()).unwrap();
-    let doc = EditingDoc::new(1);
-    seed_from_docx(&doc, &bytes).unwrap();
-    doc.insert_text(
-        &EditCtx::local("", ""),
-        Position::new("body", 5),
-        "Amber",
-        FormatPolicy::Inherit,
-    )
-    .unwrap();
-    let runs = doc.story_segments("body").unwrap();
-    let inserted = runs
-        .iter()
-        .find(|r| matches!(&r.content, docx_edit::SegmentContent::Text(t) if t.contains("Amber")))
-        .unwrap();
-    assert!(!inserted.attributes.contains_key("bold"));
+    for (prefix, at, bold) in [("", 5, false), ("</w:p><w:p>", 6, true)] {
+        let mut files = parts(&source);
+        let xml = document_xml(&source)
+            .replace("<w:r><w:drawing>", &format!("{prefix}<w:r><w:drawing>"))
+            .replace(
+                "</w:drawing></w:r>",
+                "</w:drawing></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>Gold</w:t></w:r>",
+            );
+        files.insert("word/document.xml".to_owned(), xml.into_bytes());
+        let bytes = ooxml_opc::rezip_parts(&files.into_iter().collect::<Vec<_>>()).unwrap();
+        for replace in [false, true] {
+            let doc = EditingDoc::new(1);
+            seed_from_docx(&doc, &bytes).unwrap();
+            let ctx = EditCtx::local("", "");
+            if replace {
+                doc.replace_range(&ctx, docx_edit::StoryRange::new("body", at, at), "Amber")
+                    .unwrap();
+            } else {
+                doc.insert_text(
+                    &ctx,
+                    Position::new("body", at),
+                    "Amber",
+                    FormatPolicy::Inherit,
+                )
+                .unwrap();
+            }
+            let runs = doc.story_segments("body").unwrap();
+            let inserted = runs.iter().find(|r| matches!(&r.content, docx_edit::SegmentContent::Text(t) if t.contains("Amber"))).unwrap();
+            assert_eq!(
+                inserted.attributes.contains_key("bold"),
+                bold,
+                "at={at} replace={replace}"
+            );
+        }
+    }
 }
 
 #[test]
