@@ -856,3 +856,70 @@ fn concurrent_callers_agree_with_a_single_threaded_render() {
         }
     });
 }
+
+#[test]
+fn renders_output_agrees_with_format_value_for_every_builtin_code() {
+    let values = [
+        CellValue::Empty,
+        num(0.0),
+        num(1.0),
+        num(-1.0),
+        num(0.5),
+        num(0.001),
+        num(-0.001),
+        num(1234.5678),
+        num(1e20),
+        num(f64::NAN),
+        CellValue::Text {
+            value: String::new(),
+        },
+        CellValue::Text {
+            value: "abc".into(),
+        },
+        CellValue::Bool { value: true },
+        CellValue::Error {
+            value: ErrorValue::Div0,
+        },
+    ];
+    let codes: Vec<String> = (0u16..=49)
+        .filter_map(|id| builtin_format_code(id).map(str::to_string))
+        .chain(
+            [
+                "",
+                "General",
+                ";;;",
+                "#",
+                "0",
+                "#.##",
+                "# ?/?",
+                "0.00E+00",
+                "\"x\"@",
+                "@",
+                "\"x\";\"y\";\"z\";\"w\"",
+                "[Red]@",
+                "[Red]",
+                "\"-\";\"-\";\"-\"",
+                "#,##0;(#,##0);\"-\"",
+                "0.00;[Red]-0.00",
+                "_(* #,##0_);_(* (#,##0);_(* \"-\"_);_(@_)",
+                "m/d/yy",
+                "h:mm:ss",
+                "#.#?",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        )
+        .collect();
+    for code in &codes {
+        for value in &values {
+            let formatted = format_value(value, code, DateSystem::V1900);
+            let expected = !(formatted.text.is_empty() && formatted.layout.is_empty());
+            assert_eq!(
+                renders_output(value, code, DateSystem::V1900),
+                expected,
+                "code {code:?} value {value:?} -> {:?}",
+                formatted.text
+            );
+        }
+    }
+}
