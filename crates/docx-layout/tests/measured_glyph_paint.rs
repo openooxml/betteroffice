@@ -968,17 +968,37 @@ fn assert_measured_advances(fixture: &Fixture, mut input: Value, paragraph: &str
     assert_eq!(justified, advances(&input));
 }
 
+fn assert_nested_advances(fixture: &Fixture, built: &Built, mut input: Value, path: &str) {
+    assert_measured_advances(fixture, input.clone(), path);
+    input["measured"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, built.input["measured"][0].clone());
+    let typed = Built {
+        measure: built.measure.clone(),
+        input,
+    };
+    let list = paginated(fixture, &typed, 33.25);
+    let advances: Vec<_> = glyph_runs(&list)
+        .into_iter()
+        .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.advance))
+        .collect();
+    assert_eq!(advances[..4], [17.25, 16.0, 16.0, 16.0]);
+    assert_eq!(advances[4..], [16.0; 4], "{path}");
+}
+
 #[test]
 fn east_asian_text_in_a_cell_keeps_measured_advances() {
     let fixture = fixture(&compressed(JAPANESE));
     let built = wrapped(&fixture, &text_run("中文日本", 1), "justify", 33.25);
-    let mut input = built.input;
+    let mut input = built.input.clone();
     input["measured"][0] = json!({
         "block": {
             "kind": "table", "id": 1,
-            "rows": [{ "cells": [{
+            "rows": [{ "id": "row", "cells": [{
+                "id": "cell",
                 "blocks": [input["measured"][0]["block"]],
-                "padding": { "left": 0, "right": 0 }
+                "padding": { "left": 0, "right": 0, "top": 0, "bottom": 0 }
             }] }]
         },
         "measure": {
@@ -992,7 +1012,7 @@ fn east_asian_text_in_a_cell_keeps_measured_advances() {
         "kind": "table", "blockId": 1, "x": FRAG_X, "y": 96, "width": 33.25,
         "height": 64, "rowStart": 0, "rowEnd": 1
     });
-    assert_measured_advances(&fixture, input, "/rows/0/cells/0/blocks/0");
+    assert_nested_advances(&fixture, &built, input, "/rows/0/cells/0/blocks/0");
 }
 
 #[test]
@@ -1002,14 +1022,17 @@ fn east_asian_text_in_a_text_box_or_shape_keeps_measured_advances() {
     let paragraph = &built.input["measured"][0]["block"];
     for kind in ["textBox", "shape"] {
         let mut input = built.input.clone();
-        let mut block = json!({ "kind": kind, "id": 1 });
+        let mut block = json!({ "kind": kind, "id": 1, "width": 33.25, "height": 64 });
         let mut measure = json!({ "kind": kind, "width": 33.25, "height": 64 });
         let path = if kind == "textBox" {
-            block["margins"] = json!({});
+            block["margins"] = json!({"left": 0, "right": 0, "top": 0, "bottom": 0});
             block["content"] = json!([paragraph]);
             measure["innerMeasures"] = json!([built.measure]);
             "/content/0"
         } else {
+            block["shapeType"] = json!("rect");
+            block["geometryPath"] = json!([]);
+            block["children"] = json!([]);
             block["innerText"] = json!([paragraph]);
             block["innerMeasures"] = json!([built.measure]);
             "/innerText/0"
@@ -1018,7 +1041,7 @@ fn east_asian_text_in_a_text_box_or_shape_keeps_measured_advances() {
         input["layout"]["pages"][0]["fragments"][0] = json!({
             "kind": kind, "blockId": 1, "x": FRAG_X, "y": 96, "width": 33.25, "height": 64
         });
-        assert_measured_advances(&fixture, input, path);
+        assert_nested_advances(&fixture, &built, input, path);
     }
 }
 
@@ -1084,11 +1107,9 @@ fn square_wrap_preserves_the_line_beside_the_anchor_and_stretches_below() {
     assert_eq!(runs[2].glyphs[0].advance, 16.625);
 }
 
-#[test]
-fn later_paragraph_anchor_reaches_back_over_only_the_first_line() {
-    let fixture = fixture(&compressed(JAPANESE));
+fn with_later_anchor(fixture: &Fixture) -> Built {
     let mut built = build(
-        &fixture,
+        fixture,
         json!([text_run("中文日本中文", 1)]),
         json!({"alignment": "justify"}),
         33.25,
@@ -1097,9 +1118,17 @@ fn later_paragraph_anchor_reaches_back_over_only_the_first_line() {
     anchor["block"]["id"] = json!(1);
     anchor["block"]["runs"].as_array_mut().unwrap().push(json!({
         "kind": "image", "src": "float", "width": 10, "height": 8, "displayMode": "float",
+        "wrapType": "square",
         "position": {"vertical": {"relativeTo": "margin", "align": "top"}}
     }));
     built.input["measured"].as_array_mut().unwrap().push(anchor);
+    built
+}
+
+#[test]
+fn later_paragraph_anchor_reaches_back_over_only_the_first_line() {
+    let fixture = fixture(&compressed(JAPANESE));
+    let mut built = with_later_anchor(&fixture);
     for (wrap, first) in [("square", 16.0), ("behind", 17.25), ("inFront", 17.25)] {
         built.input["measured"][1]["block"]["runs"][1]["wrapType"] = json!(wrap);
         let list = paginated(&fixture, &built, 33.25);
@@ -1107,6 +1136,59 @@ fn later_paragraph_anchor_reaches_back_over_only_the_first_line() {
         assert_eq!(runs[0].glyphs[0].advance, first, "{wrap}");
         assert_eq!(runs[2].glyphs[0].advance, 17.25, "{wrap}");
     }
+}
+
+#[test]
+fn behind_doc_square_wrap_excludes_the_earlier_paragraph() {
+    let fixture = fixture(&compressed(JAPANESE));
+    let mut built = with_later_anchor(&fixture);
+    assert_eq!(built.measure["lines"].as_array().unwrap().len(), 3);
+    let image = &mut built.input["measured"][1]["block"]["runs"][1];
+    image["position"]["behindDoc"] = json!(true);
+    image["height"] = json!(2.5 * built.measure["lines"][0]["lineHeight"].as_f64().unwrap());
+    let list = paginated(&fixture, &built, 33.25);
+    let runs = glyph_runs(&list);
+    assert!(runs[..6].iter().all(|run| run.glyphs[0].advance == 16.0));
+    assert_eq!(runs[6].glyphs[0].advance, 17.25);
+}
+
+#[test]
+fn rotated_square_wrap_covers_the_line_above_the_unrotated_shape() {
+    let fixture = fixture(&compressed(JAPANESE));
+    let mut built = wrapped(&fixture, &text_run("中文日本", 1), "justify", 33.25);
+    built.input["measured"].as_array_mut().unwrap().push(json!({
+        "block": {
+            "kind": "shape", "id": 1, "shapeType": "rect", "geometryPath": [], "children": [],
+            "width": 100, "height": 12, "wrapType": "square",
+            "position": {"horizontal": {"relativeTo": "page", "posOffset": 56},
+                         "vertical": {"relativeTo": "page", "posOffset": 136}}
+        },
+        "measure": {"kind": "shape", "width": 100, "height": 12}
+    }));
+    for (rotation, advance) in [(0, 17.25), (90, 16.0)] {
+        built.input["measured"][1]["block"]["transform"] = json!({"rotation": rotation});
+        let list = paginated(&fixture, &built, 33.25);
+        assert_eq!(glyph_runs(&list)[0].glyphs[0].advance, advance);
+    }
+}
+
+#[test]
+fn swapped_paragraphs_keep_their_own_float_exclusions() {
+    let fixture = fixture(&compressed(JAPANESE));
+    let built = with_later_anchor(&fixture);
+    let mut input = pagination_input(&built, 33.25);
+    let mut layout = docx_layout::compute_layout_input(&mut input).unwrap();
+    let extras = json!({"fontChains": built.input["fontChains"]}).to_string();
+    let advances = |layout: &docx_layout::types::Layout| {
+        let fonts = &fixture.store;
+        let list = build_display_list_value_from_resident_with_fonts(&input, layout, &extras, fonts)
+            .unwrap();
+        let runs = glyph_runs(&list);
+        [runs[0].glyphs[0].advance, runs[6].glyphs[0].advance]
+    };
+    assert_eq!(advances(&layout), [16.0, 17.25]);
+    layout.pages[0].fragments.swap(0, 1);
+    assert_eq!(advances(&layout), [17.25, 16.0]);
 }
 
 #[test]

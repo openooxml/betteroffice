@@ -24,7 +24,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 // ---------------------------------------------------------------------------
 // shared scalars
@@ -2420,6 +2420,16 @@ pub struct ParagraphFragment {
     pub resolved_lines: Option<Vec<ResolvedLine>>,
 }
 
+impl ParagraphFragment {
+    pub(crate) fn line_key(&self) -> (Value, usize, usize) {
+        let id = match &self.block_id {
+            BlockId::Num(n) => Value::from(*n),
+            BlockId::Str(s) => Value::String(s.clone()),
+        };
+        (id, self.from_line, self.to_line)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CellClip {
@@ -2690,16 +2700,15 @@ impl HeaderFooterRefs {
 /// One paginated page: its geometry, the fragments placed on it in paint order,
 /// and the section-derived metadata a renderer needs for page numbering, header
 /// and footer selection, borders and note areas.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
     pub number: u32,
     pub fragments: Vec<Fragment>,
     #[serde(skip)]
     pub(crate) float_bands: Vec<PageFloatBand>,
-    /// In paragraph fragment order, then relative to each fragment's first line.
     #[serde(skip)]
-    pub(crate) unobstructed_lines: Vec<Vec<bool>>,
+    pub(crate) unobstructed_lines: HashMap<(Value, usize, usize), Vec<bool>>,
     #[serde(skip)]
     pub(crate) opening_fragment_geometry: Option<Box<crate::page_flow::OpeningFragmentGeometry>>,
     pub margins: PageMargins,
@@ -2751,6 +2760,41 @@ pub struct Page {
     /// Automatic parity filler: suppress header/footer bands, keep the sheet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parity_filler: Option<bool>,
+}
+
+impl std::fmt::Debug for Page {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Page")
+            .field("number", &self.number)
+            .field("fragments", &self.fragments)
+            .field("float_bands", &self.float_bands)
+            .field("opening_fragment_geometry", &self.opening_fragment_geometry)
+            .field("margins", &self.margins)
+            .field("body_margins", &self.body_margins)
+            .field("body_anchor_margins", &self.body_anchor_margins)
+            .field("size", &self.size)
+            .field("orientation", &self.orientation)
+            .field("section_index", &self.section_index)
+            .field("region_section_index", &self.region_section_index)
+            .field("header_footer_refs", &self.header_footer_refs)
+            .field("footnote_ids", &self.footnote_ids)
+            .field("footnote_reserved_height", &self.footnote_reserved_height)
+            .field("footnote_columns", &self.footnote_columns)
+            .field("columns", &self.columns)
+            .field("section_id", &self.section_id)
+            .field("section_page_index", &self.section_page_index)
+            .field("section_page_number", &self.section_page_number)
+            .field("page_label", &self.page_label)
+            .field("page_numbering", &self.page_numbering)
+            .field("header_distance", &self.header_distance)
+            .field("footer_distance", &self.footer_distance)
+            .field("page_borders", &self.page_borders)
+            .field("watermark", &self.watermark)
+            .field("vertical_align", &self.vertical_align)
+            .field("note_areas", &self.note_areas)
+            .field("parity_filler", &self.parity_filler)
+            .finish()
+    }
 }
 
 impl Page {

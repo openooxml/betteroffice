@@ -3373,7 +3373,7 @@ pub(crate) struct PageIn {
     #[serde(default)]
     note_areas: Vec<NoteAreaIn>,
     #[serde(skip)]
-    unobstructed_lines: Vec<Vec<bool>>,
+    unobstructed_lines: HashMap<(Value, usize, usize), Vec<bool>>,
     #[serde(default)]
     fragments: Vec<FragmentIn>,
 }
@@ -3585,6 +3585,17 @@ pub(crate) struct ParagraphFragmentIn {
     #[serde(default)]
     #[allow(dead_code)]
     pub(crate) carried_to_next: Option<bool>,
+}
+
+impl ParagraphFragmentIn {
+    fn line_key(&self) -> (Value, usize, usize) {
+        let id = self
+            .block_id
+            .as_f64()
+            .map(Value::from)
+            .unwrap_or_else(|| self.block_id.clone());
+        (id, self.from_line, self.to_line)
+    }
 }
 
 #[derive(Deserialize)]
@@ -6805,11 +6816,9 @@ fn build_display_list_selected(
         let mut pending = HashMap::new();
         let mut front_images = Vec::new();
         let mut behind_objects = Vec::new();
-        let mut paragraph_count = 0;
         for fragment in &page.fragments {
             match fragment {
                 FragmentIn::Paragraph(fragment) => {
-                    paragraph_count += 1;
                     let Some((key, measured)) =
                         by_id.get_key_value(block_key(&fragment.block_id).as_ref())
                     else {
@@ -6908,16 +6917,10 @@ fn build_display_list_selected(
             None
         };
 
-        let mut body_lines = if page.unobstructed_lines.len() == paragraph_count {
-            page.unobstructed_lines.iter()
-        } else {
-            [].iter()
-        };
         let mut prev_para_borders: Option<ParaBordersIn> = None;
         for (i, frag) in page.fragments.iter().enumerate() {
             match frag {
                 FragmentIn::Paragraph(pf) => {
-                    let lines = body_lines.next().map(Vec::as_slice).unwrap_or_default();
                     let Some(mb) = by_id.get(block_key(&pf.block_id).as_ref()) else {
                         prev_para_borders = None;
                         continue;
@@ -6942,7 +6945,10 @@ fn build_display_list_selected(
                         true,
                         // body fragments surface as mirror paragraph wrappers
                         true,
-                        lines,
+                        page.unobstructed_lines
+                            .get(&pf.line_key())
+                            .map(Vec::as_slice)
+                            .unwrap_or_default(),
                     );
                     prev_para_borders = block.attrs.as_ref().and_then(|a| a.borders.clone());
                 }
@@ -15885,27 +15891,10 @@ fn convert_resident_page(
     if build {
         #[cfg(any(test, feature = "test-support"))]
         resident_conversion_test_support::count_pages(1);
-        let paragraph_count = page
-            .fragments
-            .iter()
-            .filter(|f| matches!(f, crate::types::Fragment::Paragraph(_)))
-            .count();
-        let mut marks = if page.unobstructed_lines.len() == paragraph_count {
-            page.unobstructed_lines.clone()
-        } else {
-            Vec::new()
-        };
         let mut converted: PageIn = transcoder.convert(page).or_else(|error| {
             let mut readable = page.clone();
-            let mut paragraphs = std::mem::take(&mut marks).into_iter();
             readable.fragments.retain(|fragment| {
-                let lines = if matches!(fragment, crate::types::Fragment::Paragraph(_)) {
-                    paragraphs.next()
-                } else {
-                    None
-                };
                 let Err(reason) = transcoder.convert::<_, FragmentIn>(fragment) else {
-                    marks.extend(lines);
                     return true;
                 };
                 record_unreadable(
@@ -15923,7 +15912,19 @@ fn convert_resident_page(
             }
             transcoder.convert(&readable)
         })?;
-        converted.unobstructed_lines = marks;
+        for fragment in &converted.fragments {
+            let FragmentIn::Paragraph(p) = fragment else {
+                continue;
+            };
+            let key = p.line_key();
+            if let Some(lines) = page.unobstructed_lines.get(&key) {
+                converted
+                    .unobstructed_lines
+                    .entry(key)
+                    .and_modify(Vec::clear)
+                    .or_insert_with(|| lines.clone());
+            }
+        }
         return Ok(converted);
     }
     transcoder.convert(&ResidentPageMetadata {

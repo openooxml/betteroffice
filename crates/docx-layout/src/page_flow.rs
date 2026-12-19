@@ -879,9 +879,7 @@ impl Paginator {
             self.pages[page_index].footnote_reserved_height = (reserved > 0.0).then_some(reserved);
         }
         self.pages[page_index].float_bands = float_bands;
-        for marks in &mut self.pages[page_index].unobstructed_lines {
-            marks.clear();
-        }
+        self.pages[page_index].unobstructed_lines.clear();
         self.column_capacities[idx] = None;
         self.pages[page_index].size = self.page_size.clone();
         self.pages[page_index].margins = margins;
@@ -968,7 +966,7 @@ impl Paginator {
             number: page_number,
             fragments: Vec::new(),
             float_bands,
-            unobstructed_lines: Vec::new(),
+            unobstructed_lines: Default::default(),
             opening_fragment_geometry: None,
             margins,
             body_margins,
@@ -1314,18 +1312,21 @@ impl Paginator {
             let opening_geometry = opening_geometry.filter(|geometry| !geometry.matches(self, idx));
             self.pages[page_index].opening_fragment_geometry = opening_geometry;
         }
-        if let Fragment::Paragraph(paragraph) = &fragment {
+        if let Fragment::Paragraph(paragraph) = &fragment
+            && paragraph.width == width
+            && !lines.is_empty()
+        {
             let page = &mut self.pages[page_index];
-            let mut marks = Vec::new();
-            if paragraph.width == width {
-                marks.extend(lines.iter().map(|line| {
+            let mut marks: Vec<_> = lines
+                .iter()
+                .map(|line| {
                     line.left_offset.unwrap_or(0.0) == 0.0
                         && line.right_offset.unwrap_or(0.0) == 0.0
                         && line.segments.as_ref().is_none_or(Vec::is_empty)
-                }));
-                exclude_bands(&mut marks, y, lines, &page.float_bands);
-            }
-            page.unobstructed_lines.push(marks);
+                })
+                .collect();
+            exclude_bands(&mut marks, y, lines, &page.float_bands);
+            page.unobstructed_lines.insert(paragraph.line_key(), marks);
         }
         self.pages[page_index].fragments.push(fragment);
         if self.pages[page_index].fragments.len() == 1 {
@@ -1487,9 +1488,6 @@ impl Paginator {
     pub fn push_fragment_direct(&mut self, fragment: Fragment) {
         let idx = self.get_current();
         let page_index = self.states[idx].page_index;
-        if matches!(fragment, Fragment::Paragraph(_)) {
-            self.pages[page_index].unobstructed_lines.push(Vec::new());
-        }
         self.pages[page_index].fragments.push(fragment);
         if self.pages[page_index].fragments.len() == 1 {
             self.page_start_spacing_spent = self.leading_spacing_spent;
@@ -1553,16 +1551,11 @@ impl Paginator {
             return None;
         }
         let page = &mut self.pages[page_index];
-        let mut marks = page.unobstructed_lines.iter_mut();
         for fragment in &mut page.fragments {
-            let moved = fragment.flow_box().is_some_and(|(y, _, _)| y >= first);
-            if matches!(fragment, Fragment::Paragraph(_))
-                && let Some(lines) = marks.next()
-                && moved
-            {
-                lines.clear();
-            }
-            if moved {
+            if fragment.flow_box().is_some_and(|(y, _, _)| y >= first) {
+                if let Fragment::Paragraph(p) = fragment {
+                    page.unobstructed_lines.remove(&p.line_key());
+                }
                 fragment.shift_y(delta);
             }
         }
