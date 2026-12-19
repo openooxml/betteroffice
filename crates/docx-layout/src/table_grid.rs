@@ -2219,7 +2219,10 @@ mod tests {
                 value,
             });
             let recovered = recover_fixed_grid(&table, &grid);
-            assert_eq!(recovered.as_deref(), expected.as_ref().map(|w| w.as_slice()));
+            assert_eq!(
+                recovered.as_deref(),
+                expected.as_ref().map(|w| w.as_slice())
+            );
             if let Some(widths) = expected {
                 assert_recovered_widths(&table, &widths);
             }
