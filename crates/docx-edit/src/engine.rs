@@ -700,6 +700,39 @@ fn column_measurement_width(
     }
 }
 
+fn column_horizontal_frame(
+    page_width: f64,
+    margins: &docx_layout::types::PageMargins,
+    columns: Option<&ColumnLayout>,
+    column_index: usize,
+) -> Option<docx_layout::types::HorizontalFrame> {
+    let columns = columns.filter(|columns| columns.count > 1.0)?;
+    let content_width = (page_width - margins.left - margins.right).max(1.0);
+    let column_width = column_measurement_width(page_width, margins, Some(columns), column_index);
+    let mut offset = 0.0;
+    for prev in 0..column_index {
+        let prev_width = column_measurement_width(page_width, margins, Some(columns), prev);
+        let prev_gap = if columns.equal_width == Some(false) {
+            columns
+                .columns
+                .as_ref()
+                .and_then(|authored| authored.get(prev))
+                .and_then(|column| column.space)
+                .filter(|space| space.is_finite() && *space >= 0.0)
+                .unwrap_or(columns.gap)
+        } else {
+            columns.gap
+        };
+        offset += prev_width + prev_gap;
+    }
+    Some(docx_layout::types::HorizontalFrame {
+        margin_left: margins.left,
+        content_width,
+        column_x: margins.left + offset,
+        column_width,
+    })
+}
+
 #[cfg(test)]
 fn region_measurement_frames<'a>(
     blocks: impl IntoIterator<Item = &'a LayoutBlock>,
@@ -891,9 +924,15 @@ fn region_frames_with_side_margin_changes<'a>(
                 && columns.is_none_or(|columns| columns.count == 1.0)
                 && placement_columns.is_none_or(|columns| columns.count == 1.0)
                 && width == placement_page_width - placement_margins.left - placement_margins.right;
+            let floating_table_frame = match block {
+                LayoutBlock::Table(table) if table.floating.is_some() => {
+                    column_horizontal_frame(size.w, margins, columns, column_index)
+                }
+                _ => None,
+            };
             let table_frame = TableMeasurementFrame {
-                horizontal_frame: None,
-                page_width: None,
+                horizontal_frame: floating_table_frame,
+                page_width: floating_table_frame.map(|_| size.w),
                 section_width_known,
                 allow_side_switch: section_width_known && !negative_flow,
             };
