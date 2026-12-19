@@ -431,21 +431,14 @@ fn resolve_fixed_column_widths(
     col_count: usize,
     explicit_width_px: Option<f64>,
 ) -> Vec<f64> {
-    let recovered = column_widths_from_cells(table_block, col_count);
     let source = table_block
         .grid_widths
         .as_deref()
-        .filter(|widths| !widths.is_empty())
-        .or_else(|| {
-            table_block
-                .column_widths
-                .as_deref()
-                .filter(|widths| !widths.is_empty())
-        })
-        .or(recovered.as_deref())
+        .or(table_block.column_widths.as_deref())
         .unwrap_or(&[]);
+    let recovered = column_widths_from_cells(table_block, col_count);
     let mut widths = normalize_table_column_widths(
-        source,
+        recovered.as_deref().unwrap_or(source),
         col_count,
         explicit_width_px.unwrap_or(content_width),
     );
@@ -484,7 +477,7 @@ fn resolve_fixed_column_widths(
     }
     if let Some(target) = explicit_width_px {
         let total: f64 = widths.iter().sum();
-        if total > target || (!has_cell_preferences && total > 0.0) {
+        if total > target || (total > 0.0 && (recovered.is_some() || !has_cell_preferences)) {
             let scale = target / total;
             return widths.into_iter().map(|width| width * scale).collect();
         }
@@ -1138,6 +1131,12 @@ fn column_widths_from_cells(table: &TableBlock, count: usize) -> Option<Vec<f64>
     let entries = resolve_cell_grid(table);
     for entry in &entries {
         let c = &table.rows[entry.row_index].cells[entry.cell_index];
+        if c.preferred_width
+            .as_ref()
+            .is_some_and(|width| width.r#type.as_deref() != Some("dxa"))
+        {
+            return None;
+        }
         let value = c
             .width_value
             .filter(|v| v.is_finite() && *v > 0.0 && c.width_type.as_deref() == Some("dxa"))?;
@@ -1146,10 +1145,14 @@ fn column_widths_from_cells(table: &TableBlock, count: usize) -> Option<Vec<f64>
         }
     }
     let widths = values.into_iter().collect::<Option<Vec<f64>>>()?;
+    let mut offsets = vec![0.0; count + 1];
+    for (index, width) in widths.iter().enumerate() {
+        offsets[index + 1] = offsets[index] + width;
+    }
     for entry in &entries {
         let c = &table.rows[entry.row_index].cells[entry.cell_index];
         let end = entry.column_index.checked_add(entry.col_span)?;
-        if widths.get(entry.column_index..end)?.iter().sum::<f64>() != c.width_value? {
+        if *offsets.get(end)? - offsets[entry.column_index] != c.width_value? {
             return None;
         }
     }
@@ -1173,6 +1176,14 @@ fn legacy_table_column_widths(
     let target_width = explicit_width_px.unwrap_or(content_width);
 
     if let Some(widths) = column_widths_from_cells(table_block, col_count) {
+        if table_block.table_layout.as_deref() == Some("autofit") && explicit_width_px.is_none() {
+            let budget = table_width_budget(table_block, content_width);
+            let total: f64 = widths.iter().sum();
+            if total > budget {
+                let scale = budget / total;
+                return widths.into_iter().map(|width| width * scale).collect();
+            }
+        }
         column_widths = widths;
     }
     let algorithm = table_block
@@ -1959,6 +1970,113 @@ mod tests {
             resolve_table_column_widths(&block, 600.0),
             vec![200.0, 100.0]
         );
+    }
+
+    #[test]
+    fn recovers_one_twip_columns_across_many_full_row_spans() {
+        const COLUMNS: usize = 16_384;
+        let mut table: TableBlock = serde_json::from_value(json!({
+            "id": 0, "tableLayout": "fixed",
+            "rows": [
+                {"id": 0, "cells": [
+                    {"id": 0, "blocks": [], "widthType": "dxa", "widthValue": 1}
+                ]},
+                {"id": 1, "cells": [
+                    {"id": 1, "blocks": [], "widthType": "dxa", "widthValue": COLUMNS,
+                     "colSpan": COLUMNS}
+                ]}
+            ]
+        }))
+        .unwrap();
+        let cell = table.rows[0].cells[0].clone();
+        table.rows[0].cells.resize(COLUMNS, cell);
+        let spanning_row = table.rows[1].clone();
+        table.rows.resize(10_001, spanning_row);
+        assert_eq!(
+            column_widths_from_cells(&table, COLUMNS),
+            Some(vec![1.0 / 15.0; COLUMNS])
+        );
+    }
+
+    #[test]
+    fn empty_grid_preserves_fixed_width_precedence() {
+        let table: TableBlock = serde_json::from_value(json!({
+            "id": 0, "tableLayout": "fixed", "gridWidths": [], "columnWidths": [180, 90, 100],
+            "rows": [{"id": 0, "cells": [plain_cell(), plain_cell(), plain_cell()]}]
+        }))
+        .unwrap();
+        let measured = vec![vec![Some((10.0, 10.0)); 3]];
+        assert_eq!(
+            resolve_content_fitted_column_widths(&table, 390.0, Some(&measured)),
+            (vec![130.0; 3], true)
+        );
+        assert_eq!(
+            resolve_content_fitted_column_widths(&table, 390.0, None),
+            (vec![180.0, 90.0, 100.0], false)
+        );
+    }
+
+    #[test]
+    fn recovered_autofit_columns_fit_the_available_width() {
+        let table: TableBlock = serde_json::from_value(json!({
+            "id": 0, "tableLayout": "autofit",
+            "rows": [{"id": 0, "cells": [
+                {"id": 0, "blocks": [], "widthType": "dxa", "widthValue": 6750},
+                {"id": 1, "blocks": [], "widthType": "dxa", "widthValue": 6750}
+            ]}]
+        }))
+        .unwrap();
+        let measured = vec![vec![Some((10.0, 10.0)); 2]];
+        assert_eq!(
+            resolve_content_fitted_column_widths(&table, 624.0, Some(&measured)),
+            (vec![312.0, 312.0], true)
+        );
+        assert_eq!(
+            resolve_content_fitted_column_widths(&table, 624.0, None),
+            (vec![312.0, 312.0], false)
+        );
+    }
+
+    #[test]
+    fn recovered_fixed_columns_scale_proportionally_to_table_width() {
+        let table: TableBlock = serde_json::from_value(json!({
+            "id": 0, "tableLayout": "fixed", "widthType": "dxa", "width": 9000,
+            "rows": [
+                {"id": 0, "cells": [
+                    {"id": 0, "blocks": [], "widthType": "dxa", "widthValue": 6000, "colSpan": 2}
+                ]},
+                {"id": 1, "cells": [
+                    {"id": 1, "blocks": [], "widthType": "dxa", "widthValue": 1500},
+                    {"id": 2, "blocks": [], "widthType": "dxa", "widthValue": 4500}
+                ]}
+            ]
+        }))
+        .unwrap();
+        let measured = vec![vec![Some((10.0, 10.0))], vec![Some((10.0, 10.0)); 2]];
+        assert_eq!(
+            resolve_content_fitted_column_widths(&table, 624.0, Some(&measured)),
+            (vec![150.0, 450.0], true)
+        );
+        assert_eq!(
+            resolve_content_fitted_column_widths(&table, 624.0, None),
+            (vec![150.0, 450.0], false)
+        );
+    }
+
+    #[test]
+    fn non_dxa_preferences_prevent_cell_width_recovery() {
+        for kind in ["auto", "pct", "nil"] {
+            let table: TableBlock = serde_json::from_value(json!({
+                "id": 0, "tableLayout": "autofit",
+                "rows": [{"id": 0, "cells": [
+                    {"id": 0, "blocks": [], "widthType": "dxa", "widthValue": 1500,
+                     "preferredWidth": {"type": kind, "value": 1500}},
+                    {"id": 1, "blocks": [], "widthType": "dxa", "widthValue": 4500}
+                ]}]
+            }))
+            .unwrap();
+            assert_eq!(column_widths_from_cells(&table, 2), None, "{kind}");
+        }
     }
 
     #[test]
