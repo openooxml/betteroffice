@@ -47,7 +47,6 @@ import {
   extractTrackedChangesFromYrs,
   loadRustDisplayListQueryEngine,
   yrsIdToNumericId,
-  type TrackedChangesResult,
 } from '@betteroffice/docx/layout/render';
 
 import { cn } from '../lib/utils';
@@ -120,7 +119,8 @@ import { useHeaderFooterEditing } from './DocxEditor/hooks/useHeaderFooterEditin
 import type { PartEditTarget } from './DocxEditor/partEdit';
 import { useDocumentLoader } from './DocxEditor/hooks/useDocumentLoader';
 import { useCompatibilityWarm, useYrsCoreSession } from './DocxEditor/hooks/useYrsCoreSession';
-import { useHostProposalRevisions } from './DocxEditor/hooks/useHostProposalRevisions';
+import { useHostProposalRevisions, useSidebarProjection } from './DocxEditor/hooks/useHostProposalRevisions';
+import { countsForSidebarAutoOpen } from './DocxEditor/internals/sidebarAutoOpen';
 import {
   useDocxEnginePrewarm,
   useDocxEnginePrewarmOnBytes,
@@ -952,18 +952,6 @@ function displayRangeToYrsRange(
   };
 }
 
-/** Sidebar anchor keys of host proposals' revisions, which never open the sidebar themselves. */
-function proposalAnchorKeys(session: YrsSession | null): Set<string> {
-  const keys = new Set<string>();
-  const worker = session && hasEditorWorkerProposalRounds(session) ? registeredWorkerProposalAuthority(session)?.snapshot() : null;
-  for (const proposal of [...(session?.getProposals().proposals ?? []), ...(worker?.proposals ?? [])]) {
-    for (const revisionId of proposal.revisionIds) {
-      keys.add(`revision-${yrsIdToNumericId(revisionId)}`);
-    }
-  }
-  return keys;
-}
-
 function yrsStoryOffset(session: YrsSession, loc: YrsLoc): number {
   return session.locateParagraph(loc.story, loc.paraId).start + loc.offset;
 }
@@ -1244,14 +1232,8 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     canvasRenderer.error,
   ]);
 
-  const [yrsTrackedChangesResult, setYrsTrackedChangesResult] = useState<TrackedChangesResult>(
-    () => ({
-      entries: [],
-      commentToRevision: new Map(),
-    })
-  );
-
-  const { entries: trackedChanges, commentToRevision } = yrsTrackedChangesResult;
+  const projection = useSidebarProjection();
+  const { entries: trackedChanges, commentToRevision } = projection.result;
 
   const [anchorPositions, setAnchorPositions] =
     useState<Map<string, number>>(EMPTY_ANCHOR_POSITIONS);
@@ -1364,7 +1346,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     trackedChangesLoadedRef,
     sidebarAutoOpenedRef,
     setComments,
-    setYrsTrackedChangesResult,
+    resetSidebarProjection: projection.reset,
     setHeadingInfos,
     setShowCommentsSidebar,
     setIsAddingComment,
@@ -1518,9 +1500,11 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   const opening = yrsCore.opening;
   failOpeningRef.current = yrsCore.failOpening;
   coreSessionRef.current = yrsCore.session;
-  const hostProposalRevisions = useHostProposalRevisions(yrsCore.session);
-  const hostProposalRevisionsRef = useRef(hostProposalRevisions);
-  hostProposalRevisionsRef.current = hostProposalRevisions;
+  const hostProposalRevisions = useHostProposalRevisions(yrsCore.session, projection.withdraw);
+  const countsForAutoOpen = useCallback(
+    (anchor?: string) => countsForSidebarAutoOpen(anchor, hostProposalRevisions, projection.withdrawn),
+    [hostProposalRevisions, projection.withdrawn]
+  );
   const reportPagedError = useCallback(
     (error: Error, session?: unknown) => {
       if (error instanceof SupersededPreviewError || untakenWorkerSession(session)) return;
@@ -1718,18 +1702,13 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     []
   );
 
-  const getProposalAnchorKeys = useCallback(
-    () => proposalAnchorKeys(pagedEditorRef.current?.getYrsSession() ?? null),
-    []
-  );
-
   // Auto-open the sidebar once if the loaded document already has tracked changes.
   useCommentLifecycle({
     commentToRevision,
     setComments,
     isLoading: state.isLoading || opening,
     trackedChanges,
-    getProposalAnchorKeys,
+    countsForAutoOpen,
     setShowCommentsSidebar,
     trackedChangesLoadedRef,
   });
@@ -2345,7 +2324,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
 
   // --- Unified sidebar items ---
   const refreshTrackedChanges = (session: YrsSession): void => {
-    setYrsTrackedChangesResult(
+    projection.deliver(
       extractTrackedChangesFromYrs(session.listRevisions(), createYrsSidebarProjection(session))
     );
   };
@@ -2662,7 +2641,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
         const revId = String(yrsIdToNumericId(revision.revisionId));
         if (
           allowHostProposalsRef.current &&
-          hostProposalRevisionsRef.current.has(`revision-${revId}`)
+          !countsForAutoOpen(`revision-${revId}`)
         ) {
           continue;
         }
@@ -2692,6 +2671,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     resolvedCommentIds,
     commentSidebarItems,
     revisionIdAliases,
+    countsForAutoOpen,
     setShowCommentsSidebar,
     pluginHost.publishSelection,
   ]);
@@ -2710,11 +2690,15 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   // manual close stays closed.
   useEffect(() => {
     if (sidebarAutoOpenedRef.current || commentSidebarItems.length === 0) return;
-    const proposed = getProposalAnchorKeys();
-    if (commentSidebarItems.every((item) => proposed.has(item.anchorKey ?? ''))) return;
-    sidebarAutoOpenedRef.current = true;
-    setShowCommentsSidebar(true);
-  }, [commentSidebarItems, getProposalAnchorKeys, setShowCommentsSidebar]);
+    if (commentSidebarItems.some(item => countsForAutoOpen(item.anchorKey))) {
+      sidebarAutoOpenedRef.current = true;
+      setShowCommentsSidebar(true);
+    } else if (showCommentsSidebar && commentSidebarItems.some(({ anchorKey }) =>
+      anchorKey && projection.withdrawn.has(anchorKey) && !hostProposalRevisions.has(anchorKey)
+    )) {
+      sidebarAutoOpenedRef.current = true;
+    }
+  }, [commentSidebarItems, countsForAutoOpen, projection.withdrawn, hostProposalRevisions, showCommentsSidebar, setShowCommentsSidebar]);
   // A document whose worker found tracked changes asks for the sidebar, as a loaded one does; a
   // host that keeps the sidebar closed keeps the replica unloaded.
   workerRevisionsRef.current = () => setShowCommentsSidebar(true);
@@ -2977,7 +2961,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
               sidebarItems={allSidebarItems}
               anchorPositions={anchorPositions}
               onAnchorPositionsChange={setAnchorPositions}
-              onYrsTrackedChangesChange={setYrsTrackedChangesResult}
+              onYrsTrackedChangesChange={projection.deliver}
               onViewerCommentRangesChange={setViewerCommentRanges}
               viewerSidebarActive={showCommentsSidebar || sidebarOpen}
               pluginRenderedDomContext={sidebarDomContext}

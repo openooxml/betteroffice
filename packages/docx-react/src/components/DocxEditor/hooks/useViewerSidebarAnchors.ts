@@ -31,7 +31,7 @@ export function useViewerSidebarAnchors(options: {
 }) {
   const latest = useRef(options);
   latest.current = options;
-  const reads = useMemo(() => options.read ? new ViewerSidebarReads(options.read) : null, [options.read]);
+  const reads = useMemo(() => options.read ? new ViewerSidebarReads(options.read) : null, [options.read, options.onTracked]);
   const lastPositions = useRef<Map<string, number> | null>(null);
   const lastRanges = useRef<{ value: DocxSidebarRead; ranges: ViewerCommentRanges } | null>(null);
   const commentIdsKey = JSON.stringify(options.commentIds.map(String));
@@ -49,7 +49,7 @@ export function useViewerSidebarAnchors(options: {
     let cancelled = false;
     let frame: number | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const current = () => !cancelled && latest.current.read === options.read &&
+    const current = () => !cancelled && latest.current.read === options.read && latest.current.onTracked === options.onTracked &&
       presentedWorkerVersion(latest.current.queries) === version;
     const emit = async () => {
       if (!current()) return;
@@ -63,7 +63,7 @@ export function useViewerSidebarAnchors(options: {
       const value = await reads.sidebar(version, commentIds, () =>
         presentedWorkerVersion(latest.current.queries));
       if (!value || !current()) return;
-      reads.deliver(version, value, latest.current.onTracked);
+      reads.deliver(version, value, options.onTracked);
       if (lastRanges.current?.value !== value) {
         lastRanges.current = { value, ranges: viewerCommentRanges(value) };
       }

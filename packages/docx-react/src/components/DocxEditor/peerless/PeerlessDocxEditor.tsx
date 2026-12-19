@@ -50,6 +50,7 @@ import { workerProposalSidebarItems } from './workerProposalSidebar';
 import { workerReviewRects } from './workerReviewRects';
 import { reviewPlacementMatches } from './workerReview';
 import { workerRevisionCallbacks, workerRevisionRequest } from './workerRevisions';
+import { countsForSidebarAutoOpen, proposalAnchorKeys } from '../internals/sidebarAutoOpen';
 import { PluginDock } from '../../../plugins/PluginPanels';
 import { useIsDark } from '../hooks/useIsDark';
 import { copyWorkerSelection, createClipboardPrefetch, writeClipboardCapture, type ClipboardCapture, isPasteFragmentAllowed } from './clipboard';
@@ -1417,7 +1418,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const comments = props.comments ?? controller.displayComments();
   const dotsMode = props.trackedChanges?.display === 'dots';
   const hasComments = comments.some(comment => comment.parentId == null);
-  const hasCards = (dotsMode ? hasComments : comments.length > 0) || (!dotsMode && !!trackedChanges?.entries.length);
+  const proposed = useMemo(() => proposalAnchorKeys(review?.proposals.proposals ?? []), [review?.proposals]);
+  const hasCards = (dotsMode ? hasComments : comments.length > 0) || (!dotsMode &&
+    trackedChanges?.entries.some(change => countsForSidebarAutoOpen(`revision-${change.revisionId}`, proposed)));
   const autoOpened = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     if (!hasCards || documentKey === undefined || autoOpened.current === documentKey) return;
