@@ -16,7 +16,7 @@ import { PeerlessWorkerCommandRefusal, type PeerlessWorkerInputCoordinator } fro
 import type { WorkerEditorApiBridge } from './createWorkerEditorApi';
 import type { PeerlessWorkbookSession } from './usePeerlessSessionWorkbook';
 import type { AsyncCollaborationReplica } from '@betteroffice/xlsx/collaboration';
-import { copyWorkbookCalculationContext } from '../../../../shared/office-session/workbookCalculationContext';
+import { copyWorkbookCalculationContext } from '@betteroffice/shared/office-session/workbookCalculationContext';
 
 export interface XlsxProposalRequest {
   agentId: string;

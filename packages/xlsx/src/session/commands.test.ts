@@ -1,8 +1,8 @@
 import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
-import { SessionFailure } from '../../../../shared/office-session';
-import { isTransferResult } from '../../../../shared/office-session/protocol';
+import { SessionFailure } from '@betteroffice/shared/office-session';
+import { isTransferResult } from '@betteroffice/shared/office-session/protocol';
 import * as wasm from '../wasm/loader';
 import type { XlsxEditRefusal, XlsxEditRequest, XlsxEditResult, XlsxEditStep, XlsxRangeTarget } from '../edits';
 import { XlsxDocument } from '../wasm/engine';

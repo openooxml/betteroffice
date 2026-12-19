@@ -2,8 +2,8 @@ import type { BundledFontFace } from '@betteroffice/fonts';
 import type { PptxFontFace } from '@betteroffice/pptx';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useFontWarning } from './fontFaces';
-import type { FontPolicyOption } from '../../../shared/pptxDefaultFonts';
-import { versionedBundledRoot } from '../../../shared/pptxMissingFontPack';
+import type { FontPolicyOption } from '@betteroffice/shared/pptxDefaultFonts';
+import { versionedBundledRoot } from '@betteroffice/shared/pptxMissingFontPack';
 
 /**
  * A bundled face decoded before opening the presentation. It serves the font it substitutes

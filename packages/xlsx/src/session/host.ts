@@ -1,12 +1,12 @@
-import type { CollaborationPipeHost } from '../../../../shared/collaboration-pipe/worker';
-import type { PipeCommandPayload, PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
+import type { CollaborationPipeHost } from '@betteroffice/shared/collaboration-pipe/worker';
+import type { PipeCommandPayload, PipeOutputBatch } from '@betteroffice/shared/collaboration-pipe/protocol';
 import type { AwarenessCursor, AwarenessPeer } from '../collaboration/types';
-import { createSessionHost, type SessionHost } from '../../../../shared/office-session/host';
-import { setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
-import { deferReply, isHostMessage, transferable } from '../../../../shared/office-session/protocol';
+import { createSessionHost, type SessionHost } from '@betteroffice/shared/office-session/host';
+import { setFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
+import { deferReply, isHostMessage, transferable } from '@betteroffice/shared/office-session/protocol';
 import { canvasUnavailable } from '../render/png';
-import type { SessionTransport } from '../../../../shared/office-session/transport';
-import { SessionFailure, type MethodHandlers, type MethodPolicies, type MethodPolicy } from '../../../../shared/office-session/types';
+import type { SessionTransport } from '@betteroffice/shared/office-session/transport';
+import { SessionFailure, type MethodHandlers, type MethodPolicies, type MethodPolicy } from '@betteroffice/shared/office-session/types';
 import type { XlsxEditRefusal } from '../edits';
 import type { XlsxExportOptions, XlsxExportResult, XlsxStructuredContent } from '../exports';
 import { wasmAssetUrl } from '../wasm/asset';
@@ -44,7 +44,7 @@ import {
 } from './replay';
 import { WorkbookPeerHydrationError } from './peerHydrationError';
 import { decodeWorkbookRecovery, isCollaborativeWorkbookRecovery, restoreWorkbookCommandState, type WorkbookRecovery } from './recovery';
-import { isEngineTrap, nativeBudgetFailure } from '../../../../shared/office-session/trap';
+import { isEngineTrap, nativeBudgetFailure } from '@betteroffice/shared/office-session/trap';
 import type { WorkbookSessionPainter, WorkbookSessionPaintMethods } from './workerPaint';
 
 type Events = { [K in keyof WorkbookSessionEvents]: WorkbookSessionEvents[K] } & {

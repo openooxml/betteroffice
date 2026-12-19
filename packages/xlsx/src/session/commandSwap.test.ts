@@ -1,8 +1,8 @@
 import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
-import { isClientMessage, isHostMessage, SessionFailure } from '../../../../shared/office-session';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
+import { isClientMessage, isHostMessage, SessionFailure } from '@betteroffice/shared/office-session';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
 import * as wasm from '../wasm/loader';
 import { createWorkbookSession, type WorkbookSession } from './client';
 import type { WorkbookAck, WorkbookCommand, WorkbookCommandFrameRequest } from './commandProtocol';

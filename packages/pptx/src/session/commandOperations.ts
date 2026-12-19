@@ -1,5 +1,5 @@
 import { presentationContexts } from '../wasm/presentationContext';
-import { isDirectMutation, prepareDirectMutation, type DirectMutationMethod } from '../../../../shared/pptxCommandArguments';
+import { isDirectMutation, prepareDirectMutation, type DirectMutationMethod } from '@betteroffice/shared/pptxCommandArguments';
 import type { PptxEditStep } from '../edits';
 import type { ProposalEdit } from '../proposals';
 import { presentationMetadata, type PresentationHandle } from '../wasm/loader';

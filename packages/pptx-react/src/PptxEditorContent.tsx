@@ -1,4 +1,4 @@
-import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
+import { usePluginGestures } from '@betteroffice/shared/plugin-host/usePluginGestures';
 import type { ResolvedFontProps } from './bundledFonts';
 import { ProposalSlideStrip } from './components/ProposalSlideStrip';
 import { installBrowserFonts, useFontWarning, useStableFonts as useStableFontFaces } from './fontFaces';

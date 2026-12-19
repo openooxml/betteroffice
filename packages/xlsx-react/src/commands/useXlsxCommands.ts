@@ -13,7 +13,7 @@ import type {
   XlsxSheetEntry,
 } from '@betteroffice/xlsx';
 import type { TFunction, Translations } from '@betteroffice/xlsx-i18n';
-import { isEngineTrap } from '../../../../shared/office-session/trap';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
 import type { BorderStyle, MergeAction } from '../components/Toolbar';
 import type { XlsxCommandBinding, XlsxCommandController } from './createXlsxCommandStore';
 import {

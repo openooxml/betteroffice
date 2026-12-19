@@ -1,6 +1,6 @@
 /** Text and IME input surface backed by sticky session positions. */
 
-import { isKeyReleasedFromInput, takeClipboardGesture } from '../../../../../shared/keyboard/nativeGesture';
+import { isKeyReleasedFromInput, takeClipboardGesture } from '@betteroffice/shared/keyboard/nativeGesture';
 import type { DocxClipboardFragment } from '@betteroffice/docx/yrs';
 import React, {
   forwardRef,

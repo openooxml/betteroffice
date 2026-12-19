@@ -343,13 +343,24 @@ function emitDeclarations(config: FormatConfig, root: string) {
   const program = ts.createProgram(entryFiles, options, host);
   const files = new Map<string, string>();
   const filePaths = new Map<string, string>();
+  const sharedRoot = resolve(root, "shared");
+  // Shared sources are imported by package specifier; snapshots record them the
+  // way the package's own declarations are written, as paths relative to the file.
+  const sharedSpecifier = /(['"])@betteroffice\/shared\/([^'"]+)\1/g;
+  const localize = (fileName: string, text: string) => {
+    const directory = dirname(resolve(fileName));
+    return text.replace(sharedSpecifier, (_match: string, quote: string, subpath: string) => {
+      const target = normalizePath(relative(directory, resolve(sharedRoot, subpath)));
+      return `${quote}${target.startsWith(".") ? target : `./${target}`}${quote}`;
+    });
+  };
   const addFile = (fileName: string, text: string) => {
     const absolute = resolve(fileName);
     const sourceRelative = normalizePath(relative(join(packageDirAbs, "src"), absolute));
     const key = sourceRelative.startsWith("../")
       ? normalizePath(relative(root, absolute))
       : sourceRelative;
-    files.set(key, text);
+    files.set(key, localize(fileName, text));
     filePaths.set(key, absolute);
   };
   program.emit(undefined, addFile);

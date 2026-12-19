@@ -1,6 +1,6 @@
-import { pptxWorkerRenderClients, type DefaultFontPaintFace, type PptxPaintFont, type PptxWorkerRenderClient } from '../../../../shared/office-session/render/pptxWorkerRender';
+import { pptxWorkerRenderClients, type DefaultFontPaintFace, type PptxPaintFont, type PptxWorkerRenderClient } from '@betteroffice/shared/office-session/render/pptxWorkerRender';
 export { installFonts, installBrowserFonts, useStableFonts } from '../fontFaces';
-import type { DefaultFontFace } from '../../../../shared/pptxDefaultFonts';
+import type { DefaultFontFace } from '@betteroffice/shared/pptxDefaultFonts';
 
 export async function installDefaultFonts(
   fonts: readonly DefaultFontPaintFace[], installed: FontFace[], current: () => boolean, report: () => void,

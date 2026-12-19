@@ -13,7 +13,7 @@ import {
   type ResidentProposalReply,
   type YrsSession,
 } from '@betteroffice/docx/yrs';
-import type { PluginInvocation } from '../../../../shared/plugin-host/runtime';
+import type { PluginInvocation } from '@betteroffice/shared/plugin-host/runtime';
 import {
   createDocxCommandController,
   DocxCommandAdmissionError,

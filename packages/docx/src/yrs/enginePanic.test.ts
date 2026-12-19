@@ -1,7 +1,7 @@
 import { beforeAll, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { SessionFailure } from '../../../../shared/office-session';
-import { NATIVE_MEMORY_BUDGET_EXCEEDED } from '../../../../shared/office-session/trap';
+import { SessionFailure } from '@betteroffice/shared/office-session';
+import { NATIVE_MEMORY_BUDGET_EXCEEDED } from '@betteroffice/shared/office-session/trap';
 import {
   EditSession,
   engineKind,

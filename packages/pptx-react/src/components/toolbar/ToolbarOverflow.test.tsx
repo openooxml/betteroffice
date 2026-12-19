@@ -21,7 +21,7 @@ import { createPptxCommandController } from '../../commands/createPptxCommandSto
 import { testBinding } from '../../commands/testing';
 import { LocaleProvider } from '../../i18n';
 import { HiddenToolbarCommandsContext, useHiddenToolbarCommands } from '../EditorToolbarContext';
-import { loadMenuList } from '../../../../../shared/react-toolbar/menuListLoader';
+import { loadMenuList } from '@betteroffice/shared/react-toolbar/menuListLoader';
 
 await loadMenuList();
 

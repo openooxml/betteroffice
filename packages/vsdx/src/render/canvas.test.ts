@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { GlyphCache } from '../../../../shared/glyphCache';
+import { GlyphCache } from '@betteroffice/shared/glyphCache';
 import { MAX_CANVAS_AREA, MAX_CANVAS_DIMENSION, canvasPointToModel, effectiveDprForSurface, modelPointToCanvas, paintPage, sizeCanvasForPage } from './canvas';
 import { glyphSources, textFallbacks } from './text';
 import type { PageDisplayList, ShapePrimitive } from '../types';

@@ -1,4 +1,4 @@
-import { trackFocus } from '../../../../shared/plugin-host/focusTracker';
+import { trackFocus } from '@betteroffice/shared/plugin-host/focusTracker';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { RefObject } from 'react';
 import type { DeckSnapshot, ShapeSnapshot } from '@betteroffice/pptx';

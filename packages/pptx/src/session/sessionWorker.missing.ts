@@ -1,4 +1,4 @@
-import { missingWebWorker } from '../../../../shared/office-session/webWorker';
+import { missingWebWorker } from '@betteroffice/shared/office-session/webWorker';
 
 export function createSessionWorker(): Worker {
   throw missingWebWorker('openPresentation');

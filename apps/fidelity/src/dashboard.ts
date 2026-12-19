@@ -1,4 +1,4 @@
-import { EVALS_SITE } from '../../../shared/sites';
+import { EVALS_SITE } from '@betteroffice/shared/sites';
 import {
   SWATCH,
   type SwarmSeries,

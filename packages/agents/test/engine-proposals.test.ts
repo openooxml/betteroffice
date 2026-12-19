@@ -805,7 +805,7 @@ test('attached DOCX edit-peer acceptance refuses a date before changing the sess
 
 test('attached XLSX edit peer replays agent proposals and decisions to the editor worker', async () => {
   const { readFile } = await import('node:fs/promises');
-  const { createInProcessPair } = await import('../../../shared/office-session/testing/inProcessTransport');
+  const { createInProcessPair } = await import('@betteroffice/shared/office-session/testing/inProcessTransport');
   const { createWorkbookSession, hydratePeer } = await import('../../xlsx/src/session/client');
   const { createWorkbookSessionHost } = await import('../../xlsx/src/session/host');
   const { createWorkbookEditPeer } = await import('../../xlsx/src/session/editPeer');

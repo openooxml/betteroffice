@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test';
-import { SessionFailure } from '../../../../shared/office-session';
+import { SessionFailure } from '@betteroffice/shared/office-session';
 import * as wasm from '../wasm/loader';
 import { engineKind } from '../wasm/engine';
 import { createTestWorkbookSession, initRecordedWasm, limitEngineMemoryHeadroom, numbersWorkbook, ranInOwnEngineProcess, restoreEngineMemory } from './testHelpers';

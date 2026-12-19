@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-import { isEngineTrap, nativeBudgetFailure } from '../../../../shared/office-session/trap';
+import { isEngineTrap, nativeBudgetFailure } from '@betteroffice/shared/office-session/trap';
 import { isCellHasNoStoryRefusal } from './cellRefusal';
 import { resolveReservations, validReservationsPayload, type DocxResolvedReservations } from './reservations';
 import { readParsedToolbarMetadata, readResidentToolbarMetadata, type DocxToolbarMetadata } from './residentToolbarMetadata';
@@ -10,9 +10,9 @@ import { readResidentCommentLiveness, readResidentReviewComments, readResidentRe
 import { createResidentCollaboration, readResidentCollaborationState, readResidentPresence } from './residentCollaboration';
 import { stateVectorClock } from '../collaboration/protocol';
 import { LAYOUT_META_VERSION, type LayoutMetaV1, type RetainedLayoutMeta } from './layoutMeta';
-import { isCommandOutcomeUnknownError } from '../../../../shared/office-session/commands/types';
-import { isTransferResult, type TransferResult } from '../../../../shared/office-session/protocol';
-import { SessionFailure } from '../../../../shared/office-session/types';
+import { isCommandOutcomeUnknownError } from '@betteroffice/shared/office-session/commands/types';
+import { isTransferResult, type TransferResult } from '@betteroffice/shared/office-session/protocol';
+import { SessionFailure } from '@betteroffice/shared/office-session/types';
 import { buildCommandFrame, exactFrameBuffer, packResidentFrame } from './residentCommandFrame';
 import { createResidentCommandHost, isSelectionStepCommand } from './residentCommandHost';
 import { createResidentDocxCommandHooks } from './residentCommandActions';
@@ -62,7 +62,7 @@ import { finalPreviewDisplayWindow, finalPreviewPageCount } from './previewDispl
 import { decodePackedFontFace, preloadEditWasm, preloadEditWasmFrom } from './wasm/index';
 import { shipsWasmAsset } from '../wasm/assetEdit';
 import { engineKind } from '../wasm/engineEdit';
-import { copyDecodedFace, fontBytes } from '../../../../shared/office-session/fontDecoder';
+import { copyDecodedFace, fontBytes } from '@betteroffice/shared/office-session/fontDecoder';
 import {
   glyphsByFont, ResidentProgressiveFonts, type ProgressiveFontSpec, type SharedOutlineFaces,
 } from './residentProgressiveFonts';
@@ -123,7 +123,7 @@ import {
   retainedFramePageById,
   type RetainedFrame,
 } from '../layout/render/frameDelta';
-import { GlyphCache } from '../../../../shared/glyphCache';
+import { GlyphCache } from '@betteroffice/shared/glyphCache';
 import { wasmModuleMemories } from '../wasm/loadWasmAsset';
 import { saveWarmupPolicy, type SaveWarmupPolicy } from './saveWarmupPolicy';
 import {

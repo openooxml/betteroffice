@@ -94,9 +94,9 @@ import { geometryMatchesDocument, type PeerlessFrameGeometry, type PeerlessViewI
 import { useTranslation } from '../../../i18n';
 import { resolvedLocale } from '../../../i18n/LocaleContext';
 import { visibleViewport } from '../../../plugins/geometry';
-import { createSelectionSettle } from '../../../../../../shared/plugin-host/selectionSettle';
-import { useAutosave } from '../../../../../../shared/autosave/useAutosave';
-import { trackFocus } from '../../../../../../shared/plugin-host/focusTracker';
+import { createSelectionSettle } from '@betteroffice/shared/plugin-host/selectionSettle';
+import { useAutosave } from '@betteroffice/shared/autosave/useAutosave';
+import { trackFocus } from '@betteroffice/shared/plugin-host/focusTracker';
 import { subscribeSelectionActivity } from '../../../plugins/selectionIdentity';
 
 const PREVIEW_CUT = { blocks: 200, paragraphBudget: 256 };

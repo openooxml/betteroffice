@@ -1,5 +1,5 @@
 import { useContext, useRef } from 'react';
-import type { OverflowMenuEntry } from '../../../../shared/react-toolbar/OverflowMenu';
+import type { OverflowMenuEntry } from '@betteroffice/shared/react-toolbar/OverflowMenu';
 import { useDocxCommand, useDocxCommands } from '../commands/hooks';
 import type { DocxCommandId, DocxCommandState } from '../commands/types';
 import { useTranslation } from '../i18n';

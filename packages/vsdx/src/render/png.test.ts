@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import type { PageDisplayList, TextBoxPrimitive, VsdxFontFace } from '../types';
-import { PngExportError } from '../../../../shared/office-session/pngExportError';
+import { PngExportError } from '@betteroffice/shared/office-session/pngExportError';
 import { paintPage } from './canvas';
 import { textFallbacks } from './text';
 import { readFileSync } from 'node:fs';

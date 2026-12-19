@@ -284,7 +284,7 @@ export declare const bundledFaceInstalled: (face: import("./manifest").BundledFo
     strict?: boolean | "except-optional-cdn-failure";
 }) => import("./provider").BundledFontSource & {
     faceUnavailableUntil?(face: import("./manifest").BundledFontFace): Promise<number | undefined>;
-}, decodeFontFaceOutsideEngine: import("./decode").FontDecoder, checkFontPacks: () => Promise<import("./fontRuntime").FontPackDiagnostic[]>;
+}, decodeFontFaceOutsideEngine: import("./decode").FontDecoder, checkFontPacks: () => Promise<import("../../../shared/fontPackDiagnostics").FontPackDiagnostic[]>;
 /** @internal Installed font asset URLs by file name, or undefined when the package is absent. */
 export declare function fontAssetUrls(kind: FontAssetKind): Promise<Record<string, string> | undefined>;
 

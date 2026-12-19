@@ -1,7 +1,7 @@
-import { pipeOpBuffers, type PipeOp, type PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
+import { pipeOpBuffers, type PipeOp, type PipeOutputBatch } from '@betteroffice/shared/collaboration-pipe/protocol';
 import type { LayoutMetaV1 } from './layoutMeta';
-import { isCommandAck } from '../../../../shared/office-session/commands/types';
-import { SessionFailure } from '../../../../shared/office-session/types';
+import { isCommandAck } from '@betteroffice/shared/office-session/commands/types';
+import { SessionFailure } from '@betteroffice/shared/office-session/types';
 import { discardCommandPresentation } from './residentCommandPresentation';
 import type {
   DocxCommandAck,
@@ -39,11 +39,11 @@ import type { Comment } from '../types/content';
 import type { Document } from '../types/document';
 import { shipsWasmAsset } from '../wasm/assetEdit';
 import { editWasmModule } from './wasm/index';
-import { fontBytes, type FontDecoder } from '../../../../shared/office-session/fontDecoder';
+import { fontBytes, type FontDecoder } from '@betteroffice/shared/office-session/fontDecoder';
 import {
   attachFontPackSource, createPageFontPackResponder, getFontPackSourceDetach, hasFontPackSource,
-} from '../../../../shared/office-session/fontPackSource';
-import { isFontPackRequest } from '../../../../shared/office-session/optionalFontPacks';
+} from '@betteroffice/shared/office-session/fontPackSource';
+import { isFontPackRequest } from '@betteroffice/shared/office-session/optionalFontPacks';
 import { createSessionWorker } from './sessionWorker';
 
 /** @internal */

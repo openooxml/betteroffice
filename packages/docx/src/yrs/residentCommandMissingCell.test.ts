@@ -1,8 +1,8 @@
 import { afterEach, beforeAll, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import type { CommandOutcome } from '../../../../shared/office-session/commands/types';
-import { isTransferResult } from '../../../../shared/office-session/protocol';
+import type { CommandOutcome } from '@betteroffice/shared/office-session/commands/types';
+import { isTransferResult } from '@betteroffice/shared/office-session/protocol';
 import { rezipPartsToArrayBuffer, toBytes, type PartsMap } from '../docx/rezip/parts';
 import { applyFrameDelta, decodeFrameDelta } from '../layout/render/frameDelta';
 import { preloadEditWasm } from '../wasm/edit';

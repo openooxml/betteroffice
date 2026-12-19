@@ -1,6 +1,6 @@
 import type { BundledFontFace } from '@betteroffice/fonts';
-import { isImplicitFontCdnError, reportImplicitCdnFailure } from '../../../../shared/fontCdnDiagnostics';
-import { importFonts } from '../../../../shared/office-session/fontModules';
+import { isImplicitFontCdnError, reportImplicitCdnFailure } from '@betteroffice/shared/fontCdnDiagnostics';
+import { importFonts } from '@betteroffice/shared/office-session/fontModules';
 import { ImplicitFontAbsentError } from '../layout/measure/defaultFontProvider';
 import type { BundledFontLoader, BundledFontProvider } from '../layout/measure/fontRegistry';
 import { fontUnavailable, type DocxPngFontFace } from '../layout/render/png';

@@ -5,9 +5,9 @@ import { runInNewContext } from 'node:vm';
 import {
   createSessionClient, createSessionHost, isHostMessage, SESSION_SUPERSEDED, SessionFailure,
   type MethodPolicy, type SessionTransport,
-} from '../../../../shared/office-session';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
-import { isTiff } from '../../../../shared/media';
+} from '@betteroffice/shared/office-session';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
+import { isTiff } from '@betteroffice/shared/media';
 import type { PptxEditRequest, PptxReadResult } from '../edits';
 import {
   decodeTiffImage, initWasm, openPresentation, type PresentationHandle,

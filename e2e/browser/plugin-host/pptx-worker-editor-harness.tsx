@@ -9,9 +9,9 @@ import {
 import { createPresentationEditorSession } from '../../../packages/pptx/src/session/editorSession';
 import { createSessionWorker } from '../../../packages/pptx/src/session/sessionWorker.browser';
 import { workerEditorSessionOpener } from '../../../packages/pptx-react/src/worker/useEditableSessionPresentation';
-import { createWorkerTransport } from '../../../shared/office-session/transport';
-import { isClientMessage, isHostMessage } from '../../../shared/office-session/protocol';
-import { SessionFailure } from '../../../shared/office-session/types';
+import { createWorkerTransport } from '@betteroffice/shared/office-session/transport';
+import { isClientMessage, isHostMessage } from '@betteroffice/shared/office-session/protocol';
+import { SessionFailure } from '@betteroffice/shared/office-session/types';
 import fontUrl from '../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf?url';
 import { difference, installPaintProbe, pixels, until, type WorkerEditorProbe } from './pptx-worker-editor-probe';
 

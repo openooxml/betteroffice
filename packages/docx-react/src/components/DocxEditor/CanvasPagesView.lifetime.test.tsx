@@ -5,7 +5,7 @@ const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
 
 import type { DisplayList } from '@betteroffice/docx/layout/render';
-import type { GlyphOutlineProvider } from '../../../../../shared/glyphCache';
+import type { GlyphOutlineProvider } from '@betteroffice/shared/glyphCache';
 import { CanvasPagesView } from './CanvasPagesView';
 
 const { act, cleanup, render } = await import('@testing-library/react');

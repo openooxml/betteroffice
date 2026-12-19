@@ -1,5 +1,5 @@
 import type { MetadataRoute } from "next";
-import { SITE } from "../../../shared/sites";
+import { SITE } from "@betteroffice/shared/sites";
 import { blogSitemap, publishedPosts } from "./blog";
 
 export function pagesSitemap(): MetadataRoute.Sitemap {

@@ -1,6 +1,6 @@
 import { startSessionWorker } from '../../../packages/pptx/src/session/workerStart';
-import { isHostMessage } from '../../../shared/office-session/protocol';
-import type { SessionScope } from '../../../shared/office-session/transport';
+import { isHostMessage } from '@betteroffice/shared/office-session/protocol';
+import type { SessionScope } from '@betteroffice/shared/office-session/transport';
 
 self.addEventListener('message', (event: MessageEvent) => {
   const probe = event.ports[0]!;

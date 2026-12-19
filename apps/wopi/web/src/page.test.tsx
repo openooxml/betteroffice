@@ -3,7 +3,7 @@ import type { GlobalWindow } from "happy-dom";
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { useEffect } from "react";
 import * as ReactDOMClient from "react-dom/client";
-import type { EditorApi, EditorProps, PreparedFile } from "../../../../shared/editor-host/Editor";
+import type { EditorApi, EditorProps, PreparedFile } from "@betteroffice/shared/editor-host/Editor";
 import { SessionApi } from "./api";
 import { parseWopiConfig } from "./config";
 import { PostMessageBridge } from "./postMessage";
@@ -27,7 +27,7 @@ let attachGeneration: number | null = null;
 let acknowledge = true;
 let readOnlyRelay = false;
 const prepareFile = mock(async (bytes: Uint8Array, format: PreparedFile["format"]) => ({ bytes, format }));
-mock.module("../../../../shared/editor-host/Editor", () => ({
+mock.module("@betteroffice/shared/editor-host/Editor", () => ({
   prepareFile,
   default: (props: EditorProps) => {
     useEffect(() => {

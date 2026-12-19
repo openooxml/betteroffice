@@ -1,7 +1,7 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, expect, mock, test } from 'bun:test';
 import type { DocxCommandAck, DocxCommandFrame, DocxCommandConnection } from '@betteroffice/docx/worker';
-import { SessionFailure } from '../../../../../../shared/office-session/types';
+import { SessionFailure } from '@betteroffice/shared/office-session/types';
 import { ParseError } from '../../DocxEditorHelpers';
 import { usePeerlessEditSession, type UsePeerlessEditSessionOptions } from './usePeerlessEditSession';
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { workbookSessionRecovery, type WorkbookSession } from '@betteroffice/xlsx';
-import { isClientMessage, SessionFailure } from '../../../../shared/office-session';
+import { isClientMessage, SessionFailure } from '@betteroffice/shared/office-session';
 import { hydratePeer } from '../../../xlsx/src/session/client';
 import { createWorkbookEditPeer, type WorkbookEditPeer } from '../../../xlsx/src/session/editPeer';
 import { workbookEditPeerOperations } from '../../../xlsx/src/session/editPeerInternals';

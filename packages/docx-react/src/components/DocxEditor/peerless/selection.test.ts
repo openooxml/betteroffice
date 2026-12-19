@@ -3,7 +3,7 @@ import { createDocxWorkerEditSession } from '@betteroffice/docx/worker';
 import type {
   DocxCommandAck, DocxCommandEnvelope, DocxCommandSelection, DocxSelectionPointIntent, DocxCommandConnection,
 } from '@betteroffice/docx/worker';
-import type { CommandTicket } from '../../../../../../shared/office-session/commands/types';
+import type { CommandTicket } from '@betteroffice/shared/office-session/commands/types';
 import { captureSelectionIntent } from './selection';
 import type { PeerlessCommandBinding } from './commandBinding';
 import type { PeerlessEchoIntent } from './echoPainter';

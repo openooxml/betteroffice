@@ -1,7 +1,7 @@
 import { open } from './worker/peerlessTestHarness';
 import { describe, expect, jest, mock, test } from 'bun:test';
 import { act, waitFor } from '@testing-library/react';
-import type { AutosaveInfo, AutosaveState } from '../../../shared/autosave/autosave';
+import type { AutosaveInfo, AutosaveState } from '@betteroffice/shared/autosave/autosave';
 
 /** The states a host chip renders, with repeats collapsed as a repaint would show them. */
 function transitions(states: AutosaveState[]): AutosaveState[] {

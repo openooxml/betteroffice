@@ -1,19 +1,19 @@
-import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
-import { pipeOpBuffers, type PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
+import { isClientMessage, isHostMessage } from '@betteroffice/shared/office-session/protocol';
+import { pipeOpBuffers, type PipeOutputBatch } from '@betteroffice/shared/collaboration-pipe/protocol';
 import type { PptxPresencePeer } from '../collaboration/types';
 import { createPresentationCollaborationPipe, presentationCollaborationPipes } from './commandCollaboration';
-import { createSessionClient } from '../../../../shared/office-session/client';
-import type { SessionTransport } from '../../../../shared/office-session/transport';
-import { SessionFailure } from '../../../../shared/office-session/types';
+import { createSessionClient } from '@betteroffice/shared/office-session/client';
+import type { SessionTransport } from '@betteroffice/shared/office-session/transport';
+import { SessionFailure } from '@betteroffice/shared/office-session/types';
 import { cancelWorkerEditTicket, createWorkerEditSession,
-  sessionUnacknowledged } from '../../../../shared/office-session/commands/session';
-import type { CommandTicket } from '../../../../shared/office-session/commands/types';
+  sessionUnacknowledged } from '@betteroffice/shared/office-session/commands/session';
+import type { CommandTicket } from '@betteroffice/shared/office-session/commands/types';
 import type { PptxFontFace } from '../types';
 import {
   HOST_FONT_MAX_BYTES, type DefaultFontFace, type DefaultFontInstallation, type DefaultFontInstallRequest,
   type DefaultFontPayload, type FontFaceLoading, type FontFaceLoadRequest, type FontPolicyOption,
-} from '../../../../shared/pptxDefaultFonts';
-import type { MissingFontPackReporting } from '../../../../shared/pptxMissingFontPack';
+} from '@betteroffice/shared/pptxDefaultFonts';
+import type { MissingFontPackReporting } from '@betteroffice/shared/pptxMissingFontPack';
 import { createPresentationSharedAdapter,
   type PresentationSharedAck, type PresentationSharedMethods, type PresentationSharedOpenResult } from './commandSharedAdapter';
 import { presentationSharedInputs, type PresentationSharedInput } from './commandSharedInput';

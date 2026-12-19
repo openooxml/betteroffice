@@ -13,7 +13,7 @@ import type {
   OperationFailure,
   OperationRefusal,
   ValidationSuccess,
-} from '../../../shared/host-contracts/edits';
+} from '@betteroffice/shared/host-contracts/edits';
 import type {
   ParagraphAlignment,
   ShapeFill,
@@ -29,7 +29,7 @@ export type {
   OperationFailure,
   OperationRefusal,
   ValidationSuccess,
-} from '../../../shared/host-contracts/edits';
+} from '@betteroffice/shared/host-contracts/edits';
 
 /** Provenance only: it selects neither permissions nor history. */
 export type PptxEditSource = 'host' | 'agent';

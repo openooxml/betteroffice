@@ -25,7 +25,7 @@ import {
   type ImageResolver,
   type RetainedFrame,
 } from '@betteroffice/docx/layout/render';
-import { GlyphCache, type GlyphOutlineProvider } from '../../../../../shared/glyphCache';
+import { GlyphCache, type GlyphOutlineProvider } from '@betteroffice/shared/glyphCache';
 import type { UseCanvasRendererResult } from './hooks/useDisplayList';
 import { CanvasPageMirror } from './CanvasPageMirror';
 import { CanvasInteractiveOverlay } from './CanvasInteractiveOverlay';

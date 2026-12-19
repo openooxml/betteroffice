@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
-import { SessionFailure } from '../../../../shared/office-session/types';
-import type { EchoEntry, EchoHooks, RecoveryEvent } from '../../../../shared/office-session/commands/types';
-import { isTransferResult } from '../../../../shared/office-session/protocol';
+import { SessionFailure } from '@betteroffice/shared/office-session/types';
+import type { EchoEntry, EchoHooks, RecoveryEvent } from '@betteroffice/shared/office-session/commands/types';
+import { isTransferResult } from '@betteroffice/shared/office-session/protocol';
 import type { WorkbookHandle } from '../wasm/loader';
 import { createWorkbookCommandState } from './commandHandlers';
 import { createWorkbookCommandHost } from './commandHost';

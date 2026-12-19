@@ -6,5 +6,5 @@ export default defineConfig({
   dts: true,
   splitting: true,
   clean: true,
-  external: [/^@betteroffice\//, '#agents-engines', '@napi-rs/canvas'],
+  external: [/^@betteroffice\/(?!shared(\/|$))/, '#agents-engines', '@napi-rs/canvas'],
 });

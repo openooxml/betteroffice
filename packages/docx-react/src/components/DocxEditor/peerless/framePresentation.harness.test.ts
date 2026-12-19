@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
-import type { EchoEntry } from '../../../../../../shared/office-session/commands/types';
-import { createPresenter } from '../../../../../../shared/office-session/commands/presenter';
+import type { EchoEntry } from '@betteroffice/shared/office-session/commands/types';
+import { createPresenter } from '@betteroffice/shared/office-session/commands/presenter';
 import type { DocxCommandFrame } from '@betteroffice/docx/worker';
 import { createEchoPainter, type PeerlessEchoIntent } from './echoPainter';
 import { createFramePresentation } from './framePresentation';

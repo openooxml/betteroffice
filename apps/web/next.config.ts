@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { NextConfig } from "next";
 import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
 import { initOpenNextCloudflareForDev } from "@opennextjs/cloudflare";
-import { readLargeSetFile } from "../../shared/large-set-file";
+import { readLargeSetFile } from "@betteroffice/shared/large-set-file";
 import { agentEvalsSection } from "./lib/agent-evals";
 import { loadPosts } from "./lib/blog-source";
 

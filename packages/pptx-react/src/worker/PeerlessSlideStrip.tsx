@@ -2,7 +2,7 @@ import { peerlessProposalFrameSource } from './peerlessFrameSource';
 import { AsyncProposalSlideStrip } from '../components/ProposalSlideStrip';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
-import { useContextMenu } from '../../../../shared/react-toolbar/ContextMenu';
+import { useContextMenu } from '@betteroffice/shared/react-toolbar/ContextMenu';
 import { pptxContextMenuEntries } from '../contextMenu/menus';
 import type { PptxCommandStore } from '../commands/types';
 import { pptxCommandController } from '../commands/createPptxCommandStore';

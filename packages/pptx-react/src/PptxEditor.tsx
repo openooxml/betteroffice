@@ -6,12 +6,12 @@ import type { FontDefinition, FontLoading, FontSource } from '@betteroffice/font
 import type { Translations } from '@betteroffice/pptx-i18n';
 import { Component, lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type JSX, type ReactNode } from 'react';
 import { LocaleProvider, useTranslation } from './i18n';
-import type { AutosaveInfo, AutosavePolicy, AutosaveState } from '../../../shared/autosave/autosave';
+import type { AutosaveInfo, AutosavePolicy, AutosaveState } from '@betteroffice/shared/autosave/autosave';
 import type { PptxCommandId, PptxCommandStore } from './commands/types';
 import type { PptxShortcuts } from './commands/shortcuts';
-import type { ShortcutIssue } from '../../../shared/keyboard/resolve';
-import { shouldSlicePresentationFonts } from '../../../shared/office-session/render/pptxSlicedFonts';
-import { missingWorkerRenderCapabilities } from '../../../shared/office-session/render/workerCapabilities';
+import type { ShortcutIssue } from '@betteroffice/shared/keyboard/resolve';
+import { shouldSlicePresentationFonts } from '@betteroffice/shared/office-session/render/pptxSlicedFonts';
+import { missingWorkerRenderCapabilities } from '@betteroffice/shared/office-session/render/workerCapabilities';
 import type { PptxEditorPluginProps, PptxPlugin } from './plugins/types';
 import type { PptxWorkerEditorProps } from './worker/PptxWorkerEditor';
 import type { PptxWorkerEditorApi } from './worker/createWorkerEditorApi';
@@ -22,8 +22,8 @@ import { PeerlessPptxEditorLoader } from './PeerlessPptxEditorLoader';
 import { PresentationFailure } from './components/PresentationFailure';
 import type { ResolvedFontProps } from './bundledFonts';
 import { useFontRoute, type FontOptionsOpen, type LegacyFont } from './fontOptionsRoute';
-import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
-import type { FontPolicyOption } from '../../../shared/pptxDefaultFonts';
+import type { FontFaceRequest } from '@betteroffice/shared/fontFaceRequest';
+import type { FontPolicyOption } from '@betteroffice/shared/pptxDefaultFonts';
 import type { FontOptionsFaceLoader } from './fontOptionsProvider';
 
 export const pptxBundledFontsLoader = {

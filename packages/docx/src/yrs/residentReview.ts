@@ -1,4 +1,4 @@
-import { commentRanges, commentThreadRanges, hasLiveCommentAnchor, readReviewComments } from '../../../../shared/office-session/docxReview';
+import { commentRanges, commentThreadRanges, hasLiveCommentAnchor, readReviewComments } from '@betteroffice/shared/office-session/docxReview';
 import type { YrsCommentInfo, YrsRevisionInfo, YrsStoryRange } from './index';
 import type { ResidentEngineSession } from './residentEngineSession';
 import { savedCommentIds } from './residentCommentProjection';

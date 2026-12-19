@@ -1,4 +1,4 @@
-import { gestureFor, pluginActivationId } from '../../../../shared/plugin-host/gesture';
+import { gestureFor, pluginActivationId } from '@betteroffice/shared/plugin-host/gesture';
 import type { TranslationKey } from '@betteroffice/docx-i18n';
 import type { YrsSession } from '@betteroffice/docx/yrs';
 import {
@@ -7,7 +7,7 @@ import {
   type PluginRuntime,
   type RuntimeActivation,
   type RuntimePhase,
-} from '../../../../shared/plugin-host/runtime';
+} from '@betteroffice/shared/plugin-host/runtime';
 import {
   UNAVAILABLE_DOCX_COMMANDS,
   type DocxCommandController,

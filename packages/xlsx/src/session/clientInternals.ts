@@ -1,4 +1,4 @@
-import type { Promisified } from '../../../../shared/office-session/types';
+import type { Promisified } from '@betteroffice/shared/office-session/types';
 import type { OpenWorkbookOptions, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';
 import type { WorkbookInternalSessionMethods } from './replay';

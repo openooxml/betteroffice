@@ -1,8 +1,8 @@
 import type { DisplayList, DrawCmd, Rect, TextCmd } from '../../../packages/xlsx/src/display-list/types';
 import { paintDisplayList, type PictureSource } from '../../../packages/xlsx/src/render/canvas2d';
 import { fontString } from '../../../packages/xlsx/src/render/fontString';
-import type { ScriptFontDisplayList } from '../../../shared/office-session/xlsxScriptFonts';
-import { runPieces, textWithNumberFormatParts } from '../../../shared/office-session/xlsxTextRuns';
+import type { ScriptFontDisplayList } from '@betteroffice/shared/office-session/xlsxScriptFonts';
+import { runPieces, textWithNumberFormatParts } from '@betteroffice/shared/office-session/xlsxTextRuns';
 
 type FontRegistration = [family: string, source: string | ArrayBuffer, descriptors?: FontFaceDescriptors];
 export type XlsxRgba = Pick<ImageData, 'width' | 'height' | 'data'>;

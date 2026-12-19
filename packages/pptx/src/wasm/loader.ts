@@ -15,11 +15,11 @@ import initWasmModule, {
 } from './engine';
 import type { InitInput } from './generated/pptx_wasm.js';
 import { wasmAssetUrl } from './asset';
-import { packagedWasmError, packagedWasmInput } from '../../../../shared/office-session/readWasmAsset';
-import { copyDecodedFace, fontBytes, type FontDecoder } from '../../../../shared/office-session/fontDecoder';
-import type { PngFontFace } from '../../../../shared/office-session/pngFonts';
+import { packagedWasmError, packagedWasmInput } from '@betteroffice/shared/office-session/readWasmAsset';
+import { copyDecodedFace, fontBytes, type FontDecoder } from '@betteroffice/shared/office-session/fontDecoder';
+import type { PngFontFace } from '@betteroffice/shared/office-session/pngFonts';
 import { isVectorMetafile, metafileImageBytes } from '../render/browserImage';
-import { MAX_TIFF_BYTES, isTiff } from '../../../../shared/media';
+import { MAX_TIFF_BYTES, isTiff } from '@betteroffice/shared/media';
 import { releasePng, renderPng as renderEnginePng } from './enginePng';
 import { exportPictureBytes } from '../render/png';
 import type { PptxPngOptions, PptxPngTarget } from './pngOptions';

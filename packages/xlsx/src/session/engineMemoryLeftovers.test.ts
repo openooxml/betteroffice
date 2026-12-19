@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import type { SessionTransport } from '../../../../shared/office-session';
-import { isClientMessage } from '../../../../shared/office-session/protocol';
+import type { SessionTransport } from '@betteroffice/shared/office-session';
+import { isClientMessage } from '@betteroffice/shared/office-session/protocol';
 import { engineKind, XlsxDocument } from '../wasm/engine';
 import { createTestWorkbookSession, initRecordedWasm, isOwnEngineProcess, limitEngineMemoryHeadroom, numbersWorkbook, ranInOwnEngineProcess, restoreEngineMemory } from './testHelpers';
 

@@ -321,7 +321,7 @@ for (const mode of ['worker', 'viewer', 'in-thread'] as const) {
 
 test('paint font forwarding replays earlier host faces and forwards later successful installations', async () => {
   const { createPptxPaintFontForwarder } = await import('./peerlessFonts');
-  const { pptxWorkerRenderClients } = await import('../../../../shared/office-session/render/pptxWorkerRender');
+  const { pptxWorkerRenderClients } = await import('@betteroffice/shared/office-session/render/pptxWorkerRender');
   const descriptors = ['FontFace', 'document'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
   const owner = {}, forwarded: string[] = [], added: string[] = [];
   const forwarder = createPptxPaintFontForwarder();

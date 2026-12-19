@@ -1,4 +1,4 @@
-import type { EchoEntry, EchoHooks } from '../../../../../../shared/office-session/commands/types';
+import type { EchoEntry, EchoHooks } from '@betteroffice/shared/office-session/commands/types';
 import { closeCommandBitmap } from '@betteroffice/docx/worker';
 import type {
   DocxCommandFrame,

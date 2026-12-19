@@ -8,9 +8,9 @@ import type {
 import {
   normalizeChord as normalizeHostChord,
   parseChord,
-} from '../../../../shared/keyboard/format';
+} from '@betteroffice/shared/keyboard/format';
 
-export { formatChord, isMacPlatform } from '../../../../shared/keyboard/format';
+export { formatChord, isMacPlatform } from '@betteroffice/shared/keyboard/format';
 
 /** `chord` in canonical form, or null; contributed chords name `Mod`, never a physical `Ctrl`. */
 export function normalizeChord(chord: string): string | null {
