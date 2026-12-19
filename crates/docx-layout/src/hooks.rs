@@ -230,6 +230,12 @@ pub(crate) fn row_keep_height(
                 .unwrap_or(slice),
         );
     }
+    if !limited_by_float
+        && let Some(minimum) = breaks.split_minimum(follower)
+        && rows + minimum <= capacity
+    {
+        slice = slice.max(minimum);
+    }
     rows + if slice <= capacity {
         slice
     } else {

@@ -4333,6 +4333,28 @@ mod pagination_rule_tests {
     }
 
     #[test]
+    fn review_case_keep_next_minimum() {
+        for (min, expected) in [(70, 0.), (40, 60.), (0, 60.)] {
+            let row = |i: usize, h: usize| json!({"id":20+i,"height":h,"heightRule":"atLeast","cells":[{"id":30+i,"blocks":[{"kind":"paragraph","id":40+i,"attrs":{"keepNext":i==0,"widowControl":false},"runs":[{"kind":"text","text":"Oak"}]}]}]});
+            let extent = |n: usize| json!({"height":20*n,"cells":[{"width":100,"height":20*n,"blocks":[{"kind":"paragraph","totalHeight":20*n,"lines":vec![line(20.);n]}]}]});
+            let table = json!({"block":{"kind":"table","id":2,"columnWidths":[100],"rows":[row(0,0),row(1,min)]},"measure":{"kind":"table","columnWidths":[100],"totalWidth":100,"totalHeight":140,"rows":[extent(1),extent(6)]}});
+            let mut input:Input=serde_json::from_value(json!({"measured":[paragraph(1,1,40.,json!({})),table],"options":{"pageSize":{"w":400,"h":212},"margins":{"top":56,"bottom":56,"left":56,"right":56}}})).unwrap();
+            let placed = layout_document(&mut input).unwrap();
+            assert_eq!(
+                placed.pages[0]
+                    .fragments
+                    .iter()
+                    .find_map(|f| match f {
+                        Fragment::Table(t) => Some(t.height),
+                        _ => None,
+                    })
+                    .unwrap_or(0.),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn split_row_starts_where_its_minimum_height_fits() {
         for (minimum, first_lines) in [(70.0, 0), (41.0, 0), (40.0, 2), (39.0, 2), (0.0, 2)] {
             let table = json!({
