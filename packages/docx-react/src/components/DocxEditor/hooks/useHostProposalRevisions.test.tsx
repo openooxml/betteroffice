@@ -3,7 +3,8 @@ import { afterAll, afterEach, expect, spyOn, test } from 'bun:test';
 import { proposalSetIdentity, type DocxProposalSnapshot, type ResidentProposalReply, type YrsSession } from '@betteroffice/docx/yrs';
 import { createProposalRegistry, type DocxProposalRegistry, type DocxProposalSession } from '@betteroffice/docx/yrs/proposals';
 import { yrsIdToNumericId } from '@betteroffice/docx/layout/render';
-import { useHostProposalRevisions } from './useHostProposalRevisions';
+import { useHostProposalRevisions, useSidebarProjection } from './useHostProposalRevisions';
+import { countsForSidebarAutoOpen } from '../internals/sidebarAutoOpen';
 import { registerWorkerProposalAuthority } from '../internals/workerProposalAuthority';
 import type { WorkerOpenedDocument } from './useDisplayList';
 
@@ -88,6 +89,30 @@ test('proposal keys update on notifications, stay stable for decisions and follo
   view.rerender({ session: null });
   expect(view.result.current).toBe(empty);
   expect(second.listeners.size).toBe(0);
+});
+
+test('a late read cannot confirm a later withdrawal', () => {
+  const { session, publish } = proposalSession();
+  const { result } = renderHook(() => {
+    const projection = useSidebarProjection();
+    const owned = useHostProposalRevisions(session, projection.withdraw);
+    return { ...projection, counts: (id: number) =>
+      countsForSidebarAutoOpen(`revision-${id}`, owned, projection.withdrawn) };
+  });
+  act(() => publish(['7', '8']));
+  act(() => publish(['8']));
+  const first = result.current;
+  expect(first.counts(7)).toBe(false);
+  expect(first.counts(8)).toBe(false);
+  act(() => publish([]));
+  act(() => first.deliver(first.result));
+  expect(result.current.counts(8)).toBe(false);
+  expect(result.current.counts(9)).toBe(true);
+  act(() => result.current.deliver(first.result));
+  expect(result.current.version).toBeGreaterThan(first.version);
+  expect(result.current.withdrawn.size).toBe(0);
+  expect(result.current.counts(7)).toBe(true);
+  expect(result.current.counts(8)).toBe(true);
 });
 
 test('hidden host revisions follow peer and worker registries through activation and retirement', async () => {
