@@ -221,20 +221,20 @@ fn same_placement(old: &Inventory, new: &Inventory) -> bool {
                     return false;
                 }
             } else {
-                let inside_same =
-                    op.content[a.offset..old_end.offset] == np.content[b.offset..new_end.offset];
-                let outside_before = &op.content[..a.offset];
-                let outside_after = &op.content[old_end.offset..];
-                let outside_same = (!outside_before.is_empty() || !outside_after.is_empty())
-                    && outside_before == &np.content[..b.offset]
-                    && outside_after == &np.content[new_end.offset..];
-                let same_whole_para = a.at_start
-                    && b.at_start
-                    && old_end.at_end
-                    && new_end.at_end
-                    && op.para_id.is_some()
-                    && op.para_id == np.para_id;
-                if !inside_same && !outside_same && !same_whole_para {
+                let before = &op.content[..a.offset];
+                let after = &op.content[old_end.offset..];
+                let new_before = &np.content[..b.offset];
+                let new_after = &np.content[new_end.offset..];
+                let inside = &op.content[a.offset..old_end.offset];
+                let same_occurrence = !inside.is_empty()
+                    && inside == &np.content[b.offset..new_end.offset]
+                    && before.matches(inside).count() == new_before.matches(inside).count()
+                    && after.matches(inside).count() == new_after.matches(inside).count();
+                let same_paragraph =
+                    old_p_idx == new_p_idx || (op.para_id.is_some() && op.para_id == np.para_id);
+                let whole = a.at_start && b.at_start && old_end.at_end && new_end.at_end;
+                let same_outside = before == new_before && after == new_after;
+                if (whole && !same_paragraph) || (!same_outside && !same_occurrence) {
                     return false;
                 }
             }
@@ -378,6 +378,33 @@ mod tests {
         assert_only_parts_changed(&before, &inner_edit, &["word/document.xml"]);
         assert_only_parts_changed(&before, &before_edit, &["word/document.xml"]);
         assert_only_parts_changed(&before, &after_edit, &["word/document.xml"]);
+    }
+
+    #[test]
+    fn whole_paragraph_edits_allow_missing_or_new_paragraph_ids() {
+        let before = package(&format!(
+            "<w:p>{START}<w:r><w:t>Alpha</w:t></w:r>{END}</w:p>"
+        ));
+        for attr in ["", r#" w14:paraId="00000001""#] {
+            let after = package(&format!(
+                "<w:p{attr}>{START}<w:r><w:t>Beta</w:t></w:r>{END}</w:p>"
+            ));
+            assert_only_parts_changed(&before, &after, &["word/document.xml"]);
+        }
+    }
+
+    #[test]
+    fn moving_to_another_occurrence_during_an_edit_is_flagged() {
+        let marked = |left: &str, right: &str| {
+            package(&format!(
+                r#"<w:p w14:paraId="00000001"><w:r><w:t>{left}</w:t></w:r>{START}<w:r><w:t>X</w:t></w:r>{END}<w:r><w:t>{right}</w:t></w:r></w:p>"#
+            ))
+        };
+        let before = marked("A", "BXC");
+        let moved = marked("AAXB", "C");
+        assert!(!findings(&before, &moved).unwrap().is_empty());
+        assert!(!findings(&moved, &before).unwrap().is_empty());
+        assert_only_parts_changed(&before, &marked("AA", "BXCC"), &["word/document.xml"]);
     }
 
     #[test]
