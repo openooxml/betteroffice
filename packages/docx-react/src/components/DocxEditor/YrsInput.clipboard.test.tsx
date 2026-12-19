@@ -38,7 +38,7 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-async function mount(readOnly: boolean, suggesting = false) {
+async function mount(readOnly: boolean, suggesting = false, applyResidentInput?: () => Promise<null>) {
   const session = await createYrsSession();
   sessions.push(session);
   const { paraId } = session.createStory('body', 'Seed text');
@@ -53,6 +53,7 @@ async function mount(readOnly: boolean, suggesting = false) {
       enabled
       readOnly={readOnly}
       isSuggesting={suggesting}
+      applyResidentInput={applyResidentInput}
       session={session}
       inputPositionMap={map}
       displayPositionToLoc={(position) => displayPositionToYrsLoc(map(), position)}
@@ -193,4 +194,41 @@ test('suggesting mode pastes plain text', async () => {
   await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
   expect(session.storySegments('body').some((segment) => segment.kind === 'embed')).toBe(false);
   expect(session.paragraphs('body').map((p) => p.text).join('\n')).toContain('hello');
+});
+
+test('image-only HTML pastes once in-thread and ignores a moved selection', async () => {
+  let release!: () => void;
+  const pending = new Promise<null>(resolve => { release = () => resolve(null); });
+  const { session, textarea, paraId } = await mount(false, false, () => pending);
+  const original = globalThis.Image;
+  globalThis.Image = class {
+    naturalWidth = 1;
+    naturalHeight = 1;
+    onload: (() => void) | null = null;
+    set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+  } as never;
+  try {
+    const html = '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=">';
+    pasteWith(textarea, html, '');
+    session.setSelection({ story: 'body', paraId, offset: 2 });
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)));
+    const pictures = () => session.storySegments('body').filter(s => s.kind === 'embed' && s.embedKind === 'image');
+    expect(pictures()).toHaveLength(0);
+    pasteWith(textarea, html, '');
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)));
+    expect(pictures()).toHaveLength(1);
+    expect(session.undo()).toBe(true);
+    expect(pictures()).toHaveLength(0);
+    session.setSelection({ story: 'body', paraId, offset: 0 });
+    fireEvent.input(textarea, { target: { value: 'A' } });
+    pasteWith(textarea, html, '');
+    fireEvent.input(textarea, { target: { value: 'B' } });
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)));
+    release();
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)));
+    const sequence = session.storySegments('body').map(s => s.kind === 'text' ? s.text : s.kind === 'embed' ? '*' : '').join('');
+    expect(sequence).toBe('A*BSeed text');
+  } finally {
+    globalThis.Image = original;
+  }
 });

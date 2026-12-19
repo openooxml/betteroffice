@@ -6,7 +6,7 @@ import type { PeerlessEchoIntent, PeerlessEchoPainter } from './echoPainter';
 import type { PeerlessFrameGeometry, PeerlessViewSnapshot, PeerlessViewStore } from './viewStore';
 import { Activity } from 'react';
 import { PeerlessInput, type PeerlessInputProps, type PeerlessPasteRecorder } from './PeerlessInput';
-import { clipboardFragmentHtml } from '../internals/clipboardHtml';
+import { clipboardFragmentHtml, readClipboardFragment } from '../internals/clipboardHtml';
 import type { DocxClipboardFragment, DocxTableFragment } from '@betteroffice/docx/yrs';
 import { admitIntent, createInputAdmission, submitFormattingIntent, submitInputIntent, submitPasteFragment, type PeerlessInputAdmission } from './inputAdmission';
 import { clipboardFragmentPlainText, plainTextClipboardFragment } from '../pasteOptions/pasteText';
@@ -2478,5 +2478,59 @@ test('a paste whose control was not yet shown shows none after viewing mode is e
     expect(paste.control() !== null).toBe(false);
   } finally {
     paste.dispose();
+  }
+});
+
+test('single picture paste preserves dimensions and falls back to text when refused', async () => {
+  const original = globalThis.Image;
+  globalThis.Image = class {
+    naturalWidth = 1200;
+    naturalHeight = 600;
+    onload: (() => void) | null = null;
+    set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+  } as never;
+  const seen: DocxClipboardFragment[] = [];
+  const input = mount(false, { onPasteFragment: fragment => { seen.push(fragment); return seen.length < 4; } });
+  try {
+    const src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
+    pasteWith(input, '<img alt="diagram" width="240" src="' + src + '">', '');
+    await waitFor(() => expect(seen).toHaveLength(1));
+    expect(seen[0]?.paragraphs[0]?.inlines).toEqual([{ image: { src, alt: 'diagram', width: 240, height: 120 } }]);
+    pasteWith(input, '<img width="80" height="50" src="' + src + '">', '');
+    await waitFor(() => expect(seen).toHaveLength(2));
+    expect(seen[1]?.paragraphs[0]?.inlines).toEqual([{ image: { src, width: 80, height: 50 } }]);
+    const file = new File([Uint8Array.from(atob(src.split(',')[1]), c => c.charCodeAt(0))], 'test.png', { type: 'image/png' });
+    const pasteFile = () => fireEvent.paste(input.textarea, { clipboardData: {
+      files: [file], getData: (type: string) => type === 'text/plain' ? 'fallback' : '',
+    } });
+    const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    try {
+      const tall = new Blob(['<img width="1" height="9007199254740991" src="' + src + '">']);
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true, value: { read: async () => [{ types: ['text/html'], getType: async () => tall }] },
+      });
+      expect((await readClipboardFragment())?.paragraphs[0]?.inlines).toEqual([{ image: { src, width: 1, height: 792 } }]);
+      for (const type of ['text/html', 'image/png']) {
+        const getType = async () => type === 'text/html' ? new Blob(['<img src="' + src + '">']) : file;
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true, value: { read: async () => [{ types: [type], getType }] },
+        });
+        expect((await readClipboardFragment())?.paragraphs[0]?.inlines).toEqual([{ image: { src, width: 612, height: 306 } }]);
+      }
+    } finally {
+      if (previous) Object.defineProperty(navigator, 'clipboard', previous);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+    pasteFile();
+    await waitFor(() => expect(seen).toHaveLength(3));
+    expect(seen[2]?.paragraphs[0]?.inlines).toEqual([{ image: { src, width: 612, height: 306 } }]);
+    expect(input.submitted).toEqual([]);
+    pasteFile();
+    await waitFor(() => expect(input.submitted).toEqual(['replaceSelection']));
+    expect(input.entries[0]?.payload).toEqual({ text: 'fallback' });
+  } finally {
+    globalThis.Image = original;
+    input.unmount();
+    input.admission.dispose();
   }
 });

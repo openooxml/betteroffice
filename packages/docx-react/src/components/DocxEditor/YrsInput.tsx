@@ -48,7 +48,7 @@ import {
   yrsSelectionPlainText,
   yrsTableSelectionRange,
 } from './yrsCommands';
-import { clipboardFragmentHtml, parseClipboardHtml } from './internals/clipboardHtml';
+import { clipboardFragmentHtml, clipboardPaste } from './internals/clipboardHtml';
 import { cutRefusalFrom, DocxCutRefusedError } from './internals/cutRefused';
 import { toast } from 'sonner';
 import { InputOperationQueue } from './inputOperationQueue';
@@ -852,7 +852,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
   }, [ensureSelection, inputPositionMap, session, suggestingAuthor]);
 
   const insertText = useCallback(
-    (text: string, inputTime?: number, composition = false): void => {
+    (text: string, inputTime?: number, composition = false, inQueue = false): void | Promise<void> => {
       verticalCaretGoalRef.current.reset();
       if (!session || readOnly || text.length === 0) return;
       if (holdOperation({ kind: composition ? 'composition' : 'text', text, inputTime })) return;
@@ -944,6 +944,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         commitCompatibilityInput();
       };
 
+      if (inQueue) return applyText(text);
       if (composition && replicaReadyRef) {
         enqueueInputOperation(async () => {
           session.addUndoBoundary();
@@ -1906,29 +1907,40 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
     [session, themeColors]
   );
 
+  const pasteMode = useRef({ readOnly, holdInput, isSuggesting });
+  pasteMode.current = { readOnly, holdInput, isSuggesting };
   const pasteContent = useCallback(
-    (plain: string, fragment: DocxClipboardFragment | null) => {
-      const textOnly = !!fragment && clipboardFragmentIsTextOnly(fragment);
-      if (fragment && session && !readOnly && (!isSuggesting || textOnly) && !holdInput) {
+    (plain: string, content: ReturnType<typeof clipboardPaste>) => {
+      const picture = content instanceof Promise;
+      const textOnly = !!content && !picture && clipboardFragmentIsTextOnly(content);
+      if (content && session && !readOnly && (!isSuggesting || textOnly) && !holdInput) {
         verticalCaretGoalRef.current.reset();
         dispatchCaretInput();
-        enqueueInputOperation(() => {
+        const target = () => JSON.stringify([session.version(), session.selection(), session.cellSelection()]);
+        const opened = picture && !inputOperationQueueRef.current?.hasPending() ? target() : null;
+        enqueueInputOperation(async () => {
           if (!isCurrentInput(session)) return;
+          const before = picture ? opened ?? target() : null;
+          const fragment = picture ? await content : content;
+          if (picture) {
+            const mode = pasteMode.current;
+            if (!isCurrentInput(session) || mode.readOnly || mode.holdInput || mode.isSuggesting ||
+                composingRef.current || compositionPendingRef.current || target() !== before) return;
+          }
+          if (!fragment) return insertText(plain, undefined, false, true);
           const current = ensureSelection();
           const map = current ? inputPositionMap(current.anchor.story) : null;
           if (!current || !map) return;
           const range = toRange(current, map);
           if (!textOnly && !isBodyFlowStory(range.story)) {
-            insertText(plain);
-            return;
+            return insertText(plain, undefined, false, true);
           }
           try {
             for (const paragraph of fragment.paragraphs) {
               for (const table of paragraph.tables ?? []) session.validateTableFragment(table);
             }
           } catch {
-            insertText(plain);
-            return;
+            return insertText(plain, undefined, false, true);
           }
           session.addUndoBoundary();
           try {
@@ -1951,8 +1963,8 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       event.preventDefault();
       const gesture = takeClipboardGesture(event.currentTarget);
       if (gesture === 'ignore') return;
-      const html = gesture === 'plain' ? '' : event.clipboardData.getData('text/html');
-      pasteContent(event.clipboardData.getData('text/plain'), parseClipboardHtml(html ?? ''));
+      const content = gesture === 'plain' ? null : clipboardPaste(event.clipboardData.getData('text/html'), event.clipboardData.files);
+      pasteContent(event.clipboardData.getData('text/plain'), content);
     },
     [pasteContent]
   );

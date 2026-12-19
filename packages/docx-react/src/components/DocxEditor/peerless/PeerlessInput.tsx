@@ -4,7 +4,7 @@ import { effectiveZoom } from '@betteroffice/docx/layout/render';
 import { findVerticalScrollParentOrRoot } from '@betteroffice/docx/utils/findVerticalScrollParent';
 import type { DocxClipboardFragment, DocxCommandSelection } from '@betteroffice/docx/yrs';
 import { scrollIntoViewDelta, scrollViewport } from '../internals/viewportBand';
-import { parseClipboardHtml } from '../internals/clipboardHtml';
+import { clipboardPaste } from '../internals/clipboardHtml';
 import { clipboardFragmentPlainText, pasteOptionsOffered, plainTextClipboardFragment } from '../pasteOptions/pasteText';
 import { mergeFormattingFragment, type PasteFormattingOption } from '../pasteOptions/clipboardFragmentTransforms';
 import { beginComposition, updateComposition, endComposition, type PeerlessCompositionEndResult, type PeerlessCompositionState } from './composition';
@@ -545,17 +545,28 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
       if (gesture === 'ignore') return;
       active = { id: ++nextEventId, phase: 'start', inputType: 'insertFromPaste', keyboard: false };
       const html = gesture === 'plain' ? '' : event.clipboardData?.getData('text/html') ?? '';
-      if (html) {
-        const fragment = parseClipboardHtml(html, { formatted: true });
-        if (fragment && callbacks.current.onPasteFragment?.(fragment, event.timeStamp) === true) {
-          element.value = '';
-          return;
-        }
-      }
-      dispatch({ source: 'paste', eventId: active.id, inputTime: event.timeStamp,
-        text: event.clipboardData?.getData('text/plain') ?? '',
-      }, event);
+      const eventId = active.id;
+      const fallback = (text = event.clipboardData?.getData('text/plain') ?? '') => dispatch({ source: 'paste', eventId, inputTime: event.timeStamp, text }, event);
       element.value = '';
+      const content = clipboardPaste(html, gesture === 'plain' ? undefined : event.clipboardData?.files, true);
+      if (!(content instanceof Promise)) {
+        if (!content || !callbacks.current.onPasteFragment?.(content, event.timeStamp)) fallback();
+        return;
+      }
+      if (isReadOnly() || !callbacks.current.onPasteFragment) {
+        fallback();
+        return;
+      }
+      const text = event.clipboardData?.getData('text/plain') ?? '';
+      const view = viewStore.getSnapshot();
+      void content.then(fragment => {
+        if (!mounted || state.composing || isReadOnly() || nextEventId !== eventId || viewStore.getRecovering?.()) return;
+        const current = viewStore.getSnapshot();
+        if (current.identity.session !== view.identity.session || current.identity.epoch !== view.identity.epoch ||
+            current.identity.incarnation !== view.identity.incarnation || current.version !== view.version ||
+            current.workerSelection !== view.workerSelection) return;
+        if ((!fragment || !callbacks.current.onPasteFragment?.(fragment, event.timeStamp)) && text) fallback(text);
+      });
     };
     const compositionstart = (event: CompositionEvent) => {
       clearEscape();

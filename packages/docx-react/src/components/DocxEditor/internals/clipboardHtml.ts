@@ -908,8 +908,45 @@ function walkFormattedBody(
   return !failed;
 }
 
+function fileData(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = reader.onabort = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+async function clipboardPicture(source: Blob | HTMLImageElement): Promise<DocxClipboardFragment | null> {
+  const html = 'getAttribute' in source ? source : null;
+  const src = 'getAttribute' in source ? source.getAttribute('src') ?? '' : await fileData(source);
+  if (!/^data:image\/(png|jpeg);base64,/i.test(src) || src.length > 64 * 1024 * 1024) return null;
+  const natural = await new Promise<HTMLImageElement | null>(resolve => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => resolve(null);
+    image.src = src;
+  });
+  if (!natural?.naturalWidth || !natural.naturalHeight) return null;
+  const dimension = (name: string) => {
+    const value = html?.getAttribute(name)?.trim();
+    return value && /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : 0;
+  };
+  const w = dimension('width');
+  const h = dimension('height');
+  const aspect = natural.naturalWidth / natural.naturalHeight;
+  const requestedWidth = w || (h ? h * aspect : natural.naturalWidth);
+  const requestedHeight = h || requestedWidth / aspect;
+  const scale = Math.min(1, 612 / requestedWidth, 792 / requestedHeight);
+  const width = Math.max(1, Math.round(requestedWidth * scale));
+  const height = Math.max(1, Math.round(requestedHeight * scale));
+  const image = { src, width, height, ...(html?.alt ? { alt: html.alt } : {}) };
+  const fragment = { paragraphs: [{ text: '', inlines: [{ image }] }] };
+  return validClipboardFragment(fragment) ? fragment : null;
+}
+
 /** Reads an internal payload or imports supported clipboard HTML. */
-export function parseClipboardHtml(html: string, options?: { formatted?: boolean }): DocxClipboardFragment | null {
+export function parseClipboardHtml(html: string, options?: { formatted?: boolean; onPicture?: (image: HTMLImageElement) => void }): DocxClipboardFragment | null {
   const parser = new DOMParser();
   const document_ = parser.parseFromString(html, 'text/html');
   const payloadElement = document_.querySelector('[data-betteroffice-docx]');
@@ -927,6 +964,13 @@ export function parseClipboardHtml(html: string, options?: { formatted?: boolean
   }
   const body = document_.body;
   if (!body) return null;
+  if (options?.onPicture && body.querySelector('img') && !body.textContent?.trim() && !body.querySelector('table')) {
+    const images = body.querySelectorAll('img');
+    if (images.length === 1 && /^data:image\/(png|jpeg);base64,/i.test(images[0].getAttribute('src') ?? '')) {
+      options.onPicture(images[0]);
+      return null;
+    }
+  }
   if (options?.formatted === true) {
     if (html.length <= MAX_FORMATTED_HTML_LENGTH) {
       const fragment = parseClipboardBody(body, true);
@@ -1046,24 +1090,37 @@ function parseClipboardBody(body: HTMLElement, formatted: boolean): DocxClipboar
   return validClipboardFragment(fragment) ? fragment : null;
 }
 
+function supportedPicture(file: Blob): boolean {
+  return /^image\/(png|jpeg)$/i.test(file.type) && file.size <= 47 * 1024 * 1024;
+}
+
+/** Keep text and internal fragments synchronous. Only external pictures require decoding. */
+export function clipboardPaste(html: string, files?: FileList, formatted = false) {
+  let picture: HTMLImageElement | undefined;
+  const fragment = html ? parseClipboardHtml(html, { formatted, onPicture: image => { picture = image; } }) : null;
+  if (fragment) return fragment;
+  const source = picture ?? (files?.length === 1 && supportedPicture(files[0]) ? files[0] : null);
+  return source ? clipboardPicture(source).catch(() => null) : null;
+}
+
 /** The rich content on the system clipboard, read through the async Clipboard API. */
 export async function readClipboardFragment(options?: { formatted?: boolean }): Promise<DocxClipboardFragment | null> {
   if (typeof navigator === 'undefined' || !navigator.clipboard || !('read' in navigator.clipboard)) return null;
-  let items: ClipboardItem[];
   try {
-    items = await navigator.clipboard.read();
+    for (const item of await navigator.clipboard.read()) {
+      if (item.types.includes('text/html')) {
+        const html = await (await item.getType('text/html')).text();
+        const fragment = await clipboardPaste(html, undefined, options?.formatted);
+        if (fragment) return fragment;
+      }
+      const type = item.types.find(value => /^image\/(png|jpeg)$/i.test(value));
+      if (type) {
+        const file = await item.getType(type);
+        if (supportedPicture(file)) return await clipboardPicture(file);
+      }
+    }
   } catch {
     return null;
-  }
-  for (const item of items) {
-    if (!item.types.includes('text/html')) continue;
-    let html: string;
-    try {
-      html = await (await item.getType('text/html')).text();
-    } catch {
-      return null;
-    }
-    return parseClipboardHtml(html, options);
   }
   return null;
 }
