@@ -18,9 +18,6 @@ use crate::{Part, is_xml_part};
 
 /// One line per violated rule; an unedited round trip must report nothing.
 pub fn roundtrip_findings(before: &[Part], after: &[Part]) -> Result<Vec<String>, FidelityError> {
-    if before == after {
-        return Ok(Vec::new());
-    }
     let mut findings = crate::permissions::findings(before, after)?;
     let limits = XmlLimits::default();
     require_exact("non-xml-part-bytes")?;

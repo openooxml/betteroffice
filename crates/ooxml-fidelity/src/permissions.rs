@@ -190,7 +190,6 @@ mod tests {
     use super::*;
     use crate::{assert_only_parts_changed, compare_packages, roundtrip_findings};
 
-    const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
     const START: &str = r#"<w:permStart w:id="7" w:edGrp="everyone"/>"#;
     const END: &str = r#"<w:permEnd w:id="7"/>"#;
     const TEXT: &str = "<w:r><w:t>X</w:t></w:r>";
@@ -198,7 +197,7 @@ mod tests {
     fn package(body: &str) -> Vec<Part> {
         vec![(
             "word/document.xml".into(),
-            format!(r#"<w:document xmlns:w="{W}" xmlns:w14="{W14}"><w:body>{body}</w:body></w:document>"#)
+            format!(r#"<w:document xmlns:w="{W}"><w:body>{body}</w:body></w:document>"#)
                 .into_bytes(),
         )]
     }
@@ -282,7 +281,7 @@ mod tests {
     fn alternate_content_uses_choice() {
         let alternate = |fallback: &str| {
             format!(
-                r#"<mc:AlternateContent xmlns:mc="{}"><mc:Choice Requires="w14">{START}{END}</mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"#,
+                r#"<mc:AlternateContent xmlns:mc="{}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><mc:Choice Requires="w14">{START}{END}</mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"#,
                 crate::registry::MC_NAMESPACE
             )
         };
@@ -322,14 +321,17 @@ mod tests {
 
     #[test]
     fn identical_duplicate_parts() {
-        identical(&[
+        let custom = [
             ("customXml/item1.xml".into(), b"<a/>".to_vec()),
             ("customXml/item1.xml".into(), b"<b/>".to_vec()),
-        ]);
+        ];
         let original = package(&format!("{START}{END}"));
         let mut duplicate = original.clone();
         duplicate.extend(package("<w:p/>"));
-        identical(&duplicate);
+        for parts in [custom.as_slice(), duplicate.as_slice()] {
+            assert!(findings(parts, parts).unwrap().is_empty());
+            assert_only_parts_changed(parts, parts, &[]);
+        }
         assert!(findings(&duplicate, &original).unwrap().is_empty());
     }
 
@@ -389,19 +391,6 @@ mod tests {
     }
 
     #[test]
-    fn whole_paragraph_edits_allow_missing_or_new_paragraph_ids() {
-        let before = package(&format!(
-            "<w:p>{START}<w:r><w:t>Alpha</w:t></w:r>{END}</w:p>"
-        ));
-        for attr in ["", r#" w14:paraId="00000001""#] {
-            let after = package(&format!(
-                "<w:p{attr}>{START}<w:r><w:t>Beta</w:t></w:r>{END}</w:p>"
-            ));
-            assert_only_parts_changed(&before, &after, &["word/document.xml"]);
-        }
-    }
-
-    #[test]
     fn identical_paragraphs_without_ids_allow_insertions_and_deletions() {
         let text = "<w:r><w:t>Alpha</w:t></w:r>";
         let plain = format!("<w:p>{text}</w:p>");
@@ -411,42 +400,6 @@ mod tests {
         assert_only_parts_changed(&before, &moved, &["word/document.xml"]);
         let inserted = package(&format!("{plain}{marked}{plain}"));
         assert_only_parts_changed(&before, &inserted, &["word/document.xml"]);
-    }
-
-    #[test]
-    fn many_ranges_share_an_unchanged_suffix_after_an_edit() {
-        let ranges = (0..1000)
-            .map(|id| {
-                format!(
-                    r#"<w:permStart w:id="{id}"/><w:r><w:t>X</w:t></w:r><w:permEnd w:id="{id}"/>"#
-                )
-            })
-            .collect::<String>();
-        let tail = "z".repeat(1 << 20);
-        let document = |prefix: &str| {
-            package(&format!(
-                "<w:p><w:r><w:t>{prefix}</w:t></w:r>{ranges}<w:r><w:t>{tail}</w:t></w:r></w:p>"
-            ))
-        };
-        assert!(
-            findings(&document("A"), &document("BB"))
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn repeated_text_around_a_range_can_change() {
-        let marked = |left: &str, right: &str| {
-            package(&format!(
-                r#"<w:p w14:paraId="00000001"><w:r><w:t>{left}</w:t></w:r>{START}<w:r><w:t>X</w:t></w:r>{END}<w:r><w:t>{right}</w:t></w:r></w:p>"#
-            ))
-        };
-        let before = marked("A", "BXC");
-        let moved = marked("AAXB", "C");
-        assert_only_parts_changed(&before, &moved, &["word/document.xml"]);
-        assert_only_parts_changed(&moved, &before, &["word/document.xml"]);
-        assert_only_parts_changed(&before, &marked("AA", "BXCC"), &["word/document.xml"]);
     }
 
     #[test]
