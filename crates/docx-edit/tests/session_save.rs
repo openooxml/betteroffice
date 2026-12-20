@@ -647,7 +647,14 @@ fn a_collapsed_leading_bookmark_is_independent_of_later_line_breaks() {
     session
         .insert_text("body", &id, 3, "Amber ", None, None)
         .unwrap();
-    assert!(session.save_docx(&selective_save(&source)).is_err());
+    assert!(matches!(
+        session.save_docx(&selective_save(&source)),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
+            family: ProjectionFamily::Markers,
+            kind,
+            ..
+        })) if kind == "bookmarks"
+    ));
 }
 
 #[test]

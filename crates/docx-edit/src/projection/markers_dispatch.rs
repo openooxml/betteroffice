@@ -1,7 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 
-use docx_parse::inline::{InlineNode, RunContent};
-use docx_parse::paragraph::{Paragraph, ParagraphContent, TrackedChangeInfo};
+use docx_parse::paragraph::{Paragraph, TrackedChangeInfo};
 use yrs::Any;
 
 use super::{
@@ -117,21 +116,17 @@ impl ProjectionHooks for Hooks {
             story.defer_here(self.family(), "pPrChange");
             paragraph.property_changes = source.and_then(|source| source.property_changes.clone());
         }
-        if live("bookmarks") {
-            if !context.native_save
-                || story.id != "body"
-                || restore_boundary_bookmark(
-                    source,
-                    props,
-                    paragraph,
-                    context.input.root_stories.is_none(),
-                )
-                .is_none()
-            {
-                story
-                    .result
-                    .defer(self.family(), "bookmarks", story.id, index);
-            }
+        if live("bookmarks")
+            || (context.native_save
+                && source.is_some_and(|source| {
+                    source.content.iter().any(|entry| {
+                        matches!(entry.node_type(), "bookmarkStart" | "bookmarkEnd")
+                    })
+                }))
+        {
+            story
+                .result
+                .defer(self.family(), "bookmarks", story.id, index);
         } else {
             paragraph
                 .content
@@ -157,89 +152,6 @@ impl ProjectionHooks for Hooks {
         }
         Ok(())
     }
-}
-
-fn plain_utf16_len(content: &[ParagraphContent]) -> Option<usize> {
-    content.iter().try_fold(0, |length, item| {
-        let ParagraphContent::Inline(InlineNode::Run(run)) = item else {
-            return None;
-        };
-        run.content.iter().try_fold(length, |len, part| match part {
-            RunContent::Text { text, .. } => Some(len + text.encode_utf16().count()),
-            _ => None,
-        })
-    })
-}
-
-fn restore_boundary_bookmark(
-    source: Option<&Paragraph>,
-    props: Option<&ParagraphProperties>,
-    paragraph: &mut Paragraph,
-    direct: bool,
-) -> Option<()> {
-    let source = &source?.content;
-    let ParagraphContent::Inline(InlineNode::BookmarkStart(mark)) = source.first()? else {
-        return None;
-    };
-    if mark.col_first.is_some()
-        || mark.col_last.is_some()
-        || !mark.id.is_finite()
-        || mark.id.fract() != 0.0
-        || mark.name.is_empty()
-    {
-        return None;
-    }
-    let collapsed = matches!(
-        source.get(1),
-        Some(ParagraphContent::Inline(InlineNode::BookmarkEnd(_)))
-    );
-    let end = if collapsed { 1 } else { source.len() - 1 };
-    let ParagraphContent::Inline(InlineNode::BookmarkEnd(stop)) = source.get(end)? else {
-        return None;
-    };
-    let runs = if collapsed {
-        &source[2..]
-    } else {
-        &source[1..end]
-    };
-    if stop.id != mark.id || runs.is_empty() {
-        return None;
-    }
-    let end_offset = if collapsed && direct {
-        0
-    } else {
-        if plain_utf16_len(runs)? == 0 {
-            return None;
-        }
-        let len = plain_utf16_len(&paragraph.content)?;
-        if collapsed { 0 } else { len }
-    };
-    let Any::Array(entries) = props?.values.get("bookmarks")? else {
-        return None;
-    };
-    let [Any::Map(a), Any::Map(b)] = entries.as_ref() else {
-        return None;
-    };
-    if a.len() != 4
-        || b.len() != 3
-        || a.get("kind")? != &Any::from("start")
-        || b.get("kind")? != &Any::from("end")
-        || a.get("id")? != &Any::Number(mark.id)
-        || b.get("id")? != &Any::Number(mark.id)
-        || a.get("name")? != &Any::from(mark.name.as_str())
-        || a.get("offset")? != &Any::Number(0.0)
-        || b.get("offset")? != &Any::Number(end_offset as f64)
-    {
-        return None;
-    }
-    paragraph.content.insert(0, source[0].clone());
-    let pos = if collapsed {
-        1
-    } else {
-        paragraph.content.len()
-    };
-    paragraph.content.insert(pos, source[end].clone());
-    Some(())
 }
 
 pub(super) fn revision_id(value: &HashMap<String, Any>) -> Option<&Any> {

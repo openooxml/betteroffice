@@ -355,7 +355,20 @@ impl EditingDoc {
                 ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
             prepared.assign_revision_ids(&original_parts, None)?;
             write_docx_s13_parts_with_report(prepared.request, &original_parts, Some(&source))
-                .map_err(|error| SessionSaveError::Write(error.to_string()))?
+                .map_err(|error| {
+                    if let Some(paragraph) = prepared
+                        .spliced_body
+                        .as_ref()
+                        .and_then(|body| body.written.bookmarks.first().copied())
+                    {
+                        return SessionSaveError::Unsupported(Unsupported::Paragraph {
+                            family: ProjectionFamily::Markers,
+                            kind: "bookmarks".to_owned(),
+                            paragraph,
+                        });
+                    }
+                    SessionSaveError::Write(error.to_string())
+                })?
         };
         let mut saved_parts: BTreeMap<_, _> = ooxml_opc::unzip_parts(&bytes)
             .map_err(SessionSaveError::Write)?
@@ -514,9 +527,9 @@ impl EditingDoc {
         self.refuse_comment_edits(false)?;
         self.refuse_session_state(false)?;
         let identities = self.paragraph_identities();
-        let plan = self.paragraph_save_plan();
+        let plan = self.paragraph_save_plan_with_local_provenance(false, &mut 0, true);
         let body_part = body_part(&identities);
-        let written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
+        let mut written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
         if let Some(kind) = self.first_unseeded_story() {
             return Err(Unsupported::Story {
                 family: ProjectionFamily::StoriesAux,
@@ -541,6 +554,14 @@ impl EditingDoc {
             return Err(Unsupported::Sections.into());
         }
         let keys = self.body_keys()?;
+        if let Some(part) = plan.spliced_parts.iter().find(|part| part.part == body_part) {
+            written.bookmarks = boundary_bookmark_patches(
+                part,
+                &keys,
+                &source_body.content,
+                &mut output.document.package.document.content,
+            );
+        }
         refuse_deferrals(&output, &keys, &written, false)?;
         refuse_spanning_fields(&output, &keys, &written)?;
         if !output.created_list_sites.is_empty() {
@@ -1175,6 +1196,7 @@ struct WrittenParagraphs {
     changed: BTreeSet<String>,
     property_children: BTreeMap<u32, u32>,
     plain_text: BTreeMap<String, (u32, bool)>,
+    bookmarks: BTreeSet<usize>,
     inserted: Vec<SpliceAnchor>,
     removed: BTreeSet<u32>,
 }
@@ -1314,6 +1336,107 @@ fn typed_as_inherited(text: &InsertedTextV1, mark: Option<&serde_json::Value>) -
             .all(|(key, value)| text.inherit.get(key) == Some(value))
 }
 
+fn plain_utf16_len(content: &[ParagraphContent], allow_breaks: bool) -> Option<usize> {
+    content.iter().try_fold(0, |length, item| {
+        let ParagraphContent::Inline(InlineNode::Run(run)) = item else {
+            return None;
+        };
+        run.content.iter().try_fold(length, |len, part| match part {
+            RunContent::Text { text, .. } => Some(len + text.encode_utf16().count()),
+            RunContent::Break { break_type, .. }
+                if allow_breaks && matches!(break_type.as_deref(), None | Some("textWrapping")) =>
+            {
+                Some(len + 1)
+            }
+            _ => None,
+        })
+    })
+}
+
+fn boundary_bookmark_patches(
+    part: &SplicedPart,
+    keys: &[String],
+    source: &[BlockContent],
+    projected: &mut [BlockContent],
+) -> BTreeSet<usize> {
+    let mut admitted = BTreeSet::new();
+    if !part.inserted.is_empty()
+        || !part.removed.is_empty()
+        || !part.legacy_paragraphs.is_empty()
+        || part.changed.len() != part.paragraph_patches.len()
+        || part.paragraph_patches.iter().any(|patch| {
+            !patch.para_deltas.is_empty()
+                || !patch.run_edits.is_empty()
+                || patch.text_edits.is_empty()
+        })
+    {
+        return admitted;
+    }
+    let patches: BTreeMap<_, _> = part
+        .paragraph_patches
+        .iter()
+        .filter(|patch| patch.seed.properties.contains_key("bookmarks"))
+        .map(|patch| (patch.session_key.as_str(), patch))
+        .collect();
+    if patches.is_empty() {
+        return admitted;
+    }
+    let originals: BTreeMap<_, _> = source
+        .iter()
+        .filter_map(|block| match block {
+            BlockContent::Paragraph(p) => Some((p.source_ordinal?, p)),
+            _ => None,
+        })
+        .collect();
+    let projected = projected.iter_mut().filter_map(|block| match block {
+        BlockContent::Paragraph(p) => Some(p),
+        _ => None,
+    });
+    for (index, (key, paragraph)) in keys.iter().zip(projected).enumerate() {
+        let Some(patch) = patches.get(key.as_str()) else {
+            continue;
+        };
+        let Some(original) = originals.get(&patch.ordinal) else {
+            continue;
+        };
+        let [first, rest @ ..] = original.content.as_slice() else {
+            continue;
+        };
+        let ParagraphContent::Inline(InlineNode::BookmarkStart(start)) = first else {
+            continue;
+        };
+        let collapsed = patch.seed.properties["bookmarks"][1]["offset"] == 0;
+        let boundary = if collapsed {
+            rest.split_first()
+        } else {
+            rest.split_last()
+        };
+        let Some((ParagraphContent::Inline(InlineNode::BookmarkEnd(end)), runs)) = boundary else {
+            continue;
+        };
+        let Some(length) = plain_utf16_len(&paragraph.content, collapsed) else {
+            continue;
+        };
+        if paragraph.source_ordinal != Some(patch.ordinal)
+            || plain_utf16_len(runs, collapsed).is_none_or(|length| length == 0)
+            || start.id != end.id
+            || start.col_first.is_some()
+            || start.col_last.is_some()
+        {
+            continue;
+        }
+        let mut end = end.clone();
+        let end_offset = if collapsed { 0 } else { length };
+        end.position.get_or_insert_default().offset = Some(end_offset as f64);
+        let content = &mut Arc::make_mut(paragraph).content;
+        content.insert(0, first.clone());
+        let at = if collapsed { 1 } else { content.len() };
+        content.insert(at, ParagraphContent::Inline(InlineNode::BookmarkEnd(end)));
+        admitted.insert(index);
+    }
+    admitted
+}
+
 fn refuse_deferrals(
     output: &ProjectionOutput,
     keys: &[String],
@@ -1348,7 +1471,17 @@ fn refuse_deferrals(
                 let Some(key) = keys.get(paragraph) else {
                     continue;
                 };
-                if written.writes(key) {
+                let split_bookmark = deferral.kind == "bookmarks"
+                    && written.seeded.get(key).is_some_and(|ordinal| {
+                        written.inserted.contains(&SpliceAnchor::After(*ordinal))
+                    });
+                if written.writes(key) || split_bookmark {
+                    if deferral.family == ProjectionFamily::Markers
+                        && deferral.kind == "bookmarks"
+                        && written.bookmarks.contains(&paragraph)
+                    {
+                        continue;
+                    }
                     if deferral.kind == "sectionRanges" && written.plain_text.contains_key(key) {
                         continue;
                     }

@@ -91,6 +91,7 @@ pub(super) fn write(
     source: &str,
     lowered: &Lowered,
     patch: &ParagraphPatchV1,
+    boundary_bookmark: bool,
 ) -> Result<(String, Vec<UnitV1>), Failure> {
     let current = patch.inheritance.is_current();
     let boundary = |offset| {
@@ -244,11 +245,9 @@ pub(super) fn write(
             return Err(conflict("text and run edits overlap"));
         }
         ranges.push((edit.from, edit.to));
-        if lowered
-            .markers
-            .iter()
-            .chain(&lowered.fences)
-            .any(|&at| edit.from <= at && at <= edit.to)
+        let touches = |&at: &u32| edit.from <= at && at <= edit.to;
+        if lowered.fences.iter().any(touches)
+            || (!boundary_bookmark && lowered.markers.iter().any(touches))
         {
             return Err(Failure::structure(
                 "marker: text edit touches a marker or fence",
@@ -409,8 +408,11 @@ pub(super) fn write(
     };
     let mut writes = Vec::new();
     for run in changed_runs {
-        let replacement = write_run(source, lowered, run, &cells, &inserts)?;
+        let replacement = write_run(source, lowered, run, &cells, &inserts, boundary_bookmark)?;
         writes.push((run, replacement));
+    }
+    if boundary_bookmark {
+        text_runs.clear();
     }
     let mut output = apply_bytes(source, coalesce_edits(source, lowered, &writes, &text_runs))?;
     if let Some(edit) = empty_insert {
@@ -640,6 +642,7 @@ fn write_run(
     run: usize,
     writes: &CellWrites,
     inserts: &[Insert],
+    boundary_bookmark: bool,
 ) -> Result<String, Failure> {
     let CellWrites {
         by_node,
@@ -650,7 +653,11 @@ fn write_run(
     let source_run = &lowered.runs[run];
     let node = &lowered.xml.nodes[source_run.node];
     let original = run_properties(source, lowered, run);
-    if source_run.from < source_run.to
+    if boundary_bookmark && !original.is_empty() {
+        return Err(Failure::structure("marker: edited run is not plain text"));
+    }
+    if !boundary_bookmark
+        && source_run.from < source_run.to
         && node.children.iter().all(|&child| {
             #[cfg(test)]
             super::work::add(1);
@@ -750,6 +757,15 @@ fn write_run(
                 }
                 for (index, (properties, raw, text, special)) in groups.into_iter().enumerate() {
                     let gap = if index == 0 { gap } else { "" };
+                    if boundary_bookmark
+                        && (special.is_some()
+                            || !properties.is_empty()
+                            || (needs_space(&text)
+                                && child_node.attr(source, "xml:space").as_deref()
+                                    != Some("preserve")))
+                    {
+                        return Err(Failure::structure("marker: edit requires new text markup"));
+                    }
                     let element = match special {
                         Some(special) => special.to_owned(),
                         None => text_element(source, child_node, &raw, &text)?,
@@ -1276,7 +1292,7 @@ mod tests {
         for (cell, unit) in lowered.cells.iter_mut().zip(flatten(&seed)) {
             cell.unit = unit;
         }
-        write(source, &lowered, &patch)
+        write(source, &lowered, &patch, false)
             .map(|written| written.0)
             .map_err(|failure| (failure.code, failure.detail))
     }

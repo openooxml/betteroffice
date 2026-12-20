@@ -65,7 +65,7 @@ fn write(
     source: &str,
     plan: &ParagraphPatchV1,
 ) -> Result<String, crate::paragraph_patch::ParagraphPatchError> {
-    patch_paragraph_v1(source, plan, &PatchContext::word_document())
+    patch_paragraph_v1(source, plan, &PatchContext::word_document(), false)
 }
 
 fn word_replacement_plans() -> (ParagraphPatchV1, ParagraphPatchV1) {
@@ -1179,7 +1179,7 @@ fn paragraph_patch_keeps_complex_fields_beside_a_hyperlink_label_in_an_sdt() {
         vec![text("Context\t2", marks.clone())],
     );
     replace(&mut plan, 0, 10, "Context", marks.clone());
-    let written = patch_paragraph_v1(&source, &plan, &context).unwrap();
+    let written = patch_paragraph_v1(&source, &plan, &context, false).unwrap();
     assert_eq!(written, source.replace("Background", "Context"));
     assert!(written.contains(field));
 
@@ -1189,7 +1189,7 @@ fn paragraph_patch_keeps_complex_fields_beside_a_hyperlink_label_in_an_sdt() {
     );
     replace(&mut touched, 11, 12, "3", marks.clone());
     assert_eq!(
-        patch_paragraph_v1(&source, &touched, &context)
+        patch_paragraph_v1(&source, &touched, &context, false)
             .unwrap_err()
             .code,
         PatchErrorCode::UnsupportedStructure
@@ -1203,7 +1203,7 @@ fn paragraph_patch_keeps_complex_fields_beside_a_hyperlink_label_in_an_sdt() {
         inherit: Attrs::new(),
     });
     assert_eq!(
-        patch_paragraph_v1(&source, &touched, &context)
+        patch_paragraph_v1(&source, &touched, &context, false)
             .unwrap_err()
             .code,
         PatchErrorCode::UnsupportedStructure

@@ -237,6 +237,32 @@ fn validating_changes_nothing() {
 }
 
 #[test]
+fn an_enclosing_bookmark_survives_two_saved_batches() {
+    let source = package_with(
+        r#"<w:p w14:paraId="1A000070"><w:bookmarkStart w:id="9" w:name="mark"/><w:r w:rsidR="00001234"><w:t>Beta</w:t></w:r><w:bookmarkEnd w:id="9"/></w:p>"#,
+    );
+    let mut document = Document::open(&source).unwrap();
+    for (prefix, expected) in [("😀", "😀Beta"), ("X", "X😀Beta")] {
+        let mut step = insert_text("1A000070", prefix);
+        step["at"] = json!("start");
+        let batch = request(&document, json!([step]));
+        assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+        let saved = document.save().unwrap();
+        assert_eq!(
+            document_xml(&saved),
+            document_xml(&source).replace("Beta", expected)
+        );
+        let reopened = Document::open(&saved).unwrap();
+        let live = document.paragraph("1A000070").unwrap();
+        let written = reopened.paragraph("1A000070").unwrap();
+        assert_eq!(get_paragraph_text(live), expected);
+        assert_eq!(get_paragraph_text(written), expected);
+        assert_eq!(live.content.first(), written.content.first());
+        assert_eq!(live.content.last(), written.content.last());
+    }
+}
+
+#[test]
 fn an_applied_batch_saves_and_reopens_with_untouched_parts_kept() {
     let source = package();
     let mut document = Document::open(&source).unwrap();

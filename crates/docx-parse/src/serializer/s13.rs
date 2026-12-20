@@ -22,7 +22,7 @@ use crate::notes::Note;
 use crate::numbering::NumberingDefinitions;
 use crate::paragraph::{Paragraph, ParagraphContent};
 use crate::paragraph_identity::parse_paragraph_id;
-use crate::paragraph_patch::{ParagraphPatchError, PatchErrorCode};
+use crate::paragraph_patch::{ParagraphPatchError, PatchErrorCode, UnitV1};
 use crate::relationships::{
     Relationship, TargetMode, relationship_part_path, relationship_types, resolve_relative_path,
 };
@@ -193,7 +193,7 @@ pub fn write_docx_s13_parts_with_report(
     let limits = save_limits();
     let depth = crate::nesting::scan_package(original_parts, true);
     crate::nesting::with_nesting_stack(depth, move || {
-        write_parts(request, original_parts, source, limits, depth, None)
+        write_parts(request, original_parts, source, limits, depth, None, true)
     })
 }
 
@@ -229,6 +229,7 @@ pub(crate) fn write_json_with_report(
             limits,
             depth,
             body_source_ordinals.as_ref(),
+            false,
         )
         .map_err(|error| error.to_string())
     })
@@ -241,6 +242,7 @@ fn write_parts(
     limits: crate::ParseLimits,
     depth: usize,
     body_source_ordinals: Option<&BodySourceOrdinals>,
+    native: bool,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
     request.determinism.validate()?;
     let mut budget = crate::xml::ParseBudget::new(&limits);
@@ -455,6 +457,10 @@ fn write_parts(
         super::splice::CommentKeys::new()
     };
     let stories = StoryParts {
+        native_body: spliced
+            .get(&package.document_path)
+            .filter(|_| native)
+            .map(|part| part.part.as_str()),
         spliced: &spliced,
         kept_as_source: &kept_as_source,
         whole: &whole,
@@ -1367,6 +1373,7 @@ fn validate_selective_header_footer_parts(
 
 /// The story parts a save may splice into their source XML, and the paragraph IDs it assigns.
 struct StoryParts<'r> {
+    native_body: Option<&'r str>,
     spliced: &'r HashMap<String, &'r S13SplicedPart>,
     /// Parts that replace whatever is serialized for them with their source bytes.
     kept_as_source: &'r HashSet<String>,
@@ -1464,6 +1471,7 @@ fn patched_paragraphs(
     source: Option<&str>,
     part: &S13SplicedPart,
     context: &mut SerializerContext,
+    required: bool,
 ) -> Result<BTreeMap<u32, String>, ParseError> {
     use super::paragraph_patch::{NamespaceScopes, patch_paragraph_v1};
     use crate::paragraph_identity::paragraph_occurrences;
@@ -1530,10 +1538,12 @@ fn patched_paragraphs(
             })?;
         let mut patch_context = scopes.context(&part.part, span.start);
         patch_context.package_depth = context.package_depth;
-        match patch_paragraph_v1(&source[span], patch, &patch_context) {
+        let boundary_bookmark = required && patch.seed.properties.contains_key("bookmarks");
+        match patch_paragraph_v1(&source[span], patch, &patch_context, boundary_bookmark) {
             Ok(xml) => {
                 patched.insert(patch.ordinal, xml);
             }
+            Err(error) if required => return Err(save_error(error.to_string())),
             Err(error)
                 if error.code.is_unsupported() && LEGACY_PARAGRAPHS == LegacyPolicy::Replace =>
             {
@@ -1594,6 +1604,24 @@ struct StoryWrite {
     spliced: bool,
     /// Whether the part was written from the model, every paragraph re-serialized.
     whole: bool,
+}
+
+fn matches_patches(
+    source: &str,
+    mut written: &str,
+    patches: &BTreeMap<u32, String>,
+) -> Option<bool> {
+    let occurrences = crate::paragraph_identity::paragraph_occurrences(source)?;
+    let mut cursor = 0;
+    for (&ordinal, patch) in patches {
+        let occurrence = occurrences.get(ordinal as usize)?;
+        let span = super::splice::paragraph_span(source, occurrence)?;
+        written = written
+            .strip_prefix(source.get(cursor..span.start)?)?
+            .strip_prefix(patch.as_str())?;
+        cursor = span.end;
+    }
+    Some(written == source.get(cursor..)?)
 }
 
 impl StoryParts<'_> {
@@ -1875,7 +1903,30 @@ impl StoryParts<'_> {
         context: &mut SerializerContext,
         serialize: impl FnOnce(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<StoryWrite, ParseError> {
-        let mut patched = patched_paragraphs(source, part, context)?;
+        let required = self.native_body == Some(part.part.as_str())
+            && part.table_patches.is_empty()
+            && part.paragraph_patches.iter().any(|patch| {
+                let Some(markers) = patch.seed.properties.get("bookmarks") else {
+                    return false;
+                };
+                markers.as_array().is_some_and(|pair| pair.len() == 2)
+                    && markers[0]["offset"] == 0
+                    && (markers[1]["offset"] == 0
+                        || matches!(patch.seed.units.as_slice(), [UnitV1::Text { text, .. }]
+                            if markers[1]["offset"] == text.encode_utf16().count()))
+            });
+        if required
+            && (!part.legacy_paragraphs.is_empty()
+                || !part.inserted.is_empty()
+                || !part.removed.is_empty()
+                || part.changed.len() != part.paragraph_patches.len()
+                || !context.field_spans.carried.is_empty())
+        {
+            return Err(save_error(
+                "bookmark edit requires a complete paragraph splice",
+            ));
+        }
+        let mut patched = patched_paragraphs(source, part, context, required)?;
         let carried = &context.field_spans.carried;
         let extended = (!carried.is_empty()).then(|| {
             let mut part = part.clone();
@@ -1904,6 +1955,9 @@ impl StoryParts<'_> {
         let written = context.end_splice();
         let mut serialized = serialized?;
         let (Some(source), Some(mut written)) = (source, written) else {
+            if required {
+                return Err(save_error("bookmark splice source unavailable"));
+            }
             if strict {
                 return Err(save_error("section splice source unavailable"));
             }
@@ -1978,6 +2032,11 @@ impl StoryParts<'_> {
         let part = original;
         let kept = KeptSource::new(source);
         if let Some(spliced) = spliced {
+            if required && matches_patches(source, &spliced, &patched) != Some(true) {
+                return Err(save_error(
+                    "bookmark splice differs from the verified patches",
+                ));
+            }
             for reason in reasons {
                 if let Some((ordinal, dropped)) = super::splice::parse_kept_reason(&reason) {
                     record_kept(
@@ -1998,6 +2057,9 @@ impl StoryParts<'_> {
                 spliced: true,
                 whole: false,
             });
+        }
+        if required {
+            return Err(save_error("unsafe bookmark paragraph splice"));
         }
         if strict && !formatting_alone {
             return Err(save_error("unsafe section paragraph splice"));
