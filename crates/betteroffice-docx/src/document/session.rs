@@ -23,6 +23,7 @@ use docx_parse::paragraph_identity::{
 use docx_parse::relationships::{
     RelationshipTarget, office_document_path, relationship_types, resolve_relationship_target,
 };
+use docx_parse::s9::{S9ParseOptions, parse_docx_s9_wire_with_limits};
 use docx_parse::serializer::s13::element_span;
 use docx_parse::serializer::{
     S13ParagraphId, S13ParagraphIds, S13SaveRequest, S13SpliceAnchor,
@@ -383,6 +384,7 @@ impl ModelIds {
 
 struct PreparedSave {
     request: S13SaveRequest,
+    write_body: Option<DocumentBody>,
     authored_ids: BTreeMap<usize, (String, String)>,
 }
 
@@ -763,6 +765,7 @@ impl Document {
             }
             let Some(PreparedSave {
                 request,
+                write_body,
                 authored_ids,
             }) = prepared
             else {
@@ -783,6 +786,7 @@ impl Document {
                 model.numbering = numbering;
             }
             self.session_plan = request.paragraph_ids;
+            self.session_write_body = write_body;
             self.session_checkpoint = Some((checkpoint, replica.base));
             self.session_edits = Vec::new();
             self.dirty = Dirty::Session;
@@ -807,7 +811,6 @@ impl Document {
             &body_part,
             source,
         );
-        reconcile_empty_insertions(&mut request, source, &body_part);
         let authored_ids = self.adopt_paragraph_ids(
             &mut request.document,
             &mut request.paragraph_ids,
@@ -853,22 +856,23 @@ impl Document {
             .original_parts
             .iter()
             .find(|(part, _)| part == &body_part);
-        let preserved = original
+        let splices = original
             .zip(saved.first())
             .and_then(|((_, before), (_, after))| {
-                keeps_body_source(
+                preserved_body_splices(
                     before,
                     after,
                     request.paragraph_ids.as_ref()?,
                     &identities,
                     &body_part,
                 )
-            });
-        if preserved != Some(true) || report.kept_unchanged.contains_key(&body_part) {
+            })
+            .filter(|_| !report.kept_unchanged.contains_key(&body_part));
+        let Some(splices) = splices else {
             return Err(Error::SessionSave(
                 Unsupported::WholePart { part: body_part }.into(),
             ));
-        }
+        };
         if report
             .structure_dropped
             .iter()
@@ -901,8 +905,16 @@ impl Document {
                 ));
             }
         }
+        let write_body = read_empty_insertions(
+            &mut request.document,
+            source,
+            &splices,
+            &bytes,
+            &self.parse_limits,
+        )?;
         Ok(Some(PreparedSave {
             request,
+            write_body,
             authored_ids,
         }))
     }
@@ -1170,111 +1182,71 @@ impl Document {
     }
 }
 
-fn reconcile_empty_insertions(
-    request: &mut S13SaveRequest,
+fn read_empty_insertions(
+    body: &mut DocumentBody,
     source: &DocumentBody,
-    body_part: &str,
-) {
-    use docx_parse::inline::InlineNode;
-    use docx_parse::paragraph::ParagraphContent;
-    use docx_parse::paragraph_patch::{UnitV1, result_sha256};
-
-    let Some(plan) = &mut request.paragraph_ids else {
-        return;
-    };
-    let mut patches: BTreeMap<_, _> = plan
-        .spliced_parts
-        .iter_mut()
-        .filter(|part| part.part == body_part)
-        .flat_map(|part| &mut part.paragraph_patches)
-        .filter(|patch| {
-            patch.seed.units.is_empty()
-                && patch.text_edits.len() == 1
-                && patch.para_deltas.is_empty()
-                && patch.run_edits.is_empty()
-        })
-        .map(|patch| (patch.ordinal, patch))
-        .collect();
-    if patches.is_empty() {
-        return;
+    splices: &BTreeMap<u32, u32>,
+    bytes: &[u8],
+    limits: &docx_parse::ParseLimits,
+) -> Result<Option<DocumentBody>> {
+    if splices.is_empty() {
+        return Ok(None);
     }
     let mut originals = Vec::new();
     collect_paragraphs(&source.content, &mut originals);
-    let originals: BTreeMap<_, _> = originals
+    let empty: BTreeMap<_, _> = originals
         .into_iter()
-        .filter_map(|p| Some((p.source_ordinal?, p)))
+        .filter_map(|paragraph| {
+            let ordinal = paragraph.source_ordinal?;
+            let saved = splices.get(&ordinal)?;
+            docx_parse::get_paragraph_text(paragraph)
+                .is_empty()
+                .then_some((*saved, ordinal))
+        })
         .collect();
-    let mut reconcile = |paragraph: &mut Arc<Paragraph>| {
-        let Some(ordinal) = paragraph.source_ordinal else {
-            return;
-        };
-        let Some(patch) = patches.get_mut(&ordinal) else {
-            return;
-        };
-        let Some(original) = originals.get(&ordinal) else {
-            return;
-        };
-        let paragraph = Arc::make_mut(paragraph);
-        if original.content.is_empty() {
-            let Some(mark) = original
-                .formatting
-                .as_ref()
-                .and_then(|f| f.run_properties.as_ref())
-            else {
-                return;
-            };
-            // write_empty uses the paragraph mark as a donor for every inserted run.
-            for item in &mut paragraph.content {
-                let ParagraphContent::Inline(InlineNode::Run(run)) = item else {
-                    continue;
-                };
-                let mut formatting = run.formatting.clone().unwrap_or_default();
-                formatting.language = formatting.language.or_else(|| mark.language.clone());
-                formatting.cs = formatting.cs.or(mark.cs);
-                formatting.bold_cs = formatting.bold_cs.or(mark.bold_cs);
-                formatting.italic_cs = formatting.italic_cs.or(mark.italic_cs);
-                if formatting != Default::default() {
-                    run.formatting = Some(formatting);
-                }
-            }
-            return;
+    if empty.is_empty() {
+        return Ok(None);
+    }
+    let options = S9ParseOptions {
+        source_ordinals: true,
+        parse_headers_footers: false,
+        parse_notes: false,
+        detect_variables: false,
+        ..S9ParseOptions::default()
+    };
+    let parsed = parse_docx_s9_wire_with_limits(bytes, options, limits)
+        .map_err(|error| Error::SessionSave(SessionSaveError::Write(error.to_string())))?;
+    let mut content = parsed.document.package.document.content;
+    let mut replacements = BTreeMap::new();
+    visit_paragraphs_mut(&mut content, &mut |paragraph| {
+        if let Some(saved) = paragraph.source_ordinal
+            && let Some(&ordinal) = empty.get(&saved)
+        {
+            Arc::make_mut(paragraph).source_ordinal = Some(ordinal);
+            replacements.insert(ordinal, Arc::clone(paragraph));
         }
-        let [insert] = patch.text_edits[0].insert.as_mut_slice() else {
-            return;
-        };
-        let [ParagraphContent::Inline(InlineNode::Run(run))] = paragraph.content.as_mut_slice()
-        else {
-            return;
-        };
-        match original.content.as_slice() {
-            [link @ ParagraphContent::Inline(InlineNode::Hyperlink(_))] => {
-                paragraph.content.insert(0, link.clone());
-            }
-            [ParagraphContent::Inline(InlineNode::Run(_))]
-                if insert.attrs.is_empty() && insert.inherit.is_empty() =>
-            {
-                if let Some(formatting) = &run.formatting {
-                    for (key, value) in [("bold", formatting.bold), ("italic", formatting.italic)] {
-                        if let Some(value) = value {
-                            insert.attrs.insert(key.into(), value.into());
-                        }
-                    }
-                    patch.result_sha256 = result_sha256(
-                        &[UnitV1::Text {
-                            text: insert.text.clone(),
-                            attrs: insert.attrs.clone(),
-                        }],
-                        &patch.seed.properties,
-                    );
-                }
-            }
-            _ => {}
+    });
+    if replacements.len() != empty.len() {
+        return Err(Error::SessionSave(SessionSaveError::Write(
+            "a spliced paragraph is missing from the saved body".to_owned(),
+        )));
+    }
+    let write_body = body.clone();
+    let mut changed = false;
+    let mut replace = |paragraph: &mut Arc<Paragraph>| {
+        if let Some(ordinal) = paragraph.source_ordinal
+            && let Some(written) = replacements.get(&ordinal)
+            && paragraph.content != written.content
+        {
+            *paragraph = Arc::clone(written);
+            changed = true;
         }
     };
-    visit_paragraphs_mut(&mut request.document.content, &mut reconcile);
-    for section in request.document.sections.iter_mut().flatten() {
-        visit_paragraphs_mut(&mut section.content, &mut reconcile);
+    visit_paragraphs_mut(&mut body.content, &mut replace);
+    for section in body.sections.iter_mut().flatten() {
+        visit_paragraphs_mut(&mut section.content, &mut replace);
     }
+    Ok(changed.then_some(write_body))
 }
 
 /// `projected` with the body blocks the save keeps as source bytes taken from `source`, as the
@@ -1356,13 +1328,14 @@ fn keep_source_blocks(
     projected
 }
 
-fn keeps_body_source(
+/// Maps source ordinals to written ordinals after checking all unedited bytes.
+fn preserved_body_splices(
     original: &[u8],
     saved: &[u8],
     plan: &S13ParagraphIds,
     identities: &ParagraphIdentities,
     body_part: &str,
-) -> Option<bool> {
+) -> Option<BTreeMap<u32, u32>> {
     let original = std::str::from_utf8(original).ok()?;
     let saved = std::str::from_utf8(saved).ok()?;
     let original_paragraphs = paragraph_occurrences(original)?;
@@ -1388,6 +1361,7 @@ fn keeps_body_source(
         .peekable();
     let mut saved_order = saved_paragraphs.iter();
     let mut edited_saved = BTreeSet::new();
+    let mut splices = BTreeMap::new();
     let mut ids = BTreeMap::new();
     for paragraph in &original_paragraphs {
         let ordinal = paragraph.ordinal;
@@ -1401,6 +1375,7 @@ fn keeps_body_source(
             let saved = saved_order.next()?;
             if edited_original.contains(&ordinal) {
                 edited_saved.insert(saved.ordinal);
+                splices.insert(ordinal, saved.ordinal);
             } else if paragraph.para_id != saved.para_id {
                 ids.insert(ordinal, saved.para_id.clone()?);
             }
@@ -1413,7 +1388,7 @@ fn keeps_body_source(
         }
     }
     if saved_order.next().is_some() || anchors.next().is_some() {
-        return Some(false);
+        return None;
     }
     let patched;
     let (original, original_paragraphs) = if ids.is_empty() {
@@ -1444,7 +1419,7 @@ fn keeps_body_source(
             .iter()
             .all(|(ordinal, id)| allowed.get(ordinal) == Some(&id))
         {
-            return Some(false);
+            return None;
         }
         patched = patch_paragraph_ids(original, &ids, true)?;
         (patched.as_str(), paragraph_occurrences(&patched)?)
@@ -1460,7 +1435,7 @@ fn keeps_body_source(
             .eq(after.iter().copied().flat_map(str::bytes))
     };
     if same_bytes(&original_slices, &saved_slices) {
-        return Some(true);
+        return Some(splices);
     }
     let saved_id = edited_saved
         .iter()
@@ -1476,11 +1451,11 @@ fn keeps_body_source(
         patch_paragraph_ids(&root_sample, &BTreeMap::from([(0, saved_id.clone())]), true)?;
     let sample_child = element_span(&root_sample, &[0])?;
     if root_sample[..sample_child.start] != saved[..saved_child.start] {
-        return Some(false);
+        return None;
     }
     original_slices[0] = original_slices[0].get(original_child.start..)?;
     saved_slices[0] = saved_slices[0].get(saved_child.start..)?;
-    Some(same_bytes(&original_slices, &saved_slices))
+    same_bytes(&original_slices, &saved_slices).then_some(splices)
 }
 
 fn unedited_body_slices<'a>(

@@ -82,6 +82,8 @@ pub struct Document {
     session_checkpoint: Option<(SessionCheckpoint, Vec<u8>)>,
     /// The paragraph save plan of the session state the model holds.
     session_plan: Option<S13ParagraphIds>,
+    /// The writer's input when reading back a splice changed the model.
+    session_write_body: Option<DocumentBody>,
     /// The Yrs client this replica edits as when it collaborates.
     client_id: Option<u64>,
     emitted_client_clock: AtomicU32,
@@ -118,8 +120,9 @@ impl Drop for Document {
     fn drop(&mut self) {
         let (model, baseline) = (self.model.0.take(), self.session_baseline.take());
         let source_body = self.source_body.take();
+        let write_body = self.session_write_body.take();
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            drop((model, baseline, source_body))
+            drop((model, baseline, source_body, write_body))
         });
     }
 }
@@ -208,6 +211,7 @@ impl Document {
                 session_edits: Vec::new(),
                 session_checkpoint: None,
                 session_plan: None,
+                session_write_body: None,
                 client_id: None,
                 emitted_client_clock: AtomicU32::new(0),
                 version_nonce: 0,
@@ -760,9 +764,13 @@ impl Document {
         modified_by: Option<String>,
         paragraph_ids: Option<S13ParagraphIds>,
     ) -> S13SaveRequest {
+        let body = match self.dirty {
+            Dirty::Session => self.session_write_body.as_ref().unwrap_or(&self.model.body),
+            _ => &self.model.body,
+        };
         S13SaveRequest {
             determinism,
-            document: Self::with_authored_ids(self.model.body.clone(), &self.authored_ids),
+            document: Self::with_authored_ids(body.clone(), &self.authored_ids),
             header_entries: self.model.headers.clone(),
             footer_entries: self.model.footers.clone(),
             footnotes: self.model.footnotes.clone(),

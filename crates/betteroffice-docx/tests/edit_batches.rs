@@ -1212,14 +1212,7 @@ fn empty_paragraph_typing_matches_the_saved_run() {
             let xml = document_xml(&saved.bytes);
             assert!(xml.contains(UNTOUCHED));
             if cell && content.starts_with("<w:r>") {
-                assert!(
-                    xml.contains(
-                        &content
-                            .replace("<w:t></w:t>", "<w:t>Answer</w:t>")
-                            .replace("<w:t/>", "<w:t>Answer</w:t>")
-                    ),
-                    "{xml}"
-                );
+                assert!(xml.contains("<w:r><w:t>Answer</w:t></w:r>"), "{xml}");
             }
             let reopened = Document::open(&saved.bytes).unwrap();
             let before = document.paragraph("1A000040").unwrap();
@@ -1252,4 +1245,233 @@ fn empty_paragraph_mark_applies_to_each_inserted_run() {
     let after = reopened.paragraph("1A000040").unwrap();
     assert_eq!(get_paragraph_text(after), "AB");
     assert_eq!(before.content, after.content);
+}
+
+const EMPTY_BOLD: &str = "<w:r><w:rPr><w:b/></w:rPr><w:t></w:t></w:r>";
+
+fn empty_source(content: &str, cell: bool) -> Vec<u8> {
+    let body = if cell {
+        CELL.replace("<w:r><w:t>Cell text</w:t></w:r>", content)
+    } else {
+        format!(r#"<w:p w14:paraId="1A000040">{content}</w:p>"#)
+    };
+    package_with(&[UNTOUCHED, &body].concat())
+}
+
+fn empty_insert(text: &str, bold: Option<bool>, cell: bool) -> Value {
+    let mut step = insert_text("1A000040", text);
+    if cell {
+        step["target"]["story"] = json!("body:t0:r0c0");
+    }
+    if let Some(bold) = bold {
+        step.as_object_mut().unwrap().remove("text");
+        step["runs"] = json!([{ "text": text, "marks": { "bold": bold } }]);
+    }
+    step
+}
+
+fn check_empty_insert(document: &Document, text: &str) -> String {
+    let saved = document.save_report().unwrap();
+    assert!(!saved.whole_model_write);
+    let reopened = Document::open(&saved.bytes).unwrap();
+    let before = document.paragraph("1A000040").unwrap();
+    let after = reopened.paragraph("1A000040").unwrap();
+    assert_eq!(get_paragraph_text(after), text);
+    assert_eq!(before.content, after.content);
+    assert_eq!(document.sections()[0].content, document.body().content);
+    document_xml(&saved.bytes)
+}
+
+#[test]
+fn explicit_bold_off_overrides_an_empty_bold_cell_run() {
+    let mut document = Document::open(&empty_source(EMPTY_BOLD, true)).unwrap();
+    let step = empty_insert("Answer", Some(false), true);
+    let batch = request(&document, json!([step]));
+    document.apply_edits(&batch).unwrap().unwrap();
+    let xml = check_empty_insert(&document, "Answer");
+    assert!(xml.contains("<w:r><w:t>Answer</w:t></w:r>"), "{xml}");
+}
+
+#[test]
+fn empty_hyperlink_matches_the_whole_paragraph_fallback() {
+    let link = r#"<w:hyperlink w:anchor="x"><w:r><w:rPr><w:highlight w:val="none"/></w:rPr><w:t/></w:r></w:hyperlink>"#;
+    let mut document = Document::open(&empty_source(link, false)).unwrap();
+    let batch = request(&document, json!([insert_text("1A000040", "\u{f000}")]));
+    document.apply_edits(&batch).unwrap().unwrap();
+    let xml = check_empty_insert(&document, "\u{f000}");
+    assert!(!xml.contains("<w:hyperlink"), "{xml}");
+}
+
+#[test]
+fn empty_cell_insertion_matches_the_replica_across_batches() {
+    use docx_edit::{CanonicalItem, EditingDoc, project_story};
+
+    let mut document = Document::open(&empty_source(EMPTY_BOLD, true)).unwrap();
+    let first = request(&document, json!([empty_insert("Answer", None, true)]));
+    document.apply_edits(&first).unwrap().unwrap();
+    let first_xml = check_empty_insert(&document, "Answer");
+    let second = request(
+        &document,
+        json!([{
+            "op": "insertParagraphs",
+            "target": { "story": "body", "paraId": "1A000004" },
+            "at": "start",
+            "paragraphs": [{ "text": "Before the table" }],
+        }]),
+    );
+    document.apply_edits(&second).unwrap().unwrap();
+    let second_xml = check_empty_insert(&document, "Answer");
+    assert!(second_xml.contains("Before the table"));
+    let (_, cell) = first_xml.split_once("<w:tc>").unwrap();
+    let (cell, _) = cell.split_once("</w:tc>").unwrap();
+    assert!(second_xml.contains(&format!("<w:tc>{cell}</w:tc>")));
+
+    let replica = EditingDoc::new(2);
+    replica
+        .apply_update_v1(&document.encode_state_as_update_v1().unwrap())
+        .unwrap();
+    let story = project_story(&replica, "body:t0:r0c0").unwrap();
+    let bold: Vec<_> = story
+        .iter()
+        .filter_map(|item| match item {
+            CanonicalItem::CharItem { marks, .. } => {
+                Some(marks.get("bold").and_then(Value::as_bool) == Some(true))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bold, vec![cell.contains("<w:b/>"); "Answer".len()]);
+}
+
+#[test]
+fn textless_bold_run_with_a_language_mark_matches_the_saved_run() {
+    let content = concat!(
+        r#"<w:pPr><w:rPr><w:lang w:val="fr-FR"/></w:rPr></w:pPr>"#,
+        "<w:r><w:rPr><w:b/></w:rPr></w:r>",
+    );
+    for cell in [false, true] {
+        let mut document = Document::open(&empty_source(content, cell)).unwrap();
+        let batch = request(&document, json!([empty_insert("Answer", None, cell)]));
+        document.apply_edits(&batch).unwrap().unwrap();
+        let xml = check_empty_insert(&document, "Answer");
+        assert!(xml.contains(r#"<w:lang w:val="fr-FR"/>"#), "{xml}");
+        assert!(xml.contains("<w:r><w:t>Answer</w:t></w:r>"), "{xml}");
+    }
+}
+
+#[test]
+fn empty_paragraph_insertion_matrix() {
+    let mut shapes = vec![
+        ("bare", ""),
+        ("run", "<w:r><w:t/></w:r>"),
+        ("bold run", EMPTY_BOLD),
+        (
+            "small caps run",
+            "<w:r><w:rPr><w:smallCaps/></w:rPr><w:t/></w:r>",
+        ),
+        ("two runs", "<w:r><w:t/></w:r><w:r><w:t/></w:r>"),
+        (
+            "hyperlink",
+            r#"<w:hyperlink w:anchor="x"><w:r><w:t/></w:r></w:hyperlink>"#,
+        ),
+        (
+            "bookmark",
+            r#"<w:bookmarkStart w:id="1" w:name="x"/><w:bookmarkEnd w:id="1"/>"#,
+        ),
+    ];
+    let marks = [
+        ("lang", r#"<w:lang w:val="fr-FR"/>"#),
+        ("cs", "<w:cs/>"),
+        ("bCs", "<w:bCs/>"),
+        ("b", "<w:b/>"),
+        ("i", "<w:i/>"),
+        ("sz", r#"<w:sz w:val="24"/>"#),
+        ("color", r#"<w:color w:val="AA1133"/>"#),
+        ("rStyle-free", ""),
+    ]
+    .map(|(name, mark)| (name, format!("<w:pPr><w:rPr>{mark}</w:rPr></w:pPr>")));
+    shapes.extend(marks.iter().map(|(name, xml)| (*name, xml.as_str())));
+    let mut unequal = Vec::new();
+    let mut errors = Vec::new();
+    let mut outcomes = Vec::new();
+    for (name, content) in shapes {
+        for cell in [false, true] {
+            let source = empty_source(content, cell);
+            for (kind, text, bold) in [
+                ("plain", "Answer", None),
+                ("tab", "A\tB", None),
+                ("bold", "Answer", Some(true)),
+                ("complex", "\u{05e9}\u{05dc}\u{05d5}\u{05dd}", None),
+                ("empty", "", None),
+            ] {
+                let case = (name, cell, kind);
+                let mut document = match Document::open(&source) {
+                    Ok(document) => document,
+                    Err(error) => {
+                        errors.push(format!("{case:?}: open failed: {error:?}"));
+                        continue;
+                    }
+                };
+                let Some(original) = document.paragraph("1A000040").cloned() else {
+                    errors.push(format!("{case:?}: missing source paragraph"));
+                    continue;
+                };
+                let batch = request(&document, json!([empty_insert(text, bold, cell)]));
+                match document.apply_edits(&batch) {
+                    Ok(Ok(applied)) => {
+                        outcomes.push(format!("{case:?}: applied"));
+                        if applied.applied == text.is_empty() {
+                            errors.push(format!("{case:?}: unexpected applied flag"));
+                        }
+                    }
+                    Err(Error::SessionSave(SessionSaveError::Unsupported(reason))) => {
+                        outcomes.push(format!("{case:?}: refused {reason:?}"));
+                        if document.paragraph("1A000040") != Some(&original) {
+                            errors.push(format!("{case:?}: refusal changed the paragraph"));
+                        }
+                        match document.save() {
+                            Ok(bytes) if bytes == source => {}
+                            Ok(_) => errors.push(format!("{case:?}: refusal changed the bytes")),
+                            Err(error) => errors.push(format!("{case:?}: save failed: {error:?}")),
+                        }
+                        continue;
+                    }
+                    other => {
+                        errors.push(format!("{case:?}: {other:?}"));
+                        continue;
+                    }
+                }
+                let reopened = match document
+                    .save_report()
+                    .and_then(|report| Document::open(&report.bytes))
+                {
+                    Ok(reopened) => reopened,
+                    Err(error) => {
+                        errors.push(format!("{case:?}: save or reopen failed: {error:?}"));
+                        continue;
+                    }
+                };
+                let (Some(before), Some(after)) =
+                    (document.paragraph("1A000040"), reopened.paragraph("1A000040"))
+                else {
+                    errors.push(format!("{case:?}: missing paragraph after edit or reopen"));
+                    continue;
+                };
+                let actual = get_paragraph_text(after);
+                if actual != text {
+                    errors.push(format!("{case:?}: expected {text:?}, reopened {actual:?}"));
+                }
+                if before.content != after.content {
+                    unequal.push(case);
+                }
+            }
+        }
+    }
+    let expected_unequal: &[(&str, bool, &str)] = &[];
+    assert_eq!(
+        (unequal.as_slice(), errors),
+        (expected_unequal, Vec::<String>::new()),
+        "Expected the pinned model/reopen differences and no errors. Outcomes:\n{}",
+        outcomes.join("\n")
+    );
 }
