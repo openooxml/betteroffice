@@ -1108,17 +1108,6 @@ fn resolve_point_in<'a>(
         HoverTarget::None
     };
 
-    // A blank cell has only a zero-width caret stop. Scope the nearest-line
-    // search to the painted cell before comparing distances to other stops.
-    // The innermost cell of a nested table has the smallest containing clip.
-    if let Some(area) = hits
-        .iter()
-        .filter_map(|hit| containing_cell_area(hit, x, y))
-        .min_by(f64::total_cmp)
-    {
-        hits.retain(|hit| containing_cell_area(hit, x, y) == Some(area));
-    }
-
     // 1. direct hit on a text primitive's box, in paint order
     for h in &hits {
         if h.width <= 0.0 {
@@ -1170,6 +1159,18 @@ fn resolve_point_in<'a>(
             }
             _ => {}
         }
+    }
+
+    // Direct hits above include floating text drawn over a table.
+    // A blank cell has only a zero-width caret stop. Scope the nearest-line
+    // search to the painted cell before comparing distances to other stops.
+    // The innermost cell of a nested table has the smallest containing clip.
+    if let Some(area) = hits
+        .iter()
+        .filter_map(|hit| containing_cell_area(hit, x, y))
+        .min_by(f64::total_cmp)
+    {
+        hits.retain(|hit| containing_cell_area(hit, x, y) == Some(area));
     }
 
     if hits.is_empty() {
@@ -2714,6 +2715,26 @@ mod tests {
             assert_eq!(hit_test(&dl, 0, 281.0, 170.0), Some(21));
             assert_eq!(hit_test(&dl, 0, 161.0, 201.0), Some(31));
         }
+    }
+
+    #[test]
+    fn table_click_preserves_direct_hits_on_floating_text_over_blank_cells() {
+        let mut text_box = run(216.0, 176.0, 50.0, 41);
+        text_box["blockKey"] = "text-box-paragraph".into();
+        let dl = page(
+            serde_json::json!({"x":0,"y":0,"width":500,"height":500}),
+            vec![
+                cell_run(160.0, 160.0, 1, 11, true),
+                cell_run(280.0, 160.0, 2, 21, true),
+                text_box,
+            ],
+        );
+        assert_eq!(hit_test(&dl, 0, 216.0, 176.0), Some(41));
+        assert_eq!(
+            hit_test_regions(&dl, 0, 216.0, 176.0).unwrap().pos,
+            Some(41)
+        );
+        assert_eq!(hit_test(&dl, 0, 274.0, 176.0), Some(11));
     }
 
     #[test]
