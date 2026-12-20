@@ -1,6 +1,8 @@
 use docx_edit::session::{EditSessionCore, Host};
-use docx_layout::types::{BlockId, LayoutBlock, ParagraphSpacing, TableBlock};
-use serde_json::json;
+use docx_layout::types::{
+    BlockExtent, BlockId, LayoutBlock, ParagraphSpacing, TableBlock, TableExtent,
+};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 #[allow(dead_code)]
@@ -99,7 +101,12 @@ fn assert_cell_spacing(session: &EditSessionCore, table: &TableBlock, case: &str
                     assert_eq!(spacing(body), spacing(local), "{case}: {story} {index}");
                     paragraphs += 1;
                 }
-                (LayoutBlock::Table(inner), LayoutBlock::Table(_)) => {
+                (LayoutBlock::Table(inner), LayoutBlock::Table(outer_story_table)) => {
+                    assert_eq!(
+                        spacing(&inner.rows[0].cells[0].blocks[0]),
+                        spacing(&outer_story_table.rows[0].cells[0].blocks[0]),
+                        "{case}: {story} {index}"
+                    );
                     paragraphs += assert_cell_spacing(session, inner, case);
                 }
                 _ => panic!("{case}: unexpected block at {story} {index}"),
@@ -109,8 +116,7 @@ fn assert_cell_spacing(session: &EditSessionCore, table: &TableBlock, case: &str
     paragraphs
 }
 
-fn prepare_input(session: &EditSessionCore) {
-    session.set_local_lowering(true);
+fn layout_body(session: &EditSessionCore) -> Value {
     let font = session
         .register_measure_font(include_bytes!(
             "../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf"
@@ -129,9 +135,38 @@ fn prepare_input(session: &EditSessionCore) {
     session
         .layout_document_with_regions_retained(&request.to_string())
         .unwrap();
+    chains
+}
+
+fn prepare_input(session: &EditSessionCore) {
+    session.set_local_lowering(true);
+    let chains = layout_body(session);
     session
         .build_display_list_frame(&json!({"fontChains": chains}).to_string(), 0.0)
         .unwrap();
+}
+
+fn row_heights(table: &TableExtent, heights: &mut Vec<f64>) {
+    for row in &table.rows {
+        heights.push(row.height);
+        for block in row.cells.iter().flat_map(|cell| &cell.blocks) {
+            if let BlockExtent::Table(inner) = block {
+                row_heights(inner, heights);
+            }
+        }
+    }
+}
+
+fn retained_geometry(session: &EditSessionCore) -> (usize, Vec<f64>) {
+    let layout = session.retained_layout_json().unwrap();
+    let layout: Value = serde_json::from_str(&layout).unwrap();
+    let inputs = session.retained_kernel_inputs_json().unwrap();
+    let mut inputs: Value = serde_json::from_str(&inputs).unwrap();
+    let measure = inputs["measured"][0]["measure"].take();
+    let table: TableExtent = serde_json::from_value(measure).unwrap();
+    let mut heights = Vec::new();
+    row_heights(&table, &mut heights);
+    (layout["layout"]["pages"].as_array().unwrap().len(), heights)
 }
 
 #[test]
@@ -141,6 +176,8 @@ fn generated_cell_spacing_matches_across_stories_and_after_edits() {
     const EDITED: &str = "00000A01";
     const ON: &str = "<w:contextualSpacing/>";
     const OFF: &str = r#"<w:contextualSpacing w:val="0"/>"#;
+    const EXPLICIT_OFF: &str = r#"<w:contextualSpacing w:val="off"/>"#;
+    const EXPLICIT_ON: &str = r#"<w:contextualSpacing w:val="on"/>"#;
     const ALIAS_OFF: &str = r#"<w:contextualSpacing x:val="0"/>"#;
     const ALIAS_ON: &str = r#"<w:contextualSpacing x:val="1"/>"#;
     const BEFORE: &str = r#"w:before="240""#;
@@ -169,6 +206,8 @@ fn generated_cell_spacing_matches_across_stories_and_after_edits() {
         ("before only and after only", one_sided, CELL, 2),
         ("absent", single(AFTER, ""), CELL, 1),
         ("off", single(AFTER, OFF), CELL, 1),
+        ("explicit off", single(AFTER, EXPLICIT_OFF), CELL, 1),
+        ("explicit on", single(BOTH, EXPLICIT_ON), CELL, 1),
         ("alias off", single(AFTER, ALIAS_OFF), CELL, 1),
         ("alias on", single(BOTH, ALIAS_ON), CELL, 1),
         ("lines", single(LINES, ON), CELL, 1),
@@ -188,9 +227,14 @@ fn generated_cell_spacing_matches_across_stories_and_after_edits() {
         resident.apply_input("!", 1.0).unwrap();
         let incremental = blocks(&resident, "body");
         let fresh = session(&bytes);
-        fresh.insert_text(story, EDITED, 1, "!", None, None).unwrap();
+        fresh
+            .insert_text(story, EDITED, 1, "!", None, None)
+            .unwrap();
         let full = blocks(&fresh, "body");
         assert_eq!(json!(incremental), json!(full), "{case}");
+        layout_body(&fresh);
+        let expected = retained_geometry(&fresh);
+        assert_eq!(retained_geometry(&resident), expected, "{case}");
         let LayoutBlock::Table(after) = &incremental[0] else {
             panic!("{case}: expected the edited table");
         };

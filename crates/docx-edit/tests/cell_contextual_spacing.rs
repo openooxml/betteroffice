@@ -120,7 +120,6 @@ fn edges(table: &TableBlock, row: usize, index: usize) -> (f64, f64) {
     (spacing.before.unwrap(), spacing.after.unwrap())
 }
 
-// Word trims here. The rule waits for every open route to carry the inputs.
 #[test]
 fn known_limit_trims_only_cell_edges() {
     let body = table(&[paragraph(ON).repeat(3), paragraph(ON)]);

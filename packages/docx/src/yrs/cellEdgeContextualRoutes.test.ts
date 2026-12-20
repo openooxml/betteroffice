@@ -111,6 +111,8 @@ for (const [name, rows, expectedRows] of [
   ['before only and after only', row(paragraph('w:before="240"', on)) + row(paragraph(after, on)), [0, 1]],
   ['absent', row(paragraph(after, '')), [0]],
   ['off', row(paragraph(after, '<w:contextualSpacing w:val="0"/>')), [0]],
+  ['explicit off', row(paragraph(after, '<w:contextualSpacing w:val="off"/>')), [0]],
+  ['explicit on', row(paragraph(both, '<w:contextualSpacing w:val="on"/>')), [0]],
   ['alias off', row(paragraph(after, '<w:contextualSpacing x:val="0"/>')), [0]],
   ['alias on', row(paragraph(both, '<w:contextualSpacing x:val="1"/>')), [0]],
   ['lines', row(paragraph('w:beforeLines="100" w:afterLines="50"', on)), [0]],

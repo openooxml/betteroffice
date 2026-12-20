@@ -59,7 +59,6 @@ async function roundTrip(
 ) {
   const table = () => editor.yrsBlocksForStory('body')[0] as TableBlock;
   const first = (block: TableBlock) => block.rows[0]!.cells[0]!.blocks[0];
-  // Word trims here. The rule waits for every open route to carry the inputs.
   expect(first(table())).toMatchObject({ attrs: { styleId: 'Normal', spacing: { before: 16 } } });
   for (const styleId of ['Other', 'Normal']) {
     change(styleId);
