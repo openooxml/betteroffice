@@ -712,41 +712,49 @@ fn encode_ops(
             checked_u32(data_offset + relative as usize, "data offset")?,
         );
     }
-    out.reserve_exact(prefix.len());
-    out.splice(0..0, prefix);
+    // Assemble once: prepending `prefix` to `out` in place would reallocate and
+    // copy the data section, then memmove it again to make room.
+    let mut frame = Vec::with_capacity(prefix.len().saturating_add(out.len()));
+    frame.extend_from_slice(&prefix);
+    frame.extend_from_slice(&out);
+    drop(out);
 
-    let total_len = u32::try_from(out.len())
+    let total_len = u32::try_from(frame.len())
         .map_err(|_| "FrameDelta exceeds the v1 u32 byte-length limit".to_owned())?;
-    out[0..4].copy_from_slice(&MAGIC);
-    patch_u16(&mut out, 4, FRAME_DELTA_VERSION);
-    patch_u16(&mut out, 6, FRAME_HEADER_LEN as u16);
-    patch_u32(&mut out, 8, total_len);
-    patch_u32(&mut out, 12, if full { FRAME_FLAG_FULL } else { 0 });
-    patch_u64(&mut out, 16, epochs.doc_epoch);
-    patch_u64(&mut out, 24, epochs.layout_epoch);
-    patch_u64(&mut out, 32, epochs.frame_epoch);
-    patch_u64(&mut out, 40, if full { 0 } else { epochs.base_frame_epoch });
-    patch_u32(&mut out, 48, page_count);
-    patch_u32(&mut out, 52, op_count);
-    patch_u32(&mut out, 56, FRAME_HEADER_LEN as u32);
+    frame[0..4].copy_from_slice(&MAGIC);
+    patch_u16(&mut frame, 4, FRAME_DELTA_VERSION);
+    patch_u16(&mut frame, 6, FRAME_HEADER_LEN as u16);
+    patch_u32(&mut frame, 8, total_len);
+    patch_u32(&mut frame, 12, if full { FRAME_FLAG_FULL } else { 0 });
+    patch_u64(&mut frame, 16, epochs.doc_epoch);
+    patch_u64(&mut frame, 24, epochs.layout_epoch);
+    patch_u64(&mut frame, 32, epochs.frame_epoch);
+    patch_u64(
+        &mut frame,
+        40,
+        if full { 0 } else { epochs.base_frame_epoch },
+    );
+    patch_u32(&mut frame, 48, page_count);
+    patch_u32(&mut frame, 52, op_count);
+    patch_u32(&mut frame, 56, FRAME_HEADER_LEN as u32);
     patch_u32(
-        &mut out,
+        &mut frame,
         60,
         checked_u32(strings_offset, "string table offset")?,
     );
     patch_u32(
-        &mut out,
+        &mut frame,
         64,
         checked_u32(strings_len, "string table length")?,
     );
     patch_u32(
-        &mut out,
+        &mut frame,
         68,
         checked_u32(data_offset, "data section offset")?,
     );
-    patch_u32(&mut out, 72, list.contract_version.unwrap_or_default());
+    patch_u32(&mut frame, 72, list.contract_version.unwrap_or_default());
 
-    Ok(out)
+    Ok(frame)
 }
 
 struct PrepareOptions {
