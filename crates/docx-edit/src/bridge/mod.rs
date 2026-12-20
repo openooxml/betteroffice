@@ -33,7 +33,7 @@
 //! page content height, and the mapping from yrs ids to the numeric ids the
 //! layout contract uses — arrive in [`RenderEnv`].
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -63,6 +63,8 @@ pub(crate) mod group_pictures;
 mod group_transforms;
 #[cfg(test)]
 mod hidden_rows_tests;
+#[cfg(test)]
+mod hide_mark_tests;
 pub(crate) mod local;
 pub(crate) mod preview;
 pub mod reservations;
@@ -540,6 +542,9 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
     let source_theme = source_font_theme(doc);
     local.source_font_scheme = source_theme.as_ref().map(|theme| theme.font_scheme.clone());
     let with_sources = RenderEnv {
+        doc_grid_pitch_px: env
+            .doc_grid_pitch_px
+            .filter(|_| !story_id.starts_with("hf:")),
         font_theme: env.font_theme.clone().or(source_theme),
         media: if env.media_tokens && env.media.is_empty() {
             doc.media_sources()
@@ -571,7 +576,7 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
         txn.get_map(COMMENTS)
             .is_some_and(|comments| comments.len(&txn) != 0),
     );
-    let mut active_stories = BTreeSet::new();
+    let mut stories = StoryWalk::default();
     let mut map = preview::LoweringOutput::default();
     let session = txn.get_map(crate::identity::SESSION);
     let has_sequence_metadata = session
@@ -621,7 +626,7 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
         story_id,
         env,
         0,
-        &mut active_stories,
+        &mut stories,
         &mut list_state,
         CellEdges {
             inside_cell,
@@ -632,6 +637,7 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
         revealable,
         local,
         recording.as_mut(),
+        None,
     )?;
     *preview_units = recording.map(|recording| recording.finish(has_sequence_metadata));
     // Word numbers SEQ fields in the main text only.
@@ -649,10 +655,38 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
 }
 
 #[derive(Clone, Copy, Default)]
-struct CellEdges {
+struct CellEdges<'a> {
     before: bool,
     after: bool,
     inside_cell: bool,
+    contextual_styles: Option<&'a crate::seed::SourceMetadata>,
+}
+
+#[derive(Default)]
+struct StoryWalk {
+    active: BTreeSet<String>,
+    raw_inline_stories: Option<HashSet<Arc<str>>>,
+}
+
+impl StoryWalk {
+    fn has_raw_inlines<T: ReadTxn>(&mut self, txn: &T, story: &str) -> bool {
+        let stories = self.raw_inline_stories.get_or_insert_with(|| {
+            #[cfg(test)]
+            hide_mark_tests::RAW_INLINE_SCANS.with(|count| count.set(count.get() + 1));
+            let mut stories = HashSet::new();
+            if let Some(marks) = txn.get_map(crate::RAW_INLINES) {
+                for (_, value) in marks.iter(txn) {
+                    if let Out::Any(Any::Map(mark)) = value
+                        && let Some(Any::String(story)) = mark.get("story")
+                    {
+                        stories.insert(story.clone());
+                    }
+                }
+            }
+            stories
+        });
+        stories.contains(story)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -661,9 +695,9 @@ fn lower_story<T: ReadTxn>(
     story_id: &str,
     env: &RenderEnv,
     pm_base: u64,
-    active_stories: &mut BTreeSet<String>,
+    stories: &mut StoryWalk,
     list_state: &mut ListState,
-    cell_edges: CellEdges,
+    cell_edges: CellEdges<'_>,
     map: &mut preview::LoweringOutput,
     opaque_sequences: &mut BTreeSet<String>,
     revealable: &mut Option<Vec<LayoutBlock>>,
@@ -674,7 +708,7 @@ fn lower_story<T: ReadTxn>(
         story_id,
         env,
         pm_base,
-        active_stories,
+        stories,
         list_state,
         cell_edges,
         map,
@@ -682,7 +716,14 @@ fn lower_story<T: ReadTxn>(
         revealable,
         local,
         None,
+        None,
     )
+}
+
+struct CellProperties<'a> {
+    table: &'a HashMap<String, Any>,
+    row: &'a HashMap<String, Any>,
+    cell: &'a HashMap<String, Any>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -691,16 +732,17 @@ fn lower_story_with_preview<T: ReadTxn>(
     story_id: &str,
     env: &RenderEnv,
     pm_base: u64,
-    active_stories: &mut BTreeSet<String>,
+    stories: &mut StoryWalk,
     list_state: &mut ListState,
-    cell_edges: CellEdges,
+    cell_edges: CellEdges<'_>,
     map: &mut preview::LoweringOutput,
     opaque_sequences: &mut BTreeSet<String>,
     revealable: &mut Option<Vec<LayoutBlock>>,
     local: &mut local::LocalLowering,
     mut recording: Option<&mut preview::UnitRecorder>,
+    cell_properties: Option<CellProperties<'_>>,
 ) -> Result<(Vec<LayoutBlock>, u64), BridgeError> {
-    if !active_stories.insert(story_id.to_owned()) {
+    if !stories.active.insert(story_id.to_owned()) {
         return Err(BridgeError::RecursiveStory(story_id.to_owned()));
     }
     let story_slot = map.story_count();
@@ -725,11 +767,11 @@ fn lower_story_with_preview<T: ReadTxn>(
             .as_ref()
             .map_or(owned_chunks.as_slice(), |chunks| chunks.diffs.as_slice());
         let initial = preview::WalkPosition::new(story_slot, pm_base, map);
-        let (blocks, after, _) = walk_story_chunks(
+        let (mut blocks, after, _) = walk_story_chunks(
             txn,
             story_id,
             env,
-            active_stories,
+            stories,
             list_state,
             cell_edges,
             map,
@@ -743,6 +785,18 @@ fn lower_story_with_preview<T: ReadTxn>(
             BTreeSet::new(),
             recording.as_deref_mut(),
         )?;
+        if let Some(properties) = cell_properties {
+            suppress_hidden_cell_mark(
+                txn,
+                story_id,
+                stories,
+                properties,
+                chunks,
+                &comments,
+                local,
+                &mut blocks,
+            );
+        }
         if let Some(recording) = recording {
             recording.save_chunks(chunks, comments);
         }
@@ -751,7 +805,7 @@ fn lower_story_with_preview<T: ReadTxn>(
     if story_id == "body" {
         local.chunks = None;
     }
-    active_stories.remove(story_id);
+    stories.active.remove(story_id);
     result
 }
 
@@ -838,9 +892,9 @@ fn walk_story_chunks<T: ReadTxn>(
     txn: &T,
     story_id: &str,
     env: &RenderEnv,
-    active_stories: &mut BTreeSet<String>,
+    stories: &mut StoryWalk,
     list_state: &mut ListState,
-    cell_edges: CellEdges,
+    cell_edges: CellEdges<'_>,
     map: &mut preview::LoweringOutput,
     opaque_sequences: &mut BTreeSet<String>,
     revealable: &mut Option<Vec<LayoutBlock>>,
@@ -899,8 +953,8 @@ fn walk_story_chunks<T: ReadTxn>(
                     && pending_hidden_field_blocks.is_empty()
                     && pending_code_join.is_none()
                     && field_join.is_none()
-                    && active_stories.len() == 1
-                    && active_stories.contains(story_id),
+                    && stories.active.len() == 1
+                    && stories.active.contains(story_id),
             }
         };
     }
@@ -924,8 +978,8 @@ fn walk_story_chunks<T: ReadTxn>(
             && pending_code_join.is_none()
             && field_join.is_none()
             && story_id == "body"
-            && active_stories.len() == 1
-            && active_stories.contains("body");
+            && stories.active.len() == 1
+            && stories.active.contains("body");
         if !local.legacy && !local.blocked && at_block_boundary && paragraph_start == story_index {
             plain.start(local_safe && paragraph_runs.is_empty() && paragraph_drawings.is_empty());
         }
@@ -1299,7 +1353,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         pm_cursor,
                         cell_edges.inside_cell,
                         env,
-                        active_stories,
+                        stories,
                         unnumbered.as_mut().unwrap_or(&mut *list_state),
                         map,
                         opaque_sequences,
@@ -1308,7 +1362,7 @@ fn walk_story_chunks<T: ReadTxn>(
                     )?;
                     let rows_shown = !lowered.rows.is_empty();
                     if story_id == "body"
-                        && active_stories.len() == 1
+                        && stories.active.len() == 1
                         && let BlockId::Str(id) = &lowered.id
                     {
                         local.table_embeds.insert(id.clone(), table.clone());
@@ -1466,7 +1520,7 @@ fn walk_story_chunks<T: ReadTxn>(
                     &child_story,
                     env,
                     pm_cursor + 1,
-                    active_stories,
+                    stories,
                     unnumbered.as_mut().unwrap_or(&mut *list_state),
                     CellEdges {
                         before: cell_edges.before && story_index == 0,
@@ -2339,7 +2393,7 @@ impl FieldJoin {
         list_state: &mut ListState,
         map: &mut preview::LoweringOutput,
         story_slot: u32,
-        cell_edges: CellEdges,
+        cell_edges: CellEdges<'_>,
         opaque_sequences: &mut BTreeSet<String>,
         revealable: &mut Option<Vec<LayoutBlock>>,
     ) -> Vec<LayoutBlock> {
@@ -2424,6 +2478,126 @@ fn note_ref_label(id: f64) -> String {
 const UNAVAILABLE_TABLE_NODE_SIZE: u64 = 2;
 
 #[allow(clippy::too_many_arguments)]
+fn suppress_hidden_cell_mark<T: ReadTxn>(
+    txn: &T,
+    story: &str,
+    stories: &mut StoryWalk,
+    CellProperties { table, row, cell }: CellProperties<'_>,
+    chunks: &[yrs::types::text::Diff<YChange>],
+    comments: &CommentIntervals,
+    local: &local::LocalLowering,
+    blocks: &mut [LayoutBlock],
+) {
+    use crate::format::RPR_CHANGE;
+    use crate::structured::source::InlineSource;
+
+    let ([chunk], [LayoutBlock::Paragraph(paragraph)]) = (chunks, blocks) else {
+        return;
+    };
+    let Out::YMap(mark) = &chunk.insert else {
+        return;
+    };
+    let Some(attrs) = paragraph.attrs.as_mut() else {
+        return;
+    };
+    let hide_mark = cell
+        .get("_originalFormatting")
+        .and_then(any_map)
+        .and_then(|format| map_bool(format, "hideMark"));
+    let present = |value: Option<&Any>| value.is_some_and(|value| !is_nullish(value));
+    if hide_mark != Some(true)
+        || !matches!(
+            cell.get("textDirection").and_then(any_str),
+            None | Some("lrTb")
+        )
+        || table.get("tblPrChange").is_some_and(|change| match change {
+            Any::Array(changes) => !changes.is_empty(),
+            _ => !is_nullish(change),
+        })
+        || ["trIns", "trDel", "trPrChange"]
+            .iter()
+            .any(|key| present(row.get(*key)))
+        || ["cellMarker", "tcPrChange"]
+            .iter()
+            .any(|key| present(cell.get(*key)))
+        || !is_pilcrow(mark, txn)
+        || !paragraph.runs.is_empty()
+        || !comments.boundaries.is_empty()
+        || attrs.num_pr.is_some()
+        || attrs.list_marker.is_some()
+        || attrs.borders.is_some()
+        || attrs.shading.is_some()
+    {
+        return;
+    }
+    let excluded = [
+        "bookmarks",
+        "numPr",
+        "borders",
+        "shading",
+        "pPrChange",
+        "pPrIns",
+        "pPrDel",
+        RPR_CHANGE,
+    ];
+    let revisions = [INS, DEL, RPR_CHANGE];
+    if excluded
+        .iter()
+        .any(|key| present(shared_any(mark, txn, key).as_ref()))
+        || revisions
+            .iter()
+            .any(|key| attribute(chunk.attributes.as_deref(), key).is_some())
+        || shared_any(mark, txn, "defaultTextFormatting")
+            .as_ref()
+            .and_then(any_map)
+            .is_some_and(|format| revisions.iter().any(|key| present(format.get(*key))))
+    {
+        return;
+    }
+    if let Some(Any::Array(runs)) = shared_any(mark, txn, "_originalRunBoundaries")
+        && runs.iter().any(|run| {
+            any_map(run)
+                .and_then(|run| run.get("text"))
+                .and_then(any_str)
+                == Some("")
+        })
+    {
+        return;
+    }
+    if stories.has_raw_inlines(txn, story) {
+        return;
+    }
+    if let Some(source) = local.source.upgrade() {
+        let provenance = &source.read().provenance;
+        if provenance.raw_blocks.contains_key(story)
+            || provenance.by_story.get(story).is_some_and(|(inline, _)| {
+                inline.iter().any(|&index| {
+                    let record = &provenance.inline[index];
+                    matches!(record.content, InlineSource::Omitted { .. })
+                        && record
+                            .pin
+                            .position
+                            .as_ref()
+                            .and_then(|at| sticky_offset(at, txn))
+                            .is_some()
+                })
+            })
+        {
+            return;
+        }
+    }
+    attrs.suppress_empty_paragraph_height = Some(true);
+    let spacing = attrs.spacing.get_or_insert_default();
+    spacing.before = Some(0.0);
+    spacing.after = Some(0.0);
+    spacing.before_lines = Some(0.0);
+    spacing.after_lines = Some(0.0);
+    spacing.line = Some(0.0);
+    spacing.line_rule = Some("exact".to_owned());
+    spacing.line_unit = Some("px".to_owned());
+}
+
+#[allow(clippy::too_many_arguments)]
 fn lower_table<T: ReadTxn>(
     payload: &crate::unavailable_tables::TablePayload,
     txn: &T,
@@ -2432,7 +2606,7 @@ fn lower_table<T: ReadTxn>(
     pm_start: u64,
     inside_cell: bool,
     env: &RenderEnv,
-    active_stories: &mut BTreeSet<String>,
+    stories: &mut StoryWalk,
     list_state: &mut ListState,
     map: &mut preview::LoweringOutput,
     opaque_sequences: &mut BTreeSet<String>,
@@ -2491,9 +2665,10 @@ fn lower_table<T: ReadTxn>(
 
     let original = tbl_pr.get("_originalFormatting").and_then(any_map);
     let table_margins = tbl_pr.get("cellMargins").and_then(any_map);
-    let default_margins = style_cell_margins(tbl_pr, env, local.source.upgrade().as_deref());
-    let style_source = local.source.upgrade().filter(|_| original.is_none());
-    let style = style_source.as_deref().map(|source| {
+    let source = local.source.upgrade();
+    let default_margins = style_cell_margins(tbl_pr, env, source.as_deref());
+    let style_source = source.as_ref().filter(|_| original.is_none());
+    let style = style_source.map(|source| {
         let theme = (!env.theme_colors.is_empty())
             .then(|| serde_json::json!({ "colorScheme": env.theme_colors }));
         source.unseeded_table_style(unseeded_style_table(tbl_pr, grid, row_values), theme)
@@ -2501,13 +2676,16 @@ fn lower_table<T: ReadTxn>(
     let mut cell_text = style
         .as_ref()
         .filter(|style| style.styled())
-        .and(style_source.clone())
+        .and(style_source.cloned())
         .map(|source| {
             cell_text::CellText::new(
                 crate::seed::CellTextStyle::new(source),
                 env.font_theme.as_ref(),
             )
         });
+    let contextual_styles = source
+        .as_deref()
+        .filter(|_| original.is_some() || cell_text.is_some());
     let grid_widths: Vec<Option<f64>> = grid.iter().map(any_number).collect();
     let total_grid_width: f64 = grid_widths.iter().flatten().sum();
     let mut column_row_ends = vec![0usize; grid_widths.len()];
@@ -2610,6 +2788,7 @@ fn lower_table<T: ReadTxn>(
                 before: true,
                 after: true,
                 inside_cell: true,
+                contextual_styles,
             };
             let outer_cell_text = cell_text
                 .take()
@@ -2623,18 +2802,24 @@ fn lower_table<T: ReadTxn>(
                     local.cell_text.replace(text)
                 });
             let lowered = if crate::story_text(txn, &cell_story).is_some() {
-                lower_story(
+                lower_story_with_preview(
                     txn,
                     &cell_story,
                     env,
                     cell_pm_start + 1,
-                    active_stories,
+                    stories,
                     list_state,
                     cell_edges,
                     map,
                     opaque_sequences,
                     revealable,
                     local,
+                    None,
+                    (!inside_cell).then_some(CellProperties {
+                        table: tbl_pr,
+                        row: tr_pr,
+                        cell: tc_pr,
+                    }),
                 )
             } else {
                 local.block(true);
@@ -2645,7 +2830,7 @@ fn lower_table<T: ReadTxn>(
                     &cell_story,
                     env,
                     cell_pm_start + 1,
-                    active_stories,
+                    stories,
                     list_state,
                     cell_edges,
                     map,
@@ -6261,25 +6446,55 @@ fn paragraph_auto_spacing(values: &BTreeMap<String, Any>, key: &str) -> bool {
 fn suppress_cell_edge_spacing(
     blocks: &mut [LayoutBlock],
     values: &BTreeMap<String, Any>,
-    edges: CellEdges,
+    edges: CellEdges<'_>,
 ) {
+    if !edges.before && !edges.after {
+        return;
+    }
+    let Some(attrs) = blocks.iter().find_map(|block| match block {
+        LayoutBlock::Paragraph(paragraph) => paragraph.attrs.as_ref(),
+        _ => None,
+    }) else {
+        return;
+    };
+    let style_id = attrs
+        .effective_style_id
+        .as_deref()
+        .or(attrs.style_id.as_deref())
+        .filter(|id| !id.is_empty());
+    let contextual = attrs.contextual_spacing == Some(true)
+        && values
+            .get("_originalFormatting")
+            .and_then(any_map)
+            .and_then(|original| map_bool(original, "contextualSpacing"))
+            == Some(true)
+        && edges
+            .contextual_styles
+            .and_then(|source| source.cell_spacing_normal_style_id())
+            .is_some_and(|normal| style_id.is_none_or(|id| id == normal));
     if edges.before
-        && paragraph_auto_spacing(values, "beforeAutospacing")
+        && (contextual || paragraph_auto_spacing(values, "beforeAutospacing"))
         && let Some(spacing) = blocks.iter_mut().find_map(|block| match block {
             LayoutBlock::Paragraph(paragraph) => paragraph.attrs.as_mut()?.spacing.as_mut(),
             _ => None,
         })
     {
         spacing.before = Some(0.0);
+        if contextual {
+            spacing.before_lines = None;
+        }
     }
     if edges.after
-        && paragraph_auto_spacing(values, "afterAutospacing")
+        && (contextual || paragraph_auto_spacing(values, "afterAutospacing"))
         && let Some(spacing) = blocks.iter_mut().rev().find_map(|block| match block {
             LayoutBlock::Paragraph(paragraph) => paragraph.attrs.as_mut()?.spacing.as_mut(),
             _ => None,
         })
     {
         spacing.after = Some(0.0);
+        if contextual {
+            spacing.after_lines = None;
+        }
     }
 }
 
@@ -6515,19 +6730,54 @@ fn lower_math_kind(
     {
         return RawRunKind::Text(fallback);
     }
-    let Ok(image) = serde_json::from_value::<ImageRun>(serde_json::json!({
-        "src": "",
-        "width": width,
-        "height": height,
-        "wrapType": "inline",
-        "displayMode": "inline",
-    })) else {
-        return RawRunKind::Text(fallback);
-    };
     RawRunKind::Image(ImageRun {
+        src: String::new(),
+        relationship_id: None,
+        width,
+        height,
+        alt: None,
+        shape_type: None,
+        transform: None,
+        position: None,
+        wrap_type: Some("inline".to_owned()),
+        display_mode: Some("inline".to_owned()),
+        css_float: None,
+        dist_top: None,
+        dist_bottom: None,
+        dist_left: None,
+        dist_right: None,
+        crop_top: None,
+        crop_right: None,
+        crop_bottom: None,
+        crop_left: None,
+        opacity: None,
+        rotation_deg: None,
+        flip_h: None,
+        flip_v: None,
+        rotation_bounds: None,
+        wrap_text: None,
+        wrap_polygon: None,
+        allow_overlap: None,
+        layout_in_cell: None,
+        no_change_aspect: None,
+        effect_extent: None,
+        effects: None,
+        outline: None,
+        decorative: None,
+        hyperlink: None,
+        inline_shape: None,
+        inline_chart: None,
         inline_math: Some(Box::new(layout)),
         baseline_depth: Some(depth),
-        ..image
+        horizontal_rule: None,
+        is_insertion: None,
+        is_deletion: None,
+        change_author: None,
+        change_date: None,
+        change_revision_id: None,
+        revision_paint: None,
+        pm_start: None,
+        pm_end: None,
     })
 }
 
@@ -7163,6 +7413,28 @@ mod tests {
     use crate::{EditCtx, FormatPolicy, Position, RawOp, SimpleFormat, StoryRange};
 
     const DATE: &str = "2026-07-13T12:00:00Z";
+
+    #[test]
+    fn equation_image_has_only_inline_math_and_dimensions() {
+        let omml = "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>";
+        let layout = ooxml_text::math::layout_omml(omml, 12.0, false).unwrap();
+        let RawRunKind::Image(image) = lower_math_kind(omml, false, "x".to_owned(), Some(12.0))
+        else {
+            panic!("expected an inline equation");
+        };
+        assert_eq!(
+            serde_json::to_value(image).unwrap(),
+            json!({
+                "src": "",
+                "width": f64::from(layout.width),
+                "height": f64::from(layout.ascent + layout.depth),
+                "wrapType": "inline",
+                "displayMode": "inline",
+                "inlineMath": layout,
+                "baselineDepth": f64::from(layout.depth),
+            })
+        );
+    }
 
     fn yrs_attrs(value: Value) -> Attrs {
         let value = crate::seed::any_from_value(value).unwrap();
