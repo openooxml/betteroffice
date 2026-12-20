@@ -17835,8 +17835,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
 
         for (key, height) in [("1", -0.0), ("2", f64::from_bits(0x7ff8_0000_0000_0002))] {
             let mut pass = make_pass(&primary);
-            pass.layout.pages[0]
-                .put_line_marks(HashMap::from([((json!("p1"), 0, 1), vec![true])]));
+            pass.layout.pages[0].put_line_marks(HashMap::from([((json!("p1"), 0, 1), vec![true])]));
             let pages = format!("{:?}", pass.layout.pages);
             let marks = page_marks(&pass.layout);
             Arc::make_mut(

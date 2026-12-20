@@ -123,7 +123,9 @@ fn retained_cjk_positions_match_full_layout_after_two_bulk_edits() {
                 .unwrap()
                 .applied
         );
-        engine.layout_document_with_regions_retained(&input).unwrap();
+        engine
+            .layout_document_with_regions_retained(&input)
+            .unwrap();
         let after = engine.stats();
         assert_eq!(after.retained_pages, PAGES);
         assert_eq!(
@@ -221,7 +223,12 @@ fn generated_body(case: Case) -> String {
     }
     body.push_str(&paragraph(NOTE_INDEX, "日本", true, true));
     if case == Case::FootnoteSplit {
-        body.push_str(&paragraph(NOTE_INDEX + 1, &"中文日本".repeat(80), false, false));
+        body.push_str(&paragraph(
+            NOTE_INDEX + 1,
+            &"中文日本".repeat(80),
+            false,
+            false,
+        ));
     }
     body
 }
@@ -244,18 +251,22 @@ fn batches(doc: &EditingDoc, sequence: Sequence) -> Vec<Vec<Value>> {
     let start = 3 * NOTE_INDEX / 4;
     match sequence {
         Sequence::InsertPage => vec![vec![insert(start, &"中文日本".repeat(80))]],
-        Sequence::DeletePageText => vec![paragraphs[start..start + PER_PAGE]
-            .iter()
-            .map(|p| {
-                json!({"op": "deleteText", "target": {
-                    "kind": "paragraph", "story": "body", "paraId": p.para_id
-                }})
-            })
-            .collect()],
-        Sequence::PageStarts => vec![(start..NOTE_INDEX)
-            .step_by(PER_PAGE)
-            .map(|index| insert(index, "中"))
-            .collect()],
+        Sequence::DeletePageText => vec![
+            paragraphs[start..start + PER_PAGE]
+                .iter()
+                .map(|p| {
+                    json!({"op": "deleteText", "target": {
+                        "kind": "paragraph", "story": "body", "paraId": p.para_id
+                    }})
+                })
+                .collect(),
+        ],
+        Sequence::PageStarts => vec![
+            (start..NOTE_INDEX)
+                .step_by(PER_PAGE)
+                .map(|index| insert(index, "中"))
+                .collect(),
+        ],
         Sequence::TwoRanges => [2 * NOTE_INDEX / 3, start]
             .map(|index| vec![insert(index, "中")])
             .into(),
@@ -339,7 +350,9 @@ fn justified_positions_match_full_layout_after_each_bulk_edit() {
                 assert_eq!(split["carriedToNext"], true);
                 assert!(split["toLine"].as_u64().unwrap() < 19);
             } else {
-                engine.layout_document_with_regions_retained(&input).unwrap();
+                engine
+                    .layout_document_with_regions_retained(&input)
+                    .unwrap();
             }
             for (edit, steps) in batches(&host, sequence).into_iter().enumerate() {
                 let batch = serde_json::from_value(json!({
@@ -360,7 +373,9 @@ fn justified_positions_match_full_layout_after_each_bulk_edit() {
                 );
                 let update = host.encode_state_as_update_v1();
                 engine.doc().apply_host_update_v1(&update).unwrap();
-                engine.layout_document_with_regions_retained(&input).unwrap();
+                engine
+                    .layout_document_with_regions_retained(&input)
+                    .unwrap();
                 let after = engine.stats();
                 assert_eq!(
                     after.incremental_pagination_calls,
