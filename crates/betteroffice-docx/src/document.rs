@@ -413,6 +413,15 @@ impl Document {
         }
     }
 
+    fn is_cell_paragraph(&self, locator: Locator<'_>) -> bool {
+        self.tables()
+            .into_iter()
+            .flat_map(|table| &table.rows)
+            .flat_map(|row| &row.cells)
+            .flat_map(|cell| &cell.content)
+            .any(|block| matches!(block, BlockContent::Paragraph(p) if locator.matches(p)))
+    }
+
     fn replace_located_text(
         &mut self,
         locator: Locator<'_>,
@@ -447,7 +456,13 @@ impl Document {
                     }
                     return Err(Error::ParagraphNotFound(id.to_owned()));
                 }
-                (Ok(_), _) if session => {
+                (Ok(paragraph), _)
+                    if session
+                        || (self.dirty == Dirty::Clean
+                            && !text.is_empty()
+                            && paragraph.content.is_empty()
+                            && self.is_cell_paragraph(locator)) =>
+                {
                     return self.replace_in_session(locator, label, text, client_id, context);
                 }
                 (Err(error), _) => return Err(error),

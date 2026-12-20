@@ -1536,3 +1536,46 @@ fn empty_paragraph_insertion_matrix() {
         outcomes.join("\n")
     );
 }
+
+#[test]
+fn replacing_an_empty_cell_with_inherited_formatting_only_patches_its_paragraph() {
+    let defaults = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults>"#;
+    let style = r#"<w:style w:type="paragraph" w:styleId="Answer"><w:name w:val="Answer"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>"#;
+    for mark in ["", r#"<w:pPr><w:pStyle w:val="Answer"/></w:pPr>"#] {
+        let cell = CELL.replace("<w:r><w:t>Cell text</w:t></w:r>", mark);
+        let source = package_with_styles(
+            &[UNTOUCHED, &cell].concat(),
+            Some(&format!("{defaults}{style}")),
+        );
+        for by_id in [false, true] {
+            let mut document = Document::open(&source).unwrap();
+            if by_id {
+                document
+                    .replace_paragraph_text("1A000040", "Answer")
+                    .unwrap();
+            } else {
+                document
+                    .replace_paragraph_text_at(document.paragraphs().len() - 1, "Answer")
+                    .unwrap();
+            }
+            let saved = document.save_report().unwrap();
+            assert!(!saved.whole_model_write);
+            assert!(saved.structure_dropped.is_none());
+            let expected = cell.replace("</w:p>", "<w:r><w:t>Answer</w:t></w:r></w:p>");
+            assert_eq!(
+                document_xml(&saved.bytes),
+                document_xml(&source).replace(&cell, &expected)
+            );
+            let mut reopened = Document::open(&saved.bytes).unwrap();
+            reopened
+                .replace_paragraph_text("1A000040", "Again")
+                .unwrap();
+            let next = reopened.save_report().unwrap();
+            assert!(!next.whole_model_write);
+            assert_eq!(
+                document_xml(&next.bytes),
+                document_xml(&saved.bytes).replace(">Answer<", ">Again<")
+            );
+        }
+    }
+}
