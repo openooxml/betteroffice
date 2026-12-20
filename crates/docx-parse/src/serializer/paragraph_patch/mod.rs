@@ -35,7 +35,7 @@ mod work {
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use serde_json::Value;
 
@@ -49,7 +49,6 @@ pub(crate) struct PatchContext {
     pub part: String,
     pub namespaces: BTreeMap<String, String>,
     pub package_depth: usize,
-    pub inline_paragraph: Option<Arc<crate::paragraph::Paragraph>>,
 }
 
 impl PatchContext {
@@ -59,7 +58,6 @@ impl PatchContext {
             part: "word/document.xml".to_owned(),
             namespaces: BTreeMap::from([("w".to_owned(), lower::WORD.to_owned())]),
             package_depth: 0,
-            inline_paragraph: None,
         }
     }
 }
@@ -127,7 +125,6 @@ impl NamespaceScopes {
             part: part.to_owned(),
             namespaces,
             package_depth: 0,
-            inline_paragraph: None,
         }
     }
 
@@ -392,11 +389,6 @@ fn patch_inner(
         cell.unit = unit;
     }
     let (mut output, units) = text::write(source, &lowered, patch)?;
-    if let Some(live) = &context.inline_paragraph
-        && verify::inline_result(&units, live) != Some(true)
-    {
-        return Err(Failure::structure("inline insertion differs from projection"));
-    }
     let mut properties = patch.seed.properties.clone();
     apply_deltas(&mut properties, &patch.para_deltas)?;
     shift_markers(&mut properties, &patch.text_edits)?;

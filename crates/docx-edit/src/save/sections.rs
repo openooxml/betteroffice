@@ -94,7 +94,7 @@ fn tag_name_end(xml: &[u8], start: usize) -> usize {
             .count()
 }
 
-pub(super) fn tag_end(xml: &[u8], mut at: usize) -> Option<(usize, bool)> {
+fn tag_end(xml: &[u8], mut at: usize) -> Option<(usize, bool)> {
     while let Some(&byte) = xml.get(at) {
         match byte {
             b'>' => return Some((at + 1, false)),

@@ -38,7 +38,6 @@ use crate::projection::{
     ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput, ProjectionRevisionIds,
     runs,
 };
-use crate::provenance::Proof;
 use crate::{EditingDoc, SegmentContent};
 
 const DEFAULT_NOW: &str = "1970-01-01T00:00:00.000Z";
@@ -332,30 +331,26 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<SessionSave, SessionSaveError> {
-        let result = self.save_native(options, None);
-        if let Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
-            family: ProjectionFamily::Fields,
-            kind,
-            ..
-        })) = &result
+        let result = self.save_native(options);
+        if !cfg!(target_family = "wasm")
+            && let Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
+                family: ProjectionFamily::Fields,
+                kind,
+                paragraph,
+            })) = &result
             && matches!(kind.as_str(), "image" | "sdt")
             && options.source_paragraphs.is_none()
             && options.revision_ids.is_empty()
             && !options.update_modified_date
             && options.modified_by.is_none()
-            && let Some((key, proof)) = self.provenance_snapshot().single_body_insertion(self)
-            && let Ok(saved) = self.save_native(options, Some((key, &proof)))
+            && let Some(saved) = self.save_inline_insertion(*paragraph, kind)
         {
             return Ok(saved);
         }
         result
     }
 
-    fn save_native(
-        &self,
-        options: &SessionSaveOptions,
-        insertion: Option<(&str, &Proof)>,
-    ) -> Result<SessionSave, SessionSaveError> {
+    fn save_native(&self, options: &SessionSaveOptions) -> Result<SessionSave, SessionSaveError> {
         self.refuse_explicit_ids_beside_saved_ids(options)?;
         let index = self.source_index().ok_or(SessionSaveError::NoSource)?;
         let source = index.bytes();
@@ -372,7 +367,6 @@ impl EditingDoc {
             unchanged,
             determinism,
             SaveTarget::Native(&mut bookmark),
-            insertion,
         )?
         else {
             if let Some(saved) = bookmark {
@@ -412,10 +406,6 @@ impl EditingDoc {
         let original =
             RetainedPackage::from_bytes(source.clone()).map_err(SessionSaveError::Write)?;
         let mut spliced_body = prepared.spliced_body;
-        let inline_part = spliced_body
-            .as_ref()
-            .filter(|_| insertion.is_some())
-            .map(|body| body.part.clone());
         let mut changed_parts = BTreeSet::new();
         for (position, (part, _)) in original.parts().enumerate() {
             ooxml_opc::progress::pulse();
@@ -438,11 +428,6 @@ impl EditingDoc {
             body.verify(None, &report)?;
         }
         changed_parts.extend(saved_parts.into_keys());
-        if let Some(part) = inline_part
-            && (changed_parts.len() != 1 || !changed_parts.contains(&part))
-        {
-            return Err(Unsupported::WholePart { part }.into());
-        }
         let mut saved_revision_ids = self.saved_revision_ids.lock().unwrap();
         if !options.revision_ids.is_empty() || self.version() == version {
             *saved_revision_ids = None;
@@ -456,6 +441,73 @@ impl EditingDoc {
                 structure_dropped: report.structure_dropped,
             },
         })
+    }
+
+    fn save_inline_insertion(&self, paragraph: usize, kind: &str) -> Option<SessionSave> {
+        let version = self.version();
+        let provenance = self.provenance_snapshot();
+        let (key, proof) = provenance.single_body_insertion(self)?;
+        let index = self.source_index()?;
+        let path = index.body_part_path()?;
+        let plan = self.paragraph_save_plan();
+        let written = written_body_paragraphs(&plan, path, false).ok()?;
+        let keys = self.body_keys().ok()?;
+        let ordinal = *written.seeded.get(key)?;
+        let [(part, touched)] = plan.touched_parts.as_slice() else {
+            return None;
+        };
+        if keys.get(paragraph)? != key
+            || part != path
+            || touched.as_slice() != [ordinal]
+            || written.changed.len() != 1
+            || !written.changed.contains(key)
+            || !written.inserted.is_empty()
+            || !written.removed.is_empty()
+            || !plan.section_spliced_parts.is_empty()
+            || !plan.assignments.is_empty()
+            || plan.patched_parts.iter().any(|(_, ids)| !ids.is_empty())
+            || self.paragraph_identities().paragraphs.iter().any(|entry| {
+                entry
+                    .id_origin
+                    .is_some_and(|origin| origin != crate::identity::ParagraphIdOrigin::Source)
+            })
+        {
+            return None;
+        }
+        if !self.has_note_separator_state(&[]) {
+            let seeded = self.note_separator_state().ok()??;
+            if !self.has_note_separator_state(&seeded) {
+                return None;
+            }
+        }
+        let (mut output, _, _) = self
+            .project_document_for_native_save(&ProjectionInput::default())
+            .ok()?;
+        output.deferred.retain(|item| {
+            !(item.story_id == BODY_STORY
+                && item.paragraph == Some(paragraph)
+                && item.family == ProjectionFamily::Fields
+                && item.kind == kind)
+        });
+        refuse_deferrals(&output, &keys, &written, false).ok()?;
+        refuse_spanning_fields(&output, &keys, &written).ok()?;
+        refuse_written_source_fields(&index, path, &written, &keys, [ordinal].into_iter(), true)
+            .ok()?;
+        if !output.created_list_sites.is_empty() || !output.session_revision_placeholders.is_empty()
+        {
+            return None;
+        }
+        let segments = self.story_segments(BODY_STORY).ok()?;
+        let unit = segments
+            .split(|segment| matches!(segment.content, SegmentContent::Pilcrow(_)))
+            .nth(paragraph)?;
+        let insert = InlineInsertion::recorded(unit, &proof, kind)?;
+        let saved = insert.save(&index, ordinal, kind, output.document.package)?;
+        if self.version() != version {
+            return None;
+        }
+        *self.saved_revision_ids.lock().unwrap() = None;
+        Some(saved)
     }
 
     /// The package write [`Self::save_docx_with_options`] makes over the source parts; `None`
@@ -517,7 +569,6 @@ impl EditingDoc {
             unchanged,
             determinism,
             SaveTarget::Request(retain_plain_text_edits),
-            None,
         )?;
         if let Some(prepared) = &mut prepared
             && !prepared.session_revision_placeholders.is_empty()
@@ -542,7 +593,6 @@ impl EditingDoc {
         unchanged: bool,
         determinism: SerializerDeterminism,
         target: SaveTarget<'_>,
-        insertion: Option<(&str, &Proof)>,
     ) -> Result<Option<PreparedSave>, SessionSaveError> {
         if options.source_paragraphs.is_some() || !options.revision_ids.is_empty() {
             let part = source.body_part_path().ok_or_else(|| {
@@ -567,10 +617,10 @@ impl EditingDoc {
         self.refuse_comment_edits(false)?;
         self.refuse_session_state(false)?;
         let identities = self.paragraph_identities();
-        let plan = self.build_paragraph_save_plan(false, &mut 0, insertion);
+        let plan = self.paragraph_save_plan();
         let body_part = body_part(&identities);
         let retain_plain_text_edits = matches!(target, SaveTarget::Request(true));
-        let mut written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
+        let written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
         if let Some(kind) = self.first_unseeded_story() {
             return Err(Unsupported::Story {
                 family: ProjectionFamily::StoriesAux,
@@ -580,23 +630,6 @@ impl EditingDoc {
         }
         let (mut output, source_model, save_revision_ids) =
             self.project_document_for_native_save(&projection_input(options, None))?;
-        if let Some((key, _)) = insertion {
-            let cache = self.projection.lock().unwrap();
-            let candidate = cache.source_package().and_then(|source| {
-                retained_inline_insertion(
-                    &plan,
-                    &body_part,
-                    key,
-                    &identities,
-                    source,
-                    &output.document.package,
-                )
-            });
-            let Some(candidate) = candidate else {
-                return Err(Unsupported::WholePart { part: body_part }.into());
-            };
-            written.inline_insertion = Some(candidate);
-        }
         let source_body = &source_model.document.package.document;
         if !written.removed.is_empty()
             && source_body.content.iter().any(|block| {
@@ -1313,6 +1346,314 @@ fn save_stamp(
     Ok(SessionSave { bytes, report })
 }
 
+struct InlineInsertion {
+    from: u32,
+    text: String,
+}
+
+impl InlineInsertion {
+    fn recorded(
+        unit: &[crate::StorySegment],
+        proof: &crate::provenance::Proof,
+        kind: &str,
+    ) -> Option<Self> {
+        let [edit] = proof.edits.as_slice() else {
+            return None;
+        };
+        let mut live = String::new();
+        let mut atom = None;
+        for segment in unit {
+            match &segment.content {
+                SegmentContent::Text(text) => live.push_str(text),
+                SegmentContent::OtherEmbed { kind: name, .. } if name == kind && atom.is_none() => {
+                    atom = Some(crate::ops::utf16_len(&live));
+                    live.push('\u{fffc}');
+                }
+                _ => return None,
+            }
+        }
+        if (edit.live_from..edit.live_to).contains(&atom?)
+            || edit.from != edit.live_from
+            || crate::ops::utf16_len(&live) != proof.live_width
+        {
+            return None;
+        }
+        let start = crate::segments::utf16_byte_offset(&live, edit.live_from)?;
+        let end = crate::segments::utf16_byte_offset(&live, edit.live_to)?;
+        let text = live.get(start..end)?;
+        if text.is_empty()
+            || text.chars().any(|ch| {
+                ch.is_control()
+                    || matches!(
+                        ch,
+                        '\u{ad}' | '\u{2011}' | '\u{f000}'..='\u{f8ff}' | '\u{fffe}' | '\u{ffff}'
+                    )
+            })
+        {
+            return None;
+        }
+        Some(Self {
+            from: edit.from,
+            text: text.to_owned(),
+        })
+    }
+
+    fn save(
+        &self,
+        index: &SourceIndex,
+        ordinal: u32,
+        kind: &str,
+        mut projected: S9PackageWire,
+    ) -> Option<SessionSave> {
+        let path = index.body_part_path()?;
+        let source = index.bytes();
+        let mut parts = ooxml_opc::unzip_parts(&source).ok()?;
+        let position = parts.iter().position(|(name, _)| name == path)?;
+        let original = String::from_utf8(std::mem::take(&mut parts[position].1)).ok()?;
+        let start = paragraph_occurrences(&original)?
+            .get(ordinal as usize)?
+            .tag
+            .start;
+        let rest = original.get(start..)?;
+        let paragraph = rest.get(element_span(rest, &[])?)?;
+        let sites = self.text_sites(paragraph, kind)?;
+        normalize_inline_runs(&mut projected, ordinal, kind)?;
+        let escaped = self.escaped();
+        for site in sites {
+            let at = start + site;
+            let mut saved = original.clone();
+            saved.insert_str(at, &escaped);
+            if !self.verifies_insertion(&original, &saved, start, kind)? {
+                continue;
+            }
+            parts[position].1 = saved.into_bytes();
+            let bytes = ooxml_opc::rezip_parts_preserving(&parts, &source).ok()?;
+            let (mut reopened, saved_parts) =
+                crate::seed::parse_docx_package_with_digest_and_limits(
+                    &bytes,
+                    index.package_digest().to_owned(),
+                    &index.parse_limits,
+                )
+                .ok()?;
+            normalize_inline_runs(&mut reopened.document.package, ordinal, kind)?;
+            if reopened.document.package == projected && saved_parts == parts {
+                return Some(SessionSave {
+                    bytes,
+                    report: SessionSaveReport {
+                        changed_parts: vec![path.to_owned()],
+                        ..SessionSaveReport::default()
+                    },
+                });
+            }
+        }
+        None
+    }
+
+    fn verifies_insertion(
+        &self,
+        original: &str,
+        saved: &str,
+        start: usize,
+        kind: &str,
+    ) -> Option<bool> {
+        let rest = original.get(start..)?;
+        let paragraph = rest.get(element_span(rest, &[])?)?;
+        let escaped = self.escaped();
+        Some(self.text_sites(paragraph, kind)?.into_iter().any(|site| {
+            let at = start + site;
+            let window = at.saturating_sub(2)..(at + escaped.len() + 2).min(saved.len());
+            saved
+                .strip_prefix(&original[..at])
+                .and_then(|tail| tail.strip_prefix(&escaped))
+                == Some(&original[at..])
+                && !saved.as_bytes()[window].windows(3).any(|bytes| bytes == b"]]>")
+        }))
+    }
+
+    fn escaped(&self) -> String {
+        self.text
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
+
+    fn text_sites(&self, paragraph: &str, kind: &str) -> Option<Vec<usize>> {
+        let limits = ParseLimits::default();
+        let xml = parse_xml(paragraph.as_bytes(), "", &mut ParseBudget::new(&limits)).ok()?;
+        let root = xml.root()?;
+        let mut pending = vec![root];
+        let mut control = false;
+        while let Some(node) = pending.pop() {
+            if node.local_name() == "sdt" {
+                if kind != "sdt" || control {
+                    return None;
+                }
+                control = true;
+            }
+            if matches!(
+                node.local_name(),
+                "permStart"
+                    | "permEnd"
+                    | "bookmarkStart"
+                    | "bookmarkEnd"
+                    | "commentRangeStart"
+                    | "commentRangeEnd"
+                    | "AlternateContent"
+                    | "sdtEndPr"
+                    | "lock"
+                    | "dataBinding"
+                    | "anchor"
+                    | "rPrChange"
+            ) {
+                return None;
+            }
+            pending.extend(node.child_elements());
+        }
+        let mut offset = 0u32;
+        let mut atoms = 0;
+        let mut sites = Vec::new();
+        for (i, child) in root.child_elements().enumerate() {
+            match child.name.as_str() {
+                "w:pPr" if i == 0 => continue,
+                "w:sdt" if kind == "sdt" => {
+                    atoms += 1;
+                    offset = offset.checked_add(1)?;
+                    continue;
+                }
+                "w:r" => {}
+                _ => return None,
+            }
+            for (j, item) in child.child_elements().enumerate() {
+                match item.name.as_str() {
+                    "w:rPr" if j == 0 => continue,
+                    "w:drawing"
+                        if kind == "image" && item.child_by_full_name("wp:inline").is_some() =>
+                    {
+                        atoms += 1;
+                        offset = offset.checked_add(1)?;
+                        continue;
+                    }
+                    "w:t" if item.children.iter().all(|n| matches!(n, XmlNode::Text(_))) => {}
+                    _ => return None,
+                }
+                let mut text = item.text_content();
+                if text.contains(['\r', '\n']) {
+                    return None;
+                }
+                let base = offset;
+                offset = offset.checked_add(crate::ops::utf16_len(&text))?;
+                if text.is_empty() || !(base..=offset).contains(&self.from) {
+                    continue;
+                }
+                let byte = crate::segments::utf16_byte_offset(&text, self.from - base)?;
+                text.insert_str(byte, &self.text);
+                if (text.starts_with(' ') || text.ends_with(' '))
+                    && item.attributes.get("xml:space").map(String::as_str) != Some("preserve")
+                {
+                    continue;
+                }
+                let span = element_span(paragraph, &[i as u32, j as u32])?;
+                let raw = paragraph.get(span.clone())?;
+                sites.push(span.start + text_byte(raw, &text[..byte])?);
+            }
+        }
+        (atoms == 1).then_some(sites)
+    }
+}
+
+fn text_byte(element: &str, prefix: &str) -> Option<usize> {
+    let mut quote = None;
+    let end = element.find(|ch| match quote {
+        Some(open) => {
+            if ch == open {
+                quote = None;
+            }
+            false
+        }
+        None if matches!(ch, '\'' | '"') => {
+            quote = Some(ch);
+            false
+        }
+        None => ch == '>',
+    })?;
+    let mut raw = element.get(end + 1..)?;
+    if raw.split_once('<')?.1 != "/w:t>" {
+        return None;
+    }
+    for ch in prefix.chars() {
+        raw = if raw.starts_with('&') {
+            raw.split_once(';')?.1
+        } else {
+            raw.strip_prefix(ch)?
+        };
+    }
+    Some(element.len() - raw.len())
+}
+
+fn normalize_inline_runs(package: &mut S9PackageWire, ordinal: u32, kind: &str) -> Option<()> {
+    let paragraph = package.document.content.iter_mut().find_map(|block| {
+        let BlockContent::Paragraph(p) = block else {
+            return None;
+        };
+        (p.source_ordinal == Some(ordinal)).then(|| Arc::make_mut(p))
+    })?;
+    let mut atoms = 0;
+    for mut item in std::mem::take(&mut paragraph.content) {
+        match &mut item {
+            ParagraphContent::Inline(InlineNode::InlineSdt(control)) if kind == "sdt" => {
+                let props = &control.properties;
+                if props.sdt_type != "plainText"
+                    || props.lock.is_some()
+                    || props.data_binding.is_some()
+                    || props.raw_properties_xml.is_none()
+                    || props.raw_end_properties_xml.is_some()
+                    || !control.content.iter().all(|node| {
+                        matches!(node, InlineNode::Run(run) if run.property_changes.is_none()
+                            && run.content.iter().all(|c| matches!(c, RunContent::Text { .. })))
+                    })
+                {
+                    return None;
+                }
+                atoms += 1;
+            }
+            ParagraphContent::Inline(InlineNode::Run(run))
+                if run.property_changes.is_none() && run.direction_scopes.is_empty() =>
+            {
+                if let [RunContent::Drawing { image, .. }] = run.content.as_slice()
+                    && kind == "image"
+                    && image.wrap.wrap_type == "inline"
+                {
+                    atoms += 1;
+                } else {
+                    let mut text = String::new();
+                    for part in &run.content {
+                        let RunContent::Text { text: value, .. } = part else {
+                            return None;
+                        };
+                        text.push_str(value);
+                    }
+                    if let Some(ParagraphContent::Inline(InlineNode::Run(last))) =
+                        paragraph.content.last_mut()
+                        && last.formatting == run.formatting
+                        && let [RunContent::Text { text: previous, .. }] =
+                            last.content.as_mut_slice()
+                    {
+                        previous.push_str(&text);
+                        continue;
+                    }
+                    run.content = vec![RunContent::Text {
+                        text,
+                        preserve_space: None,
+                    }];
+                }
+            }
+            _ => return None,
+        }
+        paragraph.content.push(item);
+    }
+    (atoms == 1).then_some(())
+}
+
 /// The body paragraphs a save writes from the projection rather than as source bytes.
 #[derive(Default)]
 struct WrittenParagraphs {
@@ -1321,7 +1662,6 @@ struct WrittenParagraphs {
     changed: BTreeSet<String>,
     property_children: BTreeMap<u32, u32>,
     plain_text: BTreeMap<String, (u32, bool)>,
-    inline_insertion: Option<InlineInsertion>,
     inserted: Vec<SpliceAnchor>,
     removed: BTreeSet<u32>,
 }
@@ -1330,184 +1670,6 @@ impl WrittenParagraphs {
     fn writes(&self, key: &str) -> bool {
         self.changed.contains(key) || (self.spliced && !self.seeded.contains_key(key))
     }
-}
-
-struct InlineInsertion {
-    key: String,
-    kind: String,
-    from: u32,
-    text: String,
-}
-
-fn edits_part(part: &SplicedPart) -> bool {
-    !part.changed.is_empty()
-        || !part.inserted.is_empty()
-        || !part.removed.is_empty()
-        || !part.paragraph_patches.is_empty()
-        || !part.legacy_paragraphs.is_empty()
-        || !part.table_patches.is_empty()
-}
-
-fn retained_inline_insertion(
-    plan: &ParagraphSavePlan,
-    body_part: &str,
-    key: &str,
-    identities: &ParagraphIdentities,
-    source: &S9PackageWire,
-    projected: &S9PackageWire,
-) -> Option<InlineInsertion> {
-    let [(path, touched)] = plan.touched_parts.as_slice() else {
-        return None;
-    };
-    let mut edited = plan.spliced_parts.iter().filter(|part| edits_part(part));
-    let part = edited.next()?;
-    let [patch] = part.paragraph_patches.as_slice() else {
-        return None;
-    };
-    if edited.next().is_some()
-        || part.part != body_part
-        || path != body_part
-        || touched.as_slice() != [patch.ordinal]
-        || patch.session_key != key
-        || part.changed.as_slice() != [patch.ordinal]
-        || !part.inserted.is_empty()
-        || !part.removed.is_empty()
-        || !part.legacy_paragraphs.is_empty()
-        || !part.table_patches.is_empty()
-        || !part.section_only.is_empty()
-        || !part.format_only.is_empty()
-        || !patch.para_deltas.is_empty()
-        || !patch.run_edits.is_empty()
-        || !plan.whole_parts.is_empty()
-        || !plan.section_spliced_parts.is_empty()
-        || !plan.assignments.is_empty()
-        || plan.patched_parts.iter().any(|(_, ids)| !ids.is_empty())
-        || identities.paragraphs.iter().any(|paragraph| {
-            paragraph
-                .id_origin
-                .is_some_and(|origin| origin != ParagraphIdOrigin::Source)
-        })
-        || source.document.comments != projected.document.comments
-        || source.footnote_separators != projected.footnote_separators
-        || source.endnote_separators != projected.endnote_separators
-        || source.settings != projected.settings
-        || source.relationship_entries != projected.relationship_entries
-        || source.media_entries != projected.media_entries
-        || source.numbering != projected.numbering
-        || source.document.final_section_properties != projected.document.final_section_properties
-    {
-        return None;
-    }
-    let [edit] = patch.text_edits.as_slice() else {
-        return None;
-    };
-    let [insert] = edit.insert.as_slice() else {
-        return None;
-    };
-    let kind = patch.seed.units.iter().find_map(|unit| match unit {
-        UnitV1::Atom { atom_kind, .. } => Some(atom_kind.clone()),
-        UnitV1::Text { .. } => None,
-    })?;
-    Some(InlineInsertion {
-        key: key.to_owned(),
-        kind,
-        from: edit.from,
-        text: insert.text.clone(),
-    })
-}
-
-#[test]
-fn insertion_verifier_counts_both_units_of_a_supplementary_symbol() {
-    let original = concat!(
-        r#"<w:p><w:r><w:sym w:char="1F600"/><w:t>Oryx</w:t></w:r>"#,
-        "<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent/></w:sdt></w:p>"
-    );
-    let insert = InlineInsertion {
-        key: "source:0".to_owned(),
-        kind: "sdt".to_owned(),
-        from: 3,
-        text: "X".to_owned(),
-    };
-    let misplaced = original.replace("Oryx", "OrXyx");
-    let correct = original.replace("Oryx", "OXryx");
-    assert_eq!(
-        verifies_insertion(original, &correct, 0, &insert),
-        Some(true)
-    );
-    assert_ne!(
-        verifies_insertion(original, &misplaced, 0, &insert),
-        Some(true)
-    );
-}
-
-fn verifies_insertion(
-    original: &str,
-    saved: &str,
-    start: usize,
-    insert: &InlineInsertion,
-) -> Option<bool> {
-    let rest = &original[start..];
-    let paragraph = &rest[element_span(rest, &[])?];
-    let limits = ParseLimits::default();
-    let xml = parse_xml(paragraph.as_bytes(), "", &mut ParseBudget::new(&limits)).ok()?;
-    let mut pending = vec![(xml.root()?, Vec::new())];
-    let mut offset = insert.from;
-    while let Some((node, path)) = pending.pop() {
-        match node.name.as_str() {
-            "w:p" | "w:hyperlink" | "w:dir" | "w:bdo" | "w:smartTag" | "w:r" => {
-                let base = pending.len();
-                for (i, child) in node.child_elements().enumerate() {
-                    let mut child_path = path.clone();
-                    child_path.push(i as u32);
-                    pending.push((child, child_path));
-                }
-                pending[base..].reverse();
-            }
-            "w:sdt" | "w:drawing" | "w:pict" | "w:tab" | "w:softHyphen" | "w:noBreakHyphen" => {
-                offset = offset.checked_sub(1)?;
-            }
-            "w:sym" => {
-                let value = u32::from_str_radix(node.attribute(Some("w"), "char")?, 16).ok()?;
-                offset = offset.checked_sub(char::from_u32(value)?.len_utf16() as u32)?;
-            }
-            "w:t" => {
-                let text = node.text_content();
-                let mut byte = 0;
-                while offset > 0 && byte < text.len() {
-                    let rest = &text[byte..];
-                    let ch = rest.chars().next()?;
-                    offset = offset.checked_sub(ch.len_utf16() as u32)?;
-                    byte += ch.len_utf8() + usize::from(rest.starts_with("\r\n"));
-                }
-                if text.is_empty() || offset > 0 {
-                    continue;
-                }
-                let span = element_span(paragraph, &path)?;
-                let (content, _) = super::sections::tag_end(paragraph.as_bytes(), span.start)?;
-                let mut raw = paragraph.get(content..span.end)?.split_once('<')?.0;
-                let mut at = start + content;
-                for ch in text[..byte].chars() {
-                    let len = if raw.starts_with('&') {
-                        raw.find(';')? + 1
-                    } else {
-                        ch.len_utf8()
-                    };
-                    raw = raw.get(len..)?;
-                    at += len;
-                }
-                let open = start + content - 1;
-                let tail = saved.strip_prefix(&original[..open])?;
-                let tail = tail
-                    .strip_prefix(r#" xml:space="preserve""#)
-                    .unwrap_or(tail);
-                let tail = tail.strip_prefix(&original[open..at])?;
-                return Some(tail.strip_prefix(&insert.text) == Some(&original[at..]));
-            }
-            _ if node.find_deep("w", "t").is_some() => return None,
-            _ => {}
-        }
-    }
-    None
 }
 
 fn written_body_paragraphs(
@@ -1545,8 +1707,14 @@ fn written_body_paragraphs(
     let mut written = WrittenParagraphs::default();
     let mut planned = plan.patched_parts.iter().any(|(part, _)| part == body_part);
     for part in &plan.spliced_parts {
+        let edited = !part.changed.is_empty()
+            || !part.inserted.is_empty()
+            || !part.removed.is_empty()
+            || !part.paragraph_patches.is_empty()
+            || !part.legacy_paragraphs.is_empty()
+            || !part.table_patches.is_empty();
         if part.part != body_part {
-            if edits_part(part) {
+            if edited {
                 return Err(Unsupported::Part {
                     part: part.part.clone(),
                 });
@@ -2118,13 +2286,6 @@ fn refuse_deferrals(
                     continue;
                 };
                 if written.writes(key) {
-                    if deferral.family == ProjectionFamily::Fields
-                        && written.inline_insertion.as_ref().is_some_and(|insert| {
-                            insert.key == *key && insert.kind == deferral.kind
-                        })
-                    {
-                        continue;
-                    }
                     if deferral.kind == "sectionRanges" && written.plain_text.contains_key(key) {
                         continue;
                     }
@@ -2655,13 +2816,6 @@ fn keeps_body_source(
     let original = std::str::from_utf8(original).ok()?;
     let saved = std::str::from_utf8(saved).ok()?;
     let original_paragraphs = paragraph_occurrences(original)?;
-    if let Some(insert) = &written.inline_insertion {
-        let ordinal = *written.seeded.get(&insert.key)?;
-        let start = original_paragraphs.get(ordinal as usize)?.tag.start;
-        if !verifies_insertion(original, saved, start, insert)? {
-            return Some(false);
-        }
-    }
     let saved_paragraphs = paragraph_occurrences(saved)?;
     let mut anchors = written.inserted.iter().peekable();
     let mut saved_order = saved_paragraphs.iter();
@@ -2795,4 +2949,287 @@ fn read_source_part(source: &[u8], part: &str) -> Result<Vec<u8>, String> {
     .pop()
     .map(|(_, bytes)| bytes)
     .ok_or_else(|| format!("source part {part} is missing"))
+}
+
+#[cfg(test)]
+mod inline_tests {
+    use super::*;
+    use crate::seed::fixture::{Package, image, para, run};
+    use crate::{EditCtx, FormatPolicy, InlineFormatDelta, Patch, Position, StoryRange};
+
+    fn fixture(kind: &str, leading: bool) -> (Vec<u8>, String) {
+        let atom = if kind == "image" {
+            image("rIdImage", "Copper").replace(
+                "</pic:pic>",
+                concat!(
+                    "<pic:spPr><a:xfrm>",
+                    r#"<a:ext cx="914400" cy="457200"/>"#,
+                    "</a:xfrm></pic:spPr></pic:pic>"
+                ),
+            )
+        } else {
+            concat!(
+                r#"<w:sdt><w:sdtPr><w:id w:val="9"/><w:text/></w:sdtPr>"#,
+                "<w:sdtContent><w:r><w:t>Violet</w:t></w:r></w:sdtContent></w:sdt>"
+            )
+            .to_owned()
+        };
+        let bold = "<w:r><w:rPr><w:b/></w:rPr><w:t>Gold</w:t></w:r>";
+        let text = run("Oryx");
+        let content = if leading {
+            format!("{atom}{text}{bold}")
+        } else {
+            format!("{text}{bold}{atom}")
+        };
+        let bytes = Package::new(&para("1A000001", &content))
+            .rel("rIdImage", "image", "media/image1.png")
+            .bytes();
+        (bytes, atom)
+    }
+
+    fn seeded(bytes: &[u8]) -> EditingDoc {
+        let doc = EditingDoc::new(1);
+        crate::seed_from_docx(&doc, bytes).unwrap();
+        doc
+    }
+
+    fn insert(doc: &EditingDoc, at: u32) {
+        doc.insert_text(
+            &EditCtx::local("", ""),
+            Position::new("body", at),
+            "X",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn insertion_verifier_counts_both_units_of_a_supplementary_symbol() {
+        let original = concat!(
+            "<w:p><w:r><w:t>&#x1F600;Oryx</w:t></w:r>",
+            "<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent/></w:sdt></w:p>"
+        );
+        let insert = InlineInsertion {
+            from: 3,
+            text: "X".to_owned(),
+        };
+        let correct = original.replace("Oryx", "OXryx");
+        let misplaced = original.replace("Oryx", "OrXyx");
+        assert_eq!(
+            insert.verifies_insertion(original, &correct, 0, "sdt"),
+            Some(true)
+        );
+        assert_eq!(
+            insert.verifies_insertion(original, &misplaced, 0, "sdt"),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn stale_inline_projections_cannot_overwrite_projected_changes() {
+        for (kind, change) in [
+            ("sdt", "bold"),
+            ("image", "bold"),
+            ("image", "extent"),
+            ("sdt", "content"),
+        ] {
+            let (source, _) = fixture(kind, false);
+            let doc = seeded(&source);
+            insert(&doc, 1);
+            assert!(matches!(
+                doc.save_native(&Default::default()),
+                Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind: got, .. }))
+                    if got == kind
+            ));
+            let (output, _, _) = doc
+                .project_document_for_native_save(&Default::default())
+                .unwrap();
+            let mut projected = output.document.package;
+            let index = doc.source_index().unwrap();
+            let insertion = InlineInsertion {
+                from: 1,
+                text: "X".to_owned(),
+            };
+            assert!(insertion.save(&index, 0, kind, projected.clone()).is_some());
+            let BlockContent::Paragraph(p) = &mut projected.document.content[0] else {
+                unreachable!()
+            };
+            let runs = &mut Arc::make_mut(p).content;
+            let item = if change == "bold" {
+                &mut runs[0]
+            } else {
+                runs.last_mut().unwrap()
+            };
+            match item {
+                ParagraphContent::Inline(InlineNode::Run(run)) if change == "bold" => {
+                    run.formatting.get_or_insert_default().bold = Some(true);
+                }
+                ParagraphContent::Inline(InlineNode::Run(run)) if change == "extent" => {
+                    let RunContent::Drawing { image, .. } = &mut run.content[0] else {
+                        unreachable!()
+                    };
+                    image.size.width += 9525.0;
+                }
+                ParagraphContent::Inline(InlineNode::InlineSdt(control)) => {
+                    let InlineNode::Run(run) = &mut control.content[0] else {
+                        unreachable!()
+                    };
+                    let RunContent::Text { text, .. } = &mut run.content[0] else {
+                        unreachable!()
+                    };
+                    assert_eq!(text, "Violet");
+                    *text = "Plum".to_owned();
+                }
+                _ => unreachable!(),
+            }
+            assert!(insertion.save(&index, 0, kind, projected).is_none());
+        }
+    }
+
+    fn check_requests(doc: &EditingDoc, source: &[u8], case: &str) {
+        let options = SessionSaveOptions::default();
+        let expected = doc
+            .save_docx_request_with_body_check(&options)
+            .map(|saved| saved.map(|prepared| prepared.request))
+            .map_err(|error| error.to_string());
+        let actual = doc.save_docx_request(&options).map_err(|e| e.to_string());
+        assert_eq!(actual, expected, "{case}");
+
+        let index = doc.source_index().unwrap();
+        let plan = doc.paragraph_save_plan();
+        let output = doc.project_document(&Default::default()).unwrap();
+        let mut request = package_request(
+            output.document.package,
+            save_determinism(&index, &options, false),
+            save_options(&options),
+        );
+        request.paragraph_ids = Some(plan.into());
+        let parts = ooxml_opc::unzip_parts(source).unwrap();
+        let expected = write_docx_s13_parts_with_report(request.clone(), &parts, Some(source))
+            .map(|(bytes, _)| bytes)
+            .map_err(|error| error.to_string());
+        let actual = docx_parse::write_docx_s13(request, source).map_err(|e| e.to_string());
+        assert_eq!(actual, expected, "{case}");
+    }
+
+    fn check_native(doc: &EditingDoc, source: &[u8], atom: &str, single: bool, case: &str) {
+        let expected = doc.save_native(&Default::default());
+        match (expected, doc.save_docx()) {
+            (Ok(expected), Ok(saved)) => assert_eq!(saved.bytes, expected.bytes, "{case}"),
+            (Err(SessionSaveError::Unsupported(a)), Err(SessionSaveError::Unsupported(b))) => {
+                assert_eq!(a, b, "{case}");
+            }
+            (
+                Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, .. })),
+                Ok(saved),
+            ) => {
+                assert!(single && matches!(kind.as_str(), "sdt" | "image"), "{case}");
+                let expected = ooxml_opc::unzip_parts(source).unwrap();
+                let mut actual = ooxml_opc::unzip_parts(&saved.bytes).unwrap();
+                let index = expected
+                    .iter()
+                    .position(|(path, _)| path == "word/document.xml")
+                    .unwrap();
+                let xml = &mut actual[index].1;
+                let text = std::str::from_utf8(xml).unwrap();
+                assert!(text.contains(atom), "{case}");
+                let from = expected[index]
+                    .1
+                    .iter()
+                    .zip(xml.iter())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                assert_eq!(xml.remove(from), b'X', "{case}");
+                assert_eq!(actual, expected, "{case}");
+                let reopened = seeded(&saved.bytes);
+                let projected = |doc: &EditingDoc| {
+                    doc.project_document(&Default::default())
+                        .unwrap()
+                        .document
+                        .package
+                        .document
+                        .content
+                };
+                assert_eq!(projected(&reopened), projected(doc), "{case}");
+            }
+            (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string(), "{case}"),
+            (expected, actual) => panic!("{case}: {expected:?} vs {actual:?}"),
+        }
+    }
+
+    #[test]
+    fn inline_edit_logs_across_save_routes() {
+        let ctx = EditCtx::local("", "");
+        for kind in ["sdt", "image"] {
+            for state in ["retained", "leading", "moved", "deleted"] {
+                let (source, atom) = fixture(kind, state == "leading");
+                for log in ["single", "twice", "format elsewhere"] {
+                    for at in [0, 2, 4, 6, 8] {
+                        for bold in [false, true] {
+                            let case = format!("{kind} {state} {log} at {at} bold={bold}");
+                            let doc = seeded(&source);
+                            let offset = match state {
+                                "leading" => 1,
+                                "moved" => {
+                                    doc.move_embed(
+                                        &ctx,
+                                        Position::new("body", 8),
+                                        Position::new("body", 0),
+                                    )
+                                    .unwrap();
+                                    1
+                                }
+                                "deleted" => {
+                                    doc.delete_range(&ctx, StoryRange::new("body", 8, 9)).unwrap();
+                                    0
+                                }
+                                _ => 0,
+                            };
+                            if bold == (at > 4) {
+                                insert(&doc, at + offset);
+                            } else {
+                                let value = if bold {
+                                    yrs::Any::Bool(true)
+                                } else {
+                                    yrs::Any::Null
+                                };
+                                let run = crate::ops::text::RunSlice {
+                                    text: "X",
+                                    overlay: &[("bold".to_owned(), value)],
+                                };
+                                doc.insert_runs(
+                                    &ctx,
+                                    Position::new("body", at + offset),
+                                    &[run],
+                                    FormatPolicy::Inherit,
+                                )
+                                .unwrap();
+                            }
+                            if log == "twice" {
+                                insert(&doc, offset + 3);
+                            } else if log == "format elsewhere" {
+                                let start = offset + if at < 4 { 7 } else { 1 };
+                                let delta = InlineFormatDelta {
+                                    italic: Patch::Set(true),
+                                    ..Default::default()
+                                };
+                                doc.format_range(
+                                    &ctx,
+                                    StoryRange::new("body", start, start + 1),
+                                    &delta,
+                                )
+                                .unwrap();
+                            }
+                            let single = matches!(state, "retained" | "leading") && log == "single";
+                            if single && at == 2 && !bold {
+                                assert!(doc.save_docx().is_ok(), "{case}");
+                            }
+                            check_native(&doc, &source, &atom, single, &case);
+                            check_requests(&doc, &source, &case);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

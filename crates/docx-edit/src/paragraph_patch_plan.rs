@@ -958,7 +958,7 @@ fn mark_inheritance(context: &PatchContext<'_>, snapshot: &Snapshot) -> Attrs {
     run_inheritance(context, &snapshot.properties, &mark_attrs(snapshot))
 }
 
-fn unsupported(snapshot: &Snapshot, depth: usize, inline: bool) -> Option<String> {
+fn unsupported(snapshot: &Snapshot, depth: usize) -> Option<String> {
     for unit in &snapshot.units {
         let attributes = match unit {
             UnitV1::Text { attrs, .. } => attrs,
@@ -969,31 +969,8 @@ fn unsupported(snapshot: &Snapshot, depth: usize, inline: bool) -> Option<String
             } => {
                 let comment = atom_kind == "field"
                     && payload.get("modelKind").and_then(Value::as_str) == Some("commentReference");
-                let control = inline
-                    && atom_kind == "sdt"
-                    && payload.get("sdtType").and_then(Value::as_str) == Some("plainText")
-                    && payload.get("lock").is_none_or(Value::is_null)
-                    && payload.get("dataBinding").is_none_or(Value::is_null)
-                    && payload
-                        .get("rawEndPropertiesXml")
-                        .is_none_or(Value::is_null)
-                    && payload
-                        .get("rawPropertiesXml")
-                        .is_some_and(Value::is_string)
-                    && payload
-                        .get("content")
-                        .and_then(Value::as_array)
-                        .is_some_and(|runs| {
-                            runs.iter().all(|run| {
-                                run["kind"] == "text"
-                                    && ["ins", "del", "hyperlink", "fieldResult", "fieldCode"]
-                                        .iter()
-                                        .all(|key| run["attrs"].get(*key).is_none())
-                            })
-                        });
-                let exempt = comment
-                    || control
-                    || (atom_kind == "field" && closed_complex_field(payload, depth));
+                let exempt =
+                    comment || (atom_kind == "field" && closed_complex_field(payload, depth));
                 if !matches!(
                     atom_kind.as_str(),
                     "break"
@@ -1473,7 +1450,7 @@ pub(crate) fn diff_recorded_paragraph<'a>(
         context,
         RunRules::Full,
         &Cell::new(false),
-        Some(ProofAlignment::Recorded(proof)),
+        Some(proof),
     )?;
     if let Ok(base) = diff_paragraph_v1(seeded, live, context)
         && base != recorded
@@ -1485,105 +1462,6 @@ pub(crate) fn diff_recorded_paragraph<'a>(
         return Ok((base, true));
     }
     Ok((recorded, false))
-}
-
-enum ProofAlignment<'a> {
-    Recorded(&'a Proof),
-    Inline(&'a Proof),
-}
-
-pub(crate) fn inline_insertion(
-    seeded: &[StorySegment],
-    live: &[StorySegment],
-    context: PatchContext<'_>,
-    proof: &Proof,
-) -> Option<ParagraphPatchV1> {
-    let source = (context.source_paragraph?)()?;
-    let limits = docx_parse::xml::ParseLimits::default();
-    let mut budget = docx_parse::xml::ParseBudget::new(&limits);
-    let xml = docx_parse::xml::parse_xml(source.as_bytes(), "", &mut budget).ok()?;
-    let mut pending = vec![xml.root()?];
-    let mut picture = false;
-    while let Some(node) = pending.pop() {
-        match node.local_name() {
-            "permStart" | "permEnd" | "bookmarkStart" | "bookmarkEnd" | "commentRangeStart"
-            | "commentRangeEnd" | "AlternateContent" | "sdtEndPr" | "anchor" => return None,
-            "inline" => picture = true,
-            _ => {}
-        }
-        pending.extend(node.child_elements());
-    }
-    let patch = plan_paragraph(
-        seeded,
-        live,
-        context,
-        RunRules::Full,
-        &Cell::new(false),
-        Some(ProofAlignment::Inline(proof)),
-    )
-    .ok()?;
-    let [edit] = patch.text_edits.as_slice() else {
-        return None;
-    };
-    let [insert] = edit.insert.as_slice() else {
-        return None;
-    };
-    if edit.from == 0
-        || edit.from != edit.to
-        || insert.text.is_empty()
-        || insert.text.chars().any(|ch| {
-            matches!(
-                ch,
-                '\0'..='\u{1f}'
-                    | '<'
-                    | '>'
-                    | '&'
-                    | '\''
-                    | '"'
-                    | '\u{85}'
-                    | '\u{ad}'
-                    | '\u{2011}'
-                    | '\u{2028}'
-                    | '\u{2029}'
-                    | '\u{f000}'..='\u{f8ff}'
-                    | '\u{fffe}'
-                    | '\u{ffff}'
-            )
-        })
-    {
-        return None;
-    }
-    let mut offset = 0;
-    let mut atoms = 0;
-    let mut donor = false;
-    for unit in &patch.seed.units {
-        match unit {
-            UnitV1::Atom {
-                atom_kind, payload, ..
-            } => {
-                if atom_kind != "sdt"
-                    && !(atom_kind == "image"
-                        && picture
-                        && payload.get("wrapType")?.as_str()? == "inline")
-                {
-                    return None;
-                }
-                atoms += 1;
-                offset += 1;
-            }
-            UnitV1::Text { text, attrs } => {
-                let end = offset + text.encode_utf16().count() as u32;
-                if offset <= edit.from && edit.from < end {
-                    donor = attrs == &insert.attrs;
-                }
-                offset = end;
-            }
-        }
-    }
-    if atoms != 1 || !donor {
-        return None;
-    }
-    Some(patch)
 }
 
 struct RecordedEdit {
@@ -1658,9 +1536,8 @@ fn plan_paragraph(
     context: PatchContext<'_>,
     rules: RunRules,
     widened: &Cell<bool>,
-    alignment_source: Option<ProofAlignment<'_>>,
+    proof: Option<&Proof>,
 ) -> Result<ParagraphPatchV1, LegacyParagraphV1> {
-    let inline = matches!(alignment_source, Some(ProofAlignment::Inline(_)));
     let before = snapshot(seeded)
         .map_err(|detail| context.legacy(PatchErrorCode::UnsupportedKey, detail))?;
     let mut after =
@@ -1796,8 +1673,8 @@ fn plan_paragraph(
             return Err(context.restyle("source style or numbering"));
         }
     }
-    if let Some(detail) = unsupported(&before, context.package_depth, inline)
-        .or_else(|| unsupported(&after, context.package_depth, inline))
+    if let Some(detail) = unsupported(&before, context.package_depth)
+        .or_else(|| unsupported(&after, context.package_depth))
     {
         return Err(context.legacy(PatchErrorCode::UnsupportedStructure, detail));
     }
@@ -1845,8 +1722,7 @@ fn plan_paragraph(
         }
         Err(detail) => Err(context.legacy(PatchErrorCode::AmbiguousAlignment, detail)),
     };
-    let (retained, recorded, donors) = if let Some(source) = alignment_source {
-        let (ProofAlignment::Recorded(proof) | ProofAlignment::Inline(proof)) = source;
+    let (retained, recorded, donors) = if let Some(proof) = proof {
         let donors = DonorIndex::new(&old);
         let (retained, edits) = recorded_pairs(proof, &old, &new, &donors)
             .ok_or_else(|| unproven_paragraph(context.ordinal))?;
@@ -1907,23 +1783,19 @@ fn plan_paragraph(
                     "marker: edit touches an atom",
                 ));
             }
-            let (donor, text_donor) = if inline
-                && previous.0 == 1
-                && i == 1
-                && recorded_donor == Some(DonorV1::Pilcrow)
-                && !old[0].is_text()
-                && old.get(1).is_some_and(Token::is_text)
-            {
-                (DonorV1::At { at: 1 }, Some(1))
-            } else {
-                let donor = donors.donor(previous.0, i, &context)?;
-                if recorded_donor.is_some_and(|recorded| recorded != donor) {
+            let donor = donors.donor(previous.0, i, &context)?;
+            let donor = if let Some(recorded) = recorded_donor {
+                if recorded != donor {
                     return Err(unproven_paragraph(context.ordinal));
                 }
-                (donor, donors.text_donor(previous.0, i))
+                recorded
+            } else {
+                donor
             };
             let mark_attrs = mark_attrs(&before);
-            let donor_attrs = text_donor.map_or(&mark_attrs, |at| old[at].attrs.as_ref());
+            let donor_attrs = donors
+                .text_donor(previous.0, i)
+                .map_or(&mark_attrs, |at| old[at].attrs.as_ref());
             if removed
                 .iter()
                 .any(|token| token.attrs.get("hyperlink") != donor_attrs.get("hyperlink"))
@@ -1950,8 +1822,9 @@ fn plan_paragraph(
                 let same_run = previous_insert
                     .is_some_and(|previous| Rc::ptr_eq(&inserted[previous].attrs, &token.attrs));
                 if !same_run {
-                    let donor_inherit =
-                        text_donor.map_or(&seeded_mark, |at| old_inherit[at].as_ref());
+                    let donor_inherit = donors
+                        .text_donor(previous.0, i)
+                        .map_or(&seeded_mark, |at| old_inherit[at].as_ref());
                     if token.attrs.get("runStyle") != donor_attrs.get("runStyle")
                         || (!patchable_restyle && inherit.as_ref() != donor_inherit)
                     {
@@ -2074,14 +1947,6 @@ fn plan_paragraph(
             PatchErrorCode::AmbiguousAlignment,
             "ambiguous: content replay differs",
         ));
-    }
-    if inline
-        && after
-            .units
-            .iter()
-            .any(|unit| matches!(unit, UnitV1::Text { text, .. } if text.contains("]]>")))
-    {
-        return Err(context.legacy(PatchErrorCode::UnsupportedStructure, "invalid XML text"));
     }
     let language_only = text_edits.is_empty()
         && run_edits

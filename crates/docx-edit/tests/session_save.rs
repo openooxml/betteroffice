@@ -2667,7 +2667,8 @@ fn repro_unedited_save_validates_options() {
 const INLINE_PICTURE: &str = concat!(
     r#"<w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="9" name="Image"/>"#,
     r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">"#,
-    r#"<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="rIdImage"/></pic:blipFill></pic:pic>"#,
+    r#"<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">"#,
+    r#"<pic:blipFill><a:blip r:embed="rIdImage"/></pic:blipFill></pic:pic>"#,
     r#"</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#,
 );
 
@@ -2687,7 +2688,10 @@ fn picture_package(content: &str) -> Vec<u8> {
         (
             "word/_rels/document.xml.rels",
             "</Relationships>",
-            r#"<Relationship Id="rIdImage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image.png"/>"#,
+            concat!(
+                r#"<Relationship Id="rIdImage" Type="http://schemas.openxmlformats.org/"#,
+                r#"officeDocument/2006/relationships/image" Target="media/image.png"/>"#
+            ),
         ),
     ] {
         let xml = String::from_utf8(image_parts.remove(path).unwrap()).unwrap();
@@ -2730,7 +2734,7 @@ fn inserting_double_spaces_before_a_picture_preserves_the_run() {
         .unwrap();
     assert_eq!(
         document_xml(&save(&session).bytes),
-        document_xml(&source).replace("<w:t>Oryx", r#"<w:t xml:space="preserve">OAmber  ryx"#)
+        document_xml(&source).replace("Oryx", "OAmber  ryx")
     );
 }
 
@@ -2826,7 +2830,14 @@ fn repro_m12_native_save_refuses_suggested_inline_image_deletion() {
     ));
 }
 
-const INLINE_CONTROL: &str = r#"<w:sdt><w:sdtPr><w:alias w:val="Silver"/><w:id w:val="9"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Violet</w:t></w:r></w:sdtContent></w:sdt>"#;
+const INLINE_CONTROL: &str = concat!(
+    r#"<w:sdt><w:sdtPr><w:alias w:val="Silver"/><w:id w:val="9"/><w:text/></w:sdtPr>"#,
+    "<w:sdtContent><w:r><w:t>Violet</w:t></w:r></w:sdtContent></w:sdt>"
+);
+const BINDING: &str = concat!(
+    r#"<w:dataBinding w:xpath="/test" "#,
+    r#"w:storeItemID="{00000000-0000-0000-0000-000000000001}"/>"#
+);
 const ADJACENT_TEXT: &str = "<w:r><w:t xml:space='preserve'>Oryx</w:t></w:r>";
 
 fn inline_request(
@@ -2966,7 +2977,8 @@ fn deleting_break_beside_control_preserves_other_paragraphs() {
     let untouched =
         r#"<w:p w14:paraId="1A000002"><w:r w:rsidR="00000042"><w:t>Keep</w:t></w:r></w:p>"#;
     let source = package(&format!(
-        r#"<w:p w14:paraId="1A000001">{INLINE_CONTROL}<w:r><w:t>AB</w:t><w:br/><w:t>CD</w:t></w:r></w:p>{untouched}"#
+        "<w:p w14:paraId=\"1A000001\">{INLINE_CONTROL}<w:r><w:t>AB</w:t>\
+         <w:br/><w:t>CD</w:t></w:r></w:p>{untouched}"
     ));
     let request = inline_request(&source, "sdt", |doc, ctx| {
         doc.delete_range(ctx, StoryRange::new("body", 3, 4))
@@ -3042,29 +3054,43 @@ fn invalid_xml_and_symbol_insertions_keep_control_refusal() {
 }
 
 #[test]
-fn insertion_forming_cdata_end_before_control_is_refused() {
-    for text in ["A>B", "A&gt;B"] {
-        let source = control_package(&format!("<w:r><w:t>{text}</w:t></w:r>{INLINE_CONTROL}"));
-        let session = open(&source);
-        let id = key(&session, "body", "A");
-        session
-            .insert_text("body", &id, 1, "]]", None, None)
-            .unwrap();
-        assert!(matches!(
-            refusal(&session),
-            Unsupported::Paragraph { kind, .. } if kind == "sdt"
-        ));
+fn cdata_end_beside_an_inline_atom_never_corrupts_text() {
+    for (kind, at) in [("sdt", 1), ("image", 2)] {
+        for (text, escaped) in [("A>B", false), ("A&gt;B", true)] {
+            let run = format!("<w:r><w:t>{text}</w:t></w:r>");
+            let source = if kind == "sdt" {
+                control_package(&format!("{run}{INLINE_CONTROL}"))
+            } else {
+                picture_package(&format!("{INLINE_PICTURE}{run}"))
+            };
+            let session = open(&source);
+            let id = key(&session, "body", "A");
+            session
+                .insert_text("body", &id, at, "]]", None, None)
+                .unwrap();
+            if escaped {
+                let saved = save(&session);
+                assert_eq!(
+                    document_xml(&saved.bytes),
+                    document_xml(&source).replace("A&gt;", "A]]&gt;")
+                );
+                key(&open(&saved.bytes), "body", "A]]>B");
+            } else {
+                assert!(matches!(
+                    refusal(&session),
+                    Unsupported::Paragraph { kind: got, .. } if got == kind
+                ));
+            }
+        }
     }
 }
 
 #[test]
 fn alternate_control_properties_prevent_patching() {
-    for property in [
-        r#"<w:lock w:val="sdtContentLocked"/>"#,
-        r#"<w:dataBinding w:xpath="/test" w:storeItemID="{00000000-0000-0000-0000-000000000001}"/>"#,
-    ] {
+    for property in [r#"<w:lock w:val="sdtContentLocked"/>"#, BINDING] {
         let extra = format!(
-            r#"<mc:AlternateContent><mc:Choice Requires="w14">{property}</mc:Choice><mc:Fallback/></mc:AlternateContent><w:text/>"#
+            "<mc:AlternateContent><mc:Choice Requires=\"w14\">{property}</mc:Choice>\
+             <mc:Fallback/></mc:AlternateContent><w:text/>"
         );
         let control = INLINE_CONTROL.replace("<w:text/>", &extra);
         assert_control_rewrite(&format!("{ADJACENT_TEXT}{control}"), insert_in_text);
@@ -3198,7 +3224,14 @@ fn header_insertions_after_inline_atoms_use_legacy_reasons() {
         files.insert("word/header1.xml".to_owned(), header.into_bytes());
         files.insert(
             "word/_rels/header1.xml.rels".to_owned(),
-            br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image.png"/></Relationships>"#.to_vec(),
+            concat!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/"#,
+                r#"2006/relationships"><Relationship Id="rIdImage" "#,
+                r#"Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/"#,
+                r#"image" Target="media/image.png"/></Relationships>"#
+            )
+            .as_bytes()
+            .to_vec(),
         );
         let source = ooxml_opc::rezip_parts(&files.into_iter().collect::<Vec<_>>()).unwrap();
         let doc = EditingDoc::new(1);
@@ -3265,7 +3298,7 @@ fn typing_after_shape_does_not_inherit_bold() {
 }
 
 #[test]
-fn insertion_at_text_end_before_inline_atom_is_refused() {
+fn insertion_at_text_end_before_inline_atom_keeps_the_atom() {
     for source in [
         control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}")),
         inline_picture_fixture("Oryx"),
@@ -3275,22 +3308,39 @@ fn insertion_at_text_end_before_inline_atom_is_refused() {
         session
             .insert_text("body", &id, 4, "X", None, None)
             .unwrap();
-        assert!(matches!(refusal(&session), Unsupported::Paragraph { .. }));
+        assert_eq!(
+            document_xml(&save(&session).bytes),
+            document_xml(&source).replace("Oryx", "OryxX")
+        );
     }
 }
 
 #[test]
-fn native_save_refuses_escaping_or_changing_default_space() {
-    for (attr, text) in [
-        ("", "'"),
-        ("", "\""),
-        ("", "<"),
-        ("", ">"),
-        ("", "&"),
-        ("", "\t"),
-        ("", "\u{ad}"),
-        ("", "\u{2011}"),
-        (r#" xml:space="default""#, "X  "),
+fn native_save_escapes_text_at_a_decoded_utf16_offset() {
+    let source = control_package(&format!(
+        "<w:r><w:t>A&#x1F600;&amp;&#65;B</w:t></w:r>{INLINE_CONTROL}"
+    ));
+    let session = open(&source);
+    let id = key(&session, "body", "A😀&AB");
+    session
+        .insert_text("body", &id, 5, "'\"<>&", None, None)
+        .unwrap();
+    let saved = save(&session);
+    assert_eq!(
+        document_xml(&saved.bytes),
+        document_xml(&source).replace("&#65;B", "&#65;'\"&lt;&gt;&amp;B")
+    );
+    key(&open(&saved.bytes), "body", "A😀&A'\"<>&B");
+}
+
+#[test]
+fn native_save_refuses_special_characters_and_unpreserved_edge_spaces() {
+    for (attr, at, text) in [
+        ("", 1, "\t"),
+        ("", 1, "\u{ad}"),
+        ("", 1, "\u{2011}"),
+        ("", 0, " X"),
+        (r#" xml:space="default""#, 4, "X  "),
     ] {
         let run = format!("<w:r><w:t{attr}>Oryx</w:t></w:r>");
         let source = control_package(&format!("{run}{INLINE_CONTROL}"));
@@ -3298,7 +3348,7 @@ fn native_save_refuses_escaping_or_changing_default_space() {
         seed_from_docx(&doc, &source).unwrap();
         doc.insert_text(
             &EditCtx::local(REVIEWER, DATE),
-            Position::new("body", 1),
+            Position::new("body", at),
             text,
             FormatPolicy::Inherit,
         )
@@ -3425,12 +3475,18 @@ fn with_footnote(source: &[u8]) -> Vec<u8> {
         (
             "[Content_Types].xml",
             "</Types>",
-            r#"<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>"#,
+            concat!(
+                r#"<Override PartName="/word/footnotes.xml" ContentType="application/"#,
+                r#"vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>"#
+            ),
         ),
         (
             "word/_rels/document.xml.rels",
             "</Relationships>",
-            r#"<Relationship Id="rIdNote" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>"#,
+            concat!(
+                r#"<Relationship Id="rIdNote" Type="http://schemas.openxmlformats.org/"#,
+                r#"officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>"#
+            ),
         ),
     ] {
         let xml = files.get_mut(path).unwrap();
@@ -3440,7 +3496,10 @@ fn with_footnote(source: &[u8]) -> Vec<u8> {
             .into_bytes();
     }
     let notes = format!(
-        r#"<w:footnotes {NS}><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:id="2"><w:p><w:r><w:t>Note text</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+        "<w:footnotes {NS}><w:footnote w:type=\"separator\" w:id=\"-1\">\
+         <w:p><w:r><w:separator/></w:r></w:p></w:footnote>\
+         <w:footnote w:id=\"2\"><w:p><w:r><w:t>Note text</w:t></w:r></w:p>\
+         </w:footnote></w:footnotes>"
     );
     files.insert("word/footnotes.xml".to_owned(), notes.into_bytes());
     ooxml_opc::rezip_parts(&files.into_iter().collect::<Vec<_>>()).unwrap()
@@ -3479,6 +3538,48 @@ fn footnote_separator_edit_keeps_the_body_control_legacy_rewrite() {
         PatchErrorCode::UnsupportedStructure,
         "sdt: atom sdt",
     );
+}
+
+#[test]
+fn changed_footnote_separator_keeps_the_control_refusal() {
+    let source = with_footnote(&control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}")));
+    let mut files = parts(&source);
+    let notes = files.get_mut("word/footnotes.xml").unwrap();
+    *notes = std::str::from_utf8(notes)
+        .unwrap()
+        .replace("<w:separator/>", "<w:t>Edited separator</w:t>")
+        .into_bytes();
+    let changed = ooxml_opc::rezip_parts(&files.into_iter().collect::<Vec<_>>()).unwrap();
+    let session = open(&source);
+    let id = key(&session, "body", "Oryx");
+    session
+        .insert_text("body", &id, 1, "X", None, None)
+        .unwrap();
+    let state = open(&changed).note_separators_state().unwrap();
+    assert!(!state.is_empty());
+    session.load_note_separators(&state).unwrap();
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { kind, .. } if kind == "sdt"
+    ));
+}
+
+#[test]
+fn bookmark_and_permission_boundaries_preserve_the_original_refusal() {
+    for (start, end) in [
+        (PERM_START, PERM_END),
+        (
+            r#"<w:bookmarkStart w:id="7" w:name="Range"/>"#,
+            r#"<w:bookmarkEnd w:id="7"/>"#,
+        ),
+    ] {
+        let source = control_package(&format!("{INLINE_CONTROL}{start}{ADJACENT_TEXT}{end}"));
+        let doc = EditingDoc::new(1);
+        seed_from_docx(&doc, &source).unwrap();
+        insert_in_text(&doc, &EditCtx::local(REVIEWER, DATE));
+        assert!(doc.save_docx_request(&Default::default()).is_err());
+        assert_request_outcome(&doc, &source, start);
+    }
 }
 
 fn assert_request_outcome(doc: &EditingDoc, source: &[u8], case: &str) {
@@ -3535,6 +3636,7 @@ fn native_insertions_by_anchor_and_session_edits() {
             anchors.push((format!("{position} {name}"), source, true, leading));
         }
     }
+    let bound = format!("{BINDING}<w:text/>");
     for (name, props) in [
         ("rich", "<w:richText/>"),
         ("date", "<w:date/>"),
@@ -3542,10 +3644,7 @@ fn native_insertions_by_anchor_and_session_edits() {
         ("checkbox", "<w14:checkbox/>"),
         ("nested", "<w:text/>"),
         ("locked", r#"<w:lock w:val="sdtContentLocked"/><w:text/>"#),
-        (
-            "bound",
-            r#"<w:dataBinding w:xpath="/test" w:storeItemID="{00000000-0000-0000-0000-000000000001}"/><w:text/>"#,
-        ),
+        ("bound", bound.as_str()),
         ("end properties", "<w:text/>"),
     ] {
         let mut control = INLINE_CONTROL.replace("<w:text/>", props);
@@ -3670,7 +3769,7 @@ fn insertion_after_a_supplementary_symbol_uses_utf16_offsets() {
 
 #[test]
 fn inserting_beside_an_inline_text_control_keeps_its_source_bytes() {
-    let control = r#"<w:sdt><w:sdtPr><w:alias w:val="Silver"/><w:id w:val="9"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Violet</w:t></w:r></w:sdtContent></w:sdt>"#;
+    let control = INLINE_CONTROL;
     let right = r#"<w:r><w:t xml:space="preserve"> lanterns.</w:t></w:r>"#;
     for (left, prefix, expect) in [
         ("", " lanterns.", ">Amber  lanterns.<"),
@@ -3698,21 +3797,16 @@ fn inserting_beside_an_inline_text_control_keeps_its_source_bytes() {
 #[test]
 fn inserting_beside_a_nested_or_locked_control_does_not_replace_it() {
     for (extra, content) in [
-        (
-            r#"<w:dataBinding w:xpath="/test" w:storeItemID="{00000000-0000-0000-0000-000000000001}"/>"#,
-            "<w:r><w:t>Violet</w:t></w:r>",
-        ),
+        (BINDING, "<w:r><w:t>Violet</w:t></w:r>"),
         (
             r#"<w:lock w:val="sdtContentLocked"/>"#,
             "<w:r><w:t>Violet</w:t></w:r>",
         ),
-        (
-            "",
-            "<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Violet</w:t></w:r></w:sdtContent></w:sdt>",
-        ),
+        ("", INLINE_CONTROL),
     ] {
         let source = package(&format!(
-            r#"<w:p><w:r><w:t>Copper</w:t></w:r><w:sdt><w:sdtPr><w:id w:val="9"/>{extra}<w:text/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt></w:p>"#
+            "<w:p><w:r><w:t>Copper</w:t></w:r><w:sdt><w:sdtPr><w:id w:val=\"9\"/>\
+             {extra}<w:text/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt></w:p>"
         ));
         let session = open(&source);
         let id = key(&session, "body", "Copper");
@@ -3720,6 +3814,9 @@ fn inserting_beside_a_nested_or_locked_control_does_not_replace_it() {
         session
             .insert_text("body", &id, 1, "Amber ", None, None)
             .unwrap();
-        assert!(matches!(refusal(&session), Unsupported::Paragraph {ref kind,..} if kind=="sdt"));
+        assert!(matches!(
+            refusal(&session),
+            Unsupported::Paragraph { ref kind, .. } if kind == "sdt"
+        ));
     }
 }

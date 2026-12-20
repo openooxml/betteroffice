@@ -619,29 +619,12 @@ fn choose_donor<'a>(
         .cells
         .iter()
         .find(|cell| cell.from == edit.from && matches!(cell.unit, UnitV1::Text { .. }));
-    if lowered.inline_insertion
-        && following.map(|cell| unit_attrs(&cell.unit)) != edit.insert.first().map(|run| &run.attrs)
-    {
-        return Err(donor_error("no unambiguous donor"));
-    }
     if let (Some(previous), Some(following)) = (previous, following)
         && lowered.runs[previous.run].scope != lowered.runs[following.run].scope
     {
         return Err(donor_error("insertion at hyperlink edge"));
     }
-    let after_atom = lowered.inline_insertion
-        && edit.from == 1
-        && matches!(edit.donor, DonorV1::At { at: 1 })
-        && lowered.cells.first().is_some_and(|cell| {
-            cell.to == 1
-                && matches!(&cell.unit, UnitV1::Atom { atom_kind, .. }
-                    if matches!(atom_kind.as_str(), "image" | "sdt"))
-        });
-    Ok(previous.or(if edit.from == 0 || after_atom {
-        following
-    } else {
-        None
-    }))
+    Ok(previous.or(if edit.from == 0 { following } else { None }))
 }
 
 struct CellWrites<'a> {
@@ -766,9 +749,6 @@ fn write_run(
                     ));
                 }
                 for (index, (properties, raw, text, special)) in groups.into_iter().enumerate() {
-                    if lowered.inline_insertion && raw.contains("]]>") {
-                        return Err(donor_error("no unambiguous donor"));
-                    }
                     let gap = if index == 0 { gap } else { "" };
                     let element = match special {
                         Some(special) => special.to_owned(),
@@ -1142,7 +1122,7 @@ fn text_element(source: &str, node: &Node, raw: &str, text: &str) -> Result<Stri
     Ok(format!("{opener}{raw}{close}"))
 }
 
-pub(super) fn direct_mark_attrs(source: &str) -> Result<Attrs, Failure> {
+fn direct_mark_attrs(source: &str) -> Result<Attrs, Failure> {
     if source.is_empty() {
         return Ok(Attrs::new());
     }

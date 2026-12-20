@@ -213,7 +213,6 @@ pub(super) struct SourceRun {
 }
 
 pub(super) struct Lowered {
-    pub inline_insertion: bool,
     pub xml: Xml,
     pub runs: Vec<SourceRun>,
     pub cells: Vec<Cell>,
@@ -241,13 +240,6 @@ pub(super) fn lower(
         #[cfg(test)]
         super::work::add(1);
         if node.span.start < drawing_end {
-            continue;
-        }
-        if node.word("sdt")
-            && node.parent == Some(0)
-            && let Some(live) = &context.inline_paragraph
-            && super::verify::text_control(&source[node.span.clone()], units, live) == Some(true)
-        {
             continue;
         }
         if drawing(node) || (language_only && node.word("rPrChange")) {
@@ -289,7 +281,6 @@ pub(super) fn lower(
     }
     let ppr = xml.child(0, "pPr")?;
     let mut result = Lowered {
-        inline_insertion: context.inline_paragraph.is_some(),
         xml,
         runs: Vec::new(),
         cells: Vec::new(),
@@ -334,8 +325,6 @@ fn visit(
             visit(source, at, scope, units, result)?;
         } else if node.word("proofErr") || node.word("smartTagPr") {
             continue;
-        } else if node.word("sdt") && parent == 0 {
-            retain_text_control(at, units, result)?;
         } else if node.word("r") {
             lower_run(source, at, scope, units, result)?;
         } else if node.is_range_marker() {
@@ -347,67 +336,6 @@ fn visit(
             )));
         }
     }
-    Ok(())
-}
-
-fn retain_text_control(at: usize, units: &[UnitV1], result: &mut Lowered) -> Result<(), Failure> {
-    let xml = &result.xml;
-    let invalid = || Failure::structure(format!("sdt: unsupported element {}", xml.nodes[at].name));
-    let props = xml.child(at, "sdtPr")?.ok_or_else(invalid)?;
-    let content = xml.child(at, "sdtContent")?.ok_or_else(invalid)?;
-    if !result.fields.is_empty()
-        || xml.nodes[at].children != [props, content]
-        || xml.child(props, "text")?.is_none()
-        || xml.nodes[props].children.iter().any(|&child| {
-            let property = &xml.nodes[child];
-            !matches!(
-                property.local.as_str(),
-                "rPr"
-                    | "alias"
-                    | "label"
-                    | "tabIndex"
-                    | "tag"
-                    | "id"
-                    | "placeholder"
-                    | "showingPlcHdr"
-                    | "temporary"
-                    | "appearance"
-                    | "color"
-                    | "text"
-            )
-        })
-        || xml.nodes[content].children.iter().any(|&child| {
-            let run = &xml.nodes[child];
-            !run.word("r")
-                || run.children.iter().any(|&key| {
-                    let element = &xml.nodes[key];
-                    !element.word("t") && !element.word("rPr")
-                })
-        })
-    {
-        return Err(invalid());
-    }
-    let unit = units
-        .get(result.cells.len())
-        .filter(|unit| matches!(unit, UnitV1::Atom { atom_kind, .. } if atom_kind == "sdt"))
-        .ok_or_else(invalid)?;
-    result.cells.push(Cell {
-        from: result.len,
-        to: result.len + 1,
-        run: result.runs.len(),
-        node: at,
-        raw: xml.nodes[at].span.clone(),
-        unit: unit.clone(),
-        retained: true,
-    });
-    result.runs.push(SourceRun {
-        node: at,
-        properties: None,
-        scope: at,
-        from: result.len,
-        to: result.len + 1,
-    });
-    result.len += 1;
     Ok(())
 }
 
