@@ -760,6 +760,18 @@ fn write_run(
                     ));
                 }
                 for (index, (properties, raw, text, special)) in groups.into_iter().enumerate() {
+                    if raw.contains("]]>")
+                        && let Some(control) = lowered.xml.nodes[0]
+                            .children
+                            .iter()
+                            .map(|&at| &lowered.xml.nodes[at])
+                            .find(|node| node.word("sdt"))
+                    {
+                        return Err(Failure::structure(format!(
+                            "sdt: unsupported element {}",
+                            control.name
+                        )));
+                    }
                     let gap = if index == 0 { gap } else { "" };
                     let element = match special {
                         Some(special) => special.to_owned(),

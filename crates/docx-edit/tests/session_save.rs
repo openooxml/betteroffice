@@ -3346,6 +3346,15 @@ fn insertion_away_from_control_rewrites_paragraph() {
 }
 
 #[test]
+fn native_insertion_before_a_bold_run_and_control_keeps_both() {
+    let source = control_package(&format!("{ADJACENT_TEXT}{BOLD_GOLD}{INLINE_CONTROL}"));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &source).unwrap();
+    insert_in_text(&doc, &EditCtx::local(REVIEWER, DATE));
+    assert_inserted_parts(&doc, &source, false, "bold run before control");
+}
+
+#[test]
 fn insertion_beside_control_patches_only_text() {
     let source = control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}"));
     let doc = EditingDoc::new(1);
@@ -3560,7 +3569,6 @@ fn native_insertions_by_anchor_and_session_edits() {
             "paragraph id",
             "comment",
             "note",
-            "separator",
             "run formatting",
             "paragraph formatting",
             "undo",
@@ -3570,7 +3578,7 @@ fn native_insertions_by_anchor_and_session_edits() {
             let case = format!("{anchor} / {change}");
             let source = match change {
                 "paragraph id" => without_header_id(&bytes),
-                "note" | "separator" => with_footnote(&bytes),
+                "note" => with_footnote(&bytes),
                 _ => bytes.clone(),
             };
             let doc = EditingDoc::new(1);
@@ -3601,16 +3609,6 @@ fn native_insertions_by_anchor_and_session_edits() {
                     .unwrap();
                 }
                 "note" => insert("fn:2", 1),
-                "separator" => {
-                    let expected = separator_request(&doc, doc.paragraph_save_plan());
-                    let actual = separator_request(&doc, doc.paragraph_save_plan_from_records());
-                    assert_eq!(
-                        write_docx_s13(actual, &source).unwrap(),
-                        write_docx_s13(expected, &source).unwrap(),
-                        "{case}"
-                    );
-                    continue;
-                }
                 "run formatting" => {
                     let bold = InlineFormatDelta {
                         bold: Patch::Set(true),

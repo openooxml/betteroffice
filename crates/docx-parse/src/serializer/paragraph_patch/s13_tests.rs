@@ -188,6 +188,60 @@ fn paragraph_patch_s13_unsupported_structure_uses_legacy_replacement() {
 }
 
 #[test]
+fn paragraph_patch_s13_replaces_control_paragraph_when_insertion_forms_cdata_end() {
+    let source = concat!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+        "<w:body><w:p><w:r><w:t>A>B</w:t></w:r>",
+        "<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent>",
+        "<w:r><w:t>Violet</w:t></w:r></w:sdtContent></w:sdt></w:p></w:body></w:document>"
+    );
+    let original = base_package(source);
+    let parsed = crate::parse_docx_s9_wire(&original, Default::default()).unwrap();
+    let mut edited = serde_json::to_value(&parsed.document.package.document.content[0]).unwrap();
+    edited["sourceOrdinal"] = json!(0);
+    edited["content"][0]["content"][0]["text"] = json!("A]]>B");
+    let units = |text: &str| {
+        vec![
+            UnitV1::Text {
+                text: text.to_owned(),
+                attrs: Attrs::new(),
+            },
+            UnitV1::Atom {
+                atom_kind: "sdt".to_owned(),
+                payload: Attrs::from([("sdtType".to_owned(), json!("plainText"))]),
+                attrs: Attrs::new(),
+            },
+        ]
+    };
+    let seed = units("A>B");
+    let request = serde_json::from_value(json!({
+        "determinism": determinism(),
+        "document": {"content": [edited]},
+        "options": {"updateModifiedDate": false},
+        "paragraphIds": {"splicedParts": [{
+            "part": "word/document.xml",
+            "sha256": format!("{:x}", Sha256::digest(source.as_bytes())),
+            "paragraphs": [0], "changed": [0],
+            "paragraphPatches": [{
+                "ordinal": 0, "sessionKey": "source:0",
+                "seed": {"units": seed, "properties": {}, "unitSha256": unit_sha256(&seed)},
+                "textEdits": [{"from": 1, "to": 1, "donor": {"kind": "at", "at": 0},
+                    "insert": [{"text": "]]", "attrs": {}, "inherit": {}}]}],
+                "runEdits": [], "paraDeltas": [], "paraInherit": {},
+                "resultSha256": result_sha256(&units("A]]>B"), &Attrs::new())
+            }]
+        }]}
+    }))
+    .unwrap();
+    let (saved, warnings) = write_docx_s13_with_warnings(request, &original).unwrap();
+    let parts = part_map(&saved);
+    let output = &parts["word/document.xml"];
+    assert!(crate::xml::reads_as_written(output));
+    assert!(std::str::from_utf8(output).unwrap().contains("A]]&gt;B"));
+    assert_eq!(warnings, [r#"DOCX_MINIMAL_PATCH replace counts {"sdt":1}"#]);
+}
+
+#[test]
 fn paragraph_patch_s13_text_beside_a_seeded_complex_field_keeps_the_field_bytes() {
     let field = concat!(
         "<w:r w:rsidR='00112233'><w:fldChar w:fldCharType='begin' w:dirty='true'/></w:r>",

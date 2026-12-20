@@ -1335,6 +1335,7 @@ impl WrittenParagraphs {
 struct InlineInsertion {
     key: String,
     kind: String,
+    from: u32,
     text: String,
 }
 
@@ -1410,62 +1411,71 @@ fn retained_inline_insertion(
     Some(InlineInsertion {
         key: key.to_owned(),
         kind,
+        from: edit.from,
         text: insert.text.clone(),
     })
 }
 
-fn verifies_insertion(original: &str, saved: &str, insert: &str) -> bool {
-    if saved.len().checked_sub(original.len()) != Some(insert.len()) {
-        let first = original
-            .bytes()
-            .zip(saved.bytes())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let Some((prefix, before)) = original.split_at_checked(first) else {
-            return false;
-        };
-        let Some((_, after)) = saved.split_at_checked(first) else {
-            return false;
-        };
-        let Some(tag) = prefix
-            .rsplit('<')
-            .next()
-            .and_then(|open| open.split_whitespace().next())
-        else {
-            return false;
-        };
-        if tag != "w:t" || !before.starts_with('>') {
-            return false;
+fn verifies_insertion(
+    original: &str,
+    saved: &str,
+    start: usize,
+    insert: &InlineInsertion,
+) -> Option<bool> {
+    let rest = &original[start..];
+    let paragraph = &rest[element_span(rest, &[])?];
+    let limits = ParseLimits::default();
+    let xml = parse_xml(paragraph.as_bytes(), "", &mut ParseBudget::new(&limits)).ok()?;
+    let mut pending = vec![(xml.root()?, Vec::new())];
+    let mut offset = insert.from;
+    while let Some((node, path)) = pending.pop() {
+        match node.name.as_str() {
+            "w:p" | "w:hyperlink" | "w:dir" | "w:bdo" | "w:smartTag" | "w:r" => {
+                let base = pending.len();
+                for (i, child) in node.child_elements().enumerate() {
+                    let mut child_path = path.clone();
+                    child_path.push(i as u32);
+                    pending.push((child, child_path));
+                }
+                pending[base..].reverse();
+            }
+            "w:sdt" | "w:drawing" | "w:pict" | "w:tab" | "w:softHyphen" | "w:noBreakHyphen"
+            | "w:sym" => offset = offset.checked_sub(1)?,
+            "w:t" => {
+                let text = node.text_content();
+                let mut byte = 0;
+                while offset > 0 && byte < text.len() {
+                    let rest = &text[byte..];
+                    let ch = rest.chars().next()?;
+                    offset = offset.checked_sub(ch.len_utf16() as u32)?;
+                    byte += ch.len_utf8() + usize::from(rest.starts_with("\r\n"));
+                }
+                if text.is_empty() || offset > 0 {
+                    continue;
+                }
+                let span = element_span(paragraph, &path)?;
+                let (content, _) = super::sections::tag_end(paragraph.as_bytes(), span.start)?;
+                let mut raw = paragraph.get(content..span.end)?.split_once('<')?.0;
+                let mut at = start + content;
+                for ch in text[..byte].chars() {
+                    let len = if raw.starts_with('&') {
+                        raw.find(';')? + 1
+                    } else {
+                        ch.len_utf8()
+                    };
+                    raw = raw.get(len..)?;
+                    at += len;
+                }
+                let open = start + content - 1;
+                let tail = saved.strip_prefix(&original[..open])?;
+                let tail = tail.strip_prefix(r#" xml:space="preserve""#).unwrap_or(tail);
+                let tail = tail.strip_prefix(&original[open..at])?;
+                return Some(tail.strip_prefix(&insert.text) == Some(&original[at..]));
+            }
+            _ => {}
         }
-        let Some(after) = after.strip_prefix(r#" xml:space="preserve""#) else {
-            return false;
-        };
-        let Some((old, suffix)) = before.split_once('<') else {
-            return false;
-        };
-        let Some((new, tail)) = after.split_once('<') else {
-            return false;
-        };
-        return suffix == tail
-            && new.len() == old.len() + insert.len()
-            && verifies_insertion(old, new, insert);
     }
-    let first = original
-        .bytes()
-        .zip(saved.bytes())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let last = original
-        .bytes()
-        .rev()
-        .zip(saved.bytes().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let from = original.len() - last;
-    from <= first
-        && saved.as_bytes()[from..first + insert.len()]
-            .windows(insert.len())
-            .any(|s| s == insert.as_bytes())
+    None
 }
 
 fn written_body_paragraphs(
@@ -2612,12 +2622,14 @@ fn keeps_body_source(
 ) -> Option<bool> {
     let original = std::str::from_utf8(original).ok()?;
     let saved = std::str::from_utf8(saved).ok()?;
-    if let Some(insert) = &written.inline_insertion
-        && !verifies_insertion(original, saved, &insert.text)
-    {
-        return Some(false);
-    }
     let original_paragraphs = paragraph_occurrences(original)?;
+    if let Some(insert) = &written.inline_insertion {
+        let ordinal = *written.seeded.get(&insert.key)?;
+        let start = original_paragraphs.get(ordinal as usize)?.tag.start;
+        if !verifies_insertion(original, saved, start, insert)? {
+            return Some(false);
+        }
+    }
     let saved_paragraphs = paragraph_occurrences(saved)?;
     let mut anchors = written.inserted.iter().peekable();
     let mut saved_order = saved_paragraphs.iter();

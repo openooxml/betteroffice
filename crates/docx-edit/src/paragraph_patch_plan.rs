@@ -1471,7 +1471,7 @@ pub(crate) fn diff_recorded_paragraph<'a>(
         context,
         RunRules::Full,
         &Cell::new(false),
-        Some(Alignment::Recorded(proof)),
+        Some(ProofAlignment::Recorded(proof)),
     )?;
     if let Ok(base) = diff_paragraph_v1(seeded, live, context)
         && base != recorded
@@ -1485,7 +1485,7 @@ pub(crate) fn diff_recorded_paragraph<'a>(
     Ok((recorded, false))
 }
 
-enum Alignment<'a> {
+enum ProofAlignment<'a> {
     Recorded(&'a Proof),
     Inline(&'a Proof),
 }
@@ -1517,7 +1517,7 @@ pub(crate) fn inline_insertion(
         context,
         RunRules::Full,
         &Cell::new(false),
-        Some(Alignment::Inline(proof)),
+        Some(ProofAlignment::Inline(proof)),
     )
     .ok()?;
     let [edit] = patch.text_edits.as_slice() else {
@@ -1656,9 +1656,9 @@ fn plan_paragraph(
     context: PatchContext<'_>,
     rules: RunRules,
     widened: &Cell<bool>,
-    alignment_source: Option<Alignment<'_>>,
+    alignment_source: Option<ProofAlignment<'_>>,
 ) -> Result<ParagraphPatchV1, LegacyParagraphV1> {
-    let inline = matches!(alignment_source, Some(Alignment::Inline(_)));
+    let inline = matches!(alignment_source, Some(ProofAlignment::Inline(_)));
     let before = snapshot(seeded)
         .map_err(|detail| context.legacy(PatchErrorCode::UnsupportedKey, detail))?;
     let mut after =
@@ -1844,7 +1844,7 @@ fn plan_paragraph(
         Err(detail) => Err(context.legacy(PatchErrorCode::AmbiguousAlignment, detail)),
     };
     let (retained, recorded, donors) = if let Some(source) = alignment_source {
-        let (Alignment::Recorded(proof) | Alignment::Inline(proof)) = source;
+        let (ProofAlignment::Recorded(proof) | ProofAlignment::Inline(proof)) = source;
         let donors = DonorIndex::new(&old);
         let (retained, edits) = recorded_pairs(proof, &old, &new, &donors)
             .ok_or_else(|| unproven_paragraph(context.ordinal))?;
