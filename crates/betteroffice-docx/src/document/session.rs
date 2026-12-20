@@ -835,34 +835,11 @@ impl Document {
             Some(&self.source),
         )
         .map_err(|error| {
-            if matches!(&error, docx_parse::ParseError::Canonical(message)
-                if message == "S13 package save: unsafe boundary bookmark splice")
-                && let Some(part) = request.paragraph_ids.as_ref().and_then(|plan| {
-                    plan.spliced_parts
-                        .iter()
-                        .find(|part| part.part == body_part)
-                })
-                && let [patch] = part.paragraph_patches.as_slice()
-                && let Some(paragraph) = request
-                    .document
-                    .content
-                    .iter()
-                    .filter_map(|block| match block {
-                        BlockContent::Paragraph(p) => Some(p),
-                        _ => None,
-                    })
-                    .position(|p| p.source_ordinal == Some(patch.ordinal))
-            {
-                return Error::SessionSave(
-                    Unsupported::Paragraph {
-                        family: docx_edit::projection::ProjectionFamily::Markers,
-                        kind: "bookmarks".to_owned(),
-                        paragraph,
-                    }
-                    .into(),
-                );
-            }
-            Error::SessionSave(SessionSaveError::Write(error.to_string()))
+            request
+                .paragraph_ids
+                .as_ref()
+                .and_then(|plan| super::bookmark_refusal(&error, plan, &request.document))
+                .unwrap_or_else(|| Error::SessionSave(SessionSaveError::Write(error.to_string())))
         })?;
         let saved =
             ooxml_opc::unzip_parts_where(&bytes, ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES, |part| {

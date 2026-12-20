@@ -311,7 +311,25 @@ fn boundary_bookmark_matrix() {
                     }
                     Ok(bytes) => bytes,
                     Err(e) if required => return Err(format!("refused:{}", reason(e))),
-                    Err(e) => return Ok(format!("refused:{}", reason(e))),
+                    Err(e) => {
+                        if edit == Edit::InsertEnd
+                            && matches!(
+                                shape,
+                                "whole"
+                                    | "collapsed_start"
+                                    | "collapsed_end"
+                                    | "collapsed_both"
+                                    | "zero_width_start"
+                                    | "cross_paragraph"
+                                    | "nested"
+                                    | "overlapping"
+                                    | "unicode"
+                            )
+                        {
+                            assert_paragraph_error(&e, ProjectionFamily::Markers, "bookmarks");
+                        }
+                        return Ok(format!("refused:{}", reason(e)));
+                    }
                 };
                 let xml = document_xml(&bytes)?;
                 hash = format!("{:x}", Sha256::digest(&xml));
@@ -445,10 +463,21 @@ fn a_failed_bookmark_patch_cannot_fall_back_to_rewriting_the_part() -> TestResul
             .paragraph_patches
             .is_empty()
     );
+    let request = doc
+        .save_docx_request(&SessionSaveOptions::default())?
+        .unwrap();
+    let json = serde_json::to_string(&request)?;
+    let wire: docx_parse::serializer::S13SaveRequest = serde_json::from_str(&json)?;
+    assert_eq!(
+        wire.paragraph_ids.unwrap().spliced_parts[0].paragraph_patches[0].session_key,
+        "1A000002"
+    );
+    assert_eq!(
+        docx_parse::write_docx_s13_json(&json, &source).unwrap_err(),
+        "canonical encoding failed: S13 package save: unsafe boundary bookmark splice"
+    );
     for seed in [true, false] {
-        let mut request = doc
-            .save_docx_request(&SessionSaveOptions::default())?
-            .unwrap();
+        let mut request = request.clone();
         let part = &mut request.paragraph_ids.as_mut().unwrap().spliced_parts[0];
         let patch = &mut part.paragraph_patches[0];
         if seed {
@@ -523,9 +552,13 @@ fn saved_paragraph(bytes: &[u8], index: usize) -> TestResult<XmlElement> {
 
 fn assert_paragraph_refusal(session: &EditSessionCore, family: ProjectionFamily, kind: &str) {
     let error = save(session).expect_err("expected a paragraph refusal");
+    assert_paragraph_error(&error, family, kind);
+}
+
+fn assert_paragraph_error(error: &SessionSaveError, family: ProjectionFamily, kind: &str) {
     assert!(
         matches!(
-            &error,
+            error,
             SessionSaveError::Unsupported(Unsupported::Paragraph {
                 family: actual,
                 kind: reason,

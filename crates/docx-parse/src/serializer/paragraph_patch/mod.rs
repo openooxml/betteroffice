@@ -621,7 +621,10 @@ fn verify_boundary_bookmark(
         || end.attributes.len() != 1
         || start.attr(source, "w:id").as_ref() != Some(&id)
         || end.attr(source, "w:id").as_ref() != Some(&id)
-        || runs.len() != 1
+        || (runs.len() != 1
+            && (collapsed
+                || !matches!(patch.text_edits.as_slice(), [edit]
+                    if edit.from > 0 && edit.from == edit.to)))
         || runs.iter().any(|&at| {
             !nodes[at].word("r")
                 || nodes[at].children.iter().any(|&child| {

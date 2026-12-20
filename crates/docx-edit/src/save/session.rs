@@ -530,7 +530,7 @@ impl EditingDoc {
         self.refuse_comment_edits(false)?;
         self.refuse_session_state(false)?;
         let identities = self.paragraph_identities();
-        let plan = self.paragraph_save_plan_with_local_provenance(false, &mut 0, true);
+        let mut plan = self.paragraph_save_plan_with_local_provenance(false, &mut 0, true);
         let body_part = body_part(&identities);
         let mut written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
         if let Some(kind) = self.first_unseeded_story() {
@@ -559,7 +559,7 @@ impl EditingDoc {
         let keys = self.body_keys()?;
         if let Some(part) = plan
             .spliced_parts
-            .iter()
+            .iter_mut()
             .find(|part| part.part == body_part)
         {
             written.bookmark = boundary_bookmark_patch(
@@ -570,6 +570,11 @@ impl EditingDoc {
                 &mut output.document.package.document.content,
                 retain_plain_text_edits,
             );
+            if written.bookmark.is_some() {
+                part.paragraph_patches[0]
+                    .session_key
+                    .insert_str(0, "\0boundary-bookmark:");
+            }
         }
         refuse_deferrals(&output, &keys, &written, false)?;
         refuse_spanning_fields(&output, &keys, &written)?;

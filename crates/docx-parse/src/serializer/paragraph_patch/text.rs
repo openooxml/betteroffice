@@ -757,6 +757,9 @@ fn write_run(
                 }
                 for (index, (properties, raw, text, special)) in groups.into_iter().enumerate() {
                     let gap = if index == 0 { gap } else { "" };
+                    if boundary_bookmark && raw.contains("]]>") {
+                        return Err(Failure::structure("marker: invalid XML character data"));
+                    }
                     if boundary_bookmark
                         && (special.is_some()
                             || !properties.is_empty()

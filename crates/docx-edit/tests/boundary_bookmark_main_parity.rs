@@ -4,6 +4,7 @@ use docx_edit::projection::ProjectionFamily;
 use docx_edit::save::session::{SessionSaveError, SessionSaveOptions, Unsupported};
 use docx_edit::session::{EditSessionCore, Host};
 use docx_edit::{EditCtx, EditingDoc, FormatPolicy, Position, StoryRange, seed_from_docx};
+use docx_parse::paragraph_patch::{DonorV1, UnitV1, result_sha256};
 use docx_parse::serializer::S13SaveRequest;
 use docx_parse::{S9ParseOptions, parse_docx_s9_wire, write_docx_s13, write_docx_s13_json};
 use serde_json::{Value, json};
@@ -20,6 +21,7 @@ const START: &str = r#"<w:bookmarkStart w:id="9" w:name="mark"/>"#;
 const END: &str = r#"<w:bookmarkEnd w:id="9"/>"#;
 const BETA: &str = "<w:r><w:t>Beta</w:t></w:r>";
 const GAMMA: &str = "<w:r><w:t>Gamma</w:t></w:r>";
+const PTAB: &str = r#"<w:r><w:t>Beta</w:t><w:ptab w:alignment="right" w:relativeTo="margin" w:leader="none"/></w:r>"#;
 
 fn package(content: &str) -> Vec<u8> {
     Package::new(&[para(ID, content), para(NEXT, GAMMA)].concat()).bytes()
@@ -65,6 +67,46 @@ fn assert_bookmark_error(error: SessionSaveError) {
         ),
         "{error:?}"
     );
+}
+
+#[test]
+fn prepending_a_raw_cdata_terminator_is_refused() {
+    let session = open(&format!("{START}<w:r><w:t>>Beta</w:t></w:r>{END}"));
+    prepend(&session, "]]");
+    assert_bookmark_error(save(&session).unwrap_err());
+}
+
+fn assert_middle_insert_refused(content: &str, text: &str) {
+    let session = open(content);
+    session
+        .insert_text("body", ID, 2, text, None, None)
+        .unwrap();
+    assert_bookmark_error(save(&session).unwrap_err());
+}
+
+#[test]
+fn inserting_after_a_break_without_a_text_donor_is_refused() {
+    let run = r#"<w:r w:rsidR="00001234"><w:t>A</w:t><w:br w:clear="none"/><w:t>B</w:t></w:r>"#;
+    assert_middle_insert_refused(&format!("{START}{END}{run}"), "X");
+}
+
+#[test]
+fn inserting_inside_a_bookmarked_run_with_a_positioned_tab_is_refused() {
+    assert_middle_insert_refused(&format!("{START}{PTAB}{END}"), "X");
+}
+
+#[test]
+fn a_positioned_tab_cannot_bypass_the_bookmark_scalar_check() {
+    assert_middle_insert_refused(&format!("{START}{PTAB}{END}"), "\u{1}");
+}
+
+#[test]
+fn inserting_at_the_end_of_bookmarked_text_is_refused() {
+    for content in [format!("{START}{BETA}{END}"), format!("{START}{END}{BETA}")] {
+        let session = open(&content);
+        session.insert_text("body", ID, 4, "X", None, None).unwrap();
+        assert_bookmark_error(save(&session).unwrap_err());
+    }
 }
 
 #[test]
@@ -136,8 +178,15 @@ fn the_ordinary_writer_patches_an_interior_replacement() {
     let plan = doc.paragraph_save_plan();
     let part = &plan.spliced_parts[0];
     assert_eq!(part.paragraph_patches.len(), 1);
+    let mut request = writer_request(&source, 1, "aXc");
+    request.paragraph_ids = Some(plan.into());
+    let saved = write_docx_s13(request, &source).unwrap();
+    assert_eq!(xml(&saved), xml(&source).replace("abc", "aXc"));
+}
+
+fn writer_request(source: &[u8], run: usize, text: &str) -> S13SaveRequest {
     let package = parse_docx_s9_wire(
-        &source,
+        source,
         S9ParseOptions {
             source_ordinals: true,
             ..Default::default()
@@ -147,18 +196,15 @@ fn the_ordinary_writer_patches_an_interior_replacement() {
     .document
     .package;
     let mut document = serde_json::to_value(package.document).unwrap();
-    document["content"][0]["content"][1]["content"][0]["text"] = json!("aXc");
+    document["content"][0]["content"][run]["content"][0]["text"] = json!(text);
     document["sections"] = Value::Null;
-    let mut request: S13SaveRequest = serde_json::from_value(json!({
+    serde_json::from_value(json!({
         "determinism": {"seed": "0".repeat(64), "now": "2000-01-01T00:00:00.000Z"},
         "document": document,
         "relationshipEntries": package.relationship_entries,
         "options": {"updateModifiedDate": false}
     }))
-    .unwrap();
-    request.paragraph_ids = Some(plan.into());
-    let saved = write_docx_s13(request, &source).unwrap();
-    assert_eq!(xml(&saved), xml(&source).replace("abc", "aXc"));
+    .unwrap()
 }
 
 #[test]
@@ -178,10 +224,64 @@ fn a_native_endpoint_patch_cannot_fall_back_through_json() {
         Err(error) => assert_bookmark_error(error),
         Ok(Some(request)) => {
             let json = serde_json::to_string(&request).unwrap();
-            assert!(write_docx_s13_json(&json, &source).is_err());
+            assert_eq!(
+                write_docx_s13_json(&json, &source).unwrap_err(),
+                "canonical encoding failed: S13 package save: unsafe boundary bookmark splice"
+            );
         }
         Ok(None) => panic!("missing edit"),
     }
+}
+
+#[test]
+fn two_bookmark_starts_keep_the_ordinary_json_replacement() {
+    let other = r#"<w:bookmarkStart w:id="10" w:name="other"/>"#;
+    let stop = r#"<w:bookmarkEnd w:id="10"/>"#;
+    let source = Package::new(
+        &[
+            para(ID, &format!("{START}{other}{BETA}")),
+            para(NEXT, &format!("{GAMMA}{stop}{END}")),
+        ]
+        .concat(),
+    )
+    .bytes();
+    let doc = EditingDoc::new(7);
+    seed_from_docx(&doc, &source).unwrap();
+    doc.insert_text(
+        &EditCtx::local("Editor", "2026-01-01T00:00:00Z"),
+        Position::new("body", 2),
+        "X",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let mut plan = doc.paragraph_save_plan();
+    let patch = &mut plan.spliced_parts[0].paragraph_patches[0];
+    let markers = &patch.seed.properties["bookmarks"];
+    assert_eq!(markers[0]["kind"], "start");
+    assert_eq!(markers[1]["kind"], "start");
+    assert_ne!(markers[0]["id"], markers[1]["id"]);
+    let edit = &mut patch.text_edits[0];
+    edit.from = 0;
+    edit.to = 0;
+    edit.donor = DonorV1::At { at: 0 };
+    let result = UnitV1::Text {
+        text: "XBeta".to_owned(),
+        attrs: edit.insert[0].attrs.clone(),
+    };
+    patch.result_sha256 = result_sha256(&[result], &patch.seed.properties);
+    let mut request = writer_request(&source, 2, "XBeta");
+    request.paragraph_ids = Some(plan.into());
+    let write = |request: &S13SaveRequest| {
+        xml(&write_docx_s13_json(&serde_json::to_string(request).unwrap(), &source).unwrap())
+    };
+    let saved = write(&request);
+    assert!(saved.contains(">XBeta</w:t>"));
+    assert_eq!(saved.matches("<w:bookmarkStart ").count(), 2);
+    assert_eq!(saved.matches("<w:bookmarkEnd ").count(), 2);
+    request.paragraph_ids.as_mut().unwrap().spliced_parts[0]
+        .paragraph_patches
+        .clear();
+    assert_eq!(saved, write(&request));
 }
 
 #[test]

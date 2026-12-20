@@ -262,6 +262,12 @@ fn an_enclosing_bookmark_survives_two_saved_batches() {
 }
 
 fn assert_bookmark_prepend_refused(runs: &str, prefix: &str) {
+    let mut step = insert_text("1A000070", prefix);
+    step["at"] = json!("start");
+    assert_bookmark_insert_refused(runs, step);
+}
+
+fn assert_bookmark_insert_refused(runs: &str, step: Value) {
     let start = r#"<w:bookmarkStart w:id="9" w:name="mark"/>"#;
     let end = r#"<w:bookmarkEnd w:id="9"/>"#;
     let source = package_with(&format!(
@@ -269,8 +275,6 @@ fn assert_bookmark_prepend_refused(runs: &str, prefix: &str) {
     ));
     let mut document = Document::open(&source).unwrap();
     let version = document.version();
-    let mut step = insert_text("1A000070", prefix);
-    step["at"] = json!("start");
     let batch = request(&document, json!([step]));
     let result = document.apply_edits(&batch);
     assert!(
@@ -286,6 +290,20 @@ fn assert_bookmark_prepend_refused(runs: &str, prefix: &str) {
     );
     assert_eq!(document.version(), version);
     assert_eq!(document.save().unwrap(), source);
+}
+
+#[test]
+fn bookmark_middle_insert_cannot_replace_a_positioned_tab() {
+    let mut step = insert_text("1A000070", "X");
+    step["target"] = json!({
+        "kind": "range", "story": "body", "view": "accepted",
+        "start": {"paraId": "1A000070", "offset": 0},
+        "end": {"paraId": "1A000070", "offset": 2}
+    });
+    assert_bookmark_insert_refused(
+        r#"<w:r><w:t>Beta</w:t><w:ptab w:alignment="right" w:relativeTo="margin" w:leader="none"/></w:r>"#,
+        step,
+    );
 }
 
 #[test]
