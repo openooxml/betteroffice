@@ -15,33 +15,38 @@ use fixture::{Package, para, run};
 const START: &str = r#"<w:bookmarkStart w:id="9" w:name="mark"/>"#;
 const END: &str = r#"<w:bookmarkEnd w:id="9"/>"#;
 
-#[derive(Clone, Copy, Debug)]
-enum Route {
-    Request,
-    SeededRequest,
-    Json,
-    Typed,
-}
-
-fn prepare(doc: &EditingDoc, source: &[u8], route: Route) -> Result<(), SessionSaveError> {
+#[test]
+fn unedited_bookmarks_match_across_json_and_typed_writers() {
     let options = SessionSaveOptions {
-        seed: matches!(route, Route::SeededRequest).then(|| "0".repeat(64)),
+        modified_by: Some("Ada".to_owned()),
         ..Default::default()
     };
-    let request = doc.save_docx_request(&options)?.expect("edited paragraph");
-    match route {
-        Route::Request | Route::SeededRequest => {}
-        Route::Json => {
-            let json = serde_json::to_string(&request).unwrap();
-            write_docx_s13_json(&json, source).unwrap();
-        }
-        Route::Typed => {
-            let json = serde_json::to_vec(&request).unwrap();
-            let typed: S13SaveRequest = serde_json::from_slice(&json).unwrap();
-            write_docx_s13(typed, source).unwrap();
+    for content in [
+        format!("{START}{}{END}", run("Beta")),
+        format!("{START}{END}{}", run("Beta")),
+    ] {
+        let mut parts = Package::new(&para("1A000001", &content)).parts();
+        parts.push((
+            "docProps/core.xml".to_owned(),
+            br#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"></cp:coreProperties>"#.to_vec(),
+        ));
+        let source = ooxml_opc::rezip_parts(&parts).unwrap();
+        let doc = EditingDoc::new(7);
+        seed_from_docx(&doc, &source).unwrap();
+        let request = doc.save_docx_request(&options).unwrap().unwrap();
+        let json = serde_json::to_string(&request).unwrap();
+        let typed: S13SaveRequest = serde_json::from_str(&json).unwrap();
+        let expected = write_docx_s13(request, &source).unwrap();
+        assert_eq!(write_docx_s13_json(&json, &source).unwrap(), expected);
+        assert_eq!(write_docx_s13(typed, &source).unwrap(), expected);
+        assert_ne!(expected, source);
+        let written = ooxml_opc::unzip_parts(&expected).unwrap();
+        for (path, xml) in parts {
+            if path == "word/document.xml" {
+                assert!(written.contains(&(path, xml)));
+            }
         }
     }
-    Ok(())
 }
 
 #[test]
@@ -96,12 +101,7 @@ fn live_bookmarks_refuse_at_preparation_on_every_request_route() {
                 (0, "]]>"),
                 (0, ""),
             ] {
-                for route in [
-                    Route::Request,
-                    Route::SeededRequest,
-                    Route::Json,
-                    Route::Typed,
-                ] {
+                for seeded in [false, true] {
                     let doc = EditingDoc::new(7);
                     seed_from_docx(&doc, &source).unwrap();
                     if text.is_empty() {
@@ -116,7 +116,10 @@ fn live_bookmarks_refuse_at_preparation_on_every_request_route() {
                         )
                         .unwrap();
                     }
-                    let result = prepare(&doc, &source, route);
+                    let result = doc.save_docx_request(&SessionSaveOptions {
+                        seed: seeded.then(|| "0".repeat(64)),
+                        ..Default::default()
+                    });
                     assert!(
                         matches!(
                             &result,
@@ -126,7 +129,7 @@ fn live_bookmarks_refuse_at_preparation_on_every_request_route() {
                                 paragraph: 0,
                             })) if kind == "bookmarks"
                         ),
-                        "{name} collapsed={collapsed} {at} {text:?} {route:?} {result:?}"
+                        "{name} collapsed={collapsed} {at} {text:?} seeded={seeded} {result:?}"
                     );
                 }
             }

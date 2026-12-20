@@ -2,7 +2,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use docx_edit::projection::ProjectionFamily;
-use docx_edit::save::session::{SessionSaveError, SessionSaveOptions, Unsupported};
+use docx_edit::save::session::{
+    RevisionNumbers, SessionSaveError, SessionSaveOptions, Unsupported,
+};
 use docx_edit::session::{EditSessionCore, EngineResult, Host};
 use docx_edit::{EditCtx, EditingDoc, FormatPolicy, Position, seed_from_docx};
 use docx_parse::xml::{ParseBudget, ParseLimits, XmlElement, parse_xml};
@@ -386,6 +388,38 @@ fn boundary_bookmark_peer_saves_identical_bytes() -> TestResult<()> {
 }
 
 #[test]
+fn concurrent_bookmark_prepends_are_lossless_or_refused() -> TestResult<()> {
+    let source = package(&format!("{START}{}{END}", run("Sample")), &run("After")).bytes();
+    let left = open(&source)?;
+    let right = session(17);
+    right.bootstrap_peer(
+        &left.encode_state(),
+        &left.encode_peer_metadata()?,
+        Some(source.clone()),
+    )?;
+    left.insert_text("body", "1A000002", 0, "X", None, None)?;
+    right.insert_text("body", "1A000002", 0, "Y", None, None)?;
+    let x = left.encode_diff(&right.encode_state_vector())?;
+    let y = right.encode_diff(&left.encode_state_vector())?;
+    left.apply_update(&y)?;
+    right.apply_update(&x)?;
+    let merged = summary(&left)?;
+    assert_eq!(summary(&right)?, merged);
+    let text = &merged.1[1];
+    assert!(matches!(text.as_str(), "XYSample" | "YXSample"));
+    for doc in [&left, &right] {
+        match save(doc) {
+            Ok(bytes) => {
+                assert_only_text_changed(&source, &bytes, "Sample", text)?;
+                assert_eq!(summary(&open(&bytes)?)?, merged);
+            }
+            Err(error) => assert_paragraph_error(&error, ProjectionFamily::Markers, "bookmarks"),
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn deleting_enclosed_text_across_a_permission_range_is_refused() -> TestResult<()> {
     let content = format!(
         r#"{START}{}<w:permStart w:id="4" w:edGrp="everyone"/>{}<w:permEnd w:id="4"/>{}{END}"#,
@@ -395,7 +429,7 @@ fn deleting_enclosed_text_across_a_permission_range_is_refused() -> TestResult<(
     );
     let session = open(&package(&content, &run("After")).bytes())?;
     apply(&session, Edit::DeleteAll)?;
-    assert!(save(&session).is_err());
+    assert_bookmark_refusal(&session);
     Ok(())
 }
 
@@ -514,6 +548,152 @@ fn assert_bookmark_refusal(session: &EditSessionCore) {
     assert_paragraph_refusal(session, ProjectionFamily::Markers, "bookmarks");
 }
 
+fn assert_first_bookmark_refusal(error: SessionSaveError) {
+    assert!(
+        matches!(
+            &error,
+            SessionSaveError::Unsupported(Unsupported::Paragraph {
+                family: ProjectionFamily::Markers,
+                kind,
+                paragraph: 0,
+            }) if kind == "bookmarks"
+        ),
+        "{error:?}"
+    );
+}
+
+fn assert_only_text_changed(
+    baseline: &[u8],
+    saved: &[u8],
+    before: &str,
+    after: &str,
+) -> TestResult<()> {
+    let mut expected = ooxml_opc::unzip_parts(baseline)?;
+    let (_, body) = expected
+        .iter_mut()
+        .find(|(path, _)| path == "word/document.xml")
+        .unwrap();
+    let xml = std::str::from_utf8(body)?;
+    let target = format!(">{before}</w:t>");
+    assert_eq!(xml.matches(&target).count(), 1);
+    *body = xml.replace(&target, &format!(">{after}</w:t>")).into_bytes();
+    assert_eq!(ooxml_opc::unzip_parts(saved)?, expected);
+    Ok(())
+}
+
+fn prepend_x(doc: &EditingDoc) -> TestResult<()> {
+    doc.insert_text(
+        &EditCtx::local("Editor", "2026-01-01T00:00:00Z"),
+        Position::new("body", 0),
+        "X",
+        FormatPolicy::Inherit,
+    )?;
+    Ok(())
+}
+
+fn bookmarked_doc_with_core() -> TestResult<EditingDoc> {
+    let mut parts = Package::new(&para("1A000001", &format!("{START}{BETA}{END}"))).parts();
+    parts.push((
+        "docProps/core.xml".to_owned(),
+        br#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"><cp:lastModifiedBy>Original</cp:lastModifiedBy></cp:coreProperties>"#.to_vec(),
+    ));
+    let doc = EditingDoc::new(7);
+    seed_from_docx(&doc, &ooxml_opc::rezip_parts(&parts)?)?;
+    Ok(doc)
+}
+
+#[test]
+fn prepending_keeps_the_persisted_bookmarked_paragraph_id() -> TestResult<()> {
+    let source = Package::new(&format!("<w:p>{START}{BETA}{END}</w:p>")).bytes();
+    let doc = EditingDoc::new(7);
+    seed_from_docx(&doc, &source)?;
+    let ids = doc.persist_paragraph_ids().unwrap();
+    let id = &ids.assignments[0].ooxml_para_id;
+    let baseline = doc.save_docx()?.bytes;
+    prepend_x(&doc)?;
+    let saved = doc.save_docx()?.bytes;
+    let paragraph = saved_paragraph(&saved, 0)?;
+    assert_eq!(paragraph.attributes.get("w14:paraId"), Some(id));
+    assert_only_text_changed(&baseline, &saved, "Beta", "XBeta")
+}
+
+#[test]
+fn invalid_modified_by_keeps_the_bookmark_refusal() -> TestResult<()> {
+    let doc = bookmarked_doc_with_core()?;
+    let mut options = SessionSaveOptions {
+        modified_by: Some("Ada".to_owned()),
+        ..Default::default()
+    };
+    let baseline = doc.save_docx_with_options(&options)?.bytes;
+    prepend_x(&doc)?;
+    let saved = doc.save_docx_with_options(&options)?.bytes;
+    assert_only_text_changed(&baseline, &saved, "Beta", "XBeta")?;
+    options.modified_by = Some("A\u{1}B".to_owned());
+    assert_first_bookmark_refusal(doc.save_docx_with_options(&options).unwrap_err());
+    Ok(())
+}
+
+#[test]
+fn duplicate_header_override_keeps_the_bookmark_refusal() -> TestResult<()> {
+    let header_text = para("10000002", &run("Header"));
+    let header = format!(r#"<w:hdr {NS}>{header_text}</w:hdr>"#);
+    let body = format!(
+        r#"{}<w:sectPr><w:headerReference r:id="rId0" w:type="default"/></w:sectPr>"#,
+        para("10000001", &format!("{START}{}{END}", run("Body")))
+    );
+    let mut parts = Package::new(&body)
+        .part("header1.xml", "rId0", "header", "header", &header)
+        .parts();
+    let baseline = ooxml_opc::rezip_parts(&parts)?;
+    let plain = EditingDoc::new(7);
+    seed_from_docx(&plain, &baseline)?;
+    prepend_x(&plain)?;
+    assert_only_text_changed(&baseline, &plain.save_docx()?.bytes, "Body", "XBody")?;
+    let (_, types) = parts
+        .iter_mut()
+        .find(|(path, _)| path == "[Content_Types].xml")
+        .unwrap();
+    *types = std::str::from_utf8(types)?
+        .replace(
+            r#"PartName="/word/header1.xml""#,
+            "PartName='/word/header1.xml'",
+        )
+        .into_bytes();
+    let doc = EditingDoc::new(7);
+    seed_from_docx(&doc, &ooxml_opc::rezip_parts(&parts)?)?;
+    prepend_x(&doc)?;
+    assert_first_bookmark_refusal(doc.save_docx().unwrap_err());
+    Ok(())
+}
+
+#[test]
+fn native_bookmark_save_preserves_the_explicit_revision_id_refusal() -> TestResult<()> {
+    let doc = bookmarked_doc_with_core()?;
+    let baseline = doc.save_docx()?.bytes;
+    let stamp = SessionSaveOptions {
+        modified_by: Some("Ada".to_owned()),
+        ..Default::default()
+    };
+    assert!(doc.save_docx_request(&stamp)?.is_some());
+    prepend_x(&doc)?;
+    let saved = doc.save_docx()?.bytes;
+    assert_only_text_changed(&baseline, &saved, "Beta", "XBeta")?;
+    let mut explicit = SessionSaveOptions::default();
+    explicit.revision_ids.insert(
+        "revision".to_owned(),
+        RevisionNumbers {
+            insertion: Some(101),
+            deletion: None,
+        },
+    );
+    assert!(matches!(
+        doc.save_docx_request(&explicit),
+        Err(SessionSaveError::Write(message))
+            if message == "explicit revision ids need a session that holds no saved revision ids"
+    ));
+    Ok(())
+}
+
 fn join_next(next: &str) -> TestResult<EditSessionCore> {
     let fixture = package(&format!("{START}{END}{}", run("Sample")), next);
     let session = open(&fixture.bytes())?;
@@ -596,20 +776,23 @@ fn prepending_to_bookmarked_text_keeps_second_run_shading_or_refuses() -> TestRe
     let shaded = r#"<w:r><w:rPr><w:shd w:val="solid" w:color="FF0000"/></w:rPr><w:t>B</w:t></w:r>"#;
     let content = format!("{START}{}{shaded}{END}", run("A"));
     let session = prepend(package(&content, &run("After")), "X")?;
-    if let Ok(bytes) = save(&session) {
-        let expected = package(&format!("{START}{}{shaded}{END}", run("XA")), &run("After"));
-        assert_eq!(document_xml(&bytes)?, document_xml(&expected.bytes())?);
-        let paragraph = saved_paragraph(&bytes, 1)?;
-        let shaded_run = paragraph
-            .children_named("w", "r")
-            .find(|run| run.text_content().contains('B'))
-            .expect("missing run containing B");
-        assert!(
-            shaded_run
-                .child("w", "rPr")
-                .and_then(|props| props.child("w", "shd"))
-                .is_some()
-        );
+    match save(&session) {
+        Ok(bytes) => {
+            let expected = package(&format!("{START}{}{shaded}{END}", run("XA")), &run("After"));
+            assert_eq!(document_xml(&bytes)?, document_xml(&expected.bytes())?);
+            let paragraph = saved_paragraph(&bytes, 1)?;
+            let shaded_run = paragraph
+                .children_named("w", "r")
+                .find(|run| run.text_content().contains('B'))
+                .expect("missing run containing B");
+            assert!(
+                shaded_run
+                    .child("w", "rPr")
+                    .and_then(|props| props.child("w", "shd"))
+                    .is_some()
+            );
+        }
+        Err(error) => assert_paragraph_error(&error, ProjectionFamily::Markers, "bookmarks"),
     }
     Ok(())
 }
@@ -620,18 +803,21 @@ fn editing_bookmarked_and_following_text_preserves_the_run_border_or_refuses() -
     let fixture = package(&format!("{START}{}{END}", run("Beta")), next);
     let session = prepend(fixture, "X")?;
     session.insert_text("body", "1A000003", 2, "Y", None, None)?;
-    if let Ok(bytes) = save(&session) {
-        let expected = package(
-            &format!("{START}{}{END}", run("XBeta")),
-            &next.replace("Next", "NeYxt"),
-        );
-        assert_eq!(document_xml(&bytes)?, document_xml(&expected.bytes())?);
-        let paragraph = saved_paragraph(&bytes, 2)?;
-        assert!(paragraph.children_named("w", "r").any(|run| {
-            run.child("w", "rPr")
-                .and_then(|props| props.child("w", "bdr"))
-                .is_some()
-        }));
+    match save(&session) {
+        Ok(bytes) => {
+            let expected = package(
+                &format!("{START}{}{END}", run("XBeta")),
+                &next.replace("Next", "NeYxt"),
+            );
+            assert_eq!(document_xml(&bytes)?, document_xml(&expected.bytes())?);
+            let paragraph = saved_paragraph(&bytes, 2)?;
+            assert!(paragraph.children_named("w", "r").any(|run| {
+                run.child("w", "rPr")
+                    .and_then(|props| props.child("w", "bdr"))
+                    .is_some()
+            }));
+        }
+        Err(error) => assert_paragraph_error(&error, ProjectionFamily::Markers, "bookmarks"),
     }
     Ok(())
 }
@@ -651,7 +837,7 @@ fn bookmarked_paragraph_alignment_never_writes_forbidden_controls() -> TestResul
         None,
     )?;
     session.insert_text("body", "1A000002", 0, "X", None, None)?;
-    assert!(save(&session).is_err());
+    assert_bookmark_refusal(&session);
     Ok(())
 }
 
@@ -673,7 +859,7 @@ fn prepending_to_a_centered_bookmark_keeps_first_line_indent_or_refuses() -> Tes
         None,
     )?;
     session.insert_text("body", "1A000002", 0, "X", None, None)?;
-    assert!(save(&session).is_err());
+    assert_bookmark_refusal(&session);
     Ok(())
 }
 
@@ -684,7 +870,7 @@ fn splitting_at_a_collapsed_bookmark_never_writes_inserted_controls() -> TestRes
     session.split_paragraph("body", "1A000002", 0, None, None)?;
     let spans: Vec<Span> = serde_json::from_str(&session.paragraph_spans("body")?)?;
     session.insert_text("body", &spans[1].para_id, 0, "\u{1}", None, None)?;
-    assert!(save(&session).is_err());
+    assert_first_bookmark_refusal(save(&session).unwrap_err());
     Ok(())
 }
 
