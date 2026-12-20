@@ -994,13 +994,11 @@ fn page_shape_tree_matches_by_id_resolution_for_nested_group_leaf() {
 fn duplicate_shape_ids_keep_the_first_tree_match_across_repeated_lookups() {
     let mut package = package();
     package.page_part_ids.insert("page".into(), 1);
-    package
-        .page_sheets
-        .insert(1, sheet(None, vec![SheetChild::Cell(cell("PageValue", "page"))]));
-    let nested = shape(
-        7,
-        vec![ShapeChild::Cell(cell("Tag", "nested-first"))],
+    package.page_sheets.insert(
+        1,
+        sheet(None, vec![SheetChild::Cell(cell("PageValue", "page"))]),
     );
+    let nested = shape(7, vec![ShapeChild::Cell(cell("Tag", "nested-first"))]);
     let group = shape(
         2,
         vec![ShapeChild::Shapes(vec![vsdx_parse::ShapesChild::Shape(
