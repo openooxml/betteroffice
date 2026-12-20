@@ -458,7 +458,7 @@ impl Document {
                 }
                 (Ok(paragraph), _)
                     if session
-                        || (self.dirty == Dirty::Clean
+                        || (matches!(self.dirty, Dirty::Clean | Dirty::LoggedEdits)
                             && !text.is_empty()
                             && paragraph.content.is_empty()
                             && self.is_cell_paragraph(locator)) =>

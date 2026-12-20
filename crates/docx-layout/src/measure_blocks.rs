@@ -4837,22 +4837,16 @@ fn measure_table(
 // Fit before measuring the text so line breaks and row heights use the painted
 // grid. Keep fixed layouts and indivisible or positioned content unchanged.
 fn can_shrink_inner_grid(table: &TableBlock, widths: &[f64], scale: f64) -> bool {
-    table.layout_mode.as_deref().or(table.table_layout.as_deref()) == Some("autofit")
-        && crate::table_grid::nested_table_minimum(table).is_some()
+    crate::table_grid::shrinkable_text_grid(table)
         && table.rows.iter().all(|row| {
-            row.cells.len() == widths.len() && row.cells.iter().zip(widths).all(|(cell, width)| {
-                let padding = cell.padding.as_ref().map_or(2.0 * DEFAULT_CELL_PADDING_X, |p| p.left + p.right);
-                cell.no_wrap != Some(true)
-                    && cell.col_span.unwrap_or(1.0) == 1.0
-                    && cell.row_span.unwrap_or(1.0) == 1.0
-                    && cell.grid_start.is_none()
-                    && cell.text_direction.is_none()
-                    && width * scale > padding
-                    && cell.blocks.iter().all(|block| {
-                        matches!(block, LayoutBlock::Paragraph(p) if p.runs.iter().all(|run|
-                            matches!(run, crate::types::Run::Text(_) | crate::types::Run::LineBreak(_))))
-                    })
-            })
+            row.cells.len() == widths.len()
+                && row.cells.iter().zip(widths).all(|(cell, width)| {
+                    let padding = cell
+                        .padding
+                        .as_ref()
+                        .map_or(2.0 * DEFAULT_CELL_PADDING_X, |p| p.left + p.right);
+                    width * scale > padding
+                })
         })
 }
 
@@ -7919,6 +7913,26 @@ mod tests {
             measure_table(inner, 124.0, &config).unwrap().total_width,
             176.0
         );
+    }
+
+    #[test]
+    fn fitting_a_nested_table_does_not_shrink_an_image_in_its_neighbour() {
+        let table: TableBlock=serde_json::from_value(json!({
+            "id":0,"tableLayout":"autofit","widthType":"dxa","width":3750,"columnWidths":[150,100],
+            "rows":[{"id":0,"cells":[
+                {"id":0,"padding":{"left":10,"right":10,"top":0,"bottom":0},
+                 "blocks":[{"kind":"table","id":"child","width":2700,"widthType":"dxa","tableLayout":"autofit",
+                    "rows":[{"id":1,"cells":[{"id":1,"blocks":[]}]}]}]},
+                {"id":1,"padding":{"left":10,"right":10,"top":0,"bottom":0},"blocks":[
+                    {"kind":"image","src":"image","id":"img","width":80,"height":40}
+                ]}
+            ]}]
+        })).unwrap();
+        let (widths, fitted) =
+            fitted_table_column_widths(&table, 250.0, &MeasurementConfig::default());
+        assert!(fitted);
+        assert!(widths[1] >= 100.0, "image and padding must fit: {widths:?}");
+        assert!(widths.iter().sum::<f64>() <= 250.0);
     }
 
     #[test]

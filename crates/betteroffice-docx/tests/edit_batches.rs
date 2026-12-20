@@ -1579,3 +1579,30 @@ fn replacing_an_empty_cell_with_inherited_formatting_only_patches_its_paragraph(
         }
     }
 }
+
+#[test]
+fn filling_a_styled_cell_after_editing_body_text_keeps_both_edits_local() {
+    let style = r#"<w:style w:type="paragraph" w:styleId="Answer"><w:name w:val="Answer"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>"#;
+    let cell = CELL.replace(
+        "<w:r><w:t>Cell text</w:t></w:r>",
+        r#"<w:pPr><w:pStyle w:val="Answer"/></w:pPr>"#,
+    );
+    let source = package_with_styles(&[HEADER, UNTOUCHED, &cell].concat(), Some(style));
+    let mut document = Document::open(&source).unwrap();
+    document
+        .replace_paragraph_text("1A000009", "Revised")
+        .unwrap();
+    document
+        .replace_paragraph_text("1A000040", "Filled")
+        .unwrap();
+    let saved = document.save_report().unwrap();
+    assert!(!saved.whole_model_write);
+    assert!(saved.structure_dropped.is_none());
+    let expected = cell.replace("</w:p>", "<w:r><w:t>Filled</w:t></w:r></w:p>");
+    assert_eq!(
+        document_xml(&saved.bytes),
+        document_xml(&source)
+            .replace(">Header text<", ">Revised<")
+            .replace(&cell, &expected)
+    );
+}

@@ -867,44 +867,82 @@ pub(crate) fn nested_table_minimum(table: &TableBlock) -> Option<f64> {
 }
 
 pub(crate) fn has_absolute_nested_table(table: &TableBlock) -> bool {
-    table.width_type.as_deref()==Some("dxa") && table.rows.iter().flat_map(|row|&row.cells)
-        .flat_map(|cell|&cell.blocks).any(|block|matches!(block,LayoutBlock::Table(inner) if nested_table_minimum(inner).is_some()))
+    table.width_type.as_deref() == Some("dxa")
+        && table.rows.iter().flat_map(|row| &row.cells)
+            .flat_map(|cell| &cell.blocks)
+            .any(|block| matches!(block, LayoutBlock::Table(inner) if nested_table_minimum(inner).is_some()))
 }
 
+fn simple_cell(cell: &TableCell) -> bool {
+    cell.col_span.unwrap_or(1.0) == 1.0
+        && cell.row_span.unwrap_or(1.0) == 1.0
+        && cell.grid_start.is_none()
+        && cell.no_wrap != Some(true)
+        && cell.text_direction.is_none()
+}
+
+fn wrapping_text(block: &LayoutBlock) -> bool {
+    matches!(block, LayoutBlock::Paragraph(p) if p.runs.iter().all(|run|
+        matches!(run, Run::Text(_) | Run::LineBreak(_))))
+}
+
+pub(crate) fn shrinkable_text_grid(table: &TableBlock) -> bool {
+    table
+        .layout_mode
+        .as_deref()
+        .or(table.table_layout.as_deref())
+        == Some("autofit")
+        && nested_table_minimum(table).is_some()
+        && table
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .all(|cell| simple_cell(cell) && cell.blocks.iter().all(wrapping_text))
+}
+
+// Only an autofit text grid is a soft width preference. Reserve the entire
+// measured minimum for columns with an image, fixed grid or unwrappable run.
 fn fit_nested_columns(table: &TableBlock, minimums: &[f64], target: f64) -> Option<Vec<f64>> {
     if !has_absolute_nested_table(table) {
         return None;
     }
-    let mut margins = vec![0.0_f64; minimums.len()];
+    let mut floors = vec![0.0_f64; minimums.len()];
     for row in &table.rows {
-        if row.cells.len() != margins.len() {
+        if row.cells.len() != floors.len() {
             return None;
         }
-        for (inset, cell) in margins.iter_mut().zip(&row.cells) {
-            if cell.col_span.unwrap_or(1.0) != 1.0 || cell.row_span.unwrap_or(1.0) != 1.0 {
+        for ((floor, width), cell) in floors.iter_mut().zip(minimums).zip(&row.cells) {
+            if !simple_cell(cell) {
                 return None;
             }
             let padding = cell.padding.as_ref()?;
-            *inset = inset.max(padding.left + padding.right);
+            if cell.blocks.iter().all(|block| match block {
+                LayoutBlock::Table(inner) => shrinkable_text_grid(inner),
+                _ => wrapping_text(block),
+            }) {
+                *floor = floor.max(padding.left + padding.right);
+            } else {
+                *floor = *width;
+            }
         }
     }
-    let padding: f64 = margins.iter().sum();
-    let content = minimums.iter().sum::<f64>() - padding;
-    if target <= padding
-        || content <= 0.0
+    let reserved: f64 = floors.iter().sum();
+    let flexible = minimums.iter().sum::<f64>() - reserved;
+    if target <= reserved
+        || flexible <= 0.0
         || minimums
             .iter()
-            .zip(&margins)
-            .any(|(width, pad)| width < pad)
+            .zip(&floors)
+            .any(|(width, floor)| width < floor)
     {
         return None;
     }
-    let share = (target - padding) / content;
+    let share = (target - reserved) / flexible;
     Some(
         minimums
             .iter()
-            .zip(margins)
-            .map(|(width, pad)| pad + (width - pad) * share)
+            .zip(floors)
+            .map(|(width, floor)| floor + (width - floor) * share)
             .collect(),
     )
 }
