@@ -455,6 +455,7 @@ fn write_parts(
         super::splice::CommentKeys::new()
     };
     let stories = StoryParts {
+        inline_paragraph: inline_paragraph(&request, &paragraph_ids, &package.document_path),
         spliced: &spliced,
         kept_as_source: &kept_as_source,
         whole: &whole,
@@ -1367,6 +1368,7 @@ fn validate_selective_header_footer_parts(
 
 /// The story parts a save may splice into their source XML, and the paragraph IDs it assigns.
 struct StoryParts<'r> {
+    inline_paragraph: Option<Arc<Paragraph>>,
     spliced: &'r HashMap<String, &'r S13SplicedPart>,
     /// Parts that replace whatever is serialized for them with their source bytes.
     kept_as_source: &'r HashSet<String>,
@@ -1460,10 +1462,102 @@ fn paragraph_patch_save_error(
     )
 }
 
+fn inline_paragraph(
+    request: &S13SaveRequest,
+    ids: &S13ParagraphIds,
+    body: &str,
+) -> Option<Arc<Paragraph>> {
+    use crate::paragraph_patch::UnitV1;
+
+    let [touched] = ids.touched_parts.as_slice() else {
+        return None;
+    };
+    let mut edited = ids.spliced_parts.iter().filter(|part| {
+        !part.changed.is_empty()
+            || !part.inserted.is_empty()
+            || !part.removed.is_empty()
+            || !part.table_patches.is_empty()
+    });
+    let part = edited.next()?;
+    let [patch] = part.paragraph_patches.as_slice() else {
+        return None;
+    };
+    let [edit] = patch.text_edits.as_slice() else {
+        return None;
+    };
+    let [insert] = edit.insert.as_slice() else {
+        return None;
+    };
+    if edited.next().is_some()
+        || part.part != body
+        || touched.part != body
+        || touched.touched != [patch.ordinal]
+        || !ids.assignments.is_empty()
+        || !ids.whole_parts.is_empty()
+        || ids.section_edits.is_some()
+        || ids
+            .patched_parts
+            .iter()
+            .any(|part| !part.para_ids.is_empty())
+        || !ids.removed_comment_ids.is_empty()
+        || request.options.update_modified_date
+        || request.options.modified_by.is_some()
+        || part.changed != [patch.ordinal]
+        || !part.inserted.is_empty()
+        || !part.removed.is_empty()
+        || !part.table_patches.is_empty()
+        || !part.format_only.is_empty()
+        || !patch.run_edits.is_empty()
+        || !patch.para_deltas.is_empty()
+        || patch.seed.inherit.runs.len() != patch.seed.units.len()
+        || edit.from == 0
+        || edit.from != edit.to
+        || insert.text.is_empty()
+        || insert.text.chars().any(|ch| {
+            matches!(
+                ch,
+                '\0'..='\u{1f}'
+                    | '<'
+                    | '>'
+                    | '&'
+                    | '\''
+                    | '"'
+                    | '\u{85}'
+                    | '\u{ad}'
+                    | '\u{2011}'
+                    | '\u{2028}'
+                    | '\u{2029}'
+                    | '\u{f000}'..='\u{f8ff}'
+                    | '\u{fffe}'
+                    | '\u{ffff}'
+            )
+        })
+    {
+        return None;
+    }
+    if !patch.seed.units.iter().any(|unit| {
+        matches!(unit, UnitV1::Atom { atom_kind, .. }
+            if matches!(atom_kind.as_str(), "sdt" | "image"))
+    }) {
+        return None;
+    }
+    request
+        .document
+        .content
+        .iter()
+        .find_map(|block| match block {
+            BlockContent::Paragraph(p) if p.source_ordinal == Some(patch.ordinal) => {
+                Some(Arc::clone(p))
+            }
+            _ => None,
+        })
+}
+
 fn patched_paragraphs(
     source: Option<&str>,
     part: &S13SplicedPart,
     context: &mut SerializerContext,
+    inline_paragraph: Option<&Arc<Paragraph>>,
 ) -> Result<BTreeMap<u32, String>, ParseError> {
     use super::paragraph_patch::{NamespaceScopes, patch_paragraph_v1};
     use crate::paragraph_identity::paragraph_occurrences;
@@ -1530,7 +1624,21 @@ fn patched_paragraphs(
             })?;
         let mut patch_context = scopes.context(&part.part, span.start);
         patch_context.package_depth = context.package_depth;
-        match patch_paragraph_v1(&source[span], patch, &patch_context) {
+        let paragraph = &source[span];
+        let mut result = patch_paragraph_v1(paragraph, patch, &patch_context);
+        if let Err(error) = &result
+            && matches!(
+                error.code,
+                PatchErrorCode::UnsupportedStructure | PatchErrorCode::AmbiguousDonor
+            )
+            && let Some(live) = inline_paragraph
+        {
+            patch_context.inline_paragraph = Some(Arc::clone(live));
+            if let Ok(xml) = patch_paragraph_v1(paragraph, patch, &patch_context) {
+                result = Ok(xml);
+            }
+        }
+        match result {
             Ok(xml) => {
                 patched.insert(patch.ordinal, xml);
             }
@@ -1875,7 +1983,11 @@ impl StoryParts<'_> {
         context: &mut SerializerContext,
         serialize: impl FnOnce(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<StoryWrite, ParseError> {
-        let mut patched = patched_paragraphs(source, part, context)?;
+        let inline = self
+            .inline_paragraph
+            .as_ref()
+            .filter(|_| self.touched.contains_key(&part.part));
+        let mut patched = patched_paragraphs(source, part, context, inline)?;
         let carried = &context.field_spans.carried;
         let extended = (!carried.is_empty()).then(|| {
             let mut part = part.clone();

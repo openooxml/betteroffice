@@ -213,6 +213,7 @@ pub(super) struct SourceRun {
 }
 
 pub(super) struct Lowered {
+    pub inline_insertion: bool,
     pub xml: Xml,
     pub runs: Vec<SourceRun>,
     pub cells: Vec<Cell>,
@@ -239,12 +240,13 @@ pub(super) fn lower(
     for node in &xml.nodes {
         #[cfg(test)]
         super::work::add(1);
-        if node.span.start < drawing_end
-            || (node.word("sdt")
-                && node.parent == Some(0)
-                && units.iter().any(|unit| {
-                    matches!(unit, UnitV1::Atom { atom_kind, .. } if atom_kind == "sdt")
-                }))
+        if node.span.start < drawing_end {
+            continue;
+        }
+        if node.word("sdt")
+            && node.parent == Some(0)
+            && let Some(live) = &context.inline_paragraph
+            && super::verify::text_control(&source[node.span.clone()], units, live) == Some(true)
         {
             continue;
         }
@@ -287,6 +289,7 @@ pub(super) fn lower(
     }
     let ppr = xml.child(0, "pPr")?;
     let mut result = Lowered {
+        inline_insertion: context.inline_paragraph.is_some(),
         xml,
         runs: Vec::new(),
         cells: Vec::new(),
@@ -348,8 +351,8 @@ fn visit(
 }
 
 fn retain_text_control(at: usize, units: &[UnitV1], result: &mut Lowered) -> Result<(), Failure> {
-    let invalid = || Failure::structure("sdt: expected a retained inline text control");
     let xml = &result.xml;
+    let invalid = || Failure::structure(format!("sdt: unsupported element {}", xml.nodes[at].name));
     let props = xml.child(at, "sdtPr")?.ok_or_else(invalid)?;
     let content = xml.child(at, "sdtContent")?.ok_or_else(invalid)?;
     if !result.fields.is_empty()

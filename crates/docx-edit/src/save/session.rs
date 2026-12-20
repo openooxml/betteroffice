@@ -1416,6 +1416,30 @@ fn retained_inline_insertion(
     })
 }
 
+#[test]
+fn insertion_verifier_counts_both_units_of_a_supplementary_symbol() {
+    let original = concat!(
+        r#"<w:p><w:r><w:sym w:char="1F600"/><w:t>Oryx</w:t></w:r>"#,
+        "<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent/></w:sdt></w:p>"
+    );
+    let insert = InlineInsertion {
+        key: "source:0".to_owned(),
+        kind: "sdt".to_owned(),
+        from: 3,
+        text: "X".to_owned(),
+    };
+    let misplaced = original.replace("Oryx", "OrXyx");
+    let correct = original.replace("Oryx", "OXryx");
+    assert_eq!(
+        verifies_insertion(original, &correct, 0, &insert),
+        Some(true)
+    );
+    assert_ne!(
+        verifies_insertion(original, &misplaced, 0, &insert),
+        Some(true)
+    );
+}
+
 fn verifies_insertion(
     original: &str,
     saved: &str,
@@ -1439,8 +1463,13 @@ fn verifies_insertion(
                 }
                 pending[base..].reverse();
             }
-            "w:sdt" | "w:drawing" | "w:pict" | "w:tab" | "w:softHyphen" | "w:noBreakHyphen"
-            | "w:sym" => offset = offset.checked_sub(1)?,
+            "w:sdt" | "w:drawing" | "w:pict" | "w:tab" | "w:softHyphen" | "w:noBreakHyphen" => {
+                offset = offset.checked_sub(1)?;
+            }
+            "w:sym" => {
+                let value = u32::from_str_radix(node.attribute(Some("w"), "char")?, 16).ok()?;
+                offset = offset.checked_sub(char::from_u32(value)?.len_utf16() as u32)?;
+            }
             "w:t" => {
                 let text = node.text_content();
                 let mut byte = 0;
@@ -1468,10 +1497,13 @@ fn verifies_insertion(
                 }
                 let open = start + content - 1;
                 let tail = saved.strip_prefix(&original[..open])?;
-                let tail = tail.strip_prefix(r#" xml:space="preserve""#).unwrap_or(tail);
+                let tail = tail
+                    .strip_prefix(r#" xml:space="preserve""#)
+                    .unwrap_or(tail);
                 let tail = tail.strip_prefix(&original[open..at])?;
                 return Some(tail.strip_prefix(&insert.text) == Some(&original[at..]));
             }
+            _ if node.find_deep("w", "t").is_some() => return None,
             _ => {}
         }
     }

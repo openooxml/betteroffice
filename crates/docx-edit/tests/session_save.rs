@@ -3642,6 +3642,33 @@ fn native_insertions_by_anchor_and_session_edits() {
 }
 
 #[test]
+fn insertion_after_a_supplementary_symbol_uses_utf16_offsets() {
+    let source = control_package(&format!(
+        r#"<w:r><w:sym w:char="1F600"/></w:r>{ADJACENT_TEXT}{INLINE_CONTROL}"#
+    ));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &source).unwrap();
+    doc.insert_text(
+        &EditCtx::local(REVIEWER, DATE),
+        Position::new("body", 3),
+        "X",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    match doc.save_docx() {
+        Ok(saved) => assert_eq!(
+            document_xml(&saved.bytes),
+            document_xml(&source).replace("Oryx", "OXryx")
+        ),
+        Err(SessionSaveError::Unsupported(reason)) => assert!(matches!(
+            doc.save_docx_request(&SessionSaveOptions::default()),
+            Err(SessionSaveError::Unsupported(expected)) if expected == reason
+        )),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+#[test]
 fn inserting_beside_an_inline_text_control_keeps_its_source_bytes() {
     let control = r#"<w:sdt><w:sdtPr><w:alias w:val="Silver"/><w:id w:val="9"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Violet</w:t></w:r></w:sdtContent></w:sdt>"#;
     let right = r#"<w:r><w:t xml:space="preserve"> lanterns.</w:t></w:r>"#;

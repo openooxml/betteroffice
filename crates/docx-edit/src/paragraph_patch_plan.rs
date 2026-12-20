@@ -974,7 +974,9 @@ fn unsupported(snapshot: &Snapshot, depth: usize, inline: bool) -> Option<String
                     && payload.get("sdtType").and_then(Value::as_str) == Some("plainText")
                     && payload.get("lock").is_none_or(Value::is_null)
                     && payload.get("dataBinding").is_none_or(Value::is_null)
-                    && payload.get("rawEndPropertiesXml").is_none_or(Value::is_null)
+                    && payload
+                        .get("rawEndPropertiesXml")
+                        .is_none_or(Value::is_null)
                     && payload
                         .get("rawPropertiesXml")
                         .is_some_and(Value::is_string)
@@ -2074,9 +2076,10 @@ fn plan_paragraph(
         ));
     }
     if inline
-        && after.units.iter().any(|unit| {
-            matches!(unit, UnitV1::Text { text, .. } if text.contains("]]>"))
-        })
+        && after
+            .units
+            .iter()
+            .any(|unit| matches!(unit, UnitV1::Text { text, .. } if text.contains("]]>")))
     {
         return Err(context.legacy(PatchErrorCode::UnsupportedStructure, "invalid XML text"));
     }

@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
+use crate::inline::{InlineNode, RunContent, parse_run, parse_sdt_properties};
+use crate::paragraph::{Paragraph, ParagraphContent};
 use crate::paragraph_patch::{Attrs, PatchErrorCode, TextEditV1, UnitV1};
 
 use super::lower::{Cell, Lowered, WORD, decoded_scalars};
@@ -165,6 +167,145 @@ pub(super) fn formatting(source: &str, paragraph: bool) -> Result<Value, Failure
         serde_json::to_value(crate::formatting::parse_run_properties(xml.root(), None))
     };
     value.map_err(|_| Failure::structure("ambiguous: invalid source properties"))
+}
+
+pub(super) fn inline_result(units: &[UnitV1], live: &Paragraph) -> Option<bool> {
+    let mut expected = String::new();
+    let mut atom = None;
+    for unit in units {
+        match unit {
+            UnitV1::Text { text, .. } => expected.push_str(text),
+            UnitV1::Atom {
+                atom_kind, payload, ..
+            } if atom.is_none() => atom = Some((expected.len(), atom_kind.as_str(), payload)),
+            _ => return None,
+        }
+    }
+    let mut actual = String::new();
+    for item in &live.content {
+        match item {
+            ParagraphContent::Inline(InlineNode::InlineSdt(_)) => {
+                let (at, "sdt", _) = atom.take()? else {
+                    return None;
+                };
+                if at != actual.len() {
+                    return None;
+                }
+            }
+            ParagraphContent::Inline(InlineNode::Run(run)) => {
+                for item in &run.content {
+                    match item {
+                        RunContent::Text { text, .. } => actual.push_str(text),
+                        RunContent::Tab => actual.push('\t'),
+                        RunContent::SoftHyphen => actual.push('\u{ad}'),
+                        RunContent::NoBreakHyphen => actual.push('\u{2011}'),
+                        RunContent::Symbol { char, .. } => {
+                            actual.push(char::from_u32(u32::from_str_radix(char, 16).ok()?)?);
+                        }
+                        RunContent::Drawing { image, .. } => {
+                            let (at, "image", payload) = atom.take()? else {
+                                return None;
+                            };
+                            if at != actual.len()
+                                || image.wrap.wrap_type != "inline"
+                                || payload.get("wrapType")? != "inline"
+                                || payload.get("rId")?.as_str()? != image.relationship_id
+                            {
+                                return None;
+                            }
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(atom.is_none() && actual == expected)
+}
+
+pub(super) fn text_control(source: &str, units: &[UnitV1], live: &Paragraph) -> Option<bool> {
+    let mut controls = live.content.iter().filter_map(|item| match item {
+        ParagraphContent::Inline(InlineNode::InlineSdt(control)) => Some(control),
+        _ => None,
+    });
+    let control = controls.next()?;
+    let payload = units.iter().find_map(|unit| match unit {
+        UnitV1::Atom {
+            atom_kind,
+            payload,
+            attrs,
+        } if atom_kind == "sdt" && attrs.is_empty() => Some(payload),
+        _ => None,
+    })?;
+    if controls.next().is_some() {
+        return None;
+    }
+    let limits = crate::xml::ParseLimits::default();
+    let mut budget = crate::xml::ParseBudget::new(&limits);
+    let xml = crate::xml::parse_xml(source.as_bytes(), "", &mut budget).ok()?;
+    let root = xml.root()?;
+    let props = parse_sdt_properties(root.child("w", "sdtPr"), None, None);
+    if props.sdt_type != "plainText" || control.properties != props {
+        return None;
+    }
+    let properties = serde_json::to_value(&props).ok()?;
+    let raw = payload.get("propertiesJson")?.as_str()?;
+    if !same_marker_value(&properties, &serde_json::from_str(raw).ok()?) {
+        return None;
+    }
+    let mut expected = properties;
+    expected.as_object_mut()?.retain(|key, _| {
+        matches!(
+            key.as_str(),
+            "sdtType" | "id" | "alias" | "tag" | "placeholder" | "multiLine" | "rawPropertiesXml"
+        )
+    });
+    expected["propertiesJson"] = json!(raw);
+    expected["showingPlaceholder"] = json!(props.showing_placeholder.unwrap_or(false));
+    let mut content: Vec<(Attrs, String)> = Vec::new();
+    let mut projected = control.content.iter();
+    for child in root.child("w", "sdtContent")?.child_elements() {
+        let run = parse_run(child, None, None, None).run;
+        if !matches!(projected.next()?, InlineNode::Run(live) if live == &run) {
+            return None;
+        }
+        let properties = child
+            .child("w", "rPr")
+            .map(|node| node.to_xml())
+            .unwrap_or_default();
+        let attrs = super::text::direct_mark_attrs(&properties).ok()?;
+        for item in run.content {
+            let RunContent::Text { text, .. } = item else {
+                return None;
+            };
+            if text.is_empty() {
+                continue;
+            }
+            if let Some((previous, value)) = content.last_mut()
+                && *previous == attrs
+            {
+                value.push_str(&text);
+            } else {
+                content.push((attrs.clone(), text));
+            }
+        }
+    }
+    expected["content"] = Value::Array(
+        content
+            .into_iter()
+            .map(|(attrs, text)| json!({"kind": "text", "text": text, "attrs": attrs}))
+            .collect(),
+    );
+    Some(
+        projected.next().is_none()
+            && payload
+                .get("content")?
+                .as_array()?
+                .iter()
+                .all(|item| item["attrs"].is_object())
+            && same_marker_value(&expected, &json!(payload)),
+    )
 }
 
 pub(super) fn seed(
