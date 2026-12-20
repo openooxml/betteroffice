@@ -585,10 +585,13 @@ impl Painter<'_, '_> {
         {
             return Ok(None);
         }
+        let reused = !self.mask_pool.is_empty();
         let mut mask = self.take_mask()?;
         // The path already carries the transform, so the mask takes identity.
         let Some((path, placed)) = ooxml_raster::fill_geometry(&path, Transform::identity()) else {
-            mask.clear();
+            if reused {
+                mask.clear();
+            }
             return Ok(Some(mask));
         };
         match clip {
@@ -597,7 +600,9 @@ impl Painter<'_, '_> {
                 mask.intersect_path(&path, FillRule::Winding, true, placed);
             }
             None => {
-                mask.clear();
+                if reused {
+                    mask.clear();
+                }
                 mask.fill_path(&path, FillRule::Winding, true, placed);
             }
         }
