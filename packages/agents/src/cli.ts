@@ -15,6 +15,8 @@ try {
     const formats = resolveFormats(values.formats, process.env.BETTEROFFICE_MCP_FORMATS);
     const tools = resolveTools(values.tools, process.env.BETTEROFFICE_MCP_TOOLS);
     const maxEdits = editLimit(values['max-edits'] === undefined ? undefined : Number(values['max-edits']));
+    // stdout carries JSON-RPC only.
+    console.log = console.info = console.debug = console.error;
     const server = await createOfficeMcpServer({ root: values.root, readOnly: values['read-only'], renderer: renderDocxPage, formats, tools, maxEdits });
     await server.connect(new StdioServerTransport(process.stdin, process.stdout, { maxBufferSize: 1024 * 1024 }));
   }

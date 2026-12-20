@@ -388,9 +388,11 @@ describe('CI runner routing', () => {
         expect(run, name).not.toMatch(/--with-deps\b/);
         if (/\bplaywright install-deps\b/.test(run)) {
           expect(run, name).not.toMatch(/\bplaywright install(?!-deps)\b/);
-          expect(run, name).toMatch(/for attempt in 1 2 3\b/);
-          expect(run, name).toMatch(/\bif bunx playwright install-deps chromium; then exit 0; fi\b/);
+          expect(run.match(/\bplaywright\s+install-deps\b/g), name).toHaveLength(1);
+          expect(run, name).toMatch(/^for attempt in 1 2 3; do\n  if timeout --kill-after=[1-9]\d*s [1-9]\d*m bunx playwright install-deps chromium; then exit 0; else status=\$\?; fi$/m);
           expect(run, name).not.toMatch(/\btimeout \d+ bunx playwright install-deps\b/);
+          expect(run, name).toMatch(/^  if \[ "\$status" = 124 \] \|\| \[ "\$status" = 137 \]; then\n    echo "\$warning \(timed out\)"\n    sudo pkill -KILL -x apt-get \|\| true\n    sudo pkill -KILL -x dpkg \|\| true\n    sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=[1-9]\d*s [1-9]\d*m dpkg --configure -a \|\| true\n  else$/m);
+          expect(run.trimEnd(), name).toMatch(/\ndone\necho "::group::Resolver diagnosis"\ncat \/etc\/resolv\.conf \|\| true\nresolvectl status 2>\/dev\/null \| head -20 \|\| true\ngetent hosts archive\.ubuntu\.com \|\| echo "lookup failed"\necho "::endgroup::"\nexit 1$/);
           expect(run, name).toMatch(/Acquire::Retries "1"; Acquire::http::Timeout "20"; Acquire::https::Timeout "20"; DPkg::Lock::Timeout "60"; Acquire::AllowReleaseInfoChange::Label "true";' \| sudo tee \/etc\/apt\/apt\.conf\.d\/80-ci-retries\b/);
           expect(run, name).not.toMatch(/AllowReleaseInfoChange(?!::Label "true";)|allow-releaseinfo-change/);
         }
@@ -426,9 +428,9 @@ describe('CI runner routing', () => {
     expect(integration.name).toBe('Rust integration tests');
     expect(integration['timeout-minutes']).toBe(75);
     expect(features.name).toBe('Rust optional features');
-    expect(features['timeout-minutes']).toBe(40);
+    expect(features['timeout-minutes']).toBe(60);
     expect(xlsxWasm.name).toBe('Rust optional features (XLSX, WebAssembly, PDFium)');
-    expect(xlsxWasm['timeout-minutes']).toBe(40);
+    expect(xlsxWasm['timeout-minutes']).toBe(75);
     expect(gate.name).toBe('Rust gate');
     expect(gate['timeout-minutes']).toBe(5);
     expect(gate.needs).toEqual(['rust', 'rust-integration', 'rust-features', 'rust-features-xlsx-wasm']);
@@ -497,7 +499,7 @@ describe('CI runner routing', () => {
     ]);
     expect(integration.steps.map(stepLabel)).toEqual([
       ...setup,
-      'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1',
+      'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
       'Test',
       'Disk usage',
     ]);
@@ -516,7 +518,7 @@ describe('CI runner routing', () => {
       'Test XLSX stored formats with serde_json arbitrary_precision',
       'Read the locked wasm-bindgen version',
       'taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12',
-      'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1',
+      'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
       'Test JavaScript-free WebAssembly',
       'Check DOCX PDF text with PDFium',
     ]);
@@ -587,17 +589,21 @@ describe('CI runner routing', () => {
     expect(jobs.find(({ name }) => name === 'ci.yml packages')!.job['timeout-minutes']).toBe(75);
   });
 
+  test('the Package tests leave room for a busy runner fleet', () => {
+    expect(jobs.find(({ name }) => name === 'ci.yml package-tests')!.job['timeout-minutes']).toBe(90);
+  });
+
   test('the Native gate jobs have separate timeouts and the named gate always checks all three', () => {
     const { job: build, workflow } = jobs.find(({ name }) => name === 'ci.yml native-build')!;
     const { job: packages } = jobs.find(({ name }) => name === 'ci.yml native-packages')!;
     const { job: parity } = jobs.find(({ name }) => name === 'ci.yml native-parity')!;
     const { job: gate } = jobs.find(({ name }) => name === 'ci.yml native')!;
     expect(workflow.on.pull_request).toBeNull();
-    expect(build['timeout-minutes']).toBe(60);
+    expect(build['timeout-minutes']).toBe(65);
     expect(packages.name).toBe('Native package tests (${{ matrix.shard }})');
     expect(packages['timeout-minutes']).toBe('${{ matrix.limit }}');
     expect(timeouts(packages)).toEqual([45, 30, 30]);
-    expect(parity['timeout-minutes']).toBe(45);
+    expect(parity['timeout-minutes']).toBe(50);
     expect(build.needs).toBe('route');
     expect(parity.needs).toBe('route');
     expect(packages.needs).toEqual(['native-build', 'native-parity']);

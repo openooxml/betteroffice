@@ -70,13 +70,21 @@ impl ShapeCacheGeneration {
     }
 
     fn insert(&mut self, key: ShapeCacheKey, glyphs: Vec<ShapedGlyph>) {
-        if let Some(replaced) = self.entries.remove(&key) {
-            self.text_bytes = self.text_bytes.saturating_sub(key.weight());
-            self.glyphs = self.glyphs.saturating_sub(replaced.len());
+        use std::collections::hash_map::Entry;
+        match self.entries.entry(key) {
+            Entry::Occupied(mut occupied) => {
+                // Same key: the retained text weight is unchanged, only the
+                // glyph count moves.
+                let replaced = occupied.insert(glyphs);
+                self.glyphs = self.glyphs.saturating_sub(replaced.len());
+                self.glyphs += occupied.get().len();
+            }
+            Entry::Vacant(vacant) => {
+                self.text_bytes += vacant.key().weight();
+                self.glyphs += glyphs.len();
+                vacant.insert(glyphs);
+            }
         }
-        self.text_bytes += key.weight();
-        self.glyphs += glyphs.len();
-        self.entries.insert(key, glyphs);
     }
 
     fn remove(&mut self, key: &ShapeCacheKey) -> Option<Vec<ShapedGlyph>> {
