@@ -197,7 +197,12 @@ impl<'a> Resolver<'a> {
             .collect();
         let style_cells: Vec<(Provenance, Vec<HashMap<&str, &Cell>>)> = styles
             .iter()
-            .map(|(p, sheets)| (*p, sheets.iter().map(|s| Self::cell_index(s.cells())).collect()))
+            .map(|(p, sheets)| {
+                (
+                    *p,
+                    sheets.iter().map(|s| Self::cell_index(s.cells())).collect(),
+                )
+            })
             .collect();
         let page_cells = Self::cell_index(page.cells());
         let document_cells = self
