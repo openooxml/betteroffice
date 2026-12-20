@@ -239,7 +239,13 @@ pub(super) fn lower(
     for node in &xml.nodes {
         #[cfg(test)]
         super::work::add(1);
-        if node.span.start < drawing_end || (node.word("sdt") && node.parent == Some(0)) {
+        if node.span.start < drawing_end
+            || (node.word("sdt")
+                && node.parent == Some(0)
+                && units.iter().any(|unit| {
+                    matches!(unit, UnitV1::Atom { atom_kind, .. } if atom_kind == "sdt")
+                }))
+        {
             continue;
         }
         if drawing(node) || (language_only && node.word("rPrChange")) {
@@ -349,8 +355,24 @@ fn retain_text_control(at: usize, units: &[UnitV1], result: &mut Lowered) -> Res
     if !result.fields.is_empty()
         || xml.nodes[at].children != [props, content]
         || xml.child(props, "text")?.is_none()
-        || xml.child(props, "dataBinding")?.is_some()
-        || xml.child(props, "lock")?.is_some()
+        || xml.nodes[props].children.iter().any(|&child| {
+            let property = &xml.nodes[child];
+            !matches!(
+                property.local.as_str(),
+                "rPr"
+                    | "alias"
+                    | "label"
+                    | "tabIndex"
+                    | "tag"
+                    | "id"
+                    | "placeholder"
+                    | "showingPlcHdr"
+                    | "temporary"
+                    | "appearance"
+                    | "color"
+                    | "text"
+            )
+        })
         || xml.nodes[content].children.iter().any(|&child| {
             let run = &xml.nodes[child];
             !run.word("r")
@@ -364,7 +386,7 @@ fn retain_text_control(at: usize, units: &[UnitV1], result: &mut Lowered) -> Res
     }
     let unit = units
         .get(result.cells.len())
-        .filter(|unit| matches!(unit, UnitV1::Atom{atom_kind,..} if atom_kind == "sdt"))
+        .filter(|unit| matches!(unit, UnitV1::Atom { atom_kind, .. } if atom_kind == "sdt"))
         .ok_or_else(invalid)?;
     result.cells.push(Cell {
         from: result.len,

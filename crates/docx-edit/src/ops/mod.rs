@@ -722,7 +722,7 @@ pub(crate) fn position_chunks_indexed<T: ReadTxn>(
         snapshot_window_indexed(
             story,
             txn,
-            index.saturating_sub(2),
+            index.saturating_sub(1),
             index.saturating_add(1),
             false,
             indexed,
@@ -765,7 +765,7 @@ pub(crate) fn range_chunks_observed_indexed<T: ReadTxn>(
         snapshot_window_indexed(
             story,
             txn,
-            range.start.saturating_sub(2),
+            range.start.saturating_sub(1),
             range.end.saturating_add(1),
             true,
             indexed,

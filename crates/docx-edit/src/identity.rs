@@ -4626,6 +4626,15 @@ impl EditingDoc {
         use_local_provenance: bool,
         provenance_net: &mut u32,
     ) -> ParagraphSavePlan {
+        self.build_paragraph_save_plan(use_local_provenance, provenance_net, None)
+    }
+
+    pub(crate) fn build_paragraph_save_plan(
+        &self,
+        use_local_provenance: bool,
+        provenance_net: &mut u32,
+        insertion: Option<(&str, &crate::provenance::Proof)>,
+    ) -> ParagraphSavePlan {
         let Some(source) = self.source_index() else {
             return ParagraphSavePlan::default();
         };
@@ -4828,6 +4837,22 @@ impl EditingDoc {
                             unavailable();
                             continue;
                         };
+                        if let Some((target, proof)) = insertion
+                            && key == target
+                        {
+                            if story == "body"
+                                && live_story == story
+                                && !was.has_blocks()
+                                && let Some(patch) = crate::paragraph_patch_plan::inline_insertion(
+                                    seeded, live, context, proof,
+                                )
+                            {
+                                spliced.paragraph_patches.push(patch);
+                            } else {
+                                unavailable();
+                            }
+                            continue;
+                        }
                         let recorded_patch = equal.or(checked.as_ref()).and_then(|proof| {
                             crate::paragraph_patch_plan::diff_recorded_paragraph(
                                 seeded,

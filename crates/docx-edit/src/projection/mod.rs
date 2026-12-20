@@ -514,6 +514,15 @@ impl ProjectionCache {
             .map_err(|error| ProjectionError::SourceParse(error.clone()))
     }
 
+    pub(crate) fn source_package(&self) -> Option<&S9PackageWire> {
+        let source = self.source.as_ref()?.as_ref().ok()?;
+        let document = source
+            .materialized_document
+            .as_deref()
+            .unwrap_or(&source.envelope.document);
+        Some(&document.package)
+    }
+
     pub(crate) fn reset_opening(&mut self) {
         *self = Self::default();
     }

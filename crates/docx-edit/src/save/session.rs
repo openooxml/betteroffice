@@ -38,6 +38,7 @@ use crate::projection::{
     ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput, ProjectionRevisionIds,
     runs,
 };
+use crate::provenance::Proof;
 use crate::{EditingDoc, SegmentContent};
 
 const DEFAULT_NOW: &str = "1970-01-01T00:00:00.000Z";
@@ -331,6 +332,30 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<SessionSave, SessionSaveError> {
+        let result = self.save_native(options, None);
+        if let Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
+            family: ProjectionFamily::Fields,
+            kind,
+            ..
+        })) = &result
+            && matches!(kind.as_str(), "image" | "sdt")
+            && options.source_paragraphs.is_none()
+            && options.revision_ids.is_empty()
+            && !options.update_modified_date
+            && options.modified_by.is_none()
+            && let Some((key, proof)) = self.provenance_snapshot().single_body_insertion(self)
+            && let Ok(saved) = self.save_native(options, Some((key, &proof)))
+        {
+            return Ok(saved);
+        }
+        result
+    }
+
+    fn save_native(
+        &self,
+        options: &SessionSaveOptions,
+        insertion: Option<(&str, &Proof)>,
+    ) -> Result<SessionSave, SessionSaveError> {
         self.refuse_explicit_ids_beside_saved_ids(options)?;
         let index = self.source_index().ok_or(SessionSaveError::NoSource)?;
         let source = index.bytes();
@@ -347,6 +372,7 @@ impl EditingDoc {
             unchanged,
             determinism,
             SaveTarget::Native(&mut bookmark),
+            insertion,
         )?
         else {
             if let Some(saved) = bookmark {
@@ -386,6 +412,10 @@ impl EditingDoc {
         let original =
             RetainedPackage::from_bytes(source.clone()).map_err(SessionSaveError::Write)?;
         let mut spliced_body = prepared.spliced_body;
+        let inline_part = spliced_body
+            .as_ref()
+            .filter(|_| insertion.is_some())
+            .map(|body| body.part.clone());
         let mut changed_parts = BTreeSet::new();
         for (position, (part, _)) in original.parts().enumerate() {
             ooxml_opc::progress::pulse();
@@ -408,6 +438,11 @@ impl EditingDoc {
             body.verify(None, &report)?;
         }
         changed_parts.extend(saved_parts.into_keys());
+        if let Some(part) = inline_part
+            && (changed_parts.len() != 1 || !changed_parts.contains(&part))
+        {
+            return Err(Unsupported::WholePart { part }.into());
+        }
         let mut saved_revision_ids = self.saved_revision_ids.lock().unwrap();
         if !options.revision_ids.is_empty() || self.version() == version {
             *saved_revision_ids = None;
@@ -482,6 +517,7 @@ impl EditingDoc {
             unchanged,
             determinism,
             SaveTarget::Request(retain_plain_text_edits),
+            None,
         )?;
         if let Some(prepared) = &mut prepared
             && !prepared.session_revision_placeholders.is_empty()
@@ -506,6 +542,7 @@ impl EditingDoc {
         unchanged: bool,
         determinism: SerializerDeterminism,
         target: SaveTarget<'_>,
+        insertion: Option<(&str, &Proof)>,
     ) -> Result<Option<PreparedSave>, SessionSaveError> {
         if options.source_paragraphs.is_some() || !options.revision_ids.is_empty() {
             let part = source.body_part_path().ok_or_else(|| {
@@ -530,29 +567,10 @@ impl EditingDoc {
         self.refuse_comment_edits(false)?;
         self.refuse_session_state(false)?;
         let identities = self.paragraph_identities();
-        let plan = self.paragraph_save_plan();
+        let plan = self.build_paragraph_save_plan(false, &mut 0, insertion);
         let body_part = body_part(&identities);
         let retain_plain_text_edits = matches!(target, SaveTarget::Request(true));
-        let verify_bytes = matches!(target, SaveTarget::Native(_));
-        let plan = if verify_bytes
-            && plan
-                .spliced_parts
-                .iter()
-                .any(|part| part.part == body_part && !part.legacy_paragraphs.is_empty())
-        {
-            let recorded = self.paragraph_save_plan_from_records();
-            if retained_inline_insertion(&recorded, &body_part).is_some() {
-                recorded
-            } else {
-                plan
-            }
-        } else {
-            plan
-        };
         let mut written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
-        if verify_bytes {
-            written.inline_insertion = retained_inline_insertion(&plan, &body_part);
-        }
         if let Some(kind) = self.first_unseeded_story() {
             return Err(Unsupported::Story {
                 family: ProjectionFamily::StoriesAux,
@@ -562,6 +580,23 @@ impl EditingDoc {
         }
         let (mut output, source_model, save_revision_ids) =
             self.project_document_for_native_save(&projection_input(options, None))?;
+        if let Some((key, _)) = insertion {
+            let cache = self.projection.lock().unwrap();
+            let candidate = cache.source_package().and_then(|source| {
+                retained_inline_insertion(
+                    &plan,
+                    &body_part,
+                    key,
+                    &identities,
+                    source,
+                    &output.document.package,
+                )
+            });
+            let Some(candidate) = candidate else {
+                return Err(Unsupported::WholePart { part: body_part }.into());
+            };
+            written.inline_insertion = Some(candidate);
+        }
         let source_body = &source_model.document.package.document;
         if !written.removed.is_empty()
             && source_body.content.iter().any(|block| {
@@ -1303,18 +1338,62 @@ struct InlineInsertion {
     text: String,
 }
 
-fn retained_inline_insertion(plan: &ParagraphSavePlan, body_part: &str) -> Option<InlineInsertion> {
-    let part = plan.spliced_parts.iter().find(|p| p.part == body_part)?;
+fn edits_part(part: &SplicedPart) -> bool {
+    !part.changed.is_empty()
+        || !part.inserted.is_empty()
+        || !part.removed.is_empty()
+        || !part.paragraph_patches.is_empty()
+        || !part.legacy_paragraphs.is_empty()
+        || !part.table_patches.is_empty()
+}
+
+fn retained_inline_insertion(
+    plan: &ParagraphSavePlan,
+    body_part: &str,
+    key: &str,
+    identities: &ParagraphIdentities,
+    source: &S9PackageWire,
+    projected: &S9PackageWire,
+) -> Option<InlineInsertion> {
+    let [(path, touched)] = plan.touched_parts.as_slice() else {
+        return None;
+    };
+    let mut edited = plan.spliced_parts.iter().filter(|part| edits_part(part));
+    let part = edited.next()?;
     let [patch] = part.paragraph_patches.as_slice() else {
         return None;
     };
-    if part.changed.as_slice() != [patch.ordinal]
+    if edited.next().is_some()
+        || part.part != body_part
+        || path != body_part
+        || touched.as_slice() != [patch.ordinal]
+        || patch.session_key != key
+        || part.changed.as_slice() != [patch.ordinal]
         || !part.inserted.is_empty()
         || !part.removed.is_empty()
         || !part.legacy_paragraphs.is_empty()
         || !part.table_patches.is_empty()
+        || !part.section_only.is_empty()
+        || !part.format_only.is_empty()
         || !patch.para_deltas.is_empty()
         || !patch.run_edits.is_empty()
+        || !plan.whole_parts.is_empty()
+        || !plan.section_spliced_parts.is_empty()
+        || !plan.assignments.is_empty()
+        || plan.patched_parts.iter().any(|(_, ids)| !ids.is_empty())
+        || identities.paragraphs.iter().any(|paragraph| {
+            paragraph
+                .id_origin
+                .is_some_and(|origin| origin != ParagraphIdOrigin::Source)
+        })
+        || source.document.comments != projected.document.comments
+        || source.footnote_separators != projected.footnote_separators
+        || source.endnote_separators != projected.endnote_separators
+        || source.settings != projected.settings
+        || source.relationship_entries != projected.relationship_entries
+        || source.media_entries != projected.media_entries
+        || source.numbering != projected.numbering
+        || source.document.final_section_properties != projected.document.final_section_properties
     {
         return None;
     }
@@ -1324,39 +1403,13 @@ fn retained_inline_insertion(plan: &ParagraphSavePlan, body_part: &str) -> Optio
     let [insert] = edit.insert.as_slice() else {
         return None;
     };
-    if edit.from != edit.to
-        || edit.from == 0
-        || insert.text.is_empty()
-        || insert.text.contains(['<', '>', '&'])
-    {
-        return None;
-    }
-    let at = edit.from as usize;
-    let kind = match patch.seed.units.as_slice() {
-        [
-            UnitV1::Atom { atom_kind, .. },
-            UnitV1::Text { text, .. },
-            ..,
-        ] if matches!(atom_kind.as_str(), "shape" | "image" | "sdt")
-            && at <= text.encode_utf16().count() =>
-        {
-            atom_kind
-        }
-        [
-            UnitV1::Text { text, .. },
-            UnitV1::Atom { atom_kind, .. },
-            rest @ ..,
-        ] if at < text.encode_utf16().count()
-            && ((atom_kind == "image" && rest.is_empty())
-                || (atom_kind == "sdt" && matches!(rest, [] | [UnitV1::Text { .. }]))) =>
-        {
-            atom_kind
-        }
-        _ => return None,
-    };
+    let kind = patch.seed.units.iter().find_map(|unit| match unit {
+        UnitV1::Atom { atom_kind, .. } => Some(atom_kind.clone()),
+        UnitV1::Text { .. } => None,
+    })?;
     Some(InlineInsertion {
-        key: patch.session_key.clone(),
-        kind: kind.clone(),
+        key: key.to_owned(),
+        kind,
         text: insert.text.clone(),
     })
 }
@@ -1450,14 +1503,8 @@ fn written_body_paragraphs(
     let mut written = WrittenParagraphs::default();
     let mut planned = plan.patched_parts.iter().any(|(part, _)| part == body_part);
     for part in &plan.spliced_parts {
-        let edited = !part.changed.is_empty()
-            || !part.inserted.is_empty()
-            || !part.removed.is_empty()
-            || !part.paragraph_patches.is_empty()
-            || !part.legacy_paragraphs.is_empty()
-            || !part.table_patches.is_empty();
         if part.part != body_part {
-            if edited {
+            if edits_part(part) {
                 return Err(Unsupported::Part {
                     part: part.part.clone(),
                 });

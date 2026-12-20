@@ -625,10 +625,11 @@ fn choose_donor<'a>(
         return Err(donor_error("insertion at hyperlink edge"));
     }
     let after_atom = edit.from == 1
+        && matches!(edit.donor, DonorV1::At { at: 1 })
         && lowered.cells.first().is_some_and(|cell| {
             cell.to == 1
                 && matches!(&cell.unit, UnitV1::Atom { atom_kind, .. }
-                if matches!(atom_kind.as_str(), "shape" | "image" | "sdt"))
+                    if matches!(atom_kind.as_str(), "image" | "sdt"))
         });
     Ok(previous.or(if edit.from == 0 || after_atom {
         following

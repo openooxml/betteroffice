@@ -7,10 +7,12 @@ use docx_edit::save::session::{
 };
 use docx_edit::session::{EditSessionCore, Host};
 use docx_edit::{
-    ChangeTarget, EditCtx, EditingDoc, FormatPolicy, OpError, Position, seed_from_docx,
+    ChangeTarget, EditCtx, EditingDoc, FormatPolicy, InlineFormatDelta, OpError, Patch, Position,
+    StoryRange, seed_from_docx,
 };
+use docx_parse::paragraph_patch::{LegacyParagraphV1, PatchErrorCode};
 use docx_parse::serializer::write_docx_s13_parts_with_report;
-use docx_parse::{S13SourceParagraph, S13SourceParagraphs, write_docx_s13};
+use docx_parse::{S13SaveRequest, S13SourceParagraph, S13SourceParagraphs, write_docx_s13};
 use ooxml_fidelity::{element_census, losses};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -2662,17 +2664,19 @@ fn repro_unedited_save_validates_options() {
     );
 }
 
+const INLINE_PICTURE: &str = concat!(
+    r#"<w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="9" name="Image"/>"#,
+    r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">"#,
+    r#"<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="rIdImage"/></pic:blipFill></pic:pic>"#,
+    r#"</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#,
+);
+
 fn inline_picture_fixture(word: &str) -> Vec<u8> {
-    let source = package(&format!(
-        concat!(
-            r#"<w:p w14:paraId="1A000031"><w:r><w:t>{}</w:t></w:r>"#,
-            r#"<w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="9" name="Image"/>"#,
-            r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">"#,
-            r#"<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="rIdImage"/></pic:blipFill></pic:pic>"#,
-            r#"</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
-        ),
-        word
-    ));
+    picture_package(&format!("<w:r><w:t>{word}</w:t></w:r>{INLINE_PICTURE}"))
+}
+
+fn picture_package(content: &str) -> Vec<u8> {
+    let source = package(&format!(r#"<w:p w14:paraId="1A000031">{content}</w:p>"#));
     let mut image_parts = parts(&source);
     for (path, closing, entry) in [
         (
@@ -2731,9 +2735,9 @@ fn inserting_double_spaces_before_a_picture_preserves_the_run() {
 }
 
 #[test]
-fn picture_insertion_and_replacement_agree_on_paragraph_boundaries() {
+fn typing_after_a_picture_keeps_main_formatting() {
     let source = inline_picture_fixture("Oryx");
-    for (prefix, at, bold) in [("", 5, false), ("</w:p><w:p>", 6, true)] {
+    for (prefix, at) in [("", 5), ("</w:p><w:p>", 6)] {
         let mut files = parts(&source);
         let xml = document_xml(&source)
             .replace("<w:r><w:drawing>", &format!("{prefix}<w:r><w:drawing>"))
@@ -2760,10 +2764,14 @@ fn picture_insertion_and_replacement_agree_on_paragraph_boundaries() {
                 .unwrap();
             }
             let runs = doc.story_segments("body").unwrap();
-            let inserted = runs.iter().find(|r| matches!(&r.content, docx_edit::SegmentContent::Text(t) if t.contains("Amber"))).unwrap();
-            assert_eq!(
-                inserted.attributes.contains_key("bold"),
-                bold,
+            let inserted = runs
+                .iter()
+                .find(|r| {
+                    matches!(&r.content, docx_edit::SegmentContent::Text(t) if t.contains("Amber"))
+                })
+                .unwrap();
+            assert!(
+                !inserted.attributes.contains_key("bold"),
                 "at={at} replace={replace}"
             );
         }
@@ -2816,6 +2824,823 @@ fn repro_m12_native_save_refuses_suggested_inline_image_deletion() {
         refusal(&session),
         Unsupported::Paragraph { ref kind, .. } if kind == "image" || kind == "del"
     ));
+}
+
+const INLINE_CONTROL: &str = r#"<w:sdt><w:sdtPr><w:alias w:val="Silver"/><w:id w:val="9"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Violet</w:t></w:r></w:sdtContent></w:sdt>"#;
+const ADJACENT_TEXT: &str = "<w:r><w:t xml:space='preserve'>Oryx</w:t></w:r>";
+
+fn inline_request(
+    source: &[u8],
+    atom: &str,
+    edit: impl FnOnce(&EditingDoc, &EditCtx),
+) -> S13SaveRequest {
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, source).unwrap();
+    edit(&doc, &EditCtx::local(REVIEWER, DATE));
+    let options = SessionSaveOptions::default();
+    assert!(matches!(
+        doc.save_docx_request(&options),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, .. })) if kind == atom
+    ));
+
+    projected_request(&doc, doc.paragraph_save_plan())
+}
+
+fn projected_request(doc: &EditingDoc, plan: docx_edit::ParagraphSavePlan) -> S13SaveRequest {
+    let options = SessionSaveOptions::default();
+    let projected = doc.project_document(&Default::default()).unwrap();
+    let pkg = projected.document.package;
+    let mut request: S13SaveRequest = serde_json::from_value(serde_json::json!({
+        "determinism": {"seed": "0".repeat(64), "now": options.now},
+        "document": {
+            "content": pkg.document.content,
+            "finalSectionProperties": pkg.document.final_section_properties
+        },
+        "headerEntries": pkg.header_entries.unwrap_or_default(),
+        "footnotes": pkg.footnotes.unwrap_or_default(),
+        "footnoteSeparators": pkg.footnote_separators.unwrap_or_default(),
+        "relationshipEntries": pkg.relationship_entries,
+        "options": {"updateModifiedDate": false}
+    }))
+    .unwrap();
+    request.paragraph_ids = Some(plan.into());
+    request
+}
+
+fn assert_legacy_rewrite(
+    source: &[u8],
+    mut request: S13SaveRequest,
+    code: PatchErrorCode,
+    detail: &str,
+) -> String {
+    let saved = document_xml(&write_docx_s13(request.clone(), source).unwrap());
+    let body = request
+        .paragraph_ids
+        .as_mut()
+        .unwrap()
+        .spliced_parts
+        .iter_mut()
+        .find(|part| part.part == "word/document.xml")
+        .unwrap();
+    let expected = LegacyParagraphV1 {
+        ordinal: 0,
+        code,
+        detail: detail.to_owned(),
+    };
+    let patches = std::mem::take(&mut body.paragraph_patches);
+    let reasons = std::mem::replace(&mut body.legacy_paragraphs, vec![expected.clone()]);
+    let legacy = write_docx_s13(request, source).unwrap();
+    assert_eq!(saved, document_xml(&legacy));
+    assert!(patches.is_empty());
+    assert_eq!(reasons, [expected]);
+    saved
+}
+
+fn control_package(content: &str) -> Vec<u8> {
+    package(&format!(r#"<w:p w14:paraId="1A000001">{content}</w:p>"#))
+}
+
+fn body_splice(plan: &docx_edit::ParagraphSavePlan) -> &docx_edit::SplicedPart {
+    plan.spliced_parts
+        .iter()
+        .find(|part| part.part == "word/document.xml")
+        .unwrap()
+}
+
+fn assert_control_rewrite(content: &str, edit: impl FnOnce(&EditingDoc, &EditCtx)) {
+    let source = control_package(content);
+    let request = inline_request(&source, "sdt", edit);
+    assert_legacy_rewrite(
+        &source,
+        request,
+        PatchErrorCode::UnsupportedStructure,
+        "sdt: atom sdt",
+    );
+}
+
+#[test]
+fn replacement_beside_control_rewrites_paragraph() {
+    assert_control_rewrite(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}"), |doc, ctx| {
+        doc.replace_range(ctx, StoryRange::new("body", 1, 2), "X")
+            .unwrap();
+    });
+}
+
+#[test]
+fn deletion_beside_control_rewrites_paragraph() {
+    assert_control_rewrite(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}"), |doc, ctx| {
+        doc.delete_range(ctx, StoryRange::new("body", 1, 2))
+            .unwrap();
+    });
+}
+
+#[test]
+fn two_insertions_beside_control_rewrite_paragraph() {
+    assert_control_rewrite(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}"), |doc, ctx| {
+        for (at, text) in [(3, "Z"), (1, "X")] {
+            doc.insert_text(ctx, Position::new("body", at), text, FormatPolicy::Inherit)
+                .unwrap();
+        }
+    });
+}
+
+#[test]
+fn bold_beside_control_rewrites_paragraph() {
+    assert_control_rewrite(&format!("{INLINE_CONTROL}{ADJACENT_TEXT}"), |doc, ctx| {
+        let bold = InlineFormatDelta {
+            bold: Patch::Set(true),
+            ..Default::default()
+        };
+        doc.format_range(ctx, StoryRange::new("body", 2, 3), &bold)
+            .unwrap();
+    });
+}
+
+fn insert_in_text(doc: &EditingDoc, ctx: &EditCtx) {
+    doc.insert_text(ctx, Position::new("body", 1), "X", FormatPolicy::Inherit)
+        .unwrap();
+}
+
+#[test]
+fn deleting_break_beside_control_preserves_other_paragraphs() {
+    let untouched =
+        r#"<w:p w14:paraId="1A000002"><w:r w:rsidR="00000042"><w:t>Keep</w:t></w:r></w:p>"#;
+    let source = package(&format!(
+        r#"<w:p w14:paraId="1A000001">{INLINE_CONTROL}<w:r><w:t>AB</w:t><w:br/><w:t>CD</w:t></w:r></w:p>{untouched}"#
+    ));
+    let request = inline_request(&source, "sdt", |doc, ctx| {
+        doc.delete_range(ctx, StoryRange::new("body", 3, 4))
+            .unwrap();
+    });
+    let saved = assert_legacy_rewrite(
+        &source,
+        request,
+        PatchErrorCode::UnsupportedStructure,
+        "sdt: atom sdt",
+    );
+    assert!(saved.contains(untouched));
+}
+
+const PERMISSION_RANGE: &str = concat!(
+    r#"<w:r><w:t>a</w:t></w:r><w:permStart w:id="7" w:edGrp="everyone"/>"#,
+    r#"<w:r><w:t>aa</w:t></w:r><w:permEnd w:id="7"/>"#,
+);
+
+#[test]
+fn repeated_text_inside_permission_range_keeps_control_refusal() {
+    let content = format!("{INLINE_CONTROL}{PERMISSION_RANGE}");
+    assert_control_rewrite(&content, |doc, ctx| {
+        doc.insert_text(ctx, Position::new("body", 3), "a", FormatPolicy::Inherit)
+            .unwrap();
+    });
+}
+
+#[test]
+fn insertions_across_a_permission_boundary_keep_control_refusal() {
+    let content = format!("{INLINE_CONTROL}{PERMISSION_RANGE}");
+    assert_control_rewrite(&content, |doc, ctx| {
+        doc.insert_text(ctx, Position::new("body", 3), "a", FormatPolicy::Inherit)
+            .unwrap();
+        insert_in_text(doc, ctx);
+        assert!(matches!(
+            doc.save_docx(),
+            Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, .. })) if kind == "sdt"
+        ));
+    });
+}
+
+#[test]
+fn permission_markers_keep_picture_refusal_even_with_a_text_patch() {
+    let source = picture_package(&format!(
+        "{PERM_START}{ADJACENT_TEXT}{PERM_END}{INLINE_PICTURE}"
+    ));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &source).unwrap();
+    insert_in_text(&doc, &EditCtx::local(REVIEWER, DATE));
+    let plan = doc.paragraph_save_plan();
+    assert_eq!(body_splice(&plan).paragraph_patches.len(), 1);
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, .. })) if kind == "image"
+    ));
+}
+
+#[test]
+fn invalid_xml_and_symbol_insertions_keep_control_refusal() {
+    let source = control_package(&format!("{INLINE_CONTROL}{ADJACENT_TEXT}"));
+    for text in ["\u{1}", "\u{c}", "\u{fffe}", "\u{ffff}", "\u{f041}"] {
+        let session = open(&source);
+        let id = key(&session, "body", "Oryx");
+        session
+            .insert_text("body", &id, 1, text, None, None)
+            .unwrap();
+        assert!(matches!(
+            refusal(&session),
+            Unsupported::Paragraph { kind, .. } if kind == "sdt"
+        ));
+    }
+}
+
+#[test]
+fn insertion_forming_cdata_end_before_control_is_refused() {
+    for text in ["A>B", "A&gt;B"] {
+        let source = control_package(&format!("<w:r><w:t>{text}</w:t></w:r>{INLINE_CONTROL}"));
+        let session = open(&source);
+        let id = key(&session, "body", "A");
+        session
+            .insert_text("body", &id, 1, "]]", None, None)
+            .unwrap();
+        assert!(matches!(
+            refusal(&session),
+            Unsupported::Paragraph { kind, .. } if kind == "sdt"
+        ));
+    }
+}
+
+#[test]
+fn alternate_control_properties_prevent_patching() {
+    for property in [
+        r#"<w:lock w:val="sdtContentLocked"/>"#,
+        r#"<w:dataBinding w:xpath="/test" w:storeItemID="{00000000-0000-0000-0000-000000000001}"/>"#,
+    ] {
+        let extra = format!(
+            r#"<mc:AlternateContent><mc:Choice Requires="w14">{property}</mc:Choice><mc:Fallback/></mc:AlternateContent><w:text/>"#
+        );
+        let control = INLINE_CONTROL.replace("<w:text/>", &extra);
+        assert_control_rewrite(&format!("{ADJACENT_TEXT}{control}"), insert_in_text);
+    }
+}
+
+#[test]
+fn two_insertions_after_picture_rewrite_paragraph() {
+    let run = r#"<w:r w:rsidR="00000042"><w:t xml:space='preserve'>ABCD</w:t></w:r>"#;
+    let source = picture_package(&format!("{INLINE_PICTURE}{run}"));
+    let request = inline_request(&source, "image", |doc, ctx| {
+        for (at, text) in [(3, "Z"), (1, "X")] {
+            doc.insert_text(ctx, Position::new("body", at), text, FormatPolicy::Inherit)
+                .unwrap();
+        }
+    });
+    assert_legacy_rewrite(
+        &source,
+        request,
+        PatchErrorCode::AmbiguousDonor,
+        "ambiguous: no adjacent text donor",
+    );
+}
+
+#[test]
+fn another_changed_paragraph_keeps_control_refusal() {
+    let source = package(&format!(
+        r#"<w:p w14:paraId="1A000001">{INLINE_CONTROL}{ADJACENT_TEXT}</w:p>{UNTOUCHED}"#
+    ));
+    let request = inline_request(&source, "sdt", |doc, ctx| {
+        doc.insert_text(ctx, Position::new("body", 6), "Z", FormatPolicy::Inherit)
+            .unwrap();
+        insert_in_text(doc, ctx);
+    });
+    let plan = request.paragraph_ids.unwrap();
+    let body = plan
+        .spliced_parts
+        .iter()
+        .find(|part| part.part == "word/document.xml")
+        .unwrap();
+    assert_eq!(body.changed, [0, 1]);
+    assert_eq!(
+        body.legacy_paragraphs,
+        [LegacyParagraphV1 {
+            ordinal: 0,
+            code: PatchErrorCode::UnsupportedStructure,
+            detail: "sdt: atom sdt".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn a_header_edit_keeps_the_body_control_legacy_reason() {
+    let source = control_package(&format!("{INLINE_CONTROL}<w:r><w:t>Gold</w:t></w:r>"));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &source).unwrap();
+    let ctx = EditCtx::local(REVIEWER, DATE);
+    insert_in_text(&doc, &ctx);
+    doc.insert_text(
+        &ctx,
+        Position::new("hf:rIdHeader", 2),
+        "Z",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    for plan in [
+        doc.paragraph_save_plan(),
+        doc.paragraph_save_plan_from_records(),
+    ] {
+        let body = body_splice(&plan);
+        assert!(body.paragraph_patches.is_empty());
+        assert_eq!(
+            body.legacy_paragraphs,
+            [LegacyParagraphV1 {
+                ordinal: 0,
+                code: PatchErrorCode::UnsupportedStructure,
+                detail: "sdt: atom sdt".to_owned(),
+            }]
+        );
+    }
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Part { part })) if part == "word/header1.xml"
+    ));
+}
+
+#[test]
+fn a_recorded_body_insertion_preserves_the_header() {
+    let source = control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}"));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &source).unwrap();
+    doc.insert_text(
+        &EditCtx::local(REVIEWER, DATE),
+        Position::new("body", 1),
+        "r",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let plan = doc.paragraph_save_plan();
+    assert_eq!(body_splice(&plan).legacy_paragraphs.len(), 1);
+    let saved = doc.save_docx().unwrap();
+    assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
+    assert_eq!(
+        document_xml(&saved.bytes),
+        document_xml(&source).replace("Oryx", "Orryx")
+    );
+    assert_eq!(
+        parts(&saved.bytes)["word/header1.xml"],
+        parts(&source)["word/header1.xml"]
+    );
+}
+
+#[test]
+fn header_insertions_after_inline_atoms_use_legacy_reasons() {
+    for (atom, code, detail) in [
+        (
+            INLINE_CONTROL,
+            PatchErrorCode::UnsupportedStructure,
+            "sdt: atom sdt",
+        ),
+        (
+            INLINE_PICTURE,
+            PatchErrorCode::AmbiguousDonor,
+            "ambiguous: no adjacent text donor",
+        ),
+    ] {
+        let mut files = parts(&picture_package(ADJACENT_TEXT));
+        let header = format!(
+            r#"<w:hdr {NS}><w:p w14:paraId="1A000009">{atom}{ADJACENT_TEXT}</w:p></w:hdr>"#
+        );
+        files.insert("word/header1.xml".to_owned(), header.into_bytes());
+        files.insert(
+            "word/_rels/header1.xml.rels".to_owned(),
+            br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image.png"/></Relationships>"#.to_vec(),
+        );
+        let source = ooxml_opc::rezip_parts(&files.into_iter().collect::<Vec<_>>()).unwrap();
+        let doc = EditingDoc::new(1);
+        seed_from_docx(&doc, &source).unwrap();
+        doc.insert_text(
+            &EditCtx::local(REVIEWER, DATE),
+            Position::new("hf:rIdHeader", 1),
+            "X",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+        let plan = doc.paragraph_save_plan();
+        let header = plan
+            .spliced_parts
+            .iter()
+            .find(|part| part.part == "word/header1.xml")
+            .unwrap();
+        assert!(header.paragraph_patches.is_empty());
+        assert_eq!(
+            header.legacy_paragraphs,
+            [LegacyParagraphV1 {
+                ordinal: 0,
+                code,
+                detail: detail.to_owned(),
+            }]
+        );
+    }
+}
+
+fn assert_plain_typing(body: &str, at: u32, attr: &str) {
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &package(body)).unwrap();
+    doc.insert_text(
+        &EditCtx::local(REVIEWER, DATE),
+        Position::new("body", at),
+        "Amber",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let segments = doc.story_segments("body").unwrap();
+    let has_attr = |word: &str| {
+        segments
+            .iter()
+            .find(|segment| {
+                matches!(&segment.content, docx_edit::SegmentContent::Text(t) if t.contains(word))
+            })
+            .unwrap()
+            .attributes
+            .contains_key(attr)
+    };
+    assert!(has_attr("Gold"));
+    assert!(!has_attr("Amber"));
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph { .. }))
+    ));
+}
+
+const BOLD_GOLD: &str = "<w:r><w:rPr><w:b/></w:rPr><w:t>Gold</w:t></w:r>";
+
+#[test]
+fn typing_after_shape_does_not_inherit_bold() {
+    assert_plain_typing(&format!("<w:p>{ALTERNATE}{BOLD_GOLD}</w:p>"), 1, "bold");
+}
+
+#[test]
+fn insertion_at_text_end_before_inline_atom_is_refused() {
+    for source in [
+        control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}")),
+        inline_picture_fixture("Oryx"),
+    ] {
+        let session = open(&source);
+        let id = key(&session, "body", "Oryx");
+        session
+            .insert_text("body", &id, 4, "X", None, None)
+            .unwrap();
+        assert!(matches!(refusal(&session), Unsupported::Paragraph { .. }));
+    }
+}
+
+#[test]
+fn native_save_refuses_escaping_or_changing_default_space() {
+    for (attr, text) in [
+        ("", "'"),
+        ("", "\""),
+        ("", "<"),
+        ("", ">"),
+        ("", "&"),
+        ("", "\t"),
+        ("", "\u{ad}"),
+        ("", "\u{2011}"),
+        (r#" xml:space="default""#, "X  "),
+    ] {
+        let run = format!("<w:r><w:t{attr}>Oryx</w:t></w:r>");
+        let source = control_package(&format!("{run}{INLINE_CONTROL}"));
+        let doc = EditingDoc::new(1);
+        seed_from_docx(&doc, &source).unwrap();
+        doc.insert_text(
+            &EditCtx::local(REVIEWER, DATE),
+            Position::new("body", 1),
+            text,
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+        assert!(matches!(
+            doc.save_docx(),
+            Err(SessionSaveError::Unsupported(Unsupported::Paragraph { .. }))
+        ));
+        assert_request_outcome(&doc, &source, text);
+    }
+}
+
+#[test]
+fn deleting_inserted_text_after_reopen_is_refused() {
+    for source in [
+        control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}")),
+        inline_picture_fixture("Oryx"),
+    ] {
+        let session = open(&source);
+        let id = key(&session, "body", "Oryx");
+        session
+            .insert_text("body", &id, 1, "X", None, None)
+            .unwrap();
+        let reopened = open(&save(&session).bytes);
+        let id = key(&reopened, "body", "OXryx");
+        reopened
+            .delete_range("body", &id, 1, &id, 2, None, None)
+            .unwrap();
+        assert!(matches!(refusal(&reopened), Unsupported::Paragraph { .. }));
+    }
+}
+
+#[test]
+fn insertion_between_two_controls_rewrites_paragraph() {
+    let second = INLINE_CONTROL.replace(r#"w:val="9""#, r#"w:val="10""#);
+    let content = format!("{INLINE_CONTROL}{ADJACENT_TEXT}{second}");
+    assert_control_rewrite(&content, insert_in_text);
+}
+
+#[test]
+fn insertion_away_from_control_rewrites_paragraph() {
+    let intervening = "<w:r><w:rPr><w:b/></w:rPr><w:t>Gold</w:t></w:r>";
+    let content = format!("{ADJACENT_TEXT}{intervening}{INLINE_CONTROL}");
+    assert_control_rewrite(&content, insert_in_text);
+}
+
+#[test]
+fn insertion_beside_control_patches_only_text() {
+    let source = control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}"));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &source).unwrap();
+    insert_in_text(&doc, &EditCtx::local(REVIEWER, DATE));
+    let saved = doc.save_docx().unwrap().bytes;
+    assert_eq!(
+        document_xml(&saved),
+        document_xml(&source).replace("Oryx", "OXryx")
+    );
+}
+
+#[test]
+fn insertions_inside_and_outside_a_smart_tag_keep_the_control_refusal() {
+    let source = control_package(&format!(
+        "{INLINE_CONTROL}<w:r><w:t>a</w:t></w:r>\
+         <w:smartTag><w:r><w:t>aa</w:t></w:r></w:smartTag>"
+    ));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &source).unwrap();
+    let ctx = EditCtx::local(REVIEWER, DATE);
+    doc.insert_text(&ctx, Position::new("body", 3), "a", FormatPolicy::Inherit)
+        .unwrap();
+    insert_in_text(&doc, &ctx);
+    assert_eq!(doc.paragraphs("body").unwrap()[0].text, "Xaaaa");
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, .. })) if kind == "sdt"
+    ));
+}
+
+fn without_header_id(source: &[u8]) -> Vec<u8> {
+    let mut files = parts(source);
+    let header = files.get_mut("word/header1.xml").unwrap();
+    *header = std::str::from_utf8(header)
+        .unwrap()
+        .replace(r#" w14:paraId="1A000009""#, "")
+        .into_bytes();
+    ooxml_opc::rezip_parts(&files.into_iter().collect::<Vec<_>>()).unwrap()
+}
+
+fn persist_header_id(doc: &EditingDoc) {
+    doc.persist_paragraph_ids().unwrap();
+    assert!(
+        doc.paragraph_save_plan()
+            .patched_parts
+            .iter()
+            .any(|(path, ids)| path == "word/header1.xml" && !ids.is_empty())
+    );
+}
+
+#[test]
+fn pending_header_id_keeps_the_control_refusal() {
+    let source = control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}"));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &without_header_id(&source)).unwrap();
+    insert_in_text(&doc, &EditCtx::local(REVIEWER, DATE));
+    persist_header_id(&doc);
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, .. })) if kind == "sdt"
+    ));
+}
+
+fn with_footnote(source: &[u8]) -> Vec<u8> {
+    let mut files = parts(source);
+    for (path, closing, entry) in [
+        (
+            "[Content_Types].xml",
+            "</Types>",
+            r#"<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>"#,
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            "</Relationships>",
+            r#"<Relationship Id="rIdNote" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>"#,
+        ),
+    ] {
+        let xml = files.get_mut(path).unwrap();
+        *xml = std::str::from_utf8(xml)
+            .unwrap()
+            .replace(closing, &format!("{entry}{closing}"))
+            .into_bytes();
+    }
+    let notes = format!(
+        r#"<w:footnotes {NS}><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:id="2"><w:p><w:r><w:t>Note text</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+    );
+    files.insert("word/footnotes.xml".to_owned(), notes.into_bytes());
+    ooxml_opc::rezip_parts(&files.into_iter().collect::<Vec<_>>()).unwrap()
+}
+
+fn separator_request(doc: &EditingDoc, mut plan: docx_edit::ParagraphSavePlan) -> S13SaveRequest {
+    plan.patched_parts
+        .retain(|(path, _)| path != "word/footnotes.xml");
+    plan.spliced_parts
+        .retain(|part| part.part != "word/footnotes.xml");
+    let mut request = projected_request(doc, plan);
+    request.footnote_separators[0].content = serde_json::from_value(serde_json::json!([{
+        "type": "paragraph",
+        "content": [{"type": "run", "content": [{"type": "text", "text": "Edited separator"}]}]
+    }]))
+    .unwrap();
+    request
+}
+
+#[test]
+fn footnote_separator_edit_keeps_the_body_control_legacy_rewrite() {
+    let source = with_footnote(&control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}")));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &source).unwrap();
+    insert_in_text(&doc, &EditCtx::local(REVIEWER, DATE));
+    let request = separator_request(&doc, doc.paragraph_save_plan());
+    let saved = write_docx_s13(request.clone(), &source).unwrap();
+    assert!(
+        std::str::from_utf8(&parts(&saved)["word/footnotes.xml"])
+            .unwrap()
+            .contains("Edited separator")
+    );
+    assert_legacy_rewrite(
+        &source,
+        request,
+        PatchErrorCode::UnsupportedStructure,
+        "sdt: atom sdt",
+    );
+}
+
+fn assert_request_outcome(doc: &EditingDoc, source: &[u8], case: &str) {
+    let expected = doc.save_docx_request(&SessionSaveOptions::default());
+    match (expected, doc.save_docx()) {
+        (Err(SessionSaveError::Unsupported(expected)), Err(SessionSaveError::Unsupported(got))) => {
+            assert_eq!(got, expected, "{case}");
+        }
+        (Ok(None), Ok(saved)) => assert_eq!(saved.bytes, source, "{case}"),
+        (Ok(Some(request)), Ok(saved)) => {
+            let bytes = write_docx_s13(request, source).unwrap();
+            assert_eq!(saved.bytes, bytes, "{case}");
+        }
+        (expected, got) => panic!("{case}: expected {expected:?}, got {got:?}"),
+    }
+}
+
+fn assert_inserted_parts(doc: &EditingDoc, source: &[u8], leading: bool, case: &str) {
+    let saved = doc
+        .save_docx()
+        .unwrap_or_else(|error| panic!("{case}: {error}"));
+    let mut expected = parts(source);
+    let text = if leading { "XOryx" } else { "OXryx" };
+    expected.insert(
+        "word/document.xml".to_owned(),
+        document_xml(source).replacen("Oryx", text, 1).into_bytes(),
+    );
+    assert_eq!(parts(&saved.bytes), expected, "{case}");
+    let reopened = EditingDoc::new(2);
+    seed_from_docx(&reopened, &saved.bytes).unwrap();
+    assert_eq!(
+        reopened.paragraphs("body").unwrap()[0].text,
+        doc.paragraphs("body").unwrap()[0].text,
+        "{case}"
+    );
+}
+
+#[test]
+fn native_insertions_by_anchor_and_session_edits() {
+    let right = "<w:r><w:t>Tail</w:t></w:r>";
+    let mut anchors = Vec::new();
+    for (name, atom) in [("picture", INLINE_PICTURE), ("plain", INLINE_CONTROL)] {
+        for (position, content) in [
+            ("leading", format!("{atom}{ADJACENT_TEXT}")),
+            ("middle", format!("{ADJACENT_TEXT}{atom}{right}")),
+            ("trailing", format!("{ADJACENT_TEXT}{atom}")),
+        ] {
+            let source = if name == "picture" {
+                picture_package(&content)
+            } else {
+                control_package(&content)
+            };
+            let leading = position == "leading";
+            anchors.push((format!("{position} {name}"), source, true, leading));
+        }
+    }
+    for (name, props) in [
+        ("rich", "<w:richText/>"),
+        ("date", "<w:date/>"),
+        ("dropdown", "<w:dropDownList/>"),
+        ("checkbox", "<w14:checkbox/>"),
+        ("nested", "<w:text/>"),
+        ("locked", r#"<w:lock w:val="sdtContentLocked"/><w:text/>"#),
+        (
+            "bound",
+            r#"<w:dataBinding w:xpath="/test" w:storeItemID="{00000000-0000-0000-0000-000000000001}"/><w:text/>"#,
+        ),
+        ("end properties", "<w:text/>"),
+    ] {
+        let mut control = INLINE_CONTROL.replace("<w:text/>", props);
+        if name == "nested" {
+            let inner = INLINE_CONTROL.replace(r#"w:val="9""#, r#"w:val="10""#);
+            control = control.replace("<w:r><w:t>Violet</w:t></w:r>", &inner);
+        }
+        if name == "end properties" {
+            control = control.replace("<w:sdtContent>", "<w:sdtEndPr/><w:sdtContent>");
+        }
+        let source = control_package(&format!("{ADJACENT_TEXT}{control}"));
+        anchors.push((name.to_owned(), source, false, false));
+    }
+    let ctx = EditCtx::local(REVIEWER, DATE);
+    for (anchor, bytes, eligible, leading) in anchors {
+        for change in [
+            "single",
+            "contiguous",
+            "apart",
+            "header",
+            "paragraph id",
+            "comment",
+            "note",
+            "separator",
+            "run formatting",
+            "paragraph formatting",
+            "undo",
+            "redo",
+            "peer",
+        ] {
+            let case = format!("{anchor} / {change}");
+            let source = match change {
+                "paragraph id" => without_header_id(&bytes),
+                "note" | "separator" => with_footnote(&bytes),
+                _ => bytes.clone(),
+            };
+            let doc = EditingDoc::new(1);
+            seed_from_docx(&doc, &source).unwrap();
+            let mut undo = doc.undo_manager();
+            insert_in_text(&doc, &ctx);
+            let insert = |story, at| {
+                doc.insert_text(&ctx, Position::new(story, at), "Z", FormatPolicy::Inherit)
+                    .unwrap();
+            };
+            match change {
+                "single" if eligible => {
+                    assert_inserted_parts(&doc, &source, leading, &case);
+                    continue;
+                }
+                "single" => {}
+                "contiguous" => insert("body", 2),
+                "apart" => insert("body", 4),
+                "header" => insert("hf:rIdHeader", 2),
+                "paragraph id" => persist_header_id(&doc),
+                "comment" => {
+                    doc.add_comment(
+                        &[StoryRange::new("body", 1, 2)],
+                        REVIEWER,
+                        DATE,
+                        yrs::Any::from("Note"),
+                    )
+                    .unwrap();
+                }
+                "note" => insert("fn:2", 1),
+                "separator" => {
+                    let expected = separator_request(&doc, doc.paragraph_save_plan());
+                    let actual = separator_request(&doc, doc.paragraph_save_plan_from_records());
+                    assert_eq!(
+                        write_docx_s13(actual, &source).unwrap(),
+                        write_docx_s13(expected, &source).unwrap(),
+                        "{case}"
+                    );
+                    continue;
+                }
+                "run formatting" => {
+                    let bold = InlineFormatDelta {
+                        bold: Patch::Set(true),
+                        ..Default::default()
+                    };
+                    doc.format_range(&ctx, StoryRange::new("body", 2, 3), &bold)
+                        .unwrap();
+                }
+                "paragraph formatting" => {
+                    let delta = docx_edit::ParaAttrDelta {
+                        alignment: Patch::Set("center".to_owned()),
+                        ..Default::default()
+                    };
+                    let range = docx_edit::ParaSelector::Range(StoryRange::new("body", 1, 2));
+                    doc.set_paragraph_attrs(&ctx, &range, &delta).unwrap();
+                }
+                "undo" => assert!(undo.undo(), "{case}"),
+                "redo" => assert!(undo.undo() && undo.redo(), "{case}"),
+                "peer" => {
+                    let peer = EditingDoc::new(2);
+                    peer.apply_update_v1(&doc.encode_state_as_update_v1()).unwrap();
+                    peer.retain_source_docx(source.clone());
+                    assert_request_outcome(&peer, &source, &case);
+                    continue;
+                }
+                _ => unreachable!(),
+            }
+            assert_request_outcome(&doc, &source, &case);
+        }
+    }
 }
 
 #[test]
