@@ -1,5 +1,27 @@
 # @betteroffice/wopi
 
+## 0.1.4
+
+### Patch Changes
+
+- Updated dependencies [cdb2836]
+- Updated dependencies [24e6d1e]
+- Updated dependencies [4628104]
+- Updated dependencies [61c25f4]
+- Updated dependencies [b41759c]
+- Updated dependencies [27f70e2]
+- Updated dependencies [55c1965]
+- Updated dependencies [b7352a5]
+- Updated dependencies [ce0323e]
+- Updated dependencies [1f9e08c]
+- Updated dependencies [2ae021c]
+  - @betteroffice/docx@0.7.1
+  - @betteroffice/docx-react@0.7.1
+  - @betteroffice/pptx@0.7.1
+  - @betteroffice/xlsx@0.7.1
+  - @betteroffice/xlsx-react@0.7.1
+  - @betteroffice/pptx-react@0.7.1
+
 ## 0.1.3
 
 ### Patch Changes
