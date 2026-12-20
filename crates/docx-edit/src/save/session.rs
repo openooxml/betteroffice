@@ -1366,30 +1366,37 @@ impl InlineInsertion {
         if !matches!(&mark.0, Out::YMap(map) if crate::is_pilcrow(map, &txn)) {
             return None;
         }
-        let mut live = String::new();
-        let mut atom = None;
+        let mut offset = 0u32;
+        let mut host = None;
+        let mut atom = false;
         for (value, _) in unit {
+            let next = offset.checked_add(crate::out_len(value))?;
             match value {
-                Out::Any(Any::String(text)) => live.push_str(text),
-                Out::YMap(map) if atom.is_none() => {
+                Out::Any(Any::String(text)) => {
+                    if offset <= edit.live_from
+                        && edit.live_to <= next
+                        && (offset < edit.live_from || edit.live_to < next)
+                    {
+                        host = Some((offset, text));
+                    }
+                }
+                Out::YMap(map) if !atom => {
                     if crate::map_string(map, &txn, crate::KIND_KEY)? != kind {
                         return None;
                     }
-                    atom = Some(crate::ops::utf16_len(&live));
-                    live.push('\u{fffc}');
+                    atom = true;
                 }
                 _ => return None,
             }
+            offset = next;
         }
-        if (edit.live_from..edit.live_to).contains(&atom?)
-            || edit.from != edit.live_from
-            || crate::ops::utf16_len(&live) != proof.live_width
-        {
+        if !atom || edit.from != edit.live_from || offset != proof.live_width {
             return None;
         }
-        let start = crate::segments::utf16_byte_offset(&live, edit.live_from)?;
-        let end = crate::segments::utf16_byte_offset(&live, edit.live_to)?;
-        let text = live.get(start..end)?;
+        let (base, live) = host?;
+        let start = crate::segments::utf16_byte_offset(live, edit.live_from - base)?;
+        let end = crate::segments::utf16_byte_offset(live, edit.live_to - base)?;
+        let text = live.get(start..end)?.to_owned();
         if text.is_empty()
             || text.chars().any(|ch| {
                 ch.is_control()
@@ -1407,7 +1414,7 @@ impl InlineInsertion {
         Self::verify_seed(&body, &txn, index)?;
         Some(Self {
             from: edit.from,
-            text: text.to_owned(),
+            text,
         })
     }
 
@@ -1562,17 +1569,29 @@ impl InlineInsertion {
         let mut atoms = 0;
         let mut sites = Vec::new();
         let mut touched_properties = None;
+        let mut touch = |properties| {
+            if touched_properties.is_some_and(|previous| previous != properties) {
+                return None;
+            }
+            touched_properties = Some(properties);
+            Some(())
+        };
         for (i, child) in root.child_elements().enumerate() {
             match child.name.as_str() {
                 "w:pPr" if i == 0 => continue,
                 "w:sdt" if kind == "sdt" => {
                     atoms += 1;
+                    let base = offset;
                     offset = offset.checked_add(1)?;
+                    if (base..=offset).contains(&self.from) {
+                        touch(control_run_properties(paragraph, i as u32, child)?)?;
+                    }
                     continue;
                 }
                 "w:r" => {}
                 _ => return None,
             }
+            let mut touched = false;
             for (j, item) in child.child_elements().enumerate() {
                 match item.name.as_str() {
                     "w:rPr" if j == 0 => continue,
@@ -1580,7 +1599,9 @@ impl InlineInsertion {
                         if kind == "image" && item.child_by_full_name("wp:inline").is_some() =>
                     {
                         atoms += 1;
+                        let base = offset;
                         offset = offset.checked_add(1)?;
+                        touched |= (base..=offset).contains(&self.from);
                         continue;
                     }
                     "w:t" if item.children.iter().all(|n| matches!(n, XmlNode::Text(_))) => {}
@@ -1595,15 +1616,7 @@ impl InlineInsertion {
                 if !(base..=offset).contains(&self.from) {
                     continue;
                 }
-                let properties = if child.child_by_full_name("w:rPr").is_some() {
-                    paragraph.get(element_span(paragraph, &[i as u32, 0])?)?
-                } else {
-                    ""
-                };
-                if touched_properties.is_some_and(|previous| previous != properties) {
-                    return None;
-                }
-                touched_properties = Some(properties);
+                touched = true;
                 if text.is_empty() {
                     continue;
                 }
@@ -1618,9 +1631,45 @@ impl InlineInsertion {
                 let raw = paragraph.get(span.clone())?;
                 sites.push(span.start + text_byte(raw, &text[..byte])?);
             }
+            if touched {
+                let properties = if child.child_by_full_name("w:rPr").is_some() {
+                    paragraph.get(element_span(paragraph, &[i as u32, 0])?)?
+                } else {
+                    ""
+                };
+                touch(properties)?;
+            }
         }
         (atoms == 1).then_some(sites)
     }
+}
+
+fn control_run_properties<'a>(
+    paragraph: &'a str,
+    index: u32,
+    control: &XmlElement,
+) -> Option<&'a str> {
+    let mut contents = control
+        .child_elements()
+        .enumerate()
+        .filter(|(_, child)| child.name == "w:sdtContent");
+    let (i, content) = contents.next()?;
+    let mut runs = content.child_elements();
+    let run = runs.next()?;
+    if contents.next().is_some() || run.name != "w:r" || runs.next().is_some() {
+        return None;
+    }
+    let mut properties = run
+        .child_elements()
+        .enumerate()
+        .filter(|(_, child)| child.name == "w:rPr");
+    let Some((j, _)) = properties.next() else {
+        return Some("");
+    };
+    if properties.next().is_some() {
+        return None;
+    }
+    paragraph.get(element_span(paragraph, &[index, i as u32, 0, j as u32])?)
 }
 
 fn text_byte(element: &str, prefix: &str) -> Option<usize> {
@@ -3211,6 +3260,64 @@ mod inline_tests {
         )
         .unwrap();
         assert_inline_refusal(&doc, "sdt", "run border");
+    }
+
+    #[test]
+    fn underline_color_only_on_inserted_text_keeps_refusal() {
+        let run = r#"<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>Oryx</w:t></w:r>"#;
+        let doc = seeded(&inline_package(&format!("{run}{}", inline_atom("sdt"))));
+        insert(&doc, 1);
+        let delta = InlineFormatDelta {
+            underline: Patch::Set(crate::UnderlinePatch {
+                style: Some("single".to_owned()),
+                color: Some("FF0000".to_owned()),
+            }),
+            ..Default::default()
+        };
+        let ctx = EditCtx::local("", "");
+        doc.format_range(&ctx, StoryRange::new("body", 1, 2), &delta)
+            .unwrap();
+        assert_inline_refusal(&doc, "sdt", "underline color");
+    }
+
+    #[test]
+    fn insertion_between_a_picture_and_bordered_text_keeps_refusal() {
+        let run = r#"<w:r><w:rPr><w:bdr w:val="single" w:sz="8"/></w:rPr><w:t>B</w:t></w:r>"#;
+        let picture = inline_atom("image");
+        for (case, content) in [
+            ("leading picture", format!("{picture}{run}")),
+            ("trailing picture", format!("{run}{picture}")),
+        ] {
+            let doc = seeded(&inline_package(&content));
+            insert(&doc, 1);
+            assert_inline_refusal(&doc, "image", case);
+        }
+    }
+
+    #[test]
+    fn insertion_next_to_a_bordered_control_run_keeps_refusal() {
+        let control = inline_atom("sdt").replace(
+            "<w:r>",
+            r#"<w:r><w:rPr><w:bdr w:val="single" w:sz="8"/></w:rPr>"#,
+        );
+        let doc = seeded(&inline_package(&format!("{control}{}", run("B"))));
+        insert(&doc, 1);
+        assert_inline_refusal(&doc, "sdt", "control run border");
+    }
+
+    #[test]
+    fn leading_space_after_many_empty_text_elements_keeps_refusal() {
+        let empty = "<w:t/>".repeat(10_000);
+        let run = format!("<w:r>{empty}<w:t>Oryx</w:t></w:r>");
+        let doc = seeded(&inline_package(&format!("{run}{}", inline_atom("sdt"))));
+        doc.insert_text(
+            &EditCtx::local("", ""),
+            Position::new("body", 0),
+            " X",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+        assert_inline_refusal(&doc, "sdt", "leading space after empty text elements");
     }
 
     #[test]
