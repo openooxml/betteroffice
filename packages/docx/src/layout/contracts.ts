@@ -13,17 +13,31 @@ export function resolveHeaderFooter(
 } {
   const headers = document?.package.headers;
   const footers = document?.package.footers;
-  const headerRef = section?.headerReferences?.find((ref) => ref.type === 'default');
-  const firstHeaderRef = section?.headerReferences?.find((ref) => ref.type === 'first');
-  const footerRef = section?.footerReferences?.find((ref) => ref.type === 'default');
-  const firstFooterRef = section?.footerReferences?.find((ref) => ref.type === 'first');
+  const body = document?.package.document;
+  const sections = body?.sections ?? [];
+  function resolve(key: 'headerReferences' | 'footerReferences', type: 'default' | 'first') {
+    if (!section) return;
+    const find = (props: SectionProperties) =>
+      props[key]?.find((ref) => ref.type === type && (headers?.has(ref.rId) || footers?.has(ref.rId)));
+    const own = find(section);
+    if (own || !section[key]?.some((ref) => ref.type === type)) return own;
+    const index = section === body?.finalSectionProperties
+      ? sections.length - 1
+      : sections.findIndex((entry) => entry.properties === section);
+    for (let i = index - 1; i >= 0; i--) {
+      const inherited = find(sections[i]!.properties);
+      if (inherited) return inherited;
+    }
+  }
+  const headerRef = resolve('headerReferences', 'default');
+  const firstHeaderRef = resolve('headerReferences', 'first');
+  const footerRef = resolve('footerReferences', 'default');
+  const firstFooterRef = resolve('footerReferences', 'first');
   let header = headerRef ? (headers?.get(headerRef.rId) ?? null) : null;
   let footer = footerRef ? (footers?.get(footerRef.rId) ?? null) : null;
   const firstHeader = firstHeaderRef ? (headers?.get(firstHeaderRef.rId) ?? null) : null;
   const firstFooter = firstFooterRef ? (footers?.get(firstFooterRef.rId) ?? null) : null;
   if (!section?.titlePg) {
-    const body = document?.package.document;
-    const sections = body?.sections ?? [];
     const authored =
       sections.length > 1 && section === sections.at(-1)?.properties
         ? (body?.finalSectionProperties ?? section)

@@ -15,6 +15,8 @@ env:
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
   # Incremental state is never reused across CI runs and only grows target/.
   CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   # Keep Cargo's own target/ in the checkout, where scripts and caches expect it.
   MBX_TARGET_VIEWS: "0"
 
@@ -50,7 +52,7 @@ jobs:
           sparse-checkout: scripts/ci-route.mjs
           sparse-checkout-cone-mode: false
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         continue-on-error: true
         with:
           node-version: "24"
@@ -61,7 +63,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ROUTE_GROUPS: browser:4:self corpus:self
-          ROUTE_PEER_GROUPS: ${{ github.event_name != 'workflow_dispatch' && 'packages python native_viewer package_tests:2:self rust:2:self render_parity:self' || '' }}
+          ROUTE_PEER_GROUPS: ${{ github.event_name != 'workflow_dispatch' && 'packages python native_viewer package_tests:2:self rust:4:self render_parity:self' || '' }}
           BO_CI_GH_LIMIT: ${{ vars.BO_CI_GH_LIMIT }}
           BO_CI_GH_RESERVE: ${{ vars.BO_CI_GH_RESERVE }}
           BO_CI_SH_LIMIT: ${{ vars.BO_CI_SH_LIMIT }}
@@ -137,7 +139,7 @@ jobs:
           bun run typecheck:e2e
           bun run test:e2e:harness
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: '0.11.8'
 
@@ -290,11 +292,20 @@ jobs:
         run: bunx playwright install chromium
 
       - name: Install the Chromium system packages
+        timeout-minutes: 30
         run: |
           echo 'Acquire::Retries "1"; Acquire::http::Timeout "20"; Acquire::https::Timeout "20"; DPkg::Lock::Timeout "60"; Acquire::AllowReleaseInfoChange::Label "true";' | sudo tee /etc/apt/apt.conf.d/80-ci-retries >/dev/null
           for attempt in 1 2 3; do
-            if bunx playwright install-deps chromium; then exit 0; fi
-            echo "::warning::Chromium system packages failed to install (attempt $attempt of 3)"
+            if timeout --kill-after=30s 5m bunx playwright install-deps chromium; then exit 0; else status=$?; fi
+            warning="::warning::Chromium system packages failed to install (attempt $attempt of 3)"
+            if [ "$status" = 124 ] || [ "$status" = 137 ]; then
+              echo "$warning (timed out)"
+              sudo pkill -KILL -x apt-get || true
+              sudo pkill -KILL -x dpkg || true
+              sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=10s 3m dpkg --configure -a || true
+            else
+              echo "$warning"
+            fi
             if [ "$attempt" = 1 ]; then sleep 30; elif [ "$attempt" = 2 ]; then sleep 90; fi
           done
           echo "::group::Resolver diagnosis"

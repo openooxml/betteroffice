@@ -2445,11 +2445,11 @@ function restoreNestedOrdinals(content: ParagraphContent[], base: readonly Parag
   });
 }
 
-const KEPT_WORD_INLINE = /^\s*<w:/;
+const KEPT_WORD_INLINE = /^\s*<(?:w:|mc:AlternateContent(?=[\s/>]))/;
 
 const EMPTY_INLINE = /^\s*<[^\s/>]+(?:[^>"']|"[^"]*"|'[^']*')*?\/>\s*$/;
 
-/** The story units a base paragraph's raw inline seeded as: one for a kept `w:` element holding content. */
+/** The story units a base paragraph's raw inline seeded as. */
 function baseRawInlineUnits(raw: RawXml): number {
   return KEPT_WORD_INLINE.test(raw.xml) && !EMPTY_INLINE.test(raw.xml) ? 1 : 0;
 }
