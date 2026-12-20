@@ -1,5 +1,17 @@
 # @betteroffice/docx
 
+## 0.7.1
+
+### Patch Changes
+
+- cdb2836: Reduces the download size of the DOCX editor for the web.
+- 24e6d1e: DOCX files with missing headers or footers now render. By default, affected sections inherit the matching header or footer from earlier sections when available.
+- 4628104: An empty paragraph without borders or a page break before it that only ends a single-column, next-page section no longer adds pages before a single-column section that starts on an odd page.
+- 61c25f4: Saving an edited DOCX paragraph keeps ruby runs and Office compatibility (`AlternateContent`) content that sit directly in the paragraph. Native session save returns its existing error for such paragraphs instead of dropping that content.
+- b41759c: DOCX files with many repeated header or footer references in consecutive sections open faster.
+- 27f70e2: An empty single-spaced Vijaya paragraph in a section without a document grid is now as tall as a line of Vijaya text, as in Word.
+- b7352a5: Reduces the download size of the code that checks which fonts a DOCX document needs.
+
 ## 0.7.0
 
 ### Minor Changes
