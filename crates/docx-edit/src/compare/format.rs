@@ -286,3 +286,51 @@ impl Read<'_> {
         true
     }
 }
+
+#[test]
+fn session_and_compare_resolve_the_same_paragraph_defaults() {
+    use crate::session::{EditSessionCore, Host};
+    use serde_json::Value;
+    use std::sync::Arc;
+
+    let cases: Vec<Value> = serde_json::from_str(include_str!(
+        "../../tests/fixtures/paragraph-defaults/cases.json"
+    ))
+    .unwrap();
+    for present in [false, true] {
+        for case in &cases {
+            let mut parts = ooxml_opc::unzip_parts(if present {
+                include_bytes!("../../tests/fixtures/paragraph-defaults/control.docx")
+            } else {
+                include_bytes!("../../tests/fixtures/paragraph-defaults/nostyles.docx")
+            })
+            .unwrap();
+            if let Some((_, styles)) = parts.iter_mut().find(|(path, _)| path == "word/styles.xml")
+            {
+                *styles = format!(
+                    r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">{}</w:styles>"#,
+                    case["xml"].as_str().unwrap()
+                )
+                .into_bytes();
+            }
+            let host = Host::new(Arc::new(|| 0), Arc::new(|| 7), Arc::new(|| 0.0));
+            let session = EditSessionCore::new(7, host);
+            session
+                .seed_from_docx(&ooxml_opc::rezip_parts(&parts).unwrap(), None)
+                .unwrap();
+            let styles = session.paragraph_style_resolver().unwrap();
+            let compare = RunStyles::read(&parts).unwrap();
+            let expected = if present { case } else { &cases[0] };
+            for resolver in [styles.as_ref().unwrap(), &compare.resolver] {
+                let props = resolver.paragraph_defaults(None, None);
+                let number = |key: &str| props.get(key).and_then(Value::as_f64);
+                assert_eq!(number("spaceAfter"), expected["after"].as_f64());
+                assert_eq!(number("lineSpacing"), expected["line"].as_f64());
+                assert_eq!(
+                    props.get("lineSpacingRule").and_then(Value::as_str),
+                    expected["line"].as_f64().map(|_| "auto")
+                );
+            }
+        }
+    }
+}

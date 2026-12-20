@@ -1034,7 +1034,7 @@ fn walk_story_chunks<T: ReadTxn>(
                 at_block_boundary = false;
             }
             Out::YMap(pilcrow) if is_pilcrow(pilcrow, txn) => {
-                let values = local
+                let mut values = local
                     .cell_text
                     .as_ref()
                     .filter(|cell| cell.story == story_id)
@@ -1051,6 +1051,18 @@ fn walk_story_chunks<T: ReadTxn>(
                         || pilcrow_values(pilcrow, txn),
                         cell_text::CellParagraph::into_values,
                     );
+                if cell_edges.inside_cell
+                    && cell_edges.contextual_styles.is_none()
+                    && let Some(source) = local.source.upgrade()
+                {
+                    let styles = source.story_styles(story_id);
+                    let style = paragraph_style_id(&values);
+                    for (key, value) in styles.paragraph_spacing(style.as_deref()) {
+                        if let Some(value) = value {
+                            values.entry(key.to_owned()).or_insert(value);
+                        }
+                    }
+                }
                 let para_id = value_string(values.get("paraId")).unwrap_or_default();
                 let proof = (paragraph_has_hyperlink_size
                     && (paragraph_has_toc_field

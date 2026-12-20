@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Applies Word's default 278-twip line spacing and 8 pt space-after when `w:pPrDefault` is absent from a DOCX package.
+Documents that define no paragraph defaults now lay out with Word's default spacing: 8 pt after each paragraph and line spacing 278 auto.

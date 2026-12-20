@@ -16,10 +16,56 @@ from betteroffice_docx import (
     Document,
     RenderError,
 )
+from conftest import PARTS, R, W, _package
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 LAYOUT_TESTS = Path(__file__).resolve().parents[3] / "crates" / "docx-layout" / "tests"
 FONT_FIXTURES = Path(__file__).resolve().parents[3] / "crates/betteroffice-fonts/tests/fixtures"
+
+
+def test_missing_paragraph_defaults_render_like_word_spacing(font_bytes: bytes) -> None:
+    cases = json.loads(
+        (LAYOUT_TESTS.parents[1] / "docx-edit/tests/fixtures/paragraph-defaults/cases.json")
+        .read_text(encoding="utf-8")
+    )
+
+    def render(defaults: "str | None") -> bytes:
+        parts = PARTS.copy()
+        paragraph = '<w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri"/></w:rPr><w:t>Body</w:t></w:r></w:p>'
+        parts["word/document.xml"] = (
+            f'<w:document xmlns:w="{W}"><w:body>{paragraph * 4}</w:body></w:document>'
+        )
+        if defaults is not None:
+            parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
+                "</Types>",
+                '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-'
+                'officedocument.wordprocessingml.styles+xml"/></Types>',
+            )
+            parts["word/_rels/document.xml.rels"] = parts["word/_rels/document.xml.rels"].replace(
+                "</Relationships>",
+                f'<Relationship Id="styles" Type="{R}/styles" Target="styles.xml"/></Relationships>',
+            )
+            parts["word/styles.xml"] = (
+                f'<w:styles xmlns:w="{W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" '
+                f'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">{defaults}</w:styles>'
+            )
+        document = Document.open(_package(parts))
+        document.register_font("Calibri", font_bytes)
+        return document.render_png({"page": 0}).bytes
+
+    for present in (False, True):
+        for case in cases:
+            expected = case if present else cases[0]
+            after = expected["after"] or 0
+            line = expected["line"] or 240
+            runs = "<w:rPrDefault><w:rPr><w:sz w:val='22'/></w:rPr></w:rPrDefault>" if (
+                present and "rPrDefault" in case["xml"]
+            ) else ""
+            reference = (
+                f'<w:docDefaults>{runs}<w:pPrDefault><w:pPr><w:spacing w:after="{after}" '
+                f'w:line="{line}" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>'
+            )
+            assert render(case["xml"] if present else None) == render(reference)
 
 
 def _page(width: int, height: int) -> DisplayList:

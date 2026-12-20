@@ -96,7 +96,7 @@ pub struct LatentStyles {
     pub count: Option<f64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StyleDefinitions {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -104,6 +104,16 @@ pub struct StyleDefinitions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latent_styles: Option<LatentStyles>,
     pub styles: Vec<Style>,
+}
+
+impl Default for StyleDefinitions {
+    fn default() -> Self {
+        Self {
+            doc_defaults: Some(parse_doc_defaults(None, None)),
+            latent_styles: None,
+            styles: Vec::new(),
+        }
+    }
 }
 
 pub fn parse_styles(
@@ -132,7 +142,7 @@ pub fn parse_style_definitions(
     let Some(root) = document.root() else {
         return Ok(StyleDefinitions::default());
     };
-    let doc_defaults = parse_doc_defaults(root.child("w", "docDefaults"), theme);
+    let doc_defaults = Some(parse_doc_defaults(root.child("w", "docDefaults"), theme));
     let latent_styles = root.child("w", "latentStyles").map(|element| LatentStyles {
         def_locked_state: element.parse_boolean_attribute(Some("w"), "defLockedState")
             == Some(true),
@@ -243,31 +253,23 @@ fn parse_style(
     Ok(style)
 }
 
-fn parse_doc_defaults(element: Option<&XmlElement>, theme: Option<&Theme>) -> Option<DocDefaults> {
-    let element = element?;
-    let value = DocDefaults {
+fn parse_doc_defaults(element: Option<&XmlElement>, theme: Option<&Theme>) -> DocDefaults {
+    let child = |name| element.and_then(|element| element.child("w", name));
+    DocDefaults {
         r_pr: parse_run_properties(
-            element
-                .child("w", "rPrDefault")
-                .and_then(|element| element.child("w", "rPr")),
+            child("rPrDefault").and_then(|element| element.child("w", "rPr")),
             theme,
         ),
-        p_pr: match element.child("w", "pPrDefault") {
+        p_pr: match child("pPrDefault") {
             Some(default) => parse_paragraph_properties(default.child("w", "pPr"), theme),
-            None => Some(word_paragraph_defaults()),
+            None if element.is_some_and(|e| e.child("mc", "AlternateContent").is_some()) => None,
+            None => Some(ParagraphFormatting {
+                space_after: Some(160.0),
+                line_spacing: Some(278.0),
+                line_spacing_rule: Some("auto".to_owned()),
+                ..ParagraphFormatting::default()
+            }),
         },
-    };
-    Some(value)
-}
-
-/// What Word lays out with when `w:docDefaults` has no `w:pPrDefault`: 8pt after,
-/// 1.15 lines. An empty `w:pPrDefault` means no spacing.
-fn word_paragraph_defaults() -> ParagraphFormatting {
-    ParagraphFormatting {
-        space_after: Some(160.0),
-        line_spacing: Some(276.0),
-        line_spacing_rule: Some("auto".to_owned()),
-        ..ParagraphFormatting::default()
     }
 }
 
@@ -415,14 +417,17 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_doc_defaults_element_is_present_but_a_missing_one_is_not() {
+    fn empty_paragraph_defaults_suppress_word_spacing() {
         let empty = parse(
             r#"<w:styles><w:docDefaults><w:rPrDefault/><w:pPrDefault/></w:docDefaults></w:styles>"#,
         );
         assert_eq!(empty.doc_defaults, Some(DocDefaults::default()));
         let missing =
             parse(r#"<w:styles><w:style w:type="paragraph" w:styleId="Title"/></w:styles>"#);
-        assert_eq!(missing.doc_defaults, None);
+        assert_eq!(missing.doc_defaults, StyleDefinitions::default().doc_defaults);
+        let defaults = missing.doc_defaults.unwrap();
+        assert!(defaults.r_pr.is_none());
+        assert_eq!(defaults.p_pr.unwrap().line_spacing, Some(278.0));
     }
 
     #[test]

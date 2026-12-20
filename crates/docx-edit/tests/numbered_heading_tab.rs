@@ -39,7 +39,9 @@ const HEADING2: Heading = Heading {
 
 fn document(heading: Heading) -> Vec<u8> {
     let mut body = String::new();
-    let mut styles = format!(r#"<w:styles xmlns:w="{W}">"#);
+    let mut styles = format!(
+        r#"<w:styles xmlns:w="{W}"><w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>"#
+    );
     let mut numbering = format!(
         r#"<w:numbering xmlns:w="{W}"><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="multilevel"/>"#
     );

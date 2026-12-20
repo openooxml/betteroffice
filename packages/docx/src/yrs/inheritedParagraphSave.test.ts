@@ -5,6 +5,7 @@ import { parseDocx } from '../docx';
 import { repackDocx } from '../docx/rezip';
 import { rezipPartsToArrayBuffer, toBytes, type PartsMap } from '../docx/rezip/parts';
 import { readDocxContainer } from '../docx/zipContainer';
+import type { LayoutBlock } from '../layout/pagination/types';
 import type { Document } from '../types/document';
 import { preloadEditWasm } from '../wasm/edit';
 import { documentToYrs } from './documentToYrs';
@@ -316,6 +317,90 @@ function firstRange(session: YrsSession, story = 'body') {
 
 function setFirst(session: YrsSession, attrs: YrsParagraphAttrs, story = 'body'): void {
   session.setParagraphAttrs(firstRange(session, story), attrs);
+}
+
+const explicitDefaults = '<w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="278" w:lineRule="auto"/></w:pPr></w:pPrDefault>';
+
+for (const edit of ['applyParagraphStyle', 'setParagraphAttrs', 'insertTable', 'setStyleLanguage'] as const) {
+  test(`${edit} treats omitted paragraph defaults like explicit Word spacing`, async () => {
+    function spacing(session: YrsSession) {
+      const blocks = session.yrsBlocksForStory('body') as LayoutBlock[];
+      const paragraphSpacing = (block: LayoutBlock) => {
+        if (block.kind !== 'paragraph') throw new Error('expected paragraph');
+        return block.attrs?.spacing;
+      };
+      if (edit !== 'insertTable') return [paragraphSpacing(blocks[0]!)];
+      const table = blocks.find(block => block.kind === 'table');
+      if (!table) throw new Error('expected table');
+      const cells = table.rows[0]!.cells;
+      expect(cells).toHaveLength(2);
+      return cells.map(cell => paragraphSpacing(cell.blocks[0]!));
+    }
+
+    async function roundTrip(defaults: string, style = 'Plain') {
+      const styles = `<w:styles xmlns:w="${W}">
+        ${defaults}
+        <w:style w:type="paragraph" w:styleId="Plain"><w:name w:val="Plain"/></w:style>
+        <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+        <w:style w:type="paragraph" w:styleId="Compact"><w:name w:val="Compact"/>
+          <w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+        </w:style>
+      </w:styles>`;
+      const firstProperties = edit === 'setParagraphAttrs' ? '<w:spacing w:after="0"/>' : '';
+      const session = await createYrsSession({ clientId: 66104 });
+      const reopened = await createYrsSession({ clientId: 66105 });
+      try {
+        session.seedFromDocx(fixture('', '', '', { styles, firstProperties }));
+        const range = firstRange(session);
+        switch (edit) {
+          case 'applyParagraphStyle':
+            session.applyParagraphStyle(range, style);
+            break;
+          case 'setParagraphAttrs':
+            expect(session.paragraphs('body')[0]!.properties.spaceAfter).toBe(0);
+            setFirst(session, { spaceAfter: null });
+            break;
+          case 'insertTable':
+            session.insertTable({ story: 'body', ...range.start }, 1, 2);
+            break;
+          case 'setStyleLanguage':
+            expect(session.setStyleLanguage(null, { lang: 'de-DE' })).toBe(true);
+            break;
+        }
+        const live = spacing(session);
+        const { bytes } = await saveYrsDocx(session);
+        const xml = documentXml(bytes);
+        if (edit === 'applyParagraphStyle') expect(xml).toContain(`<w:pStyle w:val="${style}"/>`);
+        expect(xml).not.toContain('<w:spacing');
+        if (!defaults.includes('w:pPrDefault')) expect(documentXml(bytes, 'word/styles.xml')).not.toContain('w:pPrDefault');
+        if (edit === 'setStyleLanguage') expect(documentXml(bytes, 'word/styles.xml')).toContain('w:val="de-DE"');
+        const properties = Array.from(
+          xml.matchAll(/<w:p\b[^>]*>\s*(<w:pPr\b[^>]*?(?:\/>|>[\s\S]*?<\/w:pPr>))?/g),
+          match => match[1]
+        );
+        expect(properties).toHaveLength(edit === 'insertTable' ? 4 : 2);
+        reopened.seedFromDocx(bytes);
+        expect(spacing(reopened)).toEqual(live);
+        if (style === 'Plain') {
+          for (const value of live) {
+            expect(value?.after).toBeCloseTo(160 / 15, 6);
+            expect(value?.line).toBeCloseTo(278 / 240, 9);
+          }
+        }
+        return { live, properties };
+      } finally {
+        reopened.destroy();
+        session.destroy();
+      }
+    }
+
+    const run = '<w:rPrDefault><w:rPr><w:sz w:val="24"/></w:rPr></w:rPrDefault>';
+    for (const style of edit === 'applyParagraphStyle' ? ['Plain', 'Compact'] : ['Plain']) {
+      const explicit = await roundTrip(`<w:docDefaults>${run}${explicitDefaults}</w:docDefaults>`, style);
+      expect(await roundTrip(`<w:docDefaults>${run}</w:docDefaults>`, style)).toEqual(explicit);
+      expect(await roundTrip('', style)).toEqual(await roundTrip(`<w:docDefaults>${explicitDefaults}</w:docDefaults>`, style));
+    }
+  });
 }
 
 function editFirstText(session: YrsSession): void {
