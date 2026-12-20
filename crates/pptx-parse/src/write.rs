@@ -2668,6 +2668,7 @@ fn set_adjust_values(
             .children
             .insert(0, XmlNode::Element(XmlElement::new(list_name)));
     }
+    let preset = geometry.attribute("prst").map(str::to_owned);
     let list = geometry.child_mut("avLst").expect("list ensured above");
     // Guides absent from the model (unevaluated formulas) are kept as-is.
     for (name, value) in adjust_values {
@@ -2689,7 +2690,108 @@ fn set_adjust_values(
             )),
         }
     }
+    if let Some(defaults) = preset.as_deref().and_then(preset_adjust_defaults) {
+        complete_adjust_list(list, defaults, prefixes);
+    }
     Ok(())
+}
+
+/// ECMA-376 `avLst` defaults of the presets with more than one adjust value. PowerPoint repairs
+/// a file whose `avLst` names only some of them.
+fn preset_adjust_defaults(preset: &str) -> Option<&'static [(&'static str, i64)]> {
+    Some(match preset {
+        "pentagon" => &[("hf", 105_146), ("vf", 110_557)],
+        "heptagon" => &[("hf", 102_572), ("vf", 105_210)],
+        "hexagon" => &[("adj", 25_000), ("vf", 115_470)],
+        "decagon" => &[("vf", 105_146)],
+        "star5" => &[("adj", 19_098), ("hf", 105_146), ("vf", 110_557)],
+        "star6" => &[("adj", 28_868), ("hf", 115_470)],
+        "star7" => &[("adj", 34_601), ("hf", 102_572), ("vf", 105_210)],
+        "star10" => &[("adj", 42_533), ("hf", 105_146)],
+        "rightArrow" | "leftArrow" | "upArrow" | "downArrow" | "leftRightArrow" | "upDownArrow" => {
+            &[("adj1", 50_000), ("adj2", 50_000)]
+        }
+        _ => return None,
+    })
+}
+
+fn adjust_guide(name: &str, formula: String, prefixes: &Prefixes) -> XmlElement {
+    XmlElement::new(prefixes.drawing("gd"))
+        .with_attribute("name", name.to_owned())
+        .with_attribute("fmla", formula)
+}
+
+/// Adds every preset guide a non-empty `avLst` lacks, at its default, in preset order.
+fn complete_adjust_list(
+    list: &mut XmlElement,
+    defaults: &[(&'static str, i64)],
+    prefixes: &Prefixes,
+) {
+    let named = |list: &XmlElement, name: &str| {
+        list.children.iter().any(|child| {
+            matches!(child, XmlNode::Element(element)
+                if element.local_name() == "gd" && element.attribute("name") == Some(name))
+        })
+    };
+    if !list
+        .children
+        .iter()
+        .any(|child| matches!(child, XmlNode::Element(element) if element.local_name() == "gd"))
+    {
+        return;
+    }
+    for (index, &(name, value)) in defaults.iter().enumerate() {
+        if named(list, name) {
+            continue;
+        }
+        let at = list
+            .children
+            .iter()
+            .position(|child| match child {
+                XmlNode::Element(element) if element.local_name() == "gd" => element
+                    .attribute("name")
+                    .and_then(|other| defaults.iter().position(|(known, _)| *known == other))
+                    .is_some_and(|other| other > index),
+                _ => false,
+            })
+            .unwrap_or(list.children.len());
+        list.children.insert(
+            at,
+            XmlNode::Element(adjust_guide(name, format!("val {value}"), prefixes)),
+        );
+    }
+}
+
+/// The `avLst` of a new preset shape: empty when every value is the preset's default, otherwise
+/// every guide the preset defines.
+fn new_adjust_list(
+    preset: &str,
+    adjust_values: &BTreeMap<String, f64>,
+    prefixes: &Prefixes,
+) -> XmlElement {
+    let mut list = XmlElement::new(prefixes.drawing("avLst"));
+    let scaled = |value: &f64| (value * 100_000.0).round() as i64;
+    let defaults = preset_adjust_defaults(preset);
+    if let Some(defaults) = defaults
+        && adjust_values.iter().all(|(name, value)| {
+            defaults
+                .iter()
+                .any(|(known, default)| known == name && *default == scaled(value))
+        })
+    {
+        return list;
+    }
+    for (name, value) in adjust_values {
+        list = list.with_child(adjust_guide(
+            name,
+            format!("val {}", format_fixed(value * 100_000.0)),
+            prefixes,
+        ));
+    }
+    if let Some(defaults) = defaults {
+        complete_adjust_list(&mut list, defaults, prefixes);
+    }
+    list
 }
 
 // --- text -------------------------------------------------------------------
@@ -4090,17 +4192,9 @@ fn shape_element(
         .with_child(nv_pr);
     let mut properties = XmlElement::new(prefixes.presentation("spPr"));
     if add.placeholder.is_none() || !add.geometry.is_empty() {
-        let mut adjust_list = XmlElement::new(prefixes.drawing("avLst"));
-        for (name, value) in &add.adjust_values {
-            adjust_list = adjust_list.with_child(
-                XmlElement::new(prefixes.drawing("gd"))
-                    .with_attribute("name", name.clone())
-                    .with_attribute("fmla", format!("val {}", format_fixed(value * 100_000.0))),
-            );
-        }
         let geometry = XmlElement::new(prefixes.drawing("prstGeom"))
             .with_attribute("prst", add.geometry.clone())
-            .with_child(adjust_list);
+            .with_child(new_adjust_list(&add.geometry, &add.adjust_values, prefixes));
         properties = properties
             .with_child(shape_add_transform(add, prefixes))
             .with_child(geometry);
@@ -4197,17 +4291,9 @@ fn connector_properties_element(
     prefixes: &Prefixes,
     part: &str,
 ) -> Result<XmlElement, PptxError> {
-    let mut adjust_list = XmlElement::new(prefixes.drawing("avLst"));
-    for (name, value) in &add.adjust_values {
-        adjust_list = adjust_list.with_child(
-            XmlElement::new(prefixes.drawing("gd"))
-                .with_attribute("name", name.clone())
-                .with_attribute("fmla", format!("val {}", format_fixed(value * 100_000.0))),
-        );
-    }
     let geometry = XmlElement::new(prefixes.drawing("prstGeom"))
         .with_attribute("prst", add.geometry.clone())
-        .with_child(adjust_list);
+        .with_child(new_adjust_list(&add.geometry, &add.adjust_values, prefixes));
     let mut properties = XmlElement::new(prefixes.presentation("spPr"))
         .with_child(shape_add_transform(add, prefixes))
         .with_child(geometry);
