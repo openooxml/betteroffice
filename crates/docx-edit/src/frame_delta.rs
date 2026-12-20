@@ -1173,12 +1173,7 @@ fn primitive_ids(page: &DisplayPage, page_id: u64) -> Vec<u64> {
 
 /// Hashes `raw|occurrence` (and, on a collision, `|collision:{salt}`) the way
 /// `hash_bytes` does over the equivalent owned key, without building it.
-fn hash_primitive_id(
-    raw: &str,
-    occurrence: usize,
-    salt: Option<u64>,
-    digits: &mut String,
-) -> u64 {
+fn hash_primitive_id(raw: &str, occurrence: usize, salt: Option<u64>, digits: &mut String) -> u64 {
     let mut hash = FNV_OFFSET;
     hash_write(&mut hash, raw.as_bytes());
     hash_write(&mut hash, b"|");
