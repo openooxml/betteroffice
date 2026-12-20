@@ -84,7 +84,10 @@ fn cell_story_spacing_matches_body() {
     let session = open("<w:contextualSpacing/>");
     let cell = blocks(&session, "body:t0:r0c0");
     let table = body_table(&session);
-    assert_eq!(spacing(&cell[0]), spacing(&table.rows[0].cells[0].blocks[0]));
+    assert_eq!(
+        spacing(&cell[0]),
+        spacing(&table.rows[0].cells[0].blocks[0])
+    );
 }
 
 fn assert_cell_spacing(session: &EditSessionCore, table: &TableBlock, case: &str) -> usize {
@@ -221,7 +224,11 @@ fn generated_cell_spacing_matches_across_stories_and_after_edits() {
         let resident = session(&bytes);
         prepare_input(&resident);
         let before = body_table(&resident);
-        assert_eq!(assert_cell_spacing(&resident, &before, case), count, "{case}");
+        assert_eq!(
+            assert_cell_spacing(&resident, &before, case),
+            count,
+            "{case}"
+        );
 
         resident.set_selection(story, EDITED, 1, EDITED, 1).unwrap();
         resident.apply_input("!", 1.0).unwrap();
