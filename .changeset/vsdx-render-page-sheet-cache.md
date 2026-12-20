@@ -1,5 +1,7 @@
 ---
-"@betteroffice/rust-crates": patch
+'@betteroffice/python-vsdx': patch
+'@betteroffice/rust-crates': patch
+'@betteroffice/vsdx': patch
 ---
 
-The vsdx page renderer resolves the page ShapeSheet once per page instead of once per page dimension, margin and route-style read.
+VSDX pages render faster, especially those with many connectors.
