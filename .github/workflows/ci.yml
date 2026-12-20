@@ -555,7 +555,6 @@ jobs:
           cache-links: false
           isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
           cache-generation: rust-integration-v1
-          save-on-pull-request: true
 
       - name: Route Cargo through mbx
         if: steps.ws.outputs.present == 'true' && steps.mbx.outcome == 'success'
