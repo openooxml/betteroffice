@@ -556,6 +556,7 @@ jobs:
           isolate-objects-cache: true
           clean-target-before-export: true
           cache-generation: rust-integration-v1
+          save-on-pull-request: true
 
       - name: Route Cargo through mbx
         if: steps.ws.outputs.present == 'true' && steps.mbx.outcome == 'success'
