@@ -74,7 +74,7 @@ impl RunStyles {
         let part = |name: &str| {
             parts
                 .iter()
-                .find(|(path, _)| path == name)
+                .find(|(path, _)| path.eq_ignore_ascii_case(name))
                 .map(|(_, bytes)| bytes.as_slice())
         };
         let (theme, definitions) = crate::seed::package_styles(parts)?;
@@ -297,30 +297,54 @@ fn session_and_compare_resolve_the_same_paragraph_defaults() {
         "../../tests/fixtures/paragraph-defaults/cases.json"
     ))
     .unwrap();
-    for present in [false, true] {
+    for path in [None, Some("word/styles.xml"), Some("word/Styles.xml")] {
         for case in &cases {
-            let mut parts = ooxml_opc::unzip_parts(if present {
+            let mut parts = ooxml_opc::unzip_parts(if path.is_some() {
                 include_bytes!("../../tests/fixtures/paragraph-defaults/control.docx")
             } else {
                 include_bytes!("../../tests/fixtures/paragraph-defaults/nostyles.docx")
             })
             .unwrap();
-            if let Some((_, styles)) = parts.iter_mut().find(|(path, _)| path == "word/styles.xml")
-            {
+            if let Some(path) = path {
+                let (name, styles) = parts
+                    .iter_mut()
+                    .find(|(name, _)| name == "word/styles.xml")
+                    .unwrap();
+                *name = path.to_owned();
                 *styles = format!(
                     r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">{}</w:styles>"#,
                     case["xml"].as_str().unwrap()
                 )
                 .into_bytes();
+                if path == "word/Styles.xml" {
+                    for (name, xml) in &mut parts {
+                        if matches!(
+                            name.as_str(),
+                            "[Content_Types].xml" | "word/_rels/document.xml.rels"
+                        ) {
+                            *xml = std::str::from_utf8(xml)
+                                .unwrap()
+                                .replace("styles.xml", "Styles.xml")
+                                .into_bytes();
+                        }
+                    }
+                }
             }
+            let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+            let s3 = docx_parse::parse_docx_s3_projection(&bytes).unwrap();
+            let s9 = docx_parse::parse_docx_s9_wire(&bytes, Default::default()).unwrap();
+            assert_eq!(s3.styles, s9.document.package.styles);
             let host = Host::new(Arc::new(|| 0), Arc::new(|| 7), Arc::new(|| 0.0));
             let session = EditSessionCore::new(7, host);
-            session
-                .seed_from_docx(&ooxml_opc::rezip_parts(&parts).unwrap(), None)
-                .unwrap();
+            session.seed_from_docx(&bytes, None).unwrap();
             let styles = session.paragraph_style_resolver().unwrap();
             let compare = RunStyles::read(&parts).unwrap();
-            let expected = if present { case } else { &cases[0] };
+            let expected = if path.is_some() { case } else { &cases[0] };
+            let paragraphs: Value =
+                serde_json::from_str(&session.paragraphs("body").unwrap()).unwrap();
+            let props = &paragraphs[0]["properties"];
+            assert_eq!(props["spaceAfter"].as_f64(), expected["after"].as_f64());
+            assert_eq!(props["lineSpacing"].as_f64(), expected["line"].as_f64());
             for resolver in [styles.as_ref().unwrap(), &compare.resolver] {
                 let props = resolver.paragraph_defaults(None, None);
                 let number = |key: &str| props.get(key).and_then(Value::as_f64);

@@ -79,8 +79,9 @@ pub fn parse_docx_s3_projection(data: &[u8]) -> Result<S3Projection, ParseError>
     )?;
     apply_theme_font_lang(&mut theme, settings.theme_font_lang.as_ref());
 
-    let styles = find_part(&parts, "word/styles.xml")
-        .map(|xml| parse_style_definitions(xml, Some(&theme), "word/styles.xml", &mut budget))
+    let styles = crate::s8::find_part(&parts, "word/styles.xml")
+        .filter(|(_, xml)| !xml.is_empty())
+        .map(|(path, xml)| parse_style_definitions(xml, Some(&theme), path, &mut budget))
         .transpose()?
         .unwrap_or_default();
     let style_map = style_map_from_definitions(&styles);
@@ -172,10 +173,7 @@ fn project_numbering_resolutions(numbering: &NumberingMap) -> Vec<NumberingResol
 }
 
 fn find_part<'a>(parts: &'a [(String, Vec<u8>)], path: &str) -> Option<&'a [u8]> {
-    parts
-        .iter()
-        .find(|(candidate, _)| candidate == path)
-        .map(|(_, bytes)| bytes.as_slice())
+    crate::s8::find_part(parts, path).map(|(_, bytes)| bytes)
 }
 
 #[cfg(test)]

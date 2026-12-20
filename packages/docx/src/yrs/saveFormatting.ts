@@ -77,8 +77,6 @@ function withoutInherited(
   inherited: ParagraphFormatting
 ): ParagraphFormatting | undefined {
   const result: ParagraphFormatting = { ...formatting };
-  const editedAfter = formatting.spaceAfterLines === 0 && formatting.afterAutospacing === false &&
-    (inherited.spaceAfterLines !== 0 || inherited.afterAutospacing !== false);
   const drop = (keys: (keyof ParagraphFormatting)[], same: boolean) => {
     if (same) for (const key of keys) delete result[key];
   };
@@ -86,7 +84,6 @@ function withoutInherited(
     if (
       key === 'styleId' ||
       key === 'numPr' ||
-      (key === 'spaceAfter' && editedAfter) ||
       key === 'lineSpacing' ||
       key === 'lineSpacingRule' ||
       key === 'indentFirstLine' ||

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { createStyleResolver } from '../styles';
+import type { StyleDefinitions } from '../types/document';
 import { preloadEditWasm } from '../wasm/edit';
 import { createYrsSession } from '../yrs';
 import { documentToYrs } from '../yrs/documentToYrs';
@@ -30,7 +31,7 @@ function docx(styles?: string): Uint8Array {
 
 type Spacing = { after?: number; line?: number } | undefined;
 
-async function spacings(bytes: Uint8Array): Promise<[Spacing, Spacing]> {
+async function spacings(bytes: Uint8Array) {
   const lowered = async (open: (session: Awaited<ReturnType<typeof createYrsSession>>) => void | Promise<void>, clientId: number) => {
     const session = await createYrsSession({ clientId });
     try {
@@ -42,62 +43,113 @@ async function spacings(bytes: Uint8Array): Promise<[Spacing, Spacing]> {
     }
   };
   const parsed = await parseDocx(bytes.slice().buffer, { preloadFonts: false });
-  return [
-    await lowered((session) => { session.seedFromDocx(bytes); }, 24860),
-    await lowered((session) => { documentToYrs(session, parsed); }, 24861),
-  ];
+  const styles = parsed.package.styles;
+  const restored: StyleDefinitions = JSON.parse(JSON.stringify(styles));
+  return {
+    styles,
+    restored,
+    rust: await lowered((session) => { session.seedFromDocx(bytes); }, 24860),
+    ts: await lowered((session) => { documentToYrs(session, parsed); }, 24861),
+    supplied: await lowered((session) => {
+      documentToYrs(session, { ...parsed, package: { ...parsed.package, styles: restored } });
+    }, 24862),
+  };
 }
 
-test('an empty docDefaults element leaves unstyled paragraphs without spacing in both seeders', async () => {
-  const [rust, ts] = await spacings(docx(`<w:styles xmlns:w="${W}"><w:docDefaults><w:rPrDefault/><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/></w:style></w:styles>`));
+test('an empty pPrDefault leaves unstyled paragraphs without spacing in both seeders', async () => {
+  const { rust, ts, supplied } = await spacings(docx(`<w:styles xmlns:w="${W}"><w:docDefaults><w:rPrDefault/><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/></w:style></w:styles>`));
   expect(ts).toEqual(rust);
+  expect(supplied).toEqual(ts);
   expect(rust?.after ?? 0).toBe(0);
   expect(rust?.line ?? 1).toBe(1);
 });
 
 test('a styles part without docDefaults or Normal keeps Word\'s Normal fallback in both seeders', async () => {
-  const [rust, ts] = await spacings(docx(`<w:styles xmlns:w="${W}"><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style></w:styles>`));
+  const { rust, ts, supplied } = await spacings(docx(`<w:styles xmlns:w="${W}"><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style></w:styles>`));
   expect(ts).toEqual(rust);
+  expect(supplied).toEqual(ts);
   expect(rust?.after).toBeCloseTo(160 / 15, 6);
   expect(rust?.line).toBeCloseTo(278 / 240, 9);
 });
 
-test('the parsed model, style resolver and both seeders agree on paragraph defaults', async () => {
+test('paragraph defaults resolve and seed identically after a JSON round trip of parsed styles', async () => {
   const cases: { xml: string; after: number | null; line: number | null }[] = JSON.parse(
     readFileSync(resolve(import.meta.dir, '../../../../crates/docx-edit/tests/fixtures/paragraph-defaults/cases.json'), 'utf8')
   );
   for (const present of [false, true]) {
-    for (const entry of cases) {
-      const { after, line } = present ? entry : cases[0]!;
+    for (const entry of present ? cases : cases.slice(0, 1)) {
+      const { after, line } = entry;
       const bytes = docx(present ? `<w:styles xmlns:w="${W}"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14">${entry.xml}</w:styles>` : undefined);
-      const { package: { styles } } = await parseDocx(bytes.slice().buffer, { preloadFonts: false });
+      const { styles, restored, rust, ts, supplied } = await spacings(bytes);
       const resolved = createStyleResolver(styles).resolveParagraphStyle(undefined);
-      for (const props of [styles?.docDefaults?.pPr, resolved.paragraphFormatting]) {
+      const roundTrip = createStyleResolver(restored).resolveParagraphStyle(undefined);
+      if (line === null) expect(restored.docDefaults).toEqual({});
+      for (const props of [styles?.docDefaults?.pPr, resolved.paragraphFormatting, roundTrip.paragraphFormatting]) {
         expect(props?.spaceAfter ?? null).toBe(after);
         expect(props?.lineSpacing ?? null).toBe(line);
         expect(props?.lineSpacingRule).toBe(line === null ? undefined : 'auto');
       }
-      const [rust, ts] = await spacings(bytes);
       expect(ts).toEqual(rust);
+      expect(supplied).toEqual(ts);
       expect(rust?.after ?? 0).toBeCloseTo((after ?? 0) / 15, 6);
       expect(rust?.line ?? 1).toBeCloseTo((line ?? 240) / 240, 9);
     }
   }
 });
 
-test('editing without a styles part writes no direct paragraph spacing', async () => {
-  const session = await createYrsSession({ clientId: 24862 });
-  try {
-    session.seedFromDocx(docx());
-    const { paraId } = session.paragraphs('body')[0]!;
-    session.insertText({ story: 'body', paraId, offset: 0 }, 'Edited ');
-    const { bytes } = await saveYrsDocx(session);
-    const saved = readDocxContainer(bytes.buffer as ArrayBuffer);
-    expect(saved.text('word/document.xml')).not.toContain('<w:spacing');
-    expect(saved.text('word/styles.xml')).toBeNull();
-  } finally {
-    session.destroy();
+test('supplied models inherit Word spacing only when docDefaults is missing or null', async () => {
+  const parsed = await parseDocx(docx().slice().buffer, { preloadFonts: false });
+  const cases: [StyleDefinitions | undefined, boolean][] = [
+    [undefined, true],
+    [{ styles: [] }, true],
+    [JSON.parse('{"styles":[],"docDefaults":null}'), true],
+    [{ styles: [], docDefaults: {} }, false],
+    [{ styles: [], docDefaults: { rPr: { fontSize: 22 } } }, false],
+    [{ styles: [], docDefaults: { pPr: {} } }, false],
+  ];
+  for (const [styles, fallback] of cases) {
+    const session = await createYrsSession({ clientId: 24864 });
+    try {
+      documentToYrs(session, { ...parsed, package: { ...parsed.package, styles } });
+      const resolved = createStyleResolver(styles).resolveParagraphStyle(undefined);
+      const inheritance = session.runInheritance(styles);
+      try {
+        for (const props of [
+          session.paragraphs('body')[0]!.properties,
+          resolved.paragraphFormatting,
+          inheritance.paragraphFormatting(null, undefined),
+        ]) {
+          expect(props?.spaceAfter ?? null).toBe(fallback ? 160 : null);
+          expect(props?.lineSpacing ?? null).toBe(fallback ? 278 : null);
+          expect(props?.lineSpacingRule ?? null).toBe(fallback ? 'auto' : null);
+        }
+      } finally {
+        inheritance.dispose();
+      }
+    } finally {
+      session.destroy();
+    }
   }
 });
+
+for (const styles of [undefined, `<w:styles xmlns:w="${W}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"/></w:styles>`]) {
+  test(`text edits inherit Word spacing without writing it when ${styles ? 'docDefaults' : 'styles.xml'} is absent`, async () => {
+    const session = await createYrsSession({ clientId: 24863 });
+    try {
+      session.seedFromDocx(docx(styles));
+      const { paraId, properties } = session.paragraphs('body')[0]!;
+      expect(properties).toMatchObject({ spaceAfter: 160, lineSpacing: 278, lineSpacingRule: 'auto' });
+      session.insertText({ story: 'body', paraId, offset: 0 }, 'Edited ');
+      const { bytes } = await saveYrsDocx(session);
+      const saved = readDocxContainer(bytes.buffer as ArrayBuffer);
+      const xml = saved.text('word/document.xml');
+      expect(xml).toContain('Edited ');
+      expect(xml).not.toContain('<w:spacing');
+      expect(saved.text('word/styles.xml')).toBe(styles ?? null);
+    } finally {
+      session.destroy();
+    }
+  });
+}

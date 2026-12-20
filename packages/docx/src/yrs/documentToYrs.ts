@@ -2602,7 +2602,7 @@ function seedDocument(
   noteYrsStoriesDirty(session, 'all');
   assertOpaqueSeedBudget(document);
   const context: LoweringContext = {
-    styleResolver: document.package.styles ? createStyleResolver(document.package.styles) : null,
+    styleResolver: createStyleResolver(document.package.styles),
     theme: document.package.theme ?? null,
     plans: [],
     compatibilityMode: compatibilityModeFromDocument(document),

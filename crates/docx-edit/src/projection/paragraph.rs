@@ -105,15 +105,12 @@ pub(super) fn written(
     let numbering = attrs.get("numPr").filter(|value| !value.is_null());
     let mut inherited = inherited.and_then(|value| value.as_object().cloned());
     if let Some(resolved) = &mut inherited {
-        let removed_numbering = numbering.is_none() && resolved.contains_key("numPr");
-        if removed_numbering
-            || numbering.is_some()
-            || crate::structured::source::story_root(story_id) != story_id
+        if numbering.is_none() && resolved.contains_key("numPr") {
+            inherited = None;
+        } else if numbering.is_some() || crate::structured::source::story_root(story_id) != story_id
         {
             resolved.retain(|key, _| {
-                matches!(key.as_str(), "spaceAfter" | "lineSpacing" | "lineSpacingRule")
-                    || (!removed_numbering
-                        && matches!(key.as_str(), "autoSpaceDE" | "autoSpaceDN" | "adjustRightInd"))
+                ["autoSpaceDE", "autoSpaceDN", "adjustRightInd"].contains(&key.as_str())
             });
         } else {
             resolved.remove("indentLeft");
@@ -201,10 +198,6 @@ pub(super) fn written(
             result.remove("lineSpacing");
             result.remove("lineSpacingRule");
         }
-        let edited_after = result.get("spaceAfterLines").and_then(Value::as_f64) == Some(0.0)
-            && result.get("afterAutospacing").and_then(Value::as_bool) == Some(false)
-            && (inherited.get("spaceAfterLines").and_then(Value::as_f64) != Some(0.0)
-                || inherited.get("afterAutospacing").and_then(Value::as_bool) != Some(false));
         result.retain(|key, value| {
             matches!(
                 key.as_str(),
@@ -215,8 +208,7 @@ pub(super) fn written(
                     | "lineSpacingRule"
                     | "indentFirstLine"
                     | "hangingIndent"
-            ) || (key == "spaceAfter" && edited_after)
-                || !same_option(Some(value), inherited.get(key))
+            ) || !same_option(Some(value), inherited.get(key))
         });
         if result.is_empty() {
             return Ok(None);

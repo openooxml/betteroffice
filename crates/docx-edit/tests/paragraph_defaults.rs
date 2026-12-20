@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use docx_edit::save::session::SessionSaveOptions;
+use docx_edit::save::session::{SessionSaveError, SessionSaveOptions, Unsupported};
 use docx_edit::session::{EditSessionCore, Host};
 use docx_edit::{EditCtx, EngineSession, FormatPolicy, Position, RunInheritance, seed_from_docx};
 use serde_json::{Value, json};
@@ -183,32 +183,35 @@ fn page_starts(session: &EditSessionCore, bytes: &[u8], word_template: bool) -> 
 fn page_two_starts_at_words_paragraph() {
     let expected: BTreeMap<String, usize> =
         serde_json::from_str(include_str!("fixtures/paragraph-defaults/page-two.json")).unwrap();
+    let no_spacing = expected["control"];
+    let calibri_11 = expected["nopprdefault"];
     for (name, word) in expected {
         let bytes = word_fixture(&name);
         let actual = page_starts(&open(&bytes), &bytes, true)[1];
-        let fallback = match name.as_str() {
-            "emptydd" | "nodocdefaults" => Some((0, 240)),
-            "nostyles" | "nodefaultstyle" => Some((160, 259)),
-            _ => None,
+        let main = match name.as_str() {
+            "emptydd" | "nodocdefaults" | "nostyles" => no_spacing,
+            "nodefaultstyle" => {
+                let mut parts = ooxml_opc::unzip_parts(&word_fixture("control")).unwrap();
+                let (_, styles) = parts
+                    .iter_mut()
+                    .find(|(path, _)| path == "word/styles.xml")
+                    .unwrap();
+                *styles = std::str::from_utf8(styles)
+                    .unwrap()
+                    .replace(r#"w:after="0""#, r#"w:after="160""#)
+                    .replace(r#"w:line="240""#, r#"w:line="259""#)
+                    .into_bytes();
+                let baseline = ooxml_opc::rezip_parts(&parts).unwrap();
+                page_starts(&open(&baseline), &baseline, true)[1]
+            }
+            _ => {
+                assert_eq!(actual, word, "{name}");
+                continue;
+            }
         };
-        if let Some((after, line)) = fallback {
-            let mut parts = ooxml_opc::unzip_parts(&word_fixture("control")).unwrap();
-            let (_, styles) = parts
-                .iter_mut()
-                .find(|(path, _)| path == "word/styles.xml")
-                .unwrap();
-            *styles = std::str::from_utf8(styles)
-                .unwrap()
-                .replace(r#"w:after="0""#, &format!(r#"w:after="{after}""#))
-                .replace(r#"w:line="240""#, &format!(r#"w:line="{line}""#))
-                .into_bytes();
-            let baseline = ooxml_opc::rezip_parts(&parts).unwrap();
-            let main = page_starts(&open(&baseline), &baseline, true)[1];
-            assert!(actual.abs_diff(word) <= 1, "{name}: {actual} vs {word}");
-            assert!(actual.abs_diff(word) <= main.abs_diff(word), "{name}");
-        } else {
-            assert_eq!(actual, word, "{name}");
-        }
+        assert_eq!(actual, calibri_11, "{name} with Calibri 11");
+        assert!(actual.abs_diff(word) <= 1, "{name}: {actual} vs {word}");
+        assert!(actual.abs_diff(word) <= main.abs_diff(word), "{name}");
     }
 }
 
@@ -220,13 +223,17 @@ fn setting_style_language_preserves_every_page_start() {
         [false, true].map(|template| page_starts(session, bytes, template))
     };
     let before = pages(&session, &bytes);
-    assert!(before[1][1].abs_diff(27) <= 1);
+    assert_eq!(before[1][1], 28);
     assert!(
         session
             .set_style_language(None, r#"{"lang":"de-DE"}"#)
             .unwrap()
     );
     assert_eq!(pages(&session, &bytes), before);
+    assert!(matches!(
+        session.save_docx(&SessionSaveOptions::default()),
+        Err(SessionSaveError::Unsupported(Unsupported::StyleLanguages))
+    ));
     let mut parts = ooxml_opc::unzip_parts(&bytes).unwrap();
     let (_, styles) = parts
         .iter_mut()

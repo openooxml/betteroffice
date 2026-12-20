@@ -816,25 +816,6 @@ impl EditingDoc {
                 }
             }
             apply_para_delta(&mut txn, &target.map, delta);
-            if (delta.space_after == Patch::Clear
-                || delta.line_spacing == Patch::Clear
-                || delta.line_spacing_rule == Patch::Clear)
-                && let Some(source) = self.source_metadata()
-            {
-                let styles = source.story_styles(&target.story_id);
-                let style = crate::map_string(&target.map, &txn, "pStyle");
-                for (key, value) in styles.paragraph_spacing(style.as_deref()) {
-                    let cleared = match key {
-                        "spaceAfter" => delta.space_after == Patch::Clear,
-                        "lineSpacing" => delta.line_spacing == Patch::Clear,
-                        "lineSpacingRule" => delta.line_spacing_rule == Patch::Clear,
-                        _ => false,
-                    };
-                    if cleared && let Some(value) = value {
-                        target.map.insert(&mut txn, key, value);
-                    }
-                }
-            }
             let current = paragraph_formatting(&target.map, &txn);
             if previous != current {
                 identity::promote(self, &mut txn, &target.map);
@@ -1853,21 +1834,6 @@ fn rebase_paragraph_runs(
     cache: &mut RestyleInheritanceCache,
 ) {
     let old_style = crate::map_string(&target.map, txn, "pStyle");
-    let before = styles.paragraph_spacing(old_style.as_deref());
-    let after = styles.paragraph_spacing(Some(style_id));
-    let original = target.map.get(txn, "_originalFormatting");
-    for ((key, previous), (_, next)) in before.into_iter().zip(after) {
-        if matches!(&original, Some(Out::Any(Any::Map(map))) if present(map.get(key)).is_some()) {
-            continue;
-        }
-        let current = match target.map.get(txn, key) {
-            Some(Out::Any(value)) => Some(value),
-            _ => None,
-        };
-        if current == previous && current != next {
-            set_or_remove(txn, &target.map, key, next);
-        }
-    }
     for chunk in chunks {
         if !carries_run_formatting(chunk, &*txn) {
             continue;

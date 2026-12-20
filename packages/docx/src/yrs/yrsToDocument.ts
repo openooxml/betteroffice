@@ -4349,6 +4349,7 @@ class SaveContext {
   private rawMarks: Map<string, YrsRawMark[]> | null = null;
   private readonly memo: SessionProjectionMemo;
   private readonly styles: StyleResolver;
+  private readonly syntheticDefaults: boolean;
   private readonly inherited = new Map<string, ParagraphFormatting | undefined>();
   private readonly complexStyleIndents = new Map<string, boolean>();
   private readonly styleDefinitions: Document['package']['styles'];
@@ -4414,6 +4415,9 @@ class SaveContext {
     this.styleDefinitions = base.package.styles;
     this.fontScheme = base.package.theme?.fontScheme;
     this.styles = createStyleResolver(base.package.styles);
+    const defaultStyle = this.styles.getDefaultParagraphStyle();
+    this.syntheticDefaults =
+      defaultStyle !== undefined && !(base.package.styles?.styles ?? []).includes(defaultStyle);
     for (const [story, ranges] of this.comments) {
       const seen = new Set<string>();
       for (
@@ -4723,7 +4727,7 @@ class SaveContext {
     properties: Attrs,
     baseParagraph: Paragraph | undefined
   ): ParagraphFormatting | undefined {
-    const container = storyId.replace(/(?::sdt\d+)+$/, '');
+    const container = this.syntheticDefaults ? storyId : storyId.replace(/(?::sdt\d+)+$/, '');
     const baselineStoryId = this.cellParagraphs.has(container) || !NESTED_STORY_ID.test(container)
       ? container
       : storyId;
@@ -4731,6 +4735,9 @@ class SaveContext {
     const nested = !cell && baselineStoryId === storyId && NESTED_STORY_ID.test(storyId);
     const numbered = properties.numPr != null;
     const legacyIndent = cell || numbered || properties.listNumFmt != null;
+    if (this.syntheticDefaults && !cell && !nested) {
+      return legacyIndent ? legacyZeroIndentBaseline : undefined;
+    }
     const style = typeof properties.pStyle === 'string' ? properties.pStyle : '';
     const tableFormatting = this.cellParagraphs.get(baselineStoryId);
     const key = cell
@@ -4742,20 +4749,14 @@ class SaveContext {
         : this.styles.resolveParagraphStyle(style || null).paragraphFormatting;
       if (resolved === undefined) {
         this.inherited.set(key, undefined);
-      } else if (numbered || nested || resolved.numPr != null) {
-        const formatting: ParagraphFormatting = {
-          spaceAfter: resolved.spaceAfter,
-          lineSpacing: resolved.lineSpacing,
-          lineSpacingRule: resolved.lineSpacingRule,
-        };
-        if (!numbered && resolved.numPr != null) {
-          Object.assign(formatting, legacyZeroIndentBaseline);
-        } else {
-          if (resolved.autoSpaceDE !== undefined) formatting.autoSpaceDE = resolved.autoSpaceDE;
-          if (resolved.autoSpaceDN !== undefined) formatting.autoSpaceDN = resolved.autoSpaceDN;
-          if (resolved.adjustRightInd !== undefined) {
-            formatting.adjustRightInd = resolved.adjustRightInd;
-          }
+      } else if (!numbered && resolved.numPr != null) {
+        this.inherited.set(key, legacyZeroIndentBaseline);
+      } else if (numbered || nested) {
+        const formatting: ParagraphFormatting = {};
+        if (resolved.autoSpaceDE !== undefined) formatting.autoSpaceDE = resolved.autoSpaceDE;
+        if (resolved.autoSpaceDN !== undefined) formatting.autoSpaceDN = resolved.autoSpaceDN;
+        if (resolved.adjustRightInd !== undefined) {
+          formatting.adjustRightInd = resolved.adjustRightInd;
         }
         this.inherited.set(key, formatting);
       } else {

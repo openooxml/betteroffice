@@ -31,19 +31,25 @@ export interface ResolvedParagraphStyle {
   runFormatting?: TextFormatting;
 }
 
+function paragraphDefaults(defaults?: DocDefaults): DocDefaults {
+  return defaults ?? {
+    pPr: { spaceAfter: 160, lineSpacing: 278, lineSpacingRule: 'auto' },
+  };
+}
+
 /**
  * StyleResolver provides efficient access to resolved style properties
  */
 export class StyleResolver {
   private readonly stylesById: Map<string, Style>;
-  private readonly docDefaults: DocDefaults | undefined;
+  private readonly docDefaults: DocDefaults;
   private readonly defaultParagraphStyle: Style | undefined;
   private readonly defaultTableStyle: Style | undefined;
   private readonly defaultCharacterStyle: Style | undefined;
 
   constructor(styleDefinitions: StyleDefinitions | undefined) {
     this.stylesById = new Map();
-    this.docDefaults = styleDefinitions?.docDefaults;
+    this.docDefaults = paragraphDefaults(styleDefinitions?.docDefaults);
 
     // Build lookup map
     if (styleDefinitions?.styles) {

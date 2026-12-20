@@ -29,11 +29,14 @@ def test_missing_paragraph_defaults_render_like_word_spacing(font_bytes: bytes) 
         .read_text(encoding="utf-8")
     )
 
-    def render(defaults: "str | None") -> bytes:
+    def open_document(defaults: "str | None") -> Document:
         parts = PARTS.copy()
-        paragraph = '<w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri"/></w:rPr><w:t>Body</w:t></w:r></w:p>'
+        paragraph = (
+            '<w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/></w:rPr>'
+            '<w:t>Body</w:t></w:r></w:p>'
+        )
         parts["word/document.xml"] = (
-            f'<w:document xmlns:w="{W}"><w:body>{paragraph * 4}</w:body></w:document>'
+            f'<w:document xmlns:w="{W}"><w:body>{paragraph * 35}</w:body></w:document>'
         )
         if defaults is not None:
             parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
@@ -51,21 +54,26 @@ def test_missing_paragraph_defaults_render_like_word_spacing(font_bytes: bytes) 
             )
         document = Document.open(_package(parts))
         document.register_font("Calibri", font_bytes)
-        return document.render_png({"page": 0}).bytes
+        return document
 
     for present in (False, True):
-        for case in cases:
-            expected = case if present else cases[0]
-            after = expected["after"] or 0
-            line = expected["line"] or 240
+        for case in (cases if present else cases[:1]):
+            document = open_document(case["xml"] if present else None)
+            first = document.render_png({"page": 0}).bytes
+            assert first.startswith(PNG_MAGIC)
+            if case["after"] in (None, 0):
+                with pytest.raises(RenderError):
+                    document.render_png({"page": 1})
+                continue
+            assert document.render_png({"page": 1}).bytes.startswith(PNG_MAGIC)
             runs = "<w:rPrDefault><w:rPr><w:sz w:val='22'/></w:rPr></w:rPrDefault>" if (
                 present and "rPrDefault" in case["xml"]
             ) else ""
             reference = (
-                f'<w:docDefaults>{runs}<w:pPrDefault><w:pPr><w:spacing w:after="{after}" '
-                f'w:line="{line}" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>'
+                f'<w:docDefaults>{runs}<w:pPrDefault><w:pPr><w:spacing w:after="160" '
+                'w:line="278" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>'
             )
-            assert render(case["xml"] if present else None) == render(reference)
+            assert first == open_document(reference).render_png({"page": 0}).bytes
 
 
 def _page(width: int, height: int) -> DisplayList:

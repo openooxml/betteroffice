@@ -319,21 +319,23 @@ function setFirst(session: YrsSession, attrs: YrsParagraphAttrs, story = 'body')
   session.setParagraphAttrs(firstRange(session, story), attrs);
 }
 
-const explicitDefaults = '<w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="278" w:lineRule="auto"/></w:pPr></w:pPrDefault>';
+const wordSpacing = '<w:spacing w:after="160" w:line="278" w:lineRule="auto"/>';
+const explicitDefaults = `<w:pPrDefault><w:pPr>${wordSpacing}</w:pPr></w:pPrDefault>`;
 
-for (const edit of ['applyParagraphStyle', 'setParagraphAttrs', 'insertTable', 'setStyleLanguage'] as const) {
+for (const edit of ['applyParagraphStyle', 'setParagraphAttrs', 'insertTable', 'insertRow', 'setStyleLanguage'] as const) {
   test(`${edit} treats omitted paragraph defaults like explicit Word spacing`, async () => {
+    const newCells = edit === 'insertTable' || edit === 'insertRow';
     function spacing(session: YrsSession) {
       const blocks = session.yrsBlocksForStory('body') as LayoutBlock[];
       const paragraphSpacing = (block: LayoutBlock) => {
         if (block.kind !== 'paragraph') throw new Error('expected paragraph');
         return block.attrs?.spacing;
       };
-      if (edit !== 'insertTable') return [paragraphSpacing(blocks[0]!)];
+      if (!newCells) return [paragraphSpacing(blocks[0]!)];
       const table = blocks.find(block => block.kind === 'table');
       if (!table) throw new Error('expected table');
-      const cells = table.rows[0]!.cells;
-      expect(cells).toHaveLength(2);
+      const cells = table.rows[edit === 'insertRow' ? 1 : 0]!.cells;
+      expect(cells).toHaveLength(edit === 'insertRow' ? 1 : 2);
       return cells.map(cell => paragraphSpacing(cell.blocks[0]!));
     }
 
@@ -350,18 +352,24 @@ for (const edit of ['applyParagraphStyle', 'setParagraphAttrs', 'insertTable', '
       const session = await createYrsSession({ clientId: 66104 });
       const reopened = await createYrsSession({ clientId: 66105 });
       try {
-        session.seedFromDocx(fixture('', '', '', { styles, firstProperties }));
+        session.seedFromDocx(fixture('', '', '', { styles, firstProperties, table: edit === 'insertRow' }));
+        const first = session.paragraphs('body')[0]!.properties;
+        expect(first.spaceAfter).toBe(edit === 'setParagraphAttrs' ? 0 : 160);
+        expect(first.lineSpacing).toBe(278);
+        expect(first.lineSpacingRule).toBe('auto');
         const range = firstRange(session);
         switch (edit) {
           case 'applyParagraphStyle':
             session.applyParagraphStyle(range, style);
             break;
           case 'setParagraphAttrs':
-            expect(session.paragraphs('body')[0]!.properties.spaceAfter).toBe(0);
             setFirst(session, { spaceAfter: null });
             break;
           case 'insertTable':
             session.insertTable({ story: 'body', ...range.start }, 1, 2);
+            break;
+          case 'insertRow':
+            session.insertRow({ story: 'body', tableIndex: 0, row: 0, column: 0 }, 'below');
             break;
           case 'setStyleLanguage':
             expect(session.setStyleLanguage(null, { lang: 'de-DE' })).toBe(true);
@@ -371,23 +379,28 @@ for (const edit of ['applyParagraphStyle', 'setParagraphAttrs', 'insertTable', '
         const { bytes } = await saveYrsDocx(session);
         const xml = documentXml(bytes);
         if (edit === 'applyParagraphStyle') expect(xml).toContain(`<w:pStyle w:val="${style}"/>`);
-        expect(xml).not.toContain('<w:spacing');
+        if (style === 'Plain' && edit !== 'insertRow') expect(xml).not.toContain('<w:spacing');
         if (!defaults.includes('w:pPrDefault')) expect(documentXml(bytes, 'word/styles.xml')).not.toContain('w:pPrDefault');
         if (edit === 'setStyleLanguage') expect(documentXml(bytes, 'word/styles.xml')).toContain('w:val="de-DE"');
         const properties = Array.from(
           xml.matchAll(/<w:p\b[^>]*>\s*(<w:pPr\b[^>]*?(?:\/>|>[\s\S]*?<\/w:pPr>))?/g),
           match => match[1]
         );
-        expect(properties).toHaveLength(edit === 'insertTable' ? 4 : 2);
+        expect(properties).toHaveLength(newCells ? 4 : 2);
         reopened.seedFromDocx(bytes);
-        expect(spacing(reopened)).toEqual(live);
+        const saved = spacing(reopened);
+        for (const value of live) {
+          const after = edit === 'setParagraphAttrs' || newCells ? 0 : 160;
+          expect(value?.after ?? 0).toBeCloseTo(after / 15, 6);
+          expect(value?.line ?? 1).toBeCloseTo(newCells ? 1 : 278 / 240, 9);
+        }
         if (style === 'Plain') {
-          for (const value of live) {
+          for (const value of saved) {
             expect(value?.after).toBeCloseTo(160 / 15, 6);
             expect(value?.line).toBeCloseTo(278 / 240, 9);
           }
         }
-        return { live, properties };
+        return { live, properties, saved };
       } finally {
         reopened.destroy();
         session.destroy();
@@ -865,10 +878,70 @@ test('adjustRightInd and a paragraph cnfStyle survive a text edit', async () => 
   expect(saved).toContain(cnfStyle);
 });
 
-test('a spacing edit is kept when the resolver synthesizes the paragraph defaults', async () => {
-  const bytes = fixture('', '', '', { styles: `<w:styles xmlns:w="${W}"/>` });
-  const xml = await repackAfter(bytes, (session) => setFirst(session, { spaceAfter: 160 }));
-  expect(paragraphs(xml)[0]).toContain('w:after="160"');
+test('clearing direct spacing on a projected document restores the default on reopen', async () => {
+  for (const defaults of ['', wordSpacing]) {
+    const bytes = fixture('', '', '', { defaults, firstProperties: '<w:spacing w:after="0"/>' });
+    const parsed = await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false });
+    const session = await createYrsSession({ clientId: 66106 });
+    const reopened = await createYrsSession({ clientId: 66107 });
+    try {
+      documentToYrs(session, parsed);
+      setFirst(session, { spaceAfter: null });
+      expect(session.paragraphs('body')[0]!.properties.spaceAfter ?? 0).toBe(0);
+      const saved = new Uint8Array(await repackDocx(yrsToDocument(session, parsed)));
+      expect(documentXml(saved)).not.toContain('<w:spacing');
+      reopened.seedFromDocx(saved);
+      expect(reopened.paragraphs('body')[0]!.properties.spaceAfter).toBe(160);
+    } finally {
+      session.destroy();
+      reopened.destroy();
+    }
+  }
+});
+
+test('changing styles preserves table spacing and an edit equal to the document default', async () => {
+  const styles = `
+    <w:style w:type="table" w:styleId="Grid"><w:pPr><w:spacing w:after="80"/></w:pPr></w:style>
+    <w:style w:type="paragraph" w:styleId="Plain"/>
+    <w:style w:type="paragraph" w:styleId="Compact"><w:pPr><w:spacing w:after="0"/></w:pPr></w:style>`;
+  const bytes = fixture('', '', styles, { table: true, tableStyle: 'Grid' });
+  const xml = await repackAfter(bytes, session => {
+    const cell = 'body:t0:r0c0';
+    session.applyParagraphStyle(firstRange(session, cell), 'Plain');
+    expect(session.paragraphs(cell)[0]!.properties.spaceAfter).toBe(80);
+    setFirst(session, { spaceAfter: 200 });
+    session.applyParagraphStyle(firstRange(session), 'Compact');
+    expect(session.paragraphs('body')[0]!.properties.spaceAfter).toBe(200);
+  });
+  expect(paragraphs(xml)[0]).toContain('w:after="200"');
+  expect(paragraphs(xml).find(p => p.includes('Cell QA'))).not.toContain('w:after=');
+});
+
+test('adding direct numbering retains the explicit document spacing on save', async () => {
+  const bytes = fixture('', '', '', { numbering: numberingInstance(numberingLevel(0, 720)) });
+  const xml = await repackAfter(bytes, session => setFirst(session, { numPr: { numId: 1, ilvl: 0 } }));
+  const first = paragraphs(xml)[0]!;
+  expect(first).toContain('<w:numPr>');
+  expect(first).toContain('w:after="200"');
+  expect(first).toContain('w:line="276"');
+});
+
+test('clearing only the line rule with direct alignment preserves the inherited line value on save', async () => {
+  for (const defaults of ['', wordSpacing]) {
+    const bytes = fixture('', '', '', { defaults, firstProperties: '<w:jc w:val="right"/>' });
+    const xml = await repackAfter(bytes, session => setFirst(session, { lineSpacingRule: null }));
+    expect(paragraphs(xml)[0]).toContain('w:line="278"');
+  }
+});
+
+test('setting spaceAfter to the inherited value omits the redundant attribute', async () => {
+  for (const defaults of ['', `<w:docDefaults>${explicitDefaults}</w:docDefaults>`]) {
+    const bytes = fixture('', '', '', { styles: `<w:styles xmlns:w="${W}">${defaults}</w:styles>` });
+    const xml = await repackAfter(bytes, (session) => setFirst(session, { spaceAfter: 160 }));
+    expect(paragraphs(xml)[0]).not.toContain('w:after=');
+  }
+  const xml = await repackAfter(fixture(), (session) => setFirst(session, { spaceAfter: 200 }));
+  expect(paragraphs(xml)[0]).not.toContain('w:after=');
 });
 
 const DEFAULT_LEFT_INDENT = '<w:ind w:left="720"/>';

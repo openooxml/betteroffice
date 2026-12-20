@@ -2358,7 +2358,7 @@ pub(crate) fn package_styles(
     let part = |name: &str| {
         parts
             .iter()
-            .find(|(path, _)| path == name)
+            .find(|(path, _)| path.eq_ignore_ascii_case(name))
             .map(|(_, bytes)| bytes.as_slice())
     };
     let limits = docx_parse::ParseLimits::default();
@@ -2506,6 +2506,7 @@ impl StyleResolver {
             enabled: true,
             doc_defaults: Some(
                 field(definitions, "docDefaults")
+                    .filter(|defaults| !defaults.is_null())
                     .cloned()
                     .unwrap_or_else(|| json!(docx_parse::StyleDefinitions::default().doc_defaults)),
             ),
@@ -2621,19 +2622,6 @@ impl StyleResolver {
             self.memo = StyleMemo::default();
         }
         previous
-    }
-
-    pub(crate) fn paragraph_spacing(
-        &self,
-        style_id: Option<&str>,
-    ) -> [(&'static str, Option<Any>); 3] {
-        let style = self.resolve_paragraph_style(style_id);
-        ["spaceAfter", "lineSpacing", "lineSpacingRule"].map(|key| {
-            let value = field(style.paragraph.as_ref(), key)
-                .cloned()
-                .and_then(|value| any_from_value(value).ok());
-            (key, value)
-        })
     }
 
     pub(crate) fn paragraph_defaults(
