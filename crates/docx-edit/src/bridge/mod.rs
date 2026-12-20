@@ -655,11 +655,10 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
 }
 
 #[derive(Clone, Copy, Default)]
-struct CellEdges<'a> {
+struct CellEdges {
     before: bool,
     after: bool,
     inside_cell: bool,
-    contextual_styles: Option<&'a crate::seed::SourceMetadata>,
 }
 
 #[derive(Default)]
@@ -697,7 +696,7 @@ fn lower_story<T: ReadTxn>(
     pm_base: u64,
     stories: &mut StoryWalk,
     list_state: &mut ListState,
-    cell_edges: CellEdges<'_>,
+    cell_edges: CellEdges,
     map: &mut preview::LoweringOutput,
     opaque_sequences: &mut BTreeSet<String>,
     revealable: &mut Option<Vec<LayoutBlock>>,
@@ -734,7 +733,7 @@ fn lower_story_with_preview<T: ReadTxn>(
     pm_base: u64,
     stories: &mut StoryWalk,
     list_state: &mut ListState,
-    cell_edges: CellEdges<'_>,
+    cell_edges: CellEdges,
     map: &mut preview::LoweringOutput,
     opaque_sequences: &mut BTreeSet<String>,
     revealable: &mut Option<Vec<LayoutBlock>>,
@@ -894,7 +893,7 @@ fn walk_story_chunks<T: ReadTxn>(
     env: &RenderEnv,
     stories: &mut StoryWalk,
     list_state: &mut ListState,
-    cell_edges: CellEdges<'_>,
+    cell_edges: CellEdges,
     map: &mut preview::LoweringOutput,
     opaque_sequences: &mut BTreeSet<String>,
     revealable: &mut Option<Vec<LayoutBlock>>,
@@ -2393,7 +2392,7 @@ impl FieldJoin {
         list_state: &mut ListState,
         map: &mut preview::LoweringOutput,
         story_slot: u32,
-        cell_edges: CellEdges<'_>,
+        cell_edges: CellEdges,
         opaque_sequences: &mut BTreeSet<String>,
         revealable: &mut Option<Vec<LayoutBlock>>,
     ) -> Vec<LayoutBlock> {
@@ -2665,10 +2664,9 @@ fn lower_table<T: ReadTxn>(
 
     let original = tbl_pr.get("_originalFormatting").and_then(any_map);
     let table_margins = tbl_pr.get("cellMargins").and_then(any_map);
-    let source = local.source.upgrade();
-    let default_margins = style_cell_margins(tbl_pr, env, source.as_deref());
-    let style_source = source.as_ref().filter(|_| original.is_none());
-    let style = style_source.map(|source| {
+    let default_margins = style_cell_margins(tbl_pr, env, local.source.upgrade().as_deref());
+    let style_source = local.source.upgrade().filter(|_| original.is_none());
+    let style = style_source.as_deref().map(|source| {
         let theme = (!env.theme_colors.is_empty())
             .then(|| serde_json::json!({ "colorScheme": env.theme_colors }));
         source.unseeded_table_style(unseeded_style_table(tbl_pr, grid, row_values), theme)
@@ -2676,16 +2674,13 @@ fn lower_table<T: ReadTxn>(
     let mut cell_text = style
         .as_ref()
         .filter(|style| style.styled())
-        .and(style_source.cloned())
+        .and(style_source.clone())
         .map(|source| {
             cell_text::CellText::new(
                 crate::seed::CellTextStyle::new(source),
                 env.font_theme.as_ref(),
             )
         });
-    let contextual_styles = source
-        .as_deref()
-        .filter(|_| original.is_some() || cell_text.is_some());
     let grid_widths: Vec<Option<f64>> = grid.iter().map(any_number).collect();
     let total_grid_width: f64 = grid_widths.iter().flatten().sum();
     let mut column_row_ends = vec![0usize; grid_widths.len()];
@@ -2788,7 +2783,6 @@ fn lower_table<T: ReadTxn>(
                 before: true,
                 after: true,
                 inside_cell: true,
-                contextual_styles,
             };
             let outer_cell_text = cell_text
                 .take()
@@ -6446,55 +6440,25 @@ fn paragraph_auto_spacing(values: &BTreeMap<String, Any>, key: &str) -> bool {
 fn suppress_cell_edge_spacing(
     blocks: &mut [LayoutBlock],
     values: &BTreeMap<String, Any>,
-    edges: CellEdges<'_>,
+    edges: CellEdges,
 ) {
-    if !edges.before && !edges.after {
-        return;
-    }
-    let Some(attrs) = blocks.iter().find_map(|block| match block {
-        LayoutBlock::Paragraph(paragraph) => paragraph.attrs.as_ref(),
-        _ => None,
-    }) else {
-        return;
-    };
-    let style_id = attrs
-        .effective_style_id
-        .as_deref()
-        .or(attrs.style_id.as_deref())
-        .filter(|id| !id.is_empty());
-    let contextual = attrs.contextual_spacing == Some(true)
-        && values
-            .get("_originalFormatting")
-            .and_then(any_map)
-            .and_then(|original| map_bool(original, "contextualSpacing"))
-            == Some(true)
-        && edges
-            .contextual_styles
-            .and_then(|source| source.cell_spacing_normal_style_id())
-            .is_some_and(|normal| style_id.is_none_or(|id| id == normal));
     if edges.before
-        && (contextual || paragraph_auto_spacing(values, "beforeAutospacing"))
+        && paragraph_auto_spacing(values, "beforeAutospacing")
         && let Some(spacing) = blocks.iter_mut().find_map(|block| match block {
             LayoutBlock::Paragraph(paragraph) => paragraph.attrs.as_mut()?.spacing.as_mut(),
             _ => None,
         })
     {
         spacing.before = Some(0.0);
-        if contextual {
-            spacing.before_lines = None;
-        }
     }
     if edges.after
-        && (contextual || paragraph_auto_spacing(values, "afterAutospacing"))
+        && paragraph_auto_spacing(values, "afterAutospacing")
         && let Some(spacing) = blocks.iter_mut().rev().find_map(|block| match block {
             LayoutBlock::Paragraph(paragraph) => paragraph.attrs.as_mut()?.spacing.as_mut(),
             _ => None,
         })
     {
         spacing.after = Some(0.0);
-        if contextual {
-            spacing.after_lines = None;
-        }
     }
 }
 

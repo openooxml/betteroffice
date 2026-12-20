@@ -19,7 +19,6 @@ const ON: &str = "<w:contextualSpacing/>";
 const OFF: &str = r#"<w:contextualSpacing w:val="0"/>"#;
 const ALLOW: &str = "<w:allowSpaceOfSameStyleInTable/>";
 const KEPT: (f64, f64) = (4.0, 8.0);
-const TRIMMED: (f64, f64) = (0.0, 0.0);
 
 fn paragraph(properties: &str) -> String {
     format!(
@@ -121,23 +120,24 @@ fn edges(table: &TableBlock, row: usize, index: usize) -> (f64, f64) {
     (spacing.before.unwrap(), spacing.after.unwrap())
 }
 
+// Word trims here. The rule waits for every open route to carry the inputs.
 #[test]
-fn trims_only_cell_edges() {
+fn known_limit_trims_only_cell_edges() {
     let body = table(&[paragraph(ON).repeat(3), paragraph(ON)]);
     let engine = open(&package(NORMAL, &body).bytes());
     for mode in [12, 15] {
         let mut env = RenderEnv::default();
         env.compatibility_flags.compatibility_mode = mode;
         let table = lower(&engine, &env);
-        assert_eq!(edges(&table, 0, 0), (0.0, 8.0));
+        assert_eq!(edges(&table, 0, 0), KEPT);
         assert_eq!(edges(&table, 0, 1), KEPT);
-        assert_eq!(edges(&table, 0, 2), (4.0, 0.0));
-        assert_eq!(edges(&table, 1, 0), TRIMMED);
+        assert_eq!(edges(&table, 0, 2), KEPT);
+        assert_eq!(edges(&table, 1, 0), KEPT);
     }
 }
 
 #[test]
-fn trims_nested_line_spacing() {
+fn known_limit_trims_nested_line_spacing() {
     let lines = paragraph(ON).replace(
         r#"w:before="60" w:after="120""#,
         r#"w:beforeLines="100" w:afterLines="50""#,
@@ -149,21 +149,21 @@ fn trims_nested_line_spacing() {
     let LayoutBlock::Table(inner) = &outer.rows[0].cells[0].blocks[0] else {
         panic!("expected nested table");
     };
-    assert_eq!(edges(inner, 0, 0), (0.0, 12.0));
-    assert_eq!(edges(inner, 0, 1), (24.0, 0.0));
+    assert_eq!(edges(inner, 0, 0), (24.0, 12.0));
+    assert_eq!(edges(inner, 0, 1), (24.0, 12.0));
     assert_eq!(edges(&outer, 0, 1), KEPT);
 }
 
 #[test]
-fn honors_table_compatibility_flag() {
+fn known_limit_honors_table_compatibility_flag() {
     let auto = paragraph(ON).replace("w:spacing", r#"w:spacing w:beforeAutospacing="1""#);
     let body = table(&[paragraph(ON), auto]);
     let env = RenderEnv::default();
-    let trimmed = lower(&open(&with_table_spacing(&body, false)), &env);
-    assert_eq!(edges(&trimmed, 1, 0), TRIMMED);
-    let table = lower(&open(&with_table_spacing(&body, true)), &env);
-    assert_eq!(edges(&table, 0, 0), KEPT);
-    assert_eq!(edges(&table, 1, 0), (0.0, 8.0));
+    for allow in [false, true] {
+        let table = lower(&open(&with_table_spacing(&body, allow)), &env);
+        assert_eq!(edges(&table, 0, 0), KEPT);
+        assert_eq!(edges(&table, 1, 0), (0.0, 8.0));
+    }
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn keeps_spacing_without_the_exact_settings_part() {
 }
 
 #[test]
-fn trims_with_resolved_settings_targets() {
+fn known_limit_trims_with_resolved_settings_targets() {
     let body = table(&[paragraph(ON)]);
     for (mode, target) in [
         (11, "./settings.xml"),
@@ -195,7 +195,7 @@ fn trims_with_resolved_settings_targets() {
             .rel("rIdSettings", "settings", target)
             .bytes();
         let table = lower(&open(&bytes), &RenderEnv::default());
-        assert_eq!(edges(&table, 0, 0), TRIMMED, "{mode} {target}");
+        assert_eq!(edges(&table, 0, 0), KEPT, "{mode} {target}");
     }
 }
 
@@ -285,9 +285,9 @@ fn keeps_spacing_with_orphan_default_normal() {
 }
 
 #[test]
-fn story_json_honors_table_compatibility_flag() {
+fn known_limit_story_json_honors_table_compatibility_flag() {
     let body = table(&[paragraph(ON)]);
-    for (allow, expected) in [(true, KEPT), (false, TRIMMED)] {
+    for allow in [true, false] {
         let bytes = with_table_spacing(&body, allow);
         let host = Host::new(Arc::new(|| 0), Arc::new(|| 7), Arc::new(|| 0.0));
         let session = EditSessionCore::new(7, host);
@@ -297,12 +297,12 @@ fn story_json_honors_table_compatibility_flag() {
         let LayoutBlock::Table(table) = &blocks[0] else {
             panic!("expected table");
         };
-        assert_eq!(edges(table, 0, 0), expected);
+        assert_eq!(edges(table, 0, 0), KEPT);
     }
 }
 
 #[test]
-fn requires_unique_default_normal() {
+fn known_limit_requires_unique_default_normal() {
     let body = table(&[paragraph(ON)]);
     for styles in [
         NORMAL.replace(r#" w:default="1""#, ""),
@@ -323,9 +323,9 @@ fn requires_unique_default_normal() {
     ]);
     let engine = open(&package(&format!("{standard}{alias}"), &body).bytes());
     let table = lower(&engine, &RenderEnv::default());
-    assert_eq!(edges(&table, 0, 0), TRIMMED);
+    assert_eq!(edges(&table, 0, 0), KEPT);
     assert_eq!(edges(&table, 1, 0), KEPT);
-    assert_eq!(edges(&table, 2, 0), TRIMMED);
+    assert_eq!(edges(&table, 2, 0), KEPT);
     let env = RenderEnv {
         default_paragraph_style_id: Some("Normal".to_owned()),
         ..RenderEnv::default()
@@ -364,19 +364,19 @@ mod style_memory {
     static ALLOCATOR: TrackStyleId = TrackStyleId;
 
     #[test]
-    fn lowering_borrows_the_default_style_id() {
+    fn known_limit_lowering_borrows_the_default_style_id() {
         let id = "N".repeat(ID_LEN);
         let styles = NORMAL.replace(r#"w:styleId="Normal""#, &format!(r#"w:styleId="{id}""#));
         let engine = open(&package(&styles, &table(&[paragraph(ON)])).bytes());
         ALLOCATED_ID.set(false);
         let table = lower(&engine, &RenderEnv::default());
         assert!(!ALLOCATED_ID.get());
-        assert_eq!(edges(&table, 0, 0), TRIMMED);
+        assert_eq!(edges(&table, 0, 0), KEPT);
     }
 }
 
 #[test]
-fn requires_direct_contextual_spacing() {
+fn known_limit_requires_direct_contextual_spacing() {
     let styles = NORMAL.replace(
         "</w:style>",
         "<w:pPr><w:contextualSpacing/></w:pPr></w:style>",
@@ -387,11 +387,11 @@ fn requires_direct_contextual_spacing() {
     assert_eq!(attrs(&table, 0, 0).contextual_spacing, Some(true));
     assert_eq!(edges(&table, 0, 0), KEPT);
     assert_eq!(edges(&table, 1, 0), KEPT);
-    assert_eq!(edges(&table, 2, 0), TRIMMED);
+    assert_eq!(edges(&table, 2, 0), KEPT);
 }
 
 #[test]
-fn uses_live_style_after_restyling() {
+fn known_limit_uses_live_style_after_restyling() {
     let cell = |id: &str, properties: &str| {
         paragraph(properties).replacen("<w:p>", &format!(r#"<w:p w14:paraId="{id}">"#), 1)
     };
@@ -411,7 +411,7 @@ fn uses_live_style_after_restyling() {
     let styles = StyleResolver::from_parts(&package.parts()).unwrap();
     let env = RenderEnv::default();
     let before = lower(&engine, &env);
-    assert_eq!(edges(&before, 0, 0), TRIMMED);
+    assert_eq!(edges(&before, 0, 0), KEPT);
     assert_eq!(edges(&before, 2, 0), KEPT);
     for (id, style) in [
         ("00000A01", "Other"),
@@ -434,7 +434,7 @@ fn uses_live_style_after_restyling() {
     assert_eq!(attrs(&table, 1, 0).style_id.as_deref(), Some("Normal"));
     assert_eq!(attrs(&table, 1, 0).contextual_spacing, Some(true));
     assert_eq!(edges(&table, 1, 0), KEPT);
-    assert_eq!(edges(&table, 2, 0), TRIMMED);
+    assert_eq!(edges(&table, 2, 0), KEPT);
 }
 
 #[test]
@@ -460,7 +460,7 @@ fn unstyled_inserted_fragment_keeps_direct_contextual_spacing() {
 }
 
 #[test]
-fn styled_fragments_require_direct_formatting() {
+fn known_limit_styled_fragments_require_direct_formatting() {
     let styles = format!(
         r#"{NORMAL}<w:style w:type="table" w:styleId="Grid"><w:pPr><w:contextualSpacing/></w:pPr></w:style>"#
     );
@@ -482,44 +482,44 @@ fn styled_fragments_require_direct_formatting() {
         )
         .unwrap();
     let table = lower(&engine, &RenderEnv::default());
-    assert_eq!(edges(&table, 0, 0), TRIMMED);
+    assert_eq!(edges(&table, 0, 0), KEPT);
     assert_eq!(attrs(&table, 1, 0).contextual_spacing, Some(true));
     assert_eq!(edges(&table, 1, 0), KEPT);
 }
 
 #[test]
-fn preview_matches_full_open() {
+fn known_limit_preview_matches_full_open() {
     let body = table(&[paragraph(ON), paragraph(OFF)]) + &paragraph("").repeat(4);
     let env = RenderEnv::default();
-    for (allow, expected) in [(false, TRIMMED), (true, KEPT)] {
+    for allow in [false, true] {
         let bytes = with_table_spacing(&body, allow);
         let engine = open(&bytes);
         let preview = EngineSession::new(76403);
         assert!(seed_docx_preview(preview.doc(), &bytes, 2).unwrap());
         let full = lower(&engine, &env);
         let partial = lower(&preview, &env);
-        assert_eq!(edges(&full, 0, 0), expected);
+        assert_eq!(edges(&full, 0, 0), KEPT);
         assert_eq!(edges(&partial, 0, 0), edges(&full, 0, 0));
         assert_eq!(edges(&partial, 1, 0), edges(&full, 1, 0));
     }
 }
 
 #[test]
-fn preview_and_peer_match_full_table_layout() {
+fn known_limit_preview_and_peer_match_full_table_layout() {
     let cell = paragraph(ON).replacen("<w:p>", r#"<w:p w14:paraId="00000A01">"#, 1);
     let body = table(&[cell]) + &paragraph("").repeat(4);
     let env = RenderEnv::default();
     let mode_12 = with_settings(NORMAL, &body, "settings.xml", &settings(12, ""));
-    for (bytes, expected) in [
-        (package(NORMAL, &body).bytes(), TRIMMED),
-        (unlinked_settings(&body).bytes(), KEPT),
-        (mode_12.bytes(), KEPT),
-        (relocated_main(&body, "settings.xml"), KEPT),
-        (relocated_main(&body, "/word/settings.xml"), KEPT),
+    for bytes in [
+        package(NORMAL, &body).bytes(),
+        unlinked_settings(&body).bytes(),
+        mode_12.bytes(),
+        relocated_main(&body, "settings.xml"),
+        relocated_main(&body, "/word/settings.xml"),
     ] {
         let engine = open(&bytes);
         let full = lower(&engine, &env);
-        assert_eq!(edges(&full, 0, 0), expected);
+        assert_eq!(edges(&full, 0, 0), KEPT);
 
         let preview = EngineSession::new(76403);
         assert!(seed_docx_preview(preview.doc(), &bytes, 2).unwrap());
@@ -636,51 +636,37 @@ mod cell_spacing_round_trip {
         docx_parse::write_docx_s13(request, bytes).unwrap()
     }
 
-    fn initial(table: &TableBlock) {
-        assert_eq!(edges(table, 0, 0), (0.0, 16.0));
-        assert_eq!(edges(table, 0, 1), (16.0, 0.0));
+    fn assert_spacing(table: &TableBlock) {
+        assert_eq!(edges(table, 0, 0), (16.0, 16.0));
+        assert_eq!(edges(table, 0, 1), (16.0, 16.0));
     }
 
-    fn check(style: &str, table: TableBlock, saved: &[u8], normal_before: f64) {
-        let reopened = live(&session(saved, true));
-        if style == "Other" {
-            assert_eq!(edges(&table, 0, 0).0, 16.0, "Other must keep 240 twips");
-        } else {
-            assert_eq!(edges(&table, 0, 0).0, normal_before);
-        }
-        assert_eq!(attrs(&table, 0, 0).style_id.as_deref(), Some(style));
-        assert_eq!(attrs(&table, 0, 1).style_id.as_deref(), Some("Normal"));
-        assert_eq!(json!(table), json!(reopened), "live vs reopened {style}");
-    }
-
-    fn check_session(
-        bytes: &[u8],
-        editor: &EditSessionCore,
-        style: &str,
-        table: TableBlock,
-        normal_before: f64,
-    ) {
+    fn check_session(bytes: &[u8], editor: &EditSessionCore, style: &str, table: TableBlock) {
         let saved = export(
             bytes,
             &editor.paragraphs(CELL).unwrap(),
             &editor.paragraph_save_plan().unwrap(),
         );
-        check(style, table, &saved, normal_before);
+        let reopened = live(&session(&saved, true));
+        assert_spacing(&table);
+        assert_eq!(attrs(&table, 0, 0).style_id.as_deref(), Some(style));
+        assert_eq!(attrs(&table, 0, 1).style_id.as_deref(), Some("Normal"));
+        assert_eq!(json!(table), json!(reopened), "live vs reopened {style}");
     }
 
-    fn via_session(normal_before: f64, change: impl Fn(&EditSessionCore, &str)) {
+    fn via_session(change: impl Fn(&EditSessionCore, &str)) {
         let bytes = source();
         let editor = session(&bytes, true);
-        initial(&live(&editor));
+        assert_spacing(&live(&editor));
         for style in ["Other", "Normal"] {
             change(&editor, style);
-            check_session(&bytes, &editor, style, live(&editor), normal_before);
+            check_session(&bytes, &editor, style, live(&editor));
         }
     }
 
     #[test]
-    fn restyle_via_session_matches_reopen() {
-        via_session(0.0, |editor, style| {
+    fn known_limit_restyle_via_session_matches_reopen() {
+        via_session(|editor, style| {
             editor
                 .apply_paragraph_style(CELL, FIRST, 0, FIRST, 1, style, None, None)
                 .unwrap();
@@ -688,8 +674,8 @@ mod cell_spacing_round_trip {
     }
 
     #[test]
-    fn restyle_via_session_batch_matches_reopen() {
-        via_session(16.0, |editor, style| {
+    fn known_limit_restyle_via_session_batch_matches_reopen() {
+        via_session(|editor, style| {
             let request = json!({
                 "expectVersion": editor.version(),
                 "steps": [{"op": "setParagraphStyle", "target": {"story": CELL, "paraId": FIRST},
@@ -702,7 +688,7 @@ mod cell_spacing_round_trip {
     }
 
     fn delta(attributes: impl Fn(&str) -> Value) {
-        via_session(0.0, |editor, style| {
+        via_session(|editor, style| {
             let json = attributes(style).to_string();
             editor
                 .set_paragraph_attrs(CELL, FIRST, 0, FIRST, 1, &json, None, None)
@@ -711,18 +697,18 @@ mod cell_spacing_round_trip {
     }
 
     #[test]
-    fn restyle_via_paragraph_attrs_p_style_matches_reopen() {
+    fn known_limit_restyle_via_paragraph_attrs_p_style_matches_reopen() {
         delta(|style| json!({"pStyle": style}));
     }
 
     #[test]
-    fn restyle_via_paragraph_attrs_other_p_style_matches_reopen() {
+    fn known_limit_restyle_via_paragraph_attrs_other_p_style_matches_reopen() {
         delta(|style| json!({"other": {"pStyle": style}}));
     }
 
     #[test]
-    fn restyle_via_paragraph_attr_p_style_matches_reopen() {
-        via_session(0.0, |editor, style| {
+    fn known_limit_restyle_via_paragraph_attr_p_style_matches_reopen() {
+        via_session(|editor, style| {
             editor
                 .set_paragraph_attr(FIRST, "pStyle", &json!(style).to_string())
                 .unwrap();
@@ -730,24 +716,21 @@ mod cell_spacing_round_trip {
     }
 
     #[test]
-    fn restyle_via_raw_p_style_matches_reopen() {
-        via_session(0.0, |editor, style| {
+    fn known_limit_restyle_via_raw_p_style_matches_reopen() {
+        via_session(|editor, style| {
             let ops = json!([{"op": "setEmbedAttr", "index": 1, "key": "pStyle", "value": style}]);
             editor.apply_raw_ops(CELL, &ops.to_string()).unwrap();
         });
     }
 
-    fn via_engine(
-        normal_before: f64,
-        change: impl Fn(&EditingDoc, &ParaSelector, &str, &StyleResolver),
-    ) {
+    fn via_engine(change: impl Fn(&EditingDoc, &ParaSelector, &str, &StyleResolver)) {
         let bytes = source();
         let engine = open(&bytes);
         let styles = StyleResolver::from_parts(&ooxml_opc::unzip_parts(&bytes).unwrap()).unwrap();
         let selector = ParaSelector::One(FIRST.to_owned());
         let env = RenderEnv::default();
         let current = || layout(&engine.lower_story_json("body", &env).unwrap());
-        initial(&current());
+        assert_spacing(&current());
         for style in ["Other", "Normal"] {
             change(engine.doc(), &selector, style, &styles);
             let table = current();
@@ -755,16 +738,16 @@ mod cell_spacing_round_trip {
             exporter
                 .load(&engine.doc().encode_state_as_update_v1())
                 .unwrap();
-            check_session(&bytes, &exporter, style, table, normal_before);
+            check_session(&bytes, &exporter, style, table);
         }
     }
 
     #[test]
-    fn restyle_via_engine_batch_matches_reopen() {
+    fn known_limit_restyle_via_engine_batch_matches_reopen() {
         use docx_edit::{EditOperation, EditRequest, EditStep, ParagraphTarget, UndoSession};
 
         let undo = UndoSession::new();
-        via_engine(16.0, |doc, _, style, _| {
+        via_engine(|doc, _, style, _| {
             let request = EditRequest {
                 expect_version: doc.version(),
                 source: docx_edit::EditSource::Host,
@@ -782,16 +765,16 @@ mod cell_spacing_round_trip {
     }
 
     #[test]
-    fn restyle_paragraphs_matches_reopen() {
-        via_engine(0.0, |doc, selector, style, styles| {
+    fn known_limit_restyle_paragraphs_matches_reopen() {
+        via_engine(|doc, selector, style, styles| {
             doc.restyle_paragraphs(&EditCtx::local("", ""), selector, style, styles)
                 .unwrap();
         });
     }
 
     #[test]
-    fn restyle_via_resolved_style_projection_matches_reopen() {
-        via_engine(0.0, |doc, selector, style, _| {
+    fn known_limit_restyle_via_resolved_style_projection_matches_reopen() {
+        via_engine(|doc, selector, style, _| {
             let projection = ResolvedStyleProjection {
                 style_id: style.to_owned(),
                 known: true,
