@@ -6209,24 +6209,21 @@ impl RegionPlacementState {
         false
     }
 
-    fn restore_metadata(&mut self, primary: &mut PaginationState) {
+    fn restore_metadata(&mut self, primary: &PaginationState) {
         let Some(compact) = self.compact.take() else {
             return;
         };
-        let layout = primary.layout.as_mut().expect("retained region layout");
+        let layout = primary.layout.as_ref().expect("retained region layout");
         let mut line_marks = compact.line_marks.into_iter().peekable();
         for (end, page) in compact.page_runs {
             while self.layout.pages.len() < end {
                 let index = self.layout.pages.len();
                 let mut page = page.clone();
-                let base = &mut layout.pages[index];
-                page.number = base.number;
+                page.number = layout.pages[index].number;
                 if let Some((_, marks)) = line_marks.next_if(|(i, _)| *i == index) {
                     page.put_line_marks(marks);
                 } else {
-                    let marks = base.take_line_marks();
-                    page.put_line_marks(marks.clone());
-                    base.put_line_marks(marks);
+                    page.put_line_marks(layout.pages[index].clone().take_line_marks());
                 }
                 self.layout.pages.push(page);
             }
@@ -6710,7 +6707,7 @@ fn place_region_pass(
     fingerprints: &[Fingerprint],
     phase: RegionPlacementPhase,
     passes: &mut RegionPlacementPasses,
-    previous: &mut PaginationState,
+    previous: &PaginationState,
 ) -> Result<Layout, docx_layout::LayoutError> {
     #[cfg(test)]
     REGION_WORK_COUNTS.with(|counts| {
@@ -10244,7 +10241,7 @@ impl EngineSession {
                 &fingerprints,
                 RegionPlacementPhase::Shape(phase),
                 passes,
-                &mut self.pagination.borrow_mut(),
+                &self.pagination.borrow(),
             )
         })
     }
@@ -11098,7 +11095,7 @@ impl EngineSession {
                     &block_fingerprints,
                     RegionPlacementPhase::Body,
                     &mut placement_passes,
-                    &mut self.pagination.borrow_mut(),
+                    &self.pagination.borrow(),
                 )
             } else {
                 docx_layout::place::layout_document(&mut input)
@@ -11206,7 +11203,7 @@ impl EngineSession {
                         &fingerprints,
                         note_phase,
                         &mut placement_passes,
-                        &mut self.pagination.borrow_mut(),
+                        &self.pagination.borrow(),
                     )?
                 };
                 apply_document_regions(&mut layout, &regions);
@@ -11275,7 +11272,7 @@ impl EngineSession {
                         &block_fingerprints,
                         note_phase,
                         &mut placement_passes,
-                        &mut self.pagination.borrow_mut(),
+                        &self.pagination.borrow(),
                     )
                     .map_err(layout_error_message)?;
                     apply_document_regions(&mut layout, &regions);
@@ -17712,7 +17709,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let expected = page_marks(&pass.layout);
         assert!(pass.compact(&mut primary));
         assert_eq!(pass.compact.as_ref().unwrap().page_runs.len(), 1);
-        pass.restore_metadata(&mut primary);
+        pass.restore_metadata(&primary);
         assert_eq!(page_marks(&pass.layout), expected);
     }
 
@@ -17723,7 +17720,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         assert!(pass.compact(&mut primary));
         assert!(pass.compact.as_ref().unwrap().line_marks.is_empty());
         let entries = pass.retained_entries();
-        pass.restore_metadata(&mut primary);
+        pass.restore_metadata(&primary);
         assert_eq!(
             page_marks(&pass.layout),
             page_marks(primary.layout.as_ref().unwrap())
@@ -17737,7 +17734,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             [(1, HashMap::new())]
         );
         assert_eq!(pass.retained_entries(), entries + 1);
-        pass.restore_metadata(&mut primary);
+        pass.restore_metadata(&primary);
         assert_eq!(page_marks(&pass.layout), expected);
     }
 
@@ -17812,7 +17809,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let mut pass = make_pass(&primary);
         assert!(pass.compact(&mut primary));
         assert!(pass.compact.as_ref().unwrap().checkpoints.is_empty());
-        pass.restore_metadata(&mut primary);
+        pass.restore_metadata(&primary);
         assert_eq!(
             pass.checkpoints[1]
                 .flow
@@ -17830,7 +17827,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let checkpoints = &pass.compact.as_ref().unwrap().checkpoints;
         assert_eq!(checkpoints.len(), 1);
         assert_eq!(checkpoints[0].0, 1);
-        pass.restore_metadata(&mut primary);
+        pass.restore_metadata(&primary);
         assert_eq!(
             pass.checkpoints[1].flow.leading_spacing_spent.to_bits(),
             (-0.0_f64).to_bits()
