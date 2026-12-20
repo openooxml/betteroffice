@@ -28,9 +28,7 @@ fn prepare(doc: &EditingDoc, source: &[u8], route: Route) -> Result<(), SessionS
         seed: matches!(route, Route::SeededRequest).then(|| "0".repeat(64)),
         ..Default::default()
     };
-    let request = doc
-        .save_docx_request(&options)?
-        .expect("edited paragraph");
+    let request = doc.save_docx_request(&options)?.expect("edited paragraph");
     match route {
         Route::Request | Route::SeededRequest => {}
         Route::Json => {
@@ -60,10 +58,7 @@ fn live_bookmarks_refuse_at_preparation_on_every_request_route() {
         ("terminator", "<w:r><w:t>>Beta</w:t></w:r>"),
         ("escaped terminator", "<w:r><w:t>]]&gt;Beta</w:t></w:r>"),
         ("preserve", preserve.as_str()),
-        (
-            "rsidR",
-            r#"<w:r w:rsidR="00001234"><w:t>Beta</w:t></w:r>"#,
-        ),
+        ("rsidR", r#"<w:r w:rsidR="00001234"><w:t>Beta</w:t></w:r>"#),
         (
             "ptab",
             r#"<w:r><w:t>Beta</w:t><w:ptab w:alignment="right" w:relativeTo="margin" w:leader="none"/></w:r>"#,

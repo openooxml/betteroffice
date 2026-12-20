@@ -936,7 +936,8 @@ fn direct_save_preserves_the_source_around_the_edited_text_or_refuses() -> TestR
         format!("{BETA}<w:r><w:t>Elm</w:t></w:r>"),
         PTAB_RUN.to_owned(),
         "<w:r><w:t>Be</w:t><w:br/><w:t>ta</w:t></w:r>".to_owned(),
-        r#"<w:r w:rsidR="00001234"><w:t>A</w:t><w:br w:clear="none"/><w:t>B</w:t></w:r>"#.to_owned(),
+        r#"<w:r w:rsidR="00001234"><w:t>A</w:t><w:br w:clear="none"/><w:t>B</w:t></w:r>"#
+            .to_owned(),
     ] {
         for collapsed in [false, true] {
             let content = if collapsed {

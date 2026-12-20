@@ -355,7 +355,8 @@ impl EditingDoc {
             unchanged,
             determinism,
             SaveTarget::Native(bookmark),
-        )? else {
+        )?
+        else {
             let saved = if stamping {
                 save_stamp(&source, options)?
             } else {
@@ -1524,7 +1525,9 @@ impl EditingDoc {
         let new = text.strip_suffix(&trailing)?;
         if ((new.starts_with(char::is_whitespace) || new.ends_with(char::is_whitespace))
             && target.attributes.get("xml:space").map(String::as_str) != Some("preserve"))
-            || new.chars().any(|ch| ch < ' ' || matches!(ch, '\u{fffe}' | '\u{ffff}'))
+            || new
+                .chars()
+                .any(|ch| ch < ' ' || matches!(ch, '\u{fffe}' | '\u{ffff}'))
         {
             return None;
         }
@@ -1571,7 +1574,8 @@ impl EditingDoc {
         collapsed: bool,
     ) -> Option<(String, u32)> {
         let seeded = EditingDoc::new(1);
-        crate::seed::seed_stories_with_limits(&seeded, &source.bytes(), &source.parse_limits).ok()?;
+        crate::seed::seed_stories_with_limits(&seeded, &source.bytes(), &source.parse_limits)
+            .ok()?;
         let mut expected = seeded.paragraph_segments(BODY_STORY, key).ok()??;
         let live = self.paragraph_segments(BODY_STORY, key).ok()??;
         let mut text = String::new();
@@ -1642,11 +1646,15 @@ impl EditingDoc {
             return None;
         }
         let snapshot = txn.snapshot();
-        if snapshot.delete_set.get(&mark.client).is_some_and(|deleted| {
-            deleted
-                .ranges()
-                .any(|range| range.start < mark.clock && first < range.end)
-        }) {
+        if snapshot
+            .delete_set
+            .get(&mark.client)
+            .is_some_and(|deleted| {
+                deleted
+                    .ranges()
+                    .any(|range| range.start < mark.clock && first < range.end)
+            })
+        {
             return None;
         }
         let shift = |offset: u32| {
