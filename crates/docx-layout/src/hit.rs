@@ -1062,6 +1062,19 @@ fn shape_contains_point(shape: &ShapePrimitive, x: f64, y: f64) -> bool {
     x >= sx && x <= sx + w && y >= sy && y <= sy + h
 }
 
+fn containing_cell_area(hit: &TextHit<'_>, x: f64, y: f64) -> Option<f64> {
+    let cell = hit.attrs.cell.as_ref()?;
+    if cell.continuation == Some(true) {
+        return None;
+    }
+    let clip = hit.attrs.clip_group.as_ref()?.clip.as_ref()?;
+    let left = clip.x.as_ref()?.as_f64()?;
+    let top = clip.y.as_ref()?.as_f64()?;
+    let width = clip.w.as_ref()?.as_f64()?;
+    let height = clip.h.as_ref()?.as_f64()?;
+    (left <= x && x < left + width && top <= y && y < top + height).then_some(width * height)
+}
+
 /// The shared point resolver over one primitive list — a page body or a single
 /// header/footer band, both of which use page coordinates. `typeable` says the
 /// point is in the region's typeable area (false for a band, which has no
@@ -1080,7 +1093,7 @@ fn resolve_point_in<'a>(
     // outranks text for the CURSOR only: the pointer path selects an image
     // before it asks for a position, so position resolution keeps its own order
     let image_target = over_selectable_image(prims, candidates.clone(), x, y);
-    let hits: Vec<_> = candidates
+    let mut hits: Vec<_> = candidates
         .clone()
         .filter_map(|(_, p)| text_hit(p))
         .collect();
@@ -1094,6 +1107,17 @@ fn resolve_point_in<'a>(
     } else {
         HoverTarget::None
     };
+
+    // A blank cell has only a zero-width caret stop. Scope the nearest-line
+    // search to the painted cell before comparing distances to other stops.
+    // The innermost cell of a nested table has the smallest containing clip.
+    if let Some(area) = hits
+        .iter()
+        .filter_map(|hit| containing_cell_area(hit, x, y))
+        .min_by(f64::total_cmp)
+    {
+        hits.retain(|hit| containing_cell_area(hit, x, y) == Some(area));
+    }
 
     // 1. direct hit on a text primitive's box, in paint order
     for h in &hits {
@@ -2653,6 +2677,60 @@ mod tests {
             }]
         }))
         .unwrap()
+    }
+
+    fn cell_run(left: f64, top: f64, col: u64, pos: i64, blank: bool) -> serde_json::Value {
+        let mut item = run(left + 6.0, top + 16.0, 30.0, pos);
+        if blank {
+            item["width"] = 0.into();
+            item["text"] = "".into();
+            item["docEnd"] = pos.into();
+        }
+        item["cell"] = serde_json::json!({"row": if top == 200.0 { 3 } else { 2 }, "col": col, "colSpan": 1, "rowSpan": 1});
+        item["clipGroup"] = serde_json::json!({"clip":{"x":left,"y":top,"w":120,"h":40}});
+        item
+    }
+
+    #[test]
+    fn table_click_stays_inside_the_cell_across_its_blank_space() {
+        for blank in [true, false] {
+            let dl = page(
+                serde_json::json!({"x":0,"y":0,"width":500,"height":500}),
+                vec![
+                    cell_run(40.0, 160.0, 0, 1, true),
+                    cell_run(160.0, 160.0, 1, 11, blank),
+                    cell_run(280.0, 160.0, 2, 21, true),
+                    cell_run(160.0, 200.0, 1, 31, true),
+                ],
+            );
+            let end = if blank { 11 } else { 16 };
+            for x in [220.0, 232.0, 262.0, 279.0] {
+                for y in [170.0, 198.0] {
+                    assert_eq!(hit_test(&dl, 0, x, y), Some(end), "{x}, {y}");
+                    assert_eq!(hit_test_regions(&dl, 0, x, y).unwrap().pos, Some(end));
+                }
+            }
+            assert_eq!(hit_test(&dl, 0, 159.0, 170.0), Some(1));
+            assert_eq!(hit_test(&dl, 0, 281.0, 170.0), Some(21));
+            assert_eq!(hit_test(&dl, 0, 161.0, 201.0), Some(31));
+        }
+    }
+
+    #[test]
+    fn table_click_prefers_nested_cell_and_keeps_regular_hits_outside() {
+        let mut inner = cell_run(180.0, 164.0, 0, 11, true);
+        inner["clipGroup"]["clip"] = serde_json::json!({"x":180,"y":164,"w":80,"h":24});
+        let dl = page(
+            serde_json::json!({"x":0,"y":0,"width":500,"height":500}),
+            vec![
+                cell_run(160.0, 160.0, 1, 1, true),
+                inner,
+                run(280.0, 176.0, 50.0, 21),
+            ],
+        );
+        assert_eq!(hit_test(&dl, 0, 259.0, 180.0), Some(11));
+        assert_eq!(hit_test(&dl, 0, 260.0, 180.0), Some(1));
+        assert_eq!(hit_test(&dl, 0, 280.0, 176.0), Some(21));
     }
 
     /// A content box at x 80..420 / y 80..420, one run whose band is y 84..104
