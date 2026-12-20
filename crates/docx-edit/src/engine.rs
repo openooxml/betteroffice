@@ -17638,6 +17638,11 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             paragraph["block"]["id"] = json!(format!("body-{index}"));
             measured.push(paragraph.clone());
         }
+        let start = measured.len() * 3;
+        note["block"]["pmStart"] = json!(start);
+        note["block"]["pmEnd"] = json!(start + 2);
+        note["block"]["runs"][0]["pmStart"] = json!(start + 1);
+        note["block"]["runs"][0]["pmEnd"] = json!(start + 2);
         measured.push(note);
         for (text, incremental) in [("x", false), ("y", true)] {
             request["measured"][27 * 14]["block"]["runs"][0]["text"] = json!(text);
