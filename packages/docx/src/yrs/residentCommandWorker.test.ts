@@ -1,10 +1,13 @@
-import { beforeAll, expect, spyOn, test } from 'bun:test';
+import { beforeAll, expect, setSystemTime, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { parseDocx } from '../docx/parser';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { applyFrameDeltaOwned, decodeFrameDelta, type RetainedFrame } from '../layout/render/frameDelta';
 import { displayPrimitiveRect } from '../layout/render/displayListGeometry';
 import { loadRustDisplayListQueryEngine } from '../layout/render/rustDisplayList';
+import { getCommentText } from '../utils/comments';
+import { DEFAULT_COMPATIBILITY_FLAGS } from '../docx/settingsParser';
 import { preloadEditWasm } from './wasm/index';
 import { EditSession as EngineEditSession } from '../wasm/engineEdit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
@@ -111,17 +114,21 @@ function syntheticDocument(headersFooters = false, notes = false, controls = fal
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
 }
 
-export async function openWorker(options: { collaboration?: boolean; headersFooters?: boolean; layoutWithRegions?: boolean; notes?: boolean; controls?: boolean; propertyImages?: boolean; objects?: boolean; imageMedia?: boolean; bodyXml?: string; sectPr?: string; comments?: string; displayWindow?: [number, number]; factory?: typeof startWorker; prepare?: (engine: Awaited<ReturnType<typeof createResidentEngineSession>>) => { story: string; paraId: string; offset: number }; commentsXml?: string; commentsExtendedXml?: string; headerXml?: string;
+export async function openWorker(options: { source?: 'bytes' | 'parsed'; collaboration?: boolean; headersFooters?: boolean; layoutWithRegions?: boolean; notes?: boolean; controls?: boolean; propertyImages?: boolean; objects?: boolean; imageMedia?: boolean; bodyXml?: string; sectPr?: string; comments?: string; displayWindow?: [number, number]; factory?: typeof startWorker; prepare?: (engine: Awaited<ReturnType<typeof createResidentEngineSession>>) => { story: string; paraId: string; offset: number }; commentsXml?: string; commentsExtendedXml?: string; headerXml?: string;
   /** Also registers a Noto Sans KR subset: Liberation Sans falls back to it, and `Noto Sans KR` names it. */
   korean?: boolean;
   /** With `korean`, also a Dotum view of that subset (Dotum's line metrics), which `돋움` names. */
   dotum?: boolean } = {}) {
   const worker = (options.factory ?? startWorker)(8301);
-  const client = options.collaboration ? new DocxSourceWorkerClient(worker) : new ResidentEngineWorkerClient(worker);
+  const client = options.source || options.collaboration ? new DocxSourceWorkerClient(worker) : new ResidentEngineWorkerClient(worker);
   try {
     const bytes = syntheticDocument(options.headersFooters, options.notes, options.controls, options.bodyXml, options.sectPr, options.commentsXml ?? options.comments, options.commentsExtendedXml, options.imageMedia, options.headerXml);
-    if (client instanceof DocxSourceWorkerClient) await client.openSource({ bytes, collaboration: { clientId: 8301 } });
-    else await client.open(bytes, { generation: 'd1-command-worker' });
+    if (client instanceof DocxSourceWorkerClient) {
+      const source = options.source === 'parsed'
+        ? { document: await parseDocx(bytes, { preloadFonts: false }) }
+        : { bytes };
+      await client.openSource({ ...source, ...(options.collaboration ? { collaboration: { clientId: 8301 } } : {}) });
+    } else await client.open(bytes, { generation: 'd1-command-worker' });
     const engine = worker.sessions[0]!;
     if (options.propertyImages || options.objects) engine.applyRawOps('body', [1, 2].map(index => ({
       op: 'insertEmbed', index, kind: 'image', payload: {
@@ -1283,6 +1290,168 @@ test('replace_matches_and_range_highlights_share_native_version_and_layout_ident
     expect((await client.documentReadAt({ kind: 'rangeHighlights', ranges: [], expectVersion: current, expectFrameEpoch: initial.frame.revision }, current))).toMatchObject({ status: 'ok', value: null });
   } finally { client.destroy(); }
 }, TIMEOUT);
+
+test('the document read returns the live model and edit version before saving', async () => {
+  const { client, initial, point, worker } = await openWorker({ headersFooters: true });
+  try {
+    const before = await client.documentRead({ kind: 'document' });
+    const applied = await client.edit(intent(1, initial.version, 'applyEdits', { request: {
+      expectVersion: before.version,
+      steps: [{ op: 'insertText', target: { kind: 'paragraph', story: 'body', paraId: point.paraId }, at: 'end', text: ' edited' }],
+    } }));
+    const edit = applied.editState?.batch?.result;
+    if (!edit?.ok || !edit.applied) throw new Error('The worker did not apply the edit');
+
+    const settings = { defaultTabStop: 420, compatibilityFlags: DEFAULT_COMPATIBILITY_FLAGS };
+    const host = { package: { ...before.value.package, settings } };
+    const after = await client.documentRead({ kind: 'document', host });
+    expect(after.version).toBe(edit.version);
+    expect(after.version).not.toBe(before.version);
+    expect(getCommentText(before.value.package.document.content)).toBe('Seed');
+    expect(getCommentText(after.value.package.document.content)).toBe('Seed edited');
+    expect(getCommentText(after.value.package.headers?.get('rIdHeader')?.content)).toBe('H');
+    expect(after.value.package.settings).toEqual(settings);
+    expect(after.value.originalBuffer).toEqual(before.value.originalBuffer);
+    expect(worker.requests).not.toContain('save');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('reading an edited document preserves the bytes of its next worker save', async () => {
+  const saveEdited = async (read: boolean) => {
+    const headerXml = '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:p w14:paraId="0000E001"><w:r><w:t>Header</w:t></w:r></w:p></w:hdr>';
+    const { client, initial, point } = await openWorker({ headersFooters: true, headerXml });
+    try {
+      const { version } = await client.documentRead({ kind: 'readParagraphs', request: { view: 'accepted' } });
+      const applied = await client.edit(intent(1, initial.version, 'applyEdits', { request: {
+        expectVersion: version,
+        steps: [
+          { op: 'insertText', target: { kind: 'paragraph', story: 'body', paraId: point.paraId }, at: 'end', text: ' body edit' },
+          { op: 'insertText', target: { kind: 'paragraph', story: 'hf:rIdHeader', paraId: '0000E001' }, at: 'end', text: ' header edit' },
+        ],
+      } }));
+      expect(applied.editState?.batch?.result).toMatchObject({ ok: true, applied: true });
+      if (read) {
+        const { value } = await client.documentRead({ kind: 'document' });
+        expect(getCommentText(value.package.document.content)).toBe('Seed body edit');
+        expect(getCommentText(value.package.headers?.get('rIdHeader')?.content)).toBe('Header header edit');
+      }
+      const { bytes } = await client.save({ comments: [] });
+      const saved = new Uint8Array(bytes);
+      const parts = unzipContainer(saved);
+      const decoder = new TextDecoder();
+      expect(decoder.decode(parts['word/document.xml'])).toContain(' body edit');
+      expect(decoder.decode(parts['word/header.xml'])).toContain(' header edit');
+      return saved;
+    } finally { client.destroy(); }
+  };
+
+  setSystemTime(new Date('2026-10-02T12:00:00Z'));
+  try {
+    const withoutRead = await saveEdited(false);
+    expect(await saveEdited(true)).toEqual(withoutRead);
+  } finally { setSystemTime(); }
+}, TIMEOUT);
+
+const readSaveBody = '<w:p w14:paraId="00000001"><w:r><w:t>Seed</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>' +
+  '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>' +
+  '<w:p w14:paraId="0000C001"><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+const readSaveStories = {
+  'table cell': { story: 'body:t0:r0c0', root: 'body', part: 'word/document.xml', text: 'Cell' },
+  header: { story: 'hf:rIdHeader', root: 'hf:rIdHeader', part: 'word/header.xml', text: 'H' },
+  footnote: { story: 'fn:1', root: 'fn:1', part: 'word/footnotes.xml', text: 'Note' },
+} as const;
+
+for (const source of ['bytes', 'parsed'] as const) {
+  const saveNestedEdit = async (target: keyof typeof readSaveStories, read: boolean, followUp?: 'remote update' | 'undo') => {
+    const { client, engine, initial } = await openWorker({
+      source, headersFooters: true, notes: true, bodyXml: readSaveBody, collaboration: followUp === 'remote update',
+    });
+    try {
+      await client.save({ comments: [] });
+      const insert = async (name: keyof typeof readSaveStories, suffix: string, seq: number, basis: number) => {
+        const { story, text } = readSaveStories[name];
+        const { version, value } = await client.documentRead({ kind: 'readParagraphs', request: { story, view: 'accepted' } });
+        if (!value.ok) throw new Error(value.failure.message);
+        expect(value.paragraphs[0]?.text).toBe(text);
+        const applied = await client.edit(intent(seq, basis, 'applyEdits', { request: {
+          expectVersion: version,
+          history: 'separate',
+          steps: [{ op: 'insertText', target: { kind: 'paragraph', story, paraId: value.paragraphs[0]!.paraId }, at: 'end', text: suffix }],
+        } }));
+        expect(applied.editState?.batch?.result).toMatchObject({ ok: true, applied: true });
+        return applied.version;
+      };
+
+      const { part, root, text } = readSaveStories[target];
+      const header = readSaveStories.header;
+      const version = await insert(target, ' LocalEdit', 1, initial.version);
+      const beforeRead = followUp === 'undo' ? await insert('header', ' UndoEdit', 2, version) : version;
+      if (read) {
+        const { value: { package: pkg } } = await client.documentRead({ kind: 'document' });
+        const content = target === 'header' ? pkg.headers?.get('rIdHeader')?.content
+          : target === 'footnote' ? pkg.footnotes?.find(note => note.id === 1)?.content
+          : pkg.document.content;
+        expect(getCommentText(content)).toContain(`${text} LocalEdit`);
+        if (followUp === 'undo') {
+          expect(getCommentText(pkg.headers?.get('rIdHeader')?.content)).toBe('H UndoEdit');
+        }
+      }
+
+      if (followUp === 'remote update') {
+        const remote = await createYrsSession({ clientId: 8322 });
+        try {
+          remote.loadState(engine.encodeState());
+          remote.insertText({ story: header.story, paraId: remote.paragraphs(header.story)[0]!.paraId, offset: 0 }, 'PeerEdit ');
+          const update = remote.encodeStateAsUpdate(engine.encodeStateVector()).slice().buffer;
+          const merged = await client.edit(intent(2, beforeRead, 'applyRemoteUpdate', { update }));
+          expect(merged.outcomes[0]?.status).toBe('applied');
+        } finally { remote.destroy(); }
+      } else if (followUp === 'undo') {
+        const undone = await client.edit(intent(3, beforeRead, 'undo', {}));
+        expect(undone.outcomes[0]?.status).toBe('applied');
+      }
+
+      const project = source === 'bytes' ? spyOn(projectionModule, 'yrsToDocument') : undefined;
+      try {
+        const saved = new Uint8Array((await client.save({ comments: [] })).bytes);
+        const parts = unzipContainer(saved);
+        const decoder = new TextDecoder();
+        expect(decoder.decode(parts[part])).toContain(' LocalEdit');
+        if (followUp === 'remote update') {
+          expect(decoder.decode(parts[header.part])).toContain('PeerEdit ');
+        } else if (followUp === 'undo') {
+          const xml = decoder.decode(parts[header.part]);
+          expect(xml).toContain('>H</w:t>');
+          expect(xml).not.toContain('UndoEdit');
+        }
+        if (project) {
+          expect(project.mock.calls[0]?.[2]?.storyIds).toEqual(new Set(followUp ? [root, header.root] : [root]));
+        }
+        return saved;
+      } finally { project?.mockRestore(); }
+    } finally { client.destroy(); }
+  };
+
+  for (const target of ['table cell', 'header', 'footnote'] as const) {
+    test(source === 'bytes'
+      ? `bytes open preserves the ${target} edit and save projection after a document read`
+      : `parsed open reads and saves the edited ${target} after an earlier save`, async () => {
+      setSystemTime(new Date('2026-10-02T12:00:00Z'));
+      try {
+        const withoutRead = await saveNestedEdit(target, false);
+        expect(await saveNestedEdit(target, true)).toEqual(withoutRead);
+      } finally { setSystemTime(); }
+    }, TIMEOUT);
+  }
+
+  test(`${source} open saves the table cell edit and a remote header update after a document read`, async () => {
+    await saveNestedEdit('table cell', true, 'remote update');
+  }, TIMEOUT);
+
+  test(`${source} open saves the table cell edit after reading and undoing a separate header edit`, async () => {
+    await saveNestedEdit('table cell', true, 'undo');
+  }, TIMEOUT);
+}
 
 test('worker batch validation and ordered edits return receipts, refuse stale requests, and undo once', async () => {
   const { client, initial, point } = await openWorker();

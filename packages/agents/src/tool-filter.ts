@@ -1,4 +1,5 @@
-export type OfficeFormat = 'docx' | 'xlsx' | 'pptx';
+import type { OfficeFormat } from './types';
+export type { OfficeFormat } from './types';
 
 export const OFFICE_FORMATS: readonly OfficeFormat[] = ['docx', 'xlsx', 'pptx'];
 

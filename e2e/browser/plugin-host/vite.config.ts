@@ -67,6 +67,25 @@ export default defineConfig({
           if (!wrapping.test(source)) this.error('Update the main-thread workbook capture for loader.ts');
           return source.replace(wrapping, '$1 globalThis.__xlsxMainEngineProbe?.capture();');
         }
+        if (file.endsWith('/DocxEditor/peerless/PeerlessDocxEditor.tsx')) {
+          const tracked = 'const trackedChanges = controller.trackedChanges();';
+          if (!source.includes(tracked)) this.error('Update the peerless sidebar probe');
+          return source.replace(tracked, `${tracked}
+            useEffect(() => {
+              if (!globalThis.__proposalSidebar || !commentReview?.value || !trackedChanges ||
+                  trackedChanges !== controller.trackedChanges()) return;
+              if (workerRevisionRequest(commentReview) && revisionRead?.version !== commentReview.version) return;
+              globalThis.__proposalSidebar(trackedChanges.ids.size, trackedChanges.entries.length);
+            }, [commentReview, revisionRead, trackedChanges]);`);
+        }
+        if (file.endsWith('/docx-react/src/components/DocxEditor.tsx')) {
+          const open = 'workerRevisionsRef.current = () => setShowCommentsSidebar(true);';
+          if (!source.includes(open)) this.error('Update the legacy sidebar probe');
+          return source.replace(open, `${open}
+            useEffect(() => {
+              globalThis.__proposalSidebar?.(trackedChanges.length, trackedChanges.length);
+            }, [trackedChanges]);`);
+        }
         if (file.endsWith('/DocxEditor/hooks/useYrsCoreSession.ts')) {
           const creation = /const (\w+) = await yrs\.createYrsSession\([^;]+\);/g;
           if (!creation.test(source)) {
@@ -94,6 +113,10 @@ export default defineConfig({
         replacement: resolve(root, 'packages/docx-react/src/styles/editor.css'),
       },
       {
+        find: /^@betteroffice\/docx-i18n\/(runtime|en)$/,
+        replacement: resolve(root, 'packages/docx-i18n/src/$1.ts'),
+      },
+      {
         find: /^@betteroffice\/docx-i18n$/,
         replacement: resolve(root, 'packages/docx-i18n/src/index.ts'),
       },
@@ -104,18 +127,22 @@ export default defineConfig({
         replacement: resolve(root, 'packages/pptx-react/src/index.ts'),
       },
       {
-        find: /^@betteroffice\/pptx-i18n$/,
-        replacement: resolve(root, 'packages/pptx-i18n/src/index.ts'),
+        find: /^@betteroffice\/pptx-i18n\/(editor|proposals|runtime)$/,
+        replacement: resolve(root, 'packages/pptx-i18n/src/$1.ts'),
       },
       {
-        find: /^@betteroffice\/pptx-i18n\/(editor|proposals)$/,
-        replacement: resolve(root, 'packages/pptx-i18n/src/$1.ts'),
+        find: /^@betteroffice\/pptx-i18n$/,
+        replacement: resolve(root, 'packages/pptx-i18n/src/index.ts'),
       },
       { find: /^@betteroffice\/pptx$/, replacement: resolve(root, 'packages/pptx/src/index.ts') },
       { find: /^@betteroffice\/pptx\/(.*)$/, replacement: resolve(root, 'packages/pptx/src/$1') },
       {
         find: /^@betteroffice\/xlsx-react$/,
         replacement: resolve(root, 'packages/xlsx-react/src/index.ts'),
+      },
+      {
+        find: /^@betteroffice\/xlsx-i18n\/(runtime|en)$/,
+        replacement: resolve(root, 'packages/xlsx-i18n/src/$1.ts'),
       },
       {
         find: /^@betteroffice\/xlsx-i18n$/,

@@ -6,6 +6,24 @@ interface CommentReader {
   resolveComment(id: string): { story: string; start: number; end: number }[];
 }
 
+const liveAnchor = Symbol.for('betteroffice.docx.hasLiveCommentAnchor');
+type CommentLiveness = { [liveAnchor]?: (id: string) => boolean };
+
+export function commentLiveness(session: object): CommentLiveness {
+  const raw = session as { has_live_comment_anchor?(id: string): boolean };
+  if (!raw.has_live_comment_anchor) return {};
+  return { [liveAnchor]: raw.has_live_comment_anchor.bind(raw) };
+}
+
+export function hasLiveCommentAnchor(reader: Pick<CommentReader, 'resolveComment'> & CommentLiveness, id: string): boolean {
+  try {
+    return reader[liveAnchor]?.(id) ?? (reader.resolveComment(id).length > 0);
+  } catch (error) {
+    if (isEngineTrap(error)) throw error;
+    return false;
+  }
+}
+
 interface ReviewComment {
   id: number;
   parentId?: number;

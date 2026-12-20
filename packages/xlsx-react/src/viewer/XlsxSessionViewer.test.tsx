@@ -80,6 +80,8 @@ function session() {
     collaborationStateVector: mock<WorkbookSession['call']['collaborationStateVector']>(async () => new Uint8Array()),
     collaborationStateAsUpdate: mock<WorkbookSession['call']['collaborationStateAsUpdate']>(async () => new Uint8Array()),
     listDefinedNames: mock<WorkbookSession['call']['listDefinedNames']>(async () => { throw new Error('Unexpected defined names read'); }),
+    readConditionalFormats: mock<WorkbookSession['call']['readConditionalFormats']>(async () => { throw new Error('Unexpected conditional formats read'); }),
+    readSheetLayout: mock<WorkbookSession['call']['readSheetLayout']>(async () => { throw new Error('Unexpected sheet layout read'); }),
     readCells: mock(async (_request: xlsx.XlsxReadRequest): Promise<xlsx.XlsxReadResult> => ({
       ok: true, version: 'v1', sheets: [], ranges: [],
       calculation: { cycleCells: [], limitedCells: [], truncated: false },

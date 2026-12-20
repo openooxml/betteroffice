@@ -56,6 +56,34 @@ pub(super) fn png_pixel() -> Vec<u8> {
 }
 
 #[test]
+fn warning_kind_names_cover_every_variant_without_duplicates() {
+    let variants = [
+        PdfWarningKind::TextShadowDropped,
+        PdfWarningKind::EffectDropped,
+        PdfWarningKind::PictureRasterized,
+        PdfWarningKind::ImageUndecodable,
+        PdfWarningKind::FontSubstituted,
+        PdfWarningKind::FontCollectionIndexIgnored,
+        PdfWarningKind::FontVariationIgnored,
+        PdfWarningKind::FontEmbeddedWhole,
+        PdfWarningKind::LinkSchemeRejected,
+        PdfWarningKind::DestinationMissing {
+            name: "bookmark".into(),
+        },
+        PdfWarningKind::VerticalTextUnsupported,
+        PdfWarningKind::OpUnsupported,
+        PdfWarningKind::TextUnmapped,
+        PdfWarningKind::Other,
+    ];
+    assert_eq!(variants.len(), super::PDF_WARNING_KIND_NAMES.len());
+    for variant in &variants {
+        assert!(super::PDF_WARNING_KIND_NAMES.contains(&super::pdf_warning_kind_name(variant)));
+    }
+    let unique: std::collections::HashSet<_> = super::PDF_WARNING_KIND_NAMES.iter().collect();
+    assert_eq!(unique.len(), super::PDF_WARNING_KIND_NAMES.len());
+}
+
+#[test]
 fn empty_clips_skip_invalid_primitives() {
     let mut off_page = shape(10, 10);
     off_page["fill"] = json!("invalid");
@@ -442,12 +470,76 @@ fn rtl_word(text: &str, doc_start: i64, x: f64) -> serde_json::Value {
     run
 }
 
-#[cfg(feature = "base-latin")]
 fn runs(ops: &[Op]) -> impl Iterator<Item = &ooxml_pdf::GlyphRun> {
     ops.iter().filter_map(|op| match op {
         Op::GlyphRun(run) => Some(run),
         _ => None,
     })
+}
+
+#[allow(dead_code)]
+mod measured {
+    use crate as docx_layout;
+    include!("../../tests/fixtures/base_latin.rs");
+
+    #[test]
+    fn justified_east_asian_text_keeps_its_source_at_the_gap_limit() {
+        use super::{PT, Resources, paint_page, runs};
+
+        let mut fonts = FontStore::new();
+        let bytes =
+            include_bytes!("../../../../packages/fonts-cjk/assets/NotoSansJP-Regular.otf.zst");
+        let face = fonts
+            .register(betteroffice_fonts::decode(bytes, None, 64 << 20).unwrap())
+            .unwrap();
+        let block = json!({
+            "kind": "paragraph", "id": 0, "attrs": {"alignment": "justify"},
+            "runs": [{"kind": "text", "text": "中文日本", "fontFamily": "Face",
+                      "fontSize": 18.75, "pmStart": 1, "pmEnd": 5}]
+        });
+        let scene = measured_block(&fonts, block, json!({"face|0|0": [face.to_u32()]}), 52);
+        let mut res = Resources::new(None, None, None);
+        let page = paint_page(&scene.pages[0], 0, &fonts, &Default::default(), &mut res).unwrap();
+        let first = runs(&page.ops).next().unwrap();
+        assert_eq!(first.text, "中文");
+        assert_eq!(first.clusters[0].text, 0..3);
+        assert_eq!(first.clusters[1].text, 3..6);
+        assert_eq!(first.glyphs[0].advance, 27.0 * PT);
+        assert_eq!(first.glyphs[1].x, 27.0 * PT);
+        let text: String = runs(&page.ops).map(|run| run.text.as_str()).collect();
+        assert_eq!(text, "中文日本");
+        res.document.pages.push(page);
+        let output = ooxml_pdf::write(&res.document, &Default::default()).unwrap();
+        let pdf = String::from_utf8_lossy(&output.bytes).to_ascii_uppercase();
+        for ch in "中文日本".encode_utf16() {
+            assert!(pdf.contains(&format!("> <{ch:04X}>")));
+        }
+    }
+}
+
+#[test]
+fn justified_wrap_space_is_written_at_the_margin_without_marks() {
+    use ooxml_pdf::PathSeg::{LineTo, MoveTo};
+
+    let mut fonts = ooxml_text::FontStore::new();
+    let scene = measured::justified_wrap(&mut fonts);
+    let mut res = Resources::new(None, None, None);
+    let page = paint_page(&scene.pages[0], 0, &fonts, &Default::default(), &mut res).unwrap();
+    assert_eq!(res.unmapped_runs, 0);
+    let space = runs(&page.ops).nth(3).unwrap();
+    assert_eq!((space.text.as_str(), space.origin.x), (" ", 34.5));
+    let glyph = &space.glyphs[0];
+    assert!(glyph.advance > 0.0);
+    assert_eq!(glyph.advance, 0.00225);
+    for op in &page.ops {
+        if let Op::FillPath { path, .. } | Op::StrokePath { path, .. } = op {
+            assert!(matches!(&path.0[..], [MoveTo(a), LineTo(b), ..] if b.x - a.x > 0.01));
+        }
+    }
+    let mapping = format!("<{:04X}> <0020>", glyph.id);
+    res.document.pages.push(page);
+    let output = ooxml_pdf::write(&res.document, &Default::default()).unwrap();
+    assert!(String::from_utf8_lossy(&output.bytes).contains(&mapping));
 }
 
 #[cfg(feature = "base-latin")]

@@ -27,6 +27,48 @@ pub fn break_opportunities(text: &str) -> Vec<BreakOpportunity> {
         .collect()
 }
 
+/// Word also allows breaks after `-` between a non-space character and an ASCII digit.
+pub(crate) fn word_break_opportunities(text: &str) -> Vec<BreakOpportunity> {
+    word_break_opportunities_for_runs(text, [text])
+}
+
+pub(crate) fn word_break_opportunities_for_runs<'a>(
+    text: &str,
+    runs: impl IntoIterator<Item = &'a str>,
+) -> Vec<BreakOpportunity> {
+    let mut opportunities = break_opportunities(text);
+    let mut extra: Vec<usize> = Vec::new();
+    let mut start = 0;
+    for run in runs {
+        for (index, _) in run.match_indices('-') {
+            let after = start + index + 1;
+            if run
+                .as_bytes()
+                .get(index + 1)
+                .is_some_and(u8::is_ascii_digit)
+                && run[..index]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| !c.is_whitespace())
+                && opportunities
+                    .binary_search_by_key(&after, |o| o.byte_index)
+                    .is_err()
+            {
+                extra.push(after);
+            }
+        }
+        start += run.len();
+    }
+    if !extra.is_empty() {
+        opportunities.extend(extra.into_iter().map(|byte_index| BreakOpportunity {
+            byte_index,
+            mandatory: false,
+        }));
+        opportunities.sort_by_key(|o| o.byte_index);
+    }
+    opportunities
+}
+
 /// Whether a line may break between `before` and `after` when they meet,
 /// e.g. at the seam of two runs.
 pub fn break_allowed_between(before: char, after: char) -> bool {
@@ -97,6 +139,63 @@ fn word_kinsoku_allows(text: &str, byte_index: usize) -> bool {
 }
 
 #[cfg(test)]
+mod word_latin_tests {
+    use super::{break_allowed_between, word_break_opportunities};
+
+    fn breaks_after(text: &str, prefix: &str) -> bool {
+        word_break_opportunities(text)
+            .iter()
+            .any(|o| o.byte_index == prefix.len())
+    }
+
+    #[test]
+    fn word_allows_a_break_after_a_slash_before_a_letter() {
+        assert!(breaks_after("abc/def", "abc/"));
+    }
+
+    #[test]
+    fn word_keeps_punctuation_breaks() {
+        for prefix in ["abc?", "abc!", "abc}", "abc|"] {
+            for suffix in ["d", "5"] {
+                let text = format!("{prefix}{suffix}");
+                assert!(breaks_after(&text, prefix), "{text:?}");
+            }
+        }
+        assert!(breaks_after("abc/漢", "abc/"));
+    }
+
+    #[test]
+    fn word_breaks_only_after_the_second_hyphen_before_a_digit() {
+        assert!(!breaks_after("--5", "-"));
+        assert!(breaks_after("--5", "--"));
+    }
+
+    #[test]
+    fn word_breaks_after_hyphens_before_digits() {
+        for prefix in ["aaa-", "111-", "aa(-"] {
+            let text = format!("{prefix}111");
+            assert!(breaks_after(&text, prefix), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn word_still_breaks_after_spaces_and_hyphens() {
+        for probe in [' ', '-', '\u{2010}', '\u{2013}', '\u{2014}'] {
+            let prefix = format!("abcdef{probe}");
+            assert!(breaks_after(&format!("{prefix}ghij"), &prefix), "{probe:?}");
+        }
+    }
+
+    #[test]
+    fn space_before_negative_number_and_run_seams_kept_as_main() {
+        assert!(breaks_after("aaa -111", "aaa "));
+        assert!(!breaks_after("aaa -111", "aaa -"));
+        assert!(break_allowed_between('/', 'b'));
+        assert!(!break_allowed_between('-', '1'));
+    }
+}
+
+#[cfg(test)]
 mod word_tests {
     use super::*;
 
@@ -124,5 +223,27 @@ mod word_tests {
         assert!(!indices.contains(&after_open));
         assert!(!indices.contains(&before_close));
         assert_eq!(indices.last().copied(), Some(text.len()));
+    }
+
+    #[test]
+    fn word_breaks_after_a_hyphen_before_a_digit() {
+        let text = "1998[1998-09-26]";
+        let at = |text: &str, needle: &str| text.find(needle).unwrap() + needle.len();
+        let uax: Vec<usize> = break_opportunities(text)
+            .iter()
+            .map(|o| o.byte_index)
+            .collect();
+        let word: Vec<usize> = word_break_opportunities(text)
+            .iter()
+            .map(|o| o.byte_index)
+            .collect();
+        assert!(!uax.contains(&at(text, "1998-")));
+        assert!(word.contains(&at(text, "1998-")));
+        assert!(word.contains(&at(text, "09-")));
+        let letters: Vec<usize> = word_break_opportunities("abc-def")
+            .iter()
+            .map(|o| o.byte_index)
+            .collect();
+        assert!(letters.contains(&4));
     }
 }

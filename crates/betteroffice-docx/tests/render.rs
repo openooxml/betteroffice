@@ -862,3 +862,113 @@ fn a_document_with_a_footnote_renders_to_png() {
     let (width, height, _) = decode(&page.bytes);
     assert!(width > 0 && height > 0);
 }
+
+/// The revision color a tracked insertion's rule is drawn in.
+const REVISION_GREEN: [u8; 3] = [0x2e, 0x7d, 0x32];
+
+/// A 4 by 2 inch page whose one paragraph holds `content` that Ada inserted as a tracked change,
+/// in 36 pt Calibri.
+fn inserted_docx(paragraph_properties: &str, content: &str) -> Vec<u8> {
+    docx_with_body(&format!(
+        r#"<w:p w14:paraId="11111111">{paragraph_properties}<w:ins w:id="1" w:author="Ada" w:date="2026-01-01T00:00:00Z"><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="72"/></w:rPr>{content}</w:r></w:ins></w:p><w:sectPr><w:pgSz w:w="5760" w:h="2880"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr>"#
+    ))
+}
+
+/// The first page of `bytes` through `render_png` at 4x, Carlito standing in for Calibri: the
+/// image's width and its pixels.
+fn rendered_page(bytes: &[u8]) -> (u32, Vec<[u8; 4]>) {
+    let mut document = open_test_document(bytes);
+    document
+        .register_font("Calibri", false, false, CARLITO)
+        .unwrap();
+    let options = betteroffice_docx::RenderOptions {
+        scale: 4.0,
+        ..Default::default()
+    };
+    let page = document
+        .render_png(betteroffice_docx::PngTarget { page: 0 }, &options)
+        .unwrap();
+    let (width, _, pixels) = decode(&page.bytes);
+    (width, pixels.as_chunks::<4>().0.to_vec())
+}
+
+fn in_revision_green(pixel: &[u8; 4]) -> bool {
+    pixel[..3]
+        .iter()
+        .zip(REVISION_GREEN)
+        .all(|(&value, target)| value.abs_diff(target) <= 10)
+}
+
+fn dark(pixel: &[u8; 4]) -> bool {
+    pixel[..3].iter().all(|&value| value < 60)
+}
+
+#[test]
+fn an_inserted_run_renders_in_its_own_color_over_one_dashed_revision_rule() {
+    use std::collections::BTreeSet;
+
+    let (width, pixels) = rendered_page(&inserted_docx("", "<w:t>HEH</w:t>"));
+
+    let green: Vec<(u32, u32)> = (0_u32..)
+        .zip(&pixels)
+        .filter(|(_, pixel)| in_revision_green(pixel))
+        .map(|(index, _)| (index % width, index / width))
+        .collect();
+    let rows: BTreeSet<u32> = green.iter().map(|&(_, y)| y).collect();
+    let rule_bottom = *rows.last().expect("nothing drew in the revision color");
+    let rule_top = (0..=rule_bottom)
+        .rev()
+        .take_while(|y| rows.contains(y))
+        .last()
+        .unwrap();
+    let rule_row = (rule_top + rule_bottom) / 2;
+    let rule: Vec<u32> = green
+        .iter()
+        .filter(|&&(_, y)| y == rule_row)
+        .map(|&(x, _)| x)
+        .collect();
+    let (&first, &last) = (rule.first().unwrap(), rule.last().unwrap());
+    let widest_gap = rule
+        .windows(2)
+        .map(|pair| pair[1] - pair[0] - 1)
+        .max()
+        .unwrap_or(0);
+    assert!(
+        widest_gap >= 3,
+        "the rule from x {first} to {last} is not dashed: widest gap is {widest_gap} px"
+    );
+    assert!(
+        !green.iter().any(|&(_, y)| y < rule_top),
+        "the inserted words drew in the revision color"
+    );
+
+    let words: Vec<u32> = (0_u32..)
+        .zip(&pixels)
+        .filter(|(_, pixel)| dark(pixel))
+        .map(|(index, _)| (index % width, index / width))
+        .filter(|&(_, y)| y < rule_top)
+        .map(|(x, _)| x)
+        .collect();
+    assert!(
+        !words.is_empty(),
+        "the inserted words drew nothing in their own color"
+    );
+    assert!(
+        words
+            .iter()
+            .all(|x| (first..=last + widest_gap).contains(x)),
+        "the rule from x {first} to {last} does not span the words"
+    );
+}
+
+#[test]
+fn an_inserted_tabs_dot_leader_renders_in_the_runs_own_color() {
+    let tabs =
+        r#"<w:pPr><w:tabs><w:tab w:val="left" w:leader="dot" w:pos="2880"/></w:tabs></w:pPr>"#;
+    let (_, pixels) = rendered_page(&inserted_docx(tabs, "<w:tab/>"));
+    assert!(pixels.iter().any(dark), "the leader drew no dark dots");
+    assert!(
+        !pixels.iter().any(in_revision_green),
+        "the leader drew a dot in the revision color"
+    );
+}

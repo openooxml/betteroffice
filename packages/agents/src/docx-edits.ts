@@ -1,4 +1,5 @@
 import { engines } from '#agents-engines';
+import { boundEngine } from './handle-engine';
 import type { SectionPropertyPatch, SectionStartKind, DocxEditStep, DocxParagraphInput, DocxParagraphTarget, DocxTextMarks, TableCellAnchor, TablePayload, YrsRawOp, YrsSession, YrsStorySegment } from '@betteroffice/docx/yrs';
 import type { BlockContent, ParagraphContent, Run, TextFormatting, ParagraphFormatting } from '@betteroffice/docx/types/document';
 import { docxTextMarkAttrKeys } from './docx-text-mark-attrs';
@@ -398,7 +399,8 @@ function openingRun(draft: YrsSession, target: DocxParagraphTarget, source: NonN
   const key = JSON.stringify([target.story, target.paraId]);
   // Lookup IDs exist only in this read projection, including for paragraphs without saved IDs.
   const view: YrsSession = { ...draft, storyParagraphIds: story => draft.paragraphSpans(story).map(({ paraId }) => JSON.stringify([story, paraId])) };
-  const pkg = engines.get('docx').module.yrs.yrsToDocument(view, source).package;
+  const { module } = boundEngine(draft, 'docx') ?? engines.get('docx');
+  const pkg = module.yrs.yrsToDocument(view, source).package;
   const find = (blocks: readonly BlockContent[], tableRun?: TextFormatting, tableParagraph?: ParagraphFormatting): ReturnType<typeof openingRun> => {
     for (const block of blocks) {
       if (block.type === 'paragraph' && block.paraId === key) {
@@ -565,7 +567,8 @@ function applyRunsBase(
   paragraphs: readonly DocxParagraphInput[],
   baseFor: (index: number) => RunsBase | undefined,
 ) {
-  const { yrsAttrsToMarksKey } = engines.get('docx').module.yrs;
+  const { module } = boundEngine(draft, 'docx') ?? engines.get('docx');
+  const { yrsAttrsToMarksKey } = module.yrs;
   created.forEach(({ story, paraId }, index) => {
     const paragraph = paragraphs[index];
     const source = baseFor(index);

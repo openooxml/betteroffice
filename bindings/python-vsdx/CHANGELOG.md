@@ -1,5 +1,11 @@
 # @betteroffice/python-vsdx
 
+## 0.1.1
+
+### Patch Changes
+
+- bfaa2b6: The document and presentation engines (WebAssembly and native) and the Python packages decode standard WOFF2 faces. In Rust, `betteroffice-fonts` gains `Codec::Woff2`, so exhaustive matches on `Codec` need the new variant; decoding it needs the opt-in `woff2` feature.
+
 ## 0.1.0
 
 ### Minor Changes

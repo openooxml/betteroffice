@@ -905,11 +905,113 @@ fn assert_font_slots(
 }
 
 #[test]
+fn font_pick_changes_the_layout_family_of_selected_arabic_text() {
+    let doc = open(
+        r#"<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Noto Sans Arabic"/><w:rtl/></w:rPr><w:t>سلام</w:t></w:r>"#,
+    );
+    let check_layout = |expected: &str| {
+        let blocks =
+            docx_edit::bridge::yrs_doc_to_layout_blocks(&doc, "body", &Default::default()).unwrap();
+        let docx_layout::types::LayoutBlock::Paragraph(paragraph) = &blocks[0] else {
+            panic!("paragraph")
+        };
+        let docx_layout::types::Run::Text(run) = &paragraph.runs[0] else {
+            panic!("text")
+        };
+        assert_eq!(run.text, "سلام");
+        assert_eq!(run.fmt.font_family.as_deref(), Some(expected));
+    };
+    check_layout("Noto Sans Arabic");
+    format(
+        &doc,
+        0,
+        4,
+        InlineFormatDelta {
+            font_family: Patch::Set(FontFamilyPatch {
+                ascii: "Noto Naskh Arabic".to_owned(),
+                h_ansi: Some("Noto Naskh Arabic".to_owned()),
+            }),
+            ..Default::default()
+        },
+    );
+    check_layout("Noto Naskh Arabic");
+}
+
+#[test]
+fn batch_font_pick_across_latin_and_arabic_or_east_asian_runs() {
+    let extra = r#" w:cs="Arial" w:cstheme="minorBidi""#;
+    for (text, east_asia, cs, theme) in [
+        ("سلام", "SimSun", "Georgia", None),
+        ("中文", "Georgia", "Arial", Some("minorBidi")),
+    ] {
+        let bytes = package(&format!(
+            "{}{}",
+            font_run("abc", "Calibri", extra),
+            font_run(text, "Verdana", extra),
+        ));
+        let session = font_session(&bytes);
+        let request = json!({
+            "expectVersion": session.version(),
+            "steps": [{
+                "op": "formatText",
+                "target": {"kind": "paragraph", "story": "body", "paraId": "00000001"},
+                "set": {"fontFamily": "Georgia"}
+            }]
+        });
+        let result: serde_json::Value =
+            serde_json::from_str(&session.apply_edits_json(&request.to_string()).unwrap()).unwrap();
+        assert_eq!(result["applied"], true, "{result}");
+        let runs = saved_run_fonts(&save_font_edit(&session, &bytes, 0), 0);
+        assert_font_slots(
+            &runs,
+            &[("abc", "Georgia", "SimSun"), (text, "Georgia", east_asia)],
+        );
+        assert_eq!(runs[0].1.attribute(Some("w"), "cs"), Some("Arial"));
+        assert_eq!(runs[0].1.attribute(Some("w"), "cstheme"), Some("minorBidi"));
+        assert_eq!(runs[1].1.attribute(Some("w"), "cs"), Some(cs));
+        assert_eq!(runs[1].1.attribute(Some("w"), "cstheme"), theme);
+    }
+}
+
+#[test]
+fn partial_font_pick_updates_both_selected_script_slots() {
+    let bytes = package(&font_run("a中س", "Calibri", r#" w:cs="Arial""#));
+    let saved = save_font_pick(&bytes, 0, 1, 3, FONT_PICK);
+    let runs = saved_run_fonts(&saved, 0);
+    assert_font_slots(
+        &runs,
+        &[
+            ("a", "Calibri", "SimSun"),
+            ("中س", "Microsoft YaHei", "Microsoft YaHei"),
+        ],
+    );
+    assert_eq!(runs[0].1.attribute(Some("w"), "cs"), Some("Arial"));
+    assert_eq!(
+        runs[1].1.attribute(Some("w"), "cs"),
+        Some("Microsoft YaHei")
+    );
+
+    let saved = save_font_pick(&bytes, 0, 0, 2, FONT_PICK);
+    let runs = saved_run_fonts(&saved, 0);
+    assert_font_slots(
+        &runs,
+        &[
+            ("a中", "Microsoft YaHei", "Microsoft YaHei"),
+            ("س", "Calibri", "SimSun"),
+        ],
+    );
+    for (_, fonts) in runs {
+        assert_eq!(fonts.attribute(Some("w"), "cs"), Some("Arial"));
+    }
+}
+
+#[test]
 fn explicit_font_updates_the_east_asian_run_font() {
-    let bytes = package(&font_run("中文字体", "Calibri", ""));
+    let bytes = package(&font_run("中文字体", "Calibri", r#" w:cs="Arial""#));
     let saved = save_font_pick(&bytes, 0, 0, 4, FONT_PICK);
     let runs = saved_run_fonts(&saved, 0);
     assert_font_slots(&runs, &[("中文字体", "Microsoft YaHei", "Microsoft YaHei")]);
+    assert_eq!(runs[0].1.attribute(Some("w"), "cs"), Some("Arial"));
 }
 
 #[test]
@@ -1008,6 +1110,7 @@ fn font_pick_uses_live_run_font_slot_flags() {
     for (text, complex_script, east_asia) in [
         ("café", false, "Georgia"),
         ("“Hello”", false, "Georgia"),
+        ("abc", true, "SimSun"),
         ("中𠮷", true, "SimSun"),
     ] {
         let doc = open(&font_run(text, "Calibri", ""));
@@ -1054,6 +1157,9 @@ fn font_pick_uses_live_run_font_slot_flags() {
         };
         assert_eq!(fonts["ascii"], Any::from("Georgia"));
         assert_eq!(fonts["eastAsia"], Any::from(east_asia));
+        if complex_script {
+            assert_eq!(fonts["cs"], Any::from("Georgia"));
+        }
         assert_eq!(fonts["hint"], Any::from("eastAsia"));
     }
 }

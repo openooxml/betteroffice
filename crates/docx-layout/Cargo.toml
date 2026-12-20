@@ -46,7 +46,7 @@ ooxml-pdf = { workspace = true, optional = true }
 ooxml-text.workspace = true
 sha2 = { version = "0.10", optional = true }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "unbounded_depth"] }
 unicode-segmentation = "1.12"
 zmij = "1"
 

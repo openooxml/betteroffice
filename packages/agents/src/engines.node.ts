@@ -8,7 +8,7 @@ const nativePackage = <T>(specifier: string): Promise<T> => import(specifier);
 const native = {
   docx: async () => {
     const [yrs, editor, layout, utils, render] = await Promise.all([nativePackage<EngineModules['docx']['yrs']>('@betteroffice/docx-native/yrs'), nativePackage<EngineModules['docx']['editor']>('@betteroffice/docx-native/editor'), nativePackage<EngineModules['docx']['layout']>('@betteroffice/docx-native/layout'), nativePackage<EngineModules['docx']['utils']>('@betteroffice/docx-native/utils'), nativePackage<EngineModules['docx']['render']>('@betteroffice/docx-native/layout/render')]);
-    return { yrs, editor, layout, utils, render };
+    return { yrs, editor, layout, utils, render, version: async () => (await nativePackage<typeof import('@betteroffice/docx')>('@betteroffice/docx-native')).VERSION };
   },
   xlsx: () => nativePackage<EngineModules['xlsx']>('@betteroffice/xlsx-native'),
   pptx: () => nativePackage<EngineModules['pptx']>('@betteroffice/pptx-native'),

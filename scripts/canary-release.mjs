@@ -9,6 +9,7 @@ import { NATIVE_FORMATS, NATIVE_PACKAGES } from './native-bindings.mjs';
 import { workspaceEntries } from './published-packages.mjs';
 
 export const CANARY_TAG = 'canary';
+export const ACCEPTED_PACKAGE_PROCESSING_WAIT_MS = 30 * 60_000;
 const COMMIT_SHA = /^[0-9a-f]{40}$/i;
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
@@ -28,7 +29,7 @@ export function isCanaryVersion(version) {
   return typeof version === 'string' && new RegExp(`^\\d+\\.\\d+\\.\\d+-${CANARY_TAG}\\.\\d+$`).test(version);
 }
 
-function internalDependencies(manifest, names) {
+export function internalDependencies(manifest, names) {
   return RUNTIME_FIELDS.flatMap((field) => Object.keys(manifest[field] ?? {}).filter((name) => names.has(name)));
 }
 
@@ -513,7 +514,7 @@ function published(destination, sha) {
   writeOutput({ fresh, build });
 }
 
-function tarball(destination, { name, version }) {
+export function tarball(destination, { name, version }) {
   return join(destination, 'tarballs', `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`);
 }
 
@@ -551,11 +552,15 @@ function pack(destination, sha) {
   packTarballs(destination, set.filter((entry) => !isNative(entry)));
 }
 
-function installTarballs(project, specs) {
-  writeJson(join(project, 'package.json'), { name: 'canary-install-check', private: true, version: '0.0.0' });
+export function installTarballs(project, specs, manifest = {}) {
+  writeJson(join(project, 'package.json'), { name: 'canary-install-check', private: true, version: '0.0.0', ...manifest });
   npm(['install', '--no-audit', '--no-fund', '--ignore-scripts', ...specs], {
     cwd: project, stdio: ['ignore', 'inherit', 'inherit']
   });
+}
+
+export function tarballIntegrity(bytes) {
+  return `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
 }
 
 function installedVersions(directory) {
@@ -653,7 +658,7 @@ export function publishTarballs(destination, set, { view, upload, sleep, now, be
     const bytes = readTarball(tarball(destination, entry));
     const matches = dist?.integrity === undefined
       ? createHash('sha1').update(bytes).digest('hex') === dist?.shasum
-      : `sha512-${createHash('sha512').update(bytes).digest('base64')}` === dist.integrity;
+      : tarballIntegrity(bytes) === dist.integrity;
     if (!matches) throw new Error(`${spec} does not match the local tarball (npm dist integrity or shasum)`);
     present.add(entry);
   }
@@ -675,7 +680,7 @@ export function publishTarballs(destination, set, { view, upload, sleep, now, be
   }
   let problems = [];
   const moved = new Map();
-  const deadline = now() + 5 * 60_000;
+  const deadline = now() + ACCEPTED_PACKAGE_PROCESSING_WAIT_MS;
   for (let attempt = 0; attempt === 0 || now() < deadline; attempt += 1) {
     problems = [];
     for (const entry of set) {

@@ -1,7 +1,7 @@
 import type {
-  CalculationStatus, Proposal, ProposalEdit, SaveResult, WorkbookCalculationContext, WorkbookHandle, XlsxPngOptions,
-  XlsxPngTarget, XlsxReadRequest, XlsxReadResult, XlsxFindRequest, XlsxFindResult, XlsxEditRequest, XlsxEditResult,
-  XlsxFontFace, XlsxPngFont, XlsxValidationResult,
+  CalculationStatus, ConditionalFormatInfo, Proposal, ProposalEdit, SaveResult, WorkbookCalculationContext, WorkbookHandle,
+  XlsxDefinedNamesRequest, XlsxDefinedNamesResult, XlsxPngOptions, XlsxPngTarget, XlsxReadRequest, XlsxReadResult,
+  XlsxFindRequest, XlsxFindResult, XlsxEditRequest, XlsxEditResult, XlsxFontFace, XlsxPngFont, XlsxValidationResult,
 } from '@betteroffice/xlsx';
 import { editorExportFaces } from '../useDefaultFonts';
 import { hasLoneSurrogate } from '../mediaPath';
@@ -51,6 +51,20 @@ export interface XlsxAsyncEditorApi {
   /** Original bytes of a picture part; `undefined` when no picture draws it. */
   mediaBytes(path: string): Promise<Uint8Array | undefined>;
   readProposals(): Promise<{ ok: true; version: string; proposals: (Proposal & { stale: boolean })[] }>;
+  readConditionalFormats(request: { sheetId: string }): Promise<{ ok: boolean; version: string; rules: ConditionalFormatInfo[] }>;
+  /**
+   * Column widths and row heights after pending input commits: one entry per index of the
+   * inclusive A1 spans (`"B:D"`, `"C"`, `"2:5"`, `"7"`), in setColumnWidth and setRowHeight
+   * units, a hidden track at the size unhiding restores. An omitted span reads none; an unknown
+   * sheet, an unparsable span or more than 100,000 entries reads `ok: false` with none.
+   */
+  readSheetLayout(request: { sheetId: string; columns?: string; rows?: string }): Promise<{
+    ok: boolean;
+    version: string;
+    columns: { index: number; width: number; hidden: boolean }[];
+    rows: { index: number; height: number; hidden: boolean }[];
+  }>;
+  readDefinedNames(request?: XlsxDefinedNamesRequest): Promise<XlsxDefinedNamesResult>;
   /** Refuses with `read-only` while the editor is read-only. */
   validateEdits(request: XlsxEditRequest): Promise<XlsxValidationResult>;
   /** Applies against `expectVersion` after pending input commits; notifies once if applied. */
@@ -252,6 +266,16 @@ export function createAsyncEditorApi(
       }
     }),
     readProposals: () => hostRead(() => session.readProposals()),
+    readConditionalFormats({ sheetId }) {
+      return hostRead(() => session.session.call.readConditionalFormats({ sheetId }));
+    },
+    readSheetLayout({ sheetId, columns, rows }) {
+      return hostRead(() => session.session.call.readSheetLayout({ sheetId, columns, rows }));
+    },
+    readDefinedNames(request) {
+      const captured = structuredClone(request);
+      return hostRead(() => session.session.call.listDefinedNames(captured));
+    },
     validateEdits(request) {
       const captured = structuredClone(request);
       return hostRead(async (document) => {

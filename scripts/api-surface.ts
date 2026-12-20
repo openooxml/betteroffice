@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// usage: bun scripts/api-surface.ts --write <xlsx|pptx|docx|fonts> | bun scripts/api-surface.ts --check <xlsx|pptx|docx|fonts|xlsx-native|pptx-native>
+// usage: bun scripts/api-surface.ts --write <xlsx|pptx|docx|fonts|agents> | bun scripts/api-surface.ts --check <xlsx|pptx|docx|fonts|agents|xlsx-native|pptx-native>
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -10,6 +10,7 @@ interface FormatConfig {
   packageDir: string;
   packageName: string;
   entries: Record<string, string>;
+  external?: readonly string[];
   /** Declarations of the -native package built from these sources: checked against the wasm package's snapshots. */
   native?: "xlsx" | "pptx";
   /** The package's tsconfig to read compiler options from, when not tsconfig.json. */
@@ -84,6 +85,22 @@ FORMATS.docx = {
   entries: entriesFromExports(join(import.meta.dir, "..", "packages/docx")),
   tsconfig: "tsconfig.api.json",
   shared: true,
+};
+
+FORMATS.agents = {
+  packageDir: "packages/agents",
+  packageName: "@betteroffice/agents",
+  entries: entriesFromExports(join(import.meta.dir, "..", "packages/agents")),
+  shared: true,
+  external: [
+    "@betteroffice/docx",
+    "@betteroffice/xlsx",
+    "@betteroffice/pptx",
+    "@betteroffice/fonts",
+    "@betteroffice/docx-native",
+    "@betteroffice/xlsx-native",
+    "@betteroffice/pptx-native",
+  ],
 };
 
 FORMATS["xlsx-native"] = { ...FORMATS.xlsx, native: "xlsx" };
@@ -294,6 +311,25 @@ function emitDeclarations(config: FormatConfig, root: string) {
     declarationDir: undefined,
   };
   const host = ts.createCompilerHost(options);
+  const { external } = config;
+  if (external?.length) {
+    const cache = ts.createModuleResolutionCache(host.getCurrentDirectory(), host.getCanonicalFileName, options);
+    host.resolveModuleNameLiterals = (
+      literals: Array<{ text: string }>,
+      containingFile: string,
+      redirectedReference: unknown,
+      compilerOptions: typeof options,
+      containingSourceFile: unknown,
+    ) => literals.map((literal) => {
+      const { text } = literal;
+      const mode = ts.getModeForUsageLocation(containingSourceFile, literal, compilerOptions);
+      const resolution = ts.resolveModuleName(text, containingFile, compilerOptions, host, cache, redirectedReference, mode);
+      if (resolution.resolvedModule && external.some((name) => text === name || text.startsWith(`${name}/`))) {
+        return { ...resolution, resolvedModule: { ...resolution.resolvedModule, isExternalLibraryImport: true } };
+      }
+      return resolution;
+    });
+  }
   if (config.native) {
     const native = config.native;
     const getSourceFile = host.getSourceFile;

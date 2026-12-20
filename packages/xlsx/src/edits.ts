@@ -279,6 +279,7 @@ export type XlsxValidationResult = ValidationSuccess<XlsxEditPreview> | XlsxEdit
 export interface XlsxReadRequest {
   /** Empty reads only the sheet catalog. */
   ranges: readonly XlsxRangeTarget[];
+  include?: 'input'[];
 }
 
 /** Stored text with xstring escapes decoded; printable sections use dialog field tokens and normalized line breaks. */
@@ -309,6 +310,8 @@ export interface XlsxSheetHeaderFooter {
 export interface XlsxSheetEntry {
   /** Null means known absent or empty; omitted means source facts are unknown. */
   headerFooter?: XlsxSheetHeaderFooter | null;
+  frozen?: { rows: number; columns: number };
+  autoFilter?: string | null;
   visibility?: XlsxSheetVisibility;
   /** The source part's sheet type; `worksheet` for sheets without a source. */
   kind?: 'worksheet' | 'chartsheet' | 'dialogsheet' | 'macrosheet' | 'other';
@@ -326,6 +329,7 @@ export interface XlsxCellRead {
   value: XlsxCellValue;
   formula: string | null;
   displayText: string;
+  input?: string;
 }
 
 export interface XlsxRangeRead {

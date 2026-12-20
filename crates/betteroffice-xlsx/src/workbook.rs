@@ -15,6 +15,7 @@ mod geometry;
 #[cfg(test)]
 mod graph_reuse_tests;
 pub(crate) mod hidden_sizes;
+mod merge_overlap;
 mod preserved_fragments;
 mod proposal_preview;
 mod proposals;
@@ -411,6 +412,10 @@ struct SheetContent {
     initial_scroll_y: f32,
 }
 
+fn freeze_pane_counts(pane: Option<FreezePane>) -> (u32, u32) {
+    pane.map_or((0, 0), |pane| (pane.rows, pane.cols))
+}
+
 fn sheet_content(
     bounds: Option<CellRange>,
     freeze_pane: Option<FreezePane>,
@@ -423,21 +428,20 @@ fn sheet_content(
     let mut content_row = bounds
         .map_or(50, |range| range.end.row.saturating_add(2))
         .min(MAX_ROWS);
-    let (frozen_rows, frozen_cols, initial_scroll_x, initial_scroll_y) = match freeze_pane {
+    let (frozen_rows, frozen_cols) = freeze_pane_counts(freeze_pane);
+    let (initial_scroll_x, initial_scroll_y) = match freeze_pane {
         Some(pane) => {
             content_col = content_col
-                .max(pane.cols.saturating_add(1))
+                .max(frozen_cols.saturating_add(1))
                 .max(pane.top_left.col.saturating_add(2))
                 .min(MAX_COLS);
             content_row = content_row
-                .max(pane.rows.saturating_add(1))
+                .max(frozen_rows.saturating_add(1))
                 .max(pane.top_left.row.saturating_add(2))
                 .min(MAX_ROWS);
             (
-                pane.rows,
-                pane.cols,
-                (geometry.col_x(pane.top_left.col) - geometry.col_x(pane.cols)).max(0.0),
-                (geometry.row_y(pane.top_left.row) - geometry.row_y(pane.rows)).max(0.0),
+                (geometry.col_x(pane.top_left.col) - geometry.col_x(frozen_cols)).max(0.0),
+                (geometry.row_y(pane.top_left.row) - geometry.row_y(frozen_rows)).max(0.0),
             )
         }
         None => {
@@ -459,7 +463,7 @@ fn sheet_content(
                     content_row = content_row.max(geometry.row_at_y(y).min(last) + 1);
                 }
             }
-            (0, 0, x, y)
+            (x, y)
         }
     };
     SheetContent {
@@ -724,9 +728,8 @@ fn missing_authority() -> Error {
 struct ChartCache {
     plans: HashMap<String, Arc<ChartRefreshPlan>>,
     spaces: HashMap<(String, String), CachedChartSpace>,
-    /// edited charts, which resolve from their own XML, by the epoch they
-    /// were resolved at.
-    edited: HashMap<(String, String), (u64, Arc<ChartSpace>)>,
+    edited_epoch: u64,
+    edited: HashMap<(String, String), Option<Arc<ChartSpace>>>,
     /// the pictures each source sheet draws, as authored.
     pictures: HashMap<usize, Arc<Vec<SheetPicture>>>,
 }
@@ -2135,9 +2138,7 @@ impl Workbook {
         validate_cell_ref(cell)?;
         let geometry = self.sheet_geometry(sheet)?;
         let sheet = self.sheet(sheet)?;
-        let (frozen_rows, frozen_cols) = sheet
-            .freeze_pane
-            .map_or((0, 0), |pane| (pane.rows, pane.cols));
+        let (frozen_rows, frozen_cols) = freeze_pane_counts(sheet.freeze_pane);
         Ok((
             (geometry.col_x(cell.col) - geometry.col_x(frozen_cols)).max(0.0),
             (geometry.row_y(cell.row) - geometry.row_y(frozen_rows)).max(0.0),
@@ -6750,16 +6751,13 @@ fn validate_model_sheets(model: &WorkbookModel) -> Result<()> {
                 ));
             }
         }
-        for (index, range) in sheet.merges.iter().enumerate() {
+        for range in &sheet.merges {
             validate_range(*range)?;
-            if sheet.merges[index + 1..]
-                .iter()
-                .any(|other| ranges_intersect(*range, *other))
-            {
-                return Err(Error::InvalidOperation(
-                    "workbook contains overlapping merged ranges".to_string(),
-                ));
-            }
+        }
+        if merge_overlap::any_overlap(&sheet.merges) {
+            return Err(Error::InvalidOperation(
+                "workbook contains overlapping merged ranges".to_string(),
+            ));
         }
     }
     Ok(())
@@ -8190,6 +8188,19 @@ impl Workbook {
             .stats()
     }
 
+    fn chart_part(&self, chart: &SheetChart) -> std::result::Result<&[u8], RenderError> {
+        self.source_package
+            .as_ref()
+            .ok_or_else(|| RenderError::ChartSourceUnavailable {
+                part: chart.part.clone(),
+            })?
+            .facts()
+            .chart_part_bytes(&chart.part)
+            .ok_or_else(|| RenderError::ChartPartMissing {
+                part: chart.part.clone(),
+            })
+    }
+
     /// Resolves a chart against `owner`, revalidating its refresh value per epoch.
     fn resolve_chart_space(
         &self,
@@ -8198,80 +8209,66 @@ impl Workbook {
     ) -> std::result::Result<Arc<ChartSpace>, RenderError> {
         let epoch = self.model_epoch;
         let key = (chart.part.clone(), owner.to_owned());
-        if chart.raw_xml.is_some() {
-            if let Some((cached, space)) = self
-                .chart_cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .edited
-                .get(&key)
-                && *cached == epoch
-            {
-                return Ok(Arc::clone(space));
-            }
-            let bytes = self.chart_bytes(chart, &self.model, owner).map_err(|_| {
-                RenderError::ChartParseFailed {
-                    part: chart.part.clone(),
-                }
-            })?;
-            let space = xlsx_parse::edited_chart_space(
-                &bytes,
-                &self.model,
-                owner,
-                &self.model.styles.theme,
-            )
-            .map(|space| Arc::new(self.with_user_shapes(chart, space)))
-            .ok_or_else(|| RenderError::ChartParseFailed {
-                part: chart.part.clone(),
-            })?;
-            let mut cache = self.chart_cache.lock().unwrap_or_else(|e| e.into_inner());
-            cache.edited.retain(|_, (cached, _)| *cached == epoch);
-            cache.edited.insert(key, (epoch, Arc::clone(&space)));
-            return Ok(space);
-        }
         let mut cache = self.chart_cache.lock().unwrap_or_else(|e| e.into_inner());
-        let changed = if let Some(hit) = cache.spaces.get_mut(&key) {
+        if cache.edited_epoch != epoch {
+            cache.edited.clear();
+            cache.edited_epoch = epoch;
+        }
+        let failed = || RenderError::ChartParseFailed {
+            part: chart.part.clone(),
+        };
+        if let Some(space) = cache.edited.get(&key) {
+            return space.clone().ok_or_else(failed);
+        }
+        let theme = &self.model.styles.theme;
+        if chart.raw_xml.is_some() {
+            let space = self
+                .chart_bytes(chart, &self.model, owner)
+                .ok()
+                .and_then(|bytes| xlsx_parse::edited_chart_space(&bytes, &self.model, owner, theme))
+                .map(|space| Arc::new(self.with_user_shapes(chart, space)));
+            cache.edited.insert(key, space.clone());
+            return space.ok_or_else(failed);
+        }
+        let (plan, source) = if let Some(hit) = cache.spaces.get(&key) {
             if hit.epoch == epoch {
                 return Ok(Arc::clone(&hit.space));
             }
-            let refresh = hit.plan.refresh(&self.model, owner);
-            if refresh == hit.refresh && hit.theme == self.model.styles.theme {
-                hit.epoch = epoch;
-                return Ok(Arc::clone(&hit.space));
-            }
-            Some((Arc::clone(&hit.plan), refresh))
+            (Arc::clone(&hit.plan), None)
         } else {
-            None
-        };
-        let package = self
-            .source_package
-            .as_ref()
-            .ok_or_else(|| RenderError::ChartSourceUnavailable {
-                part: chart.part.clone(),
-            })?
-            .facts();
-        let bytes =
-            package
-                .chart_part_bytes(&chart.part)
-                .ok_or_else(|| RenderError::ChartPartMissing {
-                    part: chart.part.clone(),
-                })?;
-        let (plan, refresh) = changed.unwrap_or_else(|| {
+            let bytes = self.chart_part(chart)?;
             let plan = Arc::clone(
                 cache
                     .plans
                     .entry(chart.part.clone())
                     .or_insert_with(|| Arc::new(ChartRefreshPlan::new(bytes))),
             );
-            let refresh = plan.refresh(&self.model, owner);
-            (plan, refresh)
-        });
+            (plan, Some(bytes))
+        };
+        if plan.references_moved(&chart.refs)
+            && let Ok(bytes) = self.chart_bytes(chart, &self.model, owner)
+        {
+            let space = xlsx_parse::preserved_chart_space(&bytes, &self.model, owner, theme)
+                .map(|space| Arc::new(self.with_user_shapes(chart, space)));
+            cache.edited.insert(key, space.clone());
+            return space.ok_or_else(failed);
+        }
+        let refresh = plan.refresh(&self.model, owner);
+        if let Some(hit) = cache.spaces.get_mut(&key)
+            && refresh == hit.refresh
+            && hit.theme == *theme
+        {
+            hit.epoch = epoch;
+            return Ok(Arc::clone(&hit.space));
+        }
+        let bytes = match source {
+            Some(bytes) => bytes,
+            None => self.chart_part(chart)?,
+        };
         let space = plan
-            .chart_space(&refresh, bytes, &self.model.styles.theme)
-            .ok_or_else(|| RenderError::ChartParseFailed {
-                part: chart.part.clone(),
-            })
-            .map(|space| Arc::new(self.with_user_shapes(chart, space)))?;
+            .chart_space(&refresh, bytes, theme)
+            .map(|space| Arc::new(self.with_user_shapes(chart, space)))
+            .ok_or_else(failed)?;
         let sheets = &self.model.sheets;
         cache
             .spaces

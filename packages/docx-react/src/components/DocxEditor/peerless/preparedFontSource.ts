@@ -1,6 +1,8 @@
 import type { EmbeddedFontFace } from '@betteroffice/docx/utils';
+import { decodeFontFace } from '@betteroffice/docx/yrs';
 import type { FontLoading, FontPack, FontProvider, FontEnvironment, FontWorkerOptions } from '@betteroffice/fonts/options';
 import { isImplicitFontCdnError, reportImplicitCdnFailure } from '../../../../../../shared/fontCdnDiagnostics';
+import { decodeWoff2AppFace } from '../../../../../../shared/woff2AppFace';
 import { baseLatinLoader } from './baseLatinProvider';
 
 export type PreparedSource = Extract<FontEnvironment['source'], { kind: 'bundled' | 'provider' }>;
@@ -28,6 +30,10 @@ function loadError(label: string, error: unknown): Error {
   return new Error(`Could not load ${label}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 }
 
+function sfntAppFace(family: string, data: ArrayBuffer): Promise<ArrayBuffer> {
+  return decodeWoff2AppFace(family, data, decodeFontFace);
+}
+
 async function preloadAppFaces(faces: AppFaces): Promise<EmbeddedFontFace[]> {
   const bytesBySource = new Map<string, ArrayBuffer>();
   const loaded: EmbeddedFontFace[] = [];
@@ -41,11 +47,14 @@ async function preloadAppFaces(faces: AppFaces): Promise<EmbeddedFontFace[]> {
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           bytes = await response.arrayBuffer();
           if (bytes.byteLength === 0) throw new Error('Empty font response');
-          bytesBySource.set(src, bytes);
         } catch (error) {
           throw loadError(`font "${family}"`, error);
         }
+        bytes = await sfntAppFace(family, bytes);
+        bytesBySource.set(src, bytes);
       }
+    } else {
+      bytes = await sfntAppFace(family, bytes!);
     }
     loaded.push({ family, weight: bold ? 'bold' : 'normal', style, data: bytes!, subsetted: false });
   }

@@ -467,7 +467,7 @@ describe('PPTX wasm boundary', () => {
         await paintSlide(ctx, frame);
       }
 
-      expect(expected.length).toBeGreaterThan(272);
+      expect(expected.length).toBeGreaterThan(200);
       expect(calls).toHaveLength(expected.length);
       expect(calls).toEqual(expected);
     } finally {

@@ -47,7 +47,6 @@ import {
   extractTrackedChangesFromYrs,
   loadRustDisplayListQueryEngine,
   yrsIdToNumericId,
-  type TrackedChangesResult,
 } from '@betteroffice/docx/layout/render';
 
 import { cn } from '../lib/utils';
@@ -65,6 +64,7 @@ import {
 } from './DocxEditor/internals/layoutProvenance';
 import { SupersededPreviewError } from './DocxEditor/internals/supersededPreview';
 import { useEditorEngineChoice, useDocxEditorRoute } from './DocxEditor/internals/engineChoice';
+import type { AutosaveInfo, AutosavePolicy, AutosaveState } from '../../../../shared/autosave/autosave';
 import { useDocxFileAliases } from './DocxEditor/internals/fileAliases';
 import { useOutlineSidebar } from './DocxEditor/hooks/useOutlineSidebar';
 import { useKeyboardShortcuts } from './DocxEditor/hooks/useKeyboardShortcuts';
@@ -119,7 +119,8 @@ import { useHeaderFooterEditing } from './DocxEditor/hooks/useHeaderFooterEditin
 import type { PartEditTarget } from './DocxEditor/partEdit';
 import { useDocumentLoader } from './DocxEditor/hooks/useDocumentLoader';
 import { useCompatibilityWarm, useYrsCoreSession } from './DocxEditor/hooks/useYrsCoreSession';
-import { useHostProposalRevisions } from './DocxEditor/hooks/useHostProposalRevisions';
+import { useHostProposalRevisions, useSidebarProjection } from './DocxEditor/hooks/useHostProposalRevisions';
+import { countsForSidebarAutoOpen } from './DocxEditor/internals/sidebarAutoOpen';
 import {
   useDocxEnginePrewarm,
   useDocxEnginePrewarmOnBytes,
@@ -285,6 +286,20 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
   onChange?: (document: Document) => void;
   /** Receives the version after a committed edit or a changed document is presented by the worker. */
   onDocumentChange?: (change: DocxDocumentChange) => void;
+  /**
+   * Saves the document after the host's quiet period, through the editor's own
+   * `save()`: `onSave` receives the bytes and nothing is downloaded, and
+   * `onSaveRequest` does not run. Omitted, the editor behaves as before; `true`
+   * takes the defaults and an object chooses them. `false` pauses: changes stay
+   * dirty and are saved once it is truthy again. Unmounting drops unsaved
+   * changes; call `save()` first to keep them. Autosave runs on the default
+   * worker editor only, never saves while read-only or without `onSave`, and
+   * stays off during collaboration. The library stores no preference and
+   * renders no chrome: host chrome reads `onSaveState`.
+   */
+  autosave?: boolean | AutosavePolicy;
+  /** Receives every autosave transition, for host chrome such as a status chip. */
+  onSaveState?: (state: AutosaveState, info: AutosaveInfo) => void;
   /** Callback when selection changes */
   onSelectionChange?: (state: SelectionState | null) => void;
   /** Recoverable worker reports include `{ recoverable: true }`; fatal and legacy reports omit `info`. */
@@ -440,7 +455,7 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
    * applies to the open document as before.
    *
    * Entries in the earlier `{ family, src, weight }` form with a string `weight` are deprecated and keep
-   * working until 0.7.0.
+   * working through 0.x. Removal is planned for 1.0.0.
    *
    * @example
    * fonts={[
@@ -568,13 +583,13 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
 }
 
 export interface DocxAsyncEditorProps extends Omit<DocxEditorBaseProps, 'onChange'> {
-  /** @deprecated Removed in 0.7.0. Omit for the async editor. */
+  /** @deprecated Available through 0.x, planned for removal in 1.0.0. Omit for the async editor. */
   [LEGACY_SYNC_API_PROP]?: false;
   onChange?: undefined;
 }
 
 export interface DocxLegacyEditorProps extends DocxEditorBaseProps {
-  /** @deprecated Enables the sync hybrid runtime, removed in 0.7.0. */
+  /** @deprecated Enables the sync hybrid runtime. Available through 0.x, planned for removal in 1.0.0. */
   [LEGACY_SYNC_API_PROP]: true;
 }
 
@@ -606,8 +621,11 @@ export interface DocxEditorRef {
    * @experimental
    */
   readonly commands: DocxCommandStore;
-  /** @deprecated Use {@link readParagraphs} or {@link exportStructuredWithPages}. Throws DocxAsyncOnlyError in worker viewers. */
+  /** @deprecated Use {@link readDocument}. Throws DocxAsyncOnlyError in worker viewers. */
   getDocument: () => Document | null;
+  /** Reads the whole document model as it stands at `version`, the edit version the read reflects.
+   * Replaces `getDocument` on the worker route. */
+  readDocument(): Promise<{ version: string; document: Document }>;
   /** @deprecated The paged editor is internal; use the editor ref's members. Returns null in viewer sessions. */
   getEditorRef: () => PagedEditorRef | null;
   /** Commits accepted input and selection; waits for active IME composition. */
@@ -934,18 +952,6 @@ function displayRangeToYrsRange(
   };
 }
 
-/** Sidebar anchor keys of host proposals' revisions, which never open the sidebar themselves. */
-function proposalAnchorKeys(session: YrsSession | null): Set<string> {
-  const keys = new Set<string>();
-  const worker = session && hasEditorWorkerProposalRounds(session) ? registeredWorkerProposalAuthority(session)?.snapshot() : null;
-  for (const proposal of [...(session?.getProposals().proposals ?? []), ...(worker?.proposals ?? [])]) {
-    for (const revisionId of proposal.revisionIds) {
-      keys.add(`revision-${yrsIdToNumericId(revisionId)}`);
-    }
-  }
-  return keys;
-}
-
 function yrsStoryOffset(session: YrsSession, loc: YrsLoc): number {
   return session.locateParagraph(loc.story, loc.paraId).start + loc.offset;
 }
@@ -1131,6 +1137,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   // appears so users see the card without manually toggling. Latches so
   // a subsequent close stays closed; reset on doc reload.
   const sidebarAutoOpenedRef = useRef(false);
+  const pendingWithdrawnCards = useRef(false);
   const [expandedSidebarItem, setExpandedSidebarItem] = useState<string | null>(null);
   // PagedEditor ref declared early so comment management can read the live
   // Yrs session before the tracked-changes effect drives `setComments`.
@@ -1226,14 +1233,8 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     canvasRenderer.error,
   ]);
 
-  const [yrsTrackedChangesResult, setYrsTrackedChangesResult] = useState<TrackedChangesResult>(
-    () => ({
-      entries: [],
-      commentToRevision: new Map(),
-    })
-  );
-
-  const { entries: trackedChanges, commentToRevision } = yrsTrackedChangesResult;
+  const projection = useSidebarProjection();
+  const { entries: trackedChanges, commentToRevision } = projection.result;
 
   const [anchorPositions, setAnchorPositions] =
     useState<Map<string, number>>(EMPTY_ANCHOR_POSITIONS);
@@ -1346,7 +1347,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     trackedChangesLoadedRef,
     sidebarAutoOpenedRef,
     setComments,
-    setYrsTrackedChangesResult,
+    resetSidebarProjection: projection.reset,
     setHeadingInfos,
     setShowCommentsSidebar,
     setIsAddingComment,
@@ -1388,6 +1389,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     firstPagePendingRef.current = true;
     readyPendingRef.current = true;
     firstPageGenerationRef.current += 1;
+    pendingWithdrawnCards.current = false;
     resetEditorState();
     setViewerCommentRanges(new Map());
     resetSettled();
@@ -1500,9 +1502,11 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   const opening = yrsCore.opening;
   failOpeningRef.current = yrsCore.failOpening;
   coreSessionRef.current = yrsCore.session;
-  const hostProposalRevisions = useHostProposalRevisions(yrsCore.session);
-  const hostProposalRevisionsRef = useRef(hostProposalRevisions);
-  hostProposalRevisionsRef.current = hostProposalRevisions;
+  const hostProposalRevisions = useHostProposalRevisions(yrsCore.session, projection.withdraw);
+  const countsForAutoOpen = useCallback(
+    (anchor?: string) => countsForSidebarAutoOpen(anchor, hostProposalRevisions, projection.withdrawn),
+    [hostProposalRevisions, projection.withdrawn]
+  );
   const reportPagedError = useCallback(
     (error: Error, session?: unknown) => {
       if (error instanceof SupersededPreviewError || untakenWorkerSession(session)) return;
@@ -1700,18 +1704,13 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     []
   );
 
-  const getProposalAnchorKeys = useCallback(
-    () => proposalAnchorKeys(pagedEditorRef.current?.getYrsSession() ?? null),
-    []
-  );
-
   // Auto-open the sidebar once if the loaded document already has tracked changes.
   useCommentLifecycle({
     commentToRevision,
     setComments,
     isLoading: state.isLoading || opening,
     trackedChanges,
-    getProposalAnchorKeys,
+    countsForAutoOpen,
     setShowCommentsSidebar,
     trackedChangesLoadedRef,
   });
@@ -2327,7 +2326,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
 
   // --- Unified sidebar items ---
   const refreshTrackedChanges = (session: YrsSession): void => {
-    setYrsTrackedChangesResult(
+    projection.beginRead().deliver(
       extractTrackedChangesFromYrs(session.listRevisions(), createYrsSidebarProjection(session))
     );
   };
@@ -2644,7 +2643,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
         const revId = String(yrsIdToNumericId(revision.revisionId));
         if (
           allowHostProposalsRef.current &&
-          hostProposalRevisionsRef.current.has(`revision-${revId}`)
+          !countsForAutoOpen(`revision-${revId}`)
         ) {
           continue;
         }
@@ -2674,6 +2673,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     resolvedCommentIds,
     commentSidebarItems,
     revisionIdAliases,
+    countsForAutoOpen,
     setShowCommentsSidebar,
     pluginHost.publishSelection,
   ]);
@@ -2690,13 +2690,24 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   // table: no cursor anchor exists yet (no inline marks at cursor), so the
   // cursor-driven open above doesn't fire. Latches via a ref so a later
   // manual close stays closed.
+  const autoOpen = { countsForAutoOpen, hostProposalRevisions, showCommentsSidebar };
+  const autoOpenRef = useRef(autoOpen);
+  autoOpenRef.current = autoOpen;
   useEffect(() => {
-    if (sidebarAutoOpenedRef.current || commentSidebarItems.length === 0) return;
-    const proposed = getProposalAnchorKeys();
-    if (commentSidebarItems.every((item) => proposed.has(item.anchorKey ?? ''))) return;
-    sidebarAutoOpenedRef.current = true;
-    setShowCommentsSidebar(true);
-  }, [commentSidebarItems, getProposalAnchorKeys, setShowCommentsSidebar]);
+    pendingWithdrawnCards.current = false;
+    if (sidebarAutoOpenedRef.current || !commentSidebarItems.length) return;
+    const { countsForAutoOpen, hostProposalRevisions, showCommentsSidebar } = autoOpenRef.current;
+    if (commentSidebarItems.some(item => countsForAutoOpen(item.anchorKey))) {
+      sidebarAutoOpenedRef.current = true;
+      setShowCommentsSidebar(true);
+    } else if (commentSidebarItems.some(item => !hostProposalRevisions.has(item.anchorKey ?? ''))) {
+      if (showCommentsSidebar) sidebarAutoOpenedRef.current = true;
+      else pendingWithdrawnCards.current = true;
+    }
+  }, [commentSidebarItems, setShowCommentsSidebar]);
+  useEffect(() => {
+    if (showCommentsSidebar && pendingWithdrawnCards.current) sidebarAutoOpenedRef.current = true;
+  }, [showCommentsSidebar]);
   // A document whose worker found tracked changes asks for the sidebar, as a loaded one does; a
   // host that keeps the sidebar closed keeps the replica unloaded.
   workerRevisionsRef.current = () => setShowCommentsSidebar(true);
@@ -2959,7 +2970,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
               sidebarItems={allSidebarItems}
               anchorPositions={anchorPositions}
               onAnchorPositionsChange={setAnchorPositions}
-              onYrsTrackedChangesChange={setYrsTrackedChangesResult}
+              beginTrackedChangesRead={projection.beginRead}
               onViewerCommentRangesChange={setViewerCommentRanges}
               viewerSidebarActive={showCommentsSidebar || sidebarOpen}
               pluginRenderedDomContext={sidebarDomContext}

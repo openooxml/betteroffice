@@ -12,7 +12,7 @@ pub struct SnapshotGraphBuilder {
     indices_growth: MapGrowth<(Option<SheetId>, String), usize>,
     tables_growth: MapGrowth<String, Table>,
     deps_growth: MapGrowth<NodeKey, NodeEntry>,
-    reverse_growth: MapGrowth<SheetId, Vec<(CellRange, NodeKey)>>,
+    reverse_growth: MapGrowth<SheetId, SheetEdges>,
     volatile_growth: SetGrowth<NodeKey>,
     spills_growth: MapGrowth<NodeKey, CellRange>,
     spill_sheets_growth: MapGrowth<SheetId, Vec<(NodeKey, CellRange)>>,
@@ -485,7 +485,13 @@ impl SnapshotGraphBuilder {
                                 .reverse
                                 .pop_first()
                                 .ok_or_else(|| "snapshot reverse edges are missing".to_owned())?;
-                            self.graph.by_sheet.insert(sheet, edges.finish()?);
+                            self.graph.by_sheet.insert(
+                                sheet,
+                                SheetEdges {
+                                    edges: edges.finish()?,
+                                    ..SheetEdges::default()
+                                },
+                            );
                         }
                         return Ok((false, 1, bytes));
                     }
@@ -647,6 +653,6 @@ mod tests {
         let graph = builder.finish().unwrap();
         assert_eq!(graph.deps.len(), 50_000);
         assert_eq!(graph.volatile.len(), 50_000);
-        assert_eq!(graph.by_sheet[&SheetId(0)].len(), 50_000);
+        assert_eq!(graph.by_sheet[&SheetId(0)].edges.len(), 50_000);
     }
 }

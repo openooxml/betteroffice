@@ -964,6 +964,7 @@ export type XlsxValidationResult = ValidationSuccess<XlsxEditPreview> | XlsxEdit
 export interface XlsxReadRequest {
     /** Empty reads only the sheet catalog. */
     ranges: readonly XlsxRangeTarget[];
+    include?: 'input'[];
 }
 /** Stored text with xstring escapes decoded; printable sections use dialog field tokens and normalized line breaks. */
 export interface XlsxHeaderFooterText {
@@ -990,6 +991,11 @@ export interface XlsxSheetHeaderFooter {
 export interface XlsxSheetEntry {
     /** Null means known absent or empty; omitted means source facts are unknown. */
     headerFooter?: XlsxSheetHeaderFooter | null;
+    frozen?: {
+        rows: number;
+        columns: number;
+    };
+    autoFilter?: string | null;
     visibility?: XlsxSheetVisibility;
     /** The source part's sheet type; `worksheet` for sheets without a source. */
     kind?: 'worksheet' | 'chartsheet' | 'dialogsheet' | 'macrosheet' | 'other';
@@ -1006,6 +1012,7 @@ export interface XlsxCellRead {
     value: XlsxCellValue;
     formula: string | null;
     displayText: string;
+    input?: string;
 }
 export interface XlsxRangeRead {
     target: XlsxRangeTarget;
@@ -1967,7 +1974,7 @@ import type { XlsxExportOptions, XlsxExportResult, XlsxMarkdownContent, XlsxMark
 import type { WorkbookCommand, WorkbookCommandContext, WorkbookCommandFrame, WorkbookCommandSelection, WorkbookCommandWireFrame, WorkbookEditState, WorkbookWireAck, WorkbookSharedCommand, WorkbookSharedWireAck, WorkbookCommandFrameRequest } from './commandProtocol';
 import type { Checkpoint, FrameEnvelope } from '../../../../shared/office-session/commands/types';
 import type { XlsxEditRequest, XlsxEditResult, XlsxFindRequest, XlsxFindResult, XlsxReadRequest, XlsxReadResult, XlsxValidationResult } from '../edits';
-import type { CalculationStatus, CapturedFormat, CellEdit, CellPoint, CellPosition, MergedRange, OpenWorkbookOptions, PrintMetrics, SheetInfo, Viewport } from '../wasm/loader';
+import type { CalculationStatus, CapturedFormat, CellEdit, CellPoint, CellPosition, ConditionalFormatInfo, MergedRange, OpenWorkbookOptions, PrintMetrics, SheetInfo, Viewport } from '../wasm/loader';
 /** @internal */
 export interface WorkbookCollaborationPipeReply {
     collabPipe?: PipeOutputBatch<AwarenessPeer>[];
@@ -2109,6 +2116,32 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
     collaborationStateVector(): Uint8Array;
     collaborationStateAsUpdate(remoteStateVector?: Uint8Array): Uint8Array;
     listDefinedNames(request?: XlsxDefinedNamesRequest): XlsxDefinedNamesResult;
+    readConditionalFormats(request: {
+        sheetId: string;
+    }): {
+        ok: boolean;
+        version: string;
+        rules: ConditionalFormatInfo[];
+    };
+    /** @internal */
+    readSheetLayout(request: {
+        sheetId: string;
+        columns?: string;
+        rows?: string;
+    }): {
+        ok: boolean;
+        version: string;
+        columns: {
+            index: number;
+            width: number;
+            hidden: boolean;
+        }[];
+        rows: {
+            index: number;
+            height: number;
+            hidden: boolean;
+        }[];
+    };
     readCells(request: XlsxReadRequest): XlsxReadResult;
     findText(request: XlsxFindRequest): XlsxFindResult;
     validateEdits(request: XlsxEditRequest): XlsxValidationResult;
@@ -2164,6 +2197,8 @@ export declare const WORKBOOK_SESSION_METHODS: {
     collaborationStateVector: true;
     collaborationStateAsUpdate: true;
     listDefinedNames: true;
+    readConditionalFormats: true;
+    readSheetLayout: true;
     readCells: true;
     findText: true;
     validateEdits: true;
@@ -3850,6 +3885,7 @@ export class XlsxDocument {
     rangeCellsJson(args: string): string;
     rangePngDisplayListJson(args: string): string;
     readCellsJson(request: string): string;
+    readSheetLayoutJson(sheet: number, request: string): string;
     /**
      * Recalculate every formula; the next save writes the recalculated values.
      */
@@ -4032,6 +4068,7 @@ export interface InitOutput {
     readonly xlsxdocument_rangeCellsJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_rangePngDisplayListJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_readCellsJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly xlsxdocument_readSheetLayoutJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly xlsxdocument_recalculateJson: (a: number) => [number, number, number, number];
     readonly xlsxdocument_recoveryCheckpoint: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_redoJson: (a: number) => [number, number, number, number];
@@ -4589,6 +4626,28 @@ export interface WorkbookHandle extends CollaborationReplica {
     charts(sheet: number): ChartInfo[];
     editCharts(edits: ChartMutation[]): EditResult;
     conditionalFormats(sheet: number): ConditionalFormatInfo[];
+    /**
+     * Every column and row of the inclusive A1 spans in index order, in the units `<col width>` and
+     * `<row ht>` take; a hidden track reports the size unhiding restores. An unknown sheet, an
+     * unparsable span or more than 100,000 tracks reads `ok: false` with none.
+     * @internal
+     */
+    sheetLayout?(sheet: number, request: {
+        columns?: string;
+        rows?: string;
+    }): {
+        ok: boolean;
+        columns: {
+            index: number;
+            width: number;
+            hidden: boolean;
+        }[];
+        rows: {
+            index: number;
+            height: number;
+            hidden: boolean;
+        }[];
+    };
     /** raw op-list escape hatch for structural ops (insert/delete rows, merges…). */
     applyOps(ops: unknown[]): EditResult;
     /** `applyOps` with the facade's stage timings attached. */

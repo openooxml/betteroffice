@@ -6,6 +6,7 @@ import {
   configureFonts, FontOptionsError, normalizeFontOptions, resetFontOptionsForTests,
   type FontDefinition, type FontLoading, type FontProvider, type FontSource,
 } from '@betteroffice/fonts/options';
+import { readFileSync } from 'node:fs';
 import JSZip from 'jszip';
 import * as bundledFonts from '@betteroffice/fonts';
 import type { PptxFontFace } from '@betteroffice/pptx';
@@ -554,6 +555,21 @@ const brandUrl = 'https://font-options.test/brand.ttf';
 const brand = { family: 'Brand Sans', src: brandUrl };
 const emptyPacks: FontSource = { bundled: { packs: [] } };
 const versionedRoot = (baseUrl: string) => `${baseUrl}latin/${latinPack.version}/`;
+const synthetic = (extension: string) => new Uint8Array(readFileSync(new URL(
+  `../../../crates/betteroffice-fonts/tests/fixtures/Synthetic-Regular.${extension}`, import.meta.url)));
+const syntheticTtf = synthetic('ttf');
+const syntheticWoff2 = synthetic('woff2');
+const syntheticSfnt = async () => new Uint8Array((await decodeFontFace(syntheticWoff2, { codec: 'woff2' })).font);
+const brokenWoff2 = Uint8Array.from({ length: 64 }, (_, index) => [0x77, 0x4f, 0x46, 0x32][index] ?? 0xff);
+const ttfUrl = 'https://font-options.test/synthetic.ttf';
+const woff2Url = 'https://font-options.test/synthetic.woff2';
+
+function expectWoff2Error(calls: [Error][]) {
+  expect(calls).toHaveLength(1);
+  expect(calls[0]![0]).toBeInstanceOf(FontOptionsError);
+  expect(calls[0]![0]).toMatchObject({ code: 'InvalidFontOptions' });
+  expect(calls[0]![0].message).toStartWith(`fonts: "${brand.family}" could not be decoded as WOFF2: `);
+}
 
 function installedLatinRuntime(installed: string) {
   const base = new URL('../../fonts/assets/', import.meta.url);
@@ -764,11 +780,12 @@ test('an app regular face leaves bold to the exact bundled face', async () => {
   } finally { await live.dispose(); }
 });
 
-test.skipIf(engineKind === 'native').each(['available', 'missing'] as const)('PNG asks for the exact app style before bundled (%s)', async (app) => {
+test.skipIf(engineKind === 'native').each(['available', 'missing', 'woff2'] as const)('PNG asks for the exact app style before bundled (%s)', async (app) => {
   const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
   const baseUrl = `https://font-options.test/png-${app}/`;
   const live = liveFontOptions((input) => String(input) === brandUrl
-    ? Promise.resolve(app === 'available' ? new Response(baseLatinFaces.Bold.slice()) : new Response(null, { status: 404 }))
+    ? Promise.resolve(app === 'missing' ? new Response(null, { status: 404 })
+      : new Response(app === 'woff2' ? syntheticWoff2.slice() : baseLatinFaces.Bold.slice()))
     : fontAssetResponse(input), false);
   const register = spyOn(PptxRenderer.prototype, 'registerFont');
   const warn = spyOn(console, 'warn').mockImplementation(() => {});
@@ -788,7 +805,7 @@ test.skipIf(engineKind === 'native').each(['available', 'missing'] as const)('PN
     else expect(requested).not.toContain(bundledBold);
     const bold = register.mock.calls.find(([family, bold, italic]) => family === 'Calibri' && bold && !italic);
     expect(bold).toBeDefined();
-    if (app === 'available') expect(bold![3]).toEqual(baseLatinFaces.Bold);
+    if (app !== 'missing') expect(bold![3]).toEqual(app === 'woff2' ? await syntheticSfnt() : baseLatinFaces.Bold);
   } finally { warn.mockRestore(); register.mockRestore(); await live.dispose(); }
 });
 
@@ -819,8 +836,8 @@ function controlDeadline(ms: number) {
   return { fire: () => { expect(fire).toBeDefined(); fire?.(); }, restore: () => timer.mockRestore() };
 }
 
-test.each(['404', 'WOFF2', 'unsettled'] as const)('an on-demand %s face warns once and opens', async (failure) => {
-  const response = failure === '404' ? new Response(null, { status: 404 }) : new Response('wOF2');
+test.each(['404', 'undecodable WOFF2', 'unsettled'] as const)('an on-demand %s face warns once and opens', async (failure) => {
+  const response = failure === '404' ? new Response(null, { status: 404 }) : new Response(brokenWoff2.slice());
   const live = liveFontOptions(async () => failure === 'unsettled' ? new Promise<Response>(() => {}) : response);
   const deadline = controlDeadline(4_000);
   const warning = spyOn(console, 'warn').mockImplementation(() => {});
@@ -831,8 +848,9 @@ test.each(['404', 'WOFF2', 'unsettled'] as const)('an on-demand %s face warns on
     if (failure === 'unsettled') await act(async () => { deadline.fire(); });
     await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
     expect(onError).not.toHaveBeenCalled();
-    expect(warning.mock.calls).toEqual([[failure === 'WOFF2'
-      ? `${FONT_FALLBACK_MESSAGE} PptxEditor does not support WOFF2 fonts yet.` : FONT_FALLBACK_MESSAGE]]);
+    expect(warning.mock.calls).toEqual([[failure === 'undecodable WOFF2'
+      ? expect.stringContaining(`${FONT_FALLBACK_MESSAGE} fonts: "${brand.family}" could not be decoded as WOFF2: `)
+      : FONT_FALLBACK_MESSAGE]]);
   } finally { deadline.restore(); warning.mockRestore(); await live.dispose(); }
 });
 
@@ -873,15 +891,82 @@ test.each(['junk', 'ttcf', 'OT'] as const)('inline %s bytes are never supplied t
   } finally { warning.mockRestore(); await live.dispose(); }
 });
 
-test.each(['wOFF', 'wOF2'] as const)('unsupported inline %s bytes warn and open', async (signature) => {
+test('unsupported inline WOFF bytes warn and open', async () => {
   const live = liveFontOptions();
   const warning = spyOn(console, 'warn').mockImplementation(() => {});
   try {
     await live.open({ file: await fontDeck(brand.family), fontSource: 'backstop',
-      fonts: [{ family: brand.family, data: new TextEncoder().encode(signature) }] });
+      fonts: [{ family: brand.family, data: new TextEncoder().encode('wOFF') }] });
     expect(live.opener.mock.calls[0]![1]!.fonts).toEqual([]);
-    expect(warning.mock.calls).toEqual([[`${FONT_FALLBACK_MESSAGE} PptxEditor does not support ${signature === 'wOFF' ? 'WOFF' : 'WOFF2'} fonts yet.`]]);
+    expect(warning.mock.calls).toEqual([[`${FONT_FALLBACK_MESSAGE} PptxEditor does not support WOFF fonts yet.`]]);
   } finally { warning.mockRestore(); await live.dispose(); }
+});
+
+async function syntheticLayout(live: ReturnType<typeof liveFontOptions>, fontLoading: FontLoading, onError: (error: Error) => void,
+  face?: { data: Uint8Array } | { src: string }) {
+  const { client, close } = await live.open({ file: await fontDeck('Synthetic', 'AB'), fontSource: emptyPacks, fontLoading, onError,
+    fonts: face ? [{ family: 'Synthetic', ...face }] : [] });
+  const primitives = pptxWorker.decodeCommandDisplayList(client.state.frame!).primitives;
+  await close();
+  return primitives;
+}
+
+test.each(['on-demand', 'preload'] as const)('WOFF2 data and src faces lay out like TrueType with %s loading', async (fontLoading) => {
+  const live = liveFontOptions(async (input) => String(input) === woff2Url ? new Response(syntheticWoff2.slice())
+    : String(input) === ttfUrl ? new Response(syntheticTtf.slice()) : new Response(null, { status: 404 }));
+  const onError = mock((_error: Error) => {});
+  const warning = spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const control = await syntheticLayout(live, fontLoading, onError);
+    for (const via of ['data', 'src'] as const) {
+      const face = (data: Uint8Array, src: string) => via === 'data' ? { data } : { src };
+      const reference = await syntheticLayout(live, fontLoading, onError, face(syntheticTtf, ttfUrl));
+      expect(reference).not.toEqual(control);
+      expect(await syntheticLayout(live, fontLoading, onError, face(syntheticWoff2, woff2Url))).toEqual(reference);
+      if (via === 'data') {
+        expect(live.opener.mock.calls[live.opener.mock.calls.length - 1]![1]!.fonts).toEqual([{ family: 'Synthetic', bold: false, italic: false, bytes: await syntheticSfnt() }]);
+      }
+    }
+    expect(live.fetch.mock.calls.filter(([url]) => String(url) === woff2Url)).toHaveLength(1);
+    expect(onError).not.toHaveBeenCalled();
+    expect(warning).not.toHaveBeenCalled();
+  } finally { warning.mockRestore(); await live.dispose(); }
+}, 30_000);
+
+test.each(['on-demand', 'preload'] as const)('an undecodable inline WOFF2 face reports a FontOptionsError and opens without it (%s)', async (fontLoading) => {
+  const live = liveFontOptions();
+  const onError = mock((_error: Error) => {});
+  try {
+    await live.open({ file: await fontDeck(brand.family), fontSource: 'backstop', fontLoading, onError,
+      fonts: [{ family: brand.family, data: brokenWoff2 }] });
+    expect(live.opener.mock.calls[0]![1]!.fonts).toEqual([]);
+    expectWoff2Error(onError.mock.calls);
+  } finally { await live.dispose(); }
+});
+
+test('an undecodable preloaded WOFF2 src face reports a FontOptionsError and opens', async () => {
+  const live = liveFontOptions(async () => new Response(brokenWoff2.slice()));
+  const onError = mock((_error: Error) => {});
+  const warning = spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    await live.open({ file: await fontDeck(brand.family), fontSource: emptyPacks, fontLoading: 'preload', fonts: [brand], onError });
+    expectWoff2Error(onError.mock.calls);
+  } finally { warning.mockRestore(); await live.dispose(); }
+});
+
+test('an inline WOFF2 face over the host limit is supplied undecoded', async () => {
+  const opened = spyOn(peerlessSessionOpener, 'open').mockReturnValue({
+    ready: new Promise(() => {}), failure: undefined, subscribeFailure: () => () => {}, dispose: async () => {},
+  });
+  const onError = mock((_error: Error) => {});
+  const bytes = new Uint8Array(64 * 1024 * 1024 + 16);
+  bytes.set([0x77, 0x4f, 0x46, 0x32]);
+  try {
+    render(<PptxEditor file={await deck()} fontSource={emptyPacks} fonts={[{ family: 'Brand', data: bytes }]} onError={onError} />);
+    await waitFor(() => expect(opened).toHaveBeenCalledTimes(1), MOUNTED);
+    expect(opened.mock.calls[0]![1]!.fonts![0]!.bytes).toBe(bytes);
+    expect(onError).not.toHaveBeenCalled();
+  } finally { opened.mockRestore(); }
 });
 
 test('deprecated byte faces keep their bytes on the configured route, WOFF2 included', async () => {

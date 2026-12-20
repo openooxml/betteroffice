@@ -38,12 +38,20 @@ import { resolveMetricCompatFace } from '@betteroffice/fonts';
 import { en, type LocaleStrings } from '@betteroffice/pptx-i18n';
 import enDefault, { en as enSubpath } from '@betteroffice/pptx-i18n/en';
 import { createT, deepMerge, editorEn } from '@betteroffice/pptx-i18n/editor';
+import {
+  createT as createRuntimeT,
+  deepMerge as mergeRuntimeStrings,
+  type TFunction,
+} from '@betteroffice/pptx-i18n/runtime';
 import { proposalEn } from '@betteroffice/pptx-i18n/proposals';
 
 const english: LocaleStrings[] = [en, enSubpath, enDefault];
 const proposalLabel: string = proposalEn.proposals.layoutChanged;
 const translated: string = createT(en)('proposals.layoutChanged');
-void [english, proposalLabel, translated, deepMerge(editorEn, proposalEn)];
+const runtimeT: TFunction = createRuntimeT(
+  mergeRuntimeStrings(enDefault, { toolbar: { save: 'Save presentation' } }) as LocaleStrings,
+);
+void [english, proposalLabel, translated, deepMerge(editorEn, proposalEn), runtimeT('toolbar.save')];
 
 type State = { count: number };
 

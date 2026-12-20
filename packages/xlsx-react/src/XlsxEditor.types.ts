@@ -11,6 +11,7 @@ import type { XlsxShortcuts } from './commands/shortcuts';
 import type { ShortcutIssue } from '../../../shared/keyboard/resolve';
 import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
 import type { XlsxEditorPluginProps } from './plugins/types';
+import type { AutosaveInfo, AutosavePolicy, AutosaveState } from '../../../shared/autosave/autosave';
 import { LEGACY_SYNC_API } from './runtimeOptions';
 import type { XlsxProposalRequest, XlsxProposalResult, XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import type { XlsxWorkerEditorApi } from './worker/createWorkerEditorApi';
@@ -32,7 +33,7 @@ export interface XlsxPointPosition {
  * with {@link XlsxCommandAdmissionError}: `input-failed` while a refused entry
  * waits for correction or earlier input failed, `gesture-active` during a chart
  * drag, and `document-replaced` when the workbook is replaced meanwhile.
- * @deprecated Removed in 0.7.0. Use XlsxAsyncEditorApi.
+ * @deprecated Available through 0.x, planned for removal in 1.0.0. Use XlsxAsyncEditorApi.
  */
 export interface XlsxEditorApi {
   flushPendingInput: () => Promise<void>;
@@ -85,7 +86,7 @@ export interface XlsxEditorApi {
   applyEdits: (request: XlsxEditRequest) => Promise<XlsxEditResult>;
 }
 
-/** @deprecated Removed in 0.7.0. Use XlsxAsyncEditorApi. */
+/** @deprecated Available through 0.x, planned for removal in 1.0.0. Use XlsxAsyncEditorApi. */
 export interface XlsxWorkerViewerApi extends Omit<
   XlsxEditorApi, 'handle' | 'save' | 'selectCells' | 'version' | 'readCells' |
   'findText' | 'validateEdits' | 'applyEdits'
@@ -130,12 +131,12 @@ interface XlsxHostProps {
 
 /** Props for XlsxEditor. */
 export interface XlsxInThreadEditorProps extends XlsxEditorPluginProps, XlsxHostProps {
-  /** Load bundled workbook fonts. Defaults to true. @deprecated use fontSource; removal in 0.7.0 */
+  /** Load bundled workbook fonts. Defaults to true. @deprecated Planned for removal in 1.0.0. Use fontSource. */
   defaultFonts?: boolean;
   /**
    * Where fonts with no bundled metric-compatible face are fetched from. Defaults to the page-wide
    * value from `configureFontCdn`, or `'bunny'` when unset. Use `'off'` to disable these requests.
-   * @deprecated use fontSource; removal in 0.7.0
+   * @deprecated Planned for removal in 1.0.0. Use fontSource.
    */
   remoteFonts?: RemoteFontProvider;
   /**
@@ -144,7 +145,7 @@ export interface XlsxInThreadEditorProps extends XlsxEditorPluginProps, XlsxHost
    * is false; changing the function does not reopen, nor ask again for a face already
    * answered. Faces are registered by family for the whole page, so editors on one page must
    * serve the same bytes for a family.
-   * @deprecated use fonts or a fontSource provider; removal in 0.7.0
+   * @deprecated Planned for removal in 1.0.0. Use fonts or a fontSource provider.
    */
   loadFontFace?: (request: FontFaceRequest) => Promise<ArrayBuffer | null>;
   /** The font menu's families; absent, the menu lists the default families. */
@@ -202,9 +203,9 @@ export interface XlsxInThreadEditorProps extends XlsxEditorPluginProps, XlsxHost
   onShortcutIssue?: (issue: ShortcutIssue) => void;
 }
 
-/** @deprecated Removed in 0.7.0. Use XlsxAsyncEditorProps. */
+/** @deprecated Available through 0.x, planned for removal in 1.0.0. Use XlsxAsyncEditorProps. */
 export type XlsxWorkerViewerProps = Omit<XlsxInThreadEditorProps, 'onReady' | 'readOnly' | 'collaboration' | 'experimentalWorkerOpen' | keyof XlsxHostProps> & {
-  /** @deprecated Removed in 0.7.0. Omit for the async editor. */
+  /** @deprecated Available through 0.x, planned for removal in 1.0.0. Omit for the async editor. */
   [LEGACY_SYNC_API]: true;
   readOnly: true;
   collaboration?: undefined;
@@ -213,7 +214,7 @@ export type XlsxWorkerViewerProps = Omit<XlsxInThreadEditorProps, 'onReady' | 'r
   onReady?: (api: XlsxWorkerViewerApi) => void | (() => void);
 };
 
-/** @deprecated Removed in 0.7.0. Use XlsxAsyncEditorProps. */
+/** @deprecated Available through 0.x, planned for removal in 1.0.0. Use XlsxAsyncEditorProps. */
 export type XlsxWorkerEditorProps = Omit<XlsxWorkerViewerProps, 'onReady' | 'readOnly'> & {
   readOnly?: false;
   onReady?: (api: XlsxWorkerEditorApi) => void | (() => void);
@@ -226,16 +227,30 @@ type XlsxFontProps = {
 };
 
 export type XlsxAsyncEditorProps = Omit<XlsxInThreadEditorProps, 'onReady' | 'experimentalWorkerOpen'> & XlsxFontProps & {
-  /** @deprecated Removed in 0.7.0. Omit for the async editor. */
+  /**
+   * Saves the workbook after the host's quiet period, through the editor's own
+   * `save()`: `onSave` receives the bytes and nothing is downloaded, and
+   * `onSaveRequest` does not run. Omitted, the editor behaves as before; `true`
+   * takes the defaults and an object chooses them. `false` pauses: changes stay
+   * dirty and are saved once it is truthy again. Unmounting drops unsaved
+   * changes; call `save()` first to keep them. Autosave runs on the default
+   * worker editor only, never saves while read-only or without `onSave`, and
+   * stays off during collaboration. The library stores no preference and
+   * renders no chrome: host chrome reads `onSaveState`.
+   */
+  autosave?: boolean | AutosavePolicy;
+  /** Receives every autosave transition, for host chrome such as a status chip. */
+  onSaveState?: (state: AutosaveState, info: AutosaveInfo) => void;
+  /** @deprecated Available through 0.x, planned for removal in 1.0.0. Omit for the async editor. */
   [LEGACY_SYNC_API]?: false;
   /** @deprecated False selects the in-thread engine. */
   experimentalWorkerOpen?: boolean;
   onReady?: (api: XlsxAsyncEditorApi) => void | (() => void);
 };
 
-/** @deprecated Removed in 0.7.0. Use XlsxAsyncEditorProps. */
+/** @deprecated Available through 0.x, planned for removal in 1.0.0. Use XlsxAsyncEditorProps. */
 export type XlsxLegacyEditorProps = Omit<XlsxInThreadEditorProps, keyof XlsxHostProps> & {
-  /** @deprecated Removed in 0.7.0. Omit for the async editor. */
+  /** @deprecated Available through 0.x, planned for removal in 1.0.0. Omit for the async editor. */
   [LEGACY_SYNC_API]: true;
 };
 

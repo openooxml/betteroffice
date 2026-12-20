@@ -70,13 +70,21 @@ impl ShapeCacheGeneration {
     }
 
     fn insert(&mut self, key: ShapeCacheKey, glyphs: Vec<ShapedGlyph>) {
-        if let Some(replaced) = self.entries.remove(&key) {
-            self.text_bytes = self.text_bytes.saturating_sub(key.weight());
-            self.glyphs = self.glyphs.saturating_sub(replaced.len());
+        use std::collections::hash_map::Entry;
+        match self.entries.entry(key) {
+            Entry::Occupied(mut occupied) => {
+                // Same key: the retained text weight is unchanged, only the
+                // glyph count moves.
+                let replaced = occupied.insert(glyphs);
+                self.glyphs = self.glyphs.saturating_sub(replaced.len());
+                self.glyphs += occupied.get().len();
+            }
+            Entry::Vacant(vacant) => {
+                self.text_bytes += vacant.key().weight();
+                self.glyphs += glyphs.len();
+                vacant.insert(glyphs);
+            }
         }
-        self.text_bytes += key.weight();
-        self.glyphs += glyphs.len();
-        self.entries.insert(key, glyphs);
     }
 
     fn remove(&mut self, key: &ShapeCacheKey) -> Option<Vec<ShapedGlyph>> {
@@ -652,8 +660,20 @@ impl FontStore {
         let family = crate::word_fonts::requested_family_name(&family);
         let bold = selection & (1 << 5) != 0;
         let table = family_metrics(family, bold, selection & 1 != 0);
-        let requested =
-            crate::word_fonts::requested_line_metrics_styled(family, bold).map(|mut requested| {
+        let own_lines = table.filter(|_| family == "book antiqua").map(|metrics| {
+            let (ascent, descent, line_gap) = (metrics.ascent, metrics.descent, metrics.line_gap);
+            RequestedLineMetrics {
+                units_per_em: 1000,
+                hhea_ascender: ascent as i16,
+                hhea_descender: descent as i16,
+                hhea_line_gap: line_gap as i16,
+                east_asian: false,
+                advance_scale: 1.0,
+            }
+        });
+        let requested = crate::word_fonts::requested_line_metrics_styled(family, bold)
+            .or(own_lines)
+            .map(|mut requested| {
                 if table.is_some() {
                     requested.advance_scale = 1.0;
                 }

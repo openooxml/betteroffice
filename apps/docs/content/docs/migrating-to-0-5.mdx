@@ -21,8 +21,8 @@ change, but check [hosting](#hosting).
 
 ## Keep the previous behaviour
 
-Two deprecated props opt out until 0.7.0, when they are removed. They do not
-mean the same thing in every package:
+Two deprecated props let you opt out. Both stay available through 0.x and are
+planned for removal in 1.0.0. Their effects vary by package.
 
 | Package | `legacySyncApi` | `experimentalWorkerOpen={false}` |
 | --- | --- | --- |
@@ -48,7 +48,7 @@ for the limits of each replacement.
 
 | Throws | Use instead |
 | --- | --- |
-| `getDocument` | `readParagraphs` or `exportStructuredWithPages` |
+| `getDocument` | `readDocument` |
 | `getPageContent` | `exportStructuredWithPages` |
 | `findInDocument` | `findParagraphs` |
 | `getSelectionInfo` | `readSelectionInfo` |
@@ -89,7 +89,8 @@ async function selectedText(editor: DocxEditorRef) {
 ### Migrating off `legacySyncApi`
 
 `legacySyncApi` gives `DocxEditor` hosts access to synchronous document reads,
-edits, and change callbacks. The prop is deprecated and goes away in 0.7.0.
+edits, and change callbacks. This deprecated prop stays available through 0.x
+and is planned for removal in 1.0.0.
 
 To reach the default worker editor, remove both opt-outs, `legacySyncApi` and
 `experimentalWorkerOpen={false}`.
@@ -105,7 +106,7 @@ a behavior change to account for. `none` means the worker has no equivalent.
 | Ref | Member | Use on the worker | State |
 | --- | --- | --- | --- |
 | `DocxEditorRef` | `commands` | `commands.execute` and `commands.getState`. `open` returns `opened` for the file picker. `save` returns `requested` when `onSaveRequest` returns or resolves to anything other than `true`, and `executed` when the editor saves. `find` and `replace` return `opened` and prefill the search field with selected plain text. A selection containing an inline object such as an image, field, or line break clears the field. With a collapsed selection, the dialog reuses the last selection-based query in the current document, if any. | partial |
-| `DocxEditorRef` | `getDocument` | See [Read document content](#read-document-content) for async reads and parsing a DOCX snapshot. | none |
+| `DocxEditorRef` | `getDocument` | `await readDocument()` returns the full model as `{ version, document }`. | same |
 | `DocxEditorRef` | `getEditorRef` | See [Tasks done through `getEditorRef()`](#tasks-done-through-geteditorref) and [Read document content](#read-document-content). To locate paragraphs, use `getParagraphIdentities` and `resolveParagraphAnchors`. | none |
 | `DocxEditorRef` | `readRevisions` | `readRevisions()` has the same signature and returns the same `{ version, revisions }` result on both routes. | same |
 | `DocxEditorRef` | `validateEdits` | `validateEdits` can echo `expectVersion` in a mode refusal. See [Retry an edit batch](#retry-an-edit-batch). | partial |
@@ -184,12 +185,11 @@ After `onReady`, use `readParagraphs` for text or `exportStructuredWithPages`
 for structured content with page locations. Use `onDocumentChange` to decide
 when to refresh those reads. To locate paragraphs by identity, use
 `getParagraphIdentities` for the current document and `resolveParagraphAnchors`
-for existing anchors. When you need the full parsed document, call `save()`
-directly to produce a DOCX snapshot and parse it on demand. This bypasses
-`onSaveRequest` and calls `onSave` if you supplied it.
+for existing anchors. Use `readDocument()` for the full model and its version.
+For DOCX snapshot bytes, call `save()` directly. This bypasses `onSaveRequest`
+and calls `onSave` if you supplied it.
 
 ```ts
-import { parseDocx } from "@betteroffice/docx";
 import type { DocxEditorRef } from "@betteroffice/docx-react";
 
 async function readBodyParagraphs(editor: DocxEditorRef) {
@@ -197,9 +197,8 @@ async function readBodyParagraphs(editor: DocxEditorRef) {
   return result.ok ? result.paragraphs : null;
 }
 
-async function parseCurrentSnapshot(editor: DocxEditorRef) {
-  const bytes = await editor.save();
-  return bytes ? await parseDocx(bytes) : null;
+async function readCurrentDocument(editor: DocxEditorRef) {
+  return (await editor.readDocument()).document;
 }
 ```
 

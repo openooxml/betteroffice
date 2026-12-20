@@ -253,14 +253,16 @@ describe('native package release wiring', () => {
   const pendingCall = 'pending ["--pending"]';
   const post = (name: string) =>
     `api --method POST -H X-GitHub-Api-Version: 2026-03-10 repos/openooxml/betteroffice/actions/workflows/publish-native.yml/dispatches -f ref=main -f inputs[binding]=${name} -f inputs[sha]=${sha} -F inputs[dry_run]=false --jq .workflow_run_id`;
-  const watchRun = (id: number) => `run watch ${id} --exit-status`;
+  const watchRun = (id: number) => `api repos/openooxml/betteroffice/actions/runs/${id} --jq [.status, .conclusion, .run_attempt] | @tsv --include`;
+  const rerun = `api --method POST repos/openooxml/betteroffice/actions/runs/${runIds[0]}/rerun-failed-jobs --silent`;
   const watchFinished = 'watch finished';
   const visibility = (id: number) => `api repos/openooxml/betteroffice/actions/runs/${id} --jq .id // empty`;
   const runCalls = (ids: number[]) => ids.flatMap((id) => [visibility(id), watchRun(id)]).sort();
 
   function dispatch({
     publish = JSON.stringify(NATIVE_FORMATS), pending = publish, pendingStatus = 0, failCheckAt = 0,
-    dispatchStatus, visibilityDelay = 0, visibilityError = 'gh: Not Found (HTTP 404)', watchCountBeforeCompletion = 0
+    dispatchStatus, visibilityDelay = 0, visibilityError = 'gh: Not Found (HTTP 404)', watchCountBeforeCompletion = 0,
+    retry
   }: {
     publish?: string;
     pending?: string;
@@ -270,6 +272,7 @@ describe('native package release wiring', () => {
     visibilityDelay?: number;
     visibilityError?: string;
     watchCountBeforeCompletion?: number;
+    retry?: 'success' | 'stalled';
   } = {}) {
     const directory = mkdtempSync(join(tmpdir(), 'native-dispatch-'));
     try {
@@ -281,27 +284,32 @@ describe('native package release wiring', () => {
           '#!/bin/sh',
           `echo "$@" >> "${log}"`,
           'case "$*" in',
-          '  "api repos/"*/actions/runs/*|"run watch "*)',
-          '    if [ "$1" = api ]; then id=${2##*/}; else id=$3; fi',
-          '    if [ "$1" = api ] && [ "$4" = "[.status, .conclusion] | @tsv" ]; then',
-          `      if [ -f "${directory}/watch-failed-$id" ]; then printf "completed\\tfailure\\n"; exit 0; fi`,
-          '      echo "gh: Not Found (HTTP 404)" >&2; exit 1',
-          '    fi',
-          `    if [ "$id" = ${runIds[0]} ] && [ "$(grep -Ec "^(api repos/.*/actions/runs/$id |run watch $id )" "${log}")" -le ${visibilityDelay} ]; then`,
+          '  "api repos/"*/actions/runs/*)',
+          '    id=${2##*/}',
+          `    if [ "$id" = ${runIds[0]} ] && [ "$(grep -c "^api repos/.*/actions/runs/$id " "${log}")" -le ${visibilityDelay} ]; then`,
           `      echo "${visibilityError}" >&2; exit 1`,
           '    fi',
-          '    if [ "$1" = api ]; then echo "$id"; fi',
-          ...(watchCountBeforeCompletion ? [
-            '    if [ "$1" = run ]; then',
-            '      attempts=0',
-            `      until [ "$(grep -c '^run watch ' "${log}")" -eq ${watchCountBeforeCompletion} ]; do`,
-            '        attempts=$((attempts + 1))',
-            `        [ "$attempts" -le 40 ] || { : > "${directory}/watch-failed-$id"; exit 1; }`,
-            '        sleep 0.05',
-            '      done',
-            `      echo "${watchFinished} $id" >> "${log}"`,
+          '    if [ "$4" = ".id // empty" ]; then echo "$id"; exit 0; fi',
+          ...(retry ? [
+            `    if [ "$id" = ${runIds[0]} ]; then`,
+            `      if [ "${retry}" = success ] && grep -Fqx "${rerun}" "${log}"; then`,
+            '        printf "completed\\tsuccess\\t2\\n"',
+            '      else',
+            '        printf "completed\\tfailure\\t1\\n"',
+            '      fi',
+            '      exit 0',
             '    fi'
           ] : []),
+          ...(watchCountBeforeCompletion ? [
+            '    attempts=0',
+            `    until [ "$(grep -c " --include$" "${log}")" -eq ${watchCountBeforeCompletion} ]; do`,
+            '      attempts=$((attempts + 1))',
+            '      [ "$attempts" -le 40 ] || { printf "completed\\tfailure\\t1\\n"; exit 0; }',
+            '      sleep 0.05',
+            '    done',
+            `    echo "${watchFinished} $id" >> "${log}"`
+          ] : []),
+          '    printf "HTTP/2 200 OK\\r\\n\\r\\ncompleted\\tsuccess\\t1\\n"',
           '    ;;',
           ...NATIVE_FORMATS.map((name, index) => {
             const response = index === 1 && dispatchStatus !== undefined ? `exit ${dispatchStatus}` : `echo ${runIds[index]}`;
@@ -315,11 +323,8 @@ describe('native package release wiring', () => {
         '#!/bin/sh',
         '[ "$1:$2" = -k:5s ] || exit 2',
         'shift 2',
-        'case "$1:$3:$4" in',
-        '  125m:run:watch|*s:api:*) ;;',
-        '  *s:run:watch)',
-        '    case "${1%s}" in ""|*[!0-9]*) exit 2 ;; esac',
-        `    grep -q "^run watch $5 " "${log}" || exit 2 ;;`,
+        'case "$1:$3" in',
+        '  *s:api) case "${1%s}" in ""|*[!0-9]*) exit 2 ;; esac ;;',
         '  *) exit 2 ;;',
         'esac',
         'shift',
@@ -353,7 +358,7 @@ describe('native package release wiring', () => {
           DISPATCH_VISIBLE_SECONDS: '4',
           DISPATCH_VISIBLE_INTERVAL_SECONDS: '0',
           DISPATCH_WATCH_RETRY_SECONDS: '2',
-          DISPATCH_WATCH_INTERVAL_SECONDS: '0'
+          DISPATCH_WATCH_INTERVAL_SECONDS: retry === 'stalled' ? '1' : '0'
         }
       });
       return { ...result, log: readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) };
@@ -396,11 +401,11 @@ describe('native package release wiring', () => {
     expect(job['continue-on-error']).toBeUndefined();
   });
 
-  test('release retries the whole native build matrix once after failure or cancellation', () => {
+  test('release retries the whole native build matrix once when it did not succeed', () => {
     const job = release.jobs['native-build'];
     const retry = release.jobs['native-build-retry'];
     expect(retry.needs).toEqual(['plan', 'native-build']);
-    expect(retry.if).toBe("${{ !cancelled() && (needs.native-build.result == 'failure' || needs.native-build.result == 'cancelled') }}");
+    expect(retry.if).toBe("${{ !cancelled() && needs.native-build.result != 'success' && needs.native-build.result != 'skipped' }}");
     for (const key of ['strategy', 'uses', 'with', 'permissions', 'secrets']) {
       expect(retry[key]).toEqual(job[key]);
     }
@@ -421,11 +426,11 @@ describe('native package release wiring', () => {
       "${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publishing == 'true' &&",
       "needs.plan.outputs.skip_native != 'true' &&",
       "(needs.native-build.result == 'success' ||",
-      "((needs.native-build.result == 'failure' || needs.native-build.result == 'cancelled') && needs.native-build-retry.result == 'success') ||",
+      "needs.native-build-retry.result == 'success' ||",
       "(needs.native-build.result == 'skipped' && needs.plan.outputs.native == '[]')) }}"
     ].join(' '));
     expect(job['runs-on']).toBe('ubuntu-latest');
-    expect(job['timeout-minutes']).toBe(135);
+    expect(job['timeout-minutes']).toBe(225);
     expect(job.permissions).toEqual({ contents: 'read', actions: 'write' });
     const step = dispatchStep;
     expect(step.env.SHA).toBe('${{ github.sha }}');
@@ -436,12 +441,14 @@ describe('native package release wiring', () => {
       ...dist.jobs.bindings.strategy.matrix.platform.map((platform: any) => platform.timeout ?? 45)
     );
     expect(dist.jobs.bindings['timeout-minutes']).toBe('${{ matrix.platform.timeout || 45 }}');
-    expect(watch).toBe(125);
+    expect(watch).toBe(215);
     const smoke = Math.max(
       dist.jobs['musl-smoke']['timeout-minutes'],
       dist.jobs['windows-arm64-smoke']['timeout-minutes']
     );
-    expect(watch).toBeGreaterThanOrEqual(build + smoke + publish.jobs.publish['timeout-minutes'] + 20);
+    const stablePublish = Number(publish.jobs.publish['timeout-minutes'].match(/\|\| (\d+) \}\}$/)?.[1]);
+    expect(stablePublish).toBe(15);
+    expect(watch).toBeGreaterThanOrEqual(2 * (build + smoke) + stablePublish + 20);
     expect(job['timeout-minutes']).toBeGreaterThanOrEqual(watch + 10);
   });
 
@@ -451,6 +458,24 @@ describe('native package release wiring', () => {
     const calls = [pendingCall, ...NATIVE_FORMATS.flatMap((name) => ['check-publisher-files', post(name)])];
     expect(result.log.slice(0, calls.length)).toEqual(calls);
     expect(result.log.slice(calls.length).sort()).toEqual(runCalls(runIds));
+  });
+
+  test('retries a failed stable native publish once', () => {
+    const result = dispatch({ retry: 'success' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.log.filter((call) => call.includes('/rerun-failed-jobs'))).toEqual([rerun]);
+    expect(result.log.filter((call) => call === watchRun(runIds[0]!))).toHaveLength(2);
+    expect(result.log.some((call) => call.startsWith('run cancel '))).toBe(false);
+  });
+
+  test('cancels a stable retry that never appears', () => {
+    const result = dispatch({ retry: 'stalled' });
+    const id = runIds[0]!;
+    expect(result.status).toBe(1);
+    expect(result.log.filter((call) => call.includes('/rerun-failed-jobs'))).toEqual([rerun]);
+    expect(result.log.filter((call) => call === watchRun(id)).length).toBeGreaterThan(1);
+    expect(result.stdout).toContain(`@betteroffice/${NATIVE_FORMATS[0]}-native did not publish (failure, run ${id})`);
+    expect(result.log.filter((call) => call.startsWith('run cancel '))).toEqual([`run cancel ${id}`]);
   });
 
   test('waits for the stable native run to appear before watching it', () => {
@@ -828,7 +853,7 @@ describe('native package release wiring', () => {
           path: 'bindings/${{ inputs.binding }}-native'
         }
       },
-      { uses: 'actions/setup-node@v7.1.0', with: { 'node-version': '24', architecture: 'arm64' } },
+      { uses: 'actions/setup-node@v7.2.0', with: { 'node-version': '24', architecture: 'arm64' } },
       { name: 'Smoke test on Windows ARM64', run: 'node scripts/native-raw-smoke.mjs ${{ inputs.binding }}' }
     ]);
     for (const step of job.steps) expect(step.if).toBeUndefined();
@@ -902,6 +927,44 @@ describe('native package release wiring', () => {
     }
   });
 
+  test('CI runs each native package check in exactly one shard after shared setup', () => {
+    const { strategy, steps } = ci.jobs['native-packages'];
+    expect(strategy).toEqual({
+      'fail-fast': false,
+      matrix: {
+        include: [
+          { shard: 'docx', limit: 45 },
+          { shard: 'xlsx', limit: 30 },
+          { shard: 'pptx', limit: 30 },
+        ],
+      },
+    });
+    const shards: string[] = strategy.matrix.include.map((entry: any) => entry.shard);
+    const declarations = steps.findIndex((step: any) => step.name === 'Check native declarations');
+    expect(declarations).toBeGreaterThan(-1);
+    for (const step of steps.slice(0, declarations + 1)) {
+      if (step.id !== 'native' && step.id !== 'wasm') expect(step.if, step.name ?? step.uses).toBeUndefined();
+    }
+    const tested = new Set<string>();
+    const checks = steps.slice(declarations + 1).map((step: any) => {
+      const matches = shards.filter((shard) => step.if === `matrix.shard == '${shard}'`);
+      expect(matches, step.name).toHaveLength(1);
+      if (step.run.startsWith('bun test ')) tested.add(matches[0]);
+      return [step.name, matches[0]];
+    });
+    expect(tested).toEqual(new Set(shards));
+    expect(checks).toEqual([
+      ['Test the xlsx packages on the native engine', 'xlsx'],
+      ['Check engine surface', 'pptx'],
+      ['Test the pptx packages on the native engine', 'pptx'],
+      ['Test the docx packages on the native engine', 'docx'],
+      ['Test the agents package on the native engine', 'pptx'],
+      ['Test the command-line package on the native engine', 'pptx'],
+      ['Check native and wasm parity', 'pptx'],
+      ['Check runtimes', 'pptx'],
+    ]);
+  });
+
   test('CI builds every path and checks declarations and all three runtimes', () => {
     const api = ci.jobs.packages.steps.find((step: any) => step.name === 'Check API surface');
     expect(api.run).toContain('bun scripts/api-surface.ts --check pptx-native');
@@ -909,8 +972,9 @@ describe('native package release wiring', () => {
     const parityJob = ci.jobs['native-parity'];
     const packageJob = ci.jobs['native-packages'];
     expect(ci.jobs.native.strategy).toBeUndefined();
+    expect(buildJob.strategy).toBeUndefined();
+    expect(parityJob.strategy).toBeUndefined();
     for (const job of [buildJob, parityJob, packageJob]) {
-      expect(job.strategy).toBeUndefined();
       expect(job.steps[0].uses).toBe('actions/checkout@v7.0.1');
       const bun = job.steps.find((step: any) => step.uses === 'oven-sh/setup-bun@v2');
       expect(bun.with['bun-version']).toBe('1.4.3');
@@ -975,7 +1039,7 @@ describe('native package release wiring', () => {
     expect(wasm.run).toContain('bun run --filter @betteroffice/vsdx build:wasm');
     const parity = packageJob.steps.find((step: any) => step.name === 'Check native and wasm parity');
     expect(parity.run).toBe(
-      'bun test bindings/xlsx-native/parity.test.ts bindings/pptx-native/parity.test.ts bindings/xlsx-native/engine.test.ts bindings/pptx-native/engine.test.ts bindings/docx-native/parity.test.ts bindings/docx-native/engine.test.ts bindings/docx-native/png.test.ts bindings/docx-native/pngEffectsSkipped.test.ts bindings/docx-native/displayListParity.test.ts bindings/pptx-native/png.test.ts bindings/engine-parity/docx.test.ts bindings/engine-parity/xlsx.test.ts bindings/engine-parity/pptx.test.ts bindings/engine-parity/harness.test.ts bindings/docx-native/formFieldDataSave.test.ts\nbun test bindings/raw-surface.test.ts\n'
+      'bun test bindings/xlsx-native/parity.test.ts bindings/pptx-native/parity.test.ts bindings/xlsx-native/engine.test.ts bindings/pptx-native/engine.test.ts bindings/docx-native/parity.test.ts bindings/docx-native/engine.test.ts bindings/docx-native/png.test.ts bindings/docx-native/pdf.test.ts bindings/docx-native/pngEffectsSkipped.test.ts bindings/docx-native/displayListParity.test.ts bindings/pptx-native/png.test.ts bindings/engine-parity/docx.test.ts bindings/engine-parity/xlsx.test.ts bindings/engine-parity/pptx.test.ts bindings/engine-parity/harness.test.ts bindings/docx-native/formFieldDataSave.test.ts\nbun test bindings/raw-surface.test.ts\n'
     );
     const fonts = parityJob.steps.find((step: any) => step.name === 'Build the font packages and decoder');
     expect(fonts.run).toBe('bun run build:fonts');

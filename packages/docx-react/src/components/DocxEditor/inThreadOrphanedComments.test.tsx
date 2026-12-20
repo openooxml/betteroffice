@@ -25,6 +25,43 @@ beforeAll(async () => {
 afterEach(cleanup);
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
+for (const tracked of [false, true]) {
+  test(`in-thread cleanup keeps the body range and delists the two-cell comment${tracked ? ' with a tracked deletion' : ''}`, async () => {
+    const ref = createRef<DocxEditorRef>();
+    const deleted: number[] = [];
+    render(<DocxEditor {...{ [LEGACY_SYNC_API_PROP]: true }} ref={ref} experimentalWorkerOpen={false}
+      documentBuffer={orphanedCommentDocument({ multiRange: true })}
+      onCommentDelete={comment => deleted.push(comment.id)} />);
+    const ids = () => ref.current!.getComments().map(comment => comment.id);
+    await until(() => !!ref.current?.getEditorRef()?.getYrsSession() && ids().includes(3));
+    const editor = ref.current!.getEditorRef()!;
+    const session = editor.getYrsSession()!;
+    expect(session.resolveComment('0')).toHaveLength(2);
+    expect(session.resolveComment('3')).toHaveLength(2);
+    if (tracked) {
+      await act(async () => {
+        expect(await ref.current!.applyEdits({
+          expectVersion: session.version(),
+          steps: [{ op: 'deleteText', target: { kind: 'search', within: { kind: 'story', story: 'body' },
+            text: 'Head seed tail', view: 'accepted' }, suggest: { author: 'Ada', date: '2026-01-01T00:00:00Z' } }],
+        })).toMatchObject({ ok: true, applied: true });
+      });
+      await settle(450);
+      expect(session.listRevisions()).toMatchObject([{ kind: 'deletion', story: 'body', preview: 'Head seed tail' }]);
+      expect(ids()).toContain(3);
+      expect(deleted).toEqual([]);
+    }
+    await act(async () => {
+      expect(editor.scrollToCommentId(0)).toBe(true);
+      expect(editor.applyYrsCommand({ type: 'tableDelete' })).toBe(true);
+    });
+    await until(() => deleted.includes(0) && !ids().includes(0));
+    expect(ids()).toEqual([3]);
+    expect(deleted).toEqual([0]);
+    expect(() => session.resolveComment('3')).toThrow();
+  }, 20_000);
+}
+
 test('in-thread cleanup drops the list entries through undo and the next editor save', async () => {
   const ref = createRef<DocxEditorRef>();
   const changes: Comment[][] = [];
