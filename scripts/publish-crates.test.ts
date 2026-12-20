@@ -1009,7 +1009,7 @@ describe('release workflow crates auth', () => {
     expect(job.steps.map((step: any) => step.uses ?? step.run)).toEqual([
       'actions/checkout@v7.0.1',
       'oven-sh/setup-bun@v2',
-      'actions/setup-node@v7.1.0',
+      'actions/setup-node@v7.2.0',
       'bun install --frozen-lockfile',
       './.github/actions/rust-toolchain',
       'jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd',

@@ -1,5 +1,11 @@
 # @betteroffice/xlsx-native
 
+## 0.7.1
+
+### Patch Changes
+
+- 1f9e08c: Charts now follow their data after row and column insertions, deletions, and sheet renames.
+
 ## 0.7.0
 
 ### Minor Changes

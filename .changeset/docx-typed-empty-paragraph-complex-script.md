@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-DOCX files with many repeated header or footer references in consecutive sections open faster.
+Typing into an empty paragraph whose style sets bold or italic no longer writes a complex-script bold or italic off.
