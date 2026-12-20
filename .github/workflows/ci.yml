@@ -553,8 +553,7 @@ jobs:
           version: 1.31.0
           github-cache-mode: objects
           cache-links: false
-          isolate-objects-cache: true
-          clean-target-before-export: true
+          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
           cache-generation: rust-integration-v1
           save-on-pull-request: true
 
@@ -581,6 +580,10 @@ jobs:
         run: |
           df -h .
           du -sh target
+
+      - name: Remove the build folder before the cache export
+        if: always() && steps.ws.outputs.present == 'true'
+        run: rm -rf target
 
   rust-features:
     name: Rust optional features
