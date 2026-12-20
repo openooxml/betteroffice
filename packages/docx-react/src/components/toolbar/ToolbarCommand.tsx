@@ -973,7 +973,7 @@ async function prepareToolbarPaste(plain: boolean, t: TFunction): Promise<DocxCl
     try {
       items = await reader.read({ unsanitized: ['text/html'] });
     } catch (error) {
-      if (denied(error)) throw error;
+      if (denied(error) || typeof clipboard.readText !== 'function') throw error;
       try {
         return { text: await clipboard.readText(), fragment: null };
       } catch (textError) {

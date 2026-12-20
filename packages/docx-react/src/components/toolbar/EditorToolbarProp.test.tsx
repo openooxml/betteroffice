@@ -537,6 +537,17 @@ describe('in-thread toolbar paste', () => {
     expect(toast.getHistory()).toHaveLength(before);
   });
 
+  budgeted('Paste reports a failed read without readText', async () => {
+    const read = mock(async () => { throw new DOMException('Unsupported', 'NotSupportedError'); });
+    const { choosePaste, text } = await mountPaste({ read });
+    const before = text();
+    const count = toast.getHistory().length;
+    choosePaste();
+    await waitFor(() => expect(toast.getHistory()).toHaveLength(count + 1));
+    expect(toast.getHistory().at(-1)?.message).toBe('The paste could not be completed. Nothing was changed.');
+    expect(text()).toBe(before);
+  });
+
   budgeted('Paste refuses a version change during the read even with the same selection', async () => {
     const pending = Promise.withResolvers<string>();
     const readText = mock(() => pending.promise);

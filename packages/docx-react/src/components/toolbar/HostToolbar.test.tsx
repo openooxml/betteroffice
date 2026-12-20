@@ -107,6 +107,32 @@ describe('Paste split button', () => {
     return { main, arrow: arrow!, controller, harness };
   }
 
+  test('closes Paste options when editing is disabled', () => {
+    browser('clipboard', { readText: async () => '' });
+    browser('permissions', undefined);
+    const { arrow, controller, harness } = mount();
+    fireEvent.click(arrow);
+    expect(arrow.getAttribute('aria-expanded')).toBe('true');
+    for (const readOnly of [true, false]) {
+      harness.update({ readOnly });
+      act(() => controller.refresh());
+      expect(arrow.getAttribute('aria-expanded')).toBe('false');
+      expect(screen().queryByRole('menu')).toBeNull();
+    }
+  });
+
+  test('exposes live Paste shortcuts on menu items', () => {
+    browser('clipboard', { readText: async () => '' });
+    browser('permissions', undefined);
+    const { arrow, controller } = mount();
+    fireEvent.click(arrow);
+    const shortcuts = () => screen().getAllByRole('menuitem').map(item => item.getAttribute('aria-keyshortcuts'));
+    const mod = isMacPlatform() ? 'Meta' : 'Control';
+    expect(shortcuts()).toEqual([`${mod}+V`, `${mod}+Shift+V`]);
+    act(() => { controller.setShortcuts({ paste: null, pasteAsPlainText: 'Mod+Alt+V' }); });
+    expect(shortcuts()).toEqual([null, `${mod}+Alt+V`]);
+  });
+
   test('shows exactly two choices with live shortcuts', () => {
     browser('clipboard', { readText: async () => '' });
     browser('permissions', undefined);
