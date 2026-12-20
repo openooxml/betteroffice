@@ -48,7 +48,9 @@ fn save(session: &EditSessionCore) -> Result<Vec<u8>, SessionSaveError> {
 }
 
 fn prepend(session: &EditSessionCore, text: &str) {
-    session.insert_text("body", ID, 0, text, None, None).unwrap();
+    session
+        .insert_text("body", ID, 0, text, None, None)
+        .unwrap();
 }
 
 fn assert_bookmark_error(error: SessionSaveError) {

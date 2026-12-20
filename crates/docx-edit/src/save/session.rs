@@ -557,7 +557,11 @@ impl EditingDoc {
             return Err(Unsupported::Sections.into());
         }
         let keys = self.body_keys()?;
-        if let Some(part) = plan.spliced_parts.iter().find(|part| part.part == body_part) {
+        if let Some(part) = plan
+            .spliced_parts
+            .iter()
+            .find(|part| part.part == body_part)
+        {
             written.bookmark = boundary_bookmark_patch(
                 self,
                 part,
@@ -1385,10 +1389,12 @@ fn insert_inside_run(runs: &mut [ParagraphContent], edits: &[TextEditV1]) -> Opt
         let ParagraphContent::Inline(InlineNode::Run(run)) = item else {
             return None;
         };
-        let [RunContent::Text {
-            text,
-            preserve_space,
-        }] = run.content.as_mut_slice()
+        let [
+            RunContent::Text {
+                text,
+                preserve_space,
+            },
+        ] = run.content.as_mut_slice()
         else {
             return None;
         };
@@ -1534,7 +1540,8 @@ fn boundary_bookmark_patch(
             width += match part {
                 RunContent::Text { text, .. } if !text.is_empty() => utf16_len(text),
                 RunContent::Break { break_type, .. }
-                    if collapsed && matches!(break_type.as_deref(), None | Some("textWrapping")) =>
+                    if collapsed
+                        && matches!(break_type.as_deref(), None | Some("textWrapping")) =>
                 {
                     1
                 }

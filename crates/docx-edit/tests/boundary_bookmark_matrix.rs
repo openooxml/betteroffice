@@ -225,15 +225,8 @@ struct Properties {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum Marker {
-    Start {
-        id: f64,
-        name: String,
-        offset: f64,
-    },
-    End {
-        id: f64,
-        offset: f64,
-    },
+    Start { id: f64, name: String, offset: f64 },
+    End { id: f64, offset: f64 },
 }
 
 fn summary(session: &EditSessionCore) -> TestResult<(String, Vec<String>)> {
@@ -453,7 +446,9 @@ fn a_failed_bookmark_patch_cannot_fall_back_to_rewriting_the_part() -> TestResul
             .is_empty()
     );
     for seed in [true, false] {
-        let mut request = doc.save_docx_request(&SessionSaveOptions::default())?.unwrap();
+        let mut request = doc
+            .save_docx_request(&SessionSaveOptions::default())?
+            .unwrap();
         let part = &mut request.paragraph_ids.as_mut().unwrap().spliced_parts[0];
         let patch = &mut part.paragraph_patches[0];
         if seed {
@@ -477,7 +472,9 @@ fn plain_text_without_bookmarks_keeps_the_ordinary_save_bytes() -> TestResult<()
         "New 😀",
         FormatPolicy::Inherit,
     )?;
-    let mut request = doc.save_docx_request(&SessionSaveOptions::default())?.unwrap();
+    let mut request = doc
+        .save_docx_request(&SessionSaveOptions::default())?
+        .unwrap();
     request.paragraph_ids = Some(doc.paragraph_save_plan().into());
     let ordinary = docx_parse::write_docx_s13(request, &source)?;
     let saved = doc.save_docx()?.bytes;
@@ -493,7 +490,10 @@ fn editing_continues_after_saving_an_enclosing_bookmark() -> TestResult<()> {
     let session = open(&marked("Sample"))?;
     apply(&session, Edit::InsertStart)?;
     let first = save(&session)?;
-    assert_eq!(document_xml(&first)?, document_xml(&marked("New 😀Sample"))?);
+    assert_eq!(
+        document_xml(&first)?,
+        document_xml(&marked("New 😀Sample"))?
+    );
     session.insert_text("body", "1A000002", 9, "!", None, None)?;
     let second = save(&session)?;
     let text = "New 😀Sam!ple";

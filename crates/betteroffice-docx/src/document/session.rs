@@ -838,7 +838,9 @@ impl Document {
             if matches!(&error, docx_parse::ParseError::Canonical(message)
                 if message == "S13 package save: unsafe boundary bookmark splice")
                 && let Some(part) = request.paragraph_ids.as_ref().and_then(|plan| {
-                    plan.spliced_parts.iter().find(|part| part.part == body_part)
+                    plan.spliced_parts
+                        .iter()
+                        .find(|part| part.part == body_part)
                 })
                 && let [patch] = part.paragraph_patches.as_slice()
                 && let Some(paragraph) = request

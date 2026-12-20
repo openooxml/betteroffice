@@ -412,7 +412,8 @@ fn patch_inner(
                 };
                 length.checked_add(u32::try_from(text.encode_utf16().count()).ok()?)
             });
-            let length = length.ok_or_else(|| Failure::structure("marker: invalid result length"))?;
+            let length =
+                length.ok_or_else(|| Failure::structure("marker: invalid result length"))?;
             end["offset"] = serde_json::json!(length);
         }
     }
