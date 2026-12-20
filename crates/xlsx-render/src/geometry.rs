@@ -531,6 +531,7 @@ fn taller(a: Option<f64>, b: Option<f64>) -> Option<f64> {
 /// rows excel auto-fits, with the height each takes: every row that carries no
 /// `ht` and is not pinned by `sheetFormatPr/@customHeight`. only content taller
 /// than the sheet default grows a row.
+#[allow(clippy::too_many_arguments)]
 fn autofit_rows(
     sheet: &Sheet,
     styles: &Stylesheet,
@@ -539,6 +540,7 @@ fn autofit_rows(
     column_px: impl Fn(ColId) -> f32,
     inset: TextInset,
     fit: RowFit,
+    wrapped_only: bool,
 ) -> (f64, BTreeMap<RowId, f64>) {
     xlsx_model::open_timing! {
         let _timing = xlsx_model::open_timing::span("style_autofit");
@@ -561,7 +563,7 @@ fn autofit_rows(
         }
         autofit_height(size, floor, normal, fit)
     };
-    for &row in sheet.row_styles.keys() {
+    for &row in sheet.row_styles.keys().filter(|_| !wrapped_only) {
         xlsx_model::open_timing! {
             xlsx_model::open_timing::count("style_autofit_rows", 1);
         }
@@ -595,6 +597,7 @@ fn autofit_rows(
         let wrapped = wrapped_height(styles, style, cell, column_px(at.col), inset, normal, fit)
             .filter(|height| *height > floor)
             .filter(|_| !anchors.contains(&(at.row, at.col)));
+        let height = if wrapped_only { None } else { height };
         if let Some(height) = taller(height, wrapped) {
             let entry = fitted.entry(at.row).or_insert(height);
             if height > *entry {
@@ -608,6 +611,44 @@ fn autofit_rows(
     } else {
         (provisional_pt, fitted)
     }
+}
+
+/// rows wrapped text auto-fits taller than the sheet default, with their
+/// screen heights in points. excel does not re-fit rows when it opens a file, so a
+/// saved row carries these as a non-custom `ht`.
+pub fn autofit_row_heights(sheet: &Sheet, styles: &Stylesheet) -> BTreeMap<RowId, f64> {
+    if sheet.format.zero_height {
+        return BTreeMap::new();
+    }
+    let normal = NormalFace::from_styles(styles);
+    let scale = ColumnScale::screen(normal);
+    let default_col_px = scale.default_pixels(&sheet.format);
+    let fit = RowFit::Screen;
+    let columns: Vec<_> = sheet
+        .col_widths
+        .iter()
+        .map(|(&col, &width)| {
+            let width = if sheet.col_hidden(col) {
+                0.0
+            } else {
+                scale.pixels(width)
+            };
+            (col, width)
+        })
+        .collect();
+    let columns = Sizes::from_values(xlsx_model::MAX_COLS, default_col_px, &columns);
+    let (default_pt, mut fitted) = autofit_rows(
+        sheet,
+        styles,
+        fit.default_row(sheet, declared_row_height(sheet), normal, None),
+        normal,
+        |col| columns.width(col),
+        TextInset::of(fit, normal),
+        fit,
+        true,
+    );
+    fitted.retain(|row, height| *height > default_pt && !sheet.row_heights.contains_key(row));
+    fitted
 }
 
 /// the anchors of the sheet's merges, only those spanning rows when `spanning`.
@@ -1139,6 +1180,7 @@ impl GridGeometry {
             |col| columns.width(col),
             inset,
             fit,
+            false,
         );
         let default_row_px = if sheet.format.zero_height {
             0.0

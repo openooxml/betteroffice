@@ -1885,11 +1885,13 @@ impl Workbook {
     pub fn save(&self) -> Result<Vec<u8>> {
         validate_model_sheets(&self.model)?;
         validate_chart_source(&self.model, self.source_package.is_some())?;
+        let fitted = self.with_fitted_rows();
+        let model = fitted.as_ref().unwrap_or(&self.model);
         match &self.source_package {
             Some(package) => {
                 let package = package.materialize()?;
                 let parts = xlsx_parse::serialize_workbook_with_package_and_axes(
-                    &self.model,
+                    model,
                     package,
                     &self.preserved.origins,
                     &self.preserved.shared_string_cells,
@@ -1912,10 +1914,29 @@ impl Workbook {
                 self.rezip(&parts)
             }
             None => self.rezip(&xlsx_parse::serialize_workbook_with_active_sheet(
-                &self.model,
+                model,
                 self.active_sheet,
             )?),
         }
+    }
+
+    /// The model with each sheet's `fitted_row_heights` set, when a row auto-fits taller than
+    /// its sheet's default: Excel shows a row without `ht` at the default height.
+    fn with_fitted_rows(&self) -> Option<WorkbookModel> {
+        let fitted: Vec<_> = self
+            .model
+            .sheets
+            .iter()
+            .map(|sheet| xlsx_render::autofit_row_heights(sheet, &self.model.styles))
+            .collect();
+        if fitted.iter().all(std::collections::BTreeMap::is_empty) {
+            return None;
+        }
+        let mut model = self.model.clone();
+        for (sheet, rows) in model.sheets.iter_mut().zip(fitted) {
+            sheet.fitted_row_heights = rows;
+        }
+        Some(model)
     }
 
     pub fn model(&self) -> &WorkbookModel {
