@@ -134,7 +134,7 @@ export interface DocxCommandScope {
 /** Private controls of a store: binding, refresh, deferred actions, chrome. */
 export interface DocxCommandController {
   readonly store: DocxCommandStore;
-  pasteContent?: PagedEditorRef['pasteContent'];
+  pasteEditor?: () => Pick<PagedEditorRef, 'hasPendingInput' | 'flushPendingInput' | 'getYrsSession' | 'pasteContent'> | null;
   attach(binding: DocxCommandBinding): void;
   detach(binding: DocxCommandBinding): void;
   /** Re-evaluates cached snapshots and chrome, notifying the listeners of what changed. */
@@ -545,7 +545,7 @@ export function createDocxCommandController(): DocxCommandController {
     controllers.set(scopedStore, {
       ...controller,
       store: scopedStore,
-      pasteContent: undefined,
+      pasteEditor: undefined,
       defer(id, args, target) {
         const origin = capture(target);
         return { complete: (write) => run(id, args, () => write(), origin, scope) };

@@ -1016,13 +1016,31 @@ function CommandPaste({ className }: { className?: string }) {
 
   const select = async (command: typeof paste | typeof plain): Promise<DocxCommandResult> => {
     const controller = docxCommandController(store);
-    const pasteContent = controller?.pasteContent;
-    if (!controller || !pasteContent) return command.execute();
+    const pasteEditor = controller?.pasteEditor;
+    if (!controller || !pasteEditor) return command.execute();
+    const editor = pasteEditor();
+    if (!editor) {
+      return { ok: false, failure: { code: 'editor-unavailable', message: t('commands.reasons.editorUnavailable') } };
+    }
+    const prepare = () => prepareToolbarPaste(command.id === 'pasteAsPlainText', t);
+    let read: ReturnType<typeof prepare> | undefined;
+    if (editor.hasPendingInput()) {
+      const session = editor.getYrsSession();
+      read = prepare();
+      try {
+        await editor.flushPendingInput();
+      } catch {
+        return { ok: false, failure: { code: 'input-failed', message: t('commands.reasons.inputFailed') } };
+      }
+      if (pasteEditor()?.getYrsSession() !== session) {
+        return { ok: false, failure: { code: 'document-replaced', message: t('commands.reasons.documentReplaced') } };
+      }
+    }
     const pending = controller.defer(command.id, null, 'paste');
-    const slice = await prepareToolbarPaste(command.id === 'pasteAsPlainText', t);
+    const slice = await (read ?? prepare());
     if (!slice || (!slice.text && !slice.fragment)) return { ok: true, status: 'noop' };
     return pending.complete(() => {
-      pasteContent(slice.text, slice.fragment);
+      pasteEditor()?.pasteContent(slice.text, slice.fragment);
       return { ok: true, status: 'executed' };
     });
   };

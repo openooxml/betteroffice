@@ -499,6 +499,21 @@ describe('editor command binding', () => {
     expect(code(await editor.store.execute('insertPageBreak', null))).toBe('command-failed');
   });
 
+  test('deferred paste refuses a changed version at resume', async () => {
+    const { session, paraId } = await newSession();
+    const editor = mount(session);
+    const pending = editor.hook.result.current.commands.controller.defer('paste', null, 'paste');
+    const write = mock(() => ({ ok: true as const, status: 'executed' as const }));
+    const release = editor.holdInput();
+    const result = pending.complete(write);
+    const selection = session.selection();
+    session.setParagraphAttr(paraId, 'alignment', 'right');
+    expect(session.selection()).toEqual(selection);
+    release();
+    expect(code(await result)).toBe('target-changed');
+    expect(write).not.toHaveBeenCalled();
+  });
+
   test.each(['editor-unavailable', 'document-replaced'] as const)(
     'a deferred paste reports %s before checking the paste target',
     async reason => {

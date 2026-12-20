@@ -548,6 +548,18 @@ describe('in-thread toolbar paste', () => {
     expect(text()).toBe(before);
   });
 
+  budgeted('Paste follows pending composition', async () => {
+    const readText = mock(async () => 'Pasted');
+    const { view, text } = await mountPaste({ readText });
+    const input = view.getByLabelText('Document input') as HTMLTextAreaElement;
+    fireEvent.compositionStart(input);
+    fireEvent.click(view.getByRole('button', { name: 'Paste' }));
+    expect(readText).toHaveBeenCalledTimes(1);
+    input.value = '日本';
+    fireEvent.compositionEnd(input, { data: '日本' });
+    await waitFor(() => expect(text()).toContain('日本Pasted'));
+  });
+
   budgeted('Paste refuses a version change during the read even with the same selection', async () => {
     const pending = Promise.withResolvers<string>();
     const readText = mock(() => pending.promise);
