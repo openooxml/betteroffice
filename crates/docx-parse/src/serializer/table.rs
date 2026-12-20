@@ -268,10 +268,11 @@ fn write_row(
     covered: &[bool],
     context: &mut SerializerContext,
 ) -> Result<String, ParseError> {
-    let properties = serialize_table_row_formatting(
+    let properties = row_properties(
         row.formatting.as_ref(),
         row.property_changes.as_deref(),
         row.structural_change.as_ref(),
+        row.deletion_after_insertion.as_ref(),
     );
     let mut content = properties;
     for (index, cell) in row.cells.iter().enumerate() {
@@ -298,6 +299,15 @@ pub fn serialize_table_row_formatting(
     formatting: Option<&TableRowFormatting>,
     changes: Option<&[TableRowPropertyChange]>,
     structural: Option<&TableStructuralChangeInfo>,
+) -> String {
+    row_properties(formatting, changes, structural, None)
+}
+
+fn row_properties(
+    formatting: Option<&TableRowFormatting>,
+    changes: Option<&[TableRowPropertyChange]>,
+    structural: Option<&TableStructuralChangeInfo>,
+    deletion: Option<&TableStructuralChangeInfo>,
 ) -> String {
     let mut body = XmlWriter::with_capacity(320);
     if let Some(formatting) = formatting {
@@ -339,6 +349,11 @@ pub fn serialize_table_row_formatting(
         };
         if let Some(element) = element {
             write_tracked_empty(&mut body, element, &structural.info);
+            if element == "w:ins"
+                && let Some(deletion) = deletion
+            {
+                write_tracked_empty(&mut body, "w:del", &deletion.info);
+            }
         }
     }
     if let Some(change) = changes.and_then(|changes| changes.first()) {
@@ -731,6 +746,7 @@ mod tests {
                 formatting: None,
                 property_changes: None,
                 structural_change: None,
+                deletion_after_insertion: None,
                 cells: vec![TableCell {
                     node_type: "tableCell".to_owned(),
                     formatting: Some(TableCellFormatting {

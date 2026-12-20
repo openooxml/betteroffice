@@ -584,6 +584,7 @@ impl StoryParser<'_, '_> {
             }),
             property_changes,
             structural_change: parse_table_row_structural_change(properties),
+            deletion_after_insertion: crate::table::parse_row_deletion_after_insertion(properties),
             formatting,
             cells: Vec::new(),
             leading_bookmarks: None,

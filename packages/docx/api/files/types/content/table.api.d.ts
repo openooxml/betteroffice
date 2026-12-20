@@ -42,6 +42,8 @@ export interface TableRow {
     propertyChanges?: TableRowPropertyChange[];
     /** Tracked structural changes (row insert/delete) */
     structuralChange?: TableStructuralChangeInfo;
+    /** Tracked deletion of a row that also has a tracked insertion */
+    deletionAfterInsertion?: TableStructuralChangeInfo;
     /** Cells in this row */
     cells: TableCell[];
     /** Bookmark boundaries between the previous row (or the table start) and this row, as source XML */

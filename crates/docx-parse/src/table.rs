@@ -57,6 +57,9 @@ pub struct TableRow {
     pub property_changes: Option<Vec<TableRowPropertyChange>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub structural_change: Option<TableStructuralChangeInfo>,
+    /// A deletion tracked independently of the insertion in structural_change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletion_after_insertion: Option<TableStructuralChangeInfo>,
     pub cells: Vec<TableCell>,
     /// Bookmark boundaries between the previous row (or the table start) and this row, as source XML.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -598,6 +601,16 @@ pub fn parse_table_row_structural_change(
         return Some(structural_change("tableRowInsertion", change));
     }
     element
+        .child("w", "del")
+        .map(|change| structural_change("tableRowDeletion", change))
+}
+
+pub(crate) fn parse_row_deletion_after_insertion(
+    properties: Option<&XmlElement>,
+) -> Option<TableStructuralChangeInfo> {
+    let properties = properties?;
+    properties.child("w", "ins")?;
+    properties
         .child("w", "del")
         .map(|change| structural_change("tableRowDeletion", change))
 }

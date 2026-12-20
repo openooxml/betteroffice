@@ -293,6 +293,7 @@ mod tests {
             formatting: None,
             property_changes: None,
             structural_change: None,
+            deletion_after_insertion: None,
             cells,
             leading_bookmarks: None,
             trailing_bookmarks: None,

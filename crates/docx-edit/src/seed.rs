@@ -6659,6 +6659,9 @@ fn project_row<'a>(
         match string(field(Some(change), "type")).unwrap_or_default() {
             "tableRowInsertion" => {
                 attrs.insert("trIns".to_owned(), value);
+                if let Some(info) = field(field(Some(row), "deletionAfterInsertion"), "info") {
+                    attrs.insert("trDel".to_owned(), revision_attrs(info));
+                }
             }
             "tableRowDeletion" => {
                 attrs.insert("trDel".to_owned(), value);

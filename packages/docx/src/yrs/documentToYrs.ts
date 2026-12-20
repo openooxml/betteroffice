@@ -1841,6 +1841,7 @@ function projectRow(
   if (row.structuralChange) {
     if (row.structuralChange.type === 'tableRowInsertion') {
       attrs.trIns = revisionAttrs(row.structuralChange.info);
+      if (row.deletionAfterInsertion) attrs.trDel = revisionAttrs(row.deletionAfterInsertion.info);
     } else if (row.structuralChange.type === 'tableRowDeletion') {
       attrs.trDel = revisionAttrs(row.structuralChange.info);
     }
