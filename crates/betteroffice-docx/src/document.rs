@@ -84,6 +84,7 @@ pub struct Document {
     session_plan: Option<S13ParagraphIds>,
     /// The writer's input when reading back a splice changed the model.
     session_write_body: Option<DocumentBody>,
+    empty_insertions: BTreeMap<u32, EmptyInsertion>,
     /// The Yrs client this replica edits as when it collaborates.
     client_id: Option<u64>,
     emitted_client_clock: AtomicU32,
@@ -98,6 +99,12 @@ pub struct Document {
     pub(crate) font_manager: FontManager,
     #[cfg(feature = "raster")]
     pub(crate) images: crate::render::ImageRegistry,
+}
+
+#[derive(Clone)]
+struct EmptyInsertion {
+    xml: Arc<str>,
+    paragraph: Arc<Paragraph>,
 }
 
 struct ModelSlot(Option<DocumentModel>);
@@ -121,8 +128,9 @@ impl Drop for Document {
         let (model, baseline) = (self.model.0.take(), self.session_baseline.take());
         let source_body = self.source_body.take();
         let write_body = self.session_write_body.take();
+        let insertions = std::mem::take(&mut self.empty_insertions);
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            drop((model, baseline, source_body, write_body))
+            drop((model, baseline, source_body, write_body, insertions))
         });
     }
 }
@@ -212,6 +220,7 @@ impl Document {
                 session_checkpoint: None,
                 session_plan: None,
                 session_write_body: None,
+                empty_insertions: BTreeMap::new(),
                 client_id: None,
                 emitted_client_clock: AtomicU32::new(0),
                 version_nonce: 0,
@@ -251,6 +260,12 @@ impl Document {
     /// paragraph's ID then save with the fresh IDs they read with, and the
     /// session edits ([`Document::apply_edits`]) are refused from then on. This ends collaboration.
     pub fn model_mut(&mut self) -> &mut DocumentModel {
+        if self.dirty == Dirty::Session {
+            docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+                self.session_write_body = None;
+                self.empty_insertions.clear();
+            });
+        }
         self.dirty = Dirty::ModelChanged;
         self.client_id = None;
         self.generation += 1;
@@ -2176,6 +2191,31 @@ mod session_save_tests {
             .and_then(|formatting| formatting.tabs.as_deref())
             .unwrap_or_default();
         assert!(tabs.iter().any(|tab| tab.alignment == "center"), "{tabs:?}");
+    }
+
+    #[test]
+    fn empty_insertion_is_reused_until_its_written_paragraph_changes() {
+        use std::sync::Arc;
+
+        let body = concat!(
+            r#"<w:p w14:paraId="0000000A"><w:pPr><w:rPr><w:lang w:val="fr-FR"/></w:rPr></w:pPr></w:p>"#,
+            r#"<w:p w14:paraId="0000000B"><w:r><w:t>Other</w:t></w:r></w:p>"#,
+        );
+        let source = package(&document_xml(body));
+        let mut document = Document::open_collaborative(&source, 2).unwrap();
+        document.replace_paragraph_text("0000000A", "A").unwrap();
+        let first = Arc::clone(&document.empty_insertions[&0].paragraph);
+        document.replace_paragraph_text("0000000B", "B").unwrap();
+        assert!(Arc::ptr_eq(
+            &first,
+            &document.empty_insertions[&0].paragraph
+        ));
+        document.replace_paragraph_text("0000000A", "C").unwrap();
+        let refreshed = &document.empty_insertions[&0].paragraph;
+        assert_eq!(get_paragraph_text(refreshed), "C");
+        document.model_mut();
+        assert!(document.empty_insertions.is_empty());
+        assert!(document.session_write_body.is_none());
     }
 
     #[test]

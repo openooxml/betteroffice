@@ -33,8 +33,9 @@ use docx_parse::xml::{ParseBudget, XmlElement, namespaces, parse_xml};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Dirty, Document, Locator, SAVE_SEED_MAX_INFLATED_BYTES, SAVE_SEED_MAX_PARAGRAPHS, body_part,
-    collect_paragraphs, part_path, plain_run_template, story_paragraph_range, visit_paragraphs_mut,
+    Dirty, Document, EmptyInsertion, Locator, SAVE_SEED_MAX_INFLATED_BYTES,
+    SAVE_SEED_MAX_PARAGRAPHS, body_part, collect_paragraphs, part_path, plain_run_template,
+    story_paragraph_range, visit_paragraphs_mut,
 };
 use crate::{Error, Result};
 
@@ -385,6 +386,7 @@ impl ModelIds {
 struct PreparedSave {
     request: S13SaveRequest,
     write_body: Option<DocumentBody>,
+    empty_insertions: BTreeMap<u32, EmptyInsertion>,
     authored_ids: BTreeMap<usize, (String, String)>,
 }
 
@@ -766,6 +768,7 @@ impl Document {
             let Some(PreparedSave {
                 request,
                 write_body,
+                empty_insertions,
                 authored_ids,
             }) = prepared
             else {
@@ -787,6 +790,7 @@ impl Document {
             }
             self.session_plan = request.paragraph_ids;
             self.session_write_body = write_body;
+            self.empty_insertions = empty_insertions;
             self.session_checkpoint = Some((checkpoint, replica.base));
             self.session_edits = Vec::new();
             self.dirty = Dirty::Session;
@@ -905,16 +909,19 @@ impl Document {
                 ));
             }
         }
-        let write_body = read_empty_insertions(
-            &mut request.document,
+        let empty_insertions = read_empty_insertions(
             source,
             &splices,
             &bytes,
             &self.parse_limits,
-        )?;
+            &self.empty_insertions,
+        )
+        .unwrap_or_default();
+        let write_body = apply_empty_insertions(&mut request.document, &empty_insertions);
         Ok(Some(PreparedSave {
             request,
             write_body,
+            empty_insertions,
             authored_ids,
         }))
     }
@@ -1182,30 +1189,42 @@ impl Document {
     }
 }
 
+struct WrittenParagraph<'a> {
+    ordinal: u32,
+    tail: &'a str,
+}
+
 fn read_empty_insertions(
-    body: &mut DocumentBody,
     source: &DocumentBody,
-    splices: &BTreeMap<u32, u32>,
+    splices: &BTreeMap<u32, WrittenParagraph<'_>>,
     bytes: &[u8],
     limits: &docx_parse::ParseLimits,
-) -> Result<Option<DocumentBody>> {
+    previous: &BTreeMap<u32, EmptyInsertion>,
+) -> Option<BTreeMap<u32, EmptyInsertion>> {
     if splices.is_empty() {
-        return Ok(None);
+        return None;
     }
     let mut originals = Vec::new();
     collect_paragraphs(&source.content, &mut originals);
-    let empty: BTreeMap<_, _> = originals
-        .into_iter()
-        .filter_map(|paragraph| {
-            let ordinal = paragraph.source_ordinal?;
-            let saved = splices.get(&ordinal)?;
-            docx_parse::get_paragraph_text(paragraph)
-                .is_empty()
-                .then_some((*saved, ordinal))
+    let mut empty = BTreeMap::new();
+    for paragraph in originals {
+        if let Some(ordinal) = paragraph.source_ordinal
+            && let Some(saved) = splices.get(&ordinal)
+            && docx_parse::get_paragraph_text(paragraph).is_empty()
+        {
+            let xml = &saved.tail[element_span(saved.tail, &[])?];
+            empty.insert(saved.ordinal, (ordinal, xml));
+        }
+    }
+    if let Some(cached) = empty
+        .values()
+        .map(|&(ordinal, xml)| {
+            let entry = previous.get(&ordinal)?;
+            (entry.xml.as_ref() == xml).then(|| (ordinal, entry.clone()))
         })
-        .collect();
-    if empty.is_empty() {
-        return Ok(None);
+        .collect::<Option<BTreeMap<_, _>>>()
+    {
+        return Some(cached);
     }
     let options = S9ParseOptions {
         source_ordinals: true,
@@ -1214,31 +1233,42 @@ fn read_empty_insertions(
         detect_variables: false,
         ..S9ParseOptions::default()
     };
-    let parsed = parse_docx_s9_wire_with_limits(bytes, options, limits)
-        .map_err(|error| Error::SessionSave(SessionSaveError::Write(error.to_string())))?;
+    let parsed = parse_docx_s9_wire_with_limits(bytes, options, limits).ok()?;
     let mut content = parsed.document.package.document.content;
     let mut replacements = BTreeMap::new();
     visit_paragraphs_mut(&mut content, &mut |paragraph| {
         if let Some(saved) = paragraph.source_ordinal
-            && let Some(&ordinal) = empty.get(&saved)
+            && let Some(&(ordinal, xml)) = empty.get(&saved)
         {
-            Arc::make_mut(paragraph).source_ordinal = Some(ordinal);
-            replacements.insert(ordinal, Arc::clone(paragraph));
+            replacements.insert(
+                ordinal,
+                EmptyInsertion {
+                    xml: Arc::from(xml),
+                    paragraph: Arc::clone(paragraph),
+                },
+            );
         }
     });
-    if replacements.len() != empty.len() {
-        return Err(Error::SessionSave(SessionSaveError::Write(
-            "a spliced paragraph is missing from the saved body".to_owned(),
-        )));
+    (replacements.len() == empty.len()).then_some(replacements)
+}
+
+fn apply_empty_insertions(
+    body: &mut DocumentBody,
+    replacements: &BTreeMap<u32, EmptyInsertion>,
+) -> Option<DocumentBody> {
+    if replacements.is_empty() {
+        return None;
     }
     let write_body = body.clone();
     let mut changed = false;
     let mut replace = |paragraph: &mut Arc<Paragraph>| {
         if let Some(ordinal) = paragraph.source_ordinal
             && let Some(written) = replacements.get(&ordinal)
-            && paragraph.content != written.content
+            && paragraph.content != written.paragraph.content
         {
-            *paragraph = Arc::clone(written);
+            Arc::make_mut(paragraph)
+                .content
+                .clone_from(&written.paragraph.content);
             changed = true;
         }
     };
@@ -1246,7 +1276,7 @@ fn read_empty_insertions(
     for section in body.sections.iter_mut().flatten() {
         visit_paragraphs_mut(&mut section.content, &mut replace);
     }
-    Ok(changed.then_some(write_body))
+    changed.then_some(write_body)
 }
 
 /// `projected` with the body blocks the save keeps as source bytes taken from `source`, as the
@@ -1329,13 +1359,13 @@ fn keep_source_blocks(
 }
 
 /// Maps source ordinals to written ordinals after checking all unedited bytes.
-fn preserved_body_splices(
+fn preserved_body_splices<'a>(
     original: &[u8],
-    saved: &[u8],
+    saved: &'a [u8],
     plan: &S13ParagraphIds,
     identities: &ParagraphIdentities,
     body_part: &str,
-) -> Option<BTreeMap<u32, u32>> {
+) -> Option<BTreeMap<u32, WrittenParagraph<'a>>> {
     let original = std::str::from_utf8(original).ok()?;
     let saved = std::str::from_utf8(saved).ok()?;
     let original_paragraphs = paragraph_occurrences(original)?;
@@ -1372,12 +1402,18 @@ fn preserved_body_splices(
             edited_saved.insert(saved_order.next()?.ordinal);
         }
         if !removed.contains(&ordinal) {
-            let saved = saved_order.next()?;
+            let written = saved_order.next()?;
             if edited_original.contains(&ordinal) {
-                edited_saved.insert(saved.ordinal);
-                splices.insert(ordinal, saved.ordinal);
-            } else if paragraph.para_id != saved.para_id {
-                ids.insert(ordinal, saved.para_id.clone()?);
+                edited_saved.insert(written.ordinal);
+                splices.insert(
+                    ordinal,
+                    WrittenParagraph {
+                        ordinal: written.ordinal,
+                        tail: &saved[written.tag.start..],
+                    },
+                );
+            } else if paragraph.para_id != written.para_id {
+                ids.insert(ordinal, written.para_id.clone()?);
             }
         }
         while anchors

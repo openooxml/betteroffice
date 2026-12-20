@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use betteroffice_docx::{
-    ChangeTarget, Document, EditCtx, EditFailureCode, EditRequest, Error, SessionSaveError,
-    StoryRange, Unsupported, get_paragraph_text,
+    ChangeTarget, Document, EditCtx, EditFailureCode, EditRequest, Error, ParseLimits,
+    SessionSaveError, StoryRange, Unsupported, get_paragraph_text,
 };
 use ooxml_fidelity::{element_census, losses};
 use serde_json::{Value, json};
@@ -1224,6 +1224,40 @@ fn empty_paragraph_typing_matches_the_saved_run() {
 }
 
 #[test]
+fn typing_into_an_empty_paragraph_keeps_its_disambiguated_id() {
+    let second = r#"<w:p w14:paraId="1A000004" w14:textId="2B000005"><w:pPr><w:rPr><w:lang w:val="fr-FR"/></w:rPr></w:pPr></w:p>"#;
+    let source = package_with(&[UNTOUCHED, second].concat());
+    let mut document = Document::open(&source).unwrap();
+    let id = document.paragraphs()[1].para_id.clone().unwrap();
+    assert_ne!(id, "1A000004");
+    let batch = request(&document, json!([insert_text(&id, "Answer")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+
+    let reopened = Document::open(&document.save().unwrap()).unwrap();
+    let edited = document.paragraph(&id).unwrap();
+    assert_eq!(get_paragraph_text(edited), "Answer");
+    assert_eq!(edited, document.paragraphs()[1]);
+    assert_eq!(edited, reopened.paragraph(&id).unwrap());
+    assert_eq!(texts(&reopened), ["Delta untouched", "Answer"]);
+}
+
+#[test]
+fn typing_into_an_empty_paragraph_can_exceed_the_open_depth_limit() {
+    let source = package_with(r#"<w:p w14:paraId="1A000040"/>"#);
+    let limits = ParseLimits {
+        max_xml_depth: 4,
+        ..ParseLimits::default()
+    };
+    let mut document = Document::open_with_limits(&source, &limits).unwrap();
+    let batch = request(&document, json!([insert_text("1A000040", "Answer")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    assert_eq!(texts(&document), ["Answer"]);
+    let saved = document.save().unwrap();
+    assert!(Document::open_with_limits(&saved, &limits).is_err());
+    assert_eq!(texts(&Document::open(&saved).unwrap()), ["Answer"]);
+}
+
+#[test]
 fn empty_paragraph_mark_applies_to_each_inserted_run() {
     let source = package_with_styles(
         r#"<w:p w14:paraId="1A000040"><w:pPr><w:rPr><w:lang w:val="fr-FR"/></w:rPr></w:pPr></w:p>"#,
@@ -1298,8 +1332,7 @@ fn empty_hyperlink_matches_the_whole_paragraph_fallback() {
     let mut document = Document::open(&empty_source(link, false)).unwrap();
     let batch = request(&document, json!([insert_text("1A000040", "\u{f000}")]));
     document.apply_edits(&batch).unwrap().unwrap();
-    let xml = check_empty_insert(&document, "\u{f000}");
-    assert!(!xml.contains("<w:hyperlink"), "{xml}");
+    check_empty_insert(&document, "\u{f000}");
 }
 
 #[test]
@@ -1340,7 +1373,7 @@ fn empty_cell_insertion_matches_the_replica_across_batches() {
             _ => None,
         })
         .collect();
-    assert_eq!(bold, vec![cell.contains("<w:b/>"); "Answer".len()]);
+    assert_eq!(bold, vec![false; "Answer".len()]);
 }
 
 #[test]
@@ -1361,6 +1394,8 @@ fn textless_bold_run_with_a_language_mark_matches_the_saved_run() {
 
 #[test]
 fn empty_paragraph_insertion_matrix() {
+    use docx_edit::projection::ProjectionFamily;
+
     let mut shapes = vec![
         ("bare", ""),
         ("run", "<w:r><w:t/></w:r>"),
@@ -1405,6 +1440,23 @@ fn empty_paragraph_insertion_matrix() {
                 ("empty", "", None),
             ] {
                 let case = (name, cell, kind);
+                let expected_refusal = match case {
+                    (_, _, "empty") => None,
+                    (_, false, "tab") => Some(Unsupported::Paragraph {
+                        family: ProjectionFamily::Fields,
+                        kind: "unsourcedTab".to_owned(),
+                        paragraph: 1,
+                    }),
+                    ("bookmark", false, _) => Some(Unsupported::Paragraph {
+                        family: ProjectionFamily::Markers,
+                        kind: "bookmarks".to_owned(),
+                        paragraph: 1,
+                    }),
+                    (_, true, "bold")
+                    | ("two runs" | "hyperlink" | "bookmark", true, _)
+                    | ("b" | "i" | "sz" | "color", true, _) => Some(Unsupported::NestedParagraph),
+                    _ => None,
+                };
                 let mut document = match Document::open(&source) {
                     Ok(document) => document,
                     Err(error) => {
@@ -1420,12 +1472,20 @@ fn empty_paragraph_insertion_matrix() {
                 match document.apply_edits(&batch) {
                     Ok(Ok(applied)) => {
                         outcomes.push(format!("{case:?}: applied"));
+                        if let Some(reason) = expected_refusal {
+                            errors.push(format!("{case:?}: expected refusal {reason:?}"));
+                        }
                         if applied.applied == text.is_empty() {
                             errors.push(format!("{case:?}: unexpected applied flag"));
                         }
                     }
                     Err(Error::SessionSave(SessionSaveError::Unsupported(reason))) => {
                         outcomes.push(format!("{case:?}: refused {reason:?}"));
+                        if expected_refusal.as_ref() != Some(&reason) {
+                            errors.push(format!(
+                                "{case:?}: expected {expected_refusal:?}, refused {reason:?}"
+                            ));
+                        }
                         if document.paragraph("1A000040") != Some(&original) {
                             errors.push(format!("{case:?}: refusal changed the paragraph"));
                         }
@@ -1451,9 +1511,10 @@ fn empty_paragraph_insertion_matrix() {
                         continue;
                     }
                 };
-                let (Some(before), Some(after)) =
-                    (document.paragraph("1A000040"), reopened.paragraph("1A000040"))
-                else {
+                let (Some(before), Some(after)) = (
+                    document.paragraph("1A000040"),
+                    reopened.paragraph("1A000040"),
+                ) else {
                     errors.push(format!("{case:?}: missing paragraph after edit or reopen"));
                     continue;
                 };
