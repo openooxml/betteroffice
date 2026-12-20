@@ -16,7 +16,7 @@ export default defineConfig({
   testDir: import.meta.dirname,
   testMatch: renderParity ? nativePixels : baseline ? baselinePatterns() : shardTestMatch() ?? '**/*.browser.ts',
   grep: baseline ? baselineGrep() : undefined,
-  testIgnore: ['plugin-host/**', 'docx-echo-two-client.browser.ts', ...(renderParity || baseline ? [] : [nativePixels])],
+  testIgnore: ['plugin-host/**', 'docx-echo-two-client.browser.ts', ...(renderParity ? [] : [nativePixels])],
   outputDir: resolve(output, 'results'),
   reporter: [
     ['list'],

@@ -32,9 +32,9 @@ function report(file: string, title: string, statuses: string[]): Report {
   };
 }
 
-test('the baseline manifest names twelve distinct ids across the four formats', () => {
-  expect(manifest.tests).toHaveLength(12);
-  expect(new Set(manifest.tests.map((entry) => entry.id)).size).toBe(12);
+test('the baseline manifest names eight distinct ids across the four formats', () => {
+  expect(manifest.tests).toHaveLength(8);
+  expect(new Set(manifest.tests.map((entry) => entry.id)).size).toBe(8);
   expect([...new Set(manifest.tests.map((entry) => entry.format))].sort()).toEqual([
     'docx',
     'pptx',
@@ -47,8 +47,7 @@ test('every baseline id points at an existing browser test file and a selecting 
   const files = browserFiles();
   for (const entry of manifest.tests) {
     expect(existsSync(resolve(rootDir, '../..', entry.file)), entry.file).toBe(true);
-    if (!entry.file.endsWith('-native-pixels.browser.ts'))
-      expect(files).toContain(entry.file);
+    expect(files).toContain(entry.file);
     expect(entry.title.length).toBeGreaterThan(0);
   }
   const patterns = baselinePatterns();

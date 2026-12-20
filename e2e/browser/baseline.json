@@ -30,34 +30,6 @@
       "covers": ["open", "edit", "undo", "redo", "save", "reload"]
     },
     {
-      "id": "docx-fidelity-pixels",
-      "format": "docx",
-      "file": "e2e/browser/docx-native-pixels.browser.ts",
-      "title": "DOCX worker page pixels stay within native raster baselines",
-      "covers": ["fidelity"]
-    },
-    {
-      "id": "xlsx-fidelity-pixels",
-      "format": "xlsx",
-      "file": "e2e/browser/xlsx-native-pixels.browser.ts",
-      "title": "XLSX worker grid pixels stay within native raster baselines",
-      "covers": ["fidelity"]
-    },
-    {
-      "id": "pptx-fidelity-pixels",
-      "format": "pptx",
-      "file": "e2e/browser/pptx-native-pixels.browser.ts",
-      "title": "PPTX worker slide pixels stay within native raster baselines",
-      "covers": ["fidelity"]
-    },
-    {
-      "id": "vsdx-fidelity-pixels",
-      "format": "vsdx",
-      "file": "e2e/browser/vsdx-native-pixels.browser.ts",
-      "title": "VSDX page painter pixels stay within native raster baselines",
-      "covers": ["fidelity"]
-    },
-    {
       "id": "docx-png-export",
       "format": "docx",
       "file": "e2e/browser/docx-png-export.browser.ts",
