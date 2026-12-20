@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-An empty single-spaced Vijaya paragraph in a section without a document grid is now as tall as a line of Vijaya text, as in Word.
+Floating pictures anchored in a paragraph that spans columns now appear only once per page.
