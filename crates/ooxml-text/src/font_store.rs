@@ -176,13 +176,14 @@ impl ShapeCacheKeyRef<'_> {
 #[derive(Default)]
 struct ShapeCacheGeneration {
     entries: HashMap<u64, Vec<(ShapeCacheKey, Vec<ShapedGlyph>)>>,
+    entry_count: usize,
     text_bytes: usize,
     glyphs: usize,
 }
 
 impl ShapeCacheGeneration {
     fn would_overflow(&self, key: &ShapeCacheKey, glyphs: usize) -> bool {
-        self.entries.len() >= MAX_SHAPE_CACHE_ENTRIES
+        self.entry_count >= MAX_SHAPE_CACHE_ENTRIES
             || self.text_bytes.saturating_add(key.weight()) > MAX_SHAPE_CACHE_TEXT_BYTES
             || self.glyphs.saturating_add(glyphs) > MAX_SHAPE_CACHE_GLYPHS
     }
@@ -201,6 +202,7 @@ impl ShapeCacheGeneration {
             *existing_glyphs = glyphs;
         } else {
             bucket.push((key, glyphs));
+            self.entry_count += 1;
         }
         self.text_bytes += weight;
         self.glyphs += glyph_count;
@@ -221,6 +223,7 @@ impl ShapeCacheGeneration {
             .iter()
             .position(|(existing, _)| key.matches(existing))?;
         let (stored_key, glyphs) = bucket.remove(position);
+        self.entry_count -= 1;
         if bucket.is_empty() {
             self.entries.remove(&hash);
         }
@@ -1134,7 +1137,7 @@ impl FontStore {
     #[cfg(test)]
     pub(crate) fn shape_cache_len(&self) -> usize {
         let cache = self.shape_cache.borrow();
-        cache.hot.entries.len() + cache.cold.entries.len()
+        cache.hot.entry_count + cache.cold.entry_count
     }
 
     /// Memoized cmap (+advance) lookup for one character of one font.
@@ -1465,6 +1468,28 @@ mod tests {
         x_offset: 0.0,
         y_offset: 0.0,
     };
+
+    #[test]
+    fn shape_cache_counts_colliding_keys_against_the_entry_limit() {
+        let mut generation = ShapeCacheGeneration::default();
+        let first = key("first".to_owned());
+        let second = key("second".to_owned());
+        let first_hash = first.hash();
+        generation.insert(first, vec![GLYPH]);
+        let bucket = generation.entries.remove(&first_hash).unwrap();
+        generation.entries.insert(second.hash(), bucket);
+
+        for index in 0..MAX_SHAPE_CACHE_ENTRIES - 2 {
+            generation.insert(key(index.to_string()), vec![GLYPH]);
+        }
+        assert!(!generation.would_overflow(&second, 1));
+        generation.insert(second.clone(), vec![GLYPH]);
+        let next = key("next".to_owned());
+        assert!(generation.would_overflow(&next, 1));
+        generation.insert(second.clone(), vec![GLYPH]);
+        generation.remove(&second.view()).unwrap();
+        assert!(!generation.would_overflow(&next, 1));
+    }
 
     #[test]
     fn shape_cache_rotation_retains_recent_entries_instead_of_clearing() {
