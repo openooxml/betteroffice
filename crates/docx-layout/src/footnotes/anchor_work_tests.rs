@@ -26,6 +26,12 @@ fn anchor_pages_match_plain_scan() {
 }
 
 #[test]
+fn empty_references_have_no_anchors() {
+    let pages = [page(1, 0, vec![paragraph_fragment(0.0, 2.0)])];
+    assert!(map_note_anchors_to_pages(&pages, &[]).is_empty());
+}
+
+#[test]
 fn empty_pages_skip_table_groups() {
     let refs: Vec<_> = (0..256)
         .map(|id| row_ref(id, 0.0, &id.to_string(), 0))

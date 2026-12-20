@@ -374,7 +374,7 @@ pub fn map_note_anchors_to_pages(
     pages: &[Page],
     refs: &[NoteRefLocation],
 ) -> OrderedMap<u32, Vec<i64>> {
-    if pages.is_empty() {
+    if pages.is_empty() || refs.is_empty() {
         return OrderedMap::new();
     }
     let mut anchored: Vec<Option<usize>> = vec![None; refs.len()];
@@ -2597,7 +2597,7 @@ mod tests {
         .into_iter()
         .collect();
         assert_eq!(mapped, expected);
-        // every prefix and every order of the references agrees as well
+        // every prefix and every rotation of the references agrees as well
         for count in 0..refs.len() {
             assert_eq!(
                 map_note_anchors_to_pages(&pages, &refs[..count]),
