@@ -6013,14 +6013,27 @@ struct RegionPlacementState {
     compact: Option<CompactRegionPlacement>,
 }
 
-#[derive(Debug)]
 struct CompactRegionPlacement {
     page_runs: Vec<(usize, docx_layout::types::Page)>,
+    line_marks: Vec<HashMap<(serde_json::Value, usize, usize), Vec<bool>>>,
     fragment_pages: Vec<(usize, Rc<Vec<Fragment>>)>,
     reservations: Option<Arc<BTreeMap<String, f64>>>,
     checkpoints: Vec<(usize, LayoutCheckpoint)>,
     fingerprints: Vec<(usize, Fingerprint)>,
     coupled_blocks: Vec<usize>,
+}
+
+impl fmt::Debug for CompactRegionPlacement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompactRegionPlacement")
+            .field("page_runs", &self.page_runs)
+            .field("fragment_pages", &self.fragment_pages)
+            .field("reservations", &self.reservations)
+            .field("checkpoints", &self.checkpoints)
+            .field("fingerprints", &self.fingerprints)
+            .field("coupled_blocks", &self.coupled_blocks)
+            .finish()
+    }
 }
 
 struct RegionPlacementBudget(usize);
@@ -6072,12 +6085,14 @@ impl RegionPlacementState {
             return false;
         }
         let mut page_runs: Vec<(usize, docx_layout::types::Page)> = Vec::new();
+        let pages = std::mem::take(&mut self.layout.pages);
+        let mut line_marks = Vec::with_capacity(pages.len());
         let mut previous_shell = String::new();
-        for (index, (page, base)) in self.layout.pages.iter().zip(&layout.pages).enumerate() {
+        for (index, (mut page, base)) in pages.into_iter().zip(&layout.pages).enumerate() {
             if page.number != base.number {
                 return false;
             }
-            let mut page = page.clone();
+            line_marks.push(page.take_line_marks());
             page.number = 0;
             let shell = format!("{page:?}");
             if shell == previous_shell {
@@ -6153,13 +6168,13 @@ impl RegionPlacementState {
             .enumerate()
             .filter_map(|(index, fragments)| fragments.map(|fragments| (index, fragments)))
             .collect();
-        self.layout.pages = Vec::new();
         self.shared_fragment_pages = Vec::new();
         self.checkpoints = Vec::new();
         self.fingerprints = Vec::new();
         self.coupled_blocks = Vec::new();
         self.compact = Some(CompactRegionPlacement {
             page_runs,
+            line_marks,
             fragment_pages,
             reservations,
             checkpoints,
@@ -6170,15 +6185,16 @@ impl RegionPlacementState {
     }
 
     fn restore_metadata(&mut self, primary: &PaginationState) {
-        let Some(compact) = self.compact.take() else {
+        let Some(mut compact) = self.compact.take() else {
             return;
         };
         let layout = primary.layout.as_ref().expect("retained region layout");
         for (end, page) in compact.page_runs {
             while self.layout.pages.len() < end {
-                let base = &layout.pages[self.layout.pages.len()];
+                let index = self.layout.pages.len();
                 let mut page = page.clone();
-                page.number = base.number;
+                page.number = layout.pages[index].number;
+                page.put_line_marks(std::mem::take(&mut compact.line_marks[index]));
                 self.layout.pages.push(page);
             }
         }
@@ -17569,6 +17585,77 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         assert!(retained_counts[2] > 0);
         assert_eq!(retained_counts[2], retained_counts[3]);
         docx_layout::clear_measure_fonts();
+    }
+
+    fn marked_region_pass() -> (PaginationState, RegionPlacementState) {
+        let mut layout = docx_layout::compute_layout(
+            r#"{"measured":[],"options":{"pageSize":{"w":600,"h":600}}}"#,
+        )
+        .unwrap();
+        layout.pages = vec![layout.pages[0].clone(); 4];
+        for (index, page) in layout.pages.iter_mut().enumerate() {
+            page.number = index as u32 + 1;
+        }
+        let primary = PaginationState {
+            layout: Some(layout.clone()),
+            ..Default::default()
+        };
+        for (index, page) in layout.pages.iter_mut().take(3).enumerate() {
+            page.put_line_marks(HashMap::from([(
+                (json!(index), index, index + 2),
+                vec![true, index == 1],
+            )]));
+        }
+        let pass = RegionPlacementState {
+            phase: RegionPlacementPhase::Body,
+            options: json!(null),
+            layout,
+            fragment_pages: Vec::new(),
+            shared_fragment_pages: Vec::new(),
+            checkpoints: Vec::new(),
+            fingerprints: Vec::new(),
+            coupled_blocks: Vec::new(),
+            incremental: false,
+            rebuilt_page_start: 0,
+            rebuilt_page_end: 0,
+            rebuilt_page_ranges: Vec::new(),
+            compact: None,
+        };
+        (primary, pass)
+    }
+
+    #[test]
+    fn retained_region_compaction_restores_per_page_line_marks() {
+        let (primary, mut pass) = marked_region_pass();
+        let marks = |layout: &Layout| {
+            layout
+                .pages
+                .iter()
+                .map(|page| page.clone().take_line_marks())
+                .collect::<Vec<_>>()
+        };
+        let expected = marks(&pass.layout);
+        assert!(pass.compact(&primary));
+        assert_eq!(pass.compact.as_ref().unwrap().page_runs.len(), 1);
+        pass.restore_metadata(&primary);
+        assert_eq!(marks(&pass.layout), expected);
+    }
+
+    #[test]
+    fn line_marks_preserve_region_compaction_budget() {
+        for with_marks in [false, true] {
+            let (primary, mut pass) = marked_region_pass();
+            if !with_marks {
+                pass.layout = primary.layout.as_ref().unwrap().clone();
+            }
+            for page in &mut pass.layout.pages[2..] {
+                page.section_id = Some("b".to_owned());
+            }
+            assert!(pass.compact(&primary));
+            assert_eq!(pass.compact.as_ref().unwrap().page_runs.len(), 2);
+            assert_eq!(pass.retained_entries(), 2);
+            assert_eq!(format!("{pass:?}").len(), 2019);
+        }
     }
 
     #[test]
