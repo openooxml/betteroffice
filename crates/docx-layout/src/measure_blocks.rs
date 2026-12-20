@@ -4768,10 +4768,14 @@ impl TableCellMeasurement<'_> {
         context: ParagraphMeasureContext<'_>,
     ) -> Result<BlockExtent, String> {
         match block {
-            LayoutBlock::Table(table) => {
-                measure_table_with_compat_shift(table, width, self, apply_compat_shift)
-                    .map(BlockExtent::Table)
-            }
+            LayoutBlock::Table(table) => measure_table_in_context(
+                table,
+                width,
+                self,
+                apply_compat_shift,
+                context.in_table_cell,
+            )
+            .map(BlockExtent::Table),
             _ => measure_block_with_context(block, width, self.config, context),
         }
     }
@@ -4826,14 +4830,38 @@ fn measure_table(
         config,
         suppress_contextual_spacing: true,
     };
-    measure_table_with_compat_shift(table, content_width, measurement, true)
+    measure_table_in_context(table, content_width, measurement, true, false)
 }
 
-fn measure_table_with_compat_shift(
+// A nested DXA preference can exceed the space its parent actually assigned.
+// Fit before measuring the text so line breaks and row heights use the painted
+// grid. Keep fixed layouts and indivisible or positioned content unchanged.
+fn can_shrink_inner_grid(table: &TableBlock, widths: &[f64], scale: f64) -> bool {
+    table.layout_mode.as_deref().or(table.table_layout.as_deref()) == Some("autofit")
+        && crate::table_grid::nested_table_minimum(table).is_some()
+        && table.rows.iter().all(|row| {
+            row.cells.len() == widths.len() && row.cells.iter().zip(widths).all(|(cell, width)| {
+                let padding = cell.padding.as_ref().map_or(2.0 * DEFAULT_CELL_PADDING_X, |p| p.left + p.right);
+                cell.no_wrap != Some(true)
+                    && cell.col_span.unwrap_or(1.0) == 1.0
+                    && cell.row_span.unwrap_or(1.0) == 1.0
+                    && cell.grid_start.is_none()
+                    && cell.text_direction.is_none()
+                    && width * scale > padding
+                    && cell.blocks.iter().all(|block| {
+                        matches!(block, LayoutBlock::Paragraph(p) if p.runs.iter().all(|run|
+                            matches!(run, crate::types::Run::Text(_) | crate::types::Run::LineBreak(_))))
+                    })
+            })
+        })
+}
+
+fn measure_table_in_context(
     table: &mut TableBlock,
     content_width: f64,
     measurement: TableCellMeasurement<'_>,
     apply_compat_shift: bool,
+    in_cell: bool,
 ) -> Result<TableExtent, String> {
     let config = measurement.config;
     for row in &mut table.rows {
@@ -4881,7 +4909,17 @@ fn measure_table_with_compat_shift(
         let maximums = column_content_maximums(table, &content_sized, content_width, config)?;
         grow_content_sized_columns(table, content_width, &maximums, &mut column_widths);
     }
-    let resolved_total: f64 = column_widths.iter().sum();
+    let mut resolved_total: f64 = column_widths.iter().sum();
+    if in_cell
+        && content_width > 0.0
+        && resolved_total > content_width
+        && can_shrink_inner_grid(table, &column_widths, content_width / resolved_total)
+    {
+        for width in &mut column_widths {
+            *width *= content_width / resolved_total;
+        }
+        resolved_total = content_width;
+    }
     let target_width = if unknown {
         explicit_width.unwrap_or(content_width)
     } else if resolved_total > 0.0 {
@@ -7842,6 +7880,45 @@ mod tests {
             panic!()
         };
         assert_eq!(nested.total_width, 200.0);
+    }
+
+    #[test]
+    fn nested_autofit_table_stays_inside_the_cell_after_the_parent_shrinks() {
+        let config = MeasurementConfig::default();
+        let mut table: TableBlock = serde_json::from_value(json!({
+            "id": "outer", "layoutMode": "fixed", "columnWidths": [140, 124],
+            "rows": [{"id": "row", "cells": [
+                {"id": "parent", "padding": {"left": 8, "right": 8, "top": 0, "bottom": 0},
+                 "blocks": [{
+                     "kind": "table", "id": "child", "tableLayout": "autofit",
+                     "widthType": "dxa", "width": 2640, "columnWidths": [110, 66],
+                     "rows": [{"id": "child-row", "cells": [
+                         {"id": "first", "widthType": "dxa", "widthValue": 1650, "blocks": []},
+                         {"id": "second", "widthType": "dxa", "widthValue": 990, "blocks": []}
+                     ]}]
+                 }]},
+                {"id": "neighbour", "blocks": []}
+            ]}]
+        }))
+        .unwrap();
+        let outer = measure_table(&mut table, 264.0, &config).unwrap();
+        let parent = &outer.rows[0].cells[0];
+        let BlockExtent::Table(child) = &parent.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(child.total_width, parent.width - 16.0);
+        assert_eq!(child.column_widths, vec![77.5, 46.5]);
+        for (cell, width) in child.rows[0].cells.iter().zip(&child.column_widths) {
+            assert_eq!(cell.width, *width);
+        }
+        let LayoutBlock::Table(inner) = &mut table.rows[0].cells[0].blocks[0] else {
+            panic!()
+        };
+        assert_eq!(inner.width, Some(2640.0));
+        assert_eq!(
+            measure_table(inner, 124.0, &config).unwrap().total_width,
+            176.0
+        );
     }
 
     #[test]
