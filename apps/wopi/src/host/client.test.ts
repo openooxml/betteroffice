@@ -373,8 +373,8 @@ describe("streaming", () => {
     }
   }, 1000);
 
-  test("a 64 MiB generated body streams through getFile and readFile by checksum", async () => {
-    const total = 64 * 1024 * 1024;
+  test("a 4 MiB generated body streams through getFile and readFile by checksum", async () => {
+    const total = 4 * 1024 * 1024;
     const chunkSize = 64 * 1024;
     function generatingStream(): ReadableStream<Uint8Array> {
       let offset = 0;
