@@ -1,3 +1,4 @@
+import { xlsxClearEdits, xlsxVisibleRowRuns } from '../../../shared/office-session/xlsxVisibleRowRuns';
 import { normalizeRange, selectionKeyReducer } from '@betteroffice/xlsx';
 import type {
   CellAddr, CellInputEdit, CellRange, Direction, GridMeta, KeyInput, MergedRange, Selection, SelectionData, SelectionHidden,
@@ -30,27 +31,36 @@ export async function copiedSelection(
   return copiedRange(range, () => usedRange);
 }
 
-export function clearedCells(range: CellRange, used: UsedRange): CellInputEdit[] | null {
+type RowRuns = ReturnType<typeof xlsxVisibleRowRuns>;
+
+export function clearedCells(range: CellRange, used: UsedRange, runs?: RowRuns): CellInputEdit[] | null {
   const edge = reachesSheetEdge(range);
   const bounds = edge ? used() : range;
-  const edits: CellInputEdit[] = [];
-  if (!bounds) return edits;
+  if (!bounds) return [];
   const top = Math.max(range.top, bounds.top);
   const bottom = Math.min(range.bottom, bounds.bottom);
   const left = Math.max(range.left, bounds.left);
   const right = Math.min(range.right, bounds.right);
-  if (top > bottom || left > right) return edits;
-  if (edge && (bottom - top + 1) * (right - left + 1) > MAX_CLEAR_CELLS) return null;
-  for (let row = top; row <= bottom; row++) {
-    for (let col = left; col <= right; col++) {
-      edits.push({ row, col, input: '' });
-    }
-  }
-  return edits;
+  if (top > bottom || left > right) return [];
+  return xlsxClearEdits({ top, bottom, left, right }, runs, edge ? MAX_CLEAR_CELLS : Infinity);
 }
 
-export function selectionHidden(grid: GridMeta | undefined): SelectionHidden {
-  const contains = (spans: [number, number][] | undefined, index: number) => {
+function tableScope(sheet: number) {
+  return { scope: [{ sheet, range: 'A1:XFD1048576' }], includeHiddenRows: true, includeHiddenColumns: true,
+    includeHiddenSheets: true, includeDefinedNames: false, maxCells: 1, maxBytes: 16 * 1024 * 1024 };
+}
+
+function tableAreas(result: ReturnType<WorkbookHandle['exportStructured']>) {
+  if (!result.ok) return undefined;
+  const sheet = result.content.sheets[0];
+  // Tables precede cells, so reaching the cell limit leaves the table list complete.
+  if (!sheet || sheet.truncated && !sheet.cells.length) return undefined;
+  return sheet.tables.flatMap(({ anchor, headerRows, totalsRows }) =>
+    anchor.kind === 'range' ? [{ a1: anchor.a1, headerRows, totalsRows }] : []);
+}
+
+export function selectionHidden(grid: GridMeta | undefined) {
+  const contains = (spans: [number, number][] | undefined, index: number, end = index) => {
     let low = 0;
     let high = spans?.length ?? 0;
     while (low < high) {
@@ -58,11 +68,46 @@ export function selectionHidden(grid: GridMeta | undefined): SelectionHidden {
       if (spans![mid]![1] < index) low = mid + 1;
       else high = mid;
     }
-    return low < (spans?.length ?? 0) && spans![low]![0] <= index;
+    return low < (spans?.length ?? 0) && spans![low]![0] <= end;
+  };
+  const spans = grid?.hiddenRowSpans ?? [];
+  const isRowHidden = (row: number) => contains(spans, row);
+  const hasHiddenRows = ({ top, bottom }: CellRange) => contains(spans, top, bottom);
+  const selectionRows = (range: CellRange, filter: string | null | undefined) => {
+    const areas = filter ? [{ a1: filter, headerRows: 1 }] : [];
+    const resolve = (tables: typeof areas) => {
+      const runs = xlsxVisibleRowRuns(range, isRowHidden, areas.concat(tables), spans);
+      return runs.length === 1 && runs[0]!.start === range.top && runs[0]!.end === range.bottom ? undefined : runs;
+    };
+    const runs = resolve([]);
+    const needsTables = !runs || runs.some(({ start, end }) => contains(spans, start, end));
+    return { runs, needsTables, resolve };
   };
   return {
-    isRowHidden: (row) => contains(grid?.hiddenRowSpans, row),
-    isColHidden: (col) => contains(grid?.hiddenColSpans, col),
+    isRowHidden,
+    isColHidden: (col: number) => contains(grid?.hiddenColSpans, col),
+    hasHiddenRows,
+    workbookRows(handle: WorkbookHandle, sheet: number, range: CellRange, version: string | null): RowRuns | undefined {
+      if (!hasHiddenRows(range)) return undefined;
+      try {
+        if (version === null || version !== handle.version()) return undefined;
+        const rows = selectionRows(range, handle.sheetInfoFor(sheet).autoFilter);
+        if (!rows.needsTables) return rows.runs;
+        const tables = tableAreas(handle.exportStructured(tableScope(sheet)));
+        return tables && rows.resolve(tables);
+      } catch { return undefined; }
+    },
+    async workerRows(call: WorkbookSession['call'], sheet: number, range: CellRange): Promise<RowRuns | undefined> {
+      if (!hasHiddenRows(range)) return undefined;
+      try {
+        const catalog = await call.readCells({ ranges: [] });
+        if (!catalog.ok) return undefined;
+        const rows = selectionRows(range, catalog.sheets[sheet]!.autoFilter);
+        if (!rows.needsTables) return rows.runs;
+        const tables = tableAreas(await call.exportStructured(tableScope(sheet)));
+        return tables && rows.resolve(tables);
+      } catch { return undefined; }
+    },
   };
 }
 

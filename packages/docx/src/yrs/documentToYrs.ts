@@ -187,8 +187,7 @@ interface RawMarkOp {
 
 const EMPTY_ELEMENT = /^\s*<([^\s/>]+)(?:[^>"']|"[^"]*"|'[^']*')*?\/>\s*$/;
 
-/** A kept `w:` inline element; foreign markup takes no story unit and the save restores it from the base paragraph. */
-const KEPT_WORD_INLINE = /^\s*<w:/;
+const KEPT_WORD_INLINE = /^\s*<(?:w:|mc:AlternateContent(?=[\s/>]))/;
 
 /**
  * The side a kept inline element's anchor sticks to when it is written without content: the unit
