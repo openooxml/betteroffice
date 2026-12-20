@@ -62,8 +62,8 @@ All props below are optional. Omit the document source to show the placeholder.
 | `memoryBudget` | `DocxMemoryBudget` | Memory pressure thresholds and an optional worker allocation limit. |
 | `onMemoryPressure` | `(pressure: DocxMemoryPressure) => void` | Receive memory pressure level changes. |
 
-Deprecated: `legacySyncApi` keeps the synchronous API and is removed in 0.7.0;
-omit it to use the default async editor.
+Omit `legacySyncApi` to use the default async editor. This deprecated prop enables
+the synchronous API. It stays available through 0.x and is planned for removal in 1.0.0.
 
 `onChange` receives a full `Document` and works only with `legacySyncApi`. The default worker editor
 refuses it, shows an error in place of the document, and reports the error through `onError`. Use

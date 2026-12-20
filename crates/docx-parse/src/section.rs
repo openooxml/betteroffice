@@ -1,5 +1,7 @@
 //! Section-property leaves used by paragraph markers and document-body assembly.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::borders::{BorderSpec, parse_border_spec};
@@ -322,7 +324,7 @@ fn story_references(parent: &XmlElement, local: &str) -> Option<Vec<StoryReferen
 
 fn inherit_references(own: &mut Option<Vec<StoryReference>>, prior: Option<&[StoryReference]>) {
     let Some(prior) = prior else { return };
-    let own_types: Vec<_> = own
+    let own_types: HashSet<&str> = own
         .as_deref()
         .unwrap_or_default()
         .iter()
@@ -330,7 +332,7 @@ fn inherit_references(own: &mut Option<Vec<StoryReference>>, prior: Option<&[Sto
         .collect();
     let inherited: Vec<_> = prior
         .iter()
-        .filter(|reference| !own_types.contains(&reference.reference_type.as_str()))
+        .filter(|reference| !own_types.contains(reference.reference_type.as_str()))
         .cloned()
         .collect();
     if !inherited.is_empty() {
@@ -417,6 +419,55 @@ mod tests {
     use crate::xml::{ParseBudget, ParseLimits, parse_xml};
 
     #[test]
+    fn decimal_section_twips_truncate_toward_zero() {
+        let xml = br#"<w:sectPr>
+            <w:pgSz w:w="11906.5" w:h="16838.99"/>
+            <w:pgMar w:top="-850.39" w:bottom="-720.99" w:left="850.39" w:right="851.5"
+                     w:header=" 1.5" w:footer="710.9 " w:gutter="0.5"/>
+            <w:cols w:space="720.99"><w:col w:w="5000.5" w:space="360.7"/></w:cols>
+            <w:lnNumType w:distance="240.99"/>
+        </w:sectPr>"#;
+        let limits = ParseLimits::default();
+        let document = parse_xml(xml, "word/document.xml", &mut ParseBudget::new(&limits)).unwrap();
+        let properties = parse_section_properties(document.root());
+        assert_eq!(properties.page_width, Some(11906.0));
+        assert_eq!(properties.page_height, Some(16838.0));
+        assert_eq!(properties.margin_top, Some(-850.0));
+        assert_eq!(properties.margin_bottom, Some(-720.0));
+        assert_eq!(properties.margin_left, Some(850.0));
+        assert_eq!(properties.margin_right, Some(851.0));
+        assert_eq!(properties.header_distance, Some(1.0));
+        assert_eq!(properties.footer_distance, Some(710.0));
+        assert_eq!(properties.gutter, Some(0.0));
+        assert_eq!(properties.column_space, Some(720.0));
+        let column = &properties.columns.as_ref().unwrap()[0];
+        assert_eq!(column.width, Some(5000.0));
+        assert_eq!(column.space, Some(360.0));
+        assert_eq!(properties.line_numbers.unwrap().distance, Some(240.0));
+    }
+
+    #[test]
+    fn section_twips_reject_malformed_numbers() {
+        let limits = ParseLimits::default();
+        for value in [
+            "1e3", "1E3", "NaN", "nan", "inf", "-inf", "Infinity", "abc", "", ".5", "1.", "1.2.3",
+            "1.5e3", "1.5junk", "--1.5",
+        ] {
+            let xml =
+                format!(r#"<w:sectPr><w:pgMar w:top="{value}" w:left="{value}"/></w:sectPr>"#);
+            let document = parse_xml(
+                xml.as_bytes(),
+                "word/document.xml",
+                &mut ParseBudget::new(&limits),
+            )
+            .unwrap();
+            let properties = parse_section_properties(document.root());
+            assert_eq!(properties.margin_top, None, "{value:?}");
+            assert_eq!(properties.margin_left, None, "{value:?}");
+        }
+    }
+
+    #[test]
     fn universal_measures_preserve_section_geometry_and_round_trip() {
         let xml = br#"<w:sectPr><w:pgSz w:w="21cm" w:h="297mm"/><w:pgMar w:top="-1.25cm" w:bottom="-0.5in" w:left="10mm" w:right="36pt" w:header="3pc" w:footer="3pi" w:gutter="2.54mm"/><w:cols w:num="2" w:space="1.27cm"><w:col w:w="72pt" w:space="0mm"/></w:cols><w:lnNumType w:start="1" w:countBy="2" w:distance="0.25in"/><w:docGrid w:linePitch="360"/></w:sectPr>"#;
         let limits = ParseLimits::default();
@@ -482,7 +533,7 @@ mod tests {
     fn malformed_section_measures_do_not_become_integer_prefixes() {
         let limits = ParseLimits::default();
         let document = parse_xml(
-            br#"<w:sectPr><w:pgSz w:w="21CM" w:h="297px"/><w:pgMar w:top="10junk" w:left="-10mm" w:right="-720" w:bottom="10mmjunk" w:header="1e2pt" w:footer="+1pt" w:gutter="0.5"/><w:cols w:num="2suffix" w:space="5cmjunk"/><w:docGrid w:linePitch="360suffix"/></w:sectPr>"#,
+            br#"<w:sectPr><w:pgSz w:w="21CM" w:h="297px"/><w:pgMar w:top="10junk" w:left="-10mm" w:right="-720" w:bottom="10mmjunk" w:header="1e2pt" w:footer="+1pt" w:gutter="-0.5"/><w:cols w:num="2suffix" w:space="5cmjunk"/><w:docGrid w:linePitch="360suffix"/></w:sectPr>"#,
             "word/document.xml", &mut ParseBudget::new(&limits)).unwrap();
         let properties = parse_section_properties(document.root());
         assert_eq!(
@@ -517,6 +568,56 @@ mod tests {
             sections[1].header_references.as_ref().unwrap()[0].relationship_id,
             "rId1"
         );
+    }
+
+    fn reference(kind: &str, id: &str) -> StoryReference {
+        StoryReference {
+            reference_type: kind.to_owned(),
+            relationship_id: id.to_owned(),
+        }
+    }
+
+    #[test]
+    fn section_inheritance_preserves_reference_order_and_duplicates() {
+        let refs = |entries: &[(&str, &str)]| {
+            let list: Vec<_> = entries.iter().map(|&(ty, id)| reference(ty, id)).collect();
+            Some(list)
+        };
+        let a = ("first", "a");
+        let b = ("custom", "b");
+        let c = ("even", "c");
+        let d = ("first", "d");
+        let e = ("even", "e");
+        let f = ("Custom", "f");
+        let g = ("even", "g");
+        let h = ("custom", "h");
+        let mut prior = None;
+        for (mut own, expected) in [
+            (None, None),
+            (refs(&[]), refs(&[])),
+            (None, None),
+            (refs(&[a, b, c, d]), refs(&[a, b, c, d])),
+            (refs(&[e, f, g]), refs(&[e, f, g, a, b, d])),
+            (refs(&[h]), refs(&[h, e, f, g, a, d])),
+            (None, refs(&[h, e, f, g, a, d])),
+            (refs(&[a, b, c, f]), refs(&[a, b, c, f])),
+        ] {
+            inherit_references(&mut own, prior.as_deref());
+            assert_eq!(own, expected);
+            prior = own;
+        }
+    }
+
+    #[test]
+    fn disjoint_section_references_inherit_in_linear_time() {
+        const COUNT: usize = 250_000;
+        let prior = vec![reference("first", "a"); COUNT];
+        let mut own = Some(vec![reference("even", "b"); COUNT]);
+        let started = std::time::Instant::now();
+        inherit_references(&mut own, Some(&prior));
+        let elapsed = started.elapsed();
+        assert_eq!(own.unwrap().len(), 2 * COUNT);
+        assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
     }
 
     #[test]

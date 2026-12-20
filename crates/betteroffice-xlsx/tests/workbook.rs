@@ -14,6 +14,8 @@ use betteroffice_xlsx::{
     ProposalEditInput, ProposalRequest, Sheet, SheetChart, SheetId, StylePatch, Stylesheet,
     UpdateOrigin, Viewport, Workbook, WorkbookModel, resolve_chart_anchor,
 };
+use proptest::prelude::{ProptestConfig, Strategy, prop_assert_eq, prop_oneof, proptest};
+use proptest::sample::select;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -3955,6 +3957,134 @@ fn semantic_noop_preserves_redo_history() {
         .unwrap();
     assert!(!result.applied);
     assert!(workbook.can_redo());
+}
+
+fn workbook_with_first_row(inputs: &[&str]) -> Workbook {
+    let mut workbook = Workbook::from_model(WorkbookModel {
+        sheets: vec![Sheet::new("Data")],
+        ..Default::default()
+    })
+    .unwrap();
+    let edits = inputs
+        .iter()
+        .enumerate()
+        .map(|(col, input)| CellInput {
+            cell: CellRef::new(0, col as u32),
+            input: (*input).into(),
+        })
+        .collect::<Vec<_>>();
+    workbook
+        .edit_cells(SheetId(0), &edits, CalculationOptions::default())
+        .unwrap();
+    workbook
+}
+
+#[test]
+fn inserting_a_row_preserves_the_grouped_subtraction_zero_comparison() {
+    for (input, shifted, zero) in [("=(A1-B1)", "(A2-B2)", false), ("=A1-B1", "A2-B2", true)] {
+        let mut workbook = workbook_with_first_row(&["0.3", "=0.1+0.2", input, "=C1=0"]);
+        let expected = CellValue::Bool { value: zero };
+        assert_eq!(
+            workbook.model().sheets[0].cell(cell("D1")).unwrap().value,
+            expected
+        );
+        workbook
+            .apply_ops(
+                vec![Op::InsertRows {
+                    sheet: SheetId(0),
+                    at: 0,
+                    count: 1,
+                }],
+                CalculationOptions::default(),
+            )
+            .unwrap();
+        workbook.recalculate_all(CalculationOptions::default());
+        let sheet = &workbook.model().sheets[0];
+        assert_eq!(
+            sheet.cell(cell("C2")).unwrap().formula.as_deref(),
+            Some(shifted)
+        );
+        assert_eq!(sheet.cell(cell("D2")).unwrap().value, expected);
+    }
+}
+
+fn grouped_formula() -> impl Strategy<Value = String> {
+    let operands = select(vec![
+        ("A1", "B1"),
+        ("B1", "A1"),
+        ("A1+E1", "B1"),
+        ("B1-E1", "A1"),
+    ]);
+    let additive = (operands, 0..6).prop_map(|((x, y), shape)| match shape {
+        0 => format!("({x})-({y})"),
+        1 => format!("(({x})-({y}))"),
+        2 => format!("{x}-({y})"),
+        3 => format!("({x})+(-{y})"),
+        4 => format!("(({x})+(-{y}))"),
+        _ => format!("-({x})-(-{y})"),
+    });
+    let leaf = prop_oneof![
+        select(vec!["A1", "B1", "C1", "D1", "E1", "A1-B1"]).prop_map(str::to_owned),
+        select(vec!["A1", "B1", "A1-B1", "B1-A1"]).prop_map(|arg| format!("-({arg})")),
+    ];
+    let nested = leaf
+        .prop_recursive(4, 24, 2, |inner| {
+            prop_oneof![
+                inner.clone().prop_map(|arg| format!("({arg})")),
+                (inner.clone(), select(vec!["=", "<", "&"]), inner)
+                    .prop_map(|(lhs, op, rhs)| format!("({lhs}){op}({rhs})")),
+            ]
+        })
+        .prop_map(|body| format!("(({body}))"));
+    prop_oneof![2 => additive, 1 => nested]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn structural_edits_preserve_groups_and_values(source in grouped_formula()) {
+        let input = format!("={source}");
+        let mut workbook =
+            workbook_with_first_row(&["0.3", "=0.1+0.2", "red", "blue", "1e-17", &input]);
+        let before = workbook.model().sheets[0]
+            .cell(cell("F1"))
+            .unwrap()
+            .value
+            .clone();
+        let check = |workbook: &mut Workbook, address: &str, [a, b, c, d, e]: [&str; 5]| {
+            workbook.recalculate_all(CalculationOptions::default());
+            let after = workbook.model().sheets[0].cell(cell(address)).unwrap();
+            let shifted = source
+                .replace("E1", e)
+                .replace("D1", d)
+                .replace("C1", c)
+                .replace("B1", b)
+                .replace("A1", a);
+            prop_assert_eq!(after.formula.as_deref(), Some(shifted.as_str()), "at {}", address);
+            prop_assert_eq!(&after.value, &before, "at {}", address);
+            Ok(())
+        };
+        let sheet = SheetId(0);
+        for (op, address, refs) in [
+            (Op::InsertRows { sheet, at: 0, count: 1 }, "F2", ["A2", "B2", "C2", "D2", "E2"]),
+            (Op::InsertCols { sheet, at: 0, count: 1 }, "G2", ["B2", "C2", "D2", "E2", "F2"]),
+            (Op::DeleteRows { sheet, at: 0, count: 1 }, "G1", ["B1", "C1", "D1", "E1", "F1"]),
+            (Op::DeleteCols { sheet, at: 0, count: 1 }, "F1", ["A1", "B1", "C1", "D1", "E1"]),
+        ] {
+            workbook.apply_ops(vec![op], CalculationOptions::default()).unwrap();
+            check(&mut workbook, address, refs)?;
+        }
+        workbook
+            .move_range(
+                sheet,
+                CellRange::new(cell("A1"), cell("F1")),
+                cell("C3"),
+                CalculationOptions::default(),
+            )
+            .unwrap();
+        check(&mut workbook, "H3", ["C3", "D3", "E3", "F3", "G3"])?;
+    }
 }
 
 #[test]
