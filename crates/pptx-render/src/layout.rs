@@ -715,6 +715,7 @@ impl SlideRenderer {
                     .unwrap_or_default()
             };
             let mut walker = FontRequestWalker {
+                master_other_style_levels: None,
                 scope: TextScope {
                     package,
                     theme: &theme,
@@ -1734,6 +1735,8 @@ struct FontRequestWalker<'a, 'b> {
     scope: TextScope<'a>,
     requests: &'b mut FontRequests,
     shape_count: usize,
+    /// Parsed once per walk instead of re-parsing the master part per table.
+    master_other_style_levels: Option<[bool; 9]>,
     active_drawings: HashSet<&'a str>,
 }
 
@@ -1895,10 +1898,12 @@ impl FontRequestWalker<'_, '_> {
                 if row_count == 0 || column_count == 0 {
                     return Ok(());
                 }
-                let levels = scope
-                    .master
-                    .map(|master| scope.package.master_other_style_levels(master))
-                    .unwrap_or([false; 9]);
+                let levels = *self.master_other_style_levels.get_or_insert_with(|| {
+                    scope
+                        .master
+                        .map(|master| scope.package.master_other_style_levels(master))
+                        .unwrap_or([false; 9])
+                });
                 let text_levels =
                     table_text_levels(scope.master, &levels, &scope.package.presentation);
                 let table_style = TableStyleScope::new(scope.package, table);
@@ -8876,6 +8881,7 @@ mod tests {
         let mut builder = test_layout_builder(&renderer, &package, &theme, &format_scheme);
         let mut requests = FontRequests::default();
         let mut walker = FontRequestWalker {
+            master_other_style_levels: None,
             scope: builder.text_scope(),
             requests: &mut requests,
             shape_count: 0,
@@ -8953,6 +8959,7 @@ mod tests {
         let mut builder = test_layout_builder(&renderer, &package, &theme, &format_scheme);
         builder.shape_count = MAX_RENDER_SHAPES - 1;
         let mut walker = FontRequestWalker {
+            master_other_style_levels: None,
             scope: builder.text_scope(),
             requests: &mut FontRequests::default(),
             shape_count: MAX_RENDER_SHAPES - 1,
