@@ -22,6 +22,7 @@ import { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
 import { savedCommentIds } from './residentCommentProjection';
 import { sectionSavePlanTestSeam, type SectionPlanInputObserver } from './sectionSavePlanTestSeam';
 import { sessionMaterializedSource, sessionSourceNoteSeparators, sessionSourcePackage } from './sessionInternals';
+import { needsWordHyperlinkStyle, withWordHyperlinkStyle } from './hyperlinkStyleSave';
 import { refuseUnavailableTables } from './tableUnavailable';
 import type {
   DocxParagraphIdentitySnapshot,
@@ -783,6 +784,18 @@ export async function writeSessionSave(
   if (lists.length) {
     const parts = unzipContainer(bytes);
     if (writeListDefinitionParts(parts, lists)) bytes = rezipContainer(parts);
+  }
+  if (needsWordHyperlinkStyle(document, output)) {
+    const parts = unzipContainer(bytes);
+    const source = parts['word/styles.xml'];
+    if (source) {
+      const xml = new TextDecoder().decode(source);
+      const styled = withWordHyperlinkStyle(xml);
+      if (styled !== xml) {
+        parts['word/styles.xml'] = new TextEncoder().encode(styled);
+        bytes = rezipContainer(parts);
+      }
+    }
   }
   engineProgress();
   const held = session.writtenParagraphIds(bytes);

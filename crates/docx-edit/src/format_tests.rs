@@ -1526,6 +1526,32 @@ fn set_hyperlink_without_a_hyperlink_style_changes_only_the_link() {
 }
 
 #[test]
+fn set_hyperlink_without_a_hyperlink_style_takes_the_word_hyperlink_style() {
+    let engine = EngineSession::new(9329);
+    let body = "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>site</w:t></w:r></w:p>";
+    seed_from_docx(engine.doc(), &document_with_styles(body, "")).unwrap();
+    engine
+        .doc()
+        .set_hyperlink(
+            &EditCtx::local("", ""),
+            StoryRange::new("body", 0, 4),
+            Some(link_target()),
+        )
+        .unwrap();
+    let runs = attrs(&engine);
+    assert_eq!(runs.len(), 1);
+    let linked = &runs[0].1;
+    assert_eq!(linked["hyperlink"]["href"], "#target");
+    assert_eq!(linked["bold"], true);
+    assert_eq!(linked["runStyle"]["styleId"], "Hyperlink");
+    assert_eq!(linked["textColor"]["rgb"], "0563C1");
+    assert_eq!(linked["textColor"]["themeColor"], "hyperlink");
+    assert_eq!(linked["textColor"]["inheritedHyperlink"], true);
+    assert_eq!(linked["underline"]["style"], "single");
+    assert_eq!(linked["underline"]["inheritedHyperlink"], true);
+}
+
+#[test]
 fn set_hyperlink_with_a_hyperlink_paragraph_style_changes_only_the_link() {
     assert_hyperlink_add_changes_only_the_link(PARAGRAPH_HYPERLINK_STYLE, BOLD_RED_RUN_PROPERTIES);
     assert_hyperlink_add_changes_only_the_link(

@@ -86,6 +86,25 @@ test('a new link whose Hyperlink style sets bold saves only the style reference'
   }
 }, 30_000);
 
+test('a new link in a document without a Hyperlink style refers to the Word style saving adds', async () => {
+  const session = await createYrsSession();
+  try {
+    const styles = STYLES.replace(/<w:style w:type="character" w:styleId="Hyperlink">[\s\S]*?<\/w:style>/, '');
+    expect(styles).not.toContain('Hyperlink');
+    session.openDocx(makeDocx(PLAIN, styles), true);
+    addLink(session);
+    const parts = await savedParts(session);
+    const decoder = new TextDecoder();
+    expect(linkRunXml(decoder.decode(parts['word/document.xml']))).toBe(`<w:r><w:rPr>${STYLE_REF}</w:rPr><w:t>Example</w:t></w:r>`);
+    expect(decoder.decode(parts['word/styles.xml'])).toBe(styles.replace('</w:styles>',
+      '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:basedOn w:val="DefaultParagraphFont"/>' +
+      '<w:uiPriority w:val="99"/><w:unhideWhenUsed/><w:rPr><w:color w:val="0563C1" w:themeColor="hyperlink"/><w:u w:val="single"/></w:rPr>' +
+      '</w:style></w:styles>'));
+  } finally {
+    session.destroy();
+  }
+}, 30_000);
+
 test('a new styled hyperlink saves an explicit underline off', async () => {
   const session = await createYrsSession();
   try {

@@ -1484,7 +1484,13 @@ fn story_paragraphs<T: ReadTxn>(diffs: &[Diff<YChange>], txn: &T) -> Vec<StoryPa
     paragraphs
 }
 
-fn hyperlink_style_id(index: &crate::identity::SourceIndex) -> Option<String> {
+/// The `Hyperlink` character style Word adds to a document that has none when it links text.
+const WORD_HYPERLINK_STYLE: &str = r#"<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:basedOn w:val="DefaultParagraphFont"/><w:uiPriority w:val="99"/><w:unhideWhenUsed/><w:rPr><w:color w:val="0563C1" w:themeColor="hyperlink"/><w:u w:val="single"/></w:rPr></w:style>"#;
+
+/// The style a new link takes: the document's own `Hyperlink` character style, found by id or
+/// name, as its style reference and the formatting it lends; or, where the styles part defines no
+/// style of that id or name, `WORD_HYPERLINK_STYLE`, which saving adds to the styles part.
+fn hyperlink_style(index: &crate::identity::SourceIndex) -> Option<(Any, Any)> {
     let package = ooxml_opc::RetainedPackage::from_bytes(index.bytes()).ok()?;
     let limits = docx_parse::ParseLimits::default();
     let (position, (part, _)) = package.parts().enumerate().find(|(_, (path, size))| {
@@ -1498,29 +1504,54 @@ fn hyperlink_style_id(index: &crate::identity::SourceIndex) -> Option<String> {
         &mut docx_parse::ParseBudget::new(&limits),
     )
     .ok()?;
+    let named = |style: &&docx_parse::Style| {
+        style
+            .name
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case("Hyperlink"))
+    };
+    let by_id = |style: &&docx_parse::Style| style.style_id.eq_ignore_ascii_case("Hyperlink");
     let mut styles = definitions
         .styles
         .iter()
         .filter(|style| style.style_type == "character" && !style.style_id.is_empty());
-    styles
-        .clone()
-        .find(|style| style.style_id.eq_ignore_ascii_case("Hyperlink"))
-        .or_else(|| {
-            styles.find(|style| {
-                style
-                    .name
-                    .as_deref()
-                    .is_some_and(|name| name.eq_ignore_ascii_case("Hyperlink"))
-            })
-        })
-        .map(|style| style.style_id.clone())
+    let reference = |id: &str| Any::from_json(&serde_json::json!({ "styleId": id }).to_string());
+    if let Some(style) = styles.clone().find(by_id).or_else(|| styles.find(named)) {
+        let run_style = reference(&style.style_id).ok()?;
+        return Some((run_style.clone(), run_style));
+    }
+    if definitions
+        .styles
+        .iter()
+        .any(|style| by_id(&style) || named(&style))
+    {
+        return None;
+    }
+    let word = docx_parse::parse_style_definitions(
+        format!(
+            r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{WORD_HYPERLINK_STYLE}</w:styles>"#
+        )
+        .as_bytes(),
+        None,
+        part,
+        &mut docx_parse::ParseBudget::new(&limits),
+    )
+    .ok()?;
+    let mut formatting = serde_json::to_value(word.styles.first()?.r_pr.as_ref()?).ok()?;
+    formatting
+        .as_object_mut()?
+        .insert("styleId".to_owned(), "Hyperlink".into());
+    Some((
+        reference("Hyperlink").ok()?,
+        Any::from_json(&formatting.to_string()).ok()?,
+    ))
 }
 
 fn hyperlink_style_delta(
     source: &crate::seed::SourceMetadata,
     story: &str,
     paragraph_style: Option<&str>,
-    run_style: &Any,
+    (run_style, lent): (&Any, &Any),
     attrs: &BTreeMap<String, Any>,
 ) -> OpResult<Attrs> {
     if attrs
@@ -1540,7 +1571,7 @@ fn hyperlink_style_delta(
         _ => None,
     };
     let base = styled_run_base(source, story, paragraph_style, base_run_style)?;
-    let styled = styled_run_base(source, story, paragraph_style, Some(run_style))?;
+    let styled = styled_run_base(source, story, paragraph_style, Some(lent))?;
     if ["superscript", "subscript"].into_iter().any(|key| {
         let inherited = base.get(key);
         styled.get(key) != inherited || attrs.get(key) != inherited
@@ -1563,7 +1594,17 @@ fn hyperlink_style_delta(
         }
         let current = attrs.get(key);
         if current == inherited {
-            delta.insert(Arc::from(key), value.cloned().unwrap_or(Any::Null));
+            let value = match value {
+                Some(Any::Map(mark))
+                    if lent != run_style && ["textColor", "underline"].contains(&key) =>
+                {
+                    let mut mark = mark.as_ref().clone();
+                    mark.insert("inheritedHyperlink".to_owned(), Any::Bool(true));
+                    Any::Map(Arc::new(mark))
+                }
+                value => value.cloned().unwrap_or(Any::Null),
+            };
+            delta.insert(Arc::from(key), value);
         } else if [current, inherited, value]
             .into_iter()
             .any(|value| matches!(value, Some(Any::Map(_))))
@@ -1947,23 +1988,28 @@ impl EditingDoc {
         let style = if hyperlink.is_some()
             && let Some(source) = self.source_metadata()
             && let Some(index) = self.source_index()
-            && let Some(id) = hyperlink_style_id(&index)
+            && let Some((run_style, lent)) = hyperlink_style(&index)
         {
             source.prepare_patch_table_styles(&range.story, &index);
-            let run_style = Any::Map(Arc::new(HashMap::from([("styleId".into(), Any::from(id))])));
             let paragraphs = story_paragraphs(&story.diff(&txn, YChange::identity), &txn);
-            Some((source, run_style, paragraphs))
+            Some((source, run_style, lent, paragraphs))
         } else {
             None
         };
         let style_delta = |start, attrs: &BTreeMap<String, Any>| {
-            let Some((source, run_style, paragraphs)) = &style else {
+            let Some((source, run_style, lent, paragraphs)) = &style else {
                 return Ok(Attrs::new());
             };
             let paragraph_style = paragraphs
                 .get(paragraphs.partition_point(|paragraph| paragraph.end <= start))
                 .and_then(|paragraph| paragraph.style.as_deref());
-            hyperlink_style_delta(source, &range.story, paragraph_style, run_style, attrs)
+            hyperlink_style_delta(
+                source,
+                &range.story,
+                paragraph_style,
+                (run_style, lent),
+                attrs,
+            )
         };
         if ctx.is_suggesting() {
             let chunks = crate::ops::snapshot_range(&story, &txn, range.start, range.end);
