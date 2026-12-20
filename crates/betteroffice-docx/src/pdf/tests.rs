@@ -1,4 +1,3 @@
-#[cfg(feature = "raster")]
 use docx_layout::display_list::Primitive;
 #[cfg(feature = "raster")]
 use docx_layout::pdf::PdfPainter;
@@ -14,9 +13,7 @@ use ooxml_pdf::{LinkTarget, Op};
 use serde_json::json;
 
 use super::PdfOptions;
-#[cfg(feature = "raster")]
-use crate::DisplayList;
-use crate::{Document, Error};
+use crate::{DisplayList, Document, Error};
 
 #[cfg(feature = "raster")]
 const PT: f32 = 72.0 / 96.0;
@@ -38,11 +35,15 @@ fn document(with_header_and_link: bool, two_pages: bool) -> Document {
     } else {
         ""
     };
+    document_with_body(&format!("{body}{second}"), header)
+}
+
+fn document_with_body(body: &str, header: &str) -> Document {
     let parts = [
         ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#.to_owned()),
         ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned()),
         ("word/_rels/document.xml.rels", format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="link" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{LINK}" TargetMode="External"/><Relationship Id="head" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>"#)),
-        ("word/document.xml", format!(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}{second}<w:sectPr>{header}<w:pgSz w:w="10080" w:h="12960"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080" w:header="360" w:footer="360" w:gutter="0"/></w:sectPr></w:body></w:document>"#)),
+        ("word/document.xml", format!(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}<w:sectPr>{header}<w:pgSz w:w="10080" w:h="12960"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080" w:header="360" w:footer="360" w:gutter="0"/></w:sectPr></w:body></w:document>"#)),
         ("word/header1.xml", r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Header text</w:t></w:r></w:p></w:hdr>"#.to_owned()),
     ];
     let parts: Vec<_> = parts
@@ -73,6 +74,83 @@ fn document(with_header_and_link: bool, two_pages: bool) -> Document {
         )
         .unwrap();
     document
+}
+
+fn justified_document(spacing: &str) -> Document {
+    let body = format!(
+        r#"<w:p><w:pPr><w:jc w:val="both"/></w:pPr><w:r><w:rPr>
+        <w:rFonts w:ascii="Noto Sans JP" w:eastAsia="Noto Sans JP" w:hAnsi="Noto Sans JP"/>
+        <w:sz w:val="30"/><w:szCs w:val="30"/>{spacing}</w:rPr><w:t>{}</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Edit here</w:t></w:r></w:p>"#,
+        "中文日本".repeat(10)
+    );
+    let mut document = document_with_body(&body, "");
+    let bytes = include_bytes!("../../../../packages/fonts-cjk/assets/NotoSansJP-Regular.otf.zst");
+    let face = betteroffice_fonts::decode(bytes, None, 64 << 20).unwrap();
+    document
+        .register_font("Noto Sans JP", false, false, &face)
+        .unwrap();
+    document
+}
+
+fn first_line_positions(list: &DisplayList) -> Vec<f64> {
+    list.pages[0]
+        .primitives
+        .iter()
+        .filter_map(|primitive| match primitive {
+            Primitive::GlyphRun(run)
+                if run.attrs.line_index == Some(0)
+                    && run.text.chars().all(|c| "中文日本".contains(c)) =>
+            {
+                Some(&run.glyphs)
+            }
+            _ => None,
+        })
+        .flatten()
+        .map(|glyph| glyph.x)
+        .collect()
+}
+
+fn pdf_positions(document: &Document) -> Vec<f64> {
+    document
+        .with_pdf_display_list(&PdfOptions::default(), |list, _, _| {
+            Ok(first_line_positions(list))
+        })
+        .unwrap()
+}
+
+fn saved_positions(document: &Document) -> Vec<f64> {
+    document
+        .with_saved_display_list(Default::default(), |list, _, _| {
+            Ok(first_line_positions(list))
+        })
+        .unwrap()
+}
+
+#[test]
+fn pdf_justifies_clean_body_lines_and_uses_saved_positions_after_an_edit() {
+    let mut document = justified_document("");
+    assert!(document.renders_from_model());
+    let clean = pdf_positions(&document);
+    let saved = saved_positions(&document);
+    assert_eq!(clean.len(), 26);
+    assert_eq!(clean[25], 580.0);
+    assert_eq!(
+        saved,
+        (0..26).map(|i| 72.0 + 20.0 * i as f64).collect::<Vec<_>>()
+    );
+    document.replace_paragraph_text_at(1, "Edited").unwrap();
+    assert!(!document.renders_from_model());
+    assert_eq!(pdf_positions(&document), saved);
+}
+
+#[test]
+fn negative_run_spacing_keeps_the_pdf_line_at_measured_positions() {
+    let document = justified_document(r#"<w:spacing w:val="-3"/>"#);
+    let positions = pdf_positions(&document);
+    assert_eq!(positions.len(), 26);
+    assert!(positions[1] - positions[0] < 20.0);
+    assert_eq!(positions, saved_positions(&document));
 }
 
 #[cfg(feature = "raster")]
