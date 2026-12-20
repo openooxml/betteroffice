@@ -1059,6 +1059,21 @@ describe('peerless worker input', () => {
     expect(sent).toEqual([]);
   });
 
+  test('a clipboard no-op releases queued edits without consuming a worker sequence', async () => {
+    const { coordinator, sent, ack, draft } = peerlessHarness();
+    const capture = deferred<void>();
+    const skipped = coordinator.clipboard(() => capture.promise, () => null);
+    const next = coordinator.submit(draft('next'));
+    expect(sent).toHaveLength(0);
+    capture.resolve();
+    expect(await skipped.result).toMatchObject({ status: 'noop', committed: false });
+    expect(skipped.seq).toBeNull();
+    expect(sent.map(({ kind, seq }) => [kind, seq])).toEqual([['editCell', 1]]);
+    ack(1);
+    await next.result;
+    expect(coordinator.pending).toBe(false);
+  });
+
   test('overlapping clipboard captures retain their admission frame and selection revision', async () => {
     const { coordinator, state, sent, events, ack } = peerlessHarness();
     const first = deferred<string>();

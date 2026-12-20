@@ -1,0 +1,34 @@
+import { expect, test } from 'bun:test';
+import type { SectionProperties } from '../types/document';
+import type { ResidentEngineSession } from './residentEngineSession';
+import { resolvePart } from './residentParts';
+
+for (const kind of ['header', 'footer'] as const) {
+  test(`resident ${kind} skips missing even parts and stops at the nearest live one`, () => {
+    const key = kind === 'header' ? 'headerReferences' : 'footerReferences';
+    const sections = ['earlier', 'middle', 'last'].map(id => ({
+      id, content: [], properties: {
+        [key]: [{ type: 'default', rId: 'other' }, { type: 'even', rId: id }],
+      } as SectionProperties,
+    }));
+    const stories = new Set(['hf:other']);
+    const engine = {
+      partDocument: () => ({ package: { document: { sections, content: [] } } }),
+      retainedLayoutJson: () => JSON.stringify({ layout: { pages: [{ number: 2 }] } }),
+      partStory: (id: string) => `hf:${id}`,
+      geometryReader: { hasStory: (story: string) => stories.has(story) },
+    } as unknown as ResidentEngineSession;
+    const resolve = (section = 'final') =>
+      resolvePart(engine, { kind, variant: 'even', section, page: 0, expectVersion: '' });
+    expect(resolve()).toBeNull();
+    stories.add('hf:earlier');
+    expect(resolve()?.story).toBe('hf:earlier');
+    expect(resolve('middle')?.story).toBe('hf:earlier');
+    stories.add('hf:middle');
+    expect(resolve()?.story).toBe('hf:middle');
+    stories.add('hf:last');
+    expect(resolve()?.story).toBe('hf:last');
+    sections[2]!.properties[key]!.unshift({ type: 'even', rId: 'missing' });
+    expect(resolve()?.story).toBe('hf:last');
+  });
+}

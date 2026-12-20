@@ -41,6 +41,7 @@ import type {
 } from '@betteroffice/xlsx';
 import type { RenderResult } from '@testing-library/react';
 import { isMacPlatform } from './commands/descriptors';
+import { CellClipboard } from './clipboard';
 import { useXlsxCommands } from './commands/hooks';
 import { PeerlessWorkerCommandRefusal } from './commands/peerlessWorkerInputCoordinator';
 import type {
@@ -66,7 +67,7 @@ import * as workbookLoader from '../../xlsx/src/wasm/loader';
 import { XlsxWorkerEditor } from './worker/XlsxWorkerEditor';
 import type { XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import { MOUNTED } from './__fixtures__/mounted';
-import { isClientMessage } from '../../../shared/office-session/protocol';
+import { isClientMessage, isHostMessage } from '../../../shared/office-session/protocol';
 
 const WASM = resolve(import.meta.dir, '../../xlsx/src/wasm/generated/xlsx_wasm_bg.wasm');
 const FIXTURE = resolve(import.meta.dir, '../../xlsx/test-fixtures/sample.xlsx');
@@ -2150,6 +2151,49 @@ describe('XlsxEditor chart objects with sheet headers', () => {
   });
 });
 
+type GatedItem = { types: string[]; getType(type: string): Promise<Blob> };
+const gatedClipboard = () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const state = { items: [] as GatedItem[] };
+  let first = true;
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  const originalItem = Object.getOwnPropertyDescriptor(globalThis, 'ClipboardItem');
+  Object.defineProperty(globalThis, 'ClipboardItem', {
+    configurable: true,
+    value: class {
+      constructor(private readonly data: Record<string, Blob | Promise<Blob>>) {}
+      get types() { return Object.keys(this.data); }
+      async getType(type: string) { return this.data[type]!; }
+    },
+  });
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      readText: async () => {
+        const items = state.items;
+        if (first) { first = false; await gate; }
+        return items[0] ? (await items[0].getType('text/plain')).text() : '';
+      },
+      read: async () => state.items,
+      write: async (next: GatedItem[]) => { state.items = next; },
+      writeText: async (text: string) => {
+        state.items = [{ types: ['text/plain'], getType: async () => new Blob([text], { type: 'text/plain' }) }];
+      },
+    },
+  });
+  return {
+    state,
+    release: () => release(),
+    restore: () => {
+      if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+      if (originalItem) Object.defineProperty(globalThis, 'ClipboardItem', originalItem);
+      else Reflect.deleteProperty(globalThis, 'ClipboardItem');
+    },
+  };
+};
+
 describe('XlsxEditor host integration', () => {
   it('keeps viewing mode navigable without exposing user mutations', async () => {
     let api: XlsxEditorApi | undefined;
@@ -2238,49 +2282,6 @@ describe('XlsxEditor host integration', () => {
       reopened.dispose();
     }
   });
-
-  type GatedItem = { types: string[]; getType(type: string): Promise<Blob> };
-  const gatedClipboard = () => {
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    const state = { items: [] as GatedItem[] };
-    let first = true;
-    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
-    const originalItem = Object.getOwnPropertyDescriptor(globalThis, 'ClipboardItem');
-    Object.defineProperty(globalThis, 'ClipboardItem', {
-      configurable: true,
-      value: class {
-        constructor(private readonly data: Record<string, Blob>) {}
-        get types() { return Object.keys(this.data); }
-        async getType(type: string) { return this.data[type]!; }
-      },
-    });
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: {
-        readText: async () => {
-          const items = state.items;
-          if (first) { first = false; await gate; }
-          return items[0] ? (await items[0].getType('text/plain')).text() : '';
-        },
-        read: async () => state.items,
-        write: async (next: GatedItem[]) => { state.items = next; },
-        writeText: async (text: string) => {
-          state.items = [{ types: ['text/plain'], getType: async () => new Blob([text], { type: 'text/plain' }) }];
-        },
-      },
-    });
-    return {
-      state,
-      release: () => release(),
-      restore: () => {
-        if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
-        else Reflect.deleteProperty(navigator, 'clipboard');
-        if (originalItem) Object.defineProperty(globalThis, 'ClipboardItem', originalItem);
-        else Reflect.deleteProperty(globalThis, 'ClipboardItem');
-      },
-    };
-  };
 
   for (const escape of [true, false]) it(`${escape ? 'escape cancels' : 'without escape, runs'} a cut queued behind a pending paste`, async () => {
     const file = plain.bytes.slice();
@@ -7544,4 +7545,349 @@ it('async host save calls the latest onSave once without a request or download',
     expect(latest[0]).toBe(bytes);
     expect(click).not.toHaveBeenCalled();
   } finally { click.mockRestore(); }
+});
+
+describe('selection actions across hidden rows', () => {
+  const header = ['Item', 'Team', 'Units'];
+  const pen = ['pen', 'X', '5'];
+  const ink = ['ink', 'Y', '2'];
+  const pad = ['pad', 'X', '8'];
+  const box = ['box', 'X', '9'];
+  const original = [header, pen, ink, pad, box];
+  const empty = ['', '', ''];
+  const actions = ['deleteRows', 'Delete', 'Backspace'] as const;
+  type ClipboardAction = 'copy' | 'cut' | 'copy and paste';
+  type Action = typeof actions[number] | ClipboardAction | 'bold' | 'fill' | 'hidden only' | 'switch';
+  type Mode = 'sheet' | 'table' | 'manual' | 'visible' | 'outside' | 'hand inside';
+
+  async function workbook(mode: Mode, secondSheet = false) {
+    const zip = await JSZip.loadAsync(await hostProposalWorkbook());
+    const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+    const rels = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const data = original.map((row, i) => {
+      const n = i + 1;
+      const hidden = n === 3 && mode !== 'visible' ? ' hidden="1"' : '';
+      const cells = row.map((value, col) => {
+        const a1 = 'ABC'[col] + String(n);
+        return col === 2 && i > 0 ? `<c r="${a1}"><v>${value}</v></c>`
+          : `<c r="${a1}" t="inlineStr"><is><t>${value}</t></is></c>`;
+      });
+      const formulas = '<c r="E1"><f>A2</f><v>0</v></c><c r="F1"><f>A3</f><v>0</v></c>';
+      return `<row r="${n}"${hidden}>${cells.join('')}${i === 0 ? formulas : ''}</row>`;
+    }).join('');
+    if (secondSheet) zip.file('xl/worksheets/sheet2.xml', `<worksheet xmlns="${ns}">
+      <sheetData>${data.replace(' hidden="1"', '')}</sheetData><autoFilter ref="A1:C5"/></worksheet>`);
+    const filter = '<autoFilter ref="A1:C5"><filterColumn colId="1"><filters><filter val="X"/></filters></filterColumn></autoFilter>';
+    const table = mode === 'table';
+    const beside = table || mode === 'outside';
+    const sheetFilter = mode === 'manual' ? '' : beside ? filter.replace('A1:C5', 'H5:J8')
+      : mode === 'hand inside' || mode === 'visible' ? '<autoFilter ref="A1:C5"/>' : filter;
+    if (table) {
+      const types = await zip.file('[Content_Types].xml')!.async('string');
+      zip.file('[Content_Types].xml', types.replace('</Types>',
+        '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/></Types>'));
+      zip.file('xl/worksheets/_rels/sheet1.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="${rels}/table" Target="../tables/table1.xml"/></Relationships>`);
+      zip.file('xl/tables/table1.xml', `<table xmlns="${ns}" id="1" name="Orders" displayName="Orders" ref="A1:C5" headerRowCount="1" totalsRowShown="0">
+        ${filter}<tableColumns count="3"><tableColumn id="1" name="Item"/><tableColumn id="2" name="Team"/>
+        <tableColumn id="3" name="Units"/></tableColumns></table>`);
+    }
+    zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="${ns}" xmlns:r="${rels}">
+      ${mode === 'sheet' || beside ? '<sheetPr filterMode="1"/>' : ''}
+      <sheetData>${data}${beside ? '<row r="7" hidden="1"><c r="I7" t="inlineStr"><is><t>Y</t></is></c></row>' : ''}</sheetData>${sheetFilter}
+      ${table ? '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>' : ''}</worksheet>`);
+    return zip.generateAsync({ type: 'uint8array' });
+  }
+
+  const values = (book: WorkbookHandle) => book.rangeCells(0, 'A1:C5').map((row) => row.map((cell) => cell.input));
+  const formulas = (book: WorkbookHandle) => book.rangeCells(0, 'E1:F1')[0].map((cell) => cell.input);
+
+  async function selectWorkerRange(grid: HTMLElement, session: xlsx.WorkbookSession, mode: Mode, focus: CellAddr) {
+    const anchor = { row: 1, col: 0 };
+    const move = async (key: string, row: number, col: number, shiftKey = true) => {
+      fireEvent.keyDown(grid, { key, shiftKey });
+      await waitFor(() => expect(session.selection?.range).toEqual({ kind: 'rowCol', start: anchor, end: { row, col } }), MOUNTED);
+    };
+    await move('ArrowDown', 1, 0, false);
+    if (focus.row !== anchor.row) {
+      if (mode === 'visible') await move('ArrowDown', 2, 0);
+      await move('ArrowDown', focus.row, 0);
+    }
+    await move('ArrowRight', focus.row, 1);
+    await move('ArrowRight', focus.row, focus.col);
+  }
+
+  async function checkClipboard(grid: HTMLElement, handle: WorkbookHandle, action: ClipboardAction, commits?: CellAddr[]) {
+    const clipboard = gatedClipboard();
+    const capture = spyOn(CellClipboard.prototype, 'capture');
+    const editCells = spyOn(handle, 'editCells');
+    const source = [pen, ink, pad];
+    const before = handle.rangeCells(0, 'A2:C4');
+    try {
+      clipboard.release();
+      fireEvent.keyDown(grid, { key: action === 'cut' ? 'x' : 'c', ctrlKey: true });
+      if (action === 'cut') await waitFor(() => expect(editCells).toHaveBeenCalledTimes(1), MOUNTED);
+      else await waitFor(() => expect(capture).toHaveBeenCalledTimes(1), MOUNTED);
+      expect(clipboard.state.items).toHaveLength(1);
+      expect(await navigator.clipboard.readText()).toBe('pen\tX\t5\r\nink\tY\t2\r\npad\tX\t8');
+      if (action === 'cut') {
+        expect(capture).not.toHaveBeenCalled();
+        const cleared = source.flatMap((row, i) => row.map((_, col) => ({ row: i + 1, col, input: '' })));
+        expect(editCells.mock.calls).toEqual([[0, cleared]]);
+        if (commits) expect(commits).toEqual(cleared.map(({ row, col }) => ({ row, col })));
+        expect(values(handle)).toEqual([header, empty, empty, empty, box]);
+        return;
+      }
+      const [token, captured, marked] = capture.mock.calls[0]!;
+      expect(marked).toBe(true);
+      expect(captured.range).toEqual({ top: 1, bottom: 3, left: 0, right: 2 });
+      expect(captured.cells.map((row) => row.map((cell) => cell.input))).toEqual(source);
+      const html = await (await clipboard.state.items[0]!.getType('text/html')).text();
+      expect(html).toBe(`<table data-betteroffice-clipboard="${token.marker}">` +
+        '<tr><td>pen</td><td>X</td><td>5</td></tr><tr><td>ink</td><td>Y</td><td>2</td></tr>' +
+        '<tr><td>pad</td><td>X</td><td>8</td></tr></table>');
+      expect(editCells).not.toHaveBeenCalled();
+      expect(handle.historyState().undoDepth).toBe(0);
+      if (action === 'copy and paste') {
+        fireEvent.keyDown(grid, { key: 'v', ctrlKey: true });
+        await waitFor(() => expect(editCells).toHaveBeenCalledTimes(1), MOUNTED);
+        const pasted = source.flatMap((row, i) => row.map((input, col) => ({ row: i + 1, col, input })));
+        expect(editCells.mock.calls).toEqual([[0, pasted]]);
+      }
+      expect(handle.rangeCells(0, 'A2:C4')).toEqual(before);
+      expect(values(handle)).toEqual(original);
+    } finally {
+      editCells.mockRestore();
+      capture.mockRestore();
+      clipboard.restore();
+    }
+  }
+
+  async function exercise(worker: boolean, mode: Mode, action: Action, gate = false) {
+    const file = await workbook(mode, action === 'switch');
+    const filtered = mode === 'sheet' || mode === 'table' || mode === 'hand inside';
+    const deleting = action === 'deleteRows';
+    const clearing = action === 'Delete' || action === 'Backspace';
+    const rows = filtered ? [1, 3] : [1, 2, 3];
+    const edits = rows.flatMap((row) => [0, 1, 2].map((col) => ({ row, col, input: '' })));
+    const ops = (filtered ? [[3, 1], [1, 1]] : [[1, 3]]).map(([at, count]) =>
+      ({ type: 'deleteRows', sheet: 0, at, count }));
+    const expected = deleting ? [header, ...(filtered ? [ink, box, empty] : [box, empty, empty]), empty]
+      : clearing ? [header, empty, filtered ? ink : empty, empty, box]
+      : action === 'fill' ? [header, pen, pen, pen, box] : original;
+    const afterFormulas = ['=A2', '=A3'];
+    if (deleting) {
+      const reference = openWorkbook(file);
+      try {
+        reference.applyOps([{ type: 'deleteRows', sheet: 0, at: 1, count: filtered ? 1 : 3 }]);
+        afterFormulas[0] = formulas(reference)[0];
+        afterFormulas[1] = filtered ? '=A2' : formulas(reference)[1];
+      } finally { reference.dispose(); }
+    }
+    const fixture = action === 'fill' ? fixtureFrom(file) : undefined;
+
+    const create = workbookLoader.openWorkbook;
+    let handle!: WorkbookHandle;
+    const opening = spyOn(workbookLoader, 'openWorkbook').mockImplementation((...args) => {
+      handle = create(...args);
+      return handle;
+    });
+    let session!: Awaited<ReturnType<typeof createTestWorkbookSession>>;
+    const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation(async (source, options) => {
+      session = await createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options);
+      return session;
+    }) : null;
+    const commits: CellAddr[] = [];
+    let loaded = false;
+    const plugins = gate ? [defineXlsxPlugin({
+      id: 'selection', createState: () => null,
+      onEvent(_context, event) { if (event.type === 'load') loaded = true; },
+      beforeCellCommit(_context, { row, col }) { commits.push({ row, col }); return { action: 'accept' }; },
+    })] : undefined;
+    const props = { file, plugins, defaultFonts: false, showSheetHeaders: false, fillHandle: true };
+    const ready = readySignal<XlsxEditorApi | XlsxAsyncEditorApi>();
+    const view = render(worker ? <XlsxWorkerEditor {...props} backend="peerless" onReady={ready.onReady} />
+      : <XlsxEditor {...props} legacySyncApi experimentalWorkerOpen={false} onReady={ready.onReady} />);
+    try {
+      const api = await ready.ready();
+      if (gate) await waitFor(() => expect(loaded).toBe(true), MOUNTED);
+      const grid = view.getByTestId('xlsx-scroll');
+      if (action === 'hidden only' || action === 'switch') {
+        const switching = action === 'switch';
+        if (switching) {
+          Object.defineProperty(grid, 'clientWidth', { value: 0 });
+          fireEvent.click(view.getByRole('tab', { name: 'Other' }));
+          await waitFor(() => expect(handle.sheetInfo().activeSheet).toBe(1), MOUNTED);
+        }
+        const name = view.getByTestId('xlsx-name-box') as HTMLInputElement;
+        fireEvent.change(name, { target: { value: 'A3' } });
+        fireEvent.keyDown(name, { key: 'Enter' });
+        if (worker) await waitFor(() => expect(session.selection?.activeCell).toMatchObject({ row: 2, col: 0 }), MOUNTED);
+        else await waitFor(() => expect(name.value).toBe('A3'), MOUNTED);
+        const applyOps = spyOn(handle, 'applyOps');
+        const editCells = spyOn(handle, 'editCells');
+        const status = switching ? 'executed' : 'noop';
+        const execute = async (id: 'clearContents' | 'deleteRows') => {
+          await act(async () => { expect(await api.commands.execute(id, null)).toEqual({ ok: true, status }); });
+        };
+        if (worker) await execute('clearContents');
+        else fireEvent.keyDown(grid, { key: 'Delete' });
+        await execute('deleteRows');
+        expect(editCells.mock.calls).toEqual(switching ? [[1, [{ row: 2, col: 0, input: '' }]]] : []);
+        expect(applyOps.mock.calls).toEqual(switching ? [[[{ type: 'deleteRows', sheet: 1, at: 2, count: 1 }]]] : []);
+        expect(handle.historyState().undoDepth).toBe(switching ? 2 : 0);
+        expect(values(handle)).toEqual(original);
+        return;
+      }
+      const anchor = { row: 1, col: 0 };
+      const focus = { row: action === 'fill' ? 1 : 3, col: 2 };
+      if (worker) {
+        await selectWorkerRange(grid, session, mode, focus);
+      } else {
+        await act(async () => { expect((api as XlsxEditorApi).selectCells(0, { anchor, focus })).toBe(true); });
+      }
+      if (action === 'copy' || action === 'cut' || action === 'copy and paste') {
+        await checkClipboard(grid, handle, action, gate ? commits : undefined);
+        return;
+      }
+      const applyOps = spyOn(handle, 'applyOps');
+      const editCells = spyOn(handle, 'editCells');
+      const tables = spyOn(handle, 'exportStructured');
+      const command = async (id: 'undo' | 'redo' | 'deleteRows' | 'bold') => {
+        await act(async () => { expect(await api.commands.execute(id, null)).toMatchObject({ ok: true, status: 'executed' }); });
+      };
+      if (action === 'deleteRows' || action === 'bold') await command(action);
+      else if (action === 'fill') {
+        const grip = await waitFor(() => view.getByTestId('xlsx-fill-handle'), MOUNTED);
+        const to = pointAt(fixture!, { row: 3, col: 2 });
+        fireEvent.pointerDown(grip, { button: 0, pointerId: 1, ...pointAt(fixture!, focus) });
+        fireEvent.pointerMove(grip, { pointerId: 1, ...to });
+        fireEvent.pointerUp(grip, { pointerId: 1, ...to });
+      } else {
+        fireEvent.keyDown(grid, { key: action });
+      }
+      await waitFor(() => expect(handle.historyState().undoDepth).toBe(1), MOUNTED);
+      expect(applyOps.mock.calls).toEqual(deleting ? [[ops]] : []);
+      if (worker && deleting && filtered) {
+        expect(session.selection?.range).toEqual({ kind: 'rowCol', start: anchor, end: focus });
+      }
+      expect(editCells.mock.calls).toEqual(clearing ? [[0, edits]] : []);
+      if (gate) expect(commits).toEqual(edits.map(({ row, col }) => ({ row, col })));
+      if (filtered) expect(tables).toHaveBeenCalledTimes(mode === 'table' ? 1 : 0);
+
+      const check = (book: WorkbookHandle, restored = false) => {
+        expect(values(book)).toEqual(restored ? original : expected);
+        if (deleting) expect(formulas(book)).toEqual(restored ? ['=A2', '=A3'] : afterFormulas);
+        if (action === 'bold') expect(book.selectionFormatting(0, 'A3:C3').bold === true).toBe(!restored);
+      };
+      check(handle);
+      await command('undo');
+      check(handle, true);
+      await command('redo');
+      check(handle);
+      let bytes!: Uint8Array;
+      await act(async () => { bytes = await api.save(); });
+      const saved = create(bytes);
+      try { check(saved); } finally { saved.dispose(); }
+    } finally {
+      view.unmount();
+      opening.mockRestore();
+      open?.mockRestore();
+    }
+  }
+
+  it('worker keeps to a subset of the selection when a second Delete rows races the first acknowledgement', async () => {
+    const file = await workbook('sheet');
+    const create = workbookLoader.openWorkbook;
+    let handle!: WorkbookHandle;
+    const opening = spyOn(workbookLoader, 'openWorkbook').mockImplementation((...args) => {
+      handle = create(...args);
+      return handle;
+    });
+    let session!: xlsx.WorkbookSession;
+    let firstDelete: number | undefined;
+    let hold!: (release: () => void) => void;
+    const held = new Promise<() => void>((resolve) => { hold = resolve; });
+    const open = spyOn(editableWorkbookSessionBackend, 'open').mockImplementation(async (source, options) => {
+      session = await createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), (transport) => ({
+        ...transport,
+        listen: (listener) => transport.listen((message) => {
+          const command = capturedWorkbookCommand(message);
+          if (command?.kind === 'applyOps' && 'args' in command.payload && isClientMessage(message) && message.kind === 'call') {
+            firstDelete ??= message.id;
+          }
+          listener(message);
+        }),
+        post(message, transfer) {
+          if (isHostMessage(message) && message.kind === 'reply' && message.id === firstDelete) {
+            hold(() => transport.post(message, transfer));
+          } else transport.post(message, transfer);
+        },
+      }), options);
+      return session;
+    });
+    const ready = readySignal<XlsxAsyncEditorApi>();
+    const view = render(<XlsxWorkerEditor backend="peerless" file={file} defaultFonts={false}
+      showSheetHeaders={false} onReady={ready.onReady} />);
+    try {
+      const api = await ready.ready();
+      await selectWorkerRange(view.getByTestId('xlsx-scroll'), session, 'sheet', { row: 3, col: 2 });
+      const basis = session.confirmedBasis;
+      const applyOps = spyOn(handle, 'applyOps');
+      const readCells = spyOn(session.call, 'readCells');
+      const ops = [3, 1].map((at) => ({ type: 'deleteRows', sheet: 0, at, count: 1 }));
+      await act(async () => {
+        const first = api.commands.execute('deleteRows', null);
+        const release = await held;
+        expect(applyOps.mock.calls).toEqual([[ops]]);
+        const beforeSecond = values(handle);
+        expect(beforeSecond).toEqual([header, ink, box, empty, empty]);
+        expect(handle.sheetInfoFor(0).autoFilter).toBe('A1:C3');
+
+        const second = api.commands.execute('deleteRows', null);
+        expect(readCells.mock.calls).toEqual([[{ ranges: [] }], [{ ranges: [] }]]);
+        expect(session.confirmedBasis).toEqual(basis);
+        release();
+        const executed = { ok: true, status: 'executed' } as const;
+        expect(await Promise.all([first, second])).toEqual([executed, executed]);
+        expect(applyOps.mock.calls).toEqual([[ops], [ops]]);
+        const rows = beforeSecond.map((_, index) => index + 1);
+        const selected = rows.slice(1, 4);
+        const secondOps = applyOps.mock.calls[1][0] as typeof ops;
+        const deleted = secondOps.flatMap(({ at, count }) => rows.splice(at, count));
+        expect(deleted).toEqual([4, 2]);
+        for (const row of deleted) expect(selected).toContain(row);
+        expect(values(handle)).toEqual([header, box, empty, empty, empty]);
+      });
+    } finally {
+      view.unmount();
+      open.mockRestore();
+      opening.mockRestore();
+    }
+  }, 20_000);
+
+  for (const worker of [false, true]) {
+    const route = worker ? 'worker' : 'in-thread';
+    for (const action of actions) {
+      it(`${route} ${action} skips filtered rows`, () => exercise(worker, 'sheet', action), 20_000);
+      it(`${route} ${action} includes a hand-hidden row without a filter`, () => exercise(worker, 'manual', action), 20_000);
+      it(`${route} ${action} sends the original operations with an all-visible filter`, () => exercise(worker, 'visible', action), 20_000);
+      it(`${route} ${action} keeps the original operations outside the filter body`, () => exercise(worker, 'outside', action), 20_000);
+      it(`${route} ${action} skips rows hidden in a table beside a sheet filter`, () => exercise(worker, 'table', action), 20_000);
+    }
+    for (const action of ['Delete', 'Backspace'] as const) {
+      it(`${route} gates only visible cells for ${action}`, () => exercise(worker, 'sheet', action, true), 20_000);
+    }
+    it(`${route} copy captures A2:C4 including hidden row 3`, () => exercise(worker, 'sheet', 'copy'), 20_000);
+    it(`${route} cut captures and clears A2:C4 including hidden row 3`, () => exercise(worker, 'sheet', 'cut'), 20_000);
+    it(`${route} cut gates all nine cells in A2:C4`, () => exercise(worker, 'sheet', 'cut', true), 20_000);
+    it(`${route} copy and paste onto A2:C4 preserves every cell`, () => exercise(worker, 'sheet', 'copy and paste'), 20_000);
+    it(`${route} leaves the workbook untouched for a fully filtered selection`,
+      () => exercise(worker, 'sheet', 'hidden only'), 20_000);
+    it(`${route} ignores the previous sheet's hidden rows before the next paint`,
+      () => exercise(worker, 'sheet', 'switch'), 20_000);
+    it(`${route} preserves a row hidden by hand inside the filter body`, () => exercise(worker, 'hand inside', 'Delete'), 20_000);
+    it(`${route} bold still formats the filtered row`, () => exercise(worker, 'sheet', 'bold'), 20_000);
+    it(`${route} fill handle still writes the filtered row`, () => exercise(worker, 'sheet', 'fill'), 20_000);
+  }
 });

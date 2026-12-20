@@ -170,7 +170,7 @@ export interface PeerlessWorkerInputCoordinator {
   command(input: PeerlessWorkerCommandInput, options?: PeerlessWorkerCommandOptions): PeerlessWorkerCommandTicket;
   clipboard<T>(
     capture: () => T | Promise<T>,
-    command: (input: T) => PeerlessWorkerCommandInput,
+    command: (input: T) => PeerlessWorkerCommandInput | null,
     options?: PeerlessWorkerCommandOptions
   ): PeerlessWorkerCommandTicket;
   setReadOnly(readOnly: boolean, allowHostProposals?: boolean): PeerlessWorkerCommandTicket;
@@ -206,7 +206,7 @@ interface PeerlessEntry {
   selection?: WorkbookCommandSelection;
   selectionRevision?: number;
   fence: boolean;
-  prepare?: Promise<PeerlessWorkerCommandInput>;
+  prepare?: Promise<PeerlessWorkerCommandInput | null>;
   gate?: () => Promise<PeerlessWorkerCommandInput>;
 }
 
@@ -504,10 +504,10 @@ export function createPeerlessWorkerInputCoordinator(
             void lease.wait(entry.prepare).then((input) => {
               if (lease !== cycle || blocked !== entry) return;
               try {
-                entry.input = structuredClone(commandSelection(input, entry.selection));
-                entry.target = commandTarget(entry.input);
+                entry.input = input && structuredClone(commandSelection(input, entry.selection));
+                entry.target = entry.input && commandTarget(entry.input);
                 entry.prepare = undefined;
-                if (entry.draft && entry.input.kind === 'editCell') {
+                if (entry.draft && entry.input?.kind === 'editCell') {
                   entry.draft = Object.freeze({ ...entry.draft, value: entry.input.payload.args[3] });
                 }
               } catch (error) { cancel(entry, error); }
@@ -534,6 +534,13 @@ export function createPeerlessWorkerInputCoordinator(
             queue.shift(); cancel(entry, new WorkerInputRefusal('Invalid command dependency')); continue;
           }
           if (dependency && !dependency.outcome && afterSeq === undefined) break;
+          if (!entry.input) {
+            if (afterSeq !== undefined && outstanding.has(afterSeq)) break;
+            queue.shift();
+            entry.ticket.outcome = { seq: 0, status: 'noop', committed: false };
+            entry.result.resolve(entry.ticket.outcome);
+            continue;
+          }
           queue.shift();
           const dispatch = () => {
             const seq = nextSeq++;
@@ -598,7 +605,7 @@ export function createPeerlessWorkerInputCoordinator(
   const accept = (
     input: PeerlessWorkerCommandInput | null, value: InputDraft | null,
     options: PeerlessWorkerCommandOptions = {}, fence = false,
-    prepare?: Promise<PeerlessWorkerCommandInput>, gate?: () => Promise<PeerlessWorkerCommandInput>
+    prepare?: Promise<PeerlessWorkerCommandInput | null>, gate?: () => Promise<PeerlessWorkerCommandInput>
   ): PeerlessWorkerCommandTicket => {
     const result = deferred<CommandStatus>();
     const ticket: PeerlessTicket = { seq: null, result: result.promise, lease: cycle, acknowledge: options.acknowledge };
@@ -924,7 +931,7 @@ export function createPeerlessWorkerInputCoordinator(
           check();
           if (lease !== cycle) throw new XlsxCommandAdmissionError('document-replaced');
           const input = command(value);
-          return target ? { ...input, payload: { ...input.payload, target } } as PeerlessWorkerCommandInput : input;
+          return input && target ? { ...input, payload: { ...input.payload, target } } as PeerlessWorkerCommandInput : input;
         });
         void prepare.catch(() => {});
         const result = deferred<CommandStatus>();
@@ -934,7 +941,11 @@ export function createPeerlessWorkerInputCoordinator(
           Object.defineProperty(ticket, 'seq', { get: () => pasted.seq });
           return pasted.result;
         });
-        void admitted.then((status) => { ticket.outcome = status; result.resolve(status); }, (error) => {
+        void admitted.then((status) => {
+          ticket.outcome = status;
+          result.resolve(status);
+          if (ticket.seq === null) pump();
+        }, (error) => {
           ticket.failure = { error }; result.reject(error);
         });
         return ticket;
