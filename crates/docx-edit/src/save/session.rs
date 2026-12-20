@@ -1466,7 +1466,9 @@ impl InlineInsertion {
                 .strip_prefix(&original[..at])
                 .and_then(|tail| tail.strip_prefix(&escaped))
                 == Some(&original[at..])
-                && !saved.as_bytes()[window].windows(3).any(|bytes| bytes == b"]]>")
+                && !saved.as_bytes()[window]
+                    .windows(3)
+                    .any(|bytes| bytes == b"]]>")
         }))
     }
 
@@ -3143,12 +3145,10 @@ mod inline_tests {
                 assert_eq!(actual, expected, "{case}");
                 let reopened = seeded(&saved.bytes);
                 let projected = |doc: &EditingDoc| {
-                    doc.project_document(&Default::default())
-                        .unwrap()
-                        .document
-                        .package
-                        .document
-                        .content
+                    let output = doc.project_document(&Default::default()).unwrap();
+                    let mut package = output.document.package;
+                    normalize_inline_runs(&mut package, 0, &kind).expect(case);
+                    package.document.content
                 };
                 assert_eq!(projected(&reopened), projected(doc), "{case}");
             }
@@ -3180,7 +3180,8 @@ mod inline_tests {
                                     1
                                 }
                                 "deleted" => {
-                                    doc.delete_range(&ctx, StoryRange::new("body", 8, 9)).unwrap();
+                                    doc.delete_range(&ctx, StoryRange::new("body", 8, 9))
+                                        .unwrap();
                                     0
                                 }
                                 _ => 0,

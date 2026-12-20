@@ -3521,7 +3521,9 @@ fn separator_request(doc: &EditingDoc, mut plan: docx_edit::ParagraphSavePlan) -
 
 #[test]
 fn footnote_separator_edit_keeps_the_body_control_legacy_rewrite() {
-    let source = with_footnote(&control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}")));
+    let source = with_footnote(&control_package(&format!(
+        "{ADJACENT_TEXT}{INLINE_CONTROL}"
+    )));
     let doc = EditingDoc::new(1);
     seed_from_docx(&doc, &source).unwrap();
     insert_in_text(&doc, &EditCtx::local(REVIEWER, DATE));
@@ -3542,7 +3544,9 @@ fn footnote_separator_edit_keeps_the_body_control_legacy_rewrite() {
 
 #[test]
 fn changed_footnote_separator_keeps_the_control_refusal() {
-    let source = with_footnote(&control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}")));
+    let source = with_footnote(&control_package(&format!(
+        "{ADJACENT_TEXT}{INLINE_CONTROL}"
+    )));
     let mut files = parts(&source);
     let notes = files.get_mut("word/footnotes.xml").unwrap();
     *notes = std::str::from_utf8(notes)
