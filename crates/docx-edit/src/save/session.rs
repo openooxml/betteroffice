@@ -3187,7 +3187,10 @@ mod inline_tests {
         doc.set_paragraph_default_format(
             &EditCtx::local("", ""),
             &ParaSelector::One("1A000001".to_owned()),
-            Some(&BTreeMap::from([("fontSize".to_owned(), Any::Number(40.0))])),
+            Some(&BTreeMap::from([(
+                "fontSize".to_owned(),
+                Any::Number(40.0),
+            )])),
         )
         .unwrap();
         assert_inline_refusal(&doc, "sdt", "fontSize");
