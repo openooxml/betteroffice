@@ -190,16 +190,18 @@ fn generated_body(case: Case) -> String {
         r#"</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:bodyPr/>"#,
         r#"</wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"#
     );
-    let long = if case == Case::Mixed {
-        "中文ABC日本".repeat(4)
-    } else {
-        "中文日本".repeat(6)
-    };
+    let long = "中文日本".repeat(6);
     let mut body = String::new();
     for index in 0..NOTE_INDEX {
         let first = index.is_multiple_of(PER_PAGE);
         let beside_shape = case == Case::Float && index == NOTE_INDEX / 3 + 1;
-        let text = if first || beside_shape { &long } else { "中文" };
+        let text = if first || beside_shape {
+            &long
+        } else if case == Case::Mixed && index % 2 == 1 {
+            "Latin"
+        } else {
+            "中文"
+        };
         let mut p = paragraph(index, text, first && index > 0, false);
         if case == Case::ComplexSize && first {
             p = p.replace(r#"<w:szCs w:val="24"/>"#, r#"<w:szCs w:val="36"/>"#);
@@ -227,42 +229,35 @@ fn generated_body(case: Case) -> String {
 #[derive(Clone, Copy, Debug)]
 enum Sequence {
     InsertPage,
-    DeletePage,
-    EveryParagraph,
+    DeletePageText,
+    PageStarts,
     TwoRanges,
 }
 
 fn batches(doc: &EditingDoc, sequence: Sequence) -> Vec<Vec<Value>> {
     let paragraphs = doc.paragraphs("body").unwrap();
-    let insert = |story: &str, id: &str, text: &str| {
+    let insert = |index: usize, text: &str| {
         json!({"op": "insertText", "at": "end", "text": text, "target": {
-            "kind": "paragraph", "story": story, "paraId": id
+            "kind": "paragraph", "story": "body", "paraId": paragraphs[index].para_id
         }})
     };
+    let start = 3 * NOTE_INDEX / 4;
     match sequence {
-        Sequence::InsertPage => vec![vec![insert(
-            "body",
-            &paragraphs[PER_PAGE].para_id,
-            &"中文日本".repeat(80),
-        )]],
-        Sequence::DeletePage => vec![vec![json!({
-            "op": "deleteParagraphs", "story": "body",
-            "firstParaId": paragraphs[PER_PAGE].para_id,
-            "lastParaId": paragraphs[2 * PER_PAGE - 1].para_id
-        })]],
-        Sequence::EveryParagraph => {
-            let mut steps = Vec::new();
-            for info in doc.list_stories().stories {
-                if info.root == "body" || info.story == "fn:1" {
-                    for p in doc.paragraphs(&info.story).unwrap() {
-                        steps.push(insert(&info.story, &p.para_id, "中"));
-                    }
-                }
-            }
-            steps.chunks(128).map(<[Value]>::to_vec).collect()
-        }
-        Sequence::TwoRanges => [2 * NOTE_INDEX / 3, 3 * NOTE_INDEX / 4]
-            .map(|index| vec![insert("body", &paragraphs[index].para_id, "中")])
+        Sequence::InsertPage => vec![vec![insert(start, &"中文日本".repeat(80))]],
+        Sequence::DeletePageText => vec![paragraphs[start..start + PER_PAGE]
+            .iter()
+            .map(|p| {
+                json!({"op": "deleteText", "target": {
+                    "kind": "paragraph", "story": "body", "paraId": p.para_id
+                }})
+            })
+            .collect()],
+        Sequence::PageStarts => vec![(start..NOTE_INDEX)
+            .step_by(PER_PAGE)
+            .map(|index| insert(index, "中"))
+            .collect()],
+        Sequence::TwoRanges => [2 * NOTE_INDEX / 3, start]
+            .map(|index| vec![insert(index, "中")])
             .into(),
     }
 }
@@ -300,6 +295,7 @@ fn justified_positions_match_full_layout_after_each_bulk_edit() {
     docx_layout::clear_measure_fonts();
     let bytes = betteroffice_fonts::decode(JAPANESE, None, 64 << 20).unwrap();
     let font = docx_layout::register_measure_font(&bytes).unwrap();
+    let mut mismatches = Vec::new();
     for case in [
         Case::Cjk,
         Case::Mixed,
@@ -311,8 +307,8 @@ fn justified_positions_match_full_layout_after_each_bulk_edit() {
         let package = fixture::with_body(&generated_body(case));
         for sequence in [
             Sequence::InsertPage,
-            Sequence::DeletePage,
-            Sequence::EveryParagraph,
+            Sequence::DeletePageText,
+            Sequence::PageStarts,
             Sequence::TwoRanges,
         ] {
             let host = EditingDoc::new(3911);
@@ -357,25 +353,27 @@ fn justified_positions_match_full_layout_after_each_bulk_edit() {
                         .applied
                 );
                 let before = engine.stats();
+                let min_entries = 2 * before.retained_measured_blocks + before.retained_pages;
+                assert!(
+                    min_entries > 1024,
+                    "uncompacted pass must exceed the entry budget"
+                );
                 let update = host.encode_state_as_update_v1();
                 engine.doc().apply_host_update_v1(&update).unwrap();
                 engine.layout_document_with_regions_retained(&input).unwrap();
                 let after = engine.stats();
-                match sequence {
-                    Sequence::InsertPage => assert!(after.retained_pages > before.retained_pages),
-                    Sequence::DeletePage => {
-                        assert_eq!(after.retained_pages + 1, before.retained_pages)
-                    }
-                    Sequence::TwoRanges if case == Case::Cjk => {
-                        assert_eq!(
-                            after.incremental_pagination_calls,
-                            before.incremental_pagination_calls + 1
-                        );
-                        let placed =
-                            after.pagination_blocks_placed - before.pagination_blocks_placed;
-                        assert!(placed > 0 && placed < NOTE_INDEX as u64);
-                    }
-                    _ => {}
+                assert_eq!(
+                    after.incremental_pagination_calls,
+                    before.incremental_pagination_calls + 1,
+                    "{case:?} {sequence:?} edit {edit}"
+                );
+                let placed = after.pagination_blocks_placed - before.pagination_blocks_placed;
+                assert!(
+                    placed > 0 && placed < before.retained_measured_blocks as u64,
+                    "{case:?} {sequence:?} edit {edit} placed {placed} blocks"
+                );
+                if matches!(sequence, Sequence::InsertPage) {
+                    assert!(after.retained_pages > before.retained_pages);
                 }
                 let fresh = EngineSession::new(3913);
                 fresh.doc().apply_update_v1(&update).unwrap();
@@ -387,11 +385,16 @@ fn justified_positions_match_full_layout_after_each_bulk_edit() {
                 let actual = resident_positions(&engine, &request);
                 let expected = resident_positions(&fresh, &request);
                 assert!(expected.len() >= NOTE_INDEX / PER_PAGE);
-                assert_eq!(actual.len(), expected.len(), "{case:?} {sequence:?} {edit}");
-                for (page, (a, b)) in actual.iter().zip(&expected).enumerate() {
-                    assert_eq!(a, b, "{case:?} {sequence:?} edit {edit} page {page}");
+                for page in 0..actual.len().max(expected.len()) {
+                    if actual.get(page) != expected.get(page) {
+                        mismatches.push((case, sequence, edit, page));
+                    }
                 }
             }
         }
     }
+    assert!(
+        mismatches.is_empty(),
+        "(case, sequence, edit, page): {mismatches:?}"
+    );
 }
