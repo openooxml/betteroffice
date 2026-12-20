@@ -984,10 +984,7 @@ fn over_selectable_image<'a>(
         .rev()
         .find_map(|(index, primitive)| match primitive {
             Primitive::Image(img) => {
-                let (ix, iy) = (img.x.as_f64().unwrap_or(0.0), img.y.as_f64().unwrap_or(0.0));
-                let (iw, ih) = (img.w.as_f64().unwrap_or(0.0), img.h.as_f64().unwrap_or(0.0));
-                (x >= ix && x <= ix + iw && y >= iy && y <= iy + ih)
-                    .then_some(img.attrs.doc_start.is_some())
+                image_contains_point(img, x, y).then_some(img.attrs.doc_start.is_some())
             }
             Primitive::Shape(shape)
                 if shape_can_hit(shape) && shape_contains_point(shape, x, y) =>
@@ -1054,6 +1051,9 @@ fn connector_group(node: &Value) -> bool {
 }
 
 fn shape_contains_point(shape: &ShapePrimitive, x: f64, y: f64) -> bool {
+    if cell_clip(&shape.attrs).is_some_and(|clip| !clip.contains(x, y)) {
+        return false;
+    }
     if is_connector(shape) {
         return connector::contains(shape, x, y, 3.0);
     }
@@ -1062,17 +1062,46 @@ fn shape_contains_point(shape: &ShapePrimitive, x: f64, y: f64) -> bool {
     x >= sx && x <= sx + w && y >= sy && y <= sy + h
 }
 
+struct CellClip {
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+}
+
+impl CellClip {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        self.left <= x && x < self.left + self.width && self.top <= y && y < self.top + self.height
+    }
+}
+
+fn cell_clip(attrs: &DocAttrs) -> Option<CellClip> {
+    attrs.cell.as_ref()?;
+    let clip = attrs.clip_group.as_ref()?.clip.as_ref()?;
+    Some(CellClip {
+        left: clip.x.as_ref()?.as_f64()?,
+        top: clip.y.as_ref()?.as_f64()?,
+        width: clip.w.as_ref()?.as_f64()?,
+        height: clip.h.as_ref()?.as_f64()?,
+    })
+}
+
 fn containing_cell_area(hit: &TextHit<'_>, x: f64, y: f64) -> Option<f64> {
-    let cell = hit.attrs.cell.as_ref()?;
-    if cell.continuation == Some(true) {
+    if hit.attrs.cell.as_ref()?.continuation == Some(true) {
         return None;
     }
-    let clip = hit.attrs.clip_group.as_ref()?.clip.as_ref()?;
-    let left = clip.x.as_ref()?.as_f64()?;
-    let top = clip.y.as_ref()?.as_f64()?;
-    let width = clip.w.as_ref()?.as_f64()?;
-    let height = clip.h.as_ref()?.as_f64()?;
-    (left <= x && x < left + width && top <= y && y < top + height).then_some(width * height)
+    let clip = cell_clip(hit.attrs)?;
+    clip.contains(x, y).then_some(clip.width * clip.height)
+}
+
+fn image_contains_point(img: &ImagePrimitive, x: f64, y: f64) -> bool {
+    let (ix, iy) = (img.x.as_f64().unwrap_or(0.0), img.y.as_f64().unwrap_or(0.0));
+    let (iw, ih) = (img.w.as_f64().unwrap_or(0.0), img.h.as_f64().unwrap_or(0.0));
+    x >= ix
+        && x <= ix + iw
+        && y >= iy
+        && y <= iy + ih
+        && cell_clip(&img.attrs).is_none_or(|clip| clip.contains(x, y))
 }
 
 /// The shared point resolver over one primitive list — a page body or a single
@@ -1113,7 +1142,14 @@ fn resolve_point_in<'a>(
         if h.width <= 0.0 {
             continue;
         }
-        if x >= h.x && x <= h.x + h.width && y >= h.top - BAND_SLACK && y <= h.bottom + BAND_SLACK {
+        // Neither overflowing glyphs nor pointer tolerance can extend a
+        // direct hit beyond a cell. Floating text has no cell clip.
+        if x >= h.x
+            && x <= h.x + h.width
+            && y >= h.top - BAND_SLACK
+            && y <= h.bottom + BAND_SLACK
+            && cell_clip(h.attrs).is_none_or(|clip| clip.contains(x, y))
+        {
             return PointResolution {
                 pos: Some(position_in_run(h, x)),
                 target: if image_target {
@@ -1135,9 +1171,7 @@ fn resolve_point_in<'a>(
                 let Some(ds) = img.attrs.doc_start else {
                     continue;
                 };
-                let (ix, iy) = (img.x.as_f64().unwrap_or(0.0), img.y.as_f64().unwrap_or(0.0));
-                let (iw, ih) = (img.w.as_f64().unwrap_or(0.0), img.h.as_f64().unwrap_or(0.0));
-                if x >= ix && x <= ix + iw && y >= iy && y <= iy + ih {
+                if image_contains_point(img, x, y) {
                     return PointResolution {
                         pos: Some(ds),
                         target,
@@ -2735,6 +2769,47 @@ mod tests {
             Some(41)
         );
         assert_eq!(hit_test(&dl, 0, 274.0, 176.0), Some(11));
+    }
+
+    #[test]
+    fn table_click_respects_the_cell_clip_even_with_line_slack_or_overflow() {
+        let mut upper = cell_run(160.0, 160.0, 1, 11, false);
+        upper["clipGroup"]["clip"]["h"] = 20.into();
+        upper["width"] = 155.into();
+        let lower = cell_run(160.0, 180.0, 1, 31, true);
+        let right = cell_run(280.0, 160.0, 2, 21, true);
+        let dl = page(
+            serde_json::json!({"x":0,"y":0,"width":500,"height":500}),
+            vec![upper, right, lower],
+        );
+        // The text ends at y=180. Its hit tolerance crosses the next row.
+        for (x, y, pos) in [
+            (166.0, 178.0, 11),
+            (166.0, 180.0, 31),
+            (166.0, 182.0, 31),
+            (280.0, 176.0, 21),
+            (288.0, 176.0, 21),
+        ] {
+            assert_eq!(hit_test(&dl, 0, x, y), Some(pos), "{x}, {y}");
+            assert_eq!(hit_test_regions(&dl, 0, x, y).unwrap().pos, Some(pos));
+        }
+    }
+
+    #[test]
+    fn table_click_ignores_the_clipped_part_of_an_inline_image() {
+        let cell = cell_run(160.0, 160.0, 1, 11, true);
+        let mut pic = image(254.0, 160.0, Some(41));
+        pic["cell"] = cell["cell"].clone();
+        pic["clipGroup"] = cell["clipGroup"].clone();
+        let dl = page(
+            serde_json::json!({"x":0,"y":0,"width":500,"height":500}),
+            vec![cell, pic, cell_run(280.0, 160.0, 2, 21, true)],
+        );
+        assert_eq!(hit_test(&dl, 0, 270.0, 176.0), Some(41));
+        assert_eq!(hit_test(&dl, 0, 286.0, 176.0), Some(21));
+        let p = hit_test_regions(&dl, 0, 286.0, 176.0).unwrap();
+        assert_eq!(p.pos, Some(21));
+        assert_eq!(p.target, HoverTarget::Text);
     }
 
     #[test]
