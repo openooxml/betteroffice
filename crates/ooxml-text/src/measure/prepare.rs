@@ -1253,8 +1253,8 @@ fn prepare_text_run(
         advance_scale: f32,
         /// UBA embedding level (odd = RTL) — segmentation only.
         level: u8,
-        /// Borrowed from the run for the life of the plan: every character of a
-        /// run shares the same tag, so owning it allocated once per character.
+        /// Borrows the tag resolved for this font slot for the life of the plan
+        /// instead of owning a copy per character.
         language: Option<&'a str>,
         features: Vec<ShapeFeature>,
     }
