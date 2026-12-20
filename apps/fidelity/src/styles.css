@@ -140,6 +140,10 @@
     fill-opacity: 0.88;
     transition: opacity 0.15s;
   }
+  .swarm-strip .dots .dot {
+    fill-opacity: var(--swarm-fill-opacity);
+    stroke-opacity: var(--swarm-fill-opacity);
+  }
   .dots.hollow .dot {
     fill: var(--bg);
     stroke: var(--c);
@@ -147,6 +151,10 @@
   }
   .swarm.focused .dot {
     opacity: 0.22;
+  }
+  .mean-halo {
+    stroke: var(--bg);
+    stroke-width: 3.5px;
   }
   .mean {
     stroke: var(--c);
@@ -255,7 +263,7 @@
   .waffle {
     display: grid;
     grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
-    gap: 3px;
+    gap: var(--gap, 3px);
     cursor: pointer;
   }
   .cell {

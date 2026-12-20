@@ -2,6 +2,7 @@ import type { BundledFontScript } from '@betteroffice/fonts';
 import type { DisplayList, TextCmd } from '../../packages/xlsx/src/display-list/types';
 import { nonCjkScriptUnicodeRange, textScripts } from './textScripts';
 import { runPieces, textWithNumberFormatParts } from './xlsxTextRuns';
+import { xlsxPaintScriptFamilies } from './xlsxSessionPaint';
 
 export interface CellScriptFontRequest {
   fontFamily: string;
@@ -11,7 +12,10 @@ export interface CellScriptFontRequest {
 }
 
 export type CellScriptFamilies = (cmd: TextCmd) => string[] | undefined;
-export type ScriptFontDisplayList = DisplayList & { cellScriptFamilies?: CellScriptFamilies };
+export type ScriptFontDisplayList = DisplayList & {
+  cellScriptFamilies?: CellScriptFamilies;
+  [xlsxPaintScriptFamilies]?: ReadonlyMap<string, string>;
+};
 export type CellScriptCache = Map<string, readonly BundledFontScript[]>;
 
 const NO_SCRIPTS: readonly BundledFontScript[] = [];

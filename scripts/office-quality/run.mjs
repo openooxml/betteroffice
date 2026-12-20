@@ -10,7 +10,7 @@ import { validateReferenceMetadata } from './reference.mjs';
 import { download } from './download.mjs';
 import { fetchAsset, resolveAssetCacheDir } from './asset-cache.mjs';
 import { corpusOrigin } from './samples.mjs';
-import { preparePlan, registryLoaders, selectPlanSamples, validatePlan } from './plan.mjs';
+import { ABSENT, preparePlan, registryLoaders, selectPlanSamples, validatePlan } from './plan.mjs';
 import { measureShard } from './measure-shards.mjs';
 
 const execute = promisify(execFile);
@@ -149,8 +149,8 @@ function fontFailures(samples) {
   return failures;
 }
 
-async function packageRoot(name, version) {
-  const directory = resolve(output, 'packages', name.replace('@betteroffice/', ''));
+async function packageRoot(name, version, packages = resolve(output, 'packages')) {
+  const directory = resolve(packages, name.replace('@betteroffice/', ''));
   await mkdir(directory, { recursive: true });
   const result = JSON.parse(
     await command('npm', [
@@ -179,6 +179,28 @@ async function packageRoot(name, version) {
   return directory;
 }
 
+async function publishedFontRoots(format) {
+  const latin = plan.published_fonts_latin?.[format];
+  const intl = plan.published_fonts_intl?.[format];
+  const packages = latin ? resolve(output, 'packages', `${format}-fonts`) : undefined;
+  const version = publishedFontsVersion(format);
+  const fonts = await packageRoot('@betteroffice/fonts', version, packages);
+  const { dependencies } = JSON.parse(await readFile(resolve(fonts, 'package.json'), 'utf8'));
+  const declaredLatin = dependencies?.['@betteroffice/fonts-latin'];
+  if (declaredLatin !== latin)
+    throw new Error(`@betteroffice/fonts@${version} declares @betteroffice/fonts-latin ${declaredLatin ?? '(none)'}, but the ${format} plan pins ${latin ?? '(none)'}`);
+  const roots = {
+    QUALITY_FONTS_ROOT: fonts,
+    QUALITY_FONTS_CJK_ROOT: await packageRoot('@betteroffice/fonts-cjk', publishedFontsCjkVersion(format), packages),
+  };
+  if (latin) {
+    roots.QUALITY_FONTS_LATIN_ROOT = await packageRoot('@betteroffice/fonts-latin', latin, packages);
+    if (intl && intl !== ABSENT)
+      roots.QUALITY_FONTS_INTL_ROOT = await packageRoot('@betteroffice/fonts-intl', intl, packages);
+  }
+  return roots;
+}
+
 async function viewer(overrides = {}) {
   const socket = createServer();
   await new Promise((done, fail) => {
@@ -193,6 +215,8 @@ async function viewer(overrides = {}) {
   delete env.QUALITY_FONT_ASSETS;
   delete env.QUALITY_FONTS_ROOT;
   delete env.QUALITY_FONTS_CJK_ROOT;
+  delete env.QUALITY_FONTS_LATIN_ROOT;
+  delete env.QUALITY_FONTS_INTL_ROOT;
   Object.assign(env, overrides);
   const child = spawn(process.execPath, ['scripts/docx-quality/server.mjs'], {
     env,
@@ -254,8 +278,7 @@ for (const format of selectedFormats) {
           ),
         }
       : {}),
-    QUALITY_FONTS_ROOT: await packageRoot('@betteroffice/fonts', publishedFontsVersion(format)),
-    QUALITY_FONTS_CJK_ROOT: await packageRoot('@betteroffice/fonts-cjk', publishedFontsCjkVersion(format)),
+    ...await publishedFontRoots(format),
   };
   for (const channel of ['published', 'commit']) {
     const server = await viewer({
@@ -320,6 +343,35 @@ for (const format of selectedFormats) {
       server.child.kill();
     }
     await recordFonts(samples.filter((sample) => sample.format === format), format, channel);
+  }
+  if (format === 'xlsx' && process.env.BO_XLSX_PAGINATE === '1') {
+    const native = resolve(output, 'xlsx-print-native');
+    await command(process.execPath, [
+      'scripts/office-quality/build-format.mjs',
+      'xlsx-print',
+      '.',
+      native,
+    ]);
+    for (const sample of samples.filter((sample) => sample.format === 'xlsx')) {
+      const directory = resolve(sample.directory, 'commit-paginated');
+      try {
+        await command(resolve(native, 'xlsx-print-bench'), [sample.source, directory]);
+      } catch (error) {
+        await mkdir(directory, { recursive: true });
+        await writeFile(
+          resolve(directory, 'result.json'),
+          JSON.stringify(
+            {
+              status: 'error',
+              sample_id: sample.id,
+              message: error.stderr?.trim() || error.message,
+            },
+            null,
+            2,
+          ) + '\n',
+        );
+      }
+    }
   }
 }
 const docxSamples = samples.filter((sample) => sample.format === 'docx');

@@ -164,9 +164,33 @@ controls with its version and fills plain- and rich-text ones through
 `setContentControlText` steps of `apply_edits`; the `Document` facade has no
 fill.
 
-Comparing two DOCX files into tracked changes is available from the
-JavaScript package's `compareDocx`. The native Rust and Python APIs do not
-offer it; it is planned for when edited sessions save natively.
+A live `EditingDoc`, or the `EditSessionCore` that wraps it, saves natively with
+`save_docx`: unchanged parts and paragraphs keep their source bytes, edited body
+paragraphs are spliced in, and an unedited session returns its source bytes. Tracked
+insertions and deletions in body paragraphs are written. Edits it cannot write yet, such
+as formatting revisions, tracked move ranges, comments, tables, headers, notes and sections,
+return `SessionSaveError::Unsupported`; the JavaScript `saveYrsDocx` saves those.
+
+`Document` takes the same edits. `version`, `validate_edits` and `apply_edits` run
+version-checked `EditRequest` batches, `accept_change` and `reject_change` resolve
+tracked changes by `ChangeTarget`, and a suggesting `EditCtx` on
+`replace_paragraph_text_with` records tracked changes. A batch the native save cannot
+write is refused with `Error::SessionSave` and changes nothing; once `model_mut` is
+borrowed, these edits return `Error::SessionConflict`.
+
+`Document::open_collaborative(bytes, client_id)` opens a Yrs replica: replicas opened from
+the same bytes share one base, `encode_state_vector_v1`, `encode_state_as_update_v1` and
+`encode_diff_v1` encode the session, and `apply_update_v1` adopts a peer's update only if
+it integrates completely and the native save can write the result. Otherwise it returns the
+error and changes nothing.
+
+`compare_docx(original, revised, &CompareOptions::new(author, date))` compares two
+DOCX files into tracked changes. The native writer refuses comparisons that require writing
+unsourced tabs or body stories with comment ranges. JavaScript `compareDocx` can redline
+these cases.
+It returns `CompareResult::Compared` with the redlined bytes, changes and diagnostics, or
+`CompareResult::Refused` with diagnostics, including a comparison the native save cannot
+write yet. Python does not offer it.
 
 PPTX edits can also run as version-checked batches. `Presentation::read_content`
 and `find_text` return story text with the session version, and `apply_edits`
@@ -301,7 +325,7 @@ XML. The ZIP container is rebuilt, so the complete file may differ byte for byte
 
 | Crate | What it is |
 | --- | --- |
-| `betteroffice-docx` | Typed native API for opening, editing, laying out, and saving DOCX documents. |
+| `betteroffice-docx` | Typed native API for opening, editing, collaborating on, laying out, and saving DOCX documents. |
 | `betteroffice-xlsx` | Typed native API for opening, editing, collaborating, calculating, rendering, and saving XLSX workbooks, including version-checked atomic cell batches and anchored JSON and Markdown export. |
 | `betteroffice-pptx` | Typed native API for opening, editing, collaborating on, and rendering PPTX presentations. |
 
@@ -320,6 +344,7 @@ XML. The ZIP container is rebuilt, so the complete file may differ byte for byte
 | `betteroffice-drawingml` | The DrawingML colors, themes, shape models, and preset geometry shared by all three formats. |
 | `betteroffice-metafile` | Bounded EMF, EMF+ and WMF replay into vector drawings and SVG. |
 | `betteroffice-ooxml-raster` | The tiny-skia helpers the raster backends share: PNG encoding, colors, paths, and glyph outlines. For native builds. |
+| `betteroffice-ooxml-pdf` | A format-neutral PDF page model and writer: paths, clips, transparency groups and deterministic output. No engine exports through it yet. |
 | `betteroffice-docx-parse` | WordprocessingML parsing, typed relationship models, and the typed document model. |
 | `betteroffice-docx-layout` | DOCX pagination, line flow, tables, floats, notes, and display lists. |
 | `betteroffice-docx-edit` | CRDT editing and history for DOCX. |

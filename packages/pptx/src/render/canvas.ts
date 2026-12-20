@@ -16,6 +16,7 @@ import type {
   TextBoxPrimitive,
 } from '../types';
 import type { ProposalShapeChange, ProposalTextChange } from '../proposals';
+import { rasterSurfaceSize } from '../../../../shared/office-session/render/pptxSlideRaster';
 import { imageDecodeScale, setImageDecodeScale } from './browserImage';
 
 type TextChunks = typeof import('./textChunks');
@@ -277,10 +278,13 @@ function paintShadowLayer(
     * Math.max(Math.abs(shadowScaleX), Math.abs(shadowScaleY)) * 2;
   const dx = (shadow.dx ?? 0) * deviceScale;
   const dy = (shadow.dy ?? 0) * deviceScale;
+  const { width, height } = rasterSurfaceSize in ctx
+    ? (ctx as CanvasRenderingContext2D & { [rasterSurfaceSize]: { width: number; height: number } })[rasterSurfaceSize]
+    : ctx.canvas;
   const left = Math.floor(Math.max(minX - outline, -spread - dx));
   const top = Math.floor(Math.max(minY - outline, -spread - dy));
-  const right = Math.ceil(Math.min(maxX + outline, ctx.canvas.width + spread - dx));
-  const bottom = Math.ceil(Math.min(maxY + outline, ctx.canvas.height + spread - dy));
+  const right = Math.ceil(Math.min(maxX + outline, width + spread - dx));
+  const bottom = Math.ceil(Math.min(maxY + outline, height + spread - dy));
   if (right <= left || bottom <= top) return;
   const pixels = (right - left) * (bottom - top);
   if (!Number.isSafeInteger(pixels) || pixels > shadowBudget.remaining) return;
@@ -304,7 +308,7 @@ function paintShadowLayer(
       ctx.filter = `blur(${sigma}px)`;
       ctx.drawImage(layer, left + dx, top + dy);
     } else {
-      const sourceXOutsideCanvas = ctx.canvas.width + 1;
+      const sourceXOutsideCanvas = width + 1;
       ctx.shadowColor = shadow.color;
       ctx.shadowBlur = sigma * 2;
       ctx.shadowOffsetX = left + dx - sourceXOutsideCanvas;
@@ -455,8 +459,9 @@ function drawCropped(
   }
   const width = sourceWidth(source);
   const height = sourceHeight(source);
+  const decodeScale = imageDecodeScale(source);
   const destination = image.destination ?? image;
-  if (width > 0 && height > 0) {
+  if (width > 0 && height > 0 && decodeScale.x > 0 && decodeScale.y > 0) {
     ctx.drawImage(
       source,
       left * width,
@@ -487,6 +492,7 @@ function drawTiled(
   const decodeScale = imageDecodeScale(source);
   const originalWidth = width * decodeScale.x;
   const originalHeight = height * decodeScale.y;
+  if (originalWidth <= 0 || originalHeight <= 0) return;
   const left = Math.round(clampCrop(image.crop?.left) * originalWidth) / decodeScale.x;
   const top = Math.round(clampCrop(image.crop?.top) * originalHeight) / decodeScale.y;
   const right = (originalWidth - Math.round(clampCrop(image.crop?.right) * originalWidth)) / decodeScale.x;
@@ -540,7 +546,8 @@ function buildImageOutline(ctx: CanvasRenderingContext2D, image: ImagePrimitive)
   }
 }
 
-function clampCrop(value: number | undefined): number {
+/** @internal */
+export function clampCrop(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) return 0;
   return Math.min(Math.max(value, 0), 1);
 }
@@ -809,7 +816,8 @@ function offscreen(width: number, height: number): HTMLCanvasElement | Offscreen
 /** Recolours readable bitmaps on a private surface, kept for later paints while the budget allows. */
 function recolourImage(source: CanvasImageSource, effects: ImageEffect[]): CanvasImageSource {
   const size = imageSourceSize(source);
-  if (!size) return source;
+  const scale = imageDecodeScale(source);
+  if (!size || scale.x <= 0 || scale.y <= 0) return source;
   const key = JSON.stringify(effects);
   const reusable = !isMutableSource(source);
   if (reusable) {
@@ -828,7 +836,6 @@ function recolourImage(source: CanvasImageSource, effects: ImageEffect[]): Canva
     applyImageEffects(data.data, effects);
     ctx.putImageData(data, 0, 0);
     const result = canvas as CanvasImageSource;
-    const scale = imageDecodeScale(source);
     setImageDecodeScale(result, {
       x: scale.x * size.width / bounds.width,
       y: scale.y * size.height / bounds.height,

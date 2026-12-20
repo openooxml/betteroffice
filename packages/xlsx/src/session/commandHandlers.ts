@@ -2,15 +2,16 @@ import type { PipeCommandPayload } from '../../../../shared/collaboration-pipe/p
 import type { AwarenessCursor } from '../collaboration/types';
 import { DEFAULT_MAX_FRAME_BYTES, XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../collaboration/validation';
 import { SessionFailure } from '../../../../shared/office-session/types';
-import type { XlsxEditStep, XlsxRangeAddress, XlsxRangeTarget } from '../edits';
+import { isWorkbookCalculationContextCommand } from '../../../../shared/office-session/workbookCalculationContext';
+import type { XlsxEditRequest, XlsxEditResult, XlsxEditStep, XlsxRangeAddress, XlsxRangeTarget, XlsxValidationResult } from '../edits';
 import { StaleProposalError, type CapturedFormat, type CellPoint, type SheetInfo, type WorkbookCalculationContext, type WorkbookHandle } from '../wasm/loader';
 import {
-  validateWorkbookCommandEnvelope, validateWorkbookCommandPayload, WorkbookCommandRefusal,
+  isConditionalFormatOrNameEdit, validateWorkbookCommandEnvelope, validateWorkbookCommandPayload, WorkbookCommandRefusal,
   type CommandBasis, type CommandIdentity, type CommandStatus, type WorkbookCommand,
   type WorkbookCommandSelection, type WorkbookEditState, type WorkbookFormatTokenResult, type WorkbookWireAck,
 } from './commandProtocol';
 import { resolveWorkbookToolbar } from './commandToolbar';
-import { applyWorkbookReplayOp, workbookReplayRefused, type WorkbookReplayMethod, type WorkbookReplayOp } from './replay';
+import { applyWorkbookReplayOp, findStructureEdit, hasLayoutEdit, workbookReplayRefused, type WorkbookReplayMethod, type WorkbookReplayOp } from './replay';
 import { isEngineTrap } from '../../../../shared/office-session/trap';
 
 const STATUS_CACHE_SIZE = 256;
@@ -20,7 +21,82 @@ export const workbookAdmissionBudget = { cells: 100_000 };
 const MAX_VALIDATION_TEXT = 1_048_576;
 const MAX_VALIDATION_BYTES = 16 * 1024 * 1024;
 
-export function translateWorkbookSheetIds<T>(value: T, from: string[], to: string[], strict = false): T {
+function editSheetId(step: XlsxEditStep | undefined): string | undefined {
+  if (!step || typeof step !== 'object') return undefined;
+  if (step.op === 'setDefinedName' || step.op === 'deleteDefinedName') return step.scope ?? undefined;
+  if (step.op === 'removeConditionalFormat') return step.sheetId;
+  return 'target' in step ? step.target?.sheetId : undefined;
+}
+
+function hasRangeSource(step: XlsxEditStep | undefined): step is Extract<XlsxEditStep, { source: XlsxRangeTarget }> {
+  return step?.op === 'applyFormat' || step?.op === 'fillRange' || step?.op === 'moveRange';
+}
+
+function editSource(step: XlsxEditStep | undefined) {
+  if (hasRangeSource(step)) return step.source;
+  return step?.op === 'setCellInputs' || step?.op === 'setFormulas' ? step.copyFrom : undefined;
+}
+
+export function hasEngineBatchEdit(steps: unknown): boolean {
+  return Array.isArray(steps) && Array.prototype.some.call(steps, (step) => {
+    if (!step || typeof step !== 'object') return false;
+    const prototype = Object.getPrototypeOf(step);
+    return (prototype === null || prototype === Object.prototype) &&
+      (hasRangeSource(step) || step.copyFrom !== undefined || isConditionalFormatOrNameEdit(step));
+  });
+}
+
+export function translateWorkbookSheetIds<T>(value: T, from: string[], to: string[], strict?: boolean): T;
+export function translateWorkbookSheetIds<T extends XlsxEditResult | XlsxValidationResult>(
+  value: XlsxEditRequest, from: string[], to: string[], read: (request: XlsxEditRequest) => T,
+): T;
+export function translateWorkbookSheetIds(
+  value: unknown, from: string[], to: string[],
+  strict: boolean | ((request: XlsxEditRequest) => XlsxEditResult | XlsxValidationResult) = false,
+): unknown {
+  if (typeof strict === 'function') {
+    const request = value as XlsxEditRequest;
+    const translateId = (id: string, reserved?: string) => {
+      const engineId = to[from.indexOf(id)];
+      if (engineId !== undefined) return engineId;
+      let escaped = id;
+      while (to.includes(escaped) || escaped === reserved) escaped += '#';
+      return escaped;
+    };
+    const steps = request.steps.map((step) => {
+      const sheetId = editSheetId(step);
+      const translated = typeof sheetId === 'string' ? translateId(sheetId) : undefined;
+      const source = editSource(step);
+      if (source && typeof source.sheetId === 'string') {
+        const reserved = sheetId !== source.sheetId ? translated : undefined;
+        const sourceId = translateId(source.sheetId, reserved);
+        if (hasRangeSource(step)) step = { ...step, source: { ...step.source, sheetId: sourceId } };
+        if ((step.op === 'setCellInputs' || step.op === 'setFormulas') && step.copyFrom) {
+          step = { ...step, copyFrom: { ...step.copyFrom, sheetId: sourceId } };
+        }
+      }
+      if (translated === undefined) return step;
+      if (step.op === 'setDefinedName' || step.op === 'deleteDefinedName') return { ...step, scope: translated };
+      if (step.op === 'removeConditionalFormat') return { ...step, sheetId: translated };
+      return 'target' in step ? { ...step, target: { ...step.target, sheetId: translated } } : step;
+    });
+    const result = strict({ ...request, steps });
+    if (!result.ok && result.failure.code === 'missing-target' && result.failure.stepIndex !== undefined) {
+      const { stepIndex, target } = result.failure;
+      const originalStep = request.steps[stepIndex];
+      const translatedStep = steps[stepIndex];
+      const original = ([
+        [editSheetId(originalStep), editSheetId(translatedStep)],
+        [editSource(originalStep)?.sheetId, editSource(translatedStep)?.sheetId],
+      ] as const).find(([id, translated]) => id !== undefined && !from.includes(id) && target?.sheetId === translated);
+      if (target && original?.[0] !== undefined) {
+        const sheetId = original[0];
+        const message = original[1] === sheetId ? result.failure.message : `no sheet has the id ${JSON.stringify(sheetId)}`;
+        return { ...result, failure: { ...result.failure, message, target: { ...target, sheetId } } };
+      }
+    }
+    return translateWorkbookSheetIds(result, to, from);
+  }
   const sheetId = (id: string) => {
     const translated = to[from.indexOf(id)];
     if (strict && translated === undefined) throw new WorkbookCommandRefusal('target-sheet-missing');
@@ -34,7 +110,30 @@ export function translateWorkbookSheetIds<T>(value: T, from: string[], to: strin
       (key === 'sheetIds' || key === 'changedSheets') && Array.isArray(field) ? field.map(sheetId) :
       translate(field)]));
   };
-  return translate(value) as T;
+  return translate(value);
+}
+
+export function withStructureEditTargets<T extends XlsxEditResult | XlsxValidationResult>(
+  request: XlsxEditRequest, before: string[], engine: string[], run: (request: XlsxEditRequest) => T,
+): T {
+  if (request.steps.length !== 1) return run(request);
+  const step = request.steps[0]!;
+  const id = 'target' in step ? step.target?.sheetId : 'sheetId' in step ? step.sheetId : undefined;
+  let translated = id;
+  if (id !== undefined && !before.includes(id) && engine.includes(id)) {
+    let escaped = id;
+    do { escaped += '#'; } while (engine.includes(escaped));
+    translated = escaped;
+    before = [...before, id];
+    engine = [...engine, escaped];
+  }
+  const result = run({ ...request, steps: [translateWorkbookSheetIds(step, before, engine)] });
+  if (result.ok && 'receipts' in result) return result;
+  const mapped = translateWorkbookSheetIds(result, engine, before);
+  if (!mapped.ok && mapped.failure.code === 'missing-target' && id !== translated) {
+    return { ...mapped, failure: { ...mapped.failure, message: `no sheet has the id ${JSON.stringify(id)}` } };
+  }
+  return mapped;
 }
 
 function column(col: number): string {
@@ -109,7 +208,8 @@ function cellTarget(handle: WorkbookHandle, sheet: number, row: number, col: num
   return sheetTarget(handle, sheet, { kind: 'rowCol', start: { row, col }, end: { row, col } }, sheetIds);
 }
 
-function checkedBatch(handle: WorkbookHandle, state: WorkbookCommandState, steps: XlsxEditStep[]): void {
+function checkedBatch(handle: WorkbookHandle, state: WorkbookCommandState,
+  steps: Extract<XlsxEditStep, { op: 'setCellInputs' }>[]): void {
   if (!state.editableSheets || state.catalogDirty) {
     const catalog = handle.readCells({ ranges: [] });
     if (!catalog.ok) throw new Error(catalog.failure.message);
@@ -154,14 +254,14 @@ function checkedBatch(handle: WorkbookHandle, state: WorkbookCommandState, steps
 }
 
 function inputSteps(handle: WorkbookHandle, edits: { sheet: number; row: number; col: number; input: string }[],
-  sheetIds = handle.sheetInfo().sheetIds): XlsxEditStep[] {
+  sheetIds = handle.sheetInfo().sheetIds): Extract<XlsxEditStep, { op: 'setCellInputs' }>[] {
   const cells = new Map<string, typeof edits[number]>();
   for (const edit of edits) {
     cellTarget(handle, edit.sheet, edit.row, edit.col, sheetIds);
     cells.set(`${edit.sheet}:${edit.row}:${edit.col}`, edit);
   }
   const ordered = [...cells.values()].sort((a, b) => a.sheet - b.sheet || a.row - b.row || a.col - b.col);
-  const steps: XlsxEditStep[] = [];
+  const steps: Extract<XlsxEditStep, { op: 'setCellInputs' }>[] = [];
   const rectangles = new Map<string, { step: Extract<XlsxEditStep, { op: 'setCellInputs' }>; cells: number; text: number }>();
   for (let at = 0; at < ordered.length;) {
     const first = ordered[at++];
@@ -332,11 +432,14 @@ function resolveReplayOp(handle: WorkbookHandle, state: WorkbookCommandState, co
   return op;
 }
 
-function preflight(handle: WorkbookHandle, state: WorkbookCommandState, op: WorkbookReplayOp): void {
+function preflight(handle: WorkbookHandle, state: WorkbookCommandState, op: WorkbookReplayOp, engineBatch: boolean): void {
   switch (op.method) {
     case 'applyEdits':
+      if (engineBatch) break;
       if (op.args[0].expectVersion !== handle.version()) throw new WorkbookCommandRefusal('stale-version');
-      for (const step of op.args[0].steps) resolveCommandTarget(handle, step.target, state.sheetIds);
+      for (const step of op.args[0].steps) {
+        if ('target' in step) resolveCommandTarget(handle, step.target, state.sheetIds);
+      }
       op.args[0] = translateWorkbookSheetIds(op.args[0], state.sheetIds, handle.sheetInfo().sheetIds);
       break;
     case 'editCell': {
@@ -567,6 +670,7 @@ export interface WorkbookCommandState {
   editState?: WorkbookEditState;
   info?: SheetInfo;
   editableSheets?: boolean[];
+  hiddenSheets?: boolean[];
   formattingDirty?: boolean;
   mergesDirty?: boolean;
   catalogDirty?: boolean;
@@ -601,6 +705,7 @@ export function projectEditState(handle: WorkbookHandle, state: WorkbookCommandS
     const catalog = handle.readCells({ ranges: [] });
     if (!catalog.ok) throw new Error(catalog.failure.message);
     state.editableSheets = catalog.sheets.map((sheet) => sheet.editable);
+    state.hiddenSheets = catalog.sheets.map((sheet) => sheet.visibility === 'hidden' || sheet.visibility === 'veryHidden');
   }
   const history = handle.historyState();
   const selected = JSON.stringify(state.selection);
@@ -625,7 +730,8 @@ export function projectEditState(handle: WorkbookHandle, state: WorkbookCommandS
   const next: WorkbookEditState = { canUndo: history.canUndo, canRedo: history.canRedo,
     formatting, formattingAvailable, selectionEditable, mergedRanges: mergedRanges ?? [],
     calculation: handle.calculationStatus(),
-    sheets: catalogChanged ? state.sheetIds.map((id, index) => ({ id, index, name: info.sheetNames[index] })) : previous!.sheets,
+    sheets: catalogChanged ? state.sheetIds.map((id, index) => ({ id, index, name: info.sheetNames[index],
+      ...(state.hiddenSheets?.[index] ? { hidden: true as const } : {}) })) : previous!.sheets,
     activeSheet: info.activeSheet, readOnly: state.readOnly,
     ...(state.historyReset ? { historyReset: true } : {}) };
   const changed: Partial<WorkbookEditState> = {};
@@ -650,10 +756,70 @@ function rebaseSheetIds(handle: WorkbookHandle, state: WorkbookCommandState, bef
   }
 }
 
+function updateStandaloneSheetOrder(state: WorkbookCommandState, value: unknown): void {
+  const operation = value as { type: string; index: number; from: number; to: number };
+  if (operation.type === 'addSheet') state.sheetIds.splice(operation.index, 0, `command-sheet:${state.nextSheetId++}`);
+  else if (operation.type === 'removeSheet') state.sheetIds.splice(operation.index, 1);
+  else if (operation.type === 'moveSheet') {
+    const [moved] = state.sheetIds.splice(operation.from, 1);
+    state.sheetIds.splice(operation.to, 0, moved);
+  }
+}
+
+export function synchronizeStructureEditCatalog(handle: WorkbookHandle, state: WorkbookCommandState,
+  step: XlsxEditStep, beforeSheetIds: string[], beforeEngineIds: string[]): void {
+  if (state.collaborative) {
+    rebaseSheetIds(handle, state, beforeEngineIds);
+  } else {
+    switch (step.op) {
+      case 'addSheet':
+        updateStandaloneSheetOrder(state, { type: step.op, index: step.index ?? beforeSheetIds.length });
+        break;
+      case 'removeSheet':
+        updateStandaloneSheetOrder(state, { type: step.op, index: beforeSheetIds.indexOf(step.sheetId) });
+        break;
+      case 'moveSheet':
+        updateStandaloneSheetOrder(state, { type: step.op, from: beforeSheetIds.indexOf(step.sheetId), to: step.index });
+        break;
+    }
+    if (beforeSheetIds.length !== state.sheetIds.length || beforeSheetIds.some((id, index) => id !== state.sheetIds[index])) {
+      state.sheetRevision += 1;
+    }
+  }
+  state.formattingDirty = state.mergesDirty = state.catalogDirty = true;
+  state.info = handle.sheetInfo();
+  if (!state.sheetIds.includes(state.selection.sheetId)) {
+    state.selection = { sheetId: state.sheetIds[state.info.activeSheet], range: { kind: 'a1', a1: 'A1' } };
+  }
+}
+
+export function translateStructureEditResult(result: XlsxEditResult, beforeSheetIds: string[], beforeEngineIds: string[],
+  sheetIds: string[], engineIds: string[]): XlsxEditResult {
+  if (!result.ok) return result;
+  const mapped = translateWorkbookSheetIds(result, engineIds, sheetIds);
+  mapped.receipts = mapped.receipts.map((receipt, index) => ({
+    ...receipt, target: translateWorkbookSheetIds(result.receipts[index].target, beforeEngineIds, beforeSheetIds),
+  }));
+  return mapped;
+}
+
 function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, command: WorkbookCommand,
   applyPipe?: (payload: PipeCommandPayload<AwarenessCursor>) => void): CommandStatus {
   validateWorkbookCommandPayload(command, state.pipeFrameBytes);
   if (command.frame && command.frame.sheet >= handle.sheetCount()) throw new WorkbookCommandRefusal('missing-target');
+  if (isWorkbookCalculationContextCommand(command.kind) && 'context' in command.payload) {
+    const payload = command.payload;
+    const context = payload.context === null && 'calculation' in payload
+      ? payload.calculation as WorkbookCalculationContext : payload.context as WorkbookCalculationContext | null;
+    const status = { seq: command.seq, status: 'noop' as const, committed: false };
+    try { handle.setCalculationContext(context); }
+    catch (error) {
+      if (error instanceof TypeError) return { ...status, result: error.message };
+      throw error;
+    }
+    state.calculation = context;
+    return status;
+  }
   if (command.kind === 'collabPipe') {
     if (!applyPipe) throw new WorkbookCommandRefusal('unsupported');
     const before = handle.version();
@@ -713,6 +879,15 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
     (command.kind === 'propose' || command.kind === 'acceptProposal' || command.kind === 'rejectProposal');
   if (state.readOnly && !hostProposal && command.kind !== 'setActiveSheet' && !refreshProposals) throw new WorkbookCommandRefusal('read-only');
   if (command.payload.selection) validateSelection(handle, state, command.payload.selection);
+  if (command.kind === 'recalculate') {
+    const before = handle.version();
+    const { calculation } = command.payload;
+    if (calculation) handle.setCalculationContext(calculation);
+    const result = handle.recalculate();
+    if (calculation) state.calculation = { ...calculation };
+    const committed = handle.version() !== before;
+    return { seq: command.seq, status: committed ? 'applied' : 'noop', committed, result };
+  }
   if (refreshProposals) {
     return { seq: command.seq, status: 'applied', committed: false, result: { proposals: handle.listProposals() } };
   }
@@ -731,7 +906,11 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
     return { seq: command.seq, status: 'applied', committed: false, result };
   }
   const op = resolveReplayOp(handle, state, command);
-  preflight(handle, state, op);
+  const structure = op.method === 'applyEdits' ? findStructureEdit(op.args[0]) : undefined;
+  const layoutBatch = !structure && op.method === 'applyEdits' && hasLayoutEdit(op.args[0]);
+  const engineBatch = !!structure || layoutBatch ||
+    op.method === 'applyEdits' && hasEngineBatchEdit(op.args[0].steps);
+  preflight(handle, state, op, engineBatch);
   if (op.method === 'setActiveSheet' && command.payload.selection &&
     state.sheetIds[op.args[0]] !== command.payload.selection.sheetId) throw new WorkbookCommandRefusal('invalid-command');
   const before = handle.version();
@@ -739,12 +918,21 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
   const history = handle.historyState();
   const beforeSelection = structuredClone(state.selection);
   const beforeSheetIds = [...state.sheetIds];
+  const structureEngineIds = structure ? handle.sheetInfo().sheetIds : undefined;
   const engineSheets = state.collaborative && (op.method === 'undo' || op.method === 'redo' || op.method === 'applyOps' &&
     op.args[0].some((value) => (value as { type: string }).type === 'addSheet')) ? handle.sheetInfo().sheetIds : undefined;
   let result: ReturnType<typeof applyWorkbookReplayOp>;
   try {
     if (op.calculation) handle.setCalculationContext(op.calculation);
-    result = applyWorkbookReplayOp(handle, op);
+    if (op.method === 'applyEdits' && structureEngineIds) {
+      result = withStructureEditTargets(op.args[0], beforeSheetIds, structureEngineIds,
+        (request) => handle.applyEdits(request));
+    } else if (op.method === 'applyEdits' && engineBatch) {
+      result = translateWorkbookSheetIds(op.args[0], beforeSheetIds, handle.sheetInfo().sheetIds,
+        (request) => handle.applyEdits(request));
+    } else {
+      result = applyWorkbookReplayOp(handle, op);
+    }
   } catch (error) {
     const refusal = classifyRefusal(error, op.method);
     if (refusal && handle.version() === before) {
@@ -761,22 +949,18 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
     }
     const refused = result as Extract<ReturnType<WorkbookHandle['applyEdits']>, { ok: false }>;
     if (op.calculation) handle.setCalculationContext(state.calculation);
+    if (engineBatch) return { seq: command.seq, status: 'refused', reason: refused.failure.code,
+      committed: false, affectedSeqs: [command.seq], result: refused };
     throw new WorkbookCommandRefusal(refused.failure.code, refused);
   }
   if (op.calculation) state.calculation = { ...op.calculation };
   const committed = handle.version() !== before;
   const afterHistory = handle.historyState();
-  if (committed && engineSheets) rebaseSheetIds(handle, state, engineSheets);
+  if (committed && structure && structureEngineIds) {
+    synchronizeStructureEditCatalog(handle, state, structure, beforeSheetIds, structureEngineIds);
+  } else if (committed && engineSheets) rebaseSheetIds(handle, state, engineSheets);
   else if (committed && op.method === 'applyOps') {
-    for (const value of op.args[0]) {
-      const operation = value as { type: string; index: number; from: number; to: number };
-      if (operation.type === 'addSheet') state.sheetIds.splice(operation.index, 0, `command-sheet:${state.nextSheetId++}`);
-      else if (operation.type === 'removeSheet') state.sheetIds.splice(operation.index, 1);
-      else if (operation.type === 'moveSheet') {
-        const [moved] = state.sheetIds.splice(operation.from, 1);
-        state.sheetIds.splice(operation.to, 0, moved);
-      }
-    }
+    for (const value of op.args[0]) updateStandaloneSheetOrder(state, value);
   }
   if (op.method === 'undo' || op.method === 'redo') {
     if (committed) {
@@ -801,13 +985,25 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
         ['setCell', 'patchRangeStyle', 'setRangeNumberFormat', 'applyRangeFormat', 'restoreColStyles'].includes(type));
       state.mergesDirty = movesCells || types.some((type) => ['mergeCells', 'unmergeCells'].includes(type));
       state.catalogDirty = types.some((type) => ['addSheet', 'removeSheet', 'moveSheet', 'renameSheet'].includes(type));
+    } else if (op.method === 'applyEdits') {
+      const batch = result as ReturnType<WorkbookHandle['applyEdits']>;
+      const { steps } = op.args[0];
+      if (layoutBatch && batch.ok) {
+        const layoutChanged = batch.receipts.some((receipt) => receipt.changed && receipt.changedCells.length === 0 &&
+          !isConditionalFormatOrNameEdit(steps[receipt.stepIndex]));
+        if (layoutChanged) state.mergesDirty = state.catalogDirty = true;
+      }
+      if (Array.prototype.some.call(steps, (step: XlsxEditStep) =>
+        step.op === 'patchStyle' || step.op === 'setNumberFormat' || hasRangeSource(step))) {
+        state.formattingDirty = true;
+      }
     } else if (op.method === 'patchRangeStyle' || op.method === 'setNumberFormat' ||
       op.method === 'applyFormat' || op.method === 'acceptProposal' || op.method === 'moveRange' ||
-      op.method === 'fillRange' ||
-      op.method === 'applyEdits' && op.args[0].steps.some((step) => step.op === 'patchStyle' || step.op === 'setNumberFormat')) {
+      op.method === 'fillRange') {
       state.formattingDirty = true;
     }
-    if (beforeSheetIds.length !== state.sheetIds.length || beforeSheetIds.some((id, index) => id !== state.sheetIds[index])) {
+    if (!structure && (beforeSheetIds.length !== state.sheetIds.length ||
+      beforeSheetIds.some((id, index) => id !== state.sheetIds[index]))) {
       state.sheetRevision += 1;
     }
   }
@@ -834,8 +1030,11 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
   const stateChanged = op.method === 'setActiveSheet' ? beforeActiveSheet !== info.activeSheet ||
     JSON.stringify(beforeSelection) !== JSON.stringify(state.selection) :
     op.method === 'propose' || op.method === 'acceptProposal' || op.method === 'rejectProposal' && result === true;
+  const translated = structureEngineIds
+    ? translateStructureEditResult(result as XlsxEditResult, beforeSheetIds, structureEngineIds, state.sheetIds, info.sheetIds)
+    : engineBatch || result === undefined ? result : translateWorkbookSheetIds(result, info.sheetIds, state.sheetIds);
   return { seq: command.seq, status: committed || stateChanged ? 'applied' : 'noop', committed,
-    ...(result === undefined ? {} : { result: translateWorkbookSheetIds(result, info.sheetIds, state.sheetIds) }) };
+    ...(result === undefined ? {} : { result: translated }) };
 }
 
 export function applyWorkbookCommand(

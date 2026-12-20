@@ -1,4 +1,4 @@
-#[cfg(any(feature = "fonts", feature = "raster"))]
+#[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 #[cfg(feature = "fonts")]
@@ -7,11 +7,11 @@ use std::sync::PoisonError;
 
 #[cfg(feature = "fonts")]
 use betteroffice_fonts::{FontManager, LastResortOffice};
-#[cfg(feature = "raster")]
+#[cfg(any(feature = "raster", feature = "pdf"))]
 use betteroffice_fonts::{FontPolicy, FontSubstitution, SubstitutionReason};
-#[cfg(feature = "raster")]
+#[cfg(any(feature = "raster", feature = "pdf"))]
 use docx_layout::display_list::{DisplayList, Primitive};
-#[cfg(any(feature = "fonts", feature = "raster"))]
+#[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
 use docx_layout::measure_blocks::FontRequirement;
 use ooxml_text::FontStore;
 
@@ -25,7 +25,7 @@ pub(crate) struct FontRegistry {
     pub(crate) glyphs: docx_raster::GlyphCache,
     embedded: HashMap<String, usize>,
     application: HashMap<String, usize>,
-    #[cfg(feature = "raster")]
+    #[cfg(any(feature = "raster", feature = "pdf"))]
     substituted: HashMap<String, Substituted>,
     #[cfg(feature = "fonts")]
     resolved: HashSet<(String, Vec<String>)>,
@@ -39,14 +39,15 @@ pub(crate) struct FontRegistry {
 }
 
 /// The stand-in a chain key draws instead of the family it names.
-#[cfg(feature = "raster")]
+#[cfg(any(feature = "raster", feature = "pdf"))]
+#[cfg_attr(feature = "pdf", derive(Clone))]
 pub(crate) struct Substituted {
     requested: String,
     used: String,
     reason: SubstitutionReason,
 }
 
-#[cfg(feature = "raster")]
+#[cfg(any(feature = "raster", feature = "pdf"))]
 pub(crate) type BackstopFonts = HashMap<String, (ooxml_text::FontId, Substituted)>;
 
 impl FontRegistry {
@@ -194,7 +195,7 @@ impl FontRegistry {
             for id in deferred.into_iter().chain(scripts) {
                 self.insert(key.clone(), id, 2);
             }
-            #[cfg(feature = "raster")]
+            #[cfg(any(feature = "raster", feature = "pdf"))]
             if let Some(used) = head {
                 self.note_substitution(&key, family, &used);
             }
@@ -203,7 +204,7 @@ impl FontRegistry {
         Ok(())
     }
 
-    #[cfg(all(feature = "fonts", feature = "raster"))]
+    #[cfg(all(feature = "fonts", any(feature = "raster", feature = "pdf")))]
     /// Records that `key` draws `used` for `requested` when `used` is another family.
     fn note_substitution(&mut self, key: &str, requested: &str, used: &str) {
         if requested.trim().eq_ignore_ascii_case(used) {
@@ -261,8 +262,17 @@ impl FontRegistry {
         }
     }
 
+    #[cfg(all(feature = "pdf", not(feature = "raster")))]
+    pub(crate) fn backstop(
+        &self,
+        _needs: &[FontRequirement],
+        _policy: FontPolicy,
+        _aliases: &mut BackstopFonts,
+    ) {
+    }
+
     /// The stand-ins behind `runs`, the text runs per chain key, unless a caller supplied the family.
-    #[cfg(feature = "raster")]
+    #[cfg(any(feature = "raster", feature = "pdf"))]
     pub(crate) fn substitutions(
         &self,
         runs: &BTreeMap<String, u32>,
@@ -323,6 +333,7 @@ impl FontRegistry {
 }
 
 /// The family layout measures a run with when it names none.
+#[cfg(any(feature = "fonts", feature = "raster"))]
 const DEFAULT_LAYOUT_FAMILY: &str = "Calibri";
 
 fn chain_key(family: &str, bold: bool, italic: bool) -> String {
@@ -431,7 +442,7 @@ impl Document {
 
     /// Resolves, or backstops, the fonts `page` draws. With `count_runs`, returns the
     /// stand-ins of the page's own text runs, read under the same lock.
-    #[cfg(feature = "raster")]
+    #[cfg(any(feature = "raster", feature = "pdf"))]
     pub(crate) fn prepare_display_fonts(
         &self,
         fonts: &mut FontRegistry,
@@ -478,7 +489,7 @@ impl Document {
 }
 
 /// The text runs per chain key of `needs`.
-#[cfg(feature = "raster")]
+#[cfg(any(feature = "raster", feature = "pdf"))]
 pub(crate) fn run_counts(needs: &[FontRequirement]) -> BTreeMap<String, u32> {
     needs
         .iter()
@@ -487,7 +498,7 @@ pub(crate) fn run_counts(needs: &[FontRequirement]) -> BTreeMap<String, u32> {
 }
 
 /// The family and style a text run's font shorthand names first.
-#[cfg(feature = "raster")]
+#[cfg(any(feature = "raster", feature = "pdf"))]
 fn text_face(run: &docx_layout::display_list::TextRunPrimitive) -> Option<(String, bool, bool)> {
     let (style, family) = run.font.split_once("px")?;
     let family = family
@@ -505,7 +516,7 @@ fn text_face(run: &docx_layout::display_list::TextRunPrimitive) -> Option<(Strin
     Some((family.to_owned(), bold, italic))
 }
 
-#[cfg(feature = "raster")]
+#[cfg(any(feature = "raster", feature = "pdf"))]
 fn text_requirement(run: &docx_layout::display_list::TextRunPrimitive) -> Option<FontRequirement> {
     let (family, bold, italic) = text_face(run)?;
     Some(FontRequirement {
@@ -519,7 +530,7 @@ fn text_requirement(run: &docx_layout::display_list::TextRunPrimitive) -> Option
     })
 }
 
-#[cfg(feature = "raster")]
+#[cfg(any(feature = "raster", feature = "pdf"))]
 fn text_scripts(run: &docx_layout::display_list::TextRunPrimitive) -> Vec<String> {
     let own = ooxml_text::paragraph_scripts_with_han_fallback([run.text.as_str()], false);
     let Some(paragraph) = run.scripts.as_deref().filter(|scripts| !scripts.is_empty()) else {

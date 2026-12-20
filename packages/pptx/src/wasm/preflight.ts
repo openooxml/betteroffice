@@ -10,12 +10,12 @@ export const preflightWasmState = createPreflightState({
   initAsync: wasmInit,
 });
 
-/** @experimental Load the font preflight wasm on demand. Idempotent. */
+/** Load the font preflight wasm on demand. Idempotent. */
 export function preloadPreflightWasm(input?: PreflightWasmInput): Promise<void> {
   return preflightWasmState.preload(input);
 }
 
-/** @experimental Font faces for a zero-based slide index. Defaults to the first slide. */
+/** Font faces for a zero-based slide index. Defaults to the first slide. */
 export async function fontPreflight(bytes: Uint8Array, activeSlide = 0): Promise<FontPreflight> {
   if (!Number.isInteger(activeSlide) || activeSlide < 0 || activeSlide > 0xffffffff) {
     throw new RangeError('activeSlide must be an unsigned slide index');

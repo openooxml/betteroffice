@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 /// The token unit text differences are reported in.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum Granularity {
+pub enum Granularity {
     /// Unicode word boundaries, keeping punctuation and whitespace tokens.
     #[default]
     Word,
@@ -17,7 +17,7 @@ pub(crate) enum Granularity {
 /// Neither returns a redline while a blocking condition exists.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum UnsupportedPolicy {
+pub enum UnsupportedPolicy {
     #[default]
     Fail,
     Report,
@@ -52,21 +52,101 @@ pub(crate) struct CompareOptionsWire {
     pub limits: Option<LimitsWire>,
 }
 
-/// Every bound a comparison enforces.
+/// Every bound a comparison enforces. The defaults are the largest values allowed; callers may
+/// tighten them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CompareLimits {
+#[non_exhaustive]
+pub struct CompareLimits {
+    /// Bytes of each input package.
     pub max_input_bytes: usize,
+    /// Inflated bytes of each input package.
     pub max_expanded_bytes: usize,
+    /// Paragraphs of each input, every story counted.
     pub max_paragraphs: usize,
+    /// UTF-16 units of text in every story of both inputs combined.
     pub max_text_units: usize,
+    /// Paragraph-alignment table cells, cumulative.
     pub max_alignment_cells: usize,
+    /// Text-diff table cells, cumulative, similarity checks included.
     pub max_diff_cells: usize,
+    /// Changes, which is also the number of batch steps.
     pub max_changes: usize,
+    /// Diagnostics; one more ends inspection with `diagnostics-truncated`.
     pub max_diagnostics: usize,
+    /// Bytes of the encoded editing state staged for the batch.
     pub max_staged_bytes: usize,
+    /// Bytes of the result as JSON, without the output package; at least 1,024.
     pub max_result_bytes: usize,
+    /// Bytes of the output package, the unchanged original included.
     pub max_output_bytes: usize,
+}
+
+impl Default for CompareLimits {
+    fn default() -> Self {
+        CEILINGS
+    }
+}
+
+impl From<&CompareLimits> for LimitsWire {
+    fn from(limits: &CompareLimits) -> Self {
+        let wire = |value: usize| Some(value as u64);
+        Self {
+            max_input_bytes: wire(limits.max_input_bytes),
+            max_expanded_bytes: wire(limits.max_expanded_bytes),
+            max_paragraphs: wire(limits.max_paragraphs),
+            max_text_units: wire(limits.max_text_units),
+            max_alignment_cells: wire(limits.max_alignment_cells),
+            max_diff_cells: wire(limits.max_diff_cells),
+            max_changes: wire(limits.max_changes),
+            max_diagnostics: wire(limits.max_diagnostics),
+            max_staged_bytes: wire(limits.max_staged_bytes),
+            max_result_bytes: wire(limits.max_result_bytes),
+            max_output_bytes: wire(limits.max_output_bytes),
+        }
+    }
+}
+
+/// How [`super::compare_docx`] attributes and bounds a comparison.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct CompareOptions {
+    /// The author of every revision. Must not be blank or contain control characters.
+    pub author: String,
+    /// RFC 3339 timestamp with an explicit offset, recorded in UTC. The clock is never read.
+    pub date: String,
+    pub granularity: Granularity,
+    pub unsupported: UnsupportedPolicy,
+    pub limits: CompareLimits,
+}
+
+impl CompareOptions {
+    /// Word granularity, `fail` on unsupported content and the default limits.
+    pub fn new(author: impl Into<String>, date: impl Into<String>) -> Self {
+        Self {
+            author: author.into(),
+            date: date.into(),
+            granularity: Granularity::default(),
+            unsupported: UnsupportedPolicy::default(),
+            limits: CompareLimits::default(),
+        }
+    }
+}
+
+impl TryFrom<&CompareOptions> for CompareOptionsWire {
+    type Error = String;
+
+    fn try_from(options: &CompareOptions) -> Result<Self, Self::Error> {
+        check_author_length(&options.author)?;
+        check_date_length(&options.date)?;
+        Ok(Self {
+            author: options.author.clone(),
+            date: options.date.clone(),
+            granularity: Some(options.granularity),
+            unsupported: Some(options.unsupported),
+            limits: Some(LimitsWire::from(&options.limits)),
+        })
+    }
 }
 
 const MIB: usize = 1024 * 1024;
@@ -93,9 +173,26 @@ const MIN_RESULT_BYTES: usize = 1024;
 pub(crate) const MAX_GAP_PARAGRAPHS: usize = 64;
 /// UTF-16 units an author name may hold.
 const MAX_AUTHOR_UNITS: usize = 255;
+const MAX_DATE_BYTES: usize = 64;
+
+fn check_author_length(author: &str) -> Result<(), String> {
+    if author.encode_utf16().take(MAX_AUTHOR_UNITS + 1).count() > MAX_AUTHOR_UNITS {
+        return Err(format!(
+            "author may hold at most {MAX_AUTHOR_UNITS} UTF-16 units"
+        ));
+    }
+    Ok(())
+}
+
+fn check_date_length(date: &str) -> Result<(), String> {
+    if date.len() > MAX_DATE_BYTES {
+        return Err(format!("date may hold at most {MAX_DATE_BYTES} bytes"));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct CompareOptions {
+pub(crate) struct ResolvedOptions {
     pub author: String,
     /// The revision date, normalized to UTC (`YYYY-MM-DDTHH:MM:SS[.fff]Z`).
     pub date: String,
@@ -104,17 +201,13 @@ pub(crate) struct CompareOptions {
     pub limits: CompareLimits,
 }
 
-impl CompareOptions {
+impl ResolvedOptions {
     /// Validates `wire`; the error explains why the options are unusable.
     pub(crate) fn resolve(wire: CompareOptionsWire) -> Result<Self, String> {
         let author = wire.author;
+        check_author_length(&author)?;
         if author.trim().is_empty() {
             return Err("author must not be blank".to_owned());
-        }
-        if author.encode_utf16().count() > MAX_AUTHOR_UNITS {
-            return Err(format!(
-                "author may hold at most {MAX_AUTHOR_UNITS} UTF-16 units"
-            ));
         }
         if author.chars().any(char::is_control) {
             return Err("author must not contain control characters".to_owned());
@@ -190,7 +283,7 @@ impl CompareOptions {
             ));
         }
         Ok(Self {
-            author,
+            author: author.trim().to_owned(),
             date,
             granularity: wire.granularity.unwrap_or_default(),
             unsupported: wire.unsupported.unwrap_or_default(),
@@ -240,9 +333,16 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 /// Validates an RFC 3339 timestamp with an explicit offset and returns it in UTC, keeping any
 /// fractional seconds without trailing zeros.
 pub(crate) fn normalize_date(value: &str) -> Result<String, String> {
+    check_date_length(value)?;
     let invalid = || {
+        let preview: String = value.chars().take(24).collect();
+        let suffix = if preview.len() < value.len() {
+            "…"
+        } else {
+            ""
+        };
         format!(
-            "date {value:?} is not an RFC 3339 timestamp with an explicit offset, such as 2024-01-31T09:30:00Z"
+            "date {preview:?}{suffix} is not an RFC 3339 timestamp with an explicit offset, such as 2024-01-31T09:30:00Z"
         )
     };
     let bytes = value.as_bytes();
@@ -282,7 +382,7 @@ pub(crate) fn normalize_date(value: &str) -> Result<String, String> {
             fraction.push(char::from(*byte));
             cursor += 1;
         }
-        if fraction.is_empty() || fraction.len() > 9 {
+        if fraction.is_empty() {
             return Err(invalid());
         }
     }
@@ -381,19 +481,19 @@ mod tests {
 
     #[test]
     fn options_require_an_author_and_stay_within_the_ceilings() {
-        let resolved = CompareOptions::resolve(wire("Reviewer", "2024-01-31T09:30:00Z")).unwrap();
+        let resolved = ResolvedOptions::resolve(wire("Reviewer", "2024-01-31T09:30:00Z")).unwrap();
         assert_eq!(resolved.limits, CEILINGS);
         assert_eq!(resolved.granularity, Granularity::Word);
         assert_eq!(resolved.unsupported, UnsupportedPolicy::Fail);
-        assert!(CompareOptions::resolve(wire("  ", "2024-01-31T09:30:00Z")).is_err());
-        assert!(CompareOptions::resolve(wire("A\nB", "2024-01-31T09:30:00Z")).is_err());
+        assert!(ResolvedOptions::resolve(wire("  ", "2024-01-31T09:30:00Z")).is_err());
+        assert!(ResolvedOptions::resolve(wire("A\nB", "2024-01-31T09:30:00Z")).is_err());
         let mut tightened = wire("A", "2024-01-31T09:30:00Z");
         tightened.limits = Some(LimitsWire {
             max_changes: Some(3),
             ..LimitsWire::default()
         });
         assert_eq!(
-            CompareOptions::resolve(tightened)
+            ResolvedOptions::resolve(tightened)
                 .unwrap()
                 .limits
                 .max_changes,
@@ -411,7 +511,7 @@ mod tests {
         ] {
             let mut options = wire("A", "2024-01-31T09:30:00Z");
             options.limits = Some(limits);
-            assert!(CompareOptions::resolve(options).is_err());
+            assert!(ResolvedOptions::resolve(options).is_err());
         }
     }
 }

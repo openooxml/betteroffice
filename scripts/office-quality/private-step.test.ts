@@ -129,6 +129,43 @@ test('a private bundle step prints a fixed line if opening its log fails', async
   });
 });
 
+test('only a private collection manifest 404 adds a fixed reason to the job log', async () => {
+  const missing = 'leakprobe-missing-collection';
+  const plan = ['plan', '--', 'node', script('plan.mjs')];
+  await withOrigin({
+    '/collections/leakprobe-unavailable-collection.json': (response) => response.writeHead(500, { 'Retry-After': '0' }).end(),
+    '/collections/leakprobe-malformed-collection.json': (response) => response.writeHead(200).end('{'),
+    '/collections/leakprobe-incomplete-collection.json': (response) => response.writeHead(200).end(JSON.stringify({
+      schema_version: 1, id: 'leakprobe-incomplete-collection', samples: ['leakprobe-missing-sample'],
+    })),
+  }, async (origin) => {
+    await withTemp(async (root) => {
+      const env = { QUALITY_SAMPLES: '', QUALITY_OUTPUT: join(root, 'plan') };
+      const bucket = await privateBucket(root, origin);
+      const hidden = await run(plan, { ...env, ...bucket, QUALITY_COLLECTION: missing });
+      expect(hidden).toEqual({
+        code: 44,
+        output: 'plan: exit 44; output kept in the private log\nthe private store answered HTTP 404 for the collection manifest\n',
+      });
+      expect(await privateLogs(bucket.QUALITY_PRIVATE_LOGS)).toContain(`${BUCKET}/collections/${missing}.json`);
+
+      for (const kind of ['unavailable', 'malformed', 'incomplete']) {
+        const result = await run(plan, { ...env, ...bucket, QUALITY_COLLECTION: `leakprobe-${kind}-collection` });
+        expect(result).toEqual({ code: 1, output: 'plan: exit 1; output kept in the private log\n' });
+      }
+      const logs = await privateLogs(bucket.QUALITY_PRIVATE_LOGS);
+      expect(logs).toContain(`Download failed (500): ${BUCKET}/collections/leakprobe-unavailable-collection.json`);
+      expect(logs).toContain('SyntaxError:');
+      expect(logs).toContain(`Download failed (404): ${BUCKET}/leakprobe-missing-sample/metadata.json`);
+
+      const shown = await run(plan, { ...env, QUALITY_COLLECTION: missing, QUALITY_CORPUS_ORIGIN: origin, QUALITY_PRIVATE: 'false' });
+      expect(shown.code).toBe(1);
+      expect(shown.output).toContain(`Download failed (404): ${origin}/collections/${missing}.json`);
+      expect(shown.output).not.toContain('the private store answered HTTP 404');
+    });
+  });
+}, 30_000);
+
 test('a planning failure on a fixture corpus names its samples publicly but not in private mode', async () => {
   const ids = ['leakprobe-docx-a1', 'leakprobe-pptx-b2'];
   await withOrigin({

@@ -3,7 +3,7 @@
 
 mod common;
 
-use betteroffice_docx::{Document, EditCtx, Error, SaveReport};
+use betteroffice_docx::{Document, EditCtx, Error, SaveReport, SessionSaveError, Unsupported};
 use common::{MC, W14, compare, fidelity_docx, parts_of, pinned_structure_losses};
 use ooxml_fidelity::PartStatus;
 
@@ -74,7 +74,10 @@ fn a_suggesting_edit_is_refused_and_changes_nothing() {
         .replace_paragraph_text_with(PLAIN_PARAGRAPH, "Suggested.", 1, &context)
         .unwrap_err();
     assert!(
-        matches!(refusal, Error::SuggestingEditUnsupported),
+        matches!(
+            refusal,
+            Error::SessionSave(SessionSaveError::Unsupported(Unsupported::Comments))
+        ),
         "{refusal:?}"
     );
     assert_eq!(document.save().unwrap(), package);

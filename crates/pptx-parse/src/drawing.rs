@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ooxml_drawingml::{
-    ColorValue, GradientFill, GradientStop, LineEnd, OuterShadow, ShapeEffects, ShapeFill,
-    ShapeOutline, ShapeStyle, StyleReference,
+    ColorValue, GradientFill, GradientStop, LineEnd, OuterShadow, PatternFill, ShapeEffects,
+    ShapeFill, ShapeOutline, ShapeStyle, StyleReference,
 };
 
 use crate::PptxError;
@@ -13,7 +13,7 @@ use crate::relationships::Relationship;
 use crate::theme::system_color_value;
 use crate::xml::{ParseBudget, XmlElement, XmlNode, alternate_content_branch};
 
-const MAX_SAFE_EMU: i64 = 1_000_000_000_000_000;
+pub(crate) const MAX_SAFE_EMU: i64 = 1_000_000_000_000_000;
 const ANGLE_UNITS_PER_DEGREE: f64 = 60_000.0;
 const ADJUSTMENT_SCALE: f64 = 100_000.0;
 /// `ST_TextPoint` bound: hundredths of a point, +/- 4000pt.
@@ -96,7 +96,7 @@ pub(crate) fn common_slide_data_with_vml(
             color: parse_color_container(reference),
         });
     let mut shapes = if let Some(tree) = common.and_then(|value| value.child("spTree")) {
-        parse_shape_children(tree, relationships, part, budget, elements, previews)?
+        parse_shape_children(tree, relationships, part, budget, elements, previews, true)?
     } else {
         Vec::new()
     };
@@ -206,6 +206,7 @@ pub(crate) fn parse_diagram_drawing(
         budget,
         elements,
         &BTreeMap::new(),
+        false,
     )
 }
 
@@ -733,6 +734,7 @@ fn fallback_shape(
                 ..ColorValue::default()
             }),
             gradient: None,
+            pattern: None,
         }),
         picture_fill: None,
         outline: Some(ShapeOutline {
@@ -777,6 +779,7 @@ fn parse_shape_children(
     budget: &mut ParseBudget<'_>,
     elements: ShapeElements,
     previews: &BTreeMap<String, PictureFill>,
+    patterns: bool,
 ) -> Result<Vec<ShapeNode>, PptxError> {
     let mut shapes = Vec::new();
     for child in parent.child_elements() {
@@ -789,6 +792,7 @@ fn parse_shape_children(
                     budget,
                     elements,
                     previews,
+                    patterns,
                 )?);
             }
             continue;
@@ -800,6 +804,7 @@ fn parse_shape_children(
                 relationships,
                 part,
                 budget,
+                patterns,
             )?)),
             "pic" => Some(ShapeNode::Picture(parse_picture(
                 child,
@@ -821,6 +826,7 @@ fn parse_shape_children(
                 budget,
                 elements,
                 previews,
+                patterns,
             )?)),
             _ => None,
         };
@@ -836,10 +842,16 @@ fn parse_shape(
     relationships: &[Relationship],
     part: &str,
     budget: &mut ParseBudget<'_>,
+    patterns: bool,
 ) -> Result<Shape, PptxError> {
     budget.charge_shape(part)?;
     let properties = element.child("spPr");
     let transform = properties.and_then(|value| value.child("xfrm"));
+    let fill = properties.and_then(if patterns && element.local_name() == "sp" {
+        parse_pattern_capable_fill
+    } else {
+        parse_fill
+    });
     Ok(Shape {
         paths: properties
             .filter(|value| value.child("prstGeom").is_none())
@@ -858,13 +870,18 @@ fn parse_shape(
         has_preset_geometry: properties.is_some_and(|value| value.child("prstGeom").is_some()),
         use_bg_fill: element.attribute("useBgFill").is_some_and(parse_bool),
         adjust_values: parse_adjust_values(properties, parse_shape_extent(transform)),
-        fill: properties.and_then(parse_fill),
         picture_fill: properties
             .and_then(|value| parse_picture_fill(value, relationships))
             .map(Box::new),
         outline: properties.and_then(parse_outline),
         effects: properties.and_then(parse_effects),
-        style: parse_shape_style(element.child("style"), properties).map(Box::new),
+        style: parse_shape_style(
+            element.child("style"),
+            properties,
+            fill.as_ref().is_some_and(|fill| fill.pattern.is_some()),
+        )
+        .map(Box::new),
+        fill,
         text: element
             .child("txBody")
             .map(|body| parse_text_body_raw(body, part, budget))
@@ -918,7 +935,7 @@ fn parse_picture(
         fill: properties.and_then(parse_fill),
         outline: properties.and_then(parse_outline),
         shape_effects: properties.and_then(parse_effects),
-        style: parse_shape_style(element.child("style"), properties).map(Box::new),
+        style: parse_shape_style(element.child("style"), properties, false).map(Box::new),
     })
 }
 
@@ -1210,11 +1227,19 @@ fn parse_group(
     budget: &mut ParseBudget<'_>,
     elements: ShapeElements,
     previews: &BTreeMap<String, PictureFill>,
+    patterns: bool,
 ) -> Result<GroupShape, PptxError> {
     budget.charge_shape(part)?;
     let own_fill = element.child("grpSpPr").and_then(parse_fill);
-    let mut children =
-        parse_shape_children(element, relationships, part, budget, elements, previews)?;
+    let mut children = parse_shape_children(
+        element,
+        relationships,
+        part,
+        budget,
+        elements,
+        previews,
+        patterns,
+    )?;
     if let Some(fill) = own_fill
         .as_ref()
         .filter(|fill| fill.fill_type != GROUP_FILL)
@@ -1549,12 +1574,13 @@ pub(crate) fn guide_operand(
 
 fn parse_background(element: &XmlElement) -> Option<ShapeFill> {
     if let Some(properties) = element.child("bgPr") {
-        return parse_fill(properties).filter(|fill| fill.fill_type != GROUP_FILL);
+        return parse_pattern_capable_fill(properties).filter(|fill| fill.fill_type != GROUP_FILL);
     }
     element.child("bgRef").map(|reference| ShapeFill {
         fill_type: "theme".to_owned(),
         color: parse_color_container(reference),
         gradient: None,
+        pattern: None,
     })
 }
 
@@ -1562,6 +1588,7 @@ fn parse_background(element: &XmlElement) -> Option<ShapeFill> {
 fn parse_shape_style(
     element: Option<&XmlElement>,
     properties: Option<&XmlElement>,
+    has_pattern: bool,
 ) -> Option<ShapeStyle> {
     let reference = |name| {
         element
@@ -1589,10 +1616,11 @@ fn parse_shape_style(
         fill: reference("fillRef"),
         line: reference("lnRef"),
         effect: reference("effectRef"),
-        fill_disabled: unsupported(
-            properties,
-            &["solidFill", "gradFill", "blipFill", "noFill", "grpFill"],
-        ),
+        fill_disabled: !has_pattern
+            && unsupported(
+                properties,
+                &["solidFill", "gradFill", "blipFill", "noFill", "grpFill"],
+            ),
         line_disabled: unsupported(line, &["solidFill", "gradFill"])
             || line.is_some_and(|line| {
                 line.child("gradFill").is_some() && parse_outline_gradient(line).is_none()
@@ -1612,6 +1640,21 @@ fn parse_fill(element: &XmlElement) -> Option<ShapeFill> {
     element.child_elements().find_map(parse_fill_element)
 }
 
+fn parse_pattern_capable_fill(element: &XmlElement) -> Option<ShapeFill> {
+    if let Some(fill) = parse_fill(element) {
+        return Some(fill);
+    }
+    let pattern = element.child("pattFill")?;
+    Some(ShapeFill {
+        pattern: Some(PatternFill {
+            preset: pattern.attribute("prst").unwrap_or("pct5").to_owned(),
+            fg: pattern.child("fgClr").and_then(parse_color_container)?,
+            bg: pattern.child("bgClr").and_then(parse_color_container)?,
+        }),
+        ..ShapeFill::named("pattern")
+    })
+}
+
 /// Parses a shape or theme fill.
 pub(crate) fn parse_fill_element(element: &XmlElement) -> Option<ShapeFill> {
     match element.local_name() {
@@ -1620,6 +1663,7 @@ pub(crate) fn parse_fill_element(element: &XmlElement) -> Option<ShapeFill> {
             fill_type: "solid".to_owned(),
             color: parse_color_container(element),
             gradient: None,
+            pattern: None,
         }),
         "gradFill" => Some(parse_gradient_fill(element)),
         "blipFill" => Some(ShapeFill::named("picture")),
@@ -1735,6 +1779,7 @@ fn parse_gradient_fill(element: &XmlElement) -> ShapeFill {
                 .map(|value| value / 60_000.0),
             stops,
         }),
+        pattern: None,
     }
 }
 
@@ -2291,7 +2336,7 @@ fn relationship_target(relationships: &[Relationship], id: &str) -> Option<Strin
         .and_then(|relationship| relationship.resolved_target.clone())
 }
 
-fn numeric_attribute(element: Option<&XmlElement>, name: &str) -> Option<i64> {
+pub(crate) fn numeric_attribute(element: Option<&XmlElement>, name: &str) -> Option<i64> {
     let value = element?.attribute(name)?.parse::<i64>().ok()?;
     (value.unsigned_abs() <= MAX_SAFE_EMU as u64).then_some(value)
 }

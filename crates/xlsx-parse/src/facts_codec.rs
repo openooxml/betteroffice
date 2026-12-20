@@ -1,15 +1,17 @@
 use std::mem::size_of;
 
-use xlsx_model::CellRef;
+use xlsx_model::{CellRef, MAX_COLS, MAX_ROWS};
 
 use crate::package_facts::{
-    PackageFacts, ReferenceAreaFacts, ReferenceFacts, SheetFacts, any_uncached_formula,
-    chart_part_indices, sheet_facts,
+    PackageFacts, PackageFactsView, ReferenceAreaFacts, ReferenceFacts, SheetFacts,
+    any_uncached_formula, chart_part_indices, sheet_facts,
 };
 use crate::{ParseError, PreservedPackage, SheetVisibility, SourceSheetKind};
 
 #[doc(hidden)]
 pub const SNAPSHOT_RECORD_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+const FACTS_VERSION: u64 = 3;
 
 #[derive(Default)]
 #[doc(hidden)]
@@ -18,7 +20,7 @@ pub struct PackageFactsEncoder {
     record_index: usize,
     pending: Vec<u8>,
     offset: usize,
-    preflight_done: bool,
+    version: Option<u64>,
 }
 
 impl PackageFactsEncoder {
@@ -37,11 +39,18 @@ impl PackageFactsEncoder {
         let charts = self
             .chart_parts
             .get_or_insert_with(|| chart_part_indices(package));
-        if !self.preflight_done {
+        let version = if let Some(version) = self.version {
+            version
+        } else {
+            let view = PackageFactsView::from_package(package);
+            let version = facts_version(
+                (0..package.source_sheet_count())
+                    .any(|index| view.source_sheet_saved_scroll_cell(index).is_some()),
+            );
             for index in 0..package.source_sheet_count() {
                 let mut writer = Writer::default();
                 writer.uint(1);
-                encode_sheet(&mut writer, &sheet_facts(package, index));
+                encode_sheet(&mut writer, &sheet_facts(package, index), version);
                 check_record_length(writer.0.len())?;
             }
             for reference in package.unpatchable_references() {
@@ -54,8 +63,9 @@ impl PackageFactsEncoder {
                 let (path, bytes) = &package.parts[index];
                 check_record_length(chart_record_length(path.len(), bytes.len()))?;
             }
-            self.preflight_done = true;
-        }
+            self.version = Some(version);
+            version
+        };
         if self.offset == self.pending.len() {
             let sheets = package.source_sheet_count();
             let references = package.unpatchable_references();
@@ -63,7 +73,7 @@ impl PackageFactsEncoder {
             match self.record_index {
                 0 => {
                     writer.uint(0);
-                    writer.uint(2);
+                    writer.uint(version);
                     writer.bool(any_uncached_formula(package));
                     writer.usize(sheets);
                     writer.usize(references.len());
@@ -71,7 +81,7 @@ impl PackageFactsEncoder {
                 }
                 index if index <= sheets => {
                     writer.uint(1);
-                    encode_sheet(&mut writer, &sheet_facts(package, index - 1));
+                    encode_sheet(&mut writer, &sheet_facts(package, index - 1), version);
                 }
                 index if index <= sheets + references.len() => {
                     writer.uint(2);
@@ -100,11 +110,19 @@ impl PackageFactsEncoder {
         if max_bytes == 0 {
             return Err(malformed("facts byte budget must be positive"));
         }
-        if !self.preflight_done {
+        let version = if let Some(version) = self.version {
+            version
+        } else {
+            let version = facts_version(
+                facts
+                    .sheets
+                    .iter()
+                    .any(|sheet| sheet.saved_scroll_cell.is_some()),
+            );
             for sheet in &facts.sheets {
                 let mut writer = Writer::default();
                 writer.uint(1);
-                encode_sheet(&mut writer, sheet);
+                encode_sheet(&mut writer, sheet, version);
                 check_record_length(writer.0.len())?;
             }
             for reference in &facts.references {
@@ -116,8 +134,9 @@ impl PackageFactsEncoder {
             for (path, bytes) in &facts.charts {
                 check_record_length(chart_record_length(path.len(), bytes.len()))?;
             }
-            self.preflight_done = true;
-        }
+            self.version = Some(version);
+            version
+        };
         if self.offset == self.pending.len() {
             let sheets = facts.sheets.len();
             let references = facts.references.len();
@@ -125,7 +144,7 @@ impl PackageFactsEncoder {
             match self.record_index {
                 0 => {
                     writer.uint(0);
-                    writer.uint(2);
+                    writer.uint(version);
                     writer.bool(facts.any_uncached_formula);
                     writer.usize(sheets);
                     writer.usize(references);
@@ -133,7 +152,7 @@ impl PackageFactsEncoder {
                 }
                 index if index <= sheets => {
                     writer.uint(1);
-                    encode_sheet(&mut writer, &facts.sheets[index - 1]);
+                    encode_sheet(&mut writer, &facts.sheets[index - 1], version);
                 }
                 index if index <= sheets + references => {
                     writer.uint(2);
@@ -364,7 +383,7 @@ impl PackageFactsBuilder {
         match self.expected {
             None => {
                 self.version = reader.uint()?;
-                if tag != 0 || !matches!(self.version, 1 | 2) {
+                if tag != 0 || !matches!(self.version, 1..=FACTS_VERSION) {
                     return Err(malformed("invalid facts header"));
                 }
                 self.facts.any_uncached_formula = reader.bool()?;
@@ -423,7 +442,15 @@ impl PackageFactsBuilder {
     }
 }
 
-fn encode_sheet(writer: &mut Writer, sheet: &SheetFacts) {
+fn facts_version(has_saved_scroll_cell: bool) -> u64 {
+    if has_saved_scroll_cell {
+        FACTS_VERSION
+    } else {
+        2
+    }
+}
+
+fn encode_sheet(writer: &mut Writer, sheet: &SheetFacts, version: u64) {
     let SheetFacts {
         path,
         kind,
@@ -432,6 +459,7 @@ fn encode_sheet(writer: &mut Writer, sheet: &SheetFacts) {
         protected,
         format_cells,
         header_footer,
+        saved_scroll_cell,
     } = sheet;
     writer.string(path);
     writer.uint(match kind {
@@ -461,11 +489,19 @@ fn encode_sheet(writer: &mut Writer, sheet: &SheetFacts) {
             writer.bytes(bytes);
         }
     }
+    if version >= 3 {
+        writer.bool(saved_scroll_cell.is_some());
+        if let Some(cell) = saved_scroll_cell {
+            writer.uint(u64::from(cell.row));
+            writer.uint(u64::from(cell.col));
+        }
+    }
 }
 
 fn decode_sheet(reader: &mut Reader<'_>, version: u64) -> Result<SheetFacts, ParseError> {
     let mut sheet = SheetFacts {
         header_footer: None,
+        saved_scroll_cell: None,
         path: reader.string()?,
         kind: match reader.uint()? {
             0 => SourceSheetKind::Worksheet,
@@ -499,6 +535,12 @@ fn decode_sheet(reader: &mut Reader<'_>, version: u64) -> Result<SheetFacts, Par
             2 => Some(Some(reader.bytes()?.to_vec())),
             _ => return Err(malformed("invalid facts header footer")),
         };
+    }
+    if version >= 3 && reader.bool()? {
+        let row = reader.u32()?;
+        let col = reader.u32()?;
+        sheet.saved_scroll_cell =
+            (row < MAX_ROWS && col < MAX_COLS).then_some(CellRef::new(row, col));
     }
     Ok(sheet)
 }
@@ -664,10 +706,11 @@ mod tests {
             charts,
             any_uncached_formula,
         } = facts;
+        let version = facts_version(sheets.iter().any(|sheet| sheet.saved_scroll_cell.is_some()));
         let mut framed = Writer::default();
         let mut header = Writer::default();
         header.uint(0);
-        header.uint(2);
+        header.uint(version);
         header.bool(*any_uncached_formula);
         header.usize(sheets.len());
         header.usize(references.len());
@@ -676,7 +719,7 @@ mod tests {
         for sheet in sheets {
             let mut record = Writer::default();
             record.uint(1);
-            encode_sheet(&mut record, sheet);
+            encode_sheet(&mut record, sheet, version);
             framed.bytes(&record.0);
         }
         for reference in references {
@@ -715,7 +758,7 @@ mod tests {
     }
 
     #[test]
-    fn facts_v2_keeps_header_footer_bytes_through_both_encoders() {
+    fn facts_keep_header_footer_bytes_through_both_encoders() {
         let package = header_footer_facts_fixture();
         let facts = PackageFacts::from_package(&package);
         for from_facts in [false, true] {
@@ -807,6 +850,30 @@ mod tests {
     }
 
     #[test]
+    fn both_encoders_use_v3_only_when_a_sheet_has_a_saved_scroll_cell() {
+        let mut package = header_footer_facts_fixture();
+        for (saved, version) in [(None, 2), (Some(CellRef::new(39, 2)), 3)] {
+            package.sheets[1].cell_facts.saved_scroll_cell = saved;
+            let facts = PackageFacts::from_package(&package);
+            for from_facts in [false, true] {
+                let mut encoder = PackageFactsEncoder::new();
+                let mut builder = PackageFactsBuilder::new();
+                while let Some(record) = if from_facts {
+                    encoder.next_from_facts(&facts, usize::MAX)
+                } else {
+                    encoder.next(&package, usize::MAX)
+                }
+                .unwrap()
+                {
+                    builder.push(&record).unwrap();
+                }
+                assert_eq!(builder.version, version);
+                assert_eq!(builder.finish().unwrap(), facts);
+            }
+        }
+    }
+
+    #[test]
     fn facts_v1_sheet_records_have_unknown_header_footer() {
         let mut header = Writer::default();
         header.uint(0);
@@ -837,10 +904,46 @@ mod tests {
     }
 
     #[test]
-    fn facts_v3_header_is_rejected() {
+    fn facts_v2_sheet_records_have_no_saved_scroll_cell() {
         let mut header = Writer::default();
         header.uint(0);
-        header.uint(3);
+        header.uint(2);
+        header.bool(false);
+        header.usize(1);
+        header.usize(0);
+        header.usize(0);
+        let mut sheet = Writer::default();
+        sheet.uint(1);
+        sheet.string("xl/worksheets/sheet1.xml");
+        sheet.uint(0);
+        sheet.uint(0);
+        sheet.bool(true);
+        sheet.uint(0);
+        sheet.uint(1);
+        let mut stream = Writer::default();
+        stream.bytes(&header.0);
+        stream.bytes(&sheet.0);
+        let mut builder = PackageFactsBuilder::new();
+        builder.push(&stream.0).unwrap();
+        let facts = builder.finish().unwrap();
+        assert_eq!(facts.sheets[0].header_footer, Some(None));
+        assert_eq!(facts.sheets[0].saved_scroll_cell, None);
+        let mut encoder = PackageFactsEncoder::new();
+        let mut expected = Writer::default();
+        expected.bytes(&header.0);
+        expected.bytes(&sheet.0);
+        let mut actual = Vec::new();
+        while let Some(record) = encoder.next_from_facts(&facts, usize::MAX).unwrap() {
+            actual.extend(record);
+        }
+        assert_eq!(actual, expected.0);
+    }
+
+    #[test]
+    fn facts_v4_header_is_rejected() {
+        let mut header = Writer::default();
+        header.uint(0);
+        header.uint(4);
         header.bool(false);
         header.usize(0);
         header.usize(0);
@@ -952,6 +1055,7 @@ mod tests {
         expected.sheets.extend([
             SheetFacts {
                 header_footer: None,
+                saved_scroll_cell: Some(CellRef::new(999, 2)),
                 path: String::new(),
                 kind: SourceSheetKind::Dialogsheet,
                 visibility: SheetVisibility::VeryHidden,
@@ -961,6 +1065,7 @@ mod tests {
             },
             SheetFacts {
                 header_footer: None,
+                saved_scroll_cell: None,
                 path: "macro".to_owned(),
                 kind: SourceSheetKind::Macrosheet,
                 visibility: SheetVisibility::Unknown,
@@ -970,6 +1075,7 @@ mod tests {
             },
             SheetFacts {
                 header_footer: None,
+                saved_scroll_cell: None,
                 path: "other".to_owned(),
                 kind: SourceSheetKind::Other,
                 visibility: SheetVisibility::Visible,

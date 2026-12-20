@@ -37,7 +37,7 @@ use crate::caps::{
     BROWSER_SMALL_CAPS_ADVANCE_SCALE, WORD_SMALL_CAPS_ADVANCE_SCALE, uppercase_for_language,
 };
 use crate::font_store::{FontId, FontStore, covered_character};
-use crate::line_break::break_opportunities;
+use crate::line_break::word_break_opportunities;
 use crate::scripts::is_joining_or_indic;
 use crate::shape::{
     ShapeContext, ShapeDirection, ShapeFeature, is_nonspacing_mark, shape_in_context,
@@ -55,6 +55,36 @@ use super::{MAX_RUN_TEXT_BYTES, MeasureError, needs_glyph, pt_to_px, symbol_char
 /// than resolving them did. Not a limit on input: nothing is refused.
 const MAX_KEPT_CHAIN_IDS: usize = 64;
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TextContent {
+    pub(super) only_plain_spaces: bool,
+    pub(super) has_nbsp: bool,
+    pub(super) has_other_whitespace: bool,
+    pub(super) has_visible_text: bool,
+}
+
+impl TextContent {
+    pub(super) fn from_chars(chars: impl Iterator<Item = char>) -> Self {
+        let mut content = Self {
+            only_plain_spaces: true,
+            has_nbsp: false,
+            has_other_whitespace: false,
+            has_visible_text: false,
+        };
+        for ch in chars {
+            content.only_plain_spaces &= ch == ' ';
+            match ch {
+                ' ' => {}
+                '\u{a0}' | '\u{2007}' | '\u{202f}' => content.has_nbsp = true,
+                ch if ch.is_whitespace() => content.has_other_whitespace = true,
+                ch if needs_glyph(ch) => content.has_visible_text = true,
+                _ => {}
+            }
+        }
+        content
+    }
+}
+
 /// One indivisible shaped cluster of a run. A cluster may cover several
 /// source characters (ligature or combining sequence), so every downstream
 /// wrap/hit boundary is cluster-safe by construction.
@@ -69,6 +99,7 @@ pub(super) struct CharAdv {
     pub is_space: bool,
     /// ASCII space or U+3000: trailing instances ignore wrap fit, never justify-compressed.
     pub is_fit_space: bool,
+    pub(super) content: TextContent,
     pub level: u8,
     pub logical_order: u32,
     pub font_size_pt: f32,
@@ -1203,6 +1234,7 @@ fn prepare_text_run(
     // Latin, East Asian and complex-script faces without splitting its source
     // positions or losing cross-character shaping inside a same-style slice.
     struct PlanChar {
+        source: char,
         source_index: usize,
         utf16_offset: u32,
         utf16_len: u32,
@@ -1382,6 +1414,7 @@ fn prepare_text_run(
         // advance — rather than routing the block to browser measurement.
         let utf16_len = ch.len_utf16() as u32;
         plan.push(PlanChar {
+            source: ch,
             source_index: char_index,
             utf16_offset,
             utf16_len,
@@ -1522,6 +1555,7 @@ fn prepare_text_run(
                         ShapedChars::One(' ') | ShapedChars::One('\u{3000}')
                     )
                 }),
+                content: TextContent::from_chars(plan[start..end].iter().map(|item| item.source)),
                 level: pc.level,
                 logical_order: pc.source_index as u32,
                 font_size_pt: pc.line_font_size_pt,
@@ -1542,7 +1576,7 @@ fn prepare_text_run(
     let mut breaks: Vec<usize> = Vec::new();
     if !text.is_empty() {
         let first_cluster = first_cluster_by_char(&chars, byte_offsets.len());
-        for bo in break_opportunities(text) {
+        for bo in word_break_opportunities(text) {
             if bo.byte_index == 0 || bo.byte_index >= text.len() {
                 continue;
             }
@@ -1562,10 +1596,15 @@ fn prepare_text_run(
                 .font_family
                 .as_deref()
                 .unwrap_or(&input.defaults.font_family);
-            input
+            let own = input
                 .chain_for(family, run.bold, run.italic)
-                .map(|chain| chain[0])
-                .unwrap_or(FontId(0))
+                .map(|chain| chain[0]);
+            if !own.as_ref().is_ok_and(|id| store.metrics(*id).is_ok())
+                && let Some(font) = input.empty_run_fallback(store)
+            {
+                return font;
+            }
+            own.unwrap_or(FontId(0))
         },
         |c| c.metrics_font,
     );
@@ -1708,6 +1747,7 @@ mod tests {
                     advance: 1.0,
                     is_space: false,
                     is_fit_space: false,
+                    content: TextContent::from_chars("x".chars()),
                     level: 0,
                     logical_order: rng.below(char_count + 5) as u32,
                     font_size_pt: 11.0,

@@ -368,12 +368,8 @@ impl SourceParts {
         let mut budget = docx_parse::ParseBudget::new(&limits);
         let document = docx_parse::relationships::office_document_path(&parts, &mut budget)
             .unwrap_or_else(|_| DOCUMENT_PART.to_owned());
-        let mut stories = vec![
-            document.clone(),
-            FOOTNOTES_PART.to_owned(),
-            ENDNOTES_PART.to_owned(),
-            COMMENTS_PART.to_owned(),
-        ];
+        let mut stories = vec![document.clone()];
+        stories.extend(NOTE_COMMENT_STORY_PARTS.map(str::to_owned));
         let rels = relationship_part(&document);
         if let Some((path, bytes)) = parts
             .iter()
@@ -579,6 +575,8 @@ pub(crate) const DOCUMENT_PART: &str = "word/document.xml";
 pub(crate) const FOOTNOTES_PART: &str = "word/footnotes.xml";
 pub(crate) const ENDNOTES_PART: &str = "word/endnotes.xml";
 pub(crate) const COMMENTS_PART: &str = "word/comments.xml";
+pub(crate) const NOTE_COMMENT_STORY_PARTS: [&str; 3] =
+    [FOOTNOTES_PART, ENDNOTES_PART, COMMENTS_PART];
 
 fn field<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a Value> {
     value.and_then(|value| value.get(key))

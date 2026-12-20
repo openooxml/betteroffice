@@ -46,6 +46,7 @@ function heldWorker() {
   const viewStore = createPeerlessViewStore({ identity, version: 0, throughSeq: 0, presentedThroughSeq: 0, workerSelection: selection, anchors: null, editState, geometry: null });
   const read = async (request: { kind: string }) => ({ status: 'ok', version: 'native', value:
     request.kind === 'readParagraphs' ? { ok: true, version: 'native', paragraphs: [] } :
+    request.kind === 'commentLiveness' ? { live: [21, 22] } :
     request.kind === 'commentSelectionRange' ? { story: 'body', start: { paraId: 'p', offset: 1 }, end: { paraId: 'p', offset: 4 } } :
     request.kind === 'reviewSnapshot' ? { comments: [], uiComments: [], commentIds: {}, frameEpoch: 1, layoutRevision: 1 } : null });
   const acks: ((outcome: { status: 'applied' | 'refused'; seq: number; reason?: string }) => void)[] = [];
@@ -102,6 +103,17 @@ test('a refused composer add keeps the composer and its text and reports the ref
   expect(textarea()).toBeNull();
   expect(hook().adding).toBe(false);
   expect(errors).toEqual(['stale-version']);
+});
+
+test('a tracked change reply reaches the worker and a refused one reports through onError', async () => {
+  const { view, hook, comment, results, errors } = mount();
+  await act(async () => { hook().callbacks.onTrackedChangeReply!(9, 'Why?'); });
+  expect(comment.mock.calls).toEqual([[{ kind: 'changeReply', id: 9, text: 'Why?' }]]);
+  expect(errors).toEqual([]);
+  results.push(refused('invalid-range'));
+  await act(async () => { hook().callbacks.onTrackedChangeReply!(9, 'Why?'); });
+  expect(errors).toEqual(['invalid-range']);
+  view.unmount();
 });
 
 test('refused sidebar replies, resolves and deletes report through onError', async () => {

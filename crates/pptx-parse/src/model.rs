@@ -613,6 +613,33 @@ pub struct GraphicFrame {
     pub data: GraphicFrameData,
 }
 
+impl GraphicFrame {
+    /// The frame's width, or for an upright table the sum of its columns:
+    /// PowerPoint sizes a table from `a:tblGrid` and ignores a frame that
+    /// disagrees. A grid missing a column's width cannot size the table.
+    #[doc(hidden)]
+    pub fn laid_out_width(&self) -> i64 {
+        let frame = &self.base.transform;
+        let GraphicFrameData::Table(table) = &self.data else {
+            return frame.width;
+        };
+        let columns = table.rows.iter().map(|row| row.cells.len()).max();
+        let upright = frame.rotation_deg == 0.0 && !frame.flip_h && !frame.flip_v;
+        let complete = columns.is_some_and(|columns| table.grid.len() >= columns)
+            && table.grid.iter().all(|width| *width > 0);
+        if frame.width <= 0 || !upright || !complete {
+            return frame.width;
+        }
+        let total = table
+            .grid
+            .iter()
+            .try_fold(0_i64, |total, width| total.checked_add(*width));
+        total
+            .filter(|total| (1..=crate::drawing::MAX_SAFE_EMU).contains(total))
+            .unwrap_or(frame.width)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",

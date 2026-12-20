@@ -147,6 +147,10 @@ fn created_key(values: &BTreeMap<String, Any>) -> Option<&str> {
     (map_number(num_pr, "numId") == Some(recorded)).then_some(key.as_ref())
 }
 
+pub(crate) fn is_numbering_off(num_pr: &serde_json::Value) -> bool {
+    num_pr.get("numId").and_then(serde_json::Value::as_f64) == Some(0.0)
+}
+
 /// The numbering instance and level the `numPr` of `values` names, `(numId, ilvl)`, whatever list
 /// the paragraph is on; `None` when it names none.
 pub(crate) fn numbered_level(values: &BTreeMap<String, Any>) -> Option<(f64, f64)> {

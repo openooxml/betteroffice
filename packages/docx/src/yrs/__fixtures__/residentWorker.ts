@@ -47,7 +47,7 @@ const STUBS: Record<string, string> = {
     export const extractEmbeddedFontFaces = (...args) => testHarness.extractEmbeddedFontFaces(...args);
     export const getEmbeddedFontFaces = (...args) => testHarness.getEmbeddedFontFaces(...args);
   `,
-  '../layout/render/glyphCache': 'export class GlyphCache {}',
+  '../../../../shared/glyphCache': 'export class GlyphCache {}',
   '../layout/render/canvasBackend': `
     export const rasterizeDisplayPageToBackBuffer = async (buffer, page, _options, dpr = 1, zoom = 1) => {
       const scale = dpr * zoom;

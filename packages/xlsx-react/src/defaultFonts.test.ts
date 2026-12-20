@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
-import { configureFontCdn, type BundledFontFace } from '@betteroffice/fonts';
+import { configureFontCdn } from '@betteroffice/fonts';
 import * as fonts from '@betteroffice/fonts';
 import { initWasm, openWorkbook } from '@betteroffice/xlsx';
 import JSZip from 'jszip';
@@ -8,22 +8,32 @@ import { spyOnFontFetch } from '../../fonts/src/fontFetch.test-support';
 import type { FontDecoder } from '../../../shared/office-session/fontDecoder';
 import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
 import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../shared/office-session/fontCdn';
+import { getPageRemoteFontProvider, setPageRemoteFontProvider } from '../../../shared/office-session/fontCdnRuntime';
 import { withinTestBudget } from '../../../shared/office-session/testing/loadBudget';
+import { recordXlsxPaintFont, xlsxPaintFontOf,
+  type XlsxSessionPaint } from '../../../shared/office-session/xlsxSessionPaint';
 import * as scripts from '../../../shared/office-session/textScripts';
 import { configureFontCdn as configureTestFontCdn } from '../../fonts/src/fontCdn';
 import { createSessionHost } from '../../../shared/office-session/host';
 import { createInProcessPair } from '../../../shared/office-session/testing/inProcessTransport';
-import type { DisplayList, TextCmd } from '@betteroffice/xlsx';
-import { createDefaultFontPainter, xlsxDefaultFontManager } from './defaultFonts';
+import type { DisplayList, TextCmd, XlsxPngOptions, XlsxPngTarget } from '@betteroffice/xlsx';
+import { createDefaultFontPainter, exportFaces, xlsxDefaultFontManager } from './defaultFonts';
 import { createWorkbookSession } from '../../xlsx/src/session/client';
 import type { WorkbookSessionMethods } from '../../xlsx/src/session/methods';
 import { paintDisplayList } from '../../xlsx/src/render/canvas2d';
+import { displayListToPng } from '../../xlsx/src/render/png';
 import { engineKind, renderPng } from '../../xlsx/src/wasm/enginePng';
 import { createXlsxCommandController } from './commands/createXlsxCommandStore';
 import { createInThreadAsyncEditorApi } from './createInThreadAsyncEditorApi';
+import { createAsyncEditorApi } from './worker/createAsyncEditorApi';
+import type { WorkerEditorApiBridge } from './worker/createWorkerEditorApi';
+import type { PeerlessWorkbookSession } from './worker/usePeerlessSessionWorkbook';
 import type { XlsxEditorApi } from './XlsxEditor.types';
+import { mirrorSessionPaint, xlsxSessionPaintPixels } from './worker/sessionPaint';
 
-const descriptors = ['document', 'FontFace', 'OffscreenCanvas'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+type BundledFontFace = (typeof fonts.BUNDLED_FONTS)[number];
+
+const descriptors = ['document', 'FontFace', 'OffscreenCanvas', 'fonts'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
 const restorers: (() => void)[] = [];
 
 afterEach(() => {
@@ -40,11 +50,13 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function browser(gate: Promise<void> | ((family: string, descriptors: FontFaceDescriptors) => Promise<void>) = Promise.resolve()) {
+function browser(gate: Promise<void> | ((family: string, descriptors: FontFaceDescriptors, bytes: ArrayBuffer) => Promise<void>) = Promise.resolve()) {
   const added: Face[] = [];
   class Face {
-    constructor(readonly family: string, readonly bytes: ArrayBuffer, readonly descriptors: FontFaceDescriptors) {}
-    async load() { await (typeof gate === 'function' ? gate(this.family, this.descriptors) : gate); return this; }
+    constructor(readonly family: string, readonly bytes: ArrayBuffer, readonly descriptors: FontFaceDescriptors = {}) {}
+    get weight() { return this.descriptors.weight ?? 'normal'; }
+    get style() { return this.descriptors.style ?? 'normal'; }
+    async load() { await (typeof gate === 'function' ? gate(this.family, this.descriptors, this.bytes) : gate); return this; }
   }
   const remove = mock((face: Face) => { added.splice(added.indexOf(face), 1); });
   Object.defineProperty(globalThis, 'FontFace', { configurable: true, value: Face });
@@ -59,16 +71,19 @@ function display(...faces: { family: string; bold?: boolean; italic?: boolean }[
   } as TextCmd)) };
 }
 
-function provider(bytes: (face: BundledFontFace) => Promise<ArrayBuffer> = async (face) => new ArrayBuffer(face.byteLength)) {
+function provider(bytes: (face: BundledFontFace) => Promise<ArrayBuffer | null> = async (face) => new ArrayBuffer(face.byteLength)) {
   const face = (family: string, bold: boolean, italic: boolean): BundledFontFace => ({
     family, weight: bold ? 700 : 400, style: italic ? 'italic' : 'normal',
     file: `${family}-${bold}-${italic}.ttf.zst`, byteLength: family === 'Noto Sans JP' ? 12 : 4,
   });
+  // Selawik, Segoe UI's face, is upright only.
   const metric = mock((family: string, bold: boolean, italic: boolean) =>
     family === 'Calibri' ? face('Carlito', bold, italic) : family === 'Arial' ? face('Liberation Sans', bold, italic)
-      : family === 'MS Gothic' ? face('Noto Sans JP', bold, italic) : undefined);
+      : family === 'MS Gothic' ? face('Noto Sans JP', bold, italic) : family === 'Segoe UI' && !italic ? face('Selawik', bold, false)
+        : undefined);
   const bundled = mock((family: string, bold: boolean, italic: boolean) =>
     family === 'Carlito' || family === 'Noto Sans Thai' ? face(family, bold, italic) : undefined);
+  const lastResort = mock(fonts.resolveLastResortFace);
   const scriptFace = mock(fonts.resolveScriptFallbackFace);
   const scriptLoads = mock(bytes);
   const create = mock((_options?: unknown, runtime?: { decoder?: FontDecoder }) => {
@@ -85,36 +100,134 @@ function provider(bytes: (face: BundledFontFace) => Promise<ArrayBuffer> = async
       load(resolveFace(family, bold, italic), bytes);
     return {
       resolve: resolve(metric), resolveFamily: resolve(bundled),
+      resolveLastResort: (...args: Parameters<typeof fonts.resolveLastResortFace>) =>
+        load(fonts.resolveLastResortFace(...args), bytes),
       resolveScriptFallback: (...args: Parameters<typeof fonts.resolveScriptFallbackFace>) =>
         load(fonts.resolveScriptFallbackFace(...args), scriptLoads),
     };
   });
   const module = {
-    resolveMetricCompatFace: metric, resolveBundledFamilyFace: bundled,
+    resolveMetricCompatFace: metric, resolveBundledFamilyFace: bundled, resolveLastResortFace: lastResort,
     resolveScriptFallbackFace: scriptFace, createFontProvider: create,
   } as unknown as Awaited<ReturnType<typeof xlsxDefaultFontManager.load>>;
   const imported = spyOn(xlsxDefaultFontManager, 'load').mockResolvedValue(module);
   const remoteGate = { wait: Promise.resolve() as Promise<void> };
+  /** What the look-alike serves: the requested face, only its regular face, or nothing. */
+  const remoteServes = { faces: 'requested' as 'requested' | 'regular' | 'none' };
+  const lookAlike = (family: string) => family === 'Tahoma' || family === 'Arial Black' || family === 'Verdana';
   const remoteLoads = mock(async (family: string, alias: string, face: { weight: number; style: string }, fontSet: FontFaceSet,
     options: { provider?: unknown; signal?: AbortSignal }) => {
-    if (family !== 'Tahoma') return [];
+    if (!lookAlike(family) || remoteServes.faces === 'none') return [];
     await remoteGate.wait;
     options.signal?.throwIfAborted();
-    const font = { family: alias, remote: 'Open Sans', weight: face.weight, style: face.style, provider: options.provider };
+    const served = remoteServes.faces === 'regular' ? { weight: 400, style: 'normal' } : face;
+    const font = { family: alias, remote: 'Open Sans', weight: served.weight, style: served.style, provider: options.provider };
     fontSet.add(font as unknown as FontFace);
     return [font as unknown as FontFace];
   });
   const remote = {
-    resolveWordFamilySubstitute: (family: string) => family === 'Tahoma' ? { remote: 'Open Sans', generic: 'sans-serif' } : undefined,
+    resolveWordFamilySubstitute: (family: string) => lookAlike(family) ? { remote: 'Open Sans', generic: 'sans-serif' } : undefined,
     loadRemoteFontFaces: remoteLoads,
     isRemoteFontFace: (face: object) => 'remote' in face,
   } as unknown as Awaited<ReturnType<typeof xlsxDefaultFontManager.loadRemote>>;
   const remoteImported = spyOn(xlsxDefaultFontManager, 'loadRemote').mockResolvedValue(remote);
   restorers.push(() => imported.mockRestore(), () => remoteImported.mockRestore());
-  return { imported, create, metric, bundled, scriptFace, scriptLoads, module, remoteImported, remoteLoads, remoteGate };
+  return { imported, create, metric, bundled, lastResort, scriptFace, scriptLoads, module, remoteImported, remoteLoads, remoteGate, remoteServes };
 }
 
 function decoder() { return mock<FontDecoder>(async () => ({ font: new Uint8Array([0, 1, 0, 0]).buffer })); }
+
+test('session mirrors isolate scoped app and host faces and can transfer a bundled face again', async () => {
+  const { added } = browser();
+  provider();
+  const requests: Parameters<XlsxSessionPaint['paint']>[1][] = [];
+  const owner = (): XlsxSessionPaint => ({
+    fonts: recordXlsxPaintFont.retain(),
+    async paint(_, request, transfer) {
+      requests.push(structuredClone(request, { transfer }));
+      return { width: 1, height: 1, data: new Uint8ClampedArray(4), fontBytes: 0, loadedFamilies: [] };
+    },
+  });
+  const first = owner();
+  const second = owner();
+  const controller = new AbortController();
+  const decode = decoder();
+  const source = { kind: 'bundled', packs: ['latin'], profile: 'full' } satisfies
+    Parameters<typeof xlsxDefaultFontManager.prepare>[0]['source'];
+  const appBytes = new ArrayBuffer(2);
+  const hostBytes = new ArrayBuffer(3);
+  let painter: ReturnType<typeof createDefaultFontPainter> | undefined;
+  try {
+    const prepared = await xlsxDefaultFontManager.prepare({ source, loading: 'on-demand', faces: [
+      { family: 'App Probe', key: 'app probe|false|false', bold: false, italic: false, weight: 400, style: 'normal', data: appBytes },
+    ] }, decode, controller.signal, first);
+    painter = createDefaultFontPainter(decode, () => {}, {
+      source, prepared, sessionPaint: first, remoteFonts: 'off',
+      loadFontFace: async ({ family }) => family === 'Host Probe' ? hostBytes : null,
+    });
+    await painter.load(display({ family: 'Host Probe' }, { family: 'Calibri' }));
+    const fontSet = document.fonts;
+    const scoped = [...added] as unknown as FontFace[];
+    expect(scoped.map((face) => xlsxPaintFontOf(face, first)?.bytes.byteLength).sort()).toEqual([2, 3, 4]);
+    for (const face of scoped) expect(xlsxPaintFontOf(face, second)).toBeUndefined();
+    const bundled = scoped.find((face) => xlsxPaintFontOf(face, first)?.transfer)!;
+    expect(bundled).toBeDefined();
+    const shared = new FontFace('Shared', new ArrayBuffer(1));
+    fontSet.add(shared);
+    recordXlsxPaintFont(shared, { family: 'Shared', bytes: new ArrayBuffer(1), descriptors: {} });
+
+    const canvas = { width: 1, height: 1 } as HTMLCanvasElement;
+    const context = { getContextAttributes: () => ({}) } as CanvasRenderingContext2D;
+    const frame = display();
+    const publish = (mirror: ReturnType<typeof mirrorSessionPaint>) => {
+      mirror(canvas, context, frame, frame, 1, () => null);
+      return xlsxSessionPaintPixels.get(canvas)!;
+    };
+    const mirror = mirrorSessionPaint(first);
+    const original = publish(mirror);
+    expect(await original()).toMatchObject({ transferredBytes: 4, copiedBytes: 6 });
+    const other = publish(mirrorSessionPaint(second));
+    expect(await other()).toMatchObject({ transferredBytes: 0, copiedBytes: 1 });
+    expect(requests[1]!.addedFaces.map(([, font]) => font.family)).toEqual(['Shared']);
+    fontSet.delete(bundled);
+    await publish(mirror)();
+    fontSet.add(bundled);
+    expect(await publish(mirror)()).toMatchObject({ transferredBytes: 8, copiedBytes: 6 });
+    expect(await original()).toMatchObject({ transferredBytes: 4, copiedBytes: 6 });
+    const readded = requests[3]!.addedFaces[0]?.[1];
+    expect(readded && 'bytes' in readded ? readded.bytes.byteLength : 0).toBe(4);
+    expect(appBytes.byteLength).toBe(2);
+    expect(hostBytes.byteLength).toBe(3);
+    first.fonts.dispose();
+    expect(xlsxPaintFontOf(bundled, first)).toBeUndefined();
+    expect(xlsxPaintFontOf(shared, first)).toBeUndefined();
+    expect(xlsxPaintFontOf(shared, second)?.bytes.byteLength).toBe(1);
+    second.fonts.dispose();
+    expect(xlsxPaintFontOf(shared)).toBeUndefined();
+    expect(added).toContain(shared as unknown as typeof added[number]);
+  } finally {
+    painter?.dispose();
+    controller.abort();
+    first.fonts.dispose();
+    second.fonts.dispose();
+  }
+});
+
+/** `family` measures as installed on this machine; the document keeps its font set. */
+function installLocally(family: string, covers: (text: string) => boolean = () => true) {
+  let font = '';
+  const setFont = mock((value: string) => { font = value; });
+  const getContext = mock(() => ({
+    set font(value: string) { setFont(value); },
+    get font() { return font; },
+    measureText: (text: string) => ({ width: font.includes(family) && covers(text) ? 2 : 1 }),
+  }));
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    fonts: (globalThis.document as Document).fonts,
+    createElement: () => ({ getContext }),
+  } });
+  return { getContext, setFont };
+}
 
 function cellText(text: string, options: Partial<TextCmd> = {}): TextCmd {
   return { op: 'text', x: 0, y: 12, text, color: '#000000', fontSize: 12, fontFamily: 'Calibri', ...options };
@@ -416,6 +529,86 @@ describe.skipIf(engineKind === 'native')('editor PNG fonts', () => {
       expect(painted).toContainEqual({ text, font: expect.stringContaining(`"${exported[0]!.family}"`) });
     } finally { painter.dispose(); handle.dispose(); }
   }, 30_000);
+
+  test('an editor PNG draws italic Segoe UI in the last resort face the editor drew it with, beside Calibri', async () => {
+    const handle = await singleCellWorkbook();
+    const { remove } = browser();
+    const { painted } = canvasText();
+    provider();
+    const painter = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' });
+    try {
+      handle.editCell(0, 0, 0, 'Slanted');
+      handle.patchRangeStyle(0, 'A1', { fontFamily: 'Segoe UI', italic: true });
+      handle.editCell(0, 0, 1, 'Upright');
+      handle.patchRangeStyle(0, 'B1', { fontFamily: 'Calibri' });
+      await painter.load(display({ family: 'Segoe UI', italic: true }));
+      await painter.load(display({ family: 'Segoe UI' }));
+
+      const api = createInThreadAsyncEditorApi({ handle, commands: createXlsxCommandController().store,
+        flushPendingInput: async () => {} } as unknown as XlsxEditorApi, false, () => {});
+      await expect(api.renderPng({ sheet: 0, range: 'A1:B1' })).resolves.toEqual(new TextEncoder().encode('png'));
+      const drawnWith = (text: string) => {
+        const alias = /"(bo-xlsx-png-[^"]+)"/.exec(painted.find((call) => call.text === text)?.font ?? '')?.[1];
+        const face = remove.mock.calls.map(([installed]) => installed).find(({ family }) => family === alias);
+        return face && { byteLength: face.bytes.byteLength, style: face.descriptors.style };
+      };
+      expect(drawnWith('Slanted')).toEqual({ byteLength: fonts.resolveLastResortFace('Segoe UI', false, true, 'word').byteLength, style: 'italic' });
+      expect(drawnWith('Upright')).toEqual({ byteLength: 4, style: 'normal' });
+    } finally { painter.dispose(); handle.dispose(); }
+  }, 30_000);
+
+  test('an editor PNG draws a family from the page font set while the page draws one of its styles in another face', async () => {
+    const handle = await singleCellWorkbook();
+    browser();
+    const { painted } = canvasText();
+    provider();
+    const offline = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' });
+    const online = createDefaultFontPainter(decoder(), () => {});
+    try {
+      handle.editCell(0, 0, 0, 'Plain');
+      handle.patchRangeStyle(0, 'A1', { fontFamily: 'Calibri' });
+      handle.editCell(0, 0, 1, 'Regular');
+      handle.patchRangeStyle(0, 'B1', { fontFamily: 'Tahoma' });
+      handle.editCell(0, 0, 2, 'Heavy');
+      handle.patchRangeStyle(0, 'C1', { fontFamily: 'Tahoma', bold: true });
+      await offline.load(display({ family: 'Tahoma' }, { family: 'Tahoma', bold: true }));
+      // the look-alike's bold face, added after the last resort bold face, draws bold Tahoma on screen.
+      await online.load(display({ family: 'Tahoma', bold: true }));
+
+      const api = createInThreadAsyncEditorApi({ handle, commands: createXlsxCommandController().store,
+        flushPendingInput: async () => {} } as unknown as XlsxEditorApi, false, () => {});
+      await expect(api.renderPng({ sheet: 0, range: 'A1:C1' })).resolves.toEqual(new TextEncoder().encode('png'));
+      const font = (text: string) => painted.find((call) => call.text === text)?.font;
+      expect(font('Plain')).toContain('"bo-xlsx-png-');
+      for (const text of ['Heavy', 'Regular']) expect(font(text)).toMatch(/^[^"]*"Tahoma"/);
+    } finally { offline.dispose(); online.dispose(); handle.dispose(); }
+  }, 30_000);
+
+  test('an editor PNG draws a family from the page font set while the page holds a host face of it', async () => {
+    const handle = await singleCellWorkbook();
+    browser();
+    const { painted } = canvasText();
+    provider();
+    const painter = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' });
+    try {
+      handle.editCell(0, 0, 0, 'Plain');
+      handle.patchRangeStyle(0, 'A1', { fontFamily: 'Calibri' });
+      handle.editCell(0, 0, 1, 'Regular');
+      handle.patchRangeStyle(0, 'B1', { fontFamily: 'Verdana' });
+      handle.editCell(0, 0, 2, 'Heavy');
+      handle.patchRangeStyle(0, 'C1', { fontFamily: 'Verdana', bold: true });
+      await painter.load(display({ family: 'Verdana' }));
+      // the browser draws bold Verdana in the nearest heavier face, this one.
+      document.fonts.add(await new FontFace('Verdana', new ArrayBuffer(4), { weight: '900' }).load());
+
+      const api = createInThreadAsyncEditorApi({ handle, commands: createXlsxCommandController().store,
+        flushPendingInput: async () => {} } as unknown as XlsxEditorApi, false, () => {});
+      await expect(api.renderPng({ sheet: 0, range: 'A1:C1' })).resolves.toEqual(new TextEncoder().encode('png'));
+      const font = (text: string) => painted.find((call) => call.text === text)?.font;
+      expect(font('Plain')).toContain('"bo-xlsx-png-');
+      for (const text of ['Heavy', 'Regular']) expect(font(text)).toMatch(/^[^"]*"Verdana"/);
+    } finally { painter.dispose(); handle.dispose(); }
+  }, 30_000);
 });
 
 for (const cdn of ['disabled', 'implicit', 'explicit'] as const) {
@@ -642,6 +835,37 @@ test('a family without a bundled face loads its look-alike from the remote provi
   expect(repaint).toHaveBeenCalledTimes(1);
   await createDefaultFontPainter(decoder(), repaint, { remoteFonts: 'google' }).load(display({ family: 'Tahoma', bold: true }));
   expect(remoteLoads.mock.calls.map((call) => call[4].provider)).toEqual(['bunny', 'google']);
+});
+
+test('existing painters use the latest page provider unless a provider is explicit', async () => {
+  browser();
+  const { remoteLoads } = provider();
+  const cdn = getFontCdnConfiguration();
+  const previous = getPageRemoteFontProvider();
+  restorers.push(() => setFontCdnConfiguration(cdn), () => setPageRemoteFontProvider(previous));
+  setPageRemoteFontProvider(undefined);
+  const list = display({ family: 'Tahoma' });
+  const implicit = createDefaultFontPainter(decoder(), () => {});
+  const online = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'bunny' });
+  const offline = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' });
+  try {
+    configureFontCdn({ baseUrl: false, remote: 'off' });
+    await implicit.load(list);
+    expect(remoteLoads).not.toHaveBeenCalled();
+    await online.load(list);
+    expect(remoteLoads.mock.calls.map((call) => call[4].provider)).toEqual(['bunny']);
+
+    configureFontCdn({ baseUrl: false, remote: 'google' });
+    const bold = display({ family: 'Tahoma', bold: true });
+    await offline.load(bold);
+    expect(remoteLoads).toHaveBeenCalledTimes(1);
+    await implicit.load(bold);
+    expect(remoteLoads.mock.calls.map((call) => call[4].provider)).toEqual(['bunny', 'google']);
+  } finally {
+    implicit.dispose();
+    online.dispose();
+    offline.dispose();
+  }
 });
 
 test('a font face loader serves a cell family ahead of bundled faces, under the cell\'s own name, and repaints', async () => {
@@ -956,17 +1180,352 @@ test('remote fonts off, bundled faces and locally installed families never reach
   await createDefaultFontPainter(decoder(), repaint, { remoteFonts: 'off' }).load(display({ family: 'Tahoma' }));
   await createDefaultFontPainter(decoder(), repaint).load(display({ family: 'Calibri' }));
   expect(remoteImported).not.toHaveBeenCalled();
-  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
-    fonts: (globalThis.document as Document).fonts,
-    createElement: () => ({ getContext: () => {
-      let font = '';
-      return { set font(value: string) { font = value; }, get font() { return font; },
-        measureText: () => ({ width: font.includes('Tahoma') ? 2 : 1 }) };
-    } }),
-  } });
+  expect(added.map((face) => (face as unknown as { family: string }).family)).toEqual(['Tahoma', 'Calibri']);
+  // a fresh font set: the last resort face above stands in for a Tahoma the machine lacked.
+  const installed = browser();
+  installLocally('Tahoma');
   await createDefaultFontPainter(decoder(), repaint).load(display({ family: 'Tahoma', italic: true }));
   expect(remoteLoads).not.toHaveBeenCalled();
-  expect(added.map((face) => (face as unknown as { family: string }).family)).toEqual(['Calibri']);
+  expect(installed.added).toEqual([]);
+});
+
+test('remote fonts off preserves a locally installed CJK-only family', async () => {
+  const family = 'Local Japanese';
+  const { added } = browser();
+  installLocally(family, (text) => /\p{Script=Han}/u.test(text));
+  provider();
+  await createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' }).load(display({ family }));
+  expect(added).toEqual([]);
+});
+
+test('remote fonts off preserves a locally installed Hangul-only family', async () => {
+  const family = 'Local Korean';
+  const { added } = browser();
+  installLocally(family, (text) => /^\p{Script=Hangul}+$/u.test(text));
+  provider();
+  await createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' }).load(display({ family }));
+  expect(added).toEqual([]);
+});
+
+test('remote fonts off probes an installed family only once across paints', async () => {
+  const family = 'Local Font';
+  browser();
+  const { getContext } = installLocally(family);
+  provider();
+  let settled = deferred<void>();
+  const painter = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off', onSettled: () => settled.resolve() });
+  painter.paint(display({ family }), () => {});
+  await settled.promise;
+  settled = deferred<void>();
+  painter.paint(display({ family, bold: true }), () => {});
+  await settled.promise;
+  expect(getContext).toHaveBeenCalledTimes(1);
+});
+
+test('remote fonts off skips a substitute when the family is installed after a failed load', async () => {
+  const family = 'Local Font';
+  const { added } = browser();
+  let installed = false;
+  const { getContext } = installLocally(family, () => installed);
+  const load = mock(async (face: BundledFontFace) => installed ? new ArrayBuffer(face.byteLength) : null);
+  provider(load);
+  const settled = deferred<void>();
+  const painter = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off', onSettled: () => settled.resolve() });
+  const frame = display({ family });
+  painter.paint(frame, () => {});
+  await settled.promise;
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(added).toEqual([]);
+
+  installed = true;
+  painter.paint(frame, () => {});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(added).toEqual([]);
+  expect(getContext).toHaveBeenCalledTimes(2);
+});
+
+test('the local font probe quotes a tab as a CSS escape', async () => {
+  browser();
+  const { setFont } = installLocally('Local\\9 Font');
+  provider();
+  await createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' }).load(display({ family: 'Local\tFont' }));
+  expect(setFont).toHaveBeenCalledWith('72px "Local\\9 Font", monospace');
+});
+
+test('remote fonts off registers the Word last resort face for an unknown sans family', async () => {
+  const family = 'Unknown Sans';
+  const expected = fonts.resolveLastResortFace(family, false, false, 'word');
+  const { added } = browser();
+  const load = mock(async (face: BundledFontFace) => new ArrayBuffer(face.byteLength));
+  const { lastResort } = provider(load);
+  await createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' }).load(display({ family }));
+  expect(lastResort).toHaveBeenCalledWith(family, false, false, 'word');
+  expect(load).toHaveBeenCalledWith(expected);
+  expect(added.map((face) => face.family)).toEqual([family]);
+});
+
+test('remote fonts off skips a substitute when a real bold face appears', async () => {
+  const family = 'Verdana';
+  const { added } = browser();
+  const { lastResort } = provider();
+  const painter = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
+  await painter.load(display({ family }));
+  expect(added.map((face) => [face.family, face.descriptors.weight])).toEqual([[family, '400']]);
+  const [substitute] = added;
+  const realBold = await new FontFace(family, new ArrayBuffer(4), { weight: '700' }).load();
+  document.fonts.add(realBold);
+  await painter.load(display({ family, bold: true }));
+  expect(lastResort).toHaveBeenCalledTimes(1);
+  expect(added).toEqual([substitute, realBold as unknown as typeof substitute]);
+});
+
+test('remote fonts off skips a bold substitute when a real regular face appears', async () => {
+  const family = 'Tahoma';
+  const { added } = browser();
+  const { lastResort } = provider();
+  const painter = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
+  await painter.load(display({ family }));
+  expect(added.map((face) => [face.family, face.weight])).toEqual([[family, '400']]);
+  document.fonts.add(await new FontFace(family, new ArrayBuffer(4), { weight: '400' }).load());
+  await painter.load(display({ family, bold: true }));
+  expect(added.map((face) => [face.family, face.weight])).toEqual([[family, '400'], [family, '400']]);
+  expect(lastResort).toHaveBeenCalledTimes(1);
+});
+
+test('remote fonts off, a last resort face does not count as the family installed for its other styles', async () => {
+  const { added } = browser();
+  const { fonts } = (globalThis as unknown as { document: { fonts: FontFaceSet } }).document;
+  // a registered face makes its family measure as installed, as a canvas does.
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { fonts, createElement: () => ({ getContext: () => {
+    let font = '';
+    return { set font(value: string) { font = value; }, get font() { return font; },
+      measureText: () => ({ width: font.includes('"Verdana"') && added.some((face) => face.family === 'Verdana') ? 2 : 1 }) };
+  } }) } });
+  const { lastResort } = provider();
+  const painter = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
+  await painter.load(display({ family: 'Verdana' }));
+  await painter.load(display({ family: 'Verdana', bold: true }));
+  expect(lastResort).toHaveBeenCalledWith('Verdana', true, false, 'word');
+  expect(added.map((face) => [face.family, face.descriptors.weight])).toEqual([['Verdana', '400'], ['Verdana', '700']]);
+});
+
+test('a remote provider loads over the last resort face registered while remote fonts were off', async () => {
+  const { added } = browser();
+  const { remoteLoads } = provider();
+  await createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' }).load(display({ family: 'Tahoma' }));
+  expect(added.map((face) => face.family)).toEqual(['Tahoma']);
+  await createDefaultFontPainter(decoder(), mock(() => {})).load(display({ family: 'Tahoma' }));
+  expect(remoteLoads).toHaveBeenCalledTimes(1);
+  // added after it, the remote face takes the characters its slices cover; the substitute keeps the rest.
+  expect(added.map((face) => 'remote' in face)).toEqual([false, true]);
+});
+
+test('a look-alike without the requested style replaces that style\'s last resort face until remote fonts are off again', async () => {
+  const { added } = browser();
+  const { remoteServes } = provider();
+  remoteServes.faces = 'regular';
+  const faces = () => added.map((face) => 'remote' in face
+    ? `remote ${(face as unknown as { weight: number }).weight}` : `last resort ${face.descriptors.weight}`);
+  // a change of remoteFonts disposes the editor's painter before it makes the next one.
+  const paintBold = async (options: { remoteFonts?: 'off' }) => {
+    const painter = createDefaultFontPainter(decoder(), mock(() => {}), options);
+    await painter.load(display({ family: 'Tahoma', bold: true }));
+    painter.dispose();
+  };
+  await paintBold({ remoteFonts: 'off' });
+  expect(faces()).toEqual(['last resort 700']);
+  // as on a page opened with remote fonts on, bold cells draw the remote regular face, emboldened.
+  await paintBold({});
+  expect(faces()).toEqual(['remote 400']);
+  await paintBold({ remoteFonts: 'off' });
+  expect(faces()).toEqual(['remote 400', 'last resort 700']);
+});
+
+test('a last resort face stays while a live painter with remote fonts off draws with it', async () => {
+  const { added } = browser();
+  const { remoteLoads, remoteServes } = provider();
+  remoteServes.faces = 'regular';
+  await createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' }).load(display({ family: 'Tahoma', bold: true }));
+  await createDefaultFontPainter(decoder(), mock(() => {})).load(display({ family: 'Tahoma', bold: true }));
+  expect(remoteLoads).toHaveBeenCalledTimes(1);
+  expect(added.map((face) => 'remote' in face)).toEqual([false, true]);
+});
+
+test('a last resort face a remote face would replace goes with its last live painter, and the other editors repaint', async () => {
+  const { added } = browser();
+  const { remoteServes } = provider();
+  remoteServes.faces = 'regular';
+  const offline = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
+  await offline.load(display({ family: 'Tahoma', bold: true }));
+  const repaint = mock(() => {});
+  await createDefaultFontPainter(decoder(), repaint).load(display({ family: 'Tahoma', bold: true }));
+  expect(added.map((face) => 'remote' in face)).toEqual([false, true]);
+  const repaints = repaint.mock.calls.length;
+  offline.dispose();
+  expect(added.map((face) => 'remote' in face)).toEqual([true]);
+  expect(repaint).toHaveBeenCalledTimes(repaints + 1);
+  await createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' }).load(display({ family: 'Tahoma', bold: true }));
+  expect(added.map((face) => 'remote' in face)).toEqual([true, false]);
+});
+
+test('a remote load that brings no face keeps the last resort face', async () => {
+  const { added } = browser();
+  const { remoteLoads, remoteServes } = provider();
+  remoteServes.faces = 'none';
+  const offline = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
+  await offline.load(display({ family: 'Tahoma', bold: true }));
+  offline.dispose();
+  await createDefaultFontPainter(decoder(), mock(() => {})).load(display({ family: 'Tahoma', bold: true }));
+  expect(remoteLoads).toHaveBeenCalledTimes(1);
+  expect(added.map((face) => face.descriptors.weight)).toEqual(['700']);
+});
+
+test('remote fonts off, a family with no bundled face draws in the last resort face unless the machine has it', async () => {
+  const { added } = browser();
+  const { lastResort, remoteImported } = provider();
+  const repaint = mock(() => {});
+  await createDefaultFontPainter(decoder(), repaint, { remoteFonts: 'off' }).load(display({ family: 'Verdana' }));
+  expect(lastResort).toHaveBeenCalledWith('Verdana', false, false, 'word');
+  expect(added.map((face) => [(face as unknown as { family: string }).family,
+    (face as unknown as { descriptors: FontFaceDescriptors }).descriptors.weight])).toEqual([['Verdana', '400']]);
+  installLocally('Georgia');
+  await createDefaultFontPainter(decoder(), repaint, { remoteFonts: 'off' }).load(display({ family: 'Georgia' }));
+  expect(lastResort.mock.calls.filter(([family]) => family === 'Georgia')).toEqual([]);
+  expect(remoteImported).not.toHaveBeenCalled();
+  expect(added).toHaveLength(1);
+});
+
+test('an export supplies italic Segoe UI only when every requested Segoe UI style has a last resort face', async () => {
+  const { added } = browser();
+  provider();
+  const painter = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
+  // italic cells painted before Selawik regular is registered keep the last resort face.
+  await painter.load(display({ family: 'Segoe UI', italic: true }));
+  await painter.load(display({ family: 'Segoe UI' }));
+  expect(added.map((face) => face.descriptors.style)).toEqual(['italic', 'normal']);
+  const italic = { family: 'Segoe UI', bold: false, italic: true };
+  const calibri = { family: 'Calibri', bold: false, italic: false };
+  const exported = async (upright: typeof calibri) => (await exportFaces([upright, italic], null))
+    .map(({ bytes, ...face }) => ({ ...face, byteLength: bytes.byteLength }));
+  expect(await exported({ ...italic, italic: false })).toEqual([
+    { family: 'Segoe UI', bold: false, italic: false, byteLength: 4 },
+  ]);
+  expect(await exported(calibri)).toEqual([
+    { ...calibri, byteLength: 4 },
+    { ...italic, byteLength: fonts.resolveLastResortFace('Segoe UI', false, true, 'word').byteLength },
+  ]);
+  // an italic face the host registered since draws the italic cells, so the export supplies no face for them.
+  document.fonts.add(await new FontFace('Segoe UI', new ArrayBuffer(4), { style: 'italic' }).load());
+  expect(await exported(calibri)).toEqual([{ ...calibri, byteLength: 4 }]);
+});
+
+test('an export with no bundled family fetches no last resort face', async () => {
+  browser();
+  const load = mock(async (face: BundledFontFace) => new ArrayBuffer(face.byteLength));
+  provider(load);
+  await createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' }).load(display({ family: 'Verdana' }));
+  expect(load).toHaveBeenCalledTimes(1);
+  load.mockImplementation(async () => { throw new Error('offline'); });
+  // the xlsx engine's own faces draw such a sheet, so a face the export would not use cannot fail it.
+  await expect(exportFaces([{ family: 'Verdana', bold: false, italic: false }], null)).resolves.toEqual([]);
+  expect(load).toHaveBeenCalledTimes(1);
+});
+
+test('an export leaves Verdana to a host face registered while substitute bytes load', async () => {
+  browser();
+  const last = fonts.resolveLastResortFace('Verdana', false, false, 'word');
+  const started = deferred<void>();
+  const pending = deferred<ArrayBuffer>();
+  const load = mock(async (face: BundledFontFace) => new ArrayBuffer(face.byteLength));
+  provider(load);
+  const painter = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' });
+  const requests = ['Calibri', 'Verdana'].map((family) => ({ family, bold: false, italic: false }));
+  try {
+    await painter.load(display({ family: 'Verdana' }));
+    load.mockImplementation(async (face) => {
+      if (face.file !== last.file) return new ArrayBuffer(face.byteLength);
+      started.resolve();
+      return pending.promise;
+    });
+    const exporting = exportFaces(requests, null);
+    await Promise.race([started.promise, exporting]);
+    document.fonts.add(await new FontFace('vErDaNa', new ArrayBuffer(4)).load());
+    pending.resolve(new ArrayBuffer(last.byteLength));
+    expect(await exporting).toEqual([{ ...requests[0]!, bytes: new Uint8Array(4) }]);
+  } finally { painter.dispose(); }
+});
+
+test('an export omits the Verdana substitute after its painter unmounts and the look-alike fails', async () => {
+  const { added } = browser();
+  const { remoteLoads, remoteServes } = provider();
+  remoteServes.faces = 'none';
+  const offline = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' });
+  const online = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'google' });
+  const frame = display({ family: 'Verdana' });
+  const requests = ['Calibri', 'Verdana'].map((family) => ({ family, bold: false, italic: false }));
+  try {
+    await offline.load(frame);
+    offline.dispose();
+    await online.load(frame);
+    expect(remoteLoads).toHaveBeenCalledTimes(1);
+    expect(added.map(({ family }) => family)).toEqual(['Verdana']);
+    expect(await exportFaces(requests, null)).toEqual([{ ...requests[0]!, bytes: new Uint8Array(4) }]);
+  } finally { offline.dispose(); online.dispose(); }
+});
+
+test('a worker editor PNG uses its fallback when the last resort face would fail to load under its alias', async () => {
+  const last = fonts.resolveLastResortFace('Verdana', false, false, 'word');
+  browser(async (family, _descriptors, bytes) => {
+    if (family.startsWith('bo-xlsx-png-') && bytes.byteLength === last.byteLength) throw new Error('Unsupported face');
+  });
+  const { painted } = canvasText();
+  provider();
+  const painter = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' });
+  const decodeFontFace = decoder();
+  const renderPng = mock(async (_target: XlsxPngTarget, options?: XlsxPngOptions) => {
+    const page = document;
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: undefined });
+    Object.defineProperty(globalThis, 'fonts', { configurable: true, value: new Set<FontFace>() });
+    try {
+      const list = cells(cellText('Plain'), cellText('Fallback', { fontFamily: 'Verdana' }));
+      return await displayListToPng(list, { width: list.width, height: list.height, dpr: 1, fonts: options?.fonts });
+    } finally { Object.defineProperty(globalThis, 'document', { configurable: true, value: page }); }
+  });
+  const requested = ['Calibri', 'Verdana'].map((family) => ({ family, bold: false, italic: false }));
+  const session = { current: true, retiring: false, ready: true, failure: null,
+    session: { call: { renderPngFonts: async () => requested, renderPng, decodeFontFace } } } as unknown as PeerlessWorkbookSession;
+  const bridge = { exportCoordinator: () => ({ runAfterPendingInput: (operation: () => Promise<unknown>) => operation() }) };
+  const api = createAsyncEditorApi(session, createXlsxCommandController().store, () => bridge as unknown as WorkerEditorApiBridge);
+  try {
+    await painter.load(display({ family: 'Verdana' }));
+    await expect(api.renderPng({ sheet: 0, range: 'A1' })).resolves.toEqual(new TextEncoder().encode('png'));
+    expect(renderPng.mock.lastCall?.[1]?.fonts).toEqual([{ ...requested[0]!, bytes: new Uint8Array(4) }]);
+    expect(painted).toContainEqual({ text: 'Fallback', font: expect.stringMatching(/^[^"]*"Verdana"/) });
+    expect(decodeFontFace).toHaveBeenCalledTimes(1);
+  } finally { painter.dispose(); }
+});
+
+test('an editor PNG export that cannot load one of a family\'s last resort faces leaves the family to the page font set', async () => {
+  browser();
+  const load = mock(async (face: BundledFontFace) => new ArrayBuffer(face.byteLength));
+  provider(load);
+  const painter = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' });
+  const png = new Uint8Array([1]);
+  const renderPng = mock(async (_target: XlsxPngTarget, _options?: XlsxPngOptions) => png);
+  const renderPngFonts = () => [{ family: 'Calibri', bold: false, italic: false },
+    ...[false, true].map((bold) => ({ family: 'Verdana', bold, italic: false }))];
+  const api = createInThreadAsyncEditorApi({ handle: { renderPng, renderPngFonts }, commands: createXlsxCommandController().store,
+    flushPendingInput: async () => {} } as unknown as XlsxEditorApi, false, () => {});
+  const unreachable = fonts.resolveLastResortFace('Verdana', true, false, 'word');
+  try {
+    await painter.load(display({ family: 'Verdana' }, { family: 'Verdana', bold: true }));
+    load.mockImplementation(async (face) => {
+      if (face.file === unreachable.file) throw new Error('offline');
+      return new ArrayBuffer(face.byteLength);
+    });
+    await expect(api.renderPng({ sheet: 0, range: 'A1:B1' })).resolves.toBe(png);
+    expect(renderPng.mock.lastCall?.[1]?.fonts?.map(({ family }) => family)).toEqual(['Calibri']);
+  } finally { painter.dispose(); }
 });
 
 test('a painter retries a missing CJK face without registering its Latin fallback', async () => {
@@ -1254,6 +1813,7 @@ test.each([
   ['an explicit CDN network failure backs off script face requests across repaints', 'network'],
 ] as const)('%s', async (_name, failure) => {
   browser();
+  installLocally('Aptos');
   const previous = getFontCdnConfiguration();
   const runtime = fontRuntimeWithoutPacks();
   const manager = spyOn(xlsxDefaultFontManager, 'load').mockResolvedValue({ ...fonts, ...runtime });
@@ -1298,6 +1858,7 @@ test.each([
 
 test('disposing a worker during script font decode leaves its face available to another editor', async () => {
   const { added } = browser();
+  installLocally('Aptos');
   provider();
   const previous = getFontCdnConfiguration();
   const pair = createInProcessPair();

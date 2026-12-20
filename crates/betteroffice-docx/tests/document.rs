@@ -1572,32 +1572,61 @@ fn an_index_past_the_last_paragraph_is_refused() {
     );
 }
 
-#[test]
-fn a_suggesting_edit_by_id_is_refused() {
-    let mut document = Document::open(&word_docx(|_| {})).unwrap();
-    let before = document.save().unwrap();
-    let context =
-        betteroffice_docx::EditCtx::local("Reviewer", "2026-01-02T03:04:05.000Z").suggesting();
-    let result = document.replace_paragraph_text_with(W14_ID, "first edited", 1, &context);
-    assert!(matches!(
-        result,
-        Err(betteroffice_docx::Error::SuggestingEditUnsupported)
-    ));
-    assert_eq!(document.save().unwrap(), before);
+/// The body part of `document`'s save, with every other part as the source holds it.
+fn saved_suggestion(source: &[u8], document: &Document) -> String {
+    let (source, saved) = (
+        ooxml_opc::unzip_parts(source).unwrap(),
+        ooxml_opc::unzip_parts(&document.save().unwrap()).unwrap(),
+    );
+    for (name, bytes) in &source {
+        if name != "word/document.xml" {
+            assert_eq!(
+                saved
+                    .iter()
+                    .find(|(saved, _)| saved == name)
+                    .map(|(_, bytes)| bytes),
+                Some(bytes),
+                "{name}"
+            );
+        }
+    }
+    saved_part(&saved, "word/document.xml")
 }
 
 #[test]
-fn a_suggesting_edit_by_index_is_refused() {
-    let mut document = Document::open(&unidentified_docx()).unwrap();
-    let before = document.save().unwrap();
+fn a_suggesting_edit_by_id_saves_a_tracked_change() {
+    let source = word_docx(|_| {});
+    let mut document = Document::open(&source).unwrap();
     let context =
         betteroffice_docx::EditCtx::local("Reviewer", "2026-01-02T03:04:05.000Z").suggesting();
-    let result = document.replace_paragraph_text_at_with(1, "Rewritten middle", 1, &context);
-    assert!(matches!(
-        result,
-        Err(betteroffice_docx::Error::SuggestingEditUnsupported)
-    ));
-    assert_eq!(document.save().unwrap(), before);
+    let receipt = document
+        .replace_paragraph_text_with(W14_ID, "first edited", 1, &context)
+        .unwrap();
+    assert!(!receipt.revision_ids.is_empty());
+
+    let xml = saved_suggestion(&source, &document);
+    assert!(
+        xml.contains(r#"w:author="Reviewer" w:date="2026-01-02T03:04:05.000Z""#),
+        "{xml}"
+    );
+    assert!(xml.contains("<w:ins "), "{xml}");
+    assert!(xml.contains("edited</w:t>"), "{xml}");
+}
+
+#[test]
+fn a_suggesting_edit_by_index_saves_a_tracked_change() {
+    let source = unidentified_docx();
+    let mut document = Document::open(&source).unwrap();
+    let context =
+        betteroffice_docx::EditCtx::local("Reviewer", "2026-01-02T03:04:05.000Z").suggesting();
+    document
+        .replace_paragraph_text_at_with(1, "Rewritten middle", 1, &context)
+        .unwrap();
+
+    let xml = saved_suggestion(&source, &document);
+    assert!(xml.contains(r#"<w:del w:id="1" w:author="Reviewer" w:date="2026-01-02T03:04:05.000Z"><w:r><w:delText>Middle line</w:delText></w:r></w:del>"#), "{xml}");
+    assert!(xml.contains(r#"<w:ins w:id="1" w:author="Reviewer" w:date="2026-01-02T03:04:05.000Z"><w:r><w:t>Rewritten middle</w:t></w:r></w:ins>"#), "{xml}");
+    assert!(xml.contains(&unidentified_paragraphs()[0]), "{xml}");
 }
 
 #[test]

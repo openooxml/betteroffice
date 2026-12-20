@@ -15,9 +15,11 @@
  */
 
 import { withYrsSelectionCause, type DocxClipboardFragment } from '@betteroffice/docx/yrs';
-import React, { useEffect, useRef, useState, useCallback, useMemo, useId, forwardRef, memo } from 'react';
+import React, { useContext, useEffect, useRef, useState, useCallback, useMemo, useId, useSyncExternalStore, forwardRef, memo } from 'react';
 import type { CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
+import { docxCommandController } from '../../commands/createDocxCommandStore';
+import { DocxCommandContext } from '../../commands/DocxCommandProvider';
 
 // Internal components
 import {
@@ -128,6 +130,7 @@ import {
 import { useLayoutTriggers } from './hooks/useLayoutTriggers';
 import { useRevisionPreview } from './hooks/useRevisionPreview';
 import { TableInsertButton } from './overlays/TableInsertButton';
+import type { TrackedChangesOptions } from '../sidebar/trackedChanges';
 import { HyperlinkPopup, type HyperlinkPopupData } from '../ui/HyperlinkPopup';
 import {
   applyYrsToolbarFormatting,
@@ -255,6 +258,7 @@ export interface PagedEditorProps {
   zoom?: number;
   /** Reveal hidden text in the layout instead of hiding it. */
   showHiddenText?: boolean;
+  revisionAppearance?: TrackedChangesOptions['appearance'];
   /** Callback when Yrs content changes. */
   onYrsContentChange?: () => void;
   /** Callback when the native Yrs undo/redo availability changes. */
@@ -575,6 +579,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       pageGap = DEFAULT_PAGE_GAP,
       zoom = 1,
       showHiddenText = false,
+      revisionAppearance = 'default',
       onYrsContentChange,
       onYrsHistoryChange,
       onSelectionChange,
@@ -660,10 +665,20 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
     const yrsInputRef = useRef<YrsInputRef>(null);
 
     const proposalPreview = useRevisionPreview(yrsCore.session);
-    const yrsRenderEnv = useMemo<YrsRenderEnv>(() => {
+    const commands = useContext(DocxCommandContext);
+    const subscribeGridlines = useCallback((listener: () => void) => {
+      const release = commands && docxCommandController(commands)?.hold('tableGridlines');
+      const unsubscribe = commands?.subscribe(listener);
+      return () => { unsubscribe?.(); release?.(); };
+    }, [commands]);
+    const readGridlines = useCallback(() => commands?.getState('tableGridlines').active === true, [commands]);
+    const showTableGridlines = useSyncExternalStore(subscribeGridlines, readGridlines, readGridlines);
+    const yrsRenderEnv = useMemo<YrsRenderEnv & { trackedChangeAppearance?: 'word' }>(() => {
       return {
         ...documentRenderEnv(document, _theme?.colorScheme ?? {}),
         showHiddenText,
+        ...(revisionAppearance === 'word' ? { trackedChangeAppearance: revisionAppearance } : {}),
+        showTableGridlines,
         ...(proposalPreview.revisionPreview
           ? { revisionPreview: proposalPreview.revisionPreview }
           : {}),
@@ -674,6 +689,8 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       _theme?.colorScheme,
       document?.package.settings?.defaultTabStop,
       showHiddenText,
+      revisionAppearance,
+      showTableGridlines,
       proposalPreview,
       reservations,
       reservationSets,

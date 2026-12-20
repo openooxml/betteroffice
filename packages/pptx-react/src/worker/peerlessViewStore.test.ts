@@ -1,5 +1,5 @@
 import { expect, mock, spyOn, test } from 'bun:test';
-import { CommandOutcomeUnknown } from '@betteroffice/pptx/worker';
+import { CommandOutcomeUnknown, presentationSharedInputs } from '@betteroffice/pptx/worker';
 import { peerlessClipboard, peerlessPaste } from './peerlessClipboard';
 import type { PeerlessPresentation } from './usePeerlessPresentation';
 import { isClientMessage } from '../../../../shared/office-session/protocol';
@@ -530,6 +530,204 @@ function setup(text = 'abc', echoEnabled = true) {
   const store = createPeerlessViewStore(client, { paintFrame, paintEcho, restoreLine }, { echoEnabled });
   return { client, store, paints, paintFrame, paintEcho, restoreLine };
 }
+
+const hostInvoke: PresentationCommandIntent = { kind: 'invoke', payload: {
+  method: 'setShapeFill', args: ['slide', 'box', 'invalid'], inputTime: 1, undoGroup: 'host',
+} };
+
+function refuseHost(client: FakeCommandClient, seq: number, overrides: Partial<PresentationCommandAck> = {}) {
+  return client.ack(seq, { version: 'v0', selection: selection(), dirtySlideIds: [],
+    outcomes: [{ seq, status: 'refused', reason: 'invalid-payload', committed: false }], ...overrides });
+}
+
+function enableSharedInput(client: FakeCommandClient) {
+  presentationSharedInputs.set(client, {
+    subscribeSent() { return () => {}; },
+    submit(intent, basis) {
+      const seq = client.envelopes.length + 1;
+      const ticket = { id: seq, seq, ack: Promise.resolve({ status: 'applied' as const }),
+        presented: Promise.resolve('presented' as const) };
+      return { ticket, operation: client.dispatch(intent, basis) };
+    },
+  });
+}
+
+test.each([false, true])('rebases only the direct dependant of an unchanged host refusal (shared: %p)', async (shared) => {
+  const client = new FakeCommandClient();
+  if (shared) enableSharedInput(client);
+  const store = createPeerlessViewStore(client, { paintFrame() {}, paintEcho() {}, restoreLine() {} });
+  try {
+    const host = store.dispatch(hostInvoke);
+    const first = store.dispatch(insert('a'));
+    const second = store.dispatch({ kind: 'insertText', payload: { text: 'b', inputTime: 200, undoGroup: 'typing',
+      at: { source: 'confirmed', selection: selection() } } });
+    expect(store.getSnapshot().waitingInputCount).toBe(2);
+    refuseHost(client, 1);
+    expect(client.envelopes[1]).toMatchObject({ seq: 2, basis: { epoch: 1, version: 'v0' },
+      payload: { text: 'a', at: { source: 'confirmed', selection: selection() } } });
+    expect(client.envelopes[1]?.afterSeq).toBeUndefined();
+    expect(store.getSnapshot().pending[0]?.basisThroughSeq).toBe(1);
+    client.ack(2, { frame: frame('aabc', 2, 2) });
+    expect(client.envelopes[2]).toMatchObject({ seq: 3, afterSeq: 2,
+      payload: { text: 'b', at: { source: 'afterSeq', seq: 2 } } });
+    client.ack(3, { frame: frame('aabbc', 3, 3) });
+    await Promise.all([host, first, second]);
+  } finally { store.dispose(); }
+});
+
+for (const [reason, overrides] of [
+  ['moved version', { version: 'v1' }],
+  ['null caret', { selection: null }],
+  ['a read-only document', { editState: { ...new FakeCommandClient().state.editState, readOnly: true } }],
+  ['object selection', { selection: { ...selection(2), kind: 'object', token: 'token',
+    bounds: { x: 0, y: 0, width: 10, height: 10 }, rect: null, canMove: false, canResize: false, units: { x: 1, y: 1 } } }],
+] as const satisfies readonly (readonly [string, Partial<PresentationCommandAck>])[]) {
+  test(`a host refusal with ${reason} cancels and reports dependent typing`, async () => {
+    const client = new FakeCommandClient();
+    const onError = mock((_error: PptxCommandRefusedError) => {});
+    const store = createPeerlessViewStore(client, { paintFrame() {}, paintEcho() {}, restoreLine() {} }, { onError });
+    try {
+      const host = store.dispatch(hostInvoke, { reportRefusal: false });
+      const input = store.dispatch(insert('a'));
+      refuseHost(client, 1, overrides);
+      expect(client.envelopes).toHaveLength(1);
+      await host;
+      expect((await input).outcomes).toEqual([{ seq: 2, status: 'cancelled', reason: 'dependency-refused', committed: false }]);
+      expect(onError).toHaveBeenCalledTimes(1);
+    } finally { store.dispose(); }
+  });
+}
+
+test('a caret the worker never saw cancels typing behind a second, refused host command', async () => {
+  const { client, store } = setup('abc', false);
+  try {
+    store.setSelection(selection(3));
+    const first = store.dispatch(hostInvoke);
+    const second = store.dispatch(hostInvoke);
+    const input = store.dispatch(insert('x', undefined, 3));
+    client.ack(1, { version: 'v1', selection: selection(1) });
+    refuseHost(client, 2, { version: 'v1', selection: selection(1) });
+    expect(client.envelopes).toHaveLength(2);
+    expect((await input).outcomes).toEqual([{ seq: 3, status: 'cancelled', reason: 'dependency-refused', committed: false }]);
+    await Promise.all([first, second]);
+  } finally { store.dispose(); }
+});
+
+test('a refused user edit invalidates typing through two waiting host commands', async () => {
+  const { client, store } = setup('abc', false);
+  try {
+    const user = store.dispatch(insert('a'));
+    const firstHost = store.dispatch(hostInvoke);
+    const secondHost = store.dispatch(hostInvoke);
+    const input = store.dispatch(insert('b'));
+    expect(client.envelopes).toHaveLength(1);
+    client.ack(1, { version: 'v0', outcomes: [{ seq: 1, status: 'refused', reason: 'bad-target', committed: false }] });
+    refuseHost(client, 2);
+    refuseHost(client, 3);
+    expect(client.envelopes).toHaveLength(3);
+    expect((await input).outcomes).toEqual([{ seq: 4, status: 'cancelled', reason: 'dependency-refused', committed: false }]);
+    await Promise.all([user, firstHost, secondHost]);
+  } finally { store.dispose(); }
+});
+
+async function expectTypingCancelled(client: FakeCommandClient, input: Promise<PresentationCommandAck>) {
+  expect(client.envelopes.some(({ kind }) => kind === 'insertText')).toBe(false);
+  expect((await input).outcomes).toEqual([
+    expect.objectContaining({ status: 'cancelled', reason: 'dependency-refused', committed: false }),
+  ]);
+}
+
+test('a refused selection move in flight invalidates typing behind a host command', async () => {
+  const { client, store } = setup('abc', false);
+  try {
+    const move = store.dispatch({ kind: 'moveSelection', payload: { motion: 'right', extend: false,
+      at: { source: 'confirmed', selection: selection() }, inputTime: 0, undoGroup: 'selection' } });
+    const host = store.dispatch(hostInvoke);
+    const input = store.dispatch(insert('a'));
+    expect(client.envelopes.map(({ kind }) => kind)).toEqual(['moveSelection', 'invoke']);
+    refuseHost(client, 1);
+    refuseHost(client, 2);
+    await expectTypingCancelled(client, input);
+    await Promise.all([move, host]);
+  } finally { store.dispose(); }
+});
+
+test('an ack covering a later command from another store cancels typing behind a refused host', async () => {
+  const client = new FakeCommandClient();
+  enableSharedInput(client);
+  const painters = { paintFrame() {}, paintEcho() {}, restoreLine() {} };
+  const store = createPeerlessViewStore(client, painters);
+  const other = createPeerlessViewStore(client, painters);
+  try {
+    const host = store.dispatch(hostInvoke);
+    const input = store.dispatch(insert('a'));
+    const caret = { ...selection(), slideId: 'other' };
+    const select = other.dispatch({ kind: 'setSelection', payload: { selection: caret, inputTime: 1, undoGroup: 'selection' } });
+    expect(client.envelopes.map(({ kind }) => kind)).toEqual(['invoke', 'setSelection']);
+    refuseHost(client, 2, { selection: caret, activeSlideId: 'other', outcomes: [
+      { seq: 1, status: 'refused', reason: 'invalid-payload', committed: false },
+      { seq: 2, status: 'applied', committed: false },
+    ] });
+    await expectTypingCancelled(client, input);
+    await Promise.all([host, select]);
+  } finally { store.dispose(); other.dispose(); }
+});
+
+test('a host refusal at a moved version invalidates typing behind the next host', async () => {
+  const { client, store } = setup('abc', false);
+  try {
+    const first = store.dispatch(hostInvoke);
+    const second = store.dispatch(hostInvoke);
+    const input = store.dispatch(insert('a'));
+    refuseHost(client, 1, { version: 'v1' });
+    expect(client.envelopes[1]?.basis.version).toBe('v1');
+    refuseHost(client, 2, { version: 'v1' });
+    await expectTypingCancelled(client, input);
+    await Promise.all([first, second]);
+  } finally { store.dispose(); }
+});
+
+test('a local caret that differs from the worker caret prevents recovery', async () => {
+  const { client, store } = setup('abc', false);
+  try {
+    store.setSelection(selection(2));
+    const host = store.dispatch(hostInvoke);
+    const input = store.dispatch(insert('a', undefined, 2));
+    refuseHost(client, 1);
+    await expectTypingCancelled(client, input);
+    await host;
+  } finally { store.dispose(); }
+});
+
+test('an absolute setSelection behind a refused host cancels that selection and its typing', async () => {
+  const { client, store } = setup('abc', false);
+  try {
+    const host = store.dispatch(hostInvoke);
+    const select = store.dispatch({ kind: 'setSelection', payload: { selection: selection(2), inputTime: 1, undoGroup: 'selection' } });
+    const input = store.dispatch(insert('a', undefined, 2));
+    refuseHost(client, 1);
+    await expectTypingCancelled(client, input);
+    expect(client.envelopes).toHaveLength(1);
+    expect((await select).outcomes[0]?.status).toBe('cancelled');
+    await host;
+  } finally { store.dispose(); }
+});
+
+test('a refused addComment leaves typing behind the next unchanged host recoverable', async () => {
+  const { client, store } = setup('abc', false);
+  try {
+    const comment = store.dispatch({ kind: 'invoke', payload: { method: 'addComment',
+      args: ['slide', { author: 'Writer', text: 'Comment', created: 'invalid' }], inputTime: 0, undoGroup: 'host' } });
+    const host = store.dispatch(hostInvoke);
+    const input = store.dispatch(insert('a'));
+    refuseHost(client, 1);
+    refuseHost(client, 2);
+    expect(client.envelopes[2]).toMatchObject({ kind: 'insertText',
+      payload: { at: { source: 'confirmed', selection: selection() } } });
+    client.ack(3);
+    await Promise.all([comment, host, input]);
+  } finally { store.dispose(); }
+});
 
 for (const kind of ['cursor', 'awareness', 'noop-update', 'update'] as const) test(`pipe ${kind} preserves a local caret until the document changes`, async () => {
   const { client, store } = setup('abc', false);

@@ -12,7 +12,7 @@ use pyo3::exceptions::{PyException, PyIndexError, PyKeyError, PyTypeError, PyVal
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyInt};
-use python_common::{generated_client_id, map_io_error};
+use python_common::{generated_client_id, host_font, map_io_error};
 
 use betteroffice_pptx::{
     Background, CaretAnchor, CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, EditCtx,
@@ -29,6 +29,8 @@ use betteroffice_pptx::{
     UpdateSubscription, export_outcome_json, outcome_json, oversized_request,
     snapshot_outcome_json,
 };
+
+const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
 
 create_exception!(
     _betteroffice_pptx,
@@ -2731,7 +2733,8 @@ impl PyPresentation {
         let deck = DetachedDeck(&mut self.presentation);
         py.detach(move || {
             let deck = deck;
-            deck.0.register_font(&family, bold, italic, data)
+            let data = host_font::decode(data, MAX_FONT_BYTES);
+            deck.0.register_font(&family, bold, italic, &data)
         })
         .map_err(map_error)
     }
@@ -2751,7 +2754,8 @@ impl PyPresentation {
         let deck = DetachedDeck(&mut self.presentation);
         py.detach(move || {
             let deck = deck;
-            deck.0.register_fallback_font(&family, bold, italic, data)
+            let data = host_font::decode(data, MAX_FONT_BYTES);
+            deck.0.register_fallback_font(&family, bold, italic, &data)
         })
         .map_err(map_error)
     }

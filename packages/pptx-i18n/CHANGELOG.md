@@ -1,5 +1,20 @@
 # @betteroffice/pptx-i18n
 
+## 0.7.1
+
+## 0.7.0
+
+### Minor Changes
+
+- 1581e2a: **Breaking:** `LocaleCode` now includes Danish, so add `da` to exhaustive switches and lookup tables.
+- 9a9dc4b: Adds `da` (Danish): the docx, xlsx and pptx editors now ship every UI string in Danish with Office terminology, its plurals and the shared glossary. The desktop app opens in Danish, and each package exposes the locale as a `da` subpath.
+- 4b7787b: Adds the locale-free `@betteroffice/pptx-i18n/runtime` entry, which exports `createT`, `deepMerge`, and `TFunction`. Existing root and `./editor` exports remain available.
+- 1581e2a: **Breaking:** Add `toolbar.layouts` and `editor.placeholders` to complete `LocaleStrings` objects.
+
+  **Breaking:** The `PptxEditor` new-slide command now always creates layout placeholders, so for an empty slide call the handle’s `insertSlide`, which omits placeholders unless you pass `instantiatePlaceholders: true`.
+
+- 6a3e2d8: Adds opt-in `instantiatePlaceholders` to `insertSlide`, exposes `layouts` as `PresentationSlideLayoutSummary` in the worker command open result, and adds `placeholderType` to `TextBoxPrimitive`. In `PptxEditor`, inserting a slide now instantiates layout placeholders by default; untouched ones follow their layout and show its prompt or a localized guide.
+
 ## 0.6.1
 
 ## 0.6.0

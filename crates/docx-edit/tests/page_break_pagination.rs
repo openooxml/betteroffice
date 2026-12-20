@@ -642,6 +642,72 @@ fn odd_page_section_after_bare_mark_keeps_the_parity_filler() {
     assert_section_mark(&output, 1);
 }
 
+fn mark_after_an_even_page(line: u32, own: &str, incoming: &str, props: &str, runs: &str) -> Value {
+    let filler = format!(
+        r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="{line}" w:lineRule="exact"/></w:pPr><w:r><w:t>FILL</w:t></w:r></w:p>"#
+    );
+    render_body(&format!(
+        r#"<w:p><w:r><w:t>A</w:t><w:br w:type="page"/></w:r></w:p>{filler}<w:p><w:pPr>{props}<w:spacing w:before="240" w:after="240"/>{}</w:pPr>{runs}</w:p><w:p><w:r><w:t>B</w:t></w:r></w:p>{}"#,
+        section(own),
+        section(incoming)
+    ))
+}
+
+#[test]
+fn bare_section_mark_before_an_odd_page_section_does_not_add_a_page() {
+    for line in [240, 2640, 2880] {
+        let output = mark_after_an_even_page(line, "", r#"<w:type w:val="oddPage"/>"#, "", "");
+        assert_eq!(output["layout"]["pages"].as_array().unwrap().len(), 3);
+        assert_eq!(text_page(&output, "FILL"), 2);
+        assert_eq!(text_page(&output, "B"), 3);
+        assert_section_mark(&output, 2);
+    }
+}
+
+#[test]
+fn bare_section_mark_after_a_full_odd_page_keeps_the_parity_filler() {
+    let output = render_body(&format!(
+        r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="2880" w:lineRule="exact"/></w:pPr><w:r><w:t>A</w:t></w:r></w:p><w:p><w:pPr><w:spacing w:before="240"/>{}</w:pPr></w:p><w:p><w:r><w:t>B</w:t></w:r></w:p>{}"#,
+        section(""),
+        section(r#"<w:type w:val="oddPage"/>"#)
+    ));
+    let pages = output["layout"]["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), 3);
+    assert_eq!(pages[1]["parityFiller"], true);
+    assert!(pages[1]["fragments"].as_array().unwrap().is_empty());
+    assert_eq!(text_page(&output, "B"), 3);
+    assert_section_mark(&output, 1);
+}
+
+#[test]
+fn other_section_marks_after_a_full_page_keep_their_own_page() {
+    let odd = r#"<w:type w:val="oddPage"/>"#;
+    let even = r#"<w:type w:val="evenPage"/>"#;
+    let continuous = r#"<w:type w:val="continuous"/>"#;
+    let odd_two_columns = r#"<w:type w:val="oddPage"/><w:cols w:num="2" w:space="360"/>"#;
+    let text = r#"<w:r><w:t>MARK</w:t></w:r>"#;
+    let border =
+        r#"<w:pBdr><w:top w:val="single" w:sz="8" w:space="6" w:color="000000"/></w:pBdr>"#;
+    for (name, own, incoming, props, runs, page) in [
+        ("incoming even", "", even, "", "", 4),
+        ("own odd", odd, odd, "", "", 5),
+        ("own even", even, odd, "", "", 5),
+        ("own continuous", continuous, odd, "", "", 5),
+        ("incoming continuous", "", continuous, "", "", 3),
+        ("incoming two columns", "", odd_two_columns, "", "", 5),
+        ("content", "", odd, "", text, 5),
+        ("page break before", "", odd, "<w:pageBreakBefore/>", "", 5),
+        ("border", "", odd, border, "", 5),
+    ] {
+        let output = mark_after_an_even_page(2880, own, incoming, props, runs);
+        assert_eq!(text_page(&output, "FILL"), 2, "{name}");
+        assert_eq!(text_page(&output, "B"), page, "{name}");
+        if runs.is_empty() {
+            assert_section_mark(&output, 3);
+        }
+    }
+}
+
 #[test]
 fn manual_break_before_bare_mark_leaves_parity_fillers_blank() {
     for (kind, preceding, expected_page) in [

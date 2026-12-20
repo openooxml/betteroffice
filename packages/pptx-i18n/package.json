@@ -1,6 +1,6 @@
 {
   "name": "@betteroffice/pptx-i18n",
-  "version": "0.6.1",
+  "version": "0.7.1",
   "description": "Shared UI locale strings and types for the @betteroffice/pptx React editor.",
   "sideEffects": false,
   "main": "./dist/index.mjs",
@@ -16,6 +16,11 @@
       "types": "./dist/editor.d.mts",
       "import": "./dist/editor.mjs",
       "default": "./dist/editor.mjs"
+    },
+    "./runtime": {
+      "types": "./dist/runtime.d.mts",
+      "import": "./dist/runtime.mjs",
+      "default": "./dist/runtime.mjs"
     },
     "./proposals": {
       "types": "./dist/proposals.d.mts",
@@ -36,6 +41,11 @@
       "types": "./dist/ar.d.mts",
       "import": "./dist/ar.mjs",
       "default": "./dist/ar.mjs"
+    },
+    "./da": {
+      "types": "./dist/da.d.mts",
+      "import": "./dist/da.mjs",
+      "default": "./dist/da.mjs"
     },
     "./de": {
       "types": "./dist/de.d.mts",

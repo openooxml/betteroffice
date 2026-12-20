@@ -36,6 +36,7 @@ fn a_written_background_reaches_the_display_list() {
             ..ColorValue::default()
         }),
         gradient: None,
+        pattern: None,
     };
     presentation
         .set_slide_background(&EditCtx::local("render-test"), &slide_id, Some(&fill))

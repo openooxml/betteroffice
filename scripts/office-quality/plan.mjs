@@ -5,8 +5,9 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { FORMATS } from './readme.mjs';
 import { validateReferenceMetadata } from './reference.mjs';
-import { MAX_SAMPLES, corpusOrigin, selectSamples } from './samples.mjs';
+import { MAX_SAMPLES, PrivateCollectionManifestNotFound, corpusOrigin, selectSamples } from './samples.mjs';
 import { download } from './download.mjs';
+import { COLLECTION_MANIFEST_NOT_FOUND_EXIT_CODE } from './private-step.mjs';
 
 export const PLAN_SCHEMA_VERSION = 1;
 export const METADATA_POOL_SIZE = 8;
@@ -39,7 +40,7 @@ function validateSample(sample) {
   validateReferenceMetadata(sample.metadata, sample.id);
 }
 
-export function createPlan({ source_sha, commit, versions, react_version, published_fonts, fonts_basis, published_fonts_cjk, fonts_cjk_basis, published_fonts_intl, fonts_intl_basis, samples, docx_published_source_sha, xlsx_published_source_sha, pptx_published_source_sha }) {
+export function createPlan({ source_sha, commit, versions, react_version, published_fonts, fonts_basis, published_fonts_latin, published_fonts_cjk, fonts_cjk_basis, published_fonts_intl, fonts_intl_basis, samples, docx_published_source_sha, xlsx_published_source_sha, pptx_published_source_sha }) {
   if (!isSha(source_sha) || !isSha(commit))
     throw new Error('Invalid fidelity plan revision');
   if (
@@ -51,6 +52,8 @@ export function createPlan({ source_sha, commit, versions, react_version, publis
       !Object.entries(published_fonts).every(([format, version]) => FONT_FORMATS.includes(format) && isVersion(version)))) ||
     (fonts_basis !== undefined && (typeof fonts_basis !== 'object' || fonts_basis === null ||
       !Object.entries(fonts_basis).every(([format, basis]) => published_fonts?.[format] && ['release-commit', 'latest-before-release'].includes(basis)))) ||
+    (published_fonts_latin !== undefined && (typeof published_fonts_latin !== 'object' || published_fonts_latin === null ||
+      !Object.entries(published_fonts_latin).every(([format, version]) => FONT_FORMATS.includes(format) && published_fonts?.[format] && isVersion(version)))) ||
     (published_fonts_cjk !== undefined && (typeof published_fonts_cjk !== 'object' || published_fonts_cjk === null ||
       !Object.entries(published_fonts_cjk).every(([format, version]) => published_fonts?.[format] && isAddonPin(version)))) ||
     (fonts_cjk_basis !== undefined && (typeof fonts_cjk_basis !== 'object' || fonts_cjk_basis === null ||
@@ -86,6 +89,7 @@ export function createPlan({ source_sha, commit, versions, react_version, publis
     react_version,
     ...(published_fonts === undefined ? {} : { published_fonts }),
     ...(fonts_basis === undefined ? {} : { fonts_basis }),
+    ...(published_fonts_latin === undefined ? {} : { published_fonts_latin }),
     ...(published_fonts_cjk === undefined ? {} : { published_fonts_cjk }),
     ...(fonts_cjk_basis === undefined ? {} : { fonts_cjk_basis }),
     ...(published_fonts_intl === undefined ? {} : { published_fonts_intl }),
@@ -186,6 +190,12 @@ export const declaresAddon = (manifest, id) =>
 export async function releasedFontPackages(packument, releases) {
   const fonts = await packument('@betteroffice/fonts');
   const choice = releasedFonts(fonts, releases);
+  const latin = Object.fromEntries(Object.entries(choice.published_fonts).flatMap(([format, version]) => {
+    const pin = fonts?.versions?.[version]?.dependencies?.['@betteroffice/fonts-latin'];
+    if (pin === undefined) return [];
+    if (!isVersion(pin)) throw new Error(`@betteroffice/fonts@${version} must pin an exact @betteroffice/fonts-latin version`);
+    return [[format, pin]];
+  }));
   const fontsReleases = (formats) => Object.fromEntries(Object.entries(choice.published_fonts)
     .filter(([format]) => formats.includes(format))
     .map(([format, version]) => [format, { version, gitHead: fonts?.versions?.[version]?.gitHead, time: fonts?.time?.[version] }]));
@@ -213,6 +223,7 @@ export async function releasedFontPackages(packument, releases) {
   const intl = choice.published_fonts.docx ? await addon('fonts-intl', ['docx']) : undefined;
   return {
     ...choice, published_fonts_cjk: cjk.published_fonts, fonts_cjk_basis: cjk.fonts_basis,
+    ...(Object.keys(latin).length && { published_fonts_latin: latin }),
     ...(intl && { published_fonts_intl: intl.published_fonts, fonts_intl_basis: intl.fonts_basis }),
   };
 }
@@ -295,13 +306,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (result.stderr) process.stderr.write(result.stderr);
     return result.stdout;
   };
-  const plan = await preparePlan(process.env, { download, command, ...registryLoaders(download) });
-  const path = await writePlan(
-    process.env.QUALITY_OUTPUT ?? '.source/office-quality/plan',
-    plan
-  );
-  const absent = Object.fromEntries(['fonts_cjk', 'fonts_intl']
-    .map((name) => [name.replace('_', '-'), Object.keys(plan[`published_${name}`] ?? {}).filter((format) => plan[`published_${name}`][format] === ABSENT)])
-    .filter(([, formats]) => formats.length));
-  process.stdout.write(JSON.stringify({ path, formats: plan.formats, absent_addons: absent }) + '\n');
+  try {
+    const plan = await preparePlan(process.env, { download, command, ...registryLoaders(download) });
+    const path = await writePlan(
+      process.env.QUALITY_OUTPUT ?? '.source/office-quality/plan',
+      plan
+    );
+    const absent = Object.fromEntries(['fonts_cjk', 'fonts_intl']
+      .map((name) => [name.replace('_', '-'), Object.keys(plan[`published_${name}`] ?? {}).filter((format) => plan[`published_${name}`][format] === ABSENT)])
+      .filter(([, formats]) => formats.length));
+    process.stdout.write(JSON.stringify({ path, formats: plan.formats, absent_addons: absent }) + '\n');
+  } catch (error) {
+    if (!(error instanceof PrivateCollectionManifestNotFound)) throw error;
+    console.error(error.cause);
+    process.exitCode = COLLECTION_MANIFEST_NOT_FOUND_EXIT_CODE;
+  }
 }

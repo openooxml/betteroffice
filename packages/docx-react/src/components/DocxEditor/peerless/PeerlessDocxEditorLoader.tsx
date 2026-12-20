@@ -5,7 +5,7 @@ import { LocaleProvider } from '../../../i18n';
 import { warnOnce } from '../internals/engineChoice';
 import type { PeerlessDocxEditor } from './PeerlessDocxEditor';
 
-export const docxPeerlessEditorLoader = { load: () => import('./PeerlessDocxEditor') };
+export const docxPeerlessEditorLoader = { load: () => import('./FontOptionsPeerlessDocxEditor') };
 // Browsers cache a failed module fetch for the page's lifetime, so only a reload fetches the chunk again.
 const reloadPage = () => globalThis.location?.reload();
 

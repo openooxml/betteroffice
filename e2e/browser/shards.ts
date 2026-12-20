@@ -8,7 +8,7 @@ export function browserFiles(): string[] {
   return dirs
     .flatMap((dir) =>
       readdirSync(resolve(root, dir))
-        .filter((name) => name.endsWith('.browser.ts'))
+        .filter((name) => name.endsWith('.browser.ts') && !name.endsWith('-native-pixels.browser.ts'))
         .map((name) => `${dir}/${name}`),
     )
     .sort();

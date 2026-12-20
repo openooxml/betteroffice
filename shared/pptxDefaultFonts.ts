@@ -1,4 +1,9 @@
-import type { FontFaceLoader, FontFaceRequest } from './fontFaceRequest';
+import type { FontPack } from '@betteroffice/fonts/options';
+import type { FontFaceRequest } from './fontFaceRequest';
+
+export type BundledFontPolicy = { kind: 'bundled'; packs: FontPack[]; baseUrl?: string };
+export type FontPolicy = BundledFontPolicy | { kind: 'host' };
+export type FontPolicyOption = { fontPolicy?: FontPolicy; appFontFaces?: true };
 
 export interface RequestedFontFace {
   family: string;
@@ -13,12 +18,13 @@ export interface DefaultFontFace {
   italic: boolean;
   bytes: ArrayBuffer;
   kind?: 'primary' | 'coverage';
+  paintFamily?: string;
   /** A lighter family's regular face drawn at its own weight whatever weight the run claims. */
   ownWeight?: boolean;
 }
 
 /** A default face the worker registered; its bytes reach the main thread only in the install request. */
-export type DefaultFontLanding = Omit<DefaultFontFace, 'bytes'>;
+export type DefaultFontLanding = Omit<DefaultFontFace, 'bytes' | 'paintFamily'>;
 
 export interface DefaultFontPayload {
   defaultFonts?: DefaultFontLanding[];
@@ -38,9 +44,23 @@ export interface DefaultFontInstallRequest {
 }
 
 export const fontFaceLoader = 'pptxFontFaceLoader';
+export const HOST_FONT_MAX_BYTES = 64 * 1024 * 1024;
 
-export type FontFaceLoading = { [fontFaceLoader]?: FontFaceLoader };
+export type HostFontLookup = FontFaceRequest & (
+  | { kind: 'primary' }
+  | { kind: 'coverage'; script: string }
+  | { kind: 'glyph' | 'last-resort'; office: 'powerpoint' }
+);
 
-export interface FontFaceLoadRequest extends FontFaceRequest {
-  id: number;
+export type HostFontFaceLoader = (request: HostFontLookup) => Promise<DefaultFontFace | null>;
+export type FontFaceLookup = FontFaceRequest | HostFontLookup;
+export type FontFaceLoadRequest = FontFaceLookup & { id: number };
+export type FontFaceLoading = {
+  [fontFaceLoader]?: (request: FontFaceLookup, retry?: () => void) => Promise<ArrayBuffer | DefaultFontFace | null>;
+};
+
+export function hostFallbackFamily(request: Exclude<HostFontLookup, { kind: 'primary' }>): string {
+  const kind = request.kind === 'coverage' ? `coverage-${request.script}` : request.kind;
+  const family = request.family.trim().toLowerCase();
+  return family ? `bo-pptx-${kind} ${family}` : `bo-pptx-${kind}`;
 }

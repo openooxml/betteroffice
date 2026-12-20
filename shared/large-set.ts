@@ -1,3 +1,5 @@
+import { largeSetRecalcTiming } from '../scripts/office-quality/recalc-timing.mjs';
+
 const FORMATS = ['docx', 'pptx', 'xlsx'] as const;
 type Format = (typeof FORMATS)[number];
 type Engine = 'commit' | 'libreoffice';
@@ -7,8 +9,9 @@ const SHA = /^[0-9a-f]{40}$/;
 const REPO = 'https://github.com/openooxml/betteroffice';
 const MISSING = '—';
 
-function record(value: unknown): Record<string, unknown> {
+function record(value: unknown, fields?: string[]): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid large set');
+  if (fields && Object.keys(value).some((key) => !fields.includes(key))) throw new Error('Invalid field');
   return value as Record<string, unknown>;
 }
 
@@ -83,17 +86,45 @@ function recalcEngine(value: unknown) {
   return calculation(side);
 }
 
-function timingEngine(value: unknown) {
-  const side = record(value);
-  if (side.successful !== undefined) count(side.successful);
+function timingStats(side: Record<string, unknown>, maxRounds = Infinity) {
   for (const field of ['median_ms', 'round_spread']) {
     if (side[field] !== undefined) mean(side[field]);
   }
   if (side.round_means_ms !== undefined) {
-    if (!Array.isArray(side.round_means_ms)) throw new Error('Invalid timing means');
+    if (!Array.isArray(side.round_means_ms) || side.round_means_ms.length > maxRounds) throw new Error('Invalid timing means');
     side.round_means_ms.forEach(mean);
   }
-  return mean(side.mean_ms);
+}
+
+function timingEngine(value: unknown) {
+  const side = record(value);
+  if (side.successful !== undefined) count(side.successful);
+  timingStats(side);
+  mean(side.mean_ms);
+}
+
+function timingRatio(ratio: Record<string, unknown>) {
+  if (ratio.geometric_mean !== undefined && mean(ratio.geometric_mean) === null) throw new Error('Invalid timing ratio');
+  if (ratio.ci95 !== undefined && (!Array.isArray(ratio.ci95) || !ratio.ci95.every(Number.isFinite))) throw new Error('Invalid timing interval');
+}
+
+function recalcTime(value: unknown) {
+  const time = record(value, ['channels', 'common', 'method', 'ratio_to_libreoffice', 'rounds', 'sample_size', 'seed']);
+  for (const field of ['common', 'sample_size']) count(time[field]);
+  if (time.method !== 'sequential-paired-sample-v1') throw new Error('Invalid timing method');
+  text(time.seed, /^[a-z0-9][a-z0-9-]{0,63}$/);
+  const maxRounds = time.rounds === undefined ? 10 : count(time.rounds);
+  const engines = ['commit', 'libreoffice', 'published'];
+  const channels = record(time.channels, engines);
+  for (const channel of engines) {
+    if (channel === 'published' && channels[channel] === undefined) continue;
+    const side = record(channels[channel], ['failures', 'median_ms', 'round_means_ms', 'round_spread']);
+    count(side.failures);
+    timingStats(side, maxRounds);
+  }
+  if (time.ratio_to_libreoffice !== null) {
+    timingRatio(record(time.ratio_to_libreoffice, ['geometric_mean', 'ci95']));
+  }
 }
 
 function timingChannels(value: unknown) {
@@ -105,15 +136,12 @@ function timingChannels(value: unknown) {
   if (timing.ratio_to_libreoffice !== undefined) {
     const ratios = record(timing.ratio_to_libreoffice);
     for (const engine of ['published', 'commit']) {
-      if (ratios[engine] === undefined || ratios[engine] === null) continue;
-      const ratio = record(ratios[engine]);
-      if (ratio.geometric_mean !== undefined && mean(ratio.geometric_mean) === null) throw new Error('Invalid timing ratio');
-      if (ratio.ci95 !== undefined && (!Array.isArray(ratio.ci95) || !ratio.ci95.every(Number.isFinite))) throw new Error('Invalid timing interval');
+      if (ratios[engine] != null) timingRatio(record(ratios[engine]));
     }
   }
   const channels = record(timing.channels);
-  timingEngine(channels.published);
-  return readSides(channels, timingEngine, false);
+  for (const engine of ['published', 'commit', 'libreoffice']) timingEngine(channels[engine]);
+  return channels;
 }
 
 function formatSummary(format: Format, value: unknown) {
@@ -124,9 +152,12 @@ function formatSummary(format: Format, value: unknown) {
   if (sides.published !== undefined) readFidelity(sides.published);
   const scores = readSides(sides, readFidelity, true);
   const calculations = entry.recalc === undefined ? undefined : record(entry.recalc);
-  if (calculations) recalcEngine(calculations.published);
+  if (calculations?.published !== undefined) recalcEngine(calculations.published);
+  if (calculations?.time !== undefined) recalcTime(calculations.time);
   const recalc = calculations ? readSides(calculations, recalcEngine, false) : undefined;
-  const meanMs = entry.timing === undefined ? undefined : timingChannels(entry.timing);
+  const timing = entry.timing === undefined ? undefined : timingChannels(entry.timing);
+  const channels = format === 'xlsx' ? largeSetRecalcTiming(entry.timing, calculations).channels : timing;
+  const meanMs = channels === undefined ? undefined : readSides(channels, (side) => mean(record(side).mean_ms ?? null), false);
   const visible = <T>(metrics: { commit: T; libreoffice: T | null }) => ({
     commit: metrics.commit, libreoffice: libreoffice === null ? null : metrics.libreoffice,
   });

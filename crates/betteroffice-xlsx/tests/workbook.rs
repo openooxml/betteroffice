@@ -14,6 +14,8 @@ use betteroffice_xlsx::{
     ProposalEditInput, ProposalRequest, Sheet, SheetChart, SheetId, StylePatch, Stylesheet,
     UpdateOrigin, Viewport, Workbook, WorkbookModel, resolve_chart_anchor,
 };
+use proptest::prelude::{ProptestConfig, Strategy, prop_assert_eq, prop_oneof, proptest};
+use proptest::sample::select;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -2725,6 +2727,109 @@ fn frozen_panes_survive_the_facade_and_drive_the_initial_view() {
 }
 
 #[test]
+fn saved_sheet_view_drives_the_initial_scroll_without_panes() {
+    let mut model = WorkbookModel::default();
+    model.sheets.push(Sheet::new("Data"));
+    let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+    let frozen = r#"<pane xSplit="1" ySplit="1" topLeftCell="D5" state="frozen"/>"#;
+    let split = r#"<pane xSplit="1000" ySplit="1000" topLeftCell="D5" state="split"/>"#;
+    for (attribute, pane, address, origin) in [
+        (r#" topLeftCell="C40""#, "", "C40", "A1"),
+        (r#" topLeftCell="C40""#, frozen, "D5", "B2"),
+        (r#" topLeftCell="C40""#, split, "A1", "A1"),
+        (r#" topLeftCell="A1""#, "", "A1", "A1"),
+        (r#" topLeftCell="C0""#, "", "A1", "A1"),
+        ("", "", "A1", "A1"),
+    ] {
+        set_test_part(&mut parts, "xl/worksheets/sheet1.xml", format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"{attribute}>{pane}</sheetView><sheetView workbookViewId="1" topLeftCell="E50"/></sheetViews><cols><col min="1" max="1" width="19" customWidth="1"/><col min="2" max="2" width="9" hidden="1"/></cols><sheetData><row r="1" ht="27" customHeight="1"><c r="A1"><v>1</v></c></row><row r="2" hidden="1"/></sheetData></worksheet>"#
+        ).into_bytes());
+        let workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+        let info = workbook.sheet_info().unwrap();
+        let top_left = workbook.cell_rect(SheetId(0), cell(address)).unwrap();
+        let origin = workbook.cell_rect(SheetId(0), cell(origin)).unwrap();
+        assert_eq!(
+            (info.initial_scroll_x, info.initial_scroll_y),
+            (top_left.x - origin.x, top_left.y - origin.y),
+            "{attribute} {pane}"
+        );
+    }
+}
+
+fn workbook_with_worksheet_body(body: &str) -> Workbook {
+    let mut model = WorkbookModel::default();
+    model.sheets.push(Sheet::new("Data"));
+    let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+    set_test_part(
+        &mut parts,
+        "xl/worksheets/sheet1.xml",
+        format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:x="urn:test">{body}</worksheet>"#
+        )
+        .into_bytes(),
+    );
+    Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+}
+
+#[test]
+fn saved_scroll_ignores_sheet_views_outside_the_worksheet_views() {
+    for body in [
+        r#"<sheetData/><extLst><ext uri="urn:test"><x:sheetView topLeftCell="A40"/></ext></extLst>"#,
+        r#"<sheetData/><extLst><ext uri="urn:test"><x:sheetViews><x:sheetView topLeftCell="A40"/></x:sheetViews></ext></extLst>"#,
+        r#"<sheetViews><x:wrapper><x:sheetView topLeftCell="A40"/></x:wrapper></sheetViews><sheetData/>"#,
+    ] {
+        let workbook = workbook_with_worksheet_body(body);
+        let info = workbook.sheet_info().unwrap();
+        assert_eq!((info.initial_scroll_x, info.initial_scroll_y), (0.0, 0.0));
+    }
+}
+
+#[test]
+fn saved_scroll_ignores_a_prefixed_top_left_cell() {
+    let workbook = workbook_with_worksheet_body(
+        r#"<sheetViews><sheetView xmlns:x="urn:x" x:topLeftCell="C40"/></sheetViews><sheetData/>"#,
+    );
+    let info = workbook.sheet_info().unwrap();
+    assert_eq!((info.initial_scroll_x, info.initial_scroll_y), (0.0, 0.0));
+}
+
+#[test]
+fn saved_scroll_skips_hidden_tracks_and_falls_back_after_the_last_visible_track() {
+    for (saved, visible) in [("C2", "C3"), ("C40", "C1"), ("B3", "C3"), ("D3", "A3")] {
+        let body = format!(
+            concat!(
+                r#"<sheetViews><sheetView workbookViewId="0" topLeftCell="{}"/></sheetViews>"#,
+                r#"<sheetFormatPr defaultRowHeight="15" zeroHeight="1" defaultColWidth="0"/>"#,
+                r#"<cols><col min="1" max="1" width="10"/><col min="3" max="3" width="10"/></cols>"#,
+                r#"<sheetData><row r="1" ht="15" customHeight="1"/><row r="3" ht="30" customHeight="1"/></sheetData>"#,
+            ),
+            saved
+        );
+        let workbook = workbook_with_worksheet_body(&body);
+        let info = workbook.sheet_info().unwrap();
+        let target = workbook.cell_rect(SheetId(0), cell(visible)).unwrap();
+        assert_eq!(
+            (info.initial_scroll_x, info.initial_scroll_y),
+            (target.x, target.y),
+            "{saved}"
+        );
+    }
+}
+
+#[test]
+fn saved_scroll_expands_sheet_content_through_the_saved_cell() {
+    let workbook = workbook_with_worksheet_body(concat!(
+        r#"<sheetViews><sheetView workbookViewId="0" topLeftCell="D40"/></sheetViews>"#,
+        r#"<cols><col min="4" max="4" width="19" customWidth="1"/></cols>"#,
+        r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row><row r="40" ht="27" customHeight="1"/></sheetData>"#,
+    ));
+    let target = workbook.cell_rect(SheetId(0), cell("D40")).unwrap();
+    let info = workbook.sheet_info().unwrap();
+    assert!(info.content_width >= target.x + target.w);
+    assert!(info.content_height >= target.y + target.h);
+}
+
+#[test]
 fn sheet_view_reads_reuse_geometry_without_changing_the_workbook() {
     let mut frozen = Sheet::new("Frozen");
     frozen.freeze_pane = Some(FreezePane::new(2, 1, cell("D5")));
@@ -3852,6 +3957,134 @@ fn semantic_noop_preserves_redo_history() {
         .unwrap();
     assert!(!result.applied);
     assert!(workbook.can_redo());
+}
+
+fn workbook_with_first_row(inputs: &[&str]) -> Workbook {
+    let mut workbook = Workbook::from_model(WorkbookModel {
+        sheets: vec![Sheet::new("Data")],
+        ..Default::default()
+    })
+    .unwrap();
+    let edits = inputs
+        .iter()
+        .enumerate()
+        .map(|(col, input)| CellInput {
+            cell: CellRef::new(0, col as u32),
+            input: (*input).into(),
+        })
+        .collect::<Vec<_>>();
+    workbook
+        .edit_cells(SheetId(0), &edits, CalculationOptions::default())
+        .unwrap();
+    workbook
+}
+
+#[test]
+fn inserting_a_row_preserves_the_grouped_subtraction_zero_comparison() {
+    for (input, shifted, zero) in [("=(A1-B1)", "(A2-B2)", false), ("=A1-B1", "A2-B2", true)] {
+        let mut workbook = workbook_with_first_row(&["0.3", "=0.1+0.2", input, "=C1=0"]);
+        let expected = CellValue::Bool { value: zero };
+        assert_eq!(
+            workbook.model().sheets[0].cell(cell("D1")).unwrap().value,
+            expected
+        );
+        workbook
+            .apply_ops(
+                vec![Op::InsertRows {
+                    sheet: SheetId(0),
+                    at: 0,
+                    count: 1,
+                }],
+                CalculationOptions::default(),
+            )
+            .unwrap();
+        workbook.recalculate_all(CalculationOptions::default());
+        let sheet = &workbook.model().sheets[0];
+        assert_eq!(
+            sheet.cell(cell("C2")).unwrap().formula.as_deref(),
+            Some(shifted)
+        );
+        assert_eq!(sheet.cell(cell("D2")).unwrap().value, expected);
+    }
+}
+
+fn grouped_formula() -> impl Strategy<Value = String> {
+    let operands = select(vec![
+        ("A1", "B1"),
+        ("B1", "A1"),
+        ("A1+E1", "B1"),
+        ("B1-E1", "A1"),
+    ]);
+    let additive = (operands, 0..6).prop_map(|((x, y), shape)| match shape {
+        0 => format!("({x})-({y})"),
+        1 => format!("(({x})-({y}))"),
+        2 => format!("{x}-({y})"),
+        3 => format!("({x})+(-{y})"),
+        4 => format!("(({x})+(-{y}))"),
+        _ => format!("-({x})-(-{y})"),
+    });
+    let leaf = prop_oneof![
+        select(vec!["A1", "B1", "C1", "D1", "E1", "A1-B1"]).prop_map(str::to_owned),
+        select(vec!["A1", "B1", "A1-B1", "B1-A1"]).prop_map(|arg| format!("-({arg})")),
+    ];
+    let nested = leaf
+        .prop_recursive(4, 24, 2, |inner| {
+            prop_oneof![
+                inner.clone().prop_map(|arg| format!("({arg})")),
+                (inner.clone(), select(vec!["=", "<", "&"]), inner)
+                    .prop_map(|(lhs, op, rhs)| format!("({lhs}){op}({rhs})")),
+            ]
+        })
+        .prop_map(|body| format!("(({body}))"));
+    prop_oneof![2 => additive, 1 => nested]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn structural_edits_preserve_groups_and_values(source in grouped_formula()) {
+        let input = format!("={source}");
+        let mut workbook =
+            workbook_with_first_row(&["0.3", "=0.1+0.2", "red", "blue", "1e-17", &input]);
+        let before = workbook.model().sheets[0]
+            .cell(cell("F1"))
+            .unwrap()
+            .value
+            .clone();
+        let check = |workbook: &mut Workbook, address: &str, [a, b, c, d, e]: [&str; 5]| {
+            workbook.recalculate_all(CalculationOptions::default());
+            let after = workbook.model().sheets[0].cell(cell(address)).unwrap();
+            let shifted = source
+                .replace("E1", e)
+                .replace("D1", d)
+                .replace("C1", c)
+                .replace("B1", b)
+                .replace("A1", a);
+            prop_assert_eq!(after.formula.as_deref(), Some(shifted.as_str()), "at {}", address);
+            prop_assert_eq!(&after.value, &before, "at {}", address);
+            Ok(())
+        };
+        let sheet = SheetId(0);
+        for (op, address, refs) in [
+            (Op::InsertRows { sheet, at: 0, count: 1 }, "F2", ["A2", "B2", "C2", "D2", "E2"]),
+            (Op::InsertCols { sheet, at: 0, count: 1 }, "G2", ["B2", "C2", "D2", "E2", "F2"]),
+            (Op::DeleteRows { sheet, at: 0, count: 1 }, "G1", ["B1", "C1", "D1", "E1", "F1"]),
+            (Op::DeleteCols { sheet, at: 0, count: 1 }, "F1", ["A1", "B1", "C1", "D1", "E1"]),
+        ] {
+            workbook.apply_ops(vec![op], CalculationOptions::default()).unwrap();
+            check(&mut workbook, address, refs)?;
+        }
+        workbook
+            .move_range(
+                sheet,
+                CellRange::new(cell("A1"), cell("F1")),
+                cell("C3"),
+                CalculationOptions::default(),
+            )
+            .unwrap();
+        check(&mut workbook, "H3", ["C3", "D3", "E3", "F3", "G3"])?;
+    }
 }
 
 #[test]
@@ -5515,6 +5748,54 @@ fn display_lists_degrade_excessive_cell_spans() {
         .unwrap();
     assert!(frame.truncated);
     assert!(frame.grid.row_offsets.len() <= 125_001);
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn range_png_rejects_stored_row_heights_over_the_dimension_limit() {
+    use std::fmt::Write as _;
+
+    let mut model = WorkbookModel::default();
+    model.sheets.push(Sheet::new("Data"));
+    model.styles.fonts.push(xlsx_model::Font {
+        name: Some("Calibri".into()),
+        size_pt: Some(11.0),
+        ..Default::default()
+    });
+    model.styles.cell_xfs.push(xlsx_model::Xf {
+        font: Some(0),
+        ..Default::default()
+    });
+    let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+    let mut xml = String::from(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <sheetFormatPr defaultRowHeight="20"/><sheetData>"#,
+    );
+    for row in 1..=800 {
+        write!(
+            xml,
+            r#"<row r="{row}" ht="20"><c r="A{row}"><v>1</v></c></row>"#
+        )
+        .unwrap();
+    }
+    xml.push_str("</sheetData></worksheet>");
+    set_test_part(&mut parts, "xl/worksheets/sheet1.xml", xml.into_bytes());
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    let workbook = Workbook::open(&bytes).unwrap();
+
+    let error = workbook
+        .render_png(
+            betteroffice_xlsx::PngTarget::Range {
+                sheet: SheetId(0),
+                range: CellRange::parse_a1("A1:A800").unwrap(),
+            },
+            &RenderOptions::default(),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        Error::RenderTooLarge { height, max, .. } if height > max && max == 16_384
+    ));
 }
 
 #[cfg(feature = "raster")]

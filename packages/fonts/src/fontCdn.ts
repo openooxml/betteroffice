@@ -4,8 +4,9 @@ import { version as cjkVersion } from '../../fonts-cjk/package.json';
 import type { FontCdnDiagnostic } from '../../../shared/fontCdnDiagnostics';
 import { acquire } from './asset-cache';
 import { HttpFontError } from './bytes';
+import type { RemoteFontProvider } from './remote';
 import {
-  getFontCdnConfiguration, implicitFontCdnBases, JSDELIVR, setFontCdnConfiguration, STALL_MS,
+  getFontCdnConfiguration, implicitFontCdnBases, JSDELIVR, setFontCdnConfiguration, setPageRemoteFontProvider, STALL_MS,
   type FontCdnConfiguration, type ImplicitFontCdnBase,
 } from '../../../shared/office-session/fontCdnRuntime';
 
@@ -230,6 +231,7 @@ async function readImplicitFontBytes(file: string, url: URL): Promise<ArrayBuffe
 export interface FontCdnOptions {
   baseUrl: string | URL | false;
   timeoutMs?: number;
+  remote?: RemoteFontProvider;
 }
 
 const packageVersions: Record<string, string> = { latin: latinVersion, intl: intlVersion, cjk: cjkVersion };
@@ -242,7 +244,7 @@ export function fontCdnAssetUrl(pack: { pack: string; version: string }, file: s
   return new URL(`${JSDELIVR}@betteroffice/fonts-${pack.pack}@${version}/assets/${file}`);
 }
 
-/** Configures the optional fallback for fonts absent from installed packs. */
+/** Configures the pack fallback and optionally the page's remote font provider. Call before the first editor mounts. */
 export function configureFontCdn(options: FontCdnOptions): void {
   const timeoutMs = options.timeoutMs ?? 30_000;
   if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 4_294_967_295) {
@@ -258,6 +260,8 @@ export function configureFontCdn(options: FontCdnOptions): void {
     }
     baseUrl = url.href;
   }
+  const remote = options.remote;
+  if (remote !== undefined) setPageRemoteFontProvider(remote);
   implicitFontCdnBases().clear();
   setFontCdnConfiguration({ baseUrl, timeoutMs }, true);
 }

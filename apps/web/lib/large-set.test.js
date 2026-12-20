@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
 import { parseLargeSet } from "../../../shared/large-set.ts";
 import { GET } from "../app/api/charts/benchmarks-large.svg/route.ts";
 import { largeSetFidelity } from "./fidelity.ts";
 
 const commit = "abcd1234".repeat(5);
 const runUrl = "https://github.com/openooxml/betteroffice/actions/runs/12345";
-const request = new Request("https://betteroffice.dev/api/charts/benchmarks-large.svg?theme=dark");
 const score = (ssim, scored, total, exact_pages, page_error) =>
   ({ ssim, scored, total, exact_pages, paged: total, page_error });
 const engine = (commit, libreoffice, published) => ({ commit, libreoffice, published });
@@ -33,55 +33,53 @@ const formats = {
 const fixture = { schema_version: 1, commit, source_sha: null, run_kind: "private", run_url: runUrl, run_attempt: "2", run_date: "2026-03-04", formats };
 const summary = (value = fixture) => JSON.stringify(parseLargeSet(value));
 
-function requestLargeSet(value) {
-  const saved = process.env.BETTEROFFICE_LARGE_SET;
-  process.env.BETTEROFFICE_LARGE_SET = value;
-  try {
-    return GET(request);
-  } finally {
-    if (saved === undefined) delete process.env.BETTEROFFICE_LARGE_SET;
-    else process.env.BETTEROFFICE_LARGE_SET = saved;
+test("redirects the old chart URL with a relative Location and preserves the query string", () => {
+  for (const [origin, search] of [["https://betteroffice.dev", ""], ["http://attacker.example", "?theme=dark&other=a%20b"]]) {
+    const response = GET(new Request(`${origin}/api/charts/benchmarks-large.svg${search}`, {
+      headers: { Host: "attacker.example" },
+    }));
+    expect(response.status).toBe(308);
+    const location = response.headers.get("location");
+    expect(location).toBe(`/api/charts/benchmarks.svg${search}`);
+    expect(location).not.toContain("attacker.example");
   }
-}
-
-test("draws the measured commit and LibreOffice aggregates with their caption and run attempt", async () => {
-  const response = requestLargeSet(summary());
-  expect(response.status).toBe(200);
-  expect(response.headers.get("content-type")).toContain("image/svg+xml");
-  const svg = await response.text();
-  for (const [row, ours, theirs] of [
-    ["docx:SSIM", "0.9123", "0.7123"],
-    ["docx:Exact page counts", "21/30", "17/30"],
-    ["docx:Absolute page error", "12", "26"],
-    ["docx:Render time (avg)", "163 ms", "417 ms"],
-    ["pptx:SSIM", "0.8000", "—"],
-    ["xlsx:SSIM", "0.8321", "0.5321"],
-    ["xlsx:Recalc accuracy", "96.88%", "56.25%"],
-    ["xlsx:Recalc time (avg)", "39 ms", "281 ms"],
-  ]) {
-    const start = svg.indexOf(`data-row="${row}"`);
-    const group = svg.slice(start, svg.indexOf("</g>", start));
-    expect(group).toContain(`>${ours}<`);
-    expect(group).toContain(`>${theirs}<`);
-    expect(group.match(/<rect /g)).toHaveLength(theirs === "—" ? 3 : 4);
-    if (/error|time/.test(row)) expect(group).toContain('<tspan fill="#8c8c8c">↓</tspan>');
-  }
-  expect(svg).not.toContain("Scored/total");
-  expect(svg).toContain('Large set: DOCX 30, PPTX 16, XLSX 47 documents · commit abcd1234 · <a');
-  expect(svg).toContain(`href="${runUrl}/attempts/2" text-decoration="underline">run 12345</a>`);
-  expect(largeSetFidelity(summary()).runDate).toBe("2026-03-04");
 });
 
-test("captions all three formats and accepts an optional run link and attempt", async () => {
+test("parses the measured commit and LibreOffice aggregates and run attempt", () => {
+  const parsed = largeSetFidelity(summary());
+  for (const [format, label, ours, theirs] of [
+    ["docx", "SSIM", "0.9123", "0.7123"],
+    ["docx", "Exact page counts", "21/30", "17/30"],
+    ["docx", "Absolute page error", "12", "26"],
+    ["docx", "Render time (avg)", "163 ms", "417 ms"],
+    ["pptx", "SSIM", "0.8000", "—"],
+    ["xlsx", "SSIM", "0.8321", "0.5321"],
+    ["xlsx", "Recalc accuracy", "96.88%", "56.25%"],
+    ["xlsx", "Recalc time (avg)", "39 ms", "281 ms"],
+  ]) {
+    expect(parsed.formats.find((entry) => entry.format === format).rows).toContainEqual({ label, ours, theirs });
+  }
+  expect(parsed.runUrl).toBe(`${runUrl}/attempts/2`);
+  expect(parsed.runDate).toBe("2026-03-04");
+});
+
+test("includes XLSX recalculation accuracy and time from the committed aggregate", async () => {
+  const stored = JSON.parse(await readFile(new URL("../../../scripts/office-quality/large-set.json", import.meta.url), "utf8"));
+  const parsed = largeSetFidelity(summary(stored));
+  const rows = parsed?.formats.find(({ format }) => format === "xlsx")?.rows;
+  expect(rows).toContainEqual({ label: "Recalc accuracy", ours: "99.96%", theirs: "96.71%" });
+  expect(rows).toContainEqual({ label: "Recalc time (avg)", ours: "274 ms", theirs: "1103 ms" });
+});
+
+test("parses all three document counts and accepts an optional run link and attempt", () => {
   const withoutAttempt = { ...fixture, run_attempt: undefined };
-  const response = requestLargeSet(summary(withoutAttempt));
-  const svg = await response.text();
-  expect(svg).toContain("Large set: DOCX 30, PPTX 16, XLSX 47 documents · commit abcd1234");
-  expect(svg).toContain(`href="${runUrl}"`);
+  const parsed = largeSetFidelity(summary(withoutAttempt));
+  expect(parsed.documents).toEqual([{ format: "docx", count: 30 }, { format: "pptx", count: 16 }, { format: "xlsx", count: 47 }]);
+  expect(parsed.runUrl).toBe(runUrl);
   expect(largeSetFidelity(summary({ ...withoutAttempt, run_url: undefined })).runUrl).toBeNull();
 });
 
-test("rejects empty, malformed and invalid serialized summaries and serves an empty 404", () => {
+test("rejects empty, malformed and invalid serialized summaries", () => {
   const valid = JSON.parse(summary());
   const [docx, ...others] = valid.formats;
   for (const value of [
@@ -93,18 +91,13 @@ test("rejects empty, malformed and invalid serialized summaries and serves an em
     JSON.stringify({ ...valid, runId: 12345 }),
   ]) {
     expect(largeSetFidelity(value)).toBeNull();
-    const response = requestLargeSet(value);
-    expect(response.status).toBe(404);
-    expect(response.body).toBeNull();
   }
 });
 
-test("draws the missing marker for every LibreOffice metric when its version is absent", async () => {
+test("parses the missing marker for every LibreOffice metric when its version is absent", () => {
   const xlsx = { ...formats.xlsx, libreoffice_version: null };
-  const response = requestLargeSet(summary({ ...fixture, formats: { ...formats, xlsx } }));
-  expect(response.status).toBe(200);
-  const svg = await response.text();
-  const groups = [...svg.matchAll(/<g data-row="xlsx:[^"]+">.*?<\/g>/g)];
-  expect(groups).toHaveLength(3);
-  for (const [group] of groups) expect(group).toContain(">—<");
+  const parsed = largeSetFidelity(summary({ ...fixture, formats: { ...formats, xlsx } }));
+  const { rows } = parsed.formats.find((entry) => entry.format === "xlsx");
+  expect(rows).toHaveLength(3);
+  for (const row of rows) expect(row.theirs).toBe("—");
 });

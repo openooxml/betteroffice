@@ -678,6 +678,23 @@ impl EditingDoc {
                         })
                         .collect()
                 };
+                let original = revision_id.parse::<u32>().ok().and_then(|id| {
+                    self.saved_revision_ids
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .filter(|(version, _)| *version == self.version())
+                        .and_then(|(_, ids)| ids.get(&id).cloned())
+                });
+                if original.is_some()
+                    && stories
+                        .iter()
+                        .flat_map(|(id, story)| self.story_raw_changes(id, story, &txn))
+                        .any(|change| &change.id == revision_id)
+                {
+                    return Err(OpError::UnknownChange(revision_id.clone()));
+                }
+                let resolve_id = original.as_deref().unwrap_or(revision_id);
                 for (story_id, story) in &stories {
                     resolve_table_row_revisions(
                         &mut txn,
@@ -685,7 +702,7 @@ impl EditingDoc {
                         story_id,
                         mode == ResolveMode::Accept,
                         None,
-                        Some(revision_id.as_str()),
+                        Some(resolve_id),
                         &mut resolved,
                     )?;
                     resolve_story(
@@ -694,7 +711,7 @@ impl EditingDoc {
                         story,
                         mode,
                         None,
-                        Some(revision_id.as_str()),
+                        Some(resolve_id),
                         &mut resolved,
                     );
                 }

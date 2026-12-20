@@ -18,21 +18,26 @@ function xml(value: string) {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
 }
 
-function textCell(address: string, value: string) {
-  return `<c r="${address}" t="inlineStr"><is><t>${xml(value)}</t></is></c>`;
+function textCell(address: string, value: string, style?: number) {
+  return `<c r="${address}"${style === undefined ? '' : ` s="${style}"`} t="inlineStr"><is><t>${xml(value)}</t></is></c>`;
 }
 
-function styles(formats: string[] = []) {
+function styles(formats: string[] = [], includeHyperlink = false) {
+  const namedStyleCount = includeHyperlink ? 2 : 1;
   return `<styleSheet xmlns="${main}">
     <numFmts count="${formats.length}">${formats.map((format, index) =>
       `<numFmt numFmtId="${164 + index}" formatCode="${xml(format)}"/>`).join('')}</numFmts>
-    <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
+    <fonts count="${namedStyleCount}"><font><sz val="11"/><name val="Calibri"/></font>${includeHyperlink ?
+      '<font><u/><sz val="11"/><color rgb="FF0563C1"/><name val="Calibri"/></font>' : ''}</fonts>
     <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
     <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
-    <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-    <cellXfs count="${formats.length + 1}"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
-    ${formats.map((_, index) => `<xf numFmtId="${164 + index}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`).join('')}</cellXfs>
-    <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+    <cellStyleXfs count="${namedStyleCount}"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>${includeHyperlink ?
+      '<xf numFmtId="0" fontId="1" fillId="0" borderId="0"/>' : ''}</cellStyleXfs>
+    <cellXfs count="${formats.length + namedStyleCount}"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    ${formats.map((_, index) => `<xf numFmtId="${164 + index}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`).join('')}${includeHyperlink ?
+      '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="1" applyFont="1"/>' : ''}</cellXfs>
+    <cellStyles count="${namedStyleCount}"><cellStyle name="Normal" xfId="0" builtinId="0"/>${includeHyperlink ?
+      '<cellStyle name="Hyperlink" xfId="1" builtinId="8"/>' : ''}</cellStyles>
   </styleSheet>`;
 }
 
@@ -261,7 +266,9 @@ for (const modifier of [false, true]) {
     await page.mouse.move(link.x, link.y);
     await expect(page.getByTestId('xlsx-scroll')).toHaveCSS('cursor', 'pointer');
     await expect(page.getByTestId('xlsx-scroll')).toHaveAttribute('title', 'Jump to Sheet2');
-    expect((await pixels(page, { x: origin.x + 2, y: origin.y + rowHeight + 2, width: columnWidth - 4, height: rowHeight - 4 })).blue).toBeGreaterThan(20);
+    const painted = await pixels(page, { x: origin.x + 2, y: origin.y + rowHeight + 2, width: columnWidth - 4, height: rowHeight - 4 });
+    expect(painted.dark).toBeGreaterThan(20);
+    expect(painted.blue).toBe(0);
     if (modifier) await page.keyboard.down('Control');
     await page.mouse.click(link.x, link.y);
     if (modifier) await page.keyboard.up('Control');
@@ -302,7 +309,9 @@ test('xlsx view: external hyperlink opens a separate window on click and Ctrl-cl
   await page.mouse.move(origin.x + 25, origin.y + 20);
   await expect(page.getByTestId('xlsx-scroll')).toHaveCSS('cursor', 'pointer');
   await expect(page.getByTestId('xlsx-scroll')).toHaveAttribute('title', 'Open external report');
-  expect((await pixels(page, { x: origin.x + 2, y: origin.y + 2, width: columnWidth - 4, height: rowHeight - 4 })).blue).toBeGreaterThan(20);
+  const painted = await pixels(page, { x: origin.x + 2, y: origin.y + 2, width: columnWidth - 4, height: rowHeight - 4 });
+  expect(painted.dark).toBeGreaterThan(20);
+  expect(painted.blue).toBe(0);
   for (const modifier of [false, true]) {
     if (modifier) await page.keyboard.down('Control');
     await page.mouse.click(origin.x + 25, origin.y + 20);
@@ -314,6 +323,19 @@ test('xlsx view: external hyperlink opens a separate window on click and Ctrl-cl
     await expect(page.getByRole('tab', { name: 'Sheet1', exact: true })).toHaveAttribute('aria-selected', 'true');
   }
   await roundTrip(page, info, source);
+});
+
+test('xlsx view: hyperlink in the Hyperlink cell style draws in link blue', async ({ page }) => {
+  const source = await workbook([{ name: 'Sheet1',
+    data: `<row r="1">${textCell('A1', 'Go to B1', 1)}</row>`,
+    after: '<hyperlinks><hyperlink ref="A1" location="#Sheet1!B1" tooltip="Jump to B1"/></hyperlinks>',
+  }], styles([], true));
+  await open(page, source);
+  const origin = await selectionBox(page);
+  await page.mouse.move(origin.x + 25, origin.y + 20);
+  await expect(page.getByTestId('xlsx-scroll')).toHaveCSS('cursor', 'pointer');
+  await expect(page.getByTestId('xlsx-scroll')).toHaveAttribute('title', 'Jump to B1');
+  expect((await pixels(page, { x: origin.x + 2, y: origin.y + 2, width: columnWidth - 4, height: rowHeight - 4 })).blue).toBeGreaterThan(20);
 });
 
 test('xlsx view: hidden rows and columns occupy no painted space and survive reopening', async ({ page }, info) => {
@@ -517,4 +539,65 @@ test('xlsx view: thirty sheet tabs scroll into view and select every sheet', asy
   await expect(page.getByTestId('xlsx-sheet-tabs').getByRole('tab')).toHaveCount(30);
   await page.getByRole('tab', { name: 'Worksheet 30', exact: true }).click();
   await expect(page.getByTestId('xlsx-formula-input')).toHaveValue('Content of sheet 30');
+});
+
+/** Polls until the selection lies wholly in the scrolled body, below the header strips and `bandBottom`. */
+async function selectionOnScreen(page: Page, bandBottom = 0) {
+  const body = await page.getByTestId('xlsx-scroll').evaluate((element, bandBottom) => {
+    const box = element.getBoundingClientRect();
+    const columns = document.querySelector('[data-testid="xlsx-column-headers"]')?.getBoundingClientRect();
+    const rows = document.querySelector('[data-testid="xlsx-row-headers"]')?.getBoundingClientRect();
+    return {
+      top: Math.max(box.top, columns?.bottom ?? box.top, bandBottom),
+      left: Math.max(box.left, rows?.right ?? box.left),
+      bottom: box.top + element.clientTop + element.clientHeight,
+      right: box.left + element.clientLeft + element.clientWidth,
+    };
+  }, bandBottom);
+  await expect.poll(async () => {
+    const box = await page.getByTestId('xlsx-selection').boundingBox();
+    return Boolean(box && box.width > 0 && box.height > 0 && box.x >= body.left - 1 && box.y >= body.top - 1 &&
+      box.x + box.width <= body.right + 1 && box.y + box.height <= body.bottom + 1);
+  }).toBe(true);
+}
+
+test('xlsx view: at 50% zoom a frozen sheet keeps a far selection on screen across a tab switch', async ({ page }) => {
+  const source = await workbook([
+    { name: 'Frozen',
+      before: '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="30" customHeight="1"/><cols><col min="1" max="20" width="20"/></cols>',
+      data: `<row r="1">${textCell('A1', 'Frozen header')}</row><row r="2">${textCell('A2', 'First body row')}</row>` },
+    { name: 'Other', data: `<row r="1">${textCell('A1', 'Other origin')}</row>` },
+  ]);
+  await open(page, source);
+  await zoom(page, 50);
+  const header = await selectionBox(page);
+  const band = header.y + header.height;
+  const nameBox = page.getByTestId('xlsx-name-box');
+  await nameBox.fill('A80');
+  await nameBox.press('Enter');
+  await expect(nameBox).toHaveValue('A80');
+  await selectionOnScreen(page, band);
+  for (const name of ['Other', 'Frozen']) {
+    const tab = page.getByRole('tab', { name, exact: true });
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-selected', 'true');
+  }
+  await expect(nameBox).toHaveValue('A80');
+  await selectionOnScreen(page, band);
+});
+
+test('xlsx view: at 200% zoom a link to a far cell on a sparse sheet brings it on screen', async ({ page }) => {
+  const source = await workbook([
+    { name: 'Sheet1', data: `<row r="1">${textCell('A1', 'Go to Sheet2 A21')}</row>`,
+      after: '<hyperlinks><hyperlink ref="A1" location="#Sheet2!A21" display="Go to Sheet2 A21"/></hyperlinks>' },
+    { name: 'Sheet2', before: '<sheetFormatPr defaultRowHeight="18" customHeight="1"/>',
+      data: `<row r="1">${textCell('A1', 'Sparse origin')}</row>` },
+  ]);
+  await open(page, source);
+  await zoom(page, 200);
+  const origin = await selectionBox(page);
+  await page.mouse.click(origin.x + origin.width / 2, origin.y + origin.height / 2);
+  await expect(page.getByRole('tab', { name: 'Sheet2', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('xlsx-name-box')).toHaveValue('A21');
+  await selectionOnScreen(page);
 });

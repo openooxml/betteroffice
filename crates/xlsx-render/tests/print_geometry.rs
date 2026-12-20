@@ -322,6 +322,68 @@ fn print_row_heights_land_on_whole_device_pixels() {
     assert_pt(row_pt(&grid, 1), 20.0);
 }
 
+#[test]
+fn print_rescales_stored_heights_unless_the_default_is_pinned() {
+    let styles = styles("Calibri", &[11.0]);
+    let metrics = metrics("Calibri", 11.0, 15.0);
+    let mut sheet = sheet(15.0);
+    sheet.row_heights.insert(0, 15.0);
+    let grid = GridGeometry::for_print(&sheet, &styles, &metrics);
+    assert_pt(row_pt(&grid, 0), 14.0);
+    sheet.format.custom_height = true;
+    let grid = GridGeometry::for_print(&sheet, &styles, &metrics);
+    assert_pt(row_pt(&grid, 0), 15.0);
+}
+
+#[test]
+fn print_preserves_calibri_stored_and_custom_row_scaling() {
+    let workbook = Workbook {
+        sheets: vec![sheet(15.0)],
+        styles: styles("Calibri", &[11.0]),
+        ..Workbook::default()
+    };
+    let parsed = print_workbook_from_source(
+        &workbook,
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <sheetFormatPr defaultRowHeight="15"/><sheetData>
+                <row r="1" ht="15"/>
+                <row r="2" ht="24"/>
+                <row r="3" ht="37.5"/>
+                <row r="4" ht="31" customHeight="1"/>
+            </sheetData>
+        </worksheet>"#,
+    );
+    let (family, custom_rows) = parsed.package.source_print_custom_rows(0).unwrap();
+    let grid = GridGeometry::for_print_with_custom_rows(
+        &parsed.workbook.sheets[0],
+        &parsed.workbook.styles,
+        &metrics("Calibri", 11.0, 15.0),
+        Some((family, |row| custom_rows.contains(&row))),
+    );
+    for (row, expected) in [(0, 14.0), (1, 22.0), (2, 35.0), (3, 29.0)] {
+        assert_pt(row_pt(&grid, row), expected);
+    }
+}
+
+#[test]
+fn print_keeps_stored_heights_under_a_non_finite_declared_default() {
+    let styles = styles("Calibri", &[11.0]);
+    let mut sheet = sheet(f64::INFINITY);
+    sheet.row_heights.insert(0, 15.0);
+    let grid = GridGeometry::for_print(&sheet, &styles, &metrics("Calibri", 11.0, 15.0));
+    assert_pt(row_pt(&grid, 0), 15.0);
+}
+
+#[test]
+fn print_keeps_a_rescaled_height_that_lands_on_a_whole_point() {
+    // 90 x 14/20 evaluates just under 63.
+    let styles = styles("Calibri", &[11.0]);
+    let mut sheet = sheet(20.0);
+    sheet.row_heights.insert(0, 90.0);
+    let grid = GridGeometry::for_print(&sheet, &styles, &metrics("Calibri", 11.0, 20.0));
+    assert_pt(row_pt(&grid, 0), 63.0);
+}
+
 fn print_workbook_from_source(workbook: &Workbook, sheet_xml: &str) -> xlsx_parse::ParsedWorkbook {
     let mut parts = xlsx_parse::serialize_workbook(workbook).unwrap();
     let (_, styles_xml) = parts
@@ -428,7 +490,8 @@ fn screen_geometry_keeps_its_own_defaults() {
         number(&mut sheet, 0, None);
         let grid = GridGeometry::new(&sheet, &styles);
         assert!((grid.col_x(1) - grid.col_x(0) - 64.0).abs() < 0.02);
-        assert_pt(row_pt(&grid, 0), 12.5);
+        // 10pt text keeps the sheet's 12.75pt rows on screen.
+        assert_pt(row_pt(&grid, 0), 12.75);
         assert_pt(row_pt(&grid, 1), 12.75);
     }
 }

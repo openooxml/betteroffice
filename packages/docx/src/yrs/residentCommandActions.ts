@@ -55,7 +55,7 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
 const PROTECTED_MARKS = new Set(['ins', 'del', 'hyperlink', 'rPrChange']);
 const IDENTITY_KEYS = new Set(['paraId', '_kind', 'ooxmlParaId', 'sourceParaId', 'paraOrigin']);
 const INLINE_FORMATTING = new Set(['toggleMark', 'toggleStrike', 'formatRange', 'formatSelection', 'clearFormatting']);
-const cancelledPreeditRedo = new WeakSet<DocxWorkerCommandState>();
+const cancelledPreeditRedo = new WeakMap<DocxWorkerCommandState, number>();
 
 /** Whether `engine` can put a paragraph on a list, which the list toggle needs. */
 function ensuresLists(
@@ -307,7 +307,7 @@ const DOCX_COMMAND_POLICIES = {
   toggleMark: { keys: ['mark'] }, formatRange: { keys: ['delta'] }, clearFormatting: { keys: [] },
   setParagraphAttrs: { keys: ['attrs'] }, applyParagraphStyle: { keys: ['styleId'] },
   setReadOnly: { keys: ['readOnly'], exact: true },
-  setRenderEnvironment: { keys: ['themeColors', 'showHiddenText', 'showTableGridlines', 'reservations'], exact: true },
+  setRenderEnvironment: { keys: ['themeColors', 'showHiddenText', 'showTableGridlines', 'trackedChangeAppearance', 'reservations'], exact: true },
 } satisfies Record<DocxCommandKind, DocxCommandPolicy>;
 
 function commandPolicy(kind: string): DocxCommandPolicy | undefined {
@@ -492,6 +492,8 @@ function validCommandIntent(
       if (!object(payload.themeColors) || !Object.values(payload.themeColors).every(value =>
         typeof value === 'string' && /^[0-9a-f]{6}$/i.test(value)) || !boolean(payload.showHiddenText) ||
         (payload.showTableGridlines !== undefined && !boolean(payload.showTableGridlines)) ||
+        (payload.trackedChangeAppearance !== undefined &&
+          !oneOf('default', 'word')(payload.trackedChangeAppearance)) ||
         (payload.reservations !== undefined && !validReservationsPayload(payload.reservations))) return refuse('invalid-payload');
       break;
   }
@@ -607,6 +609,43 @@ function typedTextRanges(
   return { range, trailing: ranges.reverse() };
 }
 
+function readDeleteCaretParagraph(
+  paragraphSegments: DocxWorkerCommandEngine['paragraphSegments'], story: string, at: YrsLoc, index: number
+): YrsStorySegment[] {
+  if (at.story !== story) throw new Error('Delete caret belongs to a different story');
+  if (!Number.isInteger(index) || index < 0 || index > 0xffffffff) throw new RangeError(`Invalid paragraph index ${index}`);
+  const [paragraph] = paragraphSegments(story, [index]);
+  if (!paragraph?.length) throw new RangeError(`No paragraph at index ${index} in ${story}`);
+  return paragraph;
+}
+
+function deleteWithinCaretParagraph(
+  engine: DocxWorkerCommandEngine, range: YrsStoryRange, at: YrsLoc, length: number, backward: boolean,
+  paragraphSegments: DocxWorkerCommandEngine['paragraphSegments']
+): YrsStoryRange | null | undefined {
+  const index = engine.paragraphUnit?.(range.story, at.paraId);
+  if (index === undefined || !Number.isInteger(index) || index < 0 || index > 0xffffffff) return;
+  const paragraph = readDeleteCaretParagraph(paragraphSegments, range.story, at, index);
+  const pilcrow = paragraph.at(-1);
+  if (pilcrow?.kind !== 'pilcrow' || pilcrow.paraId !== at.paraId) return;
+  const text = paragraph.map(segment =>
+    segment.kind === 'text' ? segment.text : segment.kind === 'pilcrow' ? '\n' : '\uFFFC').join('');
+  const offset = at.offset;
+  if (text.length !== length + 1 || text[offset] === '\uFFFC' || (backward && text[offset - 1] === '\uFFFC')) return;
+  let next = offset;
+  if (backward) {
+    next -= 1;
+    if (next > 0 && /[\uDC00-\uDFFF]/u.test(text[next]!) && /[\uD800-\uDBFF]/u.test(text[next - 1]!)) next -= 1;
+  } else {
+    next += text.codePointAt(offset)! > 0xffff ? 2 : 1;
+  }
+  const target = { paraId: at.paraId, offset: next };
+  const expanded = { story: range.story, start: backward ? target : range.start, end: backward ? range.end : target };
+  return commandSelectionRange(engine, {
+    anchor: { story: range.story, ...expanded.start }, focus: { story: range.story, ...expanded.end },
+  }) ? expanded : null;
+}
+
 function deleteRange(
   engine: DocxWorkerCommandEngine, range: YrsStoryRange, backward: boolean, count: number, skipDeleted: boolean,
   paragraphSegments: DocxWorkerCommandEngine['paragraphSegments']
@@ -693,7 +732,8 @@ function projectCommandEditState(
   toolbar?: YrsSelectionContext
 ): ReturnType<typeof projectDocxEditState> {
   const editState = projectDocxEditState(engine, state, resolved, toolbar);
-  if (cancelledPreeditRedo.has(state)) editState.canRedo = false;
+  if (!editState.canRedo) cancelledPreeditRedo.delete(state);
+  else if (cancelledPreeditRedo.get(state) === 0) editState.canRedo = false;
   return editState;
 }
 
@@ -891,8 +931,12 @@ export function preflightDocxCommand(
       command: structuredClone(command), selection: tableResolved.selection, range: tableResolved.range, table: tabled.target,
     } };
   }
+  const singleCaretDelete = (command.kind === 'deleteBackward' ||
+    (command.kind === 'deleteForward' && command.payload.suggesting === undefined)) && (command.payload.count ?? 1) === 1;
+  let caretLength: number | undefined;
   const resolved = resolveCommandSelection(engine, state,
-    objectSelection ? { ...command, payload: { selection: objectSelection } } as DocxCommandEnvelope : command, context);
+    objectSelection ? { ...command, payload: { selection: objectSelection } } as DocxCommandEnvelope : command, context,
+    singleCaretDelete ? length => { caretLength = length; } : undefined);
   if (!resolved.ok) return refuse(resolved.reason);
   if (command.kind === 'navigateCell') {
     const cellNavigation = resolveCellNavigation(engine, resolved.selection, command.payload, readOnly);
@@ -968,6 +1012,12 @@ export function preflightDocxCommand(
         return paragraph;
       });
     };
+    if (caretLength !== undefined) {
+      const fast = deleteWithinCaretParagraph(engine, range, { story, ...range.start }, caretLength,
+        command.kind === 'deleteBackward', paragraphSegments);
+      if (fast === null) return refuse('unsupported-delete-target');
+      if (fast) return { status: 'ready', prepared: { command: structuredClone(command), selection: resolved.selection, range: fast } };
+    }
     if (collapsed(range)) {
       const target = tableBoundaryDeleteTarget({
         paragraphSpans: story => engine.geometryReader.paragraphSpans(story),
@@ -1151,10 +1201,6 @@ function applyPreparedDocxCommand(
   const undoesTyped = command.kind === 'insertText' && !command.payload.text && prepared.typedOver?.undoes !== undefined &&
     prepared.typedOver.undoes === command.inputTime;
   const result = (status: 'applied' | 'noop', toolbar?: YrsSelectionContext): DocxCommandApplyResult => {
-    if (status === 'applied' && commandPolicy(command.kind)?.origin !== 'remote') {
-      if (undoesTyped) cancelledPreeditRedo.add(state);
-      else cancelledPreeditRedo.delete(state);
-    }
     if (state.activePart && state.selection && state.selection.focus.story !== state.activePart.story &&
       !state.selection.focus.story.startsWith(`${state.activePart.story}:`)) state.activePart = null;
     const corrected = state.selection ? readCommandSelection(engine, state) : null;
@@ -1345,13 +1391,16 @@ function applyPreparedDocxCommand(
     return result(applied.applied ? 'applied' : 'noop');
   }
   if (command.kind === 'undo' || command.kind === 'redo' || undoesTyped) {
-    if (command.kind === 'redo' && cancelledPreeditRedo.has(state)) return result('noop');
+    const remaining = cancelledPreeditRedo.get(state);
+    if (command.kind === 'redo' && remaining === 0) return result('noop');
     const beforeHead = engine.selection()?.head ?? null;
     const tables = beforeHead ? liveTableAncestors(engine, beforeHead.story) : [];
     const nearby = tables.map((table) => nearTable(engine, table)).filter((at): at is YrsLoc => !!at);
     engine.addUndoBoundary();
     const changed = command.kind === 'redo' ? engine.redo() : engine.undo();
     if (!changed) return result('noop');
+    if (undoesTyped) cancelledPreeditRedo.set(state, 0);
+    else if (remaining !== undefined) cancelledPreeditRedo.set(state, command.kind === 'redo' ? remaining - 1 : remaining + 1);
     state.storedMarks = null;
     if (state.activePart && !engine.geometryReader.hasStory(state.activePart.story)) {
       const paragraph = engine.geometryReader.paragraphSpans('body')[0];

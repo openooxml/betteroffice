@@ -42,6 +42,13 @@ import {
   docxMiniToolbar,
   type DocxMiniToolbarItem,
 } from '@betteroffice/docx-react/mini-toolbar';
+import { createT as createRootT, type LocaleStrings } from '@betteroffice/docx-i18n';
+import { en } from '@betteroffice/docx-i18n/en';
+import { createT, deepMerge, type TFunction } from '@betteroffice/docx-i18n/runtime';
+
+const merged = deepMerge(en, { formattingBar: { bold: 'Bold text' } }) as LocaleStrings;
+const t: TFunction = createT(merged);
+void [t('formattingBar.bold'), createRootT(en)('formattingBar.bold')];
 
 const miniItems: readonly DocxMiniToolbarItem[] = ['clearFormatting', 'pasteAsPlainText'];
 const miniToolbar = docxMiniToolbar({ items: miniItems });

@@ -33,6 +33,9 @@ import type {
 } from './types';
 
 import type { WorkerXlsxEditorBridge } from './useWorkerXlsxCommands';
+import type { selectionHidden } from '../selectionData';
+
+type CommandBridge = PeerlessWorkerXlsxEditorBridge & { hidden?(sheet: number): ReturnType<typeof selectionHidden> };
 
 const IMMEDIATE: ReadonlySet<XlsxCommandId> = new Set<XlsxCommandId>([
   'zoom',
@@ -116,7 +119,7 @@ function peerlessA1(selection: XlsxSelectionEnvironment): string {
 }
 
 export function createPeerlessWorkerXlsxCommandBinding(
-  bridge: () => PeerlessWorkerXlsxEditorBridge
+  bridge: () => CommandBridge
 ): PeerlessWorkerXlsxCommandBinding {
   const listeners = new Set<() => void>();
   let watched: ReturnType<PeerlessWorkerXlsxEditorBridge['session']> = null;
@@ -196,6 +199,17 @@ export function createPeerlessWorkerXlsxCommandBinding(
     const range = restored ? peerlessRange(restored) :
       current.selection ? null : view.selection ? normalizeRange(view.selection) : null;
     const sheet = restored ? state.sheets?.find((entry) => entry.id === restored.sheetId)?.index ?? view.sheet : view.sheet;
+    const sheets = current.menu && state.sheets ? [...state.sheets].sort((a, b) => a.index - b.index) : undefined;
+    let left: number | undefined;
+    let right: number | undefined;
+    for (const entry of sheets ?? []) {
+      if (entry.hidden || entry.index === view.sheet) continue;
+      if (entry.index > view.sheet) {
+        right = entry.index;
+        break;
+      }
+      left = entry.index;
+    }
     return {
       status: current.status(), readOnly: current.readOnly() || current.coordinator.readOnly || state.readOnly === true,
       allowHostProposals: current.allowHostProposals?.(),
@@ -214,9 +228,10 @@ export function createPeerlessWorkerXlsxCommandBinding(
       proposals: view.proposalsAvailable ? view.proposals.map((proposal) => ({ id: proposal.id, label: proposal.agentId })) : null,
       proposalsPanelOpen: view.proposalsPanelOpen, fontFamilies: current.fontFamilies ?? DEFAULT_FONT_FAMILIES,
       fontSizes: DEFAULT_FONT_SIZES, translate: current.translate,
-      workbook: current.menu && state.sheets ? {
-        sheets: [...state.sheets].sort((a, b) => a.index - b.index).map((entry) => entry.name),
+      workbook: sheets ? {
+        sheets: sheets.map((entry) => entry.name),
         active: view.sheet,
+        visibleNeighbors: { left, right },
         clipboardRead: typeof navigator !== 'undefined' && typeof navigator.clipboard?.readText === 'function',
       } : undefined,
       hostDisabled: state.selectionEditable === false ? new Set(
@@ -317,8 +332,8 @@ export function createPeerlessWorkerXlsxCommandBinding(
       }
       if (id === 'clearContents') {
         if (!menu) return fail('unsupported-command');
-        await menu.clear();
-        return bridge().generation() === generation && bridge().session() === session ? done() : fail('document-replaced');
+        const result = await menu.clear();
+        return bridge().generation() === generation && bridge().session() === session ? done(result !== false) : fail('document-replaced');
       }
       if (id === 'renameSheet' && args === null) {
         if (!menu) return fail('unsupported-command');
@@ -338,7 +353,21 @@ export function createPeerlessWorkerXlsxCommandBinding(
           const count = rows ? cells.bottom - cells.top + 1 : cells.right - cells.left + 1;
           const at = rows ? (after ? cells.bottom + 1 : cells.top) : (after ? cells.right + 1 : cells.left);
           const type = id === 'insertRows' ? 'insertRows' : id === 'deleteRows' ? 'deleteRows' : id === 'insertColumns' ? 'insertCols' : 'deleteCols';
-          input = { kind: 'applyOps', payload: { args: [[{ type, sheet: cells.sheet, at, count, target }]], selection } };
+          const op = { type, sheet: cells.sheet, at, count, target };
+          const visibility = id === 'deleteRows' ? current.hidden?.(cells.sheet) : undefined;
+          if (visibility?.hasHiddenRows(cells) && session.call) {
+            const call = session.call;
+            const ticket = current.coordinator.clipboard(() => visibility.workerRows(call, cells.sheet, cells), (runs) => {
+              if (runs?.length === 0) return null;
+              const ops = runs ? runs.reverse().map(({ start, end }) =>
+                ({ ...op, at: start, count: end - start + 1 })) : [op];
+              return { kind: 'applyOps', payload: { args: [ops], selection } };
+            }, { frame: admitted?.frame, selectionRevision: admitted?.selectionRevision });
+            const status = await worker(() => ticket.result);
+            return bridge().generation() === generation && bridge().session() === session
+              ? done(status.status !== 'noop') : fail('document-replaced');
+          }
+          input = { kind: 'applyOps', payload: { args: [[op]], selection } };
           break;
         }
         case 'insertSheet': {
@@ -350,10 +379,10 @@ export function createPeerlessWorkerXlsxCommandBinding(
         }
         case 'deleteSheet': {
           if (!workbook || !menu || !sheetTarget) return fail('unsupported-command');
-          const remaining = workbook.sheets.filter((_, index) => index !== workbook.active);
-          const next = remaining[Math.min(workbook.active, remaining.length - 1)];
+          const next = workbook.visibleNeighbors?.right ?? workbook.visibleNeighbors?.left;
+          if (next === undefined) return fail('last-sheet');
           input = { kind: 'applyOps', payload: { args: [[{ type: 'removeSheet', index: workbook.active, target: sheetTarget }]] } };
-          settle = () => menu.activate(next);
+          settle = () => menu.activate(workbook.sheets[next]);
           break;
         }
         case 'renameSheet': {
@@ -365,7 +394,8 @@ export function createPeerlessWorkerXlsxCommandBinding(
         }
         case 'moveSheet': {
           if (!workbook || !menu || !sheetTarget) return fail('unsupported-command');
-          const to = workbook.active + (argsRecord.direction === 'left' ? -1 : 1);
+          const to = workbook.visibleNeighbors?.[argsRecord.direction === 'left' ? 'left' : 'right'];
+          if (to === undefined) return fail('sheet-at-edge');
           input = { kind: 'applyOps', payload: { args: [[{ type: 'moveSheet', from: workbook.active, to, target: sheetTarget }]] } };
           const moved = workbook.sheets[workbook.active];
           settle = () => menu.activate(moved);
@@ -490,7 +520,7 @@ export function createPeerlessWorkerXlsxCommandBinding(
 }
 
 export function usePeerlessWorkerXlsxCommands(
-  controller: XlsxCommandController, bridge: PeerlessWorkerXlsxEditorBridge
+  controller: XlsxCommandController, bridge: CommandBridge
 ): void {
   const latest = useRef(bridge);
   latest.current = bridge;
