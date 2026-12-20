@@ -741,13 +741,7 @@ impl Document {
                     request,
                     &self.original_parts,
                     Some(&self.source),
-                )
-                .map_err(|error| {
-                    self.session_plan
-                        .as_ref()
-                        .and_then(|plan| bookmark_refusal(&error, plan, &self.model.body))
-                        .unwrap_or_else(|| error.into())
-                })?;
+                )?;
                 return Ok(save_report(bytes, report, false));
             }
             if self.dirty == Dirty::Clean
@@ -1241,39 +1235,6 @@ fn story_paragraph_range(
 
 fn part_path(uri: &str) -> &str {
     uri.strip_prefix('/').unwrap_or(uri)
-}
-
-fn bookmark_refusal(
-    error: &docx_parse::ParseError,
-    plan: &S13ParagraphIds,
-    body: &DocumentBody,
-) -> Option<Error> {
-    if !matches!(error, docx_parse::ParseError::Canonical(message)
-        if message == "S13 package save: unsafe boundary bookmark splice")
-    {
-        return None;
-    }
-    let patch = plan
-        .spliced_parts
-        .iter()
-        .flat_map(|part| &part.paragraph_patches)
-        .next()?;
-    let paragraph = body
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            BlockContent::Paragraph(p) => Some(p),
-            _ => None,
-        })
-        .position(|p| p.source_ordinal == Some(patch.ordinal))?;
-    Some(Error::SessionSave(
-        Unsupported::Paragraph {
-            family: docx_edit::projection::ProjectionFamily::Markers,
-            kind: "bookmarks".to_owned(),
-            paragraph,
-        }
-        .into(),
-    ))
 }
 
 fn body_part(identities: &ParagraphIdentities) -> String {

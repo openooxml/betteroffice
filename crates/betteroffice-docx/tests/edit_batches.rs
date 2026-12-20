@@ -237,134 +237,44 @@ fn validating_changes_nothing() {
 }
 
 #[test]
-fn an_enclosing_bookmark_survives_two_saved_batches() {
-    let source = package_with(
-        r#"<w:p w14:paraId="1A000070"><w:bookmarkStart w:id="9" w:name="mark"/><w:r w:rsidR="00001234"><w:t>Beta</w:t></w:r><w:bookmarkEnd w:id="9"/></w:p>"#,
-    );
-    let mut document = Document::open(&source).unwrap();
-    for (prefix, expected) in [("😀", "😀Beta"), ("X", "X😀Beta")] {
-        let mut step = insert_text("1A000070", prefix);
-        step["at"] = json!("start");
-        let batch = request(&document, json!([step]));
-        assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
-        let saved = document.save().unwrap();
-        assert_eq!(
-            document_xml(&saved),
-            document_xml(&source).replace("Beta", expected)
-        );
-        let reopened = Document::open(&saved).unwrap();
-        let live = document.paragraph("1A000070").unwrap();
-        let written = reopened.paragraph("1A000070").unwrap();
-        assert_eq!(get_paragraph_text(live), expected);
-        assert_eq!(get_paragraph_text(written), expected);
-        assert_eq!(live.content, written.content);
-    }
-}
-
-fn assert_bookmark_prepend_refused(runs: &str, prefix: &str) {
-    let mut step = insert_text("1A000070", prefix);
-    step["at"] = json!("start");
-    assert_bookmark_insert_refused(runs, step);
-}
-
-fn assert_bookmark_insert_refused(runs: &str, step: Value) {
+fn edit_batches_refuse_live_bookmarks_before_adoption() {
     let start = r#"<w:bookmarkStart w:id="9" w:name="mark"/>"#;
     let end = r#"<w:bookmarkEnd w:id="9"/>"#;
-    let source = package_with(&format!(
-        r#"<w:p w14:paraId="1A000070">{start}{runs}{end}</w:p>"#
-    ));
-    let mut document = Document::open(&source).unwrap();
-    let version = document.version();
-    let batch = request(&document, json!([step]));
-    let result = document.apply_edits(&batch);
-    assert!(
-        matches!(
-            &result,
-            Err(Error::SessionSave(SessionSaveError::Unsupported(Unsupported::Paragraph {
-                family: docx_edit::projection::ProjectionFamily::Markers,
-                kind,
-                paragraph: 0,
-            }))) if kind == "bookmarks"
-        ),
-        "{result:?}"
-    );
-    assert_eq!(document.version(), version);
-    assert_eq!(document.save().unwrap(), source);
-}
-
-#[test]
-fn bookmark_middle_insert_cannot_replace_a_positioned_tab() {
-    let mut step = insert_text("1A000070", "X");
-    step["target"] = json!({
-        "kind": "range", "story": "body", "view": "accepted",
-        "start": {"paraId": "1A000070", "offset": 0},
-        "end": {"paraId": "1A000070", "offset": 2}
-    });
-    assert_bookmark_insert_refused(
-        r#"<w:r><w:t>Beta</w:t><w:ptab w:alignment="right" w:relativeTo="margin" w:leader="none"/></w:r>"#,
-        step,
-    );
-}
-
-#[test]
-fn bookmark_prepend_without_space_preservation_is_unsupported() {
-    assert_bookmark_prepend_refused("<w:r><w:t>Beta</w:t></w:r>", " X");
-}
-
-#[test]
-fn bookmark_splice_failure_is_unsupported() {
-    assert_bookmark_prepend_refused("<w:r><w:rPr/><w:t>Beta</w:t></w:r>", "X");
-}
-
-#[test]
-fn bookmark_prepend_cannot_merge_two_equal_runs() {
-    let runs = concat!(
-        r#"<w:r><w:t xml:space="preserve">A</w:t></w:r>"#,
-        r#"<w:r><w:t xml:space="preserve">B</w:t></w:r>"#,
-    );
-    assert_bookmark_prepend_refused(runs, "X");
-}
-
-#[test]
-fn bookmark_prepend_preserves_the_run_after_reopening() {
-    let source = package_with(concat!(
-        r#"<w:p w14:paraId="1A000070"><w:bookmarkStart w:id="9" w:name="mark"/>"#,
-        r#"<w:bookmarkEnd w:id="9"/><w:r><w:t xml:space="preserve">Beta</w:t></w:r></w:p>"#,
-    ));
-    let mut document = Document::open(&source).unwrap();
-    let mut step = insert_text("1A000070", "X");
-    step["at"] = json!("start");
-    let batch = request(&document, json!([step]));
-    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
-    let saved = document.save().unwrap();
-    assert_eq!(
-        document_xml(&saved),
-        document_xml(&source).replace("Beta", "XBeta")
-    );
-    assert_paragraph_survives_reopen(&document, &saved, "collapsed bookmark");
-}
-
-#[test]
-fn deleting_bookmarked_text_keeps_the_empty_run_in_the_model() {
-    let source = package_with(concat!(
-        r#"<w:p w14:paraId="1A000070"><w:bookmarkStart w:id="9" w:name="mark"/>"#,
-        r#"<w:r><w:t xml:space="preserve">Beta</w:t></w:r><w:bookmarkEnd w:id="9"/></w:p>"#,
-    ));
-    let mut document = Document::open(&source).unwrap();
-    let batch = request(
-        &document,
-        json!([{
+    let run = r#"<w:r w:rsidR="00001234"><w:t>Beta</w:t></w:r>"#;
+    for content in [format!("{start}{run}{end}"), format!("{start}{end}{run}")] {
+        let source = package_with(&format!(r#"<w:p w14:paraId="1A000070">{content}</w:p>"#));
+        let mut document = Document::open(&source).unwrap();
+        let version = document.version();
+        let mut prepend = insert_text("1A000070", "X");
+        prepend["at"] = json!("start");
+        let delete = json!({
             "op": "deleteText",
             "target": {"kind": "paragraph", "story": "body", "paraId": "1A000070"}
-        }]),
-    );
-    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
-    let saved = document.save().unwrap();
-    assert_eq!(
-        document_xml(&saved),
-        document_xml(&source).replace("Beta", "")
-    );
-    assert_paragraph_survives_reopen(&document, &saved, "empty bookmarked run");
+        });
+        for step in [prepend, delete] {
+            let batch = request(&document, json!([step]));
+            for result in [
+                document.validate_edits(&batch).map(|_| ()),
+                document.apply_edits(&batch).map(|_| ()),
+            ] {
+                assert!(
+                    matches!(
+                        &result,
+                        Err(Error::SessionSave(SessionSaveError::Unsupported(
+                            Unsupported::Paragraph {
+                                family: docx_edit::projection::ProjectionFamily::Markers,
+                                kind,
+                                paragraph: 0,
+                            }
+                        ))) if kind == "bookmarks"
+                    ),
+                    "{result:?}"
+                );
+            }
+            assert_eq!(document.version(), version);
+            assert_eq!(document.save().unwrap(), source);
+        }
+    }
 }
 
 #[test]

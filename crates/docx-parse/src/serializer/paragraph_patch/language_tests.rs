@@ -169,8 +169,7 @@ fn language_only_paragraph_with_run_revision_stays_patchable() {
             source,
             &patch,
             &PatchContext::word_document(),
-            None,
-            false
+            None
         )),
         source.replace("en-US", "de-DE")
     );

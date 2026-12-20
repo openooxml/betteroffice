@@ -176,15 +176,12 @@ pub(crate) fn patch_paragraph_v1(
     source_paragraph: &str,
     patch: &ParagraphPatchV1,
     context: &PatchContext,
-    boundary_bookmark: bool,
 ) -> Result<String, ParagraphPatchError> {
-    patch_inner(source_paragraph, patch, context, None, boundary_bookmark).map_err(|failure| {
-        ParagraphPatchError {
-            part: context.part.clone(),
-            ordinal: Some(patch.ordinal),
-            code: failure.code,
-            detail: failure.detail,
-        }
+    patch_inner(source_paragraph, patch, context, None).map_err(|failure| ParagraphPatchError {
+        part: context.part.clone(),
+        ordinal: Some(patch.ordinal),
+        code: failure.code,
+        detail: failure.detail,
     })
 }
 
@@ -264,7 +261,7 @@ fn preview(
     context: &PatchContext,
 ) -> Option<(String, Preview)> {
     let mut preview = None;
-    let output = patch_inner(source, patch, context, Some(&mut preview), false).ok()?;
+    let output = patch_inner(source, patch, context, Some(&mut preview)).ok()?;
     Some((output, preview?))
 }
 
@@ -362,7 +359,6 @@ fn patch_inner(
     patch: &ParagraphPatchV1,
     context: &PatchContext,
     preview: Option<&mut Option<Preview>>,
-    boundary_bookmark: bool,
 ) -> Result<String, Failure> {
     let mut lowered = lower::lower(
         source,
@@ -392,31 +388,10 @@ fn patch_inner(
     for (cell, unit) in lowered.cells.iter_mut().zip(flatten(&patch.seed.units)) {
         cell.unit = unit;
     }
-    if boundary_bookmark {
-        verify_boundary_bookmark(source, &lowered, patch)?;
-    }
-    let (mut output, units) = text::write(source, &lowered, patch, boundary_bookmark)?;
+    let (mut output, units) = text::write(source, &lowered, patch)?;
     let mut properties = patch.seed.properties.clone();
     apply_deltas(&mut properties, &patch.para_deltas)?;
-    if !boundary_bookmark {
-        shift_markers(&mut properties, &patch.text_edits)?;
-    } else {
-        let end = properties
-            .get_mut("bookmarks")
-            .and_then(|markers| markers.get_mut(1))
-            .ok_or_else(|| Failure::structure("marker: missing bookmark end"))?;
-        if end["offset"] != 0 {
-            let length = units.iter().try_fold(0u32, |length, unit| {
-                let UnitV1::Text { text, .. } = unit else {
-                    return None;
-                };
-                length.checked_add(u32::try_from(text.encode_utf16().count()).ok()?)
-            });
-            let length =
-                length.ok_or_else(|| Failure::structure("marker: invalid result length"))?;
-            end["offset"] = serde_json::json!(length);
-        }
-    }
+    shift_markers(&mut properties, &patch.text_edits)?;
     if !patch.para_deltas.is_empty() {
         let xml = lower::Xml::parse(&output, &context.namespaces)?;
         let ppr = xml.child(0, "pPr")?;
@@ -568,81 +543,6 @@ fn unchanged_inheritance(patch: &ParagraphPatchV1, xml: &lower::Xml) -> Result<(
         }) {
             return Err(restyle());
         }
-    }
-    Ok(())
-}
-
-fn verify_boundary_bookmark(
-    source: &str,
-    lowered: &lower::Lowered,
-    patch: &ParagraphPatchV1,
-) -> Result<(), Failure> {
-    let failure = || Failure::structure("marker: expected one boundary bookmark");
-    let pair = patch.seed.properties.get("bookmarks").ok_or_else(failure)?;
-    let collapsed = pair[1]["offset"] == 0;
-    let nodes = &lowered.xml.nodes;
-    let children = &nodes[0].children[usize::from(lowered.ppr.is_some())..];
-    let (first, rest) = children.split_first().ok_or_else(failure)?;
-    let (last, runs) = if collapsed {
-        rest.split_first()
-    } else {
-        rest.split_last()
-    }
-    .ok_or_else(failure)?;
-    let start = &nodes[*first];
-    let end = &nodes[*last];
-    let [UnitV1::Text { attrs, .. }, tail @ ..] = patch.seed.units.as_slice() else {
-        return Err(failure());
-    };
-    let id = pair[0]["id"]
-        .as_u64()
-        .filter(|&id| id <= i32::MAX as u64)
-        .ok_or_else(failure)?
-        .to_string();
-    let deleted = matches!(patch.text_edits.as_slice(), [edit]
-        if edit.from == 0 && edit.to == lowered.len && edit.insert.is_empty());
-    if lowered.len == 0
-        || lowered.markers != [0, if collapsed { 0 } else { lowered.len }]
-        || (!collapsed && !tail.is_empty())
-        || tail.iter().any(|unit| match unit {
-            UnitV1::Text { attrs: other, .. } => other != attrs,
-            UnitV1::Atom { atom_kind, .. } => atom_kind != "break",
-        })
-        || pair[0]["id"] != pair[1]["id"]
-        || pair[0]["name"].as_str().is_none_or(str::is_empty)
-        || !lowered.fences.is_empty()
-        || patch.seed.properties.contains_key("markers")
-        || !patch.para_deltas.is_empty()
-        || !patch.run_edits.is_empty()
-        || patch.text_edits.is_empty()
-        || !start.word("bookmarkStart")
-        || !end.word("bookmarkEnd")
-        || start.attributes.len() != 2
-        || end.attributes.len() != 1
-        || start.attr(source, "w:id").as_ref() != Some(&id)
-        || end.attr(source, "w:id").as_ref() != Some(&id)
-        || (runs.len() != 1
-            && (collapsed
-                || !matches!(patch.text_edits.as_slice(), [edit]
-                    if edit.from > 0 && edit.from == edit.to)))
-        || runs.iter().any(|&at| {
-            !nodes[at].word("r")
-                || nodes[at].children.iter().any(|&child| {
-                    let node = &nodes[child];
-                    !(node.word("t") || node.word("rPr") || (collapsed && node.word("br")))
-                })
-        })
-        || (!deleted
-            && !patch.text_edits.iter().all(|edit| {
-                edit.from == edit.to
-                    && edit.from < lowered.len
-                    && edit
-                        .insert
-                        .iter()
-                        .all(|run| &run.attrs == attrs && valid_xml_text(&run.text))
-            }))
-    {
-        return Err(failure());
     }
     Ok(())
 }

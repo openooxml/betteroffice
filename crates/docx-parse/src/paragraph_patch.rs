@@ -11,19 +11,12 @@ pub type Attrs = BTreeMap<String, Value>;
 
 pub const PARAGRAPH_PATCH_WRITER_VERSION: u32 = 1;
 
-pub(crate) const BOUNDARY_BOOKMARK: &str = "\0boundary-bookmark:";
-
-fn serialize_session_key<S: serde::Serializer>(key: &str, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(key.strip_prefix(BOUNDARY_BOOKMARK).unwrap_or(key))
-}
-
 /// A changed source paragraph's edit script. Offsets are half-open UTF-16 offsets into the
 /// seeded paragraph's inline units, excluding its pilcrow; every atom occupies one unit.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ParagraphPatchV1 {
     pub ordinal: u32,
-    #[serde(serialize_with = "serialize_session_key")]
     pub session_key: String,
     pub seed: SeedV1,
     pub text_edits: Vec<TextEditV1>,

@@ -1417,15 +1417,15 @@ pub(crate) fn diff_paragraph_v1(
     seeded: &[StorySegment],
     live: &[StorySegment],
     context: PatchContext<'_>,
-    native_save: bool,
 ) -> Result<ParagraphPatchV1, LegacyParagraphV1> {
     let widened = Cell::new(false);
-    let plan = |rules| plan_paragraph(seeded, live, context, rules, &widened, None, native_save);
-    plan(RunRules::Full).map_err(|legacy| {
+    plan_paragraph(seeded, live, context, RunRules::Full, &widened, None).map_err(|legacy| {
         if !widened.get() {
             return legacy;
         }
-        plan(RunRules::Basic).err().unwrap_or(legacy)
+        plan_paragraph(seeded, live, context, RunRules::Basic, &widened, None)
+            .err()
+            .unwrap_or(legacy)
     })
 }
 
@@ -1451,9 +1451,8 @@ pub(crate) fn diff_recorded_paragraph<'a>(
         RunRules::Full,
         &Cell::new(false),
         Some(proof),
-        false,
     )?;
-    if let Ok(base) = diff_paragraph_v1(seeded, live, context, false)
+    if let Ok(base) = diff_paragraph_v1(seeded, live, context)
         && base != recorded
         && let Some((source, start)) = patch_source()
         && source
@@ -1538,7 +1537,6 @@ fn plan_paragraph(
     rules: RunRules,
     widened: &Cell<bool>,
     proof: Option<&Proof>,
-    native_save: bool,
 ) -> Result<ParagraphPatchV1, LegacyParagraphV1> {
     let before = snapshot(seeded)
         .map_err(|detail| context.legacy(PatchErrorCode::UnsupportedKey, detail))?;
@@ -1968,7 +1966,7 @@ fn plan_paragraph(
             "tc: run property revision",
         ));
     }
-    validate_markers(&before, &after, &text_edits, &context, native_save).map_err(|legacy| {
+    validate_markers(&before, &after, &text_edits, &context).map_err(|legacy| {
         // A field paragraph declines as one so the save keeps its source.
         if old.iter().any(complex_field) {
             context.legacy(
@@ -2090,7 +2088,6 @@ fn validate_markers(
     after: &Snapshot,
     edits: &[TextEditV1],
     context: &PatchContext<'_>,
-    native_save: bool,
 ) -> Result<(), LegacyParagraphV1> {
     let failure = || {
         context.legacy(
@@ -2119,54 +2116,7 @@ fn validate_markers(
         offset = end;
     }
     let mut bookmarks = before.carriers.get("bookmarks").cloned();
-    if native_save
-        && edits.iter().any(|edit| edit.from == 0)
-        && let Some(value) = &mut bookmarks
-        && value[0]["offset"] == 0
-    {
-        let [start, end] = value.as_array_mut().ok_or_else(failure)?.as_mut_slice() else {
-            return Err(failure());
-        };
-        let collapsed = end["offset"] == 0;
-        let [UnitV1::Text { attrs, .. }, rest @ ..] = before.units.as_slice() else {
-            return Err(failure());
-        };
-        if offset == 0
-            || (!collapsed && !rest.is_empty())
-            || rest.iter().any(|unit| match unit {
-                UnitV1::Text { attrs: other, .. } => other != attrs,
-                UnitV1::Atom { atom_kind, .. } => atom_kind != "break",
-            })
-            || !context.seeded_markers.is_empty()
-            || start.as_object().is_none_or(|fields| fields.len() != 4)
-            || end.as_object().is_none_or(|fields| fields.len() != 3)
-            || start["kind"] != "start"
-            || end["kind"] != "end"
-            || start["id"] != end["id"]
-            || start["id"].as_u64().is_none_or(|id| id > i32::MAX as u64)
-            || start["name"].as_str().is_none_or(str::is_empty)
-            || start["offset"] != 0
-            || (!collapsed && end["offset"] != offset)
-        {
-            return Err(failure());
-        }
-        let deleted = matches!(edits, [edit]
-            if edit.from == 0 && edit.to == offset && edit.insert.is_empty());
-        if !deleted
-            && !edits.iter().all(|edit| {
-                edit.from == edit.to
-                    && edit.from < offset
-                    && edit.insert.iter().all(|run| &run.attrs == attrs)
-            })
-        {
-            return Err(failure());
-        }
-        end["offset"] = json!(if collapsed || deleted {
-            0
-        } else {
-            shifted_marker(offset, edits).ok_or_else(failure)?
-        });
-    } else if let Some(Value::Array(markers)) = &mut bookmarks {
+    if let Some(Value::Array(markers)) = &mut bookmarks {
         for marker in markers {
             let at = marker
                 .get("offset")
@@ -2186,14 +2136,6 @@ fn validate_markers(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn diff_paragraph_v1(
-        seeded: &[StorySegment],
-        live: &[StorySegment],
-        context: PatchContext<'_>,
-    ) -> Result<ParagraphPatchV1, LegacyParagraphV1> {
-        super::diff_paragraph_v1(seeded, live, context, false)
-    }
 
     fn paragraph(text: &str, properties: Value) -> Vec<StorySegment> {
         let properties = properties

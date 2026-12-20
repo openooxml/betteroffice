@@ -200,7 +200,6 @@ impl EditSessionCore {
             let plan = self.engine.doc().paragraph_save_plan_with_local_provenance(
                 use_local_provenance,
                 &mut provenance_net,
-                false,
             );
             let mut wire = json!({
                 "assignments": plan

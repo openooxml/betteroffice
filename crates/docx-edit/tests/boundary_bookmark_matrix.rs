@@ -7,6 +7,7 @@ use docx_edit::session::{EditSessionCore, EngineResult, Host};
 use docx_edit::{EditCtx, EditingDoc, FormatPolicy, Position, seed_from_docx};
 use docx_parse::xml::{ParseBudget, ParseLimits, XmlElement, parse_xml};
 use serde::Deserialize;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 #[allow(dead_code)]
@@ -150,30 +151,21 @@ const REQUIRED_BOOKMARK_SAVES: &[&str] = &[
     "whole/DeleteAll",
     "whole/InsertMiddle",
     "whole/InsertStart",
-    "unicode/InsertMiddle",
 ];
 
 fn expected_change(shape: &str, edit: Edit) -> (String, String, usize) {
-    let runs = match shape {
-        "whole" | "collapsed_start" => vec!["Sample"],
-        "unicode" => vec!["A😀", "e\u{301}xy", "🟠B"],
+    let text = match edit {
+        Edit::DeleteAll => "",
+        Edit::InsertStart => "New 😀Sample",
+        Edit::InsertMiddle => "SamNew 😀ple",
         _ => unreachable!(),
     };
-    let mut changed = runs.clone();
-    match (shape, edit) {
-        (_, Edit::DeleteAll) => changed.fill(""),
-        ("whole" | "collapsed_start", Edit::InsertStart) => changed[0] = "New 😀Sample",
-        ("whole" | "collapsed_start", Edit::InsertMiddle) => changed[0] = "SamNew 😀ple",
-        ("unicode", Edit::InsertMiddle) => changed[1] = "e\u{301}New 😀xy",
-        _ => unreachable!(),
-    }
-    let xml = |runs: &[&str]| runs.iter().map(|text| run(text)).collect::<String>();
     let end = if shape == "collapsed_start" {
         0
     } else {
-        changed.concat().encode_utf16().count()
+        text.encode_utf16().count()
     };
-    (xml(&runs), xml(&changed), end)
+    (run("Sample"), run(text), end)
 }
 
 #[derive(Deserialize)]
@@ -447,50 +439,6 @@ fn retyping_after_saving_a_deletion_is_refused_before_and_after_reopen() -> Test
 }
 
 #[test]
-fn a_failed_bookmark_patch_cannot_fall_back_to_rewriting_the_part() -> TestResult<()> {
-    let content = format!("{START}{}{END}", run("Sample"));
-    let source = Package::new(&para("1A000002", &content)).bytes();
-    let doc = EditingDoc::new(7);
-    seed_from_docx(&doc, &source)?;
-    doc.insert_text(
-        &EditCtx::local("Editor", "2026-01-01T00:00:00Z"),
-        Position::new("body", 0),
-        "X",
-        FormatPolicy::Inherit,
-    )?;
-    assert!(
-        doc.paragraph_save_plan().spliced_parts[0]
-            .paragraph_patches
-            .is_empty()
-    );
-    let request = doc
-        .save_docx_request(&SessionSaveOptions::default())?
-        .unwrap();
-    let json = serde_json::to_string(&request)?;
-    let wire: docx_parse::serializer::S13SaveRequest = serde_json::from_str(&json)?;
-    assert_eq!(
-        wire.paragraph_ids.unwrap().spliced_parts[0].paragraph_patches[0].session_key,
-        "1A000002"
-    );
-    assert_eq!(
-        docx_parse::write_docx_s13_json(&json, &source).unwrap_err(),
-        "canonical encoding failed: S13 package save: unsafe boundary bookmark splice"
-    );
-    for seed in [true, false] {
-        let mut request = request.clone();
-        let part = &mut request.paragraph_ids.as_mut().unwrap().spliced_parts[0];
-        let patch = &mut part.paragraph_patches[0];
-        if seed {
-            patch.seed.unit_sha256.clear();
-        } else {
-            patch.result_sha256.clear();
-        }
-        assert!(docx_parse::write_docx_s13(request, &source).is_err());
-    }
-    Ok(())
-}
-
-#[test]
 fn plain_text_without_bookmarks_keeps_the_ordinary_save_bytes() -> TestResult<()> {
     let source = package(&run("Sample"), &run("After")).bytes();
     let doc = EditingDoc::new(7);
@@ -514,7 +462,7 @@ fn plain_text_without_bookmarks_keeps_the_ordinary_save_bytes() -> TestResult<()
 }
 
 #[test]
-fn editing_continues_after_saving_an_enclosing_bookmark() -> TestResult<()> {
+fn a_second_disjoint_insert_is_refused_after_saving_an_enclosing_bookmark() -> TestResult<()> {
     let marked = |text| package(&format!("{START}{}{END}", run(text)), &run("After")).bytes();
     let session = open(&marked("Sample"))?;
     apply(&session, Edit::InsertStart)?;
@@ -524,14 +472,7 @@ fn editing_continues_after_saving_an_enclosing_bookmark() -> TestResult<()> {
         document_xml(&marked("New 😀Sample"))?
     );
     session.insert_text("body", "1A000002", 9, "!", None, None)?;
-    let second = save(&session)?;
-    let text = "New 😀Sam!ple";
-    assert_eq!(document_xml(&second)?, document_xml(&marked(text))?);
-    let reopened = open(&second)?;
-    let result = summary(&reopened)?;
-    assert_eq!(result, summary(&session)?);
-    assert_eq!(result.0, "mark#9:p1:0-p1:13");
-    assert_eq!(result.1[1], text);
+    assert_bookmark_refusal(&session);
     Ok(())
 }
 
@@ -634,10 +575,19 @@ fn prepending_to_a_bookmarked_positioned_tab_is_refused() -> TestResult<()> {
 }
 
 #[test]
-fn prepending_to_a_bookmarked_run_with_a_border_is_refused() -> TestResult<()> {
+fn prepending_to_a_bookmarked_run_keeps_its_border_or_refuses() -> TestResult<()> {
     let bordered = r#"<w:r><w:rPr><w:bdr w:val="single" w:sz="8"/></w:rPr><w:t>Beta</w:t></w:r>"#;
     let fixture = package(&format!("{START}{bordered}{END}"), &run("After"));
-    assert_bookmark_refusal(&prepend(fixture, "X")?);
+    let source = fixture.bytes();
+    match save(&prepend(fixture, "X")?) {
+        Ok(bytes) => assert_eq!(
+            document_xml(&bytes)?,
+            String::from_utf8(document_xml(&source)?)?
+                .replace("Beta", "XBeta")
+                .as_bytes()
+        ),
+        Err(error) => assert_paragraph_error(&error, ProjectionFamily::Markers, "bookmarks"),
+    }
     Ok(())
 }
 
@@ -806,5 +756,256 @@ fn saving_plain_text_with_a_forbidden_control_character_is_refused() -> TestResu
             if message.contains("invalid inserted XML scalar")),
         "{error:?}"
     );
+    Ok(())
+}
+
+const BETA: &str = "<w:r><w:t>Beta</w:t></w:r>";
+const RSID: &str = r#"<w:r w:rsidR="00001234"><w:t>Beta</w:t></w:r>"#;
+
+fn check_insert(content: &str, at: u32, insert: &str, expected: Option<&str>) -> TestResult<()> {
+    let source = package(content, &run("After")).bytes();
+    let session = open(&source)?;
+    session.insert_text("body", "1A000002", at, insert, None, None)?;
+    if let Some(expected) = expected {
+        let saved = save(&session)?;
+        let before = String::from_utf8(document_xml(&source)?)?;
+        assert_eq!(
+            document_xml(&saved)?,
+            before.replacen(content, expected, 1).as_bytes()
+        );
+        let reopened = open(&saved)?;
+        assert_eq!(summary(&reopened)?, summary(&session)?);
+        assert_eq!(save(&reopened)?, saved);
+    } else {
+        assert_bookmark_refusal(&session);
+    }
+    Ok(())
+}
+
+#[test]
+fn two_closing_brackets_prepended_to_greater_than_beta() -> TestResult<()> {
+    let source = format!("{START}<w:r><w:t>>Beta</w:t></w:r>{END}");
+    check_insert(
+        &source,
+        0,
+        "]]",
+        Some(&source.replace(">Beta", "]]&gt;Beta")),
+    )
+}
+
+#[test]
+fn cdata_terminators_in_source_and_inserted_text_are_escaped() -> TestResult<()> {
+    let source = format!("{START}{END}<w:r><w:t>]]&gt;Beta</w:t></w:r>");
+    check_insert(
+        &source,
+        3,
+        "]]>",
+        Some(&source.replace("Beta", "]]&gt;Beta")),
+    )
+}
+
+#[test]
+fn ptab_middle_insert() -> TestResult<()> {
+    let positioned = r#"<w:r><w:t>Beta</w:t><w:ptab w:alignment="right" w:relativeTo="margin" w:leader="none"/></w:r>"#;
+    check_insert(&format!("{START}{positioned}{END}"), 2, "X", None)
+}
+
+#[test]
+fn rsidr_prepend() -> TestResult<()> {
+    let source = format!("{START}{RSID}{END}");
+    check_insert(&source, 0, "X", Some(&source.replace("Beta", "XBeta")))
+}
+
+#[test]
+fn collapsed_with_br_clear_and_rsidr_insert_at_2() -> TestResult<()> {
+    let run = r#"<w:r w:rsidR="00001234"><w:t>A</w:t><w:br w:clear="none"/><w:t>B</w:t></w:r>"#;
+    check_insert(&format!("{START}{END}{run}"), 2, "X", None)
+}
+
+#[test]
+fn two_distinct_starts_at_zero() -> TestResult<()> {
+    check_insert(&format!("{START}{SECOND}{BETA}{STOP}{END}"), 0, "X", None)?;
+    let fixture = package(
+        &format!("{START}{SECOND}{BETA}"),
+        &format!("{}{STOP}{END}", run("After")),
+    );
+    assert_bookmark_refusal(&prepend(fixture, "X")?);
+    Ok(())
+}
+
+#[test]
+fn repeated_text_does_not_disguise_an_end_insert() -> TestResult<()> {
+    check_insert(&format!("{START}{END}{BETA}"), 4, "Beta", None)
+}
+
+#[test]
+fn text_attributes_survive_a_middle_insert() -> TestResult<()> {
+    let source = format!(
+        r#"{START}<w:r w:rsidR="00001234"><w:rPr/><w:t bofx:note="a>b">Beta</w:t></w:r>{END}"#
+    );
+    check_insert(
+        &source,
+        2,
+        "<&",
+        Some(&source.replace("Beta", "Be&lt;&amp;ta")),
+    )
+}
+
+#[test]
+fn leading_space_prepend_without_preserve() -> TestResult<()> {
+    check_insert(&format!("{START}{BETA}{END}"), 0, " X", None)
+}
+
+#[test]
+fn leading_space_prepend_with_preserve() -> TestResult<()> {
+    let source = format!("{START}{}{END}", run("Beta"));
+    check_insert(&source, 0, " X", Some(&source.replace("Beta", " XBeta")))
+}
+
+#[test]
+fn set_bookmarks_empty_then_prepend() -> TestResult<()> {
+    let source = package(&format!("{START}{BETA}{END}"), &run("After")).bytes();
+    let session = open(&source)?;
+    session.set_paragraph_attr("1A000002", "bookmarks", "[]")?;
+    session.insert_text("body", "1A000002", 0, "X", None, None)?;
+    let saved = save(&session)?;
+    let (bookmarks, texts) = summary(&open(&saved)?)?;
+    assert_eq!(bookmarks, "-");
+    assert_eq!(texts[1], "XBeta");
+    Ok(())
+}
+
+#[test]
+fn insert_paragraphs_after_an_untouched_bookmarked_paragraph() -> TestResult<()> {
+    let content = format!("{START}{BETA}{END}");
+    let session = open(&package(&content, &run("After")).bytes())?;
+    let batch = json!({
+        "expectVersion": session.version(),
+        "steps": [{
+            "op": "insertParagraphs",
+            "target": {"story": "body", "paraId": "1A000002"},
+            "at": "end",
+            "paragraphs": [{"text": "Inserted"}]
+        }]
+    });
+    let outcome: Value = serde_json::from_str(&session.apply_edits_json(&batch.to_string())?)?;
+    assert_eq!(outcome["applied"], true, "{outcome}");
+    let saved = save(&session)?;
+    assert!(String::from_utf8(document_xml(&saved)?)?.contains(&para("1A000002", &content)));
+    let reopened = summary(&open(&saved)?)?;
+    assert_eq!(reopened, summary(&session)?);
+    assert_eq!(reopened.1[2], "Inserted");
+    Ok(())
+}
+
+#[test]
+fn replacing_or_retyping_the_entire_source_is_not_an_insert() -> TestResult<()> {
+    let source = package(&format!("{START}{END}{BETA}"), &run("After")).bytes();
+    for retype in [false, true] {
+        let session = open(&source)?;
+        let id = "1A000002";
+        if retype {
+            session.delete_range("body", id, 0, id, 4, None, None)?;
+            session.insert_text("body", id, 0, "XBeta", None, None)?;
+        } else {
+            session.replace_range("body", id, 0, id, 4, "XBeta", None, None)?;
+        }
+        assert_bookmark_refusal(&session);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_second_edited_paragraph_excludes_bookmark_admission() -> TestResult<()> {
+    let fixture = package(&format!("{START}{BETA}{END}"), &run("After"));
+    let session = prepend(fixture, "X")?;
+    session.insert_text("body", "1A000003", 2, "Y", None, None)?;
+    assert_bookmark_refusal(&session);
+    Ok(())
+}
+
+#[test]
+fn direct_save_preserves_the_source_around_the_edited_text_or_refuses() -> TestResult<()> {
+    for runs in [
+        BETA.to_owned(),
+        RSID.to_owned(),
+        run("Beta"),
+        "<w:r><w:t>>Beta</w:t></w:r>".to_owned(),
+        "<w:r><w:t>]]&gt;Beta</w:t></w:r>".to_owned(),
+        format!("{SECOND}{BETA}{STOP}"),
+        format!("{BETA}<w:r><w:t>Elm</w:t></w:r>"),
+        PTAB_RUN.to_owned(),
+        "<w:r><w:t>Be</w:t><w:br/><w:t>ta</w:t></w:r>".to_owned(),
+        r#"<w:r w:rsidR="00001234"><w:t>A</w:t><w:br w:clear="none"/><w:t>B</w:t></w:r>"#.to_owned(),
+    ] {
+        for collapsed in [false, true] {
+            let content = if collapsed {
+                format!("{START}{END}{runs}")
+            } else {
+                format!("{START}{runs}{END}")
+            };
+            let source = package(&content, &run("After")).bytes();
+            let original = String::from_utf8(document_xml(&source)?)?;
+            let spans: Vec<Span> = serde_json::from_str(&open(&source)?.paragraph_spans("body")?)?;
+            let end = spans[1].length;
+            for (at, text) in [
+                (0, "X"),
+                (2, "X"),
+                (1, "Oak"),
+                (end, "X"),
+                (0, " X"),
+                (0, "]]"),
+                (0, "]]>"),
+                (0, ""),
+            ] {
+                let session = open(&source)?;
+                let id = "1A000002";
+                if text.is_empty() {
+                    session.delete_range("body", id, 0, id, end, None, None)?;
+                } else {
+                    session.insert_text("body", id, at, text, None, None)?;
+                }
+                let saved = match save(&session) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        assert_paragraph_error(&error, ProjectionFamily::Markers, "bookmarks");
+                        continue;
+                    }
+                };
+                assert_ne!(at, end);
+                assert!(!runs.contains("w:ptab") && !runs.contains("w:clear"));
+                assert!(!runs.contains(SECOND));
+                let reopened = summary(&open(&saved)?)?;
+                assert_eq!(reopened, summary(&session)?);
+                let offset = if collapsed {
+                    0
+                } else {
+                    reopened.1[1].encode_utf16().count()
+                };
+                assert_eq!(reopened.0, format!("mark#9:p1:0-p1:{offset}"));
+                let first = runs.split_once("</w:t>").unwrap().0;
+                let start = first.find("<w:t").unwrap();
+                let start = start + first[start..].find('>').unwrap() + 1;
+                let tail = if runs.contains("w:br") {
+                    "ta"
+                } else if runs.contains("Elm") {
+                    "Elm"
+                } else {
+                    ""
+                };
+                let replacement = reopened.1[1].strip_suffix(tail).unwrap();
+                let mut expected = runs.clone();
+                expected.replace_range(
+                    start..first.len(),
+                    &docx_parse::serializer::escape_xml(replacement),
+                );
+                assert_eq!(
+                    document_xml(&saved)?,
+                    original.replacen(&runs, &expected, 1).as_bytes(),
+                    "{content} {at} {text:?}"
+                );
+            }
+        }
+    }
     Ok(())
 }

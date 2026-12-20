@@ -834,13 +834,7 @@ impl Document {
             &self.original_parts,
             Some(&self.source),
         )
-        .map_err(|error| {
-            request
-                .paragraph_ids
-                .as_ref()
-                .and_then(|plan| super::bookmark_refusal(&error, plan, &request.document))
-                .unwrap_or_else(|| Error::SessionSave(SessionSaveError::Write(error.to_string())))
-        })?;
+        .map_err(|error| Error::SessionSave(SessionSaveError::Write(error.to_string())))?;
         let saved =
             ooxml_opc::unzip_parts_where(&bytes, ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES, |part| {
                 part == body_part
