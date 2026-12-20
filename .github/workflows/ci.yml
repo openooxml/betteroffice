@@ -553,7 +553,8 @@ jobs:
           version: 1.31.0
           github-cache-mode: objects
           cache-links: false
-          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
+          isolate-objects-cache: true
+          clean-target-before-export: true
           cache-generation: rust-integration-v1
 
       - name: Route Cargo through mbx
