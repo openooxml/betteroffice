@@ -192,7 +192,10 @@ impl ShapeCacheGeneration {
         let hash = key.hash();
         let weight = key.weight();
         let glyph_count = glyphs.len();
-        let bucket = self.entries.entry(hash).or_default();
+        let bucket = self
+            .entries
+            .entry(hash)
+            .or_insert_with(|| Vec::with_capacity(1));
         if let Some((existing_key, existing_glyphs)) =
             bucket.iter_mut().find(|(existing, _)| *existing == key)
         {
