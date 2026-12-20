@@ -80,7 +80,7 @@ export function Sidebar() {
       >
         <div className="flex h-full flex-col p-5">
           <div className="mb-4 flex items-center justify-between">
-            <h2 className="eyebrow">Documentation</h2>
+            <div className="eyebrow">Documentation</div>
             <SidebarTrigger aria-label="Close menu" className="h-[44px] border px-4 font-mono text-xs">
               Close
             </SidebarTrigger>
@@ -94,7 +94,7 @@ export function Sidebar() {
   return (
     <aside id="nd-sidebar">
       <FullSearchTrigger />
-      <h2 className="eyebrow">Documentation</h2>
+      <div className="eyebrow">Documentation</div>
       <PageList />
     </aside>
   );

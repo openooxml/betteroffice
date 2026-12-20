@@ -30,7 +30,6 @@ export default async function Page(props: PageProps<'/docs/[[...slug]]'>) {
     <DocsPage
       toc={page.data.toc}
       full={page.data.full}
-      breadcrumb={{ enabled: false }}
       tableOfContent={{ list: tocList }}
       tableOfContentPopover={{
         container: { role: 'navigation', 'aria-label': 'On this page' },

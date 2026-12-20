@@ -107,7 +107,7 @@ export function SiteFooter({ docs, blogLive, Link = "a" }: SiteProps) {
                 </a>
               </li>
               <li>
-                <a href={`${origin}/llms.txt`} className={footLink}>
+                <a href="/llms.txt" className={footLink}>
                   llms.txt
                 </a>
               </li>

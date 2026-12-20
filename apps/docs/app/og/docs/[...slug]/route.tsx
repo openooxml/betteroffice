@@ -12,7 +12,7 @@ export async function GET(_req: Request, { params }: RouteContext<'/og/docs/[...
   if (!page) notFound();
 
   return new ImageResponse(
-    ogCard(page.data.title, appName, 'Documentation'),
+    ogCard(page.data.title, appName, page.data.description ?? 'Documentation'),
     {
       width: 1200,
       height: 630,
