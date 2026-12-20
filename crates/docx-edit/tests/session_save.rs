@@ -3732,7 +3732,8 @@ fn native_insertions_by_anchor_and_session_edits() {
                 "redo" => assert!(undo.undo() && undo.redo(), "{case}"),
                 "peer" => {
                     let peer = EditingDoc::new(2);
-                    peer.apply_update_v1(&doc.encode_state_as_update_v1()).unwrap();
+                    peer.apply_update_v1(&doc.encode_state_as_update_v1())
+                        .unwrap();
                     peer.retain_source_docx(source.clone());
                     assert_request_outcome(&peer, &source, &case);
                     continue;
