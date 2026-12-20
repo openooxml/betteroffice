@@ -271,6 +271,7 @@ struct ResidentRegionState {
 #[derive(Debug)]
 struct RegionFastPathState {
     cached_page_totals: bool,
+    skipped_header_footer_ids: Vec<String>,
     regions: Rc<DocumentRegions>,
     measurement: Rc<docx_layout::measure_blocks::MeasurementConfig>,
     /// Non-font measurement config and font-store identity hashed once.
@@ -498,6 +499,7 @@ struct PreparedRegionLayout {
     region_request_fingerprint: Option<String>,
     input: LayoutInput,
     regions: DocumentRegions,
+    skipped_header_footer_ids: Vec<String>,
     notes: docx_layout::footnotes::NoteLayoutInput,
     measurement: docx_layout::measure_blocks::MeasurementConfig,
     parsed_render_env: Option<RenderEnv>,
@@ -8617,6 +8619,7 @@ impl EngineSession {
                             .push(docx_layout::regions::RegionSection::default());
                     }
                 }
+                let mut missing = self.missing_header_footer_part();
                 for (index, section) in regions.sections.iter_mut().enumerate() {
                     let mut refs = serde_json::json!({});
                     for variant in value["headersFooters"]["variants"]
@@ -8635,7 +8638,11 @@ impl EngineSession {
                             (Some("footer"), Some("even")) => "footerEven",
                             _ => "footerDefault",
                         };
-                        refs[key] = variant["rId"].clone();
+                        let masks_a_part = !refs[key].is_null()
+                            && variant["rId"].as_str().is_some_and(&mut missing);
+                        if !masks_a_part {
+                            refs[key] = variant["rId"].clone();
+                        }
                     }
                     section.header_footer_refs = Some(
                         serde_json::from_value(refs)
@@ -8728,6 +8735,7 @@ impl EngineSession {
                 return serde_json::to_string(self.pagination.borrow().layout.as_ref().unwrap())
                     .map_err(|error| format!("serialize: {error}"));
             }
+            self.skip_missing_header_footer_refs(&mut regions);
             if story == "body" {
                 self.remove_inherited_first_ref_copies(&mut regions);
             }
@@ -8999,9 +9007,8 @@ impl EngineSession {
         input_json: &str,
         use_preview_superset: bool,
     ) -> Result<String, String> {
-        let request: RegionLayoutInput =
+        let mut request: RegionLayoutInput =
             serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
-        let (input, regions, notes, measurement, render_env, body_story) = request.split();
         let source = self
             .doc
             .source_metadata()
@@ -9015,16 +9022,16 @@ impl EngineSession {
                 let pagination = self.pagination.borrow();
                 pagination.doc_epoch == self.doc_epoch()
                     && pagination.revision_preview
-                        != RenderEnv::parse_revision_preview(&render_env["revisionPreview"])
+                        != RenderEnv::parse_revision_preview(&request.render_env["revisionPreview"])
             }
             && self.region_relayout_trigger(input_json)?.uses_region_path()
         {
             self.ensure_region_retention();
         }
         let cache_key = if use_preview_superset
-            && !RenderEnv::parse_revision_preview(&render_env["revisionPreview"]).is_empty()
+            && !RenderEnv::parse_revision_preview(&request.render_env["revisionPreview"]).is_empty()
         {
-            let request =
+            let raw_request =
                 serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
             let separators = self
                 .doc
@@ -9032,7 +9039,7 @@ impl EngineSession {
                 .map_or(0, |state| hash_bytes(&state));
             let fingerprint = hash_bytes(
                 &serde_json::to_vec(&(
-                    font_requirements_fingerprint(request)?,
+                    font_requirements_fingerprint(raw_request)?,
                     separators,
                     crate::bridge::source_font_theme(&self.doc).map(|theme| theme.font_scheme),
                 ))
@@ -9058,6 +9065,10 @@ impl EngineSession {
         } else {
             None
         };
+        if request.body_story.is_some() {
+            self.skip_missing_header_footer_refs(&mut request.regions);
+        }
+        let (input, regions, notes, measurement, render_env, body_story) = request.split();
         let default_family =
             docx_layout::measure_blocks::default_font_family(&measurement.defaults);
         let mut collector = docx_layout::measure_blocks::FontRequirementCollector::default();
@@ -9735,9 +9746,14 @@ impl EngineSession {
             pagination.invalidate_checkpoints();
             pagination.region_placements.clear();
         }
-        let request: RegionLayoutInput =
+        let mut request: RegionLayoutInput =
             serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
         let cached_page_totals = request.cached_page_totals;
+        let skipped_header_footer_ids = if request.render_env.is_null() {
+            Vec::new()
+        } else {
+            self.skip_missing_header_footer_refs(&mut request.regions)
+        };
         let (mut input, mut regions, notes, measurement, render_env, body_story) = request.split();
         if body_story.as_deref() == Some("body") {
             self.remove_inherited_first_ref_copies(&mut regions);
@@ -10090,6 +10106,7 @@ impl EngineSession {
             region_request_fingerprint,
             input,
             regions,
+            skipped_header_footer_ids,
             notes,
             measurement,
             parsed_render_env,
@@ -10256,6 +10273,7 @@ impl EngineSession {
             request_fingerprint,
             mut input,
             regions,
+            skipped_header_footer_ids,
             mut notes,
             measurement,
             parsed_render_env,
@@ -10797,6 +10815,7 @@ impl EngineSession {
             provisional,
             fast_path: regional.map(|(regional, render_env)| RegionFastPathState {
                 cached_page_totals,
+                skipped_header_footer_ids,
                 regions: Rc::new(regions),
                 measurement,
                 measurement_fingerprint,
@@ -10873,6 +10892,7 @@ impl EngineSession {
             region_request_fingerprint,
             mut input,
             regions,
+            skipped_header_footer_ids,
             mut notes,
             measurement,
             parsed_render_env,
@@ -11428,6 +11448,7 @@ impl EngineSession {
             provisional,
             fast_path: regional.map(|(regional, render_env)| RegionFastPathState {
                 cached_page_totals,
+                skipped_header_footer_ids,
                 regions: Rc::new(regions),
                 measurement,
                 measurement_fingerprint,
@@ -11905,6 +11926,81 @@ impl EngineSession {
         Ok(separator_heights)
     }
 
+    /// Tells whether a header/footer id has no story; remembers each answer.
+    fn missing_header_footer_part(&self) -> impl FnMut(&str) -> bool + '_ {
+        let aliases = std::cell::LazyCell::new(|| self.doc.header_footer_aliases());
+        let mut known = HashMap::<String, bool>::new();
+        move |id| {
+            if let Some(missing) = known.get(id) {
+                return *missing;
+            }
+            let absent = |id: &str| {
+                let txn = self.doc.yrs_doc().transact();
+                crate::story_text(&txn, &format!("hf:{id}")).is_none()
+            };
+            let missing = absent(id)
+                && aliases
+                    .iter()
+                    .find(|(alias, _)| alias == id)
+                    .is_none_or(|(_, canonical)| absent(canonical));
+            known.insert(id.to_owned(), missing);
+            missing
+        }
+    }
+
+    fn skip_missing_header_footer_refs(&self, regions: &mut DocumentRegions) -> Vec<String> {
+        let mut missing = self.missing_header_footer_part();
+        let mut skipped = Vec::new();
+        let mut available = |id: &str| {
+            let missing = missing(id);
+            if missing {
+                skipped.push(id.to_owned());
+            }
+            !missing
+        };
+        for section in &mut regions.sections {
+            if let Some(properties) = &mut section.properties {
+                for refs in [
+                    &mut properties.header_references,
+                    &mut properties.footer_references,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    refs.retain(|reference| available(&reference.r_id));
+                }
+            }
+            if let Some(refs) = &mut section.header_footer_refs {
+                for slot in [
+                    &mut refs.header_default,
+                    &mut refs.header_first,
+                    &mut refs.header_even,
+                    &mut refs.footer_default,
+                    &mut refs.footer_first,
+                    &mut refs.footer_even,
+                ] {
+                    if slot.as_deref().is_some_and(|id| !available(id)) {
+                        *slot = None;
+                    }
+                }
+            }
+        }
+        skipped.sort_unstable();
+        skipped.dedup();
+        if let Some(variants) = regions
+            .headers_footers
+            .as_mut()
+            .and_then(|payload| payload.get_mut("variants")?.as_array_mut())
+        {
+            variants.retain(|variant| {
+                variant["rId"]
+                    .as_str()
+                    .is_none_or(|id| !skipped.iter().any(|skipped| skipped == id))
+            });
+        }
+        skipped
+    }
+
     fn remove_inherited_first_ref_copies(&self, regions: &mut DocumentRegions) {
         let count = regions.sections.len();
         let mut resident_sections = None;
@@ -12105,7 +12201,7 @@ impl EngineSession {
                 .map_err(|error| error.to_string())?;
             for block in &mut blocks {
                 resolve_line_unit_spacing(block, regions.paragraph_spacing_line_px(section_index));
-                resolve_doc_grid_pitch(block, regions.doc_grid_snap_pitch_px(section_index));
+                resolve_doc_grid_pitch(block, None);
             }
             let metrics = HeaderFooterMetrics {
                 kind,
@@ -13980,6 +14076,12 @@ impl EngineSession {
             let state = self.regions.borrow();
             state.as_ref().and_then(|state| {
                 let fast = state.fast_path.as_ref()?;
+                if fast.skipped_header_footer_ids.iter().any(|id| {
+                    let story = self.doc.header_footer_story(id);
+                    crate::story_text(&self.doc.yrs_doc().transact(), &story).is_some()
+                }) {
+                    return None;
+                }
                 (fast.notes_clear && fast.fonts == docx_layout::measure_fonts_generation()).then(
                     || {
                         (
@@ -15761,6 +15863,18 @@ mod trigger_routing_tests;
 
 #[cfg(test)]
 mod font_dependency_tests;
+
+#[cfg(test)]
+fn create_broken_header(doc: &EditingDoc) {
+    let story = "hf:broken";
+    doc.create_story(story, "x", "Normal", "left").unwrap();
+    doc.apply_raw_ops(
+        story,
+        vec![crate::RawOp::Delete { index: 1, len: 1 }],
+        &crate::EditCtx::local("", ""),
+    )
+    .unwrap();
+}
 
 #[cfg(test)]
 mod trailing_page_break_tests;
@@ -17573,6 +17687,154 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
     }
 
     #[test]
+    fn missing_worker_header_does_not_mask_a_live_alias() {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let engine = paragraphs_engine(137, 1);
+        engine
+            .doc()
+            .create_story("hf:canonical", "Shared", "Normal", "left")
+            .unwrap();
+        engine
+            .doc()
+            .set_header_footer_aliases(
+                &json!([{
+                    "isHeader": true, "partPath": "word/header1.xml",
+                    "relationshipIds": ["canonical", "alias"]
+                }])
+                .to_string(),
+            )
+            .unwrap();
+        let request = json!({
+            "measured": [], "workerOwned": preview_pagination_request(font),
+            "options": {"pageSize": {"w": 816, "h": 1056}},
+            "workerHeadersFooters": {"variants": [
+                {"kind": "header", "type": "default", "rId": "alias"},
+                {"kind": "header", "type": "default", "rId": "missing"}
+            ]}
+        });
+        engine.layout_document_json(&request.to_string()).unwrap();
+        let retained = engine.retained_headers_footers_json().unwrap().unwrap();
+        let bands: serde_json::Value = serde_json::from_str(&retained).unwrap();
+        let header = &bands["variants"][0];
+        assert_eq!(header["rId"], "alias");
+        assert_eq!(header["measured"][0]["block"]["runs"][0]["text"], "Shared");
+    }
+
+    #[test]
+    fn a_host_measured_header_without_a_story_is_kept() {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let engine = paragraphs_engine(139, 1);
+        let mut request = header_request(font, 96.0);
+        request["regions"]["headersFooters"] = json!({"variants": [
+            {"kind": "header", "type": "default", "rId": "header"}
+        ]});
+        engine
+            .doc()
+            .create_story("hf:header", "Host", "Normal", "left")
+            .unwrap();
+        engine
+            .layout_document_with_regions_retained(&request.to_string())
+            .unwrap();
+        let payload = || -> serde_json::Value {
+            let layout: serde_json::Value =
+                serde_json::from_str(&engine.retained_layout_json().unwrap()).unwrap();
+            layout["headersFooters"]["variants"].clone()
+        };
+        let mut measured = payload();
+        assert!(!measured[0]["measured"].as_array().unwrap().is_empty());
+        measured[0]["rId"] = json!("host");
+        request["regions"] = json!({"headersFooters": {"variants": measured}});
+        engine
+            .layout_document_with_regions_retained(&request.to_string())
+            .unwrap();
+        assert_eq!(payload()[0]["rId"], "host");
+    }
+
+    #[test]
+    fn a_plain_worker_layout_ignores_a_missing_header_and_keeps_its_columns() {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let layout = |missing: bool| {
+            let engine = paragraphs_engine(140, 60);
+            engine
+                .doc()
+                .create_story("hf:live", "Live", "Normal", "left")
+                .unwrap();
+            let mut worker = preview_pagination_request(font);
+            worker.as_object_mut().unwrap().remove("regions");
+            let mut variants = vec![json!({"kind": "header", "type": "default", "rId": "live"})];
+            if missing {
+                variants.push(json!({"kind": "header", "type": "first", "rId": "missing"}));
+                variants.push(json!({"kind": "footer", "type": "default", "rId": "missing"}));
+            }
+            let request = json!({
+                "measured": [], "workerOwned": worker,
+                "regions": {"sections": [{"properties": {}}]},
+                "options": {"pageSize": {"w": 816, "h": 400}, "columns": {"count": 2, "gap": 48}},
+                "workerHeadersFooters": {"variants": variants}
+            });
+            let layout = engine.layout_document_json(&request.to_string()).unwrap();
+            (layout, engine.retained_headers_footers_json().unwrap())
+        };
+        let (pages, bands) = layout(true);
+        assert!(bands.as_ref().unwrap().contains("Live"));
+        assert_eq!((pages, bands), layout(false));
+    }
+
+    #[test]
+    fn missing_header_appears_on_resident_relayout_when_its_story_arrives() {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let engine = paragraphs_engine(138, 1);
+        let mut request = header_request(font, 96.0);
+        request["regions"]["headersFooters"] = json!({"variants": [
+            {"kind": "header", "type": "default", "rId": "header"}
+        ]});
+        let input = request.to_string();
+        engine.layout_font_requirements_json(&input).unwrap();
+        engine
+            .layout_document_with_regions_retained(&input)
+            .unwrap();
+        let before: serde_json::Value =
+            serde_json::from_str(&engine.retained_layout_json().unwrap()).unwrap();
+        assert_eq!(before["headersFooters"]["variants"], json!([]));
+        let armed = engine
+            .regions
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .fast_path
+            .is_some();
+        assert!(armed);
+        let extras = json!({"fontChains": request["measurement"]["fontChains"]});
+        engine
+            .build_display_list_frame(&extras.to_string(), 0)
+            .unwrap();
+        engine
+            .doc()
+            .create_story("hf:header", "Restored", "Normal", "left")
+            .unwrap();
+        engine.apply_and_layout("body", 1).unwrap();
+        let display = engine.display.borrow();
+        let page = &display.list.as_ref().unwrap().pages[0];
+        let header = serde_json::to_value(&page.header).unwrap();
+        assert_eq!(header["rId"], "header");
+        let text: String = header["primitives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|primitive| primitive["text"].as_str())
+            .collect();
+        assert_eq!(text, "Restored");
+    }
+
+    #[test]
     fn region_layout_operation_measures_header_story_and_extends_margin() {
         const FONT: &[u8] =
             include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
@@ -17658,6 +17920,170 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    const HEADER_FOOTER_LINES_PT: [f64; 4] = [20.0, 23.0, 30.0, 20.0];
+    const BODY_NOTE_LINES_PT: [f64; 4] = [36.0; 4];
+
+    fn grid_story_paragraphs(snap: &str) -> String {
+        [("atLeast", 280), ("auto", 276), ("auto", 360), ("auto", 240)]
+            .into_iter()
+            .map(|(rule, line)| {
+                format!(
+                    r#"<w:p><w:pPr>{snap}<w:spacing w:line="{line}" w:lineRule="{rule}"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Yu Mincho" w:hAnsi="Yu Mincho"/><w:sz w:val="24"/></w:rPr><w:t>Line</w:t></w:r></w:p>"#
+                )
+            })
+            .collect()
+    }
+
+    fn register_twenty_point_line_font() -> u32 {
+        let mut face = LIBERATION.to_vec();
+        let hhea = face[12..]
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .find(|entry| &entry[..4] == b"hhea")
+            .unwrap();
+        let offset = u32::from_be_bytes(hhea[8..12].try_into().unwrap()) as usize;
+        let span = (2048.0_f64 * 20.0 / 12.0).round() as i16;
+        let descent = i16::from_be_bytes(face[offset + 6..offset + 8].try_into().unwrap());
+        face[offset + 4..offset + 6].copy_from_slice(&(span + descent).to_be_bytes());
+        face[offset + 8..offset + 10].copy_from_slice(&0_i16.to_be_bytes());
+        docx_layout::register_measure_font_bytes(face).unwrap()
+    }
+
+    fn grid_story_layout(body: &str, kind: &str, content: &str, grid: &str) -> serde_json::Value {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = register_twenty_point_line_font();
+        let refs = if kind == "footnote" {
+            String::new()
+        } else {
+            ["default", "first", "even"]
+                .map(|ty| format!(r#"<w:{kind}Reference w:type="{ty}" r:id="{kind}"/>"#))
+                .concat()
+        };
+        let body = format!(
+            r#"{body}<w:sectPr>{refs}<w:titlePg/><w:docGrid w:type="{grid}" w:linePitch="360"/></w:sectPr>"#
+        );
+        let bytes = preview_pagination_story_document(&body, kind, content);
+        let package = docx_parse::parse_docx_s9_wire(&bytes, Default::default())
+            .unwrap()
+            .document
+            .package;
+        let mut request = json!({
+            "bodyStory": "body", "renderEnv": {},
+            "regions": {"evenAndOddHeaders": true, "sections": [
+                {"properties": package.document.final_section_properties}
+            ]},
+            "measurement": {
+                "fontChains": {"yu mincho|0|0": [font]},
+                "defaults": {"fontFamily": "Yu Mincho", "fontSize": 12},
+                "authoritativeShaping": true
+            }
+        });
+        if kind == "footnote" {
+            request["notes"] = json!({"contents": [{"id": 5, "height": 0}]});
+        }
+        let engine = EngineSession::new(136);
+        crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+        serde_json::from_str(
+            &engine
+                .layout_document_with_regions_json(&request.to_string())
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn assert_grid_line(measure: &serde_json::Value, expected_pt: f64) {
+        let actual = measure["lines"][0]["lineHeight"].as_f64().unwrap() * 0.75;
+        assert!(
+            (actual - expected_pt).abs() < 0.5,
+            "{actual} vs {expected_pt}"
+        );
+    }
+
+    #[test]
+    fn header_lowering_keeps_line_unit_spacing_without_a_snap_pitch() {
+        let body =
+            r#"<w:p/><w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr>"#;
+        let header = r#"<w:p><w:pPr><w:spacing w:afterLines="50"/></w:pPr><w:r><w:t>Header</w:t></w:r></w:p>"#;
+        let bytes = preview_pagination_story_document(body, "header", header);
+        let engine = EngineSession::new(137);
+        crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+        let env = RenderEnv {
+            paragraph_spacing_line_px: Some(24.0),
+            doc_grid_pitch_px: Some(24.0),
+            ..RenderEnv::default()
+        };
+        let blocks: serde_json::Value =
+            serde_json::from_str(&engine.lower_story_json("hf:header", &env).unwrap()).unwrap();
+        assert_eq!(blocks[0]["attrs"]["spacing"]["after"], 12.0);
+        assert!(blocks[0]["attrs"]["docGridPitchPx"].is_null());
+    }
+
+    #[test]
+    fn header_and_footer_variants_ignore_the_section_line_grid() {
+        let body = grid_story_paragraphs("");
+        for (kind, grid, snap) in [
+            ("header", "lines", ""),
+            ("header", "linesAndChars", r#"<w:snapToGrid w:val="1"/>"#),
+            ("header", "lines", r#"<w:snapToGrid w:val="0"/>"#),
+            ("footer", "lines", ""),
+            ("footer", "linesAndChars", r#"<w:snapToGrid w:val="1"/>"#),
+        ] {
+            let content = grid_story_paragraphs(snap);
+            let output = grid_story_layout(&body, kind, &content, grid);
+            let variants = output["headersFooters"]["variants"].as_array().unwrap();
+            assert_eq!(variants.len(), 3);
+            for ty in ["default", "first", "even"] {
+                let variant = variants.iter().find(|v| v["type"] == ty).unwrap();
+                assert_eq!(variant["kind"], kind);
+                for (i, pt) in HEADER_FOOTER_LINES_PT.into_iter().enumerate() {
+                    let measured = &variant["measured"][i];
+                    assert_grid_line(&measured["measure"], pt);
+                    assert!(measured["block"]["attrs"]["docGridPitchPx"].is_null());
+                }
+            }
+            for (i, pt) in BODY_NOTE_LINES_PT.into_iter().enumerate() {
+                let measured = &output["measured"][i];
+                assert_eq!(measured["block"]["attrs"]["docGridPitchPx"], 24.0);
+                assert_grid_line(&measured["measure"], pt);
+            }
+        }
+    }
+
+    #[test]
+    fn header_table_and_text_box_ignore_the_section_line_grid() {
+        let paragraphs = grid_story_paragraphs("");
+        let table = preview_fixture::table(&paragraphs);
+        let content = format!(
+            r#"{table}<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape id="Box" style="position:absolute;width:216pt;height:120pt"><v:textbox><w:txbxContent>{paragraphs}</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"#
+        );
+        let output = grid_story_layout("<w:p/>", "header", &content, "lines");
+        let measured = output["headersFooters"]["variants"][0]["measured"]
+            .as_array()
+            .unwrap();
+        let cell = &measured[0]["measure"]["rows"][0]["cells"][0]["blocks"];
+        let text_box = measured
+            .iter()
+            .find_map(|block| block["measure"].get("innerMeasures"))
+            .unwrap();
+        for (i, pt) in HEADER_FOOTER_LINES_PT.into_iter().enumerate() {
+            assert_grid_line(&cell[i], pt);
+            assert_grid_line(&text_box[i], pt);
+        }
+    }
+
+    #[test]
+    fn footnote_lines_take_whole_grid_rows_like_word() {
+        let body = r#"<w:p><w:r><w:footnoteReference w:id="5"/></w:r></w:p>"#;
+        let output = grid_story_layout(body, "footnote", &grid_story_paragraphs(""), "lines");
+        let note = &output["layout"]["pages"][0]["noteAreas"][0]["notes"][0];
+        for (i, pt) in BODY_NOTE_LINES_PT.into_iter().enumerate() {
+            assert_eq!(note["blocks"][i]["attrs"]["docGridPitchPx"], 24.0);
+            assert_grid_line(&note["measures"][i], pt);
+        }
     }
 
     #[test]
@@ -25931,6 +26357,10 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let _scope = fonts.enter();
         let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
         let (engine, request) = measurement_patch_engine(font);
+        create_broken_header(engine.doc());
+        engine
+            .layout_regions_for_trigger(&request, None, RelayoutTrigger::Bulk)
+            .unwrap();
         let offset = measurement_patch_offset(&engine, 1);
         measurement_patch_type(&engine, offset, "x");
         assert!(engine.measurement_patch().is_some());
@@ -25939,7 +26369,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let reused = engine.stats().resident_reused_blocks;
         let mut request: serde_json::Value = serde_json::from_str(&request).unwrap();
         request["regions"]["sections"][0]["properties"]["headerReferences"] =
-            json!([{"type": "default", "rId": "missing"}]);
+            json!([{"type": "default", "rId": "broken"}]);
         let prepared = engine
             .prepare_region_layout(&request.to_string(), None, RelayoutTrigger::Bulk)
             .unwrap();
@@ -25963,7 +26393,10 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             assert!(pagination.measurement_patch.is_none());
         }
         let error = engine.finish_region_layout(prepared).err().unwrap();
-        assert!(error.contains("hf:missing"), "{error}");
+        assert_eq!(
+            error,
+            BridgeError::UnterminatedStory("hf:broken".into()).to_string()
+        );
         assert!(engine.pagination.borrow().measurement_patch.is_none());
     }
 
