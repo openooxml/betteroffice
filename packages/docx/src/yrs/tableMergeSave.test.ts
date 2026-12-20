@@ -318,7 +318,7 @@ describe('saving untouched vertical merges after reseeding', () => {
     }
   });
 
-  it.todo('retains continuation bookmarks through unrelated insertions and reopen (requires reverted continuation reseeding)', async () => {
+  it('retains continuation bookmarks through unrelated insertions and reopen', async () => {
     const merged = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4680"/>' +
       '<w:gridCol w:w="4680"/></w:tblGrid>' +
       '<w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr>' +
@@ -349,6 +349,8 @@ describe('saving untouched vertical merges after reseeding', () => {
         bytes = (await saveYrsDocx(session)).bytes;
         const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
         expect(xml).toContain(merged);
+        expect(xml).toContain('Inserted 0');
+        if (cycle === 1) expect(xml).toContain('Inserted 1');
       } finally {
         session.destroy();
       }
