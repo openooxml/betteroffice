@@ -1131,21 +1131,21 @@ fn recover_fixed_grid(table: &TableBlock) -> Option<Vec<f64>> {
         (Some("dxa"), Some(value)) if whole_twips(value) => Some(Some(value)),
         _ => None,
     };
-    let flat = if table.width_type.is_some() || table.width.is_some() {
+    let has_flat = table.width_type.is_some() || table.width.is_some();
+    let flat = if has_flat {
         table_width(table.width_type.as_deref(), table.width)?
     } else {
         None
     };
     let target = if let Some(width) = &table.preferred_width {
         let typed = table_width(width.r#type.as_deref(), width.value)?;
-        if flat.is_some() && flat != typed {
+        if has_flat && flat != typed {
             return None;
         }
         typed
     } else {
         flat
     };
-    let grid = resolve_cell_grid(table);
     if table
         .rows
         .iter()
@@ -1153,6 +1153,7 @@ fn recover_fixed_grid(table: &TableBlock) -> Option<Vec<f64>> {
     {
         return None;
     }
+    let grid = resolve_cell_grid(table);
     let count = grid
         .iter()
         .map(|cell| cell.column_index + cell.col_span)
@@ -2034,6 +2035,11 @@ mod tests {
     }
 
     fn assert_recovered_widths(table: &TableBlock, expected: &[f64]) {
+        let recovered = recover_fixed_grid(table).unwrap();
+        assert_eq!(recovered.len(), expected.len(), "{table:?}");
+        for (&actual, &width) in recovered.iter().zip(expected) {
+            assert_close_to(actual, width, 9);
+        }
         let measured: Vec<_> = table
             .rows
             .iter()
@@ -2042,7 +2048,7 @@ mod tests {
         let unknown = resolve_table_column_widths(table, 624.0);
         let known = resolve_table_column_widths_with_content(table, 624.0, Some(&measured));
         assert_eq!(known, unknown, "{table:?}");
-        assert_eq!(known, expected, "{table:?}");
+        assert_eq!(known, recovered, "{table:?}");
     }
 
     #[test]
@@ -2058,18 +2064,24 @@ mod tests {
             (Some("pct"), Some(5000.0), false),
         ] {
             let flat_dxa = kind == Some("dxa");
-            for (typed, compatible) in [
-                (None, true),
-                (Some(("nil", None)), !flat_dxa),
-                (Some(("auto", Some(0.0))), !flat_dxa),
-                (Some(("dxa", Some(9000.0))), true),
-                (Some(("dxa", Some(6000.0))), !flat_dxa),
+            let absent = kind.is_none() && value.is_none();
+            for typed in [
+                None,
+                Some(("nil", None)),
+                Some(("auto", Some(0.0))),
+                Some(("dxa", Some(9000.0))),
+                Some(("dxa", Some(6000.0))),
             ] {
+                let (compatible, target) = match typed {
+                    Some(("dxa", width)) => (absent || (flat_dxa && value == width), width),
+                    Some(_) => (!flat_dxa, None),
+                    None => (true, value.filter(|_| flat_dxa)),
+                };
                 let preferred = typed.map(|(unit, value)| crate::types::PreferredWidth {
                     r#type: Some(unit.into()),
                     value,
                 });
-                table_widths.push((kind, value, preferred, valid && compatible));
+                table_widths.push((kind, value, preferred, valid && compatible, target));
             }
         }
         let gaps = [(0usize, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0), (1, 0, 1)];
@@ -2085,11 +2097,22 @@ mod tests {
         ];
         for layout in ["fixed", "autofit"] {
             for columns in 1..=5 {
+                let column_twips = &[1500, 4500, 2000, 3000, 4360][..columns];
+                let sum = f64::from(column_twips.iter().sum::<u32>());
+                let expected_widths = |target: Option<f64>| {
+                    column_twips
+                        .iter()
+                        .map(|&twips| {
+                            let twips = f64::from(twips);
+                            target.map_or(twips, |width| twips * width / sum) / 15.0
+                        })
+                        .collect::<Vec<_>>()
+                };
                 for span in [false, true] {
                     if span && columns == 1 {
                         continue;
                     }
-                    let mut base = gridless_rows(&[1500, 4500, 2000, 3000, 4360][..columns]);
+                    let mut base = gridless_rows(column_twips);
                     base.table_layout = Some(layout.into());
                     if span {
                         base.rows[0].cells.remove(1);
@@ -2119,15 +2142,15 @@ mod tests {
                                     && row_span.is_none()
                                     && continuation.is_none()
                                     && valid_cell;
-                                for (kind, value, typed, valid_width) in &table_widths {
+                                for (kind, value, typed, valid_width, target) in &table_widths {
                                     table.width_type = kind.map(str::to_owned);
                                     table.width = *value;
                                     table.preferred_width.clone_from(typed);
-                                    let expected = valid_rows && *valid_width;
-                                    let recovered = recover_fixed_grid(&table);
-                                    assert_eq!(recovered.is_some(), expected, "{table:?}");
-                                    if let Some(widths) = recovered {
-                                        assert_recovered_widths(&table, &widths);
+                                    if valid_rows && *valid_width {
+                                        let expected = expected_widths(*target);
+                                        assert_recovered_widths(&table, &expected);
+                                    } else {
+                                        assert_eq!(recover_fixed_grid(&table), None, "{table:?}");
                                     }
                                 }
                             }
@@ -2177,6 +2200,21 @@ mod tests {
             resolve_table_column_widths_with_content(&table, 600.0, Some(&measured)),
             vec![100.0, 300.0]
         );
+    }
+
+    #[test]
+    fn flat_and_typed_auto_and_dxa_widths_conflict_in_either_order() {
+        let mut table = gridless_rows(&[1500, 4500]);
+        let conflicts = [("auto", 0.0, "dxa", 9000.0), ("dxa", 9000.0, "auto", 0.0)];
+        for (flat, value, typed, preferred) in conflicts {
+            table.width_type = Some(flat.into());
+            table.width = Some(value);
+            table.preferred_width = Some(crate::types::PreferredWidth {
+                r#type: Some(typed.into()),
+                value: Some(preferred),
+            });
+            assert_eq!(recover_fixed_grid(&table), None, "{table:?}");
+        }
     }
 
     #[test]
