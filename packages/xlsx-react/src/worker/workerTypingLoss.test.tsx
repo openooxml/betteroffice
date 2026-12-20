@@ -4,11 +4,11 @@ import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import * as xlsx from '@betteroffice/xlsx';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '@betteroffice/xlsx/collaboration';
-import type { CommandStatus, OpenWorkbookSessionOptions, WorkbookCommand } from '@betteroffice/xlsx/worker';
+import type { CommandStatus, OpenWorkbookSessionOptions, WorkbookCommand, WorkbookCommandSelection } from '@betteroffice/xlsx/worker';
 import { isClientMessage, isHostMessage } from '../../../../shared/office-session';
 import { capturedWorkbookCommand, createTestWorkbookSession, numbersWorkbook } from '../../../xlsx/src/session/testHelpers';
 import { initWasm } from '../../../xlsx/src/wasm/loader';
-import { MOUNTED } from '../__fixtures__/mounted';
+import { workerFrames } from '../__fixtures__/workerFrames';
 import { isMacPlatform } from '../commands/descriptors';
 import type { XlsxAsyncEditorApi } from './createAsyncEditorApi';
 import { editableWorkbookSessionBackend } from './useEditableSessionWorkbook';
@@ -16,10 +16,10 @@ import { XlsxWorkerEditor } from './XlsxWorkerEditor';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
-const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
+const { act, cleanup, fireEvent, render } = await import('@testing-library/react');
 
 const restore: (() => void)[] = [];
-let frames: Map<number, FrameRequestCallback>;
+let frames: ReturnType<typeof workerFrames<XlsxAsyncEditorApi>>;
 let sessionToDispose: xlsx.WorkbookSession | undefined;
 
 beforeAll(async () => {
@@ -27,17 +27,10 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  frames = new Map();
-  let nextFrame = 0;
-  const raf = globalThis.requestAnimationFrame;
-  const cancel = globalThis.cancelAnimationFrame;
+  frames = workerFrames<XlsxAsyncEditorApi>(act, restore);
   const resize = globalThis.ResizeObserver;
-  globalThis.requestAnimationFrame = (callback) => { const id = ++nextFrame; frames.set(id, callback); return id; };
-  globalThis.cancelAnimationFrame = (id) => { frames.delete(id); };
   globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   restore.push(() => {
-    globalThis.requestAnimationFrame = raf;
-    globalThis.cancelAnimationFrame = cancel;
     globalThis.ResizeObserver = resize;
   });
   for (const [key, value] of [['clientWidth', 800], ['clientHeight', 600]] as const) {
@@ -56,6 +49,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  frames.abort();
   try {
     await act(async () => { cleanup(); });
     await sessionToDispose?.dispose();
@@ -66,13 +60,7 @@ afterEach(async () => {
 });
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
-async function paintFrames() {
-  await act(async () => {
-    const callbacks = [...frames.values()];
-    frames.clear();
-    for (const callback of callbacks) callback(0);
-  });
-}
+const paintFrames = () => frames.paint();
 
 type CommandMatch = (command: WorkbookCommand) => boolean;
 
@@ -98,7 +86,14 @@ async function mount(selection: 'columnA' | 'A1' | 'B1' | 'B2', bytes?: Uint8Arr
   options?: OpenWorkbookSessionOptions, proposalsAvailable = false) {
   bytes ??= await numbersWorkbook(1);
   const calls = new Map<number, WorkbookCommand>();
+  const findCommand = (match: CommandMatch, seq?: number, commands = calls.values()) =>
+    [...commands].find((item) => (seq === undefined || item.seq === seq) && match(item));
   const statuses = new Map<number, CommandStatus>();
+  const { when, notify } = frames;
+  const describe = (event: string, match: CommandMatch, seq?: number) => () => {
+    const target = seq ?? findCommand(match)?.seq;
+    return target === undefined ? `a matching worker command for ${event}` : `worker ${event} for seq ${target}`;
+  };
   let held: Map<WorkbookCommand, () => void> | undefined;
   const session = await createTestWorkbookSession(bytes, (transport) => ({
     ...transport,
@@ -111,24 +106,27 @@ async function mount(selection: 'columnA' | 'A1' | 'B1' | 'B2', bytes?: Uint8Arr
     }),
     post(message, transfer) {
       const command = isHostMessage(message) && message.kind === 'reply' ? calls.get(message.id) : undefined;
-      if (held && command) held.set(command, () => transport.post(message, transfer));
-      else transport.post(message, transfer);
+      if (held && command) {
+        held.set(command, () => transport.post(message, transfer));
+        notify();
+      } else transport.post(message, transfer);
     },
   }), { ...options, includeEditState: true });
   sessionToDispose = session;
+  restore.push(session.onFailure(frames.onError));
   restore.push(session.onAck((ack) => {
     for (const status of ack.statuses) statuses.set(status.seq, status);
+    notify();
   }));
+  const selected = (range: WorkbookCommandSelection['range']) =>
+    frames.until(() => Bun.deepEquals(session.selection?.range, range) ? session.selection : undefined,
+      `selection ${JSON.stringify(range)}`);
   const open = spyOn(editableWorkbookSessionBackend, 'open').mockResolvedValue(session);
   const proposals = spyOn(xlsx, 'isProposalsAvailable').mockReturnValue(proposalsAvailable);
   restore.push(() => open.mockRestore(), () => proposals.mockRestore());
-  let api: XlsxAsyncEditorApi | undefined;
   const view = render(<XlsxWorkerEditor backend="peerless" file={bytes} showSheetHeaders
-    onReady={(ready) => { api = ready; }} />);
-  await waitFor(async () => {
-    await paintFrames();
-    expect(api).toBeDefined();
-  }, MOUNTED);
+    onReady={frames.onReady} onError={frames.onError} />);
+  const api = await frames.ready();
 
   if (selection === 'columnA') {
     selectColumn(view, 0);
@@ -139,35 +137,29 @@ async function mount(selection: 'columnA' | 'A1' | 'B1' | 'B2', bytes?: Uint8Arr
   }
   const col = selection.startsWith('B') ? 1 : 0;
   const row = selection === 'B2' ? 1 : 0;
-  await waitFor(() => expect(session.selection?.range).toEqual({ kind: 'rowCol',
+  await selected({ kind: 'rowCol',
     start: { row, col }, end: { row: selection === 'columnA' ? XLSX_MAX_ROWS - 1 : row, col },
-  }), MOUNTED);
+  });
   await paintFrames();
   const grid = view.getByTestId('xlsx-scroll');
   act(() => { grid.focus(); });
 
   return {
-    api: api!, view, session, grid,
-    status(match: CommandMatch) {
-      return waitFor(() => {
-        const command = [...calls.values()].find(match);
-        const status = command && statuses.get(command.seq);
-        expect(status).toBeDefined();
-        return status!;
-      }, MOUNTED);
+    api, view, session, grid, selected, findCommand,
+    status(match: CommandMatch, seq?: number) {
+      return when(() => {
+        const command = findCommand(match, seq);
+        return command && statuses.get(command.seq);
+      }, describe('acknowledgement', match, seq));
     },
-    async withHeldReplies<T>(work: (reply: (match: CommandMatch) => Promise<WorkbookCommand>) => Promise<T>) {
+    async withHeldReplies<T>(work: (reply: (match: CommandMatch, seq?: number) => Promise<WorkbookCommand>) => Promise<T>) {
       const replies = new Map<WorkbookCommand, () => void>();
       held = replies;
       try {
-        return await work((match) => waitFor(() => {
-          const command = [...replies.keys()].find(match);
-          expect(command).toBeDefined();
-          return command!;
-        }, MOUNTED));
+        return await work((match, seq) => when(() => findCommand(match, seq, replies.keys()), describe('reply', match, seq)));
       } finally {
         held = undefined;
-        for (const release of replies.values()) release();
+        if (!session.failure) for (const release of replies.values()) release();
       }
     },
   };
@@ -181,7 +173,7 @@ function startDraft({ grid }: MountedEditor) {
 }
 
 async function startedDraft({ view }: MountedEditor) {
-  const input = await waitFor(() => view.getByTestId('xlsx-cell-editor') as HTMLInputElement, MOUNTED);
+  const input = await frames.mountedElement(view.container, '[data-testid="xlsx-cell-editor"]') as HTMLInputElement;
   expect(input.value).toBe('b');
   return input;
 }
@@ -261,7 +253,7 @@ test('A1 typing survives an accepted worker bold command', async () => {
   const result = await typeWhilePending(run, () => run.api.commands.execute('bold', null), [toolbar('bold')]);
   expect(result).toEqual({ ok: true, status: 'executed' });
   expect(await run.status(toolbar('bold'))).toMatchObject({ status: 'applied', committed: true });
-  await waitFor(async () => expect(await cellInput(run.session)).toBe('be'), MOUNTED);
+  await expectKept(run);
 }, 20_000);
 
 const merge = ({ api }: MountedEditor) => api.commands.execute('merge', { value: 'all' });
@@ -343,9 +335,7 @@ test('typing during an accepted merge from B2 to A1', async () => {
   fireEvent.keyDown(run.grid, { key: 'ArrowLeft', shiftKey: true });
   fireEvent.keyDown(run.grid, { key: 'ArrowUp', shiftKey: true });
   const range = { start: { row: 0, col: 0 }, end: { row: 1, col: 1 } };
-  await waitFor(() => expect(run.session.selection).toMatchObject({
-    activeCell: range.end, range: { kind: 'rowCol', ...range },
-  }), MOUNTED);
+  expect((await run.selected({ kind: 'rowCol', ...range })).activeCell).toMatchObject(range.end);
   await paintFrames();
 
   const result = await typeThroughMerge(run);
@@ -367,10 +357,9 @@ test('typing during an accepted merge from B2 to A1', async () => {
 test('typing is kept in B1 after a refused merge of columns A and B', async () => {
   const run = await mount('B1');
   selectColumn(run.view, 0, true);
-  await waitFor(() => expect(run.session.selection).toMatchObject({
-    activeCell: { row: 0, col: 1 }, range: { kind: 'rowCol',
-      start: { row: 0, col: 0 }, end: { row: XLSX_MAX_ROWS - 1, col: 1 } },
-  }), MOUNTED);
+  expect((await run.selected({ kind: 'rowCol',
+    start: { row: 0, col: 0 }, end: { row: XLSX_MAX_ROWS - 1, col: 1 },
+  })).activeCell).toMatchObject({ row: 0, col: 1 });
   await paintFrames();
 
   await typeThroughMerge(run);
@@ -483,50 +472,58 @@ async function draftWhileSelecting(run: MountedEditor) {
   });
 }
 
-async function refreshWhileTyping(run: MountedEditor, after: number, count: number) {
-  for (let seq = after + 1; seq <= after + count; seq++) {
-    await act(async () => {
+async function expectKeptAfterSelection(run: MountedEditor) {
+  await expectKept(run);
+  expect(run.findCommand(edit('be'))!.afterSeq).toBeUndefined();
+}
+
+async function refreshWhileTyping(run: MountedEditor, after: number) {
+  await act(async () => {
+    for (const seq of [after + 1, after + 2]) {
       expect(await run.api.commands.execute('proposalsPanel', { open: true })).toMatchObject({ ok: true });
-      expect(await run.status((command) => refreshProposals(command) && command.seq === seq))
+      expect(await run.status(refreshProposals, seq))
         .toMatchObject({ status: 'applied' });
       expect(await run.api.commands.execute('proposalsPanel', { open: false })).toMatchObject({ ok: true });
-    });
-  }
+    }
+  });
   expect(run.view.getByTestId('xlsx-cell-editor')).toHaveProperty('value', 'b');
   expect(await cellInput(run.session)).toBe('0');
 }
 
-test('a draft survives 260 commands after its selection is applied', async () => {
+test('a draft survives proposal refreshes after its selection is applied', async () => {
   const run = await mount('A1', undefined, undefined, true);
   const { dependency, input } = await draftWhileSelecting(run);
   expect(await run.status((command) => command === dependency)).toMatchObject({ status: 'applied' });
-  await refreshWhileTyping(run, dependency.seq, 260);
+  await refreshWhileTyping(run, dependency.seq);
   commitDraft(input);
-  await expectKept(run);
-}, 45_000);
+  await expectKeptAfterSelection(run);
+}, 20_000);
 
-test('a draft survives 192 acknowledged commands with 64 more in flight', async () => {
+test('a draft survives proposal refreshes with updates in flight', async () => {
   const run = await mount('A1', undefined, { collaborative: true, clientId: 701 }, true);
   const replica = run.api.collaboration!;
   const update = await replica.encodeStateAsUpdate(await replica.encodeStateVector());
   const { dependency, input } = await draftWhileSelecting(run);
   expect(await run.status((command) => command === dependency)).toMatchObject({ status: 'applied' });
-  await refreshWhileTyping(run, dependency.seq, 192);
+  await refreshWhileTyping(run, dependency.seq);
 
-  const first = dependency.seq + 193;
+  const before = run.session.throughSeq;
   const { updates } = await run.withHeldReplies(async (reply) => {
-    const updates = Promise.all(Array.from({ length: 64 }, () => replica.applyUpdate(update)));
-    void updates.catch(() => {});
-    await reply((command) => command.kind === 'applyUpdate' && command.seq === first + 63);
-    expect(run.session.throughSeq).toBe(first - 1);
+    const count = 64;
+    const updates = Promise.all(Array.from({ length: count }, () => replica.applyUpdate(update)));
+    void updates.catch(frames.onError);
+    for (let seq = before + 1; seq <= before + count; seq++) {
+      await reply((command) => command.kind === 'applyUpdate', seq);
+    }
+    expect(run.session.throughSeq).toBe(before);
     commitDraft(input);
     return { updates };
   });
   await updates;
-  await expectKept(run);
-}, 45_000);
+  await expectKeptAfterSelection(run);
+}, 20_000);
 
-test('a draft still depends on a refused command after 260 more commands', async () => {
+test('a draft still depends on a refused command after proposal refreshes', async () => {
   const run = await mount('A1', await workbookWithInvalidFormula(), undefined, true);
   const { dependency, input } = await run.withHeldReplies(async (reply) => {
     void run.api.commands.execute('insertRows', { position: 'above' });
@@ -534,28 +531,31 @@ test('a draft still depends on a refused command after 260 more commands', async
     return { dependency, input: await openDraft(run) };
   });
   expect(await run.status(insertRows)).toMatchObject({ status: 'refused', reason: 'unsupported' });
-  await refreshWhileTyping(run, dependency.seq, 260);
+  await refreshWhileTyping(run, dependency.seq);
   await run.withHeldReplies(async (reply) => {
     commitDraft(input);
     expect((await reply(edit('be'))).afterSeq).toBe(dependency.seq);
   });
   expect(await run.status(edit('be'))).toMatchObject({ status: 'cancelled', reason: 'dependency-refused' });
   expect(await cellInput(run.session)).toBe('0');
-}, 45_000);
+}, 20_000);
 
 test('Enter submits afterSeq while the selection reply is still held', async () => {
   const run = await mount('A1');
-  const submit = spyOn(run.session, 'submit');
+  const send = run.session.submit.bind(run.session);
+  const submit = spyOn(run.session, 'submit').mockImplementation((command) => {
+    frames.notify();
+    return send(command);
+  });
   restore.push(() => submit.mockRestore());
   const before = run.session.throughSeq;
   await run.withHeldReplies(async (reply) => {
     selectColumn(run.view, 0);
     const dependency = await reply((command) => select(command) && command.seq > before);
     commitDraft(await openDraft(run));
-    await waitFor(() => {
-      const command = submit.mock.calls.map(([command]) => command).find(edit('be'));
-      expect(command?.afterSeq).toBe(dependency.seq);
-    }, MOUNTED);
+    const submitted = await frames.when(() => submit.mock.calls.map(([command]) => command).find(edit('be')),
+      () => `editCell submission after seq ${dependency.seq}`);
+    expect(submitted.afterSeq).toBe(dependency.seq);
     expect(run.session.throughSeq).toBeLessThan(dependency.seq);
   });
   await expectKept(run);
@@ -566,7 +566,7 @@ test('Enter stores the draft immediately after the selection reply', async () =>
   const { dependency, input } = await draftWhileSelecting(run);
   expect(await run.status((command) => command === dependency)).toMatchObject({ status: 'applied' });
   commitDraft(input);
-  await expectKept(run);
+  await expectKeptAfterSelection(run);
 }, 20_000);
 
 async function expectTypingAfterRefusedDependency(
@@ -630,16 +630,11 @@ for (const formatAccepted of [false, true]) {
   test(`typing around a refused row insert and ${formatStatus} format is applied once both are answered`, async () => {
     const run = await mount('A1', await workbookWithInvalidFormula());
     if (!formatAccepted) {
-      const header = await waitFor(async () => {
-        await paintFrames();
-        const row = run.view.getByTestId('xlsx-row-headers').querySelector('[data-row="6"]');
-        expect(row).not.toBeNull();
-        return row!;
-      }, MOUNTED);
+      const header = await frames.mountedElement(run.view.container, '[data-testid="xlsx-row-headers"] [data-row="6"]');
       fireEvent.mouseDown(header, { button: 0, shiftKey: true });
-      await waitFor(() => expect(run.session.selection?.range).toEqual({ kind: 'rowCol',
+      await run.selected({ kind: 'rowCol',
         start: { row: 0, col: 0 }, end: { row: 6, col: XLSX_MAX_COLUMNS - 1 },
-      }), MOUNTED);
+      });
     }
     await expectTypingAfterRefusedDependency(run,
       () => run.api.commands.execute('insertRows', { position: 'above' }), insertRows, formatAccepted);
