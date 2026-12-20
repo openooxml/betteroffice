@@ -834,6 +834,81 @@ fn legacy_autofit_column_widths(
         .collect()
 }
 
+pub(crate) fn nested_table_minimum(table: &TableBlock) -> Option<f64> {
+    if table.width_type.as_deref() != Some("dxa")
+        || table.floating.is_some()
+        || table.indent.unwrap_or_default() != 0.0
+    {
+        return None;
+    }
+    let width = resolve_table_width_px(table.width, Some("dxa"), 0.0)?;
+    let inset = table
+        .rows
+        .iter()
+        .map(|row| {
+            let left = row
+                .cells
+                .first()
+                .and_then(|cell| cell.padding.as_ref())
+                .map(|p| p.left)
+                .or(table.cell_margin_left)
+                .unwrap_or_default();
+            let right = row
+                .cells
+                .last()
+                .and_then(|cell| cell.padding.as_ref())
+                .map(|p| p.right)
+                .or(table.cell_margin_right)
+                .unwrap_or_default();
+            left.max(0.0) + right.max(0.0)
+        })
+        .fold(0.0, f64::max);
+    (width + inset).is_finite().then_some(width + inset)
+}
+
+pub(crate) fn has_absolute_nested_table(table: &TableBlock) -> bool {
+    table.width_type.as_deref()==Some("dxa") && table.rows.iter().flat_map(|row|&row.cells)
+        .flat_map(|cell|&cell.blocks).any(|block|matches!(block,LayoutBlock::Table(inner) if nested_table_minimum(inner).is_some()))
+}
+
+fn fit_nested_columns(table: &TableBlock, minimums: &[f64], target: f64) -> Option<Vec<f64>> {
+    if !has_absolute_nested_table(table) {
+        return None;
+    }
+    let mut margins = vec![0.0_f64; minimums.len()];
+    for row in &table.rows {
+        if row.cells.len() != margins.len() {
+            return None;
+        }
+        for (inset, cell) in margins.iter_mut().zip(&row.cells) {
+            if cell.col_span.unwrap_or(1.0) != 1.0 || cell.row_span.unwrap_or(1.0) != 1.0 {
+                return None;
+            }
+            let padding = cell.padding.as_ref()?;
+            *inset = inset.max(padding.left + padding.right);
+        }
+    }
+    let padding: f64 = margins.iter().sum();
+    let content = minimums.iter().sum::<f64>() - padding;
+    if target <= padding
+        || content <= 0.0
+        || minimums
+            .iter()
+            .zip(&margins)
+            .any(|(width, pad)| width < pad)
+    {
+        return None;
+    }
+    let share = (target - padding) / content;
+    Some(
+        minimums
+            .iter()
+            .zip(margins)
+            .map(|(width, pad)| pad + (width - pad) * share)
+            .collect(),
+    )
+}
+
 fn autofit_column_widths(
     table_block: &TableBlock,
     content_width: f64,
@@ -872,6 +947,9 @@ fn autofit_column_widths(
         })),
     );
     if target < min_total {
+        if let Some(widths) = fit_nested_columns(table_block, &minimums, target) {
+            return Some(widths);
+        }
         let scale = target / min_total;
         let widths: Vec<f64> = minimums.into_iter().map(|width| width * scale).collect();
         for grid_cell in resolve_cell_grid(table_block) {
@@ -1622,6 +1700,32 @@ mod tests {
             "columnWidths": column_widths,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn nested_table_minimum_includes_only_its_outer_cell_margins() {
+        let mut table = table_with_column_widths(vec![30.0, 40.0, 30.0]);
+        table.width_type = Some("dxa".into());
+        table.width = Some(1500.0);
+        table.cell_margin_left = Some(2.0);
+        table.cell_margin_right = Some(4.0);
+        assert_eq!(nested_table_minimum(&table), Some(106.0));
+        for (index, cell) in table.rows[0].cells.iter_mut().enumerate() {
+            cell.padding = Some(crate::types::BoxEdges {
+                top: 4.0,
+                left: if index == 0 { 3.0 } else { 14.0 },
+                right: if index == 2 { 5.0 } else { 18.0 },
+                bottom: 4.0,
+            });
+        }
+        assert_eq!(nested_table_minimum(&table), Some(108.0));
+        table.rows[0].cells[0].padding.as_mut().unwrap().left = 0.0;
+        assert_eq!(nested_table_minimum(&table), Some(105.0));
+        table.indent = Some(10.0);
+        assert!(nested_table_minimum(&table).is_none());
+        table.indent = None;
+        table.width_type = Some("pct".into());
+        assert!(nested_table_minimum(&table).is_none());
     }
 
     #[test]
