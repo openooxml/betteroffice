@@ -1847,14 +1847,16 @@ fn emit_inherited_fills(
         for row in &rows.tracks {
             let at = CellRef::new(row.index, col.index);
             let merge = merges.covering(at);
+            let origin_y = if row.pinned { 0.0 } else { -rows.scroll };
+            // borrowed for the run comparison: a uniform column (one row style,
+            // or one banded fill) clones the fill once per run, not per cell.
             let fill = if sheet.cell(at).is_some() || merge.is_some_and(|merge| merge.start != at) {
                 None
             } else {
-                fx.xf_at(at).fill.clone()
+                fx.xf_at(at).fill.as_ref()
             };
-            let origin_y = if row.pinned { 0.0 } else { -rows.scroll };
             if let Some((_, end, last, previous, origin)) = &mut run
-                && fill.as_ref() == Some(previous)
+                && fill == Some(&*previous)
                 && row.index == *last + 1
                 && merge.is_none()
                 && (matches!(previous, ResolvedFill::Solid(_)) || *origin == origin_y)
@@ -1880,7 +1882,7 @@ fn emit_inherited_fills(
                         commands.push(fill.command(bx.clip, (origin_x, origin_y)));
                     }
                 } else {
-                    run = Some((row.start, row.end, row.index, fill, origin_y));
+                    run = Some((row.start, row.end, row.index, fill.clone(), origin_y));
                 }
             }
         }
@@ -1944,19 +1946,23 @@ fn emit_inherited_borders(
         xlsx_model::open_timing::count("style_border_cells", (rows.tracks.len() * cols.tracks.len()) as u64);
     }
     for row in &rows.tracks {
+        let above = row.index.checked_sub(1).filter(|row| !rows.contains(*row));
         for col in &cols.tracks {
             let at = CellRef::new(row.index, col.index);
             if merges.covering(at).is_some_and(|merge| merge.start != at) {
                 continue;
             }
+            let left = col.index.checked_sub(1).filter(|col| !cols.contains(*col));
+            let empty = sheet.cell(at).is_none();
+            // a valued cell's own border is drawn by the cell pass, and only the
+            // first laid-out row and column can inherit an edge from off-grid.
+            if !empty && above.is_none() && left.is_none() {
+                continue;
+            }
             let xf = fx.xf_at(at).clone();
-            if sheet.cell(at).is_none()
-                && let Some(border) = &xf.border
-            {
+            if empty && let Some(border) = &xf.border {
                 emit_borders(commands, geom, rows, cols, merges, fx, at, border);
             }
-            let above = at.row.checked_sub(1).filter(|row| !rows.contains(*row));
-            let left = at.col.checked_sub(1).filter(|col| !cols.contains(*col));
             if above.is_none() && left.is_none() {
                 continue;
             }
