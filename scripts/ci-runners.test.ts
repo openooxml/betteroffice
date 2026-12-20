@@ -502,10 +502,11 @@ describe('CI runner routing', () => {
       'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
       'Test',
       'Disk usage',
+      'Remove the build folder before the cache export',
     ]);
     expect(integration.env).toEqual(rust.env);
     expect(integration.steps.find((step: any) => step.name === 'Test').run).toBe('node scripts/rust-integration-tests.mjs');
-    expect(integration.steps.at(-1)).toEqual(rust.steps.at(-1));
+    expect(integration.steps.at(-2)).toEqual(rust.steps.at(-1));
     expect(features.steps.map(stepLabel)).toEqual([
       ...setup,
       'Clippy optional features',
@@ -533,7 +534,7 @@ describe('CI runner routing', () => {
       expect(job.steps.find((step: any) => step.uses === './.github/actions/rust-toolchain').with).toEqual(toolchain);
       expect(job.steps.find((step: any) => step.id === 'mbx').with['cache-generation']).toBe(`${id}-v1`);
       for (const step of job.steps.slice(setup.length)) {
-        if (step.name === 'Disk usage') continue;
+        if (step.name === 'Disk usage' || step.name === 'Remove the build folder before the cache export') continue;
         expect(step.if, step.name).toBe("steps.ws.outputs.present == 'true'");
       }
     }
