@@ -23,9 +23,9 @@ use crate::list_marker::{LEVELS, numbering_level};
 use crate::ops::{paragraph::ParagraphRecord, text::OverlayRun};
 use crate::script_fonts::ScriptFontUse;
 use crate::structured::source::{
-    CellLayout, CommentWrites, InlineRecord, InlineSource, Pin, Provenance, RawSource, ReadSource,
-    Relocated, Represented, RowLayout, SourceMerge, SourceParts, Step, TableLayout, Witness,
-    story_root,
+    CellLayout, CommentWrites, DOCUMENT_PART, InlineRecord, InlineSource, Pin, Provenance,
+    RawSource, ReadSource, RelationshipTarget, Relocated, Represented, RowLayout, SourceMerge,
+    SourceParts, Step, TableLayout, Witness, story_root,
 };
 use crate::structured::{BreakType, Revision, RevisionKind, StoryKind};
 use crate::{EditCtx, EditingDoc, RawOp};
@@ -997,30 +997,30 @@ impl SourceMetadata {
         }
     }
 
+    pub(crate) fn story_styles(&self, story: &str) -> Cow<'_, StyleResolver> {
+        let table_context = self.structure.patch_table_styles.get(story).or_else(|| {
+            self.peer_patch_table_styles
+                .get()
+                .and_then(|styles| styles.get(story))
+        });
+        let Some((paragraph, run)) = table_context else {
+            return Cow::Borrowed(&self.styles);
+        };
+        let mut styles = self.styles.clone();
+        styles.set_table_paragraph_formatting(paragraph.clone());
+        styles.set_table_run_formatting(run.clone());
+        Cow::Owned(styles)
+    }
+
     pub(crate) fn patch_inheritance(
         &self,
         story: &str,
         paragraph_style: Option<&str>,
         run_style: Option<&str>,
     ) -> (JsonObject, JsonObject) {
-        let table_context = self.structure.patch_table_styles.get(story).or_else(|| {
-            self.peer_patch_table_styles
-                .get()
-                .and_then(|styles| styles.get(story))
-        });
-        let mut table_styles;
-        let styles = if let Some((paragraph, run)) = table_context {
-            table_styles = self.styles.clone();
-            table_styles.set_table_paragraph_formatting(paragraph.clone());
-            table_styles.set_table_run_formatting(run.clone());
-            &table_styles
-        } else {
-            &self.styles
-        };
-        let formatting = paragraph_style.map_or_else(|| json!({}), |id| json!({ "styleId": id }));
-        let paragraph = json!({ "type": "paragraph", "formatting": formatting, "content": [] });
-        let properties = para_attrs_to_ppr(paragraph_attrs(&paragraph, styles, &[], &[], None));
-        let mut run = inherited_run_attrs(styles, paragraph_style, run_style);
+        let styles = self.story_styles(story);
+        let properties = styles.paragraph_defaults(paragraph_style, None);
+        let mut run = inherited_run_attrs(&styles, paragraph_style, run_style);
         let direct = run_style.map(|id| json!({ "styleId": id }));
         let effective = styles.effective_run_formatting(paragraph_style, direct.as_ref());
         for key in ["boldCs", "italicCs"] {
@@ -1043,26 +1043,16 @@ impl SourceMetadata {
         paragraph_style: Option<&str>,
         formatting: Option<&Any>,
     ) -> Result<Vec<(String, Any)>, String> {
-        let table_context = self.structure.patch_table_styles.get(story).or_else(|| {
-            self.peer_patch_table_styles
-                .get()
-                .and_then(|styles| styles.get(story))
-        });
-        let mut table_styles;
-        let styles = if let Some((paragraph, run)) = table_context {
-            table_styles = self.styles.clone();
-            table_styles.set_table_paragraph_formatting(paragraph.clone());
-            table_styles.set_table_run_formatting(run.clone());
-            &table_styles
-        } else {
-            &self.styles
-        };
         let formatting = formatting
             .map(serde_json::to_value)
             .transpose()
             .map_err(|error| error.to_string())?
             .unwrap_or_else(|| json!({}));
-        payload(seed_run_attrs(styles, paragraph_style, formatting))
+        payload(seed_run_attrs(
+            &self.story_styles(story),
+            paragraph_style,
+            formatting,
+        ))
     }
 
     pub(crate) fn rebuild_peer_metadata(&mut self) -> Result<(), String> {
@@ -1080,11 +1070,8 @@ impl SourceMetadata {
         &self,
         style_id: Option<&str>,
     ) -> Result<StyledParagraph, String> {
-        let formatting = style_id.map_or_else(|| json!({}), |id| json!({ "styleId": id }));
-        let paragraph = json!({ "type": "paragraph", "formatting": formatting, "content": [] });
-        let attrs = paragraph_attrs(&paragraph, &self.styles, &[], &[], None);
         Ok(StyledParagraph {
-            properties: payload(para_attrs_to_ppr(attrs))?,
+            properties: payload(self.styles.paragraph_defaults(style_id, None))?,
             run: payload(inherited_run_attrs(&self.styles, style_id, None))?,
         })
     }
@@ -1380,6 +1367,74 @@ impl SourceMetadata {
         self.styles.default_paragraph.as_deref()
     }
 
+    fn settings_suppress_cell_spacing(&self) -> bool {
+        let read = &self.read;
+        let document = self
+            .styles
+            .memo
+            .preview_document_path
+            .as_deref()
+            .unwrap_or(&read.document_part);
+        if !document.eq_ignore_ascii_case(DOCUMENT_PART) {
+            return false;
+        }
+        let Some(flags) = read
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.get("compatibilityFlags"))
+        else {
+            return false;
+        };
+        if flags
+            .get("allowSpaceOfSameStyleInTable")
+            .and_then(Value::as_bool)
+            != Some(false)
+            || flags
+                .get("compatibilityMode")
+                .and_then(Value::as_f64)
+                .is_none_or(|mode| mode == 12.0)
+        {
+            return false;
+        }
+        let Some(relationships) = read.relationships.get(&read.document_part) else {
+            return false;
+        };
+        let mut has_settings = false;
+        let mut has_styles = false;
+        for target in relationships.values() {
+            let RelationshipTarget::Part(path) = target else {
+                continue;
+            };
+            has_settings |= path.eq_ignore_ascii_case("word/settings.xml");
+            has_styles |= path.eq_ignore_ascii_case("word/styles.xml");
+            if has_settings && has_styles {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn cell_spacing_normal_style_id(&self) -> Option<&str> {
+        let memo = &self.styles.memo;
+        if !*memo
+            .suppress_cell_spacing
+            .get_or_init(|| self.settings_suppress_cell_spacing())
+        {
+            return None;
+        }
+        let id = self.default_paragraph_style()?;
+        let normal = memo.default_normal.get_or_init(|| {
+            let mut defaults = self.styles.styles.iter().filter(|(_, style)| {
+                style.get("type").and_then(Value::as_str) == Some("paragraph")
+                    && style.get("default").and_then(Value::as_bool) == Some(true)
+            });
+            defaults.next().is_some_and(|(key, style)| {
+                key == id && style.get("name").and_then(Value::as_str) == Some("Normal")
+            }) && defaults.next().is_none()
+        });
+        normal.then_some(id)
+    }
+
     /// Numbering inherited from the paragraph style.
     pub(crate) fn style_numbering(&self, style_id: Option<&str>) -> Option<Any> {
         let style = style_id
@@ -1613,11 +1668,17 @@ struct MemoState {
 #[derive(Default)]
 struct StyleMemo {
     state: Mutex<MemoState>,
+    default_normal: OnceLock<bool>,
+    suppress_cell_spacing: OnceLock<bool>,
+    preview_document_path: Option<String>,
 }
 
 impl Clone for StyleMemo {
     fn clone(&self) -> Self {
-        Self::default()
+        Self {
+            preview_document_path: self.preview_document_path.clone(),
+            ..Self::default()
+        }
     }
 }
 
@@ -2559,6 +2620,19 @@ impl StyleResolver {
             self.memo = StyleMemo::default();
         }
         previous
+    }
+
+    pub(crate) fn paragraph_defaults(
+        &self,
+        style_id: Option<&str>,
+        direct_num_pr: Option<&Value>,
+    ) -> JsonObject {
+        let mut formatting = style_id.map_or_else(|| json!({}), |id| json!({ "styleId": id }));
+        if let Some(num_pr) = direct_num_pr {
+            formatting["numPr"] = num_pr.clone();
+        }
+        let paragraph = json!({ "type": "paragraph", "formatting": formatting, "content": [] });
+        para_attrs_to_ppr(paragraph_attrs(&paragraph, self, &[], &[], None))
     }
 
     fn resolve_paragraph_style(&self, style_id: Option<&str>) -> Arc<ResolvedParagraphStyle> {
@@ -5551,10 +5625,10 @@ struct RawMark {
     xml: String,
 }
 
-/// Whether `xml` is a kept `w:` inline element. Foreign markup takes no story unit: the save
-/// restores it from the base paragraph.
-fn kept_word_inline(xml: &str) -> bool {
-    xml.trim_start().starts_with("<w:")
+pub(crate) fn kept_word_inline(xml: &str) -> bool {
+    let xml = xml.trim_start();
+    xml.starts_with("<w:")
+        || xml.split([' ', '\n', '\r', '\t', '/', '>']).next() == Some("<mc:AlternateContent")
 }
 
 /// The side a kept inline element's anchor sticks to when it is written without content: the
@@ -9295,6 +9369,7 @@ pub(crate) fn seed_preview_envelope(
     depth: usize,
 ) -> Result<SeededFonts, String> {
     let mut lowered = lower_docx(envelope, None, depth)?;
+    lowered.context.styles.memo.preview_document_path = Some(document_path.to_owned());
     retain_referenced_body_stories(&mut lowered.context.plans);
     if !connectors.is_empty() {
         let roots = source_story_roots(
@@ -9534,6 +9609,50 @@ mod header_footer_alias_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cloned_preview_styles_keep_the_relocated_main_part() {
+        let styles = format!(
+            r#"<w:styles {}><w:style w:type="paragraph" w:default="1" w:styleId="N"><w:name w:val="Normal"/></w:style></w:styles>"#,
+            fixture::NS
+        );
+        let settings = format!(
+            r#"<w:settings {}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>"#,
+            fixture::NS
+        );
+        let mut parts = fixture::Package::new(&"<w:p/>".repeat(5))
+            .part("styles.xml", "", "", "styles", &styles)
+            .part("settings.xml", "", "", "settings", &settings)
+            .rel("rIdStyles", "styles", "/word/styles.xml")
+            .rel("rIdSettings", "settings", "/word/settings.xml")
+            .parts();
+        for (name, bytes) in &mut parts {
+            match name.as_str() {
+                "word/document.xml" => *name = "word2/document.xml".to_owned(),
+                "word/_rels/document.xml.rels" => {
+                    *name = "word2/_rels/document.xml.rels".to_owned()
+                }
+                "[Content_Types].xml" | "_rels/.rels" => {
+                    *bytes = std::str::from_utf8(bytes)
+                        .unwrap()
+                        .replace("word/document.xml", "word2/document.xml")
+                        .into_bytes();
+                }
+                _ => {}
+            }
+        }
+        let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+        let doc = EditingDoc::new(7);
+        assert!(seed_docx_preview(&doc, &bytes, 2).unwrap());
+        let source = doc.source_metadata().unwrap();
+        assert_eq!(source.cell_spacing_normal_style_id(), None);
+        let mut cloned: SourceMetadata =
+            serde_json::from_value(serde_json::to_value(source.as_ref()).unwrap()).unwrap();
+        assert_eq!(cloned.cell_spacing_normal_style_id(), Some("N"));
+        cloned.styles = source.styles.clone();
+        assert!(cloned.styles.memo.suppress_cell_spacing.get().is_none());
+        assert_eq!(cloned.cell_spacing_normal_style_id(), None);
+    }
+
     fn assert_pins_match_story(doc: &EditingDoc, provenance: &Provenance) {
         let txn = doc.yrs_doc().transact();
         let pins = provenance

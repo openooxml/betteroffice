@@ -22,8 +22,9 @@ const probe = {
   issues: [] as ShortcutIssue[],
   hostKeys: [] as { key: string; prevented: boolean }[],
   pluginRuns: 0,
-  async load(shortcuts: XlsxShortcuts) {
-    open({ file: new Uint8Array(await (await fetch(workbookUrl)).arrayBuffer()), shortcuts });
+  async load(shortcuts: XlsxShortcuts, bytes?: number[]) {
+    const file = bytes ? Uint8Array.from(bytes) : new Uint8Array(await (await fetch(workbookUrl)).arrayBuffer());
+    open({ file, shortcuts });
   },
   bold() { return probe.commands?.getState('bold').active ?? null; },
   italic() { return probe.commands?.getState('italic').active ?? null; },

@@ -1,5 +1,18 @@
 # @betteroffice/docx-i18n
 
+## 0.7.1
+
+## 0.7.0
+
+### Minor Changes
+
+- 581d663: `createT`, `deepMerge` and `TFunction` are now exported from `@betteroffice/docx-i18n/runtime` as well as the package root. The editor uses the new entry, which loads no locale data.
+
+  **Breaking:** `@betteroffice/docx-react` now imports `@betteroffice/docx-i18n/runtime` and `@betteroffice/docx-i18n/en`, so add both entries to your import map.
+
+- 1581e2a: **Breaking:** `LocaleCode` now includes Danish, so add `da` to exhaustive switches and lookup tables.
+- 9a9dc4b: Adds `da` (Danish): the docx, xlsx and pptx editors now ship every UI string in Danish with Office terminology, its plurals and the shared glossary. The desktop app opens in Danish, and each package exposes the locale as a `da` subpath.
+
 ## 0.6.1
 
 ## 0.6.0

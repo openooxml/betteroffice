@@ -13,7 +13,7 @@ import { useProposalTranslation } from '../i18n/useProposalTranslation';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
-const { cleanup, fireEvent, render, renderHook, waitFor } = await import('@testing-library/react');
+const { act, cleanup, fireEvent, render, renderHook } = await import('@testing-library/react');
 afterEach(cleanup);
 afterAll(async () => {
   if (ownsDom && GlobalRegistrator.isRegistered) await GlobalRegistrator.unregister();
@@ -31,6 +31,17 @@ beforeAll(async () => {
   fixture = deck;
   font = face;
 });
+
+function paintEvent() {
+  let onPainted!: (value: ProposalDiffSlide) => void;
+  const painted = new Promise<ProposalDiffSlide>(resolve => { onPainted = resolve; });
+  return { painted, onPainted };
+}
+
+async function expectPainted(view: ReturnType<typeof render>, painted: Promise<ProposalDiffSlide>, diff: ProposalDiffSlide) {
+  expect(await act(() => painted)).toBe(diff);
+  expect(view.getByRole('img').getAttribute('data-ready')).toBe('true');
+}
 
 test.each([
   { paragraphs: [{ bullet: true, runs: [{ text: 'First', style: {} }] }, { runs: [{ text: 'Second', style: {} }] }] },
@@ -54,14 +65,13 @@ test.each([
     const diff = review.result.current.diff!;
     expect(diff.shapeChanges).toContainEqual({ shapeId: shape.id, kind: 'changed' });
     expect(diff.textChanges.length > 0).toBe(paragraphs.length > 1);
-    let painted: ProposalDiffSlide | null = null;
+    const { painted, onPainted } = paintEvent();
     const onTarget = mock((_slideId: string, _shapeId: string) => {});
     const view = render(
       <ProposalCanvasOverlay diff={diff} current={before} frame={diff.frame} slideIndex={0} scale={1}
-        resolveImage={() => null} onTarget={onTarget} onPainted={value => { painted = value; }} />
+        resolveImage={() => null} onTarget={onTarget} onPainted={onPainted} />
     );
-    await waitFor(() => expect(painted).toBe(diff));
-    expect(view.getByRole('img').getAttribute('data-ready')).toBe('true');
+    await expectPainted(view, painted, diff);
     const outline = view.getByTestId('pptx-proposal-canvas-target');
     expect(outline.getAttribute('data-shape-change')).toBe('changed');
     fireEvent.click(outline);
@@ -100,17 +110,17 @@ test.each(['setSlideLayout', 'setSlideBackground'] as const)('canvas and strip p
     expect(diff.proposal.changes[0]!.shapeId).toBeNull();
     const entries = handle.proposalSlideStrip(proposal.id);
     let selected = '';
-    let painted: ProposalDiffSlide | null = null;
+    const { painted, onPainted } = paintEvent();
     let decoded = 0;
     const decodeImage = async () => { decoded++; return document.createElement('canvas'); };
     const view = render(<>
       <ProposalSlideStrip entries={entries} selectedSlideId={slide.id} load={() => diff}
         decodeImage={decodeImage} onSelect={id => { selected = id; }} />
       <ProposalCanvasOverlay diff={diff} current={before} frame={diff.frame} slideIndex={0} scale={1}
-        resolveImage={() => null} decodeImage={decodeImage} onTarget={() => {}} onPainted={value => { painted = value; }} />
+        resolveImage={() => null} decodeImage={decodeImage} onTarget={() => {}} onPainted={onPainted} />
       <ProposalChangeDetails change={diff.proposal.changes[0]!} proposal={diff.proposal} t={createT(en)} />
     </>);
-    await waitFor(() => expect(painted).toBe(diff));
+    await expectPainted(view, painted, diff);
     expect(view.getByText(type === 'setSlideLayout' ? 'Layout changed' : 'Background changed')).toBeTruthy();
     fireEvent.click(view.getByTestId('pptx-proposal-slide-changed'));
     expect(selected).toBe(slide.id);
@@ -168,13 +178,13 @@ test.each([
       const { t } = useProposalTranslation();
       return <ProposalChangeDetails change={diff.proposal.changes[0]!} proposal={diff.proposal} t={t} />;
     }
-    let painted: ProposalDiffSlide | null = null;
+    const { painted, onPainted } = paintEvent();
     const view = render(<LocaleProvider>
       <ProposalCanvasOverlay diff={diff} current={before} frame={diff.frame} slideIndex={0} scale={1}
-        resolveImage={() => null} onTarget={() => {}} onPainted={value => { painted = value; }} />
+        resolveImage={() => null} onTarget={() => {}} onPainted={onPainted} />
       <Details />
     </LocaleProvider>);
-    await waitFor(() => expect(painted).toBe(diff));
+    await expectPainted(view, painted, diff);
     expect(view.getByText(label)).toBeTruthy();
     expect(view.getByTestId('pptx-proposal-canvas-target').getAttribute('data-shape-change')).toBe('changed');
     expect(handle.snapshot()).toEqual(before);
@@ -233,14 +243,14 @@ test.each([
       const { t } = useProposalTranslation();
       return <ProposalChangeDetails change={diff.proposal.changes[0]!} proposal={diff.proposal} t={t} />;
     }
-    let painted: ProposalDiffSlide | null = null;
+    const { painted, onPainted } = paintEvent();
     const onTarget = mock((_slideId: string, _shapeId: string) => {});
     const view = render(<LocaleProvider>
       <ProposalCanvasOverlay diff={diff} current={before} frame={diff.frame} slideIndex={0} scale={1}
-        resolveImage={() => null} onTarget={onTarget} onPainted={value => { painted = value; }} />
+        resolveImage={() => null} onTarget={onTarget} onPainted={onPainted} />
       <Details />
     </LocaleProvider>);
-    await waitFor(() => expect(painted).toBe(diff));
+    await expectPainted(view, painted, diff);
     expect(view.getByText(label)).toBeTruthy();
     expect(view.getByText('Stacking order changed')).toBeTruthy();
     const target = view.getByTestId('pptx-proposal-canvas-target');

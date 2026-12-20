@@ -1621,10 +1621,15 @@ fn prepare_text_run(
                 .font_family
                 .as_deref()
                 .unwrap_or(&input.defaults.font_family);
-            input
+            let own = input
                 .chain_for(family, run.bold, run.italic)
-                .map(|chain| chain[0])
-                .unwrap_or(FontId(0))
+                .map(|chain| chain[0]);
+            if !own.as_ref().is_ok_and(|id| store.metrics(*id).is_ok())
+                && let Some(font) = input.empty_run_fallback(store)
+            {
+                return font;
+            }
+            own.unwrap_or(FontId(0))
         },
         |c| c.metrics_font,
     );

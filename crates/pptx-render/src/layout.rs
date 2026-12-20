@@ -77,6 +77,9 @@ const MAX_FONTS: usize = 256;
 const MAX_FONT_REGISTRATIONS: usize = 4_096;
 const BROWSER_FONT_ID: u32 = u32::MAX;
 pub(crate) const MAX_RENDER_SHAPES: usize = 20_000;
+/// How many diagram drawings may be drawn inside one another: the depth that
+/// `pptx_edit::deck::MAX_SHAPE_DEPTH` allows a shape tree.
+const MAX_DRAWING_DEPTH: usize = 128;
 const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TEXT_LINES: usize = 100_000;
 const MAX_TEXT_PARAGRAPHS: usize = 20_000;
@@ -723,6 +726,7 @@ impl SlideRenderer {
                 },
                 requests: &mut requests,
                 shape_count: 0,
+                active_drawings: HashSet::new(),
             };
             for (shape, stable_id, _) in inherited_shapes(parsed_slide, layout, master) {
                 walker.parsed_shape(shape, &stable_id, Space::root())?;
@@ -842,6 +846,7 @@ impl SlideRenderer {
             autofit: HashMap::new(),
             substitutions: SubstitutionLog::default(),
             shape_count: 0,
+            active_drawings: HashSet::new(),
             line_count: 0,
             chart_budget: MAX_CHART_PRIMITIVES,
             link_budget: LinkBudget::default(),
@@ -1729,6 +1734,7 @@ struct FontRequestWalker<'a, 'b> {
     scope: TextScope<'a>,
     requests: &'b mut FontRequests,
     shape_count: usize,
+    active_drawings: HashSet<&'a str>,
 }
 
 impl FontRequestWalker<'_, '_> {
@@ -1792,6 +1798,24 @@ impl FontRequestWalker<'_, '_> {
         if node_base(shape).hidden {
             return Ok(());
         }
+        if let ShapeNode::GraphicFrame(frame) = shape {
+            return self.graphic(
+                stable_id,
+                Some(&frame.data),
+                &[],
+                space.map_transform(&frame.base.transform),
+                space,
+            );
+        }
+        self.parsed_non_frame(shape, stable_id, space)
+    }
+
+    fn parsed_non_frame(
+        &mut self,
+        shape: &ShapeNode,
+        stable_id: &str,
+        space: Space,
+    ) -> Result<(), RenderError> {
         if let ShapeNode::Group(group) = shape {
             let rect = space.map_transform(&group.base.transform);
             let child_space = space.for_group(rect, &group.base.transform);
@@ -1799,15 +1823,6 @@ impl FontRequestWalker<'_, '_> {
                 self.parsed_shape(child, &format!("{stable_id}:{index}"), child_space)?;
             }
             return Ok(());
-        }
-        if let ShapeNode::GraphicFrame(frame) = shape {
-            self.graphic(
-                stable_id,
-                Some(&frame.data),
-                &[],
-                space.map_transform(&frame.base.transform),
-                space,
-            )?;
         }
         if let Some(body) = node_text(shape) {
             let scope = self.scope;
@@ -1828,6 +1843,42 @@ impl FontRequestWalker<'_, '_> {
         stories: &[StorySnapshot],
         rect: PxRect,
         space: Space,
+    ) -> Result<(), RenderError> {
+        let Some(GraphicFrameData::Diagram {
+            drawing_part_path: Some(path),
+            ..
+        }) = graphic
+        else {
+            return self.graphic_content(shape_id, graphic, stories);
+        };
+        if let Some(drawing) = self
+            .scope
+            .package
+            .diagram_drawings
+            .iter()
+            .find(|drawing| drawing.part_path == *path)
+            && self.active_drawings.len() < MAX_DRAWING_DEPTH
+            && self.active_drawings.insert(&drawing.part_path)
+        {
+            let space = drawing_space(drawing, rect, space);
+            let mut result = Ok(());
+            for (index, child) in drawing.shapes.iter().enumerate() {
+                result = self.parsed_shape(child, &format!("{shape_id}:{index}"), space);
+                if result.is_err() {
+                    break;
+                }
+            }
+            self.active_drawings.remove(path.as_str());
+            return result;
+        }
+        Ok(())
+    }
+
+    fn graphic_content(
+        &mut self,
+        shape_id: &str,
+        graphic: Option<&GraphicFrameData>,
+        stories: &[StorySnapshot],
     ) -> Result<(), RenderError> {
         let scope = self.scope;
         match graphic {
@@ -1897,33 +1948,6 @@ impl FontRequestWalker<'_, '_> {
                     }
                 }
             }
-            Some(GraphicFrameData::Diagram {
-                drawing_part_path: Some(path),
-                ..
-            }) => {
-                if let Some(drawing) = scope
-                    .package
-                    .diagram_drawings
-                    .iter()
-                    .find(|drawing| drawing.part_path == *path)
-                {
-                    let (scale_x, scale_y) = drawing
-                        .synthesis_extent
-                        .filter(|[width, height]| *width > 0 && *height > 0)
-                        .map(|[width, height]| (rect.w / width as f32, rect.h / height as f32))
-                        .unwrap_or((space.scale_x, space.scale_y));
-                    let space = Space {
-                        origin_x: rect.x,
-                        origin_y: rect.y,
-                        scale_x,
-                        scale_y,
-                        ..Space::root()
-                    };
-                    for (index, child) in drawing.shapes.iter().enumerate() {
-                        self.parsed_shape(child, &format!("{shape_id}:{index}"), space)?;
-                    }
-                }
-            }
             Some(GraphicFrameData::Chart {
                 part_path: Some(path),
                 ..
@@ -1957,6 +1981,21 @@ impl FontRequestWalker<'_, '_> {
     }
 }
 
+fn drawing_space(drawing: &pptx_parse::DiagramDrawing, rect: PxRect, space: Space) -> Space {
+    let (scale_x, scale_y) = drawing
+        .synthesis_extent
+        .filter(|[width, height]| *width > 0 && *height > 0)
+        .map(|[width, height]| (rect.w / width as f32, rect.h / height as f32))
+        .unwrap_or((space.scale_x, space.scale_y));
+    Space {
+        origin_x: rect.x,
+        origin_y: rect.y,
+        scale_x,
+        scale_y,
+        ..Space::root()
+    }
+}
+
 struct LayoutBuilder<'a> {
     renderer: &'a SlideRenderer,
     slide_part_paths: &'a [Option<String>],
@@ -1977,6 +2016,7 @@ struct LayoutBuilder<'a> {
     autofit: HashMap<String, TextAutofit>,
     substitutions: SubstitutionLog,
     shape_count: usize,
+    active_drawings: HashSet<&'a str>,
     line_count: usize,
     chart_budget: usize,
     link_budget: LinkBudget<'a>,
@@ -2439,10 +2479,46 @@ impl<'a> LayoutBuilder<'a> {
             )
         };
         let outer = std::mem::replace(&mut self.alt_scope, alt_scope);
-        let rendered =
-            self.render_visible_parsed_shape(shape, stable_id, space, fit_text, source_part);
+        let rendered = if let ShapeNode::GraphicFrame(frame) = shape {
+            self.render_parsed_frame(frame, stable_id, space, source_part)
+        } else {
+            self.render_visible_parsed_shape(shape, stable_id, space, fit_text, source_part)
+        };
         self.alt_scope = outer;
         rendered
+    }
+
+    fn render_parsed_frame(
+        &mut self,
+        frame: &pptx_parse::GraphicFrame,
+        stable_id: &str,
+        space: Space,
+        source_part: &str,
+    ) -> Result<(), RenderError> {
+        let mut transform = frame.base.transform.clone();
+        transform.width = frame.laid_out_width();
+        let rect = space.map_transform(&transform);
+        let (rect, transform) = space.place_shape(rect, &transform);
+        self.render_graphic_frame(
+            frame.base.id,
+            stable_id,
+            &frame.base.name,
+            rect,
+            transform,
+            space,
+            Some(&frame.data),
+            &[],
+            Some(source_part),
+        )?;
+        self.hit_regions.push(HitRegion {
+            shape_id: stable_id.to_owned(),
+            rect,
+            hit_rect: rect_covering_text(rect, None),
+            transform,
+            bent_connector: None,
+            text: None,
+        });
+        Ok(())
     }
 
     fn render_visible_parsed_shape(
@@ -2469,8 +2545,9 @@ impl<'a> LayoutBuilder<'a> {
             return Ok(());
         }
         let base = node_base(shape);
-        let rect = space.map_transform(&base.transform);
-        let (rect, transform) = space.place_shape(rect, &base.transform);
+        let frame = &base.transform;
+        let rect = space.map_transform(frame);
+        let (rect, transform) = space.place_shape(rect, frame);
         let mut bent_connector = None;
         match shape {
             ShapeNode::Shape(value) => {
@@ -2593,20 +2670,7 @@ impl<'a> LayoutBuilder<'a> {
                         }),
                 );
             }
-            ShapeNode::GraphicFrame(value) => {
-                self.render_graphic_frame(
-                    base.id,
-                    stable_id,
-                    &base.name,
-                    rect,
-                    transform,
-                    space,
-                    Some(&value.data),
-                    &[],
-                    Some(source_part),
-                )?;
-            }
-            ShapeNode::Group(_) => unreachable!(),
+            ShapeNode::GraphicFrame(_) | ShapeNode::Group(_) => unreachable!(),
         }
         let text_hit = if let Some(body) = node_text(shape) {
             let content = content_from_body(
@@ -3130,6 +3194,62 @@ impl<'a> LayoutBuilder<'a> {
         stories: &[StorySnapshot],
         source_part: Option<&str>,
     ) -> Result<(), RenderError> {
+        if let Some(GraphicFrameData::Diagram {
+            drawing_part_path: Some(part_path),
+            ..
+        }) = graphic
+            && let Some(drawing) = self
+                .package
+                .diagram_drawings
+                .iter()
+                .find(|drawing| drawing.part_path == *part_path)
+            && self.active_drawings.len() < MAX_DRAWING_DEPTH
+            && self.active_drawings.insert(&drawing.part_path)
+        {
+            let space = drawing_space(drawing, rect, frame_space)
+                .with_orientation_about(rect, frame_space.orientation);
+            let mut result = Ok(());
+            for (index, shape) in drawing.shapes.iter().enumerate() {
+                result = self.render_parsed_shape(
+                    shape,
+                    &format!("{shape_id}:{index}"),
+                    space,
+                    drawing.synthesis_extent.is_some(),
+                    part_path,
+                );
+                if result.is_err() {
+                    break;
+                }
+            }
+            self.active_drawings.remove(part_path.as_str());
+            return result;
+        }
+        self.render_graphic_content(
+            object_id,
+            shape_id,
+            name,
+            rect,
+            transform,
+            frame_space,
+            graphic,
+            stories,
+            source_part,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_graphic_content(
+        &mut self,
+        object_id: u32,
+        shape_id: &str,
+        name: &str,
+        rect: PxRect,
+        transform: Transform,
+        frame_space: Space,
+        graphic: Option<&GraphicFrameData>,
+        stories: &[StorySnapshot],
+        source_part: Option<&str>,
+    ) -> Result<(), RenderError> {
         if let Some(space) = self.chart_space(graphic) {
             let frame = ChartFrame {
                 object_id,
@@ -3206,40 +3326,6 @@ impl<'a> LayoutBuilder<'a> {
                 stories,
                 source_part,
             );
-        }
-        if let Some(GraphicFrameData::Diagram {
-            drawing_part_path: Some(part_path),
-            ..
-        }) = graphic
-            && let Some(drawing) = self
-                .package
-                .diagram_drawings
-                .iter()
-                .find(|drawing| drawing.part_path == *part_path)
-        {
-            let (scale_x, scale_y) = drawing
-                .synthesis_extent
-                .filter(|[width, height]| *width > 0 && *height > 0)
-                .map(|[width, height]| (rect.w / width as f32, rect.h / height as f32))
-                .unwrap_or((frame_space.scale_x, frame_space.scale_y));
-            let space = Space {
-                origin_x: rect.x,
-                origin_y: rect.y,
-                scale_x,
-                scale_y,
-                ..Space::root()
-            }
-            .with_orientation_about(rect, frame_space.orientation);
-            for (index, shape) in drawing.shapes.iter().enumerate() {
-                self.render_parsed_shape(
-                    shape,
-                    &format!("{shape_id}:{index}"),
-                    space,
-                    drawing.synthesis_extent.is_some(),
-                    part_path,
-                )?;
-            }
-            return Ok(());
         }
         self.primitives.push(Primitive::Placeholder {
             object_id,
@@ -8740,6 +8826,182 @@ mod tests {
         include_bytes!("../../../packages/fonts/assets/LiberationSans-Italic.ttf");
     const BOLD_ITALIC_FONT: &[u8] =
         include_bytes!("../../../packages/fonts/assets/LiberationSans-BoldItalic.ttf");
+
+    fn diagram_base(id: u32) -> ShapeBase {
+        ShapeBase {
+            id,
+            name: format!("Frame {id}"),
+            title: None,
+            description: None,
+            decorative: false,
+            hidden: false,
+            placeholder: None,
+            transform: ShapeTransform {
+                x: i64::from(id) * 914_400,
+                width: 914_400,
+                height: 914_400,
+                ..ShapeTransform::default()
+            },
+        }
+    }
+
+    fn diagram_frame(id: u32, path: &str) -> ShapeNode {
+        ShapeNode::GraphicFrame(pptx_parse::GraphicFrame {
+            base: diagram_base(id),
+            data: GraphicFrameData::Diagram {
+                relationship_ids: Vec::new(),
+                drawing_part_path: Some(path.to_owned()),
+            },
+        })
+    }
+
+    fn drawing(path: &str, child: ShapeNode) -> pptx_parse::DiagramDrawing {
+        pptx_parse::DiagramDrawing {
+            part_path: path.to_owned(),
+            synthesis_extent: None,
+            shapes: vec![child],
+        }
+    }
+
+    fn diagram_walks(
+        drawings: Vec<pptx_parse::DiagramDrawing>,
+        frames: &[ShapeNode],
+        visits: usize,
+    ) -> (Vec<Primitive>, FontRequests) {
+        let mut package = PptxPackage::default();
+        package.diagram_drawings = drawings;
+        let renderer = SlideRenderer::new();
+        let theme = Theme::default();
+        let format_scheme = ThemeFormatScheme::default();
+        let mut builder = test_layout_builder(&renderer, &package, &theme, &format_scheme);
+        let mut requests = FontRequests::default();
+        let mut walker = FontRequestWalker {
+            scope: builder.text_scope(),
+            requests: &mut requests,
+            shape_count: 0,
+            active_drawings: HashSet::new(),
+        };
+        for (index, frame) in frames.iter().enumerate() {
+            let id = index.to_string();
+            builder
+                .render_parsed_shape(frame, &id, Space::root(), false, "layout")
+                .unwrap();
+            walker.parsed_shape(frame, &id, Space::root()).unwrap();
+        }
+        assert_eq!(builder.shape_count, visits);
+        assert_eq!(walker.shape_count, visits);
+        assert!(builder.active_drawings.is_empty());
+        assert!(walker.active_drawings.is_empty());
+        (builder.primitives, requests)
+    }
+
+    #[test]
+    fn diagram_references_return_to_an_active_part() {
+        for (drawings, visits, id) in [
+            (vec![drawing("a", diagram_frame(1, "a"))], 2, "0:0"),
+            (
+                vec![
+                    drawing("a", diagram_frame(1, "b")),
+                    drawing("b", diagram_frame(2, "a")),
+                ],
+                3,
+                "0:0:0",
+            ),
+        ] {
+            let (primitives, requests) = diagram_walks(drawings, &[diagram_frame(0, "a")], visits);
+            assert!(matches!(
+                primitives.as_slice(),
+                [Primitive::Placeholder { shape_id: Some(path), .. }] if path == id
+            ));
+            assert!(requests.faces.is_empty());
+        }
+    }
+
+    #[test]
+    fn diagram_walks_stop_at_the_drawing_depth() {
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let drawings = (1..=1_000)
+                    .map(|id| {
+                        let frame = diagram_frame(id, &(id + 1).to_string());
+                        drawing(&id.to_string(), frame)
+                    })
+                    .collect();
+                let frames = [diagram_frame(0, "1")];
+                let (primitives, requests) = diagram_walks(drawings, &frames, 129);
+                assert!(matches!(
+                    primitives.as_slice(),
+                    [Primitive::Placeholder { object_id: 128, .. }]
+                ));
+                assert!(requests.faces.is_empty());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn diagram_walks_leave_the_part_on_error() {
+        let mut package = PptxPackage::default();
+        package
+            .diagram_drawings
+            .push(drawing("a", diagram_frame(1, "b")));
+        let renderer = SlideRenderer::new();
+        let theme = Theme::default();
+        let format_scheme = ThemeFormatScheme::default();
+        let mut builder = test_layout_builder(&renderer, &package, &theme, &format_scheme);
+        builder.shape_count = MAX_RENDER_SHAPES - 1;
+        let mut walker = FontRequestWalker {
+            scope: builder.text_scope(),
+            requests: &mut FontRequests::default(),
+            shape_count: MAX_RENDER_SHAPES - 1,
+            active_drawings: HashSet::new(),
+        };
+        let frame = diagram_frame(0, "a");
+        assert!(matches!(
+            builder.render_parsed_shape(&frame, "0", Space::root(), false, "layout"),
+            Err(RenderError::ResourceLimit(_))
+        ));
+        assert!(matches!(
+            walker.parsed_shape(&frame, "0", Space::root()),
+            Err(RenderError::ResourceLimit(_))
+        ));
+        assert!(builder.active_drawings.is_empty());
+        assert!(walker.active_drawings.is_empty());
+    }
+
+    #[test]
+    fn adjacent_frames_share_a_drawing() {
+        let mut run = source_color_run("Hello", None);
+        run.properties.font_family = Some("Arial".into());
+        let shape = ShapeNode::Shape(pptx_parse::Shape {
+            base: diagram_base(0),
+            geometry: "rect".to_owned(),
+            has_preset_geometry: true,
+            paths: Vec::new(),
+            style: None,
+            adjust_values: BTreeMap::new(),
+            use_bg_fill: false,
+            fill: None,
+            picture_fill: None,
+            outline: None,
+            effects: None,
+            text: Some(TextBody {
+                paragraphs: vec![link_paragraph(vec![run])],
+                ..TextBody::default()
+            }),
+        });
+        let frames = [diagram_frame(1, "a"), diagram_frame(2, "a")];
+        let (primitives, requests) = diagram_walks(vec![drawing("a", shape)], &frames, 4);
+        let ids: Vec<_> = primitives
+            .iter()
+            .filter(|item| matches!(item, Primitive::TextBox { .. }))
+            .filter_map(primitive_shape_id)
+            .collect();
+        assert_eq!(ids, ["0:0", "1:0"]);
+        assert!(requests.faces.iter().any(|face| face.family == "Arial"));
+    }
 
     #[test]
     fn diagram_frames_share_borrowed_relationship_indexes() {
@@ -17118,17 +17380,18 @@ mod tests {
         );
     }
 
-    fn layout_near_fit_boundary(second_width: f64, refit_autofit: bool) -> Vec<PositionedTextLine> {
-        let renderer = SlideRenderer::new();
-        let package = PptxPackage::default();
-        let theme = Theme::default();
-        let format_scheme = ThemeFormatScheme::default();
-        let mut builder = LayoutBuilder {
-            renderer: &renderer,
+    fn test_layout_builder<'a>(
+        renderer: &'a SlideRenderer,
+        package: &'a PptxPackage,
+        theme: &'a Theme,
+        format_scheme: &'a ThemeFormatScheme,
+    ) -> LayoutBuilder<'a> {
+        LayoutBuilder {
+            renderer,
             slide_part_paths: &[],
-            package: &package,
-            theme: &theme,
-            format_scheme: &format_scheme,
+            package,
+            theme,
+            format_scheme,
             theme_part_path: None,
             master: None,
             master_other_style_levels: None,
@@ -17143,6 +17406,7 @@ mod tests {
             autofit: HashMap::new(),
             substitutions: SubstitutionLog::default(),
             shape_count: 0,
+            active_drawings: HashSet::new(),
             line_count: 0,
             chart_budget: 0,
             link_budget: LinkBudget::default(),
@@ -17158,7 +17422,15 @@ mod tests {
             background_picture: None,
             hatch_shape_count: 0,
             hatch_commands_left: MAX_HATCH_COMMANDS,
-        };
+        }
+    }
+
+    fn layout_near_fit_boundary(second_width: f64, refit_autofit: bool) -> Vec<PositionedTextLine> {
+        let renderer = SlideRenderer::new();
+        let package = PptxPackage::default();
+        let theme = Theme::default();
+        let format_scheme = ThemeFormatScheme::default();
+        let mut builder = test_layout_builder(&renderer, &package, &theme, &format_scheme);
         let metrics = family_metrics("aptos", false, false).unwrap();
         let body = TextBody {
             inset_left: Some(0),
@@ -17302,6 +17574,7 @@ mod tests {
             autofit: HashMap::new(),
             substitutions: SubstitutionLog::default(),
             shape_count: 0,
+            active_drawings: HashSet::new(),
             line_count: 0,
             chart_budget: MAX_CHART_PRIMITIVES,
             link_budget: LinkBudget::default(),

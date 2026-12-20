@@ -211,19 +211,7 @@ impl Workbook {
                 .map(Arc::new)
                 .ok_or_else(failed);
         }
-        let package = self
-            .source_package
-            .as_ref()
-            .ok_or_else(|| RenderError::ChartSourceUnavailable {
-                part: chart.part.clone(),
-            })?
-            .facts();
-        let bytes =
-            package
-                .chart_part_bytes(&chart.part)
-                .ok_or_else(|| RenderError::ChartPartMissing {
-                    part: chart.part.clone(),
-                })?;
+        let bytes = self.chart_part(chart)?;
         let cached = self
             .chart_cache
             .lock()
@@ -232,6 +220,13 @@ impl Workbook {
             .get(&chart.part)
             .cloned();
         let plan = cached.unwrap_or_else(|| Arc::new(ChartRefreshPlan::new(bytes)));
+        if plan.references_moved(&chart.refs)
+            && let Ok(bytes) = self.chart_bytes(chart, model, owner)
+        {
+            return xlsx_parse::preserved_chart_space(&bytes, model, owner, &model.styles.theme)
+                .map(Arc::new)
+                .ok_or_else(failed);
+        }
         plan.chart_space(&plan.refresh(model, owner), bytes, &model.styles.theme)
             .map(Arc::new)
             .ok_or_else(failed)

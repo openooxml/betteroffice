@@ -272,16 +272,34 @@ impl<'b> Painter<'_, 'b> {
                     let offset = outer
                         .compose(*transform)
                         .compose(translate(shadow.offset_x_in, shadow.offset_y_in));
-                    self.pixmap
-                        .fill_path(&shape, &paint, FillRule::Winding, tiny(offset), None);
+                    ooxml_raster::fill_path(
+                        &mut self.pixmap.as_mut(),
+                        &shape,
+                        &paint,
+                        FillRule::Winding,
+                        tiny(offset),
+                        None,
+                    );
                 }
                 if let Some(paint) = fill_paint(fill, path) {
-                    self.pixmap
-                        .fill_path(&shape, &paint, FillRule::Winding, composed, None);
+                    ooxml_raster::fill_path(
+                        &mut self.pixmap.as_mut(),
+                        &shape,
+                        &paint,
+                        FillRule::Winding,
+                        composed,
+                        None,
+                    );
                 }
                 if let Some((paint, stroke)) = stroke_paint(stroke) {
-                    self.pixmap
-                        .stroke_path(&shape, &paint, &stroke, composed, None);
+                    ooxml_raster::stroke_path(
+                        &mut self.pixmap.as_mut(),
+                        &shape,
+                        &paint,
+                        &stroke,
+                        composed,
+                        None,
+                    );
                 }
             }
             Primitive::TextBox {

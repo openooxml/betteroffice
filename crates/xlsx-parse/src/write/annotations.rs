@@ -578,17 +578,11 @@ impl Follower<'_> {
                     },
                 },
             ),
-            Expr::RangeJoin { start, end } => match (start.as_ref(), end.as_ref()) {
-                (
-                    Expr::Ref { sheet, cell: first },
-                    Expr::Ref {
-                        sheet: other,
-                        cell: last,
-                    },
-                ) if sheet == other => {
+            Expr::RangeJoin { start, end } => match (joined_cell(start), joined_cell(end)) {
+                (Some((sheet, first, left)), Some((other, last, right))) if sheet == other => {
                     let range = CellRange {
-                        start: *first,
-                        end: *last,
+                        start: first,
+                        end: last,
                     };
                     followed_reference(
                         expr,
@@ -596,14 +590,8 @@ impl Follower<'_> {
                         range,
                         self.formula_axes(sheet, anchors)?.range(range)?,
                         |range| Expr::RangeJoin {
-                            start: Box::new(Expr::Ref {
-                                sheet: sheet.clone(),
-                                cell: range.start,
-                            }),
-                            end: Box::new(Expr::Ref {
-                                sheet: sheet.clone(),
-                                cell: range.end,
-                            }),
+                            start: grouped_cell(sheet, range.start, left),
+                            end: grouped_cell(sheet, range.end, right),
                         },
                     )
                 }
@@ -633,6 +621,32 @@ impl Follower<'_> {
             _ => expr.clone(),
         })
     }
+}
+
+fn joined_cell(mut expr: &Expr) -> Option<(&Option<String>, CellRef, usize)> {
+    let mut groups = 0;
+    while let Expr::FuncCall { name, args, .. } = expr
+        && name.is_empty()
+        && let [inner] = args.as_slice()
+    {
+        groups += 1;
+        expr = inner;
+    }
+    match expr {
+        Expr::Ref { sheet, cell } => Some((sheet, *cell, groups)),
+        _ => None,
+    }
+}
+
+fn grouped_cell(sheet: &Option<String>, cell: CellRef, groups: usize) -> Box<Expr> {
+    let mut expr = Expr::Ref {
+        sheet: sheet.clone(),
+        cell,
+    };
+    for _ in 0..groups {
+        expr = Expr::func_call("", vec![expr]);
+    }
+    Box::new(expr)
 }
 
 fn followed_reference<T: PartialEq>(
@@ -1076,6 +1090,24 @@ mod tests {
         assert_eq!(
             formula("COUNTIF($C:$C,C5)<2"),
             Some("COUNTIF($C:$C,C6)<2".into())
+        );
+    }
+
+    #[test]
+    fn validation_deletion_clips_grouped_endpoints_as_one_range() {
+        let mut axes = SheetAxes::default();
+        axes.rows.delete(0, 1);
+        let follower = Follower {
+            axes: Some(&axes),
+            sheets: &Vec::new(),
+        };
+        let anchors = Anchors {
+            before: CellRef::new(4, 2),
+            after: CellRef::new(4, 2),
+        };
+        assert_eq!(
+            follower.formula("(SUM(((A1)):(B4))>0)", anchors).unwrap(),
+            Some("(SUM(((A1)):(B3))>0)".into())
         );
     }
 
