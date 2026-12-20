@@ -49,7 +49,6 @@ import { normalizeFontFamilies } from '../../ui/normalizeFontFamilies';
 import { DEFAULT_STYLES } from '../../ui/StylePicker';
 import type { EditorMode } from '../internals/editing-modes';
 import { readSessionVersion } from '../internals/layoutProvenance';
-import { capturePasteTarget } from '../internals/pasteTarget';
 import type { PagedEditorRef } from '../PagedEditor';
 import {
   yrsHyperlinkAtSelection,
@@ -468,6 +467,17 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
   const binding = useMemo<DocxCommandBinding>(() => {
     const bridge = () => latest.current.bridgeRef.current;
     const viewer = () => latest.current.viewerSession || latest.current.pagedEditorRef.current?.isWorkerViewer?.() === true;
+    const capturePasteTarget = (session: YrsSession | null) => {
+      const target = () =>
+        JSON.stringify([
+          documentVersion.current,
+          readSessionVersion(session),
+          session?.selection() ?? null,
+          session?.cellSelection() ?? null,
+        ]);
+      const opened = target();
+      return (current: YrsSession | null) => current !== session || target() !== opened;
+    };
 
     const environment = (executing: boolean): DocxCommandEnvironment => {
       const current = latest.current;
@@ -899,7 +909,7 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
             fragmentRead.catch(() => {});
             textRead.catch(() => {});
             await paged.flushPendingInput().catch(() => {});
-            const pasteTargetChanged = capturePasteTarget(paged.getYrsSession(), documentVersion);
+            const pasteTargetChanged = capturePasteTarget(paged.getYrsSession());
             try {
               const fragment = await fragmentRead;
               const text = await textRead;
@@ -973,7 +983,7 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
           document: session,
           selection: target === 'selection' ? session.encodeSelection() : null,
           cells: target === 'selection' ? yrsTableSelectionStories(session) : null,
-          pasteTargetChanged: target === 'paste' ? capturePasteTarget(session, documentVersion) : undefined,
+          pasteTargetChanged: target === 'paste' ? capturePasteTarget(session) : undefined,
         };
       },
       resume(origin) {

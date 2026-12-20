@@ -1549,32 +1549,6 @@ test('repeated undo requests each run', async () => {
   expect(text(session)).toBe('Seed');
 });
 
-test.each(['plain', 'rich'])('%s paste refuses an intervening Select All', async kind => {
-  const { session, input } = await mount();
-  const fragment = kind === 'rich' ? { paragraphs: [{ text: 'Paste' }] } : null;
-  await act(async () => {
-    const command = input.current!.runAfterPendingInput(() => input.current!.pasteContent!('Paste', fragment));
-    input.current!.selectAll();
-    await command;
-    await input.current!.flushPendingInput();
-  });
-  expect(text(session)).toBe('Seed');
-  expect(session.selection()!.anchor.offset).toBe(0);
-  expect(session.selection()!.head.offset).toBe(4);
-});
-
-test('queued paste refuses a version change at the same caret', async () => {
-  const { session, input } = await mount();
-  const { paraId } = session.selection()!.head;
-  await act(async () => {
-    const command = input.current!.runAfterPendingInput(() => input.current!.pasteContent!('Paste', null));
-    const format = input.current!.runAfterPendingInput(() => session.setParagraphAttr(paraId, 'alignment', 'right'));
-    await Promise.all([command, format]);
-    await input.current!.flushPendingInput();
-  });
-  expect(text(session)).toBe('Seed');
-});
-
 test('a command issued during composition runs after the committed text', async () => {
   const { session, input, view } = await mount();
   const textarea = view.getByTestId('yrs-input') as HTMLTextAreaElement;

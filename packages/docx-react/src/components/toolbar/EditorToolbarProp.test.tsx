@@ -544,7 +544,7 @@ describe('in-thread toolbar paste', () => {
     const count = toast.getHistory().length;
     choosePaste();
     await waitFor(() => expect(toast.getHistory()).toHaveLength(count + 1));
-    expect(toast.getHistory().at(-1)).toMatchObject({ message: 'The paste could not be completed. Nothing was changed.' });
+    expect(toast.getHistory().at(-1)?.message).toBe('The paste could not be completed. Nothing was changed.');
     expect(text()).toBe(before);
   });
 

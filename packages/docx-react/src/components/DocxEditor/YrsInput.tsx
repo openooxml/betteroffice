@@ -56,7 +56,6 @@ import { awaitWorkerOpenReplica, requestWorkerOpenReplicaReadiness } from './int
 import { requestQueuedOpeningInput } from './internals/queuedOpeningInput';
 import { scrollIntoViewDelta, scrollViewport } from './internals/viewportBand';
 import { readSessionVersion, sourceVersionOf } from './internals/layoutProvenance';
-import { capturePasteTarget } from './internals/pasteTarget';
 import { DocxCommandAdmissionError } from '../../commands/createDocxCommandStore';
 import { paragraphVerticalMove, VerticalCaretGoal } from './verticalCaretGoal';
 import {
@@ -853,19 +852,13 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
   }, [ensureSelection, inputPositionMap, session, suggestingAuthor]);
 
   const insertText = useCallback(
-    (
-      text: string,
-      inputTime?: number,
-      composition = false,
-      targetChanged?: ReturnType<typeof capturePasteTarget>
-    ): void => {
+    (text: string, inputTime?: number, composition = false): void => {
       verticalCaretGoalRef.current.reset();
       if (!session || readOnly || text.length === 0) return;
       if (holdOperation({ kind: composition ? 'composition' : 'text', text, inputTime })) return;
       dispatchCaretInput();
       const applyText = async (inputText: string) => {
-        if (targetChanged?.(session)) return;
-        const current = targetChanged ? readSelection() : ensureSelection();
+        const current = ensureSelection();
         const map = current ? inputPositionMap(current.anchor.story) : null;
         if (!current || !map) return;
         const selectedRange = toRange(current, map);
@@ -932,7 +925,6 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
           finishMutation();
         };
         if (
-          !targetChanged &&
           !heldReplayBatchRef.current &&
           !hasSelection &&
           isBodyFlowStory(current.head.story) &&
@@ -965,7 +957,6 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       }
 
       const canBatchResidentText =
-        !targetChanged &&
         !heldReplayBatchRef.current &&
         !isSuggesting &&
         Boolean(applyResidentInput) &&
@@ -1001,7 +992,6 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       inputPositionMap,
       isCurrentInput,
       isSuggesting,
-      readSelection,
       readOnly,
       replicaReadyRef,
       session,
@@ -1917,21 +1907,19 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
   );
 
   const pasteContent = useCallback(
-    (plain: string, fragment: DocxClipboardFragment | null, targetChanged?: ReturnType<typeof capturePasteTarget>) => {
-      if (targetChanged && holdInput) return;
-      const pasteText = () => insertText(plain, undefined, false, targetChanged);
+    (plain: string, fragment: DocxClipboardFragment | null) => {
       const textOnly = !!fragment && clipboardFragmentIsTextOnly(fragment);
       if (fragment && session && !readOnly && (!isSuggesting || textOnly) && !holdInput) {
         verticalCaretGoalRef.current.reset();
         dispatchCaretInput();
         enqueueInputOperation(() => {
-          if (!isCurrentInput(session) || targetChanged?.(session)) return;
-          const current = targetChanged ? readSelection() : ensureSelection();
+          if (!isCurrentInput(session)) return;
+          const current = ensureSelection();
           const map = current ? inputPositionMap(current.anchor.story) : null;
           if (!current || !map) return;
           const range = toRange(current, map);
           if (!textOnly && !isBodyFlowStory(range.story)) {
-            pasteText();
+            insertText(plain);
             return;
           }
           try {
@@ -1939,7 +1927,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
               for (const table of paragraph.tables ?? []) session.validateTableFragment(table);
             }
           } catch {
-            pasteText();
+            insertText(plain);
             return;
           }
           session.addUndoBoundary();
@@ -1953,9 +1941,9 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         }, 'mutation');
         return;
       }
-      pasteText();
+      insertText(plain);
     },
-    [dispatchCaretInput, enqueueInputOperation, ensureSelection, finishMutation, holdInput, inputPositionMap, insertText, isCurrentInput, isSuggesting, readOnly, readSelection, session, suggestingAuthor]
+    [dispatchCaretInput, enqueueInputOperation, ensureSelection, finishMutation, holdInput, inputPositionMap, insertText, isCurrentInput, isSuggesting, readOnly, session, suggestingAuthor]
   );
 
   const handlePaste = useCallback(
@@ -2221,9 +2209,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       storedFormatting,
       insertText,
       deleteSelection,
-      pasteContent(plain, fragment) {
-        pasteContent(plain, fragment, capturePasteTarget(session));
-      },
+      pasteContent,
       copySelection: copyOrCut,
       selectAll() {
         advanceInteractionEpoch();
