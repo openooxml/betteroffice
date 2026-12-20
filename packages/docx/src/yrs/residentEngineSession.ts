@@ -235,6 +235,8 @@ export type ResidentEngineSession = Pick<
   ensureListDefinition?: YrsSession['ensureListDefinition'];
   /** Whether the style a paragraph has now numbers it; without it the flag stored at load decides. */
   paragraphStyleNumbers?: YrsSession['paragraphStyleNumbers'];
+  /** Whether a paragraph's list defines a level; without it indenting a list paragraph does not check. */
+  listLevelDefined?: YrsSession['listLevelDefined'];
   mediaDataUrl(token: string): string | null;
   /** The pictures whose display copy is SVG, which a worker cannot decode. */
   svgMedia?(): DocxSvgMedia[];
@@ -957,6 +959,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       JSON.parse(lead === undefined ? session.ensure_list_definition(story, paraId, kind)
         : session.ensure_list_definition_after(story, paraId, kind, lead))),
     paragraphStyleNumbers: (story, paraId) => session.paragraph_style_numbers?.(story, paraId),
+    listLevelDefined: (story, paraId, level) => session.list_level_defined?.(story, paraId, level),
     applyParagraphStyle: (range, styleId, author) => applyCommandMutation(range.story, () =>
       session.apply_paragraph_style(...rangeArgs(range), styleId, author?.name, author?.date)),
     addComment: (ranges, author, date, body) => {

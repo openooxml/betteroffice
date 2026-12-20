@@ -722,6 +722,11 @@ export class EditSession {
      */
     list_definition_keys_in_use_json(): string;
     /**
+     * Whether the list the paragraph is on defines `level`. Undefined for a paragraph on no
+     * list, or on a source list in a session without a source package.
+     */
+    list_level_defined(story: string, para_id: string, level: number): boolean | undefined;
+    /**
      * Every pending tracked change across all stories, in deterministic
      * story-then-position order:
      * `[{"revisionId","author","date","kind","story","preview",
@@ -2064,6 +2069,7 @@ export interface InitOutput {
     readonly editsession_list_comments: (a: number) => [number, number, number, number];
     readonly editsession_list_content_controls_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_list_definition_keys_in_use_json: (a: number) => [number, number];
+    readonly editsession_list_level_defined: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly editsession_list_revisions: (a: number) => [number, number, number, number];
     readonly editsession_list_sections_json: (a: number) => [number, number, number, number];
     readonly editsession_list_stories_json: (a: number) => [number, number, number, number];

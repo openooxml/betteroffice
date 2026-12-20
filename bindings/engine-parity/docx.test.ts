@@ -3223,6 +3223,16 @@ const rows: Row<Docx>[] = [
     call: ({ session: s }) => s.paragraph_style_numbers('body', '7FFFFFFF'),
   },
   {
+    method: 'EditSession.list_level_defined',
+    call: ({ session: s }) => ['Parity heading', 'First body'].map((prefix) => s.list_level_defined('body', paraId(s, prefix), 1)),
+  },
+  {
+    method: 'EditSession.list_level_defined',
+    name: 'EditSession.list_level_defined (unknown paragraph)',
+    throws: { name: 'string', reason: 'a paragraph id the story does not hold is refused' },
+    call: ({ session: s }) => s.list_level_defined('body', '7FFFFFFF', 1),
+  },
+  {
     method: 'EditSession.paragraph_unit',
     call: ({ session: s }) => [...['Parity heading', 'First body', 'Final'].map((prefix) => paraId(s, prefix)), '7FFFFFFF'].map((id) => s.paragraph_unit('body', id)),
   },
