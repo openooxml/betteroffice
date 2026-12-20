@@ -773,7 +773,7 @@ fn source_runs(paragraph: &Paragraph) -> Vec<SourceRun<'_>> {
             }
             InlineNode::SimpleField(_) | InlineNode::ComplexField(_) | InlineNode::Math(_) => 1,
             InlineNode::RawXml(raw)
-                if raw.xml.trim_start().starts_with("<w:")
+                if crate::seed::kept_word_inline(&raw.xml)
                     && !raw.xml.trim_end().ends_with("/>") =>
             {
                 1
