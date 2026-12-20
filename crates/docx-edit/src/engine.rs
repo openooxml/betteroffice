@@ -12201,7 +12201,7 @@ impl EngineSession {
                 .map_err(|error| error.to_string())?;
             for block in &mut blocks {
                 resolve_line_unit_spacing(block, regions.paragraph_spacing_line_px(section_index));
-                resolve_doc_grid_pitch(block, regions.doc_grid_snap_pitch_px(section_index));
+                resolve_doc_grid_pitch(block, None);
             }
             let metrics = HeaderFooterMetrics {
                 kind,
@@ -17920,6 +17920,170 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    const HEADER_FOOTER_LINES_PT: [f64; 4] = [20.0, 23.0, 30.0, 20.0];
+    const BODY_NOTE_LINES_PT: [f64; 4] = [36.0; 4];
+
+    fn grid_story_paragraphs(snap: &str) -> String {
+        [("atLeast", 280), ("auto", 276), ("auto", 360), ("auto", 240)]
+            .into_iter()
+            .map(|(rule, line)| {
+                format!(
+                    r#"<w:p><w:pPr>{snap}<w:spacing w:line="{line}" w:lineRule="{rule}"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Yu Mincho" w:hAnsi="Yu Mincho"/><w:sz w:val="24"/></w:rPr><w:t>Line</w:t></w:r></w:p>"#
+                )
+            })
+            .collect()
+    }
+
+    fn register_twenty_point_line_font() -> u32 {
+        let mut face = LIBERATION.to_vec();
+        let hhea = face[12..]
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .find(|entry| &entry[..4] == b"hhea")
+            .unwrap();
+        let offset = u32::from_be_bytes(hhea[8..12].try_into().unwrap()) as usize;
+        let span = (2048.0_f64 * 20.0 / 12.0).round() as i16;
+        let descent = i16::from_be_bytes(face[offset + 6..offset + 8].try_into().unwrap());
+        face[offset + 4..offset + 6].copy_from_slice(&(span + descent).to_be_bytes());
+        face[offset + 8..offset + 10].copy_from_slice(&0_i16.to_be_bytes());
+        docx_layout::register_measure_font_bytes(face).unwrap()
+    }
+
+    fn grid_story_layout(body: &str, kind: &str, content: &str, grid: &str) -> serde_json::Value {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = register_twenty_point_line_font();
+        let refs = if kind == "footnote" {
+            String::new()
+        } else {
+            ["default", "first", "even"]
+                .map(|ty| format!(r#"<w:{kind}Reference w:type="{ty}" r:id="{kind}"/>"#))
+                .concat()
+        };
+        let body = format!(
+            r#"{body}<w:sectPr>{refs}<w:titlePg/><w:docGrid w:type="{grid}" w:linePitch="360"/></w:sectPr>"#
+        );
+        let bytes = preview_pagination_story_document(&body, kind, content);
+        let package = docx_parse::parse_docx_s9_wire(&bytes, Default::default())
+            .unwrap()
+            .document
+            .package;
+        let mut request = json!({
+            "bodyStory": "body", "renderEnv": {},
+            "regions": {"evenAndOddHeaders": true, "sections": [
+                {"properties": package.document.final_section_properties}
+            ]},
+            "measurement": {
+                "fontChains": {"yu mincho|0|0": [font]},
+                "defaults": {"fontFamily": "Yu Mincho", "fontSize": 12},
+                "authoritativeShaping": true
+            }
+        });
+        if kind == "footnote" {
+            request["notes"] = json!({"contents": [{"id": 5, "height": 0}]});
+        }
+        let engine = EngineSession::new(136);
+        crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+        serde_json::from_str(
+            &engine
+                .layout_document_with_regions_json(&request.to_string())
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn assert_grid_line(measure: &serde_json::Value, expected_pt: f64) {
+        let actual = measure["lines"][0]["lineHeight"].as_f64().unwrap() * 0.75;
+        assert!(
+            (actual - expected_pt).abs() < 0.5,
+            "{actual} vs {expected_pt}"
+        );
+    }
+
+    #[test]
+    fn header_lowering_keeps_line_unit_spacing_without_a_snap_pitch() {
+        let body =
+            r#"<w:p/><w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr>"#;
+        let header = r#"<w:p><w:pPr><w:spacing w:afterLines="50"/></w:pPr><w:r><w:t>Header</w:t></w:r></w:p>"#;
+        let bytes = preview_pagination_story_document(body, "header", header);
+        let engine = EngineSession::new(137);
+        crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+        let env = RenderEnv {
+            paragraph_spacing_line_px: Some(24.0),
+            doc_grid_pitch_px: Some(24.0),
+            ..RenderEnv::default()
+        };
+        let blocks: serde_json::Value =
+            serde_json::from_str(&engine.lower_story_json("hf:header", &env).unwrap()).unwrap();
+        assert_eq!(blocks[0]["attrs"]["spacing"]["after"], 12.0);
+        assert!(blocks[0]["attrs"]["docGridPitchPx"].is_null());
+    }
+
+    #[test]
+    fn header_and_footer_variants_ignore_the_section_line_grid() {
+        let body = grid_story_paragraphs("");
+        for (kind, grid, snap) in [
+            ("header", "lines", ""),
+            ("header", "linesAndChars", r#"<w:snapToGrid w:val="1"/>"#),
+            ("header", "lines", r#"<w:snapToGrid w:val="0"/>"#),
+            ("footer", "lines", ""),
+            ("footer", "linesAndChars", r#"<w:snapToGrid w:val="1"/>"#),
+        ] {
+            let content = grid_story_paragraphs(snap);
+            let output = grid_story_layout(&body, kind, &content, grid);
+            let variants = output["headersFooters"]["variants"].as_array().unwrap();
+            assert_eq!(variants.len(), 3);
+            for ty in ["default", "first", "even"] {
+                let variant = variants.iter().find(|v| v["type"] == ty).unwrap();
+                assert_eq!(variant["kind"], kind);
+                for (i, pt) in HEADER_FOOTER_LINES_PT.into_iter().enumerate() {
+                    let measured = &variant["measured"][i];
+                    assert_grid_line(&measured["measure"], pt);
+                    assert!(measured["block"]["attrs"]["docGridPitchPx"].is_null());
+                }
+            }
+            for (i, pt) in BODY_NOTE_LINES_PT.into_iter().enumerate() {
+                let measured = &output["measured"][i];
+                assert_eq!(measured["block"]["attrs"]["docGridPitchPx"], 24.0);
+                assert_grid_line(&measured["measure"], pt);
+            }
+        }
+    }
+
+    #[test]
+    fn header_table_and_text_box_ignore_the_section_line_grid() {
+        let paragraphs = grid_story_paragraphs("");
+        let table = preview_fixture::table(&paragraphs);
+        let content = format!(
+            r#"{table}<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape id="Box" style="position:absolute;width:216pt;height:120pt"><v:textbox><w:txbxContent>{paragraphs}</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"#
+        );
+        let output = grid_story_layout("<w:p/>", "header", &content, "lines");
+        let measured = output["headersFooters"]["variants"][0]["measured"]
+            .as_array()
+            .unwrap();
+        let cell = &measured[0]["measure"]["rows"][0]["cells"][0]["blocks"];
+        let text_box = measured
+            .iter()
+            .find_map(|block| block["measure"].get("innerMeasures"))
+            .unwrap();
+        for (i, pt) in HEADER_FOOTER_LINES_PT.into_iter().enumerate() {
+            assert_grid_line(&cell[i], pt);
+            assert_grid_line(&text_box[i], pt);
+        }
+    }
+
+    #[test]
+    fn footnote_lines_take_whole_grid_rows_like_word() {
+        let body = r#"<w:p><w:r><w:footnoteReference w:id="5"/></w:r></w:p>"#;
+        let output = grid_story_layout(body, "footnote", &grid_story_paragraphs(""), "lines");
+        let note = &output["layout"]["pages"][0]["noteAreas"][0]["notes"][0];
+        for (i, pt) in BODY_NOTE_LINES_PT.into_iter().enumerate() {
+            assert_eq!(note["blocks"][i]["attrs"]["docGridPitchPx"], 24.0);
+            assert_grid_line(&note["measures"][i], pt);
+        }
     }
 
     #[test]

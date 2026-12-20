@@ -308,7 +308,7 @@ fn read_item(
             }
             Event::End(_) if *depth < target => break,
             Event::End(_) => {
-                if stack.last().map(Vec::as_slice) == Some(b"t") {
+                if stack.last().map(Vec::as_slice) == Some(b"t") && !in_phonetic(&stack) {
                     let text = unescape_name(&std::mem::take(&mut pending));
                     read_text(&text, expected, &stack, &mut offset, &mut valid);
                 }
@@ -346,11 +346,18 @@ fn item_text(
     offset: &mut usize,
     valid: &mut bool,
 ) {
+    if in_phonetic(stack) {
+        return;
+    }
     if stack.last().map(Vec::as_slice) == Some(b"t") {
         pending.push_str(text);
     } else {
         read_text(text, expected, stack, offset, valid);
     }
+}
+
+fn in_phonetic(stack: &[Vec<u8>]) -> bool {
+    stack.iter().any(|name| name == b"rPh")
 }
 
 fn read_text(text: &str, expected: &str, stack: &[Vec<u8>], offset: &mut usize, valid: &mut bool) {
