@@ -50,6 +50,7 @@ pub struct PackageComparison {
     pub parts: Vec<PartComparison>,
     /// Element names whose count fell across the parts that changed or went away.
     pub losses: Vec<Loss>,
+    pub(crate) permission_findings: Vec<String>,
 }
 
 impl PackageComparison {
@@ -107,6 +108,9 @@ impl PackageComparison {
                 );
             }
         }
+        for finding in &self.permission_findings {
+            let _ = writeln!(out, "{finding}");
+        }
         out
     }
 }
@@ -116,6 +120,7 @@ pub fn compare_packages(
     before: &[Part],
     after: &[Part],
 ) -> Result<PackageComparison, FidelityError> {
+    let permission_findings = crate::permissions::findings(before, after)?;
     let before: BTreeMap<&str, &[u8]> = before
         .iter()
         .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
@@ -165,7 +170,11 @@ pub fn compare_packages(
             ));
         }
     }
-    Ok(PackageComparison { parts, losses })
+    Ok(PackageComparison {
+        parts,
+        losses,
+        permission_findings,
+    })
 }
 
 /// Panics with the full report unless exactly the parts in `changed` differ, each changed,
@@ -179,7 +188,7 @@ pub fn assert_only_parts_changed(before: &[Part], after: &[Part], changed: &[&st
     let mut touched = comparison.touched();
     touched.sort_unstable();
     assert!(
-        touched == expected,
+        touched == expected && comparison.permission_findings.is_empty(),
         "expected exactly {expected:?} to differ, but {touched:?} did\n\n{}",
         comparison.report()
     );
@@ -512,5 +521,15 @@ mod tests {
                 "</a>"
             ]
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "permission boundaries changed")]
+    fn permission_loss_in_an_expected_part_is_not_an_allowed_edit() {
+        let source = format!(
+            r#"<w:p xmlns:w="{}"><w:permStart w:id="7"/><w:permEnd w:id="7"/></w:p>"#,
+            crate::wml::W
+        );
+        assert_only_parts_changed(&package(&source), &package("<p/>"), &["word/document.xml"]);
     }
 }

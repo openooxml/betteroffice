@@ -1,6 +1,15 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { en } from '@betteroffice/docx-i18n';
+import type { DocxCommandPayload, DocxWorkerEditSession } from '@betteroffice/docx/worker';
+import type { DocxClipboardFragment } from '@betteroffice/docx/yrs';
+import type { CommandTicket, TicketOutcome } from '../../../../../../shared/office-session/commands/types';
+import * as clipboardHtml from '../internals/clipboardHtml';
+import type { PeerlessEchoIntent } from './echoPainter';
+import { createInputAdmission } from './inputAdmission';
+import * as inputEvents from './inputEvents';
+import { PeerlessInput } from './PeerlessInput';
+import { createPeerlessViewStore } from './viewStore';
 import { useWorkerContextMenu } from './useWorkerContextMenu';
 import { loadMenuList } from '../../../../../../shared/react-toolbar/menuListLoader';
 
@@ -135,7 +144,18 @@ test('context menu acts after a version bump and a sticky-only selection republi
     payload: { text: '', selection: range('body:t0:r0c0', 0, 2, 1) } });
 });
 
+test.each(['cut', 'copy'] as const)('context menu %s uses the clipboard adapter for the opened range', async action => {
+  const result = await clickAfterRepublish(`contextMenu.${action}`, snapshot => Object.assign(snapshot,
+    { workerSelection: range('body:t0:r0c0', 0, 2, 9) }));
+  expect(result.clipboard).toHaveBeenCalledWith(action === 'cut');
+  expect(result.onError).not.toHaveBeenCalled();
+});
+
 test.each([
+  ['cut, after a document edit', 'contextMenu.cut', { version: 2 }],
+  ['cut, another range', 'contextMenu.cut', { workerSelection: range('body:t0:r0c0', 0, 1, 1) }],
+  ['copy, another range', 'contextMenu.copy', { workerSelection: range('body:t0:r0c0', 0, 1, 1) }],
+  ['copy, reopened session', 'contextMenu.copy', { identity: { session: 's', incarnation: 2, epoch: 1 } }],
   ['select table, caret in another table', 'table.selectTable', { editState: inTable(1, 0), workerSelection: range('body:t1:r0c0', 0, 2, 1) }],
   ['delete row, caret in another row', 'table.deleteRow', { editState: inTable(0, 1), workerSelection: range('body:t0:r1c0', 0, 2, 1) }],
   ['delete table, after a document edit', 'table.deleteTable', { version: 2 }],
@@ -148,4 +168,408 @@ test.each([
   expect(result.submit).not.toHaveBeenCalled();
   expect(result.clipboard).not.toHaveBeenCalled();
   expect(result.onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'Context menu target changed' }));
+});
+
+describe('worker context paste', () => {
+  const restore: Array<() => void> = [];
+  afterEach(() => { for (const reset of restore.splice(0)) reset(); });
+
+  function mountMenu() {
+    const pending = Promise.withResolvers<string>();
+    const read = spyOn(navigator.clipboard, 'readText').mockReturnValue(pending.promise);
+    const fragment = spyOn(clipboardHtml, 'readClipboardFragment').mockResolvedValue(null);
+    restore.push(() => read.mockRestore(), () => fragment.mockRestore());
+    const identity = { session: 's', incarnation: 1, epoch: 1 };
+    let text = 'abc';
+    let offset = 1;
+    const caret = () => range('body', offset, offset, 1);
+    const viewStore = createPeerlessViewStore({ identity, version: 0, throughSeq: 0, presentedThroughSeq: 0,
+      workerSelection: caret(), anchors: null, editState: undefined, geometry: null });
+    const submitted: Array<{ kind: string; payload: DocxCommandPayload; after?: CommandTicket; ticket: CommandTicket;
+      resolve(outcome: TicketOutcome): void }> = [];
+    const session: DocxWorkerEditSession<PeerlessEchoIntent> = {
+      backend: 'worker',
+      state: { epoch: 1, version: 0, throughSeq: 0, presentedThroughSeq: 0, selection: caret(), editState: undefined },
+      submit(kind, payload, options) {
+        const seq = submitted.length + 1;
+        const ack = Promise.withResolvers<TicketOutcome>();
+        const ticket: CommandTicket = { id: seq, seq, ack: ack.promise, presented: Promise.resolve('presented') };
+        submitted.push({ kind, payload, after: options?.after, ticket, resolve: ack.resolve });
+        return ticket;
+      },
+      subscribe: () => () => {}, whenPresented: async () => 'presented', flush: async () => {}, dispose: async () => {},
+    };
+    const admission = createInputAdmission({ session, viewStore,
+      echoPainter: { disable() {}, preview: () => undefined } as never });
+    let binding = { viewStore, admission };
+    const env = { readOnly: false, mode: 'editing', translate };
+    let connected = true;
+    const recordPaste = mock(() => {});
+    const onPaste = mock(() => {});
+    const onPasteRefused = mock(() => {});
+    const onError = mock((_error: Error) => {});
+    let menu!: ReturnType<typeof useWorkerContextMenu>;
+    function Host() {
+      menu = useWorkerContextMenu({ binding: () => connected ? binding : null, environment: () => env,
+        commands: { getState: () => ({ enabled: true }), getDescriptor: () => ({ shortcuts: [] }) },
+        clipboard: async () => {}, recordPaste, onPaste, onPasteRefused, onError,
+      } as unknown as Parameters<typeof useWorkerContextMenu>[0]);
+      return <div onContextMenu={menu.open}><PeerlessInput admission={admission} viewStore={viewStore} />{menu.element}</div>;
+    }
+    const view = render(<Host />);
+    const input = view.getByRole('textbox');
+    const open = () => fireEvent.contextMenu(input);
+    const click = (name = 'Paste as Plain Text') => fireEvent.click(view.getByRole('menuitem', { name }));
+    const publish = () => {
+      session.state.selection = caret();
+      viewStore.acceptWorkerState(identity, session.state);
+    };
+    const answer = async (status: 'applied' | 'refused' = 'applied') => {
+      await act(async () => {
+        while (session.state.throughSeq < submitted.length) {
+          const { kind, payload, resolve } = submitted[session.state.throughSeq]!;
+          session.state.throughSeq++;
+          if (status === 'applied') {
+            if (kind === 'navigate') offset += 'direction' in payload && payload.direction === 'forward' ? 1 : -1;
+            else {
+              const inserted = 'text' in payload ? payload.text : 'fragment' in payload ? payload.fragment.paragraphs[0]!.text : '';
+              const at = 'selection' in payload ? payload.selection?.focus.offset ?? offset : offset;
+              text = text.slice(0, at) + inserted + text.slice(at);
+              offset = at + inserted.length;
+              session.state.version++;
+            }
+          }
+          publish();
+          resolve({ status, seq: session.state.throughSeq });
+        }
+      });
+      return text;
+    };
+    return { input, open, click, view, read, fragment, pending, submitted, answer, admission, env, onError, onPasteRefused, onPaste,
+      recordPaste, snapshot: viewStore.getSnapshot, disconnect() { connected = false; },
+      replaceBinding() { binding = { viewStore, admission }; },
+      type(data: string) {
+        fireEvent(input, new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data }));
+      },
+      peerInsert(prefix: string) {
+        text = prefix + text;
+        offset += prefix.length;
+        session.state.version++;
+        session.state.selectionCause = 'remote';
+        act(publish);
+      },
+      shortcut: () => menu.input('pasteAsPlainText', pending.promise),
+    };
+  }
+
+  test('right-click paste reads formatted content first and falls back to plain text', async () => {
+    const h = mountMenu();
+    const formatted = Promise.withResolvers<null>();
+    h.fragment.mockReturnValueOnce(formatted.promise);
+    h.open();
+    expect(h.fragment).not.toHaveBeenCalled();
+    h.click('Paste');
+    expect(h.fragment).toHaveBeenCalledWith({ formatted: true });
+    expect(h.read).not.toHaveBeenCalled();
+    await act(async () => formatted.resolve(null));
+    expect(h.read).toHaveBeenCalledTimes(1);
+    await act(async () => h.pending.resolve('X'));
+    expect(h.submitted[0]!.payload).toEqual({ text: 'X' });
+    expect(await h.answer()).toBe('aXbc');
+    expect(h.onPaste).toHaveBeenCalledTimes(1);
+    expect(h.onPasteRefused).not.toHaveBeenCalled();
+    expect(h.onError).not.toHaveBeenCalled();
+  });
+
+  test.each(['before', 'during', 'after'] as const)('ArrowRight acknowledged %s the clipboard read moves the paste caret', async timing => {
+    const h = mountMenu();
+    fireEvent.keyDown(h.input, { key: 'ArrowRight' });
+    fireEvent.keyUp(h.input, { key: 'ArrowRight' });
+    expect(h.submitted.map(entry => entry.kind)).toEqual(['navigate']);
+    h.open();
+    if (timing === 'before') await h.answer();
+    h.click();
+    expect(h.read).toHaveBeenCalledTimes(1);
+    if (timing === 'during') await h.answer();
+    await act(async () => h.pending.resolve('X'));
+    expect(h.submitted.map(entry => entry.kind)).toEqual(['navigate', 'replaceSelection']);
+    if (timing === 'after') expect(h.submitted[1]!.after).toBe(h.submitted[0]!.ticket);
+    expect(await h.answer()).toBe('abXc');
+    expect(h.onPasteRefused).not.toHaveBeenCalled();
+    expect(h.onError).not.toHaveBeenCalled();
+  });
+
+  test('typing admitted before the menu click precedes the paste', async () => {
+    const h = mountMenu();
+    h.open();
+    h.type('1');
+    expect(h.submitted[0]!.kind).toBe('insertText');
+    h.click();
+    await act(async () => h.pending.resolve('X'));
+    expect(h.submitted[1]!.after).toBe(h.submitted[0]!.ticket);
+    expect(await h.answer()).toBe('a1Xbc');
+  });
+
+  test('a pending read lets each key through immediately and the paste follows the last key', async () => {
+    const h = mountMenu();
+    h.open();
+    h.click();
+    expect(h.read).toHaveBeenCalledTimes(1);
+    h.type('1');
+    expect(h.submitted.map(entry => entry.kind)).toEqual(['insertText']);
+    expect(await h.answer()).toBe('a1bc');
+    h.type('2');
+    expect(h.submitted.map(entry => entry.kind)).toEqual(['insertText', 'insertText']);
+    await act(async () => h.pending.resolve('X'));
+    expect(h.submitted[2]!.after).toBe(h.submitted[1]!.ticket);
+    expect(await h.answer()).toBe('a12Xbc');
+    expect(h.onError).not.toHaveBeenCalled();
+  });
+
+  test('a read that never resolves leaves the menu closed and allows typing and a later paste', async () => {
+    const h = mountMenu();
+    h.open();
+    h.click();
+    expect(h.read).toHaveBeenCalledTimes(1);
+    expect(h.view.queryByRole('menu')).toBeNull();
+    h.type('1');
+    expect(await h.answer()).toBe('a1bc');
+    h.read.mockResolvedValueOnce('X');
+    h.open();
+    await act(async () => { h.click(); });
+    expect(await h.answer()).toBe('a1Xbc');
+    expect(h.onPaste).toHaveBeenCalledTimes(1);
+    expect(h.onPasteRefused).not.toHaveBeenCalled();
+  });
+
+  test.each(['empty', 'rejected'] as const)('%s reads trigger both refusal callbacks and leave typing unaffected', async reason => {
+    const h = mountMenu();
+    h.open();
+    h.click();
+    h.type('1');
+    await act(async () => {
+      if (reason === 'empty') h.pending.resolve('');
+      else h.pending.reject(new Error('Permission denied'));
+    });
+    h.type('2');
+    expect(h.onPasteRefused).toHaveBeenCalledTimes(1);
+    expect(h.onError).toHaveBeenCalledTimes(1);
+    expect(h.onPaste).not.toHaveBeenCalled();
+    expect(h.submitted.map(entry => entry.kind)).toEqual(['insertText', 'insertText']);
+    expect(await h.answer()).toBe('a12bc');
+  });
+
+  test.each(['Paste', 'Paste as Plain Text'])('%s follows the selection transformed by a peer during the read', async label => {
+    const h = mountMenu();
+    const pending = Promise.withResolvers<DocxClipboardFragment>();
+    h.fragment.mockReturnValueOnce(pending.promise);
+    h.open();
+    h.click(label);
+    const formatted = label === 'Paste';
+    expect(formatted ? h.fragment : h.read).toHaveBeenCalledTimes(1);
+    h.peerInsert('peer');
+    const fragment = { paragraphs: [{ text: 'X' }] };
+    await act(async () => {
+      if (formatted) pending.resolve(fragment);
+      else h.pending.resolve('X');
+    });
+    expect(formatted ? h.read : h.fragment).not.toHaveBeenCalled();
+    expect(h.submitted[0]!.kind).toBe(formatted ? 'pasteFragment' : 'replaceSelection');
+    expect(h.submitted[0]!.payload).toEqual(formatted ? { fragment } : { text: 'X' });
+    expect(await h.answer()).toBe('peeraXbc');
+    expect(h.onPasteRefused).not.toHaveBeenCalled();
+    expect(h.onError).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['Paste', 'binding'], ['Paste', 'epoch'], ['Paste', 'readOnly'],
+    ['Paste as Plain Text', 'binding'], ['Paste as Plain Text', 'epoch'], ['Paste as Plain Text', 'readOnly'],
+  ] as const)('%s skips clipboard reads when %s changes before the click', async (label, change) => {
+    const readFragment = clipboardHtml.readClipboardFragment;
+    const h = mountMenu();
+    h.fragment.mockImplementation(readFragment);
+    const read = spyOn(navigator.clipboard, 'read').mockResolvedValue([]);
+    restore.push(() => read.mockRestore());
+    h.open();
+    if (change === 'binding') h.replaceBinding();
+    else if (change === 'epoch') h.snapshot().identity.epoch++;
+    else h.env.readOnly = true;
+    await act(async () => { h.click(label); });
+    expect(read).not.toHaveBeenCalled();
+    expect(h.read).not.toHaveBeenCalled();
+    expect(h.submitted).toHaveLength(0);
+    expect(h.onPasteRefused).toHaveBeenCalledTimes(1);
+    expect(h.onError).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['epoch', 'incarnation', 'session', 'readOnly', 'viewing', 'disconnected'] as const)(
+    'reports a change to %s during the read without submitting', async change => {
+      const h = mountMenu();
+      h.open();
+      h.click();
+      expect(h.read).toHaveBeenCalledTimes(1);
+      if (change === 'disconnected') h.disconnect();
+      else if (change === 'readOnly') h.env.readOnly = true;
+      else if (change === 'viewing') h.env.mode = 'viewing';
+      else if (change === 'session') h.snapshot().identity.session = 'replacement';
+      else h.snapshot().identity[change]++;
+      await act(async () => h.pending.resolve('X'));
+      expect(h.submitted).toHaveLength(0);
+      expect(h.onPaste).not.toHaveBeenCalled();
+      expect(h.onPasteRefused).toHaveBeenCalledTimes(1);
+      expect(h.onError).toHaveBeenCalledTimes(1);
+    });
+
+  test.each(['Paste', 'Paste as Plain Text'])('a worker refusal of %s is reported once per paste', async label => {
+    const h = mountMenu();
+    h.fragment.mockResolvedValueOnce({ paragraphs: [{ text: 'X' }] });
+    h.open();
+    h.click(label);
+    await act(async () => h.pending.resolve('X\nY'));
+    expect(h.submitted.length).toBe(label === 'Paste' ? 1 : 3);
+    await h.answer('refused');
+    expect(h.onPasteRefused).toHaveBeenCalledTimes(1);
+    expect(h.onError).toHaveBeenCalledTimes(1);
+  });
+
+  async function readMenuPaste(h: ReturnType<typeof mountMenu>, label: string) {
+    const formatted = Promise.withResolvers<DocxClipboardFragment>();
+    h.fragment.mockReturnValueOnce(formatted.promise);
+    h.open();
+    h.click(label);
+    await act(async () => {
+      if (label === 'Paste') formatted.resolve({ paragraphs: [{ text: 'X' }] });
+      else h.pending.resolve('X');
+    });
+  }
+
+  test.each([
+    ['Paste', 'onPaste'], ['Paste as Plain Text', 'onPaste'], ['Paste', 'recordPaste'],
+  ] as const)('%s reports a thrown %s error without refusing the paste', async (label, callback) => {
+    const h = mountMenu();
+    const error = new Error(callback);
+    h[callback].mockImplementationOnce(() => { throw error; });
+    await readMenuPaste(h, label);
+    expect(h.submitted.map(entry => entry.kind)).toEqual([label === 'Paste' ? 'pasteFragment' : 'replaceSelection']);
+    expect(await h.answer()).toBe('aXbc');
+    expect(h.onPaste).toHaveBeenCalledTimes(callback === 'recordPaste' ? 0 : 1);
+    expect(h.onError).toHaveBeenCalledTimes(1);
+    expect(h.onError.mock.calls[0]![0]).toBe(error);
+    expect(h.onPasteRefused).not.toHaveBeenCalled();
+  });
+
+  test.each(['Paste', 'Paste as Plain Text'])('%s reports a worker refusal after onPaste throws', async label => {
+    const h = mountMenu();
+    const error = new Error('onPaste');
+    h.onPaste.mockImplementationOnce(() => { throw error; });
+    await readMenuPaste(h, label);
+    expect(h.onError.mock.calls[0]![0]).toBe(error);
+    expect(h.onPasteRefused).not.toHaveBeenCalled();
+    await h.answer('refused');
+    expect(h.onPasteRefused).toHaveBeenCalledTimes(1);
+    expect(h.onError).toHaveBeenCalledTimes(2);
+    expect(h.onError.mock.calls[1]![0].message).toBe('Paste was refused');
+  });
+
+  test.each([
+    ['Paste', 'onPaste'], ['Paste as Plain Text', 'onPaste'], ['Paste', 'recordPaste'],
+  ] as const)('%s reports a worker refusal after %s and onError both throw', async (label, callback) => {
+    const h = mountMenu();
+    const callbackError = new Error(callback);
+    const handlerError = new Error('onError');
+    const rejections: unknown[] = [];
+    const originalThen = Promise.prototype.then;
+    const thenSpy = spyOn(Promise.prototype, 'then').mockImplementation(function (this: Promise<unknown>, ...args: Parameters<typeof originalThen>) {
+      const result = originalThen.call(this, ...args);
+      void originalThen.call(result, undefined, reason => {
+        if (reason !== handlerError) throw reason;
+        rejections.push(reason);
+      });
+      return result;
+    } as typeof originalThen);
+    restore.push(() => thenSpy.mockRestore());
+    h[callback].mockImplementationOnce(() => { throw callbackError; });
+    h.onError.mockImplementationOnce(() => { throw handlerError; });
+    await readMenuPaste(h, label);
+    expect(h.submitted.map(entry => entry.kind)).toEqual([label === 'Paste' ? 'pasteFragment' : 'replaceSelection']);
+    expect(h.onError).toHaveBeenCalledTimes(1);
+    expect(h.onError.mock.calls[0]![0]).toBe(callbackError);
+    expect(h.onPasteRefused).not.toHaveBeenCalled();
+    await h.answer('refused');
+    expect(h.onPasteRefused).toHaveBeenCalledTimes(1);
+    expect(h.onError).toHaveBeenCalledTimes(2);
+    expect(h.onError.mock.calls[1]![0].message).toBe('Paste was refused');
+    expect(rejections).toEqual([handlerError]);
+  });
+
+  async function admitMenuPaste(h: ReturnType<typeof mountMenu>, label: string) {
+    await readMenuPaste(h, label);
+    expect(h.onPaste).toHaveBeenCalledTimes(1);
+    expect(h.onPasteRefused).not.toHaveBeenCalled();
+    expect(h.onError).not.toHaveBeenCalled();
+  }
+
+  test.each(['Paste', 'Paste as Plain Text'])('%s cancelled behind ArrowDown after refused typing reports once', async label => {
+    const h = mountMenu();
+    h.type('1');
+    fireEvent.keyDown(h.input, { key: 'ArrowDown' });
+    fireEvent.keyUp(h.input, { key: 'ArrowDown' });
+    await admitMenuPaste(h, label);
+    expect(h.admission.getSnapshot().pendingInputs).toBe(3);
+    await h.answer('refused');
+    expect(h.submitted.map(entry => entry.kind)).toEqual(['insertText']);
+    expect(h.onPasteRefused).toHaveBeenCalledTimes(1);
+    expect(h.onError).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['Paste', 'Paste as Plain Text'])('%s held during composition reports once on disposal', async label => {
+    const h = mountMenu();
+    h.admission.reserveComposition();
+    await admitMenuPaste(h, label);
+    expect(h.admission.getSnapshot().heldIntents).toBe(1);
+    await act(async () => h.admission.dispose());
+    expect(h.submitted).toHaveLength(0);
+    expect(h.onPasteRefused).toHaveBeenCalledTimes(1);
+    expect(h.onError).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['Paste', 'Paste as Plain Text'])('%s held during composition reports once on read-only release', async label => {
+    const h = mountMenu();
+    const { slot } = h.admission.reserveComposition();
+    await admitMenuPaste(h, label);
+    expect(h.admission.getSnapshot().heldIntents).toBe(1);
+    await act(async () => {
+      h.admission.setReadOnly(true);
+      h.admission.settleComposition(slot, null);
+    });
+    expect(h.submitted.map(entry => entry.kind)).toEqual(['setReadOnly']);
+    expect(h.onPasteRefused).toHaveBeenCalledTimes(1);
+    expect(h.onError).toHaveBeenCalledTimes(1);
+  });
+
+  test('clipboard text normalized to no intents reports once without submitting', async () => {
+    const h = mountMenu();
+    h.open();
+    h.click();
+    const normalize = spyOn(inputEvents, 'normalizeInputEvent').mockImplementationOnce((_event, state) =>
+      ({ state, intents: [], preventDefault: false, fence: true }));
+    restore.push(() => normalize.mockRestore());
+    await act(async () => h.pending.resolve('\r'));
+    expect(normalize).toHaveBeenCalledTimes(1);
+    expect(h.submitted).toHaveLength(0);
+    expect(h.onPaste).not.toHaveBeenCalled();
+    expect(h.onPasteRefused).toHaveBeenCalledTimes(1);
+    expect(h.onError).toHaveBeenCalledTimes(1);
+  });
+
+  test('the paste shortcut still fails when the selection changes during the read', async () => {
+    const h = mountMenu();
+    const result = h.shortcut();
+    h.peerInsert('peer');
+    h.pending.resolve('X');
+    expect(await result).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
+    expect(h.submitted).toHaveLength(0);
+    expect(h.onPasteRefused).not.toHaveBeenCalled();
+    expect(h.onError).not.toHaveBeenCalled();
+  });
 });
