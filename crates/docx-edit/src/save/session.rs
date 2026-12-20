@@ -23,7 +23,8 @@ use docx_parse::{BlockContent, S9DocumentWire, story_block_elements};
 use ooxml_opc::RetainedPackage;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use yrs::{Map, ReadTxn, Transact};
+use yrs::types::text::YChange;
+use yrs::{Any, Map, Out, ReadTxn, Text, Transact};
 
 use super::parse_source_part;
 use super::revision_ids::{RevisionIdsError, SaveRevisionIds, assign_projected_revision_ids};
@@ -497,11 +498,7 @@ impl EditingDoc {
         {
             return None;
         }
-        let segments = self.story_segments(BODY_STORY).ok()?;
-        let unit = segments
-            .split(|segment| matches!(segment.content, SegmentContent::Pilcrow(_)))
-            .nth(paragraph)?;
-        let insert = InlineInsertion::recorded(unit, &proof, kind)?;
+        let insert = InlineInsertion::recorded(self, &index, paragraph, &proof, kind)?;
         let saved = insert.save(&index, ordinal, kind, output.document.package)?;
         if self.version() != version {
             return None;
@@ -1353,19 +1350,31 @@ struct InlineInsertion {
 
 impl InlineInsertion {
     fn recorded(
-        unit: &[crate::StorySegment],
+        doc: &EditingDoc,
+        index: &SourceIndex,
+        paragraph: usize,
         proof: &crate::provenance::Proof,
         kind: &str,
     ) -> Option<Self> {
         let [edit] = proof.edits.as_slice() else {
             return None;
         };
+        let txn = doc.yrs_doc().transact();
+        let story = crate::story_text(&txn, BODY_STORY)?;
+        let (mut body, _) = crate::segments::build_indexes(&story, &txn);
+        let (mark, unit) = body.segment_units()?.get(paragraph)?.split_last()?;
+        if !matches!(&mark.0, Out::YMap(map) if crate::is_pilcrow(map, &txn)) {
+            return None;
+        }
         let mut live = String::new();
         let mut atom = None;
-        for segment in unit {
-            match &segment.content {
-                SegmentContent::Text(text) => live.push_str(text),
-                SegmentContent::OtherEmbed { kind: name, .. } if name == kind && atom.is_none() => {
+        for (value, _) in unit {
+            match value {
+                Out::Any(Any::String(text)) => live.push_str(text),
+                Out::YMap(map) if atom.is_none() => {
+                    if crate::map_string(map, &txn, crate::KIND_KEY)? != kind {
+                        return None;
+                    }
                     atom = Some(crate::ops::utf16_len(&live));
                     live.push('\u{fffc}');
                 }
@@ -1392,10 +1401,48 @@ impl InlineInsertion {
         {
             return None;
         }
+        if !body.splice_indexed_unit(paragraph, 0, edit.live_from, edit.live_to, "", None) {
+            return None;
+        }
+        Self::verify_seed(&body, &txn, index)?;
         Some(Self {
             from: edit.from,
             text: text.to_owned(),
         })
+    }
+
+    fn verify_seed(
+        body: &crate::segments::SegmentIndex,
+        txn: &impl ReadTxn,
+        index: &SourceIndex,
+    ) -> Option<()> {
+        let seed = EditingDoc::new(0);
+        let bytes = index.bytes();
+        crate::seed::seed_stories_with_limits(&seed, &bytes, &index.parse_limits).ok()?;
+        let baseline = seed.yrs_doc().transact();
+        let story = crate::story_text(&baseline, BODY_STORY)?;
+        let mut expected = story.diff(&baseline, YChange::identity).into_iter();
+        for (value, attrs) in body.segment_units()?.iter().flat_map(|unit| unit.iter()) {
+            let segment = expected.next()?;
+            if *attrs != segment.attributes {
+                return None;
+            }
+            match (value, segment.insert) {
+                (Out::Any(text), Out::Any(original)) if *text == original => {}
+                (Out::YMap(map), Out::YMap(original)) => {
+                    if map.len(txn) != original.len(&baseline)
+                        || !map.iter(txn).all(|(key, value)| {
+                            matches!(value, Out::Any(_))
+                                && original.get(&baseline, key) == Some(value)
+                        })
+                    {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        expected.next().is_none().then_some(())
     }
 
     fn save(
@@ -1514,6 +1561,7 @@ impl InlineInsertion {
         let mut offset = 0u32;
         let mut atoms = 0;
         let mut sites = Vec::new();
+        let mut touched_properties = None;
         for (i, child) in root.child_elements().enumerate() {
             match child.name.as_str() {
                 "w:pPr" if i == 0 => continue,
@@ -1544,7 +1592,19 @@ impl InlineInsertion {
                 }
                 let base = offset;
                 offset = offset.checked_add(crate::ops::utf16_len(&text))?;
-                if text.is_empty() || !(base..=offset).contains(&self.from) {
+                if !(base..=offset).contains(&self.from) {
+                    continue;
+                }
+                let properties = if child.child_by_full_name("w:rPr").is_some() {
+                    paragraph.get(element_span(paragraph, &[i as u32, 0])?)?
+                } else {
+                    ""
+                };
+                if touched_properties.is_some_and(|previous| previous != properties) {
+                    return None;
+                }
+                touched_properties = Some(properties);
+                if text.is_empty() {
                     continue;
                 }
                 let byte = crate::segments::utf16_byte_offset(&text, self.from - base)?;
@@ -2957,10 +3017,12 @@ fn read_source_part(source: &[u8], part: &str) -> Result<Vec<u8>, String> {
 mod inline_tests {
     use super::*;
     use crate::seed::fixture::{Package, image, para, run};
-    use crate::{EditCtx, FormatPolicy, InlineFormatDelta, Patch, Position, StoryRange};
+    use crate::{
+        EditCtx, FormatPolicy, InlineFormatDelta, ParaSelector, Patch, Position, StoryRange,
+    };
 
-    fn fixture(kind: &str, leading: bool) -> (Vec<u8>, String) {
-        let atom = if kind == "image" {
+    fn inline_atom(kind: &str) -> String {
+        if kind == "image" {
             image("rIdImage", "Copper").replace(
                 "</pic:pic>",
                 concat!(
@@ -2975,7 +3037,17 @@ mod inline_tests {
                 "<w:sdtContent><w:r><w:t>Violet</w:t></w:r></w:sdtContent></w:sdt>"
             )
             .to_owned()
-        };
+        }
+    }
+
+    fn inline_package(content: &str) -> Vec<u8> {
+        Package::new(&para("1A000001", content))
+            .rel("rIdImage", "image", "media/image1.png")
+            .bytes()
+    }
+
+    fn fixture(kind: &str, leading: bool) -> (Vec<u8>, String) {
+        let atom = inline_atom(kind);
         let bold = "<w:r><w:rPr><w:b/></w:rPr><w:t>Gold</w:t></w:r>";
         let text = run("Oryx");
         let content = if leading {
@@ -2983,10 +3055,7 @@ mod inline_tests {
         } else {
             format!("{text}{bold}{atom}")
         };
-        let bytes = Package::new(&para("1A000001", &content))
-            .rel("rIdImage", "image", "media/image1.png")
-            .bytes();
-        (bytes, atom)
+        (inline_package(&content), atom)
     }
 
     fn seeded(bytes: &[u8]) -> EditingDoc {
@@ -3003,6 +3072,142 @@ mod inline_tests {
             FormatPolicy::Inherit,
         )
         .unwrap();
+    }
+
+    fn assert_inline_refusal(doc: &EditingDoc, kind: &str, case: &str) {
+        let expected = Unsupported::Paragraph {
+            family: ProjectionFamily::Fields,
+            kind: kind.to_owned(),
+            paragraph: 0,
+        };
+        for result in [doc.save_native(&Default::default()), doc.save_docx()] {
+            let Err(SessionSaveError::Unsupported(reason)) = result else {
+                panic!("{kind} {case}: expected a paragraph refusal");
+            };
+            assert_eq!(reason, expected, "{case}");
+        }
+    }
+
+    fn changed_atom_before_insertion(load: bool) {
+        let content = r#"[{"kind":"text","text":"Plum","attrs":{}}]"#;
+        for (kind, key, value) in [
+            ("image", "width", Any::Number(192.0)),
+            ("image", "alt", Any::from("Silver")),
+            ("image", "hidden", Any::Bool(true)),
+            ("sdt", "content", Any::from_json(content).unwrap()),
+        ] {
+            let (source, _) = fixture(kind, false);
+            let doc = seeded(&source);
+            let peer = EditingDoc::new(2);
+            peer.apply_update_v1(&doc.encode_state_as_update_v1())
+                .unwrap();
+            peer.set_embed_attrs(
+                &EditCtx::local("", ""),
+                Position::new("body", 8),
+                vec![(key.to_owned(), value.clone())],
+            )
+            .unwrap();
+            if load {
+                let state = peer.encode_state_as_update_v1();
+                doc.load_state_v1(&state).unwrap();
+            } else {
+                let update = peer.encode_diff_v1(&doc.encode_state_vector_v1()).unwrap();
+                doc.apply_update_v1(&update).unwrap();
+            }
+            insert(&doc, 1);
+            let segments = doc.story_segments("body").unwrap();
+            assert!(segments.iter().any(|segment| matches!(
+                &segment.content,
+                SegmentContent::OtherEmbed { payload, .. } if payload.get(key) == Some(&value)
+            )));
+            assert_inline_refusal(&doc, kind, key);
+        }
+    }
+
+    #[test]
+    fn peer_atom_changes_before_insertion_keep_refusal() {
+        changed_atom_before_insertion(false);
+    }
+
+    #[test]
+    fn loaded_atom_changes_before_insertion_keep_refusal() {
+        changed_atom_before_insertion(true);
+    }
+
+    #[test]
+    fn formatting_only_the_inline_atom_keeps_refusal() {
+        let ctx = EditCtx::local("", "");
+        for kind in ["image", "sdt"] {
+            let source = inline_package(&format!("{}{}", run("OryxRed"), inline_atom(kind)));
+            for key in ["bold", "hidden", "highlight", "runStyle"] {
+                let doc = seeded(&source);
+                insert(&doc, 1);
+                let at = Position::new("body", 8);
+                assert_eq!(doc.embed_kind(&at).unwrap().as_deref(), Some(kind));
+                let mut delta = InlineFormatDelta::default();
+                match key {
+                    "bold" => delta.bold = Patch::Set(true),
+                    "highlight" => delta.highlight = Patch::Set("yellow".to_owned()),
+                    _ => {
+                        let value = if key == "hidden" {
+                            Any::Bool(true)
+                        } else {
+                            Any::from_json(r#"{"styleId":"Emphasis"}"#).unwrap()
+                        };
+                        delta.other.insert(key.to_owned(), Some(value));
+                    }
+                }
+                doc.format_range(&ctx, StoryRange::new("body", 8, 9), &delta)
+                    .unwrap();
+                let segments = doc.story_segments("body").unwrap();
+                assert!(segments.iter().any(|segment| {
+                    matches!(segment.content, SegmentContent::OtherEmbed { .. })
+                        && segment.attributes.contains_key(key)
+                }));
+                assert_inline_refusal(&doc, kind, key);
+            }
+        }
+    }
+
+    #[test]
+    fn section_break_beside_control_keeps_refusal() {
+        let doc = seeded(&fixture("sdt", false).0);
+        insert(&doc, 1);
+        doc.set_paragraph_attr("1A000001", "sectionBreakType", Any::from("nextPage"))
+            .unwrap();
+        assert_inline_refusal(&doc, "sdt", "sectionBreakType");
+    }
+
+    #[test]
+    fn paragraph_mark_size_beside_control_keeps_refusal() {
+        let mark = r#"<w:pPr><w:rPr><w:sz w:val="32"/></w:rPr></w:pPr>"#;
+        let content = format!("{mark}{}{}", run("Oryx"), inline_atom("sdt"));
+        let doc = seeded(&inline_package(&content));
+        insert(&doc, 1);
+        doc.set_paragraph_default_format(
+            &EditCtx::local("", ""),
+            &ParaSelector::One("1A000001".to_owned()),
+            Some(&BTreeMap::from([("fontSize".to_owned(), Any::Number(40.0))])),
+        )
+        .unwrap();
+        assert_inline_refusal(&doc, "sdt", "fontSize");
+    }
+
+    #[test]
+    fn insertion_at_an_unmodelled_run_border_keeps_refusal() {
+        let runs = concat!(
+            "<w:r><w:t>A</w:t></w:r>",
+            r#"<w:r><w:rPr><w:bdr w:val="single" w:sz="8"/></w:rPr><w:t>B</w:t></w:r>"#
+        );
+        let doc = seeded(&inline_package(&format!("{runs}{}", inline_atom("sdt"))));
+        doc.insert_text(
+            &EditCtx::local("", ""),
+            Position::new("body", 1),
+            "X ",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+        assert_inline_refusal(&doc, "sdt", "run border");
     }
 
     #[test]
@@ -3088,6 +3293,7 @@ mod inline_tests {
         }
     }
 
+    /// Pins request routes whose code is identical to main.
     fn check_requests(doc: &EditingDoc, source: &[u8], case: &str) {
         let options = SessionSaveOptions::default();
         let expected = doc

@@ -3759,17 +3759,10 @@ fn insertion_after_a_supplementary_symbol_uses_utf16_offsets() {
         FormatPolicy::Inherit,
     )
     .unwrap();
-    match doc.save_docx() {
-        Ok(saved) => assert_eq!(
-            document_xml(&saved.bytes),
-            document_xml(&source).replace("Oryx", "OXryx")
-        ),
-        Err(SessionSaveError::Unsupported(reason)) => assert!(matches!(
-            doc.save_docx_request(&SessionSaveOptions::default()),
-            Err(SessionSaveError::Unsupported(expected)) if expected == reason
-        )),
-        Err(error) => panic!("{error}"),
-    }
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, .. })) if kind == "sdt"
+    ));
 }
 
 #[test]
