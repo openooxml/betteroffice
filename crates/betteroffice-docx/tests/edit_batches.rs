@@ -257,9 +257,96 @@ fn an_enclosing_bookmark_survives_two_saved_batches() {
         let written = reopened.paragraph("1A000070").unwrap();
         assert_eq!(get_paragraph_text(live), expected);
         assert_eq!(get_paragraph_text(written), expected);
-        assert_eq!(live.content.first(), written.content.first());
-        assert_eq!(live.content.last(), written.content.last());
+        assert_eq!(live.content, written.content);
     }
+}
+
+fn assert_bookmark_prepend_refused(runs: &str, prefix: &str) {
+    let start = r#"<w:bookmarkStart w:id="9" w:name="mark"/>"#;
+    let end = r#"<w:bookmarkEnd w:id="9"/>"#;
+    let source = package_with(&format!(
+        r#"<w:p w14:paraId="1A000070">{start}{runs}{end}</w:p>"#
+    ));
+    let mut document = Document::open(&source).unwrap();
+    let version = document.version();
+    let mut step = insert_text("1A000070", prefix);
+    step["at"] = json!("start");
+    let batch = request(&document, json!([step]));
+    let result = document.apply_edits(&batch);
+    assert!(
+        matches!(
+            &result,
+            Err(Error::SessionSave(SessionSaveError::Unsupported(Unsupported::Paragraph {
+                family: docx_edit::projection::ProjectionFamily::Markers,
+                kind,
+                paragraph: 0,
+            }))) if kind == "bookmarks"
+        ),
+        "{result:?}"
+    );
+    assert_eq!(document.version(), version);
+    assert_eq!(document.save().unwrap(), source);
+}
+
+#[test]
+fn bookmark_prepend_without_space_preservation_is_unsupported() {
+    assert_bookmark_prepend_refused("<w:r><w:t>Beta</w:t></w:r>", " X");
+}
+
+#[test]
+fn bookmark_splice_failure_is_unsupported() {
+    assert_bookmark_prepend_refused("<w:r><w:rPr/><w:t>Beta</w:t></w:r>", "X");
+}
+
+#[test]
+fn bookmark_prepend_cannot_merge_two_equal_runs() {
+    let runs = concat!(
+        r#"<w:r><w:t xml:space="preserve">A</w:t></w:r>"#,
+        r#"<w:r><w:t xml:space="preserve">B</w:t></w:r>"#,
+    );
+    assert_bookmark_prepend_refused(runs, "X");
+}
+
+#[test]
+fn bookmark_prepend_preserves_the_run_after_reopening() {
+    let source = package_with(concat!(
+        r#"<w:p w14:paraId="1A000070"><w:bookmarkStart w:id="9" w:name="mark"/>"#,
+        r#"<w:bookmarkEnd w:id="9"/><w:r><w:t xml:space="preserve">Beta</w:t></w:r></w:p>"#,
+    ));
+    let mut document = Document::open(&source).unwrap();
+    let mut step = insert_text("1A000070", "X");
+    step["at"] = json!("start");
+    let batch = request(&document, json!([step]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    let saved = document.save().unwrap();
+    assert_eq!(
+        document_xml(&saved),
+        document_xml(&source).replace("Beta", "XBeta")
+    );
+    assert_paragraph_survives_reopen(&document, &saved, "collapsed bookmark");
+}
+
+#[test]
+fn deleting_bookmarked_text_keeps_the_empty_run_in_the_model() {
+    let source = package_with(concat!(
+        r#"<w:p w14:paraId="1A000070"><w:bookmarkStart w:id="9" w:name="mark"/>"#,
+        r#"<w:r><w:t xml:space="preserve">Beta</w:t></w:r><w:bookmarkEnd w:id="9"/></w:p>"#,
+    ));
+    let mut document = Document::open(&source).unwrap();
+    let batch = request(
+        &document,
+        json!([{
+            "op": "deleteText",
+            "target": {"kind": "paragraph", "story": "body", "paraId": "1A000070"}
+        }]),
+    );
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    let saved = document.save().unwrap();
+    assert_eq!(
+        document_xml(&saved),
+        document_xml(&source).replace("Beta", "")
+    );
+    assert_paragraph_survives_reopen(&document, &saved, "empty bookmarked run");
 }
 
 #[test]

@@ -116,14 +116,7 @@ impl ProjectionHooks for Hooks {
             story.defer_here(self.family(), "pPrChange");
             paragraph.property_changes = source.and_then(|source| source.property_changes.clone());
         }
-        if live("bookmarks")
-            || (context.native_save
-                && source.is_some_and(|source| {
-                    source.content.iter().any(|entry| {
-                        matches!(entry.node_type(), "bookmarkStart" | "bookmarkEnd")
-                    })
-                }))
-        {
+        if live("bookmarks") {
             story
                 .result
                 .defer(self.family(), "bookmarks", story.id, index);

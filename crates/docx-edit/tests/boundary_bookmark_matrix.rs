@@ -150,9 +150,7 @@ const REQUIRED_BOOKMARK_SAVES: &[&str] = &[
     "whole/DeleteAll",
     "whole/InsertMiddle",
     "whole/InsertStart",
-    "unicode/DeleteAll",
     "unicode/InsertMiddle",
-    "unicode/InsertStart",
 ];
 
 fn expected_change(shape: &str, edit: Edit) -> (String, String, usize) {
@@ -166,7 +164,6 @@ fn expected_change(shape: &str, edit: Edit) -> (String, String, usize) {
         (_, Edit::DeleteAll) => changed.fill(""),
         ("whole" | "collapsed_start", Edit::InsertStart) => changed[0] = "New 😀Sample",
         ("whole" | "collapsed_start", Edit::InsertMiddle) => changed[0] = "SamNew 😀ple",
-        ("unicode", Edit::InsertStart) => changed[0] = "New 😀A😀",
         ("unicode", Edit::InsertMiddle) => changed[1] = "e\u{301}New 😀xy",
         _ => unreachable!(),
     }
@@ -307,6 +304,7 @@ fn boundary_bookmark_matrix() {
             let bookmarked = REQUIRED_BOOKMARK_SAVES.contains(&case.as_str());
             let required = edit == Edit::None
                 || matches!(shape, "control_plain" | "control_unicode")
+                || (edit == Edit::EnterEnd && shape != "comment")
                 || bookmarked;
             let result = catch_unwind(AssertUnwindSafe(|| -> Result<String, String> {
                 let session = open(&source).map_err(|e| short(&format!("open-failed:{e}")))?;
@@ -410,16 +408,29 @@ fn formatting_an_enclosing_bookmark_is_refused_with_or_without_typing() -> TestR
 }
 
 #[test]
-fn bookmark_changes_cannot_ride_along_with_a_text_patch() -> TestResult<()> {
+fn renaming_a_bookmark_during_a_text_patch_is_refused() -> TestResult<()> {
     let source = package(&format!("{START}{}{END}", run("Sample")), &run("After")).bytes();
-    for markers in [
-        "[]",
-        r#"[{"kind":"start","name":"renamed","id":9,"offset":0},{"kind":"end","id":9,"offset":12}]"#,
-    ] {
-        let session = open(&source)?;
-        apply(&session, Edit::InsertStart)?;
-        session.set_paragraph_attr("1A000002", "bookmarks", markers)?;
-        assert_bookmark_refusal(&session);
+    let markers = concat!(
+        r#"[{"kind":"start","name":"renamed","id":9,"offset":0},"#,
+        r#"{"kind":"end","id":9,"offset":12}]"#,
+    );
+    let session = open(&source)?;
+    apply(&session, Edit::InsertStart)?;
+    session.set_paragraph_attr("1A000002", "bookmarks", markers)?;
+    assert_bookmark_refusal(&session);
+    Ok(())
+}
+
+#[test]
+fn retyping_after_saving_a_deletion_is_refused_before_and_after_reopen() -> TestResult<()> {
+    let content = format!("{START}{END}{}", run("Beta"));
+    let session = open(&package(&content, &run("After")).bytes())?;
+    session.delete_range("body", "1A000002", 0, "1A000002", 4, None, None)?;
+    let saved = save(&session)?;
+    let reopened = open(&saved)?;
+    for doc in [&session, &reopened] {
+        doc.insert_text("body", "1A000002", 0, "XBeta", None, None)?;
+        assert_bookmark_refusal(doc);
     }
     Ok(())
 }

@@ -2120,7 +2120,9 @@ fn validate_markers(
     }
     let mut bookmarks = before.carriers.get("bookmarks").cloned();
     if native_save
+        && edits.iter().any(|edit| edit.from == 0)
         && let Some(value) = &mut bookmarks
+        && value[0]["offset"] == 0
     {
         let [start, end] = value.as_array_mut().ok_or_else(failure)?.as_mut_slice() else {
             return Err(failure());

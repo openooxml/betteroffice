@@ -620,6 +620,7 @@ fn verify_boundary_bookmark(
         || end.attributes.len() != 1
         || start.attr(source, "w:id").as_ref() != Some(&id)
         || end.attr(source, "w:id").as_ref() != Some(&id)
+        || runs.len() != 1
         || runs.iter().any(|&at| {
             !nodes[at].word("r")
                 || nodes[at].children.iter().any(|&child| {
@@ -631,7 +632,10 @@ fn verify_boundary_bookmark(
             && !patch.text_edits.iter().all(|edit| {
                 edit.from == edit.to
                     && edit.from < lowered.len
-                    && edit.insert.iter().all(|run| &run.attrs == attrs)
+                    && edit
+                        .insert
+                        .iter()
+                        .all(|run| &run.attrs == attrs && valid_xml_text(&run.text))
             }))
     {
         return Err(failure());
