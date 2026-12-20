@@ -1,5 +1,8 @@
 ---
-"@betteroffice/rust-crates": patch
+'@betteroffice/python-xlsx': patch
+'@betteroffice/rust-crates': patch
+'@betteroffice/xlsx': patch
+'@betteroffice/xlsx-native': patch
 ---
 
-The inherited border and fill passes no longer resolve and clone every visible cell's style when the cell cannot draw one.
+Sheets with styled rows or columns render faster.
