@@ -7916,6 +7916,39 @@ mod tests {
     }
 
     #[test]
+    fn nested_preferences_do_not_inflate_image_floors_in_other_rows() {
+        let padding = json!({"left":10,"right":10,"top":0,"bottom":0});
+        let image = |id: &str| {
+            json!({"id":id,"padding":padding,"blocks":[
+                {"kind":"image","id":format!("{id}-image"),"src":"img","width":80,"height":40}
+            ]})
+        };
+        let nested = |id: &str| {
+            json!({"id":id,"padding":padding,"blocks":[
+                {"kind":"table","id":format!("{id}-table"),"width":2700,"widthType":"dxa","tableLayout":"autofit",
+                 "rows":[{"id":format!("{id}-row"),"cells":[{"id":format!("{id}-cell"),"blocks":[]}]}]}
+            ]})
+        };
+        let table: TableBlock = serde_json::from_value(json!({
+            "id":0,"tableLayout":"autofit","widthType":"dxa","width":4500,"columnWidths":[80,220],
+            "rows":[{"id":0,"cells":[nested("a"),image("b")]},
+                    {"id":1,"cells":[image("c"),nested("d")]}]
+        }))
+        .unwrap();
+        let config = MeasurementConfig::default();
+        assert_eq!(
+            fitted_table_column_widths(&table, 300.0, &config),
+            (vec![150.0, 150.0], true)
+        );
+        let mut tight = table;
+        tight.width = Some(3000.0);
+        assert_eq!(
+            fitted_table_column_widths(&tight, 200.0, &config),
+            (vec![100.0, 100.0], true)
+        );
+    }
+
+    #[test]
     fn fitting_a_nested_table_does_not_shrink_an_image_in_its_neighbour() {
         let table: TableBlock=serde_json::from_value(json!({
             "id":0,"tableLayout":"autofit","widthType":"dxa","width":3750,"columnWidths":[150,100],

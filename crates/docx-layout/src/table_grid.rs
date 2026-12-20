@@ -900,35 +900,51 @@ pub(crate) fn shrinkable_text_grid(table: &TableBlock) -> bool {
             .all(|cell| simple_cell(cell) && cell.blocks.iter().all(wrapping_text))
 }
 
-// Only an autofit text grid is a soft width preference. Reserve the entire
-// measured minimum for columns with an image, fixed grid or unwrappable run.
-fn fit_nested_columns(table: &TableBlock, minimums: &[f64], target: f64) -> Option<Vec<f64>> {
+// A flexible preference from one row must not become a hard floor for an
+// image in another. Compute each cell's floor before combining rows.
+fn fit_nested_columns(
+    table: &TableBlock,
+    minimums: &[f64],
+    target: f64,
+    content_widths: Option<&[Vec<Option<(f64, f64)>>]>,
+) -> Option<Vec<f64>> {
     if !has_absolute_nested_table(table) {
         return None;
     }
     let mut floors = vec![0.0_f64; minimums.len()];
-    for row in &table.rows {
+    for (row_index, row) in table.rows.iter().enumerate() {
         if row.cells.len() != floors.len() {
             return None;
         }
-        for ((floor, width), cell) in floors.iter_mut().zip(minimums).zip(&row.cells) {
+        for (index, (floor, cell)) in floors.iter_mut().zip(&row.cells).enumerate() {
             if !simple_cell(cell) {
                 return None;
             }
             let padding = cell.padding.as_ref()?;
-            if cell.blocks.iter().all(|block| match block {
-                LayoutBlock::Table(inner) => shrinkable_text_grid(inner),
-                _ => wrapping_text(block),
-            }) {
-                *floor = floor.max(padding.left + padding.right);
-            } else {
-                *floor = *width;
+            let mut required = padding.left + padding.right;
+            for block in &cell.blocks {
+                match block {
+                    LayoutBlock::Table(inner) if shrinkable_text_grid(inner) => (),
+                    LayoutBlock::Image(image) if image.anchor.is_none() => {
+                        required = required.max(image.width + padding.left + padding.right);
+                    }
+                    block if wrapping_text(block) => (),
+                    _ => {
+                        let measured = content_widths
+                            .and_then(|rows| rows.get(row_index))
+                            .and_then(|cells| cells.get(index))
+                            .copied()
+                            .flatten();
+                        required = required.max(cell.min_content_width.or(measured.map(|w| w.0))?);
+                    }
+                }
             }
+            *floor = floor.max(required);
         }
     }
     let reserved: f64 = floors.iter().sum();
     let flexible = minimums.iter().sum::<f64>() - reserved;
-    if target <= reserved
+    if target < reserved
         || flexible <= 0.0
         || minimums
             .iter()
@@ -985,7 +1001,7 @@ fn autofit_column_widths(
         })),
     );
     if target < min_total {
-        if let Some(widths) = fit_nested_columns(table_block, &minimums, target) {
+        if let Some(widths) = fit_nested_columns(table_block, &minimums, target, content_widths) {
             return Some(widths);
         }
         let scale = target / min_total;
