@@ -12,7 +12,7 @@ use docx_parse::paragraph_identity::{
 use docx_parse::paragraph_patch::{InsertedTextV1, PatchErrorCode, UnitV1};
 use docx_parse::s9::{S9DocumentBodyWire, S9PackageWire, S9SectionWire};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
-use docx_parse::serializer::s13::{element_span, update_core_properties};
+use docx_parse::serializer::s13::{self, update_core_properties};
 use docx_parse::serializer::{
     DroppedStructure, KeptParagraph, S13ParagraphId, S13ParagraphIds, S13PatchedPart,
     S13SaveOptions, S13SaveReport, S13SaveRequest, S13SelectiveSave, S13SourceParagraphs,
@@ -475,6 +475,12 @@ impl EditingDoc {
         {
             return None;
         }
+        if !self.has_note_separator_state(&[]) {
+            let seeded = self.note_separator_state().ok()??;
+            if !self.has_note_separator_state(&seeded) {
+                return None;
+            }
+        }
         let (insert, body) = InlineInsertion::recorded(self, paragraph, &proof, kind)?;
         let original = String::from_utf8(read_source_part(&index.bytes(), path).ok()?).ok()?;
         let candidates = insert.candidates(&original, ordinal, kind)?;
@@ -488,12 +494,6 @@ impl EditingDoc {
             original.as_bytes(),
         )
         .ok()?;
-        if !self.has_note_separator_state(&[]) {
-            let seeded = self.note_separator_state().ok()??;
-            if !self.has_note_separator_state(&seeded) {
-                return None;
-            }
-        }
         #[cfg(test)]
         INLINE_PROJECTIONS.set(INLINE_PROJECTIONS.get() + 1);
         let (mut output, _, _) = self
@@ -1367,6 +1367,7 @@ fn save_stamp(
 
 #[cfg(test)]
 thread_local! {
+    static SOURCE_PART_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static INLINE_PROJECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static INLINE_RESEEDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static INLINE_REOPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -1637,6 +1638,9 @@ impl InlineInsertion {
                     "w:drawing"
                         if kind == "image" && item.child_by_full_name("wp:inline").is_some() =>
                     {
+                        if atoms != 0 || child.child_by_full_name("w:t").is_some() {
+                            return None;
+                        }
                         atoms += 1;
                         let base = offset;
                         offset = offset.checked_add(1)?;
@@ -1666,13 +1670,13 @@ impl InlineInsertion {
                 {
                     continue;
                 }
-                let span = inline_span(raw_child, &[j as u32])?;
+                let span = element_span(raw_child, &[j as u32])?;
                 let raw = raw_child.get(span.clone())?;
                 sites.push(range.start + span.start + text_byte(raw, &text[..byte])?);
             }
             if touched {
                 let properties = if child.child_by_full_name("w:rPr").is_some() {
-                    raw_child.get(inline_span(raw_child, &[0])?)?
+                    raw_child.get(element_span(raw_child, &[0])?)?
                 } else {
                     ""
                 };
@@ -1684,18 +1688,15 @@ impl InlineInsertion {
     }
 }
 
-fn inline_span(xml: &str, path: &[u32]) -> Option<std::ops::Range<usize>> {
-    let span = element_span(xml, path)?;
+fn element_span(xml: &str, path: &[u32]) -> Option<std::ops::Range<usize>> {
+    let span = s13::element_span(xml, path)?;
     #[cfg(test)]
-    {
-        let bytes = if path.is_empty() { span.end } else { xml.len() };
-        INLINE_SPAN_BYTES.set(INLINE_SPAN_BYTES.get() + bytes);
-    }
+    INLINE_SPAN_BYTES.set(INLINE_SPAN_BYTES.get() + span.end);
     Some(span)
 }
 
 fn next_child_span(paragraph: &str, cursor: &mut usize) -> Option<std::ops::Range<usize>> {
-    let span = inline_span(paragraph.get(*cursor..)?, &[])?;
+    let span = element_span(paragraph.get(*cursor..)?, &[])?;
     let start = *cursor + span.start;
     *cursor += span.end;
     Some(start..*cursor)
@@ -1722,7 +1723,7 @@ fn control_run_properties<'a>(raw: &'a str, control: &XmlElement) -> Option<&'a 
     if properties.next().is_some() {
         return None;
     }
-    raw.get(inline_span(raw, &[i as u32, 0, j as u32])?)
+    raw.get(element_span(raw, &[i as u32, 0, j as u32])?)
 }
 
 fn start_tag_end(element: &str) -> Option<usize> {
@@ -3131,6 +3132,8 @@ fn unedited_body_slices<'a>(
 }
 
 fn read_source_part(source: &[u8], part: &str) -> Result<Vec<u8>, String> {
+    #[cfg(test)]
+    SOURCE_PART_READS.set(SOURCE_PART_READS.get() + 1);
     ooxml_opc::unzip_parts_where(source, ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES, |name| {
         name == part
     })?
@@ -3223,7 +3226,7 @@ mod inline_tests {
         );
         let mut cursor = start_tag_end(xml).unwrap();
         for i in 0..4 {
-            let expected = element_span(xml, &[i]).unwrap();
+            let expected = s13::element_span(xml, &[i]).unwrap();
             assert_eq!(next_child_span(xml, &mut cursor), Some(expected));
         }
         assert_eq!(next_child_span(xml, &mut cursor), None);
@@ -3244,6 +3247,25 @@ mod inline_tests {
             INLINE_SPAN_BYTES.get()
         };
         assert!(work(2_000) < 3 * work(1_000));
+    }
+
+    #[test]
+    fn mismatched_separators_decline_before_reading_source() {
+        let notes = ooxml_opc::rezip_parts(&crate::seed::fixture::principal_parts()).unwrap();
+        let state = seeded(&notes).note_separator_state().unwrap().unwrap();
+        for kind in ["sdt", "image"] {
+            let doc = seeded(&fixture(kind, false).0);
+            insert(&doc, 1);
+            assert!(doc.save_inline_insertion(0, kind).is_some());
+            doc.set_note_separator_state(Some(Arc::clone(&state)));
+            SOURCE_PART_READS.set(0);
+            INLINE_SPAN_BYTES.set(0);
+            INLINE_PROJECTIONS.set(0);
+            assert!(doc.save_inline_insertion(0, kind).is_none());
+            assert_eq!(SOURCE_PART_READS.get(), 0);
+            assert_eq!(INLINE_SPAN_BYTES.get(), 0);
+            assert_eq!(INLINE_PROJECTIONS.get(), 0);
+        }
     }
 
     #[test]
