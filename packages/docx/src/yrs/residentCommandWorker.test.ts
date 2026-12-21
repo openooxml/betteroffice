@@ -1778,7 +1778,9 @@ test('known_limit setHyperlink ignores a new label of only U+0001', async () => 
       selection, hyperlink: { href: '#new' }, displayText: '\u0001', expectVersion: initial.frame.payload.documentVersion!,
     }));
     expect(changed.outcomes[0]?.status).toBe('applied');
-    expect(engine.storySegments('body')[0]).toMatchObject({ text: 'A\u0001B', attributes: { hyperlink: { href: '#new' } } });
+    const segments = engine.storySegments('body').filter(segment => segment.kind === 'text');
+    expect(segments.map(segment => segment.text).join('')).toBe('A\u0001B');
+    for (const segment of segments) expect(segment.attributes.hyperlink).toMatchObject({ href: '#new' });
   } finally { client.destroy(); }
 }, TIMEOUT);
 
