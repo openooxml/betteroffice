@@ -864,7 +864,11 @@ fn relationship_source(id: &str, save: RelationshipSave) -> Vec<u8> {
             r#"<w:sectPr><w:headerReference xmlns:r="{OFFICE_RELS}" r:id="rId0" w:type="default"/></w:sectPr>"#
         ));
         let header = format!(r#"<w:hdr {NS}>{}</w:hdr>"#, paragraph("10000003", &link));
-        let mut source = parts(&package(&body, false, &[("header1.xml", "header", &header)]));
+        let mut source = parts(&package(
+            &body,
+            false,
+            &[("header1.xml", "header", &header)],
+        ));
         let rels = format!(
             r#"<Relationships xmlns="{RELS}">{}</Relationships>"#,
             entry('"')
