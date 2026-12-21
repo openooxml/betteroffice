@@ -4,6 +4,7 @@ use std::sync::Arc;
 use docx_edit::save::session::{SessionSaveError, SessionSaveOptions, Unsupported};
 use docx_edit::session::{EditSessionCore, Host};
 use docx_edit::{EngineSession, seed_from_docx};
+use docx_parse::namespaces::W;
 use serde_json::{Value, json};
 
 #[allow(dead_code)]
@@ -31,6 +32,17 @@ fn request(package: &Value, font: u32) -> Value {
     request
 }
 
+fn spacing(session: &EditSessionCore) -> Value {
+    let paragraphs: Value = serde_json::from_str(&session.paragraphs("body").unwrap()).unwrap();
+    assert_eq!(paragraphs.as_array().unwrap().len(), 1);
+    let props = &paragraphs[0]["properties"];
+    json!([
+        props["spaceAfter"].as_f64(),
+        props["lineSpacing"].as_f64(),
+        props["lineSpacingRule"]
+    ])
+}
+
 #[test]
 fn styles_part_lookup_in_s3_and_s9() {
     let body = fixture::para("00000001", &fixture::run("Body"));
@@ -42,10 +54,25 @@ fn styles_part_lookup_in_s3_and_s9() {
         doc_defaults: Some(docx_parse::DocDefaults::default()),
         ..Default::default()
     };
+    let word = docx_parse::StyleDefinitions {
+        doc_defaults: Some(docx_parse::DocDefaults {
+            p_pr: Some(docx_parse::ParagraphFormatting {
+                space_after: Some(160.0),
+                line_spacing: Some(278.0),
+                line_spacing_rule: Some("auto".to_owned()),
+                ..Default::default()
+            }),
+            r_pr: None,
+        }),
+        ..Default::default()
+    };
+    let omitted = format!("<w:styles xmlns:w='{W}'/>");
     let xml = styles.as_str();
     for (name, xml, s3, s9) in [
         ("customStyles.xml", xml, None, None),
+        ("customStyles.xml", omitted.as_str(), None, None),
         ("Styles.xml", xml, None, Some(explicit.clone())),
+        ("Styles.xml", omitted.as_str(), None, Some(word)),
         ("styles.xml", "", Some(Default::default()), None),
         ("styles.xml", xml, Some(explicit.clone()), Some(explicit)),
     ] {
@@ -56,11 +83,12 @@ fn styles_part_lookup_in_s3_and_s9() {
         let wire = docx_parse::parse_docx_s9_wire(&bytes, Default::default()).unwrap();
         assert_eq!(projection.styles, s3, "{name}");
         assert_eq!(wire.document.package.styles, s9, "{name}");
-        let session = open(&bytes);
-        let paragraphs: Value = serde_json::from_str(&session.paragraphs("body").unwrap()).unwrap();
-        for key in ["spaceAfter", "lineSpacing", "lineSpacingRule"] {
-            assert!(paragraphs[0]["properties"][key].is_null(), "{name}: {key}");
-        }
+        let expected = if name == "Styles.xml" && xml == omitted {
+            json!([160.0, 278.0, "auto"])
+        } else {
+            json!([null, null, null])
+        };
+        assert_eq!(spacing(&open(&bytes)), expected, "{name}: {xml}");
     }
 }
 
@@ -241,7 +269,14 @@ fn setting_style_language_preserves_every_page_start() {
         session.save_docx(&SessionSaveOptions::default()),
         Err(SessionSaveError::Unsupported(Unsupported::StyleLanguages))
     ));
-    let mut parts = ooxml_opc::unzip_parts(&bytes).unwrap();
+    let saved = save_language(&session, &bytes);
+    let defaults = &package(&saved)["styles"]["docDefaults"];
+    assert_eq!(defaults["rPr"]["language"]["latin"], "de-DE");
+    assert_eq!(pages(&open(&saved), &saved), before);
+}
+
+fn save_language(session: &EditSessionCore, bytes: &[u8]) -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(bytes).unwrap();
     let (_, styles) = parts
         .iter_mut()
         .find(|(path, _)| path == "word/styles.xml")
@@ -252,10 +287,71 @@ fn setting_style_language_preserves_every_page_start() {
     assert!(xml.contains("docDefaults") && xml.contains("de-DE"));
     assert!(!xml.contains("pPrDefault") && !xml.contains("<w:spacing"));
     *styles = xml.into_bytes();
-    let saved = ooxml_opc::rezip_parts(&parts).unwrap();
-    let defaults = &package(&saved)["styles"]["docDefaults"];
-    assert_eq!(defaults["rPr"]["language"]["latin"], "de-DE");
-    assert_eq!(pages(&open(&saved), &saved), before);
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+fn language_spacing(styles: &str) -> (Value, Value) {
+    let body = fixture::para("00000001", &fixture::run("Body"));
+    let bytes = fixture::Package::new(&body).styles(styles).bytes();
+    let session = open(&bytes);
+    let before = spacing(&session);
+    assert!(
+        session
+            .set_style_language(None, r#"{"lang":"de-DE"}"#)
+            .unwrap()
+    );
+    assert_eq!(spacing(&session), before, "{styles}");
+    let saved = save_language(&session, &bytes);
+    (before, spacing(&open(&saved)))
+}
+
+#[test]
+fn setting_style_language_preserves_implicit_word_spacing() {
+    for xml in [
+        format!("<w:styles xmlns:w='{W}'/>"),
+        format!("<w:styles xmlns:w='{W}'><w:style w:styleId='Normal'/></w:styles>"),
+        format!("<w:styles xmlns:w='{W}'><w:docDefaults/></w:styles>"),
+        format!(
+            "<w:styles xmlns:w='{W}'><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val='22'/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>"
+        ),
+    ] {
+        let (before, reopened) = language_spacing(&xml);
+        assert_eq!(before, json!([160.0, 278.0, "auto"]), "{xml}");
+        assert_eq!(reopened, before, "{xml}");
+    }
+}
+
+#[test]
+fn setting_style_language_preserves_spacing_with_other_namespace_bindings() {
+    let strict = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+    for xml in [
+        format!("<styles xmlns='{W}'><docDefaults/></styles>"),
+        format!("<s:styles xmlns:s='{W}'><s:docDefaults/></s:styles>"),
+        format!("<w:styles xmlns:w='{W}' xmlns:s='{strict}'><s:docDefaults/></w:styles>"),
+        format!("<w:styles xmlns:w='{W}' xmlns:s='{W}'><s:docDefaults/></w:styles>"),
+        format!("<w:styles xmlns:w='{W}'><docDefaults/></w:styles>"),
+        format!("<w:styles xmlns:w='{W}'><w:docDefaults xmlns:w='{W}'/></w:styles>"),
+        format!("<w:styles xmlns:w='{W}'><w:docDefaults xmlns:w='{strict}'/></w:styles>"),
+        format!("<w:styles xmlns:w='{W}'><w:docDefaults xmlns='urn:other'/></w:styles>"),
+        format!("<w:styles xmlns:w='{W}'><w:docDefaults xmlns:s='urn:other'/></w:styles>"),
+    ] {
+        let (before, reopened) = language_spacing(&xml);
+        assert_eq!(before, json!([null, null, null]), "{xml}");
+        assert_eq!(reopened, before, "{xml}");
+    }
+}
+
+#[test]
+fn creating_language_defaults_replaces_synthetic_spacing_on_other_roots() {
+    for xml in [
+        format!("<styles xmlns='{W}'/>"),
+        format!("<s:styles xmlns:s='{W}'/>"),
+        format!("<w:styles xmlns:w='{W}'><w:style xmlns:r='urn:other'/></w:styles>"),
+    ] {
+        let (before, reopened) = language_spacing(&xml);
+        assert_eq!(before, json!([160.0, 259.0, "auto"]), "{xml}");
+        assert_eq!(reopened, json!([null, null, null]), "{xml}");
+    }
 }
 
 const SERIF: &[u8] = include_bytes!("../../../packages/fonts/assets/LiberationSerif-Regular.ttf");

@@ -546,6 +546,7 @@ mod cell_spacing_round_trip {
 
     const CELL: &str = "body:t0:r0c0";
     const FIRST: &str = "00000A01";
+    const EMPTY: &str = "<w:docDefaults><w:pPrDefault/></w:docDefaults>";
     const SPACING: &str = r#"<w:spacing w:before="240" w:after="240"/><w:contextualSpacing/>"#;
 
     fn body() -> String {
@@ -561,9 +562,9 @@ mod cell_spacing_round_trip {
         table(&[p(FIRST, "A") + &p("00000A02", "B")])
     }
 
-    fn source() -> Vec<u8> {
+    fn source(defaults: &str) -> Vec<u8> {
         let styles = format!(
-            r#"<w:docDefaults><w:pPrDefault/></w:docDefaults>
+            r#"{defaults}
                <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
                  <w:name w:val="Normal"/><w:pPr>{SPACING}</w:pPr>
                </w:style>
@@ -637,9 +638,14 @@ mod cell_spacing_round_trip {
         docx_parse::write_docx_s13(request, bytes).unwrap()
     }
 
-    fn initial(table: &TableBlock) {
+    fn initial(table: &TableBlock, defaults: &str) {
         assert_eq!(edges(table, 0, 0), (0.0, 16.0));
         assert_eq!(edges(table, 0, 1), (16.0, 0.0));
+        if defaults.is_empty() {
+            let spacing = attrs(table, 0, 0).spacing.as_ref().unwrap();
+            assert!((spacing.line.unwrap() - 278.0 / 240.0).abs() < 1e-9);
+            assert_eq!(spacing.line_rule.as_deref(), Some("auto"));
+        }
     }
 
     fn check(style: &str, table: TableBlock, saved: &[u8], normal_before: f64) {
@@ -670,12 +676,14 @@ mod cell_spacing_round_trip {
     }
 
     fn via_session(normal_before: f64, change: impl Fn(&EditSessionCore, &str)) {
-        let bytes = source();
-        let editor = session(&bytes, true);
-        initial(&live(&editor));
-        for style in ["Other", "Normal"] {
-            change(&editor, style);
-            check_session(&bytes, &editor, style, live(&editor), normal_before);
+        for defaults in [EMPTY, ""] {
+            let bytes = source(defaults);
+            let editor = session(&bytes, true);
+            initial(&live(&editor), defaults);
+            for style in ["Other", "Normal"] {
+                change(&editor, style);
+                check_session(&bytes, &editor, style, live(&editor), normal_before);
+            }
         }
     }
 
@@ -739,24 +747,28 @@ mod cell_spacing_round_trip {
     }
 
     fn via_engine(
+        cases: &[&str],
         normal_before: f64,
         change: impl Fn(&EditingDoc, &ParaSelector, &str, &StyleResolver),
     ) {
-        let bytes = source();
-        let engine = open(&bytes);
-        let styles = StyleResolver::from_parts(&ooxml_opc::unzip_parts(&bytes).unwrap()).unwrap();
-        let selector = ParaSelector::One(FIRST.to_owned());
-        let env = RenderEnv::default();
-        let current = || layout(&engine.lower_story_json("body", &env).unwrap());
-        initial(&current());
-        for style in ["Other", "Normal"] {
-            change(engine.doc(), &selector, style, &styles);
-            let table = current();
-            let exporter = session(&bytes, false);
-            exporter
-                .load(&engine.doc().encode_state_as_update_v1())
-                .unwrap();
-            check_session(&bytes, &exporter, style, table, normal_before);
+        for defaults in cases {
+            let bytes = source(defaults);
+            let engine = open(&bytes);
+            let parts = ooxml_opc::unzip_parts(&bytes).unwrap();
+            let styles = StyleResolver::from_parts(&parts).unwrap();
+            let selector = ParaSelector::One(FIRST.to_owned());
+            let env = RenderEnv::default();
+            let current = || layout(&engine.lower_story_json("body", &env).unwrap());
+            initial(&current(), defaults);
+            for style in ["Other", "Normal"] {
+                change(engine.doc(), &selector, style, &styles);
+                let table = current();
+                let exporter = session(&bytes, false);
+                exporter
+                    .load(&engine.doc().encode_state_as_update_v1())
+                    .unwrap();
+                check_session(&bytes, &exporter, style, table, normal_before);
+            }
         }
     }
 
@@ -764,8 +776,8 @@ mod cell_spacing_round_trip {
     fn restyle_via_engine_batch_matches_reopen() {
         use docx_edit::{EditOperation, EditRequest, EditStep, ParagraphTarget, UndoSession};
 
-        let undo = UndoSession::new();
-        via_engine(16.0, |doc, _, style, _| {
+        via_engine(&[EMPTY, ""], 16.0, |doc, _, style, _| {
+            let undo = UndoSession::new();
             let request = EditRequest {
                 expect_version: doc.version(),
                 source: docx_edit::EditSource::Host,
@@ -784,7 +796,7 @@ mod cell_spacing_round_trip {
 
     #[test]
     fn restyle_paragraphs_matches_reopen() {
-        via_engine(0.0, |doc, selector, style, styles| {
+        via_engine(&[EMPTY, ""], 0.0, |doc, selector, style, styles| {
             doc.restyle_paragraphs(&EditCtx::local("", ""), selector, style, styles)
                 .unwrap();
         });
@@ -792,7 +804,7 @@ mod cell_spacing_round_trip {
 
     #[test]
     fn restyle_via_resolved_style_projection_matches_reopen() {
-        via_engine(0.0, |doc, selector, style, _| {
+        via_engine(&[EMPTY], 0.0, |doc, selector, style, _| {
             let projection = ResolvedStyleProjection {
                 style_id: style.to_owned(),
                 known: true,

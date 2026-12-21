@@ -2172,6 +2172,12 @@ fn plain_restyle_saves_style_properties_as_inherited() {
 
 #[test]
 fn plain_restyle_adds_and_removes_inherited_property_objects() {
+    for defaults in ["<w:docDefaults><w:pPrDefault/></w:docDefaults>", ""] {
+        check_inherited_property_objects(defaults);
+    }
+}
+
+fn check_inherited_property_objects(defaults: &str) {
     let bordered = concat!(
         "<w:pPr><w:keepNext/>",
         "<w:pBdr><w:top w:val=\"single\" w:sz=\"4\"/>",
@@ -2188,12 +2194,7 @@ fn plain_restyle_adds_and_removes_inherited_property_objects() {
         (bordered, top_only),
         (top_only, bordered),
     ] {
-        let (doc, bytes, styles) = restyle_source_with_defaults(
-            content,
-            previous,
-            next,
-            "<w:docDefaults><w:pPrDefault/></w:docDefaults>",
-        );
+        let (doc, bytes, styles) = restyle_source_with_defaults(content, previous, next, defaults);
         doc.restyle_paragraphs(
             &ctx(),
             &ParaSelector::One("00000001".to_owned()),
@@ -2265,14 +2266,15 @@ fn plain_restyle_adds_and_removes_inherited_property_objects() {
         let original = serde_json::to_value(properties.get("_originalFormatting")).unwrap();
         assert_eq!(original, json!({"styleId": "B"}));
         if next.is_empty() {
-            for key in [
-                "borders",
-                "spaceBefore",
-                "spaceAfter",
-                "indentLeft",
-                "keepNext",
-            ] {
+            for key in ["borders", "spaceBefore", "indentLeft", "keepNext"] {
                 assert!(!properties.contains_key(key), "{key}");
+            }
+            if defaults.is_empty() {
+                assert_eq!(properties.get("spaceAfter"), Some(&Any::Number(160.0)));
+                assert_eq!(properties.get("lineSpacing"), Some(&Any::Number(278.0)));
+                assert_eq!(properties.get("lineSpacingRule"), Some(&Any::from("auto")));
+            } else {
+                assert!(!properties.contains_key("spaceAfter"));
             }
         } else {
             let borders = serde_json::to_value(properties.get("borders")).unwrap();
