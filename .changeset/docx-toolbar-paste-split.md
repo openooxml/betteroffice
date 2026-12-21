@@ -3,4 +3,4 @@
 '@betteroffice/docx-i18n': patch
 ---
 
-`<ToolbarCommand id="paste" />` adds an opt-in split button with Paste and Paste text only. Both choices show their current keyboard shortcuts and explain when they’re unavailable.
+`<ToolbarCommand id="paste" />` now renders a split button with Paste and Paste text only. A `className` given to it now lands on the wrapper around both buttons, so CSS aimed at the button must target the inner button.
