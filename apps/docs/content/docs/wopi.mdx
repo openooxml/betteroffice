@@ -271,7 +271,10 @@ end to end with this app.
    remote servers or Nextcloud refuses the connection:
    `occ config:system:set allow_local_remote_servers --value=true --type=boolean`.
    Leave it off when the app is reachable at a public address.
-6. Open a DOCX, XLSX or PPTX file and check viewing, editing, save and a
+6. After setting the URLs, run `occ richdocuments:activate-config`.
+   Nextcloud caches discovery, so rerun the command after changing the
+   app's address or version.
+7. Open a DOCX, XLSX or PPTX file and check viewing, editing, save and a
    second user joining.
 
 Known limitations versus a Collabora server:
