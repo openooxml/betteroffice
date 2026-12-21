@@ -1,7 +1,8 @@
 ---
 '@betteroffice/docx': patch
 '@betteroffice/docx-native': patch
+'@betteroffice/python-docx': patch
 '@betteroffice/rust-crates': patch
 ---
 
-Typing in long DOCX documents with many footnotes or endnotes is faster.
+Long DOCX documents with many footnotes or endnotes update their layout faster after an edit.
