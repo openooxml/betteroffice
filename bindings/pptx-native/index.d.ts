@@ -83,6 +83,7 @@ export declare class PptxDocument {
   addTextBoxJson(args: string): string
   addTextBoxProfiledJson(args: string): string
   addShapeJson(args: string): string
+  addLineJson(args: string): string
   addPictureJson(args: string): string
   removeShapeJson(args: string): string
   bringShapeToFrontJson(args: string): string

@@ -450,11 +450,12 @@ export function ReplaceDialog({
         setPhase({ kind: 'idle' });
         return;
       }
+      const rangeTarget = { sheetId: cell.sheetId, range: { kind: 'rowCol' as const, start: at, end: at } };
       const request: XlsxEditRequest = {
         expectVersion: version,
         steps: [{
           op: 'replaceText',
-          target: { sheetId: cell.sheetId, range: { kind: 'rowCol', start: at, end: at } },
+          target: rangeTarget,
           query,
           replacement,
           entireCell,
@@ -474,7 +475,7 @@ export function ReplaceDialog({
       const preview = validation.previews[0];
       if (!validation.wouldApply || !preview?.wouldChange) {
         setPhase({ kind: 'preview', preview: preview ?? {
-          stepIndex: 0, target: request.steps[0].target, wouldChange: false,
+          stepIndex: 0, target: rangeTarget, wouldChange: false,
           changedCellCount: 0, replace: undefined,
         }, stats: preview?.replace ?? null });
         await selectMatch(found, index);
@@ -514,7 +515,7 @@ export function ReplaceDialog({
         setPhase({ kind: 'idle' });
         return;
       }
-      const steps: XlsxEditStep[] = scopeTargets(target, scope).map((range) => ({
+      const steps: Extract<XlsxEditStep, { op: 'replaceText' }>[] = scopeTargets(target, scope).map((range) => ({
         op: 'replaceText',
         target: range,
         query,

@@ -25,6 +25,7 @@ fn range_png_options(args: &str) -> Result<RenderOptions, String> {
         scale: args.scale.unwrap_or(1.0),
         max_width: args.max_width,
         max_height: args.max_height,
+        ..RenderOptions::default()
     })
 }
 
@@ -934,6 +935,12 @@ impl Session {
     pub fn conditional_formats_json(&self, sheet: u32) -> Result<String, String> {
         self.workbook
             .conditional_formats_json(SheetId(sheet))
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn read_sheet_layout_json(&self, sheet: u32, request: &str) -> Result<String, String> {
+        self.workbook
+            .read_sheet_layout_json(SheetId(sheet), request)
             .map_err(|error| error.to_string())
     }
 

@@ -28,6 +28,7 @@ export interface OverflowRegistry {
 }
 
 export const ToolbarOverflowContext = createContext<OverflowRegistry | null>(null);
+export const ToolbarHiddenUnitsContext = createContext<readonly HTMLElement[] | undefined>(undefined);
 
 function findItem(
   entries: readonly OverflowMenuEntry[],

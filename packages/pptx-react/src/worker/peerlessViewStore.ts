@@ -12,6 +12,9 @@ import type {
 import { measureEchoPosition } from './localEchoPainter';
 import type { DefaultFontPayload } from '../../../../shared/pptxDefaultFonts';
 import type { CommandTicket } from '../../../../shared/office-session/commands/types';
+import { PptxCommandRefusedError } from '../commands/PptxCommandRefusedError';
+
+export { PptxCommandRefusedError };
 
 export const PEERLESS_ACTIVE_CONTEXT_BYTES = 16 * 1024;
 export const PEERLESS_PENDING_INTENTS = 256;
@@ -102,6 +105,8 @@ interface WaitingInput {
   ticket?: CommandTicket;
   after?: WaitingInput;
   cancelled?: boolean;
+  host?: { caret: PresentationCommandSelected | null; exact: boolean; version?: string };
+  lost?: boolean;
   basis: PresentationCommandBasis;
   basisThroughSeq: number;
   intent: PresentationCommandIntent;
@@ -143,18 +148,12 @@ export class PptxFrameDecodeError extends Error {
   }
 }
 
-export class PptxCommandRefusedError extends Error {
-  override readonly name = 'PptxCommandRefusedError';
-  constructor(readonly operation: PresentationCommandIntent['kind'], readonly outcome: PresentationCommandOutcome) {
-    super(`Presentation ${operation} refused: ${outcome.reason}`);
-  }
-}
-
 export const peerlessEchoStores = new WeakSet<PeerlessViewStore>();
 
 export function createPeerlessViewStore(
   client: PresentationCommandClient, painters: PeerlessViewPainters,
   { echoEnabled = false, onError }: { echoEnabled?: boolean; onError?(error: PptxFrameDecodeError | PptxCommandRefusedError): void } = {},
+  allowsSelection = () => true,
 ): PeerlessViewStore {
   const initial = client.state;
   const identity = { session: initial.session, incarnation: initial.incarnation, epoch: initial.epoch };
@@ -163,6 +162,8 @@ export function createPeerlessViewStore(
   const structure = new Set<() => void>();
   const editState = new Set<() => void>();
   const waiting: WaitingInput[] = [];
+  const hosts = new Set<WaitingInput>();
+  let lastHost: WaitingInput | undefined;
   const submitted = new Map<WaitingInput, PresentationCommandIntent>();
   const replies = new Map<number, PresentationCommandSelected | null>();
   const navigationTargets = new Map<number, string>();
@@ -191,7 +192,7 @@ export function createPeerlessViewStore(
     ? { selection: initial.selection, run: initial.editState.toolbar.echoRun } : null;
   const echoContexts = new Map<number, NonNullable<typeof echoContext>>();
   let view: PeerlessViewSnapshot = {
-    confirmed: initial.frame ? decodeFrame(initial.frame) : null, selection: initial.selection, focused: false,
+    confirmed: initial.frame ? decodeFrame(initial.frame) : null, selection: allowsSelection() ? initial.selection : null, focused: false,
     caret: null, selectionRects: [], composition: null, echo: null, activeLine: null,
     activeContextBytes: 0, pending: [], waitingInputCount: 0,
     appliedThroughSeq: initial.throughSeq, presentedThroughSeq: initial.frame?.coversThroughSeq ?? initial.throughSeq,
@@ -219,12 +220,17 @@ export function createPeerlessViewStore(
   }
 
   function reference(predecessorSelection = false): PresentationCommandSelectionReference | null {
+    if (!allowsSelection()) return null;
     if (!known() || predecessorSelection && !localOnlySelection && localSelectionSeq > view.presentedThroughSeq) {
       const at: PresentationCommandSelectionReference = { source: 'afterSeq',
         seq: sharedInput ? chainTailInput?.ticket?.seq ?? selectionTailSeq : chainTail };
       if (sharedInput && chainTailInput) resultReferences.set(at, chainTailInput);
       return at;
     }
+    return confirmedReference();
+  }
+
+  function confirmedReference(): PresentationCommandSelectionReference | null {
     const selected = view.selection;
     if (selected?.kind === 'object') {
       if (!selected.storyId || !view.editState.toolbar.canEditText) return null;
@@ -356,6 +362,7 @@ export function createPeerlessViewStore(
         ? [new PptxCommandRefusedError(record.intent.kind, outcome)] : [];
     });
     for (const outcome of ack.outcomes) quietSeqs.delete(outcome.seq);
+    const selection = allowsSelection() ? ack.selection : null;
     if (ack.historyThroughSeq === ack.throughSeq) {
       localOnlySelection = false;
       localSelectionSeq = ack.throughSeq;
@@ -363,7 +370,7 @@ export function createPeerlessViewStore(
         ack.selection.storyId === view.composition.selection?.storyId
         ? { ...view.composition, selection: ack.selection } : null;
       if (!composition) compositionVisible = false;
-      view = { ...view, selection: ack.selection, composition };
+      view = { ...view, selection, composition };
       if (ack.activeSlideId !== null && ack.activeSlideId !== undefined &&
         (!remoteHistory || ack.activeSlideId !== view.confirmed?.frame.slideId)) {
         navigationReply = { seq: ack.throughSeq, slideId: ack.activeSlideId };
@@ -375,22 +382,46 @@ export function createPeerlessViewStore(
         outcome?.status !== 'refused' && outcome?.status !== 'cancelled' &&
         (!navigationReply || ack.throughSeq > navigationReply.seq)) navigationReply = { seq: ack.throughSeq, slideId };
     }
-    replies.set(ack.throughSeq, ack.selection);
+    replies.set(ack.throughSeq, selection);
     echoContexts.set(ack.throughSeq, { selection: ack.selection, run: ack.editState.toolbar.echoRun });
     const rejected = new Set(ack.outcomes.filter((outcome) => outcome.status === 'refused' || outcome.status === 'cancelled')
       .map((outcome) => outcome.seq));
+    const unchanged = (rejected.size ? [...hosts] : []).find((input) => input.host?.version === ack.version && input.seq === ack.throughSeq && !input.lost &&
+      ack.outcomes.some(({ seq, status }) => seq === input.seq && status === 'refused'));
+    const caret = unchanged?.host?.caret;
+    const lost = [...rejected].some((seq) => seq !== unchanged?.seq);
     for (const record of view.pending) {
       if (record.afterSeq !== undefined && rejected.has(record.afterSeq)) rejected.add(record.seq);
     }
+    const dependencySeq = (input: WaitingInput) => {
+      const at = 'at' in input.intent.payload ? input.intent.payload.at : undefined;
+      return sharedInput ? input.after?.ticket?.seq : at?.source === 'afterSeq' ? at.seq : undefined;
+    };
+    const recover = unchanged && !lost && !ack.editState.readOnly && selection && selection.kind === undefined &&
+      caret && caret.kind === undefined && (unchanged.host?.exact ? sameSelection(caret, selection) :
+        caret.slideId === selection.slideId && caret.shapeId === selection.shapeId && caret.storyId === selection.storyId) &&
+      waiting.every((input) => {
+        const seq = dependencySeq(input);
+        return seq === undefined || !rejected.has(seq) || seq === unchanged.seq &&
+          ['insertText', 'replaceText', 'deleteBackward', 'deleteForward', 'paragraphBreak', 'compositionStart',
+            'compositionCommit', 'compositionEnd', 'moveSelection', 'formatText', 'setParagraphAlignment'].includes(input.intent.kind);
+      });
     const rejectedInputs = new Set<WaitingInput>();
     for (const input of waiting) {
-      const at = 'at' in input.intent.payload ? input.intent.payload.at : undefined;
-      if (sharedInput ? input.after && (rejectedInputs.has(input.after) ||
-        input.after.ticket?.seq !== undefined && rejected.has(input.after.ticket.seq))
-        : at?.source === 'afterSeq' && rejected.has(at.seq)) {
+      const seq = dependencySeq(input);
+      if (recover && seq === unchanged?.seq) {
+        input.intent = { ...input.intent, payload: { ...input.intent.payload, at: { source: 'confirmed', selection } } } as PresentationCommandIntent;
+        input.after = undefined;
+        input.basis = { epoch: ack.epoch, version: ack.version };
+        input.basisThroughSeq = ack.throughSeq;
+      } else if (seq !== undefined && rejected.has(seq) || sharedInput && input.after && rejectedInputs.has(input.after)) {
         rejectedInputs.add(input);
         if (!sharedInput) rejected.add(input.seq);
       }
+    }
+    if (lost || rejectedInputs.size) for (const input of hosts) {
+      if (rejectedInputs.has(input) || input.host?.version !== undefined && input.seq <= ack.throughSeq) hosts.delete(input);
+      else input.lost = true;
     }
     if (view.composition && [...view.pending.filter((record) => rejected.has(record.seq)), ...rejectedInputs].some((record) =>
       record.intent.kind === 'compositionStart' && record.intent.payload.compositionId === view.composition?.id)) {
@@ -431,7 +462,7 @@ export function createPeerlessViewStore(
       }
     }
     if (!view.confirmed) {
-      view = { ...view, selection: ack.selection, presentedThroughSeq: ack.throughSeq,
+      view = { ...view, selection, presentedThroughSeq: ack.throughSeq,
         pending: view.pending.filter((record) => record.seq > ack.throughSeq) };
       replies.clear(); echoContexts.clear();
     }
@@ -480,7 +511,7 @@ export function createPeerlessViewStore(
       drain();
       return true;
     }
-    const selection = activation ? replies.get(frame.coversThroughSeq) ?? null
+    const selection = !allowsSelection() ? null : activation ? replies.get(frame.coversThroughSeq) ?? null
       : localOnlySelection || localSelectionSeq > frame.coversThroughSeq ? view.selection
       : replies.has(frame.coversThroughSeq) ? replies.get(frame.coversThroughSeq)! : view.selection;
     let confirmed: PeerlessConfirmedFrame;
@@ -544,6 +575,8 @@ export function createPeerlessViewStore(
     failure = error;
     waiting.length = 0;
     submitted.clear();
+    hosts.clear();
+    lastHost = undefined;
     for (const reject of captured.values()) reject(error);
     view = { ...view, waitingInputCount: 0, editState: { ...view.editState, readOnly: true,
       toolbar: { ...view.editState.toolbar, canEditText: false } } };
@@ -551,6 +584,7 @@ export function createPeerlessViewStore(
   }
 
   function recordSent(input: WaitingInput, intent: PresentationCommandIntent): void {
+    if (input.host) input.host.version = client.state.version;
     if (sharedInput) {
       const predecessor = input.after?.ticket?.seq;
       if (predecessor !== undefined) intent = chainedIntent(intent, predecessor);
@@ -577,12 +611,21 @@ export function createPeerlessViewStore(
   function send(input: WaitingInput): void {
     let intent = input.intent;
     if (intent.kind === 'undo' || intent.kind === 'redo' || intent.kind === 'activateSlide' ||
-      intent.kind === 'insertTextBox' || intent.kind === 'insertShape' || intent.kind === 'insertPicture' || intent.kind === 'applyEdits' || intent.kind === 'registerFont' || intent.kind === 'invoke') {
+      intent.kind === 'insertSlide' || intent.kind === 'insertTextBox' || intent.kind === 'insertShape' || intent.kind === 'insertPicture' || intent.kind === 'applyEdits' || intent.kind === 'registerFont' || intent.kind === 'invoke') {
       input.basis = { epoch: identity.epoch, version: client.state.version };
       input.basisThroughSeq = client.state.throughSeq;
     }
     if (intent.kind === 'insertText' && input.chunks.length) {
       intent = { ...intent, payload: { ...intent.payload, text: intent.payload.text + input.chunks.join('') } };
+    }
+    if (intent.kind === 'selectAtPoint') {
+      const selectable = allowsSelection();
+      if (!selectable || !input.after && intent.payload.at?.source === 'afterSeq' && intent.payload.at.seq === 0) {
+        const { at: _unsent, ...payload } = intent.payload;
+        const confirmed = selectable ? confirmedReference() : null;
+        intent = { ...intent, payload: confirmed ? { ...payload, at: confirmed } : { ...payload, extend: false } };
+        if (!selectable) input.after = undefined;
+      }
     }
     let operation: Promise<PresentationCommandAck> | undefined;
     if (sharedInput) {
@@ -680,14 +723,16 @@ export function createPeerlessViewStore(
       if (failure) return Promise.reject(failure);
       if (view.inputFailure) view = { ...view, inputFailure: undefined };
       const wasKnown = known();
+      const clearsDisabledSelection = intent.kind === 'setSelection' && intent.payload.selection === null && !allowsSelection();
+      const chain = !wasKnown && !clearsDisabledSelection;
       const predecessor = sharedInput ? chainTailInput?.ticket?.seq ?? selectionTailSeq : chainTail;
       const originalReference = 'at' in intent.payload ? intent.payload.at : undefined;
-      let after = sharedInput && !wasKnown &&
+      let after = sharedInput && chain &&
         ('at' in intent.payload || intent.kind === 'setSelection' || intent.kind === 'compositionEnd' ||
           intent.kind === 'selectObject')
         ? chainTailInput : originalReference && resultReferences.get(originalReference);
       while (after?.cancelled) after = after.after;
-      if (!wasKnown && ('at' in intent.payload || intent.kind === 'setSelection' || intent.kind === 'compositionEnd')) {
+      if (chain && ('at' in intent.payload || intent.kind === 'setSelection' || intent.kind === 'compositionEnd')) {
         intent = chainedIntent(intent, predecessor);
       }
       if (wasKnown && intent.kind === 'setSelection') view = { ...view, selection: intent.payload.selection };
@@ -720,12 +765,20 @@ export function createPeerlessViewStore(
       let reject!: (error: unknown) => void;
       const operation = new Promise<PresentationCommandAck>((done, fail) => { resolve = done; reject = fail; });
       captured.set(operation, reject);
-      void operation.then(() => { captured.delete(operation); }, () => { captured.delete(operation); });
       const input: WaitingInput = { seq, intent, after, basisThroughSeq: view.presentedThroughSeq,
         basis: { epoch: identity.epoch, version: view.confirmed?.frame.version ?? client.state.version },
         echoed, quiet: !reportRefusal, chunks: [], operation, resolve, reject,
         waitForPredecessor: waitForPredecessor || intent.kind === 'selectObject' && after !== undefined &&
           ('shapeId' in intent.payload || after.intent.kind === 'setShapeRect' && after.waitForPredecessor) };
+      if (['invoke', 'applyEdits', 'registerFont', 'applyRemoteUpdate'].includes(intent.kind) ||
+        intent.kind === 'collabPipe' && isTextMutation(intent)) {
+        input.host = { caret: view.selection, exact: wasKnown };
+        input.lost = localOnlySelection || lastHost?.lost;
+        hosts.add(input);
+        lastHost = input;
+      }
+      const settle = () => { captured.delete(operation); hosts.delete(input); if (lastHost === input) lastHost = undefined; };
+      void operation.then(settle, settle);
       let target: PresentationCommandSelected | null | undefined;
       if (intent.kind === 'selectAtPoint' && !intent.payload.drag) {
         const hit = hitGeometry(geometry, intent.payload);
@@ -747,7 +800,7 @@ export function createPeerlessViewStore(
         if (intent.kind !== 'collabPipe') notify(presentation);
       } else send(input);
       if (signal) {
-        const abort = () => cancelInput(input);
+        const abort = () => { cancelInput(input); if (input.cancelled) hosts.delete(input); };
         signal.addEventListener('abort', abort, { once: true });
         const cleanup = () => signal.removeEventListener('abort', abort);
         void operation.then(cleanup, cleanup);
@@ -764,7 +817,9 @@ export function createPeerlessViewStore(
     },
     setSelection(selection) {
       if (disposed || failure) return;
-      if (!known()) {
+      if (!allowsSelection()) {
+        if (selection || !view.selection) return;
+      } else if (!known()) {
         void store.dispatch({ kind: 'setSelection', payload: { selection, inputTime: performance.now(), undoGroup: 'selection' } }).catch(() => {});
         return;
       }
@@ -831,6 +886,8 @@ export function createPeerlessViewStore(
       unsubscribeAck(); unsubscribeFrame(); unsubscribeMedia(); unsubscribeFailure(); unsubscribeSent?.();
       waiting.length = 0;
       submitted.clear();
+      hosts.clear();
+      lastHost = undefined;
       for (const reject of captured.values()) reject(new PptxWorkerEditorDisposedError());
       presentation.clear(); structure.clear(); editState.clear(); replies.clear(); echoContexts.clear(); captured.clear();
       navigationTargets.clear();
@@ -847,8 +904,8 @@ export function createPeerlessViewStore(
   if (echoEnabled) peerlessEchoStores.add(store);
   controllers.set(store, {
     install, known, reference, hit: (point, borderScale) => hitGeometry(geometry, point, undefined, borderScale),
-    navigate: (motion, extend) => navigateGeometry(geometry, view.selection, motion, extend),
-    inTableCell: () => pendingSelection?.inTableCell ?? Boolean(navigateGeometry(geometry, view.selection, 'nextCell', false)),
+    navigate: (motion, extend) => allowsSelection() ? navigateGeometry(geometry, view.selection, motion, extend) : null,
+    inTableCell: () => allowsSelection() && (pendingSelection?.inTableCell ?? Boolean(navigateGeometry(geometry, view.selection, 'nextCell', false))),
     finishComposition() {
       const composition = view.composition;
       const at = reference();
@@ -902,7 +959,7 @@ function chainedIntent(intent: PresentationCommandIntent, seq: number): Presenta
 function isTextMutation(intent: PresentationCommandIntent): boolean {
   if (intent.kind === 'collabPipe') return intent.payload.ops.some((op) => op.op === 'event' && op.event.type === 'message');
   return ['insertText', 'replaceText', 'deleteBackward', 'deleteForward', 'paragraphBreak', 'compositionCommit',
-    'formatText', 'setParagraphAlignment', 'undo', 'redo', 'moveShape', 'setShapeRect', 'insertTextBox', 'insertShape', 'insertPicture', 'applyEdits', 'registerFont', 'applyRemoteUpdate', 'invoke'].includes(intent.kind);
+    'formatText', 'setParagraphAlignment', 'undo', 'redo', 'moveShape', 'setShapeRect', 'insertSlide', 'insertTextBox', 'insertShape', 'insertPicture', 'applyEdits', 'registerFont', 'applyRemoteUpdate', 'invoke'].includes(intent.kind);
 }
 
 function isLocalSelection(intent: PresentationCommandIntent): boolean {

@@ -1,4 +1,5 @@
 import { upgradeExportFaces } from './exportFaces';
+import { fontFaceBytes } from './fontFaceBytes';
 import initWasmModule, {
   decodeFontFace as decodePackedFontFace,
   decodeTiffPng,
@@ -17,7 +18,7 @@ import { wasmAssetUrl } from './asset';
 import { packagedWasmError, packagedWasmInput } from '../../../../shared/office-session/readWasmAsset';
 import { copyDecodedFace, fontBytes, type FontDecoder } from '../../../../shared/office-session/fontDecoder';
 import type { PngFontFace } from '../../../../shared/office-session/pngFonts';
-import { metafileImageBytes } from '../render/browserImage';
+import { isVectorMetafile, metafileImageBytes } from '../render/browserImage';
 import { MAX_TIFF_BYTES, isTiff } from '../../../../shared/media';
 import { releasePng, renderPng as renderEnginePng } from './enginePng';
 import { exportPictureBytes } from '../render/png';
@@ -65,6 +66,7 @@ import type {
   HistoryProfile,
   HistoryResult,
   HitTestResult,
+  LineDraft,
   ParagraphAlignment,
   PictureDraft,
   PresetShapeDraft,
@@ -242,8 +244,16 @@ export interface PresentationHandle extends CollaborationReplica {
   deleteTableColumn(slideId: string, shapeId: string, index: number): TableReceipt;
   /** Throws the refusal the matching table edit would throw, without changing the deck. */
   checkTableEdit(method: 'insertTableRow' | 'deleteTableRow' | 'insertTableColumn' | 'deleteTableColumn', slideId: string, shapeId: string, index: number, position?: 'before' | 'after', cells?: readonly string[], width?: 'split' | 'copy'): void;
-  insertSlide(index: number, layoutPartPath?: string): SlideReceipt;
-  insertSlideProfiled(index: number, layoutPartPath?: string): Profiled<SlideReceipt>;
+  insertSlide(
+    index: number,
+    layoutPartPath?: string,
+    options?: { instantiatePlaceholders?: boolean }
+  ): SlideReceipt;
+  insertSlideProfiled(
+    index: number,
+    layoutPartPath?: string,
+    options?: { instantiatePlaceholders?: boolean }
+  ): Profiled<SlideReceipt>;
   duplicateSlide(slideId: string, toIndex: number): SlideReceipt;
   deleteSlide(slideId: string): SlideReceipt;
   moveSlide(slideId: string, toIndex: number): SlideReceipt;
@@ -253,6 +263,7 @@ export interface PresentationHandle extends CollaborationReplica {
   addTextBox(slideId: string, draft: ShapeDraft): ShapeReceipt;
   addTextBoxProfiled(slideId: string, draft: ShapeDraft): Profiled<ShapeReceipt>;
   addShape(slideId: string, draft: PresetShapeDraft): ShapeReceipt;
+  addLine(slideId: string, draft: LineDraft): ShapeReceipt;
   addPicture(slideId: string, draft: PictureDraft): ShapeReceipt;
   setShapeFill(slideId: string, shapeId: string, color: string | null): ShapeFillReceipt;
   setShapeStroke(
@@ -340,7 +351,7 @@ export class PresentationPeerError extends Error {
 const replayMethods = [
   'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
   'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn',
-  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideLayout', 'addTextBox', 'addShape', 'addPicture',
+  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture',
   'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
   'setShapeAdjust', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
   'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
@@ -464,6 +475,12 @@ export function replayPresentation(
 type SessionMetadataDocument = PptxDocument & { sessionMetadataJson(): string };
 type PresentationMetadata = {
   slides: { id: string; index: number; name: string | null; layoutPartPath: string | null }[];
+  layouts?: {
+    partPath: string;
+    name: string | null;
+    layoutType: string | null;
+    masterPartPath?: string | null;
+  }[];
   size: { width: number; height: number };
 };
 type PptxStoryFormattingTarget = { slideId: string; shapeId: string; storyId: string };
@@ -487,10 +504,16 @@ export function presentationDeleteTextJoiningParagraphs(
   })), true);
 }
 
+const metadataSymbol = Symbol.for('@betteroffice/pptx/presentation-metadata');
+
 export function presentationMetadata(handle: PresentationHandle): PresentationMetadata {
   const context = presentationContexts.get(handle);
-  if (!context) throw new Error('Presentation metadata is unavailable');
-  return context.jsonWasmCall(() => (context.doc as SessionMetadataDocument).sessionMetadataJson());
+  if (context) {
+    return context.jsonWasmCall(() => (context.doc as SessionMetadataDocument).sessionMetadataJson());
+  }
+  const read = (handle as unknown as Record<symbol, (() => PresentationMetadata) | undefined>)[metadataSymbol];
+  if (read) return read();
+  throw new Error('Presentation metadata is unavailable');
 }
 
 /** @experimental */
@@ -552,6 +575,24 @@ export function inspectPresentation(
   return call(() => options.includeMedia === false
     ? parsePptxJsonWithoutMedia(bytes)
     : parsePptxJson(bytes));
+}
+
+/** @internal */
+export function inspectPresentationLayouts(bytes: Uint8Array): ReturnType<PresentationHandle['layouts']> {
+  type LayoutShape = { id: number; name: string; placeholder?: { placeholderType: string | null; index: number | null } | null; children?: LayoutShape[] };
+  const placeholders = (shapes: LayoutShape[]): ReturnType<PresentationHandle['layouts']>[number]['placeholders'] => shapes.flatMap(shape => [
+    ...(shape.placeholder ? [{ id: String(shape.id), name: shape.name, type: shape.placeholder.placeholderType, idx: shape.placeholder.index }] : []),
+    ...placeholders(shape.children ?? []),
+  ]);
+  const parsed = inspectPresentation(bytes, { includeMedia: false }) as {
+    layouts: Array<{ partPath: string; name: string | null; layoutType: string | null; masterPartPath: string | null; shapes: LayoutShape[] }>;
+    masters: Array<{ partPath: string; layoutPartPaths: string[] }>;
+  };
+  return parsed.layouts.map(layout => ({
+    id: layout.partPath, name: layout.name, type: layout.layoutType,
+    masterId: layout.masterPartPath ?? parsed.masters.find(master => master.layoutPartPaths.includes(layout.partPath))?.partPath ?? null,
+    placeholders: placeholders(layout.shapes),
+  }));
 }
 
 type ExportOutcome<T> = { ok: true; content: T } | { ok: false; failure: PptxExportFailure };
@@ -619,9 +660,14 @@ function openPresentationInternal(
     const message = 'client id must be a positive safe integer below Number.MAX_SAFE_INTEGER - 1';
     throw peer ? new PresentationPeerError('clientId', message) : new Error(message);
   }
+  const copyPeerFace = (font: PngFontFace, fallback: boolean) => {
+    const bytes = new Uint8Array(fontFaceBytes(font));
+    const { family, bold, italic, face } = font;
+    return { family, bold, italic, bytes, face, fallback };
+  };
   const faces = peer ? [
-    ...(options.fonts ?? []).map((face) => ({ ...face, bytes: new Uint8Array(face.bytes), fallback: false })),
-    ...(options.fallbackFonts ?? []).map((face) => ({ ...face, bytes: new Uint8Array(face.bytes), fallback: true })),
+    ...(options.fonts ?? []).map((face) => copyPeerFace(face, false)),
+    ...(options.fallbackFonts ?? []).map((face) => copyPeerFace(face, true)),
   ] : [];
   const peerUpdate = peer && options.initialUpdate !== undefined
     ? options.initialUpdate : undefined;
@@ -646,15 +692,18 @@ function openPresentationInternal(
     throw peer ? peerError(error) : error;
   }
   const exportFaces = new Map<number, PngFontFace & { id: number; fallback?: boolean }>();
-  const keepFace = (id: number, font: PngFontFace, fallback = false) => {
-    const { family, bold = false, italic = false, bytes, face } = font;
+  const keepFace = (id: number, font: PngFontFace, bytes: Uint8Array, fallback: boolean) => {
+    const { family, bold = false, italic = false, face } = font;
     exportFaces.set(id, { id, family, bold, italic, bytes: bytes.slice(), fallback, ...(face && { face }) });
     return id;
   };
+  const registerAndKeepFace = (font: PngFontFace, bytes: Uint8Array, fallback = false) =>
+    keepFace(registerFont(renderer, font, bytes, fallback), font, bytes, fallback);
+
   if (!peer) {
     try {
-      for (const face of options.fonts ?? []) keepFace(registerFont(renderer, face), face);
-      for (const face of options.fallbackFonts ?? []) keepFace(registerFont(renderer, face, true), face, true);
+      for (const face of options.fonts ?? []) registerAndKeepFace(face, fontFaceBytes(face));
+      for (const face of options.fallbackFonts ?? []) registerAndKeepFace(face, fontFaceBytes(face), true);
     } catch (error) {
       try { renderer.free(); } catch {}
       try { doc.free(); } catch {}
@@ -798,16 +847,7 @@ function openPresentationInternal(
     layouts() {
       assertAlive();
       if (!sourceBytes) throw new Error('Presentation source is unavailable for layouts');
-      type LayoutShape = { id: number; name: string; placeholder?: { placeholderType: string | null; index: number | null } | null; children?: LayoutShape[] };
-      const placeholders = (shapes: LayoutShape[]): ReturnType<PresentationHandle['layouts']>[number]['placeholders'] => shapes.flatMap(shape => [
-        ...(shape.placeholder ? [{ id: String(shape.id), name: shape.name, type: shape.placeholder.placeholderType, idx: shape.placeholder.index }] : []),
-        ...placeholders(shape.children ?? []),
-      ]);
-      const parsed = inspectPresentation(sourceBytes, { includeMedia: false }) as {
-        layouts: Array<{ partPath: string; name: string | null; layoutType: string | null; masterPartPath: string | null; shapes: LayoutShape[] }>;
-        masters: Array<{ partPath: string; layoutPartPaths: string[] }>;
-      };
-      return parsed.layouts.map(layout => ({ id: layout.partPath, name: layout.name, type: layout.layoutType, masterId: layout.masterPartPath ?? parsed.masters.find(master => master.layoutPartPaths.includes(layout.partPath))?.partPath ?? null, placeholders: placeholders(layout.shapes) }));
+      return inspectPresentationLayouts(sourceBytes);
     },
     isProposalsAvailable,
     propose(agentId, note, edits) {
@@ -909,10 +949,10 @@ function openPresentationInternal(
       );
     },
     registerFont(face: PptxFontFace): number {
-      return keepFace(wasmCall(() => registerFont(renderer, face)), face);
+      return wasmCall(() => registerAndKeepFace(face, fontFaceBytes(face)));
     },
     registerFallbackFont(face: PptxFontFace): number {
-      return keepFace(wasmCall(() => registerFont(renderer, face, true)), face, true);
+      return wasmCall(() => registerAndKeepFace(face, fontFaceBytes(face), true));
     },
     replaceExportFace(family: string, bytes: Uint8Array, keep?: (face: { id: number; bold?: boolean; italic?: boolean }) => boolean): void {
       upgradeExportFaces(exportFaces.values(), family, bytes, keep);
@@ -939,22 +979,32 @@ function openPresentationInternal(
       } catch (error) {
         return Promise.reject(error);
       }
+      const context = presentationContexts.get(handle);
+      const pictures = context?.pngPictures;
       return renderEnginePng({
         doc, renderer,
+        ...(context?.fontPolicy ? { fontPolicy: context.fontPolicy } : {}),
+        ...(context?.appFontFaces ? { appFontFaces: true } : {}),
+        ...(context?.loadHostFontFace ? { loadHostFontFace: context.loadHostFontFace } : {}),
         displayList: (index) => jsonWasmCall<SlideDisplayList>(() => renderer.exportSlideJson(doc, index)),
-        media: (assetId) => {
+        media: (assetId, deadline) => {
           assertAlive();
           let source: Uint8Array;
           try {
             source = wasmCall(() => doc.mediaBytes(assetId));
             if (isTiff(source) && source.byteLength <= MAX_TIFF_BYTES) source = decodeTiffImage(source);
           } catch { return undefined; }
+          if (pictures) return isVectorMetafile(source)
+            ? pictures.convertMetafile(assetId, source, deadline).catch(() => undefined) : source;
           return exportPictureBytes(source, () => {
             try { return wasmCall(() => doc.metafileSvg(assetId)); } catch { return undefined; }
           });
         },
+        decodeSvg: pictures?.decodeSvg,
+        pictureProgress: pictures?.progress,
         fonts: () => [...exportFaces.values()],
-      }, { slide, id: slideId }, options).then((bytes) => { assertAlive(); return bytes; }, (error) => { assertAlive(); throw error; });
+      }, { slide, id: slideId }, pictures?.signal ? { ...options, signal: pictures.signal } : options)
+        .then((bytes) => { assertAlive(); return bytes; }, (error) => { assertAlive(); throw error; });
     },
     layoutSlide(slideIndex: number): SlideDisplayList {
       return jsonWasmCall(() => renderer.layoutSlideJson(doc, slideIndex));
@@ -975,8 +1025,8 @@ function openPresentationInternal(
       if (!options) return wasmCall(() => renderer.saveBytes(doc));
       const saver = construct(() => new PptxRenderer());
       try {
-        for (const face of options.fonts) wasmCall(() => registerFont(saver, face));
-        for (const face of options.fallbackFonts ?? []) wasmCall(() => registerFont(saver, face, true));
+        for (const face of options.fonts) wasmCall(() => registerFont(saver, face, fontFaceBytes(face)));
+        for (const face of options.fallbackFonts ?? []) wasmCall(() => registerFont(saver, face, fontFaceBytes(face), true));
         return wasmCall(() => saver.saveBytes(doc));
       } finally {
         saver.free();
@@ -1041,10 +1091,16 @@ function openPresentationInternal(
     deleteTableColumn(slideId, shapeId, index): TableReceipt {
       return jsonWasmCall(() => doc.deleteTableColumnJson(JSON.stringify({ slideId, shapeId, index })), true);
     },
-    insertSlide(index, layoutPartPath): SlideReceipt {
+    insertSlide(index, layoutPartPath, options): SlideReceipt {
       return jsonWasmCall(
         () =>
-          doc.insertSlideJson(JSON.stringify({ index, layoutPartPath: layoutPartPath ?? null })),
+          doc.insertSlideJson(
+            JSON.stringify({
+              index,
+              layoutPartPath: layoutPartPath ?? null,
+              ...(options?.instantiatePlaceholders ? { instantiatePlaceholders: true } : {}),
+            })
+          ),
         true
       );
     },
@@ -1054,11 +1110,15 @@ function openPresentationInternal(
     duplicateSlide(slideId, toIndex): SlideReceipt {
       return jsonWasmCall(() => doc.duplicateSlideJson(JSON.stringify({ slideId, toIndex })), true);
     },
-    insertSlideProfiled(index, layoutPartPath): Profiled<SlideReceipt> {
+    insertSlideProfiled(index, layoutPartPath, options): Profiled<SlideReceipt> {
       return jsonWasmCall(
         () =>
           doc.insertSlideProfiledJson(
-            JSON.stringify({ index, layoutPartPath: layoutPartPath ?? null })
+            JSON.stringify({
+              index,
+              layoutPartPath: layoutPartPath ?? null,
+              ...(options?.instantiatePlaceholders ? { instantiatePlaceholders: true } : {}),
+            })
           ),
         true
       );
@@ -1148,6 +1208,9 @@ function openPresentationInternal(
     },
     addShape(slideId, draft): ShapeReceipt {
       return jsonWasmCall(() => doc.addShapeJson(JSON.stringify({ slideId, draft })), true);
+    },
+    addLine(slideId, draft): ShapeReceipt {
+      return jsonWasmCall(() => doc.addLineJson(JSON.stringify({ slideId, draft })), true);
     },
     addPicture(slideId, draft): ShapeReceipt {
       return jsonWasmCall(() => doc.addPictureJson(JSON.stringify({ slideId, ...draft })), true);
@@ -1372,7 +1435,7 @@ function openPresentationInternal(
           }
           manifest = JSON.stringify(entries);
           wasmCall(() => {
-            for (const face of faces) keepFace(registerFont(renderer, face, face.fallback), face, face.fallback);
+            for (const face of faces) registerAndKeepFace(face, face.bytes, face.fallback);
             if (peer.kind === 'peer') doc.registerPeerFontsJson(manifest);
           });
           faces.length = 0;
@@ -1464,10 +1527,10 @@ function requestJson(request: unknown): string {
   });
 }
 
-function registerFont(renderer: PptxRenderer, face: PptxFontFace, fallback = false): number {
+function registerFont(renderer: PptxRenderer, face: PptxFontFace, bytes: Uint8Array, fallback = false): number {
   try {
     const register = fallback ? renderer.registerFallbackFont : renderer.registerFont;
-    return register.call(renderer, face.family, face.bold ?? false, face.italic ?? false, face.bytes);
+    return register.call(renderer, face.family, face.bold ?? false, face.italic ?? false, bytes);
   } catch (error) {
     throw toError(error);
   }

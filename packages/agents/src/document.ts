@@ -1,8 +1,10 @@
 import { engines } from '#agents-engines';
-import type { DocxDroppedStructure, DocxKeptParagraph, DocxCommentSaveBaseline, DocxCommentSaveIdentity, DocxParagraphTarget, DocxProposalInput, DocxProposalRecord, DocxProposalSnapshot, DocxProposalResult, DocxProposalStateRequest, YrsInlineFormatDelta, YrsSession, YrsStorySegment } from '@betteroffice/docx/yrs';
+import type { DocxDroppedStructure, DocxExportOptions, DocxKeptParagraph, DocxCommentSaveBaseline, DocxCommentSaveIdentity, DocxParagraphInput, DocxParagraphTarget, DocxProposalInput, DocxProposalRecord, DocxProposalSnapshot, DocxProposalResult, DocxProposalStateRequest, DocxTextMarks, DocxTextRun, YrsInlineFormatDelta, YrsSession, YrsStorySegment } from '@betteroffice/docx/yrs';
+import { initializeEngine, type Engine, type EngineModules } from './engine-loader';
+import { bindEngine, engineFor } from './handle-engine';
 import { readCommentPart, readSavedCommentIdentities, verifyCommentOutput, type CommentSource } from './comment-output';
-import { cellPosition, commentBody, commentRanges, commentRoot, commentText, continueList, deleteParagraph, deleteTableRow, formatParagraph, hostEdit, insertParagraphsBefore, insertParagraphsWithAnchorFormat, insertSectionBreak, replaceCommentText, setSection, insertTableRow, lineText, listLevel, mergeCells, notInTable, requireParagraph, resolveStyle, tableCells, type ParagraphStyle } from './docx-edits';
-import { createDocxBatchSchema, type DocxAgentBatch, type DocxAgentEdit, type DocxEditOutcome } from './docx-schema';
+import { cellPosition, commentBody, commentRanges, commentRoot, commentText, continueList, deleteParagraph, deleteTableRow, formatParagraph, hostEdit, insertParagraphsBefore, insertParagraphsWithAnchorFormat, insertSectionBreak, insertTable, replaceCommentText, setSection, insertTableRow, lineText, listLevel, mergeCells, notInTable, requireParagraph, resolveStyle, tableCells, type ParagraphStyle } from './docx-edits';
+import { createDocxBatchSchema, type DocxAgentBatchInput, type DocxAgentEdit, type DocxAgentEditInput, type DocxEditOutcome } from './docx-schema';
 import { compareDocxStructure, docxModelCounts, type DocxModelCounts } from './docx-structure';
 import { editLimit } from './edit-limits';
 import { cleanupGuard } from './cleanup';
@@ -14,11 +16,19 @@ import {
   ProposalDecidedInEditorError,
   unknownMatchError,
   type DocumentOptions,
+  type EngineChoice,
   type DocxRunPage,
   type ExactTextEdit,
   type GrepMatch,
   type GrepOptions,
-  type ParagraphRead,
+  type ReadResult,
+  type GrepResult,
+  type EditReceipt,
+  type ProposalList,
+  type AcceptResult,
+  type RejectResult,
+  type VerifyReport,
+  type MarkdownExport,
   type ParagraphRef,
   type Proposal,
   type ProposalChange,
@@ -80,6 +90,9 @@ interface SectionPage {
   nextOffset: number | null;
   total: number;
 }
+
+export type DocxOutlinePage<T extends 'paragraphs' | 'comments' = 'paragraphs' | 'comments'> =
+  T extends 'comments' ? OutlinePage<CommentSummary> : OutlinePage<ParagraphSummary> & { sections: SectionPage };
 
 const BLOCK_EMBEDS = new Set(['table', 'blockSdt', 'pageBreak', 'columnBreak']);
 
@@ -145,7 +158,19 @@ function matchesOldText(text: string, { start, oldText }: ProposalChange): boole
   return start >= 0 && end <= text.length && text.slice(start, end) === oldText;
 }
 
+function trackedAcceptOptions(options: { tracked?: boolean; date?: string }) {
+  if (!options.tracked || options.date === undefined) return options;
+  const { date } = options;
+  const parsed = Date.parse(date);
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(date);
+  if (!Number.isFinite(parsed) || dateOnly && new Date(parsed).toISOString().slice(0, 10) !== date) {
+    throw new DocumentToolError('INVALID_ARGUMENT', 'Tracked acceptance requires an ISO date.');
+  }
+  return dateOnly ? { ...options, date: `${date}T00:00:00Z` } : options;
+}
+
 export class DocxAgentDocument {
+  readonly format = 'docx' as const;
   readonly name: string;
   private get attached() { return !this.ownsSession; }
   private get proposalPeer() { return this.attached ? this.options.editPeer : undefined; }
@@ -209,13 +234,13 @@ export class DocxAgentDocument {
       stories: entries,
       nextOffset: offset + entries.length < stories.size ? offset + entries.length : null,
       capabilities: { grep: 'literal', proposals: true, atomicEdits: true, render: !!this.options.renderer, export: !!this.session.materializeDocx()?.originalBuffer },
-      workflow: 'grep for the exact text to replace; read its ref for context; propose with match and newText; review; render; verify; export. For styles, bold/italic/underline, paragraphs, table rows, cell merges, comments and page setup, use docx_edit with the outline version.',
+      workflow: 'grep for the exact text to replace; read its ref for context; propose with match and newText; review; render; verify; export. For styles, bold/italic/underline, paragraphs, tables, table rows, cell merges, comments and page setup, use docx_edit with the outline version.',
     };
   }
 
-  list(options: { story: 'comments'; offset?: number; limit?: number; headingsOnly?: boolean }): OutlinePage<CommentSummary>;
-  list(options?: { story?: string; offset?: number; limit?: number; headingsOnly?: boolean; sectionOffset?: number; sectionLimit?: number }): OutlinePage<ParagraphSummary> & { sections: SectionPage };
-  list(options: { story?: string; offset?: number; limit?: number; headingsOnly?: boolean; sectionOffset?: number; sectionLimit?: number } = {}) {
+  list(options: { story: 'comments'; offset?: number; limit?: number; headingsOnly?: boolean }): DocxOutlinePage<'comments'>;
+  list(options?: { story?: string; offset?: number; limit?: number; headingsOnly?: boolean; sectionOffset?: number; sectionLimit?: number }): DocxOutlinePage<'paragraphs'>;
+  list(options: { story?: string; offset?: number; limit?: number; headingsOnly?: boolean; sectionOffset?: number; sectionLimit?: number } = {}): DocxOutlinePage {
     return options.story === 'comments' ? this.commentOutline(options) : this.paragraphOutline(options);
   }
 
@@ -281,7 +306,7 @@ export class DocxAgentDocument {
     };
   }
 
-  grep(options: GrepOptions) {
+  grep(options: GrepOptions): GrepResult<'docx'> {
     this.index();
     if (typeof options.query !== 'string' || !options.query || options.query.length > 1000 || /[\r\n\ufffc]/u.test(options.query)) {
       throw new DocumentToolError('INVALID_ARGUMENT', 'query must be 1–1000 characters of literal text within a paragraph.');
@@ -322,7 +347,8 @@ export class DocxAgentDocument {
     return { matches, nextCursor: null, version: this.epoch };
   }
 
-  read(ref: string, options: { start?: number; length?: number } = {}): ParagraphRead {
+  read(ref: string, options: { start?: number; length?: number } = {}): ReadResult<'docx'> {
+    if ('field' in options && options.field !== undefined) throw new DocumentToolError('UNSUPPORTED_FORMAT', 'field is an XLSX-only read option.');
     const p = this.get(ref);
     let start = integer(options.start ?? 0, 0, p.text.length, 'start');
     const length = integer(options.length ?? 4000, 1, MAX_TEXT, 'length');
@@ -375,7 +401,7 @@ export class DocxAgentDocument {
     return { version: this.epoch, paragraphs, formats, nextOffset: next < entries.length ? next : null, total: entries.length };
   }
 
-  async edit(input: DocxAgentBatch) {
+  async edit(input: DocxAgentBatchInput): Promise<EditReceipt<'docx'>> {
     this.index();
     if (Array.isArray(input?.edits) && input.edits.some(edit => edit?.op === 'delete_comment')
       && input.edits.some(edit => ['add_comment', 'reply_comment', 'resolve_comment', 'replace_comment_text'].includes(edit?.op))) {
@@ -570,16 +596,14 @@ export class DocxAgentDocument {
     return structuredClone({ ...held.value, staleRefs: held.value.status === 'pending' ? this.staleRefs(held) : [] });
   }
 
-  listProposals() {
+  listProposals(): ProposalList<'docx'> {
     this.index();
     return [...this.proposals.values()].map(({ value }) => ({ id: value.id, author: value.author, note: value.note.slice(0, 120), status: value.status, changes: value.changes.length, ...(value.records && { records: structuredClone(value.records) }) }));
   }
 
   private async acceptHeadless(id: string, options: { tracked?: boolean; date?: string } = {}) {
     const held = this.pending(id);
-    if (options.tracked && options.date !== undefined && !Number.isFinite(Date.parse(options.date))) {
-      throw new DocumentToolError('INVALID_ARGUMENT', 'Tracked acceptance requires an ISO date.');
-    }
+    options = trackedAcceptOptions(options);
     const baseVersion = this.session.version();
     const draft = await this.forkForAdoption(true);
     const release = cleanupGuard(() => draft.destroy());
@@ -594,14 +618,12 @@ export class DocxAgentDocument {
     } catch (error) { throw release.failed(error); } finally { release.run(); }
   }
 
-  async accept(id: string, options: { tracked?: boolean; date?: string } = {}) {
+  async accept(id: string, options: { tracked?: boolean; date?: string } = {}): Promise<AcceptResult<'docx'>> {
     if (!this.attached) return this.acceptHeadless(id, options);
     const held = this.proposal(id);
     this.checkEditorDecision(held);
     if (this.proposalPeer && options.date !== undefined) throw new AcceptDateUnsupportedError();
-    if (options.tracked && options.date !== undefined && !Number.isFinite(Date.parse(options.date))) {
-      throw new DocumentToolError('INVALID_ARGUMENT', 'Tracked acceptance requires an ISO date.');
-    }
+    options = trackedAcceptOptions(options);
     this.checkPending(held);
     if (!this.proposalPeer) return this.acceptAttached(held, options);
     await Promise.resolve();
@@ -694,7 +716,7 @@ export class DocxAgentDocument {
     } finally { release.run(); }
   }
 
-  reject(id: string) {
+  reject(id: string): RejectResult<'docx'> {
     const held = this.proposal(id);
     this.checkEditorDecision(held);
     if (held.value.status !== 'pending') throw new DocumentToolError('PROPOSAL_CLOSED', `Proposal is ${held.value.status}.`);
@@ -703,7 +725,7 @@ export class DocxAgentDocument {
     return { id, status: this.attached ? this.settledStatus(held) : 'rejected' as const };
   }
 
-  async rejectAsync(id: string) {
+  async rejectAsync(id: string): Promise<RejectResult<'docx'>> {
     if (!this.proposalPeer) return this.reject(id);
     const held = this.proposal(id);
     this.checkEditorDecision(held);
@@ -745,6 +767,23 @@ export class DocxAgentDocument {
     return this.exportBytes(proposalId);
   }
 
+  async exportMarkdown(options: Partial<DocxExportOptions> = {}): Promise<MarkdownExport<'docx'>> {
+    if (this.closed) throw new DocumentToolError('CLOSED', 'This document is closed. Open it again.');
+    const exportOptions: DocxExportOptions = { ...options, revisionView: options.revisionView ?? 'accepted' };
+    const snapshot = this.attached ? this.session.getProposals() : undefined;
+    if (snapshot) this.synchronizeProposals(snapshot);
+    const pending = snapshot && this.previewDecisions(this.proposalSnapshot ?? snapshot, true);
+    if (!pending?.size) return this.session.exportMarkdown(exportOptions);
+    const draft = await this.fork();
+    const release = cleanupGuard(() => draft.destroy());
+    try {
+      const current = this.session.getProposals();
+      this.synchronizeProposals(current);
+      this.projectProposals(draft, undefined, this.previewDecisions(this.proposalSnapshot ?? current, true));
+      return draft.exportMarkdown(exportOptions);
+    } catch (error) { throw release.failed(error); } finally { release.run(); }
+  }
+
   /** Paragraphs the last export wrote as their source bytes, see `DocxSavedDocument.keptUnchanged`. */
   exportKeptUnchanged() {
     return this.lastKeptUnchanged;
@@ -761,6 +800,7 @@ export class DocxAgentDocument {
 
   private async exportBytes(proposalId?: string, updateModifiedDate = true, inspect?: (draft: YrsSession) => void): Promise<Uint8Array> {
     const held = proposalId ? this.pending(proposalId) : undefined;
+    const engine = await engineFor(this.session, 'docx');
     const draft = await this.fork();
     const release = cleanupGuard(() => draft.destroy());
     try {
@@ -773,7 +813,7 @@ export class DocxAgentDocument {
       const comments = draft.listComments();
       const baseline = this.commentSaveBaseline && JSON.stringify(comments) === JSON.stringify(this.commentSaveBaseline.comments)
         ? this.commentSaveBaseline : undefined;
-      const saved = await engines.get('docx').module.yrs.saveYrsDocx(draft, { updateModifiedDate, useLocalProvenance: true,
+      const saved = await engine.module.yrs.saveYrsDocx(draft, { updateModifiedDate, useLocalProvenance: true,
         commentIdentities: this.deletedComments.size ? this.commentSaveIdentities : undefined,
         commentBaseline: baseline,
         commentDeletion: !!baseline && !held && this.commentSaveBaselineVersion === version,
@@ -808,16 +848,17 @@ export class DocxAgentDocument {
       }
       return bytes;
     } catch (error) {
-      if (error instanceof engines.get('docx').module.yrs.DocxSectionError) throw release.failed(new DocumentToolError('UNSUPPORTED', error.message));
+      if (error instanceof engine.module.yrs.DocxSectionError) throw release.failed(new DocumentToolError('UNSUPPORTED', error.message));
       throw release.failed(error);
     } finally { release.run(); }
   }
 
-  async verify(proposalId?: string, options: { structure?: boolean } = {}) {
+  async verify(proposalId?: string, options: { structure?: boolean } = {}): Promise<VerifyReport<'docx'>> {
     const structure = options.structure ?? true;
     let after: DocxModelCounts | undefined;
     const bytes = await this.exportBytes(proposalId, true, structure ? draft => { after = docxModelCounts(draft); } : undefined);
-    const reopened = await openDocx(bytes);
+    const engine = await engineFor(this.session, 'docx');
+    const reopened = await openDocxWithEngine(bytes, {}, engine);
     const release = cleanupGuard(() => reopened.close());
     try {
       const kept = this.lastKeptUnchanged;
@@ -826,7 +867,7 @@ export class DocxAgentDocument {
       const source = this.session.materializeDocx()?.originalBuffer;
       if (!structure || !source || !after) return { reopened: true, bytes: bytes.length, paragraphs, checks: ['save', 'reopen'], unchecked: ['visual fidelity', 'semantic correctness', ...(structure ? [] : ['structure'])], structureDropped: dropped, keptUnchanged: kept };
       const original = new Uint8Array(source);
-      this.sourceCounts ??= await sourceModelCounts(original);
+      this.sourceCounts ??= await sourceModelCounts(original, engine.module);
       const report = await compareDocxStructure(original, bytes, this.sourceCounts, after);
       return { reopened: true, bytes: bytes.length, paragraphs, checks: ['save', 'reopen', 'structure'], structure: report, unchecked: ['visual fidelity', 'semantic correctness'], structureDropped: dropped, keptUnchanged: kept };
     } catch (error) { throw release.failed(error); } finally { release.run(); }
@@ -983,8 +1024,8 @@ export class DocxAgentDocument {
 
   private async fork(clientId?: number): Promise<YrsSession> {
     this.index();
-    const { module } = await engines.load('docx');
-    const draft = await module.yrs.createYrsSession({ clientId });
+    const engine = await engineFor(this.session, 'docx');
+    const draft = await engine.module.yrs.createYrsSession({ clientId });
     try {
       const source = this.session.materializeDocx()?.originalBuffer;
       const state = this.session.encodeState();
@@ -1001,6 +1042,7 @@ export class DocxAgentDocument {
       } else {
         draft.loadState(state);
       }
+      bindEngine(draft, engine);
       return draft;
     } catch (error) { throw cleanupGuard(() => draft.destroy()).failed(error); }
   }
@@ -1396,10 +1438,11 @@ export class DocxAgentDocument {
     return state === 'rejected' ? [] : splices.map(change => ({ ...change, newText: keepRevisions ? change.oldText + change.newText : change.newText }));
   }
 
-  private previewDecisions(snapshot: DocxProposalSnapshot) {
+  private previewDecisions(snapshot: DocxProposalSnapshot, ownPendingOnly = false) {
     const owned = new Set([...this.proposals.values()].flatMap(held => held.engine.map(record => record.id)));
     const decisions = new Map<string, 'accepted' | 'rejected'>();
     for (const record of snapshot.proposals) {
+      if (ownPendingOnly && record.state !== 'proposed') continue;
       const state = record.state === 'proposed' ? owned.has(record.id) ? 'rejected' : undefined : record.state;
       if (state) for (const id of record.revisionIds) decisions.set(id, state);
     }
@@ -1449,9 +1492,7 @@ export class DocxAgentDocument {
     return accepted;
   }
 
-  private projectProposals(draft: YrsSession, selected?: HeldProposal) {
-    const snapshot = this.proposalSnapshot ?? this.session.getProposals();
-    const decisions = this.previewDecisions(snapshot);
+  private projectProposals(draft: YrsSession, selected?: HeldProposal, decisions = this.previewDecisions(this.proposalSnapshot ?? this.session.getProposals())) {
     if (selected) for (const record of selected.engine.filter(record => record.state === 'proposed')) for (const id of record.revisionIds) decisions.set(id, 'accepted');
     for (const [revisionId, state] of decisions) {
       if (state === 'accepted') draft.acceptChange({ revisionId });
@@ -1502,7 +1543,7 @@ export class DocxAgentDocument {
     return raw;
   }
 
-  private async commit(version: number, edits: DocxAgentEdit[]) {
+  private async commit(version: number, edits: DocxAgentEditInput[]) {
     let failed: number | undefined;
     try {
       const steps: EditStep[] = [];
@@ -1526,6 +1567,7 @@ export class DocxAgentDocument {
         if (edits.some(edit => edit.op === 'add_comment' || edit.op === 'reply_comment' || edit.op === 'resolve_comment' || edit.op === 'replace_comment_text' || edit.op === 'delete_comment')) {
           failed = edits.findIndex(edit => edit.op === 'add_comment' || edit.op === 'reply_comment' || edit.op === 'resolve_comment' || edit.op === 'replace_comment_text' || edit.op === 'delete_comment');
           try {
+            const { module } = await engineFor(draft, 'docx');
             const deletingComments = edits.some(edit => edit.op === 'delete_comment');
             const source = await this.checkCommentPart(deletingComments);
             if (!source) throw new DocumentToolError('UNSUPPORTED_TARGET', 'Comment export requires a session opened from DOCX bytes.');
@@ -1547,17 +1589,17 @@ export class DocxAgentDocument {
                 const kept = await this.fork(draft.clientId);
                 try {
                   for (const [index, step] of steps.entries()) if (edits[index].op !== 'delete_comment') step(kept);
-                  baseline = (await engines.get('docx').module.yrs.saveYrsDocx(kept, { updateModifiedDate: false, useLocalProvenance: true, commentIdentities: identities,
+                  baseline = (await module.yrs.saveYrsDocx(kept, { updateModifiedDate: false, useLocalProvenance: true, commentIdentities: identities,
                     commentBaseline: { bytes: baseline, comments: previous },
                   })).bytes;
                 } finally { kept.destroy(); }
               }
-              saved = (await engines.get('docx').module.yrs.saveYrsDocx(draft, { updateModifiedDate: false, useLocalProvenance: true, commentIdentities: identities,
+              saved = (await module.yrs.saveYrsDocx(draft, { updateModifiedDate: false, useLocalProvenance: true, commentIdentities: identities,
                 commentBaseline: { bytes: baseline, comments: previous }, commentDeletion: true,
               })).bytes;
               commentBaseline = { bytes: saved, comments };
             } else {
-              saved = (await engines.get('docx').module.yrs.saveYrsDocx(draft, { useLocalProvenance: true, commentIdentities: identities })).bytes;
+              saved = (await module.yrs.saveYrsDocx(draft, { useLocalProvenance: true, commentIdentities: identities })).bytes;
               resetCommentBaseline = true;
             }
             await verifyCommentOutput(source, saved, comments.filter(comment => !seeded.has(comment.id)).length,
@@ -1594,7 +1636,7 @@ export class DocxAgentDocument {
     }
   }
 
-  private async plan(edit: DocxAgentEdit): Promise<EditStep> {
+  private async plan(edit: DocxAgentEditInput): Promise<EditStep> {
     if (edit.op === 'set_runs') {
       const p = this.get(edit.paragraph);
       if (this.runRevision(p) !== edit.revision) throw new DocumentToolError('STALE_TARGET', 'The paragraph changed. Read its runs again.', { refs: [p.ref] });
@@ -1729,7 +1771,7 @@ export class DocxAgentDocument {
         return { result: { ref: p.ref, start, end, ...(Object.keys(keptUnchanged).length > 0 ? { keptUnchanged } : {}) } };
       };
     }
-    const p = this.get(edit.op === 'insert_paragraphs' ? (edit.before ?? edit.after)! : edit.op === 'set_paragraph_style' || edit.op === 'delete_paragraph' ? edit.paragraph : edit.op === 'merge_cells' ? edit.from : edit.row);
+    const p = this.get(edit.op === 'insert_paragraphs' ? (edit.before ?? edit.after)! : edit.op === 'insert_table' ? edit.after : edit.op === 'set_paragraph_style' || edit.op === 'delete_paragraph' ? edit.paragraph : edit.op === 'merge_cells' ? edit.from : edit.row);
     const target = { story: p.story, paraId: p.paraId };
     switch (edit.op) {
       case 'set_paragraph_style': {
@@ -1751,10 +1793,26 @@ export class DocxAgentDocument {
         if (edit.list && edit.paragraphs.some(({ style }) => style)) {
           throw new DocumentToolError('INVALID_ARGUMENT', 'list: continue takes the style of the anchor list item. Omit style.');
         }
-        const paragraphs = edit.paragraphs.map(({ text, style }) => {
-          lineText(text);
-          const resolved = style ? resolveStyle(this.styles(), style) : undefined;
-          return edit.before !== undefined ? (resolved ? { text, styleId: resolved } : { text }) : { text, styleId: resolved ?? fallback };
+        const paragraphs = edit.paragraphs.map((paragraph): DocxParagraphInput => {
+          const resolved = paragraph.style ? resolveStyle(this.styles(), paragraph.style) : undefined;
+          const styleId = edit.before !== undefined ? resolved : resolved ?? fallback;
+          if (paragraph.runs) {
+            paragraph.runs.forEach(run => lineText(run.text));
+            if (paragraph.runs.length === 1 && paragraph.runs[0].text === '') {
+              return styleId ? { text: '', styleId } : { text: '' };
+            }
+            const runs = paragraph.runs.map(({ text, bold, italic, underline }): DocxTextRun => {
+              const marks: DocxTextMarks = {
+                ...(bold !== undefined && { bold }),
+                ...(italic !== undefined && { italic }),
+                ...(underline !== undefined && { underline }),
+              };
+              return Object.keys(marks).length ? { text, marks } : { text };
+            });
+            return styleId ? { runs, styleId } : { runs };
+          }
+          lineText(paragraph.text);
+          return styleId ? { text: paragraph.text, styleId } : { text: paragraph.text };
         });
         if (edit.list) {
           const stories = new Map(this.session.listStories().stories.map(story => [story.story, story]));
@@ -1764,10 +1822,11 @@ export class DocxAgentDocument {
         }
         return draft => {
           requireParagraph(draft, target);
-          if (edit.before !== undefined) return { result: {}, created: insertParagraphsBefore(draft, target, paragraphs, edit.runFormat) };
-          if (edit.list) return { result: {}, created: continueList(draft, target, paragraphs) };
-          if (edit.runFormat === 'anchor') return { result: {}, created: insertParagraphsWithAnchorFormat(draft, target, paragraphs) };
-          return { result: {}, created: hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs }).newParagraphs };
+          const created = edit.before !== undefined ? insertParagraphsBefore(draft, target, paragraphs, edit.runFormat)
+            : edit.list ? continueList(draft, target, paragraphs)
+              : edit.runFormat === 'anchor' ? insertParagraphsWithAnchorFormat(draft, target, paragraphs)
+                : hostEdit(draft, { op: 'insertParagraphs', target, at: 'end', paragraphs }).newParagraphs;
+          return { result: {}, created };
         };
       }
       case 'delete_paragraph':
@@ -1776,6 +1835,21 @@ export class DocxAgentDocument {
           deleteParagraph(draft, target);
           return { result: { ref: p.ref } };
         };
+      case 'insert_table': {
+        if (p.story !== 'body') throw new DocumentToolError('UNSUPPORTED_TARGET', 'Tables are inserted after a main body paragraph, not inside tables, content controls, headers, footers, notes or text boxes.');
+        edit.rows.forEach(row => row.forEach(text => lineText(text)));
+        const styleId = edit.style ? resolveStyle(this.tableStyles(), edit.style, 'Table') : undefined;
+        const segments = this.session.storySegments(p.story);
+        const mark = segments.findIndex(segment => segment.kind === 'pilcrow' && segment.paraId === p.paraId);
+        const next = segments[mark + 1];
+        if (next?.kind === 'embed' && (next.embedKind === 'pageBreak' || next.embedKind === 'columnBreak')) {
+          throw new DocumentToolError('UNSUPPORTED_TARGET', 'Cannot insert a table at a page or column break. Choose another anchor paragraph.');
+        }
+        return draft => {
+          requireParagraph(draft, target);
+          return { result: {}, created: insertTable(draft, target, edit.rows, styleId) };
+        };
+      }
       case 'insert_table_row': {
         const table = p.table ?? notInTable();
         if (edit.cells.length !== table.columns) {
@@ -1824,6 +1898,12 @@ export class DocxAgentDocument {
     return this.commentPackageBaseline.bytes;
   }
 
+  private tableStyles(): ParagraphStyle[] {
+    return (this.session.materializeDocx()?.package.styles?.styles ?? [])
+      .filter(style => style.type === 'table')
+      .map(style => ({ id: style.styleId, name: style.name, isDefault: !!style.default }));
+  }
+
   private languageStyles(): ParagraphStyle[] {
     return (this.session.materializeDocx()?.package.styles?.styles ?? [])
       .filter(style => style.type === 'paragraph' || style.type === 'character')
@@ -1837,17 +1917,21 @@ export class DocxAgentDocument {
   }
 }
 
-export async function openDocx(bytes: Uint8Array, options: DocumentOptions = {}): Promise<DocxAgentDocument> {
-  const { module } = await engines.load('docx');
-  const session = await module.yrs.createYrsSession();
+export async function openDocx(bytes: Uint8Array, options: DocumentOptions & { engine?: EngineChoice } = {}): Promise<DocxAgentDocument> {
+  const engine = await engines.load('docx', options.engine);
+  return openDocxWithEngine(bytes, options, engine, options.engine);
+}
+
+async function openDocxWithEngine(bytes: Uint8Array, options: DocumentOptions, engine: Engine<EngineModules['docx']>, choice: EngineChoice = 'auto') {
+  const session = await initializeEngine('docx', choice, () => engine.module.yrs.createYrsSession());
   try {
     session.seedFromDocx(bytes);
+    bindEngine(session, engine);
     return new DocxAgentDocument(session, options, true);
   } catch (error) { throw cleanupGuard(() => session.destroy()).failed(error); }
 }
 
-async function sourceModelCounts(bytes: Uint8Array): Promise<DocxModelCounts> {
-  const { module } = await engines.load('docx');
+async function sourceModelCounts(bytes: Uint8Array, module: EngineModules['docx']): Promise<DocxModelCounts> {
   const session = await module.yrs.createYrsSession();
   const release = cleanupGuard(() => session.destroy());
   try {

@@ -432,12 +432,34 @@ fn unknown_run_properties_keep_the_run_and_its_known_properties() {
 }
 
 #[test]
+fn formulas_read_a_cell_without_its_phonetic_text() {
+    let source = source_with(
+        concat!(
+            r#"<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1"><f>LEN(A1)</f></c>"#,
+            r#"<c r="C1"><f>A1="企画"</f></c><c r="D1"><f>MATCH("企画",A1:A1,0)</f></c></row>"#,
+        ),
+        r#"<si><t>企画</t><rPh sb="0" eb="2"><t>キカク</t></rPh><phoneticPr fontId="1"/></si>"#,
+    );
+    let mut workbook = Workbook::open(&source).unwrap();
+    workbook.recalculate_all(CalculationOptions::default());
+    let value = |col| {
+        workbook.model().sheets[0]
+            .cell(CellRef::new(0, col))
+            .map(|cell| cell.value.clone())
+    };
+    assert_eq!(text_at(&workbook, 0), "企画");
+    assert_eq!(value(1), Some(CellValue::Number { value: 2.0 }));
+    assert_eq!(value(2), Some(CellValue::Bool { value: true }));
+    assert_eq!(value(3), Some(CellValue::Number { value: 1.0 }));
+}
+
+#[test]
 fn phonetic_runs_keep_the_base_runs() {
     let workbook = Workbook::open(&excel_source()).unwrap();
-    assert_eq!(text_at(&workbook, 3), "漢字かんじ");
+    assert_eq!(text_at(&workbook, 3), "漢字");
     assert_eq!(run_texts(&workbook, 3), ["漢", "字"]);
     assert_eq!(cell_runs(&workbook, 3)[0].style.bold, Some(true));
-    assert_eq!(text_at(&workbook, 6), "字じ");
+    assert_eq!(text_at(&workbook, 6), "字");
     assert_eq!(run_texts(&workbook, 6), ["字"]);
     let gothic = cell_runs(&workbook, 6);
     assert_eq!(gothic[0].style.name.as_deref(), Some("MS PGothic"));
@@ -678,10 +700,10 @@ fn rich_cells_carry_their_runs_on_the_screen_print_and_png_paths() {
 }
 
 #[test]
-fn the_phonetic_tail_is_covered_by_no_run() {
+fn the_phonetic_text_is_not_painted() {
     let workbook = Workbook::open(&display_source()).unwrap();
     let screen = workbook.display_list_for(SheetId(0), &SCREEN).unwrap();
-    let runs = text_runs(&screen, "漢字かんじ");
+    let runs = text_runs(&screen, "漢字");
     let spans: Vec<Vec<(u32, u32, Option<bool>)>> = runs
         .iter()
         .map(|runs| {
@@ -714,7 +736,7 @@ fn cells_that_do_not_paint_their_stored_text_as_it_is_carry_no_runs() {
 }
 
 #[test]
-fn a_hyperlink_cell_keeps_the_link_colour_and_underline_over_its_runs() {
+fn a_hyperlink_cell_keeps_its_own_font_over_its_runs() {
     let row = concat!(
         r#"<row r="1"><c r="A1" t="s"><v>0</v></c>"#,
         r#"<c r="C1" t="inlineStr"><is><t>link</t></is></c></row>"#,
@@ -725,16 +747,7 @@ fn a_hyperlink_cell_keeps_the_link_colour_and_underline_over_its_runs() {
     );
     let workbook = Workbook::open(&package(&styled_model(), row, links, MIXED_ITEM)).unwrap();
     let screen = workbook.display_list_for(SheetId(0), &SCREEN).unwrap();
-    let kept: Vec<TextRun> = mixed_runs()
-        .into_iter()
-        .map(|run| TextRun {
-            underline: None,
-            underline_style: None,
-            color: None,
-            ..run
-        })
-        .collect();
-    assert_eq!(text_runs(&screen, MIXED_TEXT), [kept]);
+    assert_eq!(text_runs(&screen, MIXED_TEXT), [mixed_runs()]);
     let look: Vec<(Arc<str>, bool)> = screen
         .commands
         .iter()
@@ -746,7 +759,7 @@ fn a_hyperlink_cell_keeps_the_link_colour_and_underline_over_its_runs() {
         })
         .collect();
     assert_eq!(look.len(), 2);
-    assert_eq!(look[0], look[1]);
-    assert!(look[0].1);
-    assert_ne!(&*look[0].0, "#000000");
+    assert!(look.iter().all(|(_, underline)| !underline));
+    assert_eq!(&*look[0].0, "#000000");
+    assert_eq!(&*look[1].0, "#000000");
 }

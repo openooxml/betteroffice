@@ -138,6 +138,12 @@ export type DocxEditOperation =
       paragraphs: readonly DocxParagraphInput[];
     }
   | { op: 'deleteParagraphs'; story: string; firstParaId: string; lastParaId: string }
+  /**
+   * Inserts a page break after an empty body paragraph's leading blocks, or in a new paragraph
+   * when the target has inline content. The native Rust package refuses this step because it
+   * cannot save an inserted page break.
+   */
+  | { op: 'insertPageBreakAfter'; target: DocxParagraphTarget }
   | { op: 'insertSectionBreakAfter'; target: DocxParagraphTarget; kind: SectionStartKind }
   | { op: 'setSectionProperties'; section: string; properties: SectionPropertyPatch }
   | { op: 'setParagraphStyle'; target: DocxParagraphTarget; styleId: string }
@@ -174,10 +180,11 @@ export interface DocxFormatTextOperation {
 }
 
 export type DocxEditStep =
-  | (Exclude<DocxEditOperation, { op: 'setContentControlText' }> & {
+  | (Exclude<DocxEditOperation, { op: 'insertPageBreakAfter' | 'setContentControlText' }> & {
       expect?: DocxEditGuard;
       suggest?: DocxEditSuggestion;
     })
+  | Extract<DocxEditOperation, { op: 'insertPageBreakAfter' }>
   | DocxSetContentControlTextStep;
 
 export interface DocxEditRequest {

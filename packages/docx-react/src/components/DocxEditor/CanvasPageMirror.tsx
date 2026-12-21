@@ -50,6 +50,7 @@ const makeMirrorText = (
 export function CanvasPageMirror({
   page,
   zoom = 1,
+  fitToWidth = false,
   active = true,
   defer = false,
   hold = null,
@@ -64,6 +65,7 @@ export function CanvasPageMirror({
    */
   noteAnchorRevision?: number;
   zoom?: number;
+  fitToWidth?: boolean;
   /** Holds the full mirror; an inactive page keeps readable text. */
   active?: boolean;
   /** The first build may wait for idle time. */
@@ -101,7 +103,7 @@ export function CanvasPageMirror({
     fallback: makeMirrorText,
   });
 
-  return (
+  return (<>
     <div
       ref={hostRef}
       className="canvas-page-mirror"
@@ -114,9 +116,15 @@ export function CanvasPageMirror({
         left: 0,
         top: 0,
         pointerEvents: 'none',
-        transform: zoom !== 1 ? `scale(${zoom})` : undefined,
+        zoom: fitToWidth ? zoom : undefined,
+        transform: !fitToWidth && zoom !== 1 ? `scale(${zoom})` : undefined,
         transformOrigin: '0 0',
       }}
     />
-  );
+    {!!page.tableGridlines?.length && <svg aria-hidden data-table-gridlines="" viewBox={`0 0 ${page.width} ${page.height}`} preserveAspectRatio="none"
+      style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', overflow: 'visible' }}>
+      {page.tableGridlines.map((line, index) => <line key={index} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2}
+        stroke="#a6a6a6" strokeWidth={1} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" shapeRendering="crispEdges" />)}
+    </svg>}
+  </>);
 }

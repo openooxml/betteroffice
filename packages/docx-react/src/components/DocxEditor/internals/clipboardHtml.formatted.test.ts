@@ -1,5 +1,5 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, expect, test } from 'bun:test';
+import { afterAll, expect, spyOn, test } from 'bun:test';
 import { MAX_PASTE_FORMATTED_RUNS, validClipboardFragment } from '@betteroffice/docx/yrs';
 import { mergeFormattingFragment } from '../pasteOptions/clipboardFragmentTransforms';
 import { clipboardFragmentPlainText, pasteOptionsOffered, plainTextClipboardFragment } from '../pasteOptions/pasteText';
@@ -205,13 +205,26 @@ test('a line break that opens a paragraph is a blank line', () => {
 });
 
 test('the paragraph budget counts blank lines', () => {
-  const html = (count: number) => '<pre><b>A' + '\n'.repeat(count) + 'B</b></pre>';
-  expect(parseClipboardHtml(html(MAX_FORMATTED_HTML_PARAGRAPHS), formatted)).toBeNull();
-  imported(html(MAX_FORMATTED_HTML_PARAGRAPHS - 1), ['A', ...Array(MAX_FORMATTED_HTML_PARAGRAPHS - 2).fill(''), 'B']);
-  expect(parseClipboardHtml(html(1_900_000), formatted)).toBeNull();
-  const [blank, control] = fastestPair(html(1_900_000), '<pre><b>A' + 'x'.repeat(1_900_000) + 'B</b></pre>');
-  console.log(`PARSE_VS_CONTROL ratio=${(blank / control).toFixed(2)}`);
-  expect(blank / control).toBeLessThan(5);
+  const text = (count: number) => 'A' + '\n'.repeat(count) + 'B';
+  const html = (content: string) => `<pre><b>${content}</b></pre>`;
+  const limit = MAX_FORMATTED_HTML_PARAGRAPHS;
+  expect(parseClipboardHtml(html(text(limit)), formatted)).toBeNull();
+  imported(html(text(limit - 1)), ['A', ...Array(limit - 2).fill(''), 'B']);
+
+  const input = text(1_900_000);
+  const exec = RegExp.prototype.exec;
+  let breaks = 0;
+  const scan = spyOn(RegExp.prototype, 'exec').mockImplementation(function (this: RegExp, value: string) {
+    const match = exec.call(this, value);
+    if (typeof value === 'string' && value.length === input.length && match?.[0] === '\n') breaks++;
+    return match;
+  });
+  try {
+    expect(parseClipboardHtml(html(input), formatted)).toBeNull();
+  } finally {
+    scan.mockRestore();
+  }
+  expect(breaks).toBe(limit + 2);
 }, 120_000);
 
 test('a table and the text after it count as one paragraph of the budget', () => {

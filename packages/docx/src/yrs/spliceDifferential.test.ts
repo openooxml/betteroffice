@@ -255,16 +255,7 @@ function markers(xml: string, links: Map<string, string>): string[] {
   });
 }
 
-/**
- * `wanted` markers missing from `held`. The model holds a move as a deletion and an insertion, so
- * a held `moveFrom` or `moveTo` stands for a wanted `del` or `ins` with the same id and author.
- */
 function missing(wanted: string[], held: string[]): string[] {
-  const asRevision: Record<string, string> = { moveFrom: 'del', moveTo: 'ins' };
-  held = held.map((marker) => {
-    const [name, ...rest] = marker.split('|');
-    return asRevision[name!] ? [asRevision[name!], ...rest].join('|') : marker;
-  });
   const counts = new Map<string, number>();
   for (const marker of held) counts.set(marker, (counts.get(marker) ?? 0) + 1);
   return wanted.filter((marker) => {

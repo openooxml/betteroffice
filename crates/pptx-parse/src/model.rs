@@ -61,6 +61,8 @@ pub struct PptxPackage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment_flavor: Option<CommentFlavor>,
     pub relationships: BTreeMap<String, Vec<Relationship>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) layout_custom_prompt_shapes: BTreeMap<String, Vec<u32>>,
     #[serde(skip)]
     pub(crate) parts: Vec<PackagePart>,
     /// Source bytes for verbatim member passthrough on save.
@@ -77,6 +79,13 @@ pub struct PptxPackage {
 }
 
 impl PptxPackage {
+    #[doc(hidden)]
+    pub fn layout_placeholder_has_custom_prompt(&self, part_path: &str, shape_id: u32) -> bool {
+        self.layout_custom_prompt_shapes
+            .get(part_path)
+            .is_some_and(|ids| ids.binary_search(&shape_id).is_ok())
+    }
+
     pub fn part_bytes(&self, path: &str) -> Option<&[u8]> {
         self.parts
             .iter()
@@ -604,6 +613,33 @@ pub struct GraphicFrame {
     pub data: GraphicFrameData,
 }
 
+impl GraphicFrame {
+    /// The frame's width, or for an upright table the sum of its columns:
+    /// PowerPoint sizes a table from `a:tblGrid` and ignores a frame that
+    /// disagrees. A grid missing a column's width cannot size the table.
+    #[doc(hidden)]
+    pub fn laid_out_width(&self) -> i64 {
+        let frame = &self.base.transform;
+        let GraphicFrameData::Table(table) = &self.data else {
+            return frame.width;
+        };
+        let columns = table.rows.iter().map(|row| row.cells.len()).max();
+        let upright = frame.rotation_deg == 0.0 && !frame.flip_h && !frame.flip_v;
+        let complete = columns.is_some_and(|columns| table.grid.len() >= columns)
+            && table.grid.iter().all(|width| *width > 0);
+        if frame.width <= 0 || !upright || !complete {
+            return frame.width;
+        }
+        let total = table
+            .grid
+            .iter()
+            .try_fold(0_i64, |total, width| total.checked_add(*width));
+        total
+            .filter(|total| (1..=crate::drawing::MAX_SAFE_EMU).contains(total))
+            .unwrap_or(frame.width)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -872,7 +908,7 @@ pub enum TextOverflow {
     Ellipsis,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",

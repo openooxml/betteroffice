@@ -44,9 +44,12 @@ const ALL_NAMES = [...FONT_PACK_NAMES, ...PYTHON_PUBLISH_NAMES];
 const ALL_RUN_IDS = ALL_NAMES.map((_, index) => 4300 + index);
 const post = (name: string) =>
   `api --method POST -H X-GitHub-Api-Version: 2026-03-10 repos/openooxml/betteroffice/actions/workflows/publish-python-binding.yml/dispatches -f ref=main -f inputs[binding]=${name} -f inputs[sha]=${SHA} -F inputs[dry_run]=false --jq .workflow_run_id`;
-const watchRun = (id: number) => `run watch ${id} --exit-status`;
+const watchRun = (id: number) => `api repos/openooxml/betteroffice/actions/runs/${id} --jq [.status, .conclusion, .run_attempt] | @tsv --include`;
+const runCalls = (ids: number[]) => ids.flatMap((id) => [
+  `api repos/openooxml/betteroffice/actions/runs/${id} --jq .id // empty`, watchRun(id)
+]).sort();
 
-function dispatch({ failDispatchAt = 0, failing = 0, timedOut = 0, failCheckAt = 0, names = PYTHON_PUBLISH_NAMES, runIds = RUN_IDS } = {}) {
+function dispatch({ failDispatchAt = 0, failing = 0, timedOut = false, failCheckAt = 0, names = PYTHON_PUBLISH_NAMES, runIds = RUN_IDS } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'dispatch-'));
   try {
     const log = join(directory, 'gh.log');
@@ -64,19 +67,24 @@ function dispatch({ failDispatchAt = 0, failing = 0, timedOut = 0, failCheckAt =
         '  "api --method") case "$*" in',
         ...ids,
         '    esac ;;',
-        `  "run watch") [ "$3" = "${timedOut}" ] && exit 124; [ "$3" = "${failing}" ] && exit 1 ;;`,
+        '  "api repos/"*/actions/runs/*)',
+        '    id=${2##*/}',
+        '    if [ "$4" = ".id // empty" ]; then echo "$id"; exit 0; fi',
+        '    printf "HTTP/2 200 OK\\r\\n\\r\\n"',
+        `    if [ "$id" = "${failing}" ]; then printf "completed\\tfailure\\t1\\n"; else printf "completed\\tsuccess\\t1\\n"; fi ;;`,
         'esac',
         'exit 0'
       ].join('\n'),
       { mode: 0o755 }
     );
-    writeFileSync(join(directory, 'timeout'), '#!/bin/sh\nshift\nexec "$@"\n', { mode: 0o755 });
+    writeFileSync(join(directory, 'timeout'), '#!/bin/sh\n[ "$1:$2" = -k:5s ] || exit 2\nshift 3\nexec "$@"\n', { mode: 0o755 });
     const check = join(directory, 'check-publisher-files.sh');
     writeFileSync(check, [
       `echo check-publisher-files >> "${log}"`,
       `[ "$(grep -c '^check-publisher-files$' "${log}")" -ne ${failCheckAt} ]`
     ].join('\n'));
-    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', dispatchStep.run], {
+    const step = timedOut ? dispatchStep.run.replace(/\d+ betteroffice-%s \$formats/, '0 betteroffice-%s $formats') : dispatchStep.run;
+    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', step], {
       cwd: repository,
       encoding: 'utf8',
       env: {
@@ -86,7 +94,10 @@ function dispatch({ failDispatchAt = 0, failing = 0, timedOut = 0, failCheckAt =
         PUBLISH: JSON.stringify(names),
         SHA,
         GITHUB_SERVER_URL: 'https://github.com',
-        CHECK_PUBLISHER_FILES: check
+        CHECK_PUBLISHER_FILES: check,
+        CANARY_VERSIONS: '',
+        DISPATCH_WATCH_RETRY_SECONDS: '2',
+        DISPATCH_WATCH_INTERVAL_SECONDS: '0'
       }
     });
     return { ...result, log: readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) };
@@ -305,11 +316,11 @@ globalThis.fetch = async (url) => {
     expect(job['continue-on-error']).toBeUndefined();
   });
 
-  test('release retries the whole Python build matrix once after failure or cancellation', () => {
+  test('release retries the whole Python build matrix once when it did not succeed', () => {
     const job = release.jobs['python-build'];
     const retry = release.jobs['python-build-retry'];
     expect(retry.needs).toEqual(['plan', 'python-build']);
-    expect(retry.if).toBe("${{ !cancelled() && (needs.python-build.result == 'failure' || needs.python-build.result == 'cancelled') }}");
+    expect(retry.if).toBe("${{ !cancelled() && needs.python-build.result != 'success' && needs.python-build.result != 'skipped' }}");
     for (const key of ['strategy', 'uses', 'with', 'permissions', 'secrets']) {
       expect(retry[key]).toEqual(job[key]);
     }
@@ -323,7 +334,7 @@ globalThis.fetch = async (url) => {
       "${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publishing == 'true' &&",
       "needs.plan.outputs.skip_python != 'true' &&",
       "(needs.python-build.result == 'success' ||",
-      "((needs.python-build.result == 'failure' || needs.python-build.result == 'cancelled') && needs.python-build-retry.result == 'success') ||",
+      "needs.python-build-retry.result == 'success' ||",
       "(needs.python-build.result == 'skipped' && needs.plan.outputs.python == '[]')) }}"
     ].join(' '));
     expect(job.outputs).toEqual({
@@ -356,7 +367,7 @@ globalThis.fetch = async (url) => {
     expect(result.status, result.stderr).toBe(0);
     const calls = PYTHON_PUBLISH_NAMES.flatMap((name) => ['check-publisher-files', post(name)]);
     expect(result.log.slice(0, calls.length)).toEqual(calls);
-    expect(result.log.slice(calls.length).sort()).toEqual(RUN_IDS.map(watchRun));
+    expect(result.log.slice(calls.length).sort()).toEqual(runCalls(RUN_IDS));
   });
 
   test('an empty publish list runs no check and dispatches nothing', () => {
@@ -370,9 +381,8 @@ globalThis.fetch = async (url) => {
 
     expect(result.status).toBe(1);
     expect(result.stdout).toContain(`::error::betteroffice-${PYTHON_PUBLISH_NAMES[0]} did not`);
-    expect(result.log.filter((line) => line.startsWith('run watch'))).toHaveLength(
-      PYTHON_PUBLISH_NAMES.length
-    );
+    expect(result.log.filter((line) => line.endsWith(' --include')).sort()).toEqual(RUN_IDS.map(watchRun));
+    expect(result.log.some((line) => line.includes('/rerun-failed-jobs'))).toBe(false);
     expect(result.log.some((line) => line.startsWith('run cancel'))).toBe(false);
   });
 
@@ -387,7 +397,7 @@ globalThis.fetch = async (url) => {
     expect(packs).toBeGreaterThanOrEqual(fontPack + afterBuild);
     expect(formats).toBeGreaterThanOrEqual(Math.max(wheelAndLoad, sdist) + afterBuild);
     expect(job['timeout-minutes']).toBeGreaterThanOrEqual(packs + formats + 10);
-    const result = dispatch({ timedOut: RUN_IDS[0]! });
+    const result = dispatch({ timedOut: true, names: PYTHON_PUBLISH_NAMES.slice(0, 1) });
     expect(result.status).toBe(1);
     expect(result.log.filter((line) => line.startsWith('run cancel'))).toEqual([`run cancel ${RUN_IDS[0]}`]);
     expect(result.stdout).toContain(`::error::betteroffice-${PYTHON_PUBLISH_NAMES[0]} did not publish: https://github.com/openooxml/betteroffice/actions/runs/${RUN_IDS[0]}`);
@@ -400,7 +410,7 @@ globalThis.fetch = async (url) => {
     expect(result.stdout).toContain(`::error::Dispatching the publish of betteroffice-${PYTHON_PUBLISH_NAMES[1]} failed.`);
     const calls = PYTHON_PUBLISH_NAMES.flatMap((name) => ['check-publisher-files', post(name)]);
     expect(result.log.slice(0, calls.length)).toEqual(calls);
-    expect(result.log.slice(calls.length).sort()).toEqual(RUN_IDS.filter((_, index) => index !== 1).map(watchRun));
+    expect(result.log.slice(calls.length).sort()).toEqual(runCalls(RUN_IDS.filter((_, index) => index !== 1)));
   });
 
   test('the dispatched workflow is the one PyPI trusts', () => {
@@ -439,6 +449,7 @@ globalThis.fetch = async (url) => {
     const steps = python.jobs.python.steps.map((step: any) => step.run ?? '').join('\n');
     expect(steps).toContain('scripts/python-bindings.mjs --paths');
     expect(steps).not.toContain('--publish');
+    expect(python.jobs.python['timeout-minutes']).toBe(50);
   });
 
   test('CI builds the bindings without LTO, and the release wheels with it are installed and tested', () => {
@@ -469,19 +480,19 @@ globalThis.fetch = async (url) => {
     expect(ok.status, ok.stdout).toBe(0);
     const order = ok.log.map((line) => line.match(/inputs\[binding\]=(\S+)/)?.[1] ?? line);
     const packs = FONT_PACK_NAMES.length;
-    const formatDispatches = 3 * packs;
+    const formatDispatches = 4 * packs;
     const formatWatches = formatDispatches + 2 * PYTHON_PUBLISH_NAMES.length;
     expect(order.slice(0, 2 * packs)).toEqual(
       FONT_PACK_NAMES.flatMap((name) => ['check-publisher-files', name])
     );
     expect(order.slice(2 * packs, formatDispatches).sort()).toEqual(
-      ALL_RUN_IDS.slice(0, packs).map((id) => `run watch ${id} --exit-status`)
+      runCalls(ALL_RUN_IDS.slice(0, packs))
     );
     expect(order.slice(formatDispatches, formatWatches)).toEqual(
       PYTHON_PUBLISH_NAMES.flatMap((name) => ['check-publisher-files', name])
     );
     expect(order.slice(formatWatches).sort()).toEqual(
-      ALL_RUN_IDS.slice(packs).map((id) => `run watch ${id} --exit-status`)
+      runCalls(ALL_RUN_IDS.slice(packs))
     );
 
     const failed = dispatch({ names: ALL_NAMES, runIds: ALL_RUN_IDS, failing: ALL_RUN_IDS[1]! });
@@ -509,7 +520,7 @@ globalThis.fetch = async (url) => {
       .map((line) => line.match(/inputs\[binding\]=(\S+)/)?.[1]);
     expect(dispatched).toEqual(ALL_NAMES.slice(0, failedIndex));
     expect(result.log.filter((line) => line === 'check-publisher-files')).toHaveLength(failedIndex + 1);
-    expect(result.log.filter((line) => line.startsWith('run watch')).sort()).toEqual(ALL_RUN_IDS.slice(0, failedIndex).map(watchRun));
+    expect(result.log.filter((line) => line.endsWith(' --include')).sort()).toEqual(ALL_RUN_IDS.slice(0, failedIndex).map(watchRun));
   });
 
   test('a font pack builds and checks one pure wheel from the committed assets, and no Rust', () => {

@@ -107,6 +107,7 @@ function setHidden(element: HTMLElement, hidden: boolean): void {
 
 /** Scrolls `row` by the least amount that shows `target`, leaving other scrollers alone. */
 function reveal(row: HTMLElement, target: Element): void {
+  if (row.contains(target.closest('[data-toolbar-popup]'))) return;
   const bounds = row.getBoundingClientRect();
   const box = target.getBoundingClientRect();
   if (box.left < bounds.left) row.scrollLeft -= bounds.left - box.left;
@@ -199,7 +200,13 @@ export function useToolbarOverflow(options: ToolbarOverflowOptions): ToolbarOver
       typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => measure());
     const observe = () => {
       if (!observer) return;
-      for (const element of [row, row.parentElement, ...Array.from(row.children)]) {
+      const rail = row.parentElement;
+      for (const element of observed) {
+        if (element === row || element === rail || element.parentElement === row) continue;
+        observer.unobserve(element);
+        observed.delete(element);
+      }
+      for (const element of [row, rail, ...Array.from(row.children)]) {
         if (element && !observed.has(element)) {
           observed.add(element);
           observer.observe(element);

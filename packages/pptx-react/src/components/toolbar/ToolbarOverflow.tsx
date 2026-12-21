@@ -8,13 +8,14 @@ import {
   useRef,
   useState,
 } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties, ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import {
   OverflowMenu,
   type OverflowMenuEntry,
-  type OverflowMenuHandle,
 } from '../../../../../shared/react-toolbar/OverflowMenu';
+import { loadedMenuPrompt } from '../../../../../shared/react-toolbar/menuListLoader';
+import type { MenuPromptRequest } from '../../../../../shared/react-toolbar/MenuPrompt';
 import {
   inheritedToolbarTokens,
   toolbarButtonStyle,
@@ -33,11 +34,9 @@ import {
   ToolbarOverflowContext,
   useOverflowRegistry,
   useOverflowSource,
-  type OverflowPrompt,
   type OverflowRegistry,
   type OverflowSource,
 } from './overflowRegistry';
-import { ToolbarPromptDialog } from './ToolbarPromptDialog';
 
 function isInteractive(target: EventTarget | null): boolean {
   return (
@@ -66,13 +65,25 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
   const { t } = useTranslation();
   const store = usePptxCommands();
   const itemsRef = useRef<HTMLDivElement>(null);
-  const moreRef = useRef<HTMLSpanElement>(null);
-  const menuRef = useRef<OverflowMenuHandle>(null);
+  const moreRef = useRef<HTMLSpanElement | null>(null);
+  const restoreFocus = useRef(false);
+  const rememberFocus = useCallback((element: HTMLElement | null) => {
+    restoreFocus.current ||= Boolean(element?.contains(document.activeElement));
+  }, []);
+  const setMoreRef = useCallback((element: HTMLSpanElement | null) => {
+    if (!element) rememberFocus(moreRef.current);
+    moreRef.current = element;
+  }, [rememberFocus]);
+  const unitIds = useRef(new WeakMap<HTMLElement, number>());
+  const nextUnitId = useRef(0);
   const sources = useRef(new Set<OverflowSource>());
   const [sourceVersion, bumpSources] = useReducer((value: number) => value + 1, 0);
   const [, rerender] = useReducer((value: number) => value + 1, 0);
   const [focusMore, setFocusMore] = useState(false);
-  const [prompt, setPrompt] = useState<OverflowPrompt | null>(null);
+  const [prompt, setPrompt] = useState<{
+    owner: RefObject<HTMLElement | null>;
+    request: MenuPromptRequest;
+  } | null>(null);
   const overflowing = useRef(false);
 
   const registry = useMemo<OverflowRegistry>(
@@ -81,18 +92,22 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
         sources.current.add(source);
         bumpSources();
         return () => {
+          rememberFocus(source.element());
           sources.current.delete(source);
           bumpSources();
         };
       },
+      rememberFocus,
       overflowing: () => overflowing.current,
       changed() {
         if (overflowing.current) rerender();
       },
-      prompt: setPrompt,
+      prompt(owner, request) {
+        if (itemsRef.current?.contains(owner.current)) setPrompt({ owner, request });
+      },
       anchor: () => moreRef.current?.querySelector('button') ?? null,
     }),
-    []
+    [rememberFocus]
   );
 
   const sourcesIn = useCallback((unit: HTMLElement) => {
@@ -120,8 +135,8 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
   useLayoutEffect(() => {
     if (!focusMore || hidden.length === 0) return;
     setFocusMore(false);
-    menuRef.current?.focus();
-  }, [focusMore, hidden]);
+    registry.anchor()?.focus({ preventScroll: true });
+  }, [focusMore, hidden, registry]);
 
   overflowing.current = hidden.length > 0;
 
@@ -130,22 +145,43 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
     return store.subscribe(rerender);
   }, [hidden.length, store]);
 
-  const entries: OverflowMenuEntry[] = [];
-  hidden.forEach((unit, index) => {
+  const menuEntries: OverflowMenuEntry[] = [];
+  for (const unit of hidden) {
     const unitEntries = sourcesIn(unit).flatMap(({ source }) => source.entries());
-    if (unitEntries.length === 0) return;
+    if (unitEntries.length === 0) continue;
+    let id = unitIds.current.get(unit);
+    if (id === undefined) {
+      id = nextUnitId.current++;
+      unitIds.current.set(unit, id);
+    }
     const heading = unit.getAttribute('role') === 'group' ? unit.getAttribute('aria-label') : null;
-    entries.push({
+    const groupId = `unit-${id}`;
+    if (menuEntries.length) menuEntries.push({ kind: 'separator', id: `separator-${groupId}` });
+    menuEntries.push({
       kind: 'group',
-      id: `unit-${index}`,
+      id: groupId,
       label: heading ?? undefined,
       entries: unitEntries,
     });
-  });
-  const menuEntries = entries.flatMap((entry, index) =>
-    index === 0 ? [entry] : [{ kind: 'separator' as const, id: `separator-${index}` }, entry]
-  );
+  }
 
+  const focusEditor = () => pptxCommandController(store)?.focusEditor();
+  const closePrompt = (restore: boolean) => {
+    setPrompt(null);
+    if (!restore) return;
+    const anchor = registry.anchor();
+    if (anchor) anchor.focus({ preventScroll: true });
+    else focusEditor();
+  };
+
+  useLayoutEffect(() => {
+    if (!restoreFocus.current) return;
+    restoreFocus.current = false;
+    const active = document.activeElement;
+    if (active === document.body || !active?.isConnected) focusEditor();
+  });
+
+  const Prompt = prompt && loadedMenuPrompt();
   return (
     <div
       className={className}
@@ -182,27 +218,27 @@ export function ToolbarRail({ children, className, style, testId }: ToolbarRailP
         </div>
       </ToolbarOverflowContext.Provider>
       {hidden.length > 0 && (
-        <span ref={moreRef} style={{ display: 'inline-flex', flex: '0 0 auto', marginLeft: 4 }}>
+        <span ref={setMoreRef} style={{ display: 'inline-flex', flex: '0 0 auto', marginLeft: 4 }}>
           <OverflowMenu
-            ref={menuRef}
             label={t('toolbar.more')}
             trigger={<ToolbarIcon name="more" />}
             entries={menuEntries}
             triggerStyle={toolbarButtonStyle}
             testId="pptx-toolbar-more"
+            closeOnFocusRemoval
             onItemSelected={(modality) => {
-              if (modality === 'pointer') pptxCommandController(store)?.focusEditor();
+              if (modality === 'pointer') focusEditor();
             }}
           />
         </span>
       )}
-      {prompt && (
-        <ToolbarPromptDialog
-          prompt={prompt}
-          onClose={() => {
-            setPrompt(null);
-            menuRef.current?.focus();
-          }}
+      {prompt && Prompt && (
+        <Prompt
+          prompt={prompt.request}
+          isOwnerMounted={() => Boolean(itemsRef.current?.contains(prompt.owner.current))}
+          cancelLabel={t('commands.cancel')}
+          applyLabel={t('commands.apply')}
+          onClose={closePrompt}
         />
       )}
     </div>

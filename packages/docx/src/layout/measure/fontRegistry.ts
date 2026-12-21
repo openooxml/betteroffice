@@ -248,6 +248,7 @@ export class TextMeasureFontRegistry {
    */
   private bufferIds = new WeakMap<ArrayBuffer, Promise<number>>();
   private loaderIds = new WeakMap<() => Promise<ArrayBuffer>, Promise<number>>();
+  private slicedIds = new WeakMap<SliceLocation, Promise<number | { error: unknown }>>();
   private scriptIds = new Map<string, Promise<ScriptResolution>>();
   /** Settled per-script, per-requested-family results for the synchronous view. */
   private scriptResults = new Map<string, ScriptResolution>();
@@ -478,6 +479,23 @@ export class TextMeasureFontRegistry {
     });
   }
 
+  /** Registers the sliced face of each script's bundled fallback; a fallback that is not sliced or does not open is skipped, never loaded whole. */
+  async getSlicedScriptFallbackIds(scripts: readonly FontScript[]): Promise<number[]> {
+    if (this.progressive === undefined) return [];
+    const bundled = await this.bundled();
+    const ids = await Promise.all([...new Set(scripts)].map(async (script) => {
+      let loader: BundledFontLoader | undefined;
+      try {
+        loader = bundled?.resolveScriptFallback?.(script, false, false);
+      } catch {
+        return null;
+      }
+      if (loader?.slices === undefined) return null;
+      return this.registerFaceLoader(loader, script, false).catch(() => null);
+    }));
+    return [...new Set(ids.filter((id): id is number => id !== null))];
+  }
+
   /** Synchronous settled view; retryable results are evicted after one pass. */
   getCachedScriptFallbackIds(
     scripts: FontScript[],
@@ -524,6 +542,7 @@ export class TextMeasureFontRegistry {
     this.lastResortIds = new Map();
     this.bufferIds = new WeakMap();
     this.loaderIds = new WeakMap();
+    this.slicedIds = new WeakMap();
     this.progressiveIds = new Map();
     this.viewBases = new Map();
     this.scriptIds = new Map();
@@ -765,38 +784,46 @@ export class TextMeasureFontRegistry {
     if (coverage) this.coverage.set(id, coverage);
   }
 
-  /** Registers a sliced face's skeleton and core when progressive loading is on, else the whole face. */
-  private registerFaceLoader(loader: BundledFontLoader, label: string): Promise<number> {
+  /** Registers a sliced face's skeleton and core when progressive loading is on, else the whole face; `whole` false fails instead. */
+  private registerFaceLoader(loader: BundledFontLoader, label: string, whole = true): Promise<number> {
     const open = this.progressive;
     const slices = loader.slices;
-    if (open === undefined || slices === undefined) return this.registerLoader(loader);
-    let pending = this.loaderIds.get(loader);
-    if (!pending) {
-      const ids = this.loaderIds;
+    if (open === undefined || slices === undefined) {
+      return whole ? this.registerLoader(loader) : Promise.reject(new Error(`"${label}" has no sliced face`));
+    }
+    const ids = this.loaderIds;
+    const cached = whole ? ids.get(loader) : undefined;
+    if (cached) return cached;
+    const slicedIds = this.slicedIds;
+    let sliced = slicedIds.get(slices);
+    if (!sliced) {
       const generation = this.generation;
-      pending = (async () => {
-        let face: ProgressiveFontFace;
-        try {
-          face = await open(slices);
-        } catch (error) {
-          if (isImplicitFontCdnError(error)) throw error;
-          this.warnFailure(
-            `[fontRegistry] sliced face for "${label}" failed to open; loading it whole: ` +
-              `${error instanceof Error ? error.message : String(error)}`
-          );
-          const { loadWholeForExport } = slices as SliceLocation & { loadWholeForExport?(): Promise<ArrayBuffer> };
-          const bytes = await (loadWholeForExport?.call(slices) ?? (loader.readOnlyBytes ?? loader)()).catch((failure: unknown) => {
-            if (isImplicitFontCdnError(failure)) reportImplicitCdnFailure(failure);
-            throw failure;
-          });
-          return this.registerBuffer(bytes, undefined, loader);
-        }
+      sliced = Promise.resolve().then(() => open(slices)).then(async (face) => {
         const known = loader.coverage === undefined ? undefined
           : Object.assign(async () => face.bytes(), { coverage: loader.coverage });
         const id = await this.registerBuffer(face.bytes(), undefined, known);
         if (generation === this.generation) this.progressiveIds.set(id, face);
         return id;
-      })();
+      }, (error: unknown) => ({ error }));
+      evictFailedPromise(slicedIds, slices, sliced, (result) => typeof result !== 'number');
+      slicedIds.set(slices, sliced);
+    }
+    const pending = sliced.then(async (result) => {
+      if (typeof result === 'number') return result;
+      const { error } = result;
+      if (!whole || isImplicitFontCdnError(error)) throw error;
+      this.warnFailure(
+        `[fontRegistry] sliced face for "${label}" failed to open; loading it whole: ` +
+          `${error instanceof Error ? error.message : String(error)}`
+      );
+      const { loadWholeForExport } = slices as SliceLocation & { loadWholeForExport?(): Promise<ArrayBuffer> };
+      const bytes = await (loadWholeForExport?.call(slices) ?? (loader.readOnlyBytes ?? loader)()).catch((failure: unknown) => {
+        if (isImplicitFontCdnError(failure)) reportImplicitCdnFailure(failure);
+        throw failure;
+      });
+      return this.registerBuffer(bytes, undefined, loader);
+    });
+    if (whole) {
       evictFailedPromise(ids, loader, pending, () => false);
       ids.set(loader, pending);
     }

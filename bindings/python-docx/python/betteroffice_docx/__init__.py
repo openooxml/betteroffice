@@ -23,6 +23,8 @@ from ._betteroffice_docx import (
     MAX_PIXMAP_PIXELS,
     Paragraph,
     ParseError,
+    PdfExport,
+    PdfWarning,
     Png,
     RenderError,
     SaveReport,
@@ -64,6 +66,8 @@ __all__ = [
     "Paragraph",
     "ParagraphKey",
     "ParseError",
+    "PdfExport",
+    "PdfWarning",
     "Png",
     "RenderError",
     "SaveReport",
@@ -335,6 +339,21 @@ class Document:
 
     def render_png(self, target: PngTarget, *, scale: float = 1.0) -> Png:
         return self._inner.render_png(target, scale=scale)
+
+    def export_pdf(
+        self,
+        *,
+        pages: Sequence[int] | None = None,
+        title: str | None = None,
+        author: str | None = None,
+        max_bytes: int | None = None,
+    ) -> PdfExport:
+        return self._inner.export_pdf(
+            pages=None if pages is None else list(pages),
+            title=title,
+            author=author,
+            max_bytes=max_bytes,
+        )
 
     def render_display_list_png(self, display_list: DisplayList, page: int = 0) -> Png:
         """Rasterize one display-list page to deterministic PNG bytes."""

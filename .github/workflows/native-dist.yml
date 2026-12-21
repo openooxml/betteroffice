@@ -68,8 +68,24 @@ jobs:
         with:
           bun-version: "1.4.3"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - id: rust-pin
+        shell: bash
+        run: |
+          if [[ -e rust-toolchain.toml || -L rust-toolchain.toml ]]; then
+            if ! toolchain=$(sed -n \
+              "/^[[:blank:]]*\[toolchain\][[:blank:]]*\(#.*\)\{0,1\}[[:space:]]*$/,/^[[:blank:]]*\[/ s/^[[:blank:]]*channel[[:blank:]]*=[[:blank:]]*\(['\"]\)\([^'\"]*\)\1[[:space:]]*\(#.*\)\{0,1\}$/\2/p" \
+              rust-toolchain.toml) || [[ ! "$toolchain" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::rust-toolchain.toml must pin channel to an exact MAJOR.MINOR.PATCH version"
+              exit 1
+            fi
+          else
+            toolchain=stable
+          fi
+          echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: ${{ steps.rust-pin.outputs.toolchain }}
           targets: ${{ matrix.platform.target }}
 
       - uses: Swatinem/rust-cache@v2
@@ -225,7 +241,7 @@ jobs:
           name: ${{ inputs.binding }}-native-loader
           path: bindings/${{ inputs.binding }}-native
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
           architecture: arm64

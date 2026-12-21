@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { recordXlsxPaintFont, xlsxPaintFontOf } from '../../../shared/office-session/xlsxSessionPaint';
 import {
   DEFAULT_REMOTE_FONT_PROVIDER, WORD_FAMILY_SUBSTITUTES, fetchRemoteFontRules, fetchRemoteFontSlices, loadRemoteFontFaces,
   RemoteFontLoadError, isRemoteFontFace, parseRemoteFontCss, remoteFontSlices, remoteFontStylesheetUrl, resolveWordFamilySubstitute, unicodeRangeIncludes,
@@ -28,6 +29,33 @@ const BUNNY_CSS = `/* latin-ext */
   font-weight: 700;
   src: url(http://tracker.example/x.woff2) format('woff2');
 }`;
+
+test('cached remote faces hold paint bytes only while a paint session is open', async () => {
+  const original = globalThis.FontFace;
+  class Face { async load() { return this; } }
+  globalThis.FontFace = Face as unknown as typeof FontFace;
+  const registered = new Set<FontFace>();
+  const fetch = mock(async (url: string) => String(url).includes('/css?')
+    ? new Response(BUNNY_CSS) : new Response(new Uint8Array([5, 6])));
+  const options = { text: 'A', fetch: fetch as unknown as typeof globalThis.fetch,
+    provider: { cssUrl: 'https://fonts.example.com/xlsx-session-retention/css' } };
+  const load = () => loadRemoteFontFaces('Tahoma', 'Tahoma', { weight: 400, style: 'normal' },
+    registered as unknown as FontFaceSet, options);
+  try {
+    const [pageFace] = await load();
+    expect(pageFace).toBeDefined();
+    expect(xlsxPaintFontOf(pageFace!)).toBeUndefined();
+    const session = recordXlsxPaintFont.retain();
+    try {
+      expect(await load()).toEqual([pageFace]);
+      expect(xlsxPaintFontOf(pageFace!)?.bytes.byteLength).toBe(2);
+      expect(Reflect.ownKeys(pageFace!)).toEqual([]);
+    } finally { session.dispose(); }
+    expect(registered.has(pageFace!)).toBe(true);
+    expect(xlsxPaintFontOf(pageFace!)).toBeUndefined();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  } finally { globalThis.FontFace = original; }
+});
 
 describe('substitution table', () => {
   test('keys are lowercase, trimmed and name a generic family', () => {

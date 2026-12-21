@@ -16,6 +16,32 @@ Requires Node.js 22.12 or later.
 
 ## Usage
 
+### Programmatic use
+
+```ts
+import { DocumentToolError, openDocument } from '@betteroffice/agents';
+
+try {
+  const document = await openDocument(bytes, { engine: 'auto' });
+  try {
+    const result = await document.exportMarkdown();
+    if (result.ok) console.log(result.content.markdown);
+    else console.error(result.failure.message);
+  } finally {
+    document.close();
+  }
+} catch (error) {
+  if (error instanceof DocumentToolError) console.error(error.code, error.message);
+  else throw error;
+}
+```
+
+`openDocument` detects DOCX, XLSX or PPTX from the input bytes. Pass `format` to
+require a match. `engine` defaults to `'auto'`, which tries native first and falls
+back to WebAssembly. Explicit `'native'` and `'wasm'` selections throw
+`DocumentToolError` with code `ENGINE_UNAVAILABLE` if the selected engine cannot load.
+Check `document.format` to narrow the handle before passing format-specific Markdown options.
+
 ### MCP server
 
 ```bash
@@ -143,8 +169,9 @@ beside a tracked run retains its existing behavior.
 
 | tool | purpose |
 | --- | --- |
-| `office_files` | List DOCX, XLSX and PPTX files, subdirectories and open document IDs. |
+| `office_files` | List DOCX, XLSX and PPTX files, subdirectories and open document IDs. An unsaved document from `office_create` has `open[].path` set to `null`. |
 | `office_open` | Open a file and return its document ID, format and capabilities. |
+| `office_create` | Open a new blank, unsaved DOCX, XLSX or PPTX document; `office_export` writes it to a new file. |
 | `office_outline` | Page through DOCX paragraphs, PPTX slide paragraphs or XLSX sheets. |
 | `office_grep` | Literal search with context; returns match IDs or cell handles. |
 | `office_read` | Read a paragraph or a cell field; DOCX reads include run formatting. |
@@ -159,7 +186,7 @@ beside a tracked run retains its existing behavior.
 | `office_verify` | Save and reopen in memory; for DOCX also compare the saved package with the original (parts, element counts, fields, drawings, relationships). |
 | `office_export` | Write accepted edits or a pending proposal to a new file. |
 | `office_close` | Release an open document and its proposals. |
-| `docx_edit` | DOCX: atomic direct edits of paragraph styles, bold/italic/underline, paragraphs, table rows, cell merges, comments (add, reply, resolve or reopen) and page setup with `insert_section_break` and `set_section`; `runFormat: 'anchor'` copies the first plain run on insertion. `set_runs {paragraph, revision, runs:[{run,text}]}` replaces listed runs while keeping formatting; empty text deletes. |
+| `docx_edit` | DOCX: atomic direct edits of paragraph styles, bold/italic/underline, paragraphs, table rows, cell merges, comments (add, reply, resolve or reopen) and page setup with `insert_section_break` and `set_section`; inserted paragraphs take `text` or formatted `runs:[{text,bold?,italic?,underline?}]`, and `runFormat: 'anchor'` copies the first plain run on insertion. `set_runs {paragraph, revision, runs:[{run,text}]}` replaces listed runs while keeping formatting; empty text deletes. |
 | `xlsx_outline`, `xlsx_read_range` | XLSX: sheets, used ranges, tables and defined names; range reads with a version. |
 | `xlsx_write_range`, `xlsx_format`, `xlsx_sort` | XLSX: versioned value and formula writes, formatting and sorting. |
 | `xlsx_list_defined_names`, `xlsx_edit_defined_names` | XLSX: list complete names with pagination; set or delete workbook and sheet scoped names atomically, including hidden flags. |

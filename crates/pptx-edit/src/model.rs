@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use ooxml_drawingml::{ShapeFill, ShapeOutline};
+use ooxml_drawingml::{LineEnd, ShapeFill, ShapeOutline};
 use pptx_parse::{BlipEffect, GraphicFrameData, Placeholder};
 
 pub use pptx_parse::{CommentFlavor, TextCaps};
@@ -155,6 +155,10 @@ pub struct ShapeSnapshot {
     pub hidden: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub text_box: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autofit: Option<TextAutofitMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_insets: Option<TextInsets>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub aspect_ratio_locked: bool,
     pub geometry: String,
@@ -375,6 +379,43 @@ pub struct TextReceipt {
     pub text: String,
 }
 
+/// Text autofit mode (`a:normAutofit` or `a:noAutofit`) for an added text box.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextAutofitMode {
+    Normal,
+    None,
+}
+
+impl TextAutofitMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::None => "none",
+        }
+    }
+}
+
+/// Text body margins (`a:bodyPr/@lIns`, `tIns`, `rIns`, `bIns`), in EMU.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TextInsets {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottom: Option<i64>,
+}
+
+impl TextInsets {
+    pub fn is_empty(&self) -> bool {
+        self.left.is_none() && self.top.is_none() && self.right.is_none() && self.bottom.is_none()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeDraft {
@@ -382,6 +423,34 @@ pub struct ShapeDraft {
     pub rect: ShapeRect,
     pub text: String,
     pub style: TextStyle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autofit: Option<TextAutofitMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_insets: Option<TextInsets>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShapePoint {
+    pub x: i64,
+    pub y: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LineDraft {
+    #[serde(default = "default_line_name")]
+    pub name: String,
+    pub from: ShapePoint,
+    pub to: ShapePoint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<ShapeStroke>,
+}
+
+fn default_line_name() -> String {
+    "Line".to_owned()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -424,6 +493,12 @@ mod picture_media_base64 {
 pub struct ShapeStroke {
     pub color: Option<String>,
     pub width_pt: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_end: Option<LineEnd>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_end: Option<LineEnd>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

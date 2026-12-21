@@ -1,5 +1,7 @@
 export * from './workerSession';
 /** @internal */
+export { createSheetPictures } from './render/pictures';
+/** @internal */
 export type {
   CommandBasis, CommandIdentity, CommandStatus, WorkbookAck, WorkbookCommand, WorkbookCommandContext,
   WorkbookCommandFrame, WorkbookCommandFrameRequest, WorkbookCommandKind, WorkbookCommandPayload,

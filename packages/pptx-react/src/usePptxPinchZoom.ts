@@ -6,6 +6,8 @@ const MAX_WHEEL_DELTA = 50;
 const WHEEL_ZOOM_SENSITIVITY = 0.005;
 const ANCHOR_IDLE_MS = 300;
 
+type ZoomPoint = { clientX: number; clientY: number };
+
 export function pinchZoomScale(
   scale: number,
   deltaY: number,
@@ -36,6 +38,7 @@ export function usePptxPinchZoom(
   const committedScaleRef = useRef(scale);
   const presentationRef = useRef(presentation);
   const setScaleRef = useRef(setScale);
+  const touchZoomRef = useRef<((next: number, point: ZoomPoint, timeStamp: number, previousPoint: ZoomPoint) => void) | null>(null);
   const cancelPendingRef = useRef<(() => void) | null>(null);
   const commitAnimationRef = useRef<number | null>(null);
   const anchorAnimationRef = useRef<number | null>(null);
@@ -46,8 +49,8 @@ export function usePptxPinchZoom(
     baseHeight: number;
     anchorX: number;
     anchorY: number;
-    clientX: number;
-    clientY: number;
+    point: ZoomPoint;
+    touch: boolean;
     timeStamp: number;
   } | null>(null);
   setScaleRef.current = setScale;
@@ -76,8 +79,8 @@ export function usePptxPinchZoom(
         return;
       }
       clearAnchor();
-      viewport.scrollLeft += after.left + pending.anchorX * after.width - pending.clientX;
-      viewport.scrollTop += after.top + pending.anchorY * after.height - pending.clientY;
+      viewport.scrollLeft += after.left + pending.anchorX * after.width - pending.point.clientX;
+      viewport.scrollTop += after.top + pending.anchorY * after.height - pending.point.clientY;
     };
     const observer =
       typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(applyAnchor);
@@ -91,44 +94,37 @@ export function usePptxPinchZoom(
       committedScaleRef.current = currentScale;
       setScaleRef.current(currentScale);
     };
-    const onWheel = (event: WheelEvent) => {
-      if (!event.ctrlKey || event.metaKey || event.altKey || !event.cancelable) return;
+    const zoomAt = (next: number, point: ZoomPoint, timeStamp: number, previousPoint?: ZoomPoint) => {
       const content = contentRef.current;
       const currentScale = scaleRef.current;
       if (!content || currentScale === null) return;
-      event.preventDefault();
-      if (pendingAnchorRef.current && event.timeStamp - pendingAnchorRef.current.timeStamp > ANCHOR_IDLE_MS) {
-        clearAnchor();
-      }
-      const next = pinchZoomScale(
-        currentScale,
-        event.deltaY,
-        event.deltaMode,
-        viewport.clientHeight
-      );
-      if (next === currentScale) return;
-      const before = content.getBoundingClientRect();
       const pending = pendingAnchorRef.current;
+      const anchor = pending && (previousPoint ? pending.point === previousPoint : !pending.touch) ? pending : null;
+      if (next === currentScale) {
+        if (previousPoint && anchor) {
+          anchor.point = point;
+          anchor.timeStamp = timeStamp;
+        }
+        return;
+      }
+      const before = content.getBoundingClientRect();
       const baseWidth = pending?.baseWidth ??
         (currentScale > 0 ? before.width / currentScale : before.width);
       const baseHeight = pending?.baseHeight ??
         (currentScale > 0 ? before.height / currentScale : before.height);
-      const anchorX = pending?.anchorX ??
-        (before.width > 0 ? (event.clientX - before.left) / before.width : 0.5);
-      const anchorY = pending?.anchorY ??
-        (before.height > 0 ? (event.clientY - before.top) / before.height : 0.5);
-      const nextWidth = baseWidth * next;
-      const nextHeight = baseHeight * next;
+      const from = previousPoint ?? point;
+      const anchorX = anchor?.anchorX ?? (before.width > 0 ? (from.clientX - before.left) / before.width : 0.5);
+      const anchorY = anchor?.anchorY ?? (before.height > 0 ? (from.clientY - before.top) / before.height : 0.5);
       pendingAnchorRef.current = {
-        width: nextWidth,
-        height: nextHeight,
+        width: baseWidth * next,
+        height: baseHeight * next,
         baseWidth,
         baseHeight,
         anchorX,
         anchorY,
-        clientX: event.clientX,
-        clientY: event.clientY,
-        timeStamp: event.timeStamp,
+        point,
+        touch: Boolean(previousPoint),
+        timeStamp,
       };
       observer?.disconnect();
       observer?.observe(content);
@@ -151,6 +147,15 @@ export function usePptxPinchZoom(
         });
       }
     };
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey || event.metaKey || event.altKey || !event.cancelable) return;
+      const currentScale = scaleRef.current;
+      if (!contentRef.current || currentScale === null) return;
+      event.preventDefault();
+      if (pendingAnchorRef.current && event.timeStamp - pendingAnchorRef.current.timeStamp > ANCHOR_IDLE_MS) clearAnchor();
+      const next = pinchZoomScale(currentScale, event.deltaY, event.deltaMode, viewport.clientHeight);
+      zoomAt(next, { clientX: event.clientX, clientY: event.clientY }, event.timeStamp);
+    };
     const cancelPending = () => {
       clearAnchor();
       if (view && commitAnimationRef.current !== null) {
@@ -163,11 +168,14 @@ export function usePptxPinchZoom(
       }
     };
     cancelPendingRef.current = cancelPending;
+    touchZoomRef.current = zoomAt;
     viewport.addEventListener('wheel', onWheel, { passive: false });
     return () => {
       viewport.removeEventListener('wheel', onWheel);
       cancelPending();
       cancelPendingRef.current = null;
+      touchZoomRef.current = null;
     };
   }, [contentRef, presentation, viewportRef]);
+  return touchZoomRef;
 }

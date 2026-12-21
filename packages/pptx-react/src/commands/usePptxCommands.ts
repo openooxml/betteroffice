@@ -9,9 +9,10 @@ import type {
   TextBoxPrimitive,
   TextStylePatch,
 } from '@betteroffice/pptx';
-import { presentationStoryFormatting } from '@betteroffice/pptx/worker';
+import { presentationMetadata, presentationStoryFormatting } from '@betteroffice/pptx/worker';
 import type { TFunction, Translations } from '@betteroffice/pptx-i18n';
 import type { PptxEditorTool, PptxZoom, ShapeFormattingAction } from '../components/toolbarTypes';
+import { slideLayoutChoices } from '../slideLayouts';
 import { findShape } from '../interactions';
 import { shapeFormattingFromShape } from '../shapeFormatting';
 import {
@@ -121,6 +122,8 @@ export interface PptxCommandInputs {
   baseStyle: EffectiveTextStyle;
   i18n: Translations | undefined;
   t: TFunction;
+  /** The font menu's families; the defaults when absent. */
+  fontFamilies?: readonly string[];
   actions: PptxCommandActions;
   /** Values whose change re-evaluates command state. */
   stamp: readonly unknown[];
@@ -298,10 +301,13 @@ function targetKey(inputs: PptxCommandInputs, id: PptxCommandId): string | null 
 /** Binds an editor's command store to its live state; returns the live gate. */
 export function usePptxCommandBinding(
   controller: PptxCommandController,
-  inputs: PptxCommandInputs
+  inputs: PptxCommandInputs,
+  hiddenCommands: ReadonlySet<PptxCommandId>
 ): <K extends PptxCommandId>(id: K, args?: PptxCommandArgs[K]) => PptxCommandState<K> {
   const latest = useRef(inputs);
   latest.current = inputs;
+  const latestHiddenCommands = useRef(hiddenCommands);
+  latestHiddenCommands.current = hiddenCommands;
 
   const binding = useMemo<PptxCommandBinding>(() => {
     const environment = (executing: boolean): PptxCommandEnvironment => {
@@ -312,9 +318,11 @@ export function usePptxCommandBinding(
       const model = current.modelRef.current;
       let text: PptxCommandEnvironment['text'] | undefined;
       let shape: PptxCommandEnvironment['shape'] | undefined;
-      const layouts = [
-        ...new Set(model?.snapshot.slides.map((candidate) => candidate.layoutPartPath) ?? []),
-      ];
+      let packageLayouts;
+      if (ready) {
+        try { packageLayouts = presentationMetadata(handle).layouts; } catch {}
+      }
+      const fallbackLayouts = model?.snapshot.slides.map((candidate) => candidate.layoutPartPath) ?? [];
       const readOnly = current.readOnlyRef.current;
       const proposals = current.proposalsRef.current;
       const available = readOnly
@@ -335,10 +343,11 @@ export function usePptxCommandBinding(
         canUndo: ready && handle.canUndo(),
         canRedo: ready && handle.canRedo(),
         slide: slide ? { id: slide.id, layoutPartPath: slide.layoutPartPath } : null,
-        layouts: layouts.map((layoutPartPath, index) => ({
-          args: { layoutPartPath },
-          label: current.t('toolbar.layoutOption', { number: index + 1 }),
-        })),
+        layouts: slideLayoutChoices(
+          packageLayouts,
+          fallbackLayouts,
+          current.t
+        ),
         get text() {
           if (text === undefined) text = ready ? textEnvironment(current) : null;
           return text;
@@ -349,7 +358,7 @@ export function usePptxCommandBinding(
         },
         tool: current.activeToolRef.current,
         zoom: current.zoomRef.current,
-        fontFamilies: DEFAULT_FONT_FAMILIES,
+        fontFamilies: current.fontFamilies ?? DEFAULT_FONT_FAMILIES,
         fontSizes: DEFAULT_FONT_SIZES,
         proposals: current.proposalsAvailable
           ? {
@@ -545,7 +554,7 @@ export function usePptxCommandBinding(
         if (id !== 'tool' && !IMMEDIATE.has(id) && current.gestureActive()) return 'gesture-active';
         return null;
       },
-      chrome: () => ({ i18n: latest.current.i18n }),
+      chrome: () => ({ i18n: latest.current.i18n, hiddenToolbarCommands: latestHiddenCommands.current }),
       focusEditor: () => latest.current.actions.focusEditor(),
     };
   }, []);

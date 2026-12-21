@@ -1,8 +1,9 @@
-use pptx_edit::{DeckSession, EditCtx, ShapeStroke};
+use pptx_edit::{DeckSession, EditCtx, LineEnd, ShapeStroke};
 use pptx_render::{Paint, Primitive, SlideRenderer, Stroke, StrokeEnd, SurfaceDisplayList};
 
 const MATRIX: &[u8] = include_bytes!("../../pptx-parse/tests/fixtures/style-matrix-deck.pptx");
 const MASTER: &[u8] = include_bytes!("../../pptx-parse/tests/fixtures/master-style-deck.pptx");
+const LINE_ENDS: &[u8] = include_bytes!("fixtures/line-ends.pptx");
 const FONT: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
 
 fn render(session: &DeckSession) -> SurfaceDisplayList {
@@ -49,6 +50,7 @@ fn matrix_stroke(color: &str) -> Stroke {
         color: color.to_owned(),
         width: 3.0,
         dashed: true,
+        dash_style: Some("dash".to_owned()),
         paint: None,
         join: Some("bevel".to_owned()),
         head_end: Some(StrokeEnd {
@@ -119,6 +121,7 @@ fn theme_matrix_renders_reference_colours_indices_and_explicit_line_defaults() {
                 color: "#464646".to_owned(),
                 width: 4.0,
                 dashed: false,
+                dash_style: None,
                 paint: None,
                 join: None,
                 head_end: None,
@@ -141,6 +144,7 @@ fn placeholder_properties_outrank_shape_and_layout_style_references() {
             color: "#667788".to_owned(),
             width: 8.0,
             dashed: true,
+            dash_style: Some("dash".to_owned()),
             paint: None,
             join: Some("bevel".to_owned()),
             head_end: Some(StrokeEnd {
@@ -190,6 +194,7 @@ fn master_shapes_render_theme_fills() {
             color: "#042433".to_owned(),
             width: 2.0,
             dashed: false,
+            dash_style: None,
             paint: None,
             join: Some("miter".to_owned()),
             head_end: None,
@@ -212,6 +217,7 @@ fn edited_outlines_override_the_resolved_style() {
             &ShapeStroke {
                 color: None,
                 width_pt: Some(1.5),
+                ..ShapeStroke::default()
             },
         )
         .unwrap();
@@ -221,6 +227,7 @@ fn edited_outlines_override_the_resolved_style() {
             color: "#000000".to_owned(),
             width: 2.0,
             dashed: false,
+            dash_style: None,
             paint: None,
             join: None,
             head_end: None,
@@ -235,6 +242,7 @@ fn edited_outlines_override_the_resolved_style() {
             &ShapeStroke {
                 color: Some("#FEDCBA".to_owned()),
                 width_pt: Some(1.5),
+                ..ShapeStroke::default()
             },
         )
         .unwrap();
@@ -245,6 +253,7 @@ fn edited_outlines_override_the_resolved_style() {
             color: "#FEDCBA".to_owned(),
             width: 2.0,
             dashed: false,
+            dash_style: None,
             paint: None,
             join: None,
             head_end: None,
@@ -311,4 +320,251 @@ fn theme_reference_and_style_alpha_reach_fills_gradients_and_outlines() {
             ]
         );
     }
+}
+
+fn explicit_none_end() -> LineEnd {
+    LineEnd {
+        end_type: "none".to_owned(),
+        width: None,
+        length: None,
+    }
+}
+
+fn slide1_xml(bytes: &[u8]) -> String {
+    ooxml_opc::unzip_parts(bytes)
+        .unwrap()
+        .into_iter()
+        .find_map(|(path, data)| (path == "ppt/slides/slide1.xml").then_some(data))
+        .map(|data| String::from_utf8(data).unwrap())
+        .unwrap()
+}
+
+#[test]
+fn clearing_existing_shape_arrowheads_suppresses_them_live_and_after_save() {
+    let session = DeckSession::open(LINE_ENDS, 8016).unwrap();
+    let snapshot = session.snapshot().unwrap();
+    let slide = &snapshot.slides[0];
+    let target = slide
+        .shapes
+        .iter()
+        .find(|shape| shape.name == "default-medium")
+        .unwrap();
+
+    let initial = render(&session);
+    let initial_stroke = shape(&initial, "default-medium").1.unwrap();
+    assert_eq!(
+        initial_stroke
+            .head_end
+            .as_ref()
+            .map(|end| end.kind.as_str()),
+        Some("triangle")
+    );
+    assert_eq!(
+        initial_stroke
+            .tail_end
+            .as_ref()
+            .map(|end| end.kind.as_str()),
+        Some("stealth")
+    );
+
+    // Omitting headEnd/tailEnd while changing color and dash preserves both arrowheads.
+    session
+        .set_shape_stroke(
+            &EditCtx::local("test"),
+            &slide.id,
+            &target.id,
+            &ShapeStroke {
+                color: Some("#DC2626".to_owned()),
+                dash: Some("dash".to_owned()),
+                ..ShapeStroke::default()
+            },
+        )
+        .unwrap();
+    let recolored = render(&session);
+    let recolored_stroke = shape(&recolored, "default-medium").1.unwrap();
+    assert_eq!(recolored_stroke.color, "#DC2626");
+    assert_eq!(recolored_stroke.dash_style.as_deref(), Some("dash"));
+    assert_eq!(
+        recolored_stroke
+            .head_end
+            .as_ref()
+            .map(|end| end.kind.as_str()),
+        Some("triangle")
+    );
+    assert_eq!(
+        recolored_stroke
+            .tail_end
+            .as_ref()
+            .map(|end| end.kind.as_str()),
+        Some("stealth")
+    );
+
+    // Clearing headEnd suppresses it immediately in live layout while leaving tailEnd intact.
+    session
+        .set_shape_stroke(
+            &EditCtx::local("test"),
+            &slide.id,
+            &target.id,
+            &ShapeStroke {
+                head_end: Some(explicit_none_end()),
+                ..ShapeStroke::default()
+            },
+        )
+        .unwrap();
+    let head_cleared = render(&session);
+    let head_cleared_stroke = shape(&head_cleared, "default-medium").1.unwrap();
+    assert_eq!(head_cleared_stroke.head_end, None);
+    assert_eq!(
+        head_cleared_stroke
+            .tail_end
+            .as_ref()
+            .map(|end| end.kind.as_str()),
+        Some("stealth")
+    );
+
+    // Clearing tailEnd suppresses both ends in live layout and display-list JSON.
+    session
+        .set_shape_stroke(
+            &EditCtx::local("test"),
+            &slide.id,
+            &target.id,
+            &ShapeStroke {
+                tail_end: Some(explicit_none_end()),
+                ..ShapeStroke::default()
+            },
+        )
+        .unwrap();
+    let both_cleared = render(&session);
+    let both_cleared_stroke = shape(&both_cleared, "default-medium").1.unwrap();
+    assert_eq!(both_cleared_stroke.head_end, None);
+    assert_eq!(both_cleared_stroke.tail_end, None);
+    let stroke_json = serde_json::to_string(both_cleared_stroke).unwrap();
+    assert!(!stroke_json.contains("headEnd"), "{stroke_json}");
+    assert!(!stroke_json.contains("tailEnd"), "{stroke_json}");
+
+    // Save emits explicit none on both ends and reopened layout keeps them suppressed.
+    let saved = session.save().unwrap();
+    let xml = slide1_xml(&saved);
+    let start = xml
+        .find(&format!(
+            "<p:sp><p:nvSpPr><p:cNvPr id=\"{}\"",
+            target.source_id
+        ))
+        .unwrap();
+    let end = start + xml[start..].find("</p:sp>").unwrap() + "</p:sp>".len();
+    let shape_xml = &xml[start..end];
+    assert!(
+        shape_xml.contains(r#"<a:headEnd type="none"/>"#),
+        "{shape_xml}"
+    );
+    assert!(
+        shape_xml.contains(r#"<a:tailEnd type="none"/>"#),
+        "{shape_xml}"
+    );
+
+    let reopened = DeckSession::open(&saved, 8017).unwrap();
+    let reloaded = render(&reopened);
+    let reloaded_stroke = shape(&reloaded, "default-medium").1.unwrap();
+    assert_eq!(reloaded_stroke.color, "#DC2626");
+    assert_eq!(reloaded_stroke.dash_style.as_deref(), Some("dash"));
+    assert_eq!(reloaded_stroke.head_end, None);
+    assert_eq!(reloaded_stroke.tail_end, None);
+}
+
+#[test]
+fn clearing_theme_inherited_arrowheads_stays_cleared_live_and_after_save() {
+    let session = DeckSession::open(MATRIX, 8018).unwrap();
+    let snapshot = session.snapshot().unwrap();
+    let slide = &snapshot.slides[0];
+    let explicit_color_shape = slide
+        .shapes
+        .iter()
+        .find(|shape| shape.name == "ExplicitLineColour")
+        .unwrap();
+    let style_only_shape = slide
+        .shapes
+        .iter()
+        .find(|shape| shape.name == "LnRef3")
+        .unwrap();
+
+    // ExplicitLineColour inherits width/dash/join/headEnd/tailEnd from lnRef idx=3.
+    let initial = render(&session);
+    assert_eq!(
+        shape(&initial, "ExplicitLineColour").1,
+        Some(&matrix_stroke("#112233"))
+    );
+    assert_eq!(shape(&initial, "LnRef3").1, Some(&matrix_stroke("#0F9ED5")));
+
+    // Clear only headEnd on ExplicitLineColour: headEnd becomes None, inherited tailEnd stays.
+    session
+        .set_shape_stroke(
+            &EditCtx::local("test"),
+            &slide.id,
+            &explicit_color_shape.id,
+            &ShapeStroke {
+                head_end: Some(explicit_none_end()),
+                ..ShapeStroke::default()
+            },
+        )
+        .unwrap();
+    let mut expected_explicit = matrix_stroke("#112233");
+    expected_explicit.head_end = None;
+    assert_eq!(
+        shape(&render(&session), "ExplicitLineColour").1,
+        Some(&expected_explicit)
+    );
+
+    // Save + reopen keeps inherited headEnd suppressed while preserving inherited tailEnd.
+    let mid_saved = session.save().unwrap();
+    let mid_reopened = DeckSession::open(&mid_saved, 8019).unwrap();
+    assert_eq!(
+        shape(&render(&mid_reopened), "ExplicitLineColour").1,
+        Some(&expected_explicit)
+    );
+
+    // Now clear tailEnd on ExplicitLineColour AND clear both ends on LnRef3 (no direct a:ln).
+    session
+        .set_shape_stroke(
+            &EditCtx::local("test"),
+            &slide.id,
+            &explicit_color_shape.id,
+            &ShapeStroke {
+                tail_end: Some(explicit_none_end()),
+                ..ShapeStroke::default()
+            },
+        )
+        .unwrap();
+    session
+        .set_shape_stroke(
+            &EditCtx::local("test"),
+            &slide.id,
+            &style_only_shape.id,
+            &ShapeStroke {
+                head_end: Some(explicit_none_end()),
+                tail_end: Some(explicit_none_end()),
+                ..ShapeStroke::default()
+            },
+        )
+        .unwrap();
+
+    expected_explicit.tail_end = None;
+    let live = render(&session);
+    assert_eq!(
+        shape(&live, "ExplicitLineColour").1,
+        Some(&expected_explicit)
+    );
+    let live_style_only = shape(&live, "LnRef3").1.unwrap();
+    assert_eq!(live_style_only.head_end, None);
+    assert_eq!(live_style_only.tail_end, None);
+
+    let saved = session.save().unwrap();
+    let reopened = DeckSession::open(&saved, 8020).unwrap();
+    let reloaded = render(&reopened);
+    assert_eq!(
+        shape(&reloaded, "ExplicitLineColour").1,
+        Some(&expected_explicit)
+    );
+    let reloaded_style_only = shape(&reloaded, "LnRef3").1.unwrap();
+    assert_eq!(reloaded_style_only.head_end, None);
+    assert_eq!(reloaded_style_only.tail_end, None);
 }

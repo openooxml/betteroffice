@@ -1,7 +1,7 @@
 import { expect, mock, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { createDocxWorkerEditSession } from '@betteroffice/docx/worker';
-import type { ResidentEngineWorkerClient, YrsResidentFontRegistration } from '@betteroffice/docx/yrs';
+import type { DocxFontEnvironment, ResidentEngineWorkerClient, YrsResidentFontRegistration } from '@betteroffice/docx/yrs';
 import { applyFrameDelta, decodeFrameDelta } from '@betteroffice/docx/layout/render';
 import type { DocxCommandAck, DocxCommandEnvelope, DocxCommandConnection } from '@betteroffice/docx/worker';
 import type { RustTextEngine } from '@betteroffice/docx/layout/measure/rustMeasureSource';
@@ -12,8 +12,8 @@ import { stageCommandPresentation } from '../../../../../docx/src/yrs/residentCo
 import { openCommandEngine, closeCommandEngines } from '../../../../../docx/src/yrs/residentCommandTestSupport';
 import { projectCommandEchoContext } from '../../../../../docx/src/yrs/residentCommandViewProjection';
 import { EchoGlyphSources } from '../../../../../docx/src/yrs/residentEchoGlyphSource';
-import { buildGlyphPath, parseOutlineJson } from '../../../../../docx/src/layout/render/glyphCache';
-import { customWorkerFontFaces, fontEnvironmentForRegistrations } from './workerFonts';
+import { buildGlyphPath, parseOutlineJson } from '../../../../../../shared/glyphCache';
+import { customWorkerFontFaces, fontEnvironmentForRegistrations, uncoveredFontRequirements, type prepareWorkerFontEnvironment } from './workerFonts';
 import { createEchoPainter, type PeerlessEchoIntent } from './echoPainter';
 import { createFramePresentation } from './framePresentation';
 import { admitInputIntents, createInputAdmission } from './inputAdmission';
@@ -22,14 +22,21 @@ import { createPeerlessViewStore } from './viewStore';
 import { decodeSvgMedia } from './svgMedia';
 
 type DocxCommandInitRequest = Parameters<ResidentEngineWorkerClient['commandInit']>[0];
+type FontEnvironmentOptions = Parameters<typeof prepareWorkerFontEnvironment>[0];
+const editorSource = readFileSync(`${import.meta.dir}/PeerlessDocxEditor.tsx`, 'utf8');
+
+function fontSignatureSource(): string {
+  const start = editorSource.indexOf('function fontEnvironmentSignature(');
+  return start === -1 ? '' : editorSource.slice(start, editorSource.indexOf('\n}', start) + 2);
+}
 
 async function openFontConnection(hold = false, fontKeys: readonly string[] = ['face'], getRasterScale?: () => number,
-  configured: { fonts?: FontDefinition[]; embedded?: EmbeddedFontFace[] } = {}) {
-  const source = readFileSync(`${import.meta.dir}/PeerlessDocxEditor.tsx`, 'utf8');
+  configured: { fonts?: FontDefinition[]; embedded?: EmbeddedFontFace[]; fill?: FontEnvironmentOptions['fill']; hostSource?: boolean; provider?: object } = {}) {
+  const source = editorSource;
   const start = source.indexOf('    signal.throwIfAborted();', source.indexOf('const openResident ='));
   const end = source.indexOf('\n  }, [', start);
   const transpiler = new Bun.Transpiler({ loader: 'tsx' });
-  const body = transpiler.transformSync(`async function open(input, signal, getRasterScale, resume) {${source.slice(start, end).replace(
+  const body = transpiler.transformSync(`${fontSignatureSource()}\nasync function open(input, signal, getRasterScale, resume) {${source.slice(start, end).replace(
     'const fonts: YrsResidentFontRegistration[] = [];',
     'const fonts: YrsResidentFontRegistration[] = []; observeFonts(fonts);',
   )} }`);
@@ -37,10 +44,12 @@ async function openFontConnection(hold = false, fontKeys: readonly string[] = ['
   const registerSubstituteFont = mock((base: number) => base);
   const getRustTextEngine = mock(async () => ({ registerFont, registerSubstituteFont, clearFonts() {} }));
   const controller = new AbortController();
+  const order: string[] = [];
+  const resolveDefaultFontProvider = mock((_runtime: unknown, _standIns: boolean) => { order.push('fonts'); return new Promise<never>(() => {}); });
   let destroyed = false;
   let cleared = false;
   let collector: RustTextEngine | undefined;
-  let measureOptions: { bundled?: unknown } | undefined;
+  let measureOptions: { bundled?: unknown; runtime?: unknown } | undefined;
   const reportRecoverableError = mock((_error: Error) => {});
   const setEmbeddedFaces = mock((_faces: EmbeddedFontFace[]) => {});
   let collected: YrsResidentFontRegistration[] | undefined;
@@ -54,7 +63,7 @@ async function openFontConnection(hold = false, fontKeys: readonly string[] = ['
   };
   const client = {
     onFontEnvironment: () => () => {}, onMemory: () => () => {}, onFontRequirementsHint: () => () => {},
-    prewarm: async () => {}, openSource: async () => ({ document: { package: { document: { comments: [] }, settings: {} } } }), fontRequirements: async () => '[]',
+    fontRuntime: {}, prewarm: async () => { order.push('prewarm'); }, openSource: async () => ({ document: { package: { document: { comments: [] }, settings: {} } } }), fontRequirements: async () => '[]',
     async commandInit(value: DocxCommandInitRequest) {
       await initialize(value);
       return { session: 'fonts', incarnation: 1, epoch: 1 };
@@ -80,10 +89,10 @@ async function openFontConnection(hold = false, fontKeys: readonly string[] = ['
     ResidentEngineWorkerClient: function () { return client; },
     decodeDocxHostJson: () => ({ document: { package: { document: { comments: [] }, settings: {} } } }),
     buildResidentRegionLayoutRequest: () => ({}),
-    getRustTextEngine,
+    getRustTextEngine, hasConfiguredFontSource: () => configured.hostSource === true, resolveDefaultFontProvider,
     observeFonts: (fonts: YrsResidentFontRegistration[]) => { collected = fonts; },
     reportRecoverableError,
-    createRustMeasureSource: (options: { engine: RustTextEngine; bundled?: unknown }) => {
+    createRustMeasureSource: (options: { engine: RustTextEngine; bundled?: unknown; runtime?: unknown }) => {
       const { engine } = options;
       measureOptions = options;
       collector = engine;
@@ -105,17 +114,131 @@ async function openFontConnection(hold = false, fontKeys: readonly string[] = ['
     decodeSvgMedia,
     createDocxCommandConnection,
     discardCommandPresentation: () => {},
-    settings: { current: { readOnly: false, fonts: configured.fonts } }, identity: {}, retained: {}, retainedObjects: {}, pageIndexes: {}, prepared: {}, geometrySources: {},
+    settings: { current: { readOnly: false, fonts: configured.fonts, preloadFontScripts: configured.fill, measurementFontProvider: configured.provider } }, identity: {}, retained: {}, retainedObjects: {}, pageIndexes: {}, prepared: {}, geometrySources: {},
   };
   const open = new Function(...Object.keys(dependencies), `${body}\nreturn open;`)(...Object.values(dependencies)) as
     (bytes: Uint8Array, signal: AbortSignal, getRasterScale?: () => number) => Promise<typeof connection>;
   const result = open(Uint8Array.of(1), controller.signal, getRasterScale);
   await Promise.race([initialized, result]);
-  return { result, controller, get init() { return init; }, registerFont, registerSubstituteFont,
+  return { result, controller, order, resolveDefaultFontProvider, fontRuntime: client.fontRuntime, get init() { return init; }, registerFont, registerSubstituteFont,
     getRustTextEngine, get collector() { return collector; }, get collected() { return collected; },
     get measureOptions() { return measureOptions; }, reportRecoverableError, setEmbeddedFaces,
+    get fontSource() { return dependencies.fontSource.current as unknown as { signature: string }; },
     cleared: () => cleared, destroyed: () => destroyed };
 }
+
+test('the open does not wait for the default font module it starts', async () => {
+  const opened = await openFontConnection();
+  expect(opened.order).toEqual(['fonts', 'prewarm']);
+  expect(opened.resolveDefaultFontProvider).toHaveBeenCalledTimes(1);
+  const [runtime, standIns] = opened.resolveDefaultFontProvider.mock.calls[0]!;
+  expect(runtime).toBe(opened.fontRuntime);
+  expect(opened.measureOptions?.runtime).toBe(opened.fontRuntime);
+  expect(standIns).toBe(true);
+});
+
+test.each([{ hostSource: true }, { provider: {} }])('a font source of the host is not read early: %o', async (configured) => {
+  const opened = await openFontConnection(false, undefined, undefined, configured);
+  expect(opened.order).toEqual(['prewarm']);
+});
+
+function fontUpdates(signature = '[[],[]]', wholeFaces: false | 'pending' = false,
+  beforePrepare?: (options: FontEnvironmentOptions) => Promise<void>) {
+  const update = editorSource.slice(editorSource.indexOf('  const updateFontEnvironment ='), editorSource.indexOf('  const onReady ='));
+  const applied = editorSource.slice(editorSource.indexOf('    fontEnvironmentApplied:'), editorSource.indexOf('\n  const revealParagraph'));
+  const body = new Bun.Transpiler({ loader: 'tsx' }).transformSync(`function createUpdates() {
+    ${fontSignatureSource()}
+    ${update}
+    const callbacks = { ${applied}
+    return { update: updateFontEnvironment, pick: prepareFontFamily.current, apply: callbacks.fontEnvironmentApplied };
+  }`);
+  const settings = { current: { preloadFontScripts: undefined as FontEnvironmentOptions['fill'] } };
+  const fontSource = { current: { signature, wholeFaces, requirements: [], families: [], layoutInput: '{}',
+    document: { package: {} }, initial: { faces: [] } } };
+  const fills = new WeakMap<DocxFontEnvironment, FontEnvironmentOptions['fill']>();
+  const sent: FontEnvironmentOptions['fill'][] = [];
+  const dependencies = {
+    settings, fontSource, fontJob: { current: null }, fontAbort: { current: null }, pickedFonts: { current: new WeakMap() },
+    fontRefresh: { current: { pending: false, pick: null } }, refreshFonts: { current() {} }, prepareFontFamily: { current: null },
+    worker: { current: { fontRequirements: async () => '[]' } },
+    active: { current: { binding: { admission: {}, session: { async flush() {} }, commands: {
+      submit({ payload }: { payload: DocxFontEnvironment }, { onSubmitted }: { onSubmitted(ticket: { ack: Promise<{ status: string }> }): void }) {
+        sent.push(fills.get(payload));
+        onSubmitted({ ack: Promise.resolve({ status: 'applied' }) });
+        return { status: 'submitted' };
+      },
+    } } } },
+    useCallback: (callback: unknown) => callback, reportRecoverableError: mock(() => {}), uncoveredFontRequirements,
+    extractEmbeddedFontFaces: async () => [],
+    prepareWorkerFontEnvironment: async (options: FontEnvironmentOptions): Promise<DocxFontEnvironment> => {
+      await beforePrepare?.(options);
+      const payload = { faces: [], chains: {}, families: [] };
+      fills.set(payload, options.progressive ? options.fill : undefined);
+      return payload;
+    },
+  };
+  const hooks = new Function(...Object.keys(dependencies), `${body}\nreturn createUpdates();`)(...Object.values(dependencies)) as {
+    update(requirementsChanged?: boolean): void;
+    pick(family: string): Promise<DocxFontEnvironment>;
+    apply(environment: DocxFontEnvironment): void;
+  };
+  return { ...hooks, settings: settings.current, sent };
+}
+
+const settleFontUpdates = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+test('reordering or repeating preload scripts does not resend the font environment', async () => {
+  const opened = await openFontConnection(false, undefined, undefined, { fill: ['cjk-kr', 'cjk-jp', 'cjk-kr'] });
+  const connection = await opened.result;
+  try {
+    const fonts = fontUpdates(opened.fontSource.signature);
+    fonts.settings.preloadFontScripts = ['cjk-jp', 'cjk-kr'];
+    fonts.update();
+    await settleFontUpdates();
+    expect(fonts.sent).toEqual([]);
+  } finally { await connection.client.dispose(); opened.controller.abort(); }
+});
+
+test('changing preload scripts after a whole-face reload does not resend fonts', async () => {
+  const fonts = fontUpdates('[[],["cjk-jp"]]', 'pending');
+  fonts.settings.preloadFontScripts = ['cjk-jp'];
+  fonts.update(true);
+  await settleFontUpdates();
+  expect(fonts.sent).toEqual([undefined]);
+  fonts.settings.preloadFontScripts = ['cjk-kr'];
+  fonts.update();
+  await settleFontUpdates();
+  expect(fonts.sent).toEqual([undefined]);
+});
+
+test.each([false, true])('a font pick preserves preload updates it interrupts (preparation fails: %s)', async (fails) => {
+  const started = Promise.withResolvers<void>();
+  let first = true;
+  const fonts = fontUpdates(undefined, false, async ({ families, signal }) => {
+    if (families.includes('Picked')) {
+      if (fails) throw new Error('font unavailable');
+    } else if (first) {
+      first = false;
+      started.resolve();
+      await new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    }
+  });
+  fonts.settings.preloadFontScripts = ['cjk-kr'];
+  fonts.update();
+  await started.promise;
+  const picked = fonts.pick('Picked');
+  if (fails) {
+    await expect(picked).rejects.toThrow('font unavailable');
+    await settleFontUpdates();
+    expect(fonts.sent).toEqual([['cjk-kr']]);
+  } else {
+    fonts.apply(await picked);
+    fonts.settings.preloadFontScripts = undefined;
+    fonts.update();
+    await settleFontUpdates();
+    expect(fonts.sent).toEqual([undefined]);
+  }
+});
 
 test('no font provider: the font fallback warning never reaches onError', async () => {
   const opened = await openFontConnection();
@@ -261,6 +384,7 @@ test('typed_input_draws_on_page_canvas_with_authoritative_frame_held', async () 
     const canvas = { width: retained.pages[0]!.page.width, height: retained.pages[0]!.page.height,
       getContext: () => ({ save() {}, restore() {}, setTransform() {}, transform() {}, beginPath() {}, rect() {}, clip() {}, fillRect() {},
         translate() {}, scale() {}, clearRect() { pixels = ''; },
+        getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
         drawImage(image: ImageBitmap & { text: string }) { pixels = image.text; if (!image.text) texts.push(''); },
         fill(path: RecordingPath) {
           pixels += glyphChars.get(path.commands.join(' ')) ?? '?';

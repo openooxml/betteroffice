@@ -365,7 +365,7 @@ impl Provenance {
     }
 }
 
-fn state_digest(txn: &impl ReadTxn) -> [u8; CHECKSUM_BYTES] {
+pub(crate) fn state_digest(txn: &impl ReadTxn) -> [u8; CHECKSUM_BYTES] {
     Sha256::digest(crate::deterministic::encode_state_as_update_v1(
         txn,
         &StateVector::default(),
@@ -1191,6 +1191,18 @@ fn is_block_map(map: &yrs::MapRef, txn: &impl ReadTxn) -> bool {
 impl EditingDoc {
     pub(crate) fn provenance_snapshot(&self) -> Provenance {
         lock_provenance(&self.provenance).clone()
+    }
+
+    /// The edit provenance, without the binding to the latest outgoing diff.
+    pub(crate) fn provenance_checkpoint(&self) -> Provenance {
+        Provenance {
+            outgoing: None,
+            ..self.provenance_snapshot()
+        }
+    }
+
+    pub(crate) fn restore_provenance(&self, provenance: Provenance) {
+        *lock_provenance(&self.provenance) = provenance;
     }
 
     pub(crate) fn clear_edit_provenance(&self) {

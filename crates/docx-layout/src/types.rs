@@ -24,7 +24,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 // ---------------------------------------------------------------------------
 // shared scalars
@@ -266,6 +266,9 @@ pub struct RunFormatting {
     pub change_date: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub change_revision_id: Option<f64>,
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_paint: Option<Box<RevisionPaint>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format_change: Option<crate::display_list::Revision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -408,6 +411,12 @@ pub struct ImageRun {
     pub inline_shape: Option<Box<ShapeBlock>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_chart: Option<Box<ChartBlock>>,
+    /// Laid-out OMML equation painted in place of an image; its bottom edge
+    /// sits `baseline_depth` below the baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline_math: Option<Box<ooxml_text::math::MathLayout>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_depth: Option<f64>,
     /// VML `o:hr` picture: alone on its line, the line is the picture's height.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub horizontal_rule: Option<bool>,
@@ -421,6 +430,9 @@ pub struct ImageRun {
     pub change_date: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub change_revision_id: Option<f64>,
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_paint: Option<Box<RevisionPaint>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_start: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -730,6 +742,32 @@ pub struct ParagraphAttrs {
     pub p_pr_ins: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub p_pr_del: Option<Value>,
+    #[doc(hidden)]
+    #[serde(
+        default,
+        rename = "wordParagraphChangeBar",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub p_pr_change: Option<bool>,
+}
+
+pub(crate) use revision_paint::RevisionPaint;
+
+mod revision_paint {
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+    #[serde(rename_all = "camelCase")]
+    pub struct RevisionPaint {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub insertion_color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub deletion_color: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub insertion_move: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub deletion_move: bool,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1538,12 +1576,15 @@ impl PartialEq for ImageRun {
             hyperlink: _,
             inline_shape: _,
             inline_chart: _,
+            inline_math: _,
+            baseline_depth: _,
             horizontal_rule: _,
             is_insertion: _,
             is_deletion: _,
             change_author: _,
             change_date: _,
             change_revision_id: _,
+            revision_paint: _,
             pm_start: _,
             pm_end: _,
         } = other;
@@ -1583,12 +1624,15 @@ impl PartialEq for ImageRun {
             && self.hyperlink == other.hyperlink
             && self.inline_shape == other.inline_shape
             && self.inline_chart == other.inline_chart
+            && self.inline_math == other.inline_math
+            && self.baseline_depth == other.baseline_depth
             && self.horizontal_rule == other.horizontal_rule
             && self.is_insertion == other.is_insertion
             && self.is_deletion == other.is_deletion
             && self.change_author == other.change_author
             && self.change_date == other.change_date
             && self.change_revision_id == other.change_revision_id
+            && self.revision_paint == other.revision_paint
     }
 }
 
@@ -2165,12 +2209,44 @@ pub struct MeasuredBlock {
 // layout options
 // ---------------------------------------------------------------------------
 
+pub(super) fn word_appearance<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok((value.as_str() == Some("word")).then(|| "word".to_owned()))
+}
+
+pub(super) fn mirror_margins<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Bool(value) => Some(value),
+        serde_json::Value::String(value) => Some(matches!(value.as_str(), "1" | "true")),
+        _ => None,
+    })
+}
+
 /// Document-level pagination inputs. `footnote_reserved_heights` is keyed by
 /// decimal page number, and the paginator subtracts each entry from that page's
 /// content limit before body flow sees it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LayoutOptions {
+    #[doc(hidden)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "word_appearance"
+    )]
+    pub tracked_change_appearance: Option<String>,
+    #[doc(hidden)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "mirror_margins"
+    )]
+    pub mirror_margins: Option<bool>,
     #[serde(default)]
     pub contract_version: Option<u32>,
     pub page_size: Option<Size>,
@@ -2342,6 +2418,16 @@ pub struct ParagraphFragment {
     pub carried_to_next: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_lines: Option<Vec<ResolvedLine>>,
+}
+
+impl ParagraphFragment {
+    pub(crate) fn line_key(&self) -> (Value, usize, usize) {
+        let id = match &self.block_id {
+            BlockId::Num(n) => Value::from(*n),
+            BlockId::Str(s) => Value::String(s.clone()),
+        };
+        (id, self.from_line, self.to_line)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -2614,13 +2700,15 @@ impl HeaderFooterRefs {
 /// One paginated page: its geometry, the fragments placed on it in paint order,
 /// and the section-derived metadata a renderer needs for page numbering, header
 /// and footer selection, borders and note areas.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
     pub number: u32,
     pub fragments: Vec<Fragment>,
     #[serde(skip)]
     pub(crate) float_bands: Vec<PageFloatBand>,
+    #[serde(skip)]
+    pub(crate) unobstructed_lines: HashMap<(Value, usize, usize), Vec<bool>>,
     #[serde(skip)]
     pub(crate) opening_fragment_geometry: Option<Box<crate::page_flow::OpeningFragmentGeometry>>,
     pub margins: PageMargins,
@@ -2672,6 +2760,72 @@ pub struct Page {
     /// Automatic parity filler: suppress header/footer bands, keep the sheet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parity_filler: Option<bool>,
+}
+
+impl std::fmt::Debug for Page {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            number,
+            fragments,
+            float_bands,
+            unobstructed_lines: _,
+            opening_fragment_geometry,
+            margins,
+            body_margins,
+            body_anchor_margins,
+            size,
+            orientation,
+            section_index,
+            region_section_index,
+            header_footer_refs,
+            footnote_ids,
+            footnote_reserved_height,
+            footnote_columns,
+            columns,
+            section_id,
+            section_page_index,
+            section_page_number,
+            page_label,
+            page_numbering,
+            header_distance,
+            footer_distance,
+            page_borders,
+            watermark,
+            vertical_align,
+            note_areas,
+            parity_filler,
+        } = self;
+        f.debug_struct("Page")
+            .field("number", number)
+            .field("fragments", fragments)
+            .field("float_bands", float_bands)
+            .field("opening_fragment_geometry", opening_fragment_geometry)
+            .field("margins", margins)
+            .field("body_margins", body_margins)
+            .field("body_anchor_margins", body_anchor_margins)
+            .field("size", size)
+            .field("orientation", orientation)
+            .field("section_index", section_index)
+            .field("region_section_index", region_section_index)
+            .field("header_footer_refs", header_footer_refs)
+            .field("footnote_ids", footnote_ids)
+            .field("footnote_reserved_height", footnote_reserved_height)
+            .field("footnote_columns", footnote_columns)
+            .field("columns", columns)
+            .field("section_id", section_id)
+            .field("section_page_index", section_page_index)
+            .field("section_page_number", section_page_number)
+            .field("page_label", page_label)
+            .field("page_numbering", page_numbering)
+            .field("header_distance", header_distance)
+            .field("footer_distance", footer_distance)
+            .field("page_borders", page_borders)
+            .field("watermark", watermark)
+            .field("vertical_align", vertical_align)
+            .field("note_areas", note_areas)
+            .field("parity_filler", parity_filler)
+            .finish()
+    }
 }
 
 impl Page {
@@ -2819,6 +2973,13 @@ pub struct NoteWindow {
 }
 
 impl NoteWindow {
+    /// Whether a page showing `window` of a note, or all of it without one, shows the
+    /// note's opening, where its label and backlink are.
+    #[doc(hidden)]
+    pub fn shows_start(window: Option<Self>) -> bool {
+        window.is_none_or(|window| window.block_start == 0 && window.line_start == 0)
+    }
+
     pub fn of(item: &NoteLayoutItemContract) -> Option<Self> {
         Self::from_parts(
             item.block_start,
@@ -3210,6 +3371,66 @@ pub struct DisplayCommentAuthorContract {
 mod contract_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn page_debug_matches_derived_debug_without_unobstructed_lines() {
+        let mut paginator = crate::page_flow::Paginator::new(
+            Size { w: 600.0, h: 600.0 },
+            crate::section_breaks::resolve_page_margins(None),
+            crate::prescan::default_columns(),
+            None,
+        )
+        .unwrap();
+        paginator.get_current();
+        let page = paginator.pages.pop().unwrap();
+        assert!(page.unobstructed_lines.is_empty());
+        let compact = format!("{page:?}");
+        let pretty = format!("{page:#?}");
+
+        macro_rules! mirror_page {
+            ($($field:ident: $ty:ty,)+) => {{
+                #[derive(Debug)]
+                #[allow(dead_code)]
+                struct Page {
+                    $($field: $ty,)+
+                }
+                Page { $($field: page.$field,)+ }
+            }};
+        }
+
+        let expected = mirror_page! {
+            number: u32,
+            fragments: Vec<Fragment>,
+            float_bands: Vec<PageFloatBand>,
+            opening_fragment_geometry: Option<Box<crate::page_flow::OpeningFragmentGeometry>>,
+            margins: PageMargins,
+            body_margins: Option<PageMargins>,
+            body_anchor_margins: Option<PageMargins>,
+            size: Size,
+            orientation: Option<String>,
+            section_index: Option<u64>,
+            region_section_index: usize,
+            header_footer_refs: Option<HeaderFooterRefs>,
+            footnote_ids: Option<Vec<f64>>,
+            footnote_reserved_height: Option<f64>,
+            footnote_columns: Option<f64>,
+            columns: Option<ColumnLayout>,
+            section_id: Option<String>,
+            section_page_index: Option<u64>,
+            section_page_number: Option<u64>,
+            page_label: Option<String>,
+            page_numbering: Option<Value>,
+            header_distance: Option<f64>,
+            footer_distance: Option<f64>,
+            page_borders: Option<Value>,
+            watermark: Option<Value>,
+            vertical_align: Option<String>,
+            note_areas: Option<Vec<NoteAreaContract>>,
+            parity_filler: Option<bool>,
+        };
+        assert_eq!(compact, format!("{expected:?}"));
+        assert_eq!(pretty, format!("{expected:#?}"));
+    }
 
     #[test]
     fn optional_inline_chart_round_trips_and_changes_measurement_identity() {

@@ -92,6 +92,7 @@ async function mount(zoom = 1, caretPage = 0, prefix = false, mirrors = false, p
         pixels.set(canvas, bitmap.pixels);
       },
       translate() {}, scale() {}, fill(path: unknown) { pixels.set(canvas, (pixels.get(canvas) ?? '') + glyphChar(path)); },
+      getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
       getImageData: () => {
         readbacks.count += 1;
         return { width: canvas.width, height: canvas.height, pixels: pixels.get(canvas) ?? '' };

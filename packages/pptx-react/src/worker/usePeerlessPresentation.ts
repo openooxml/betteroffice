@@ -11,6 +11,8 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { pptxWorkerRenderClients } from '../../../../shared/office-session/render/pptxWorkerRender';
+import type { FontFaceLoading } from '../../../../shared/pptxDefaultFonts';
+import { missingFontPackReporter } from '../../../../shared/pptxMissingFontPack';
 import { createWorkerFramePainter, peerlessPrerenders } from './workerFramePainter';
 import { useFontWarning } from '../fontFaces';
 import type { PptxAsyncEditorInternalProps } from '../PptxEditor';
@@ -21,7 +23,7 @@ import { generateCollaborationClientId } from '../collaborationClientId';
 import { createCommandFrameImages, createCommandFramePainter, type CommandFrameImages } from './commandFramePainter';
 import { createLocalEchoPainter } from './localEchoPainter';
 import {
-  createPeerlessViewStore, installCoveringFrame, peerlessEchoStores,
+  createPeerlessViewStore, installCoveringFrame, peerlessEchoStores, PptxCommandRefusedError,
   type PeerlessConfirmedFrame, type PeerlessViewSnapshot, type PeerlessViewStore,
 } from './peerlessViewStore';
 
@@ -57,6 +59,8 @@ export interface PeerlessPresentation {
   readonly collaborationClientId?: number;
   readonly session: PptxWorkerSession;
   readonly client: PresentationCommandClient;
+  /** The document version when the deck opened. */
+  readonly openedVersion?: string;
   readonly store: PeerlessViewStore;
   readonly images: CommandFrameImages;
   readonly thumbnailImages?: CommandFrameImages;
@@ -112,9 +116,10 @@ const UNREPORTED_WRITES = new Set<string>(['registerFont', 'compositionStart']);
 const THUMBNAIL_IMAGE_DIMENSION = 512;
 
 export function usePeerlessPresentation(
-  props: PptxAsyncEditorInternalProps, canvas: RefObject<HTMLCanvasElement | null>,
+  props: PptxAsyncEditorInternalProps, canvas: RefObject<HTMLCanvasElement | null>, allowsSelection: () => boolean,
 ): { presentation: PeerlessPresentation | null; pending: PeerlessPresentation | null; failure: Error | null } {
   const fonts = useStableFonts(props.fonts);
+  const { fontPolicy, appFontFaces } = props;
   const collaboration = props.collaboration;
   const initialUpdate = useRef(collaboration?.initialUpdate);
   const update = collaboration?.initialUpdate;
@@ -122,9 +127,12 @@ export function usePeerlessPresentation(
     initialUpdate.current.length !== update.length || !initialUpdate.current.every((byte, index) => byte === update[index]))) {
     initialUpdate.current = update;
   }
+  const { loadHostFontFace } = props;
+  const loadsFontFaces = Boolean(props.loadFontFace || loadHostFontFace);
   const fileGeneration = useMemo(() => ({}), [props.file, fonts, props.defaultFonts, props.experimentalSlicedFonts,
-    props.clientId, Boolean(collaboration), collaboration?.roomId, collaboration?.clientId, initialUpdate.current]);
-  const warnFonts = useFontWarning(fileGeneration);
+    loadsFontFaces, loadHostFontFace, appFontFaces, props.clientId, Boolean(collaboration), collaboration?.roomId, collaboration?.clientId, initialUpdate.current]);
+  const defaultWarnFonts = useFontWarning(fileGeneration);
+  const warnFonts = props.warnFontFaces ?? defaultWarnFonts;
   const latestFile = useRef(fileGeneration);
   latestFile.current = fileGeneration;
   const callbacks = useRef(props);
@@ -202,6 +210,9 @@ export function usePeerlessPresentation(
     const pendingMedia = new Map<string, ArrayBuffer>();
     const installedFonts: FontFace[] = [];
     const suppliedFamilies = new Set(fonts.map((font) => font.family.trim().toLowerCase()));
+    const faceKey = (font: { family: string; bold?: boolean; italic?: boolean }) =>
+      JSON.stringify([font.family.trim().toLowerCase(), Boolean(font.bold), Boolean(font.italic)]);
+    const suppliedFaces = new Set(fonts.map(faceKey));
     const disposers: (() => void)[] = [];
     const failureListeners = new Set<() => void>();
     const visualListeners = new Set<() => void>();
@@ -437,14 +448,30 @@ export function usePeerlessPresentation(
       if (dirty.get(slideId) === generation) dirty.delete(slideId);
     }
 
+    const fontRequests = loadHostFontFace && new AbortController();
+    const fontFaceLoading: FontFaceLoading = loadsFontFaces ? {
+      pptxFontFaceLoader: async (request, retry) => {
+        const face = fontRequests && await loadHostFontFace?.(request, (error) => { if (current()) warnFonts(error); },
+          fontRequests.signal, retry);
+        return face ?? (fontRequests?.signal.aborted || 'kind' in request ? null : await callbacks.current.loadFontFace?.(request) ?? null);
+      },
+    } : {};
     try {
       session = peerlessSessionOpener.open(props.file, Object.assign({
         fonts, defaultFonts: props.defaultFonts, slicedFonts: props.experimentalSlicedFonts, clientId: props.clientId, collaboration: sessionCollaboration,
         readOnly: mode.current, observeChanges: observedChanges,
         activeSlideIndex: Number.isInteger(props.initialSlide) ? Math.max(0, props.initialSlide! - 1) : 0,
       }, { pptxDefaultFontInstaller: (faces: Parameters<typeof installDefaultFonts>[0], allowed?: (family: string) => boolean) =>
-        installDefaultFonts(faces, installedFonts, current, warnFonts,
-          (family) => !suppliedFamilies.has(family.trim().toLowerCase()) && (allowed?.(family) ?? true)) }));
+        installDefaultFonts(loadsFontFaces
+          ? faces.filter((face) => (fontPolicy?.kind === 'host' && face.kind === 'coverage') || !suppliedFaces.has(faceKey(face))) : faces,
+          installedFonts, current, warnFonts, (family) => (loadsFontFaces || !suppliedFamilies.has(family.trim().toLowerCase())) &&
+            (allowed?.(family) ?? true)),
+      ...fontFaceLoading,
+      ...(fontPolicy ? { fontPolicy } : {}),
+      ...(fontPolicy?.kind === 'bundled' && fontPolicy.baseUrl !== undefined ? {
+        [missingFontPackReporter]: (error: Error) => { if (current()) callbacks.current.reportMissingFontPack?.(error); },
+      } : {}),
+      ...(appFontFaces ? { appFontFaces } : {}) }));
       disposers.push(session.subscribeFailure(report));
       const owner = session;
       paintFonts.attach(owner);
@@ -507,7 +534,8 @@ export function usePeerlessPresentation(
           paintEcho: (view) => paintLocal(view),
           restoreLine: (view) => paintLocal(view, true),
           resync: () => framePainter?.resync?.(),
-        }, { onError: (error) => callbacks.current.onError?.(new PptxWorkerEditorFailedError(error)) });
+        }, { onError: (error) => callbacks.current.onError?.(error instanceof PptxCommandRefusedError ? error
+          : new PptxWorkerEditorFailedError(error)) }, allowsSelection);
         const original = base;
         const getSnapshot = original.getSnapshot.bind(original);
         const subscribePresentation = original.subscribePresentation.bind(original);
@@ -547,7 +575,7 @@ export function usePeerlessPresentation(
               if (admission === 'local-write' && (mode.current || !modeReady() || getSnapshot().editState.readOnly)) {
                 throw new Error('The editor is read-only');
               }
-              if (admission !== 'mode' && intent.kind !== 'collabPipe' && !selectionEnabled() && !['undo', 'redo', 'applyEdits', 'registerFont', 'invoke', 'setChangeObserver'].includes(intent.kind)) {
+              if (admission !== 'mode' && intent.kind !== 'collabPipe' && !selectionEnabled() && !['undo', 'redo', 'applyEdits', 'registerFont', 'invoke', 'insertSlide', 'setChangeObserver'].includes(intent.kind)) {
                 throw new Error('Slide input is unavailable');
               }
               return dispatch(intent, options);
@@ -601,6 +629,7 @@ export function usePeerlessPresentation(
         run = {
           fontCoverage,
           fileGeneration, session: owner, client, store, images, thumbnailImages, collaborationClientId: sessionCollaboration?.clientId,
+          openedVersion: client.state.version,
           visual: { subscribePresentation: subscribeVisual, getSnapshot: () => failedView ?? paintedView ?? getSnapshot() },
           getVisualSnapshot: () => visual,
           pluginVisual: () => prerenderPresented ||
@@ -645,9 +674,10 @@ export function usePeerlessPresentation(
             const journal = recovery.journal.slice();
             let source: Uint8Array | undefined = await readRecoveryBase();
             if (!currentFile()) throw new PptxWorkerEditorDisposedError();
-            const recovering = peerlessSessionOpener.open(source, { fonts, defaultFonts: props.defaultFonts,
+            const recovering = peerlessSessionOpener.open(source, Object.assign({ fonts, defaultFonts: props.defaultFonts,
               slicedFonts: props.experimentalSlicedFonts,
-              ...(baseline.kind === 'update' ? { initialUpdate: baseline.update } : {}) });
+              ...(baseline.kind === 'update' ? { initialUpdate: baseline.update } : {}) },
+            fontPolicy ? { fontPolicy } : {}, appFontFaces ? { appFontFaces } : {}, loadHostFontFace ? fontFaceLoading : {}));
             source = undefined;
             try {
               const replay = await recovering.ready;
@@ -776,6 +806,7 @@ export function usePeerlessPresentation(
     } catch (error) { report(error); }
     return () => {
       alive = false;
+      fontRequests?.abort();
       recoveryBase = undefined;
       if (requestMode.current === setReadOnly) requestMode.current = null;
       signal();
@@ -798,7 +829,7 @@ export function usePeerlessPresentation(
       visualListeners.clear(); failureListeners.clear();
       if (!fatal) void session?.dispose().catch(() => {});
     };
-  }, [fileGeneration, canvas, warnFonts]);
+  }, [fileGeneration, canvas, warnFonts, allowsSelection]);
 
   useLayoutEffect(() => {
     const run = presentation?.fileGeneration === fileGeneration ? presentation : null;

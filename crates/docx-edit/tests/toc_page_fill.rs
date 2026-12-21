@@ -131,9 +131,11 @@ fn a_right_tab_past_the_column_edge_clamps_to_the_edge() {
     }
 }
 
-fn document(body: &str) -> Vec<u8> {
+fn document(body: &str, page_width_twips: u32) -> Vec<u8> {
     let styles = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="exact"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="TOC1"><w:name w:val="toc 1"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="120"/><w:ind w:left="360" w:hanging="360"/></w:pPr></w:style></w:styles>"#;
-    let section = r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>"#;
+    let section = format!(
+        r#"<w:sectPr><w:pgSz w:w="{page_width_twips}" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>"#
+    );
     let parts = [
         ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#.to_owned()),
         ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned()),
@@ -191,7 +193,7 @@ fn toc_entries_with_a_right_leader_tab_stay_on_one_line() {
         entry("2. Overall Objective and Goals of the Monitoring Plan", "2"),
         entry("3. Air Quality Monitoring Plan Development Process", "3"),
     );
-    let output = render(&document(&body));
+    let output = render(&document(&body, 12240));
     let pages = output["layout"]["pages"].as_array().expect("pages");
     assert_eq!(pages.len(), 1, "the whole TOC fits the first page");
     let mut entries = 0;
@@ -214,4 +216,37 @@ fn toc_entries_with_a_right_leader_tab_stay_on_one_line() {
         }
     }
     assert_eq!(entries, 3, "all three entries are laid out");
+}
+
+#[test]
+fn toc_right_leader_one_twip_past_the_edge_keeps_the_page_number_on_the_line() {
+    let body = concat!(
+        r#"<w:p><w:pPr><w:pStyle w:val="TOC1"/>"#,
+        r#"<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="8789"/></w:tabs></w:pPr>"#,
+        r#"<w:r><w:t>1. Introduction</w:t></w:r><w:r><w:tab/></w:r>"#,
+        r#"<w:fldSimple w:instr=" PAGEREF _Toc1 "><w:r><w:t>9</w:t></w:r></w:fldSimple></w:p>"#,
+    );
+    let output = render(&document(body, 8788 + 2 * 1440));
+    let pages = output["layout"]["pages"].as_array().expect("pages");
+    assert_eq!(pages.len(), 1);
+    let lines: Vec<_> = pages[0]["fragments"]
+        .as_array()
+        .expect("fragments")
+        .iter()
+        .flat_map(|fragment| fragment["resolvedLines"].as_array().into_iter().flatten())
+        .collect();
+    assert_eq!(lines.len(), 1, "entry and page number must share a line");
+    let segments = lines[0]["segments"].as_array().expect("segments");
+    assert!(
+        segments
+            .iter()
+            .any(|segment| segment["text"] == "1. Introduction"),
+        "missing entry title"
+    );
+    assert!(
+        segments.iter().any(|segment| {
+            segment["run"]["kind"] == "field" && segment["run"]["fallback"] == "9"
+        }),
+        "missing cached page number"
+    );
 }

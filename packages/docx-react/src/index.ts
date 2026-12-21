@@ -29,6 +29,8 @@ export {
   type DocxErrorInfo,
   type DocxEditorRef,
   type DocxParagraphMatch,
+  type DocxRevision,
+  type DocxReviewComment,
   type DocxSelectionInfo,
   type DocxCommentInsertion,
   type DocxDocumentChange,
@@ -54,6 +56,7 @@ export type {
   DocxShortcutVariantId,
 } from './commands/shortcuts';
 export type { ShortcutChord } from '../../../shared/keyboard/chords';
+export type { AutosaveInfo, AutosavePolicy, AutosaveState } from '../../../shared/autosave/autosave';
 export type { ResolvedShortcuts, ShortcutBinding, ShortcutIssue } from '../../../shared/keyboard/resolve';
 
 // Commands: one authority for built-in and host chrome
@@ -100,6 +103,7 @@ export {
   type TitleBarRightProps,
   type ToolbarProps,
   type ToolbarReviewControlsProps,
+  type InsertMenuProps,
 } from './components/EditorToolbar';
 export {
   ToolbarButton,

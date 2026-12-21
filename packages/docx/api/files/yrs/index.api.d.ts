@@ -82,6 +82,8 @@ export { startHeapCounting, WASM32_MEMORY_LIMIT_BYTES, wasmModuleMemories, type 
 export { documentToYrs } from './documentToYrs';
 export { OPAQUE_SEED_BUDGET_BYTES, OpaqueSeedBudgetError, assertOpaqueSeedBudget, normalizeSeedError, } from './documentToYrs';
 export { ownProjectedParagraphs, yrsToDocument } from './yrsToDocument';
+/** @internal */
+export { marksKeyToYrsAttrs, yrsAttrsToMarksKey } from './yrsToDocument';
 export * from './paragraphIdentity';
 export { proposalRevisionPreview, type DocxOccurrence, type DocxProposalFailure, type DocxProposalInput, type DocxProposalRecord, type DocxProposalRegistryState, type DocxProposalRequest, type DocxProposalResult, type DocxProposalSnapshot, type DocxProposalState, type DocxProposalStateRequest, type DocxProposalWithdrawRequest, } from './proposals';
 export { captureSessionSave, saveYrsDocx, writeSessionSave, type DocxDroppedStructure, type DocxKeptParagraph, type DocxSavedDocument, type DocxCommentSaveIdentity, type DocxCommentSaveBaseline, type DocxSaveOptions, type DocxSavedParagraph, type DocxSessionSave, } from './saveYrsDocx';
@@ -996,7 +998,7 @@ export interface YrsSession extends CollaborationReplica {
     displayRangeRectsOnPagesJson?(from: number, to: number, firstPage: number, lastPage: number): string;
     displayRangeRectsRegionJson(region: 'body' | 'header' | 'footer', rId: string, from: number, to: number): string;
     /** Read a glyph outline from the session's resident font store. */
-    outlineGlyphJson(fontId: number, glyphId: number): string;
+    outlineGlyphJson(fontId: number, glyphId: number, syntheticBold?: boolean): string;
     /** Hydrates from an encoded yrs v1 update (typically a peer's {@link encodeState} output). */
     loadState(update: Uint8Array): void;
     encodePeerMetadata(): Uint8Array;
@@ -1530,6 +1532,15 @@ export interface YrsSession extends CollaborationReplica {
      * A picture it cannot draw paints a placeholder, reported to `onDiagnostic`.
      */
     renderPng(target: DocxPngTarget, options?: DocxPngOptions): Promise<Uint8Array>;
+    /** @internal */
+    exportPdf?(displayListJson: string, optionsJson: string): Promise<{
+        bytes: Uint8Array;
+        warnings: Array<{
+            page: number | null;
+            kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'other';
+            name: string | null;
+        }>;
+    }>;
     /** The native engine's rasterizer; the wasm engine has none. @internal */
     renderPngTarget?(displayListJson: string, targetJson: string, optionsJson: string): Uint8Array;
     /** {@link renderPngTarget}, with the pictures it drew as placeholders and the kinds of effect it skipped. @internal */

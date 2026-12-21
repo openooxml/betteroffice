@@ -3,7 +3,7 @@
 //! exactly the state the whole diff carries. Item structs travel first, causally ordered, then
 //! the delete set travels alone, so the last update completes the sync.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use yrs::block::{
     BLOCK_GC_REF_NUMBER, BLOCK_ITEM_ANY_REF_NUMBER, BLOCK_ITEM_BINARY_REF_NUMBER,
@@ -20,6 +20,84 @@ use yrs::updates::decoder::Decode;
 use yrs::{ClientID, ID, IdSet, ReadTxn, StateVector, Update};
 
 const MAX_NESTING: u8 = 64;
+const MAX_CLIENT_ID: u64 = (1 << 53) - 1;
+
+pub(crate) fn validate_peer_state_vector(bytes: &[u8]) -> crate::EditResult<()> {
+    let malformed =
+        |_| crate::EditError::InvalidStateVector("malformed v1 state vector".to_owned());
+    let mut scanner = Scanner::for_peer(bytes);
+    for _ in 0..scanner.count().map_err(malformed)? {
+        scanner.id().map_err(malformed)?;
+    }
+    if scanner.pos != bytes.len() {
+        return Err(malformed(SplitError::Malformed));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_peer_update(
+    bytes: &[u8],
+    seed_clients: &BTreeSet<u64>,
+    own_client: u64,
+    own_clock: u32,
+) -> crate::EditResult<()> {
+    let malformed = |_| crate::EditError::InvalidUpdate("malformed v1 update".to_owned());
+    let client_limit = |client| {
+        if client == 1 || (client >= crate::SEED_CLIENT_START && !seed_clients.contains(&client)) {
+            return Err(crate::EditError::InvalidUpdate(
+                "update names a client outside this replica's source".to_owned(),
+            ));
+        }
+        Ok(())
+    };
+    let mut scanner = Scanner::for_peer(bytes);
+    for _ in 0..scanner.count().map_err(malformed)? {
+        let count = scanner.count().map_err(malformed)?;
+        let client = scanner.client().map_err(malformed)?;
+        client_limit(client)?;
+        let mut clock = scanner.var_u32().map_err(malformed)?;
+        if count == 0 {
+            return Err(malformed(SplitError::Malformed));
+        }
+        for _ in 0..count {
+            let skip = bytes.get(scanner.pos) == Some(&BLOCK_SKIP_REF_NUMBER);
+            let len = if skip {
+                scanner.byte().map_err(malformed)?;
+                scanner.var_u32().map_err(malformed)?
+            } else {
+                let block = scanner.block().map_err(malformed)?;
+                for (dependency, _) in block.dependencies.into_iter().flatten() {
+                    client_limit(dependency)?;
+                }
+                block.len
+            };
+            let end = clock
+                .checked_add(len)
+                .filter(|_| len != 0)
+                .ok_or_else(|| malformed(SplitError::Malformed))?;
+            if !skip && client == own_client && end > own_clock {
+                return Err(crate::EditError::InvalidUpdate(
+                    "update extends this replica's client clock".to_owned(),
+                ));
+            }
+            clock = end;
+        }
+    }
+    for _ in 0..scanner.count().map_err(malformed)? {
+        client_limit(scanner.client().map_err(malformed)?)?;
+        for _ in 0..scanner.count().map_err(malformed)? {
+            let start = scanner.var_u32().map_err(malformed)?;
+            let len = scanner.var_u32().map_err(malformed)?;
+            if start.checked_add(len).is_none() {
+                return Err(malformed(SplitError::Malformed));
+            }
+        }
+    }
+    if scanner.pos != bytes.len() {
+        return Err(malformed(SplitError::Malformed));
+    }
+    Ok(())
+}
 
 /// Why a diff was not split; the caller then sends it whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -397,11 +475,23 @@ struct Block {
 struct Scanner<'a> {
     bytes: &'a [u8],
     pos: usize,
+    peer_validation: bool,
 }
 
 impl<'a> Scanner<'a> {
     fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0 }
+        Self {
+            bytes,
+            pos: 0,
+            peer_validation: false,
+        }
+    }
+
+    fn for_peer(bytes: &'a [u8]) -> Self {
+        Self {
+            peer_validation: true,
+            ..Self::new(bytes)
+        }
     }
 
     fn byte(&mut self) -> Result<u8, SplitError> {
@@ -428,6 +518,9 @@ impl<'a> Scanner<'a> {
             }
             value |= payload << shift;
             if byte & 0x80 == 0 {
+                if self.peer_validation && shift != 0 && payload == 0 {
+                    return Err(SplitError::Malformed);
+                }
                 return Ok(value);
             }
             shift += 7;
@@ -446,8 +539,16 @@ impl<'a> Scanner<'a> {
         Ok(count)
     }
 
+    fn client(&mut self) -> Result<u64, SplitError> {
+        let client = self.var()?;
+        if self.peer_validation && client > MAX_CLIENT_ID {
+            return Err(SplitError::Malformed);
+        }
+        Ok(client)
+    }
+
     fn id(&mut self) -> Result<(u64, u32), SplitError> {
-        Ok((self.var()?, self.var_u32()?))
+        Ok((self.client()?, self.var_u32()?))
     }
 
     fn buffer(&mut self) -> Result<&'a [u8], SplitError> {
@@ -542,6 +643,9 @@ impl<'a> Scanner<'a> {
         }
         let len = match info & 0x1f {
             BLOCK_ITEM_DELETED_REF_NUMBER => self.var_u32()?,
+            BLOCK_ITEM_JSON_REF_NUMBER if self.peer_validation => {
+                return Err(SplitError::Malformed);
+            }
             BLOCK_ITEM_JSON_REF_NUMBER => {
                 let count = self.count()?;
                 for _ in 0..count {
@@ -577,6 +681,7 @@ impl<'a> Scanner<'a> {
                     TYPE_REFS_XML_ELEMENT => {
                         self.string()?;
                     }
+                    _ if self.peer_validation => return Err(SplitError::Malformed),
                     _ => return Err(SplitError::Unsupported),
                 }
                 1
@@ -593,6 +698,7 @@ impl<'a> Scanner<'a> {
                 self.any(0)?;
                 1
             }
+            _ if self.peer_validation => return Err(SplitError::Malformed),
             _ => return Err(SplitError::Unsupported),
         };
         if len == 0 {
@@ -615,6 +721,270 @@ pub(crate) fn encode_diff_chunks_v1<T: ReadTxn>(
     match split_diff_v1(&diff, max_bytes) {
         Ok(parts) => parts,
         Err(_) => vec![diff],
+    }
+}
+
+#[cfg(test)]
+mod peer_decoder_tests {
+    use std::sync::Arc;
+
+    use yrs::block::{ItemContent, ItemPtr, Prelim};
+    use yrs::branch::BranchPtr;
+    use yrs::encoding::write::Write;
+    use yrs::types::{AsPrelim, Attrs, TypeRef};
+    use yrs::updates::decoder::{Decoder, DecoderV1};
+    use yrs::updates::encoder::{Encode, Encoder, EncoderV1};
+    use yrs::{
+        Any, Array, ArrayPrelim, Doc, Map, MapPrelim, OffsetKind, Options, Text, TextPrelim,
+        Transact, TransactionMut, WriteTxn, Xml, XmlElementPrelim, XmlFragment, XmlTextPrelim,
+    };
+
+    use super::*;
+
+    struct Binary(Vec<u8>);
+
+    impl Prelim for Binary {
+        type Return = ItemPtr;
+
+        fn into_content(self, _: &mut TransactionMut) -> (ItemContent, Option<Self>) {
+            (ItemContent::Binary(self.0), None)
+        }
+
+        fn integrate(self, _: &mut TransactionMut, _: BranchPtr) {}
+    }
+
+    fn doc(client: u64) -> Doc {
+        let mut options = Options::with_client_id(ClientID::new(client));
+        options.offset_kind = OffsetKind::Utf16;
+        Doc::with_options(options)
+    }
+
+    fn rich_update(doc: &Doc) -> Vec<u8> {
+        let mut txn = doc.transact_mut();
+        let array = txn.get_or_insert_array("array");
+        array.insert_range(
+            &mut txn,
+            0,
+            [
+                Any::Undefined,
+                Any::Null,
+                Any::Bool(false),
+                Any::Bool(true),
+                Any::Number(-65.0),
+                Any::Number(1.5),
+                Any::Number(0.1),
+                Any::BigInt(1 << 40),
+                Any::from("string"),
+                Any::Buffer(Arc::from([0, 128, 255])),
+                Any::Map(Arc::new(HashMap::from([(
+                    "key".to_owned(),
+                    Any::Array(Arc::from([Any::Null, Any::Bool(true)])),
+                )]))),
+            ],
+        );
+
+        let map = txn.get_or_insert_map("map");
+        let nested = map.insert(&mut txn, "nested", MapPrelim::default());
+        nested.insert(&mut txn, "array", ArrayPrelim::default());
+        nested.insert(&mut txn, "text", TextPrelim::new("nested text"));
+        map.insert(&mut txn, "binary", Binary(vec![0, 128, 255]));
+        map.insert(&mut txn, "subdocument", Doc::new());
+
+        let text = txn.get_or_insert_text("text");
+        text.insert(&mut txn, 0, "hello 🦀 text");
+        text.format(
+            &mut txn,
+            0,
+            5,
+            Attrs::from([("bold".into(), Any::Bool(true))]),
+        );
+        text.insert_embed(&mut txn, 3, Any::from("embed"));
+
+        let xml = txn.get_or_insert_xml_fragment("xml");
+        let element = xml.insert(&mut txn, 0, XmlElementPrelim::empty("p"));
+        element.insert_attribute(&mut txn, "class", "c");
+        element.insert(&mut txn, 0, XmlTextPrelim::new("xml text"));
+        let fragment = xml.as_prelim(&txn);
+        map.insert(&mut txn, "fragment", fragment);
+        txn.encode_update_v1()
+    }
+
+    fn type_ref_update(kind: u8) -> Vec<u8> {
+        let type_ref = TypeRef::decode(&mut DecoderV1::from([kind].as_slice())).unwrap();
+        let mut encoder = EncoderV1::new();
+        encoder.write_var(1_u32);
+        encoder.write_var(1_u32);
+        encoder.write_var(7_u64);
+        encoder.write_var(0_u32);
+        encoder.write_info(BLOCK_ITEM_TYPE_REF_NUMBER);
+        encoder.write_parent_info(true);
+        encoder.write_string("array");
+        type_ref.encode(&mut encoder);
+        encoder.write_var(0_u32);
+        encoder.to_vec()
+    }
+
+    fn check_variants(bytes: &[u8], check: impl Fn(&[u8])) {
+        check(bytes);
+        for end in 0..bytes.len() {
+            check(&bytes[..end]);
+        }
+        let last = bytes.len() - 1;
+        for (index, mask) in [(0, 0x20), (last, 0x10), (last, 0x80)] {
+            let mut mutated = bytes.to_vec();
+            mutated[index] ^= mask;
+            check(&mutated);
+        }
+        let mut trailing = bytes.to_vec();
+        trailing.push(0);
+        check(&trailing);
+    }
+
+    fn decode_full<T: Decode>(bytes: &[u8]) -> Option<(T, usize)> {
+        let decoded = T::decode_v1(bytes).ok()?;
+        let mut decoder = DecoderV1::from(bytes);
+        T::decode(&mut decoder).ok()?;
+        let remaining = decoder.read_to_end().ok()?;
+        remaining
+            .is_empty()
+            .then_some((decoded, bytes.len() - remaining.len()))
+    }
+
+    fn scan_update(bytes: &[u8]) -> Result<(usize, BTreeSet<u64>), SplitError> {
+        let mut scanner = Scanner::for_peer(bytes);
+        let mut clients = BTreeSet::new();
+        for _ in 0..scanner.count()? {
+            let count = scanner.count()?;
+            let (client, _) = scanner.id()?;
+            clients.insert(client);
+            for _ in 0..count {
+                if bytes.get(scanner.pos) == Some(&BLOCK_SKIP_REF_NUMBER) {
+                    scanner.byte()?;
+                    scanner.var_u32()?;
+                } else {
+                    scanner.block()?;
+                }
+            }
+        }
+        for _ in 0..scanner.count()? {
+            clients.insert(scanner.client()?);
+            for _ in 0..scanner.count()? {
+                scanner.var_u32()?;
+                scanner.var_u32()?;
+            }
+        }
+        Ok((scanner.pos, clients))
+    }
+
+    fn check_update(bytes: &[u8]) {
+        let decoded = decode_full::<Update>(bytes);
+        let accepted = validate_peer_update(bytes, &BTreeSet::new(), u64::MAX, u32::MAX);
+        assert_eq!(accepted.is_ok(), decoded.is_some(), "{bytes:02x?}");
+        if let Some((update, consumed)) = decoded {
+            let insertions = update.insertions(true);
+            let clients = insertions
+                .iter()
+                .chain(update.delete_set().iter())
+                .map(|(client, _)| client.get())
+                .collect();
+            assert_eq!(scan_update(bytes), Ok((consumed, clients)), "{bytes:02x?}");
+        }
+    }
+
+    fn check_state_vector(bytes: &[u8]) {
+        let decoded = decode_full::<StateVector>(bytes);
+        assert_eq!(
+            validate_peer_state_vector(bytes).is_ok(),
+            decoded.is_some(),
+            "{bytes:02x?}"
+        );
+        if let Some((vector, consumed)) = decoded {
+            let mut scanner = Scanner::for_peer(bytes);
+            let mut clients = BTreeSet::new();
+            for _ in 0..scanner.count().unwrap() {
+                clients.insert(scanner.id().unwrap().0);
+            }
+            assert_eq!(scanner.pos, consumed, "{bytes:02x?}");
+            assert_eq!(
+                clients,
+                vector
+                    .iter()
+                    .map(|(client, _)| client.get())
+                    .collect::<BTreeSet<_>>(),
+                "{bytes:02x?}"
+            );
+        }
+    }
+
+    #[test]
+    fn peer_updates_match_yrs_v1_decoder() {
+        let first = doc(7);
+        let empty = first
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        let initial = rich_update(&first);
+        let second = doc(203);
+        second
+            .transact_mut()
+            .apply_update(Update::decode_v1(&initial).unwrap())
+            .unwrap();
+        let concurrent = {
+            let mut txn = second.transact_mut();
+            txn.get_or_insert_text("text").insert(&mut txn, 2, "peer");
+            txn.encode_update_v1()
+        };
+        let deletions = {
+            let mut txn = first.transact_mut();
+            txn.get_or_insert_array("array")
+                .remove_range(&mut txn, 0, 1);
+            txn.encode_update_v1()
+        };
+        let merged = yrs::merge_updates_v1([
+            initial.as_slice(),
+            concurrent.as_slice(),
+            deletions.as_slice(),
+        ])
+        .unwrap();
+
+        for update in [&empty, &initial, &concurrent, &deletions, &merged] {
+            assert!(decode_full::<Update>(update).is_some());
+            check_variants(update, check_update);
+        }
+        let mut mutated = initial;
+        let offset = mutated
+            .windows(3)
+            .position(|bytes| bytes == b"hel")
+            .unwrap();
+        mutated[offset] = b'H';
+        check_update(&mutated);
+    }
+
+    #[test]
+    fn peer_type_refs_match_yrs_v1_decoder() {
+        for kind in [TYPE_REFS_XML_HOOK, TYPE_REFS_UNDEFINED, TYPE_REFS_DOC] {
+            check_variants(&type_ref_update(kind), check_update);
+        }
+    }
+
+    #[test]
+    fn peer_state_vectors_match_yrs_v1_decoder() {
+        let first = doc(7);
+        let empty = first.transact().state_vector().encode_v1();
+        let update = rich_update(&first);
+        let single = first.transact().state_vector().encode_v1();
+        let second = doc(203);
+        {
+            let mut txn = second.transact_mut();
+            txn.apply_update(Update::decode_v1(&update).unwrap())
+                .unwrap();
+            txn.get_or_insert_text("text").insert(&mut txn, 0, "peer");
+        }
+        let multiple = second.transact().state_vector().encode_v1();
+
+        for vector in [&empty, &single, &multiple] {
+            assert!(decode_full::<StateVector>(vector).is_some());
+            check_variants(vector, check_state_vector);
+        }
     }
 }
 

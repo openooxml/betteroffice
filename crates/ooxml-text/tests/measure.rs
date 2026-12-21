@@ -24,7 +24,9 @@
 //! `tests/fixtures/line-spacing-baseline.docx` carries the line rules that
 //! sections 6a–6c pin, for opening in Word beside these expectations.
 
-use ooxml_text::{FontStore, measure_paragraph_json};
+use ooxml_text::{
+    FontId, FontStore, ParagraphExtentOut, TypesetRowOut, measure_paragraph, measure_paragraph_json,
+};
 use serde_json::{Value, json};
 
 const FIXTURE: &[u8] = include_bytes!("fonts/LiberationSans-Regular.ttf");
@@ -57,11 +59,20 @@ fn measure(runs: Value, max_width: f64) -> Result<Value, String> {
 }
 
 fn measure_with(block: Value, max_width: f64) -> Result<Value, String> {
+    measure_with_shaping(block, max_width, false)
+}
+
+fn measure_with_shaping(
+    block: Value,
+    max_width: f64,
+    authoritative_shaping: bool,
+) -> Result<Value, String> {
     let input = json!({
         "block": block,
         "maxWidth": max_width,
         "fontChains": { "liberation sans|0|0": [0] },
-        "defaults": { "fontSize": 12.0, "fontFamily": "Liberation Sans" }
+        "defaults": { "fontSize": 12.0, "fontFamily": "Liberation Sans" },
+        "authoritativeShaping": authoritative_shaping
     });
     let out = measure_paragraph_json(&store(), &input.to_string())?;
     Ok(serde_json::from_str(&out).expect("output is valid JSON"))
@@ -655,6 +666,473 @@ fn empty_runs_still_contribute_metrics_before_a_wrap() {
         measured["lines"][1]["lineHeight"].as_f64().unwrap(),
         LH,
         "following line only contains 12pt text",
+    );
+}
+
+#[test]
+fn empty_run_without_a_matching_face_uses_font_zero_at_the_run_size() {
+    use ooxml_text::measure::{FontChainDependencies, FontChains, MeasureInput};
+
+    let mut input: MeasureInput = serde_json::from_value(json!({
+        "block": {
+            "kind": "paragraph",
+            "attrs": {"defaultFontFamily": "Paragraph Mark"},
+            "runs": [
+                {"kind": "text", "text": "0", "fontFamily": "Liberation Sans"},
+                {"kind": "text", "text": "", "fontFamily": "Missing", "fontSize": 24}
+            ]
+        },
+        "maxWidth": 200,
+        "fontChains": {"liberation sans|0|0": [0]},
+        "defaults": {"fontSize": 12, "fontFamily": "Default"}
+    }))
+    .unwrap();
+    let mut fonts = store();
+    let (cached, reads) =
+        FontChainDependencies::capture(|| measure_paragraph(&fonts, &input).unwrap());
+    assert_eq!(
+        line_box(&cached.lines[0]),
+        (2.0 * ASC as f32, 2.0 * DESC as f32, 2.0 * LH as f32)
+    );
+    input
+        .font_chains
+        .insert("missing|0|0".to_owned(), vec![1, 0]);
+    assert!(!reads.matches(FontChains::Hash(&input.font_chains)));
+    let extent = measure_paragraph(&fonts, &input).unwrap();
+    assert_eq!(
+        line_box(&extent.lines[0]),
+        (ASC as f32, DESC as f32, LH as f32)
+    );
+    input.font_chains.remove("missing|0|0");
+    let id = fonts.register_slice(NOTO_NASKH_ARABIC).unwrap();
+    assert!(reads.matches(FontChains::Hash(&input.font_chains)));
+    for key in [
+        "paragraph mark|0|0",
+        "@betteroffice/fonts/paragraph-mark",
+        "default|0|0",
+    ] {
+        input.font_chains.insert(key.to_owned(), vec![id.to_u32()]);
+        assert!(
+            !reads.matches(FontChains::Hash(&input.font_chains)),
+            "{key}"
+        );
+        let warm = measure_paragraph(&fonts, &input).unwrap();
+        let mut cold_fonts = store();
+        assert_eq!(cold_fonts.register_slice(NOTO_NASKH_ARABIC).unwrap(), id);
+        let cold = measure_paragraph(&cold_fonts, &input).unwrap();
+        assert_ne!(
+            line_box(&warm.lines[0]),
+            line_box(&cached.lines[0]),
+            "{key}"
+        );
+        assert_eq!(
+            serde_json::to_vec(&warm).unwrap(),
+            serde_json::to_vec(&cold).unwrap(),
+            "{key}"
+        );
+        input.font_chains.remove(key);
+    }
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn empty_run_uses_the_builtin_paragraph_mark_without_registered_fonts() {
+    let store = FontStore::new();
+    let id = FontId::base_latin(false, false).to_u32();
+    let measure = |text: &str, chains: Value| {
+        let input = serde_json::from_value(json!({
+            "block": {
+                "kind": "paragraph",
+                "runs": [
+                    {"kind": "text", "text": text, "fontFamily": "Run", "fontSize": 24},
+                    {"kind": "lineBreak"}
+                ]
+            },
+            "maxWidth": 200,
+            "fontChains": chains,
+            "defaults": {"fontSize": 12, "fontFamily": "Default"}
+        }))
+        .unwrap();
+        let extent = measure_paragraph(&store, &input).unwrap();
+        line_box(&extent.lines[0])
+    };
+    let mark = measure("", json!({"@betteroffice/fonts/paragraph-mark": [id]}));
+    assert_eq!(mark, measure("0", json!({"run|0|0": [id]})));
+    assert_ne!(mark, measure("", json!({})));
+    assert_eq!(store.font_count(), 0);
+}
+
+#[test]
+fn empty_run_metrics_are_independent_of_font_registration_order() {
+    let metrics = |faces: [&[u8]; 2], mark: usize| {
+        let mut store = FontStore::new();
+        let ids = faces.map(|face| store.register_slice(face).unwrap().to_u32());
+        let measure = |family: &str, text: &str, chains: &Value| {
+            let input = json!({
+                "block": {
+                    "kind": "paragraph",
+                    "attrs": {"defaultFontFamily": "Paragraph Mark"},
+                    "runs": [
+                        {"kind": "text", "text": "0", "fontFamily": "Liberation Sans"},
+                        {"kind": "text", "text": text, "fontFamily": family, "fontSize": 24}
+                    ]
+                },
+                "maxWidth": 200,
+                "fontChains": chains,
+                "defaults": {"fontSize": 12, "fontFamily": "Noto Naskh Arabic"}
+            });
+            let input = serde_json::from_value(input).unwrap();
+            let extent = measure_paragraph(&store, &input).unwrap();
+            line_box(&extent.lines[0])
+        };
+        let mut chains = json!({
+            "liberation sans|0|0": [ids[mark]],
+            "noto naskh arabic|0|0": [ids[1 - mark]]
+        });
+        let default = measure("Noto Naskh Arabic", "ا", &chains);
+        assert_eq!(measure("Missing", "", &chains), default);
+
+        chains["@betteroffice/fonts/paragraph-mark"] = json!([2]);
+        assert_eq!(measure("Missing", "", &chains), default);
+        chains["@betteroffice/fonts/paragraph-mark"] = json!([ids[mark], ids[1 - mark]]);
+        assert_eq!(measure("Missing", "", &chains), default);
+
+        chains["@betteroffice/fonts/paragraph-mark"] = json!([ids[mark]]);
+        let missing = measure("Missing", "", &chains);
+        let own = measure("Noto Naskh Arabic", "", &chains);
+        assert_eq!(missing, measure("Liberation Sans", "0", &chains));
+        assert_eq!(own, default);
+        assert_ne!(missing, own);
+
+        chains["paragraph mark|0|0"] = json!([2]);
+        assert_eq!(measure("Missing", "", &chains), missing);
+        chains["paragraph mark|0|0"] = json!([ids[1 - mark], 2]);
+        assert_eq!(measure("Missing", "", &chains), own);
+        assert_eq!(measure("Liberation Sans", "", &chains), missing);
+        (missing, own)
+    };
+    assert_eq!(
+        metrics([FIXTURE, NOTO_NASKH_ARABIC], 0),
+        metrics([NOTO_NASKH_ARABIC, FIXTURE], 1)
+    );
+}
+
+#[test]
+fn tall_plain_spaces_at_line_start_keep_visible_metrics() {
+    let runs = json!([
+        { "kind": "text", "text": "  ", "fontSize": 20.0 },
+        { "kind": "text", "text": "00" }
+    ]);
+    let result = measure(runs, 200.0).unwrap();
+    assert_eq!(spans(&result), vec![(0, 0, 1, 2)]);
+    assert_visible_line_metrics(&result["lines"][0]);
+}
+
+fn measure_in_table_cell(block: Value) -> ParagraphExtentOut {
+    use ooxml_text::measure::{FontChains, MeasureInput, MeasureRequest, measure_paragraph_typed};
+
+    let input: MeasureInput = serde_json::from_value(json!({
+        "block": block,
+        "maxWidth": 200.0,
+        "fontChains": { "liberation sans|0|0": [0] },
+        "defaults": { "fontSize": 12.0, "fontFamily": "Liberation Sans" }
+    }))
+    .unwrap();
+    let request = MeasureRequest {
+        block: &input.block,
+        max_width: input.max_width,
+        font_chains: FontChains::Hash(&input.font_chains),
+        defaults: &input.defaults,
+        compat: input.compat,
+        floating_zones: None,
+        paragraph_y_offset: None,
+        authoritative_shaping: false,
+        in_table_cell: true,
+    };
+    measure_paragraph_typed(&store(), &request).unwrap()
+}
+
+#[test]
+fn tall_plain_spaces_at_line_start_in_table_cells_keep_the_tall_line_box() {
+    let result = measure_in_table_cell(json!({
+        "kind": "paragraph", "runs": [
+            { "kind": "text", "text": "  ", "fontSize": 20.0 },
+            { "kind": "text", "text": "00" }
+        ]
+    }));
+    assert_eq!(result.lines.len(), 1);
+    let (ascent, descent, height) = line_box(&result.lines[0]);
+    approx(f64::from(ascent), ASC * 20.0 / 12.0, "20pt ascent");
+    approx(f64::from(descent), DESC * 20.0 / 12.0, "20pt descent");
+    approx(f64::from(height), LH * 20.0 / 12.0, "20pt height");
+}
+
+#[test]
+fn list_marker_first_line_keeps_tall_plain_space_metrics() {
+    let runs = json!([
+        { "kind": "text", "text": "  ", "fontSize": 20.0 },
+        { "kind": "text", "text": "00" }
+    ]);
+    for (spacing, multiplier) in [
+        (Value::Null, 1.0),
+        (
+            json!({ "lineRule": "auto", "lineUnit": "multiplier", "line": 0.5 }),
+            0.5,
+        ),
+    ] {
+        let (_, marked) = measure_marker_pair_with_runs(
+            ("Arial", 12.0),
+            json!({ "listMarker": "1.", "spacing": spacing }),
+            runs.clone(),
+        );
+        let (ascent, descent, height) = line_box(&marked.lines[0]);
+        let scale = 20.0 / 12.0 * multiplier;
+        approx(f64::from(ascent), ASC * scale, "20pt ascent");
+        approx(f64::from(descent), DESC * scale, "20pt descent");
+        approx(f64::from(height), LH * scale, "20pt height");
+    }
+}
+
+#[test]
+fn wrapped_list_marker_paragraph_filters_tall_plain_spaces_on_second_line() {
+    let (_, marked) = measure_marker_pair_with_runs(
+        ("Arial", 12.0),
+        json!({ "listMarker": "1." }),
+        json!([
+            { "kind": "text", "text": format!("{} ", "0".repeat(26)) },
+            { "kind": "text", "text": "0000000000" },
+            { "kind": "text", "text": " ", "fontSize": 20.0 },
+            { "kind": "text", "text": "0" }
+        ]),
+    );
+    assert_eq!(marked.lines.len(), 2);
+    let second = &marked.lines[1];
+    assert_eq!((second.head_run, second.tail_run), (1, 3));
+    assert_eq!(line_box(second), line_box(&marked.lines[0]));
+}
+
+#[test]
+fn tall_plain_spaces_between_text_keep_visible_metrics() {
+    let runs = json!([
+        { "kind": "text", "text": "0" },
+        { "kind": "text", "text": " ", "fontSize": 20.0 },
+        { "kind": "text", "text": "0" }
+    ]);
+    let result = measure(runs, 200.0).unwrap();
+    assert_eq!(spans(&result), vec![(0, 0, 2, 1)]);
+    assert_visible_line_metrics(&result["lines"][0]);
+}
+
+#[test]
+fn tall_plain_spaces_at_line_end_keep_visible_metrics_and_hang() {
+    let runs = json!([
+        { "kind": "text", "text": "00" },
+        { "kind": "text", "text": "  ", "fontSize": 20.0 }
+    ]);
+    let result = measure(runs, 2.0 * W0).unwrap();
+    assert_eq!(spans(&result), vec![(0, 0, 1, 2)]);
+    let line = &result["lines"][0];
+    assert_visible_line_metrics(line);
+    assert!(line["width"].as_f64().unwrap() > 2.0 * W0 + 2.0 * SP);
+}
+
+#[test]
+fn wrapped_text_run_only_grows_lines_containing_its_visible_text() {
+    let runs = json!([
+        { "kind": "text", "text": "00" },
+        { "kind": "text", "text": "  0000 ", "fontSize": 20.0 }
+    ]);
+    let result = measure(runs, 2.0 * W0 + 1.0).unwrap();
+    let spans = spans(&result);
+    assert_eq!(spans[0], (0, 0, 1, 2));
+    assert_eq!(spans.last().unwrap().3, 7);
+    assert_visible_line_metrics(&result["lines"][0]);
+    for line in &result["lines"].as_array().unwrap()[1..] {
+        assert_tall_line_metrics(line);
+    }
+}
+
+#[test]
+fn page_field_with_space_result_keeps_its_tall_metrics() {
+    let runs = json!([
+        { "kind": "text", "text": "0" },
+        { "kind": "field", "fieldType": "PAGE", "fallback": " ", "fontSize": 20.0 }
+    ]);
+    assert_tall_line_metrics(&measure(runs, 200.0).unwrap()["lines"][0]);
+}
+
+#[test]
+fn field_on_line_keeps_tall_plain_space_metrics() {
+    for fallback in ["1", ""] {
+        let runs = json!([
+            { "kind": "text", "text": "0" },
+            { "kind": "field", "fieldType": "PAGE", "fallback": fallback },
+            { "kind": "text", "text": " ", "fontSize": 20.0 }
+        ]);
+        assert_tall_line_metrics(&measure(runs, 200.0).unwrap()["lines"][0]);
+    }
+}
+
+#[test]
+fn soft_break_keeps_tall_plain_space_metrics_on_the_line_it_ends() {
+    let runs = json!([
+        { "kind": "text", "text": "0" },
+        { "kind": "text", "text": " ", "fontSize": 20.0 },
+        { "kind": "lineBreak" },
+        { "kind": "text", "text": "0" }
+    ]);
+    let result = measure(runs, 200.0).unwrap();
+    assert_eq!(spans(&result), vec![(0, 0, 2, 0), (3, 0, 3, 1)]);
+    assert_tall_line_metrics(&result["lines"][0]);
+    assert_visible_line_metrics(&result["lines"][1]);
+}
+
+#[test]
+fn whitespace_only_line_keeps_its_tall_plain_space_metrics() {
+    let runs = json!([
+        { "kind": "text", "text": " " },
+        { "kind": "text", "text": "  ", "fontSize": 20.0 },
+        { "kind": "lineBreak" },
+        { "kind": "text", "text": "0" }
+    ]);
+    let result = measure(runs, 200.0).unwrap();
+    assert_eq!(spans(&result), vec![(0, 0, 2, 0), (3, 0, 3, 1)]);
+    assert_tall_line_metrics(&result["lines"][0]);
+    assert_visible_line_metrics(&result["lines"][1]);
+}
+
+#[test]
+fn exact_spacing_keeps_its_fixed_box_with_tall_plain_spaces() {
+    let result = measure_with(
+        json!({
+            "kind": "paragraph",
+            "attrs": { "spacing": { "line": 24.0, "lineRule": "exact" } },
+            "runs": [
+                { "kind": "text", "text": "0" },
+                { "kind": "text", "text": " ", "fontSize": 20.0 }
+            ]
+        }),
+        200.0,
+    )
+    .unwrap();
+    let line = &result["lines"][0];
+    approx(line["lineHeight"].as_f64().unwrap(), 24.0, "height");
+    approx(line["ascent"].as_f64().unwrap(), 19.2, "ascent");
+}
+
+#[test]
+fn at_least_spacing_keeps_tall_plain_space_metrics() {
+    let result = measure_with(
+        json!({
+            "kind": "paragraph",
+            "attrs": { "spacing": { "line": 20.0, "lineRule": "atLeast" } },
+            "runs": [
+                { "kind": "text", "text": "0" },
+                { "kind": "text", "text": " ", "fontSize": 20.0 }
+            ]
+        }),
+        200.0,
+    )
+    .unwrap();
+    assert_tall_line_metrics(&result["lines"][0]);
+}
+
+#[test]
+fn tab_on_line_keeps_tall_plain_space_metrics() {
+    for font_size in [12.0, 16.0] {
+        let runs = json!([
+            { "kind": "tab", "fontSize": font_size },
+            { "kind": "text", "text": "0" },
+            { "kind": "text", "text": " ", "fontSize": 20.0 }
+        ]);
+        assert_tall_line_metrics(&measure(runs, 200.0).unwrap()["lines"][0]);
+    }
+}
+
+#[test]
+fn nbsp_on_line_keeps_tall_plain_space_metrics() {
+    for space in ["\u{a0}", "\u{2007}", "\u{202f}"] {
+        for font_size in [12.0, 16.0] {
+            let runs = json!([
+                { "kind": "text", "text": "0" },
+                { "kind": "text", "text": space, "fontSize": font_size },
+                { "kind": "text", "text": " ", "fontSize": 20.0 }
+            ]);
+            assert_tall_line_metrics(&measure(runs, 200.0).unwrap()["lines"][0]);
+        }
+    }
+}
+
+#[test]
+fn only_tall_other_whitespace_keeps_tall_plain_space_metrics() {
+    for (font_size, expected) in [(12, LH), (16, LH * 20.0 / 12.0)] {
+        let runs = json!([
+            { "kind": "text", "text": "0" },
+            { "kind": "text", "text": "\u{3000}", "fontSize": font_size },
+            { "kind": "text", "text": " ", "fontSize": 20.0 }
+        ]);
+        let result = measure(runs, 200.0).unwrap();
+        approx(
+            result["lines"][0]["lineHeight"].as_f64().unwrap(),
+            expected,
+            "height",
+        );
+    }
+}
+
+#[test]
+fn inline_object_on_line_keeps_tall_plain_space_metrics() {
+    let runs = json!([
+        { "kind": "text", "text": "0" },
+        { "kind": "image", "width": 10.0, "height": 10.0 },
+        { "kind": "text", "text": " ", "fontSize": 20.0 }
+    ]);
+    assert_tall_line_metrics(&measure(runs, 200.0).unwrap()["lines"][0]);
+}
+
+#[test]
+fn justified_tall_plain_space_keeps_its_width_and_compression() {
+    let block = json!({
+        "kind": "paragraph",
+        "attrs": { "alignment": "justify" },
+        "runs": [
+            { "kind": "text", "text": "00" },
+            { "kind": "text", "text": " ", "fontSize": 20.0 },
+            { "kind": "text", "text": "0" }
+        ]
+    });
+    let natural = measure_with_shaping(block.clone(), 200.0, true).unwrap();
+    let space_advance = |line: &Value| line["clusterAdvances"][2]["advance"].as_f64().unwrap();
+    let width = natural["lines"][0]["width"].as_f64().unwrap() - 0.5;
+    let result = measure_with_shaping(block, width, true).unwrap();
+    assert_eq!(spans(&result), vec![(0, 0, 2, 1)]);
+    let line = &result["lines"][0];
+    approx(line["width"].as_f64().unwrap(), width, "line width");
+    approx(
+        space_advance(line),
+        space_advance(&natural["lines"][0]) - 0.5,
+        "compressed advance",
+    );
+    assert_visible_line_metrics(line);
+}
+
+fn assert_visible_line_metrics(line: &Value) {
+    let text_only = measure(json!([{ "kind": "text", "text": "0" }]), 200.0).unwrap();
+    for metric in ["lineHeight", "ascent", "descent"] {
+        assert_eq!(line[metric], text_only["lines"][0][metric], "{metric}");
+    }
+}
+
+fn assert_tall_line_metrics(line: &Value) {
+    approx(
+        line["lineHeight"].as_f64().unwrap(),
+        LH * 20.0 / 12.0,
+        "20pt height",
+    );
+    approx(
+        line["ascent"].as_f64().unwrap(),
+        ASC * 20.0 / 12.0,
+        "20pt ascent",
     );
 }
 
@@ -1685,15 +2163,8 @@ fn field_measures_at_fallback_text() {
     );
 }
 
-/// Pinned line rules never snap: the `exact` box is fixed regardless of
-/// content, so the 10px box keeps its height under an active 24px grid;
-/// the `atLeast` floor is author-set, so the 30px floor (above the 18.4px
-/// content) likewise keeps its resolved height instead of snapping to 48px,
-/// and a content-winning `atLeast` floor (10px, below the content) keeps
-/// the natural height instead of snapping to 24px. Only `auto`-ruled lines
-/// snap (see `grid_active_section_snaps_line_height_up`).
 #[test]
-fn pinned_line_rules_do_not_snap() {
+fn grid_keeps_exact_heights_and_snaps_before_applying_the_minimum() {
     let exact = measure_with(
         json!({
             "kind": "paragraph",
@@ -1744,8 +2215,8 @@ fn pinned_line_rules_do_not_snap() {
         at_least_content_wins["lines"][0]["lineHeight"]
             .as_f64()
             .unwrap(),
-        LH,
-        "content-winning atLeast keeps its natural height",
+        24.0,
+        "content-winning atLeast uses the snapped height",
     );
 }
 
@@ -1812,6 +2283,153 @@ fn field_wraps_whole_and_anchors_after_tabs() {
     );
 }
 
+const TOC_LINE_WIDTH_TWIPS: u32 = 8788;
+const TOC_LINE_WIDTH_PX: f64 = TOC_LINE_WIDTH_TWIPS as f64 / 15.0;
+
+fn measure_tabbed_field(alignment: &str, line_width_twips: u32, overshoot_twips: u32) -> Value {
+    measure_with(
+        json!({
+            "kind": "paragraph",
+            "runs": [
+                { "kind": "text", "text": "00" },
+                { "kind": "tab" },
+                { "kind": "field", "fallback": "0" }
+            ],
+            "attrs": { "tabs": [{ "val": alignment, "pos": line_width_twips + overshoot_twips, "leader": "dot" }] }
+        }),
+        line_width_twips as f64 / 15.0,
+    )
+    .unwrap()
+}
+
+#[test]
+fn tab_stops_exactly_at_the_line_edge_keep_their_alignment() {
+    let right = measure_tabbed_field("right", TOC_LINE_WIDTH_TWIPS, 0);
+    assert_eq!(spans(&right), vec![(0, 0, 2, 1)]);
+    approx(
+        right["lines"][0]["width"].as_f64().unwrap(),
+        TOC_LINE_WIDTH_PX,
+        "right tab anchors the field at the edge",
+    );
+
+    let decimal = measure_tabbed_field("decimal", TOC_LINE_WIDTH_TWIPS, 0);
+    assert_eq!(
+        spans(&decimal),
+        vec![(0, 0, 0, 2), (1, 0, 1, 1), (2, 0, 2, 1)]
+    );
+    approx(
+        decimal["lines"][1]["width"].as_f64().unwrap(),
+        TOC_LINE_WIDTH_PX,
+        "decimal tab takes the full span to the edge",
+    );
+}
+
+#[test]
+fn right_tab_thirty_twips_past_the_line_edge_still_wraps_the_field() {
+    let v = measure_tabbed_field("right", TOC_LINE_WIDTH_TWIPS, 30);
+    assert_eq!(spans(&v), vec![(0, 0, 1, 1), (2, 0, 2, 1)]);
+    approx(
+        v["lines"][0]["width"].as_f64().unwrap(),
+        TOC_LINE_WIDTH_PX + 30.0 / 15.0 - W0,
+        "right tab anchors against the authored stop",
+    );
+}
+
+#[test]
+fn tabs_just_past_the_line_edge_keep_the_field_on_the_line() {
+    for alignment in ["right", "end", "decimal"] {
+        for overshoot_twips in [1, 20] {
+            let v = measure_tabbed_field(alignment, TOC_LINE_WIDTH_TWIPS, overshoot_twips);
+            assert_eq!(
+                spans(&v),
+                vec![(0, 0, 2, 1)],
+                "{alignment} tab, {overshoot_twips} twips past the edge"
+            );
+            approx(
+                v["lines"][0]["width"].as_f64().unwrap(),
+                TOC_LINE_WIDTH_PX,
+                "tab and field reach the line edge",
+            );
+        }
+    }
+}
+
+#[test]
+fn near_edge_tab_keeps_grid_advance_when_following_text_is_too_wide() {
+    let v = measure_with(
+        json!({
+            "kind": "paragraph",
+            "runs": [
+                { "kind": "text", "text": "00" },
+                { "kind": "tab" },
+                { "kind": "text", "text": "000000000000" }
+            ],
+            "attrs": { "tabs": [{ "val": "right", "pos": 1501 }] }
+        }),
+        100.0,
+    )
+    .unwrap();
+    approx(
+        v["lines"][0]["width"].as_f64().unwrap(),
+        48.0 + 5.0 * W0,
+        "tab advances to the default grid before the text",
+    );
+}
+
+#[test]
+fn near_edge_tab_uses_grid_when_clamped_advance_is_under_one_pixel() {
+    let v = measure_with(
+        json!({
+            "kind": "paragraph",
+            "runs": [
+                { "kind": "text", "text": "0000000000" },
+                { "kind": "tab" },
+                { "kind": "text", "text": "A" }
+            ],
+            "attrs": { "tabs": [{ "val": "right", "pos": 1501 }] }
+        }),
+        100.0,
+    )
+    .unwrap();
+    assert_eq!(spans(&v)[0], (0, 0, 0, 10));
+    approx(
+        v["lines"][0]["width"].as_f64().unwrap(),
+        10.0 * W0,
+        "only the text before the tab fits on the first line",
+    );
+}
+
+#[test]
+fn second_tab_wraps_when_the_pen_is_on_the_line_edge() {
+    let v = measure_with(
+        json!({
+            "kind": "paragraph",
+            "runs": [
+                { "kind": "text", "text": "00" },
+                { "kind": "tab" },
+                { "kind": "text", "text": "0" },
+                { "kind": "tab" }
+            ],
+            "attrs": { "tabs": [{ "val": "right", "pos": 1501 }] }
+        }),
+        100.0,
+    )
+    .unwrap();
+    assert_eq!(spans(&v), vec![(0, 0, 2, 1), (3, 0, 3, 1)]);
+}
+
+#[test]
+fn near_edge_tab_thresholds_allow_for_rounding() {
+    let decimal = measure_tabbed_field("decimal", 7723, 0);
+    assert_eq!(
+        spans(&decimal),
+        vec![(0, 0, 0, 2), (1, 0, 1, 1), (2, 0, 2, 1)]
+    );
+
+    let right = measure_tabbed_field("right", 7723, 20);
+    assert_eq!(spans(&right), vec![(0, 0, 2, 1)]);
+}
+
 // ---- list markers -------------------------------------------------------
 //
 // Marker footprints are hand-computed from the marker-width
@@ -1838,6 +2456,315 @@ fn marker_lines(attrs: Value, max_width: f64) -> usize {
 }
 
 const TEXT_00_00: f64 = 4.0 * W0 + SP; // 40.0390625
+
+const SYMBOL_12_ASCENT: f64 = 2059.0 / 2048.0 * 16.0;
+
+fn measure_marker_pair(
+    body: (&str, f64),
+    attrs: Value,
+) -> (ParagraphExtentOut, ParagraphExtentOut) {
+    let (family, size) = body;
+    let runs = json!([
+        {"kind": "text", "text": "First", "fontFamily": family, "fontSize": size},
+        {"kind": "lineBreak"},
+        {"kind": "text", "text": "Second", "fontFamily": family, "fontSize": size}
+    ]);
+    measure_marker_pair_with_runs(body, attrs, runs)
+}
+
+fn measure_marker_pair_with_runs(
+    (family, size): (&str, f64),
+    attrs: Value,
+    runs: Value,
+) -> (ParagraphExtentOut, ParagraphExtentOut) {
+    let mut fonts = store();
+    let arial = FontId::from_u32(0);
+    let symbol = fonts.register_named_substitute(arial, "Symbol").unwrap();
+    let consolas = fonts.register_named_substitute(arial, "Consolas").unwrap();
+    let times = fonts
+        .register(
+            include_bytes!("../../../packages/fonts/assets/LiberationSerif-Regular.ttf").to_vec(),
+        )
+        .unwrap();
+    let courier = fonts
+        .register(
+            include_bytes!("../../../packages/fonts/assets/LiberationMono-Regular.ttf").to_vec(),
+        )
+        .unwrap();
+    let mut input = json!({
+        "block": {
+            "kind": "paragraph",
+            "runs": runs,
+            "attrs": attrs
+        },
+        "maxWidth": 300.0,
+        "fontChains": {
+            "arial|0|0": [arial.to_u32()], "symbol|0|0": [symbol.to_u32()],
+            "consolas|0|0": [consolas.to_u32()],
+            "times new roman|0|0": [times.to_u32()], "courier new|0|0": [courier.to_u32()]
+        },
+        "defaults": {"fontFamily": family, "fontSize": size}
+    });
+    let measure =
+        |input| measure_paragraph(&fonts, &serde_json::from_value(input).unwrap()).unwrap();
+    let marked = measure(input.clone());
+    input["block"]["attrs"]
+        .as_object_mut()
+        .unwrap()
+        .remove("listMarker");
+    let body = measure(input);
+    (body, marked)
+}
+
+fn line_box(line: &TypesetRowOut) -> (f32, f32, f32) {
+    (line.ascent, line.descent, line.line_height)
+}
+
+fn check_symbol_raise(multiplier: f64) {
+    for hanging in [0, 24] {
+        let (body, marked) = measure_marker_pair(
+            ("Arial", 10.0),
+            json!({
+                "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+                "indent": {"left": 24, "hanging": hanging}, "listMarkerSuffix": "nothing",
+                "spacing": {"lineRule": "auto", "lineUnit": "multiplier", "line": multiplier}
+            }),
+        );
+        let content_ascent = ASC * 10.0 / 12.0;
+        let body_ascent = content_ascent * multiplier.min(1.0);
+        let raise = SYMBOL_12_ASCENT - content_ascent;
+        assert_eq!(body.lines.len(), 2);
+        approx(f64::from(body.lines[0].ascent), body_ascent, "body ascent");
+        approx(
+            f64::from(marked.lines[0].ascent),
+            body_ascent + raise,
+            "first-line ascent",
+        );
+        approx(
+            f64::from(marked.lines[0].line_height),
+            f64::from(body.lines[0].line_height) + raise,
+            "first-line height",
+        );
+        assert_eq!(marked.lines[0].descent, body.lines[0].descent);
+        assert_eq!(marked.lines[1..], body.lines[1..]);
+        approx(
+            f64::from(marked.total_height - body.total_height),
+            raise,
+            "paragraph height",
+        );
+    }
+}
+
+#[test]
+fn symbol_bullet_raises_only_the_first_line() {
+    check_symbol_raise(1.0);
+}
+
+#[test]
+fn symbol_bullet_raise_is_unscaled_at_auto_multiples() {
+    check_symbol_raise(0.5);
+    check_symbol_raise(1.15);
+    check_symbol_raise(1.5);
+}
+
+#[test]
+fn snapped_grid_line_keeps_the_unraised_line_box() {
+    for runs in [json!([{"kind": "text", "text": "First"}]), json!([])] {
+        let (body, marked) = measure_marker_pair_with_runs(
+            ("Arial", 10.0),
+            json!({
+                "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+                "docGridPitchPx": 24
+            }),
+            runs,
+        );
+        assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+    }
+}
+
+#[test]
+fn taller_inline_image_keeps_the_unraised_line_box() {
+    for spacing in [
+        Value::Null,
+        json!({"lineRule": "atLeast", "lineUnit": "px", "line": 12}),
+    ] {
+        let (body, marked) = measure_marker_pair_with_runs(
+            ("Arial", 10.0),
+            json!({
+                "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+                "spacing": spacing
+            }),
+            json!([
+                {"kind": "text", "text": "First"},
+                {"kind": "image", "width": 8, "height": 40}
+            ]),
+        );
+        assert_eq!(body.lines[0].ascent, 40.0);
+        assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+    }
+}
+
+#[test]
+fn whitespace_marker_keeps_the_unraised_line_box() {
+    let (body, marked) = measure_marker_pair(
+        ("Arial", 10.0),
+        json!({"listMarker": " ", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12}),
+    );
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn marker_ascent_uses_the_first_visible_text_run_as_body_fallback() {
+    let (body, marked) = measure_marker_pair_with_runs(
+        ("Arial", 10.0),
+        json!({"listMarker": "•"}),
+        json!([
+            {
+                "kind": "text", "text": "Hidden", "hidden": true,
+                "fontFamily": "Symbol", "fontSize": 12
+            },
+            {"kind": "text", "text": "First"}
+        ]),
+    );
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn empty_line_floor_absorbs_part_of_the_marker_raise() {
+    let ascent = ASC * 10.0 / 12.0;
+    let descent = DESC * 10.0 / 12.0;
+    for runs in [json!([]), json!([{"kind": "text", "text": " "}])] {
+        for spacing in [
+            Value::Null,
+            json!({"lineRule": "atLeast", "lineUnit": "px", "line": 12}),
+        ] {
+            let (body, marked) = measure_marker_pair_with_runs(
+                ("Arial", 10.0),
+                json!({
+                    "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+                    "spacing": spacing
+                }),
+                runs.clone(),
+            );
+            let body_line = &body.lines[0];
+            let marked_line = &marked.lines[0];
+            assert!(f64::from(body_line.line_height) > ascent + descent);
+            approx(
+                f64::from(marked_line.ascent),
+                SYMBOL_12_ASCENT,
+                "marker ascent",
+            );
+            approx(
+                f64::from(marked_line.line_height),
+                SYMBOL_12_ASCENT + descent,
+                "marker line height",
+            );
+            assert_eq!(marked_line.descent, body_line.descent);
+        }
+    }
+}
+
+#[test]
+fn shorter_symbol_bullet_keeps_the_body_line_box() {
+    let (body, marked) = measure_marker_pair(
+        ("Times New Roman", 12.0),
+        json!({"listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 10}),
+    );
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn courier_bullet_descent_does_not_grow_the_line() {
+    let (body, marked) = measure_marker_pair(
+        ("Arial", 10.0),
+        json!({
+            "listMarker": "•", "listMarkerFontFamily": "Courier New", "listMarkerFontSize": 10
+        }),
+    );
+    let scale = (10.0 * 96.0 / 72.0) / 2048.0;
+    let courier_descent = 615.0 * scale;
+    assert!(1705.0 * scale < f64::from(body.lines[0].ascent));
+    assert!(courier_descent > f64::from(body.lines[0].descent));
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn marker_line_gap_does_not_grow_the_line() {
+    let (body, marked) = measure_marker_pair(
+        ("Arial", 10.0),
+        json!({"listMarker": "•", "listMarkerFontFamily": "Consolas", "listMarkerFontSize": 11}),
+    );
+    let scale = (11.0 * 96.0 / 72.0) / 2048.0;
+    let body_ascent = f64::from(body.lines[0].ascent);
+    assert!(1521.0 * scale < body_ascent && (1521.0 + 350.0) * scale > body_ascent);
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn taller_symbol_bullet_keeps_the_exact_line_box() {
+    let (body, marked) = measure_marker_pair(
+        ("Arial", 10.0),
+        json!({
+            "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+            "spacing": {"lineRule": "exact", "lineUnit": "px", "line": 12}
+        }),
+    );
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn same_font_decimal_marker_keeps_the_body_line_box() {
+    let (body, marked) = measure_marker_pair(("Arial", 10.0), json!({"listMarker": "1."}));
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn symbol_bullet_grows_at_least_only_beyond_the_floor() {
+    for floor in [12.0_f64, 17.0, 20.0] {
+        let (body, marked) = measure_marker_pair(
+            ("Arial", 10.0),
+            json!({
+                "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+                "spacing": {"lineRule": "atLeast", "lineUnit": "px", "line": floor}
+            }),
+        );
+        let descent = f64::from(body.lines[0].descent);
+        let height = (SYMBOL_12_ASCENT + descent).max(floor);
+        approx(
+            f64::from(marked.lines[0].line_height),
+            height,
+            "at-least height",
+        );
+        approx(
+            f64::from(marked.lines[0].ascent),
+            height - descent,
+            "at-least ascent",
+        );
+        assert_eq!(marked.lines[0].descent, body.lines[0].descent);
+        assert_eq!(marked.lines[1..], body.lines[1..]);
+    }
+}
+
+#[test]
+fn marker_ascent_prefers_level_then_paragraph_mark_over_body() {
+    let (body, marked) = measure_marker_pair(
+        ("Arial", 10.0),
+        json!({"listMarker": "•", "defaultFontFamily": "Symbol", "defaultFontSize": 12}),
+    );
+    approx(
+        f64::from(marked.lines[0].ascent),
+        SYMBOL_12_ASCENT,
+        "paragraph mark ascent",
+    );
+    let (_, explicit) = measure_marker_pair(
+        ("Arial", 10.0),
+        json!({
+            "listMarker": "•", "defaultFontFamily": "Symbol", "defaultFontSize": 12,
+            "listMarkerFontFamily": "Arial", "listMarkerFontSize": 10
+        }),
+    );
+    assert_eq!(line_box(&explicit.lines[0]), line_box(&body.lines[0]));
+}
 
 // 19. suffix semantics: nothing = natural width, space = + one space glyph,
 // tab (default) = grow to the next default-grid stop
@@ -2132,7 +3059,7 @@ fn list_marker_tab_overrun_shifts_only_first_line_tab_positions() {
     let natural_width = marker_natural_width(&attrs["listMarker"]);
     let grid_interval = 709.0 / 1440.0 * 96.0;
     let body_start = ((natural_width / grid_interval).floor() + 1.0) * grid_interval;
-    let measured = measure_with(
+    let measured = measure_with_shaping(
         json!({
             "kind": "paragraph",
             "runs": [
@@ -2145,17 +3072,19 @@ fn list_marker_tab_overrun_shifts_only_first_line_tab_positions() {
             "attrs": attrs
         }),
         400.0,
+        true,
     )
     .unwrap();
     assert_eq!(measured["lines"].as_array().unwrap().len(), 2);
+    let next_stop = |x: f64| ((x / grid_interval).floor() + 1.0) * grid_interval;
     approx(
         measured["lines"][0]["width"].as_f64().unwrap(),
-        144.0 - body_start + W0,
+        next_stop(body_start) - body_start + W0,
         "first-line tab advances from the marker stop",
     );
     approx(
         measured["lines"][1]["width"].as_f64().unwrap(),
-        144.0 - 113.4 + W0,
+        next_stop(113.4) - 113.4 + W0,
         "second-line tab advances from the left indent",
     );
     assert!(measured["lines"][1].get("markerTabOffset").is_none());
@@ -2620,6 +3549,31 @@ fn dimensionless_image_is_zero_size() {
         LH,
         "text height only",
     );
+}
+
+#[test]
+fn all_caps_lays_out_like_the_same_text_typed_in_capitals() {
+    for alignment in ["left", "justify"] {
+        let paragraph = |text: &str, all_caps: bool| {
+            json!({
+                "kind": "paragraph",
+                "runs": [{ "kind": "text", "text": text, "allCaps": all_caps }],
+                "attrs": { "alignment": alignment },
+            })
+        };
+        let lower = measure_with(paragraph("aa a aaa aa a aaa aa", true), 40.0).unwrap();
+        let upper = measure_with(paragraph("AA A AAA AA A AAA AA", false), 40.0).unwrap();
+        let lines = |v: &Value| v["lines"].as_array().unwrap().clone();
+        assert!(lines(&upper).len() > 1, "{alignment}: the text must wrap");
+        assert_eq!(lines(&lower).len(), lines(&upper).len(), "{alignment}");
+        for (lower, upper) in lines(&lower).iter().zip(lines(&upper).iter()) {
+            assert_eq!(lower["width"], upper["width"], "{alignment}");
+            assert_eq!(
+                lower["clusterAdvances"], upper["clusterAdvances"],
+                "{alignment}"
+            );
+        }
+    }
 }
 
 // ---- smallCaps ----------------------------------------------------------
@@ -3265,6 +4219,75 @@ fn centered_zone_splits_line_into_segments() {
     );
 }
 
+#[test]
+fn near_edge_tab_keeps_interior_stop_alignment_in_float_segments() {
+    let v = measure_block_floats(
+        json!({
+            "kind": "paragraph",
+            "runs": [
+                { "kind": "text", "text": "00" },
+                { "kind": "tab" },
+                { "kind": "text", "text": "00" },
+                { "kind": "tab" },
+                { "kind": "field", "fallback": "9" }
+            ],
+            "attrs": { "tabs": [{ "val": "decimal", "pos": 7510 }, { "val": "right", "pos": 9000 }] }
+        }),
+        600.0,
+        json!([{
+            "leftMargin": 0.0, "rightMargin": 0.0, "topY": 0.0, "bottomY": 16.0,
+            "segments": [
+                { "leftOffset": 0.0, "availableWidth": 200.0 },
+                { "leftOffset": 300.0, "availableWidth": 300.0 }
+            ]
+        }]),
+        0.0,
+    )
+    .unwrap();
+    assert_eq!(spans(&v), vec![(0, 0, 0, 2), (1, 0, 4, 1)]);
+    approx(
+        v["lines"][0]["width"].as_f64().unwrap(),
+        2.0 * W0,
+        "text before the decimal tab",
+    );
+    approx(
+        v["lines"][1]["width"].as_f64().unwrap(),
+        600.0,
+        "field reaches the right stop",
+    );
+}
+
+#[test]
+fn near_edge_decimal_tab_wraps_past_float_exclusions() {
+    let block = json!({
+        "kind": "paragraph",
+        "runs": [
+            { "kind": "text", "text": "00" },
+            { "kind": "tab" },
+            { "kind": "text", "text": "00" }
+        ],
+        "attrs": { "tabs": [{ "val": "decimal", "pos": 7510 }] }
+    });
+    for zone in [
+        json!({
+            "leftMargin": 0.0, "rightMargin": 0.0, "topY": 0.0, "bottomY": 16.0,
+            "segments": [
+                { "leftOffset": 0.0, "availableWidth": 200.0 },
+                { "leftOffset": 300.0, "availableWidth": 300.0 }
+            ]
+        }),
+        json!({ "leftMargin": 0.0, "rightMargin": 100.0, "topY": 0.0, "bottomY": 16.0 }),
+    ] {
+        let v = measure_block_floats(block.clone(), 600.0, json!([zone]), 0.0).unwrap();
+        assert_eq!(spans(&v), vec![(0, 0, 0, 2), (1, 0, 2, 2)]);
+        approx(
+            v["lines"][0]["width"].as_f64().unwrap(),
+            2.0 * W0,
+            "only the text before the decimal tab fits on the first line",
+        );
+    }
+}
+
 // 35. paragraphYOffset shifts the paragraph within the zones' space: the
 // same zone misses the paragraph at offset 0 and covers its first line at
 // offset 30
@@ -3535,8 +4558,6 @@ fn an_oversized_fallback_chain_measures_like_its_head() {
 // pitch is 24px, so an active grid snaps the content box to 24. Only an
 // activating grid type reaches measurement (the host withholds the pitch
 // for `default` or a bare linePitch), and either opt-out disables the snap.
-// The grid quantizes the content box, so an `auto` multiple scales the
-// quantized row; `exact` and `atLeast` are pinned and never snap.
 
 /// A grid-active section snaps the content box up to the next pitch
 /// multiple.
@@ -3561,9 +4582,72 @@ fn grid_active_section_snaps_line_height_up() {
         24.0,
         "snapped totalHeight",
     );
-    // Ascent/descent stay put; the snap slack lands below the descent.
-    approx(v["lines"][0]["ascent"].as_f64().unwrap(), ASC, "ascent");
     approx(v["lines"][0]["descent"].as_f64().unwrap(), DESC, "descent");
+}
+
+#[test]
+fn sub_single_grid_spacing_centers_the_baseline_without_compressing_descent() {
+    let pitch = 24.0;
+    let multiplier = 192.0 / 240.0;
+    let height = pitch * multiplier;
+    let shift = ((pitch - LH) / 2.0).min(height - LH);
+    for runs in [json!([{ "kind": "text", "text": "gy" }]), json!([])] {
+        let v = measure_with(
+            json!({
+                "kind": "paragraph",
+                "runs": runs,
+                "attrs": {
+                    "docGridPitchPx": pitch,
+                    "spacing": { "line": multiplier, "lineUnit": "multiplier", "lineRule": "auto" }
+                }
+            }),
+            200.0,
+        )
+        .unwrap();
+        let line = &v["lines"][0];
+        approx(line["lineHeight"].as_f64().unwrap(), height, "line height");
+        approx(line["descent"].as_f64().unwrap(), DESC, "descent");
+        approx(line["ascent"].as_f64().unwrap(), ASC + shift, "baseline");
+    }
+}
+
+#[test]
+fn grid_centers_inline_math_after_growing_the_line_box() {
+    let pitch = 24.0;
+    let math_height = 32.0;
+    let math_depth = 10.0;
+    let v = measure_with(
+        json!({
+            "kind": "paragraph",
+            "runs": [
+                { "kind": "text", "text": "0" },
+                { "kind": "image", "width": 30.0, "height": math_height, "baselineDepth": math_depth }
+            ],
+            "attrs": {
+                "docGridPitchPx": pitch,
+                "spacing": { "line": 1.0, "lineUnit": "multiplier", "lineRule": "auto" }
+            }
+        }),
+        200.0,
+    )
+    .unwrap();
+    let lines = v["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1);
+    let line = &lines[0];
+    let snapped_height = 2.0 * pitch;
+    let math_ascent = math_height - math_depth;
+    let shift = (snapped_height - math_height) / 2.0;
+    approx(
+        line["lineHeight"].as_f64().unwrap(),
+        snapped_height,
+        "two grid rows",
+    );
+    approx(
+        line["ascent"].as_f64().unwrap(),
+        math_ascent + shift,
+        "centered baseline",
+    );
+    approx(line["descent"].as_f64().unwrap(), math_depth, "math depth");
 }
 
 /// A content box past one row takes the next whole row: at 24pt the content
@@ -3632,9 +4716,362 @@ fn grid_does_not_snap_an_exact_rule() {
     );
 }
 
-/// An `atLeast` floor is author-set, so the grid never touches it either.
 #[test]
-fn grid_does_not_snap_an_at_least_rule() {
+fn line_grid_snaps_before_applying_minima_and_bounds_auto_multiples() {
+    let mut store = store();
+    let gothic = store
+        .register_named_substitute(FontId::from_u32(0), "Yu Gothic")
+        .unwrap();
+    let font = store
+        .register_substitute(
+            FontId::from_u32(0),
+            ooxml_text::RequestedLineMetrics {
+                units_per_em: 2048,
+                hhea_ascender: 2048,
+                hhea_descender: -588,
+                hhea_line_gap: 0,
+                east_asian: true,
+                advance_scale: 1.0,
+            },
+        )
+        .unwrap();
+    for runs in [
+        json!([{"kind": "text", "text": "A"}]),
+        json!([{"kind": "text", "text": " "}, {"kind": "text", "text": "A"}]),
+    ] {
+        let height = |face: FontId, size: f64, rule: &str, line: f64, pitch, snap: bool| {
+            let unit = if rule == "auto" { "multiplier" } else { "px" };
+            let input = serde_json::from_value(json!({
+                "block": {"kind": "paragraph", "runs": runs, "attrs": {
+                    "docGridPitchPx": pitch, "snapToGrid": snap,
+                    "spacing": {"lineRule": rule, "lineUnit": unit, "line": line}
+                }},
+                "maxWidth": 200.0,
+                "fontChains": {"fixture|0|0": [face.to_u32()]},
+                "defaults": {"fontFamily": "Fixture", "fontSize": size}
+            }))
+            .unwrap();
+            let extent = measure_paragraph(&store, &input).unwrap();
+            assert_eq!(extent.total_height, extent.lines[0].line_height);
+            f64::from(extent.total_height) * 0.75
+        };
+        let grid = |size, rule, line| height(font, size, rule, line, Some(24.0), true);
+        let minimum = 280.0 / 15.0;
+        for size in [10.5, 12.0] {
+            approx(
+                height(gothic, size, "atLeast", minimum, Some(24.0), true),
+                18.0,
+                "Yu Gothic",
+            );
+        }
+        approx(grid(12.0, "atLeast", minimum), 36.0, "two pitches");
+        approx(grid(10.5, "atLeast", minimum), 18.0, "one pitch");
+        approx(grid(12.0, "atLeast", 24.0), 36.0, "minimum equals pitch");
+        assert_eq!(grid(10.5, "atLeast", 30.0), 22.5);
+        for (natural, minimum, expected) in [
+            (13.5, 12.0, 14.3),
+            (13.5, 15.0, 15.0),
+            (13.5, 16.75, 16.75),
+            (13.5, 28.0, 28.0),
+            (13.5, 30.0, 30.0),
+            (15.5, 12.0, 28.6),
+            (15.5, 20.0, 28.6),
+            (15.5, 28.0, 28.6),
+            (15.5, 30.0, 30.0),
+            (17.5, 28.0, 28.6),
+        ] {
+            let size = natural * 2048.0 / (1.3 * 2636.0);
+            let pitch = Some(14.3 / 0.75);
+            let unsnapped = height(font, size, "atLeast", 0.0, pitch, true);
+            approx(unsnapped, natural, "natural");
+            let actual = height(font, size, "atLeast", minimum / 0.75, pitch, true);
+            approx(actual, expected, "14.3 pt grid");
+        }
+        for (multiple, short) in [(1.15, 20.7), (1.5, 27.0), (2.0, 36.0)] {
+            approx(grid(10.5, "auto", multiple), short, "short auto");
+            approx(grid(12.0, "auto", multiple), 36.0, "tall auto");
+        }
+        approx(grid(12.0, "auto", 2.5), 90.0, "multiple exceeds two rows");
+        let natural = 12.0 * 1.3 * 2636.0 / 2048.0;
+        approx(grid(12.0, "atLeast", 0.0), natural, "zero minimum");
+        approx(grid(12.0, "exact", 20.0), 15.0, "exact");
+        approx(grid(12.0, "auto", 1.0), 36.0, "single");
+        approx(grid(12.0, "auto", 0.75), 27.0, "sub-single");
+        let controls = [("atLeast", minimum, natural), ("auto", 1.5, natural * 1.5)];
+        for (rule, line, expected) in controls {
+            let ungridded = height(font, 12.0, rule, line, None, true);
+            approx(ungridded, expected, "no grid");
+            assert_eq!(height(font, 12.0, rule, line, Some(24.0), false), ungridded);
+        }
+    }
+}
+
+#[test]
+fn line_grid_respects_run_opt_outs() {
+    for (rule, line, unit, expected) in [
+        ("atLeast", 10.0, "px", 2.0 * LH),
+        ("auto", 1.5, "multiplier", 3.0 * LH),
+    ] {
+        let value = measure_with(
+            json!({
+                "kind": "paragraph",
+                "runs": [{"kind": "text", "text": "A", "fontSize": 24, "snapToGrid": false}],
+                "attrs": {"docGridPitchPx": 24, "snapToGrid": true,
+                    "spacing": {"lineRule": rule, "lineUnit": unit, "line": line}}
+            }),
+            200.0,
+        )
+        .unwrap();
+        approx(value["totalHeight"].as_f64().unwrap(), expected, rule);
+    }
+}
+
+#[test]
+fn grid_at_least_keeps_inline_image_growth_unsnapped() {
+    for height in [21, 50] {
+        let measure = |snap| {
+            measure_with(
+                json!({
+                    "kind": "paragraph",
+                    "runs": [
+                        {"kind": "text", "text": "A"},
+                        {"kind": "image", "width": 10, "height": height}
+                    ],
+                    "attrs": {"docGridPitchPx": 24, "snapToGrid": snap,
+                        "spacing": {"lineRule": "atLeast", "line": 10}}
+                }),
+                200.0,
+            )
+            .unwrap()
+        };
+        assert_eq!(measure(true), measure(false));
+    }
+}
+
+#[test]
+fn grid_image_only_line_keeps_auto_spacing_added_to_the_mark() {
+    let value = measure_with(
+        json!({
+            "kind": "paragraph",
+            "runs": [{"kind": "image", "width": 10, "height": 50}],
+            "attrs": {"docGridPitchPx": 12,
+                "spacing": {"lineRule": "auto", "lineUnit": "multiplier", "line": 1.5}}
+        }),
+        200.0,
+    )
+    .unwrap();
+    let line = &value["lines"][0];
+    assert_eq!(line["ascent"], 50.0);
+    assert_eq!(line["descent"], 0.0);
+    assert_eq!(line["lineHeight"], 72.0);
+}
+
+#[test]
+fn grid_math_growth_keeps_the_original_spacing_and_baseline() {
+    for (spacing, height, ascent) in [
+        (json!({"lineRule": "atLeast", "line": 10}), 32.0, 22.0),
+        (json!({"lineUnit": "multiplier", "line": 1.5}), 72.0, 30.0),
+    ] {
+        let value = measure_with(
+            json!({
+                "kind": "paragraph",
+                "runs": [
+                    {"kind": "text", "text": "A"},
+                    {"kind": "image", "width": 10, "height": 32, "baselineDepth": 10}
+                ],
+                "attrs": {"docGridPitchPx": 24, "spacing": spacing}
+            }),
+            200.0,
+        )
+        .unwrap();
+        let line = &value["lines"][0];
+        assert_eq!(line["lineHeight"], height);
+        assert_eq!(line["ascent"], ascent);
+        assert_eq!(line["descent"], 10.0);
+    }
+}
+
+#[test]
+fn grid_at_least_keeps_the_marker_raise_and_following_lines() {
+    let measure = |snap| {
+        let attrs = json!({
+            "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+            "docGridPitchPx": 24, "snapToGrid": snap,
+            "spacing": {"lineRule": "atLeast", "line": 12}
+        });
+        let body = ("Arial", 10.0);
+        let (_, marked) = measure_marker_pair(body, attrs.clone());
+        let (_, empty) = measure_marker_pair_with_runs(body, attrs, json!([]));
+        (marked, empty)
+    };
+    assert_eq!(measure(true), measure(false));
+}
+
+#[test]
+fn grid_run_opt_out_restores_spacing_for_the_whole_paragraph() {
+    for (runs, auto_heights) in [
+        (
+            json!([
+                {"kind": "text", "text": "A"},
+                {"kind": "lineBreak"},
+                {"kind": "text", "text": "B", "snapToGrid": false}
+            ]),
+            vec![36.0, LH * 1.5],
+        ),
+        (
+            json!([
+                {"kind": "text", "text": "", "snapToGrid": false},
+                {"kind": "text", "text": "A"}
+            ]),
+            vec![36.0],
+        ),
+        (
+            json!([{"kind": "text", "text": " ", "snapToGrid": false}]),
+            vec![36.0],
+        ),
+    ] {
+        let measure = |snap, spacing: Value| {
+            measure_with(
+                json!({
+                    "kind": "paragraph", "runs": runs,
+                    "attrs": {"docGridPitchPx": 12, "snapToGrid": snap, "spacing": spacing}
+                }),
+                200.0,
+            )
+            .unwrap()
+        };
+        let minimum = json!({"lineRule": "atLeast", "line": 10});
+        assert_eq!(measure(true, minimum.clone()), measure(false, minimum));
+        let auto = measure(true, json!({"lineUnit": "multiplier", "line": 1.5}));
+        let lines = auto["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), auto_heights.len());
+        for (line, height) in lines.iter().zip(auto_heights) {
+            approx(line["lineHeight"].as_f64().unwrap(), height, "auto height");
+        }
+    }
+}
+
+#[test]
+fn grid_adjust_line_height_in_table_keeps_cell_spacing() {
+    for runs in [json!([{"kind": "text", "text": "A"}]), json!([])] {
+        let measure = |snap, spacing: Value| {
+            measure_in_table_cell(json!({
+                "kind": "paragraph", "runs": runs, "attrs": {
+                    "docGridPitchPx": 12, "snapToGrid": snap, "spacing": spacing
+                }
+            }))
+        };
+        let minimum = json!({"lineRule": "atLeast", "line": 10});
+        assert_eq!(measure(true, minimum.clone()), measure(false, minimum));
+        let auto = measure(true, json!({"lineUnit": "multiplier", "line": 1.5}));
+        assert_eq!(auto.total_height, 36.0);
+        assert_eq!(auto.lines[0].ascent, (ASC + (24.0 - LH) / 2.0) as f32);
+    }
+}
+
+#[test]
+fn grid_soft_break_after_an_image_probes_the_float_at_text_height() {
+    let measure = |snap, pitch, size| {
+        measure_block_floats(
+            json!({
+                "kind": "paragraph",
+                "runs": [
+                    {"kind": "image", "width": 10, "height": 50},
+                    {"kind": "lineBreak"},
+                    {"kind": "text", "text": "A", "fontSize": size}
+                ],
+                "attrs": {"docGridPitchPx": pitch, "snapToGrid": snap,
+                    "spacing": {"lineRule": "atLeast", "line": 10}}
+            }),
+            200.0,
+            json!([{"leftMargin": 44, "rightMargin": 0, "topY": 0, "bottomY": 21}]),
+            0.0,
+        )
+        .unwrap()
+    };
+    let grid = measure(true, 2.0 * LH, 24.0);
+    assert_eq!(grid, measure(false, 2.0 * LH, 24.0));
+    assert_eq!(grid["lines"][1]["leftOffset"], 44.0);
+    let short = measure(true, 24.0, 12.0);
+    assert_eq!(short["lines"][1]["leftOffset"], 44.0);
+    assert_eq!(short, measure(false, 24.0, 12.0));
+}
+
+#[test]
+fn grid_float_zones_keep_original_spacing_even_beyond_the_zone() {
+    let measure = |snap, spacing: Value| {
+        measure_block_floats(
+            json!({
+                "kind": "paragraph",
+                "runs": [
+                    {"kind": "text", "text": "A"},
+                    {"kind": "lineBreak"},
+                    {"kind": "text", "text": "B"}
+                ],
+                "attrs": {"docGridPitchPx": 12, "snapToGrid": snap, "spacing": spacing}
+            }),
+            200.0,
+            json!([{"leftMargin": 44, "rightMargin": 0, "topY": 0, "bottomY": 12}]),
+            0.0,
+        )
+        .unwrap()
+    };
+    let minimum = json!({"lineRule": "atLeast", "line": 10});
+    assert_eq!(measure(true, minimum.clone()), measure(false, minimum));
+    let auto = measure(true, json!({"lineUnit": "multiplier", "line": 1.5}));
+    assert_eq!(auto["lines"][0]["lineHeight"], 36.0);
+    assert_eq!(auto["lines"][1]["lineHeight"], 36.0);
+}
+
+#[test]
+fn grid_lines_without_visible_text_keep_original_spacing() {
+    for runs in [
+        json!([]),
+        json!([{"kind": "text", "text": " "}]),
+        json!([{"kind": "text", "text": " "}, {"kind": "text", "text": " "}]),
+        json!([{"kind": "field", "fallback": "A"}]),
+        json!([{"kind": "horizontalRule", "width": 100, "fallback": "\u{200b}"}]),
+    ] {
+        let measure = |snap, spacing: Value| {
+            measure_with(
+                json!({
+                    "kind": "paragraph", "runs": runs,
+                    "attrs": {"docGridPitchPx": 12, "snapToGrid": snap, "spacing": spacing}
+                }),
+                200.0,
+            )
+            .unwrap()
+        };
+        let minimum = json!({"lineRule": "atLeast", "line": 10});
+        assert_eq!(measure(true, minimum.clone()), measure(false, minimum));
+        let auto = measure(true, json!({"lineUnit": "multiplier", "line": 1.5}));
+        assert_eq!(auto["totalHeight"], 36.0);
+    }
+}
+
+#[test]
+fn grid_at_least_uses_the_single_spaced_box_with_tall_trailing_spaces() {
+    let measure = |spacing: Value| {
+        measure_with(
+            json!({
+                "kind": "paragraph",
+                "runs": [
+                    {"kind": "text", "text": "A"},
+                    {"kind": "text", "text": " ", "fontSize": 20}
+                ],
+                "attrs": {"docGridPitchPx": 24, "spacing": spacing}
+            }),
+            200.0,
+        )
+        .unwrap()
+    };
+    let single = measure(json!({"lineUnit": "multiplier", "line": 1.0}));
+    assert_eq!(single["totalHeight"], 24.0);
+    assert_eq!(measure(json!({"lineRule": "atLeast", "line": 10})), single);
+}
+
+#[test]
+fn grid_does_not_round_up_the_at_least_minimum() {
     let v = measure_with(
         json!({
             "kind": "paragraph",
@@ -3919,4 +5356,185 @@ fn auto_spacing_crosses_runs_and_gates_digits_separately() {
         4.0,
         "the digit opt-out leaves the letter boundary alone",
     );
+}
+
+#[test]
+fn default_tab_stops_follow_the_document_interval() {
+    for (interval, expected_stop) in [(Some(368.0), 368.0 / 15.0), (None, 48.0)] {
+        let mut attrs = json!({});
+        if let Some(twips) = interval {
+            attrs["defaultTabStopTwips"] = json!(twips);
+        }
+        let measured = measure_with_shaping(
+            json!({
+                "kind": "paragraph",
+                "runs": [
+                    { "kind": "text", "text": "0" },
+                    { "kind": "tab" },
+                    { "kind": "text", "text": "0" }
+                ],
+                "attrs": attrs
+            }),
+            400.0,
+            true,
+        )
+        .unwrap();
+        approx(
+            measured["lines"][0]["width"].as_f64().unwrap(),
+            expected_stop + W0,
+            &format!("tab with interval {interval:?}"),
+        );
+    }
+}
+
+#[test]
+fn leading_default_tab_uses_document_interval_only_with_authoritative_shaping() {
+    let block = json!({
+        "kind": "paragraph",
+        "runs": [{ "kind": "tab" }, { "kind": "text", "text": "0" }],
+        "attrs": { "defaultTabStopTwips": 360.0 }
+    });
+    for (authoritative_shaping, stride) in [(false, 48.0), (true, 24.0)] {
+        let measured = measure_with_shaping(block.clone(), 400.0, authoritative_shaping).unwrap();
+        approx(
+            measured["lines"][0]["width"].as_f64().unwrap(),
+            stride + W0,
+            &format!("line width with authoritativeShaping={authoritative_shaping}"),
+        );
+    }
+}
+
+#[test]
+fn an_empty_vijaya_paragraph_is_as_tall_as_its_text_line() {
+    let mut store = FontStore::new();
+    let base = store
+        .register(include_bytes!("fonts/LiberationSans-Regular.ttf").to_vec())
+        .unwrap();
+    let mut height =
+        |family: &str, size_pt: f64, runs: Value, spacing: Value, grid: Value, snap: bool| {
+            let font = match ooxml_text::word_fonts::requested_line_metrics(family) {
+                Some(requested) => store.register_substitute(base, requested).unwrap(),
+                None => base,
+            };
+            let input = serde_json::from_value(json!({
+                "block": {"kind": "paragraph", "runs": runs, "attrs": {
+                    "defaultFontFamily": family, "defaultFontSize": size_pt,
+                    "spacing": spacing, "docGridPitchPx": grid, "snapToGrid": snap
+                }},
+                "maxWidth": 1000.0,
+                "fontChains": {format!("{}|0|0", family.to_lowercase()): [font.to_u32()]},
+                "defaults": {"fontSize": size_pt, "fontFamily": family}
+            }))
+            .unwrap();
+            f64::from(measure_paragraph(&store, &input).unwrap().lines[0].line_height)
+        };
+    let single = json!({"line": 1.0, "lineUnit": "multiplier", "lineRule": "auto"});
+    for size_pt in [11.0, 16.0, 18.0, 24.0] {
+        let px = size_pt * 96.0 / 72.0;
+        let floor = 1.15 * px;
+        for spacing in [Value::Null, single.clone()] {
+            let text = json!([{"kind": "text", "text": "A"}]);
+            let line = height("Vijaya", size_pt, text, spacing.clone(), Value::Null, true);
+            let empty = height("Vijaya", size_pt, json!([]), spacing, Value::Null, true);
+            assert!(
+                (line - 2062.0 / 2048.0 * px).abs() < 1e-3,
+                "{size_pt}: {line}"
+            );
+            assert!(
+                (empty - line).abs() < 1e-3,
+                "{size_pt}: {empty} against {line}"
+            );
+        }
+        let blank = json!([{"kind": "text", "text": " "}]);
+        let wide = json!({"line": 1.1, "lineUnit": "multiplier", "lineRule": "auto"});
+        let least = json!({"line": px * 1.05, "lineUnit": "px", "lineRule": "atLeast"});
+        for (family, runs, spacing, grid, snap) in [
+            ("Vijaya", blank, single.clone(), Value::Null, true),
+            ("Vijaya", json!([]), wide, Value::Null, true),
+            ("Vijaya", json!([]), least, Value::Null, true),
+            ("Vijaya", json!([]), single.clone(), json!(px * 1.05), true),
+            ("Vijaya", json!([]), single.clone(), json!(px * 1.05), false),
+            ("Arial Narrow", json!([]), single.clone(), Value::Null, true),
+            ("Garamond", json!([]), single.clone(), Value::Null, true),
+        ] {
+            let got = height(family, size_pt, runs, spacing.clone(), grid.clone(), snap);
+            assert!(
+                (got - floor).abs() < 1e-3,
+                "{family} {size_pt} {spacing} {grid}: {got}"
+            );
+        }
+    }
+}
+
+#[test]
+fn substitute_units_do_not_round_the_requested_line_box() {
+    let mut store = FontStore::new();
+    let bases = [
+        include_bytes!("fonts/LiberationSans-Regular.ttf").to_vec(),
+        include_bytes!("fonts/NotoSansKR-Subset.otf").to_vec(),
+    ]
+    .map(|bytes| store.register(bytes).unwrap());
+    assert_eq!(store.metrics(bases[1]).unwrap().units_per_em, 1000);
+    // (family, size in pt, hhea ascent, hhea descent, units per em, East Asian pitch)
+    for (family, size_pt, ascent, descent, upem, pitch) in [
+        ("Arial Black", 64.0, 2254.0, 634.0, 2048.0, 1.0),
+        ("Cambria", 11.0, 1946.0, 455.0, 2048.0, 1.0),
+        ("MS Mincho", 10.5, 220.0, 36.0, 256.0, 1.3),
+        ("Verdana", 23.0, 2059.0, 430.0, 2048.0, 1.0),
+        ("Calibri Light", 29.0, 1536.0 + 452.0, 512.0, 2048.0, 1.0),
+    ] {
+        let requested = ooxml_text::word_fonts::requested_line_metrics(family).unwrap();
+        let height = (ascent + descent) / upem * pitch * size_pt * 96.0 / 72.0;
+        let ascent_px =
+            (ascent + (ascent + descent) * (pitch - 1.0) / 2.0) / upem * size_pt * 96.0 / 72.0;
+        for base in bases {
+            let view = store.register_substitute(base, requested).unwrap();
+            for (runs, grid, expected) in [
+                (json!([{"kind": "text", "text": "A"}]), Value::Null, height),
+                (json!([]), Value::Null, height),
+                // a pitch of exactly one line box keeps one row
+                (
+                    json!([{"kind": "text", "text": "A"}]),
+                    json!(height),
+                    height,
+                ),
+                (json!([]), json!(height), height),
+                // Word adds a row for a box 0.002% over one
+                (
+                    json!([{"kind": "text", "text": "A"}]),
+                    json!(height * (1.0 - 2e-5)),
+                    2.0 * height * (1.0 - 2e-5),
+                ),
+                (
+                    json!([]),
+                    json!(height * (1.0 - 2e-5)),
+                    2.0 * height * (1.0 - 2e-5),
+                ),
+            ] {
+                let input = json!({
+                    "block": {"kind": "paragraph", "runs": runs, "attrs": {
+                        "defaultFontFamily": family, "defaultFontSize": size_pt,
+                        "docGridPitchPx": grid
+                    }},
+                    "maxWidth": 1000.0,
+                    "fontChains": {format!("{}|0|0", family.to_lowercase()): [view.to_u32()]},
+                    "defaults": {"fontSize": size_pt, "fontFamily": family}
+                });
+                let input = serde_json::from_value(input).unwrap();
+                let line = &measure_paragraph(&store, &input).unwrap().lines[0];
+                assert!(
+                    (f64::from(line.line_height) - expected).abs() < 1e-3,
+                    "{family} on {base:?}: expected {expected}, got {}",
+                    line.line_height
+                );
+                // a snapped line centres its added rows around the text
+                let ascent = ascent_px + (expected - height) / 2.0;
+                assert!(
+                    (f64::from(line.ascent) - ascent).abs() < 1e-3,
+                    "{family} on {base:?}: expected ascent {ascent}, got {}",
+                    line.ascent
+                );
+            }
+        }
+    }
 }

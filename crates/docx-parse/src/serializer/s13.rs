@@ -28,7 +28,7 @@ use crate::relationships::{
 };
 use crate::table::{Table, TableCell};
 use crate::vml::Watermark;
-use crate::xml::ParseError;
+use crate::xml::{ParseBudget, ParseError, XmlElement, namespaces, parse_xml};
 
 use super::comment_references::{ParagraphLocation, normalize_comment_references};
 use super::context::{S13SaveReport, SerializerContext};
@@ -95,7 +95,7 @@ pub struct S13SelectiveSave {
 }
 
 /// Main-document body paragraphs to replace, guarded by the digest of the part they address.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13SourceParagraphs {
     /// Lowercase hex SHA-256 of the source main document part.
@@ -106,7 +106,7 @@ pub struct S13SourceParagraphs {
 /// A `w:p` at `path` (element-child ordinals from the part's root element) whose content is
 /// written from the model paragraph at body block `block`, which must be the story block at that
 /// path. The source start tag and `w:pPr` are kept.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13SourceParagraph {
     pub path: Vec<u32>,
@@ -608,7 +608,21 @@ fn write_parts(
                 );
             }
         }
-        stories.write(&package, &path, &mut context, |context| {
+        let keep_section = |written: String| {
+            if paragraph_ids.section_edits.is_none()
+                && let Some(properties) = request.document.final_section_properties.as_ref()
+                && let Some(source) = package
+                    .original_bytes(&path)
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                && let Some(kept) =
+                    super::section_patch::keep_closing_section(source, &written, properties)
+            {
+                kept
+            } else {
+                written
+            }
+        };
+        stories.write_keeping(&package, &path, &mut context, keep_section, |context| {
             serialize_document_part(&request.document, context)
         })?
     };
@@ -1592,6 +1606,19 @@ impl StoryParts<'_> {
         context: &mut SerializerContext,
         serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<String, ParseError> {
+        self.write_keeping(package, path, context, |written| written, serialize)
+    }
+
+    /// As [`Self::write`], with `keep` given the XML of a part written whole before what that
+    /// write dropped is reported.
+    fn write_keeping(
+        &self,
+        package: &Package,
+        path: &str,
+        context: &mut SerializerContext,
+        keep: impl Fn(String) -> String,
+        serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
+    ) -> Result<String, ParseError> {
         let path = package.resolve_path(path);
         context.set_chart_drawings(chart_drawings_in_part(
             &package.text(path).unwrap_or_default(),
@@ -1603,7 +1630,7 @@ impl StoryParts<'_> {
             if self.strict && path == package.document_path {
                 return Err(save_error("section save requires a safe paragraph splice"));
             }
-            let xml = serialize(context)?;
+            let xml = keep(serialize(context)?);
             if let Some(whole) = self.whole.get(path)
                 && let Some(source) = package
                     .original_bytes(path)
@@ -1647,11 +1674,13 @@ impl StoryParts<'_> {
             let keeps = !strict || self.boundaries_stay;
             let written =
                 self.splice(source, part, assignments, strict, keeps, context, serialize)?;
-            if written.whole {
-                let touched = self.edited(path, part);
-                self.report_dropped(package, path, &written.xml, &touched, context);
+            if !written.whole {
+                return Ok(written.xml);
             }
-            return Ok(written.xml);
+            let xml = keep(written.xml);
+            let touched = self.edited(path, part);
+            self.report_dropped(package, path, &xml, &touched, context);
+            return Ok(xml);
         }
         let mut staged = context.clone();
         let keeps = !strict || self.boundaries_stay;
@@ -1671,7 +1700,7 @@ impl StoryParts<'_> {
             Err(error) if strict => Err(error),
             Ok(_) if strict => Err(save_error("unsafe section paragraph splice")),
             _ => {
-                let xml = serialize(context)?;
+                let xml = keep(serialize(context)?);
                 let touched = self.edited(path, part);
                 self.report_dropped(package, path, &xml, &touched, context);
                 Ok(xml)
@@ -4067,6 +4096,47 @@ fn build_selective_document_xml(
     Ok(Some(patched))
 }
 
+/// The range boundaries inside the element at `path`, counted by name and the value of `w:id`.
+fn ranges<'a>(root: &'a XmlElement, path: &[u32]) -> BTreeMap<(&'a str, Option<String>), usize> {
+    const STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+    let mut counts = BTreeMap::new();
+    let mut scope = Vec::new();
+    let mut pending = vec![(root, 0)];
+    while let Some((element, depth)) = pending.pop() {
+        scope.truncate(depth);
+        scope.push(element);
+        let mut children = element.child_elements().map(|child| (child, depth + 1));
+        if let Some(&index) = path.get(depth) {
+            pending.extend(children.nth(index as usize));
+            continue;
+        }
+        pending.extend(children);
+        let name = element.local_name();
+        let range = |kind: &str| {
+            matches!(kind, "comment" | "moveFrom" | "moveTo") || kind.starts_with("customXml")
+        };
+        let boundary = matches!(name, "permStart" | "permEnd")
+            || matches!(name, "bookmarkStart" | "bookmarkEnd")
+            || name.strip_suffix("RangeStart").is_some_and(range)
+            || name.strip_suffix("RangeEnd").is_some_and(range);
+        let word = |prefix: Option<&str>| {
+            let key = prefix.map_or_else(|| "xmlns".to_owned(), |p| format!("xmlns:{p}"));
+            let bound = scope.iter().rev().find_map(|e| e.attribute(None, &key));
+            bound.is_some_and(|uri| [namespaces::W, namespaces::W14, STRICT].contains(&uri))
+        };
+        if boundary && word(element.namespace_prefix()) {
+            let id = element.attributes.iter().find_map(|(key, value)| {
+                word(Some(key.strip_suffix(":id")?)).then(|| {
+                    let number = value.trim().parse::<i64>();
+                    number.map_or_else(|_| value.clone(), |id| id.to_string())
+                })
+            });
+            *counts.entry((name, id)).or_default() += 1;
+        }
+    }
+    counts
+}
+
 /// Replaces the content of the `w:p` elements `sources` address in the original main document
 /// part with that of their serialized model paragraphs; every other byte of the part, the
 /// paragraphs' start tags and properties included, is kept.
@@ -4084,11 +4154,8 @@ fn build_source_patched_document_xml(
     let original_xml = std::str::from_utf8(original)
         .map_err(|_| save_error("the main document part is not UTF-8"))?;
     let limits = crate::xml::ParseLimits::default();
-    let parsed = crate::xml::parse_xml(
-        original,
-        "word/document.xml",
-        &mut crate::xml::ParseBudget::new(&limits),
-    )?;
+    let parse = |xml| parse_xml(xml, "word/document.xml", &mut ParseBudget::new(&limits));
+    let parsed = parse(original)?;
     let root = parsed
         .root()
         .ok_or_else(|| save_error("the main document part has no root element"))?;
@@ -4117,6 +4184,7 @@ fn build_source_patched_document_xml(
                 .is_some_and(|ordinal| selected.contains(&ordinal))
         });
     }
+    let mut required = Vec::new();
     let mut replacements = Vec::with_capacity(sources.paragraphs.len());
     for target in &sources.paragraphs {
         let Some((relative, element)) = blocks.get(target.block) else {
@@ -4143,8 +4211,13 @@ fn build_source_patched_document_xml(
         let span = element_span(original_xml, &target.path)
             .ok_or_else(|| save_error("an addressed paragraph has no lexical span"))?;
         let serialized = serialize_paragraph(paragraph, context)?;
-        let replacement = replace_paragraph_content(&original_xml[span.clone()], &serialized)
-            .ok_or_else(|| save_error("an addressed paragraph cannot be patched"))?;
+        let replacement =
+            replace_paragraph_content(&original_xml[span.clone()], &serialized, element)
+                .ok_or_else(|| save_error("an addressed paragraph cannot be patched"))?;
+        let counts = ranges(root, &target.path);
+        if !counts.is_empty() {
+            required.push((&target.path, counts));
+        }
         replacements.push((span, replacement));
     }
     replacements.sort_unstable_by(|(left, _), (right, _)| right.start.cmp(&left.start));
@@ -4157,6 +4230,21 @@ fn build_source_patched_document_xml(
     let mut patched = original_xml.to_owned();
     for (span, replacement) in replacements {
         patched.replace_range(span, &replacement);
+    }
+    if !required.is_empty() {
+        let saved = parse(patched.as_bytes())?;
+        let root = saved
+            .root()
+            .ok_or_else(|| save_error("missing w:document"))?;
+        for (path, before) in required {
+            let after = ranges(root, path);
+            if let Some((key, _)) = before.into_iter().find(|(k, n)| after.get(k) < Some(n)) {
+                return Err(save_error(format!(
+                    "a selected paragraph would lose w:{}",
+                    key.0
+                )));
+            }
+        }
     }
     Ok(patched)
 }
@@ -4205,11 +4293,71 @@ pub(super) fn paragraph_content(xml: &str) -> Option<(usize, usize, bool)> {
     Some((content, close, false))
 }
 
-/// `original`, a source `w:p`, with its content after the start tag and `w:pPr` replaced by that
-/// of `serialized`.
-fn replace_paragraph_content(original: &str, serialized: &str) -> Option<String> {
+fn permission_marker(name: &str) -> bool {
+    matches!(crate::xml::local_name(name), "permStart" | "permEnd")
+}
+
+/// First and last content elements enclosed by leading permission starts or trailing ends.
+fn permission_content_span(paragraph: &XmlElement) -> Option<(u32, u32)> {
+    let mut first = None;
+    let mut last = 0;
+    let mut marked = false;
+    let mut trailing = false;
+    let mut pending: Vec<&XmlElement> = Vec::new();
+    for (index, child) in paragraph.child_elements().enumerate() {
+        pending.extend(child.child_elements());
+        while let Some(node) = pending.pop() {
+            if permission_marker(&node.name) {
+                return None;
+            }
+            pending.extend(node.child_elements());
+        }
+        if permission_marker(&child.name) {
+            trailing = first.is_some();
+            let expected = if trailing { "w:permEnd" } else { "w:permStart" };
+            if child.name != expected
+                || child.attributes.get("w:id")?.trim().is_empty()
+                || !child.children.is_empty()
+            {
+                return None;
+            }
+            marked = true;
+        } else if child.name == "w:pPr" {
+            if index != 0 {
+                return None;
+            }
+        } else {
+            if trailing {
+                return None;
+            }
+            last = index as u32;
+            first.get_or_insert(last);
+        }
+    }
+    marked.then_some((first?, last))
+}
+
+/// Replaces paragraph content while retaining source properties and enclosing permissions.
+fn replace_paragraph_content(
+    original: &str,
+    serialized: &str,
+    paragraph: &XmlElement,
+) -> Option<String> {
     let (kept, _, self_closing) = paragraph_content(original)?;
     let (content, end, _) = paragraph_content(serialized)?;
+    let written = &serialized[content..end];
+    if super::permissions::has_markers(original)
+        && let Some((first, last)) = permission_content_span(paragraph)
+        && (!written.contains("perm")
+            || crate::paragraph_identity::tags(written)
+                .is_some_and(|tags| tags.iter().all(|tag| !permission_marker(tag.name))))
+    {
+        let from = element_span(original, &[first])?.start;
+        let to = element_span(original, &[last])?.end;
+        let mut xml = original.to_owned();
+        xml.replace_range(from..to, written);
+        return Some(xml);
+    }
     let mut patched = String::with_capacity(original.len() + serialized.len());
     if self_closing {
         let tag = original
@@ -4221,7 +4369,7 @@ fn replace_paragraph_content(original: &str, serialized: &str) -> Option<String>
     } else {
         patched.push_str(&original[..kept]);
     }
-    patched.push_str(&serialized[content..end]);
+    patched.push_str(written);
     patched.push_str("</w:p>");
     Some(patched)
 }
@@ -5348,6 +5496,102 @@ mod tests {
                 assert_eq!(actual, &bytes, "{path}");
             }
         }
+    }
+
+    #[test]
+    fn source_paragraph_save_compares_range_boundaries_by_namespace_and_id_value() {
+        let save = |content: &str, model: serde_json::Value| {
+            let w = crate::xml::namespaces::W;
+            let xml = format!(
+                r#"<w:document xmlns:w="{w}" xmlns:x="{w}"><w:body><w:p>{content}</w:p></w:body></w:document>"#
+            );
+            let request = serde_json::from_value(json!({
+                "determinism": determinism(),
+                "document": { "content": [model] },
+                "options": { "updateModifiedDate": false },
+                "selective": { "sourceParagraphs": {
+                    "partSha256": format!("{:x}", Sha256::digest(xml.as_bytes())),
+                    "paragraphs": [{ "path": [0, 0], "block": 0 }]
+                }}
+            }))
+            .unwrap();
+            write_docx_s13(request, &base_package(&xml))
+        };
+        let edited = || text_paragraph("edited", None);
+        let marked = |id: u32| {
+            let mut model = edited();
+            let content = model["content"].as_array_mut().unwrap();
+            content.insert(0, json!({ "type": "bookmarkStart", "id": id, "name": "a" }));
+            content.push(json!({ "type": "bookmarkEnd", "id": id }));
+            model
+        };
+        let start = r#"<x:permStart x:id='9' x:edGrp="everyone"/>"#;
+        let lost = save(&format!("{start}<w:r><w:t>old</w:t></w:r>"), edited()).unwrap_err();
+        assert!(lost.to_string().contains("permStart"));
+        let lost = save(
+            r#"<w:ins><x:customXmlInsRangeStart x:id="7"/></w:ins>"#,
+            edited(),
+        )
+        .unwrap_err();
+        assert!(lost.to_string().contains("customXmlInsRangeStart"));
+        for uri in [
+            crate::xml::namespaces::W14,
+            "http://purl.oclc.org/ooxml/wordprocessingml/main",
+        ] {
+            let range = format!(r#"<y:customXmlConflictInsRangeStart xmlns:y="{uri}" w:id="8"/>"#);
+            assert!(save(&range, edited()).is_err(), "{uri}");
+        }
+        let foreign = save(r#"<x:permStart xmlns:x="urn:other" x:id="9"/>"#, edited()).unwrap();
+        let xml = String::from_utf8(part_map(&foreign)["word/document.xml"].clone()).unwrap();
+        assert!(!xml.contains("permStart"));
+        let padded = r#"<w:bookmarkStart w:id="05" w:name="a"/><w:bookmarkEnd w:id="05"/>"#;
+        assert!(save(padded, marked(5)).is_ok());
+        assert!(save(padded, marked(6)).is_err());
+    }
+
+    fn save_source_paragraph(content: &str, model: serde_json::Value) -> String {
+        let xml = format!(
+            r#"<w:document xmlns:w="{}"><w:body><w:p>{content}</w:p></w:body></w:document>"#,
+            namespaces::W
+        );
+        let request = serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": { "content": [model] },
+            "options": { "updateModifiedDate": false },
+            "selective": { "sourceParagraphs": {
+                "partSha256": format!("{:x}", Sha256::digest(xml.as_bytes())),
+                "paragraphs": [{ "path": [0, 0], "block": 0 }]
+            }}
+        }))
+        .unwrap();
+        let saved = write_docx_s13(request, &base_package(&xml)).unwrap();
+        String::from_utf8(part_map(&saved)["word/document.xml"].clone()).unwrap()
+    }
+
+    #[test]
+    fn source_paragraph_save_replaces_a_foreign_perm_start_beside_text() {
+        let xml = save_source_paragraph(
+            r#"<x:permStart xmlns:x="urn:other" w:id="7"/><w:r><w:t>old</w:t></w:r>"#,
+            text_paragraph("edited", None),
+        );
+        assert!(xml.contains("<w:t>edited</w:t>"));
+        assert!(!xml.contains("permStart"));
+    }
+
+    #[test]
+    fn source_paragraph_save_uses_permission_markers_written_by_the_model_once() {
+        let mut model = text_paragraph("edited", None);
+        let content = model["content"].as_array_mut().unwrap();
+        let start = r#"<w:permStart w:id="7" w:edGrp="everyone"/>"#;
+        let end = r#"<w:permEnd w:id="7"/>"#;
+        content.insert(0, json!({"type": "rawXml", "xml": start}));
+        content.push(json!({"type": "rawXml", "xml": end}));
+        let xml = save_source_paragraph(
+            r#"<w:permStart w:id='7'/><w:r><w:t>old</w:t></w:r><w:permEnd w:id='7'/>"#,
+            model,
+        );
+        assert!(xml.contains(&format!("{start}<w:r><w:t>edited</w:t></w:r>{end}")));
+        assert_eq!(xml.matches("<w:perm").count(), 2);
     }
 
     #[test]

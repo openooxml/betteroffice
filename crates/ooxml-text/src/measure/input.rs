@@ -42,7 +42,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use crate::font_store::FontId;
+use crate::font_store::{FontId, FontStore};
 
 use super::MeasureError;
 
@@ -85,6 +85,7 @@ impl MeasureInput {
             floating_zones: self.floating_zones.as_deref(),
             paragraph_y_offset: self.paragraph_y_offset,
             authoritative_shaping: self.authoritative_shaping,
+            in_table_cell: false,
         }
     }
 }
@@ -107,6 +108,7 @@ pub struct MeasureRequest<'a> {
     pub floating_zones: Option<&'a [FloatZoneIn]>,
     pub paragraph_y_offset: Option<f32>,
     pub authoritative_shaping: bool,
+    pub in_table_cell: bool,
 }
 
 /// Borrowed fallback-chain table for [`MeasureRequest`].
@@ -200,6 +202,13 @@ impl FontChainDependencies {
 }
 
 impl FontChains<'_> {
+    fn paragraph_mark_face(&self) -> Option<FontId> {
+        let [id] = self.get("@betteroffice/fonts/paragraph-mark")? else {
+            return None;
+        };
+        Some(FontId(*id))
+    }
+
     pub(super) fn symbols_shape(&self) -> bool {
         self.get("@betteroffice/fonts/coverage-symbols").is_some()
     }
@@ -231,7 +240,35 @@ impl FontChains<'_> {
 }
 
 impl MeasureRequest<'_> {
+    pub(super) fn empty_run_fallback(&self, store: &FontStore) -> Option<FontId> {
+        let registered = |id: &FontId| store.metrics(*id).is_ok();
+        let head = |family: &str| {
+            let key = format!("{}|0|0", family.to_lowercase());
+            let id = self.font_chains.get(&key)?.first()?;
+            Some(FontId(*id)).filter(registered)
+        };
+        self.block
+            .attrs
+            .as_ref()
+            .and_then(|attrs| attrs.default_font_family.as_deref())
+            .and_then(head)
+            .or_else(|| self.font_chains.paragraph_mark_face().filter(registered))
+            .or_else(|| head(&self.defaults.font_family))
+    }
+
     /// Look up the fallback chain for a `(family, bold, italic)` combination.
+    pub(super) fn chain_for(
+        &self,
+        family: &str,
+        bold: bool,
+        italic: bool,
+    ) -> Result<Vec<FontId>, MeasureError> {
+        self.font_chains.chain_for(family, bold, italic)
+    }
+}
+
+impl FontChains<'_> {
+    /// The fallback chain for a `(family, bold, italic)` combination.
     pub(super) fn chain_for(
         &self,
         family: &str,
@@ -245,7 +282,6 @@ impl MeasureRequest<'_> {
             u8::from(italic)
         );
         let ids = self
-            .font_chains
             .get(&key)
             .ok_or_else(|| MeasureError::Unsupported(format!("no font chain for key {key:?}")))?;
         if ids.is_empty() {
@@ -395,6 +431,10 @@ pub struct RunIn {
     /// Image runs: painter display mode (`inline`/`block`/`float`).
     #[serde(default)]
     pub display_mode: Option<String>,
+    /// Math runs: distance the box reaches below the baseline in px. The box
+    /// grows the line above and below the baseline instead of sitting on it.
+    #[serde(default)]
+    pub baseline_depth: Option<f32>,
     /// Anchor placement; only presence affects floating detection.
     #[serde(default)]
     pub position: Option<serde::de::IgnoredAny>,
@@ -444,8 +484,7 @@ pub struct RotationBoundsIn {
 /// no snapping. `snap_to_grid` is the paragraph-level `w:snapToGrid`
 /// opt-out (`None` is the default, on); a run-level `w:snapToGrid` opt-out
 /// lives on each [`RunIn`]. A line snaps only when the pitch is set, the
-/// paragraph allows it, no contributing run opts out, and the spacing
-/// rule is `auto` (pinned `exact`/`atLeast` heights never snap).
+/// paragraph allows it, and no contributing run opts out.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttrsIn {
@@ -494,9 +533,8 @@ pub struct AttrsIn {
     /// §17.9.25 `w:suff`: `"tab"` (default) / `"space"` / `"nothing"`.
     #[serde(default)]
     pub list_marker_suffix: Option<String>,
-    /// §17.6.13 `w:defaultTabStop` in twips, default 720. Only the list
-    /// marker's width consumes it; tab-run widths always use the 720-twip
-    /// grid.
+    /// §17.6.13 `w:defaultTabStop` in twips, default 720. Consumed by both
+    /// list-marker tab advance and paragraph tab-run measurement.
     #[serde(default)]
     pub default_tab_stop_twips: Option<f32>,
     /// Section grid pitch in px (`w:docGrid w:linePitch`), host-gated to an

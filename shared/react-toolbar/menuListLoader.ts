@@ -1,23 +1,25 @@
-import type { MenuList } from './MenuList';
-
-type MenuListComponent = typeof MenuList;
+type MenuListModule = typeof import('./MenuList');
 
 /** Fetches the menu list's chunk; replaceable in tests. */
 export const menuListLoader = {
-  load: (): Promise<MenuListComponent> => import('./MenuList').then((module) => module.MenuList),
+  load: (): Promise<MenuListModule> => import('./MenuList'),
 };
 
-let loaded: MenuListComponent | undefined;
-let loading: Promise<MenuListComponent> | undefined;
+let loaded: MenuListModule | undefined;
+let loading: Promise<MenuListModule> | undefined;
 
-export function loadedMenuList(): MenuListComponent | undefined {
-  return loaded;
+export function loadedMenuList(): MenuListModule['MenuList'] | undefined {
+  return loaded?.MenuList;
+}
+
+export function loadedMenuPrompt(): MenuListModule['MenuPrompt'] | undefined {
+  return loaded?.MenuPrompt;
 }
 
 /** Loads the menu list once; a failed load is retried by the next caller. */
-export function loadMenuList(): Promise<MenuListComponent> {
+export function loadMenuList(): Promise<MenuListModule> {
   loading ??= menuListLoader.load().then(
-    (component) => (loaded = component),
+    (module) => (loaded = module),
     (error: unknown) => { loading = undefined; throw error; },
   );
   return loading;

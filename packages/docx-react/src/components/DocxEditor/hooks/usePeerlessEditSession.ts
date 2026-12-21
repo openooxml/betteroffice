@@ -17,6 +17,7 @@ import { coalesceInputDrafts, holdInputForCoalescing } from '../peerless/inputCo
 import type { Document } from '@betteroffice/docx/types/document';
 import { createInputAdmission, type PeerlessInputAdmission } from '../peerless/inputAdmission';
 import { createPeerlessViewStore, type PeerlessFrameGeometry, type PeerlessProvisionalCaret, type PeerlessViewStore } from '../peerless/viewStore';
+import type { CommandTicket } from '../../../../../../shared/office-session/commands/types';
 
 type ResidentEdit = DocxCommandConnection['client']['call']['edit'];
 
@@ -211,6 +212,7 @@ export function usePeerlessEditSession(
         let pendingChoices = 0;
         let submitted = 0;
         let firstDue: number | undefined;
+        const closingCompositions = new Set<CommandTicket>();
         const session = createDocxWorkerEditSession<PeerlessDocumentSource, PeerlessEchoIntent>({
           source, connection: connect(connection), echo: presentation.hooks, coalesce: coalesceInputDrafts,
           holdForCoalescing: holdInputForCoalescing,
@@ -223,7 +225,8 @@ export function usePeerlessEditSession(
             if (submitted - firstDue >= MAX_DEFERRED_COMMANDS) {
               dismissPasteOptions?.();
             }
-            return !dismissPasteOptions && pendingChoices === 0;
+            return !dismissPasteOptions && pendingChoices === 0 &&
+              binding?.admission.getSnapshot().compositionSlot == null && closingCompositions.size === 0;
           },
           recovery: {
             checkpoint: callbacks.current.recovery?.checkpoint
@@ -295,6 +298,22 @@ export function usePeerlessEditSession(
           return ticket;
         };
         const admission = createInputAdmission({ session, viewStore, echoPainter, onDeferredPasteChoice: trackPasteChoice });
+        const settleComposition = admission.settleComposition;
+        admission.settleComposition = (...args) => {
+          const pending = admission.getSnapshot().tail;
+          const result = settleComposition(...args);
+          const ticket = result.status === 'submitted' ? result.ticket :
+            (result.status === 'ignored' ? result.removal : undefined) ?? pending;
+          const settled = () => {
+            if (ticket) closingCompositions.delete(ticket);
+            if (firstDue !== undefined) void session.flush().catch(() => {});
+          };
+          if (ticket) {
+            closingCompositions.add(ticket);
+            void ticket.ack.then(settled, settled);
+          } else settled();
+          return result;
+        };
         cleanups.push(() => admission.dispose());
         binding = { session, viewStore, admission, commands: createPeerlessCommandBinding(admission), echoPainter, presentation,
           setPasteOptionsLive(dismiss) {

@@ -150,6 +150,7 @@ fn solid(value: &str) -> ShapeFill {
         fill_type: "solid".to_owned(),
         color: Some(rgb(value.to_owned())),
         gradient: None,
+        pattern: None,
     }
 }
 

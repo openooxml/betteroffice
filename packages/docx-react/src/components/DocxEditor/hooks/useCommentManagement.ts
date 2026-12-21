@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Comment } from '@betteroffice/docx/types/content';
+import { hasLiveCommentAnchor } from '../../../../../../shared/office-session/docxReview';
 import type { PagedEditorRef } from '../PagedEditor';
 
 interface FloatingCommentBtn {
@@ -75,9 +76,9 @@ export function useCommentManagement({
     for (const comment of commentsRef.current) {
       if (comment.parentId != null) continue;
       try {
-        if (session.resolveComment(String(comment.id)).length > 0) liveIds.add(comment.id);
+        if (hasLiveCommentAnchor(session, String(comment.id))) liveIds.add(comment.id);
       } catch {
-        // Missing anchors are handled as orphaned comments below.
+        continue;
       }
     }
 
@@ -109,6 +110,7 @@ export function useCommentManagement({
 
   return {
     comments,
+    commentsRef,
     setComments,
     isAddingComment,
     setIsAddingComment,

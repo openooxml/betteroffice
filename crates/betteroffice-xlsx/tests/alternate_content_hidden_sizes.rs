@@ -1,4 +1,6 @@
-use betteroffice_xlsx::{CalculationOptions, CellRef, Op, Sheet, SheetId, Workbook, WorkbookModel};
+use betteroffice_xlsx::{
+    CalculationOptions, CellRef, Error, Op, Sheet, SheetId, Workbook, WorkbookModel,
+};
 
 const SHEET_PATH: &str = "xl/worksheets/sheet1.xml";
 const WORKSHEET_START: &str = concat!(
@@ -75,7 +77,7 @@ fn hidden_size_only_save_without_axes_keeps_the_source_size_until_axes_survive_h
 }
 
 #[test]
-fn collaborative_save_preserves_wrapped_cols_and_rows_after_reset_and_cell_edit() {
+fn collaborative_save_preserves_wrapped_cols_and_rows_after_refused_reset_and_cell_edit() {
     const WRAPPED_COLS: &str = concat!(
         r#"<mc:AlternateContent><mc:Choice Requires="feature"/><mc:Fallback>"#,
         r#"<cols><col min="1" max="1" width="18" customWidth="1" hidden="1"/></cols>"#,
@@ -96,7 +98,7 @@ fn collaborative_save_preserves_wrapped_cols_and_rows_after_reset_and_cell_edit(
         workbook.sheet(sheet).unwrap().hidden_row_heights.get(&0),
         Some(&25.0),
     );
-    workbook
+    let error = workbook
         .apply_ops(
             vec![
                 Op::SetRowHeight {
@@ -112,10 +114,15 @@ fn collaborative_save_preserves_wrapped_cols_and_rows_after_reset_and_cell_edit(
             ],
             options,
         )
-        .unwrap();
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        Error::Spreadsheet(xlsx_parse::ParseError::UnsupportedEdit(message))
+            if message.contains("mc:AlternateContent")
+    ));
     let row_sheet = workbook.sheet(sheet).unwrap();
     assert!(row_sheet.row_hidden(0));
-    assert_eq!(row_sheet.hidden_row_heights.get(&0), None);
+    assert_eq!(row_sheet.hidden_row_heights.get(&0), Some(&25.0));
     let saved_after_reset = workbook.save().unwrap();
 
     let edited_sheet = SheetId(1);

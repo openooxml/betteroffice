@@ -3,9 +3,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { parseFidelity } from "../lib/fidelity.ts";
+import { fidelityCharts, parseFidelity } from "../lib/fidelity.ts";
 import { parseAgentEvals } from "../lib/agent-evals.ts";
 import { publishedPosts } from "../lib/blog.ts";
+import { BenchmarkCards } from "./components/Benchmarks.tsx";
 import { homepageMarkdown } from "./markdown.ts";
 import { USED_BY, USED_BY_LABEL, USED_BY_MORE } from "./used-by.ts";
 
@@ -15,7 +16,8 @@ process.env.BETTEROFFICE_AGENT_EVALS = README;
 const { Home } = await import("./home.tsx");
 
 const html = renderToStaticMarkup(createElement(Home));
-const markdown = homepageMarkdown(parseFidelity(README), parseAgentEvals(README), publishedPosts());
+const formats = parseFidelity(README);
+const markdown = homepageMarkdown(formats, parseAgentEvals(README), publishedPosts());
 
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', "#x27": "'", "#39": "'" };
 const plain = (fragment) =>
@@ -24,8 +26,8 @@ const plain = (fragment) =>
     .replace(/&(amp|lt|gt|quot|#x27|#39);/g, (_, name) => ENTITIES[name])
     .replace(/\s+/g, " ")
     .trim();
-const elements = (tags) =>
-  [...html.matchAll(new RegExp(`<(${tags})\\b[^>]*>([\\s\\S]*?)</\\1>`, "g"))].map((m) => plain(m[2]));
+const elements = (tags, fragment = html) =>
+  [...fragment.matchAll(new RegExp(`<(${tags})\\b[^>]*>([\\s\\S]*?)</\\1>`, "g"))].map((m) => plain(m[2]));
 const read = markdown
   .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
   .replace(/\*\*|`/g, "")
@@ -50,8 +52,7 @@ describe("markdown twin of the page", () => {
       .split(/<[^>]+>/)
       .map(plain)
       .filter(Boolean);
-    expect(texts).toContain("Render time");
-    expect(texts).toContain("Recalculation time");
+    for (const chart of formats.flatMap(fidelityCharts)) expect(texts).toContain(chart.label);
     for (const text of texts) expect(read).toContain(text);
     let from = 0;
     for (const label of elements("h4")) {
@@ -59,6 +60,14 @@ describe("markdown twin of the page", () => {
       expect(from).toBeGreaterThanOrEqual(0);
       from += label.length;
     }
+  });
+
+  test("renders no time heading or container for a card without timing charts", () => {
+    const xlsx = formats.find(({ format }) => format === "xlsx");
+    const format = { ...xlsx, rows: xlsx.rows.filter(({ label }) => !/time/i.test(label)) };
+    const card = renderToStaticMarkup(createElement(BenchmarkCards, { formats: [format], names: {} }));
+    expect(elements("h4", card)).toEqual(fidelityCharts(format).map(({ label }) => label));
+    expect(card).not.toContain("lg:row-start-3");
   });
 
   test("carries every sentence the page prints as a paragraph", () => {

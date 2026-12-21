@@ -97,9 +97,20 @@ for (const code of ['crash', 'trap', 'silence', 'out-of-memory'] as const) {
     expect(await settled.ack).toMatchObject({ seq: 1, status: 'applied' });
     expect(await settled.presented).toBe('presented');
     await new Promise<void>((resolve) => { setTimeout(resolve, 0); });
-    Bun.gc(true);
     expect(retained).toHaveLength(1);
-    expect(retained[0].deref()).toBeUndefined();
+    const alive = (): boolean => retained[0].deref() !== undefined;
+    let collected = false;
+    for (let i = 0; i < 20 && !collected; i++) {
+      await new Promise<void>((resolve) =>
+        setTimeout(() => {
+          Bun.gc(true);
+          resolve();
+        }, 0)
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      collected = !alive();
+    }
+    expect(collected).toBe(true);
     const pending = [session.submit('editCell', { payload: { args: [0, 1, 0, 'pending'] } }),
       session.submit('editCell', { payload: { args: [0, 2, 0, 'dependent'] } }, { after: settled })];
     const rejected: unknown[] = [];

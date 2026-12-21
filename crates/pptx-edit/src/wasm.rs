@@ -437,6 +437,11 @@ impl PptxDocument {
         self.inner.add_shape_json(args).map_err(to_js)
     }
 
+    #[wasm_bindgen(js_name = addLineJson)]
+    pub fn add_line_json(&self, args: &str) -> Result<String, JsValue> {
+        self.inner.add_line_json(args).map_err(to_js)
+    }
+
     #[wasm_bindgen(js_name = addPictureJson)]
     pub fn add_picture_json(&self, args: &str) -> Result<String, JsValue> {
         self.inner.add_picture_json(args).map_err(to_js)

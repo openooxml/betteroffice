@@ -1,6 +1,7 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, expect, mock, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { getPageRemoteFontProvider, setPageRemoteFontProvider } from '../../../../shared/office-session/fontCdnRuntime';
 
 type CjkAddon = { CJK_FONT_ASSET_URLS?: Record<string, () => URL> };
 const missingCjkAddon = (): CjkAddon => {
@@ -23,8 +24,8 @@ const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
 const fontManager = await import('@betteroffice/fonts');
 const { configureDefaultFonts } = await import('../layout/measure/defaultFontProvider');
-const { isFontLoaded, isGoogleFontsEnabled, loadFontWithMapping, setGoogleFontsEnabled } = await import('./fontLoader');
-const googleFontsEnabled = isGoogleFontsEnabled();
+const { isFontLoaded, loadFontWithMapping, setGoogleFontsEnabled } = await import('./fontLoader');
+let previousProvider: ReturnType<typeof getPageRemoteFontProvider>;
 const fontFace = Object.getOwnPropertyDescriptor(globalThis, 'FontFace');
 const fontSet = Object.getOwnPropertyDescriptor(document, 'fonts');
 const getContext = HTMLCanvasElement.prototype.getContext;
@@ -67,6 +68,7 @@ class FakeFontFace {
 }
 
 beforeAll(() => {
+  previousProvider = getPageRemoteFontProvider();
   setGoogleFontsEnabled(true);
   Object.assign(globalThis, { FontFace: FakeFontFace });
   Object.defineProperty(document, 'fonts', {
@@ -105,7 +107,7 @@ afterEach(() => {
 afterAll(() => {
   append.mockRestore();
   fetchSpy.mockRestore();
-  setGoogleFontsEnabled(googleFontsEnabled);
+  setPageRemoteFontProvider(previousProvider);
   if (fontFace) Object.defineProperty(globalThis, 'FontFace', fontFace);
   else Reflect.deleteProperty(globalThis, 'FontFace');
   if (fontSet) Object.defineProperty(document, 'fonts', fontSet);

@@ -26,7 +26,8 @@
     "qs": "^6.16.1",
     "glob": "^13.0.6",
     "zod": "^4.6.6",
-    "body-parser": "^2.4.0"
+    "body-parser": "^2.4.0",
+    "ws": "^8.23.0"
   },
   "scripts": {
     "dev": "bun run --filter './apps/web' dev",
@@ -44,7 +45,8 @@
     "build:fonts": "bun run --filter '@betteroffice/fonts' build",
     "build:fonts-decoder": "bun scripts/build-fonts-decoder.ts",
     "build:agents": "bun run --filter '@betteroffice/agents' build",
-    "build:packages": "bun run build:fonts && bun run build:xlsx && bun run build:docx && bun run build:pptx && bun run build:vsdx && bun run build:agents",
+    "build:cli": "bun run --filter '@betteroffice/cli' build",
+    "build:packages": "bun run build:fonts && bun run build:xlsx && bun run build:docx && bun run build:pptx && bun run build:vsdx && bun run build:agents && bun run build:cli",
     "deploy:docs": "bun run --filter './apps/docs' deploy",
     "deploy:demo": "bun run --filter './apps/demo' deploy",
     "deploy:evals": "bun run --filter './apps/evals' deploy",
@@ -58,7 +60,7 @@
     "test:e2e:record": "bun e2e/run.ts record",
     "pretest:e2e:compare": "bun run build:wasm && bun run build:fonts",
     "test:e2e:compare": "bun e2e/run.ts compare",
-    "pretypecheck:packages": "bun run build:fonts",
+    "pretypecheck:packages": "bun run build:fonts && bun run build:agents",
     "typecheck:packages": "bun run --filter './packages/*' typecheck",
     "pretypecheck": "bun run build:packages",
     "typecheck": "bun run --filter '*' typecheck",
@@ -80,7 +82,7 @@
     "test:e2e:browser:plugins": "playwright test --config e2e/browser/plugin-host/playwright.config.ts",
     "pretypecheck:e2e": "bun run build:fonts",
     "typecheck:e2e": "tsc -p e2e/tsconfig.json && tsc -p e2e/browser/plugin-host/tsconfig.json",
-    "typecheck:shared": "tsc --noEmit -p shared/office-session/tsconfig.json && tsc --noEmit -p shared/editor-host/tsconfig.typecheck.json"
+    "typecheck:shared": "tsc --noEmit -p shared/office-session/tsconfig.json && tsc --noEmit -p shared/editor-host/tsconfig.typecheck.json && tsc --noEmit -p shared/autosave/tsconfig.json"
   },
   "license": "Apache-2.0",
   "homepage": "https://betteroffice.dev",
@@ -93,7 +95,7 @@
     "@napi-rs/cli": "^3.9.0",
     "esbuild": "^0.28.1",
     "jszip": "3.10.1",
-    "vite": "8.1.6",
+    "vite": "8.1.7",
     "vite-7": "npm:vite@7.3.8",
     "playwright": "1.61.1"
   }

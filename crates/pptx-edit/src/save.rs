@@ -14,8 +14,9 @@ use pptx_parse::{
 use yrs::Transact;
 
 use crate::comments::{comment_copy_origins, copied_comment_id, derived_guid, seeded_comment_id};
-use crate::deck::baseline_snapshot;
-use crate::paragraph::{SlideParents, find_placeholder};
+use crate::deck::{baseline_snapshot, is_connector_geometry};
+use crate::inherit::{SlideContext, layout_geometry, layout_transform};
+use crate::paragraph::find_placeholder;
 use crate::{
     CommentSnapshot, DeckSession, DeckSnapshot, EditError, EditResult, ParagraphSnapshot,
     ShapeKind, ShapeSnapshot, SlideSnapshot, StorySnapshot, TextRunSnapshot,
@@ -143,7 +144,7 @@ fn deck_write(
         .collect();
     let mut slides = Vec::with_capacity(current.slides.len());
     for slide in &current.slides {
-        let context = SlideParents::resolve(
+        let context = SlideContext::new(
             package,
             slide.source_part_path.as_deref(),
             slide.layout_part_path.as_deref(),
@@ -156,20 +157,30 @@ fn deck_write(
                     part_path: source_part_path(slide)?,
                 }
             }
-            Some(base) => SlideWrite::Patch {
-                part_path: source_part_path(slide)?,
-                shapes: shape_writes(
-                    &slide.shapes,
-                    &base.shapes,
-                    source_shapes(package, slide),
-                    autofit,
-                    &context,
-                    session,
-                    east_asian_fonts,
-                )?,
-                background: background_write(slide, base),
-                layout_part_path: changed_layout(slide, base),
-            },
+            Some(base) => {
+                let mut base = (*base).clone();
+                keep_older_table_widths(&mut base.shapes, &slide.shapes, context.source_shapes);
+                if base == *slide && !slide_has_east_asian_fonts(slide, east_asian_fonts) {
+                    SlideWrite::Keep {
+                        part_path: source_part_path(slide)?,
+                    }
+                } else {
+                    SlideWrite::Patch {
+                        part_path: source_part_path(slide)?,
+                        shapes: shape_writes(
+                            &slide.shapes,
+                            &base.shapes,
+                            context.source_shapes,
+                            autofit,
+                            &context,
+                            session,
+                            east_asian_fonts,
+                        )?,
+                        background: background_write(slide, &base),
+                        layout_part_path: changed_layout(slide, &base),
+                    }
+                }
+            }
             None if slide.source_part_path.is_some() => {
                 let mut base = baseline
                     .slides
@@ -181,12 +192,13 @@ fn deck_write(
                 for shape in &mut base.shapes {
                     rename_duplicate_shape(shape, &old_id, &slide.id);
                 }
+                keep_older_table_widths(&mut base.shapes, &slide.shapes, context.source_shapes);
                 SlideWrite::Clone {
                     part_path: source_part_path(slide)?,
                     shapes: shape_writes(
                         &slide.shapes,
                         &base.shapes,
-                        source_shapes(package, slide),
+                        context.source_shapes,
                         autofit,
                         &context,
                         session,
@@ -202,7 +214,7 @@ fn deck_write(
                 shapes: slide
                     .shapes
                     .iter()
-                    .map(|shape| shape_add(shape, east_asian_fonts))
+                    .map(|shape| shape_add(shape, autofit, &context, east_asian_fonts))
                     .collect::<EditResult<Vec<_>>>()?,
                 background: slide.background.clone().map(Box::new),
             },
@@ -563,18 +575,34 @@ fn source_part_path(slide: &SlideSnapshot) -> EditResult<String> {
         .ok_or_else(|| EditError::Write(format!("slide {} has no source part", slide.id)))
 }
 
-fn source_shapes<'a>(package: &'a PptxPackage, slide: &SlideSnapshot) -> &'a [ShapeNode] {
-    slide
-        .source_part_path
-        .as_deref()
-        .and_then(|path| {
-            package
-                .slides
-                .iter()
-                .find(|source| source.part_path == path)
-        })
-        .map(|source| source.shapes.as_slice())
-        .unwrap_or_default()
+/// Sessions stored before tables took their grid's width hold the file's frame
+/// width, which is not a resize.
+fn keep_older_table_widths(
+    baseline: &mut [ShapeSnapshot],
+    current: &[ShapeSnapshot],
+    source: &[ShapeNode],
+) {
+    let current: HashMap<&str, &ShapeSnapshot> = current
+        .iter()
+        .map(|shape| (shape.id.as_str(), shape))
+        .collect();
+    for (base, node) in baseline.iter_mut().zip(source) {
+        let frame_width = match node {
+            ShapeNode::GraphicFrame(frame) if frame.base.transform.width != base.width => {
+                Some(frame.base.transform.width)
+            }
+            ShapeNode::Group(_) => None,
+            _ => continue,
+        };
+        let Some(shape) = current.get(base.id.as_str()) else {
+            continue;
+        };
+        if frame_width == Some(shape.width) {
+            base.width = shape.width;
+        } else if let ShapeNode::Group(group) = node {
+            keep_older_table_widths(&mut base.children, &shape.children, &group.children);
+        }
+    }
 }
 
 fn shape_writes(
@@ -582,7 +610,7 @@ fn shape_writes(
     baseline: &[ShapeSnapshot],
     source: &[ShapeNode],
     autofit: &HashMap<String, TextAutofit>,
-    context: &SlideParents<'_>,
+    context: &SlideContext<'_>,
     session: &DeckSession,
     east_asian_fonts: &EastAsianFonts,
 ) -> EditResult<Vec<ShapeWrite>> {
@@ -616,7 +644,12 @@ fn shape_writes(
                     )?),
                 }
             }
-            None => ShapeWrite::Add(Box::new(shape_add(shape, east_asian_fonts)?)),
+            None => ShapeWrite::Add(Box::new(shape_add(
+                shape,
+                autofit,
+                context,
+                east_asian_fonts,
+            )?)),
         };
         writes.push(write);
     }
@@ -659,7 +692,7 @@ fn shape_patch(
     source: &ShapeNode,
     source_children: &[ShapeNode],
     autofit: &HashMap<String, TextAutofit>,
-    context: &SlideParents<'_>,
+    context: &SlideContext<'_>,
     session: &DeckSession,
     east_asian_fonts: &EastAsianFonts,
 ) -> EditResult<ShapePatch> {
@@ -670,7 +703,8 @@ fn shape_patch(
     let source_inherited = base.width <= 0 || base.height <= 0;
     let materialized = source_inherited && shape.width > 0 && shape.height > 0;
     let moved = materialized || (shape.x, shape.y) != (base.x, base.y);
-    let resized = (shape.width, shape.height) != (base.width, base.height);
+    let resized =
+        (shape.width, shape.height) != (base.width, base.height) || shape.table_structure.is_some();
     if moved || resized {
         patch.offset = moved.then_some((shape.x, shape.y));
         patch.extent = resized.then_some((shape.width, shape.height));
@@ -792,7 +826,7 @@ fn node_autofit(node: &ShapeNode) -> Option<&TextAutofit> {
 
 fn inherited_autofit<'a>(
     shape: &ShapeSnapshot,
-    context: &SlideParents<'a>,
+    context: &SlideContext<'a>,
 ) -> Option<&'a TextAutofit> {
     let placeholder = shape.placeholder.as_ref()?;
     [
@@ -951,7 +985,33 @@ fn color_from_hex(color: &str) -> ColorValue {
     }
 }
 
-fn shape_add(shape: &ShapeSnapshot, east_asian_fonts: &EastAsianFonts) -> EditResult<ShapeAdd> {
+fn inherits_shape_properties(shape: &ShapeSnapshot, context: &SlideContext<'_>) -> bool {
+    let Some(placeholder) = shape.placeholder.as_ref().filter(|_| shape.source_id == 0) else {
+        return false;
+    };
+    let same_transform = layout_transform(context, placeholder).is_some_and(|transform| {
+        (shape.x, shape.y, shape.width, shape.height)
+            == (transform.x, transform.y, transform.width, transform.height)
+            && shape.rotation_deg == transform.rotation_deg
+            && shape.flip_h == transform.flip_h
+            && shape.flip_v == transform.flip_v
+    });
+    same_transform
+        && match layout_geometry(context, placeholder) {
+            Some(inherited) => {
+                shape.geometry == inherited.geometry
+                    && shape.adjust_values == inherited.adjust_values
+            }
+            None => shape.geometry == "rect" && shape.adjust_values.is_empty(),
+        }
+}
+
+fn shape_add(
+    shape: &ShapeSnapshot,
+    autofit: &HashMap<String, TextAutofit>,
+    context: &SlideContext<'_>,
+    east_asian_fonts: &EastAsianFonts,
+) -> EditResult<ShapeAdd> {
     if shape.kind == ShapeKind::Picture {
         return picture_shape_add(shape);
     }
@@ -972,17 +1032,54 @@ fn shape_add(shape: &ShapeSnapshot, east_asian_fonts: &EastAsianFonts) -> EditRe
             )
         })
         .transpose()?;
+    let connector = is_connector_geometry(&shape.geometry)
+        && paragraphs.is_none()
+        && !shape.text_box
+        && shape.placeholder.is_none()
+        && shape
+            .fill
+            .as_ref()
+            .is_none_or(|fill| fill.fill_type == "none");
+    let story_autofit = shape
+        .text_stories
+        .first()
+        .and_then(|story| autofit.get(&story.id))
+        .copied();
+    let resolved_autofit = match shape.autofit {
+        Some(crate::TextAutofitMode::Normal) => {
+            Some(story_autofit.unwrap_or(TextAutofit::Normal {
+                font_scale: None,
+                line_space_reduction: None,
+            }))
+        }
+        Some(crate::TextAutofitMode::None) => Some(TextAutofit::None),
+        None => None,
+    };
     Ok(ShapeAdd {
         name: shape.name.clone(),
-        geometry: shape.geometry.clone(),
+        geometry: if inherits_shape_properties(shape, context) {
+            String::new()
+        } else {
+            shape.geometry.clone()
+        },
         text_box: shape.text_box,
+        connector,
         x: shape.x,
         y: shape.y,
         width: shape.width,
         height: shape.height,
+        rotation_deg: shape.rotation_deg,
+        flip_h: shape.flip_h,
+        flip_v: shape.flip_v,
         adjust_values: shape.adjust_values.clone(),
         fill: shape.fill.clone(),
         outline: shape.outline.clone(),
+        placeholder: shape.placeholder.clone(),
+        autofit: resolved_autofit,
+        inset_left: shape.text_insets.and_then(|insets| insets.left),
+        inset_top: shape.text_insets.and_then(|insets| insets.top),
+        inset_right: shape.text_insets.and_then(|insets| insets.right),
+        inset_bottom: shape.text_insets.and_then(|insets| insets.bottom),
         paragraphs,
         picture: None,
     })
@@ -1002,13 +1099,23 @@ fn picture_shape_add(shape: &ShapeSnapshot) -> EditResult<ShapeAdd> {
         name: shape.name.clone(),
         geometry: "rect".to_owned(),
         text_box: false,
+        connector: false,
         x: shape.x,
         y: shape.y,
         width: shape.width,
         height: shape.height,
+        rotation_deg: shape.rotation_deg,
+        flip_h: shape.flip_h,
+        flip_v: shape.flip_v,
         adjust_values: BTreeMap::new(),
         fill: None,
         outline: None,
+        placeholder: None,
+        autofit: None,
+        inset_left: None,
+        inset_top: None,
+        inset_right: None,
+        inset_bottom: None,
         paragraphs: None,
         picture: Some(PictureAdd {
             media_bytes,

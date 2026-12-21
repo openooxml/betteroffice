@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
 import type { ShapeRect } from '@betteroffice/pptx';
 import type {
   PresentationCommandFrameTag, PresentationCommandObjectSelection, PresentationCommandObjectTarget,
@@ -104,6 +104,12 @@ export function usePeerlessShapeGestures(store: PeerlessViewStore | null, {
     }
     outstanding.current.clear();
   }, [cancelActive]);
+
+  useLayoutEffect(() => {
+    if (store || !presentation) return;
+    setPeerlessGestureActive(presentation.store, 'shape', false);
+    cancel();
+  }, [store, presentation, cancel]);
 
   useEffect(() => {
     setPreview(null);
@@ -214,7 +220,8 @@ export function usePeerlessShapeGestures(store: PeerlessViewStore | null, {
     const point = position(event);
     if (!store || !presentation?.selectionEnabled || !canvas.current || !confirmed || !point) return 'default';
     const hit = hitConfirmedGeometry(store, point, canvas.current.getBoundingClientRect().width / confirmed.displayList.width);
-    return hit?.kind === 'text' ? 'text' : hit?.kind === 'shape' ? 'move' : 'default';
+    if (hit?.kind === 'text') return 'text';
+    return hit?.kind === 'shape' && !store.getSnapshot().editState.readOnly ? 'move' : 'default';
   }, [store, presentation, canvas, position]);
 
   const cursorAt = (event: PointerEvent<HTMLElement>, geometry: ReturnType<typeof geometryCursor>): string => {

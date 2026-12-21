@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { gzipSync } from 'node:zlib';
 
 const ROOT = resolve(import.meta.dir, '..');
 const PAGE = 64 * 1024;
@@ -89,5 +90,11 @@ describe('wasm memory limits', () => {
 
   test.skipIf(!built(DECODER))('the standalone font decoder keeps its 1 GiB cap', () => {
     expect(memoryLimits(new Uint8Array(readFileSync(resolve(ROOT, DECODER)))).max).toBe(GIB_PAGES);
+  });
+
+  test.skipIf(!built(DECODER))('the standalone font decoder stays within its size budget', () => {
+    const bytes = readFileSync(resolve(ROOT, DECODER));
+    expect(bytes.byteLength).toBeLessThanOrEqual(80_000);
+    expect(gzipSync(bytes, { level: 9 }).byteLength).toBeLessThanOrEqual(36_000);
   });
 });

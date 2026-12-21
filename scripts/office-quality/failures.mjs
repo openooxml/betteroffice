@@ -1,8 +1,12 @@
 const MAX_REASON = 160;
 const MAX_MESSAGE = 4000;
 const CHANNELS = new Set(['published', 'commit', 'libreoffice']);
+const AREAS = ['render', 'timing', 'recalc', 'parse', 'roundtrip', 'probe'];
 const STAGES = new Set(['calculation', 'capture', 'compare', 'complete', 'edit', 'parse', 'preserve', 'probe', 'reopen', 'save', 'timing']);
+const CLASSES = new Set(AREAS.flatMap((area) => [...STAGES].map((stage) => `${area}/${stage}`)));
 const known = (set, value) => (set.has(value) ? value : 'other');
+
+export const isFailureClass = (value) => CLASSES.has(value);
 
 export function failureRecords(sample) {
   const records = [];

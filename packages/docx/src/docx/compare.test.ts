@@ -11,64 +11,13 @@ import {
 import { preloadEditWasm } from '../wasm/edit';
 import { createYrsSession, type YrsSession } from '../yrs/index';
 import { yrsToDocument } from '../yrs/yrsToDocument';
+import {
+  AUTHOR, BOLD_CHAIN_OPTIONS, fixture, OPTIONS, p, redlines, refusalCases, run, serviceAgreement, text, UTC, W,
+} from './compare.fixtures';
 import { repackDocx } from './rezip';
-import { rezipPartsToArrayBuffer, toBytes, type PartsMap } from './rezip/parts';
 import { unzipContainer } from './wasm';
 
 const WASM = resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm');
-const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-const W14 = 'http://schemas.microsoft.com/office/word/2010/wordml';
-const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-const OFFICE = 'application/vnd.openxmlformats-officedocument';
-const NS = `xmlns:w="${W}" xmlns:r="${REL}" xmlns:w14="${W14}"`;
-const AUTHOR = 'Reviewer <R&D> "QA"';
-const OPTIONS: DocxCompareOptions = { author: AUTHOR, date: '2024-05-06T07:08:09+02:00' };
-const UTC = '2024-05-06T05:08:09Z';
-const THEME = `<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office"><a:themeElements><a:fontScheme name="Office"><a:majorFont><a:latin typeface="Calibri Light"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme></a:themeElements></a:theme>`;
-
-const run = (text: string, props = '') =>
-  `<w:r>${props ? `<w:rPr>${props}</w:rPr>` : ''}<w:t xml:space="preserve">${text}</w:t></w:r>`;
-const p = (...runs: string[]) => `<w:p>${runs.join('')}</w:p>`;
-const text = (value: string) => p(run(value));
-const table = (cell: string, revision = '') =>
-  `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/>${revision}</w:tcPr>${text(cell)}</w:tc></w:tr></w:tbl>`;
-
-interface Fixture {
-  body: string;
-  header?: string;
-  theme?: string;
-  /** Document defaults and styles ahead of the fixture's own. */
-  styles?: string;
-}
-
-function fixture({ body, header = text('Header text'), theme = THEME, styles = '' }: Fixture): Uint8Array {
-  const parts: PartsMap = new Map();
-  const set = (name: string, content: string | Uint8Array) => parts.set(name, toBytes(content));
-  set(
-    '[Content_Types].xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="${OFFICE}.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${OFFICE}.wordprocessingml.styles+xml"/><Override PartName="/word/header1.xml" ContentType="${OFFICE}.wordprocessingml.header+xml"/><Override PartName="/word/theme/theme1.xml" ContentType="${OFFICE}.theme+xml"/></Types>`
-  );
-  set(
-    '_rels/.rels',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdDoc" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`
-  );
-  set(
-    'word/_rels/document.xml.rels',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="rIdHeader" Type="${REL}/header" Target="header1.xml"/><Relationship Id="rIdTheme" Type="${REL}/theme" Target="theme/theme1.xml"/><Relationship Id="rIdImage" Type="${REL}/image" Target="media/image1.png"/></Relationships>`
-  );
-  set(
-    'word/styles.xml',
-    `<w:styles ${NS}>${styles}<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:spacing w:after="160"/></w:pPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:keepNext/></w:pPr><w:rPr><w:b/><w:bCs/></w:rPr></w:style></w:styles>`
-  );
-  set(
-    'word/document.xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${NS}><w:body>${body}<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`
-  );
-  set('word/header1.xml', `<w:hdr ${NS}>${header}</w:hdr>`);
-  set('word/theme/theme1.xml', theme);
-  set('word/media/image1.png', new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 7]));
-  return new Uint8Array(rezipPartsToArrayBuffer(parts));
-}
 
 function parts(bytes: Uint8Array): Record<string, Uint8Array> {
   return unzipContainer(bytes) as Record<string, Uint8Array>;
@@ -375,26 +324,7 @@ async function expectRefusal(
 describe('compareDocx', () => {
   beforeAll(() => preloadEditWasm(new Uint8Array(readFileSync(WASM))), 30_000);
 
-  const original = fixture({
-    body: [
-      p('<w:pPr><w:pStyle w:val="Heading1"/></w:pPr>', run('Service agreement')),
-      text('The supplier delivers the goods within ten days.'),
-      text('This paragraph stays exactly as it was.'),
-      p(run('Payment is due '), run('soon', '<w:i/><w:iCs/>'), run(' on receipt.')),
-      text('Remove the obsolete word here.'),
-      text('Append'),
-    ].join(''),
-  });
-  const revised = fixture({
-    body: [
-      p('<w:pPr><w:pStyle w:val="Heading1"/></w:pPr>', run('Service agreement (draft)')),
-      text('The supplier delivers the goods within five days.'),
-      text('This paragraph stays exactly as it was.'),
-      p(run('Payment is due '), run('at twelve', '<w:b/><w:bCs/>'), run(' on receipt.')),
-      text('Remove the word here.'),
-      text('Append more'),
-    ].join(''),
-  });
+  const { original, revised } = serviceAgreement();
 
   it('records insertions, deletions and replacements as attributed native revisions', async () => {
     const result = await expectRedline(original, revised);
@@ -417,41 +347,13 @@ describe('compareDocx', () => {
   });
 
   it('keeps each side formatting and a cleared paragraph mark', async () => {
-    await expectRedline(
-      fixture({ body: [p(run('Keep '), run('old', '<w:i/><w:iCs/>')), text('Gone text'), text('Stay')].join('') }),
-      fixture({
-        body: [
-          p(
-            run('Keep '),
-            run('new', '<w:b/><w:bCs/>'),
-            run(' hue', '<w:color w:val="FF0000"/><w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/>')
-          ),
-          '<w:p/>',
-          text('Stay'),
-        ].join(''),
-      })
-    );
+    await expectRedline(...redlines.formatting());
   });
 
   it('keeps complex-script formatting as the source states or leaves it', async () => {
-    const implicit =
-      '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Carlito" w:hAnsi="Carlito"/><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>';
-    const explicit =
-      '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Carlito" w:hAnsi="Carlito" w:cs="Carlito"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>';
-    const body = (word: string) =>
-      [
-        p(run('Bold '), run(word, '<w:b/>')),
-        p(run('Italic '), run(word, '<w:i/>')),
-        p(run('Script '), run(word, '<w:bCs/><w:iCs/>')),
-        p(run('Both '), run(word, '<w:b/><w:bCs/>')),
-        p(run('Sized '), run(word, '<w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="28"/>')),
-      ].join('');
-    for (const styles of [implicit, explicit]) {
-      const { docx } = await expectRedline(
-        fixture({ body: body('old'), styles }),
-        fixture({ body: body('new'), styles })
-      );
-      if (styles === implicit) {
+    for (const defaults of ['implicit', 'explicit'] as const) {
+      const { docx } = await expectRedline(...redlines.complexScript(defaults));
+      if (defaults === 'implicit') {
         const saved = decode(parts(docx)['word/document.xml']!);
         expect(saved).not.toContain('w:szCs');
         expect(saved).not.toContain('w:cs=');
@@ -461,14 +363,8 @@ describe('compareDocx', () => {
   });
 
   it('reads style toggles at every level of a basedOn chain', async () => {
-    const styles =
-      '<w:style w:type="paragraph" w:styleId="Strong"><w:name w:val="Strong"/><w:rPr><w:b/></w:rPr></w:style>' +
-      '<w:style w:type="paragraph" w:styleId="Off"><w:name w:val="Off"/><w:basedOn w:val="Strong"/><w:rPr><w:b w:val="0"/></w:rPr></w:style>' +
-      '<w:style w:type="paragraph" w:styleId="Toggled"><w:name w:val="Toggled"/><w:basedOn w:val="Strong"/><w:rPr><w:b/></w:rPr></w:style>';
-    const styled = (style: string, word: string) =>
-      fixture({ body: p(`<w:pPr><w:pStyle w:val="${style}"/></w:pPr>`, run(`The ${word} clause`)), styles });
-    await expectRedline(styled('Off', 'old'), styled('Off', 'new'));
-    const { docx } = await expectRedline(styled('Toggled', 'old'), styled('Toggled', 'new'));
+    await expectRedline(...redlines.styleToggle('Off'));
+    const { docx } = await expectRedline(...redlines.styleToggle('Toggled'));
     const saved = parseXml(decode(parts(docx)['word/document.xml']!));
     for (const properties of descendants(saved, 'rPr')) {
       expect(decode(parts(docx)['word/document.xml']!).slice(properties.start, properties.end)).not.toContain('<w:b');
@@ -476,32 +372,14 @@ describe('compareDocx', () => {
   });
 
   it('redlines direct bold under bold paragraph and character styles', async () => {
-    const styles =
-      '<w:style w:type="paragraph" w:styleId="BoldParagraph"><w:rPr><w:b/></w:rPr></w:style>' +
-      '<w:style w:type="character" w:styleId="BoldCharacter"><w:rPr><w:b/></w:rPr></w:style>';
-    const styled = (word: string) => fixture({
-      body: p('<w:pPr><w:pStyle w:val="BoldParagraph"/></w:pPr>',
-        run(`The ${word} clause`, '<w:rStyle w:val="BoldCharacter"/><w:b/>')),
-      styles,
-    });
-    const result = await compareDocx(styled('old'), styled('new'), OPTIONS);
+    const result = await compareDocx(...redlines.boldStyles(), OPTIONS);
     expect(result.ok).toBe(true);
     expect(result.diagnostics.some((diagnostic) => diagnostic.code === 'roundtrip-mismatch')).toBe(false);
-    await expectRedline(styled('old'), styled('new'));
+    await expectRedline(...redlines.boldStyles());
   });
 
   it.each(['paragraph', 'character'] as const)('redlines direct bold under a %s basedOn bold chain', async (type) => {
-    const styles =
-      `<w:style w:type="${type}" w:styleId="Base"><w:rPr><w:b/></w:rPr></w:style>` +
-      `<w:style w:type="${type}" w:styleId="Derived"><w:basedOn w:val="Base"/><w:rPr><w:b/></w:rPr></w:style>`;
-    const pair = (word: string) => fixture({
-      body: p(
-        type === 'paragraph' ? '<w:pPr><w:pStyle w:val="Derived"/></w:pPr>' : '',
-        run(`The ${word} clause`, (type === 'character' ? '<w:rStyle w:val="Derived"/>' : '') + '<w:b/>')
-      ),
-      styles,
-    });
-    const result = await compareDocx(pair('old'), pair('new'), { author: 'QA', date: '2026-10-14T00:00:00Z' });
+    const result = await compareDocx(...redlines.boldChain(type), BOLD_CHAIN_OPTIONS);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.diagnostics).toEqual([]);
@@ -522,36 +400,8 @@ describe('compareDocx', () => {
   });
 
   it('keeps Unicode, tabs and special hyphens exact in both granularities', async () => {
-    const special = (tail: string) =>
-      p(
-        run('co'),
-        '<w:r><w:softHyphen/></w:r>',
-        run('op'),
-        '<w:r><w:tab/></w:r>',
-        run('x'),
-        '<w:r><w:noBreakHyphen/></w:r>',
-        run(tail)
-      );
-    const before = fixture({
-      body: [
-        text('Hi \u{1F600} there'),
-        text('café au lait'),
-        text('你好世界'),
-        text('שלום world'),
-        special('y'),
-      ].join(''),
-    });
-    const after = fixture({
-      body: [
-        text('Hi \u{1F468}‍\u{1F469}‍\u{1F467} there'),
-        text('café au lait'),
-        text('你好朋友'),
-        text('שלום there'),
-        special('z\tw­v‑u'),
-      ].join(''),
-    });
     for (const granularity of ['word', 'char'] as const) {
-      const { docx } = await expectRedline(before, after, { ...OPTIONS, granularity });
+      const { docx } = await expectRedline(...redlines.unicode(), { ...OPTIONS, granularity });
       const paragraph = parseXml(decode(parts(docx)['word/document.xml']!)).children[0]!.children[4]!;
       for (const special of ['tab', 'softHyphen', 'noBreakHyphen']) {
         expect(descendants(paragraph, 'ins').flatMap((ins) => descendants(ins, special))).toHaveLength(1);
@@ -560,15 +410,7 @@ describe('compareDocx', () => {
   });
 
   it('patches only changed paragraphs around tables, opaque blocks and bookkeeping', async () => {
-    const opaque = '<bofx:block xmlns:bofx="urn:fidelity" bofx:value="kept"/>';
-    const noisy = (value: string) =>
-      `<w:p w:rsidR="00AA11BB" w14:paraId="1A2B3C4D"><w:pPr><w:jc w:val="both"/></w:pPr><w:proofErr w:type="spellStart"/><w:r w:rsidR="00CC22DD"><w:t xml:space="preserve">${value}</w:t></w:r><w:proofErr w:type="spellEnd"/><w:r><w:lastRenderedPageBreak/><w:t xml:space="preserve"> tail</w:t></w:r></w:p>`;
-    const body = (first: string, second: string) =>
-      [text('Lead'), table('Cell'), noisy(first), opaque, text(second), table('Cell')].join('');
-    const { changes } = await expectRedline(
-      fixture({ body: body('Justified clause', 'After the block') }),
-      fixture({ body: body('Justified clauses', 'After the opaque block') })
-    );
+    const { changes } = await expectRedline(...redlines.blocks());
     expect(changes.map((change) => [change.original.path, change.revised.text])).toEqual([
       [[0, 2], 'clauses'],
       [[0, 4], 'opaque '],
@@ -576,11 +418,7 @@ describe('compareDocx', () => {
   });
 
   it('addresses paragraphs by position when their ids repeat', async () => {
-    const withId = (value: string) => text(value).replace('<w:p>', '<w:p w14:paraId="0000ABCD">');
-    const result = await expectRedline(
-      fixture({ body: [withId('First'), withId('Second')].join('') }),
-      fixture({ body: [withId('First'), withId('Second edit')].join('') })
-    );
+    const result = await expectRedline(...redlines.repeatedIds());
     expect(result.diagnostics).toMatchObject([{ code: 'ambiguous-identity', severity: 'warning' }]);
   });
 
@@ -595,55 +433,7 @@ describe('compareDocx', () => {
   });
 
   it('refuses whole-paragraph, structural and unsupported changes without output', async () => {
-    const base = fixture({ body: [text('One'), text('Two'), text('Three')].join('') });
-    const cases: Array<[Uint8Array, Uint8Array, DocxCompareDiagnosticCode]> = [
-      [base, fixture({ body: [text('One'), text('Two'), text('Inserted'), text('Three')].join('') }), 'paragraph-insertion'],
-      [base, fixture({ body: [text('One'), text('Three')].join('') }), 'paragraph-deletion'],
-      [base, fixture({ body: [text('One'), '<w:p/>', text('Two'), text('Three')].join('') }), 'paragraph-insertion'],
-      [
-        fixture({ body: `<w:p><w:ins w:id="1" w:author="A" w:date="2024-01-01T00:00:00Z">${run('One')}</w:ins></w:p>` }),
-        base,
-        'existing-revisions',
-      ],
-      [
-        fixture({ body: [text('One'), table('Cell', '<w:tcPrChange w:id="3" w:author="A"><w:tcPr/></w:tcPrChange>')].join('') }),
-        fixture({ body: [text('One'), table('Cell')].join('') }),
-        'existing-revisions',
-      ],
-      [base, fixture({ body: [text('One'), text('Two'), text('Three')].join(''), header: text('Changed header') }), 'out-of-scope-change'],
-      [base, fixture({ body: [text('One'), text('Two'), text('Three')].join(''), theme: THEME.replace('Calibri"', 'Arial"') }), 'formatting-change'],
-      [
-        fixture({ body: [text('One'), table('Cell')].join('') }),
-        fixture({ body: [text('One'), table('Cell edited')].join('') }),
-        'table-change',
-      ],
-      [
-        fixture({ body: `<w:sdt><w:sdtPr><w:tag w:val="clause"/></w:sdtPr><w:sdtContent>${text('Inside')}</w:sdtContent></w:sdt>` }),
-        fixture({ body: `<w:sdt><w:sdtPr><w:tag w:val="clause"/></w:sdtPr><w:sdtContent>${text('Inside edited')}</w:sdtContent></w:sdt>` }),
-        'content-control-change',
-      ],
-      [
-        fixture({ body: p(run('Picture '), '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:docPr id="1" name="a"/></wp:inline></w:drawing></w:r>') }),
-        fixture({ body: p(run('Picture '), '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:docPr id="1" name="b"/></wp:inline></w:drawing></w:r>') }),
-        'object-change',
-      ],
-      [
-        fixture({ body: p(run('Edited '), '<w:sdt><w:sdtContent><w:r><w:t>control</w:t></w:r></w:sdtContent></w:sdt>') }),
-        fixture({ body: p(run('Changed '), '<w:sdt><w:sdtContent><w:r><w:t>control</w:t></w:r></w:sdtContent></w:sdt>') }),
-        'unsupported-content',
-      ],
-      [
-        fixture({ body: p(run('Keep '), run('old', '<w:shd w:val="pct20" w:color="auto" w:fill="FFFF00"/>')) }),
-        fixture({ body: p(run('Keep '), run('new', '<w:shd w:val="pct20" w:color="auto" w:fill="FFFF00"/>')) }),
-        'unsupported-formatting',
-      ],
-      [
-        fixture({ body: text('the cat sat') }),
-        fixture({ body: p(run('the '), run('car', '<w:b/><w:bCs/>'), run(' sat')) }),
-        'formatting-change',
-      ],
-    ];
-    for (const [before, after, code] of cases) await expectRefusal(before, after, code);
+    for (const [before, after, code] of refusalCases()) await expectRefusal(before, after, code);
     await expectRefusal(
       fixture({ body: text('the cat sat') }),
       fixture({ body: p(run('the '), run('car', '<w:b/><w:bCs/>'), run(' sat')) }),

@@ -28,7 +28,7 @@ import { definePptxPlugin } from '../plugins/definePptxPlugin';
 import type { PptxGeometryTarget, PptxPluginContext, PptxPluginEvent, PptxPluginGeometry } from '../plugins/types';
 import type { PptxAsyncEditorApi } from './createPeerlessEditorApi';
 import * as peerlessEditorApi from './createPeerlessEditorApi';
-import type { PeerlessConfirmedFrame, PeerlessViewSnapshot } from './peerlessViewStore';
+import { PptxCommandRefusedError, type PeerlessConfirmedFrame, type PeerlessViewSnapshot } from './peerlessViewStore';
 import { peerlessPainterFactories, peerlessSessionOpener, peerlessViewStoreFactory, type PeerlessPresentation } from './usePeerlessPresentation';
 import { PeerlessSlideStrip } from './PeerlessSlideStrip';
 import { UNAVAILABLE_PPTX_COMMANDS } from '../commands/createPptxCommandStore';
@@ -46,7 +46,7 @@ let echoEnabled = false;
 mock.module('./peerlessViewStore', () => ({
   ...peerlessViewStore,
   createPeerlessViewStore: (...args: Parameters<typeof createPeerlessViewStore>) =>
-    createPeerlessViewStore(args[0], args[1], echoEnabled ? { ...args[2], echoEnabled: true } : args[2]),
+    createPeerlessViewStore(args[0], args[1], echoEnabled ? { ...args[2], echoEnabled: true } : args[2], args[3]),
 }));
 
 const ownsDom = !GlobalRegistrator.isRegistered;
@@ -2116,8 +2116,8 @@ test('p5_refused_field_commit_allows_later_plain_composition', async () => {
     expect(await value.savedParagraphs()).toEqual(['A12B', 'abc語']);
     expect(value.outcomes.get(value.sent[value.sent.length - 2].seq)).toMatchObject({ status: 'applied', committed: true });
     expect(value.errors.mock.calls.map(([error]) => error)).toMatchObject([
-      { cause: { operation: 'compositionCommit', outcome: { reason: 'unsupported' } } },
-      { cause: { operation: 'compositionEnd', outcome: { reason: 'dependency-refused' } } },
+      { code: 'command-refused', operation: 'compositionCommit', outcome: { reason: 'unsupported' } },
+      { code: 'command-refused', operation: 'compositionEnd', outcome: { reason: 'dependency-refused' } },
     ]);
   } finally { await value.dispose(); }
 });
@@ -2937,7 +2937,9 @@ describe('peerless stage fit', () => {
       override(HTMLElement.prototype, dimension === 'width' ? 'clientWidth' : 'clientHeight', {
         get(this: HTMLElement) {
           if (this.getAttribute('role') !== 'application') return 0;
-          if (dimension === 'width' && beforeChromeWidth !== undefined && !this.parentElement?.querySelector('aside')) {
+          let layout = this.parentElement;
+          while (layout?.style.display === 'contents') layout = layout.parentElement;
+          if (dimension === 'width' && beforeChromeWidth !== undefined && !layout?.querySelector('aside')) {
             return beforeChromeWidth;
           }
           return stageSize[dimension];
@@ -3471,6 +3473,27 @@ describe('peerless stage fit', () => {
     }
   });
 
+  test('a refused click reaches onError as a non-fatal command refusal', async () => {
+    const value = session(true);
+    value.client.refuse = (intent) => intent.kind === 'selectAtPoint' ? 'invalid-payload' : undefined;
+    const errors = mock((_error: Error) => {});
+    const view = render(<PptxEditor fonts={[]} file={file} onError={errors} />);
+    try {
+      await flushStage(value.admit);
+      const canvas = view.getByTestId('pptx-slide-canvas');
+      const pointer = { pointerId: 1, isPrimary: true, button: 0, clientX: 20, clientY: 27.5 };
+      await flushStage(() => { fireEvent.pointerDown(canvas, pointer); fireEvent.pointerUp(canvas, pointer); });
+      await waitFor(() => expect(errors).toHaveBeenCalledTimes(1));
+      const error = errors.mock.calls[0][0];
+      expect(error).toBeInstanceOf(PptxCommandRefusedError);
+      expect(error).not.toBeInstanceOf(pptxWorker.PptxWorkerEditorFailedError);
+      expect(error).toMatchObject({ code: 'command-refused', operation: 'selectAtPoint',
+        outcome: { status: 'refused', reason: 'invalid-payload' } });
+      expect(view.getByRole('application').getAttribute('aria-readonly')).toBe('false');
+      expect(view.queryByTestId('pptx-error')).toBeNull();
+    } finally { view.unmount(); }
+  });
+
   test('read_only_allows_selection_and_blocks_edits_until_mode_ack', async () => {
     const value = session(true);
     value.client.state.editState.readOnly = true;
@@ -3623,7 +3646,7 @@ describe('peerless stage fit', () => {
         expect(frozenCanvases.filter((entry) => entry === canvas)).toHaveLength(1);
         expectIntact(canvas, rasters[index], calls(canvas).length);
         expect(rasters[index].width).toBeGreaterThan(0);
-        expect(rasterTiles(rasters[index]).some((tile) => tile.width > 0 && calls(tile).some((entry) =>
+        expect(rasterTiles(rasters[index]).some((tile) => tile.width === 0 && tile.height === 0 && calls(tile).some((entry) =>
           entry.kind === 'drawImage' && entry.args[0] === images.requests[index].source))).toBe(true);
       }
       expect(images.requests[0].close).not.toHaveBeenCalled();
@@ -3646,7 +3669,7 @@ describe('peerless stage fit', () => {
       expect(frozenCanvases.filter((entry) => entry === previews[1])).toHaveLength(2);
       const updated = drawnRaster(previews[1]);
       expect(updated.width).toBeGreaterThan(0);
-      expect(rasterTiles(updated).some((tile) => calls(tile).some((entry) =>
+      expect(rasterTiles(updated).some((tile) => tile.width === 0 && tile.height === 0 && calls(tile).some((entry) =>
         entry.kind === 'drawImage' && entry.args[0] === images.requests[31].source))).toBe(true);
       expect(images.requests.filter(({ close }) => close.mock.calls.length === 0)).toHaveLength(26);
       await flushStage(() => { view.unmount(); });
@@ -3981,7 +4004,7 @@ describe('peerless stage fit', () => {
     const oldRasters: { frame: PeerlessConfirmedFrame; scale: number;
       raster: NonNullable<ReturnType<typeof commandFrameRaster>>; tiles: HTMLCanvasElement[] }[] = [];
     const collect = () => {
-      for (const frame of new Set(paints)) for (const scale of [0.5, 0.25, 128 / 960]) {
+      for (const frame of new Set(paints)) for (const scale of [0.5, 0.25]) {
         const raster = commandFrameRaster(frame, scale);
         if (raster && !oldRasters.some((entry) => entry.raster === raster)) {
           oldRasters.push({ frame, scale, raster, tiles: rasterTiles(raster.canvas) });
@@ -3993,10 +4016,14 @@ describe('peerless stage fit', () => {
       await flushStage(images.releaseAll);
       await flushStage(images.releaseAll);
       expect(ready).toHaveBeenCalledTimes(1);
-      expect(view.container.querySelector('aside canvas')).not.toBeNull();
+      const thumbnailRasters = [...view.container.querySelectorAll<HTMLCanvasElement>('aside canvas')].map(drawnRaster);
+      expect(thumbnailRasters).toHaveLength(2);
+      const scratch = new Set(thumbnailRasters.flatMap(rasterTiles));
+      expect(scratch.size).toBe(thumbnailRasters.length);
+      for (const canvas of scratch) expect([canvas.width, canvas.height]).toEqual([0, 0]);
       expect(images.decode).toHaveBeenCalledTimes(2);
       collect();
-      expect(oldRasters).toHaveLength(3);
+      expect(oldRasters).toHaveLength(1);
       await flushStage(() => { value.client.ack(0, pictureFrame(coveringFrame(value.client, 'abc', 0), 'old-pending')); });
       expect(images.decode).toHaveBeenCalledTimes(3);
       collect();
@@ -4014,6 +4041,7 @@ describe('peerless stage fit', () => {
       });
       expect(value.owner.dispose).toHaveBeenCalledTimes(1);
       expect(view.container.querySelector('aside')).toBeNull();
+      for (const canvas of [...thumbnailRasters, ...scratch]) expect([canvas.width, canvas.height]).toEqual([0, 0]);
       for (const { frame, scale, raster, tiles } of oldRasters) {
         expect(commandFrameRaster(frame, scale)).toBeUndefined();
         expect([raster.canvas.width, raster.canvas.height]).toEqual([0, 0]);

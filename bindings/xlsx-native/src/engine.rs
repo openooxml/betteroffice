@@ -10,6 +10,23 @@ use napi::{Env, Error, JsValue, Result, Status, Unknown, ValueType};
 use napi_derive::napi;
 use xlsx_engine::{Document, EngineError, ErrorKind, Host, SnapshotBuilder};
 
+const MAX_FONT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_DECODED_FONT_BYTES: usize = 64 * 1024 * 1024;
+
+fn decode_png_faces(fonts: &[PngFontFace]) -> Vec<std::borrow::Cow<'_, [u8]>> {
+    let mut budget = MAX_DECODED_FONT_BYTES;
+    fonts
+        .iter()
+        .map(|face| {
+            let bytes = crate::host_font::decode(&face.bytes, budget.min(MAX_FONT_BYTES));
+            if let std::borrow::Cow::Owned(font) = &bytes {
+                budget -= font.len();
+            }
+            bytes
+        })
+        .collect()
+}
+
 #[napi(catch_unwind, js_name = "font_preflight")]
 pub fn font_preflight(env: Env, bytes: Uint8Array) -> Result<String> {
     ooxml_font_preflight::xlsx_font_preflight(&bytes)
@@ -651,17 +668,22 @@ impl XlsxDocument {
         fonts: Option<Vec<PngFontFace>>,
     ) -> Result<Uint8Array> {
         let _call = EngineCall::new(env);
-        let faces: Option<Vec<_>> = fonts.as_ref().map(|fonts| {
-            fonts
-                .iter()
-                .map(|face| xlsx_engine::PngFontFace {
-                    family: &face.family,
-                    bold: face.bold.unwrap_or(false),
-                    italic: face.italic.unwrap_or(false),
-                    bytes: &face.bytes,
-                })
-                .collect()
-        });
+        let decoded = fonts.as_deref().map(decode_png_faces);
+        let faces: Option<Vec<_>> = fonts
+            .as_ref()
+            .zip(decoded.as_ref())
+            .map(|(fonts, decoded)| {
+                fonts
+                    .iter()
+                    .zip(decoded)
+                    .map(|(face, bytes)| xlsx_engine::PngFontFace {
+                        family: &face.family,
+                        bold: face.bold.unwrap_or(false),
+                        italic: face.italic.unwrap_or(false),
+                        bytes,
+                    })
+                    .collect()
+            });
         self.document(env)?
             .render_png_target_with_faces(&target_json, &options_json, faces.as_deref())
             .map_err(|error| map_error(env, error))
@@ -687,6 +709,14 @@ impl XlsxDocument {
         let _call = EngineCall::new(env);
         self.document(env)?
             .sheet_info_for_json(sheet)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn read_sheet_layout_json(&self, env: Env, sheet: u32, request: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .read_sheet_layout_json(sheet, &request)
             .map_err(|error| map_error(env, error))
     }
 

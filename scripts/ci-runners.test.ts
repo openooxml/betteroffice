@@ -6,6 +6,7 @@ const REPOSITORY = 'openooxml/betteroffice';
 const KYORA_CLASSES = ['kyora-4x8', 'kyora-8x8', 'kyora-8x16', 'kyora-16x32'];
 const GITHUB_HOSTED = /^(ubuntu|macos|windows)-[\w.-]+$/;
 const REUSABLE = '(reusable workflow)';
+const FORK_PR = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository";
 
 const pullRequest = (headRepository: string | null) => ({
   event_name: 'pull_request',
@@ -21,12 +22,14 @@ const EVENTS: Record<string, object> = {
   'pull request from a deleted fork': pullRequest(null),
 };
 const TRUSTED = ['push to main', 'dispatch', 'same-repository pull request'];
-const UNTRUSTED = ['fork pull request', 'pull request from a deleted fork'];
+const FORK_EVENTS = ['fork pull request', 'pull request from a deleted fork'];
 
 const VARIABLES: Record<string, Record<string, string>> = {
   unset: {},
   'BO_CI_RUNNER=ubuntu-latest': { BO_CI_RUNNER: 'ubuntu-latest' },
   'BO_CI_RUNNER=kyora-8x8': { BO_CI_RUNNER: 'kyora-8x8' },
+  'BO_CI_ROUTER_RUNNER=ubuntu-latest': { BO_CI_ROUTER_RUNNER: 'ubuntu-latest' },
+  'BO_CI_ROUTER_RUNNER=kyora-4x8': { BO_CI_ROUTER_RUNNER: 'kyora-4x8' },
   'BO_CI_SPILL=off': { BO_CI_SPILL: 'off' },
 };
 
@@ -177,30 +180,52 @@ const resolved = (runners: Record<string, Record<string, string[]>>) =>
 const kyoraJobs = jobs.filter(({ runners }) =>
   resolved(runners).some((labels) => labels[0] !== REUSABLE && !githubHosted(labels))
 );
+const nativeGateJobs = ['ci.yml native-build', 'ci.yml native-packages', 'ci.yml native-parity', 'ci.yml native'];
+const fixedClassJobs = { 'ci.yml audit': 'kyora-4x8', 'ci.yml native-hooks': 'kyora-8x16' };
+const macJobs = ['macos-app.yml build'];
+const routedJobs = kyoraJobs.filter(({ id, name }) =>
+  id !== 'route' &&
+  !nativeGateJobs.includes(name) &&
+  name !== 'ci.yml rust-gate' &&
+  !(name in fixedClassJobs) &&
+  !macJobs.includes(name)
+);
 const routers = jobs.filter(({ id }) => id === 'route');
-const groupsOf = (router: (typeof jobs)[number]) =>
-  parseGroups(router.job.steps.find((step: any) => step.id === 'route').env.ROUTE_GROUPS) as { name: string; slots: number }[];
+const routingEnv = (router: (typeof jobs)[number]) => router.job.steps.find((step: any) => step.id === 'route').env;
+const groupsOf = (router: (typeof jobs)[number]) => parseGroups(routingEnv(router).ROUTE_GROUPS);
 const everyGroup = Object.fromEntries(routers.flatMap((router) => groupsOf(router).map(({ name }) => [name, LABEL])));
 const runSteps = (job: any): string[] => (job.steps ?? []).map((step: any) => String(step.run ?? '')).filter(Boolean);
 
 describe('CI runner routing', () => {
-  test('with nothing routed, every CI and End-to-end Linux job but the routers, the audit, the two native jobs and the timings upload runs on its kyora class', () => {
+  test('CI and End-to-end use their expected default runners', () => {
     expect(Object.fromEntries(kyoraJobs.map(({ name, runners }) => [name, runners['push to main'].unset]))).toEqual({
       'ci.yml packages': ['kyora-4x8'],
       'ci.yml package-tests': ['kyora-8x8'],
       'ci.yml rust': ['kyora-8x16'],
+      'ci.yml rust-integration': ['kyora-8x16'],
+      'ci.yml rust-features': ['kyora-8x16'],
+      'ci.yml rust-features-xlsx-wasm': ['kyora-8x16'],
+      'ci.yml rust-gate': ['kyora-4x8'],
       'ci.yml native-viewer': ['kyora-8x16'],
       'ci.yml python': ['kyora-4x8'],
-      'ci.yml route': ['ubuntu-latest'],
-      'e2e.yml route': ['ubuntu-latest'],
+      'ci.yml native-build': ['kyora-8x16'],
+      'ci.yml native-packages': ['kyora-8x16'],
+      'ci.yml native-parity': ['kyora-8x16'],
+      'ci.yml render-parity': ['kyora-8x16'],
+      'ci.yml native': ['kyora-8x16'],
+      'ci.yml audit': ['kyora-4x8'],
+      'ci.yml native-hooks': ['kyora-8x16'],
+      'ci.yml route': [LABEL],
+      'e2e.yml route': ['kyora-4x8'],
       'e2e.yml corpus': ['kyora-8x8'],
       'e2e.yml browser-build': ['kyora-8x8'],
       'e2e.yml browser': ['kyora-8x8'],
+      'macos-app.yml build': ['kyora-macos'],
     });
     const hosted = jobs.filter((entry) => /^(ci|e2e)\.yml /.test(entry.name) && !kyoraJobs.includes(entry));
-    expect(hosted.map(({ name }) => name).sort()).toEqual(['ci.yml audit', 'ci.yml native', 'ci.yml native-hooks', 'e2e.yml publish']);
-    for (const { name, runners } of kyoraJobs) {
-      for (const event of TRUSTED) {
+    expect(hosted.map(({ name }) => name).sort()).toEqual(['e2e.yml publish']);
+    for (const { name, runners } of kyoraJobs.filter((entry) => !macJobs.includes(entry.name))) {
+      for (const event of Object.keys(EVENTS)) {
         expect(runners[event].unset, `${name}: ${event}`).toEqual(runners['push to main'].unset);
         expect(runners[event]['BO_CI_RUNNER=kyora-8x8'], `${name}: ${event}`).toEqual(['kyora-8x8']);
       }
@@ -210,12 +235,46 @@ describe('CI runner routing', () => {
     }
   });
 
-  test('fork pull requests and BO_CI_RUNNER=ubuntu-latest run every job on GitHub-hosted runners', () => {
-    for (const { name, runners } of jobs) {
+  test('Native gate jobs select their runners without routing or spill', () => {
+    for (const name of nativeGateJobs) {
+      const { job } = jobs.find((entry) => entry.name === name)!;
+      expect(job['runs-on'], name).toBe("${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}");
+    }
+  });
+
+  test('the audit and native panic hooks select a fixed class without routing or spill', () => {
+    for (const [name, label] of Object.entries(fixedClassJobs)) {
+      const { job } = jobs.find((entry) => entry.name === name)!;
+      expect(job['runs-on'], name).toBe(`\${{ vars.BO_CI_RUNNER || '${label}' }}`);
+    }
+  });
+
+  test('the macOS app build uses kyora runners only for trusted events while BO_CI_RUNNER is unset', () => {
+    const { job, runners } = jobs.find((entry) => entry.name === 'macos-app.yml build')!;
+    expect(job['runs-on']).toBe(`\${{ (${FORK_PR} || vars.BO_CI_RUNNER) && 'macos-15' || 'kyora-macos' }}`);
+    for (const [event, byVariables] of Object.entries(runners)) {
+      for (const [variables, labels] of Object.entries(byVariables)) {
+        const useKyora = TRUSTED.includes(event) && !('BO_CI_RUNNER' in VARIABLES[variables]);
+        expect(labels, `${event}, ${variables}`).toEqual([useKyora ? 'kyora-macos' : 'macos-15']);
+      }
+    }
+    for (const id of ['sign', 'release']) {
+      expect(jobs.find((entry) => entry.name === `macos-app.yml ${id}`)!.job['runs-on'], id).toBe('macos-15');
+    }
+  });
+
+  test('CI and End-to-end share runner selection across pull requests and honor BO_CI_RUNNER=ubuntu-latest', () => {
+    for (const { name, file, runners } of jobs) {
       if (runners['push to main'].unset[0] === REUSABLE) continue;
-      for (const event of UNTRUSTED) {
+      for (const event of FORK_EVENTS) {
         for (const variables of Object.keys(VARIABLES)) {
-          expect(githubHosted(runners[event][variables]), `${name}: ${event}, ${variables}`).toBe(true);
+          const labels = runners[event][variables];
+          const context = `${name}: ${event}, ${variables}`;
+          if (file === 'ci.yml' || file === 'e2e.yml') {
+            expect(labels, context).toEqual(runners['same-repository pull request'][variables]);
+          } else {
+            expect(githubHosted(labels), context).toBe(true);
+          }
         }
       }
       for (const event of Object.keys(EVENTS)) {
@@ -224,19 +283,38 @@ describe('CI runner routing', () => {
     }
   });
 
-  test('each workflow has one kyora router, placed without its own outputs, whose groups are exactly the jobs that read them', () => {
+  test('each router uses its workflow default and honors runner overrides on fork pull requests', () => {
     expect(routers.map(({ name }) => name).sort()).toEqual(['ci.yml route', 'e2e.yml route']);
     for (const router of routers) {
       const { name, file, job } = router;
+      expect(job.if, name).toBeUndefined();
+      for (const event of Object.keys(EVENTS)) {
+        expect(router.runners[event].unset, name).toEqual([file === 'ci.yml' ? LABEL : 'kyora-4x8']);
+        expect(router.runners[event]['BO_CI_ROUTER_RUNNER=ubuntu-latest'], name).toEqual([LABEL]);
+        expect(router.runners[event]['BO_CI_ROUTER_RUNNER=kyora-4x8'], name).toEqual(['kyora-4x8']);
+        const overrides = { BO_CI_RUNNER: 'kyora-8x8', BO_CI_ROUTER_RUNNER: LABEL };
+        expect(router.runsOn(EVENTS[event], overrides), name).toEqual(['kyora-8x8']);
+      }
+    }
+  });
+
+  test('router groups are exactly the jobs that read them', () => {
+    for (const router of routers) {
+      const { name, file, job } = router;
       expect(job.name, name).toBe(ROUTER);
-      expect(router.runsOn(EVENTS['push to main'], {}, everyGroup), name).toEqual(router.runners['push to main'].unset);
       expect(job.permissions, name).toEqual({ actions: 'read', contents: 'read' });
       for (const step of job.steps) expect(step['continue-on-error'], `${name}: ${step.name ?? step.uses}`).toBe(true);
+      const env = routingEnv(router);
+      expect(env.ROUTE_GROUPS, name).toBe(file === 'ci.yml'
+        ? 'packages python native_viewer package_tests:2:self rust:4:self render_parity:self'
+        : 'browser:4:self corpus:self');
+      expect(env.BO_CI_SH_LIMIT, name).toBe('${{ vars.BO_CI_SH_LIMIT }}');
+      expect(env.BO_CI_SH_STALL_S, name).toBe('${{ vars.BO_CI_SH_STALL_S }}');
       const groups = groupsOf(router);
       expect(job.outputs, name).toEqual(
         Object.fromEntries(groups.map((group) => [group.name, `\${{ steps.route.outputs.${group.name} }}`]))
       );
-      const routed = kyoraJobs.filter((entry) => entry.file === file && entry.id !== 'route');
+      const routed = routedJobs.filter((entry) => entry.file === file);
       const readers = new Map<string, string[]>();
       for (const group of groups) {
         const moved = routed.filter((entry) => githubHosted(entry.runsOn(EVENTS['push to main'], {}, { [group.name]: LABEL })));
@@ -245,54 +323,76 @@ describe('CI runner routing', () => {
       }
       for (const entry of routed) {
         expect(readers.get(entry.name), entry.name).toHaveLength(1);
-        expect([entry.job.needs].flat()[0], entry.name).toBe('route');
-        // A failed router must not skip a required job, which would count as passed.
-        expect(entry.job.if, entry.name).toBe('${{ !cancelled() }}');
+        expect([entry.job.needs].flat(), entry.name).toContain('route');
       }
     }
   });
 
-  test('each router declares the total slots of the other routers as ROUTE_PEER_SLOTS', () => {
-    for (const router of routers) {
-      const env = router.job.steps.find((step: any) => step.id === 'route').env;
-      const peerSlots = routers
-        .filter((other) => other !== router)
-        .flatMap((other) => groupsOf(other))
-        .reduce((sum, { slots }) => sum + slots, 0);
-      const raw = String(env.ROUTE_PEER_SLOTS ?? '');
-      const declared = /^\d+$/.test(raw)
-        ? Number(raw)
-        : Number(raw.match(/^\$\{\{\s*github\.event_name == 'workflow_dispatch' && '0' \|\| '(\d+)'\s*\}\}$/)?.[1]);
-      expect(declared, router.name).toBe(peerSlots);
+  test('jobs that wait for the router use their fallback runners when outputs are missing or empty', () => {
+    const consumers = jobs.filter(({ job }) => [job.needs].flat().includes('route'));
+    expect(consumers.map(({ name }) => name).sort()).toEqual([
+      'ci.yml audit', 'ci.yml native-build', 'ci.yml native-hooks', 'ci.yml native-parity',
+      'ci.yml native-viewer', 'ci.yml package-tests', 'ci.yml packages', 'ci.yml python',
+      'ci.yml render-parity', 'ci.yml rust', 'ci.yml rust-features', 'ci.yml rust-features-xlsx-wasm',
+      'ci.yml rust-integration',
+      'e2e.yml browser', 'e2e.yml browser-build', 'e2e.yml corpus',
+    ]);
+    const emptyOutputs = Object.fromEntries(Object.keys(everyGroup).map((group) => [group, '']));
+    for (const entry of consumers) {
+      const condition = entry.name === 'ci.yml render-parity'
+        ? "${{ !cancelled() && needs.native-build.result == 'success' && needs.native-parity.result == 'success' }}"
+        : '${{ !cancelled() }}';
+      expect(entry.job.if, entry.name).toBe(condition);
+      const fallback = entry.runners['push to main'].unset;
+      for (const [event, github] of Object.entries(EVENTS)) {
+        for (const [variables, vars] of Object.entries(VARIABLES)) {
+          const expected = vars.BO_CI_RUNNER ? [vars.BO_CI_RUNNER] : fallback;
+          const context = `${entry.name}: ${event}, ${variables}`;
+          expect(entry.runners[event][variables], context).toEqual(expected);
+          expect(entry.runsOn(github, vars, emptyOutputs), context).toEqual(expected);
+        }
+      }
     }
   });
 
-  test('routed jobs run GitHub-hosted unless the pull request is a fork, BO_CI_RUNNER pins them or BO_CI_SPILL is off', () => {
-    for (const entry of kyoraJobs.filter(({ id }) => id !== 'route')) {
-      for (const event of TRUSTED) {
+  test('ROUTE_PEER_GROUPS matches the other router groups and is empty on E2E dispatch', () => {
+    for (const router of routers) {
+      const peer = routers.find((other) => other.file !== router.file)!;
+      for (const event of Object.keys(EVENTS)) {
+        const expected = router.file === 'e2e.yml' && event === 'dispatch' ? '' : routingEnv(peer).ROUTE_GROUPS;
+        const groups = resolve(routingEnv(router).ROUTE_PEER_GROUPS, { github: EVENTS[event] });
+        expect(groups, `${router.name}: ${event}`).toEqual([expected]);
+      }
+    }
+  });
+
+  test('route outputs select GitHub-hosted runners for all events and overrides take priority', () => {
+    for (const entry of routedJobs) {
+      for (const event of Object.keys(EVENTS)) {
         expect(entry.runsOn(EVENTS[event], {}, everyGroup), `${entry.name}: ${event}`).toEqual([LABEL]);
+        expect(entry.runners[event]['BO_CI_ROUTER_RUNNER=ubuntu-latest'], entry.name).toEqual(entry.runners[event].unset);
+        expect(entry.runsOn(EVENTS[event], VARIABLES['BO_CI_ROUTER_RUNNER=ubuntu-latest'], everyGroup), entry.name).toEqual([LABEL]);
         expect(entry.runsOn(EVENTS[event], VARIABLES['BO_CI_RUNNER=kyora-8x8'], everyGroup), entry.name).toEqual(['kyora-8x8']);
         expect(entry.runsOn(EVENTS[event], VARIABLES['BO_CI_SPILL=off'], everyGroup), entry.name).toEqual(
           entry.runners['push to main'].unset
         );
-      }
-      for (const event of UNTRUSTED) {
-        expect(entry.runsOn(EVENTS[event], {}, everyGroup), `${entry.name}: ${event}`).toEqual(['ubuntu-latest']);
       }
     }
   });
 
   test('Playwright installs browsers without system packages, which only a separate retried install-deps step adds', () => {
     const installers = jobs.filter(({ job }) => runSteps(job).some((run) => /\bplaywright install-deps\b/.test(run)));
-    expect(installers.map(({ name }) => name).sort()).toEqual(['e2e.yml browser', 'visual-fidelity.yml measure']);
+    expect(installers.map(({ name }) => name).sort()).toEqual(['ci.yml render-parity', 'e2e.yml browser', 'visual-fidelity.yml measure']);
     for (const { name, job } of jobs) {
       for (const run of runSteps(job)) {
         expect(run, name).not.toMatch(/--with-deps\b/);
         if (/\bplaywright install-deps\b/.test(run)) {
           expect(run, name).not.toMatch(/\bplaywright install(?!-deps)\b/);
-          expect(run, name).toMatch(/for attempt in 1 2 3\b/);
-          expect(run, name).toMatch(/\bif bunx playwright install-deps chromium; then exit 0; fi\b/);
+          expect(run.match(/\bplaywright\s+install-deps\b/g), name).toHaveLength(1);
+          expect(run, name).toMatch(/^for attempt in 1 2 3; do\n  if timeout --kill-after=[1-9]\d*s [1-9]\d*m bunx playwright install-deps chromium; then exit 0; else status=\$\?; fi$/m);
           expect(run, name).not.toMatch(/\btimeout \d+ bunx playwright install-deps\b/);
+          expect(run, name).toMatch(/^  if \[ "\$status" = 124 \] \|\| \[ "\$status" = 137 \]; then\n    echo "\$warning \(timed out\)"\n    sudo pkill -KILL -x apt-get \|\| true\n    sudo pkill -KILL -x dpkg \|\| true\n    sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=[1-9]\d*s [1-9]\d*m dpkg --configure -a \|\| true\n  else$/m);
+          expect(run.trimEnd(), name).toMatch(/\ndone\necho "::group::Resolver diagnosis"\ncat \/etc\/resolv\.conf \|\| true\nresolvectl status 2>\/dev\/null \| head -20 \|\| true\ngetent hosts archive\.ubuntu\.com \|\| echo "lookup failed"\necho "::endgroup::"\nexit 1$/);
           expect(run, name).toMatch(/Acquire::Retries "1"; Acquire::http::Timeout "20"; Acquire::https::Timeout "20"; DPkg::Lock::Timeout "60"; Acquire::AllowReleaseInfoChange::Label "true";' \| sudo tee \/etc\/apt\/apt\.conf\.d\/80-ci-retries\b/);
           expect(run, name).not.toMatch(/AllowReleaseInfoChange(?!::Label "true";)|allow-releaseinfo-change/);
         }
@@ -314,6 +414,242 @@ describe('CI runner routing', () => {
         expect(String(step.uses ?? ''), name).not.toMatch(/^docker:\/\/|^docker\/|^EmbarkStudios\/cargo-deny-action@/);
       }
       for (const timeout of timeouts(job)) expect(timeout, name).toBeLessThan(120);
+    }
+  });
+
+  test('the Rust jobs have separate timeouts and the named gate always checks all four', () => {
+    const { job: rust } = jobs.find(({ name }) => name === 'ci.yml rust')!;
+    const { job: integration } = jobs.find(({ name }) => name === 'ci.yml rust-integration')!;
+    const { job: features } = jobs.find(({ name }) => name === 'ci.yml rust-features')!;
+    const { job: xlsxWasm } = jobs.find(({ name }) => name === 'ci.yml rust-features-xlsx-wasm')!;
+    const { job: gate } = jobs.find(({ name }) => name === 'ci.yml rust-gate')!;
+    expect(rust.name).toBe('Rust tests');
+    expect(rust['timeout-minutes']).toBe(60);
+    expect(integration.name).toBe('Rust integration tests');
+    expect(integration['timeout-minutes']).toBe(75);
+    expect(features.name).toBe('Rust optional features');
+    expect(features['timeout-minutes']).toBe(60);
+    expect(xlsxWasm.name).toBe('Rust optional features (XLSX, WebAssembly, PDFium)');
+    expect(xlsxWasm['timeout-minutes']).toBe(75);
+    expect(gate.name).toBe('Rust gate');
+    expect(gate['timeout-minutes']).toBe(5);
+    expect(gate.needs).toEqual(['rust', 'rust-integration', 'rust-features', 'rust-features-xlsx-wasm']);
+    expect(gate.if).toBe('${{ always() }}');
+    expect(gate['runs-on']).toBe("${{ vars.BO_CI_RUNNER || 'kyora-4x8' }}");
+  });
+
+  test('the Rust gate checks all four job results', () => {
+    const { job } = jobs.find(({ name }) => name === 'ci.yml rust-gate')!;
+    expect(job.steps).toHaveLength(1);
+    const [step] = job.steps;
+    expect(step.env).toEqual({
+      RUST_RESULT: '${{ needs.rust.result }}',
+      RUST_INTEGRATION_RESULT: '${{ needs.rust-integration.result }}',
+      RUST_FEATURES_RESULT: '${{ needs.rust-features.result }}',
+      RUST_FEATURES_XLSX_WASM_RESULT: '${{ needs.rust-features-xlsx-wasm.result }}',
+    });
+    expect(step.run).toBe('[[ "$RUST_RESULT" == "success" && "$RUST_INTEGRATION_RESULT" == "success" && "$RUST_FEATURES_RESULT" == "success" && "$RUST_FEATURES_XLSX_WASM_RESULT" == "success" ]]');
+  });
+
+  test.each(['rust-integration', 'rust-features', 'rust-features-xlsx-wasm'])('%s uses the same runner selection as Rust tests', (id) => {
+    const rust = jobs.find(({ name }) => name === 'ci.yml rust')!;
+    const other = jobs.find(({ name }) => name === `ci.yml ${id}`)!;
+    expect(other.job['runs-on']).toBe(rust.job['runs-on']);
+    for (const event of FORK_EVENTS) {
+      for (const vars of Object.values(VARIABLES)) {
+        const rustRunner = rust.runsOn(EVENTS[event], vars);
+        expect(rustRunner, event).toEqual(rust.runsOn(EVENTS['same-repository pull request'], vars));
+        expect(other.runsOn(EVENTS[event], vars), event).toEqual(rustRunner);
+      }
+    }
+  });
+
+  test('the Rust jobs split unit and doc tests, integration tests and optional features', () => {
+    const { job: rust } = jobs.find(({ name }) => name === 'ci.yml rust')!;
+    const { job: integration } = jobs.find(({ name }) => name === 'ci.yml rust-integration')!;
+    const { job: features } = jobs.find(({ name }) => name === 'ci.yml rust-features')!;
+    const { job: xlsxWasm } = jobs.find(({ name }) => name === 'ci.yml rust-features-xlsx-wasm')!;
+    const stepLabel = (step: { name?: string; uses?: string }) => step.name ?? step.uses;
+    const setup = [
+      'actions/checkout@v7.0.1',
+      'Free disk space',
+      'Detect Rust workspace',
+      './.github/actions/rust-toolchain',
+      'jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd',
+      'Route Cargo through mbx',
+    ];
+    expect(rust.steps.map(stepLabel)).toEqual([
+      ...setup,
+      'Format check',
+      'Clippy',
+      'Lint standalone Rust bindings',
+      'Test the native heap counters and panic lines, then free their build for the workspace tests',
+      'Lint the standalone fuzz package',
+      'Test',
+      'Test DOCX at depth 128 in Rust',
+      'Package publishable crates',
+      'taiki-e/install-action@v2',
+      'License and advisory gate',
+      'License and advisory gate for the fuzz package',
+      'Disk usage',
+    ]);
+    expect(rust.steps.find((step: any) => step.name === 'Test').run.trim().split('\n')).toEqual([
+      'cargo test --lib --bins',
+      'cargo test --doc',
+    ]);
+    expect(integration.steps.map(stepLabel)).toEqual([
+      ...setup,
+      'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
+      'Test',
+      'Disk usage',
+    ]);
+    expect(integration.env).toEqual(rust.env);
+    expect(integration.steps.find((step: any) => step.name === 'Test').run).toBe('node scripts/rust-integration-tests.mjs');
+    expect(integration.steps.at(-1)).toEqual(rust.steps.at(-1));
+    expect(features.steps.map(stepLabel)).toEqual([
+      ...setup,
+      'Clippy optional features',
+      'Test optional features',
+      'Test the DOCX PDF adapter',
+    ]);
+    expect(xlsxWasm.steps.map(stepLabel)).toEqual([
+      ...setup,
+      'Test XLSX optional features',
+      'Test XLSX stored formats with serde_json arbitrary_precision',
+      'Read the locked wasm-bindgen version',
+      'taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12',
+      'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
+      'Test JavaScript-free WebAssembly',
+      'Check DOCX PDF text with PDFium',
+    ]);
+    expect(xlsxWasm.env).toEqual(features.env);
+    const nodeSetup = (job: any) => job.steps.find((step: any) => step.uses?.startsWith('actions/setup-node@'));
+    expect(nodeSetup(integration)).toEqual(nodeSetup(xlsxWasm));
+    for (const [id, job, toolchain] of [
+      ['rust-integration', integration, undefined],
+      ['rust-features', features, { components: 'clippy' }],
+      ['rust-features-xlsx-wasm', xlsxWasm, { targets: 'wasm32-unknown-unknown' }],
+    ]) {
+      expect(job.steps.find((step: any) => step.uses === './.github/actions/rust-toolchain').with).toEqual(toolchain);
+      expect(job.steps.find((step: any) => step.id === 'mbx').with['cache-generation']).toBe(`${id}-v1`);
+      for (const step of job.steps.slice(setup.length)) {
+        if (step.name === 'Disk usage') continue;
+        expect(step.if, step.name).toBe("steps.ws.outputs.present == 'true'");
+      }
+    }
+  });
+
+  test('the Rust optional features jobs run each Cargo command exactly once', () => {
+    const { job: features } = jobs.find(({ name }) => name === 'ci.yml rust-features')!;
+    const { job: xlsxWasm } = jobs.find(({ name }) => name === 'ci.yml rust-features-xlsx-wasm')!;
+    const commands = [features, xlsxWasm].flatMap(runSteps)
+      .flatMap((run) => run.split(/(?<!\\)\n/))
+      .filter((line) => /\bcargo\s/.test(line));
+    expect(commands).toEqual([
+      'cargo clippy -p betteroffice-drawingml --all-targets --all-features -- -D warnings',
+      'cargo clippy -p betteroffice-metafile --all-targets --all-features -- -D warnings',
+      'cargo clippy -p betteroffice-docx-parse --all-targets --features tiff,metafile -- -D warnings',
+      'cargo clippy -p betteroffice-docx-edit --all-targets --features wasm -- -D warnings',
+      'cargo clippy -p betteroffice-docx --all-targets --all-features -- -D warnings',
+      'cargo clippy -p betteroffice-docx-layout --all-targets --features pdf,base-latin,test-support -- -D warnings',
+      'cargo clippy -p betteroffice-pptx --all-targets --all-features -- -D warnings',
+      'cargo clippy -p betteroffice-xlsx-ops -p betteroffice-xlsx --all-targets --features unstable-track-moves,unstable-track-visibility -- -D warnings',
+      'cargo clippy -p betteroffice-vsdx-edit --all-targets --all-features -- -D warnings',
+      'cargo clippy -p betteroffice-fonts --all-targets --features build -- -D warnings',
+      'cargo clippy -p betteroffice-fonts --all-targets --features woff2 -- -D warnings',
+      'cargo clippy -p betteroffice-fonts --all-targets --features manager -- -D warnings',
+      'cargo clippy -p betteroffice-fonts --all-targets --features manager,fonts-latin,fonts-intl,fonts-cjk -- -D warnings',
+      'cargo test -p betteroffice-drawingml --all-features',
+      'cargo test -p betteroffice-metafile --all-features',
+      'cargo test -p betteroffice-docx-parse --features tiff,metafile',
+      'cargo test -p betteroffice-docx --all-features',
+      'cargo test -p betteroffice-pptx --all-features',
+      'cargo test -p betteroffice-pptx-edit --features test-counters --test attach_scaling',
+      'cargo test -p betteroffice-pptx-parse --features test-counters --test splice_scaling',
+      'cargo test -p betteroffice-vsdx-edit --features wasm',
+      'cargo test -p betteroffice-docx-edit --features wasm --lib -- wasm:: wasm_memory::',
+      'cargo test -p betteroffice-docx-layout --no-default-features --test without_base_latin',
+      'cargo test -p betteroffice-docx-layout --features base-latin --test base_latin',
+      'cargo test -p betteroffice-docx-edit --features base-latin --test base_latin',
+      'cargo test -p betteroffice-fonts --features build',
+      'cargo test -p betteroffice-fonts --features woff2',
+      'cargo test -p betteroffice-fonts --features manager',
+      'cargo test -p betteroffice-fonts --features manager,fonts-latin,fonts-intl,fonts-cjk',
+      'cargo test --locked -p betteroffice-docx-layout --features pdf,base-latin,test-support --lib pdf::',
+      'cargo test -p betteroffice-xlsx-ops -p betteroffice-xlsx --features unstable-track-moves,unstable-track-visibility',
+      'cargo test --locked -p betteroffice-xlsx-ops --features serde_json/arbitrary_precision --lib preserved_format',
+      'package_id=$(cargo pkgid --locked wasm-bindgen)',
+      'cargo test -p betteroffice-wasm-no-js-tests --target wasm32-unknown-unknown',
+      'cargo run --locked -p betteroffice-docx --features pdf --example pdf_agreement -- "$out" \\\n' +
+        '  crates/docx-edit/tests/fixtures crates/betteroffice-docx/tests/fixtures crates/betteroffice-docx/tests/corpus/fixtures',
+    ]);
+  });
+
+  test('the Package gate leaves room for a cold Wasm build on kyora runners', () => {
+    expect(jobs.find(({ name }) => name === 'ci.yml packages')!.job['timeout-minutes']).toBe(75);
+  });
+
+  test('the Package tests leave room for a busy runner fleet', () => {
+    expect(jobs.find(({ name }) => name === 'ci.yml package-tests')!.job['timeout-minutes']).toBe(90);
+  });
+
+  test('the Native gate jobs have separate timeouts and the named gate always checks all three', () => {
+    const { job: build, workflow } = jobs.find(({ name }) => name === 'ci.yml native-build')!;
+    const { job: packages } = jobs.find(({ name }) => name === 'ci.yml native-packages')!;
+    const { job: parity } = jobs.find(({ name }) => name === 'ci.yml native-parity')!;
+    const { job: gate } = jobs.find(({ name }) => name === 'ci.yml native')!;
+    expect(workflow.on.pull_request).toBeNull();
+    expect(build['timeout-minutes']).toBe(65);
+    expect(packages.name).toBe('Native package tests (${{ matrix.shard }})');
+    expect(packages['timeout-minutes']).toBe('${{ matrix.limit }}');
+    expect(timeouts(packages)).toEqual([45, 30, 30]);
+    expect(parity['timeout-minutes']).toBe(50);
+    expect(build.needs).toBe('route');
+    expect(parity.needs).toBe('route');
+    expect(packages.needs).toEqual(['native-build', 'native-parity']);
+    expect(build.if).toBe('${{ !cancelled() }}');
+    expect(parity.if).toBe('${{ !cancelled() }}');
+    expect(packages.if).toBe("${{ !cancelled() && needs.native-build.result == 'success' && needs.native-parity.result == 'success' }}");
+    expect(gate.name).toBe('Native gate');
+    expect(gate['timeout-minutes']).toBe(5);
+    expect(gate.needs).toEqual(['native-build', 'native-packages', 'native-parity']);
+    expect(gate.if).toBe('${{ always() }}');
+  });
+
+  test('the Native gate checks all three job results', () => {
+    const { job } = jobs.find(({ name }) => name === 'ci.yml native')!;
+    expect(job.steps).toHaveLength(1);
+    const [step] = job.steps;
+    expect(step.env).toEqual({
+      NATIVE_BUILD_RESULT: '${{ needs.native-build.result }}',
+      NATIVE_PACKAGES_RESULT: '${{ needs.native-packages.result }}',
+      NATIVE_PARITY_RESULT: '${{ needs.native-parity.result }}',
+    });
+    expect(step.run).toBe('[[ "$NATIVE_BUILD_RESULT" == "success" && "$NATIVE_PACKAGES_RESULT" == "success" && "$NATIVE_PARITY_RESULT" == "success" ]]');
+  });
+
+  test.each(['rust-gate', 'native'])('%s needs every job in its family', (gate) => {
+    const { job, workflow } = jobs.find(({ name }) => name === `ci.yml ${gate}`)!;
+    const prefix = gate === 'rust-gate' ? 'rust' : 'native-';
+    const family = Object.keys(workflow.jobs).filter((id) =>
+      id.startsWith(prefix) && id !== gate && id !== 'native-viewer' && id !== 'native-hooks'
+    );
+    expect([...job.needs].sort()).toEqual(family.sort());
+  });
+
+  test.each(['rust-gate', 'native'])('%s succeeds only when every result is success', (gate) => {
+    const { job } = jobs.find(({ name }) => name === `ci.yml ${gate}`)!;
+    const [step] = job.steps;
+    const results = ['success', 'failure', 'cancelled', 'skipped', ''];
+    const axes = Object.fromEntries(job.needs.map((id: string) => [id, results]));
+    for (const row of combinations(axes)) {
+      const needs = Object.fromEntries(Object.entries(row).map(([id, result]) => [id, { result }]));
+      let condition = step.run.slice(3, -3).replaceAll('"success"', "'success'");
+      for (const [key, expression] of Object.entries(step.env)) {
+        const [result] = resolve(expression, { needs });
+        condition = condition.replace(`"$${key}"`, `'${result}'`);
+      }
+      expect(evaluate(condition, {}), JSON.stringify(row)).toBe(Object.values(row).every((result) => result === 'success'));
     }
   });
 

@@ -60,7 +60,8 @@ and a fill drops it outside undo history. Collaboration updates integrate
 whatever values they carry; saving ignores a text control's value, and
 discovery reads its content and flags the value with `legacy-control-value`.
 
-`compare` backs the JavaScript package's `compareDocx`: it inspects two DOCX
+`compare` backs the JavaScript package's `compareDocx` and the native
+`compare::compare_docx`: it inspects two DOCX
 packages in full, aligns their body paragraphs, diffs the text of paired
 paragraphs with the bounded LCS from
 [betteroffice-ooxml-diff](https://crates.io/crates/betteroffice-ooxml-diff),

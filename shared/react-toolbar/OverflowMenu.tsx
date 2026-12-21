@@ -23,6 +23,7 @@ export interface OverflowMenuProps {
   /** A style, or one built from the trigger's hover, open and keyboard-focus state. */
   triggerStyle?: CSSProperties | ((state: ToolbarControlState) => CSSProperties);
   testId?: string;
+  closeOnFocusRemoval?: boolean;
   /** Called after an item ran, with the input that chose it. */
   onItemSelected?(modality: 'pointer' | 'keyboard'): void;
 }
@@ -33,7 +34,7 @@ export interface OverflowMenuProps {
  * submenus, Escape restores the trigger and Tab leaves the menu.
  */
 export const OverflowMenu = forwardRef<OverflowMenuHandle, OverflowMenuProps>(function OverflowMenu(
-  { label, trigger, entries, colors, triggerClassName, triggerStyle, testId, onItemSelected },
+  { label, trigger, entries, colors, triggerClassName, triggerStyle, testId, closeOnFocusRemoval, onItemSelected },
   ref
 ) {
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -144,6 +145,7 @@ export const OverflowMenu = forwardRef<OverflowMenuHandle, OverflowMenuProps>(fu
             mode="below"
             colors={palette}
             initialFocus={open}
+            closeOnFocusRemoval={closeOnFocusRemoval}
             onClose={(reason) => {
               close();
               if (reason !== 'tab') triggerRef.current?.focus({ preventScroll: true });

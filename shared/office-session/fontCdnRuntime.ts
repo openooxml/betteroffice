@@ -1,5 +1,6 @@
 import { workerFontAssets } from './optionalFontPacks';
 import type { FontCdnConfiguration as SessionFontCdnConfiguration } from './fontCdn';
+import { parseRemoteFontCssUrl } from './remoteFontUrl';
 
 export interface FontCdnConfiguration extends SessionFontCdnConfiguration {
   implicit?: true;
@@ -13,6 +14,7 @@ type FontGlobals = {
 };
 
 type Failure = { error: Error; until: number };
+type RemoteFontProvider = 'bunny' | 'google' | 'off' | { cssUrl: string | URL };
 
 export interface ImplicitFontCdnBase {
   transfer: Promise<void>;
@@ -25,12 +27,14 @@ export const JSDELIVR = 'https://cdn.jsdelivr.net/npm/';
 export const STALL_MS = 10_000;
 const CONFIGURATION = Symbol.for('betteroffice.fonts.cdn');
 const CONFIGURED_HERE = Symbol.for('betteroffice.fonts.cdn.configured-here');
+const REMOTE_PROVIDER = Symbol.for('betteroffice.fonts.remote-provider');
 const COOLDOWN = Symbol.for('betteroffice.fonts.cdn.cooldown');
 const TEST_GLOBALS = Symbol.for('betteroffice.fonts.cdn.test-globals');
 
 const scope = globalThis as FontGlobals & {
   [CONFIGURATION]?: FontCdnConfiguration;
   [CONFIGURED_HERE]?: true;
+  [REMOTE_PROVIDER]?: RemoteFontProvider;
   [COOLDOWN]?: Map<string, ImplicitFontCdnBase>;
   [TEST_GLOBALS]?: FontGlobals;
 };
@@ -62,6 +66,26 @@ export function setFontCdnConfiguration(configuration: FontCdnConfiguration | un
   else scope[CONFIGURATION] = { ...configuration };
   if (configuredHere) scope[CONFIGURED_HERE] = configuredHere;
   else delete scope[CONFIGURED_HERE];
+}
+
+export function getPageRemoteFontProvider(): RemoteFontProvider | undefined {
+  const provider = scope[REMOTE_PROVIDER];
+  return typeof provider === 'object' ? { ...provider } : provider;
+}
+
+export function setPageRemoteFontProvider(provider: RemoteFontProvider | undefined): void {
+  if (provider === undefined) {
+    delete scope[REMOTE_PROVIDER];
+  } else if (provider === 'off' || provider === 'bunny' || provider === 'google') {
+    scope[REMOTE_PROVIDER] = provider;
+  } else if (provider !== null && typeof provider === 'object') {
+    const { cssUrl } = provider;
+    const href = typeof cssUrl === 'string' ? cssUrl : URL.prototype.toString.call(cssUrl);
+    const url = parseRemoteFontCssUrl(href, typeof location === 'undefined' ? undefined : location.href);
+    scope[REMOTE_PROVIDER] = { cssUrl: url.href };
+  } else {
+    throw new TypeError('Unknown remote font provider');
+  }
 }
 
 export function workerFontCdnConfiguration(reply: { cdn?: FontCdnConfiguration } | undefined): FontCdnConfiguration | undefined {

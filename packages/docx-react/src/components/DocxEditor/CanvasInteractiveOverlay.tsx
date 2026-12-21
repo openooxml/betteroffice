@@ -39,12 +39,14 @@ const makeOverlay = (page: DisplayPage, t: TFunction): HTMLElement =>
 export function CanvasInteractiveOverlay({
   page,
   zoom = 1,
+  fitToWidth = false,
   active = true,
   defer = false,
   register,
 }: {
   page: DisplayPage;
   zoom?: number;
+  fitToWidth?: boolean;
   /** See {@link CanvasPageMirror}. */
   active?: boolean;
   /** The first build may wait for idle time. */
@@ -81,7 +83,8 @@ export function CanvasInteractiveOverlay({
         left: 0,
         top: 0,
         pointerEvents: 'none',
-        transform: zoom !== 1 ? `scale(${zoom})` : undefined,
+        zoom: fitToWidth ? zoom : undefined,
+        transform: !fitToWidth && zoom !== 1 ? `scale(${zoom})` : undefined,
         transformOrigin: '0 0',
       }}
     />

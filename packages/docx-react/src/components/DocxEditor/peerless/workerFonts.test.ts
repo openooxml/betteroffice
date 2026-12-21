@@ -1,8 +1,9 @@
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import * as fontManager from '@betteroffice/fonts';
 import { configureDefaultFonts } from '@betteroffice/docx/layout';
 import { customWorkerFontFaces, fontEnvironmentForRegistrations, prepareWorkerFontEnvironment, uncoveredFontRequirements } from './workerFonts';
+
+const fontManager = await import('@betteroffice/fonts');
 
 afterEach(() => { mockFetch?.mockRestore(); configureDefaultFonts({}); });
 let mockFetch: ReturnType<typeof spyOn> | undefined;
@@ -67,6 +68,16 @@ test('custom WOFF and WOFF2 bytes pass unchanged to worker preparation', async (
     expect(faces).toMatchObject([{ family: 'Custom', weight: 'bold', data }]);
     mockFetch.mockRestore();
   }
+});
+
+test('a URL face with undefined data fetches its source', async () => {
+  const data = Uint8Array.of(1, 2, 3).buffer;
+  mockFetch = spyOn(globalThis, 'fetch').mockResolvedValue(new Response(data));
+  const { signal } = new AbortController();
+  const font = { family: 'Custom', src: '/face', data: undefined };
+  const faces = await customWorkerFontFaces([font], signal);
+  expect(mockFetch).toHaveBeenCalledWith(font.src, { signal });
+  expect(faces).toMatchObject([{ family: font.family, data }]);
 });
 
 test('captured registrations become face slots with style chains and substitute identities', () => {

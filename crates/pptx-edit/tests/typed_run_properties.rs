@@ -338,6 +338,8 @@ fn clearing_the_latin_font_in_a_new_text_box_leaves_no_east_asian_face() {
                     font_family: Some("Arial".to_owned()),
                     ..TextStyle::default()
                 },
+                autofit: None,
+                text_insets: None,
             },
         )
         .unwrap();

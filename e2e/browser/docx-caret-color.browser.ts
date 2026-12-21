@@ -65,13 +65,23 @@ function contrast(a: [number, number, number], b: [number, number, number]) {
   return (light! + 0.05) / (dark! + 0.05);
 }
 
+function caretClip(box: { x: number; y: number; width: number; height: number }) {
+  return { x: Math.floor(box.x) - 1, y: Math.round(box.y + box.height / 2) - 1, width: Math.ceil(box.width) + 2, height: 2 };
+}
+
 async function caretContrast(page: Page) {
-  const box = await caretBox(page);
-  const clip = { x: Math.floor(box.x) - 1, y: Math.round(box.y + box.height / 2) - 1, width: Math.ceil(box.width) + 2, height: 2 };
+  let clip = caretClip(await caretBox(page));
   const frames: [number, number, number][][] = [];
   let best = 0;
-  for (let attempt = 0; attempt < 16 && best < 3; attempt += 1) {
+  for (let attempt = 0; attempt < 32 && best < 3; attempt += 1) {
     const frame = await pixels(page, clip);
+    const now = caretClip(await caretBox(page));
+    if (now.x !== clip.x || now.y !== clip.y || now.width !== clip.width) {
+      clip = now;
+      frames.length = 0;
+      best = 0;
+      continue;
+    }
     for (const seen of frames) frame.forEach((pixel, index) => { best = Math.max(best, contrast(pixel, seen[index]!)); });
     frames.push(frame);
     await page.waitForTimeout(140);

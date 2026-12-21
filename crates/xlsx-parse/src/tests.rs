@@ -14,6 +14,7 @@ use crate::write::{
 use crate::{
     ParseError, SaveEdits, SharedStringCells, SheetAxes, serialize_workbook,
     serialize_workbook_with_package_and_origins_after_edits_and_active_sheet_with_axes,
+    worksheet_has_alternate_content,
 };
 
 /// Materializes entries a borrowed-entry save returns, so a fixture stays
@@ -1150,7 +1151,7 @@ fn records_which_shared_strings_carry_runs() {
     let parsed = parse_workbook_with_package(&parts).unwrap();
     assert_eq!(
         parsed.workbook.shared_strings,
-        ["plain", "\n    Bold\n     tail & more\n  ", " spaced ph"]
+        ["plain", "\n    Bold\n     tail & more\n  ", " spaced "]
     );
     assert!(!parsed.package.shared_string_is_rich(0));
     assert!(parsed.package.shared_string_is_rich(1));
@@ -1161,6 +1162,59 @@ fn records_which_shared_strings_carry_runs() {
         b"<sst><si><t>open".to_vec(),
     ));
     assert!(parse_workbook(&truncated).is_err());
+}
+
+fn phonetic_string_package(shared: &str, inline: &str) -> Vec<(String, Vec<u8>)> {
+    let sst = format!(r#"<sst><si><t>A</t><rPh sb="0" eb="1"><t>{shared}</t></rPh></si></sst>"#);
+    let body = format!(
+        r#"<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><t>B</t><rPh sb="0" eb="1"><t>{inline}</t></rPh></is></c></row></sheetData>"#
+    );
+    let mut parts = package(&body, &[], false);
+    parts.push(("xl/sharedStrings.xml".to_string(), sst.into_bytes()));
+    parts
+}
+
+#[test]
+fn rejects_unknown_entities_in_shared_and_inline_phonetic_text() {
+    for (shared, inline) in [("&bogus;", "&amp;"), ("&amp;", "&bogus;")] {
+        let parts = phonetic_string_package(shared, inline);
+        assert!(
+            matches!(
+                parse_workbook(&parts),
+                Err(ParseError::Malformed(message)) if message.contains("&bogus;")
+            ),
+            "shared={shared}, inline={inline}"
+        );
+    }
+}
+
+#[test]
+fn rejects_invalid_utf8_in_shared_and_inline_phonetic_text() {
+    for reading in ["~", "<![CDATA[~]]>"] {
+        for path in ["xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"] {
+            let mut parts = phonetic_string_package(reading, reading);
+            let (_, bytes) = parts.iter_mut().find(|(name, _)| name == path).unwrap();
+            let marker = bytes.iter().position(|&byte| byte == b'~').unwrap();
+            bytes[marker] = 0xff;
+            assert!(
+                matches!(parse_workbook(&parts), Err(ParseError::Xml(_))),
+                "{path}, reading={reading}"
+            );
+        }
+    }
+}
+
+#[test]
+fn accepts_defined_phonetic_entities_without_appending_them_to_cell_text() {
+    let wb = parse_workbook(&phonetic_string_package("&amp;", "&amp;")).unwrap();
+    for (address, base) in [("A1", "A"), ("B1", "B")] {
+        assert_eq!(
+            cell_at(&wb, address).value,
+            CellValue::Text {
+                value: base.to_string()
+            }
+        );
+    }
 }
 
 fn sources_package() -> Vec<(String, Vec<u8>)> {
@@ -8429,6 +8483,223 @@ fn imported_series(part: &[u8], workbook: &Workbook) -> ooxml_drawingml::chart::
         .clone()
 }
 
+fn range_chart(other_series: &str, extra: &str) -> String {
+    format!(
+        r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+        <c:chart><c:plotArea><c:barChart><c:barDir val="col"/>
+        <c:ser><c:idx val="0"/><c:order val="0"/>
+        <c:cat><c:numRef><c:f>'Data'!$A$2:$A$3</c:f></c:numRef></c:cat>
+        <c:val><c:numRef><c:f>'Data'!$B$2:$B$3</c:f></c:numRef></c:val>
+        </c:ser>{other_series}</c:barChart></c:plotArea></c:chart>{extra}</c:chartSpace>"#
+    )
+}
+
+#[test]
+fn openpyxl_ranges_draw_without_caches() {
+    use ooxml_drawingml::chart::{PlotChart, PlotRect, plot_chart};
+
+    let workbook = imported_source();
+    let theme = &workbook.styles.theme;
+    let xml = range_chart("", "")
+        .replace("xmlns:c", "xmlns")
+        .replace("c:", "");
+    let part = xml.as_bytes();
+    let space = crate::preserved_chart_space(part, &workbook, "Data", theme).unwrap();
+    let series = &space.plot_groups[0].series[0];
+    assert_eq!(series.categories, ["Spring", "Summer"]);
+    assert_eq!(series.values, [100.0, 200.0]);
+    let rect = PlotRect {
+        x: 0.0,
+        y: 0.0,
+        w: 400.0,
+        h: 300.0,
+    };
+    let cached = imported_chart("Data!A2:A3", "Data!B2:B3");
+    let expected = crate::preserved_chart_space(&cached, &workbook, "Data", theme).unwrap();
+    assert_eq!(
+        plot_chart(&PlotChart::from(&space), rect),
+        plot_chart(&PlotChart::from(&expected), rect)
+    );
+    assert_eq!(
+        crate::edited_chart_space(part, &workbook, "Data", theme).unwrap(),
+        space
+    );
+}
+
+#[test]
+fn shared_categories_keep_their_cached_labels() {
+    let xml = range_chart(
+        r#"<c:ser><c:idx val="1"/><c:order val="1"/>
+        <c:cat><c:strRef><c:f>'Data'!$A$2:$A$3</c:f><c:strCache>
+        <c:pt idx="0"><c:v>Old</c:v></c:pt></c:strCache></c:strRef></c:cat>
+        <c:val><c:numRef><c:f>'Data'!$B$2:$B$3</c:f><c:numCache>
+        <c:pt idx="0"><c:v>7</c:v></c:pt><c:extLst/></c:numCache></c:numRef></c:val></c:ser>"#,
+        "",
+    );
+    let workbook = imported_source();
+    let theme = &workbook.styles.theme;
+    let space = crate::preserved_chart_space(xml.as_bytes(), &workbook, "Data", theme).unwrap();
+    assert_eq!(space, crate::chart_space(xml.as_bytes(), theme).unwrap());
+    let series = &space.plot_groups[0].series;
+    assert!(series[0].categories.is_empty());
+    assert!(series[0].values.is_empty());
+    assert_eq!(series[1].categories, ["Old"]);
+    assert_eq!(series[1].values, [7.0]);
+}
+
+#[test]
+fn extension_caches_and_literals_block_generation() {
+    for tag in [
+        "numCache",
+        "strCache",
+        "multiLvlStrCache",
+        "numLit",
+        "strLit",
+    ] {
+        let extra = format!("<c:extLst><c:ext><c:{tag}/></c:ext></c:extLst>");
+        let series = imported_series(range_chart("", &extra).as_bytes(), &imported_source());
+        assert!(series.categories.is_empty(), "{tag}");
+        assert!(series.values.is_empty(), "{tag}");
+    }
+}
+
+#[test]
+fn extension_cache_and_literal_suffixes_block_generation() {
+    for tag in ["dlblRangeCache", "vendorLit"] {
+        let extra = format!(
+            r#"<c:extLst><c:ext xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart">
+            <c15:{tag}/></c:ext></c:extLst>"#
+        );
+        let xml = range_chart("", &extra);
+        let part = xml.as_bytes();
+        let workbook = imported_source();
+        let theme = &workbook.styles.theme;
+        let authored = crate::chart_space(part, theme).unwrap();
+        assert!(authored.plot_groups[0].series[0].values.is_empty());
+        assert_eq!(
+            crate::preserved_chart_space(part, &workbook, "Data", theme).unwrap(),
+            authored
+        );
+        assert_eq!(
+            crate::edited_chart_space(part, &workbook, "Data", theme).unwrap(),
+            authored
+        );
+    }
+}
+
+#[test]
+fn oversized_generated_caches_leave_the_whole_chart_unchanged() {
+    let mut workbook = imported_source();
+    let label = "&".repeat(crate::MAX_TREE_BYTES / 128 / 2 / "&amp;".len());
+    for row in [1, 2] {
+        workbook.sheets[0].set_cell(
+            CellRef::new(row, 0),
+            Cell {
+                value: CellValue::Text {
+                    value: label.clone(),
+                },
+                ..Cell::default()
+            },
+        );
+    }
+    let series = r#"<c:ser>
+        <c:cat><c:strRef><c:f>Data!A2:A3</c:f></c:strRef></c:cat>
+        <c:val><c:numRef><c:f>Data!B2:B3</c:f></c:numRef></c:val></c:ser>"#;
+    let xml = range_chart(&series.repeat(127), "");
+    let part = xml.as_bytes();
+    let plan = crate::ChartRefreshPlan::new(part);
+    let refresh = plan.refresh(&workbook, "Data");
+    let no_edits = plan.refresh(&Workbook::default(), "Data");
+    assert!(refresh == no_edits);
+    let theme = &workbook.styles.theme;
+    assert_eq!(
+        plan.chart_space(&refresh, part, theme),
+        crate::chart_space(part, theme)
+    );
+}
+
+#[test]
+fn a_vendor_string_cache_blocks_generation_in_render_and_preview() {
+    let part = br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:x="urn:vendor">
+        <c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/>
+        <c:cat><c:strRef><c:f>Data!A2:A3</c:f><c:extLst><c:ext><x:strCache>
+        <x:pt idx="0"><x:v>Old one</x:v></x:pt><x:pt idx="1"><x:v>Old two</x:v></x:pt>
+        </x:strCache></c:ext></c:extLst></c:strRef></c:cat>
+        <c:val><c:numRef><c:f>Data!B2:B3</c:f></c:numRef></c:val>
+        </c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+    let workbook = imported_source();
+    let theme = &workbook.styles.theme;
+    let authored = crate::chart_space(part, theme).unwrap();
+    let series = &authored.plot_groups[0].series[0];
+    assert_eq!(series.categories, ["Old one", "Old two"]);
+    assert!(series.values.is_empty());
+    assert_eq!(
+        crate::preserved_chart_space(part, &workbook, "Data", theme).unwrap(),
+        authored
+    );
+    assert_eq!(
+        crate::edited_chart_space(part, &workbook, "Data", theme).unwrap(),
+        authored
+    );
+}
+
+#[test]
+fn nested_series_do_not_supply_points() {
+    let nested = r#"<c:extLst><c:ext><c:ser><c:val><c:numRef><c:f>Data!B2:B3</c:f>
+        </c:numRef></c:val></c:ser></c:ext></c:extLst>"#;
+    let chart = range_chart("", "");
+    let values = "<c:numRef><c:f>'Data'!$B$2:$B$3</c:f></c:numRef>";
+    let xml = chart.replace(values, nested);
+    let series = imported_series(xml.as_bytes(), &imported_source());
+    assert_eq!(series.categories, ["Spring", "Summer"]);
+    assert!(series.values.is_empty());
+
+    let literal = format!(r#"<c:numLit><c:pt idx="0"><c:v>7</c:v></c:pt>{nested}</c:numLit>"#);
+    let xml = chart.replace(values, &literal);
+    let series = imported_series(xml.as_bytes(), &imported_source());
+    assert!(series.categories.is_empty());
+    assert_eq!(series.values, [7.0]);
+}
+
+#[test]
+fn a_chart_space_cache_refreshes_on_save() {
+    let chart = br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+        <c:f>Data!B2</c:f><c:numCache><c:pt idx="0"><c:v>7</c:v></c:pt></c:numCache>
+        </c:chartSpace>"#;
+    let mut source = charted_package();
+    set_part(&mut source, "xl/charts/chart1.xml", chart);
+    let parsed = parse_workbook_with_package(&source).unwrap();
+    let mut workbook = parsed.workbook.clone();
+    workbook.sheets[0].set_cell(
+        CellRef::new(1, 1),
+        Cell {
+            value: CellValue::Number { value: 42.0 },
+            ..Cell::default()
+        },
+    );
+    let saved = serialize_workbook_with_package(&workbook, &parsed.package).unwrap();
+    let written = part_bytes(&saved, "xl/charts/chart1.xml");
+    let expected = std::str::from_utf8(chart).unwrap().replace(
+        r#"<c:pt idx="0"><c:v>7</c:v>"#,
+        r#"<c:ptCount val="1"/><c:pt idx="0"><c:v>42</c:v>"#,
+    );
+    assert_eq!(written, expected.as_bytes());
+}
+
+#[test]
+fn fully_cached_series_refresh_without_rewriting_the_source() {
+    let part = imported_chart("Data!A2:A3", "Data!B2:B3");
+    let workbook = imported_source();
+    let series = imported_series(&part, &workbook);
+    assert_eq!(series.categories, ["Spring", "Summer"]);
+    assert_eq!(series.values, [100.0, 200.0]);
+    let mut source = charted_package();
+    set_part(&mut source, "xl/charts/chart1.xml", &part);
+    let parsed = parse_workbook_with_package(&source).unwrap();
+    let saved = serialize_workbook_with_package(&parsed.workbook, &parsed.package).unwrap();
+    assert_eq!(part_bytes(&saved, "xl/charts/chart1.xml"), part);
+}
+
 /// An imported chart replayed the cache the file was saved with, so a cell
 /// edit never reached it. Every reference this crate can resolve now comes
 /// from the grid instead.
@@ -8977,6 +9248,50 @@ fn a_chart_reference_holding_a_character_xml_cannot_carry_is_never_written() {
 }
 
 const MC: &str = r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006""#;
+
+#[test]
+fn worksheet_wrapper_probe_stays_inside_sheet_data() {
+    let xml = br#"<s:worksheet xmlns:s="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:m="urn:mc">
+        <s:sheetData>
+            <!-- </s:sheetData><m:AlternateContent/> -->
+            <![CDATA[</s:sheetData><m:AlternateContent/>]]>
+            <?extra </s:sheetData><m:AlternateContent/> ?>
+            <m:AlternateContentExtra/>
+        </s:sheetData >
+        <m:AlternateContent/>
+    </s:worksheet>"#;
+    assert!(!worksheet_has_alternate_content(xml).unwrap());
+    let xml = core::str::from_utf8(xml)
+        .unwrap()
+        .replace("<m:AlternateContentExtra/>", "<m:AlternateContent/>");
+    assert!(worksheet_has_alternate_content(xml.as_bytes()).unwrap());
+    let empty = br#"<worksheet><sheetData/><AlternateContent/></worksheet>"#;
+    assert!(!worksheet_has_alternate_content(empty).unwrap());
+}
+
+#[test]
+fn worksheet_wrapper_probe_resolves_the_sheet_data_namespace() {
+    for namespace in [crate::write::NS_MAIN, crate::write::NS_STRICT_MAIN] {
+        for foreign in [
+            "<x:sheetData/>",
+            "<x:sheetData><m:AlternateContent/></x:sheetData>",
+            r#"<sheetData xmlns="urn:test"/>"#,
+            "<sheetData/>",
+        ] {
+            let worksheet = |grid| {
+                format!(
+                    r#"<s:worksheet xmlns:s="{namespace}" xmlns:x="urn:test" xmlns:m="http://schemas.openxmlformats.org/markup-compatibility/2006">{foreign}{grid}</s:worksheet>"#
+                )
+            };
+            let wrapped = worksheet("<s:sheetData><m:AlternateContent/></s:sheetData>");
+            assert!(worksheet_has_alternate_content(wrapped.as_bytes()).unwrap());
+            let empty = worksheet("<s:sheetData/>");
+            assert!(!worksheet_has_alternate_content(empty.as_bytes()).unwrap());
+        }
+    }
+    let unqualified = br#"<worksheet xmlns:m="http://schemas.openxmlformats.org/markup-compatibility/2006"><sheetData><m:AlternateContent/></sheetData></worksheet>"#;
+    assert!(!worksheet_has_alternate_content(unqualified).unwrap());
+}
 
 fn alternate_cell(cell: &str) -> Workbook {
     let body = format!(r#"<sheetData><row r="1">{cell}</row></sheetData>"#);

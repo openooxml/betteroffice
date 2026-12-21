@@ -2,6 +2,7 @@ import type { ProjectionAllowance } from './projectionParity.allowlist';
 
 export const fields: readonly ProjectionAllowance[] = [
   { kind: 'field', path: 'deferred', reason: 'Field embeds use retained source fields.' },
+  { kind: 'unsourcedField', path: 'deferred', reason: 'A field with no source run is not written natively.' },
   { kind: 'hyperlink', path: 'deferred', reason: 'Hyperlink marks await native lowering.' },
   { kind: 'tab', path: 'deferred', reason: 'Tab embeds use retained source tabs.' },
   { kind: 'break', path: 'deferred', reason: 'Line breaks use retained source runs.' },
