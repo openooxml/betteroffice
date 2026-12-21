@@ -1425,7 +1425,7 @@ fn refuse_written_source_fields(
     changed: impl Iterator<Item = u32>,
     rewrites_paragraph_properties: bool,
 ) -> Result<(), SessionSaveError> {
-    let changed: Vec<u32> = changed.collect();
+    let changed: BTreeSet<u32> = changed.collect();
     if changed.is_empty() && written.removed.is_empty() && written.inserted.is_empty() {
         return Ok(());
     }
@@ -1457,7 +1457,7 @@ fn refuse_source_mark_revisions(
     written: &WrittenParagraphs,
     source: &XmlElement,
     keys: &[String],
-    changed: &[u32],
+    changed: &BTreeSet<u32>,
 ) -> Result<(), Unsupported> {
     let Some(body) = source.child("w", "body") else {
         return Ok(());

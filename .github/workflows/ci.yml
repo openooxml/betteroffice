@@ -588,6 +588,10 @@ jobs:
           df -h .
           du -sh target
 
+      - name: Remove the build folder before the cache export
+        if: always() && steps.ws.outputs.present == 'true'
+        run: rm -rf target
+
   rust-features:
     name: Rust optional features
     needs: route

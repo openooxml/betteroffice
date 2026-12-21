@@ -1014,7 +1014,7 @@ impl SavedFields {
         let Some(paragraph) = find_paragraph_mut(&mut self.body.content, locator) else {
             return false;
         };
-        let Some(template) = plain_run_template(paragraph) else {
+        let Some(template) = plain_run_template(&paragraph.content) else {
             return false;
         };
         replace_plain_run(paragraph, text.to_owned(), template);
@@ -1390,11 +1390,11 @@ type RunTemplate = Option<(
     Vec<docx_parse::DirectionScope>,
 )>;
 
-fn plain_run_template(paragraph: &Paragraph) -> Option<RunTemplate> {
-    if paragraph.content.is_empty() {
+fn plain_run_template(content: &[ParagraphContent]) -> Option<RunTemplate> {
+    if content.is_empty() {
         return Some(None);
     }
-    let [ParagraphContent::Inline(InlineNode::Run(run))] = paragraph.content.as_slice() else {
+    let [ParagraphContent::Inline(InlineNode::Run(run))] = content else {
         return None;
     };
     if !run
@@ -1418,7 +1418,7 @@ fn edit_plain_paragraph(
     client_id: u64,
     context: &EditCtx,
 ) -> Result<(Receipt, String)> {
-    let template = plain_run_template(paragraph)
+    let template = plain_run_template(&paragraph.content)
         .ok_or_else(|| Error::UnsupportedParagraphEdit(label.to_owned()))?;
     let current = get_paragraph_text(paragraph);
     let style = paragraph
