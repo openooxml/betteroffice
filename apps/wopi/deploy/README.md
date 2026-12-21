@@ -48,7 +48,8 @@ docker compose -f apps/wopi/deploy/nextcloud.compose.yml exec nextcloud php occ 
 docker compose -f apps/wopi/deploy/nextcloud.compose.yml exec nextcloud php occ richdocuments:activate-config --callback-url=http://nextcloud
 ```
 
-The last command must end with `Detected WOPI server: BetterOffice`.
+The output of the last command must include a line starting with
+`Detected WOPI server: BetterOffice`.
 
 In Settings, Administration, Nextcloud Office, add the egress address the
 Nextcloud container sees for the `wopi` service to the allow list for WOPI
