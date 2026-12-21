@@ -621,3 +621,191 @@ fn decimal_conversion_keeps_criteria_on_existing_text_semantics() {
     assert_eq!(values[1], number(0.0));
     assert_eq!(values[2], number(0.0));
 }
+
+const NUMERIC_ARGUMENT_FORMULAS: [&str; 12] = [
+    "ROUND(A1,4)",
+    "ABS(A1)",
+    "INT(A1)",
+    "MOD(A1,7)",
+    "FIXED(A1,1)",
+    "PMT(0.1,12,A1)",
+    "DATE(2020,1,A1)",
+    "YEAR(A1)",
+    "MONTH(A1)",
+    "EDATE(A1,1)",
+    "WORKDAY(A1,1)",
+    "LEFT(\"abcdef\",A1)",
+];
+
+#[test]
+fn grouped_decimal_text_coerces_in_numeric_function_arguments() {
+    let formulas = NUMERIC_ARGUMENT_FORMULAS.map(String::from);
+    for text in [
+        "1,234.56",
+        "+1,234.56",
+        " 1,234.56 ",
+        "1,234,567.89",
+        "0,123.4",
+    ] {
+        let actual = recalc(text, &[], None, &formulas);
+        let expected = recalc(&text.replace(',', ""), &[], None, &formulas);
+        assert_eq!(actual, expected, "{text}");
+        if text == "1,234.56" {
+            assert_eq!(actual[0], number(1234.56));
+        }
+    }
+}
+
+fn text(value: &str) -> CellValue {
+    CellValue::Text {
+        value: value.into(),
+    }
+}
+
+/// These amounts also spell valid dates when commas and periods separate date fields.
+#[test]
+fn grouped_amounts_in_function_arguments_are_not_read_as_dates() {
+    let formulas = NUMERIC_ARGUMENT_FORMULAS.map(String::from);
+    let plain = |s: &str, formula: &str| recalc(s, &[], None, &[formula.into()]).remove(0);
+    let num_error = || CellValue::Error {
+        value: ErrorValue::Num,
+    };
+    for (amount, expected) in [
+        (
+            "1,001.50",
+            [
+                number(1001.5),
+                number(1001.5),
+                number(1001.0),
+                number(0.5),
+                text("1,001.5"),
+                plain("1001.50", "PMT(0.1,12,A1)"),
+                number(44831.0),
+                number(1902.0),
+                number(9.0),
+                number(1031.0),
+                number(1003.0),
+                text("abcdef"),
+            ],
+        ),
+        (
+            "-1,001.50",
+            [
+                number(-1001.5),
+                number(1001.5),
+                number(-1002.0),
+                number(6.5),
+                text("-1,001.5"),
+                plain("-1001.50", "PMT(0.1,12,A1)"),
+                number(42829.0),
+                num_error(),
+                num_error(),
+                num_error(),
+                num_error(),
+                value_error(),
+            ],
+        ),
+        (
+            "12,001.25",
+            [
+                number(12001.25),
+                number(12001.25),
+                number(12001.0),
+                number(3.25),
+                text("12,001.3"),
+                plain("12001.25", "PMT(0.1,12,A1)"),
+                number(55831.0),
+                number(1932.0),
+                number(11.0),
+                number(12031.0),
+                number(12002.0),
+                text("abcdef"),
+            ],
+        ),
+        (
+            "1,012.05",
+            [
+                number(1012.05),
+                number(1012.05),
+                number(1012.0),
+                plain("1012.05", "MOD(A1,7)"),
+                text("1,012.1"),
+                plain("1012.05", "PMT(0.1,12,A1)"),
+                number(44842.0),
+                number(1902.0),
+                number(10.0),
+                number(1043.0),
+                number(1013.0),
+                text("abcdef"),
+            ],
+        ),
+    ] {
+        let actual = recalc(amount, &[], None, &formulas);
+        assert_eq!(actual, expected, "{amount}");
+    }
+}
+
+#[test]
+fn grouped_decimal_text_keeps_aggregate_criteria_and_text_semantics() {
+    let formulas = [
+        "SUM(A1)",
+        "SUM(A1:A1)",
+        "COUNT(A1)",
+        "COUNT(A1&\"\")",
+        "SUM(A1&\"\")",
+        "COUNTIF(A1,1234.56)",
+        "COUNTIF(A1,1001.5)",
+        "COUNTIF(A1,\">1000\")",
+        "COUNTIFS(A1,\">1000\")",
+        "SUMIF(A1,\">1\",A1)",
+        "COUNTIF(A1,A1)",
+        "A1=1234.56",
+        "ISTEXT(A1)",
+        "NUMBERVALUE(A1,\".\",\",\")",
+        "NUMBERVALUE(A1,\".\",\";\")",
+    ]
+    .map(String::from);
+    for (amount, expected) in [("1,234.56", 1234.56), ("1,001.50", 1001.5)] {
+        let values = recalc(amount, &[], None, &formulas);
+        assert_eq!(values[..4], vec![number(0.0); 4], "{amount}");
+        assert_eq!(values[4], value_error(), "{amount}");
+        assert_eq!(values[5..10], vec![number(0.0); 5], "{amount}");
+        assert_eq!(values[10], number(1.0), "{amount}");
+        assert_eq!(values[11], CellValue::Bool { value: false }, "{amount}");
+        assert_eq!(values[12], CellValue::Bool { value: true }, "{amount}");
+        assert_eq!(values[13], number(expected), "{amount}");
+        assert_eq!(values[14], value_error(), "{amount}");
+    }
+    assert_eq!(
+        recalc("1,234.56", &[], None, &["TEXT(A1,\"0.00\")".into()]),
+        vec![text("1,234.56")]
+    );
+}
+
+#[test]
+fn grouped_decimal_text_coerces_in_percent_power_division_and_sumproduct() {
+    let formulas = ["A1%", "A1^2", "1/A1", "SUMPRODUCT(A1*1)"].map(String::from);
+    for text in ["1,234.56", "1,001.50"] {
+        let actual = recalc(text, &[], None, &formulas);
+        let expected = recalc(&text.replace(',', ""), &[], None, &formulas);
+        assert_eq!(actual, expected, "{text}");
+    }
+}
+
+#[test]
+fn round_rejects_ambiguous_or_invalid_grouped_text() {
+    let formulas = [String::from("ROUND(A1,4)")];
+    for text in [
+        "1,234",
+        "1,234,567",
+        "1,234.56%",
+        "(1,234.56)",
+        "1234,567.8",
+    ] {
+        assert_eq!(
+            recalc(text, &[], None, &formulas),
+            vec![value_error()],
+            "{text}"
+        );
+    }
+}

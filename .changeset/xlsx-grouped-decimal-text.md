@@ -5,4 +5,4 @@
 "@betteroffice/python-xlsx": patch
 ---
 
-VALUE and arithmetic now recognize text amounts such as "+1,234.56". Formulas using IFERROR no longer silently drop those amounts from totals.
+`VALUE`, arithmetic and numeric function arguments now read amounts such as "+1,234.56" stored as text. They no longer interpret amounts such as "1,001.50" as dates.
