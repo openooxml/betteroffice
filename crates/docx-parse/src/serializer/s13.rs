@@ -2474,7 +2474,8 @@ fn ensure_comment_parts(package: &mut Package) -> Result<(), ParseError> {
     let Some(bytes) = package.bytes(path) else {
         return Ok(());
     };
-    let mut relationships = RelationshipsIndex::parse(bytes, false)?;
+    let mut relationships =
+        RelationshipsIndex::parse(bytes, false, || package.original_bytes(path))?;
     for (part_name, _, target, relationship_type) in parts {
         if !package.contains(part_name.trim_start_matches('/'))
             || relationships.xml_contains(target)
@@ -2492,7 +2493,35 @@ fn ensure_comment_parts(package: &mut Package) -> Result<(), ParseError> {
 
 fn read_rels_or_stub(package: &Package, path: &str) -> Result<RelationshipsIndex, ParseError> {
     let bytes = package.bytes(path).unwrap_or(EMPTY_RELS_XML.as_bytes());
-    RelationshipsIndex::parse(bytes, true)
+    RelationshipsIndex::parse(bytes, true, || package.original_bytes(path))
+}
+
+fn utf8_relationships(bytes: &[u8]) -> bool {
+    use quick_xml::events::Event;
+
+    if !crate::settings::is_valid_utf8_xml_text(bytes) {
+        return false;
+    }
+    let mut reader = quick_xml::Reader::from_reader(bytes);
+    reader.config_mut().trim_text(true);
+    let mut declared = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Decl(decl)) if !declared => {
+                declared = true;
+                if let Some(encoding) = decl.encoding()
+                    && !encoding.is_ok_and(|name| {
+                        name.eq_ignore_ascii_case(b"utf-8") || name.eq_ignore_ascii_case(b"utf8")
+                    })
+                {
+                    return false;
+                }
+            }
+            Ok(Event::Comment(_) | Event::PI(_)) => {}
+            Ok(Event::Start(_) | Event::Empty(_)) => return true,
+            _ => return false,
+        }
+    }
 }
 
 fn normalize_relationships_root(xml: &str) -> String {
@@ -2714,16 +2743,19 @@ struct RelationshipsIndex {
 }
 
 impl RelationshipsIndex {
-    fn parse(bytes: &[u8], normalize_root: bool) -> Result<Self, ParseError> {
+    fn parse<'a>(
+        bytes: &[u8],
+        normalize_root: bool,
+        source: impl FnOnce() -> Option<&'a [u8]>,
+    ) -> Result<Self, ParseError> {
         let xml = String::from_utf8_lossy(bytes);
-        let lossy = matches!(xml, std::borrow::Cow::Owned(_));
         let xml = if normalize_root {
             normalize_relationships_root(&xml)
         } else {
             xml.into_owned()
         };
         let (maximum, multibyte) = find_max_relationship_id(&xml);
-        if lossy && multibyte {
+        if multibyte && source().is_some_and(|bytes| !utf8_relationships(bytes)) {
             return Err(save_error("non-ASCII relationship ID in non-UTF-8 part"));
         }
         let entries: Vec<RelationshipEntry> = relationship_tags(&xml)
@@ -6230,17 +6262,21 @@ mod tests {
         assert_eq!(find_max_relationship_id(r#"Id="rId"#), (0, false));
     }
 
+    fn relationship_index(xml: &str) -> RelationshipsIndex {
+        RelationshipsIndex::parse(xml.as_bytes(), true, || Some(xml.as_bytes())).unwrap()
+    }
+
     #[test]
     fn relationship_ids_wrap_to_zero_after_existing_maximum() {
         let xml = r#"<Relationships><Relationship Id="rId18446744073709551615"/></Relationships>"#;
-        let index = RelationshipsIndex::parse(xml.as_bytes(), true).unwrap();
+        let index = relationship_index(xml);
         assert_eq!(index.next_id(), "rId0");
     }
 
     #[test]
     fn relationship_ids_repeat_the_maximum_after_pushing_it() {
         let xml = r#"<Relationships><Relationship Id="rId18446744073709551614"/></Relationships>"#;
-        let mut index = RelationshipsIndex::parse(xml.as_bytes(), true).unwrap();
+        let mut index = relationship_index(xml);
         let id = index.next_id();
         assert_eq!(id, "rId18446744073709551615");
         index.push_new(id, "type", "a.xml".to_owned(), None);
@@ -6280,7 +6316,7 @@ mod tests {
                     "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}</Relationships>",
                     elements.concat()
                 );
-                let mut index = RelationshipsIndex::parse(xml.as_bytes(), true).unwrap();
+                let mut index = relationship_index(&xml);
                 let existing: HashSet<String> = [first, second]
                     .iter()
                     .map(|suffix| format!("rId{suffix}"))
@@ -6333,7 +6369,7 @@ mod tests {
             "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}</Relationships>",
             elements.concat()
         );
-        let mut index = RelationshipsIndex::parse(xml.as_bytes(), true).unwrap();
+        let mut index = relationship_index(&xml);
         let mut added = Vec::new();
         for number in 0..3 {
             let id = index.next_id();
@@ -6355,7 +6391,7 @@ mod tests {
     #[test]
     fn relationship_ids_after_ordinary_ids_are_next_numbers() {
         let xml = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"type\" Target=\"a.xml\"/><Relationship Id=\"rId3\" Type=\"type\" Target=\"b.xml\"/><Relationship Id=\"rId12\" Type=\"type\" Target=\"c.xml\"/></Relationships>";
-        let mut index = RelationshipsIndex::parse(xml.as_bytes(), true).unwrap();
+        let mut index = relationship_index(xml);
         let mut added = Vec::new();
         for number in 0..3 {
             let id = index.next_id();

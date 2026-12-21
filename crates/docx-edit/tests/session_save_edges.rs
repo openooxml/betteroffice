@@ -844,6 +844,8 @@ enum RelationshipSave {
     CommentBeforeRoot,
     Latin1,
     Latin1Selective,
+    Latin1HeaderComments,
+    Declared(&'static str),
 }
 
 fn relationship_source(id: &str, save: RelationshipSave) -> Vec<u8> {
@@ -875,20 +877,46 @@ fn relationship_source(id: &str, save: RelationshipSave) -> Vec<u8> {
         );
         source.insert(HEADER_RELS.to_owned(), rels.into_bytes());
         source
+    } else if save == Latin1HeaderComments {
+        let body = paragraph(
+            "10000001",
+            r#"<w:commentRangeStart w:id="1"/><w:r><w:t>Body</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>"#,
+        );
+        let header = format!(
+            r#"<w:hdr {NS}>{}</w:hdr>"#,
+            paragraph("10000003", &run("Header"))
+        );
+        let comments = format!(
+            r#"<w:comments {NS}><w:comment w:id="1" w:author="Reviewer">{}</w:comment></w:comments>"#,
+            paragraph("10000011", &run("Comment"))
+        );
+        parts(&package(
+            &body,
+            false,
+            &[
+                ("header1.xml", "header", &header),
+                ("comments.xml", "comments", &comments),
+            ],
+        ))
     } else {
         parts(&package(&body, false, &[]))
     };
     let rels = std::str::from_utf8(&source[DOCUMENT_RELS]).unwrap();
-    let link = entry(if save == Header { '\'' } else { '"' });
-    let rels = rels.replace("</Relationships>", &format!("{link}</Relationships>"));
+    let rels = if save == Latin1HeaderComments {
+        rels.replace(r#"Id="rId0""#, &format!("Id='{id}'"))
+    } else {
+        let link = entry(if save == Header { '\'' } else { '"' });
+        rels.replace("</Relationships>", &format!("{link}</Relationships>"))
+    };
     let bytes = match save {
         SpacedClose => rels
             .replace("</Relationships>", "</Relationships >")
             .into_bytes(),
-        Latin1 | Latin1Selective => {
+        Latin1 | Latin1Selective | Latin1HeaderComments => {
             let xml = format!(r#"<?xml version="1.0" encoding="ISO-8859-1"?>{rels}"#);
             xml.chars().map(|ch| u8::try_from(ch).unwrap()).collect()
         }
+        Declared(attrs) => format!(r#"<?xml version="1.0"{attrs}?>{rels}"#).into_bytes(),
         _ => rels.into_bytes(),
     };
     source.insert(DOCUMENT_RELS.to_owned(), bytes);
@@ -1005,10 +1033,22 @@ fn known_limit_model_save_after_comment_before_root_does_not_reopen() {
 fn latin1_relationship_id_is_refused_only_when_indexed_after_rid() {
     use RelationshipSave::*;
 
-    assert!(matches!(
-        save_relationship("rIdé", Latin1),
-        Err(docx_parse::ParseError::Canonical(message)) if message.contains("non-UTF-8")
-    ));
+    for save in [
+        Latin1,
+        Latin1HeaderComments,
+        Declared(r#" encoding="ISO-8859-1""#),
+    ] {
+        assert!(
+            matches!(
+                save_relationship("rIdé", save),
+                Err(docx_parse::ParseError::Canonical(message)) if message.contains("non-UTF-8")
+            ),
+            "{save:?}"
+        );
+    }
+    for attrs in ["", " encoding='utf-8'", r#" encoding = "UtF8""#] {
+        assert_relationship_twin(Declared(attrs), "rIdé", "rIdA");
+    }
     let saved = save_relationship("rIdé", Latin1Selective).unwrap();
     assert!(document_xml(&saved).contains("Edited"));
     let original = parts(&relationship_source("rIdé", Latin1));
