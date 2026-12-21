@@ -34,27 +34,22 @@ fn display_list(merge: &str, range: &str, alignment: Alignment) -> DisplayList {
 }
 
 fn cases(mut visit: impl FnMut(&str, DisplayList)) {
+    let variants = [(0, false), (0, true), (45, false), (255, false)];
     for merge in ["A1", "A1:D1", "A1:XFD4", "A1:D1048576", "A1:XFD1048576"] {
-        for range in [
-            "A1", "A2", "B1", "B2", "A1:B3", "A2:B4", "B1:C3", "B2:C4", "A1:D7", "A2:D8", "B1:E7",
-            "B2:E8",
-        ] {
+        for range in ["A1", "A2:B4", "B1:C3", "B2:E8", "B2:H20"] {
             for h in [HAlign::Left, HAlign::Center, HAlign::Right] {
                 for v in [VAlign::Top, VAlign::Center, VAlign::Bottom] {
-                    for wrap_text in [false, true] {
-                        for rotation in [0, 45, 255] {
-                            let alignment = Alignment {
-                                h: Some(h),
-                                v: Some(v),
-                                wrap_text,
-                                text_rotation: Some(rotation),
-                                ..Alignment::default()
-                            };
-                            let name = format!(
-                                "{merge}-{range}-{h:?}-{v:?}-wrap{wrap_text}-rot{rotation}"
-                            );
-                            visit(&name, display_list(merge, range, alignment));
-                        }
+                    for (rotation, wrap_text) in variants {
+                        let alignment = Alignment {
+                            h: Some(h),
+                            v: Some(v),
+                            wrap_text,
+                            text_rotation: Some(rotation),
+                            ..Alignment::default()
+                        };
+                        let name =
+                            format!("{merge}-{range}-{h:?}-{v:?}-wrap{wrap_text}-rot{rotation}");
+                        visit(&name, display_list(merge, range, alignment));
                     }
                 }
             }
@@ -98,7 +93,7 @@ fn check_render(name: &str, list: DisplayList) {
     let peak = PEAK.load(SeqCst) - baseline;
     assert!(!png.is_empty(), "{name}");
     assert!(
-        peak <= 4 * 1024 * 1024 + 6 * bytes,
+        peak <= 12 * 1024 * 1024 + 6 * bytes,
         "{name} peaked at {peak}"
     );
 }

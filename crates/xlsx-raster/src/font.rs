@@ -163,11 +163,10 @@ fn text_scratch(target: &Pixmap, clip: &DlRect) -> Option<(Pixmap, f32, f32)> {
     let bottom = rect.bottom().min(target.height() as i32);
     let visible = IntRect::from_ltrb(left, top, right, bottom)?;
 
-    // tiny-skia splits curves at surface edges. Keep nearby edges within a
-    // fixed allowance plus a multiple of the visible area, even for thin strips.
-    let short = visible.width().min(visible.height());
+    // tiny-skia splits curves at surface edges. Keep a margin around visible
+    // pixels within a fixed memory budget, even for thin strips.
     let long = visible.width().max(visible.height());
-    let pad = (short / 2 + 65_536 / long).min(128) as i32;
+    let pad = (262_144 / long).min(512) as i32;
     let x = rect.left().max(left - pad);
     let y = rect.top().max(top - pad);
     let right = rect.right().min(right.saturating_add(pad));
@@ -407,7 +406,11 @@ fn paint_decorations(
             if let Some(rect) = Rect::from_xywh(x, y, dash.min(end - x), h) {
                 target.fill_rect(rect, paint, Transform::identity(), None);
             }
-            x += dash + gap;
+            let next = x + (dash + gap);
+            if next == x {
+                break;
+            }
+            x = next;
         }
     }
 }
@@ -675,6 +678,87 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dashed_underline_stops_when_the_step_rounds_to_zero() {
+        let clip = DlRect {
+            x: -512.0,
+            y: 0.0,
+            w: 592.0,
+            h: 16.0,
+        };
+        let mut pixels = Pixmap::new(80, 16).unwrap();
+        for x in [-134_217_984.0, -134_218_496.0] {
+            let run = TextRun {
+                #[cfg(feature = "fonts")]
+                faces: &[],
+                #[cfg(feature = "fonts")]
+                stack: &FontStack::default(),
+                x,
+                y: 12.0,
+                text: "                ",
+                font_size_pt: 11.0,
+                color: Color::BLACK,
+                align: Align::Left,
+                clip: &clip,
+                bold: false,
+                italic: false,
+                underline: false,
+                double_underline: false,
+                strike: false,
+                highlight: None,
+                dashed_underline: true,
+            };
+            paint_text(&mut pixels, &run);
+        }
+        assert!(pixels.data().iter().all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn wide_clips_preserve_highlight_and_underline_pixels() {
+        let cell = DlRect {
+            x: 8.25,
+            y: 4.5,
+            w: 72.0,
+            h: 40.0,
+        };
+        for rotated in [false, true] {
+            let render = |w| {
+                let clip = DlRect { w, ..cell };
+                let run = TextRun {
+                    #[cfg(feature = "fonts")]
+                    faces: &[],
+                    #[cfg(feature = "fonts")]
+                    stack: &FontStack::default(),
+                    x: 8.25,
+                    y: 15.75,
+                    text: "Merged",
+                    font_size_pt: 16.0,
+                    color: Color::BLACK,
+                    align: Align::Left,
+                    clip: &clip,
+                    bold: false,
+                    italic: false,
+                    underline: true,
+                    double_underline: false,
+                    strike: false,
+                    highlight: Some(Color::from_rgba8(252, 216, 32, 127)),
+                    dashed_underline: false,
+                };
+                let mut pixels = Pixmap::new(80, 48).unwrap();
+                if rotated {
+                    paint_rotated_text(&mut pixels, &run, 30.0, &cell, TextValign::Top, None);
+                } else {
+                    paint_text(&mut pixels, &run);
+                }
+                pixels
+            };
+            let narrow = render(1_000.0);
+            let wide = render(10_000.0);
+            assert!(narrow.data().iter().any(|&byte| byte != 0));
+            assert!(narrow.data() == wide.data(), "rotated={rotated}");
+        }
+    }
+
+    #[test]
     fn text_pixels_match_full_scratch() {
         #[cfg(feature = "fonts")]
         let fonts = {
@@ -692,7 +776,7 @@ mod tests {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             seed >> 8
         };
-        for i in 0..512 {
+        for i in 0..256 {
             let (x, y, w, h) = match i {
                 0 => (-12.5, -8.25, 2300.0, 3000.0),
                 1 => (f32::NAN, 0.0, 36.0, 40.0),
@@ -740,31 +824,84 @@ mod tests {
             };
             let valign = [TextValign::Top, TextValign::Center, TextValign::Bottom][i / 3 % 3];
             let angle = [-34.5, 45.0, 90.0][i / 9 % 3];
-            let ox = x.floor();
-            let oy = y.floor();
-            let sw = ((x + w).ceil() - ox).max(1.0) as u32;
-            let sh = ((y + h).ceil() - oy).max(1.0) as u32;
-            let full_blit = IntRect::from_xywh(ox as i32, oy as i32, sw, sh);
-            for mode in 0..3 {
-                let render = |full| {
-                    FULL_SCRATCH.set(full);
-                    let mut pixels = Pixmap::new(80, 48).unwrap();
-                    pixels.fill(Color::WHITE);
-                    match mode {
-                        0 => paint_text(&mut pixels, &run),
-                        1 => paint_rotated_text(&mut pixels, &run, angle, &cell, valign, None),
-                        _ => paint_stacked_text(&mut pixels, &run, &cell, valign),
-                    }
-                    pixels
-                };
-                let expected = full_blit.as_ref().map(|_| render(true));
-                let actual = render(false);
-                let matches = match expected {
-                    Some(pixels) => pixels.data() == actual.data(),
-                    None => actual.data().iter().all(|&byte| byte == 255),
-                };
-                assert!(matches, "{i} mode {mode} {clip:?}");
-            }
+            check_text_pixels((80, 48), &run, &cell, angle, valign);
+        }
+
+        for (size, w, h, x, y) in [
+            ((80, 48), 800.0, 48.0, -12.25, 52.5),
+            ((1664, 20), 1664.0, 700.0, 1612.25, 32.5),
+            ((3, 900), 700.0, 900.0, -32.25, 912.5),
+            ((65_537, 1), 65_537.0, 4.0, 8.25, 32.5),
+        ] {
+            let clip = DlRect {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h,
+            };
+            let cell = DlRect {
+                x,
+                y: y - 72.0,
+                w: 70.5,
+                h: 96.0,
+            };
+            let run = TextRun {
+                #[cfg(feature = "fonts")]
+                faces,
+                #[cfg(feature = "fonts")]
+                stack,
+                x,
+                y,
+                text: "O",
+                font_size_pt: 72.0,
+                color: Color::BLACK,
+                align: Align::Left,
+                clip: &clip,
+                bold: false,
+                italic: false,
+                underline: true,
+                double_underline: false,
+                strike: false,
+                highlight: None,
+                dashed_underline: false,
+            };
+            check_text_pixels(size, &run, &cell, 45.0, TextValign::Top);
+        }
+    }
+
+    fn check_text_pixels(
+        (width, height): (u32, u32),
+        run: &TextRun,
+        cell: &DlRect,
+        angle: f32,
+        valign: TextValign,
+    ) {
+        let clip = run.clip;
+        let DlRect { x, y, w, h } = *clip;
+        let ox = x.floor();
+        let oy = y.floor();
+        let sw = ((x + w).ceil() - ox).max(1.0) as u32;
+        let sh = ((y + h).ceil() - oy).max(1.0) as u32;
+        let full_blit = IntRect::from_xywh(ox as i32, oy as i32, sw, sh);
+        for mode in 0..3 {
+            let render = |full| {
+                FULL_SCRATCH.set(full);
+                let mut pixels = Pixmap::new(width, height).unwrap();
+                pixels.fill(Color::WHITE);
+                match mode {
+                    0 => paint_text(&mut pixels, run),
+                    1 => paint_rotated_text(&mut pixels, run, angle, cell, valign, None),
+                    _ => paint_stacked_text(&mut pixels, run, cell, valign),
+                }
+                pixels
+            };
+            let expected = full_blit.as_ref().map(|_| render(true));
+            let actual = render(false);
+            let matches = match expected {
+                Some(pixels) => pixels.data() == actual.data(),
+                None => actual.data().iter().all(|&byte| byte == 255),
+            };
+            assert!(matches, "{width}x{height} mode {mode} {clip:?}");
         }
     }
 

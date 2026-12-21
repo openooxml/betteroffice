@@ -4,4 +4,4 @@
 '@betteroffice/python-xlsx': patch
 ---
 
-Exporting a sheet with a very large merged range to PNG now uses memory in proportion to the image size and no longer aborts the process.
+Exporting a sheet with text in a very large merged range to PNG no longer aborts the process.
