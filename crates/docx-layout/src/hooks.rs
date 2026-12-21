@@ -158,6 +158,15 @@ fn get_header_rows_height(measure: &TableExtent, header_row_count: usize) -> f64
     height
 }
 
+fn row_keeps_next(block: &TableBlock, index: usize) -> bool {
+    block.rows.get(index).is_some_and(|row| {
+        row.cells.first().is_some_and(|cell| {
+            matches!(cell.blocks.last(), Some(LayoutBlock::Paragraph(paragraph))
+                if paragraph.attrs.as_ref().and_then(|attrs| attrs.keep_next) == Some(true))
+        })
+    })
+}
+
 /// Per row that starts a keep-with-next row chain (a row whose first cell
 /// ends in a keepNext paragraph, as Word decides a row's keep with next,
 /// not inside a longer chain): the height of the chain's rows and the row
@@ -167,15 +176,7 @@ pub(crate) fn row_keep_chains(
     measure: &TableExtent,
 ) -> Vec<Option<(f64, usize)>> {
     let rows = measure.rows.len();
-    let keeps_next = |index: usize| {
-        index + 1 < rows
-            && block.rows.get(index).is_some_and(|row| {
-                row.cells.first().is_some_and(|cell| {
-                    matches!(cell.blocks.last(), Some(LayoutBlock::Paragraph(paragraph))
-                        if paragraph.attrs.as_ref().and_then(|attrs| attrs.keep_next) == Some(true))
-                })
-            })
-    };
+    let keeps_next = |index: usize| index + 1 < rows && row_keeps_next(block, index);
     let mut chains = vec![None; rows];
     let mut index = 0;
     while index < rows {
@@ -230,12 +231,6 @@ pub(crate) fn row_keep_height(
                 .unwrap_or(slice),
         );
     }
-    if !limited_by_float
-        && let Some(minimum) = breaks.split_minimum(follower)
-        && rows + minimum <= capacity
-    {
-        slice = slice.max(minimum);
-    }
     rows + if slice <= capacity {
         slice
     } else {
@@ -280,14 +275,15 @@ pub fn layout_table(
     measure: &TableExtent,
     paginator: &mut Paginator,
 ) -> Result<(), LayoutError> {
-    layout_table_with_position(block, measure, paginator, None)
+    layout_table_with_position(block, measure, paginator, None, false)
 }
 
-fn layout_table_with_position(
+pub(crate) fn layout_table_with_position(
     block: &TableBlock,
     measure: &TableExtent,
     paginator: &mut Paginator,
     floating_x: Option<f64>,
+    kept_with_previous: bool,
 ) -> Result<(), LayoutError> {
     let rows = &measure.rows;
     if rows.is_empty() {
@@ -536,26 +532,9 @@ fn layout_table_with_position(
 
             if used + remaining <= available_height {
                 // The rest of this row fits whole.
-                if start_off > 0.0
-                    && let Some(minimum) = breaks.split_minimum(cur)
-                    && remaining < minimum
-                    && used + minimum <= available_height
-                {
-                    used += minimum;
-                    for cell in 0..rows[cur].cells.len() {
-                        let top = active_tops.map_or(start_off, |tops| tops[cell]);
-                        cell_clips.push(crate::types::CellClip {
-                            row: cur,
-                            cell,
-                            top,
-                            bottom: top + minimum,
-                        });
-                    }
-                } else {
-                    used += remaining;
-                    if let Some(tops) = active_tops {
-                        cell_clips.extend(breaks.cell_remainder(cur, tops).clips);
-                    }
+                used += remaining;
+                if let Some(tops) = active_tops {
+                    cell_clips.extend(breaks.cell_remainder(cur, tops).clips);
                 }
                 cur += 1;
                 row_end = cur;
@@ -597,23 +576,6 @@ fn layout_table_with_position(
                 && cur == header_row_count
                 && !cant_split
                 && breaks.kept_oversized(cur, 0.0, row_capacity);
-            if start_off == 0.0
-                && !limited_by_float
-                && !header_above_unavoidable_split
-                && let Some(minimum) = breaks.split_minimum(cur)
-                && minimum > budget
-                && minimum <= row_capacity
-            {
-                if row_end > start_row && (start_row > 0 || cur > header_row_count) {
-                    break;
-                }
-                if row_end == start_row
-                    && paginator.state(state_idx).pen_y != paginator.state(state_idx).content_top
-                    && fit_moved_cursor(paginator, minimum + header_overhead + pending_spacing)
-                {
-                    continue 'rows;
-                }
-            }
             let cell_slice = if active_tops.is_none() && limited_by_float {
                 None
             } else {
@@ -660,6 +622,25 @@ fn layout_table_with_position(
                 }
                 slice => slice,
             };
+            if start_off == 0.0
+                && !limited_by_float
+                && !header_above_unavoidable_split
+                && (placeable > 0.0 || cell_slice.is_some())
+                && (cur > header_row_count || (cur == start_row && !kept_with_previous))
+                && (cur == 0 || !row_keeps_next(block, cur - 1))
+                && let Some(minimum) = breaks.split_minimum(cur)
+                && minimum > budget
+                && minimum <= row_capacity
+            {
+                if row_end > start_row {
+                    break;
+                }
+                if paginator.state(state_idx).pen_y != paginator.state(state_idx).content_top
+                    && fit_moved_cursor(paginator, minimum + header_overhead + pending_spacing)
+                {
+                    continue 'rows;
+                }
+            }
             if let Some(slice) = cell_slice {
                 used += slice.height;
                 row_end = cur + 1;
@@ -1010,7 +991,7 @@ pub fn layout_floating_table(
             paginator.set_spacing(state_idx, (0.0, spacing.1));
         }
         paginator.set_pen_y(state_idx, y);
-        layout_table_with_position(block, measure, paginator, Some(x))?;
+        layout_table_with_position(block, measure, paginator, Some(x), false)?;
         let last_state = paginator.get_current();
         let resume = if full_width {
             paginator.state(last_state).pen_y + finite(floating.bottom_from_text).max(0.0)

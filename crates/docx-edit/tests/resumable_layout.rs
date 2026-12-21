@@ -7,7 +7,9 @@ mod fixture;
 
 use std::path::PathBuf;
 
-use docx_edit::{EditCtx, EngineSession, FormatPolicy, Position, SegmentContent, seed_from_docx};
+use docx_edit::{
+    EditCtx, EngineSession, FormatPolicy, Position, SegmentContent, StoryRange, seed_from_docx,
+};
 use fixture::{FONT, p, r, region_request, with_body, with_body_and_note};
 
 const CORPUS: &[&str] = &[
@@ -259,6 +261,139 @@ fn generated_documents_lay_out_alike_in_steps() {
     for seed in 1..=24 {
         let bytes = generated(seed);
         assert_stepped_equals_whole(&format!("generated document {seed}"), &bytes, true);
+    }
+}
+
+fn generated_split_table(seed: u64) -> Vec<u8> {
+    let mut rng = Rng(seed * 2_654_435_761 + 1);
+    let table = |width: u64, rows: &str| {
+        format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="{width}" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="{width}"/></w:tblGrid>{rows}</w:tbl>"#
+        )
+    };
+    let row = |properties: &str, content: &str| {
+        format!("<w:tr><w:trPr>{properties}</w:trPr><w:tc>{content}</w:tc></w:tr>")
+    };
+    let minimum = |height: u64| format!(r#"<w:trHeight w:val="{height}" w:hRule="atLeast"/>"#);
+    let nested: String = (0..3 + rng.next(3))
+        .map(|i| {
+            row(
+                "",
+                &p(&format!("030000{i:02X}"), &r(&format!("Nested {i}"))),
+            )
+        })
+        .collect();
+    let mut tall = p("02000001", &r("Top"));
+    let nested_at = 4 + rng.next(8);
+    for i in 0..17 + rng.next(6) {
+        if i == nested_at {
+            tall.push_str(&table(2100, &nested));
+        }
+        tall.push_str(&p(&format!("021000{i:02X}"), &r(&format!("Line {i}"))));
+    }
+    tall.push_str(&p("02000002", ""));
+    tall.push_str(&p("02000003", &r("End")));
+    let note = p(
+        "01000003",
+        &format!(r#"{}<w:r><w:footnoteReference w:id="1"/></w:r>"#, r("Note")),
+    );
+    let rows = [
+        row("<w:tblHeader/>", &p("01000002", &r("Header"))),
+        row(&minimum(600 + rng.next(600)), &note),
+        row(&minimum(480 + rng.next(1500)), &tall),
+        row("<w:cantSplit/>", &p("01000004", &r("Keep together"))),
+    ]
+    .concat();
+    let body = [
+        p("01000001", &r("Above")),
+        table(3000 + rng.next(1200), &rows),
+        p("01000005", &r("Below")),
+        section(1, true),
+    ]
+    .concat();
+    with_body_and_note(&body, &p("04000001", &r("Table footnote")))
+}
+
+#[test]
+fn split_table_rows_lay_out_alike_after_edits_around_the_split() {
+    const CELL: &str = "body:t0:r2c0";
+    docx_layout::clear_measure_fonts();
+    let font = docx_layout::register_measure_font(FONT).unwrap();
+    let ctx = EditCtx::local("", "");
+    for seed in 1..=24 {
+        let bytes = generated_split_table(seed);
+        let (engine, request) = seeded(&bytes, font);
+        let initial: serde_json::Value =
+            serde_json::from_str(&stepped(&engine, &request, 2)).unwrap();
+        let split_pages = initial["layout"]["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|page| {
+                let fragments = page["fragments"].as_array().unwrap();
+                fragments.iter().any(|fragment| {
+                    fragment["kind"] == "table"
+                        && fragment["rowStart"].as_u64().unwrap() <= 2
+                        && fragment["rowEnd"].as_u64().unwrap() > 2
+                })
+            })
+            .count();
+        assert!(split_pages > 1, "seed {seed}: tall row must split");
+        engine.build_display_list_frame("{}", 0).unwrap();
+        let check = |edit: &str| {
+            engine
+                .layout_document_with_regions_retained(&request)
+                .unwrap();
+            assert_retained_matches_fresh(
+                &format!("split table {seed}: {edit}"),
+                &engine,
+                &request,
+                &bytes,
+                font,
+            );
+        };
+        let doc = engine.doc();
+        type_into(&engine);
+        check("type above");
+
+        let (story, at) = match seed % 4 {
+            0 => ("body", 0),
+            1 => (CELL, 0),
+            2 => (CELL, doc.story_len(CELL).unwrap() - 1),
+            _ => ("body", doc.story_len("body").unwrap() - 1),
+        };
+        doc.split_paragraph(&ctx, Position::new(story, at), None)
+            .unwrap();
+        check("insert paragraph");
+        doc.delete_range(&ctx, StoryRange::new(story, at, at + 1))
+            .unwrap();
+        check("delete paragraph");
+
+        let before = engine.stats().incremental_pagination_calls;
+        doc.replace_range(
+            &ctx,
+            StoryRange::new(CELL, 0, 3),
+            "The first line now wraps across the width of the cell.",
+        )
+        .unwrap();
+        check("replace before the split");
+        let end = doc.story_len(CELL).unwrap() - 1;
+        doc.replace_range(&ctx, StoryRange::new(CELL, end - 3, end), "Last line")
+            .unwrap();
+        check("replace after the split");
+        assert!(
+            engine.stats().incremental_pagination_calls > before,
+            "seed {seed}: cell edits must exercise incremental pagination"
+        );
+
+        doc.insert_text(
+            &ctx,
+            Position::new("body", doc.story_len("body").unwrap() - 1),
+            " typed",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+        check("type below");
     }
 }
 

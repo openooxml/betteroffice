@@ -33,37 +33,11 @@ fn add_unique(offsets: &mut Vec<f64>, value: f64) {
     }
 }
 
-fn nested_row_boundaries(table: &TableBlock, extent: &TableExtent) -> bool {
-    table.floating.is_none()
-        && table.rows.len() > 1
-        && table.rows.len() == extent.rows.len()
-        && table.rows.iter().zip(&extent.rows).all(|(row, measured)| {
-            row.is_header != Some(true)
-                && measured.height.is_finite()
-                && measured.height > 0.0
-                && row.cells.len() == measured.cells.len()
-                && !row.cells.is_empty()
-                && row.cells.iter().all(|cell| {
-                    cell.row_span.unwrap_or(1.0) == 1.0
-                        && cell.merge_continuation != Some(true)
-                        && !cell_has_drawing(&cell.blocks)
-                        && crate::footnotes::collect_note_refs(&cell.blocks).is_empty()
-                        && cell.blocks.iter().all(|block| {
-                            matches!(block, LayoutBlock::Paragraph(p)
-                                if p.attrs.as_ref().and_then(|a| a.keep_next) != Some(true))
-                        })
-                })
-        })
-        && (extent.rows.iter().map(|row| row.height).sum::<f64>() - extent.total_height).abs()
-            < 1e-6
-}
-
 fn cell_unbreakable_ranges(
     blocks: &[LayoutBlock],
     measures: &[BlockExtent],
     start_y: f64,
     paragraph_rules: bool,
-    offsets: &mut Vec<f64>,
 ) -> Vec<(f64, f64)> {
     let mut ranges = Vec::new();
     let mut y = start_y;
@@ -140,19 +114,9 @@ fn cell_unbreakable_ranges(
                 previous_after = 0.0;
                 continue;
             }
-            let bottom = y + height;
-            if let (Some(LayoutBlock::Table(table)), BlockExtent::Table(extent)) = (block, measure)
-                && nested_row_boundaries(table, extent)
-            {
-                for row in &extent.rows[..extent.rows.len() - 1] {
-                    let top = y;
-                    y += row.height;
-                    ranges.push((top, y));
-                    offsets.push(y);
-                }
-            }
-            ranges.push((y, bottom));
-            y = bottom;
+            let top = y;
+            y += height;
+            ranges.push((top, y));
             previous_after = 0.0;
         }
     }
@@ -724,17 +688,13 @@ fn cell_row_geometry(
         );
     let shift = row_tops[r] - row_tops[source_row];
 
-    let mut offsets = layout.flat_bottoms;
-    let ranges = cell_unbreakable_ranges(
-        &cell.blocks,
-        &measured.blocks,
-        pad_top,
-        paragraph_rules,
-        &mut offsets,
-    );
     CellRowGeometry {
-        offsets: offsets.iter().map(|b| b + content_offset - shift).collect(),
-        ranges: ranges
+        offsets: layout
+            .flat_bottoms
+            .iter()
+            .map(|b| b + content_offset - shift)
+            .collect(),
+        ranges: cell_unbreakable_ranges(&cell.blocks, &measured.blocks, pad_top, paragraph_rules)
             .into_iter()
             .map(|(top, bottom)| {
                 (
@@ -1050,39 +1010,6 @@ mod tests {
                     assert_eq!(snap_row_break(&info, 0, 0.0, 60.0), 60.0);
                 }
             }
-        }
-    }
-
-    #[test]
-    fn nested_rows_offer_whole_boundaries_inside_a_cell() {
-        let (mut child, mut extent) = single_cell_table(vec![para()], vec![para_measure(2)], 40.0);
-        child.rows.push(child.rows[0].clone());
-        extent.rows.push(extent.rows[0].clone());
-        extent.total_height = 80.0;
-        for variant in ["simple", "merged", "header", "floating", "kept", "mismatch"] {
-            let mut table = serde_json::to_value(&child).unwrap();
-            let mut measured = serde_json::to_value(&extent).unwrap();
-            table["kind"] = json!("table");
-            measured["kind"] = json!("table");
-            match variant {
-                "simple" => table["rows"][0]["cantSplit"] = json!(true),
-                "merged" => table["rows"][0]["cells"][0]["rowSpan"] = json!(2),
-                "header" => table["rows"][0]["isHeader"] = json!(true),
-                "floating" => table["floating"] = json!({}),
-                "kept" => {
-                    table["rows"][0]["cells"][0]["blocks"][0]["attrs"]["keepNext"] = json!(true)
-                }
-                _ => measured["rows"][0]["height"] = json!(30.0),
-            }
-            let (block, measure) = single_cell_table(
-                vec![para_with_spacing(0.0, 7.0), table, para()],
-                vec![para_measure(1), measured, para_measure(1)],
-                127.0,
-            );
-            let info = build_table_row_break_info(&block, &measure);
-            let expected = if variant == "simple" { 67.0 } else { 20.0 };
-            assert_eq!(snap_row_break(&info, 0, 0.0, 85.0), expected, "{variant}");
-            assert_eq!(snap_row_break(&info, 0, 0.0, 50.0), 20.0, "{variant}");
         }
     }
 

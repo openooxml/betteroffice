@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Start a table row in the next column or page when the remaining space falls short of its minimum height. Keep splitting long rows when the minimum fits or exceeds a fresh column.
+Start a splittable table row on the next page or column when its minimum height fits there but exceeds the space left here.
