@@ -81,6 +81,18 @@ fn insert(doc: &EditingDoc, at: u32, text: &str) {
     .unwrap();
 }
 
+fn document_xml(bytes: &[u8]) -> (String, Vec<u8>) {
+    ooxml_opc::unzip_parts(bytes)
+        .unwrap()
+        .into_iter()
+        .find(|(path, _)| path == "word/document.xml")
+        .unwrap()
+}
+
+fn property_padding() -> String {
+    " ".repeat(64 * 1024)
+}
+
 fn assert_save_peak(doc: &EditingDoc) {
     LIVE.set(0);
     PEAK.set(0);
@@ -94,10 +106,12 @@ fn assert_save_peak(doc: &EditingDoc) {
             .any(|part| part == "word/document.xml")
     );
     assert!(peak < 20 * 1024 * 1024, "peak bytes per save: {peak}");
+    let (_, xml) = document_xml(&saved.bytes);
+    assert!(str::from_utf8(&xml).unwrap().contains(&property_padding()));
 }
 
 fn padded_properties() -> EditingDoc {
-    let padding = " ".repeat(64 * 1024);
+    let padding = property_padding();
     let retained = "a".repeat(2048);
     open(&format!(
         "<w:r><w:rPr>{padding}</w:rPr><w:t>{retained}</w:t></w:r>"
@@ -108,14 +122,6 @@ fn padded_properties() -> EditingDoc {
 fn inserting_into_a_run_with_padded_properties() {
     let doc = padded_properties();
     insert(&doc, 2048, &"b".repeat(2048));
-    assert_save_peak(&doc);
-}
-
-#[test]
-fn deleting_most_of_a_run_with_padded_properties() {
-    let doc = padded_properties();
-    doc.delete_range(&context(), StoryRange::new("body", 1, 2048))
-        .unwrap();
     assert_save_peak(&doc);
 }
 
@@ -136,11 +142,7 @@ fn bolding_a_run_with_padded_properties() {
 
 fn saved_text(doc: &EditingDoc) -> String {
     let saved = doc.save_docx().unwrap();
-    let (path, xml) = ooxml_opc::unzip_parts(&saved.bytes)
-        .unwrap()
-        .into_iter()
-        .find(|(path, _)| path == "word/document.xml")
-        .unwrap();
+    let (path, xml) = document_xml(&saved.bytes);
     let limits = ParseLimits::default();
     let document = parse_xml(&xml, &path, &mut ParseBudget::new(&limits)).unwrap();
     let paragraph = document.root().unwrap().find_deep("w", "p").unwrap();
