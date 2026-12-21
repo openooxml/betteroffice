@@ -398,8 +398,8 @@ describe('CI runner routing', () => {
     echo "$warning (timed out)"
     sudo pkill -KILL -x apt-get || true
     sudo pkill -KILL -x dpkg || true
-    if ! sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=10s 3m sh -c 'until dpkg --configure -a; do sleep 5; done'; then
-      echo "::error::dpkg could not be repaired within 3 minutes. Its lock may still be held. See dpkg's message above."
+    if ! sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=10s 3m sh -c 'until dpkg --configure -a || [ $? -ne 2 ]; do sleep 5; done'; then
+      echo "::error::dpkg still refused to run after 3 minutes; its lock may still be held. See dpkg's message above."
       break
     fi
   else`);
@@ -412,15 +412,16 @@ describe('CI runner routing', () => {
     }
   });
 
-  test('Chromium installation retries only after dpkg recovers from a locked database', () => {
+  test('Chromium installation waits for the dpkg lock but retries with unconfigured packages', () => {
     const stubs = {
       sudo: 'if [[ $1 == DEBIAN_FRONTEND=* ]]; then shift; fi; exec "$@"',
       timeout: 'shift 2; if [[ $1 == sh ]]; then shift; /bin/sh -e "$@" || exit 124; else exec "$@"; fi',
-      bunx: 'echo install; [[ -f repaired ]] || exit 124',
+      bunx: 'echo install; [[ -f unlocked ]] || exit 124',
       dpkg: `printf x >> repairs
-if [[ $(<repairs) == xxx && $LOCK == released ]]; then : > repaired; exit 0; fi
+if [[ $SCENARIO == unconfigured ]]; then : > unlocked; exit 1; fi
+if [[ $(<repairs) == xxx && $SCENARIO == released ]]; then : > unlocked; exit 0; fi
 echo "dpkg: database locked" >&2
-exit 1`,
+exit 2`,
       sleep: '[[ $1 != 5 || $(<repairs) != xxx ]]',
       tee: 'read -r line', pkill: ':', cat: ':', resolvectl: ':', head: ':', getent: ':',
     };
@@ -428,22 +429,22 @@ exit 1`,
       const { run } = jobs.filter((entry) => entry.file === file)
         .flatMap(({ job }) => job.steps ?? [])
         .find((step: any) => step.name === 'Install the Chromium system packages');
-      for (const lock of ['released', 'held']) {
+      for (const scenario of ['released', 'held', 'unconfigured']) {
         const cwd = mkdtempSync(join(tmpdir(), 'chromium-deps-'));
         try {
           for (const [command, body] of Object.entries(stubs)) {
             writeFileSync(join(cwd, command), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
           }
           const result = spawnSync('/bin/bash', ['-e', '-c', run], {
-            cwd, env: { PATH: cwd, LOCK: lock }, encoding: 'utf8', timeout: 30_000,
+            cwd, env: { PATH: cwd, SCENARIO: scenario }, encoding: 'utf8', timeout: 30_000,
           });
-          const context = `${file} ${lock}: ${result.stderr}`;
-          const held = lock === 'held';
+          const context = `${file} ${scenario}: ${result.stderr}`;
+          const held = scenario === 'held';
           expect(result.status, context).toBe(held ? 1 : 0);
-          expect(readFileSync(join(cwd, 'repairs'), 'utf8'), context).toBe('xxx');
+          expect(readFileSync(join(cwd, 'repairs'), 'utf8'), context).toBe(scenario === 'unconfigured' ? 'x' : 'xxx');
           expect(result.stdout.match(/^install$/gm), context).toHaveLength(held ? 1 : 2);
           if (held) {
-            expect(result.stdout, context).toContain('::error::dpkg could not be repaired within 3 minutes');
+            expect(result.stdout, context).toContain('::error::dpkg still refused to run after 3 minutes');
             expect(result.stdout, context).toContain('::group::Resolver diagnosis');
           }
         } finally {
@@ -451,7 +452,7 @@ exit 1`,
         }
       }
     }
-  });
+  }, 30_000);
 
   test('kyora jobs read no secrets, write nothing, use no Docker and end before the class timeout', () => {
     for (const { name, id, workflow, triggers, job } of kyoraJobs) {
