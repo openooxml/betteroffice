@@ -191,7 +191,10 @@ mod tests {
             .attribute("v", value)
             .text(value)
             .end_element();
-        assert_eq!(writer.finish(), format!(r#"<p v="{escaped}">{escaped}</p>"#));
+        assert_eq!(
+            writer.finish(),
+            format!(r#"<p v="{escaped}">{escaped}</p>"#)
+        );
     }
 
     #[test]

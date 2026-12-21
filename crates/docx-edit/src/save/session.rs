@@ -1103,7 +1103,10 @@ fn core_stamp_source<'a>(
 fn verify_core_stamp(core: &[u8], options: &SessionSaveOptions) -> Result<(), Unsupported> {
     let document = parse_core_properties(core)?;
     let root = document.root().ok_or(Unsupported::PackageMetadata)?;
-    let modified_by = options.modified_by.as_deref().map(crate::ops::text::xml_text);
+    let modified_by = options
+        .modified_by
+        .as_deref()
+        .map(crate::ops::text::xml_text);
     for (name, value) in [
         (
             "dcterms:modified",

@@ -884,9 +884,9 @@ impl Document {
             .map_err(|error| Error::SessionSave(SessionSaveError::Write(error)))?;
         if self.is_collaborative()
             && (!valid_body_text(&request.document.content)
-                || saved.first().is_some_and(|(_, body)| {
-                    !std::str::from_utf8(body).is_ok_and(valid_xml_text)
-                }))
+                || saved
+                    .first()
+                    .is_some_and(|(_, body)| !std::str::from_utf8(body).is_ok_and(valid_xml_text)))
         {
             return Err(Error::SessionSave(SessionSaveError::Write(
                 "body projection contains invalid XML characters".to_owned(),

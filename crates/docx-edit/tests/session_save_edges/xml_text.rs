@@ -15,7 +15,7 @@ const INPUTS: [&str; 9] = [
     "a\u{ffff}b",
     "😀\0\u{1}\u{8}\u{c}\u{e}\u{1f}\u{fffe}\u{ffff}&<>\u{85}",
     "\0\u{1}\u{c}\u{ffff}",
-    "a\t😀b",
+    "a\u{1}\t😀b",
 ];
 
 fn source() -> Vec<u8> {
@@ -54,10 +54,29 @@ fn texts(doc: &EditingDoc) -> Vec<String> {
         .collect()
 }
 
-fn request_save(doc: &EditingDoc, bytes: &[u8], options: &SessionSaveOptions) -> Vec<u8> {
-    match doc.save_docx_request(options).unwrap() {
+fn save_routes(
+    doc: &EditingDoc,
+    bytes: &[u8],
+    options: &SessionSaveOptions,
+) -> [Result<Vec<u8>, SessionSaveError>; 2] {
+    let native = doc.save_docx_with_options(options).map(|save| save.bytes);
+    let request = doc.save_docx_request(options).map(|request| match request {
         Some(request) => write_docx_s13(request, bytes).unwrap(),
         None => bytes.to_vec(),
+    });
+    [native, request]
+}
+
+fn selective(bytes: &[u8], slot: usize) -> SessionSaveOptions {
+    SessionSaveOptions {
+        source_paragraphs: Some(S13SourceParagraphs {
+            part_sha256: format!("{:x}", Sha256::digest(&parts(bytes)[DOCUMENT])),
+            paragraphs: vec![S13SourceParagraph {
+                path: vec![0, slot as u32],
+                block: slot,
+            }],
+        }),
+        ..Default::default()
     }
 }
 
@@ -117,7 +136,7 @@ enum Entry {
 
 fn exercise(bytes: &[u8], place: Place, entry: Entry, runs: bool, input: &str) -> Vec<Vec<u8>> {
     let doc = open(bytes);
-    doc.prime_save_seed_states(4096, 16 * 1024 * 1024);
+    assert!(doc.prime_save_seed_states(4096, 16 * 1024 * 1024));
     let ctx = EditCtx::local("", "");
     if place == Place::New {
         doc.split_paragraph(&ctx, Position::new("body", 2), None)
@@ -203,26 +222,32 @@ fn exercise(bytes: &[u8], place: Place, entry: Entry, runs: bool, input: &str) -
     assert_eq!(texts(&doc), expected);
     let mut options = vec![SessionSaveOptions::default()];
     if place != Place::New && entry != Entry::Paragraph {
-        options.push(SessionSaveOptions {
-            source_paragraphs: Some(S13SourceParagraphs {
-                part_sha256: format!("{:x}", Sha256::digest(&parts(bytes)[DOCUMENT])),
-                paragraphs: vec![S13SourceParagraph {
-                    path: vec![0, slot as u32],
-                    block: slot,
-                }],
-            }),
-            ..Default::default()
-        });
+        options.push(selective(bytes, slot));
     }
     let mut saves = Vec::new();
     for option in options {
-        for saved in [
-            doc.save_docx_with_options(&option).unwrap().bytes,
-            request_save(&doc, bytes, &option),
-        ] {
-            check_xml(&saved);
-            assert_eq!(texts(&open(&saved)), expected);
-            saves.push(saved);
+        for result in save_routes(&doc, bytes, &option) {
+            if option.source_paragraphs.is_some() && before != expected {
+                let SessionSaveError::Write(message) = result.unwrap_err() else {
+                    panic!("expected selective save to refuse a seed without raw marks");
+                };
+                assert_eq!(
+                    message,
+                    "the live document has changes outside the selected paragraph runs"
+                );
+            } else if cleaned.contains('\t') {
+                assert!(matches!(
+                    result,
+                    Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
+                        family: ProjectionFamily::Fields, kind, ..
+                    })) if kind == "unsourcedTab"
+                ));
+            } else {
+                let saved = result.unwrap();
+                check_xml(&saved);
+                assert_eq!(texts(&open(&saved)), expected);
+                saves.push(saved);
+            }
         }
     }
     assert_eq!(undo.undo(), before != expected);
@@ -253,6 +278,29 @@ fn filtered_edits_match_clean_edits_on_each_save_route() {
             }
         }
     }
+}
+
+#[test]
+fn selective_save_with_raw_marks_matches_clean_text() {
+    let bytes = source();
+    let options = selective(&bytes, 0);
+    let save = |input: &str| {
+        let doc = open(&bytes);
+        doc.insert_text(
+            &EditCtx::local("", ""),
+            Position::new("body", 5),
+            input,
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+        save_routes(&doc, &bytes, &options).map(|result| {
+            let saved = result.unwrap();
+            check_xml(&saved);
+            assert_eq!(texts(&open(&saved))[0], "Plaina😀");
+            saved
+        })
+    };
+    assert_eq!(save("a\u{1}😀\u{c}"), save("a😀"));
 }
 
 #[test]
@@ -328,9 +376,9 @@ fn second_save_agrees_with_a_whole_model_write() {
 }
 
 #[test]
-fn pasted_table_text_round_trips_through_the_model_writer() {
+fn pasted_table_text_round_trips_through_session_state() {
     let bytes = source();
-    let save = |input: &str| {
+    for input in INPUTS.into_iter().chain([""]) {
         let doc = open(&bytes);
         let mut undo = doc.undo_manager();
         let mut content = Vec::new();
@@ -347,17 +395,16 @@ fn pasted_table_text_round_trips_through_the_model_writer() {
         let expected: String = input.chars().filter(|&ch| legal(ch)).collect();
         let story = &receipt.created_story_ids[0];
         assert_eq!(doc.paragraphs(story).unwrap()[0].text, expected);
-        let saved = full_save(&doc, &bytes);
-        check_xml(&saved);
-        let reopened = open(&saved);
-        assert_eq!(reopened.paragraphs("body:t0:r0c0").unwrap()[0].text, expected);
+        let reopened = EditingDoc::new(8);
+        reopened
+            .apply_update_v1(&doc.encode_state_as_update_v1())
+            .unwrap();
+        let table = reopened.table_payload(&receipt.table).unwrap();
+        let rows = serde_json::to_value(&table["rows"]).unwrap();
+        let cell = rows[0]["cells"][0]["story"].as_str().unwrap();
+        assert_eq!(reopened.paragraphs(cell).unwrap()[0].text, expected);
         assert!(undo.undo());
         assert_eq!(texts(&doc), texts(&open(&bytes)));
-        saved
-    };
-    for input in INPUTS {
-        let clean: String = input.chars().filter(|&ch| legal(ch)).collect();
-        assert_eq!(save(input), save(&clean));
     }
 }
 

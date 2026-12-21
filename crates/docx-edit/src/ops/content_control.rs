@@ -25,7 +25,10 @@ pub(crate) enum TextRefusal {
 
 fn unsupported_char(ch: char) -> bool {
     !super::text::xml_character(ch)
-        || matches!(ch, '\u{7F}'..='\u{9F}' | '\u{2028}' | '\u{2029}' | '\u{FFFC}')
+        || matches!(
+            ch,
+            '\u{7F}'..='\u{9F}' | '\u{2028}' | '\u{2029}' | '\u{FFFC}'
+        )
 }
 
 /// Normalizes CRLF to LF and refuses text a control cannot hold: a bare CR, characters XML or
