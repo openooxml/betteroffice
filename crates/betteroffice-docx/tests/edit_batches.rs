@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use betteroffice_docx::{
-    ChangeTarget, Document, EditCtx, EditFailureCode, EditRequest, Error, ParseLimits,
-    SessionSaveError, StoryRange, Unsupported, get_paragraph_text,
+    BlockContent, ChangeTarget, Document, EditCtx, EditFailureCode, EditRequest, Error,
+    ParseLimits, SessionSaveError, StoryRange, Unsupported, get_paragraph_text,
 };
 use ooxml_fidelity::{element_census, losses};
 use serde_json::{Value, json};
@@ -611,9 +611,19 @@ fn a_model_change_after_session_edits_saves_what_the_model_holds() {
     assert_eq!(revision_ids(&xml), revision_ids(&session_xml));
 }
 
-fn text_box_package(mark: &str, outside: &str) -> Vec<u8> {
+const MARK: &str = r#"<w:pPr><w:rPr><w:i/><w:rPrChange w:id="6" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:rPr/></w:rPrChange></w:rPr></w:pPr>"#;
+
+fn marked_paragraph() -> String {
+    format!(r#"<w:p w14:paraId="1A000070">{MARK}<w:r><w:t>Zeta</w:t></w:r></w:p>"#)
+}
+
+fn text_box(mark: &str) -> String {
     let text_box = r#"<w:p w14:paraId="1A000060"><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="457200"/><wp:docPr id="31" name="Text Box 31"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent><w:p w14:paraId="1A000050"><w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
-    let text_box = text_box.replace("<w:r><w:t>Boxed", &format!("{mark}<w:r><w:t>Boxed"));
+    text_box.replace("<w:r><w:t>Boxed", &format!("{mark}<w:r><w:t>Boxed"))
+}
+
+fn text_box_package(mark: &str, outside: &str) -> Vec<u8> {
+    let text_box = text_box(mark);
     {
         let mut parts = parts(&package_with(&format!("{}{outside}{text_box}", body())));
         let xml = String::from_utf8(parts.remove("word/document.xml").unwrap()).unwrap();
@@ -629,10 +639,24 @@ fn text_box_package(mark: &str, outside: &str) -> Vec<u8> {
 
 #[test]
 fn text_box_replacement_refuses_tracked_mark_formatting_before_mutation() {
-    let mark = r#"<w:pPr><w:rPr><w:i/><w:rPrChange w:id="6" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:rPr/></w:rPrChange></w:rPr></w:pPr>"#;
-    let outside =
-        format!(r#"<w:p w14:paraId="1A000070">{mark}<w:r><w:t>Outside</w:t></w:r></w:p>"#);
-    for source in [text_box_package(mark, ""), text_box_package("", &outside)] {
+    let outside = marked_paragraph();
+    let other = text_box(MARK)
+        .replace(r#"id="31""#, r#"id="32""#)
+        .replace("1A000050", "1A000051")
+        .replace("1A000060", "1A000061");
+    let control = format!(
+        r#"<w:sdt><w:sdtPr><w:id w:val="41"/></w:sdtPr><w:sdtContent>{outside}</w:sdtContent></w:sdt>"#
+    );
+    for source in [
+        text_box_package(MARK, ""),
+        text_box_package("", &outside),
+        text_box_package("", &other),
+        text_box_package("", &control),
+        text_box_package(
+            "",
+            &format!("<w:tbl><w:tr><w:tc>{outside}</w:tc></w:tr></w:tbl>"),
+        ),
+    ] {
         let mut document = Document::open(&source).unwrap();
         let version = document.version();
         let result = document.replace_paragraph_text("1A000050", "Edited");
@@ -640,6 +664,12 @@ fn text_box_replacement_refuses_tracked_mark_formatting_before_mutation() {
         assert!(matches!(result, Err(Error::UnsupportedParagraphEdit(_))));
         assert_eq!(document.version(), version);
         assert_eq!(document.save().unwrap(), source);
+
+        document.replace_paragraph_text_at(1, "Other").unwrap();
+        assert!(matches!(
+            document.replace_paragraph_text("1A000050", "Boxed"),
+            Err(Error::UnsupportedParagraphEdit(_))
+        ));
     }
 }
 
@@ -1891,8 +1921,8 @@ fn session_replacement_refuses_mixed_paragraphs() {
 
 #[test]
 fn direct_replacement_refuses_tracked_mark_formatting_before_mutation() {
-    let marked = r#"<w:p w14:paraId="1A000070"><w:pPr><w:rPr><w:i/><w:rPrChange w:id="6" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:rPr/></w:rPrChange></w:rPr></w:pPr><w:r><w:t>Zeta</w:t></w:r></w:p>"#;
-    let source = package_with(&[UNTOUCHED, marked].concat());
+    let marked = marked_paragraph();
+    let source = package_with(&[UNTOUCHED, &marked].concat());
     let mut document = Document::open(&source).unwrap();
     let version = document.version();
     assert!(matches!(
@@ -1910,6 +1940,87 @@ fn direct_replacement_refuses_tracked_mark_formatting_before_mutation() {
     );
     document.replace_paragraph_text_at(0, "Other").unwrap();
     let saved = document.save().unwrap();
-    assert!(document_xml(&saved).contains(marked));
+    assert!(document_xml(&saved).contains(&marked));
     assert_eq!(texts(&Document::open(&saved).unwrap()), ["Other", "Zeta"]);
+    document.replace_paragraph_text("1A000070", "Zeta").unwrap();
+    assert_eq!(document.save().unwrap(), saved);
+}
+
+#[test]
+fn replacing_with_current_text_keeps_tracked_marks_and_source_bytes() {
+    let marked = marked_paragraph();
+    let body = package_with(&[UNTOUCHED, &marked].concat());
+    let cell = CELL.replace("<w:r>", &format!("{MARK}<w:r>"));
+    let cell = package_with(&[UNTOUCHED, &cell].concat());
+    for (source, id, index, text) in [
+        (body, "1A000070", Some(1), "Zeta"),
+        (cell, "1A000040", Some(1), "Cell text"),
+        (text_box_package("", &marked), "1A000050", None, "Boxed"),
+        (text_box_package(MARK, ""), "1A000050", None, "Boxed"),
+    ] {
+        let mut document = Document::open(&source).unwrap();
+        document.replace_paragraph_text(id, text).unwrap();
+        assert_eq!(document.save().unwrap(), source);
+        if let Some(index) = index {
+            let mut document = Document::open(&source).unwrap();
+            document.replace_paragraph_text_at(index, text).unwrap();
+            assert_eq!(document.save().unwrap(), source);
+        }
+    }
+}
+
+#[test]
+fn text_box_replacement_after_removing_the_marked_paragraph() {
+    let id = "1A000070";
+    let source = text_box_package("", &marked_paragraph());
+    for batch in [false, true] {
+        let mut document = Document::open(&source).unwrap();
+        if batch {
+            let delete = request(
+                &document,
+                json!([{
+                    "op": "deleteParagraphs", "story": "body",
+                    "firstParaId": id, "lastParaId": id,
+                }]),
+            );
+            document.apply_edits(&delete).unwrap().unwrap();
+        } else {
+            let body = &mut document.model_mut().body;
+            let keep = |block: &BlockContent| !matches!(block, BlockContent::Paragraph(p) if p.para_id.as_deref() == Some(id));
+            body.content.retain(keep);
+            for section in body.sections.iter_mut().flatten() {
+                section.content.retain(keep);
+            }
+        }
+        document
+            .replace_paragraph_text("1A000050", "Edited")
+            .unwrap();
+        let xml = document_xml(&document.save().unwrap());
+        assert!(xml.contains("<w:t>Edited</w:t>"));
+        assert!(!xml.contains("w:rPrChange"));
+        assert!(!xml.contains(id));
+    }
+}
+
+#[test]
+fn replacing_the_body_invalidates_source_mark_ordinals() {
+    let mut document = Document::open(&package_with(&marked_paragraph())).unwrap();
+    let donor = Document::open(&package_with(UNTOUCHED)).unwrap();
+    document.model_mut().body = donor.into_model().body;
+    document.replace_paragraph_text_at(0, "Edited").unwrap();
+    let saved = document.save().unwrap();
+    assert_eq!(texts(&Document::open(&saved).unwrap()), ["Edited"]);
+}
+
+#[test]
+fn text_box_replacement_keeps_tracked_marks_in_raw_blocks() {
+    let marked = marked_paragraph();
+    let wrapper = format!(r#"<x:wrapper xmlns:x="urn:probe">{marked}</x:wrapper>"#);
+    let mut document = Document::open(&text_box_package("", &wrapper)).unwrap();
+    document
+        .replace_paragraph_text("1A000050", "Edited")
+        .unwrap();
+    let xml = document_xml(&document.save().unwrap());
+    assert!(xml.contains("w:rPrChange"));
+    assert!(xml.contains("<w:t>Edited</w:t>"));
 }

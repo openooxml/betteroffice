@@ -455,6 +455,7 @@ impl Document {
                 (Err(error), _) => return Err(error),
                 (Ok(paragraph), _) => {
                     if let Some(ordinal) = paragraph.source_ordinal
+                        && get_paragraph_text(paragraph) != text
                         && self.tracked_mark_ordinals()?.contains(&ordinal)
                     {
                         return Err(Error::UnsupportedParagraphEdit(label.to_owned()));

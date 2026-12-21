@@ -523,6 +523,10 @@ impl Document {
     }
 
     pub(super) fn tracked_mark_ordinals(&mut self) -> Result<&BTreeSet<u32>> {
+        if self.dirty == Dirty::ModelChanged {
+            static EMPTY: BTreeSet<u32> = BTreeSet::new();
+            return Ok(&EMPTY);
+        }
         if let Some(ref mut marks) = self.tracked_marks {
             return Ok(marks);
         }
