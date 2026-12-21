@@ -59,7 +59,7 @@ jobs:
           sparse-checkout: scripts/ci-route.mjs
           sparse-checkout-cone-mode: false
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         continue-on-error: true
         with:
           node-version: "24"
@@ -199,6 +199,11 @@ jobs:
           BETTEROFFICE_REQUIRE_WASM: "1"
         run: bun test scripts/wasm-size-budget.test.ts
 
+      - name: Check Wasm artifact size budgets
+        env:
+          BETTEROFFICE_REQUIRE_WASM: "1"
+        run: bun test scripts/wasm-artifact-size.test.ts
+
       - name: Check exact JSON number parsing in every artifact
         run: bun test scripts/serde-json-exact.test.ts
 
@@ -233,6 +238,9 @@ jobs:
       - name: Build
         run: bun run build:packages
 
+      - name: Type check the apps
+        run: bun run --filter './apps/*' typecheck
+
       - name: Check plugin declarations against the built packages
         env:
           BETTEROFFICE_PACKAGE_DECLARATIONS: prebuilt
@@ -245,7 +253,7 @@ jobs:
           NEXT_TELEMETRY_DISABLED: "1"
         run: bunx next build
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
 
@@ -565,7 +573,7 @@ jobs:
           test -x "$shims/cargo"
           echo "$shims" >> "$GITHUB_PATH"
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.ws.outputs.present == 'true'
         with:
           node-version: "24"
@@ -737,7 +745,7 @@ jobs:
         with:
           tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.ws.outputs.present == 'true'
         with:
           node-version: "24"
@@ -947,7 +955,7 @@ jobs:
           test -x "$shims/cargo"
           echo "$shims" >> "$GITHUB_PATH"
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
 
@@ -1053,7 +1061,7 @@ jobs:
         with:
           tool: wasm-pack@0.15.0
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
 
@@ -1182,7 +1190,7 @@ jobs:
         with:
           bun-version: "1.4.3"
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
 
@@ -1389,7 +1397,7 @@ jobs:
         with:
           bun-version: "1.4.3"
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
 
@@ -1503,7 +1511,7 @@ jobs:
           test -x "$shims/cargo"
           echo "$shims" >> "$GITHUB_PATH"
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
 

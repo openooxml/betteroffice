@@ -44,7 +44,7 @@ const ALL_NAMES = [...FONT_PACK_NAMES, ...PYTHON_PUBLISH_NAMES];
 const ALL_RUN_IDS = ALL_NAMES.map((_, index) => 4300 + index);
 const post = (name: string) =>
   `api --method POST -H X-GitHub-Api-Version: 2026-03-10 repos/openooxml/betteroffice/actions/workflows/publish-python-binding.yml/dispatches -f ref=main -f inputs[binding]=${name} -f inputs[sha]=${SHA} -F inputs[dry_run]=false --jq .workflow_run_id`;
-const watchRun = (id: number) => `api repos/openooxml/betteroffice/actions/runs/${id} --jq [.status, .conclusion] | @tsv --include`;
+const watchRun = (id: number) => `api repos/openooxml/betteroffice/actions/runs/${id} --jq [.status, .conclusion, .run_attempt] | @tsv --include`;
 const runCalls = (ids: number[]) => ids.flatMap((id) => [
   `api repos/openooxml/betteroffice/actions/runs/${id} --jq .id // empty`, watchRun(id)
 ]).sort();
@@ -71,7 +71,7 @@ function dispatch({ failDispatchAt = 0, failing = 0, timedOut = false, failCheck
         '    id=${2##*/}',
         '    if [ "$4" = ".id // empty" ]; then echo "$id"; exit 0; fi',
         '    printf "HTTP/2 200 OK\\r\\n\\r\\n"',
-        `    if [ "$id" = "${failing}" ]; then printf "completed\\tfailure\\n"; else printf "completed\\tsuccess\\n"; fi ;;`,
+        `    if [ "$id" = "${failing}" ]; then printf "completed\\tfailure\\t1\\n"; else printf "completed\\tsuccess\\t1\\n"; fi ;;`,
         'esac',
         'exit 0'
       ].join('\n'),
@@ -382,6 +382,7 @@ globalThis.fetch = async (url) => {
     expect(result.status).toBe(1);
     expect(result.stdout).toContain(`::error::betteroffice-${PYTHON_PUBLISH_NAMES[0]} did not`);
     expect(result.log.filter((line) => line.endsWith(' --include')).sort()).toEqual(RUN_IDS.map(watchRun));
+    expect(result.log.some((line) => line.includes('/rerun-failed-jobs'))).toBe(false);
     expect(result.log.some((line) => line.startsWith('run cancel'))).toBe(false);
   });
 

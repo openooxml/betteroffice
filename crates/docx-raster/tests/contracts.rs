@@ -2,7 +2,7 @@
 
 use std::io::{Cursor, Write};
 
-use docx_layout::display_list::DisplayList;
+use docx_layout::display_list::{DisplayList, Primitive};
 use docx_raster::{
     FontChains, GlyphCache, ImageCache, ImageMap, ImageScope, MAX_IMAGE_PIXELS,
     MAX_PAGE_IMAGE_PIXELS, RenderResources, render_page, render_page_cached, render_png,
@@ -16,6 +16,20 @@ const LIBERATION: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/Liberatio
 
 #[path = "../../docx-layout/tests/fixtures/base_latin.rs"]
 mod base_latin;
+
+#[test]
+fn justified_wrap_space_leaves_the_png_unchanged() {
+    let (mut fonts, chains, images) = empty_resources();
+    let mut scene = base_latin::justified_wrap(&mut fonts);
+    let resources = RenderResources::new(&fonts, &chains, &images);
+    let png = render_png(&scene, 0, &resources).unwrap();
+    let primitives = &mut scene.pages[0].primitives;
+    let index = primitives.iter().position(
+        |p| matches!(p, Primitive::GlyphRun(r) if r.text == " " && r.glyphs[0].advance == 0.003),
+    );
+    primitives.remove(index.unwrap());
+    assert_eq!(png, render_png(&scene, 0, &resources).unwrap());
+}
 
 #[test]
 fn fontless_paragraph_rasterizes_with_ink() {
