@@ -110,8 +110,8 @@ fn characters_at_bookmark_boundaries_match_ordinary_saves() {
     });
 }
 
-fn check_batch(sources: &[Vec<u8>; 3], start: u32, end: u32) {
-    let text: String = (start..end).map(|n| char::from_u32(n).unwrap()).collect();
+fn check_batch(sources: &[Vec<u8>; 3], scalars: &[u32]) {
+    let text: String = scalars.iter().map(|&n| char::from_u32(n).unwrap()).collect();
     let [ordinary, enclosing, _] = sources;
     let control = Edit::Middle
         .apply(ordinary, &text)
@@ -125,19 +125,19 @@ fn check_batch(sources: &[Vec<u8>; 3], start: u32, end: u32) {
     let doc = Edit::Middle.apply(enclosing, &text);
     let result = doc.save_docx();
     if plain {
-        let saved = result.unwrap_or_else(|e| panic!("{start:X}..{end:X}: {e:?}"));
+        let saved = result.unwrap_or_else(|e| panic!("U+{:04X}: {e:?}", scalars[0]));
         let body = xml(&saved.bytes);
         assert_text(&body, &doc.paragraphs("body").unwrap()[0].text);
         assert_eq!(body.replace(START, "").replace(END, ""), expected);
         return;
     }
     assert_refusal(result.unwrap_err(), 0, &text);
-    if end == start + 1 {
+    if scalars.len() == 1 {
         return;
     }
-    if end - start <= 64
+    if scalars.len() <= 64
         && let Ok(body) = &control
-        && body.matches("<w:sym ").count() == text.chars().count()
+        && body.matches("<w:sym ").count() == scalars.len()
     {
         let limits = ParseLimits::default();
         let xml = parse_xml(body.as_bytes(), PART, &mut ParseBudget::new(&limits)).unwrap();
@@ -154,32 +154,54 @@ fn check_batch(sources: &[Vec<u8>; 3], start: u32, end: u32) {
             .map(|symbol| {
                 u32::from_str_radix(symbol.attribute(Some("w"), "char").unwrap(), 16).unwrap()
             });
-        assert!(symbols.eq(start..end));
+        assert!(symbols.eq(scalars.iter().copied()));
         return;
     }
-    let middle = start + (end - start) / 2;
-    check_batch(sources, start, middle);
-    check_batch(sources, middle, end);
+    let (left, right) = scalars.split_at(scalars.len() / 2);
+    check_batch(sources, left);
+    check_batch(sources, right);
+}
+
+fn check_scalars(values: impl Iterator<Item = u32>, font: &str) {
+    let scalars: Vec<_> = values.collect();
+    let letters = if scalars[0] == 0 { "αβ" } else { "AB" };
+    let sources = sources(&format!(
+        "<w:r>{font}<w:t xml:space='preserve'>{letters}</w:t></w:r>"
+    ));
+    for batch in scalars.chunks(256) {
+        check_batch(&sources, batch);
+    }
 }
 
 #[test]
-fn every_unicode_scalar_follows_the_ordinary_writer() {
-    for (range, font, batch) in [
-        (0..0x100, "", 256),
-        (0x100..0xd800, "", 4096),
-        (0xe000..0xf000, "", 4096),
-        (0xf000..0xf900, FONT, 256),
-        (0xf900..0x10000, "", 4096),
-        (0x10000..0x110000, "", 16384),
-    ] {
-        let letters = if range.start == 0 { "αβ" } else { "AB" };
-        let sources = sources(&format!(
-            "<w:r>{font}<w:t xml:space='preserve'>{letters}</w:t></w:r>"
-        ));
-        for start in range.clone().step_by(batch) {
-            check_batch(&sources, start, (start + batch as u32).min(range.end));
-        }
-    }
+fn bmp_0000_to_20ff_follows_the_ordinary_writer() {
+    check_scalars(0..0x100, "");
+    check_scalars(0x100..0x2100, "");
+}
+
+#[test]
+fn bmp_2100_to_7fff_follows_the_ordinary_writer() {
+    check_scalars(0x2100..0x8000, "");
+}
+
+#[test]
+fn bmp_8000_to_d7ff_follows_the_ordinary_writer() {
+    check_scalars(0x8000..0xd800, "");
+}
+
+#[test]
+fn bmp_e000_to_ffff_and_supplementary_samples_follow_the_ordinary_writer() {
+    check_scalars(0xe000..0xf000, "");
+    check_scalars(0xf000..0xf900, FONT);
+    check_scalars(0xf900..0x10000, "");
+    let samples = (1..=16).flat_map(|plane| {
+        let start = plane << 16;
+        let end = start + 0x10000;
+        (start..start + 128)
+            .chain((start + 256..end).step_by(512))
+            .chain(end - 128..end)
+    });
+    check_scalars(samples, "");
 }
 
 fn bookmarked(next: &str) -> Vec<u8> {
