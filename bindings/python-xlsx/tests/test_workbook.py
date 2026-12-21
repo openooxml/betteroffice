@@ -25,6 +25,28 @@ def test_open_path(sample_path):
     assert bo.Workbook.open_path(sample_path).sheet_count == 3
 
 
+def test_new_workbook_edits_recalculates_and_saves():
+    wb = bo.Workbook.new()
+    assert wb.sheet_names == ["Sheet1"]
+    sheet = wb["Sheet1"]
+    assert sheet["A1"] is None
+    sheet["A1"] = 2
+    sheet["A2"] = "=A1*21"
+    assert sheet["A2"] == pytest.approx(42.0)
+    sheet["A1"] = 3
+    wb.recalculate()
+    assert sheet["A2"] == pytest.approx(63.0)
+    exported = wb.export_structured()["content"]
+    assert [entry["visibility"] for entry in exported["sheets"]] == ["visible"]
+
+    saved = wb.save_with_warnings()
+    assert saved.warnings == []
+    reopened = bo.Workbook.open(saved.bytes)
+    assert reopened.sheet_names == ["Sheet1"]
+    assert reopened.formula("Sheet1", "A2") == "A1*21"
+    assert reopened.value("Sheet1", "A2") == pytest.approx(63.0)
+
+
 def test_sheet_lookup_by_name_and_index(sample_bytes):
     wb = bo.Workbook.open(sample_bytes)
     assert wb["Budget"].index == 0

@@ -17,7 +17,8 @@ use betteroffice_xlsx::{
     CellRef, CellValue, ChartMutation, Error as CoreError, HorizontalAlignment,
     MAX_COLLABORATION_BYTES, MAX_COLLABORATION_CLIENT_ID, MutationResult, NumberFormatMutation, Op,
     Proposal, ProposalEditInput, ProposalPreview, ProposalRequest, ProtectedSheets, RenderOptions,
-    SheetId, StylePatch, TextWrapping, VerticalAlignment, Workbook as CoreWorkbook,
+    Sheet, SheetId, StylePatch, TextWrapping, VerticalAlignment, Workbook as CoreWorkbook,
+    WorkbookModel,
 };
 use pyo3::types::PyDict;
 
@@ -780,6 +781,19 @@ impl PyWorkbook {
 
 #[pymethods]
 impl PyWorkbook {
+    /// A workbook with one empty sheet, `Sheet1`. Reopened from its saved
+    /// package so it behaves like any opened file, including sheet visibility.
+    #[staticmethod]
+    fn new(py: Python<'_>) -> PyResult<Self> {
+        let data = CoreWorkbook::from_model(WorkbookModel {
+            sheets: vec![Sheet::new("Sheet1")],
+            ..WorkbookModel::default()
+        })
+        .and_then(|workbook| workbook.save())
+        .map_err(map_error)?;
+        Self::open_bytes(py, &data, None)
+    }
+
     /// Keeps the values already cached in the file.
     #[staticmethod]
     fn open(py: Python<'_>, data: &[u8]) -> PyResult<Self> {
