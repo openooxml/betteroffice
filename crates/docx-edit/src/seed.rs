@@ -4511,6 +4511,13 @@ fn tracked_to_units(
     )
 }
 
+fn tracked_walks_child(content_type: &str, child: &Value, in_control: bool) -> bool {
+    in_control
+        || string(field(Some(child), "type")) == Some("inlineSdt")
+        || (content_type == "insertion" && string(field(Some(child), "type")) == Some("deletion"))
+        || has_tracked_control(child, false, true)
+}
+
 fn tracked_to_units_in_control(
     content: &Value,
     style_formatting: Option<&Value>,
@@ -4551,12 +4558,7 @@ fn tracked_to_units_in_control(
                 opaque_sequences,
             );
             units.extend(linked);
-        } else if in_control
-            || string(field(Some(child), "type")) == Some("inlineSdt")
-            || (content_type == "insertion"
-                && string(field(Some(child), "type")) == Some("deletion"))
-            || has_tracked_control(child, false, true)
-        {
+        } else if tracked_walks_child(content_type, child, in_control) {
             let inherited = marks_to_attrs(std::slice::from_ref(&marker));
             for mut unit in inline_container_units(
                 child,
@@ -5369,7 +5371,7 @@ fn control_break_offsets(
     };
     let breaks_below = |node: &Value| {
         let mut tokens = Vec::new();
-        inline_tokens(std::slice::from_ref(node), &mut tokens);
+        inline_tokens_in_control(std::slice::from_ref(node), &mut tokens, true);
         tokens
             .iter()
             .filter(|token| matches!(**token, "pageBreak" | "columnBreak"))
@@ -5508,7 +5510,7 @@ fn content_breaks(
                     }),
             );
         }
-        "insertion" | "deletion" | "moveFrom" | "moveTo" => {
+        content_type @ ("insertion" | "deletion" | "moveFrom" | "moveTo") => {
             let revision = tracked_revision(content);
             let mut offset = 0;
             for child in array(field(Some(content), "content")) {
@@ -5520,12 +5522,7 @@ fn content_breaks(
                         Some(&revision),
                         output,
                     );
-                } else if in_control
-                    || string(field(Some(child), "type")) == Some("inlineSdt")
-                    || (string(field(Some(content), "type")) == Some("insertion")
-                        && string(field(Some(child), "type")) == Some("deletion"))
-                    || has_tracked_control(child, false, true)
-                {
+                } else if tracked_walks_child(content_type, child, in_control) {
                     let first = output.len();
                     content_breaks(
                         child,
@@ -5909,6 +5906,10 @@ fn run_tokens(run: &Value, tokens: &mut Vec<&'static str>) {
 }
 
 fn inline_tokens(content: &[Value], tokens: &mut Vec<&'static str>) {
+    inline_tokens_in_control(content, tokens, false);
+}
+
+fn inline_tokens_in_control(content: &[Value], tokens: &mut Vec<&'static str>, in_control: bool) {
     for item in content {
         match string(field(Some(item), "type")).unwrap_or_default() {
             "run" => run_tokens(item, tokens),
@@ -5933,11 +5934,15 @@ fn inline_tokens(content: &[Value], tokens: &mut Vec<&'static str>) {
                     }
                 }
             }
-            "inlineSdt" => inline_tokens(array(field(Some(item), "content")), tokens),
-            "insertion" | "deletion" | "moveFrom" | "moveTo" => {
+            "inlineSdt" => {
+                inline_tokens_in_control(array(field(Some(item), "content")), tokens, true);
+            }
+            content_type @ ("insertion" | "deletion" | "moveFrom" | "moveTo") => {
                 for child in array(field(Some(item), "content")) {
                     if string(field(Some(child), "type")) == Some("run") {
                         run_tokens(child, tokens);
+                    } else if tracked_walks_child(content_type, child, in_control) {
+                        inline_tokens_in_control(std::slice::from_ref(child), tokens, in_control);
                     }
                 }
             }

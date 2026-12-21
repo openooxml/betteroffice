@@ -392,6 +392,26 @@ describe('nested deletion in another author’s insertion', () => {
     }
   });
 
+  it('tracks a nested deleted page break with either seeder', async () => {
+    const nestedBreak = '<w:ins w:id="12" w:author="Alice"><w:del w:id="13" w:author="Bob"><w:r><w:br w:type="page"/></w:r></w:del></w:ins>';
+    const bytes = docx(
+      `<w:p w14:paraId="1A2B3C02">${t('A')}${nestedBreak}</w:p>` +
+      `<w:p w14:paraId="1A2B3C03">${nestedBreak}${t('B')}</w:p>`
+    );
+    const engine = await opened(bytes);
+    const projected = await createYrsSession({ clientId: (clientId += 1) });
+    sessions.push(projected);
+    documentToYrs(projected, await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false }));
+    for (const session of [engine, projected]) {
+      const segments = session.storySegments('body');
+      expect(segments.filter(item => item.kind === 'embed' && item.embedKind === 'pageBreak')).toHaveLength(1);
+      const secondPilcrow = segments.find(
+        item => item.kind === 'pilcrow' && item.paraId === '1A2B3C03'
+      );
+      expect(secondPilcrow?.kind === 'pilcrow' && secondPilcrow.properties.pageBreakBeforeRun).toBe(true);
+    }
+  });
+
   for (const tag of ['tab', 'br']) {
     it(`keeps a deleted ${tag} with its text until acceptance after reopening`, async () => {
       const inner = dt('left') + run(`<w:${tag}/>`) + dt('right');

@@ -548,12 +548,18 @@ fn lower_items(
                     match content.last_mut() {
                         Some(ParagraphContent::Tracked(previous))
                             if previous.node_type == node_type
-                                && (previous.info.id == info.id
-                                    || previous.info.id.to_bits() == info.id.to_bits())
-                                && previous.info.author == info.author
-                                && previous.info.date == info.date =>
+                                && same_revision(&previous.info, &info) =>
                         {
-                            previous.content.extend(runs);
+                            if let (Some(InlineNode::Tracked(last)), [InlineNode::Tracked(first)]) =
+                                (previous.content.last_mut(), runs.as_mut_slice())
+                                && last.node_type == "deletion"
+                                && first.node_type == "deletion"
+                                && same_revision(&last.info, &first.info)
+                            {
+                                last.content.append(&mut first.content);
+                            } else {
+                                previous.content.extend(runs);
+                            }
                         }
                         _ => content.push(ParagraphContent::Tracked(TrackedInline {
                             node_type: node_type.to_owned(),
@@ -691,6 +697,10 @@ fn lower_items(
     }
     story.state.offset = paragraph_end;
     Ok(content)
+}
+
+fn same_revision(a: &TrackedChangeInfo, b: &TrackedChangeInfo) -> bool {
+    (a.id == b.id || a.id.to_bits() == b.id.to_bits()) && a.author == b.author && a.date == b.date
 }
 
 /// The outer revision of a text segment.

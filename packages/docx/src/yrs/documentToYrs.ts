@@ -1674,7 +1674,11 @@ function runTokens(run: Run, tokens: ParagraphToken[]): void {
   }
 }
 
-function inlineTokens(content: readonly ParagraphContent[], tokens: ParagraphToken[]): void {
+function inlineTokens(
+  content: readonly ParagraphContent[],
+  tokens: ParagraphToken[],
+  inControl = false
+): void {
   for (const item of content) {
     if (item.type === 'run') runTokens(item, tokens);
     else if (item.type === 'hyperlink') {
@@ -1683,14 +1687,25 @@ function inlineTokens(content: readonly ParagraphContent[], tokens: ParagraphTok
       for (const child of item.content) if (child.type === 'run') runTokens(child, tokens);
     } else if (item.type === 'complexField') {
       for (const child of [...item.fieldCode, ...item.fieldResult]) runTokens(child, tokens);
-    } else if (item.type === 'inlineSdt') inlineTokens(item.content as ParagraphContent[], tokens);
-    else if (
+    } else if (item.type === 'inlineSdt') {
+      inlineTokens(item.content as ParagraphContent[], tokens, true);
+    } else if (
       item.type === 'insertion' ||
       item.type === 'deletion' ||
       item.type === 'moveFrom' ||
       item.type === 'moveTo'
     ) {
-      for (const child of item.content) if (child.type === 'run') runTokens(child, tokens);
+      for (const child of item.content) {
+        if (child.type === 'run') runTokens(child, tokens);
+        else if (
+          inControl ||
+          child.type === 'inlineSdt' ||
+          (item.type === 'insertion' && child.type === 'deletion') ||
+          hasTrackedControlContent(child)
+        ) {
+          inlineTokens([child as ParagraphContent], tokens, inControl);
+        }
+      }
     } else if (item.type === 'mathEquation') tokens.push('visible');
   }
 }
