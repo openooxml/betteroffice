@@ -13,7 +13,7 @@ import { checkedSaveModel, type SaveModel } from './commentRangeCheck';
 import { crossingWrittenWhole, withCrossingFallback } from './crossStoryComments';
 import { captureSessionSave, writeSessionSave, type DocxSavedDocument, type DocxSessionSave } from './saveYrsDocx';
 import { sessionSourcePackage } from './sessionInternals';
-import { carryRowDeletions, reportRowDeletions } from './rowDeletionReport';
+import { reportRowDeletions } from './rowDeletionReport';
 import { carryGate, refuseUnavailableTables } from './tableUnavailable';
 import { ownProjectedParagraphs, yrsToDocument } from './yrsToDocument';
 
@@ -89,7 +89,7 @@ function mergeSections(
 export function mergeDocxHostMetadata(full: Document, host: Document): Document {
   const fullPackage = full.package;
   const hostPackage = host.package;
-  return carryRowDeletions(full, {
+  return {
     ...full,
     contractVersion: host.contractVersion ?? full.contractVersion,
     originalBuffer: full.originalBuffer ?? host.originalBuffer,
@@ -113,7 +113,7 @@ export function mergeDocxHostMetadata(full: Document, host: Document): Document 
         comments: hostPackage.document.comments,
       },
     },
-  });
+  };
 }
 
 /** Host metadata read by `mergeDocxHostMetadata`. @internal */
@@ -243,7 +243,6 @@ function withSavedComments(
     package: { ...document.package, document: { ...document.package.document, comments } },
   };
   carryGate(document, base);
-  carryRowDeletions(document, base);
   const storyIds = new Set<string>(fallback.values());
   for (const comment of comments) {
     try {
@@ -273,7 +272,6 @@ function withSavedComments(
     },
   };
   carryGate(saved, owned);
-  carryRowDeletions(saved, owned);
   return { document: owned, whole };
 }
 

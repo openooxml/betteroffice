@@ -31,7 +31,7 @@ import {
 } from './contentControlValues';
 import { sdtAttrsToProps } from '../types/sdtAttributes';
 import { tableRowGrid } from './storyPlainText';
-import { carryRowDeletions, mayHaveRowDeletions, pairedInsertions } from './rowDeletionReport';
+import { noteRowPair } from './rowDeletionReport';
 import { markCreatedListParagraph } from './listDefinitionSave';
 import {
   paragraphAttrsToFormatting,
@@ -2945,11 +2945,7 @@ function tableCellFromPayload(context: SaveContext, payload: TableCellPayload): 
   return cell;
 }
 
-const pairedTables = new WeakSet<Table>();
-const pairedStories = new WeakSet<readonly BlockContent[]>();
-
 function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
-  let paired = false;
   const rowPayloads = Array.isArray(payload.rows) ? payload.rows : [];
   const occupied: boolean[][] = [];
   const anchors: Array<{
@@ -3042,10 +3038,7 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
     };
     const ins = trackedInfo(attrs.trIns, true);
     const del = trackedInfo(attrs.trDel, true);
-    if (ins && del) {
-      pairedInsertions.add(ins);
-      paired = true;
-    }
+    if (ins && del) noteRowPair(ins);
     if (ins) row.structuralChange = { type: 'tableRowInsertion', info: ins };
     else if (del) row.structuralChange = { type: 'tableRowDeletion', info: del };
     if (Array.isArray(attrs.trPrChange) && attrs.trPrChange.length > 0) {
@@ -3083,7 +3076,6 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
     .find((prefix) => prefix !== undefined);
   restoreTableBookmarks(context, table, cellStories, prefixHint);
   projectedTableCells.set(table, cellStories);
-  if (paired) pairedTables.add(table);
   return table;
 }
 
@@ -3341,7 +3333,6 @@ function restoreNoteMarks(
   const target = projected[index] as Paragraph;
   const restored = [...projected];
   restored[index] = cloneProjectedParagraph(target, { content: [...marks, ...target.content] });
-  if (pairedStories.has(projected)) pairedStories.add(restored);
   return restored;
 }
 
@@ -4117,7 +4108,7 @@ function carryParagraphIdentities(
  * projection the next one reuses. @internal
  */
 export function ownProjectedParagraphs(blocks: readonly BlockContent[]): BlockContent[] {
-  const owned = blocks.map((block) => {
+  return blocks.map((block) => {
     if (block.type === 'paragraph') {
       return cloneProjectedParagraph(block);
     }
@@ -4138,8 +4129,6 @@ export function ownProjectedParagraphs(blocks: readonly BlockContent[]): BlockCo
     }
     return own;
   });
-  if (pairedStories.has(blocks)) pairedStories.add(owned);
-  return owned;
 }
 const sessionProjectionMemos = new WeakMap<YrsSession, SessionProjectionMemo>();
 
@@ -4340,7 +4329,6 @@ export function noteYrsStoriesDirty(
 const EMPTY_BLOCKS: BlockContent[] = [];
 
 class SaveContext {
-  pairCount = 0;
   readonly storyIds: Set<string>;
   readonly warnings: string[] = [];
   private readonly baseParagraphs: Map<string, Paragraph>;
@@ -4949,7 +4937,6 @@ class SaveContext {
   }
 
   storyToBlocks(storyId: string): BlockContent[] {
-    const pairsBefore = this.pairCount;
     const baseBlocks = this.baseStories.get(storyId);
     const storyComments = this.comments.get(storyId) ?? [];
     const crossing = this.crossingIn(storyId);
@@ -4974,7 +4961,6 @@ class SaveContext {
         baseBlocks === undefined ||
         baseBlocks === priorStory.blocks)
     ) {
-      if (pairedStories.has(priorStory.blocks)) this.pairCount++;
       return priorStory.blocks;
     }
     const blocks: BlockContent[] = [];
@@ -5210,7 +5196,6 @@ class SaveContext {
             children: contents ?? this.cellContents(payload, storyId),
           });
         }
-        if (pairedTables.has(table)) this.pairCount++;
         blocks.push(table);
       } else if (segment.embedKind === 'blockSdt') {
         const childStory = asString(segment.payload.story);
@@ -5313,7 +5298,6 @@ class SaveContext {
       storyId,
       spanningEmbeds
     );
-    if (this.pairCount !== pairsBefore) pairedStories.add(projected);
     this.memo.stories.set(storyId, { commentsKey, blocks: projected });
     this.memo.dirty.delete(storyId);
     this.memo.clean.add(storyId);
@@ -5371,15 +5355,6 @@ function projectDocument(
   try {
     context = new SaveContext(session, base, options.commentIds, revisionIds, crossingFallback(session));
     const projected = projectStories(context, session, base, options);
-    if (context.pairCount) mayHaveRowDeletions.add(projected.package);
-    else if (options.storyIds && mayHaveRowDeletions.has(base.package)) {
-      const pkg = projected.package;
-      const paired = ({ content }: { content: BlockContent[] }) => pairedStories.has(content);
-      if (paired(pkg.document) || pkg.footnotes?.some(paired) || pkg.endnotes?.some(paired) ||
-        [...(pkg.headers?.values() ?? []), ...(pkg.footers?.values() ?? [])].some(paired)) {
-        carryRowDeletions(base, projected);
-      }
-    }
     markGated(session, projected, scanned);
     noteWrittenWhole(projected, context.writtenWhole());
     return projected;

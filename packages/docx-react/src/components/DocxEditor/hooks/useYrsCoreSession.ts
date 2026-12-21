@@ -705,12 +705,11 @@ export function useYrsCoreSession(
                 const task = () => saveInOrder(async (stories) => {
                   if (stale()) throw new Error('The document changed while saving');
                   if (!worker.canSave()) throw new DocxWorkerSaveUnavailableError('No document worker');
-                  const request = {
+                  return worker.save({
                     ...documentProjection(comments),
                     ...(peer ? { stories } : {}),
                     onSaveReport,
-                  };
-                  return worker.save(request, peer, (apply) => dirtyStoriesRef.current.adoptWorkerSaveUpdates(apply));
+                  }, peer, (apply) => dirtyStoriesRef.current.adoptWorkerSaveUpdates(apply));
                 });
                 const authority = hasEditorWorkerProposalRounds(next) ? registeredWorkerProposalAuthority(next) : null;
                 return authority ? authority.save(task) : task();

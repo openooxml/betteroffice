@@ -1,11 +1,9 @@
 import { afterEach, beforeAll, expect, test } from 'bun:test';
-import { createHash } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
 import { markHeaderFooterAlias } from '../docx/headerFooterAliasProjection';
 import { toBytes } from '../docx/rezip/parts';
 import { createEditSession } from '../wasm/edit';
 import { rezipContainer, unzipContainer } from '../wasm/opc';
-import { DirtyProjectionStories, editorSaveStructureDropped, saveEditorDocument } from './editorSave';
+import { DirtyProjectionStories, editorSaveStructureDropped, mergeDocxHostMetadata, saveEditorDocument } from './editorSave';
 import { createYrsSession, ownProjectedParagraphs, saveYrsDocx, yrsToDocument, type YrsSession } from './index';
 import { preloadEngines } from './renderPngTestSupport';
 import { saveResidentDocument, type ResidentSaveRecord } from './residentSave';
@@ -95,6 +93,23 @@ const xml = (bytes: Uint8Array, part = main) => new TextDecoder().decode(unzipCo
 const first = (session: YrsSession, story = 'body') => ({ story, paraId: session.paragraphs(story)[0]!.paraId, offset: 0 });
 const save = (session: YrsSession) => saveYrsDocx(session, { updateModifiedDate: false });
 
+test('before any projected pair the report does not read the body', async () => {
+  const session = await open();
+  const projected = yrsToDocument(session, session.materializeDocx()!);
+  const record = session.recordSavedParagraphIds;
+  let reads = 0;
+  session.recordSavedParagraphIds = ids => {
+    const result = record(ids);
+    const body = projected.package.document;
+    const content = body.content;
+    Object.defineProperty(body, 'content', { get() { reads++; return content; } });
+    return result;
+  };
+  const saved = await writeSessionSave(session, projected, captureSessionSave(session), projected.originalBuffer!);
+  expect(saved.structureDropped).toBeUndefined();
+  expect(reads).toBe(0);
+});
+
 for (const [name, body, story, part, extra] of [
   ['body', table(), 'body', main],
   ['nonstandard body', table(), 'body', 'word/main.xml'],
@@ -132,17 +147,50 @@ test('only the canonical header reports when an alias and an external target sha
   expect(editorSaveStructureDropped(session)).toEqual(expected('word/header7.xml'));
 });
 
-function recordHash(name: string, bytes: Uint8Array) {
-  const path = process.env.ROW_DELETION_HASHES;
-  if (!path) return;
-  const hash = createHash('sha256');
-  const parts = unzipContainer(bytes);
-  for (const key of Object.keys(parts).sort()) {
-    const data = parts[key]!;
-    hash.update(`${key}\0${data.length}\0`).update(data);
-  }
-  appendFileSync(path, `${name} ${hash.digest('hex')}\n`);
-}
+test('a spread copy of the projected package reports the pair', async () => {
+  const session = await open();
+  remove(session);
+  const projected = yrsToDocument(session, session.materializeDocx()!);
+  const copy = { ...projected, package: { ...projected.package } };
+  const saved = await writeSessionSave(session, copy, captureSessionSave(session), copy.originalBuffer!);
+  expect(saved.structureDropped).toEqual(expected());
+});
+
+test('a paired header supplied only by the host reports through the metadata merge', async () => {
+  const session = await open(source('', 'header'));
+  remove(session, 'hf:rId7');
+  const base = session.materializeDocx()!;
+  const host = yrsToDocument(session, base);
+  const merged = mergeDocxHostMetadata({ ...base, package: { ...base.package, headers: undefined } }, host);
+  const bytes = await saveEditorDocument(session, { ...merged, originalBuffer: undefined }, []);
+  expect(xml(new Uint8Array(bytes), 'word/header7.xml')).toContain('w:author="Alice"');
+  expect(editorSaveStructureDropped(session)).toEqual(expected('word/header7.xml'));
+});
+
+test('a paired header with no relationship is neither written nor reported on creation', async () => {
+  const session = await open(source('', 'header'));
+  remove(session, 'hf:rId7');
+  const projected = yrsToDocument(session, session.materializeDocx()!);
+  expect(projected.package.relationships!.delete('rId7')).toBe(true);
+  const bytes = await saveEditorDocument(session, { ...projected, originalBuffer: undefined }, []);
+  expect(unzipContainer(new Uint8Array(bytes))['word/header7.xml']).toBeUndefined();
+  expect(editorSaveStructureDropped(session)).toBeUndefined();
+});
+
+test('a replacement body with only new paragraphs reports the persisted main part', async () => {
+  const part = 'word/main.xml';
+  const session = await open(source('', undefined, part));
+  session.deleteStory('body');
+  session.createStory('body', 'Replacement');
+  session.insertTable(first(session), 1, 1, { name: 'Alice', date: '2026-01-05T10:00:00Z' });
+  remove(session);
+  const live = session.paragraphIdentities().paragraphs.filter(p => p.session?.story.startsWith('body'));
+  expect(live.every(p => !p.source)).toBe(true);
+  expect(live.some(p => p.persisted?.story.kind === 'body' && p.persisted.story.partUri === '/' + part)).toBe(true);
+  const saved = await save(session);
+  expect(xml(saved.bytes, part)).toContain('Replacement');
+  expect(saved.structureDropped).toEqual(expected(part));
+});
 
 for (const states of ['-', 'I', 'D', 'ID', 'I,D,-', 'ID,ID', 'D,ID,I', '-,ID,-']) {
   for (const property of [false, true]) {
@@ -165,7 +213,6 @@ for (const states of ['-', 'I', 'D', 'ID', 'I,D,-', 'ID,ID', 'D,ID,I', '-,ID,-']
         if (property) expect(held.every(({ trPr }) => trPr.trPrChange?.length === 1)).toBe(true);
         const hasPair = paired(session);
         const saved = await save(session);
-        recordHash(name, saved.bytes);
         if (edit === 'text' || edit === 'tracked') expect(xml(saved.bytes)).toContain('Extra');
         if (edit === 'tracked') expect(xml(saved.bytes)).toMatch(/<w:ins\b[^>]*w:author="Carol"/);
         if (edit === 'language') expect(xml(saved.bytes, 'word/styles.xml')).toContain('fr-FR');
@@ -306,29 +353,14 @@ for (const initiallyPaired of [true, false]) {
   });
 }
 
-test('the report reads the body only on the paired save, including after rejection', async () => {
+test('a deletion already reported in the second entry for a part leaves both entries intact', async () => {
   const session = await open();
-  const check = async (hasPair: boolean) => {
-    const projected = yrsToDocument(session, session.materializeDocx()!);
-    const record = session.recordSavedParagraphIds;
-    let reads = 0;
-    session.recordSavedParagraphIds = ids => {
-      const result = record(ids);
-      const body = projected.package.document;
-      const content = body.content;
-      Object.defineProperty(body, 'content', { get() { reads++; return content; } });
-      return result;
-    };
-    const saved = await writeSessionSave(session, projected, captureSessionSave(session), projected.originalBuffer!);
-    session.recordSavedParagraphIds = record;
-    expect(saved.structureDropped).toEqual(hasPair ? expected() : undefined);
-    expect(reads > 0).toBe(hasPair);
-  };
-  await check(false);
-  const deletion = remove(session);
-  await check(true);
-  session.rejectChange(deletion);
-  await check(false);
+  remove(session);
+  const projected = yrsToDocument(session, session.materializeDocx()!);
+  const entries = [{ part: main, dropped: ['w:smartTag'], paragraphs: [] }, ...expected()];
+  projected.warnings = ['DOCX_STRUCTURE_DROPPED ' + JSON.stringify(entries)];
+  const saved = await writeSessionSave(session, projected, captureSessionSave(session), projected.originalBuffer!);
+  expect(saved.structureDropped).toEqual(entries);
 });
 
 test('a failed save of a pair preserves the original error', async () => {

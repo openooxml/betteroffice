@@ -17,7 +17,7 @@ import type { Comment, Paragraph } from '../types/content';
 import type { BlockContent, Document } from '../types/document';
 import type { YrsCommentInfo, YrsSession } from './index';
 import { checkedProjection } from './commentRangeCheck';
-import { carryRowDeletions, reportRowDeletions } from './rowDeletionReport';
+import { reportRowDeletions } from './rowDeletionReport';
 import { resolveCommentMedia } from './hostMedia';
 import { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
 import { savedCommentIds } from './residentCommentProjection';
@@ -349,7 +349,7 @@ function mapStoryParagraphs(
         return [id, projected] as const;
       })
     );
-  return carryRowDeletions(document, {
+  return {
     ...document,
     package: {
       ...pkg,
@@ -359,7 +359,7 @@ function mapStoryParagraphs(
       footnotes: pkg.footnotes?.map(withContent),
       endnotes: pkg.endnotes?.map(withContent),
     },
-  });
+  };
 }
 
 /** `document` without the editor-only paragraphs the session has not authored into. */

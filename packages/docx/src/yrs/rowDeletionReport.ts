@@ -4,12 +4,12 @@ import type { BlockContent, Document, TrackedChangeInfo } from '../types/documen
 import { resolvedRelationshipTarget } from './listDefinitionSave';
 import type { DocxDroppedStructure, DocxSessionSave } from './saveYrsDocx';
 
-export const pairedInsertions = new WeakSet<TrackedChangeInfo>();
-export const mayHaveRowDeletions = new WeakSet<Document['package']>();
+const pairedInsertions = new WeakSet<TrackedChangeInfo>();
+let sawPair = false;
 
-export function carryRowDeletions(from: Document, to: Document): Document {
-  if (mayHaveRowDeletions.has(from.package)) mayHaveRowDeletions.add(to.package);
-  return to;
+export function noteRowPair(insertion: TrackedChangeInfo): void {
+  pairedInsertions.add(insertion);
+  sawPair = true;
 }
 
 function hasPair(blocks: BlockContent[]): boolean {
@@ -25,17 +25,20 @@ function hasPair(blocks: BlockContent[]): boolean {
 export function reportRowDeletions(
   document: Document, dropped: DocxDroppedStructure[] = [], capture?: DocxSessionSave
 ): DocxDroppedStructure[] | undefined {
+  if (!sawPair) return dropped.length ? dropped : undefined;
   try {
     const pkg = document.package;
-    if (!mayHaveRowDeletions.has(pkg)) return dropped.length ? dropped : undefined;
-    const body = capture?.identities.paragraphs.find(({ source, session }) =>
+    const identities = capture?.identities.paragraphs;
+    const body = identities?.find(({ source, session }) =>
       source && (session?.story === 'body' || session?.story.startsWith('body:'))
     );
-    const bodyPart = body?.source?.partUri.replace(/^\//, '') ?? 'word/document.xml';
+    const uri = body?.source?.partUri ?? identities?.find(p => p.persisted?.story.kind === 'body')?.persisted?.story.partUri;
+    const bodyPart = uri?.replace(/^\//, '') ?? 'word/document.xml';
     const report = (part: string) => {
+      if (dropped.some(item => item.part === part && item.dropped.includes('w:del'))) return;
       const entry = dropped.find(item => item.part === part);
       if (!entry) dropped.push({ part, dropped: ['w:del'], paragraphs: [] });
-      else if (!entry.dropped.includes('w:del')) entry.dropped.push('w:del');
+      else entry.dropped.push('w:del');
     };
     if (hasPair(pkg.document.content)) report(bodyPart);
     for (const kind of ['footnotes', 'endnotes'] as const) {
@@ -44,12 +47,12 @@ export function reportRowDeletions(
     for (const [entries, type] of [[pkg.headers, RELATIONSHIP_TYPES.header], [pkg.footers, RELATIONSHIP_TYPES.footer]] as const) {
       if (!entries) continue;
       for (const [id, story] of entries) {
-        if (isWrittenByCanonical(story, entries) || !hasPair(story.content)) continue;
         const rel = pkg.relationships?.get(id);
-        if (rel && (rel.targetMode === 'External' || rel.type !== type)) continue;
-        let part = rel?.target || `hf:${id}`;
+        if (!rel?.target || rel.targetMode === 'External' || rel.type !== type) continue;
+        if (isWrittenByCanonical(story, entries) || !hasPair(story.content)) continue;
+        let part = rel.target;
         try {
-          if (rel?.target) part = resolvedRelationshipTarget(bodyPart, rel.target) || part;
+          part = resolvedRelationshipTarget(bodyPart, rel.target) || part;
         } catch {}
         report(part);
       }
