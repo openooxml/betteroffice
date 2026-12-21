@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { LABEL, ROUTER, parseGroups } from './ci-route.mjs';
 
 const REPOSITORY = 'openooxml/betteroffice';
@@ -391,10 +394,60 @@ describe('CI runner routing', () => {
           expect(run.match(/\bplaywright\s+install-deps\b/g), name).toHaveLength(1);
           expect(run, name).toMatch(/^for attempt in 1 2 3; do\n  if timeout --kill-after=[1-9]\d*s [1-9]\d*m bunx playwright install-deps chromium; then exit 0; else status=\$\?; fi$/m);
           expect(run, name).not.toMatch(/\btimeout \d+ bunx playwright install-deps\b/);
-          expect(run, name).toMatch(/^  if \[ "\$status" = 124 \] \|\| \[ "\$status" = 137 \]; then\n    echo "\$warning \(timed out\)"\n    sudo pkill -KILL -x apt-get \|\| true\n    sudo pkill -KILL -x dpkg \|\| true\n    sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=[1-9]\d*s [1-9]\d*m dpkg --configure -a \|\| true\n  else$/m);
+          expect(run, name).toContain(`  if [ "$status" = 124 ] || [ "$status" = 137 ]; then
+    echo "$warning (timed out)"
+    sudo pkill -KILL -x apt-get || true
+    sudo pkill -KILL -x dpkg || true
+    if ! sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=10s 3m sh -c 'until dpkg --configure -a; do sleep 5; done'; then
+      echo "::error::dpkg could not be repaired within 3 minutes. Its lock may still be held. See dpkg's message above."
+      break
+    fi
+  else`);
+          expect(run, name).not.toMatch(/dpkg --configure -a.*\|\|\s*true/);
           expect(run.trimEnd(), name).toMatch(/\ndone\necho "::group::Resolver diagnosis"\ncat \/etc\/resolv\.conf \|\| true\nresolvectl status 2>\/dev\/null \| head -20 \|\| true\ngetent hosts archive\.ubuntu\.com \|\| echo "lookup failed"\necho "::endgroup::"\nexit 1$/);
           expect(run, name).toMatch(/Acquire::Retries "1"; Acquire::http::Timeout "20"; Acquire::https::Timeout "20"; DPkg::Lock::Timeout "60"; Acquire::AllowReleaseInfoChange::Label "true";' \| sudo tee \/etc\/apt\/apt\.conf\.d\/80-ci-retries\b/);
           expect(run, name).not.toMatch(/AllowReleaseInfoChange(?!::Label "true";)|allow-releaseinfo-change/);
+        }
+      }
+    }
+  });
+
+  test('Chromium installation retries only after dpkg recovers from a locked database', () => {
+    const stubs = {
+      sudo: 'if [[ $1 == DEBIAN_FRONTEND=* ]]; then shift; fi; exec "$@"',
+      timeout: 'shift 2; if [[ $1 == sh ]]; then shift; /bin/sh -e "$@" || exit 124; else exec "$@"; fi',
+      bunx: 'echo install; [[ -f repaired ]] || exit 124',
+      dpkg: `printf x >> repairs
+if [[ $(<repairs) == xxx && $LOCK == released ]]; then : > repaired; exit 0; fi
+echo "dpkg: database locked" >&2
+exit 1`,
+      sleep: '[[ $1 != 5 || $(<repairs) != xxx ]]',
+      tee: 'read -r line', pkill: ':', cat: ':', resolvectl: ':', head: ':', getent: ':',
+    };
+    for (const file of ['ci.yml', 'e2e.yml', 'visual-fidelity.yml']) {
+      const { run } = jobs.filter((entry) => entry.file === file)
+        .flatMap(({ job }) => job.steps ?? [])
+        .find((step: any) => step.name === 'Install the Chromium system packages');
+      for (const lock of ['released', 'held']) {
+        const cwd = mkdtempSync(join(tmpdir(), 'chromium-deps-'));
+        try {
+          for (const [command, body] of Object.entries(stubs)) {
+            writeFileSync(join(cwd, command), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+          }
+          const result = spawnSync('/bin/bash', ['-e', '-c', run], {
+            cwd, env: { PATH: cwd, LOCK: lock }, encoding: 'utf8', timeout: 30_000,
+          });
+          const context = `${file} ${lock}: ${result.stderr}`;
+          const held = lock === 'held';
+          expect(result.status, context).toBe(held ? 1 : 0);
+          expect(readFileSync(join(cwd, 'repairs'), 'utf8'), context).toBe('xxx');
+          expect(result.stdout.match(/^install$/gm), context).toHaveLength(held ? 1 : 2);
+          if (held) {
+            expect(result.stdout, context).toContain('::error::dpkg could not be repaired within 3 minutes');
+            expect(result.stdout, context).toContain('::group::Resolver diagnosis');
+          }
+        } finally {
+          rmSync(cwd, { recursive: true, force: true });
         }
       }
     }

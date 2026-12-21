@@ -1448,7 +1448,10 @@ jobs:
               echo "$warning (timed out)"
               sudo pkill -KILL -x apt-get || true
               sudo pkill -KILL -x dpkg || true
-              sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=10s 3m dpkg --configure -a || true
+              if ! sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=10s 3m sh -c 'until dpkg --configure -a; do sleep 5; done'; then
+                echo "::error::dpkg could not be repaired within 3 minutes. Its lock may still be held. See dpkg's message above."
+                break
+              fi
             else
               echo "$warning"
             fi
