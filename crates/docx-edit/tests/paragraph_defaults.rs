@@ -276,6 +276,12 @@ fn setting_style_language_preserves_every_page_start() {
 }
 
 fn save_language(session: &EditSessionCore, bytes: &[u8]) -> Vec<u8> {
+    patch_language(session, bytes, |xml| {
+        assert!(xml.contains("docDefaults") && xml.contains("de-DE"));
+    })
+}
+
+fn patch_language(session: &EditSessionCore, bytes: &[u8], check: impl FnOnce(&str)) -> Vec<u8> {
     let mut parts = ooxml_opc::unzip_parts(bytes).unwrap();
     let (_, styles) = parts
         .iter_mut()
@@ -284,7 +290,7 @@ fn save_language(session: &EditSessionCore, bytes: &[u8]) -> Vec<u8> {
     let xml = session
         .patch_style_languages_xml(std::str::from_utf8(styles).unwrap())
         .unwrap();
-    assert!(xml.contains("docDefaults") && xml.contains("de-DE"));
+    check(&xml);
     assert!(!xml.contains("pPrDefault") && !xml.contains("<w:spacing"));
     *styles = xml.into_bytes();
     ooxml_opc::rezip_parts(&parts).unwrap()
@@ -310,6 +316,7 @@ fn setting_style_language_preserves_implicit_word_spacing() {
     for xml in [
         format!("<w:styles xmlns:w='{W}'/>"),
         format!("<w:styles xmlns:w='{W}'><w:style w:styleId='Normal'/></w:styles>"),
+        format!("<w:styles xmlns:w='{W}'><w:style xmlns:r='urn:other'/></w:styles>"),
         format!("<w:styles xmlns:w='{W}'><w:docDefaults/></w:styles>"),
         format!(
             "<w:styles xmlns:w='{W}'><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val='22'/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>"
@@ -346,11 +353,37 @@ fn creating_language_defaults_replaces_synthetic_spacing_on_other_roots() {
     for xml in [
         format!("<styles xmlns='{W}'/>"),
         format!("<s:styles xmlns:s='{W}'/>"),
-        format!("<w:styles xmlns:w='{W}'><w:style xmlns:r='urn:other'/></w:styles>"),
     ] {
         let (before, reopened) = language_spacing(&xml);
         assert_eq!(before, json!([160.0, 259.0, "auto"]), "{xml}");
         assert_eq!(reopened, json!([null, null, null]), "{xml}");
+    }
+}
+
+#[test]
+fn clearing_a_language_preserves_spacing_after_reopen() {
+    let body = fixture::para("00000001", &fixture::run("Body"));
+    let word = json!([160.0, 278.0, "auto"]);
+    for lang in [
+        format!("<w:lang xmlns:w='{W}' w:val='en-US'/>"),
+        format!("<x:lang xmlns:x='{W}' xmlns:w='urn:other' x:val='en-US'/>"),
+        "<w:lang xmlns:r='urn:other' w:val='en-US'/>".to_owned(),
+    ] {
+        let run = format!("<w:rPr>{lang}</w:rPr>");
+        let defaults = format!("<w:docDefaults><w:rPrDefault>{run}</w:rPrDefault></w:docDefaults>");
+        let style = format!("<w:style w:type='paragraph' w:styleId='T'>{run}</w:style>");
+        for (id, inner) in [(None, defaults), (Some("T"), style)] {
+            let xml = format!("<w:styles xmlns:w='{W}'>{inner}</w:styles>");
+            let bytes = fixture::Package::new(&body).styles(&xml).bytes();
+            let session = open(&bytes);
+            assert_eq!(spacing(&session), word, "{xml}");
+            assert!(session.set_style_language(id, r#"{"lang":null}"#).unwrap());
+            assert_eq!(spacing(&session), word, "{xml}");
+            let saved = patch_language(&session, &bytes, |patched| {
+                assert!(!patched.contains("lang"), "{patched}");
+            });
+            assert_eq!(spacing(&open(&saved)), word, "{xml}");
+        }
     }
 }
 
