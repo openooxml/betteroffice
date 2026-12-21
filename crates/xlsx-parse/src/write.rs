@@ -4518,11 +4518,10 @@ fn source_dxf_count(template: &XmlTemplate) -> Result<usize, ParseError> {
         return Ok(0);
     };
     let mut reader = crate::xml::reader(&pool.bytes);
-    let mut buf = Vec::new();
     let mut depth = 0;
     let mut count = 0;
     loop {
-        match crate::xml::next_event(&mut reader, &mut buf, &mut depth)? {
+        match crate::xml::next_event(&mut reader, &mut depth)? {
             Event::Start(e) if depth == 2 && e.local_name().as_ref() == b"dxf" => count += 1,
             Event::Eof => return Ok(count),
             _ => {}
