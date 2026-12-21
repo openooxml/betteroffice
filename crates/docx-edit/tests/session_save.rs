@@ -3766,6 +3766,55 @@ fn insertion_after_a_supplementary_symbol_uses_utf16_offsets() {
 }
 
 #[test]
+fn plan_refuses_insertion_and_replacement_beside_an_inline_control_but_save_allows_insertion() {
+    fn assert_plan_refuses_sdt(session: &EditSessionCore) {
+        let plan: Value = serde_json::from_str(&session.paragraph_save_plan().unwrap()).unwrap();
+        let body = plan["splicedParts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|part| part["part"] == "word/document.xml")
+            .unwrap();
+        assert_eq!(body["changed"], serde_json::json!([0]));
+        assert_eq!(body["paragraphPatches"], serde_json::json!([]));
+        let [reason]: [LegacyParagraphV1; 1] =
+            serde_json::from_value(body["legacyParagraphs"].clone()).unwrap();
+        assert_eq!(reason.ordinal, 0);
+        assert_eq!(reason.code, PatchErrorCode::UnsupportedStructure);
+        assert!(reason.detail.starts_with("sdt:"));
+    }
+
+    let control = concat!(
+        r#"<w:sdt><w:sdtPr><w:id w:val="9"/><w:text/></w:sdtPr>"#,
+        "<w:sdtContent><w:r><w:t>Violet</w:t></w:r></w:sdtContent></w:sdt>"
+    );
+    let source = control_package(&format!("{ADJACENT_TEXT}{control}"));
+    let insertion = open(&source);
+    let id = key(&insertion, "body", "Oryx");
+    insertion
+        .insert_text("body", &id, 1, "XYZ", None, None)
+        .unwrap();
+    assert_plan_refuses_sdt(&insertion);
+    let saved = save(&insertion);
+    assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
+    let xml = document_xml(&saved.bytes);
+    assert!(xml.contains(control));
+    assert!(xml.contains(">OXYZryx<"));
+    assert_eq!(xml.replacen("XYZ", "", 1), document_xml(&source));
+
+    let replacement = open(&source);
+    let id = key(&replacement, "body", "Oryx");
+    replacement
+        .replace_range("body", &id, 1, &id, 2, "XYZ", None, None)
+        .unwrap();
+    assert_plan_refuses_sdt(&replacement);
+    assert!(matches!(
+        refusal(&replacement),
+        Unsupported::Paragraph { kind, .. } if kind == "sdt"
+    ));
+}
+
+#[test]
 fn inserting_beside_an_inline_text_control_keeps_its_source_bytes() {
     let control = INLINE_CONTROL;
     let right = r#"<w:r><w:t xml:space="preserve"> lanterns.</w:t></w:r>"#;
