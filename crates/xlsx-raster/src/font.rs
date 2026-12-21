@@ -5,7 +5,7 @@ use std::cell::RefCell;
 
 use ooxml_raster::{CachedGlyph, GlyphCache};
 use ooxml_text::{FontId, FontStore, ShapedGlyph};
-use tiny_skia::{Color, FillRule, Paint, Pixmap, Rect, Transform};
+use tiny_skia::{Color, FillRule, IntRect, Paint, Pixmap, Rect, Transform};
 
 use unicode_segmentation::UnicodeSegmentation;
 use xlsx_render::{Align, NumberFormatLayout, Rect as DlRect, TextValign};
@@ -139,6 +139,46 @@ pub fn measure_text(text: &str, font_size_pt: f32) -> f32 {
         total as f32 * scale
     })
 }
+
+#[cfg(test)]
+thread_local! {
+    static FULL_SCRATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn text_scratch(target: &Pixmap, clip: &DlRect) -> Option<(Pixmap, f32, f32)> {
+    let ox = clip.x.floor();
+    let oy = clip.y.floor();
+    let sw = ((clip.x + clip.w).ceil() - ox).max(1.0) as u32;
+    let sh = ((clip.y + clip.h).ceil() - oy).max(1.0) as u32;
+    #[cfg(test)]
+    if FULL_SCRATCH.get() {
+        return Some((Pixmap::new(sw, sh)?, ox, oy));
+    }
+
+    // Intersect the integer blit, including its one-pixel minimum.
+    let rect = IntRect::from_xywh(ox as i32, oy as i32, sw, sh)?;
+    let left = rect.left().max(0);
+    let top = rect.top().max(0);
+    let right = rect.right().min(target.width() as i32);
+    let bottom = rect.bottom().min(target.height() as i32);
+    let visible = IntRect::from_ltrb(left, top, right, bottom)?;
+
+    // tiny-skia splits curves at surface edges. Keep nearby edges within a
+    // fixed allowance plus a multiple of the visible area, even for thin strips.
+    let short = visible.width().min(visible.height());
+    let long = visible.width().max(visible.height());
+    let pad = (short / 2 + 65_536 / long).min(128) as i32;
+    let x = rect.left().max(left - pad);
+    let y = rect.top().max(top - pad);
+    let right = rect.right().min(right.saturating_add(pad));
+    let bottom = rect.bottom().min(bottom.saturating_add(pad));
+    let bounds = IntRect::from_ltrb(x, y, right, bottom)?;
+    let scratch = Pixmap::new(bounds.width(), bounds.height())?;
+    let ox = if x == rect.left() { ox } else { x as f32 };
+    let oy = if y == rect.top() { oy } else { y as f32 };
+    Some((scratch, ox, oy))
+}
+
 #[cfg(not(feature = "fonts"))]
 /// a single-line text run; `x`/`y` are the align anchor and alphabetic baseline.
 pub struct TextRun<'a> {
@@ -184,7 +224,7 @@ fn paint_text_with_face(pixmap: &mut Pixmap, run: &TextRun, face: RunFace<'_>) {
     paint.anti_alias = true;
 
     // tiny-skia mask clipping costs O(pixmap) per run; runs inside the clip
-    // paint directly, overflowing runs paint into a clip-sized scratch and blit.
+    // paint directly, overflowing runs paint into a scratch and blit.
     let ascent = face.ascender() as f32 * scale;
     let descent = face.descender() as f32 * scale;
     let run_width = total as f32 * scale;
@@ -200,11 +240,7 @@ fn paint_text_with_face(pixmap: &mut Pixmap, run: &TextRun, face: RunFace<'_>) {
         return;
     }
 
-    let ox = run.clip.x.floor();
-    let oy = run.clip.y.floor();
-    let sw = ((run.clip.x + run.clip.w).ceil() - ox).max(1.0) as u32;
-    let sh = ((run.clip.y + run.clip.h).ceil() - oy).max(1.0) as u32;
-    let Some(mut scratch) = Pixmap::new(sw, sh) else {
+    let Some((mut scratch, ox, oy)) = text_scratch(pixmap, run.clip) else {
         return;
     };
     paint_run(
@@ -278,7 +314,7 @@ fn paint_highlight(
     target.fill_rect(rect, &paint, Transform::identity(), None);
 }
 
-// (ox, oy) translates into a clip-sized scratch when the run overflows its clip.
+// (ox, oy) translates into the scratch when the run overflows its clip.
 #[allow(clippy::too_many_arguments)]
 fn paint_glyphs(
     pixmap: &mut Pixmap,
@@ -402,6 +438,9 @@ fn paint_rotated_text_with_face(
     number_format: Option<&NumberFormatLayout>,
     face: RunFace<'_>,
 ) {
+    let Some((mut scratch, ox, oy)) = text_scratch(pixmap, run.clip) else {
+        return;
+    };
     let scale = run.font_size_pt * PX_PER_PT / face.units_per_em() as f32;
     let (segments, run_width) = match number_format {
         Some(layout) => {
@@ -458,13 +497,6 @@ fn paint_rotated_text_with_face(
     };
     let cx = bbox_left + bbox_w / 2.0;
     let cy = bbox_top + bbox_h / 2.0;
-    let ox = run.clip.x.floor();
-    let oy = run.clip.y.floor();
-    let sw = ((run.clip.x + run.clip.w).ceil() - ox).max(1.0) as u32;
-    let sh = ((run.clip.y + run.clip.h).ceil() - oy).max(1.0) as u32;
-    let Some(mut scratch) = Pixmap::new(sw, sh) else {
-        return;
-    };
     let mut paint = Paint::default();
     paint.set_color(run.color);
     paint.anti_alias = true;
@@ -641,6 +673,100 @@ pub(crate) fn glyph_path<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_pixels_match_full_scratch() {
+        #[cfg(feature = "fonts")]
+        let fonts = {
+            let mut fonts = crate::RasterFonts::default();
+            fonts
+                .register_font("Carlito", false, false, FONT_BYTES.to_vec(), false, false)
+                .unwrap();
+            fonts
+        };
+        #[cfg(feature = "fonts")]
+        let (faces, stack) = fonts.chain_with_stack("Carlito", false, false);
+
+        let mut seed = 0x7d92_40e6_u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed >> 8
+        };
+        for i in 0..512 {
+            let (x, y, w, h) = match i {
+                0 => (-12.5, -8.25, 2300.0, 3000.0),
+                1 => (f32::NAN, 0.0, 36.0, 40.0),
+                2 => (4.25, 0.0, f32::NAN, 25.0),
+                3 => (f32::INFINITY, 0.0, 24.0, 20.0),
+                4 => (0.0, f32::NEG_INFINITY, 24.0, 20.0),
+                5 => (f32::MAX, 0.0, 24.0, 20.0),
+                6 => (-50.25, -2.0, 50.25, 30.0),
+                7 => (0.0, -21.75, 38.0, 22.0),
+                8 => (-511.75, -257.25, 640.0, 350.0),
+                _ => (
+                    (next() % 560) as f32 / 4.0 - 48.0,
+                    (next() % 360) as f32 / 4.0 - 32.0,
+                    (next() % 1600 + 1) as f32 / 4.0,
+                    (next() % 1000 + 1) as f32 / 4.0,
+                ),
+            };
+            let clip = DlRect { x, y, w, h };
+            let cell = DlRect {
+                x: (next() % 160) as f32 / 4.0 - 18.0,
+                y: (next() % 96) as f32 / 4.0 - 12.0,
+                w: 70.5,
+                h: 49.25,
+            };
+            let flags = next();
+            let run = TextRun {
+                #[cfg(feature = "fonts")]
+                faces,
+                #[cfg(feature = "fonts")]
+                stack,
+                x: (next() % 320) as f32 / 4.0,
+                y: (next() % 216) as f32 / 4.0,
+                text: ["AV", "gyp", "A B", "office"][i % 4],
+                font_size_pt: (next() % 64 + 24) as f32 / 4.0,
+                color: Color::from_rgba8(33, 72, 131, 197),
+                align: [Align::Left, Align::Center, Align::Right][i % 3],
+                clip: &clip,
+                bold: flags & 1 != 0,
+                italic: flags & 2 != 0,
+                underline: flags & 4 != 0,
+                double_underline: flags & 8 != 0,
+                strike: flags & 16 != 0,
+                highlight: (flags & 32 != 0).then_some(Color::from_rgba8(252, 216, 32, 127)),
+                dashed_underline: flags & 64 != 0,
+            };
+            let valign = [TextValign::Top, TextValign::Center, TextValign::Bottom][i / 3 % 3];
+            let angle = [-34.5, 45.0, 90.0][i / 9 % 3];
+            let ox = x.floor();
+            let oy = y.floor();
+            let sw = ((x + w).ceil() - ox).max(1.0) as u32;
+            let sh = ((y + h).ceil() - oy).max(1.0) as u32;
+            let full_blit = IntRect::from_xywh(ox as i32, oy as i32, sw, sh);
+            for mode in 0..3 {
+                let render = |full| {
+                    FULL_SCRATCH.set(full);
+                    let mut pixels = Pixmap::new(80, 48).unwrap();
+                    pixels.fill(Color::WHITE);
+                    match mode {
+                        0 => paint_text(&mut pixels, &run),
+                        1 => paint_rotated_text(&mut pixels, &run, angle, &cell, valign, None),
+                        _ => paint_stacked_text(&mut pixels, &run, &cell, valign),
+                    }
+                    pixels
+                };
+                let expected = full_blit.as_ref().map(|_| render(true));
+                let actual = render(false);
+                let matches = match expected {
+                    Some(pixels) => pixels.data() == actual.data(),
+                    None => actual.data().iter().all(|&byte| byte == 255),
+                };
+                assert!(matches, "{i} mode {mode} {clip:?}");
+            }
+        }
+    }
 
     #[test]
     fn measure_is_positive_and_scales() {
