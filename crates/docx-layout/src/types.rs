@@ -24,7 +24,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 // ---------------------------------------------------------------------------
 // shared scalars
@@ -2420,6 +2420,16 @@ pub struct ParagraphFragment {
     pub resolved_lines: Option<Vec<ResolvedLine>>,
 }
 
+impl ParagraphFragment {
+    pub(crate) fn line_key(&self) -> (Value, usize, usize) {
+        let id = match &self.block_id {
+            BlockId::Num(n) => Value::from(*n),
+            BlockId::Str(s) => Value::String(s.clone()),
+        };
+        (id, self.from_line, self.to_line)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CellClip {
@@ -2690,13 +2700,15 @@ impl HeaderFooterRefs {
 /// One paginated page: its geometry, the fragments placed on it in paint order,
 /// and the section-derived metadata a renderer needs for page numbering, header
 /// and footer selection, borders and note areas.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
     pub number: u32,
     pub fragments: Vec<Fragment>,
     #[serde(skip)]
     pub(crate) float_bands: Vec<PageFloatBand>,
+    #[serde(skip)]
+    pub(crate) unobstructed_lines: HashMap<(Value, usize, usize), Vec<bool>>,
     #[serde(skip)]
     pub(crate) opening_fragment_geometry: Option<Box<crate::page_flow::OpeningFragmentGeometry>>,
     pub margins: PageMargins,
@@ -2748,6 +2760,72 @@ pub struct Page {
     /// Automatic parity filler: suppress header/footer bands, keep the sheet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parity_filler: Option<bool>,
+}
+
+impl std::fmt::Debug for Page {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            number,
+            fragments,
+            float_bands,
+            unobstructed_lines: _,
+            opening_fragment_geometry,
+            margins,
+            body_margins,
+            body_anchor_margins,
+            size,
+            orientation,
+            section_index,
+            region_section_index,
+            header_footer_refs,
+            footnote_ids,
+            footnote_reserved_height,
+            footnote_columns,
+            columns,
+            section_id,
+            section_page_index,
+            section_page_number,
+            page_label,
+            page_numbering,
+            header_distance,
+            footer_distance,
+            page_borders,
+            watermark,
+            vertical_align,
+            note_areas,
+            parity_filler,
+        } = self;
+        f.debug_struct("Page")
+            .field("number", number)
+            .field("fragments", fragments)
+            .field("float_bands", float_bands)
+            .field("opening_fragment_geometry", opening_fragment_geometry)
+            .field("margins", margins)
+            .field("body_margins", body_margins)
+            .field("body_anchor_margins", body_anchor_margins)
+            .field("size", size)
+            .field("orientation", orientation)
+            .field("section_index", section_index)
+            .field("region_section_index", region_section_index)
+            .field("header_footer_refs", header_footer_refs)
+            .field("footnote_ids", footnote_ids)
+            .field("footnote_reserved_height", footnote_reserved_height)
+            .field("footnote_columns", footnote_columns)
+            .field("columns", columns)
+            .field("section_id", section_id)
+            .field("section_page_index", section_page_index)
+            .field("section_page_number", section_page_number)
+            .field("page_label", page_label)
+            .field("page_numbering", page_numbering)
+            .field("header_distance", header_distance)
+            .field("footer_distance", footer_distance)
+            .field("page_borders", page_borders)
+            .field("watermark", watermark)
+            .field("vertical_align", vertical_align)
+            .field("note_areas", note_areas)
+            .field("parity_filler", parity_filler)
+            .finish()
+    }
 }
 
 impl Page {
@@ -3293,6 +3371,66 @@ pub struct DisplayCommentAuthorContract {
 mod contract_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn page_debug_matches_derived_debug_without_unobstructed_lines() {
+        let mut paginator = crate::page_flow::Paginator::new(
+            Size { w: 600.0, h: 600.0 },
+            crate::section_breaks::resolve_page_margins(None),
+            crate::prescan::default_columns(),
+            None,
+        )
+        .unwrap();
+        paginator.get_current();
+        let page = paginator.pages.pop().unwrap();
+        assert!(page.unobstructed_lines.is_empty());
+        let compact = format!("{page:?}");
+        let pretty = format!("{page:#?}");
+
+        macro_rules! mirror_page {
+            ($($field:ident: $ty:ty,)+) => {{
+                #[derive(Debug)]
+                #[allow(dead_code)]
+                struct Page {
+                    $($field: $ty,)+
+                }
+                Page { $($field: page.$field,)+ }
+            }};
+        }
+
+        let expected = mirror_page! {
+            number: u32,
+            fragments: Vec<Fragment>,
+            float_bands: Vec<PageFloatBand>,
+            opening_fragment_geometry: Option<Box<crate::page_flow::OpeningFragmentGeometry>>,
+            margins: PageMargins,
+            body_margins: Option<PageMargins>,
+            body_anchor_margins: Option<PageMargins>,
+            size: Size,
+            orientation: Option<String>,
+            section_index: Option<u64>,
+            region_section_index: usize,
+            header_footer_refs: Option<HeaderFooterRefs>,
+            footnote_ids: Option<Vec<f64>>,
+            footnote_reserved_height: Option<f64>,
+            footnote_columns: Option<f64>,
+            columns: Option<ColumnLayout>,
+            section_id: Option<String>,
+            section_page_index: Option<u64>,
+            section_page_number: Option<u64>,
+            page_label: Option<String>,
+            page_numbering: Option<Value>,
+            header_distance: Option<f64>,
+            footer_distance: Option<f64>,
+            page_borders: Option<Value>,
+            watermark: Option<Value>,
+            vertical_align: Option<String>,
+            note_areas: Option<Vec<NoteAreaContract>>,
+            parity_filler: Option<bool>,
+        };
+        assert_eq!(compact, format!("{expected:?}"));
+        assert_eq!(pretty, format!("{expected:#?}"));
+    }
 
     #[test]
     fn optional_inline_chart_round_trips_and_changes_measurement_identity() {

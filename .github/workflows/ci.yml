@@ -14,6 +14,8 @@ env:
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
   # Incremental state is never reused across CI runs and only grows target/.
   CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   # Keep Cargo's own target/ in the checkout, where scripts and caches expect it.
   MBX_TARGET_VIEWS: "0"
 
@@ -57,7 +59,7 @@ jobs:
           sparse-checkout: scripts/ci-route.mjs
           sparse-checkout-cone-mode: false
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         continue-on-error: true
         with:
           node-version: "24"
@@ -192,6 +194,16 @@ jobs:
           BETTEROFFICE_REQUIRE_WASM: "1"
         run: bun test scripts/wasm-memory.test.ts
 
+      - name: Check Wasm size budgets
+        env:
+          BETTEROFFICE_REQUIRE_WASM: "1"
+        run: bun test scripts/wasm-size-budget.test.ts
+
+      - name: Check Wasm artifact size budgets
+        env:
+          BETTEROFFICE_REQUIRE_WASM: "1"
+        run: bun test scripts/wasm-artifact-size.test.ts
+
       - name: Check exact JSON number parsing in every artifact
         run: bun test scripts/serde-json-exact.test.ts
 
@@ -226,6 +238,9 @@ jobs:
       - name: Build
         run: bun run build:packages
 
+      - name: Type check the apps
+        run: bun run --filter './apps/*' typecheck
+
       - name: Check plugin declarations against the built packages
         env:
           BETTEROFFICE_PACKAGE_DECLARATIONS: prebuilt
@@ -238,7 +253,7 @@ jobs:
           NEXT_TELEMETRY_DISABLED: "1"
         run: bunx next build
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
 
@@ -558,7 +573,7 @@ jobs:
           test -x "$shims/cargo"
           echo "$shims" >> "$GITHUB_PATH"
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.ws.outputs.present == 'true'
         with:
           node-version: "24"
@@ -730,7 +745,7 @@ jobs:
         with:
           tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.ws.outputs.present == 'true'
         with:
           node-version: "24"
@@ -940,7 +955,7 @@ jobs:
           test -x "$shims/cargo"
           echo "$shims" >> "$GITHUB_PATH"
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
 
@@ -1046,7 +1061,7 @@ jobs:
         with:
           tool: wasm-pack@0.15.0
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
 
@@ -1175,7 +1190,7 @@ jobs:
         with:
           bun-version: "1.4.3"
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
 
@@ -1382,7 +1397,7 @@ jobs:
         with:
           bun-version: "1.4.3"
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
 
@@ -1420,11 +1435,20 @@ jobs:
         run: bunx playwright install chromium
 
       - name: Install the Chromium system packages
+        timeout-minutes: 30
         run: |
           echo 'Acquire::Retries "1"; Acquire::http::Timeout "20"; Acquire::https::Timeout "20"; DPkg::Lock::Timeout "60"; Acquire::AllowReleaseInfoChange::Label "true";' | sudo tee /etc/apt/apt.conf.d/80-ci-retries >/dev/null
           for attempt in 1 2 3; do
-            if bunx playwright install-deps chromium; then exit 0; fi
-            echo "::warning::Chromium system packages failed to install (attempt $attempt of 3)"
+            if timeout --kill-after=30s 5m bunx playwright install-deps chromium; then exit 0; else status=$?; fi
+            warning="::warning::Chromium system packages failed to install (attempt $attempt of 3)"
+            if [ "$status" = 124 ] || [ "$status" = 137 ]; then
+              echo "$warning (timed out)"
+              sudo pkill -KILL -x apt-get || true
+              sudo pkill -KILL -x dpkg || true
+              sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=10s 3m dpkg --configure -a || true
+            else
+              echo "$warning"
+            fi
             if [ "$attempt" = 1 ]; then sleep 30; elif [ "$attempt" = 2 ]; then sleep 90; fi
           done
           echo "::group::Resolver diagnosis"
@@ -1487,7 +1511,7 @@ jobs:
           test -x "$shims/cargo"
           echo "$shims" >> "$GITHUB_PATH"
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
 
