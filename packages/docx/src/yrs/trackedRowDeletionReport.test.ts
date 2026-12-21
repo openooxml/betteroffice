@@ -177,7 +177,7 @@ for (const states of ['-', 'I', 'D', 'ID', 'I,D,-', 'ID,ID', 'D,ID,I', '-,ID,-']
 }
 
 test('saves repeat the report through a comment baseline and unrelated edit, reopening keeps only the insertion', async () => {
-  const session = await open();
+  const session = await open(source(table([true, false])));
   remove(session);
   const initial = await save(session);
   expect(initial.structureDropped).toEqual(expected());
@@ -225,7 +225,7 @@ for (const action of ['reject deletion', 'accept insertion', 'undo', 'accept del
 }
 
 test('a pair in the source opens as an insertion and causes no report until a new deletion', async () => {
-  const original = table().replace('</w:trPr>', '<w:del w:author="Bob" w:id="33"/></w:trPr>');
+  const original = table([true, false]).replace('</w:trPr>', '<w:del w:author="Bob" w:id="33"/></w:trPr>');
   const session = await open(source(original));
   expect(session.listRevisions().map(r => r.kind)).toEqual(['trIns']);
   expect((await save(session)).structureDropped).toBeUndefined();

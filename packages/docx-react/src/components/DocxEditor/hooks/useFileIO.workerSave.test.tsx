@@ -960,6 +960,7 @@ test('worker saves pass structureDropped to onSave and call it with only the buf
   try {
     const first = await io.handleSave();
     const second = await io.handleSave();
+    if (first === null || second === null) throw new Error('Expected both worker saves to return buffers');
     expect(save).toHaveBeenCalledTimes(2);
     expect(onSave.mock.calls).toStrictEqual([[first, info], [second]]);
   } finally {
