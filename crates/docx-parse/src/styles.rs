@@ -255,7 +255,8 @@ fn parse_style(
 fn omits_paragraph_defaults(root: &XmlElement, defaults: Option<&XmlElement>) -> bool {
     fn has_other_defaults(element: &XmlElement, known: Option<&XmlElement>) -> bool {
         element.child_elements().any(|child| {
-            child.local_name() == "pPrDefault"
+            child.attributes.contains_key("xmlns:w")
+                || child.local_name() == "pPrDefault"
                 || (child.local_name() == "docDefaults"
                     && known.is_none_or(|d| !std::ptr::eq(d, child)))
                 || has_other_defaults(child, known)
@@ -523,6 +524,7 @@ mod tests {
     #[test]
     fn other_style_namespaces_preserve_parsed_defaults() {
         let strict = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+        let style = format!("<w:style xmlns:w='{strict}' w:type='paragraph' w:styleId='T'/>");
         for xml in [
             "<w:styles/>".to_owned(),
             "<a:styles/>".to_owned(),
@@ -532,6 +534,8 @@ mod tests {
             format!("<w:styles xmlns:w='{strict}'/>"),
             format!("<styles xmlns='{W}'/>"),
             format!("<s:styles xmlns:s='{W}'/>"),
+            format!("<w:styles xmlns:w='{W}'>{style}</w:styles>"),
+            format!("<w:styles xmlns:w='{W}'><w:style xmlns:w='{W}' w:styleId='T'/></w:styles>"),
             format!("<w:styles xmlns:w='{W}'><w:style xmlns:r='urn:other'/></w:styles>"),
         ] {
             assert_eq!(parse(&xml).doc_defaults, None, "{xml}");
@@ -550,6 +554,10 @@ mod tests {
             format!("<w:styles xmlns:w='{W}'><w:docDefaults xmlns:w='{strict}'/></w:styles>"),
             format!("<w:styles xmlns:w='{W}'><w:docDefaults xmlns='urn:other'/></w:styles>"),
             format!("<w:styles xmlns:w='{W}'><w:docDefaults xmlns:s='urn:other'/></w:styles>"),
+            format!(
+                "<w:styles xmlns:w='{W}'><w:docDefaults><w:rPrDefault xmlns:w='{strict}'/></w:docDefaults></w:styles>"
+            ),
+            format!("<w:styles xmlns:w='{W}'><w:docDefaults/>{style}</w:styles>"),
         ] {
             assert_eq!(parse(&xml).doc_defaults, empty, "{xml}");
         }

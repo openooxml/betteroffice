@@ -885,7 +885,10 @@ test('a spacing edit is kept when the resolver synthesizes the paragraph default
     <mc:AlternateContent><mc:Fallback><w:docDefaults/></mc:Fallback></mc:AlternateContent>
   </w:styles>`;
   const bytes = fixture('', '', '', { styles });
-  const xml = await repackAfter(bytes, (session) => setFirst(session, { spaceAfter: 160 }));
+  const xml = await repackAfter(bytes, (session) => {
+    expect(session.paragraphs('body')[0]!.properties.lineSpacing).toBe(259);
+    setFirst(session, { spaceAfter: 160 });
+  });
   expect(paragraphs(xml)[0]).toContain('w:after="160"');
 });
 
