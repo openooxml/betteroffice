@@ -537,7 +537,13 @@ describe('CI runner routing', () => {
       ['rust-features-xlsx-wasm', xlsxWasm, { targets: 'wasm32-unknown-unknown' }],
     ]) {
       expect(job.steps.find((step: any) => step.uses === './.github/actions/rust-toolchain').with).toEqual(toolchain);
-      expect(job.steps.find((step: any) => step.id === 'mbx').with['cache-generation']).toBe(`${id}-v1`);
+      const cache = job.steps.find((step: any) => step.id === 'mbx').with;
+      if (id === 'rust-features') {
+        expect(cache.backend).toBe('local');
+        expect(cache['cache-generation']).toBeUndefined();
+      } else {
+        expect(cache['cache-generation']).toBe(`${id}-v1`);
+      }
       for (const step of job.steps.slice(setup.length)) {
         if (step.name === 'Disk usage' || step.name === 'Remove the build folder before the cache export') continue;
         expect(step.if, step.name).toBe("steps.ws.outputs.present == 'true'");
