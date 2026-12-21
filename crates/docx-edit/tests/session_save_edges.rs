@@ -846,6 +846,8 @@ enum RelationshipSave {
     Latin1Selective,
     Latin1HeaderComments,
     Declared(&'static str),
+    BeforeRoot(&'static str),
+    NulInTarget,
 }
 
 fn relationship_source(id: &str, save: RelationshipSave) -> Vec<u8> {
@@ -917,6 +919,11 @@ fn relationship_source(id: &str, save: RelationshipSave) -> Vec<u8> {
             xml.chars().map(|ch| u8::try_from(ch).unwrap()).collect()
         }
         Declared(attrs) => format!(r#"<?xml version="1.0"{attrs}?>{rels}"#).into_bytes(),
+        BeforeRoot(text) => format!(r#"<?xml version="1.0"?>{text}{rels}"#).into_bytes(),
+        NulInTarget => {
+            let rels = rels.replace("/old", "/o\0ld");
+            format!(r#"<?xml version="1.0"?>{rels}"#).into_bytes()
+        }
         _ => rels.into_bytes(),
     };
     source.insert(DOCUMENT_RELS.to_owned(), bytes);
@@ -1054,6 +1061,27 @@ fn latin1_relationship_id_is_refused_only_when_indexed_after_rid() {
     let original = parts(&relationship_source("rIdé", Latin1));
     assert_eq!(parts(&saved)[DOCUMENT_RELS], original[DOCUMENT_RELS]);
     save_relationship("rIdAé", Latin1).unwrap();
+}
+
+#[test]
+fn known_limit_relationship_id_is_refused_when_the_part_is_not_plainly_utf8() {
+    use RelationshipSave::*;
+
+    for save in [
+        BeforeRoot("\u{a0}"),
+        BeforeRoot("&#32;"),
+        BeforeRoot(r#"<?xml version="1.0"?>"#),
+        NulInTarget,
+    ] {
+        assert!(
+            matches!(
+                save_relationship("rIdé", save),
+                Err(docx_parse::ParseError::Canonical(message)) if message.contains("non-UTF-8")
+            ),
+            "{save:?}"
+        );
+        save_relationship("rIdA", save).unwrap();
+    }
 }
 
 #[test]
