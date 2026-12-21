@@ -60,11 +60,8 @@ pub fn parse_input_with_separators(
         return (parsed, None);
     }
     let trimmed = input.trim();
-    let coerced = parse_accounting_negative(trimmed, separators).or_else(|| {
-        if separators != NumberSeparators::default()
-            && let FormatCode::Custom(code) = &format
-            && let Some(value) = parse_currency_suffix(trimmed, code, separators)
-        {
+    let coerced = parse_accounting_negative(trimmed, &format, separators).or_else(|| {
+        if let Some(value) = parse_currency_suffix(trimmed, &format, separators, false) {
             return Some((value, None));
         }
         parse_typed_number(trimmed, separators)
@@ -83,6 +80,7 @@ pub fn parse_input_with_separators(
 
 fn parse_accounting_negative(
     input: &str,
+    format: &FormatCode<'_>,
     separators: NumberSeparators,
 ) -> Option<(f64, Option<u16>)> {
     let body = input.strip_prefix('(')?.strip_suffix(')')?.trim();
@@ -92,7 +90,11 @@ fn parse_accounting_negative(
     if let Some(value) = parse_number(body, separators) {
         return Some((-value, None));
     }
-    parse_typed_number(body, separators).map(|(value, id)| (-value, Some(id)))
+    parse_typed_number(body, separators)
+        .map(|(value, id)| (-value, Some(id)))
+        .or_else(|| {
+            parse_currency_suffix(body, format, separators, true).map(|value| (value, None))
+        })
 }
 
 fn parse_literal(input: &str, separators: NumberSeparators) -> ParsedInput {
@@ -194,13 +196,25 @@ fn parse_amount(input: &str, separators: NumberSeparators) -> Option<f64> {
     parse_number(input, separators).or_else(|| parse_grouped_number(input, separators))
 }
 
-fn parse_currency_suffix(input: &str, code: &str, separators: NumberSeparators) -> Option<f64> {
+fn parse_currency_suffix(
+    input: &str,
+    format: &FormatCode<'_>,
+    separators: NumberSeparators,
+    accounting: bool,
+) -> Option<f64> {
+    let FormatCode::Custom(code) = format else {
+        return None;
+    };
+    if separators == NumberSeparators::default() {
+        return None;
+    }
     let amount = input.trim_end_matches(|c: char| !c.is_ascii_digit());
     let symbol = input[amount.len()..].trim_start();
     if symbol.is_empty() {
         return None;
     }
     let value = parse_amount(amount, separators)?;
+    let value = if accounting { -value } else { value };
     xlsx_model::numfmt::has_currency_suffix(code, value, symbol).then_some(value)
 }
 
@@ -820,6 +834,33 @@ mod tests {
                 parse_input_with_separators(s, FormatCode::Builtin(0), DateSystem::V1900, None, ch)
                     .0,
                 ParsedInput::Number(1234.5)
+            );
+        }
+    }
+
+    #[test]
+    fn accounting_currency_uses_the_negative_section() {
+        let de = NumberSeparators {
+            decimal: ',',
+            group: '.',
+        };
+        for code in [
+            "#,##0.00 [$€-407];(#,##0.00 [$€-407])",
+            "#,##0.00 [$CHF-807];(#,##0.00 [$€-407])",
+        ] {
+            let parse = |s| {
+                parse_input_with_separators(
+                    s,
+                    FormatCode::Custom(code),
+                    DateSystem::V1900,
+                    None,
+                    de,
+                )
+            };
+            assert_eq!(parse("(12,50 €)"), (ParsedInput::Number(-12.5), None));
+            assert_eq!(
+                parse("(12,50 CHF)"),
+                (ParsedInput::Text("(12,50 CHF)".into()), None)
             );
         }
     }
