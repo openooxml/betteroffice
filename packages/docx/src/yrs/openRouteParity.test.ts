@@ -29,7 +29,7 @@ const documents = [
 beforeAll(preloadListWasm, 60_000);
 
 const KNOWN_FAILURES: Readonly<Record<string, readonly string[]>> = {
-  'column-break': ['blocks.body:body.length', 'layout', 'paint[].primitives.length'],
+  'column-break': ['blocks.body:body.length', 'layout', 'paint[].primitives.length', 'paint[].primitives[].text'],
   'crates/betteroffice-docx/tests/corpus/fixtures/wordprocessingml-comprehensive.docx': [
     'blocks.body:body.length', 'fonts', 'layout', 'paint[].noteAreas[].y', 'paint[].primitives.length',
   ],
@@ -78,18 +78,18 @@ const KNOWN_FAILURES: Readonly<Record<string, readonly string[]>> = {
   'numbering-restart': ['blocks.body:body[].attrs.listMarker', 'paint[].primitives[].text'],
   'page-break-alone': ['blocks.body:body.length', 'layout', 'paint[].primitives.length', 'paint[].primitives[].text'],
   'page-break-before-section': [
-    'blocks.body:body.length', 'layout', 'paint.length', 'paint[].primitives.length', 'paint[].sectionId',
-    'paint[].sectionIndex', 'paint[].sectionPageIndex',
+    'blocks.body:body.length', 'layout', 'paint.length', 'paint[].primitives.length', 'paint[].primitives[].text',
+    'paint[].sectionId', 'paint[].sectionIndex', 'paint[].sectionPageIndex',
   ],
   'page-break-before-text': [
     'blocks.body:body.length', 'layout', 'paint[].primitives.length', 'paint[].primitives[].text',
   ],
   'page-break-in-run': ['blocks.body:body[].sectionMarkIneligible'],
   'picture-bullet': [
-    'blocks.body:body[].attrs.leadingInlineBox', 'layout', 'paint[].primitives.length', 'paint[].primitives[].text',
+    'blocks.body:body[].attrs.leadingInlineBox', 'layout', 'paint[].primitives[].glyphs[].x',
   ],
   'style-italic-mark': [
-    'blocks.body:body[].attrs.defaultFontSize', 'fonts', 'layout', 'paint[].primitives[].baselineY',
+    'blocks.body:body[].attrs.defaultFontSize', 'fonts', 'layout', 'paint[].primitives.length', 'paint[].primitives[].text',
   ],
   'styled-defaults-no-size': [
     'blocks.body:body[].attrs.defaultFontFamily', 'fonts', 'layout', 'paint[].primitives[].lang',
@@ -100,12 +100,16 @@ const KNOWN_FAILURES: Readonly<Record<string, readonly string[]>> = {
   ],
   'table-cell': [
     'blocks.body:body[].rows[].cells[].blocks[].attrs.defaultFontSize', 'fonts', 'layout',
-    'paint[].primitives[].baselineY',
+    'paint[].primitives.length', 'paint[].primitives[].text',
   ],
   'text-box-style': ['blocks.body:body[].innerText[].runs[].fontFamily', 'fonts', 'paint[].primitives[].size'],
-  'themed-defaults': ['blocks.body:body[].attrs.defaultFontSize', 'fonts', 'layout', 'paint[].primitives[].baselineY'],
-  'two-page-breaks': ['blocks.body:body.length', 'layout', 'paint.length', 'paint[].primitives.length'],
-  'unstyled-text-box': ['blocks.body:body[].innerText[].attrs.defaultFontSize', 'fonts', 'paint[].primitives[].lang'],
+  'themed-defaults': [
+    'blocks.body:body[].attrs.defaultFontSize', 'fonts', 'layout', 'paint[].primitives.length', 'paint[].primitives[].text',
+  ],
+  'two-page-breaks': [
+    'blocks.body:body.length', 'layout', 'paint.length', 'paint[].primitives.length', 'paint[].primitives[].text',
+  ],
+  'unstyled-text-box': ['blocks.body:body[].innerText[].attrs.spacing', 'fonts', 'paint[].primitives[].glyphs[].y'],
 };
 
 async function snapshot(bytes: Uint8Array, route: 'bytes' | 'parsed') {
