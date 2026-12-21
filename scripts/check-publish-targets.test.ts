@@ -1350,16 +1350,21 @@ describe('release wiring', () => {
       const repo = join(directory, 'release');
       const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file' };
 
-      function git(cwd: string, ...args: string[]) {
-        const command = `git ${args.join(' ')}`;
+      function run(cwd: string, file: string, args: string[], environment: NodeJS.ProcessEnv = env) {
+        const command = `${file} ${args.join(' ')}`;
         const timeout = Math.min(SPAWN_BUDGET_MS / 2, Math.floor(gitDeadline - performance.now()));
         if (timeout <= 0) throw new Error(`No time left to run ${command}`);
-        const result = spawnSync('git', args, { cwd, env, encoding: 'utf8', timeout });
+        const result = spawnSync(file, args, { cwd, env: environment, encoding: 'utf8', timeout });
         const error: NodeJS.ErrnoException | undefined = result.error;
         if (error?.code === 'ETIMEDOUT') throw new Error(`${command} timed out after ${timeout} ms`);
+        return result;
+      }
+
+      function git(cwd: string, ...args: string[]) {
+        const result = run(cwd, 'git', args);
         if (result.status !== 0) {
-          const reason = result.signal ? `signal ${result.signal}` : error?.message ?? `status ${result.status}`;
-          throw new Error(`${command} failed with ${reason}: ${result.stderr}`);
+          const reason = result.signal ? `signal ${result.signal}` : result.error?.message ?? `status ${result.status}`;
+          throw new Error(`git ${args.join(' ')} failed with ${reason}: ${result.stderr}`);
         }
         return result.stdout.trim();
       }
@@ -1394,7 +1399,7 @@ describe('release wiring', () => {
         git(directory, 'clone', remote, repo);
       }
       expect(git(repo, 'rev-parse', '--is-shallow-repository')).toBe(String(checkout === 'shallow'));
-      const check = () => spawnSync('bash', [guard], { cwd: repo, env: { ...env, GITHUB_SHA: sha }, encoding: 'utf8' });
+      const check = () => run(repo, 'bash', [guard], { ...env, GITHUB_SHA: sha });
 
       const identical = check();
       expect(identical.status, identical.stderr).toBe(0);
