@@ -2358,7 +2358,7 @@ pub(crate) fn package_styles(
     let part = |name: &str| {
         parts
             .iter()
-            .find(|(path, _)| path.eq_ignore_ascii_case(name))
+            .find(|(path, _)| path == name)
             .map(|(_, bytes)| bytes.as_slice())
     };
     let limits = docx_parse::ParseLimits::default();
@@ -2502,17 +2502,15 @@ impl StyleResolver {
     }
 
     pub(crate) fn new(definitions: Option<&Value>) -> Self {
+        let Some(definitions) = object(definitions) else {
+            return Self::default();
+        };
         let mut resolver = Self {
             enabled: true,
-            doc_defaults: Some(
-                field(definitions, "docDefaults")
-                    .filter(|defaults| !defaults.is_null())
-                    .cloned()
-                    .unwrap_or_else(|| json!(docx_parse::StyleDefinitions::default().doc_defaults)),
-            ),
+            doc_defaults: definitions.get("docDefaults").cloned(),
             ..Self::default()
         };
-        for style in array(field(definitions, "styles")) {
+        for style in array(definitions.get("styles")) {
             let Some(style_id) = string(field(Some(style), "styleId")) else {
                 continue;
             };
@@ -2719,6 +2717,16 @@ impl StyleResolver {
                     merge_paragraph_formatting(paragraph.as_ref(), field(Some(style), "pPr"));
                 run = merge_style_run_formatting(run.as_ref(), field(Some(style), "rPr"));
             }
+        }
+        if style_id.is_none() && style.is_none() && self.doc_defaults.is_none() {
+            paragraph = merge_paragraph_formatting(
+                Some(&json!({
+                    "spaceAfter": 160,
+                    "lineSpacing": 259,
+                    "lineSpacingRule": "auto"
+                })),
+                self.table_paragraph_formatting.as_ref(),
+            );
         }
         (paragraph, run)
     }
@@ -13070,9 +13078,9 @@ mod tests {
         let undefined = styles.resolve_paragraph_style(Some("Missing"));
         assert_eq!(
             absent.paragraph,
-            Some(json!({ "spaceAfter": 160.0, "lineSpacing": 278.0, "lineSpacingRule": "auto" }))
+            Some(json!({ "spaceAfter": 160, "lineSpacing": 259, "lineSpacingRule": "auto" }))
         );
-        assert_eq!(undefined.paragraph, absent.paragraph);
+        assert_eq!(undefined.paragraph, None);
         assert!(!Arc::ptr_eq(&absent, &undefined));
         assert!(Arc::ptr_eq(
             &undefined,
@@ -13704,7 +13712,7 @@ mod tests {
             },
             "content": []
         });
-        let actual = paragraph_attrs(&paragraph, &StyleResolver::default(), &[], &[], None);
+        let actual = paragraph_attrs(&paragraph, &StyleResolver::new(None), &[], &[], None);
         let expected: JsonObject = serde_json::from_str(
             r#"{
             "paraId": "12345678",

@@ -122,9 +122,10 @@ impl EditSessionCore {
                 source,
                 ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES,
                 |name| {
-                    name.eq_ignore_ascii_case("word/styles.xml")
-                        || name.eq_ignore_ascii_case("word/theme/theme1.xml")
-                        || name.eq_ignore_ascii_case("word/settings.xml")
+                    matches!(
+                        name,
+                        "word/styles.xml" | "word/theme/theme1.xml" | "word/settings.xml"
+                    )
                 },
             )
             .map_err(EngineError::message)?;

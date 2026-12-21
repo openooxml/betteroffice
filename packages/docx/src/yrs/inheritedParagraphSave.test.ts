@@ -878,70 +878,54 @@ test('adjustRightInd and a paragraph cnfStyle survive a text edit', async () => 
   expect(saved).toContain(cnfStyle);
 });
 
-test('clearing direct spacing on a projected document restores the default on reopen', async () => {
-  for (const defaults of ['', wordSpacing]) {
-    const bytes = fixture('', '', '', { defaults, firstProperties: '<w:spacing w:after="0"/>' });
-    const parsed = await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false });
-    const session = await createYrsSession({ clientId: 66106 });
-    const reopened = await createYrsSession({ clientId: 66107 });
-    try {
-      documentToYrs(session, parsed);
-      setFirst(session, { spaceAfter: null });
-      expect(session.paragraphs('body')[0]!.properties.spaceAfter ?? 0).toBe(0);
-      const saved = new Uint8Array(await repackDocx(yrsToDocument(session, parsed)));
-      expect(documentXml(saved)).not.toContain('<w:spacing');
-      reopened.seedFromDocx(saved);
-      expect(reopened.paragraphs('body')[0]!.properties.spaceAfter).toBe(160);
-    } finally {
-      session.destroy();
-      reopened.destroy();
+for (const edit of ['add numbering', 'clear spaceAfter', 'set spaceAfter to 160'] as const) {
+  test(`${edit} on a bare paragraph saves the same properties with omitted and explicit defaults`, async () => {
+    async function roundTrip(defaults: string) {
+      const bytes = fixture('', '', '', {
+        styles: `<w:styles xmlns:w="${W}">${defaults}</w:styles>`,
+        numbering: edit === 'add numbering' ? numberingInstance(numberingLevel(0, 720)) : undefined,
+      });
+      const xml = await repackAfter(bytes, session => {
+        expect(session.paragraphs('body')[0]!.properties).toMatchObject({
+          spaceAfter: 160, lineSpacing: 278, lineSpacingRule: 'auto',
+        });
+        if (edit === 'add numbering') {
+          setFirst(session, { numPr: { numId: 1, ilvl: 0 } });
+        } else {
+          const spaceAfter = edit === 'clear spaceAfter' ? null : 160;
+          setFirst(session, { spaceAfter });
+          expect(session.paragraphs('body')[0]!.properties.spaceAfter ?? null).toBe(spaceAfter);
+        }
+      });
+      const first = paragraphs(xml)[0]!;
+      expect(first).toContain('Finding QA');
+      if (edit === 'add numbering') {
+        expect(first).toContain('<w:numPr>');
+        expect(first).toContain('w:after="160"');
+        expect(first).toContain('w:line="278"');
+      } else {
+        expect(first).not.toContain('w:after=');
+      }
+      return first.replace(/^<w:p\b[^>]*>/, '');
     }
-  }
-});
-
-test('changing styles preserves table spacing and an edit equal to the document default', async () => {
-  const styles = `
-    <w:style w:type="table" w:styleId="Grid"><w:pPr><w:spacing w:after="80"/></w:pPr></w:style>
-    <w:style w:type="paragraph" w:styleId="Plain"/>
-    <w:style w:type="paragraph" w:styleId="Compact"><w:pPr><w:spacing w:after="0"/></w:pPr></w:style>`;
-  const bytes = fixture('', '', styles, { table: true, tableStyle: 'Grid' });
-  const xml = await repackAfter(bytes, session => {
-    const cell = 'body:t0:r0c0';
-    session.applyParagraphStyle(firstRange(session, cell), 'Plain');
-    expect(session.paragraphs(cell)[0]!.properties.spaceAfter).toBe(80);
-    setFirst(session, { spaceAfter: 200 });
-    session.applyParagraphStyle(firstRange(session), 'Compact');
-    expect(session.paragraphs('body')[0]!.properties.spaceAfter).toBe(200);
+    const explicit = await roundTrip(`<w:docDefaults>${explicitDefaults}</w:docDefaults>`);
+    expect(await roundTrip('')).toEqual(explicit);
   });
-  expect(paragraphs(xml)[0]).toContain('w:after="200"');
-  expect(paragraphs(xml).find(p => p.includes('Cell QA'))).not.toContain('w:after=');
-});
+}
 
-test('adding direct numbering retains the explicit document spacing on save', async () => {
-  const bytes = fixture('', '', '', { numbering: numberingInstance(numberingLevel(0, 720)) });
-  const xml = await repackAfter(bytes, session => setFirst(session, { numPr: { numId: 1, ilvl: 0 } }));
-  const first = paragraphs(xml)[0]!;
-  expect(first).toContain('<w:numPr>');
-  expect(first).toContain('w:after="200"');
-  expect(first).toContain('w:line="276"');
-});
-
-test('clearing only the line rule with direct alignment preserves the inherited line value on save', async () => {
-  for (const defaults of ['', wordSpacing]) {
-    const bytes = fixture('', '', '', { defaults, firstProperties: '<w:jc w:val="right"/>' });
-    const xml = await repackAfter(bytes, session => setFirst(session, { lineSpacingRule: null }));
-    expect(paragraphs(xml)[0]).toContain('w:line="278"');
-  }
-});
-
-test('setting spaceAfter to the inherited value omits the redundant attribute', async () => {
-  for (const defaults of ['', `<w:docDefaults>${explicitDefaults}</w:docDefaults>`]) {
-    const bytes = fixture('', '', '', { styles: `<w:styles xmlns:w="${W}">${defaults}</w:styles>` });
-    const xml = await repackAfter(bytes, (session) => setFirst(session, { spaceAfter: 160 }));
-    expect(paragraphs(xml)[0]).not.toContain('w:after=');
-  }
-  const xml = await repackAfter(fixture(), (session) => setFirst(session, { spaceAfter: 200 }));
-  expect(paragraphs(xml)[0]).not.toContain('w:after=');
+test('a text edit keeps alignment inherited from a named style without Normal', async () => {
+  const styles = `<w:styles xmlns:w="${W}">
+    <w:style w:type="paragraph" w:styleId="Right"><w:pPr><w:jc w:val="right"/></w:pPr></w:style>
+  </w:styles>`;
+  const bytes = fixture('<w:pStyle w:val="Right"/>', '', '', { styles });
+  const xml = await repackAfter(bytes, session => {
+    expect(session.paragraphs('body')[2]!.properties.alignment).toBe('right');
+    editThirdText(session);
+  });
+  const saved = paragraphs(xml)[2]!;
+  expect(saved).toContain('Edited Override QA');
+  expect(saved).toContain('<w:pStyle w:val="Right"/>');
+  expect(saved).not.toContain('<w:jc');
 });
 
 const DEFAULT_LEFT_INDENT = '<w:ind w:left="720"/>';

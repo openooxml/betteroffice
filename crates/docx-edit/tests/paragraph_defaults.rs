@@ -3,9 +3,8 @@ use std::sync::Arc;
 
 use docx_edit::save::session::{SessionSaveError, SessionSaveOptions, Unsupported};
 use docx_edit::session::{EditSessionCore, Host};
-use docx_edit::{EditCtx, EngineSession, FormatPolicy, Position, RunInheritance, seed_from_docx};
+use docx_edit::{EngineSession, seed_from_docx};
 use serde_json::{Value, json};
-use yrs::Any;
 
 #[allow(dead_code)]
 #[path = "support/structured_fixture.rs"]
@@ -32,124 +31,65 @@ fn request(package: &Value, font: u32) -> Value {
     request
 }
 
-fn assert_incremental(engine: &EngineSession, request: &str) {
-    engine
-        .layout_document_with_regions_retained_json(request)
-        .unwrap();
-    engine
-        .doc()
-        .insert_text(
-            &EditCtx::local("", ""),
-            Position::new("body", 2),
-            "edited ",
-            FormatPolicy::Inherit,
-        )
-        .unwrap();
-    let before = engine.stats().incremental_pagination_calls;
-    let incremental = engine
-        .layout_document_with_regions_retained_json(request)
-        .unwrap();
-    assert_eq!(engine.stats().incremental_pagination_calls, before + 1);
-    let fresh = EngineSession::new(76603);
-    fresh
-        .doc()
-        .apply_update_v1(&engine.doc().encode_state_as_update_v1())
-        .unwrap();
-    assert_eq!(
-        incremental,
-        fresh
-            .layout_document_with_regions_retained_json(request)
-            .unwrap()
+#[test]
+fn styles_part_lookup_in_s3_and_s9() {
+    let body = fixture::para("00000001", &fixture::run("Body"));
+    let styles = format!(
+        "<w:styles {}><w:docDefaults><w:pPrDefault/></w:docDefaults></w:styles>",
+        fixture::NS
     );
+    let explicit = docx_parse::StyleDefinitions {
+        doc_defaults: Some(docx_parse::DocDefaults::default()),
+        ..Default::default()
+    };
+    let xml = styles.as_str();
+    for (name, xml, s3, s9) in [
+        ("customStyles.xml", xml, None, None),
+        ("Styles.xml", xml, None, Some(explicit.clone())),
+        ("styles.xml", "", Some(Default::default()), None),
+        ("styles.xml", xml, Some(explicit.clone()), Some(explicit)),
+    ] {
+        let bytes = fixture::Package::new(&body)
+            .part(name, "rIdStyles", "styles", "styles", xml)
+            .bytes();
+        let projection = docx_parse::parse_docx_s3_projection(&bytes).unwrap();
+        let wire = docx_parse::parse_docx_s9_wire(&bytes, Default::default()).unwrap();
+        assert_eq!(projection.styles, s3, "{name}");
+        assert_eq!(wire.document.package.styles, s9, "{name}");
+        let session = open(&bytes);
+        let paragraphs: Value = serde_json::from_str(&session.paragraphs("body").unwrap()).unwrap();
+        for key in ["spaceAfter", "lineSpacing", "lineSpacingRule"] {
+            assert!(paragraphs[0]["properties"][key].is_null(), "{name}: {key}");
+        }
+    }
 }
 
 #[test]
-fn missing_paragraph_defaults_resolve_to_word_spacing() {
-    let fonts = docx_layout::MeasureFonts::default();
-    let _scope = fonts.enter();
-    let font = docx_layout::register_measure_font_bytes(CARLITO).unwrap();
-    let cases: Vec<Value> =
-        serde_json::from_str(include_str!("fixtures/paragraph-defaults/cases.json")).unwrap();
-    let body: String = (1..=64)
-        .map(|id| fixture::para(&format!("{id:08X}"), &fixture::run("Body")))
+fn inherited_spacing_stays_out_of_saved_parts() {
+    let body = fixture::para("00000001", &fixture::run("Body"));
+    let styles = format!("<w:styles {}/>", fixture::NS);
+    let bytes = fixture::Package::new(&body).styles(&styles).bytes();
+    let session = open(&bytes);
+    let options = SessionSaveOptions::default();
+    assert_eq!(session.save_docx(&options).unwrap().bytes, bytes);
+    session
+        .insert_text("body", "00000001", 2, "edited ", None, None)
+        .unwrap();
+    let saved = session.save_docx(&options).unwrap();
+    let parts: BTreeMap<_, _> = ooxml_opc::unzip_parts(&saved.bytes)
+        .unwrap()
+        .into_iter()
         .collect();
-    for present in [false, true] {
-        for case in &cases {
-            let mut source = fixture::Package::new(&body);
-            if present {
-                source = source.styles(&format!(
-                    r#"<w:styles {} xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14">{}</w:styles>"#,
-                    fixture::NS,
-                    case["xml"].as_str().unwrap()
-                ));
-            }
-            let bytes = source.bytes();
-            let parsed = package(&bytes);
-            let expected = if present { case } else { &cases[0] };
-            let after = expected["after"].as_f64();
-            let line = expected["line"].as_f64();
-            let rule = line.map(|_| "auto");
-            let check = |props: &Value| {
-                assert_eq!(props["spaceAfter"].as_f64(), after, "{case}");
-                assert_eq!(props["lineSpacing"].as_f64(), line, "{case}");
-                assert_eq!(props["lineSpacingRule"].as_str(), rule, "{case}");
-            };
-            if present {
-                let defaults = &parsed["styles"]["docDefaults"];
-                check(&defaults["pPr"]);
-                if line.is_none() {
-                    assert_eq!(defaults, &json!({}));
-                }
-            } else {
-                assert!(parsed.get("styles").is_none());
-            }
-            let projection = docx_parse::parse_docx_s3_projection(&bytes).unwrap();
-            assert_eq!(json!(projection.styles), parsed["styles"]);
-            let mut resolver = RunInheritance::new(parsed.get("styles"));
-            check(&resolver.paragraph_formatting(None, None).unwrap_or_default());
-            let engine = EngineSession::new(76601);
-            seed_from_docx(engine.doc(), &bytes).unwrap();
-            let props = &engine.doc().paragraphs("body").unwrap()[0].properties;
-            assert_eq!(props.get("spaceAfter"), after.map(Any::Number).as_ref());
-            assert_eq!(props.get("lineSpacing"), line.map(Any::Number).as_ref());
-            assert_eq!(props.get("lineSpacingRule"), rule.map(Any::from).as_ref());
-            let session = open(&bytes);
-            let paragraphs: Value =
-                serde_json::from_str(&session.paragraphs("body").unwrap()).unwrap();
-            check(&paragraphs[0]["properties"]);
-            if line.is_none() {
-                let request = request(&parsed, session.register_measure_font(CARLITO).unwrap());
-                let saved = session.save_docx(&SessionSaveOptions::default()).unwrap();
-                assert_eq!(saved.bytes, bytes);
-                let layout = session
-                    .layout_document_with_regions_json(&request.to_string())
-                    .unwrap();
-                let layout: Value = serde_json::from_str(&layout).unwrap();
-                let fragments = &layout["layout"]["pages"][0]["fragments"];
-                let pitch =
-                    fragments[1]["y"].as_f64().unwrap() - fragments[0]["y"].as_f64().unwrap();
-                assert!((pitch - fragments[0]["height"].as_f64().unwrap()).abs() < 1e-6);
-            }
-            assert_incremental(&engine, &request(&parsed, font).to_string());
-            let id = paragraphs[0]["paraId"].as_str().unwrap();
-            session
-                .insert_text("body", id, 2, "edited ", None, None)
-                .unwrap();
-            let saved = session.save_docx(&SessionSaveOptions::default()).unwrap();
-            let parts: BTreeMap<_, _> = ooxml_opc::unzip_parts(&saved.bytes)
-                .unwrap()
-                .into_iter()
-                .collect();
-            let original: BTreeMap<_, _> = source.parts().into_iter().collect();
-            assert_eq!(parts.get("word/styles.xml"), original.get("word/styles.xml"));
-            let xml = std::str::from_utf8(&parts["word/document.xml"]).unwrap();
-            assert!(!xml.contains("<w:spacing"));
-            let reopened = open(&saved.bytes);
-            let paragraphs: Value =
-                serde_json::from_str(&reopened.paragraphs("body").unwrap()).unwrap();
-            check(&paragraphs[0]["properties"]);
-        }
-    }
+    assert_eq!(parts["word/styles.xml"], styles.as_bytes());
+    let xml = std::str::from_utf8(&parts["word/document.xml"]).unwrap();
+    assert!(xml.contains("edited "));
+    assert!(!xml.contains("<w:spacing"));
+    let reopened = open(&saved.bytes);
+    let paragraphs: Value = serde_json::from_str(&reopened.paragraphs("body").unwrap()).unwrap();
+    let props = &paragraphs[0]["properties"];
+    assert_eq!(props["spaceAfter"].as_f64(), Some(160.0));
+    assert_eq!(props["lineSpacing"].as_f64(), Some(278.0));
+    assert_eq!(props["lineSpacingRule"], "auto");
 }
 
 fn word_fixture(name: &str) -> Vec<u8> {
@@ -199,9 +139,15 @@ fn paragraph_spacing_preserves_layout_font_and_style_defaults() {
         let session = open(&bytes);
         let paragraphs: Value = serde_json::from_str(&session.paragraphs("body").unwrap()).unwrap();
         let props = &paragraphs[0]["properties"];
-        assert_eq!(props["spaceAfter"].as_f64(), Some(160.0));
-        assert_eq!(props["lineSpacing"].as_f64(), Some(278.0));
-        assert_eq!(props["lineSpacingRule"], "auto");
+        if present {
+            assert_eq!(props["spaceAfter"].as_f64(), Some(160.0));
+            assert_eq!(props["lineSpacing"].as_f64(), Some(278.0));
+            assert_eq!(props["lineSpacingRule"], "auto");
+        } else {
+            assert!(props["spaceAfter"].is_null());
+            assert!(props["lineSpacing"].is_null());
+            assert!(props["lineSpacingRule"].is_null());
+        }
     }
 }
 
@@ -258,38 +204,21 @@ fn page_starts(session: &EditSessionCore, bytes: &[u8], word_template: bool) -> 
 }
 
 #[test]
-fn page_two_starts_at_words_paragraph() {
+fn page_two_matches_word_within_one_paragraph_except_without_styles() {
     let expected: BTreeMap<String, usize> =
         serde_json::from_str(include_str!("fixtures/paragraph-defaults/page-two.json")).unwrap();
-    let no_spacing = expected["control"];
-    let calibri_11 = expected["nopprdefault"];
-    for (name, word) in expected {
-        let bytes = word_fixture(&name);
+    assert_eq!(expected.len(), 9);
+    for (name, &word) in &expected {
+        let bytes = word_fixture(name);
         let actual = page_starts(&open(&bytes), &bytes, true)[1];
-        let main = match name.as_str() {
-            "emptydd" | "nodocdefaults" | "nostyles" => no_spacing,
-            "nodefaultstyle" => {
-                let mut parts = ooxml_opc::unzip_parts(&word_fixture("control")).unwrap();
-                let (_, styles) = parts
-                    .iter_mut()
-                    .find(|(path, _)| path == "word/styles.xml")
-                    .unwrap();
-                *styles = std::str::from_utf8(styles)
-                    .unwrap()
-                    .replace(r#"w:after="0""#, r#"w:after="160""#)
-                    .replace(r#"w:line="240""#, r#"w:line="259""#)
-                    .into_bytes();
-                let baseline = ooxml_opc::rezip_parts(&parts).unwrap();
-                page_starts(&open(&baseline), &baseline, true)[1]
+        match name.as_str() {
+            "nostyles" => assert_eq!(actual, expected["control"]),
+            "emptydd" | "nodocdefaults" | "nodefaultstyle" => {
+                assert_eq!(actual, 28, "{name}");
+                assert!(actual.abs_diff(word) <= 1, "{name}: {actual} vs {word}");
             }
-            _ => {
-                assert_eq!(actual, word, "{name}");
-                continue;
-            }
-        };
-        assert_eq!(actual, calibri_11, "{name} with Calibri 11");
-        assert!(actual.abs_diff(word) <= 1, "{name}: {actual} vs {word}");
-        assert!(actual.abs_diff(word) <= main.abs_diff(word), "{name}");
+            _ => assert_eq!(actual, word, "{name}"),
+        }
     }
 }
 
@@ -324,6 +253,8 @@ fn setting_style_language_preserves_every_page_start() {
     assert!(!xml.contains("pPrDefault") && !xml.contains("<w:spacing"));
     *styles = xml.into_bytes();
     let saved = ooxml_opc::rezip_parts(&parts).unwrap();
+    let defaults = &package(&saved)["styles"]["docDefaults"];
+    assert_eq!(defaults["rPr"]["language"]["latin"], "de-DE");
     assert_eq!(pages(&open(&saved), &saved), before);
 }
 

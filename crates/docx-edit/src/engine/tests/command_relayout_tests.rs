@@ -2,8 +2,6 @@ use super::*;
 use equal_column_pictures::{PAGE, first_section, margins, opened, picture, text_end};
 use lowering_fixture::{Package, para, run};
 
-const EMPTY_PARAGRAPH_DEFAULTS: &str = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:pPrDefault/></w:docDefaults></w:styles>"#;
-
 /// The worker's text-command loop over one engine: each command edits, lays
 /// the document out again and builds the frame the host applies.
 struct CommandHost<'a> {
@@ -1113,7 +1111,6 @@ fn table_reuse_package(first_cell: &str) -> Vec<u8> {
         para("0000F105", &run("After both tables")),
     );
     Package::new(&body)
-        .styles(EMPTY_PARAGRAPH_DEFAULTS)
         .rel("rIdImage", "image", "media/image1.png")
         .bytes()
 }
@@ -2063,7 +2060,6 @@ fn deleting_text_moves_a_keep_lines_picture_back_to_the_first_column() {
             picture_section("continuous", 360, 360, TWO_COLUMNS),
         );
         let bytes = Package::new(&body)
-            .styles(EMPTY_PARAGRAPH_DEFAULTS)
             .rel("image", "image", "media/image1.png")
             .bytes();
         let engine = seeded_engine(261702, &bytes);
@@ -3095,7 +3091,7 @@ fn long_tables_engine(client_id: u64) -> (EngineSession, Vec<u8>) {
         para("00001700", &run("Between")),
         filler(5, 6),
     );
-    let bytes = Package::new(&body).styles(EMPTY_PARAGRAPH_DEFAULTS).bytes();
+    let bytes = Package::new(&body).bytes();
     (seeded_engine(client_id, &bytes), bytes)
 }
 

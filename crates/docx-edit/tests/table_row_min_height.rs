@@ -117,7 +117,7 @@ fn row_layout(table: &str) -> (Value, Value) {
     );
     let padded = margin_xml("tblCellMar", &[("top", 150), ("bottom", 150)]);
     let styles = format!(
-        r#"<w:styles xmlns:w="{ns}"><w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr>{table_normal}</w:tblPr></w:style><w:style w:type="table" w:styleId="Padded"><w:name w:val="Padded"/><w:basedOn w:val="TableNormal"/><w:tblPr>{padded}</w:tblPr></w:style></w:styles>"#
+        r#"<w:styles xmlns:w="{ns}"><w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr>{table_normal}</w:tblPr></w:style><w:style w:type="table" w:styleId="Padded"><w:name w:val="Padded"/><w:basedOn w:val="TableNormal"/><w:tblPr>{padded}</w:tblPr></w:style></w:styles>"#
     );
     let document = format!(
         r#"<w:document xmlns:w="{ns}"><w:body>{table}<w:p/><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>"#

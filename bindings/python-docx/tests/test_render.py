@@ -29,7 +29,7 @@ def test_missing_paragraph_defaults_render_like_word_spacing(font_bytes: bytes) 
         .read_text(encoding="utf-8")
     )
 
-    def open_document(defaults: "str | None") -> Document:
+    def open_document(defaults: str) -> Document:
         parts = PARTS.copy()
         paragraph = (
             '<w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/></w:rPr>'
@@ -38,42 +38,40 @@ def test_missing_paragraph_defaults_render_like_word_spacing(font_bytes: bytes) 
         parts["word/document.xml"] = (
             f'<w:document xmlns:w="{W}"><w:body>{paragraph * 35}</w:body></w:document>'
         )
-        if defaults is not None:
-            parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
-                "</Types>",
-                '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-'
-                'officedocument.wordprocessingml.styles+xml"/></Types>',
-            )
-            parts["word/_rels/document.xml.rels"] = parts["word/_rels/document.xml.rels"].replace(
-                "</Relationships>",
-                f'<Relationship Id="styles" Type="{R}/styles" Target="styles.xml"/></Relationships>',
-            )
-            parts["word/styles.xml"] = (
-                f'<w:styles xmlns:w="{W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" '
-                f'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">{defaults}</w:styles>'
-            )
+        parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
+            "</Types>",
+            '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-'
+            'officedocument.wordprocessingml.styles+xml"/></Types>',
+        )
+        parts["word/_rels/document.xml.rels"] = parts["word/_rels/document.xml.rels"].replace(
+            "</Relationships>",
+            f'<Relationship Id="styles" Type="{R}/styles" Target="styles.xml"/></Relationships>',
+        )
+        parts["word/styles.xml"] = (
+            f'<w:styles xmlns:w="{W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" '
+            f'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">{defaults}</w:styles>'
+        )
         document = Document.open(_package(parts))
         document.register_font("Calibri", font_bytes)
         return document
 
-    for present in (False, True):
-        for case in (cases if present else cases[:1]):
-            document = open_document(case["xml"] if present else None)
-            first = document.render_png({"page": 0}).bytes
-            assert first.startswith(PNG_MAGIC)
-            if case["after"] in (None, 0):
-                with pytest.raises(RenderError):
-                    document.render_png({"page": 1})
-                continue
-            assert document.render_png({"page": 1}).bytes.startswith(PNG_MAGIC)
-            runs = "<w:rPrDefault><w:rPr><w:sz w:val='22'/></w:rPr></w:rPrDefault>" if (
-                present and "rPrDefault" in case["xml"]
-            ) else ""
-            reference = (
-                f'<w:docDefaults>{runs}<w:pPrDefault><w:pPr><w:spacing w:after="160" '
-                'w:line="278" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>'
-            )
-            assert first == open_document(reference).render_png({"page": 0}).bytes
+    for case in cases:
+        document = open_document(case["xml"])
+        first = document.render_png({"page": 0}).bytes
+        assert first.startswith(PNG_MAGIC)
+        if case["after"] in (None, 0):
+            with pytest.raises(RenderError):
+                document.render_png({"page": 1})
+            continue
+        assert document.render_png({"page": 1}).bytes.startswith(PNG_MAGIC)
+        runs = "<w:rPrDefault><w:rPr><w:sz w:val='22'/></w:rPr></w:rPrDefault>" if (
+            "rPrDefault" in case["xml"]
+        ) else ""
+        reference = (
+            f'<w:docDefaults>{runs}<w:pPrDefault><w:pPr><w:spacing w:after="160" '
+            'w:line="278" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>'
+        )
+        assert first == open_document(reference).render_png({"page": 0}).bytes
 
 
 def _page(width: int, height: int) -> DisplayList:
