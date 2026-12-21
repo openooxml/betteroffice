@@ -4,4 +4,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Turning off bold or italic before typing in an empty paragraph now also works for complex scripts when the paragraph mark carries that formatting.
+Turning off inherited bold or italic before typing in an empty paragraph now also affects complex scripts when the paragraph mark carries that formatting or names a character style that does.

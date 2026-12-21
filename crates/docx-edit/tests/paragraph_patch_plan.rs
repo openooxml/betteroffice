@@ -609,13 +609,15 @@ fn turning_off_bold_keeps_no_proof_when_saving_a_cell_border_change() {
             cell["formatting"]["borders"] = borders;
         })
     });
-    let xml = saved_document_xml(&saved);
-    let mark = "<w:rPr><w:noProof/><w:b/></w:rPr></w:pPr>";
-    assert!(xml.contains(mark), "{xml}");
     let run = r#"<w:r><w:rPr><w:noProof/><w:b w:val="0"/></w:rPr><w:t>שלום</w:t></w:r>"#;
-    assert!(xml.contains(run), "{xml}");
-    let border = r#"<w:tcBorders><w:top w:val="double" w:sz="8"/></w:tcBorders>"#;
-    assert!(xml.contains(border), "{xml}");
+    let expected = saved_document_xml(&bytes)
+        .replacen("</w:p>", &format!("{run}</w:p>"), 1)
+        .replacen(
+            r#"<w:top w:val="single" w:sz="4"/>"#,
+            r#"<w:top w:val="double" w:sz="8"/>"#,
+            1,
+        );
+    assert_eq!(saved_document_xml(&saved), expected);
 }
 
 #[test]
