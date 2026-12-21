@@ -438,11 +438,25 @@ fn uses_live_style_after_restyling() {
 }
 
 #[test]
-fn unstyled_inserted_fragment_keeps_direct_contextual_spacing() {
+fn header_with_a_cell_like_name_keeps_spacing() {
+    let header = format!("<w:hdr {}>{}</w:hdr>", fixture::NS, paragraph(ON));
+    let bytes = package(NORMAL, "<w:p/>")
+        .part("header1.xml", "r0c0", "header", "header", &header)
+        .bytes();
+    let engine = open(&bytes);
+    let blocks = yrs_doc_to_layout_blocks(engine.doc(), "hf:r0c0", &RenderEnv::default()).unwrap();
+    let LayoutBlock::Paragraph(paragraph) = &blocks[0] else {
+        panic!("expected header paragraph");
+    };
+    let spacing = paragraph.attrs.as_ref().unwrap().spacing.as_ref().unwrap();
+    assert_eq!((spacing.before.unwrap(), spacing.after.unwrap()), KEPT);
+}
+
+#[test]
+fn unstyled_inserted_fragment_trims_contextual_spacing() {
     let engine = open(&package(NORMAL, "<w:p/>").bytes());
     let properties = json!({
-        "spaceBefore": 60, "spaceAfter": 120, "contextualSpacing": true,
-        "_originalFormatting": {"spaceBefore": 60, "spaceAfter": 120, "contextualSpacing": true}
+        "spaceBefore": 60, "spaceAfter": 120, "contextualSpacing": true
     });
     let fragment = json!({"tblPr": {}, "grid": [3000], "rows": [
         {"trPr": {}, "cells": [{"tcPr": {}, "content": [
@@ -456,11 +470,11 @@ fn unstyled_inserted_fragment_keeps_direct_contextual_spacing() {
         .unwrap();
     let table = lower(&engine, &RenderEnv::default());
     assert_eq!(attrs(&table, 0, 0).contextual_spacing, Some(true));
-    assert_eq!(edges(&table, 0, 0), KEPT);
+    assert_eq!(edges(&table, 0, 0), TRIMMED);
 }
 
 #[test]
-fn styled_fragments_require_direct_formatting() {
+fn styled_fragments_trim_direct_but_keep_inherited_contextual_spacing() {
     let styles = format!(
         r#"{NORMAL}<w:style w:type="table" w:styleId="Grid"><w:pPr><w:contextualSpacing/></w:pPr></w:style>"#
     );
@@ -482,6 +496,7 @@ fn styled_fragments_require_direct_formatting() {
         )
         .unwrap();
     let table = lower(&engine, &RenderEnv::default());
+    assert_eq!(attrs(&table, 0, 0).contextual_spacing, Some(true));
     assert_eq!(edges(&table, 0, 0), TRIMMED);
     assert_eq!(attrs(&table, 1, 0).contextual_spacing, Some(true));
     assert_eq!(edges(&table, 1, 0), KEPT);
