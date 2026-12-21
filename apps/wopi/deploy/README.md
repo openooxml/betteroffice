@@ -35,17 +35,19 @@ Check the app alone with `curl http://office.opencloud.localhost:3000/healthz`.
 
 ```bash
 export NC_ADMIN_PASSWORD='choose-a-throwaway-password'
-docker compose -f apps/wopi/deploy/nextcloud.compose.yml up --build
+docker compose -f apps/wopi/deploy/nextcloud.compose.yml up -d --build
 ```
+
+Wait until Nextcloud responds at `http://cloud.nextcloud.localhost:8080`.
 
 Then install the Nextcloud Office app and point it at this app:
 
 ```bash
-docker compose -f apps/wopi/deploy/nextcloud.compose.yml exec nextcloud php occ app:install richdocuments
-docker compose -f apps/wopi/deploy/nextcloud.compose.yml exec nextcloud php occ config:app:set richdocuments wopi_url --value='http://wopi:3000'
-docker compose -f apps/wopi/deploy/nextcloud.compose.yml exec nextcloud php occ config:app:set richdocuments public_wopi_url --value='http://office.nextcloud.localhost:3000'
-docker compose -f apps/wopi/deploy/nextcloud.compose.yml exec nextcloud php occ config:system:set allow_local_remote_servers --value=true --type=boolean
-docker compose -f apps/wopi/deploy/nextcloud.compose.yml exec nextcloud php occ richdocuments:activate-config --callback-url=http://nextcloud
+docker compose -f apps/wopi/deploy/nextcloud.compose.yml exec -u www-data nextcloud php occ app:install richdocuments
+docker compose -f apps/wopi/deploy/nextcloud.compose.yml exec -u www-data nextcloud php occ config:app:set richdocuments wopi_url --value='http://wopi:3000'
+docker compose -f apps/wopi/deploy/nextcloud.compose.yml exec -u www-data nextcloud php occ config:app:set richdocuments public_wopi_url --value='http://office.nextcloud.localhost:3000'
+docker compose -f apps/wopi/deploy/nextcloud.compose.yml exec -u www-data nextcloud php occ config:system:set allow_local_remote_servers --value=true --type=boolean
+docker compose -f apps/wopi/deploy/nextcloud.compose.yml exec -u www-data nextcloud php occ richdocuments:activate-config --callback-url=http://nextcloud
 ```
 
 The output of the last command must include
