@@ -149,7 +149,10 @@ export function PptxSessionViewer(props: ResolvedFontProps<PptxWorkerViewerProps
       for (const entry of entries) run.visibility(Number((entry.target as HTMLElement).dataset.slideIndex), entry.isIntersecting);
     }, { root: rail });
     for (const row of rail.querySelectorAll('[data-slide-index]')) observer.observe(row);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      for (const index of [...run.visible]) run.visibility(index, false);
+    };
   }, [run, showSlidePanel]);
 
   const navigate = (event: KeyboardEvent<HTMLDivElement>) => {
