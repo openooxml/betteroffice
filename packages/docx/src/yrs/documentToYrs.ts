@@ -248,31 +248,34 @@ function hasStandardMainPart(buffer: ArrayBuffer | undefined): boolean {
   try {
     const parts = readModelSaveDirectory(buffer, 5_000);
     if (!parts) return false;
-    const members: typeof parts = new Map();
+    const members = new Set<string>();
+    const rootPath = '_rels/.rels';
+    let root;
     for (const [name, member] of parts) {
       const path = name.replace(/\\/g, '/');
       if (path.endsWith('/')) continue;
       if (member.duplicate || path.startsWith('/') || (path.charCodeAt(0) < 128 && path[1] === ':')) return false;
       const segments = path.split('/').filter(segment => segment && segment !== '.');
-      const normalized = segments.join('/').toLowerCase();
-      if (!normalized || segments.includes('..') || members.has(normalized)) return false;
-      members.set(normalized, member);
+      const normalized = segments.join('/');
+      const key = normalized.toLowerCase();
+      if (!normalized || segments.includes('..') || members.has(key)) return false;
+      members.add(key);
+      if (normalized === rootPath) root = member;
     }
-    const path = '_rels/.rels';
     if (!members.has(MAIN_PART)) return false;
-    const root = members.get(path);
     if (!root) return true;
-    if (root.uncompressedSize > 1024 * 1024) return false;
+    const limit = 1024 * 1024;
+    if (root.compressedSize > limit || root.uncompressedSize > limit) return false;
     const bytes = readModelSaveMember(new DataView(buffer), root);
     if (!bytes) return false;
     const xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    for (const rel of parseRelationshipsXmlWithRust(xml, path).values()) {
+    for (const rel of parseRelationshipsXmlWithRust(xml, rootPath).values()) {
       if (
         rel.type !== 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument' &&
         rel.type !== 'http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument'
       ) continue;
       if (rel.targetMode === 'External') return false;
-      const main = resolvedRelationshipTarget(path, rel.target);
+      const main = resolvedRelationshipTarget(rootPath, rel.target);
       return main.toLowerCase() === MAIN_PART;
     }
     return true;
@@ -2724,7 +2727,7 @@ function seedDocument(
   const spacing = cellEdgeContextualSpacing(document, context.styleResolver);
   const metadata = spacing
     ? { opaqueSequences: context.opaqueSequences, cellEdgeContextualSpacing: spacing }
-    : context.opaqueSequences;
-  session.seedOpaqueSequences(metadata as readonly string[]);
+    : { opaqueSequences: context.opaqueSequences };
+  (session.seedOpaqueSequences as (input: readonly string[] | typeof metadata) => void)(metadata);
   session.beginOpening(options.generation);
 }

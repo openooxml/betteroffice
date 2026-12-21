@@ -130,14 +130,18 @@ fn seeding_replaces_and_clears_the_previous_spacing_decision() {
         })
         .to_string()
     };
-    for absent in [r#"{"opaqueSequences":[]}"#, "[]"] {
-        session.seed_opaque_sequences(&metadata("Other")).unwrap();
-        assert_eq!(after(), Some(48.0));
-        session.seed_opaque_sequences(&metadata("Normal")).unwrap();
+    session.seed_opaque_sequences(&metadata("Other")).unwrap();
+    assert_eq!(after(), Some(48.0));
+    session.seed_opaque_sequences(&metadata("Normal")).unwrap();
+    assert_eq!(after(), Some(0.0));
+    for names in ["[]", r#"["seq"]"#] {
+        session.seed_opaque_sequences(names).unwrap();
         assert_eq!(after(), Some(0.0));
-        session.seed_opaque_sequences(absent).unwrap();
-        assert_eq!(after(), Some(48.0));
     }
+    session
+        .seed_opaque_sequences(r#"{"opaqueSequences":[]}"#)
+        .unwrap();
+    assert_eq!(after(), Some(48.0));
 }
 
 #[test]

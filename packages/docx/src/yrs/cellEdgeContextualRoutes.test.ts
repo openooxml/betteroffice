@@ -192,6 +192,21 @@ test('seeding after two empty replicas connect sends the spacing decision throug
   }
 });
 
+test('seeding a second document without eligible spacing clears the first decision', async () => {
+  const session = await createYrsSession();
+  try {
+    for (const [kind, expected] of [['', trimmed], ['paste with allow', kept]] as const) {
+      const bytes = contextualTable(row(spaced), kind);
+      const document = await parseDocx(bytes.slice().buffer, { preloadFonts: false });
+      for (const story of session.storyIds()) session.deleteStory(story);
+      documentToYrs(session, document);
+      expect(checkCells(session)).toEqual([expected]);
+    }
+  } finally {
+    session.destroy();
+  }
+});
+
 test('a document without its original buffer keeps spacing just like createDocx', async () => {
   const rows = row(paragraph(`${both} w:line="300" w:lineRule="exact"`, on)).repeat(3);
   const bytes = contextualTable(rows);

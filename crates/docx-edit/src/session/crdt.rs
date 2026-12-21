@@ -153,6 +153,7 @@ impl EditSessionCore {
     pub fn seed_opaque_sequences(&self, names_json: &str) -> EngineResult<()> {
         let invalid = || EngineError::message("invalid document seed metadata");
         let mut input: Value = serde_json::from_str(names_json).map_err(EngineError::message)?;
+        let document_metadata = input.is_object();
         let (names, spacing) = if let Some(fields) = input.as_object_mut() {
             let names = fields
                 .remove(crate::seed::OPAQUE_SEQUENCES)
@@ -183,7 +184,9 @@ impl EditSessionCore {
         self.on_stack(|| {
             let doc = self.engine.doc();
             crate::seed::seed_opaque_sequences(doc, &names, None);
-            crate::seed::seed_cell_edge_spacing(doc, spacing);
+            if document_metadata {
+                crate::seed::seed_cell_edge_spacing(doc, spacing);
+            }
         });
         Ok(())
     }

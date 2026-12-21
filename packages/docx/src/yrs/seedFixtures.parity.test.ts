@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from 'bun:test';
 import JSZip from 'jszip';
 
 import { parseDocx } from '../docx';
+import { readModelSaveDirectory } from '../docx/modelSave';
 import { repackDocx } from '../docx/rezip';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { readDocxContainer } from '../docx/zipContainer';
@@ -82,6 +83,7 @@ function cellEdgeFixture(kind: string) {
     `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${entries}</Relationships>`
   );
   const main = kind === 'moved main' ? 'moved.xml' : 'document.xml';
+  const root = kind === 'normalized root' ? './_rels\\.rels' : kind === 'uppercase root' ? '_RELS/.rels' : '_rels/.rels';
   const office = kind === 'moved main' || kind === 'Strict'
     ? 'http://purl.oclc.org/ooxml/officeDocument/relationships' : rel;
   const on = '<w:pPr><w:contextualSpacing/></w:pPr>';
@@ -101,8 +103,8 @@ function cellEdgeFixture(kind: string) {
       <Override PartName="/word/styles.xml" ContentType="${contentType}.styles+xml"/>
       <Override PartName="/word/settings.xml" ContentType="${contentType}.settings+xml"/>
     </Types>`)],
-    [kind === 'normalized root' ? './_RELS\\.rels' : '_rels/.rels', rels(`<Relationship Id="main" Type="${office}/officeDocument" Target="/word/./${main}"
-      TargetMode="${kind === 'external' ? 'External' : 'Internal'}"/>`)],
+    [root, rels(`<Relationship Id="main" Type="${office}/officeDocument" Target="/word/./${main}"
+      TargetMode="${kind === 'external' || kind === 'uppercase root' ? 'External' : 'Internal'}"/>`)],
     [kind === 'mixed case without root' ? 'Word/Document.xml' : `word/${main}`, tables.file('word/document.xml')!],
     [`word/_rels/${main}.rels`, rels(`
       <Relationship Id="styles" Type="${rel}/styles" Target="${kind === 'orphan styles' ? 'other.xml' : '/word/styles.xml'}"/>
@@ -142,6 +144,7 @@ describe('DOCX seeding across document features', () => {
     ['missing settings', null], ['Normal', true], ['basedOn', true], ['defaults', true],
     ['table', true], ['conditional', true], ['override', false], ['no default', null],
     ['external settings', null], ['no mode', null], ['mixed case without root', false], ['normalized root', false],
+    ['uppercase root', false],
   ] as const) {
     it(`seeds the same cell edge style from bytes and a parsed document with ${kind}`, async () => {
       const bytes = cellEdgeFixture(kind);
@@ -180,10 +183,20 @@ describe('DOCX seeding across document features', () => {
     const zip = (name: string, rels: string, xml: Uint8Array) =>
       rezipPartsToArrayBuffer(new Map([[name, parts.file(main)!], [rels, xml]]));
     await check(zip('./Word\\Document.xml', root, parts.file(root)!), true);
-    await check(zip(main, './_RELS\\.rels', external.file(root)!), false);
+    await check(zip(main, './_rels\\.rels', external.file(root)!), false);
+    await check(zip(main, './_RELS\\.rels', external.file(root)!), true);
     const limit = 1024 * 1024;
     for (const size of [limit, limit + 1]) {
       await check(zip(main, root, toBytes(parts.text(root)!.padEnd(size))), size === limit);
+    }
+    const padded = await new JSZip()
+      .file(root, parts.file(root)!, { compression: 'DEFLATE', createFolders: false })
+      .file(main, new Uint8Array(limit), { createFolders: false })
+      .generateAsync({ type: 'arraybuffer' });
+    const member = readModelSaveDirectory(padded)!.get(root)!;
+    for (const size of [limit, limit + 1]) {
+      new DataView(padded).setUint32(member.centralOffset + 20, size, true);
+      await check(padded, size === limit);
     }
     const many = new JSZip().file(main, parts.file(main)!, { createFolders: false });
     for (let i = 1; i < 5_000; i++) many.file(String(i), '');
