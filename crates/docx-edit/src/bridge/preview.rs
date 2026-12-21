@@ -980,7 +980,10 @@ pub(crate) fn replay(
             env,
             &mut stories,
             &mut list_state,
-            CellEdges::default(),
+            CellEdges {
+                spacing: local.cell_spacing.as_ref(),
+                ..CellEdges::default()
+            },
             &mut output,
             &mut opaque_sequences,
             &mut revealed,
@@ -1129,7 +1132,10 @@ pub(crate) fn relower_body_table(
         env,
         &mut walk,
         &mut list_state,
-        CellEdges::default(),
+        CellEdges {
+            spacing: local.cell_spacing.as_ref(),
+            ..CellEdges::default()
+        },
         &mut output,
         &mut opaque_sequences,
         &mut revealed,
