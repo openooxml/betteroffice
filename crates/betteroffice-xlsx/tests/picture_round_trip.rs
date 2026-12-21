@@ -320,6 +320,8 @@ fn operations() -> Vec<(&'static str, Option<Op>)> {
         ("cell", Some(cell)),
         ("insert-above", insert(2, 2)),
         ("insert-inside", insert(6, 2)),
+        ("insert-at-last-row", insert(8, 2)),
+        ("insert-after-last-row", insert(9, 2)),
         ("insert-below", insert(12, 2)),
         ("delete-above", delete(2, 1)),
         ("delete-inside", delete(6, 1)),
@@ -327,6 +329,8 @@ fn operations() -> Vec<(&'static str, Option<Op>)> {
         ("delete-covering", delete(3, 7)),
         ("columns-left", columns(0, 2)),
         ("columns-inside", columns(2, 2)),
+        ("columns-at-last-column", columns(4, 2)),
+        ("columns-after-last-column", columns(5, 2)),
         ("rename", rename("Renamed".into())),
         ("hide-row", hide(6, true)),
         ("height", height(6, Some(33.0))),
@@ -455,10 +459,19 @@ fn resolve(path: &str, target: &str) -> Check<String> {
 fn structure(parts: &Parts, case: Case) -> Check {
     let types = parse_content_types(parts)?;
     for (path, bytes) in parts {
-        if path != TYPES && types.content_type_for(path).is_none_or(str::is_empty) {
-            return Err(format!("missing content type for {path}").into());
-        }
-        if path.ends_with(".rels") {
+        if path == TYPES {
+            let root = parse_part(bytes, path, &Default::default())?;
+            for entry in root.element_children() {
+                if entry.local != "Override" {
+                    continue;
+                }
+                let part = entry.attribute("", "PartName").ok_or("missing PartName")?;
+                let target = part.strip_prefix('/').unwrap_or(part);
+                if !parts.iter().any(|(name, _)| name == target) {
+                    return Err(format!("{TYPES} override for missing part {target}").into());
+                }
+            }
+        } else if path.ends_with(".rels") {
             let root = parse_part(bytes, path, &Default::default())?;
             let mut ids = BTreeSet::new();
             for rel in root.element_children() {
@@ -474,6 +487,8 @@ fn structure(parts: &Parts, case: Case) -> Check {
                     }
                 }
             }
+        } else if types.content_type_for(path).is_none_or(str::is_empty) {
+            return Err(format!("missing content type for {path}").into());
         }
         if path.starts_with("xl/worksheets/") && path.ends_with(".xml") {
             let root = parse_part(bytes, path, &Default::default())?;
@@ -558,7 +573,7 @@ fn visible(case: Case, book: &Workbook, source: &Parts, removed: bool) -> Check 
 }
 
 /// Undoing a sheet removal keeps the other sheet active.
-fn known_difference_at_main(path: &str, source: &[u8], actual: &[u8]) -> Check {
+fn undo_remove_keeps_other_sheet_active(path: &str, source: &[u8], actual: &[u8]) -> Check {
     let (tag, view) = match path {
         "xl/workbook.xml" => (
             "<sheets>",
@@ -610,7 +625,7 @@ fn check_package(
             FIRST | SECOND | "xl/workbook.xml" if op.is_some() => {}
             DRAWING => check_drawing(case, op, bytes, actual)?,
             "xl/workbook.xml" | SECOND if undo_remove => {
-                known_difference_at_main(path, bytes, actual)?
+                undo_remove_keeps_other_sheet_active(path, bytes, actual)?
             }
             _ => identical(path, bytes, actual)?,
         }
@@ -739,6 +754,12 @@ fn detects_damaged_packages() {
         (TYPES, r#""png""#, r#""gif""#, "missing content type"),
         ("xl/media/image1.png", "", "", "image1.png byte"),
         (DRAWING, "Picture 1", "Picture 2", "drawing1.xml byte"),
+        (
+            DRAWING,
+            "<xdr:row>6</xdr:row>",
+            "<xdr:row>7</xdr:row>",
+            "markers expected",
+        ),
     ] {
         let mut parts = unzip_parts(&saved).unwrap();
         let (_, data) = parts.iter_mut().find(|(path, _)| path == part).unwrap();
