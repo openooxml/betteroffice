@@ -383,6 +383,8 @@ describe('CI runner routing', () => {
     }
   });
 
+  const repairWarning = "::warning::dpkg's repair did not finish within 3 minutes; its lock may still be held";
+
   test('Playwright installs browsers without system packages, which only a separate retried install-deps step adds', () => {
     const installers = jobs.filter(({ job }) => runSteps(job).some((run) => /\bplaywright install-deps\b/.test(run)));
     expect(installers.map(({ name }) => name).sort()).toEqual(['ci.yml render-parity', 'e2e.yml browser', 'visual-fidelity.yml measure']);
@@ -398,10 +400,8 @@ describe('CI runner routing', () => {
     echo "$warning (timed out)"
     sudo pkill -KILL -x apt-get || true
     sudo pkill -KILL -x dpkg || true
-    if ! sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=10s 3m sh -c 'until dpkg --configure -a || [ $? -ne 2 ]; do sleep 5; done'; then
-      echo "::error::dpkg still refused to run after 3 minutes; its lock may still be held. See dpkg's message above."
-      break
-    fi
+    sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=10s 3m sh -c 'until dpkg --configure -a || [ $? -ne 2 ]; do sleep 5; done' ||
+      echo "${repairWarning}"
   else`);
           expect(run, name).not.toMatch(/dpkg --configure -a.*\|\|\s*true/);
           expect(run.trimEnd(), name).toMatch(/\ndone\necho "::group::Resolver diagnosis"\ncat \/etc\/resolv\.conf \|\| true\nresolvectl status 2>\/dev\/null \| head -20 \|\| true\ngetent hosts archive\.ubuntu\.com \|\| echo "lookup failed"\necho "::endgroup::"\nexit 1$/);
@@ -415,7 +415,7 @@ describe('CI runner routing', () => {
   test('Chromium installation waits for the dpkg lock but retries with unconfigured packages', () => {
     const stubs = {
       sudo: 'if [[ $1 == DEBIAN_FRONTEND=* ]]; then shift; fi; exec "$@"',
-      timeout: 'shift 2; if [[ $1 == sh ]]; then shift; /bin/sh -e "$@" || exit 124; else exec "$@"; fi',
+      timeout: 'shift 2; [[ $1 == sh ]] || exec "$@"; shift; : > repairs; /bin/sh -e "$@" || exit 124',
       bunx: 'echo install; [[ -f unlocked ]] || exit 124',
       dpkg: `printf x >> repairs
 if [[ $SCENARIO == unconfigured ]]; then : > unlocked; exit 1; fi
@@ -442,11 +442,10 @@ exit 2`,
           const held = scenario === 'held';
           expect(result.status, context).toBe(held ? 1 : 0);
           expect(readFileSync(join(cwd, 'repairs'), 'utf8'), context).toBe(scenario === 'unconfigured' ? 'x' : 'xxx');
-          expect(result.stdout.match(/^install$/gm), context).toHaveLength(held ? 1 : 2);
-          if (held) {
-            expect(result.stdout, context).toContain('::error::dpkg still refused to run after 3 minutes');
-            expect(result.stdout, context).toContain('::group::Resolver diagnosis');
-          }
+          const events = result.stdout.match(/^(?:install|::warning::dpkg.*|::group::Resolver diagnosis)$/gm);
+          expect(events, context).toEqual(held
+            ? ['install', repairWarning, 'install', repairWarning, 'install', repairWarning, '::group::Resolver diagnosis']
+            : ['install', 'install']);
         } finally {
           rmSync(cwd, { recursive: true, force: true });
         }
