@@ -235,7 +235,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
   displayWindow: readonly [number, number];
   onDisplayWindowChange(start: number, end: number): void;
   onClipboard?: PeerlessInputProps['onClipboard'];
-  onPasteFragment?(fragment: DocxClipboardFragment, inputTime: number): boolean;
+  onPasteFragment?: PeerlessInputProps['onPasteFragment'];
   pasteOptions?: boolean;
   onReplacePasteFragment?(fragment: DocxClipboardFragment, selection: import('@betteroffice/docx/yrs').DocxCommandSelection, variant?: 'plain' | 'merge'): PeerlessAdmissionResult | false;
   pasteRecorder?: RefObject<PeerlessPasteRecorder | null>;
@@ -981,7 +981,7 @@ export interface PeerlessPagedEditorProps {
   displayWindow?: readonly [number, number];
   onDisplayWindowChange?(window: readonly [number, number]): void;
   onClipboard?: PeerlessInputProps['onClipboard'];
-  onPasteFragment?(fragment: DocxClipboardFragment, inputTime: number): boolean;
+  onPasteFragment?: PeerlessInputProps['onPasteFragment'];
   pasteOptions?: boolean;
   onReplacePasteFragment?(fragment: DocxClipboardFragment, selection: import('@betteroffice/docx/yrs').DocxCommandSelection, variant?: 'plain' | 'merge'): PeerlessAdmissionResult | false;
   pasteRecorder?: RefObject<PeerlessPasteRecorder | null>;

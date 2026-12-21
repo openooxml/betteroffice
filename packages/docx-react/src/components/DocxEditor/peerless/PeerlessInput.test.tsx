@@ -2534,3 +2534,165 @@ test('single picture paste preserves dimensions and falls back to text when refu
     input.admission.dispose();
   }
 });
+
+test('typing before and during async picture decode preserves order without dropping the picture', async () => {
+  const original = globalThis.Image;
+  const pending: Array<{ onload: (() => void) | null; onerror: (() => void) | null; src: string }> = [];
+  globalThis.Image = class {
+    naturalWidth = 1200;
+    naturalHeight = 600;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    set src(value: string) { pending.push({ onload: () => this.onload?.(), onerror: () => this.onerror?.(), src: value }); }
+  } as never;
+  const src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
+  const input = mount(false, {
+    onPasteFragment: (fragment, _inputTime, queuedPaste) => {
+      if (!queuedPaste) return false;
+      return queuedPaste.pasteFragment(fragment, () => {}).status === 'submitted';
+    },
+  });
+  try {
+    beforeinput(input.textarea, 'insertText', 'A');
+    expect(input.submitted).toEqual(['insertText']);
+    pasteWith(input, `<img style="width:240px;height:120px" src="${src}">`, 'fallback');
+    input.snapshot.version = 1;
+    input.entries[0]!.settle({ status: 'applied', seq: 1 }, {
+      anchor: { story: 'body', paraId: 'a', offset: 1 },
+      focus: { story: 'body', paraId: 'a', offset: 1 },
+    });
+    beforeinput(input.textarea, 'insertText', 'B');
+    await Promise.resolve();
+    expect(input.submitted).toEqual(['insertText']);
+    expect(pending).toHaveLength(1);
+    pending[0]!.onload?.();
+    await waitFor(() => expect(input.submitted).toEqual(['insertText', 'pasteFragment', 'insertText']));
+    expect(input.entries[1]!.payload).toEqual({
+      fragment: { paragraphs: [{ text: '', inlines: [{ image: { src, width: 240, height: 120 } }] }] },
+    });
+    expect(input.entries[1]!.options.after).toBe(input.entries[0]!.ticket);
+    expect(input.entries[1]!.options.fence).toBe(true);
+    expect(input.entries[2]!.payload).toEqual({ text: 'B' });
+    expect(input.entries[2]!.options.after).toBe(input.entries[1]!.ticket);
+  } finally {
+    globalThis.Image = original;
+    input.unmount();
+    input.admission.dispose();
+  }
+});
+
+test('failed picture decode falls back to text or passes predecessor through ahead of later typing', async () => {
+  const original = globalThis.Image;
+  const pending: Array<{ onerror: (() => void) | null }> = [];
+  globalThis.Image = class {
+    naturalWidth = 100;
+    naturalHeight = 100;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    set src(_value: string) { pending.push({ onerror: () => this.onerror?.() }); }
+  } as never;
+  const src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
+  const input = mount(false, { onPasteFragment: () => true });
+  try {
+    beforeinput(input.textarea, 'insertText', 'A');
+    pasteWith(input, `<img src="${src}">`, 'line1\nline2');
+    beforeinput(input.textarea, 'insertText', 'Z');
+    expect(input.submitted).toEqual(['insertText']);
+    pending[0]!.onerror?.();
+    await waitFor(() => expect(input.submitted).toEqual(['insertText', 'replaceSelection', 'paragraphBreak', 'insertText', 'insertText']));
+    expect(input.entries.map(({ payload }) => payload)).toEqual([
+      { text: 'A' }, { text: 'line1' }, {}, { text: 'line2' }, { text: 'Z' },
+    ]);
+    for (let i = 1; i < input.entries.length; i++) {
+      expect(input.entries[i]!.options.after).toBe(input.entries[i - 1]!.ticket);
+    }
+
+    pasteWith(input, `<img src="${src}">`, '');
+    beforeinput(input.textarea, 'insertText', 'Y');
+    expect(input.submitted).toHaveLength(5);
+    pending[1]!.onerror?.();
+    await waitFor(() => expect(input.submitted).toHaveLength(6));
+    expect(input.entries[5]!.payload).toEqual({ text: 'Y' });
+    expect(input.entries[5]!.options.after).toBe(input.entries[4]!.ticket);
+  } finally {
+    globalThis.Image = original;
+    input.unmount();
+    input.admission.dispose();
+  }
+});
+
+test('out-of-order picture decodes preserve paste order and composition queues behind a decoding picture', async () => {
+  const original = globalThis.Image;
+  const pending: Array<{ onload: (() => void) | null }> = [];
+  globalThis.Image = class {
+    naturalWidth = 10;
+    naturalHeight = 10;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    set src(_value: string) { pending.push({ onload: () => this.onload?.() }); }
+  } as never;
+  const src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
+  const input = mount(false, {
+    onPasteFragment: (fragment, _inputTime, queuedPaste) => queuedPaste?.pasteFragment(fragment, () => {}).status === 'submitted',
+  });
+  try {
+    pasteWith(input, `<img alt="first" src="${src}">`, '');
+    pasteWith(input, `<img alt="second" src="${src}">`, '');
+    act(() => {
+      input.textarea.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      input.textarea.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: '가' }));
+      input.textarea.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '가' }));
+    });
+    expect(input.submitted).toEqual([]);
+    pending[1]!.onload?.();
+    await Promise.resolve();
+    expect(input.submitted).toEqual([]);
+    pending[0]!.onload?.();
+    await waitFor(() => expect(input.submitted).toEqual(['pasteFragment', 'pasteFragment', 'replaceSelection']));
+    expect(input.entries[0]!.payload).toMatchObject({ fragment: { paragraphs: [{ inlines: [{ image: { alt: 'first' } }] }] } });
+    expect(input.entries[1]!.payload).toMatchObject({ fragment: { paragraphs: [{ inlines: [{ image: { alt: 'second' } }] }] } });
+    expect(input.entries[1]!.options.after).toBe(input.entries[0]!.ticket);
+    expect(input.entries[2]!.payload).toEqual({ text: '가' });
+    expect(input.entries[2]!.options.after).toBe(input.entries[1]!.ticket);
+  } finally {
+    globalThis.Image = original;
+    input.unmount();
+    input.admission.dispose();
+  }
+});
+
+test('identity change, recovery, read-only transition, or unmount discards a decoding picture', async () => {
+  const original = globalThis.Image;
+  const pending: Array<{ onload: (() => void) | null }> = [];
+  globalThis.Image = class {
+    naturalWidth = 10;
+    naturalHeight = 10;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    set src(_value: string) { pending.push({ onload: () => this.onload?.() }); }
+  } as never;
+  const src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
+  try {
+    for (const invalidate of ['identity', 'recovering', 'readOnly', 'unmount'] as const) {
+      let called = 0;
+      const input = mount(false, { onPasteFragment: () => { called += 1; return true; } });
+      try {
+        pasteWith(input, `<img src="${src}">`, 'fallback');
+        const current = pending.at(-1)!;
+        if (invalidate === 'identity') input.snapshot.identity.epoch += 1;
+        else if (invalidate === 'recovering') markRecovering(input.viewStore);
+        else if (invalidate === 'readOnly') act(() => { input.admission.setReadOnly(true); });
+        else input.unmount();
+        current.onload?.();
+        await act(() => new Promise(resolve => setTimeout(resolve, 10)));
+        expect(called).toBe(0);
+        expect(input.submitted.filter(kind => kind !== 'setReadOnly')).toEqual([]);
+      } finally {
+        if (invalidate !== 'unmount') input.unmount();
+        input.admission.dispose();
+      }
+    }
+  } finally {
+    globalThis.Image = original;
+  }
+});

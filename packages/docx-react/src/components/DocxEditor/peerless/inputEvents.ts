@@ -86,7 +86,7 @@ export function normalizeInputEvent(
       intents: [], preventDefault: true, fence: true };
   }
   if (event.source === 'paste') {
-    return result(pasteIntents(event.text), true);
+    return result(pasteTextIntents(event.text), true);
   }
   if (event.source === 'keydown') {
     const { key, shift: extend, alt, ctrl, meta } = event;
@@ -139,7 +139,7 @@ export function normalizeInputEvent(
     case 'insertText': case 'insertFromComposition':
       return text ? result([{ kind: 'insertText', payload: { text } }]) : result([]);
     case 'insertFromPaste': case 'insertFromDrop':
-      return result(pasteIntents(text ?? ''), true);
+      return result(pasteTextIntents(text ?? ''), true);
     case 'insertReplacementText':
       return text ? result([{ kind: 'replaceSelection', payload: { text } }], true) : result([]);
     case 'insertLineBreak':
@@ -165,10 +165,11 @@ export function normalizeInputEvent(
   }
 }
 
-function pasteIntents(text: string): PeerlessInputIntent[] {
+/** @internal Splits plain clipboard text into replaceSelection, paragraphBreak, and insertText intents. */
+export function pasteTextIntents(text: string): PeerlessTextIntent[] {
   if (!text) return [];
   const lines = text.split(/\r\n|[\r\n\u000B\u2028\u2029]/u);
-  const intents: PeerlessInputIntent[] = [{ kind: 'replaceSelection', payload: { text: lines[0]! } }];
+  const intents: PeerlessTextIntent[] = [{ kind: 'replaceSelection', payload: { text: lines[0]! } }];
   for (const line of lines.slice(1)) {
     intents.push({ kind: 'paragraphBreak', payload: {} });
     if (line) intents.push({ kind: 'insertText', payload: { text: line } });

@@ -3107,6 +3107,37 @@ test('a keyboard paste hands its submission to the paste recorder', async () => 
   expect((submission as { status?: unknown } | undefined)?.status).toBe('submitted');
 });
 
+test('a queued keyboard paste submits through the reserved paste slot and respects paste permission', async () => {
+  let allow = true;
+  const allowed = spyOn(clipboard, 'isPasteFragmentAllowed').mockImplementation(() => allow);
+  const onPaste = mock(() => {});
+  restorers.push(() => allowed.mockRestore());
+  const view = render(<DocxEditor {...peerlessProps} showToolbar={false} onPaste={onPaste} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const props = surface.mock.calls.at(-1)![0] as {
+    onPasteFragment?: (fragment: yrs.DocxClipboardFragment, inputTime: number, queuedPaste?: { isCurrent(): boolean; pasteFragment(fragment: yrs.DocxClipboardFragment, onRefused: () => void): unknown }) => boolean;
+  };
+  const picture: yrs.DocxClipboardFragment = { paragraphs: [{ text: '', inlines: [{ image: { src: 'data:image/png;base64,AA==', width: 24, height: 12 } }] }] };
+  const queuedCalls: yrs.DocxClipboardFragment[] = [];
+  const queuedPaste = {
+    isCurrent: () => true,
+    pasteFragment: (fragment: yrs.DocxClipboardFragment, _onRefused: () => void) => {
+      queuedCalls.push(fragment);
+      return { status: 'submitted' as const, ticket: { id: 1, seq: 1, ack: new Promise(() => {}), presented: new Promise(() => {}) }, echoEnabled: false };
+    },
+  };
+  allow = false;
+  expect(props.onPasteFragment?.(picture, 10, queuedPaste)).toBe(false);
+  expect(queuedCalls).toEqual([]);
+  expect(onPaste).not.toHaveBeenCalled();
+
+  allow = true;
+  expect(props.onPasteFragment?.(picture, 20, queuedPaste)).toBe(true);
+  expect(queuedCalls).toEqual([picture]);
+  expect(onPaste).toHaveBeenCalledTimes(1);
+  expect(requests.filter(request => request.type === 'edit' && request.command.kind === 'pasteFragment')).toEqual([]);
+});
+
 test('replacing a paste checks the replacement fragment and submits only an allowed one', async () => {
   const allowed = spyOn(clipboard, 'isPasteFragmentAllowed')
     .mockImplementation((_commands, fragment) => fragment !== undefined && fragment.paragraphs[0]?.text !== 'Refused');

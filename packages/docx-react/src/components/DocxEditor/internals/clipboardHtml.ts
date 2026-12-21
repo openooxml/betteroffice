@@ -917,9 +917,47 @@ function fileData(file: Blob): Promise<string> {
   });
 }
 
+const PICTURE_STYLE_PROPERTIES = new Set(['width', 'height']);
+const CSS_LENGTH_PX: Readonly<Record<string, number>> = {
+  px: 1,
+  pt: 96 / 72,
+  pc: 16,
+  in: 96,
+  cm: 96 / 2.54,
+  mm: 96 / 25.4,
+  q: 96 / 101.6,
+};
+
+function cssLengthPx(value: string): number | null {
+  const match = /^(\d+(?:\.\d*)?|\.\d+)(px|pt|pc|in|cm|mm|q)$/i.exec(value.trim());
+  if (!match) return null;
+  const px = Number.parseFloat(match[1]!) * CSS_LENGTH_PX[match[2]!.toLowerCase()]!;
+  return Number.isFinite(px) && px > 0 && px <= Number.MAX_SAFE_INTEGER ? px : null;
+}
+
+function htmlLengthPx(value: string | null | undefined): number {
+  const match = value ? /^(\d+(?:\.\d*)?|\.\d+)(?:px)?$/i.exec(value.trim()) : null;
+  if (!match) return 0;
+  const px = Number.parseFloat(match[1]!);
+  return Number.isFinite(px) && px > 0 && px <= Number.MAX_SAFE_INTEGER ? px : 0;
+}
+
+function hasVisibleBodyText(root: Node): boolean {
+  const stack: Node[] = [root];
+  while (stack.length) {
+    const node = stack.pop()!;
+    if (node.nodeType === 3) {
+      if ((node as Text).data.trim().length > 0) return true;
+    } else if (node.nodeType === 1 && !SKIP_TAGS.has((node as Element).tagName.toUpperCase())) {
+      for (let i = node.childNodes.length - 1; i >= 0; i--) stack.push(node.childNodes[i]!);
+    }
+  }
+  return false;
+}
+
 async function clipboardPicture(source: Blob | HTMLImageElement): Promise<DocxClipboardFragment | null> {
   const html = 'getAttribute' in source ? source : null;
-  const src = 'getAttribute' in source ? source.getAttribute('src') ?? '' : await fileData(source);
+  const src = html ? html.getAttribute('src')?.trim() ?? '' : await fileData(source as Blob);
   if (!/^data:image\/(png|jpeg);base64,/i.test(src) || src.length > 64 * 1024 * 1024) return null;
   const natural = await new Promise<HTMLImageElement | null>(resolve => {
     const image = new Image();
@@ -928,9 +966,15 @@ async function clipboardPicture(source: Blob | HTMLImageElement): Promise<DocxCl
     image.src = src;
   });
   if (!natural?.naturalWidth || !natural.naturalHeight) return null;
-  const dimension = (name: string) => {
-    const value = html?.getAttribute(name)?.trim();
-    return value && /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : 0;
+  const styles = html ? clipboardHtmlStyles(html.ownerDocument, PICTURE_STYLE_PROPERTIES)(html) : null;
+  const dimension = (name: 'width' | 'height') => {
+    const css = styles?.get(name)?.trim();
+    if (css) {
+      if (css.toLowerCase() === 'auto') return 0;
+      const px = cssLengthPx(css);
+      if (px !== null) return px;
+    }
+    return htmlLengthPx(html?.getAttribute(name));
   };
   const w = dimension('width');
   const h = dimension('height');
@@ -964,9 +1008,9 @@ export function parseClipboardHtml(html: string, options?: { formatted?: boolean
   }
   const body = document_.body;
   if (!body) return null;
-  if (options?.onPicture && body.querySelector('img') && !body.textContent?.trim() && !body.querySelector('table')) {
+  if (options?.onPicture && body.querySelector('img') && !hasVisibleBodyText(body) && !body.querySelector('table')) {
     const images = body.querySelectorAll('img');
-    if (images.length === 1 && /^data:image\/(png|jpeg);base64,/i.test(images[0].getAttribute('src') ?? '')) {
+    if (images.length === 1 && /^data:image\/(png|jpeg);base64,/i.test(images[0].getAttribute('src')?.trim() ?? '')) {
       options.onPicture(images[0]);
       return null;
     }
