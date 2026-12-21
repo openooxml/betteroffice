@@ -1003,7 +1003,7 @@ test('history_intents_share_the_composition_and_typing_admission_tail', () => {
   admission.dispose();
 });
 
-test('typing and plain paste filter text before submitting commands', () => {
+test('typing and paste filter text but preserve a forbidden-only first line for undo', () => {
   const state = { composing: false, compositionId: null, lastHandledEventId: null, trailingCompositionText: null };
   const event = { eventId: 1, inputTime: 0 };
   expect(normalizeInputEvent({
@@ -1012,7 +1012,7 @@ test('typing and plain paste filter text before submitting commands', () => {
   expect(normalizeInputEvent({
     ...event, source: 'paste', text: '\u0008\f\r\nA\u001FB\u000BC\uFFFE',
   }, state).intents).toEqual([
-    { kind: 'replaceSelection', payload: { text: '' } },
+    { kind: 'replaceSelection', payload: { text: '\u0008\f' } },
     { kind: 'paragraphBreak', payload: {} },
     { kind: 'insertText', payload: { text: 'AB' } },
     { kind: 'paragraphBreak', payload: {} },
@@ -1201,7 +1201,7 @@ test('a_commit_that_differs_from_the_last_step_types_one_more_step_over_it', () 
   admission.dispose();
 });
 
-test('a forbidden-only IME commit replaces a selection even after a preedit', () => {
+test('a forbidden-only IME commit replaces a selection even after a preedit', async () => {
   for (const preedit of ['', 'a']) {
     const { admission, submitted, snapshot, session } = lane();
     const anchor = { story: 'body', paraId: 'p', offset: 1 };
@@ -1212,16 +1212,22 @@ test('a forbidden-only IME commit replaces a selection even after a preedit', ()
     const result = endComposition(admission, current, '\u0001', 710);
     expect(result.status).toBe('committed');
     expect(result.state.text).toBe('');
-    expect(submitted[0]).toMatchObject({ kind: 'replaceSelection', payload: { text: preedit, selection } });
+    expect(submitted.every(entry => entry.options.echo === undefined)).toBe(true);
+    expect(submitted[0]).toMatchObject({ kind: 'replaceSelection', payload: { text: preedit || '\u0001', selection } });
     if (preedit) {
       expect(submitted[1]).toMatchObject({ kind: 'insertText', payload: { text: '', replaceBefore: preedit },
         options: { after: submitted[0]!.ticket, inputTime: 100, lastInputTime: 710 } });
-      expect(submitted[2]).toMatchObject({ kind: 'replaceSelection', payload: { text: '' },
+      expect(submitted[2]).toMatchObject({ kind: 'replaceSelection', payload: { text: '\u0001' },
         options: { after: submitted[1]!.ticket, inputTime: 100, lastInputTime: 710 } });
       expect(submitted[2]!.payload).not.toHaveProperty('selection');
       expect(result).toMatchObject({ ticket: submitted[2]!.ticket });
     }
     expect(submitted).toHaveLength(preedit ? 3 : 1);
+    const last = submitted.at(-1)!;
+    last.settle({ status: 'refused', seq: last.ticket.seq, reason: 'invalid-selection' });
+    await last.ticket.ack;
+    expect(result.state.phase).toBe('refused');
+    expect(result.state.recoverableText).toBeUndefined();
     admission.dispose();
   }
 });

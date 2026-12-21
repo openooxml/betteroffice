@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use yrs::types::Attrs;
-use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, TransactionMut};
+use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact, TransactionMut};
 
 use crate::content_controls::lock_state;
 use crate::format::{CaretMarks, FormatPolicy, HYPERLINK, PROTECTED_ATTRS};
@@ -162,16 +162,6 @@ pub struct RichRun {
     pub attrs: BTreeMap<String, Any>,
 }
 
-pub(crate) fn edit_runs(runs: &[RichRun]) -> Cow<'_, [RichRun]> {
-    let mut result = Cow::Borrowed(runs);
-    for (index, run) in runs.iter().enumerate() {
-        if let Cow::Owned(text) = edit_text(&run.text) {
-            result.to_mut()[index].text = text;
-        }
-    }
-    result
-}
-
 /// One run of inserted text and the formatting written over the insertion point's;
 /// `Any::Null` removes a key.
 #[derive(Clone, Copy, Debug)]
@@ -196,7 +186,7 @@ pub(crate) struct OverlayRun {
 impl OverlayRun {
     pub(crate) fn plain(text: &str) -> Self {
         Self {
-            text: edit_text(text).into_owned(),
+            text: text.to_owned(),
             overlay: Vec::new(),
         }
     }
@@ -982,7 +972,12 @@ impl EditingDoc {
     /// unit (type-over keeps formatting); for a collapsed range it
     /// inherits like typing.
     pub fn replace_range(&self, ctx: &EditCtx, range: StoryRange, text: &str) -> OpResult<Receipt> {
-        self.replace_range_placed(ctx, range, text)
+        let text = self.replacement_text(&range, text);
+        if range.start == range.end && matches!(text, Cow::Owned(_)) && text.is_empty() {
+            let at = Position::new(range.story, range.start);
+            return self.insert_text(ctx, at, "", FormatPolicy::Plain);
+        }
+        self.replace_range_placed(ctx, range, &text)
             .map(|(receipt, _)| receipt)
     }
 
@@ -1019,6 +1014,36 @@ impl EditingDoc {
         self.replace_range_projected(ctx, range, text, Some((Some(marks), observe)))
     }
 
+    fn replaces_forbidden_text(&self, range: &StoryRange) -> bool {
+        if range.start >= range.end {
+            return false;
+        }
+        let txn = self.yrs_doc().transact();
+        let Ok(story) = story_ref(&txn, &range.story) else {
+            return false;
+        };
+        snapshot_range(&story, &txn, range.start, range.end)
+            .iter()
+            .any(|chunk| {
+                let ChunkKind::Text(text) = &chunk.kind else {
+                    return false;
+                };
+                let mut at = chunk.start;
+                text.chars().any(|ch| {
+                    let selected = (range.start..range.end).contains(&at);
+                    at += ch.len_utf16() as u32;
+                    selected && !xml_character(ch)
+                })
+            })
+    }
+
+    pub(crate) fn replacement_text<'a>(&self, range: &StoryRange, text: &'a str) -> Cow<'a, str> {
+        match edit_text(text) {
+            Cow::Owned(_) if self.replaces_forbidden_text(range) => Cow::Borrowed(text),
+            filtered => filtered,
+        }
+    }
+
     fn replace_range_projected(
         &self,
         ctx: &EditCtx,
@@ -1028,14 +1053,8 @@ impl EditingDoc {
     ) -> OpResult<(Receipt, u32)> {
         self.refuse_cell_write(&range.story)?;
         validate_text(text)?;
-        let text = xml_text(text);
         let len = crate::format::range_len(&range)?;
         if len == 0 && text.is_empty() {
-            if matches!(text, Cow::Owned(_)) {
-                let at = Position::new(range.story, range.start);
-                let receipt = self.insert_text(ctx, at, "", FormatPolicy::Plain)?;
-                return Ok((receipt, range.start));
-            }
             return Err(OpError::EmptyRange);
         }
         let story = range.story.clone();
@@ -1047,7 +1066,7 @@ impl EditingDoc {
             &mut txn,
             ctx,
             range,
-            &[RunSlice::plain(&text)],
+            &[RunSlice::plain(text)],
             true,
             observed,
         )?;
@@ -1309,19 +1328,23 @@ impl EditingDoc {
         range: StoryRange,
         runs: &[RichRun],
     ) -> OpResult<Receipt> {
-        let runs = edit_runs(runs);
-        if range.start == range.end
-            && matches!(runs, Cow::Owned(_))
-            && runs.iter().all(|run| run.text.is_empty())
-        {
-            return self.insert_text(
-                ctx,
-                Position::new(range.story, range.start),
-                "",
-                FormatPolicy::Plain,
-            );
+        let mut filtered = Cow::Borrowed(runs);
+        for (index, run) in runs.iter().enumerate() {
+            if let Cow::Owned(text) = edit_text(&run.text) {
+                if matches!(filtered, Cow::Borrowed(_)) && self.replaces_forbidden_text(&range) {
+                    break;
+                }
+                filtered.to_mut()[index].text = text;
+            }
         }
-        self.replace_range_rich_placed(ctx, range, &runs)
+        if range.start == range.end
+            && matches!(filtered, Cow::Owned(_))
+            && filtered.iter().all(|run| run.text.is_empty())
+        {
+            let at = Position::new(range.story, range.start);
+            return self.insert_text(ctx, at, "", FormatPolicy::Plain);
+        }
+        self.replace_range_rich_placed(ctx, range, &filtered)
             .map(|(receipt, _)| receipt)
     }
 

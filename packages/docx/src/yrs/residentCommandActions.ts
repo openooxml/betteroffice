@@ -738,23 +738,10 @@ function projectCommandEditState(
   return editState;
 }
 
-function filteredCommand(command: DocxCommandIntent): DocxCommandIntent | null {
-  if (command.kind !== 'insertText' && command.kind !== 'replaceSelection') return command;
-  const text = docxInputText(command.payload.text);
-  const previous = command.kind === 'insertText' ? command.payload.replaceBefore : undefined;
-  const replaceBefore = previous && docxInputText(previous);
-  if (previous && !replaceBefore) return null;
-  if (text === command.payload.text && previous === replaceBefore) return command;
-  const filtered = structuredClone(command);
-  filtered.payload.text = text;
-  if (filtered.kind === 'insertText' && replaceBefore) filtered.payload.replaceBefore = replaceBefore;
-  return filtered;
-}
-
 export function preflightDocxCommand(
   engine: DocxWorkerCommandEngine,
   state: DocxWorkerCommandState,
-  envelope: DocxCommandEnvelope,
+  command: DocxCommandEnvelope,
   context: DocxCommandApplyContext,
   environment?: DocxCommandHooksEnvironment
 ): DocxCommandPreflightResult {
@@ -765,9 +752,7 @@ export function preflightDocxCommand(
   };
   const readOnly = state.readOnly && !context.replayPreviouslyApplied;
   const error = { reason: 'invalid-payload' };
-  if (!validCommandIntent(envelope, error, environment)) return refuse(error.reason);
-  const command = filteredCommand(envelope);
-  if (!command) return refuse('replaced-text-mismatch');
+  if (!validCommandIntent(command, error, environment)) return refuse(error.reason);
   if (commandPolicy(command.kind)?.origin === 'remote') {
     return { status: 'ready', prepared: { command, selection: state.selection, range: null } };
   }
@@ -1001,9 +986,10 @@ export function preflightDocxCommand(
     const run = collapsed(range) && leftBy(state.typed, resolved.selection.focus) ? state.typed : undefined;
     if (run) {
       const saved = typedCharacters.get(run);
-      if (!saved || saved.text !== command.payload.replaceBefore) return refuse('replaced-text-mismatch');
-      if (command.payload.text || run.undoes === undefined || run.undoes !== command.inputTime) {
-        const owned = typedTextRanges(engine, run.story, saved.characters, command.payload.text ? undefined : range);
+      if (!saved || saved.text !== docxInputText(command.payload.replaceBefore)) return refuse('replaced-text-mismatch');
+      const text = docxInputText(command.payload.text);
+      if (text || run.undoes === undefined || run.undoes !== command.inputTime) {
+        const owned = typedTextRanges(engine, run.story, saved.characters, text ? undefined : range);
         if (!owned) return refuse('replaced-text-mismatch');
         ({ range, trailing } = owned);
       }
@@ -1212,9 +1198,11 @@ function applyPreparedDocxCommand(
   inputPinned = false
 ): DocxCommandApplyResult {
   const { command, range, selection } = prepared;
+  const isText = command.kind === 'insertText' || command.kind === 'replaceSelection';
+  const text = isText ? docxInputText(command.payload.text) : '';
   // Emptying text that replaced a selection as its own undo step undoes that step, which gives the selection back and
   // leaves collaborators' edits.
-  const undoesTyped = command.kind === 'insertText' && !command.payload.text && prepared.typedOver?.undoes !== undefined &&
+  const undoesTyped = command.kind === 'insertText' && !text && prepared.typedOver?.undoes !== undefined &&
     prepared.typedOver.undoes === command.inputTime;
   const result = (status: 'applied' | 'noop', toolbar?: YrsSelectionContext): DocxCommandApplyResult => {
     if (state.activePart && state.selection && state.selection.focus.story !== state.activePart.story &&
@@ -1510,7 +1498,7 @@ function applyPreparedDocxCommand(
   }
   resetCellSelectionForEdit(engine, state, command.kind);
   const trailing = trailingTypedRanges.get(prepared);
-  if ((command.kind === 'insertText' || command.kind === 'replaceSelection') && command.payload.text === '' && collapsed(range) && !trailing) return result('noop');
+  if (isText && !text && collapsed(range) && !trailing) return result('noop');
   if ((command.kind === 'deleteBackward' || command.kind === 'deleteForward') && collapsed(range)) return result('noop');
   if ((command.kind === 'formatRange' || command.kind === 'formatSelection') && Object.keys(command.payload.delta).length === 0) return result('noop');
   if (command.kind === 'setParagraphAttrs' && Object.keys(command.payload.attrs).length === 0) return result('noop');
@@ -1542,7 +1530,7 @@ function applyPreparedDocxCommand(
     }
     case 'insertText': case 'replaceSelection': {
       // A composition step that empties the composition removes what it typed (one paragraph).
-      const removal = command.kind === 'insertText' && command.payload.replaceBefore !== undefined && !command.payload.text;
+      const removal = command.kind === 'insertText' && command.payload.replaceBefore !== undefined && !text;
       for (const target of trailing ?? []) engine.deleteRange(target, command.payload.suggesting);
       if (removal && collapsed(range)) {
         caret({ story: range.story, ...range.start });
@@ -1553,20 +1541,20 @@ function applyPreparedDocxCommand(
         : prepared.typedOver && typedCharacters.get(prepared.typedOver)?.replacedSelection;
       // Text typed with cursor formatting goes in already formatted, as one edit, where the
       // engine can; otherwise it is typed and then formatted.
-      const marked = stored && !stored.clear && command.payload.text && !command.payload.suggesting &&
+      const marked = stored && !stored.clear && text && !command.payload.suggesting &&
         Object.keys(stored.delta).length && engine.typeWithCaretMarks
-        ? engine.typeWithCaretMarks(range, command.payload.text, stored.delta) : null;
+        ? engine.typeWithCaretMarks(range, text, stored.delta) : null;
       const receipt = marked ?? (collapsed(range)
-        ? engine.insertText({ story: range.story, ...range.start }, command.payload.text, command.payload.suggesting)
+        ? engine.insertText({ story: range.story, ...range.start }, text, command.payload.suggesting)
         : removal ? engine.deleteRange(range, command.payload.suggesting)
-        : engine.replaceRange(range, command.payload.text, command.payload.suggesting));
+        : engine.replaceRange(range, text, command.payload.suggesting));
       if (!receipt.range) throw new Error('Text receipt lacks range');
-      if (!marked && stored && command.payload.text && !collapsed(receipt.range)) {
+      if (!marked && stored && text && !collapsed(receipt.range)) {
         if (stored.clear) engine.clearFormatting(receipt.range);
         if (Object.keys(stored.delta).length) engine.formatRange(receipt.range, stored.delta);
       }
       caret({ story: receipt.range.story, ...receipt.range.end });
-      state.typed = typedTextOf(engine, receipt.range, command.payload.text, state.selection?.focus.sticky, replacedSelection);
+      state.typed = typedTextOf(engine, receipt.range, text, state.selection?.focus.sticky, replacedSelection);
       const undoes = ownStep ? command.inputTime : prepared.typedOver?.undoes;
       if (state.typed && undoes !== undefined && undoes === command.inputTime) state.typed.undoes = undoes;
       break;

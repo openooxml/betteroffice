@@ -807,6 +807,23 @@ fn replacing_a_source_symbol_with_its_own_text_is_a_noop() {
 }
 
 #[test]
+fn paragraph_replacements_keep_source_characters() {
+    let source = with_body_xml(|xml| xml.replace("Epsilon plain", "a\u{1}b"));
+    for suffix in ["", "X"] {
+        let mut document = Document::open(&source).unwrap();
+        let replacement = format!("{}{suffix}", texts(&document)[1]);
+        document
+            .replace_paragraph_text("1A000005", &replacement)
+            .unwrap();
+        assert_eq!(texts(&document)[1], replacement);
+        document
+            .replace_paragraph_text("1A000006", "x\u{c}y")
+            .unwrap();
+        assert_eq!(texts(&document)[2], "xy");
+    }
+}
+
+#[test]
 fn replacing_a_paragraph_uses_the_full_length_of_the_source_text() {
     let source = with_body_xml(|xml| xml.replace("Epsilon plain", "a\u{1}b\u{1}c"));
     let mut document = Document::open(&source).unwrap();

@@ -142,7 +142,7 @@ export function normalizeInputEvent(
     case 'insertFromPaste': case 'insertFromDrop':
       return result(pasteIntents(value), true);
     case 'insertReplacementText':
-      return value ? result([{ kind: 'replaceSelection', payload: { text: docxInputText(value) } }], true) : result([]);
+      return value ? result([{ kind: 'replaceSelection', payload: { text: docxInputText(value) || value } }], true) : result([]);
     case 'insertLineBreak':
       return result([{ kind: 'lineBreak', payload: {} }], true);
     case 'insertParagraph':
@@ -168,9 +168,10 @@ export function normalizeInputEvent(
 
 function pasteIntents(text: string): PeerlessInputIntent[] {
   if (!text) return [];
-  const lines = docxInputText(text).split(/\r\n|[\r\n\u000B\u2028\u2029]/u);
-  const intents: PeerlessInputIntent[] = [{ kind: 'replaceSelection', payload: { text: lines[0]! } }];
-  for (const line of lines.slice(1)) {
+  const [first = '', ...lines] = text.split(/\r\n|[\r\n\u000B\u2028\u2029]/u);
+  const intents: PeerlessInputIntent[] = [{ kind: 'replaceSelection', payload: { text: docxInputText(first) || first } }];
+  for (const raw of lines) {
+    const line = docxInputText(raw);
     intents.push({ kind: 'paragraphBreak', payload: {} });
     if (line) intents.push({ kind: 'insertText', payload: { text: line } });
   }

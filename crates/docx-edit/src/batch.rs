@@ -24,7 +24,7 @@ use crate::ops::content_control::{
     ControlFill, ParagraphFill, TextRefusal, fill_text, formatting, inline_content, property_patch,
 };
 use crate::ops::paragraph::{ParagraphRecord, StylePlan, plan_paragraph_style};
-use crate::ops::text::{OverlayRun, RichRun, edit_runs, edit_text, validate_text, xml_character};
+use crate::ops::text::{OverlayRun, RichRun, edit_text, validate_text, xml_character};
 use crate::ops::utf16_len;
 use crate::read_types::Anchor;
 use crate::seed::{Restoration, SourceMetadata, is_closed_pageref};
@@ -1135,17 +1135,26 @@ fn refuse_suggestion(step: &EditStep, target: &EditTarget) -> Result<(), EditFai
 }
 
 fn inserted_units(step: &BatchStep<'_>) -> (usize, usize) {
+    let step = match step {
+        BatchStep::Edit(step) => step,
+        BatchStep::Rich(rich) => {
+            return (
+                rich.runs
+                    .iter()
+                    .map(|run| utf16_len(&run.text) as usize)
+                    .sum(),
+                0,
+            );
+        }
+    };
     let length = |text: &str| {
+        if matches!(step.operation, EditOperation::ReplaceText { .. }) {
+            return text.encode_utf16().count();
+        }
         text.chars()
             .filter(|&ch| xml_character(ch) || ch == '\u{b}')
             .map(char::len_utf16)
             .sum::<usize>()
-    };
-    let step = match step {
-        BatchStep::Edit(step) => step,
-        BatchStep::Rich(rich) => {
-            return (rich.runs.iter().map(|run| length(&run.text)).sum(), 0);
-        }
     };
     let units = |text: &str, runs: &Option<Vec<TextRun>>| {
         length(text)
@@ -1224,9 +1233,17 @@ impl<'a> Content<'a> {
     }
 
     /// The runs to insert; `runs` must be non-empty and every run's text too.
-    fn runs(self, target: &EditTarget) -> Result<Vec<OverlayRun>, EditFailure> {
+    fn runs(self, target: &EditTarget, replaced: &str) -> Result<Vec<OverlayRun>, EditFailure> {
+        let filter = replaced.chars().all(xml_character);
+        let clean = |text: &'a str| {
+            if filter {
+                edit_text(text)
+            } else {
+                Cow::Borrowed(text)
+            }
+        };
         let runs = match self {
-            Self::Plain(text) => return Ok(vec![OverlayRun::plain(text)]),
+            Self::Plain(text) => return Ok(vec![OverlayRun::plain(&clean(text))]),
             Self::Runs(runs) => runs,
         };
         if runs.is_empty() {
@@ -1242,7 +1259,7 @@ impl<'a> Content<'a> {
                     .map_err(|message| invalid(message, target))?,
                 None => Vec::new(),
             };
-            let text = edit_text(&run.text);
+            let text = clean(&run.text);
             if !text.is_empty() {
                 content.push(OverlayRun {
                     text: text.into_owned(),
@@ -1339,7 +1356,7 @@ fn plan_rich<T: ReadTxn>(
         (&Some(rich.expect.clone()), &Some(rich.suggest.clone())),
         requested,
         selection,
-        Replacement::Rich(&edit_runs(&rich.runs)),
+        Replacement::Rich(&rich.runs),
     )
 }
 
@@ -1352,7 +1369,8 @@ fn plan_selection<T: ReadTxn>(
     selection: Selection,
     replacement: Replacement<'_>,
 ) -> Result<Planned, EditFailure> {
-    guard(expect, &selection.text(), &requested)?;
+    let selected = selection.text();
+    guard(expect, &selected, &requested)?;
     let story = selection.view.story.clone();
     views.check_story_writable(&story, &requested)?;
     check_opaque_order(views, source, &story, &requested)?;
@@ -1371,7 +1389,8 @@ fn plan_selection<T: ReadTxn>(
     let ctx = edit_ctx(suggest, &requested)?;
     let suggesting = suggest.is_some();
     let content = match replacement {
-        Replacement::Insert(content, _) | Replacement::Text(content) => content.runs(&requested)?,
+        Replacement::Insert(content, _) => content.runs(&requested, "")?,
+        Replacement::Text(content) => content.runs(&requested, &selected)?,
         Replacement::Rich(_) | Replacement::Delete => Vec::new(),
     };
     let inserted: Vec<&str> = match replacement {
@@ -1472,7 +1491,6 @@ fn plan_selection<T: ReadTxn>(
         }
         Ok((raw_start, raw_end))
     };
-    let selected = selection.text();
     let (start, end) = (selection.start, selection.end);
     let (claims, effect, shape) = match replacement {
         Replacement::Insert(_, edge) => {
@@ -1494,7 +1512,7 @@ fn plan_selection<T: ReadTxn>(
                 Shape::Raw { start: at, len },
             )
         }
-        Replacement::Text(input) => {
+        Replacement::Text(_) => {
             let (raw_start, raw_end) = if start == end {
                 let at = point(start)?;
                 (at, at)
@@ -1507,15 +1525,12 @@ fn plan_selection<T: ReadTxn>(
                 Claim::Span(raw_start, raw_end)
             };
             let total = content.iter().map(|run| utf16_len(&run.text)).sum::<u32>();
-            let same_text = match input {
-                Content::Plain(text) => text == selected,
-                Content::Runs(runs) => runs
+            let changed = content.iter().any(|run| !run.overlay.is_empty())
+                || content
                     .iter()
-                    .flat_map(|run| run.text.chars())
-                    .eq(selected.chars()),
-            };
-            let changed = (raw_start != raw_end || total > 0)
-                && (!same_text || content.iter().any(|run| !run.overlay.is_empty()));
+                    .map(|run| run.text.as_str())
+                    .collect::<String>()
+                    != selected;
             let effect = changed.then(|| Effect::Replace {
                 start: raw_start,
                 end: raw_end,
@@ -1668,7 +1683,7 @@ fn plan_insert_paragraphs<'a, T: ReadTxn>(
         });
     let mut records = Vec::with_capacity(paragraphs.len());
     for paragraph in paragraphs {
-        let runs = Content::of(&paragraph.text, &paragraph.runs, &requested)?.runs(&requested)?;
+        let runs = Content::of(&paragraph.text, &paragraph.runs, &requested)?.runs(&requested, "")?;
         for run in &runs {
             validate_text(&run.text).map_err(|_| {
                 invalid(

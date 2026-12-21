@@ -1,5 +1,5 @@
 use super::*;
-use docx_edit::{EditRequest, OpError, RichRun, UndoSession};
+use docx_edit::{EditRequest, OpError, RichRun, TriState, UndoSession};
 use docx_parse::serializer::{S13SaveOptions, S13SaveRequest, SerializerDeterminism};
 use docx_parse::xml::{ParseBudget, ParseLimits, parse_xml};
 use docx_parse::{S13SourceParagraph, S13SourceParagraphs, write_docx_s13};
@@ -281,6 +281,62 @@ fn filtered_edits_match_clean_edits_on_each_save_route() {
 }
 
 #[test]
+fn bold_replacements_keep_source_characters() {
+    let symbol = r#"<w:sym w:font="Wingdings" w:char="0001"/>"#;
+    for (content, expected) in [
+        ("<w:t>a\u{1}b</w:t>".to_owned(), "a\u{1}b"),
+        (format!("<w:t>a</w:t>{symbol}<w:t>b</w:t>"), "a\u{1}b"),
+        (symbol.to_owned(), "\u{1}"),
+    ] {
+        let body = paragraph("1A000001", &format!("<w:r>{content}</w:r>"));
+        let doc = open(&package(&body, false, &[]));
+        let p = &doc.paragraphs("body").unwrap()[0];
+        assert_eq!(p.text, expected);
+        let replace = |mut step: Value| {
+            step["op"] = json!("replaceText");
+            step["target"] = json!({"kind": "paragraph", "story": "body", "paraId": p.para_id});
+            let batch = json!({"expectVersion": doc.version().as_str(), "steps": [step]});
+            let request = EditRequest::from_json(&batch.to_string()).unwrap().unwrap();
+            let applied = doc
+                .apply_edits(&request, &UndoSession::new())
+                .unwrap()
+                .unwrap();
+            assert!(applied.applied);
+        };
+        replace(json!({"runs": [{"text": p.text, "marks": {"bold": true}}]}));
+        assert_eq!(texts(&doc), [expected]);
+        let range = StoryRange::new("body", 0, expected.encode_utf16().count() as u32);
+        assert_eq!(doc.selection_context(&range).unwrap().bold, TriState::On);
+        let extended = format!("{expected}X");
+        replace(json!({"text": extended}));
+        assert_eq!(texts(&doc), [extended]);
+    }
+}
+
+#[test]
+fn only_forbidden_text_inside_the_replaced_range_disables_filtering() {
+    let body = paragraph("1A000001", &run("😀a\u{1}b"));
+    let bytes = package(&body, false, &[]);
+    let ctx = EditCtx::local("", "");
+    for rich in [false, true] {
+        for (start, expected) in [(2, "😀xy\u{1}b"), (3, "😀ax\u{c}yb")] {
+            let doc = open(&bytes);
+            let range = StoryRange::new("body", start, start + 1);
+            if rich {
+                let runs = ["x", "\u{c}y"].map(|text| RichRun {
+                    text: text.to_owned(),
+                    ..Default::default()
+                });
+                doc.replace_range_rich(&ctx, range, &runs).unwrap();
+            } else {
+                doc.replace_range(&ctx, range, "x\u{c}y").unwrap();
+            }
+            assert_eq!(texts(&doc), [expected]);
+        }
+    }
+}
+
+#[test]
 fn selective_save_with_raw_marks_matches_clean_text() {
     let bytes = source();
     let options = selective(&bytes, 0);
@@ -356,8 +412,33 @@ fn session_caret_and_indexes_follow_only_inserted_units() {
     let options = SessionSaveOptions::default();
     check_xml(&session.save_docx(&options).unwrap().bytes);
     session.add_undo_boundary();
+    let font = session
+        .register_measure_font(include_bytes!(
+            "../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf"
+        ))
+        .unwrap();
+    let layout = json!({
+        "bodyStory": "body",
+        "regions": {"sections": [{"sectionId": "main", "properties": {}}]},
+        "measurement": {
+            "fontChains": {"calibri|0|0": [font]},
+            "defaults": {"fontSize": 11, "fontFamily": "Calibri"}
+        },
+        "renderEnv": {}
+    })
+    .to_string();
     session
-        .edit_text_resident("body", id, 6, id, 8, Some("b\u{ffff}".to_owned()))
+        .layout_document_with_regions_retained(&layout)
+        .unwrap();
+    session.build_display_list_frame("{}", 0.0).unwrap();
+    let reply = session
+        .edit_text_resident_marked("body", id, 6, id, 8, "b\u{ffff}", r#"{"bold":true}"#)
+        .unwrap()
+        .expect("resident edit");
+    let receipt: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(receipt["range"]["end"]["offset"], 7);
+    session
+        .layout_document_with_regions_after_edit(&layout)
         .unwrap();
     let saved = session.save_docx(&options).unwrap().bytes;
     assert_eq!(texts(&open(&saved))[0], "Plainab");

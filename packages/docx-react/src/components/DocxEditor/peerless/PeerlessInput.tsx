@@ -384,7 +384,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
       state = normalized.state;
       const intent = normalized.intents[0];
       if (normalized.intents.length === 1 && (intent?.kind === 'insertText' || intent?.kind === 'replaceSelection') &&
-        !intent.payload.text) {
+        !docxInputText(intent.payload.text)) {
         const { tail, compositionSlot } = admission.getSnapshot();
         const view = viewStore.getSnapshot();
         const worker = admission.session.state;

@@ -454,9 +454,9 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     }
   };
   const compose = (
-    current: NonNullable<typeof composed>, text: string, inputTime: number | undefined, emptyReplacement = false
+    current: NonNullable<typeof composed>, text: string, inputTime: number | undefined
   ): PeerlessAdmissionResult | undefined => {
-    if ((!emptyReplacement && text === current.text) || current.failed) return undefined;
+    if (text === current.text || current.failed) return undefined;
     const intent: AdmissionIntent = current.text
       ? { kind: 'insertText', payload: { text, replaceBefore: current.text } }
       : { kind: 'replaceSelection', payload: { text } };
@@ -604,12 +604,13 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       let failure: unknown;
       let result: PeerlessAdmissionResult = { status: 'ignored', reason: 'empty-composition' };
       try {
-        const text = docxInputText(commit?.text ?? '');
+        const raw = commit?.text ?? '';
+        const text = docxInputText(raw);
         const target = current.target;
-        const emptyReplacement = !!commit?.text && !text && (target.kind === 'predecessor' ||
+        const emptyReplacement = !!raw && !text && (target.kind === 'predecessor' ||
           (!!target.snapshot.workerSelection && !isCollapsed(target.snapshot.workerSelection)));
         if (emptyReplacement && current.text) compose(current, '', inputTime);
-        const sent = compose(current, text, inputTime, emptyReplacement);
+        const sent = compose(current, emptyReplacement ? raw : text, inputTime);
         if (text || emptyReplacement) result = sent ?? { status: 'submitted', ticket: current.failed ?? current.ticket!, echoEnabled: false };
         else {
           const removal = sent?.status === 'submitted' ? sent.ticket : current.modeRemoval ?? current.failed;
