@@ -65,7 +65,9 @@ fn assert_incremental(engine: &EngineSession, request: &str) {
 
 #[test]
 fn missing_paragraph_defaults_resolve_to_word_spacing() {
-    let font = docx_layout::register_measure_font(CARLITO).unwrap();
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(CARLITO).unwrap();
     let cases: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/paragraph-defaults/cases.json")).unwrap();
     let body: String = (1..=64)
@@ -92,14 +94,18 @@ fn missing_paragraph_defaults_resolve_to_word_spacing() {
                 assert_eq!(props["lineSpacing"].as_f64(), line, "{case}");
                 assert_eq!(props["lineSpacingRule"].as_str(), rule, "{case}");
             };
-            let defaults = &parsed["styles"]["docDefaults"];
-            check(&defaults["pPr"]);
+            if present {
+                let defaults = &parsed["styles"]["docDefaults"];
+                check(&defaults["pPr"]);
+                if line.is_none() {
+                    assert_eq!(defaults, &json!({}));
+                }
+            } else {
+                assert!(parsed.get("styles").is_none());
+            }
             let projection = docx_parse::parse_docx_s3_projection(&bytes).unwrap();
             assert_eq!(json!(projection.styles), parsed["styles"]);
-            if line.is_none() {
-                assert_eq!(defaults, &json!({}));
-            }
-            let mut resolver = RunInheritance::new(present.then_some(&parsed["styles"]));
+            let mut resolver = RunInheritance::new(parsed.get("styles"));
             check(&resolver.paragraph_formatting(None, None).unwrap_or_default());
             let engine = EngineSession::new(76601);
             seed_from_docx(engine.doc(), &bytes).unwrap();
@@ -154,7 +160,52 @@ fn word_fixture(name: &str) -> Vec<u8> {
     .unwrap()
 }
 
-fn page_starts(session: &EditSessionCore, bytes: &[u8], word_template: bool) -> Vec<usize> {
+#[test]
+fn paragraph_spacing_preserves_layout_font_and_style_defaults() {
+    let body = fixture::para("00000001", &fixture::run("Body"));
+    for present in [false, true] {
+        let mut source = fixture::Package::new(&body);
+        if present {
+            source = source.styles(&format!(
+                r#"<w:styles {}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"/></w:styles>"#,
+                fixture::NS
+            ));
+        }
+        let bytes = source.bytes();
+        let parsed = package(&bytes);
+        let input = docx_edit::layout_request::region_layout_request(&parsed, 0.0);
+        let env = &input["renderEnv"];
+        if present {
+            assert_eq!(env["docDefaultFontSize"], 10);
+            assert_eq!(env["paragraphStyleFontSizes"], json!({"Normal": 10}));
+            assert_eq!(env["defaultParagraphStyleId"], "Normal");
+        } else {
+            assert!(env.get("docDefaultFontSize").is_none());
+            assert!(env.get("paragraphStyleFontSizes").is_none());
+            assert!(env.get("defaultParagraphStyleId").is_none());
+        }
+        for key in [
+            "docDefaultLanguage",
+            "hyperlinkStyleFontSizes",
+            "tableStyleCellMargins",
+            "defaultTableStyleId",
+        ] {
+            assert!(env.get(key).is_none(), "{key}");
+        }
+        assert_eq!(
+            docx_edit::layout_request::measurement(&parsed)["defaults"],
+            json!({"fontSize": 11, "fontFamily": "Calibri"})
+        );
+        let session = open(&bytes);
+        let paragraphs: Value = serde_json::from_str(&session.paragraphs("body").unwrap()).unwrap();
+        let props = &paragraphs[0]["properties"];
+        assert_eq!(props["spaceAfter"].as_f64(), Some(160.0));
+        assert_eq!(props["lineSpacing"].as_f64(), Some(278.0));
+        assert_eq!(props["lineSpacingRule"], "auto");
+    }
+}
+
+fn layout_request(session: &EditSessionCore, bytes: &[u8], word_template: bool) -> Value {
     let base = session.register_measure_font(CARLITO).unwrap();
     let font = session
         .register_substitute_measure_font(base, "Calibri")
@@ -165,6 +216,33 @@ fn page_starts(session: &EditSessionCore, bytes: &[u8], word_template: bool) -> 
         input["renderEnv"]["docDefaultFontSize"] = json!(11);
         input["renderEnv"]["paragraphStyleFontSizes"] = json!({"Normal": 11});
     }
+    input
+}
+
+#[test]
+fn nostyles_keeps_the_unsized_text_height() {
+    let bytes = word_fixture("nostyles");
+    let session = open(&bytes);
+    let mut input = layout_request(&session, &bytes, false);
+    assert!(input["renderEnv"].get("docDefaultFontSize").is_none());
+    let first_line = |input: &Value| {
+        let layout = session
+            .layout_document_with_regions_json(&input.to_string())
+            .unwrap();
+        let output: Value = serde_json::from_str(&layout).unwrap();
+        let measured = &output["measured"][0];
+        assert_eq!(measured["block"]["runs"][0]["fontSize"], 10.0);
+        measured["measure"]["lines"][0]["lineHeight"]
+            .as_f64()
+            .unwrap()
+    };
+    let height = first_line(&input);
+    input["renderEnv"]["docDefaultFontSize"] = json!(10);
+    assert_eq!(height, first_line(&input));
+}
+
+fn page_starts(session: &EditSessionCore, bytes: &[u8], word_template: bool) -> Vec<usize> {
+    let input = layout_request(session, bytes, word_template);
     let output = session
         .layout_document_with_regions_json(&input.to_string())
         .unwrap();
@@ -275,7 +353,9 @@ fn collect_baselines(primitive: &Value, out: &mut Vec<(String, f64)>) {
 }
 
 fn layout_baseline(bytes: &[u8], target: &str) -> f64 {
-    let serif = docx_layout::register_measure_font(SERIF).unwrap();
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let serif = docx_layout::register_measure_font_bytes(SERIF).unwrap();
     let package = docx_parse::parse_docx_s9_wire(bytes, Default::default())
         .unwrap()
         .document

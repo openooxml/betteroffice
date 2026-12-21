@@ -82,9 +82,11 @@ pub fn parse_docx_s3_projection(data: &[u8]) -> Result<S3Projection, ParseError>
     let styles = crate::s8::find_part(&parts, "word/styles.xml")
         .filter(|(_, xml)| !xml.is_empty())
         .map(|(path, xml)| parse_style_definitions(xml, Some(&theme), path, &mut budget))
-        .transpose()?
+        .transpose()?;
+    let style_map = styles
+        .as_ref()
+        .map(style_map_from_definitions)
         .unwrap_or_default();
-    let style_map = style_map_from_definitions(&styles);
     let style_defaults = StyleDefaults {
         paragraph: get_default_paragraph_style(&style_map).map(|style| style.style_id.clone()),
         character: get_default_character_style(&style_map).map(|style| style.style_id.clone()),
@@ -99,7 +101,7 @@ pub fn parse_docx_s3_projection(data: &[u8]) -> Result<S3Projection, ParseError>
     )?;
     let numbering_resolutions = project_numbering_resolutions(&numbering);
     Ok(S3Projection {
-        styles: Some(styles),
+        styles,
         style_map_entries,
         style_defaults,
         numbering: numbering.definitions,

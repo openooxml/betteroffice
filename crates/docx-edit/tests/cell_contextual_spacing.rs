@@ -563,7 +563,8 @@ mod cell_spacing_round_trip {
 
     fn source() -> Vec<u8> {
         let styles = format!(
-            r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+            r#"<w:docDefaults><w:pPrDefault/></w:docDefaults>
+               <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
                  <w:name w:val="Normal"/><w:pPr>{SPACING}</w:pPr>
                </w:style>
                <w:style w:type="paragraph" w:styleId="Other">

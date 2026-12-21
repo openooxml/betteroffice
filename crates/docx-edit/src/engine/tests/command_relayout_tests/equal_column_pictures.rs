@@ -70,6 +70,7 @@ fn package_below(first: (u32, u32), picture_x: u32, lead: usize, section: &str) 
         filler_paragraphs(0x2800, 30),
     );
     Package::new(&body)
+        .styles(EMPTY_PARAGRAPH_DEFAULTS)
         .rel("image", "image", "media/image1.png")
         .bytes()
 }

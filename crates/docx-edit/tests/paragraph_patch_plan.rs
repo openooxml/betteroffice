@@ -1632,6 +1632,15 @@ const RESTYLE_NEIGHBOURS: [&str; 3] = [
 ];
 
 fn restyle_source(content: &str, a: &str, b: &str) -> (EditingDoc, Vec<u8>, StyleResolver) {
+    restyle_source_with_defaults(content, a, b, "")
+}
+
+fn restyle_source_with_defaults(
+    content: &str,
+    a: &str,
+    b: &str,
+    defaults: &str,
+) -> (EditingDoc, Vec<u8>, StyleResolver) {
     let mut parts = ooxml_opc::unzip_parts(&package(content)).unwrap();
     for (name, bytes) in &mut parts {
         if name == "word/document.xml" {
@@ -1643,7 +1652,7 @@ fn restyle_source(content: &str, a: &str, b: &str) -> (EditingDoc, Vec<u8>, Styl
             .into_bytes();
         } else if name == "word/styles.xml" {
             *bytes = format!(
-                "<w:styles {NS}><w:style w:type=\"paragraph\" w:default=\"1\" \
+                "<w:styles {NS}>{defaults}<w:style w:type=\"paragraph\" w:default=\"1\" \
                  w:styleId=\"Normal\"><w:name w:val=\"Normal\"/></w:style>\
                  <w:style w:type=\"paragraph\" w:styleId=\"A\">\
                  <w:name w:val=\"A\"/>{a}</w:style>\
@@ -2179,7 +2188,12 @@ fn plain_restyle_adds_and_removes_inherited_property_objects() {
         (bordered, top_only),
         (top_only, bordered),
     ] {
-        let (doc, bytes, styles) = restyle_source(content, previous, next);
+        let (doc, bytes, styles) = restyle_source_with_defaults(
+            content,
+            previous,
+            next,
+            "<w:docDefaults><w:pPrDefault/></w:docDefaults>",
+        );
         doc.restyle_paragraphs(
             &ctx(),
             &ParaSelector::One("00000001".to_owned()),

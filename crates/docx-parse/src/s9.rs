@@ -624,14 +624,20 @@ fn parse_s9_package_inner<'a>(
     let styles = find_part(parts, "word/styles.xml")
         .filter(|(_, xml)| !xml.is_empty())
         .map(|(path, xml)| parse_style_definitions(xml, Some(&theme), path, &mut budget))
-        .transpose()?
-        .unwrap_or_default();
+        .transpose()?;
     let style_map: StyleMap = styles
-        .styles
-        .iter()
-        .map(|style| (style.style_id.clone(), style.clone()))
-        .collect();
-    let doc_defaults = styles.doc_defaults.as_ref();
+        .as_ref()
+        .map(|definitions| {
+            definitions
+                .styles
+                .iter()
+                .map(|style| (style.style_id.clone(), style.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let doc_defaults = styles
+        .as_ref()
+        .and_then(|definitions| definitions.doc_defaults.as_ref());
     let numbering = parse_numbering(
         find_part(parts, "word/numbering.xml").map(|(_, bytes)| bytes),
         "word/numbering.xml",
@@ -927,7 +933,7 @@ fn parse_s9_package_inner<'a>(
     let mut document = S9DocumentWire {
         package: S9PackageWire {
             document: body.into(),
-            styles: Some(styles),
+            styles,
             theme,
             numbering: numbering.definitions,
             settings,

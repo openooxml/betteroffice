@@ -2,6 +2,7 @@ import { beforeAll, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+import { buildResidentRegionLayoutRequest } from '../editor/computeLayout';
 import { createStyleResolver } from '../styles';
 import type { StyleDefinitions } from '../types/document';
 import { preloadEditWasm } from '../wasm/edit';
@@ -10,6 +11,7 @@ import { documentToYrs } from '../yrs/documentToYrs';
 import { saveYrsDocx } from '../yrs/saveYrsDocx';
 import { parseDocx } from '.';
 import { rezipPartsToArrayBuffer, toBytes, type PartsMap } from './rezip/parts';
+import { renderEnvironment } from './structuredExport';
 import { readDocxContainer } from './zipContainer';
 
 beforeAll(() => preloadEditWasm(new Uint8Array(readFileSync(resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm')))), 30_000);
@@ -44,7 +46,7 @@ async function spacings(bytes: Uint8Array) {
   };
   const parsed = await parseDocx(bytes.slice().buffer, { preloadFonts: false });
   const styles = parsed.package.styles;
-  const restored: StyleDefinitions = JSON.parse(JSON.stringify(styles));
+  const { styles: restored } = JSON.parse(JSON.stringify({ styles })) as { styles?: StyleDefinitions };
   return {
     styles,
     restored,
@@ -85,8 +87,11 @@ test('paragraph defaults resolve and seed identically after a JSON round trip of
       const { styles, restored, rust, ts, supplied } = await spacings(bytes);
       const resolved = createStyleResolver(styles).resolveParagraphStyle(undefined);
       const roundTrip = createStyleResolver(restored).resolveParagraphStyle(undefined);
-      if (line === null) expect(restored.docDefaults).toEqual({});
-      for (const props of [styles?.docDefaults?.pPr, resolved.paragraphFormatting, roundTrip.paragraphFormatting]) {
+      if (!present) expect(styles).toBeUndefined();
+      if (line === null) expect(restored?.docDefaults).toEqual({});
+      const formats = [resolved.paragraphFormatting, roundTrip.paragraphFormatting];
+      if (present) formats.push(styles?.docDefaults?.pPr);
+      for (const props of formats) {
         expect(props?.spaceAfter ?? null).toBe(after);
         expect(props?.lineSpacing ?? null).toBe(line);
         expect(props?.lineSpacingRule).toBe(line === null ? undefined : 'auto');
@@ -135,6 +140,22 @@ test('supplied models inherit Word spacing only when docDefaults is missing or n
 });
 
 for (const styles of [undefined, `<w:styles xmlns:w="${W}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"/></w:styles>`]) {
+  test(`layout preserves font and style defaults when ${styles ? 'docDefaults' : 'styles.xml'} is absent`, async () => {
+    const parsed = await parseDocx(docx(styles).slice().buffer, { preloadFonts: false });
+    const { renderEnv } = buildResidentRegionLayoutRequest(parsed, 24, renderEnvironment(parsed, undefined));
+    expect(renderEnv.docDefaultFontSize).toBe(styles ? 10 : undefined);
+    expect(renderEnv.paragraphStyleFontSizes).toEqual(styles ? { Normal: 10 } : undefined);
+    expect(renderEnv.defaultParagraphStyleId).toBe(styles ? 'Normal' : undefined);
+    expect(renderEnv.docDefaultLanguage).toBeUndefined();
+    expect(renderEnv.hyperlinkStyleFontSizes).toBeUndefined();
+    expect(renderEnv.tableStyleCellMargins).toBeUndefined();
+    expect(renderEnv.defaultTableStyleId).toBeUndefined();
+    const resolved = createStyleResolver(parsed.package.styles).resolveParagraphStyle(undefined);
+    expect(resolved.paragraphFormatting).toMatchObject({
+      spaceAfter: 160, lineSpacing: 278, lineSpacingRule: 'auto',
+    });
+  });
+
   test(`text edits inherit Word spacing without writing it when ${styles ? 'docDefaults' : 'styles.xml'} is absent`, async () => {
     const session = await createYrsSession({ clientId: 24863 });
     try {
