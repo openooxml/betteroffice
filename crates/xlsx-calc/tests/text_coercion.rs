@@ -886,3 +886,42 @@ fn days360_reads_grouped_decimals_as_serials_and_preserves_date_text() {
         assert_eq!(actual, [expected], "{text}");
     }
 }
+
+#[test]
+fn grouped_decimal_text_matches_ungrouped_text_in_direct_arguments() {
+    for (grouped, plain) in [
+        (r#"SUMPRODUCT("1,234.56",2)"#, r#"SUMPRODUCT("1234.56",2)"#),
+        (r#"SUMPRODUCT({"1,234.56"})"#, r#"SUMPRODUCT({"1234.56"})"#),
+        (
+            r#"SUMPRODUCT({"1,234.56",0})"#,
+            r#"SUMPRODUCT({"1234.56",0})"#,
+        ),
+        (r#"GCD({"1,234.56"},2)"#, r#"GCD({"1234.56"},2)"#),
+        (r#"LCM({"1,234.56"},2)"#, r#"LCM({"1234.56"},2)"#),
+        (r#"XNPV(0,{"1,234.56"},{1})"#, r#"XNPV(0,{"1234.56"},{1})"#),
+        (
+            r#"FVSCHEDULE(1,{"1,234.56"})"#,
+            r#"FVSCHEDULE(1,{"1234.56"})"#,
+        ),
+        (
+            r#"TEXTJOIN(",","1,234.56","a","b")"#,
+            r#"TEXTJOIN(",","1234.56","a","b")"#,
+        ),
+        (r#"FIXED(1234,0,"1,234.56")"#, r#"FIXED(1234,0,"1234.56")"#),
+        (
+            r#"SUM(PMT(0.1,12,{"1,234.56","2,345.67"}))"#,
+            r#"SUM(PMT(0.1,12,{"1234.56","2345.67"}))"#,
+        ),
+        (
+            r#"SUM(DAYS({"1,234.56","2,345.67"},0))"#,
+            "SUM(DAYS({1234.56,2345.67},0))",
+        ),
+        (r#"WORKDAY("1,239.50",5)"#, r#"WORKDAY("1239.50",5)"#),
+        (r#"WORKDAY("1,239.50",5)"#, "WORKDAY(1239.5,5)"),
+    ] {
+        let values = recalc("", &[], None, &[grouped.into(), plain.into()]);
+        assert_eq!(values[0], values[1], "{grouped} vs {plain}");
+        assert!(!matches!(values[0], CellValue::Error { .. }), "{grouped}");
+        assert!(!matches!(values[1], CellValue::Error { .. }), "{plain}");
+    }
+}
