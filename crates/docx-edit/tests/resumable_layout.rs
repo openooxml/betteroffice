@@ -520,6 +520,279 @@ fn edits_above_a_row_move_it_to_the_next_page_and_back() {
 }
 
 #[test]
+fn removing_or_adding_the_only_footnote_matches_a_fresh_layout() {
+    use serde_json::Value;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Pass {
+        Retained,
+        Json,
+        Stepped,
+        Interactive,
+    }
+
+    docx_layout::clear_measure_fonts();
+    let font = docx_layout::register_measure_font(FONT).unwrap();
+    let ctx = EditCtx::local("", "");
+    let line = |id: u32, height: u32, content: &str| {
+        p(
+            &format!("{id:08X}"),
+            &format!(
+                r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="{height}" w:lineRule="exact"/><w:widowControl w:val="0"/></w:pPr>{content}"#
+            ),
+        )
+    };
+    let cell: String = (2..12).map(|id| line(id, 300, &r("Cell"))).collect();
+    let table = format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="3600" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3600"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="2100" w:hRule="atLeast"/></w:trPr><w:tc>{cell}</w:tc></w:tr></w:tbl>"#
+    );
+    const PAGE_SIX: u32 = 4 + 3 * 7;
+    const LAST: u32 = 4 + 22 * 7;
+    for reference in [PAGE_SIX, LAST] {
+        let mut body = line(1, 3000, &r("Above"));
+        body.push_str(&table);
+        for index in 0..=LAST {
+            let mut content = r("Body");
+            if index == reference {
+                content.push_str(r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#);
+            }
+            body.push_str(&line(100 + index, 600, &content));
+        }
+        body.push_str(&section(1, true));
+        let bytes = with_body_and_note(&body, &line(500, 300, &r("Note")));
+        let (probe, request) = seeded(&bytes, font);
+        probe
+            .layout_document_with_regions_retained(&request)
+            .unwrap();
+        let inputs: Value =
+            serde_json::from_str(&probe.retained_kernel_inputs_json().unwrap()).unwrap();
+        let mut request: Value = serde_json::from_str(&request).unwrap();
+        request["options"]["noteSeparatorHeights"] =
+            inputs["options"]["noteSeparatorHeights"].clone();
+        let request = request.to_string();
+        for pass in [Pass::Retained, Pass::Json, Pass::Stepped, Pass::Interactive] {
+            let (host, _) = seeded(&bytes, font);
+            let engine = EngineSession::new(72);
+            engine.layout_document_with_regions_retained("{}").unwrap();
+            engine
+                .doc()
+                .apply_host_update_v1(&host.doc().encode_state_as_update_v1())
+                .unwrap();
+            engine
+                .doc()
+                .set_note_separator_state(host.doc().note_separator_state().unwrap());
+            if matches!(pass, Pass::Stepped) {
+                engine
+                    .layout_document_with_regions_prefix_retained_json(&request, 1)
+                    .unwrap();
+                stepped(&engine, &request, 5);
+            } else {
+                engine
+                    .layout_document_with_regions_retained(&request)
+                    .unwrap();
+            }
+            let check = |edit: &str, has_note: bool| {
+                let name = format!("{pass:?}, reference {reference}, {edit}");
+                assert_retained_matches_fresh(&name, &engine, &request, &bytes, font);
+                let output: Value =
+                    serde_json::from_str(&engine.retained_layout_json().unwrap()).unwrap();
+                let pages = output["layout"]["pages"].as_array().unwrap();
+                assert!(pages.len() > 20, "{name}");
+                assert_eq!(pages[1]["fragments"][0]["kind"], "table", "{name}");
+                let reserved: Vec<_> = pages
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, page)| {
+                        page["footnoteReservedHeight"].as_f64().unwrap_or(0.0) > 0.0
+                    })
+                    .map(|(index, _)| index + 1)
+                    .collect();
+                let page = if reference == LAST { pages.len() } else { 6 };
+                assert_eq!(reserved, has_note.then_some(page).as_slice(), "{name}");
+            };
+            check("initial", true);
+            let bulk = matches!(pass, Pass::Retained | Pass::Json);
+            let doc = if bulk { host.doc() } else { engine.doc() };
+            let mut offset = 0;
+            let at = doc
+                .story_segments("body")
+                .unwrap()
+                .into_iter()
+                .find_map(|segment| {
+                    match segment.content {
+                        SegmentContent::Text(text) => offset += text.encode_utf16().count() as u32,
+                        SegmentContent::OtherEmbed { kind, .. } if kind == "noteRef" => {
+                            return Some(offset);
+                        }
+                        _ => offset += 1,
+                    }
+                    None
+                })
+                .expect("footnote reference");
+            let relayout = |edit: &str, has_note: bool| {
+                if bulk {
+                    engine
+                        .doc()
+                        .apply_host_update_v1(&doc.encode_state_as_update_v1())
+                        .unwrap();
+                }
+                match pass {
+                    Pass::Retained => engine
+                        .layout_document_with_regions_retained(&request)
+                        .unwrap(),
+                    Pass::Json => {
+                        engine
+                            .layout_document_with_regions_retained_json(&request)
+                            .unwrap();
+                    }
+                    Pass::Stepped => {
+                        stepped(&engine, &request, 5);
+                    }
+                    Pass::Interactive => {
+                        engine
+                            .apply_and_layout("body", engine.stats().frame_epoch)
+                            .unwrap();
+                    }
+                }
+                check(edit, has_note);
+            };
+            let replace = |text, has_note| {
+                doc.replace_range(&ctx, StoryRange::new("body", at - 4, at), text)
+                    .unwrap();
+                relayout(text, has_note);
+            };
+            let before = engine.stats().incremental_pagination_calls;
+            replace("Edit", true);
+            doc.delete_range(&ctx, StoryRange::new("body", at, at + 1))
+                .unwrap();
+            relayout("remove reference", false);
+            replace("More", false);
+            doc.insert_embed(
+                &ctx,
+                Position::new("body", at),
+                "noteRef",
+                vec![("footnoteRefId".to_owned(), yrs::Any::Number(1.0))],
+            )
+            .unwrap();
+            relayout("restore reference", true);
+            replace("Last", true);
+            if bulk {
+                assert!(engine.stats().incremental_pagination_calls > before);
+            }
+        }
+    }
+}
+
+#[test]
+fn confirm_v5_each_page_labels_follow_the_settled_footnote_page() {
+    use serde_json::{Value, json};
+
+    let paragraph = |id: u32, lines: usize, height: f64| {
+        let line = json!({
+            "headRun": 0, "tailRun": 0, "headChar": 0, "tailChar": 1, "width": 10,
+            "ascent": height * 0.8, "descent": height * 0.2, "lineHeight": height
+        });
+        json!({
+            "block": {"kind": "paragraph", "id": id, "attrs": {"widowControl": false},
+                "runs": [{"kind": "text", "text": "x"}]},
+            "measure": {"kind": "paragraph", "lines": vec![line; lines],
+                "totalHeight": height * lines as f64}
+        })
+    };
+    let cell = paragraph(3, 3, 20.0);
+    let table = json!({
+        "block": {"kind": "table", "id": 2, "columnWidths": [100], "rows": [{
+            "id": 6, "height": 50, "heightRule": "atLeast",
+            "cells": [{"id": 7, "blocks": [cell["block"]]}]
+        }]},
+        "measure": {"kind": "table", "columnWidths": [100], "totalWidth": 100,
+            "totalHeight": 60, "rows": [{"height": 60, "cells": [{
+                "width": 100, "height": 60, "blocks": [cell["measure"]]
+            }]}]}
+    });
+    let reference = |note: u32, height| {
+        let mut item = paragraph(3 + note, 1, height);
+        let run = &mut item["block"]["runs"][0];
+        run["pmStart"] = json!(note * 10);
+        run["pmEnd"] = json!(note * 10 + 1);
+        run["footnoteRefId"] = json!(note);
+        item
+    };
+    let request = json!({
+        "measured": [paragraph(1, 1, 60.0), table, reference(1, 20.0), reference(2, 30.0)],
+        "options": {
+            "pageSize": {"w": 100, "h": 100},
+            "margins": {"top": 0, "right": 0, "bottom": 0, "left": 0}
+        },
+        "regions": {"noteSettings": {"footnote": {"numRestart": "eachPage"}}},
+        "notes": {"contents": [{"id": 1, "height": 9}, {"id": 2, "height": 9}]}
+    });
+    let engine = EngineSession::new(73);
+    let output: Value = serde_json::from_str(
+        &engine
+            .layout_document_with_regions_retained_json(&request.to_string())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(output["notesConverged"], true);
+    let pages = output["layout"]["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[1]["footnoteReservedHeight"], 30.0);
+    let notes = pages[1]["noteAreas"][0]["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0]["displayLabel"], "1");
+    assert_eq!(notes[1]["displayLabel"], "2");
+}
+
+#[test]
+fn confirm_v7_empty_hide_mark_row_leaves_three_text_lines_on_page_one() {
+    use serde_json::{Value, json};
+
+    docx_layout::clear_measure_fonts();
+    let font = docx_layout::register_measure_font(FONT).unwrap();
+    let lines: String = (1..=4)
+        .map(|index| {
+            p(
+                &format!("{index:08X}"),
+                &format!(
+                    r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="300" w:lineRule="exact"/><w:widowControl w:val="0"/></w:pPr>{}"#,
+                    r("Text")
+                ),
+            )
+        })
+        .collect();
+    let bytes = with_body(&format!(
+        r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr>
+           <w:tblGrid><w:gridCol w:w="1500"/></w:tblGrid>
+           <w:tr><w:trPr><w:trHeight w:hRule="exact" w:val="600"/></w:trPr>
+             <w:tc><w:tcPr><w:hideMark/></w:tcPr><w:p/></w:tc></w:tr>
+           <w:tr><w:trPr><w:trHeight w:hRule="atLeast" w:val="1050"/></w:trPr>
+             <w:tc>{lines}</w:tc></w:tr></w:tbl><w:sectPr/>"#
+    ));
+    let (engine, request) = seeded(&bytes, font);
+    let mut request: Value = serde_json::from_str(&request).unwrap();
+    request["regions"]["sections"] = json!([{
+        "sectionId": "main", "pageSize": {"w": 200, "h": 120},
+        "margins": {"top": 10, "right": 10, "bottom": 10, "left": 10}
+    }]);
+    let output: Value = serde_json::from_str(
+        &engine
+            .layout_document_with_regions_json(&request.to_string())
+            .unwrap(),
+    )
+    .unwrap();
+    let rows = &output["measured"][0]["measure"]["rows"];
+    assert_eq!(rows[0]["height"], 40.0);
+    assert_eq!(rows[1]["height"], 80.0);
+    let pages = output["layout"]["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), 2);
+    let first = &pages[0]["fragments"][0];
+    assert_eq!(first["rowEnd"], 2);
+    assert_eq!(first["clipBottom"], 60.0);
+    assert_eq!(pages[1]["fragments"][0]["clipTop"], 60.0);
+}
+
+#[test]
 fn split_row_before_a_float_matches_full_after_an_edit() {
     check_split_row_before_float(100);
 }
