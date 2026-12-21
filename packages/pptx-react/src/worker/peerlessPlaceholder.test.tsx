@@ -133,10 +133,12 @@ test('clicking deep inside an empty body placeholder enters text editing, hides 
     compose(input, 'compositionstart');
     await value.api.flushPendingInput();
   });
+  // The stage goes into the placeholder's story; there is no overlay.
   await act(async () => {
     compose(input, 'compositionupdate', '你好');
+    await value.api.flushPendingInput();
   });
-  await waitFor(() => expect(value.view.queryByTestId('pptx-preedit')?.textContent).toBe('你好'));
+  expect(value.view.queryByTestId('pptx-preedit')).toBeNull();
   expect(value.view.getAllByTestId('pptx-placeholder-guide').map((el) => el.dataset.placeholderType)).toEqual([
     'title',
   ]);
