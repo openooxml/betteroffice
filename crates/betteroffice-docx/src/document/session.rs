@@ -2,7 +2,6 @@ use std::borrow::Cow;
 #[cfg(test)]
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -31,8 +30,6 @@ use docx_parse::serializer::{
     write_docx_s13_parts_with_report,
 };
 use docx_parse::xml::{ParseBudget, XmlElement, namespaces, parse_xml};
-use serde::Serialize;
-use serde_json::ser::{CharEscape, Formatter};
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -52,44 +49,6 @@ thread_local! {
 const STANDALONE_CLIENT_ID: u64 = 1;
 const SEED_CLIENT_START: u64 = (1 << 53) - (1 << 49);
 const MAX_CLIENT_ID: u64 = SEED_CLIENT_START - 1;
-
-fn valid_xml_text(text: &str) -> bool {
-    text.chars()
-        .all(|ch| matches!(ch, '\t' | '\n' | '\r' | ' '..='\u{fffd}' | '\u{10000}'..))
-}
-
-struct XmlStrings;
-
-impl Formatter for XmlStrings {
-    fn write_string_fragment<W: ?Sized + io::Write>(
-        &mut self,
-        _: &mut W,
-        fragment: &str,
-    ) -> io::Result<()> {
-        if !valid_xml_text(fragment) {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        Ok(())
-    }
-
-    fn write_char_escape<W: ?Sized + io::Write>(
-        &mut self,
-        _: &mut W,
-        escape: CharEscape,
-    ) -> io::Result<()> {
-        match escape {
-            CharEscape::AsciiControl(_) | CharEscape::Backspace | CharEscape::FormFeed => {
-                Err(io::ErrorKind::InvalidData.into())
-            }
-            _ => Ok(()),
-        }
-    }
-}
-
-fn valid_body_text(blocks: &[BlockContent]) -> bool {
-    let mut serializer = serde_json::Serializer::with_formatter(io::sink(), XmlStrings);
-    blocks.serialize(&mut serializer).is_ok()
-}
 
 pub(super) fn validate_client_id(client_id: u64) -> Result<()> {
     if !(2..=MAX_CLIENT_ID).contains(&client_id) {
@@ -882,10 +841,16 @@ impl Document {
             })
             .map_err(|error| Error::SessionSave(SessionSaveError::Write(error)))?;
         if self.is_collaborative()
-            && (!valid_body_text(&request.document.content)
-                || saved
-                    .first()
-                    .is_some_and(|(_, body)| !std::str::from_utf8(body).is_ok_and(valid_xml_text)))
+            && let Some((_, body)) = saved.first()
+            && !std::str::from_utf8(body).is_ok_and(|xml| {
+                xml.chars().all(|scalar| {
+                    matches!(
+                        scalar,
+                        '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}'
+                            | '\u{10000}'..='\u{10ffff}'
+                    )
+                })
+            })
         {
             return Err(Error::SessionSave(SessionSaveError::Write(
                 "body projection contains invalid XML characters".to_owned(),

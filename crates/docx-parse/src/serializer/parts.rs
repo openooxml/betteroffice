@@ -824,13 +824,12 @@ fn serialize_comment_run(run: &Run) -> String {
     for content in &run.content {
         match content {
             RunContent::Text { text, .. } => {
-                let escaped = escape_xml(text);
                 output.push_str("<w:t");
-                if comment_text_needs_preserve(&escaped) {
+                if comment_text_needs_preserve(text) {
                     output.push_str(" xml:space=\"preserve\"");
                 }
                 output.push('>');
-                output.push_str(&escaped);
+                output.push_str(&escape_xml(text));
                 output.push_str("</w:t>");
             }
             RunContent::Break { .. } => output.push_str("<w:br/>"),
@@ -1125,13 +1124,6 @@ mod tests {
         assert_eq!(saved[0].durable_id, infos[0].durable_id);
         assert_eq!(saved[0].last_para_id, infos[0].last_para_id);
         assert_ne!(saved[0].durable_id, saved[1].durable_id);
-    }
-
-    #[test]
-    fn comment_spaces_exposed_by_filtering_are_preserved() {
-        let comments = [comment(1.0, None, "\u{1} reply \u{ffff}")];
-        let (xml, _) = try_serialize_comments_with_info(&comments, &mut context()).unwrap();
-        assert!(xml.contains("<w:t xml:space=\"preserve\"> reply </w:t>"));
     }
 
     #[test]

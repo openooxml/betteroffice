@@ -223,7 +223,10 @@ pub(super) fn write(
             .iter()
             .any(|insert| !super::valid_xml_text(&insert.text))
         {
-            return Err(Failure::structure("invalid inserted XML scalar"));
+            return Err(Failure::new(
+                PatchErrorCode::InvalidPlan,
+                "invalid inserted XML scalar",
+            ));
         }
         if edit.from > edit.to || !boundary(edit.from) || !boundary(edit.to) {
             return Err(boundary_error("invalid text edit boundary"));

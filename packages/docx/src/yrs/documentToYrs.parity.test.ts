@@ -202,35 +202,6 @@ function seedClocks(session: YrsSession): Map<bigint, bigint> {
 describe('DOCX engine seeding', () => {
   beforeAll(() => preloadEditWasm(new Uint8Array(readFileSync(WASM))), 30_000);
 
-  it('keeps source text offsets and filters written move range attributes', async () => {
-    const parsed = await parseDocx(sequencePackage('<w:p/>').buffer, { preloadFonts: false });
-    const paragraph = parsed.package.document.content[0]!;
-    if (paragraph.type !== 'paragraph') throw new Error('Expected paragraph');
-    paragraph.content = [
-      { type: 'moveFromRangeStart', id: 1, author: 'A\u0001B', name: 'C\f&"D' },
-      { type: 'run', content: [{ type: 'text', text: 'a\uFFFF😀' }] },
-      { type: 'run', content: [{ type: 'symbol', font: 'Wingdings', char: '0001' }] },
-      { type: 'moveFromRangeEnd', id: 1 },
-    ];
-    const session = await createYrsSession();
-    try {
-      const apply = session.applySeedRawOps.bind(session);
-      const marks: unknown[] = [];
-      session.applySeedRawOps = (story, ops) => {
-        for (const op of ops) if ('xml' in op) marks.push(op);
-        apply(story, ops);
-      };
-      documentToYrs(session, parsed);
-      expect(session.paragraphs('body')[0]!.text).toBe('a\uFFFF😀\u0001');
-      expect(marks).toMatchObject([
-        { at: 0, xml: '<w:moveFromRangeStart w:id="1" w:author="AB" w:name="C&amp;&quot;D"/>' },
-        { at: 5, xml: '<w:moveFromRangeEnd w:id="1"/>' },
-      ]);
-    } finally {
-      session.destroy();
-    }
-  });
-
   it('seeds optional typography identically and saves inherited typing', async () => {
     const properties = '<w14:ligatures w14:val="standardContextual"/><w14:cntxtAlts w14:val="false"/>';
     const bytes = sequencePackage(`<w:p xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:r><w:rPr>${properties}</w:rPr><w:t>fi ti</w:t></w:r></w:p>`);

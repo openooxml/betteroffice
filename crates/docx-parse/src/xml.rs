@@ -757,7 +757,12 @@ impl XmlElement {
             match child {
                 XmlNode::Element(element) => element.write_xml(output),
                 XmlNode::Text(text) => escape_text(text, output),
-                XmlNode::CData(text) => write_cdata(text, output),
+                XmlNode::CData(text) => {
+                    // Re-emit CDATA safely even when its payload contains the terminator.
+                    output.push_str("<![CDATA[");
+                    output.push_str(&text.replace("]]>", "]]]]><![CDATA[>"));
+                    output.push_str("]]>");
+                }
             }
         }
         output.push_str("</");
@@ -776,7 +781,7 @@ impl XmlElement {
             output.push(' ');
             output.push_str(name);
             output.push_str("=\"");
-            for character in value.chars().filter(|&ch| is_legal_xml_character(ch)) {
+            for character in value.chars() {
                 match character {
                     '&' => output.push_str("&amp;"),
                     '<' => output.push_str("&lt;"),
@@ -796,7 +801,11 @@ impl XmlElement {
             match child {
                 XmlNode::Element(element) => element.write_raw_inline_xml(output, retain_bookmarks),
                 XmlNode::Text(text) => escape_text(text, output),
-                XmlNode::CData(text) => write_cdata(text, output),
+                XmlNode::CData(text) => {
+                    output.push_str("<![CDATA[");
+                    output.push_str(&text.replace("]]>", "]]]]><![CDATA[>"));
+                    output.push_str("]]>");
+                }
             }
         }
         output.push_str("</");
@@ -2303,19 +2312,8 @@ pub(crate) fn parse_javascript_integer_prefix(value: &str) -> Option<f64> {
         .filter(|value| value.is_finite())
 }
 
-fn write_cdata(value: &str, output: &mut String) {
-    output.push_str("<![CDATA[");
-    for character in value.chars().filter(|&ch| is_legal_xml_character(ch)) {
-        if character == '>' && output.ends_with("]]") {
-            output.push_str("]]><![CDATA[");
-        }
-        output.push(character);
-    }
-    output.push_str("]]>");
-}
-
 fn escape_text(value: &str, output: &mut String) {
-    for character in value.chars().filter(|&ch| is_legal_xml_character(ch)) {
+    for character in value.chars() {
         match character {
             '&' => output.push_str("&amp;"),
             '<' => output.push_str("&lt;"),
@@ -2326,7 +2324,7 @@ fn escape_text(value: &str, output: &mut String) {
 }
 
 fn escape_attribute(value: &str, output: &mut String) {
-    for character in value.chars().filter(|&ch| is_legal_xml_character(ch)) {
+    for character in value.chars() {
         match character {
             '&' => output.push_str("&amp;"),
             '<' => output.push_str("&lt;"),
@@ -2341,23 +2339,6 @@ fn escape_attribute(value: &str, output: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn element_writers_filter_text_and_attributes() {
-        let document = parse("<p v=\"a\u{1}b\">c\u{fffe}d</p>").unwrap();
-        let root = document.root().unwrap();
-        assert_eq!(root.to_xml(), r#"<p v="ab">cd</p>"#);
-        assert_eq!(root.to_raw_inline_xml(), root.to_xml());
-    }
-
-    #[test]
-    fn filtering_cdata_cannot_close_it_early() {
-        let document = parse("<p><![CDATA[a]]\u{1}>b]]></p>").unwrap();
-        let root = document.root().unwrap();
-        for xml in [root.to_xml(), root.to_raw_inline_xml()] {
-            assert_eq!(parse(&xml).unwrap().root().unwrap().text_content(), "a]]>b");
-        }
-    }
 
     #[test]
     fn row_attributes_retain_local_namespace_bindings() {

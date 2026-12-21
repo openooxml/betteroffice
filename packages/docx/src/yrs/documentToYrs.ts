@@ -4,7 +4,6 @@
 
 import { isRawXml } from '../types/content/rawXml';
 import { hasTrackedControlContent } from '../utils/trackedControlContent';
-import { xmlText } from '../utils/xmlText';
 import { isWrapNone } from '../docx/wrapTypes';
 import { sdtPropsToAttrs } from '../types/sdtAttributes';
 import { createStyleResolver, type StyleResolver } from '../styles';
@@ -1578,7 +1577,7 @@ function unitsForParagraphContent(content: ParagraphContent): number {
 
 function moveRangeAttribute(name: string, value: string | undefined): string {
   if (value === undefined) return '';
-  const escaped = xmlText(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+  const escaped = value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;').replaceAll("'", '&apos;');
   return ` w:${name}="${escaped}"`;
 }

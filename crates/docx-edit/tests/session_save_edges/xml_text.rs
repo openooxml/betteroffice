@@ -1,5 +1,5 @@
 use super::*;
-use docx_edit::{EditRequest, OpError, RichRun, SeedParagraph, UndoSession};
+use docx_edit::{EditRequest, OpError, RichRun, UndoSession};
 use docx_parse::serializer::{S13SaveOptions, S13SaveRequest, SerializerDeterminism};
 use docx_parse::xml::{ParseBudget, ParseLimits, parse_xml};
 use docx_parse::{S13SourceParagraph, S13SourceParagraphs, write_docx_s13};
@@ -427,7 +427,7 @@ fn pasted_table_text_round_trips_through_session_state() {
 }
 
 #[test]
-fn saving_a_peer_edit_does_not_change_the_shared_text() {
+fn refusing_a_peer_edit_on_save_does_not_change_the_shared_text() {
     let bytes = source();
     let doc = open(&bytes);
     let peer = EditingDoc::new(8);
@@ -448,10 +448,13 @@ fn saving_a_peer_edit_does_not_change_the_shared_text() {
     assert_eq!(texts(&doc)[0], "Plaina\u{1}b");
     let state = doc.encode_state_as_update_v1();
     assert_eq!(state, peer.encode_state_as_update_v1());
-    let saved = doc.save_docx().unwrap().bytes;
-    check_xml(&saved);
-    assert_eq!(texts(&open(&saved))[0], "Plainab");
+    let Err(SessionSaveError::Write(message)) = doc.save_docx() else {
+        panic!("expected an invalid paragraph patch");
+    };
+    assert!(message.contains("[INVALID_PLAN]"), "{message}");
+    assert!(message.contains("invalid inserted XML scalar"), "{message}");
     assert_eq!(doc.encode_state_as_update_v1(), state);
+    assert_eq!(peer.encode_state_as_update_v1(), state);
 }
 
 #[test]
@@ -482,21 +485,9 @@ fn modifier_is_filtered_on_stamp_only_and_edited_saves() {
 }
 
 #[test]
-fn seeds_filter_vertical_tabs_where_allowed_and_typing_still_refuses_breaks() {
+fn typing_still_refuses_breaks_alongside_forbidden_characters() {
     let doc = EditingDoc::new(7);
-    doc.create_story("body", "a\u{b}\u{1}b", "Normal", "left")
-        .unwrap();
-    assert_eq!(texts(&doc), ["ab"]);
-    let seed = |text: &str| SeedParagraph {
-        text: text.to_owned(),
-        p_style: "Normal".to_owned(),
-        alignment: "left".to_owned(),
-    };
-    doc.seed_story("other", &[seed("a\u{b}b"), seed("c\u{c}d")])
-        .unwrap();
-    let other = doc.paragraphs("other").unwrap();
-    assert_eq!(other[0].text, "ab");
-    assert_eq!(other[1].text, "cd");
+    doc.create_story("body", "ab", "Normal", "left").unwrap();
     for ch in ['\n', '\r', '\u{b}', '\u{2028}', '\u{2029}'] {
         let input = format!("a\u{1}{ch}b");
         assert!(matches!(

@@ -10450,16 +10450,6 @@ mod tests {
     }
 
     #[test]
-    fn page_break_before_a_source_symbol_stays_leading() {
-        let paragraph = json!({"type":"paragraph","content":[
-            page_break_run(),
-            {"type":"run","content":[{"type":"symbol","font":"Wingdings","char":"0001"}]}
-        ]});
-        assert_eq!(paragraph_flow_breaks(&paragraph), (Vec::new(), Vec::new()));
-        assert!(paragraph_starts_with_page_break(&paragraph));
-    }
-
-    #[test]
     fn anchored_drawing_before_page_break_makes_the_break_leading() {
         let paragraph = json!({"type":"paragraph","content":[
             drawing_run("inFront"),

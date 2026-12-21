@@ -771,6 +771,53 @@ fn local_replacements_and_batches_omit_forbidden_xml_characters() {
 }
 
 #[test]
+fn replacing_a_paragraph_uses_the_full_length_of_the_source_text() {
+    let source = with_body_xml(|xml| xml.replace("Epsilon plain", "a\u{1}b\u{1}c"));
+    let mut document = Document::open(&source).unwrap();
+    assert_eq!(texts(&document)[1], "a\u{1}b\u{1}c");
+    document
+        .replace_paragraph_text("1A000005", "Replacement")
+        .unwrap();
+    assert_eq!(texts(&document)[1], "Replacement");
+    let saved = document.save().unwrap();
+    assert_eq!(texts(&Document::open(&saved).unwrap())[1], "Replacement");
+}
+
+#[test]
+fn collaborative_typing_beside_a_source_symbol_keeps_it() {
+    let symbol = r#"<w:r><w:sym w:font="Wingdings" w:char="0001"/></w:r>"#;
+    let source = with_body_xml(|xml| {
+        xml.replace(
+            "<w:r><w:t>Epsilon plain</w:t></w:r>",
+            &format!("{symbol}<w:r><w:t>Epsilon plain</w:t></w:r>"),
+        )
+    });
+    let mut document = Document::open_collaborative(&source, 7).unwrap();
+    edit(&mut document, json!([insert_text("1A000005", "!")]));
+    let xml = document_xml(&document.save().unwrap());
+    assert!(xml.contains(symbol), "{xml}");
+    assert!(xml.contains("Epsilon plain!"), "{xml}");
+}
+
+#[test]
+fn collaborative_typing_in_a_sibling_cell_keeps_a_source_symbol() {
+    let symbol = r#"<w:r><w:sym w:font="Wingdings" w:char="0001"/></w:r>"#;
+    let source = with_body_xml(|xml| {
+        let table = format!(
+            r#"<w:tbl><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc><w:p w14:paraId="1A000040">{symbol}</w:p></w:tc><w:tc><w:p w14:paraId="1A000041"><w:r><w:t>Cell text</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#
+        );
+        xml.replace("<w:sectPr>", &format!("{table}<w:sectPr>"))
+    });
+    let mut document = Document::open_collaborative(&source, 7).unwrap();
+    let mut step = insert_text("1A000041", "!");
+    step["target"]["story"] = json!("body:t0:r0c1");
+    edit(&mut document, json!([step]));
+    let xml = document_xml(&document.save().unwrap());
+    assert!(xml.contains(symbol), "{xml}");
+    assert!(xml.contains("Cell text!"), "{xml}");
+}
+
+#[test]
 fn remote_text_that_cannot_be_written_as_xml_is_refused() {
     let source = package();
     let mut document = Document::open_collaborative(&source, 7).unwrap();

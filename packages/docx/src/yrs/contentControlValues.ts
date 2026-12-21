@@ -13,7 +13,6 @@
  */
 
 import type { BlockContent, SdtProperties, Run } from '../types/document';
-import { xmlText } from '../utils/xmlText';
 
 /** A typed value to apply to a content control. */
 export type ContentControlValue =
@@ -60,7 +59,7 @@ function setAttr(xml: string, element: string, attr: string, value: string): str
 
 /** Escape a string for safe interpolation into an XML attribute value. */
 function escapeXmlAttr(s: string): string {
-  return xmlText(s)
+  return s
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
