@@ -443,6 +443,47 @@ fn a_removed_header_reference_under_a_rebound_pic_prefix_stays_removed() {
 }
 
 #[test]
+fn known_limit_a_removed_header_in_the_wrong_namespace_returns_when_a_prefix_is_rebound() {
+    // A file with w14:headerReference instead of w:headerReference is not valid DOCX.
+    for (prefix, remove) in [("w14", true), ("w", true), ("w14", false)] {
+        let original = FIRST
+            .replace(r#"<w:probeExtra w:val="1"/>"#, "")
+            .replace("w:headerReference", &format!("{prefix}:headerReference"));
+        let before = r#"<w:r xmlns:v="urn:other"><w:t>Before"#;
+        let source = section_package(
+            TAB,
+            |p| p.replace(FIRST, &original),
+            |xml| xml.replace("<w:r><w:t>Before", before),
+        );
+        let mut request = closer_request(&source, "Section end!");
+        let BlockContent::Paragraph(p) = &mut request.document.content[1] else {
+            panic!()
+        };
+        let section = Arc::make_mut(p).section_properties.as_mut().unwrap();
+        let headers = section.header_references.as_ref().unwrap();
+        assert_eq!(headers[0].relationship_id, "rId7");
+        if remove {
+            section.header_references = None;
+        }
+
+        let saved = write_docx_s13(request, &source).unwrap();
+        if prefix == "w14" && remove {
+            assert_section(&saved, &original);
+        }
+        let doc = open(&saved);
+        assert_eq!(doc.paragraphs("body").unwrap()[1].text, "Section end!");
+        let sections = doc.list_sections().unwrap();
+        assert_eq!(sections[0].last_paragraph, 2);
+        let headers = &sections[0].authored["headerReferences"];
+        if prefix == "w" && remove {
+            assert!(headers.is_null());
+        } else {
+            assert_eq!(headers, &json!([{"type": "default", "rId": "rId7"}]));
+        }
+    }
+}
+
+#[test]
 fn a_cleared_page_size_under_a_rebound_v_prefix_stays_cleared() {
     let source = word_alias("v", "pgSz");
     let mut request = closer_request(&source, "Section end!");
