@@ -1040,15 +1040,12 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
                 (
                     Some(dirty),
                     Some(Convergence::Skip { previous, .. } | Convergence::Suffix { previous, .. }),
-                ) if reuse_display && !has_reservations => {
-                    settled_trailing_pages(
-                        placed,
-                        &previous_layout.pages
-                            [..previous.page_index.min(previous_layout.pages.len())],
-                        &input.measured,
-                        dirty,
-                    )
-                }
+                ) if reuse_display && !has_reservations => settled_trailing_pages(
+                    placed,
+                    &previous_layout.pages[..previous.page_index.min(previous_layout.pages.len())],
+                    &input.measured,
+                    dirty,
+                ),
                 _ => Vec::new(),
             },
         )
