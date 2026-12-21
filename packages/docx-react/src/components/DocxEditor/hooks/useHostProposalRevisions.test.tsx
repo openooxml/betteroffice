@@ -1,9 +1,11 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, expect, spyOn, test } from 'bun:test';
+import { useEffect } from 'react';
 import { proposalSetIdentity, type DocxProposalSnapshot, type ResidentProposalReply, type YrsSession } from '@betteroffice/docx/yrs';
 import { createProposalRegistry, type DocxProposalRegistry, type DocxProposalSession } from '@betteroffice/docx/yrs/proposals';
 import { yrsIdToNumericId } from '@betteroffice/docx/layout/render';
-import { useHostProposalRevisions } from './useHostProposalRevisions';
+import { useHostProposalRevisions, useSidebarProjection } from './useHostProposalRevisions';
+import { countsForSidebarAutoOpen } from '../internals/sidebarAutoOpen';
 import { registerWorkerProposalAuthority } from '../internals/workerProposalAuthority';
 import type { WorkerOpenedDocument } from './useDisplayList';
 
@@ -88,6 +90,51 @@ test('proposal keys update on notifications, stay stable for decisions and follo
   view.rerender({ session: null });
   expect(view.result.current).toBe(empty);
   expect(second.listeners.size).toBe(0);
+});
+
+test('a session handoff keeps the sidebar closed on the first render with live proposal cards', () => {
+  const first = proposalSession();
+  const second = proposalSession();
+  first.publish(['7']);
+  second.publish(['7']);
+  const opens: YrsSession[] = [];
+  const view = renderHook((session: YrsSession) => {
+    const owned = useHostProposalRevisions(session);
+    useEffect(() => {
+      if (session === second.session && countsForSidebarAutoOpen('revision-7', owned)) opens.push(session);
+    }, [owned, session]);
+  }, { initialProps: first.session });
+  view.rerender(second.session);
+  expect(opens).toEqual([]);
+});
+
+test('delivering the same sidebar result without withdrawals skips a render', () => {
+  const { result } = renderHook(useSidebarProjection);
+  const initial = result.current;
+  act(() => initial.beginRead().deliver(initial.result));
+  expect(result.current).toBe(initial);
+});
+
+test('a late read cannot confirm a later withdrawal', () => {
+  const { result } = renderHook(() => {
+    const projection = useSidebarProjection();
+    const owned = new Set<string>();
+    return { ...projection, counts: (id: number) =>
+      countsForSidebarAutoOpen(`revision-${id}`, owned, projection.withdrawn) };
+  });
+  act(() => result.current.withdraw(['revision-7']));
+  const first = result.current;
+  expect(first.counts(7)).toBe(false);
+  const late = first.beginRead();
+  act(() => result.current.withdraw(['revision-8']));
+  act(() => late.deliver(first.result));
+  expect(result.current.counts(7)).toBe(false);
+  expect(result.current.counts(8)).toBe(false);
+  expect(result.current.counts(9)).toBe(true);
+  act(() => first.beginRead().deliver(first.result));
+  expect(result.current.withdrawn.size).toBe(0);
+  expect(result.current.counts(7)).toBe(true);
+  expect(result.current.counts(8)).toBe(true);
 });
 
 test('hidden host revisions follow peer and worker registries through activation and retirement', async () => {

@@ -4,15 +4,14 @@
 
 ## Install
 
-Build the private workspace package from a BetterOffice checkout.
-
 ```sh
-bun install
-bun run build:packages
-bun run --filter @betteroffice/cli build
+npm install -g @betteroffice/cli
+betteroffice --help
 ```
 
-Run `node packages/cli/dist/cli.js --help` from the checkout. The package installs the `betteroffice` executable when installed from its tarball with its workspace dependencies.
+Or run it without installing: `npx @betteroffice/cli --help`.
+
+The CLI uses the native engine where its platform package installs, and WebAssembly otherwise. `betteroffice engines` shows the engine and version for each format; `--engine native|wasm|auto` chooses one (default `auto`). With WebAssembly, `render` also needs `@napi-rs/canvas` installed where the CLI is installed, for example `npm install -g @napi-rs/canvas`.
 
 ## Commands
 

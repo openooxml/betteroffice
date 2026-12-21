@@ -729,6 +729,71 @@ mod parity_tests {
     }
 
     #[test]
+    fn compatibility_mode_controls_currency_symbol_latin_space_shrink() {
+        let fixture = fixture();
+        let currency = "\u{20ac}00 \u{20b9}00 000 000";
+        for (text, justification_mode, bidi, mode, expected, limit) in [
+            (currency, "both", false, Some(14), 2, 0.0),
+            (currency, "both", false, None, 2, 0.0),
+            (currency, "both", false, Some(15), 1, 0.25),
+            (
+                "\u{20ac}00 \u{20b9}00 000 000\u{03b1}",
+                "both",
+                false,
+                Some(14),
+                1,
+                0.25,
+            ),
+            (currency, "both", true, Some(14), 1, 0.25),
+            (currency, "distribute", false, Some(14), 1, 0.25),
+            ("\u{20cf}00 000 000 000", "both", false, Some(14), 2, 0.0),
+            ("\u{2100}00 000 000 000", "both", false, Some(14), 1, 0.25),
+        ] {
+            let paragraph = paragraph(
+                vec![text_run(text)],
+                Some(crate::types::ParagraphAttrs {
+                    alignment: Some("justify".to_owned()),
+                    justification_mode: Some(justification_mode.to_owned()),
+                    bidi: Some(bidi),
+                    ..Default::default()
+                }),
+            );
+            let natural =
+                measure_paragraph(&paragraph, 1000.0, &fixture.config, Default::default()).unwrap();
+            assert_eq!(natural.lines.len(), 1);
+            let width = natural.lines[0].width - 0.15 * 3.0 * (569.0 / 128.0);
+            let config = MeasurementConfig {
+                compat: match mode {
+                    Some(mode) => json!({"compatibilityMode": mode}),
+                    None => json!({}),
+                },
+                ..fixture.config.clone()
+            };
+            let block = block_in(&paragraph, width).unwrap();
+            assert_eq!(
+                compat_in(&config.compat, &block)
+                    .unwrap()
+                    .space_shrink_limit,
+                Some(limit),
+                "{text:?}, {justification_mode}, bidi {bidi}, mode {mode:?}"
+            );
+            let typed = measure_paragraph(&paragraph, width, &config, Default::default()).unwrap();
+            assert_eq!(
+                typed.lines.len(),
+                expected,
+                "{text:?}, {justification_mode}, bidi {bidi}, mode {mode:?}"
+            );
+            assert_eq!(
+                typed,
+                legacy_measure(&paragraph, width, &config, None, 0.0).unwrap()
+            );
+            if expected == 1 {
+                assert!((typed.lines[0].width - width).abs() < 0.001);
+            }
+        }
+    }
+
+    #[test]
     fn latin_space_shrink_accepts_combining_mark_ranges() {
         for (start, end) in [
             ('\u{0300}', '\u{036f}'),

@@ -59,6 +59,8 @@ export interface PeerlessPresentation {
   readonly collaborationClientId?: number;
   readonly session: PptxWorkerSession;
   readonly client: PresentationCommandClient;
+  /** The document version when the deck opened. */
+  readonly openedVersion?: string;
   readonly store: PeerlessViewStore;
   readonly images: CommandFrameImages;
   readonly thumbnailImages?: CommandFrameImages;
@@ -627,6 +629,7 @@ export function usePeerlessPresentation(
         run = {
           fontCoverage,
           fileGeneration, session: owner, client, store, images, thumbnailImages, collaborationClientId: sessionCollaboration?.clientId,
+          openedVersion: client.state.version,
           visual: { subscribePresentation: subscribeVisual, getSnapshot: () => failedView ?? paintedView ?? getSnapshot() },
           getVisualSnapshot: () => visual,
           pluginVisual: () => prerenderPresented ||

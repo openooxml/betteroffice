@@ -103,6 +103,8 @@ export async function mountPeerlessEditor(root: Root, bytes: Uint8Array, fonts: 
     createElement<PptxAsyncEditorProps>(PptxEditor, { file: slot.file, fonts, clientId: 4200 + index, collaboration: slot.collaboration,
       initialZoom: propsQuery.has('propsZoom') ? Number(propsQuery.get('propsZoom')) : undefined,
       downloadOnSave: propsQuery.has('propsDownload') ? true : undefined,
+      autosave: propsQuery.has('autosave') ? true : undefined,
+      onSaveState: (state) => { document.documentElement.dataset.saveState = state; },
       onDocumentChange: ({ version }) => { documentVersions.push(version); document.documentElement.dataset.documentVersions = JSON.stringify(documentVersions); },
       readOnly, toolbar: retainToolbar ? createElement(EditorToolbar, { mode: 'commands' }) : undefined,
       onError: (error: Error) => errors.push(error.message), onSave: (saved: Uint8Array) => { slot.saved = saved; saves.push(Array.from(saved)); },

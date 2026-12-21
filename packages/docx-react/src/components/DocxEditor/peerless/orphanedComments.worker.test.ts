@@ -32,12 +32,12 @@ const waitFor = async (condition: () => boolean) => {
   expect(condition()).toBe(true);
 };
 
-async function open(controlled = false, collaboration = false, listed = true) {
+async function open({ controlled = false, collaboration = false, listed = true, multiRange = false } = {}) {
   const id = ++clientId;
   const worker = startWorker(id);
   const client = new DocxSourceWorkerClient(worker);
   try {
-    const source = new Uint8Array(orphanedCommentDocument({ reply: true, bodyComment: true }));
+    const source = new Uint8Array(orphanedCommentDocument({ reply: true, bodyComment: true, multiRange }));
     const opened = await client.openSource({ bytes: source, ...(collaboration ? { collaboration: { clientId: id } } : {}) });
     const comments = opened.document.package.document.comments!;
     expect(comments.find(comment => comment.id === 1)?.parentId).toBe(0);
@@ -141,6 +141,70 @@ async function open(controlled = false, collaboration = false, listed = true) {
   }
 }
 
+test('worker keeps the body range and delists the two-cell comment across delete, undo and redo', async () => {
+  const editor = await open({ multiRange: true });
+  const { engine, controller, comments, events } = editor;
+  try {
+    const cells = engine.geometryReader.storyIds().filter(story => story.startsWith('body:')).sort();
+    expect(cells).toHaveLength(2);
+    expect(engine.resolveComment('0').map(a => a.story).sort()).toEqual(cells);
+    const anchors = engine.resolveComment('3');
+    expect(anchors).toHaveLength(2);
+    expect(anchors.every(a => a.end > a.start)).toBe(true);
+    expect(anchors).toContainEqual({ story: 'body', start: 0, end: 'Head seed tail'.length });
+    expect(anchors.some(a => cells.includes(a.story))).toBe(true);
+    expect(ids(controller.ref.getComments())).toEqual(ids(comments));
+    await editor.deleteAnchor();
+    await editor.waitForEvents(2);
+    expect(events).toEqual([['delete', 0], ['change', [3]]]);
+    expect(ids(controller.ref.getComments())).toEqual([3]);
+    expect(() => engine.resolveComment('3')).toThrow();
+    await editor.history('undo');
+    await editor.waitForEvents(3);
+    expect(events[2]).toEqual(['change', ids(comments)]);
+    expect(ids(controller.ref.getComments())).toEqual(ids(comments));
+    expect(engine.resolveComment('3')).toEqual(anchors);
+    await editor.history('redo');
+    await editor.waitForEvents(5);
+    expect(events.slice(3)).toEqual([['delete', 0], ['change', [3]]]);
+    expect(ids(controller.ref.getComments())).toEqual([3]);
+  } finally { await editor.dispose(); }
+}, 20_000);
+
+test('worker keeps a comment when one range is in a tracked deletion', async () => {
+  const editor = await open({ multiRange: true });
+  const { body, controller, engine, reads } = editor;
+  try {
+    await waitFor(() => reads.length === 1);
+    const selection = { anchor: body, focus: { ...body, offset: 'Head seed tail'.length } };
+    expect(await controller.submit({ kind: 'deleteBackward', payload: {
+      selection, suggesting: { name: 'Ada', date: '2026-01-01T00:00:00Z' },
+    } })).toEqual({ ok: true, status: 'executed' });
+    await waitFor(() => reads.length >= 2);
+    expect(engine.geometryReader.listRevisions()).toMatchObject([{ kind: 'deletion', story: 'body', preview: 'Head seed tail' }]);
+    expect(ids(controller.ref.getComments())).toEqual(ids(editor.comments));
+    expect(editor.events).toEqual([]);
+    expect(editor.errors).toEqual([]);
+    await editor.deleteAnchor();
+    await editor.waitForEvents(2);
+    expect(editor.events).toEqual([['delete', 0], ['change', [3]]]);
+    expect(ids(controller.ref.getComments())).toEqual([3]);
+  } finally { await editor.dispose(); }
+}, 20_000);
+
+test('worker keeps the body range after a peer deletes the table', async () => {
+  const editor = await open({ collaboration: true, multiRange: true });
+  const peer = await createYrsSession({ clientId: ++clientId });
+  try {
+    peer.loadState(editor.engine.encodeState());
+    peer.deleteTable({ story: 'body', tableIndex: 0 });
+    await editor.merge(peer);
+    await editor.waitForEvents(2);
+    expect(editor.events).toEqual([['delete', 0], ['change', [3]]]);
+    expect(ids(editor.controller.ref.getComments())).toEqual([3]);
+  } finally { peer.destroy(); await editor.dispose(); }
+}, 20_000);
+
 test('worker delists and restores a whole thread without changing review or save', async () => {
   const editor = await open();
   try {
@@ -175,7 +239,7 @@ test('worker delists and restores a whole thread without changing review or save
 }, 20_000);
 
 test('controlled comments keep their list and save behavior through anchor edits and comment commands', async () => {
-  const editor = await open(true);
+  const editor = await open({ controlled: true });
   const { controller, comments, events, errors, reads } = editor;
   const expected = ids(comments);
   const remaining = expected.filter(id => id !== 3);
@@ -240,7 +304,7 @@ test('worker waits for the composer and leaves quick undo, selection changes and
 }, 20_000);
 
 test('worker prunes a thread after remote deletion and respects explicit deletion before remote undo', async () => {
-  const editor = await open(false, true);
+  const editor = await open({ collaboration: true });
   const peer = await createYrsSession({ clientId: ++clientId });
   try {
     peer.loadState(editor.engine.encodeState());
@@ -261,7 +325,7 @@ test('worker prunes a thread after remote deletion and respects explicit deletio
 }, 20_000);
 
 test('comments first learned from a review snapshot lose and regain their place with their anchor', async () => {
-  const editor = await open(false, true, false);
+  const editor = await open({ collaboration: true, listed: false });
   const { controller, comments, events, reads } = editor;
   try {
     expect(controller.ref.getComments()).toEqual([]);

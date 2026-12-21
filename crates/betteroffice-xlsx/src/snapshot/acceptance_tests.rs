@@ -1209,6 +1209,7 @@ fn snapshot_read_cells_reports_visibility_without_package_rebuild() {
                         a1: "A1".to_owned(),
                     },
                 }],
+                ..Default::default()
             })
             .unwrap()
             .unwrap();
@@ -4310,6 +4311,7 @@ fn snapshot_read_cells_reports_header_footer_without_package_rebuild() {
                         a1: "A1".to_owned(),
                     },
                 }],
+                ..Default::default()
             })
             .unwrap()
             .unwrap();

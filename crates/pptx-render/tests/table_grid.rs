@@ -296,3 +296,89 @@ fn a_table_without_a_grid_still_deserializes() {
     };
     assert!(grid.is_none());
 }
+
+/// Where each cell's text box starts, and the bounds its table clips to.
+fn columns(shapes: &str) -> (Vec<f32>, f32) {
+    columns_of(&open(shapes, 9110))
+}
+
+fn columns_of(session: &DeckSession) -> (Vec<f32>, f32) {
+    let Primitive::Table { primitives, w, .. } = tables(session).remove(0) else {
+        panic!("a table")
+    };
+    let starts = primitives
+        .iter()
+        .filter_map(|primitive| match primitive {
+            Primitive::TextBox { x, .. } => Some((x * 100.0).round() / 100.0),
+            _ => None,
+        })
+        .collect();
+    (starts, (w * 100.0).round() / 100.0)
+}
+
+/// One row of three 2,000,000 EMU columns in a frame of `width`.
+fn framed(width: i64, transform: &str) -> String {
+    let row = ["a", "b", "c"].map(|text| cell("", text));
+    frame("", &[&row])
+        .replace(r#"cx="6000000""#, &format!(r#"cx="{width}""#))
+        .replace("<p:xfrm>", &format!("<p:xfrm{transform}>"))
+}
+
+#[test]
+fn a_grid_that_disagrees_with_its_frame_sets_the_table_width() {
+    let expected = columns(&framed(6_000_000, ""));
+    for width in [1, 1_500_000, 12_000_000] {
+        assert_eq!(columns(&framed(width, "")), expected, "frame {width}");
+    }
+}
+
+#[test]
+fn a_group_scales_a_table_laid_out_from_its_grid() {
+    let halved = |shapes: &str| {
+        support::group(shapes).replacen(
+            "<p:grpSpPr/>",
+            r#"<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6000000" cy="3000000"/><a:chOff x="0" y="0"/><a:chExt cx="12000000" cy="6000000"/></a:xfrm></p:grpSpPr>"#,
+            1,
+        )
+    };
+    let expected = columns(&halved(&framed(6_000_000, "")));
+    assert_eq!(expected.1, 314.96);
+    assert_eq!(columns(&halved(&framed(1_500_000, ""))), expected);
+}
+
+#[test]
+fn a_turned_table_or_an_incomplete_grid_fills_its_frame() {
+    for transform in [r#" rot="5400000""#, r#" flipH="1""#] {
+        assert_eq!(columns(&framed(3_000_000, transform)).1, 314.96);
+    }
+    let missing = framed(3_000_000, "").replacen(r#"<a:gridCol w="2000000"/>"#, "", 1);
+    assert_eq!(columns(&missing).1, 314.96);
+    let empty = framed(3_000_000, "").replacen(r#"w="2000000""#, r#"w="0""#, 1);
+    assert_eq!(columns(&empty).1, 314.96);
+}
+
+#[test]
+fn a_resized_table_scales_its_columns() {
+    let session = open(&framed(1_500_000, ""), 9111);
+    let snapshot = session.snapshot().unwrap();
+    let (slide, shape) = (&snapshot.slides[0].id, &snapshot.slides[0].shapes[0].id);
+    for (frame, column) in [(3_000_000, 104.99), (9_000_000, 314.96)] {
+        session
+            .resize_shape(&EditCtx::local("test"), slide, shape, frame, 1_200_000)
+            .unwrap();
+        let (starts, _) = columns_of(&session);
+        assert!((starts[1] - starts[0] - column).abs() < 0.02, "{starts:?}");
+    }
+}
+
+#[test]
+fn a_cell_past_the_declared_frame_is_hit() {
+    let session = open(&framed(1_500_000, ""), 9112);
+    let mut renderer = SlideRenderer::new();
+    renderer.register_font("Arial", false, false, FONT).unwrap();
+    let rendered = renderer
+        .layout_slide(session.package(), &session.snapshot().unwrap(), 0)
+        .unwrap();
+    assert!(rendered.hit_test(600.0, 20.0).is_some());
+    assert!(rendered.hit_test(640.0, 20.0).is_none());
+}

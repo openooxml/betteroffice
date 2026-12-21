@@ -56,6 +56,7 @@ type RoundAdmission = { flush(): Promise<void>; validate(): void };
 export interface WorkerProposalAuthority {
   /** The authority has a worker registry snapshot. */
   readonly initialized: boolean;
+  readonly removingRevisions?: boolean;
   snapshot(): DocxProposalSnapshot | null;
   revisionPreview(): ReturnType<typeof proposalRevisionPreview>;
   previewVersion(): number;

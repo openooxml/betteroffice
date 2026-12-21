@@ -535,6 +535,34 @@ test('plain forward deletes remove retained tracked text at the original caret',
   expectCaret(result, { story: 'body', paraId: id, offset: 0 });
 }, TIMEOUT);
 
+test('font commands change the selected Arabic run even when the Latin family already matches', async () => {
+  await preloadParseWasm(new Uint8Array(readFileSync(resolve(
+    process.cwd(), 'packages/docx/src/wasm/generated/parse/docx_parse_bg.wasm'
+  ))));
+  const arm = await openCommandEngine([], {
+    bodyXml: '<w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Arial"/><w:rtl/></w:rPr><w:t>سلام</w:t></w:r></w:p>',
+  });
+  const range = selection(arm.engine.paragraphs('body')[0]!.paraId, 0, 4);
+  const family = 'Noto Naskh Arabic';
+  const fonts = () => arm.engine.storySegments('body').find(segment => segment.kind === 'text')!.attributes.fontFamily;
+  expect(fonts()).toMatchObject({ cs: 'Arial' });
+  expect(execute(arm, command(arm, 'formatRange', {
+    selection: range, delta: { fontFamily: { ascii: 'Calibri', hAnsi: 'Calibri' } },
+  })).status).toBe('applied');
+  expect(fonts()).toMatchObject({ ascii: 'Calibri', hAnsi: 'Calibri', cs: 'Calibri' });
+  expect(execute(arm, command(arm, 'toggleMark', {
+    selection: range, mark: { type: 'fontFamily', value: family },
+  })).status).toBe('applied');
+  expect(arm.engine.selectionContext(storyRange(range)).fontFamily).toBe(family);
+  expect(fonts()).toMatchObject({ ascii: family, hAnsi: family, cs: family });
+
+  const saved = await repackDocx(yrsToDocument(wrapSession(arm.native, 8101), arm.engine.propertyDocument()));
+  const reopened = await openCommandEngine([], { bytes: new Uint8Array(saved), clientId: 8102 });
+  expect(reopened.engine.storySegments('body').find(segment => segment.kind === 'text')).toMatchObject({
+    text: 'سلام', attributes: { fontFamily: { cs: family } },
+  });
+}, TIMEOUT);
+
 test('d1a_formatting_and_stored_marks_apply_in_worker', async () => {
   const arm = await openCommandEngine(['abc']);
   const id = arm.engine.paragraphs('body')[0]!.paraId;

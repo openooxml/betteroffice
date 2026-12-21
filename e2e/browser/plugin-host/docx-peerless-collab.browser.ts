@@ -1,6 +1,17 @@
 import { expect, test, type Locator, type Page } from 'playwright/test';
 import type {} from './docx-peerless-collab-probe';
+import JSZip from 'jszip';
 import { renderedBox } from '../rendered-box';
+
+async function trackedDocx() {
+  const zip = new JSZip();
+  zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+    '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+  zip.file('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdDoc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+  zip.file('word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Before </w:t></w:r>' +
+    '<w:ins w:id="9" w:author="A" w:date="2026-10-01T00:00:00Z"><w:r><w:t>inserted</w:t></w:r></w:ins></w:p><w:sectPr/></w:body></w:document>');
+  return [...await zip.generateAsync({ type: 'uint8array' })];
+}
 
 const editor = (page: Page, index: number) => page.locator(`[data-editor="${index}"]`);
 const input = (page: Page, index: number) => {
@@ -108,6 +119,19 @@ test('proposal revisions reach the peer and settle on both sides', async ({ page
   await page.evaluate(() => window.__docxPeerlessCollab.settle(0, 'accepted'));
   for (const index of [0, 1]) await expect.poll(() => text(page, index, 'original')).toBe('SeedProposed');
   await converged(page, 'SeedProposed');
+});
+
+test('a reply to a tracked text change reaches the peer as a comment', async ({ page }) => {
+  await open(page);
+  await page.evaluate(bytes => window.__docxPeerlessCollab.load(bytes), await trackedDocx());
+  await expect.poll(() => page.evaluate(() => [0, 1].every(index => window.__docxPeerlessCollab.synced(index)))).toBe(true);
+  const card = (index: number) => editor(page, index).locator('.docx-tracked-change-card[data-revision-id="9"]');
+  await expect(card(1)).toBeAttached({ timeout: 30_000 });
+  await card(0).click();
+  await card(0).locator('.docx-review-input').click();
+  await card(0).locator('.docx-review-input').fill('Why this word?');
+  await card(0).locator('.docx-review-input').press('Enter');
+  for (const index of [0, 1]) await expect(editor(page, index).locator('.docx-comment-card')).toContainText('Why this word?');
 });
 
 test('room change reopens with the shared state and document swap stays consistent', async ({ page }) => {

@@ -3045,6 +3045,13 @@ impl EditSession {
         self.core.resolve_comment(comment_id).map_err(JsValue::from)
     }
 
+    /// @internal Whether any anchor resolves. Errors only on an unknown comment id.
+    pub fn has_live_comment_anchor(&self, comment_id: &str) -> Result<bool, JsValue> {
+        self.core
+            .has_live_comment_anchor(comment_id)
+            .map_err(JsValue::from)
+    }
+
     /// Where the kept empty inline elements of the source sit now:
     /// `[{"story","offset","ordinal","xml"}, …]` in story-global UTF-16
     /// units, by story, offset and source order.

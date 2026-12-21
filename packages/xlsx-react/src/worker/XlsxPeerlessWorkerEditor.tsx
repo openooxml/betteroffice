@@ -1,8 +1,10 @@
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../sheetLimits';
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
+import { useAutosave } from '../../../../shared/autosave/useAutosave';
 import type { NavigationContext } from '../selectionData';
 import {
-  copiedSelection, createSelectionDataNavigation, MAX_CLEAR_CELLS, mergeAnchorCell, sameSelection, selectionDataRequest, selectionFrameContains, selectionHidden, selectionMerges,
+  clearedCells, copiedSelection, createSelectionDataNavigation, MAX_CLEAR_CELLS, mergeAnchorCell, reachesSheetEdge,
+  sameSelection, selectionDataRequest, selectionFrameContains, selectionHidden, selectionMerges,
 } from '../selectionData';
 import {
   cellAtPoint, cellRect, chartRegionAtPoint, extendTo, hyperlinkAtCell, isProposalsAvailable,
@@ -99,6 +101,14 @@ const chartKeys: Record<string, [number, number] | undefined> = {
 const SHEET_MAX_ROW = 1_048_575;
 const SHEET_MAX_COL = 16_383;
 
+/** A sheet's scroll offset, with the extent restoring it may grow the sheet to. */
+type SheetScroll = { x: number; y: number; width?: number; height?: number };
+
+/** The far edge of a sheet, from the geometry of its last cell. */
+function sheetEdge({ rect }: { rect: { x: number; y: number; w: number; h: number } }) {
+  return { width: rect.x + rect.w, height: rect.y + rect.h };
+}
+
 function address(cell: CellAddr): string {
   let column = '';
   for (let col = cell.col + 1; col > 0; col = Math.floor((col - 1) / 26)) {
@@ -135,6 +145,23 @@ function commandSelection(target: WorkbookCommandSelection, previous?: Selection
 }
 
 const MAX_CLEAR_SCAN_CELLS = 10 * MAX_CLEAR_CELLS;
+type RowRuns = NonNullable<Parameters<typeof clearedCells>[2]>;
+
+function collectContent(
+  edits: CellInputEdit[], cells: readonly (readonly { input: string }[])[], top: number, left: number, runs?: RowRuns,
+) {
+  let index = 0;
+  cells.forEach((row, dr) => {
+    const at = top + dr;
+    if (runs) {
+      while (index < runs.length && runs[index]!.end < at) index++;
+      if (index === runs.length || runs[index]!.start > at) return;
+    }
+    row.forEach((cell, dc) => {
+      if (cell.input !== '') edits.push({ row: at, col: left + dc, input: '' });
+    });
+  });
+}
 
 function rangeA1(range: CellRange): string {
   return `${address({ row: range.top, col: range.left })}:${address({ row: range.bottom, col: range.right })}`;
@@ -186,13 +213,14 @@ function sameFrameRequest(left: WorkerPaintRequest, right: WorkerPaintRequest): 
     left.viewport.width === right.viewport.width && left.viewport.height === right.viewport.height;
 }
 
-function revealAxis(position: number, size: number, frozen: boolean, scroll: number, body: number,
+function revealAxis(position: number, size: number, frozen: boolean, band: number, scroll: number, body: number,
   align: XlsxRevealAlignment): number | null {
   if (frozen) return null;
-  if (align === 'start') return position;
-  if (align === 'center') return Math.max(0, position - Math.max(0, body - size) / 2);
-  if (position >= scroll && position + size <= scroll + body) return null;
-  return position < scroll || size >= body ? position : Math.max(0, position + size - body);
+  const start = position - band;
+  if (align === 'start') return Math.max(0, start);
+  if (align === 'center') return Math.max(0, start - Math.max(0, body - size) / 2);
+  if (start >= scroll && start + size <= scroll + body) return null;
+  return start < scroll || size >= body ? start : Math.max(0, start + size - body);
 }
 
 const PeerlessDefaultToolbar = memo(function PeerlessDefaultToolbar() {
@@ -313,8 +341,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     () => { if (canvasRef.current) canvasRef.current.dataset.defaultFonts = 'settled'; },
     fonts ? undefined : props.remoteFonts, fonts ? undefined : props.loadFontFace, fonts, workerPaint || undefined);
   const sheetSelections = useMemo(() => new Map<string, Selection>(), [run]);
-  const sheetScrolls = useMemo(() => new Map<string, { x: number; y: number }>(), [run]);
-  const pendingSheetReveal = useRef<{ navigation: number; x: number; y: number } | null>(null);
+  const sheetScrolls = useMemo(() => new Map<string, SheetScroll>(), [run]);
+  const pendingSheetReveal = useRef<SheetScroll & { navigation: number } | null>(null);
   const revealedExtent = useRef<{ sheet: number; contentWidth: number; contentHeight: number } | null>(null);
   const neighborFrames = useMemo(() => new Map<number, NeighborFrame>(), [run]);
   const neighborTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -345,11 +373,13 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     const extentX = paneFree ? view.initialScrollX : 0;
     const extentY = paneFree ? view.initialScrollY : 0;
     const scale = zoomRef.current;
+    const width = scroll.clientWidth / scale;
+    const height = scroll.clientHeight / scale;
     const extended = extendScrollExtent(scroll, view, {
-      x: extentX,
-      y: extentY,
-      w: extentX ? scroll.clientWidth / scale : 0,
-      h: extentY ? scroll.clientHeight / scale : 0,
+      x: 0,
+      y: 0,
+      w: Math.max(extentX && extentX + width, position?.x ? Math.min(position.x + width, position.width ?? 0) : 0),
+      h: Math.max(extentY && extentY + height, position?.y ? Math.min(position.y + height, position.height ?? 0) : 0),
     }, scale);
     if (extended.contentWidth !== view.contentWidth || extended.contentHeight !== view.contentHeight) {
       revealedExtent.current = { sheet: view.sheet, contentWidth: extended.contentWidth, contentHeight: extended.contentHeight };
@@ -465,6 +495,12 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       })),
   }), [run]);
   const hidden = () => selectionHidden(sourceRef.current?.painted?.displayList.grid);
+  const hiddenForSheet = (sheet: number) => {
+    const painted = sourceRef.current?.painted;
+    const basis = ownerRef.current?.session.confirmedBasis;
+    return selectionHidden(painted?.request.sheet === sheet && painted.version === basis?.version
+      ? painted.displayList.grid : undefined);
+  };
   const navigationContext = () => {
     const owner = ownerRef.current;
     if (!owner?.current || owner.retiring || owner.failure) return null;
@@ -488,8 +524,10 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     if (sheet === previousSheet && nextId === previousId && sameSelection(selectionRef.current, next)) return;
     const scroll = scrollRef.current;
     if ((nextId !== previousId || sheet !== previousSheet) && scroll) {
-      if (previousId && viewSheetId.current === previousId && viewRef.current?.sheet === previousSheet) {
-        sheetScrolls.set(previousId, { x: scroll.scrollLeft / zoomRef.current, y: scroll.scrollTop / zoomRef.current });
+      const previousView = viewRef.current;
+      if (previousId && viewSheetId.current === previousId && previousView?.sheet === previousSheet) {
+        sheetScrolls.set(previousId, { x: scroll.scrollLeft / zoomRef.current, y: scroll.scrollTop / zoomRef.current,
+          width: previousView.contentWidth, height: previousView.contentHeight });
       }
       const position = nextId ? sheetScrolls.get(nextId) : undefined;
       scroll.scrollLeft = (position?.x ?? 0) * zoomRef.current;
@@ -561,7 +599,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       const view = viewRef.current;
       const id = sheetId(sheet);
       if (!view || view.sheet !== sheet || viewSheetId.current !== id) {
-        const target = geometry.scrollPosition;
+        const { rect } = geometry;
+        const target = { ...geometry.scrollPosition, width: rect.x + rect.w, height: rect.y + rect.h };
         if (id) sheetScrolls.set(id, target);
         pendingSheetReveal.current = { navigation: at, ...target };
         scroll.scrollLeft = target.x * zoomRef.current;
@@ -580,7 +619,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         x: scroll.scrollLeft / scale, y: scroll.scrollTop / scale,
         width: scroll.clientWidth / scale, height: scroll.clientHeight / scale,
       }, padding);
-      if (id) sheetScrolls.set(id, target);
+      if (id) sheetScrolls.set(id, { ...target, width: extended.contentWidth, height: extended.contentHeight });
       scroll.scrollLeft = target.x * scale;
       scroll.scrollTop = target.y * scale;
       sourceRef.current?.schedule();
@@ -827,7 +866,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
    * The cells of `range` that hold content, read inside the used range in bounded chunks; null when
    * more than a clear may change hold content or the area to read is too large.
    */
-  const contentCells = async (owner: PeerlessWorkbookSession, sheet: number, range: CellRange): Promise<CellInputEdit[] | null> => {
+  const contentCells = async (owner: PeerlessWorkbookSession, sheet: number, range: CellRange, runs?: RowRuns): Promise<CellInputEdit[] | null> => {
     const { usedRange: used } = await owner.session.call.selectionData(sheet, 0, 0, 'usedRange');
     if (!used) return [];
     const top = Math.max(range.top, used.top), bottom = Math.min(range.bottom, used.bottom);
@@ -840,9 +879,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     for (let start = top; start <= bottom; start += rows) {
       const end = Math.min(bottom, start + rows - 1);
       const { cells } = await owner.session.call.cellInputs(sheet, rangeA1({ top: start, left, bottom: end, right }));
-      cells.forEach((row, dr) => row.forEach((cell, dc) => {
-        if (cell.input !== '') content.push({ row: start + dr, col: left + dc, input: '' });
-      }));
+      collectContent(content, cells, start, left, runs);
       if (content.length > MAX_CLEAR_CELLS) return null;
     }
     return content;
@@ -1146,20 +1183,45 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     }
     const scroll = scrollRef.current;
     if (!scroll) return 'layout-unavailable';
-    if (viewRef.current !== view) {
-      geometryRevision.current += 1;
-      viewSheetId.current = id;
-      setView(view);
-    }
     const scale = zoomRef.current;
     const left = scroll.scrollLeft / scale;
     const top = scroll.scrollTop / scale;
     const x = revealAxis(geometry.rect.x + (rect && painted && cell.col >= view.frozenCols ? painted.request.viewport.x : 0),
-      geometry.rect.w, cell.col < view.frozenCols, left, scroll.clientWidth / scale - view.frozenWidth, align);
+      geometry.rect.w, cell.col < view.frozenCols, view.frozenWidth, left, scroll.clientWidth / scale - view.frozenWidth, align);
     const y = revealAxis(geometry.rect.y + (rect && painted && cell.row >= view.frozenRows ? painted.request.viewport.y : 0),
-      geometry.rect.h, cell.row < view.frozenRows, top, scroll.clientHeight / scale - view.frozenHeight, align);
+      geometry.rect.h, cell.row < view.frozenRows, view.frozenHeight, top, scroll.clientHeight / scale - view.frozenHeight, align);
     const movedX = x !== null && x !== left;
     const movedY = y !== null && y !== top;
+    const wantWidth = movedX ? x + scroll.clientWidth / scale : 0;
+    const wantHeight = movedY ? y + scroll.clientHeight / scale : 0;
+    let edge = { width: wantWidth, height: wantHeight };
+    if (wantWidth > view.contentWidth || wantHeight > view.contentHeight) {
+      const corner = await owner.session.call.cellGeometry(sheet, SHEET_MAX_ROW, SHEET_MAX_COL).catch(() => undefined);
+      if (ownerRef.current !== owner || !owner.current || owner.failure || !live() || navigation.current !== revision ||
+        activeRef.current !== sheet || scrollRef.current !== scroll || zoomRef.current !== scale) return 'unsupported';
+      if (owner.session.confirmedBasis.version !== version) return 'stale-version';
+      edge = corner?.version === version ? sheetEdge(corner) : { width: 0, height: 0 };
+    }
+    const earlier = revealedExtent.current;
+    const revealed = earlier?.sheet === sheet && viewRef.current?.sheet === sheet && viewSheetId.current === id ? earlier : null;
+    const base = revealed ? {
+      ...view,
+      contentWidth: Math.max(view.contentWidth, revealed.contentWidth),
+      contentHeight: Math.max(view.contentHeight, revealed.contentHeight),
+    } : view;
+    const extended = extendScrollExtent(scroll, base, {
+      x: 0,
+      y: 0,
+      w: Math.min(wantWidth, edge.width),
+      h: Math.min(wantHeight, edge.height),
+    }, scale);
+    const grown = extended.contentWidth !== view.contentWidth || extended.contentHeight !== view.contentHeight;
+    if (grown) revealedExtent.current = { sheet, contentWidth: extended.contentWidth, contentHeight: extended.contentHeight };
+    if (viewRef.current !== view) {
+      geometryRevision.current += 1;
+      viewSheetId.current = id;
+    }
+    if (viewRef.current !== view || grown) setView(extended);
     if (movedX) scroll.scrollLeft = x * scale;
     if (movedY) scroll.scrollTop = y * scale;
     if (movedX || movedY || painted?.request.sheet !== sheet || painted.version !== version) sourceRef.current?.schedule();
@@ -1500,26 +1562,43 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     command({ kind: 'fillRange',
       payload: { args: [sheet, from === sourceEnd ? from : `${from}:${sourceEnd}`, `${from}:${end}`], target } });
   };
+  const filteredClear = async (owner: PeerlessWorkbookSession, sheet: number, range: CellRange, runs: RowRuns) => {
+    const used = reachesSheetEdge(range) ? (await owner.session.call.selectionData(sheet, 0, 0, 'usedRange')).usedRange : null;
+    const edits = clearedCells(range, () => used, runs);
+    if (!edits) throw new WorkerInputRefusal(t('editor.clearExceedsLimit'));
+    return edits;
+  };
   const clear = () => {
     const target = selectedTarget();
     const owner = ownerRef.current;
     const selected = selectionRef.current;
     if (!editable() || !target || !owner || !selected) return undefined;
     const cleared: PeerlessWorkerCommandInput = { kind: 'applyOps', payload: { toolbar: { id: 'clear', args: null, target }, selection: target } };
-    if (!editGate.gatesEdits()) { command(cleared); return undefined; }
     const sheet = activeRef.current;
     const range = normalizeRange(selected);
+    const visibility = hiddenForSheet(sheet);
+    const ask = editGate.gatesEdits();
+    const hasHidden = visibility.hasHiddenRows(range);
+    if (!ask && !hasHidden) { command(cleared); return undefined; }
     const gated = coordinator.runAfterPendingInput(async () => {
-      const content = await contentCells(owner, sheet, range);
-      if (!content) throw new WorkerInputRefusal(t('editor.clearExceedsLimit'));
-      const edits = await gateWrites(owner, target.sheetId, content, 'clear-key');
-      return edits.length > 0 ? edits : null;
+      const runs = hasHidden ? await visibility.workerRows(owner.session.call, sheet, range) : undefined;
+      if (runs?.length === 0) return [];
+      if (ask) {
+        const content = await contentCells(owner, sheet, range, runs);
+        if (!content) throw new WorkerInputRefusal(t('editor.clearExceedsLimit'));
+        const edits = await gateWrites(owner, target.sheetId, content, 'clear-key');
+        if (edits.length) return edits;
+      }
+      return runs ? filteredClear(owner, sheet, range, runs) : null;
     }, 'posted');
-    const ticket = coordinator.clipboard(() => gated, (edits): PeerlessWorkerCommandInput => edits
-      ? { kind: 'editCells', payload: { args: [sheet, edits], target, selection: target } } : cleared,
-    { frame: sourceRef.current?.captureCommandFrame() ?? undefined, selectionRevision: navigation.current });
-    void ticket.result.catch(report);
-    return ticket.result;
+    const ticket = coordinator.clipboard(() => gated, (edits) => {
+      if (!edits) return cleared;
+      if (!edits.length) return null;
+      return { kind: 'editCells', payload: { args: [sheet, edits], target, selection: target } };
+    }, { frame: sourceRef.current?.captureCommandFrame() ?? undefined, selectionRevision: navigation.current });
+    const result = ticket.result.then(() => ticket.seq !== null);
+    void result.catch(report);
+    return result;
   };
   const clipboardAllowed = (kind: 'copy' | 'cut' | 'paste') => {
     const owner = ownerRef.current;
@@ -1788,6 +1867,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     allowHostProposals: () => propsRef.current.allowHostProposals ?? false, collaborative: () => propsRef.current.collaboration !== undefined,
     generation: () => run?.generation ?? 0, mutation: () => mutation.current,
     selection: () => selectedTarget() ?? null,
+    hidden: hiddenForSheet,
     frame: () => sourceRef.current?.captureCommandFrame() ?? undefined,
     selectionRevision: () => navigation.current,
     view: () => ({ sheet: activeRef.current, selection: selectionRef.current, chartSelected: chartRef.current !== null,
@@ -2384,7 +2464,58 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       </div>
     </PeerlessWorkerInputs>
     </PeerlessChromeContext.Provider>
+    {props.autosave !== undefined && !props.collaboration && run && <AutosaveBridge props={props} latest={propsRef} run={run}
+      bridge={{ ...bridge, draftController }} />}
   </EditorChromeContext.Provider></XlsxCommandContext.Provider>;
+}
+
+function AutosaveBridge({ props, latest, run, bridge }: {
+  props: PeerlessSessionWorkbookProps; latest: { readonly current: PeerlessSessionWorkbookProps };
+  run: PeerlessWorkbookSession; bridge: XlsxAsyncExportBridge & { draftController: WorkerDraftController };
+}) {
+  const postponed = useRef(false);
+  useAutosave({
+    autosave: props.autosave,
+    blocked: props.readOnly || !props.onSave,
+    onSaveState: props.onSaveState,
+    save: async () => {
+      const input = bridge.exportCoordinator();
+      if (!run.current || run.readOnly || run.failure || !input) return null;
+      if (bridge.draftController.ownsFocus) {
+        postponed.current = true;
+        return null;
+      }
+      postponed.current = false;
+      const bytes = await input.save();
+      const onSave = latest.current.onSave;
+      if (!run.current || run.failure || !onSave) return null;
+      onSave(bytes);
+      return bytes.byteLength;
+    },
+    subscribe: (changed) => {
+      let version = run.session.confirmedBasis.version;
+      const resume = () => {
+        if (!postponed.current || !run.current || bridge.draftController.ownsFocus) return;
+        postponed.current = false;
+        changed(version);
+      };
+      const stopDraft = bridge.draftController.subscribe(resume);
+      const stopAck = run.session.onAck(() => {
+        const next = run.session.confirmedBasis.version;
+        if (next === version) resume();
+        else if (run.current) changed(next);
+        version = next;
+      });
+      return () => {
+        postponed.current = false;
+        stopAck();
+        stopDraft();
+      };
+    },
+    version: () => run.session.confirmedBasis.version,
+    opened: run.openedVersion,
+  }, run);
+  return null;
 }
 
 function sheetTabTarget(key: string, position: number, count: number): number | null {

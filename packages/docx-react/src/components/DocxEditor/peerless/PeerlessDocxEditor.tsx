@@ -17,7 +17,7 @@ import {
   type RetainedFrame,
 } from '@betteroffice/docx/layout/render';
 import { buildResidentRegionLayoutRequest } from '@betteroffice/docx/editor';
-import { createRustMeasureSource, type ResidentFontRequirement } from '@betteroffice/docx/layout';
+import { createRustMeasureSource, hasConfiguredFontSource, resolveDefaultFontProvider, type ResidentFontRequirement } from '@betteroffice/docx/layout';
 import { extractEmbeddedFontFaces, sanitizeHref, toArrayBuffer, type DocxInput } from '@betteroffice/docx/utils';
 import { HyperlinkPopup, type HyperlinkPopupData } from '../../ui/HyperlinkPopup';
 import { Toaster, toast } from 'sonner';
@@ -95,6 +95,7 @@ import { useTranslation } from '../../../i18n';
 import { resolvedLocale } from '../../../i18n/LocaleContext';
 import { visibleViewport } from '../../../plugins/geometry';
 import { createSelectionSettle } from '../../../../../../shared/plugin-host/selectionSettle';
+import { useAutosave } from '../../../../../../shared/autosave/useAutosave';
 import { trackFocus } from '../../../../../../shared/plugin-host/focusTracker';
 import { subscribeSelectionActivity } from '../../../plugins/selectionIdentity';
 
@@ -689,6 +690,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     };
     signal.addEventListener('abort', abort, { once: true });
     try {
+      // Loads the font module, not a face, while the worker opens the file.
+      if (!settings.current.measurementFontProvider && !hasConfiguredFontSource()) void resolveDefaultFontProvider(client.fontRuntime, true);
       await client.prewarm();
       signal.throwIfAborted();
       const measure = async (metadata: Document, cut: boolean) => {
@@ -1626,5 +1629,20 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
           </>} /></MirrorLinkRouteContext.Provider>
       ) : hasSource ? null : placeholder ?? <DefaultPlaceholder />}
     </div>} />
+    {props.autosave !== undefined && !props.collaboration && <AutosaveBridge props={props} controller={controller} document={sourceGeneration}
+      ready={documentReady} readOnly={effectiveReadOnly} />}
   </DocxCommandProvider>;
 });
+
+function AutosaveBridge({ props, controller, document, ready, readOnly }: {
+  props: DocxEditorProps; controller: ReturnType<typeof createPeerlessShellController>; document: object; ready: boolean; readOnly: boolean;
+}) {
+  useAutosave({
+    autosave: props.autosave,
+    blocked: readOnly || !props.onSave,
+    onSaveState: props.onSaveState,
+    save: async () => ready ? (await controller.autosave())?.byteLength ?? null : null,
+    subscribe: (changed) => controller.ref.onDocumentChange((change) => changed(change.version)),
+  }, document);
+  return null;
+}

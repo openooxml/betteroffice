@@ -135,6 +135,84 @@ test('attached DOCX proposals show engine revisions while pending reads and expo
   } finally { agent.close(); owner.close(); }
 });
 
+for (const mode of ['attached', 'standalone']) {
+  test(`${mode} DOCX Markdown shows replacements only after acceptance`, async () => {
+    const zip = await JSZip.loadAsync(await editFixture());
+    const xml = await zip.file('word/document.xml')!.async('string');
+    zip.file('word/document.xml', xml.replace('Closing note.', 'old'));
+    const owner = await openDocx(await zip.generateAsync({ type: 'uint8array' }));
+    const doc = mode === 'attached' ? attachDocx(owner.session) : owner;
+    try {
+      const [{ match }] = doc.grep({ query: 'old' }).matches;
+      const proposal = doc.propose({ author: 'Agent', edits: [{ match, newText: 'new' }] });
+      const pending = await doc.exportMarkdown();
+      if (!pending.ok) throw new Error('Expected Markdown');
+      expect(pending.content.markdown).toContain('old');
+      expect(pending.content.markdown).not.toContain('new');
+      await doc.accept(proposal.id);
+      const accepted = await doc.exportMarkdown();
+      if (!accepted.ok) throw new Error('Expected Markdown');
+      expect(accepted.content.markdown).toContain('new');
+      expect(accepted.content.markdown).not.toContain('old');
+    } finally { if (doc !== owner) doc.close(); owner.close(); }
+  });
+}
+
+test('attached DOCX Markdown preserves foreign tracked changes', async () => {
+  const owner = await openDocx(await editFixture());
+  const peer = attachDocx(owner.session);
+  const doc = attachDocx(owner.session);
+  try {
+    const [foreign] = peer.grep({ query: 'grew' }).matches;
+    peer.propose({ author: 'Peer', edits: [{ match: foreign.match, newText: 'slid' }] });
+    const [own] = doc.grep({ query: 'Closing note.' }).matches;
+    doc.propose({ author: 'Agent', edits: [{ match: own.match, newText: 'Unpublished' }] });
+    const pending = await doc.exportMarkdown();
+    const markup = await doc.exportMarkdown({ revisionView: 'markup' });
+    if (!pending.ok || !markup.ok) throw new Error('Expected Markdown');
+    expect(pending.content.markdown).toContain('Revenue slid strongly');
+    expect(markup.content.markdown).toMatch(/<del[^>]*>grew<\/del>/);
+    expect(markup.content.markdown).toMatch(/<ins[^>]*>slid<\/ins>/);
+    expect(markup.content.markdown).toContain('Closing note.');
+    expect(markup.content.markdown).not.toContain('Unpublished');
+  } finally { doc.close(); peer.close(); owner.close(); }
+});
+
+test('attached DOCX Markdown keeps editor-decided proposals as live tracked changes', async () => {
+  const owner = await openDocx(await editFixture());
+  const doc = attachDocx(owner.session);
+  try {
+    const [{ match }] = doc.grep({ query: 'Closing note.' }).matches;
+    doc.propose({ author: 'Agent', edits: [{ match, newText: 'Updated note.' }] });
+    const snapshot = owner.session.getProposals();
+    expect(owner.session.setProposalStates({ expectVersion: snapshot.version, expectPreviewVersion: snapshot.previewVersion,
+      changes: snapshot.proposals.map(({ id }) => ({ id, state: 'accepted' as const })),
+    }).ok).toBe(true);
+    for (const revisionView of ['original', 'markup'] as const) {
+      const live = owner.session.exportMarkdown({ revisionView });
+      expect(live.ok).toBe(true);
+      expect(await doc.exportMarkdown({ revisionView })).toEqual(live);
+    }
+  } finally { doc.close(); owner.close(); }
+});
+
+test('attached DOCX Markdown hides pending edits before the attachment listener runs', async () => {
+  const owner = await openDocx(await editFixture());
+  let exported: ReturnType<typeof owner.exportMarkdown> | undefined;
+  const unsubscribe = owner.session.onProposalChange(snapshot => {
+    if (snapshot.proposals.length) exported = doc.exportMarkdown();
+  });
+  const doc = attachDocx(owner.session);
+  try {
+    const [{ match }] = doc.grep({ query: 'Closing note.' }).matches;
+    doc.propose({ author: 'Agent', edits: [{ match, newText: 'Unpublished' }] });
+    const pending = await exported;
+    if (!pending?.ok) throw new Error('Expected Markdown');
+    expect(pending.content.markdown).toContain('Closing note.');
+    expect(pending.content.markdown).not.toContain('Unpublished');
+  } finally { unsubscribe(); doc.close(); owner.close(); }
+});
+
 test('attached DOCX keeps unidentified engine protection refusals out of revision conflict errors', async () => {
   const owner = await openDocx(await fixture());
   const session = new Proxy(owner.session, { get(target, key) {

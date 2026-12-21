@@ -11,7 +11,7 @@ use ooxml_drawingml::{
 
 use crate::PptxError;
 use crate::comments::{CommentFlavor, CommentSlide, CommentsWrite, authors_xml, comments_xml};
-use crate::drawing::parse_run_properties;
+use crate::drawing::{MAX_SAFE_EMU, numeric_attribute, parse_run_properties};
 use crate::model::{
     Bullet, PptxPackage, RunProperties, ShapeElements, SlideReference, TextAutofit,
 };
@@ -2132,6 +2132,7 @@ fn patch_shape(
             }
         }
     }
+    let ignored_width = ignored_frame_width(element);
     if patch.offset.is_some() || patch.extent.is_some() {
         patch_transform(element, patch, prefixes, part)?;
     }
@@ -2149,6 +2150,11 @@ fn patch_shape(
     }
     if let Some(structure) = &patch.table_structure {
         patch_table(element, structure, part)?;
+    }
+    if let Some((width, _)) = patch.extent
+        && ignored_width != Some(width)
+    {
+        fit_table_grid(element, width);
     }
     for text in &patch.texts {
         let empty_runs = if patch.table_structure.is_some() {
@@ -2802,6 +2808,61 @@ fn empty_table_runs(
             Some((index, run))
         })
         .collect()
+}
+
+/// The frame width of a table whose grid adds up to another one.
+fn ignored_frame_width(frame: &XmlElement) -> Option<i64> {
+    let width = numeric_attribute(frame.child("xfrm")?.child("ext"), "cx")?;
+    let table = frame.child("graphic")?.child("graphicData")?.child("tbl")?;
+    let columns: i128 = column_widths(table.child("tblGrid")?)?
+        .into_iter()
+        .map(i128::from)
+        .sum();
+    (columns != i128::from(width)).then_some(width)
+}
+
+/// Every column's width, if the grid gives each one.
+fn column_widths(grid: &XmlElement) -> Option<Vec<i64>> {
+    grid.children_named("gridCol")
+        .map(|column| numeric_attribute(Some(column), "w").filter(|width| *width > 0))
+        .collect()
+}
+
+/// Scales a table's columns to its written width: PowerPoint sizes a table from
+/// its grid, so a resized frame alone would be ignored.
+fn fit_table_grid(frame: &mut XmlElement, width: i64) {
+    let Some(grid) = frame
+        .child_mut("graphic")
+        .and_then(|graphic| graphic.child_mut("graphicData"))
+        .and_then(|data| data.child_mut("tbl"))
+        .and_then(|table| table.child_mut("tblGrid"))
+    else {
+        return;
+    };
+    let Some(columns) = column_widths(grid) else {
+        return;
+    };
+    let count = columns.len() as i128;
+    let total: i128 = columns.iter().copied().map(i128::from).sum();
+    let spare = i128::from(width) - count;
+    if columns.is_empty() || total == i128::from(width) || spare < 0 || width > MAX_SAFE_EMU {
+        return;
+    }
+    // One unit per column first, or a narrow column rounds to none.
+    let mut offset = 0;
+    let mut widths = columns.into_iter().map(|column| {
+        let start = offset * spare / total;
+        offset += i128::from(column);
+        1 + offset * spare / total - start
+    });
+    for node in &mut grid.children {
+        if let XmlNode::Element(column) = node
+            && column.local_name() == "gridCol"
+            && let Some(width) = widths.next()
+        {
+            column.set_attribute("w", width.to_string());
+        }
+    }
 }
 
 fn patch_table(

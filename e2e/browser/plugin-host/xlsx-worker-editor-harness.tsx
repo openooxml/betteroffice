@@ -29,6 +29,9 @@ const parameters = new URLSearchParams(location.search);
 const variant = parameters.get('variant') ?? 'plain';
 const collaboration = parameters.has('collaboration');
 const peerless = parameters.has('asyncApi') || collaboration;
+const dropOnSave = parameters.has('dropOnSave');
+const saveStates: string[] = [];
+let saveEnabled = true;
 const fixedIndicator = parameters.has('fixedIndicator');
 const staticRoot = parameters.has('staticRoot');
 const gridRoot = parameters.has('gridRoot');
@@ -253,6 +256,16 @@ editableWorkbookSessionBackend.open = async (...args) => {
   const slot = slots[slotIndex] ?? slots[0]!;
   const slotGeneration = ++slot.generation;
   const session = await backendOpen(...args);
+  if (dropOnSave) {
+    const save = session.save;
+    session.save = () => {
+      session.save = save;
+      const pending = save();
+      saveEnabled = false;
+      flushSync(() => open(source));
+      return pending;
+    };
+  }
   if (token === generation) activeSession = session;
   if (slotGeneration === slot.generation) slot.session = session;
   sessionGenerations.set(session, token);
@@ -420,7 +433,9 @@ function renderPeerlessEditor(bytes: Uint8Array, index: number) {
           : undefined
       }
       onError={(error) => errors.push(error.message)}
-      onSave={(nextBytes) => {
+      autosave={dropOnSave ? { idleMs: 30_000 } : parameters.get('autosave') === '1' ? true : undefined}
+      onSaveState={dropOnSave ? state => saveStates.push(state) : undefined}
+      onSave={!saveEnabled ? undefined : (nextBytes) => {
         savedBytes = nextBytes;
         saves.push(Array.from(nextBytes));
         peerSavedBytes[index] = nextBytes;
@@ -568,6 +583,8 @@ window.__xlsxWorkerEditor = {
   generation: (index = 0) => (collaboration ? slots[index]!.generation : generation),
   readyCount: () => readyCount,
   saves,
+  saveStates,
+  restoreOnSave() { saveEnabled = true; flushSync(() => open(source)); },
   setReadOnly(value, toolbar = false) { readOnly = value; retainToolbar = toolbar; flushSync(() => open(source)); },
   readOnlyEditRefusal() {
     try { api!.editCell(0, 0, 0, 'blocked'); return ''; }
