@@ -165,6 +165,14 @@ pub(crate) fn row_keeps_next(row: &TableRow) -> bool {
     })
 }
 
+fn row_has_visible_content(row: &TableRow) -> bool {
+    row.cells.iter().flat_map(|cell| &cell.blocks).any(|block| {
+        !matches!(block, LayoutBlock::Paragraph(p)
+            if p.runs.is_empty()
+                && p.attrs.as_ref().and_then(|a| a.suppress_empty_paragraph_height) == Some(true))
+    })
+}
+
 /// Per row that starts a keep-with-next row chain (a row whose first cell
 /// ends in a keepNext paragraph, as Word decides a row's keep with next,
 /// not inside a longer chain): the height of the chain's rows and the row
@@ -294,6 +302,11 @@ pub(crate) fn layout_table_with_position(
     let breaks = RowBreaks::new(block, measure);
     let first_fragment_height = first_table_fragment_height(block, measure, &breaks.kept);
     let keep_chains = row_keep_chains(block, measure);
+    let visible_body_row = |index: usize, height: f64| {
+        index >= header_row_count
+            && height > 0.0
+            && block.rows.get(index).is_some_and(row_has_visible_content)
+    };
 
     let mut row_index = 0usize;
     let mut consumed = 0.0f64; // px of rows[row_index] already placed on a previous fragment
@@ -533,7 +546,7 @@ pub(crate) fn layout_table_with_position(
 
             if used + remaining <= available_height {
                 // The rest of this row fits whole.
-                visible_body |= cur >= header_row_count && remaining > 0.0;
+                visible_body |= visible_body_row(cur, remaining);
                 used += remaining;
                 if let Some(tops) = active_tops {
                     cell_clips.extend(breaks.cell_remainder(cur, tops).clips);
@@ -631,6 +644,7 @@ pub(crate) fn layout_table_with_position(
             };
             if start_off == 0.0
                 && free_to_move
+                && !block.rows.get(cur).is_some_and(row_keeps_next)
                 && cell_slice
                     .as_ref()
                     .map_or(placeable > 0.0, |slice| !slice.complete)
@@ -654,7 +668,7 @@ pub(crate) fn layout_table_with_position(
                 }
                 cell_clips.extend(slice.clips);
                 if slice.complete {
-                    visible_body |= cur >= header_row_count && slice.height > 0.0;
+                    visible_body |= visible_body_row(cur, slice.height);
                     cur += 1;
                     continue;
                 }

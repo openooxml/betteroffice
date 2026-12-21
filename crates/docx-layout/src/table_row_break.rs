@@ -256,7 +256,7 @@ impl<'a> RowBreaks<'a> {
                                         cell.text_direction.as_deref(),
                                         None | Some("lrTb")
                                     )
-                                    || !crate::footnotes::collect_note_refs(&cell.blocks).is_empty()
+                                    || cell.blocks.iter().any(crate::footnotes::has_note_ref)
                                     || cell_has_drawing(&cell.blocks)
                             })
                         {

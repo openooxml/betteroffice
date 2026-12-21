@@ -72,6 +72,7 @@ pub struct PageFlowGeometry {
     pub continued_parity_offset: bool,
     pub section_page_float_bands: SharedPageFloatBands,
     pub footnote_reserved_heights: Option<Arc<std::collections::BTreeMap<String, f64>>>,
+    pub(crate) has_note_refs: bool,
     /// Whether this page opened a column region that placement balances.
     pub balanced_region: bool,
     /// Whether the continuous section in force frames its text horizontally,
@@ -350,6 +351,7 @@ pub struct Paginator {
     column_region_top: f64,
     column_region_bottom: f64,
     footnote_reserved_heights: Option<Arc<std::collections::BTreeMap<String, f64>>>,
+    pub(crate) has_note_refs: bool,
     start_page_number: u32,
     section_index: usize,
     region_section_indices: Vec<usize>,
@@ -425,6 +427,7 @@ impl Paginator {
             column_region_top,
             column_region_bottom: column_region_top,
             footnote_reserved_heights: footnote_reserved_heights.map(Arc::new),
+            has_note_refs: false,
             start_page_number: 1,
             section_index: 0,
             region_section_indices: Vec::new(),
@@ -543,6 +546,7 @@ impl Paginator {
         paginator.numbering_parity_offset = geometry.numbering_parity_offset;
         paginator.section_index = section_index;
         paginator.section_started = geometry.section_started;
+        paginator.has_note_refs = geometry.has_note_refs;
         paginator.displayed_parity_offset = geometry.continued_parity_offset;
         paginator.section_page_float_bands = geometry.section_page_float_bands.clone();
         paginator.balanced_page = geometry.balanced_region.then_some(0);
@@ -624,6 +628,7 @@ impl Paginator {
             },
             section_page_float_bands: self.section_page_float_bands.clone(),
             footnote_reserved_heights: self.footnote_reserved_heights.clone(),
+            has_note_refs: self.has_note_refs,
             balanced_region: self
                 .states
                 .last()
@@ -1161,6 +1166,7 @@ impl Paginator {
             || self.pending_margins.is_some()
             || self.pending_columns.is_some()
             || self.column_region_top != state.content_top
+            || self.has_note_refs
             || self
                 .footnote_reserved_heights
                 .as_ref()

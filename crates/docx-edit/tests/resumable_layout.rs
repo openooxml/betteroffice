@@ -281,15 +281,7 @@ fn generated_split_table(seed: u64, size: SplitRowSize, with_minimum: bool) -> V
     };
     let minimum = |height: u64| format!(r#"<w:trHeight w:val="{height}" w:hRule="atLeast"/>"#);
     if matches!(size, SplitRowSize::FitsPage) {
-        let line = |id: u64, height: u64, text: &str| {
-            p(
-                &format!("{id:08X}"),
-                &format!(
-                    r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="{height}" w:lineRule="exact"/><w:widowControl w:val="0"/></w:pPr>{}"#,
-                    r(text)
-                ),
-            )
-        };
+        let line = |id, height, text: &str| exact_line(id, height, &r(text));
         let content: String = (0..11 + rng.next(2))
             .map(|i| line(10 + i, 300, "Cell"))
             .collect();
@@ -519,6 +511,160 @@ fn edits_above_a_row_move_it_to_the_next_page_and_back() {
     assert!(stopped, "no edit restored the split above the page break");
 }
 
+fn exact_line(id: u64, height: u64, content: &str) -> String {
+    p(
+        &format!("{id:08X}"),
+        &format!(
+            r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="{height}" w:lineRule="exact"/><w:widowControl w:val="0"/></w:pPr>{content}"#
+        ),
+    )
+}
+
+const LAST_BODY_LINE: u64 = 4 + 22 * 7;
+
+fn minimum_row_document(reference: Option<u64>) -> Vec<u8> {
+    let cell: String = (2..12).map(|id| exact_line(id, 300, &r("Cell"))).collect();
+    let mut body = exact_line(1, 3000, &r("Above"));
+    body.push_str(&format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="3600" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3600"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="2100" w:hRule="atLeast"/></w:trPr><w:tc>{cell}</w:tc></w:tr></w:tbl>"#
+    ));
+    for index in 0..=LAST_BODY_LINE {
+        let mut content = r("Body");
+        if Some(index) == reference {
+            content.push_str(r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#);
+        }
+        body.push_str(&exact_line(100 + index, 600, &content));
+    }
+    body.push_str(&section(1, true));
+    with_body_and_note(&body, &exact_line(500, 300, &r("Note")))
+}
+
+fn assert_minimum_row(engine: &EngineSession, split: bool, reserved: bool) {
+    let output: serde_json::Value =
+        serde_json::from_str(&engine.retained_layout_json().unwrap()).unwrap();
+    let pages = output["layout"]["pages"].as_array().unwrap();
+    assert!(pages.len() > 20);
+    let has_reservation = pages.iter().any(|page| {
+        page["footnoteReservedHeight"]
+            .as_f64()
+            .is_some_and(|height| height > 0.0)
+    });
+    assert_eq!(has_reservation, reserved);
+    let first = pages[0]["fragments"].as_array().unwrap();
+    let second = &pages[1]["fragments"][0];
+    assert_eq!(second["kind"], "table");
+    if split {
+        assert_eq!(first[1]["kind"], "table");
+        assert_eq!(first[1]["clipBottom"], 80.0);
+        assert_eq!(second["clipTop"], 80.0);
+    } else {
+        assert_eq!(first.len(), 1);
+        assert!(second["clipTop"].is_null());
+        assert!(second["clipBottom"].is_null());
+    }
+}
+
+#[test]
+fn known_limit_first_pages_preview_ignores_a_footnote_beyond_its_cut() {
+    docx_layout::clear_measure_fonts();
+    let font = docx_layout::register_measure_font(FONT).unwrap();
+    let bytes = minimum_row_document(Some(LAST_BODY_LINE));
+    let (engine, request) = seeded(&bytes, font);
+    let preview = engine
+        .layout_document_with_regions_prefix_retained_json(&request, 1)
+        .unwrap();
+    let preview: serde_json::Value = serde_json::from_str(&preview).unwrap();
+    assert_eq!(preview["provisional"], true);
+    let pages = &preview["layout"]["pages"];
+    assert_eq!(pages[0]["fragments"].as_array().unwrap().len(), 1);
+    let row = &pages[1]["fragments"][0];
+    assert_eq!(row["kind"], "table");
+    assert!(row["clipTop"].is_null() && row["clipBottom"].is_null());
+
+    engine
+        .layout_document_with_regions_retained(&request)
+        .unwrap();
+    assert_minimum_row(&engine, true, true);
+    assert_retained_matches_fresh("completing a preview", &engine, &request, &bytes, font);
+}
+
+#[test]
+fn a_first_distant_footnote_splits_a_moved_row_until_removed() {
+    docx_layout::clear_measure_fonts();
+    let font = docx_layout::register_measure_font(FONT).unwrap();
+    let bytes = minimum_row_document(None);
+    let ctx = EditCtx::local("", "");
+    for with_content in [true, false] {
+        let (engine, request) = seeded(&bytes, font);
+        let mut request: serde_json::Value = serde_json::from_str(&request).unwrap();
+        if !with_content {
+            request["notes"]["contents"] = serde_json::json!([]);
+        }
+        let request = request.to_string();
+        let doc = engine.doc();
+        let at = doc.story_len("body").unwrap() - 1;
+        engine
+            .layout_document_with_regions_retained(&request)
+            .unwrap();
+        assert_minimum_row(&engine, false, false);
+        for insert in [true, false] {
+            let before = engine.stats().incremental_pagination_calls;
+            if insert {
+                doc.insert_embed(
+                    &ctx,
+                    Position::new("body", at),
+                    "noteRef",
+                    vec![("footnoteRefId".to_owned(), yrs::Any::Number(1.0))],
+                )
+                .unwrap();
+            } else {
+                doc.delete_range(&ctx, StoryRange::new("body", at, at + 1))
+                    .unwrap();
+            }
+            engine
+                .layout_document_with_regions_retained(&request)
+                .unwrap();
+            if !with_content {
+                assert!(engine.stats().incremental_pagination_calls > before);
+            }
+            assert_minimum_row(&engine, insert, insert && with_content);
+            assert_retained_matches_fresh("distant footnote", &engine, &request, &bytes, font);
+        }
+    }
+}
+
+#[test]
+fn text_edits_above_inside_and_below_a_moved_row_match_fresh_layout() {
+    docx_layout::clear_measure_fonts();
+    let font = docx_layout::register_measure_font(FONT).unwrap();
+    let bytes = minimum_row_document(None);
+    let (engine, request) = seeded(&bytes, font);
+    let mut request: serde_json::Value = serde_json::from_str(&request).unwrap();
+    request["notes"]["contents"] = serde_json::json!([]);
+    let request = request.to_string();
+    let doc = engine.doc();
+    let below = doc.story_len("body").unwrap() - 2;
+    engine
+        .layout_document_with_regions_retained(&request)
+        .unwrap();
+    assert_minimum_row(&engine, false, false);
+    for (story, at) in [("body", 1), ("body:t0:r0c0", 1), ("body", below)] {
+        let before = engine.stats().incremental_pagination_calls;
+        doc.replace_range(
+            &EditCtx::local("", ""),
+            StoryRange::new(story, at, at + 1),
+            "x",
+        )
+        .unwrap();
+        engine
+            .layout_document_with_regions_retained(&request)
+            .unwrap();
+        assert!(engine.stats().incremental_pagination_calls > before);
+        assert_minimum_row(&engine, false, false);
+        assert_retained_matches_fresh(story, &engine, &request, &bytes, font);
+    }
+}
+
 #[test]
 fn removing_or_adding_the_only_footnote_matches_a_fresh_layout() {
     use serde_json::Value;
@@ -534,32 +680,9 @@ fn removing_or_adding_the_only_footnote_matches_a_fresh_layout() {
     docx_layout::clear_measure_fonts();
     let font = docx_layout::register_measure_font(FONT).unwrap();
     let ctx = EditCtx::local("", "");
-    let line = |id: u32, height: u32, content: &str| {
-        p(
-            &format!("{id:08X}"),
-            &format!(
-                r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="{height}" w:lineRule="exact"/><w:widowControl w:val="0"/></w:pPr>{content}"#
-            ),
-        )
-    };
-    let cell: String = (2..12).map(|id| line(id, 300, &r("Cell"))).collect();
-    let table = format!(
-        r#"<w:tbl><w:tblPr><w:tblW w:w="3600" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3600"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="2100" w:hRule="atLeast"/></w:trPr><w:tc>{cell}</w:tc></w:tr></w:tbl>"#
-    );
-    const PAGE_SIX: u32 = 4 + 3 * 7;
-    const LAST: u32 = 4 + 22 * 7;
-    for reference in [PAGE_SIX, LAST] {
-        let mut body = line(1, 3000, &r("Above"));
-        body.push_str(&table);
-        for index in 0..=LAST {
-            let mut content = r("Body");
-            if index == reference {
-                content.push_str(r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#);
-            }
-            body.push_str(&line(100 + index, 600, &content));
-        }
-        body.push_str(&section(1, true));
-        let bytes = with_body_and_note(&body, &line(500, 300, &r("Note")));
+    const PAGE_SIX: u64 = 4 + 3 * 7;
+    for reference in [PAGE_SIX, LAST_BODY_LINE] {
+        let bytes = minimum_row_document(Some(reference));
         let (probe, request) = seeded(&bytes, font);
         probe
             .layout_document_with_regions_retained(&request)
@@ -607,7 +730,11 @@ fn removing_or_adding_the_only_footnote_matches_a_fresh_layout() {
                     })
                     .map(|(index, _)| index + 1)
                     .collect();
-                let page = if reference == LAST { pages.len() } else { 6 };
+                let page = if reference == LAST_BODY_LINE {
+                    pages.len()
+                } else {
+                    6
+                };
                 assert_eq!(reserved, has_note.then_some(page).as_slice(), "{name}");
             };
             check("initial", true);
@@ -683,35 +810,41 @@ fn removing_or_adding_the_only_footnote_matches_a_fresh_layout() {
     }
 }
 
-#[test]
-fn confirm_v5_each_page_labels_follow_the_settled_footnote_page() {
-    use serde_json::{Value, json};
+fn measured_paragraph(id: u32, lines: usize, height: f64) -> serde_json::Value {
+    use serde_json::json;
 
-    let paragraph = |id: u32, lines: usize, height: f64| {
-        let line = json!({
-            "headRun": 0, "tailRun": 0, "headChar": 0, "tailChar": 1, "width": 10,
-            "ascent": height * 0.8, "descent": height * 0.2, "lineHeight": height
-        });
-        json!({
-            "block": {"kind": "paragraph", "id": id, "attrs": {"widowControl": false},
-                "runs": [{"kind": "text", "text": "x"}]},
-            "measure": {"kind": "paragraph", "lines": vec![line; lines],
-                "totalHeight": height * lines as f64}
-        })
-    };
-    let cell = paragraph(3, 3, 20.0);
-    let table = json!({
-        "block": {"kind": "table", "id": 2, "columnWidths": [100], "rows": [{
-            "id": 6, "height": 50, "heightRule": "atLeast",
-            "cells": [{"id": 7, "blocks": [cell["block"]]}]
+    let line = json!({
+        "headRun": 0, "tailRun": 0, "headChar": 0, "tailChar": 1, "width": 10,
+        "ascent": height * 0.8, "descent": height * 0.2, "lineHeight": height
+    });
+    json!({
+        "block": {"kind": "paragraph", "id": id, "attrs": {"widowControl": false},
+            "runs": [{"kind": "text", "text": "x"}]},
+        "measure": {"kind": "paragraph", "lines": vec![line; lines],
+            "totalHeight": height * lines as f64}
+    })
+}
+
+fn measured_minimum_row(id: u32, row_id: u32) -> serde_json::Value {
+    let cell = measured_paragraph(id + 1, 3, 20.0);
+    serde_json::json!({
+        "block": {"kind": "table", "id": id, "columnWidths": [100], "rows": [{
+            "id": row_id, "height": 50, "heightRule": "atLeast",
+            "cells": [{"id": row_id + 1, "blocks": [cell["block"]]}]
         }]},
         "measure": {"kind": "table", "columnWidths": [100], "totalWidth": 100,
             "totalHeight": 60, "rows": [{"height": 60, "cells": [{
                 "width": 100, "height": 60, "blocks": [cell["measure"]]
             }]}]}
-    });
+    })
+}
+
+#[test]
+fn per_page_footnote_labels_follow_the_split_table() {
+    use serde_json::{Value, json};
+
     let reference = |note: u32, height| {
-        let mut item = paragraph(3 + note, 1, height);
+        let mut item = measured_paragraph(3 + note, 1, height);
         let run = &mut item["block"]["runs"][0];
         run["pmStart"] = json!(note * 10);
         run["pmEnd"] = json!(note * 10 + 1);
@@ -719,7 +852,10 @@ fn confirm_v5_each_page_labels_follow_the_settled_footnote_page() {
         item
     };
     let request = json!({
-        "measured": [paragraph(1, 1, 60.0), table, reference(1, 20.0), reference(2, 30.0)],
+        "measured": [
+            measured_paragraph(1, 1, 60.0), measured_minimum_row(2, 6),
+            reference(1, 20.0), reference(2, 30.0)
+        ],
         "options": {
             "pageSize": {"w": 100, "h": 100},
             "margins": {"top": 0, "right": 0, "bottom": 0, "left": 0}
@@ -737,30 +873,55 @@ fn confirm_v5_each_page_labels_follow_the_settled_footnote_page() {
     assert_eq!(output["notesConverged"], true);
     let pages = output["layout"]["pages"].as_array().unwrap();
     assert_eq!(pages.len(), 2);
+    for (page, bottom) in pages.iter().zip([100.0, 70.0]) {
+        let margins = page.get("bodyMargins").unwrap_or(&page["margins"]);
+        let reserved = page["footnoteReservedHeight"].as_f64().unwrap_or_default();
+        let limit = page["size"]["h"].as_f64().unwrap() - margins["bottom"].as_f64().unwrap();
+        assert_eq!(limit - reserved, bottom);
+    }
+    assert_eq!(pages[0]["number"], 1);
+    assert_eq!(pages[1]["number"], 2);
+    let fragments = |page: &Value| {
+        page["fragments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|part| {
+                (
+                    part["blockId"].as_f64().unwrap(),
+                    part["y"].as_f64().unwrap(),
+                    part["height"].as_f64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(fragments(&pages[0]), [(1.0, 0.0, 60.0), (2.0, 60.0, 40.0)]);
+    assert_eq!(
+        fragments(&pages[1]),
+        [(2.0, 0.0, 20.0), (4.0, 20.0, 20.0), (5.0, 40.0, 30.0)]
+    );
+    assert!(pages[0]["footnoteReservedHeight"].is_null());
+    assert!(pages[0]["noteAreas"].is_null());
     assert_eq!(pages[1]["footnoteReservedHeight"], 30.0);
+    assert_eq!(pages[1]["noteAreas"].as_array().unwrap().len(), 1);
+    assert_eq!(pages[1]["noteAreas"][0]["y"], 70.0);
     let notes = pages[1]["noteAreas"][0]["notes"].as_array().unwrap();
     assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0]["id"], 1);
+    assert_eq!(notes[1]["id"], 2);
+    assert_eq!(notes[0]["height"], 9.0);
+    assert_eq!(notes[1]["height"], 9.0);
     assert_eq!(notes[0]["displayLabel"], "1");
     assert_eq!(notes[1]["displayLabel"], "2");
 }
 
 #[test]
-fn confirm_v7_empty_hide_mark_row_leaves_three_text_lines_on_page_one() {
+fn empty_hide_mark_row_leaves_three_text_lines_on_page_one() {
     use serde_json::{Value, json};
 
     docx_layout::clear_measure_fonts();
     let font = docx_layout::register_measure_font(FONT).unwrap();
-    let lines: String = (1..=4)
-        .map(|index| {
-            p(
-                &format!("{index:08X}"),
-                &format!(
-                    r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="300" w:lineRule="exact"/><w:widowControl w:val="0"/></w:pPr>{}"#,
-                    r("Text")
-                ),
-            )
-        })
-        .collect();
+    let lines: String = (1..=4).map(|id| exact_line(id, 300, &r("Text"))).collect();
     let bytes = with_body(&format!(
         r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr>
            <w:tblGrid><w:gridCol w:w="1500"/></w:tblGrid>
@@ -807,32 +968,12 @@ fn check_split_row_before_float(page_height: u32) {
     use docx_layout::types::{Fragment, Input};
     use serde_json::json;
 
-    let paragraph = |id: u32, lines: usize, height: f64| {
-        let line = json!({
-            "headRun": 0, "tailRun": 0, "headChar": 0, "tailChar": 1, "width": 10,
-            "ascent": height * 0.8, "descent": height * 0.2, "lineHeight": height
-        });
-        json!({
-            "block": {"kind": "paragraph", "id": id, "attrs": {"widowControl": false},
-                "runs": [{"kind": "text", "text": "x"}]},
-            "measure": {"kind": "paragraph", "lines": vec![line; lines],
-                "totalHeight": height * lines as f64}
-        })
-    };
     let input = |height| -> Input {
-        let cell = paragraph(4, 3, 20.0);
-        let table = json!({
-            "block": {"kind": "table", "id": 3, "columnWidths": [100], "rows": [{
-                "id": 5, "height": 50, "heightRule": "atLeast",
-                "cells": [{"id": 6, "blocks": [cell["block"]]}]
-            }]},
-            "measure": {"kind": "table", "columnWidths": [100], "totalWidth": 100,
-                "totalHeight": 60, "rows": [{"height": 60, "cells": [{
-                    "width": 100, "height": 60, "blocks": [cell["measure"]]
-                }]}]}
-        });
         serde_json::from_value(json!({
-            "measured": [paragraph(1, 1, height), paragraph(2, 1, 20.0), table],
+            "measured": [
+                measured_paragraph(1, 1, height), measured_paragraph(2, 1, 20.0),
+                measured_minimum_row(3, 5)
+            ],
             "options": {
                 "pageSize": {"w": 100, "h": page_height},
                 "margins": {"top": 0, "right": 0, "bottom": 0, "left": 0},

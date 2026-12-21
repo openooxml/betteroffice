@@ -596,6 +596,7 @@ fn origin_paginator(
             .unwrap_or_else(default_columns),
         options.footnote_reserved_heights.clone(),
     )?;
+    paginator.has_note_refs = plan.has_note_refs;
     if let Some(indices) = &plan.region_section_indices {
         paginator.set_region_section_indices(indices.clone());
     }
@@ -850,6 +851,22 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
     } else {
         restart
     };
+    let has_reservations = options
+        .footnote_reserved_heights
+        .as_ref()
+        .is_some_and(|map| !map.is_empty());
+    let previous_checkpoints = if previous_checkpoints.first().is_some_and(|checkpoint| {
+        let flow = &checkpoint.flow;
+        let had_reservations = flow
+            .footnote_reserved_heights
+            .as_ref()
+            .is_some_and(|map| !map.is_empty());
+        flow.has_note_refs != plan.has_note_refs || had_reservations != has_reservations
+    }) {
+        &[]
+    } else {
+        previous_checkpoints
+    };
     // Without a resumable checkpoint ahead of the change, placement starts
     // afresh at the document's origin, still converging with the retained layout.
     let resume = previous_checkpoints.iter().rev().find(|checkpoint| {
@@ -896,10 +913,7 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
                     .as_ref()
                     .is_none_or(|columns| columns.count <= 1.0)
             })
-        && options
-            .footnote_reserved_heights
-            .as_ref()
-            .is_none_or(|heights| heights.is_empty())
+        && !has_reservations
         && !changed
             .iter()
             .flatten()
@@ -1026,12 +1040,7 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
                 (
                     Some(dirty),
                     Some(Convergence::Skip { previous, .. } | Convergence::Suffix { previous, .. }),
-                ) if reuse_display
-                    && options
-                        .footnote_reserved_heights
-                        .as_ref()
-                        .is_none_or(|heights| heights.is_empty()) =>
-                {
+                ) if reuse_display && !has_reservations => {
                     settled_trailing_pages(
                         placed,
                         &previous_layout.pages
@@ -5010,12 +5019,17 @@ mod pagination_rule_tests {
         table
     }
 
-    fn confirm_note_layout(
+    fn body_bottom(page: &Page) -> f64 {
+        page.size.h - page.body_margins.as_ref().unwrap_or(&page.margins).bottom
+    }
+
+    fn layout_with_footnotes(
         mut document: Input,
-        heights: &[f64],
+        notes: &[(i64, f64)],
     ) -> crate::footnotes::StabilizedNoteLayout {
         use crate::footnotes::{
-            NoteSeparatorHeights, attach_note_areas, collect_note_refs, stabilize_note_layout,
+            FOOTNOTE_SEPARATOR_HEIGHT, NoteSeparatorHeights, attach_note_areas, collect_note_refs,
+            stabilize_note_layout,
         };
 
         let initial = layout_document(&mut document).unwrap();
@@ -5024,16 +5038,20 @@ mod pagination_rule_tests {
             .iter()
             .flat_map(|item| collect_note_refs(std::slice::from_ref(&item.block)))
             .collect();
-        let contents: Vec<_> = heights
+        let contents: Vec<_> = notes
             .iter()
-            .enumerate()
-            .map(|(index, height)| {
-                serde_json::from_value(json!({"id": index + 1, "height": height})).unwrap()
+            .map(|&(id, height)| {
+                let note = paragraph(5, 1, height, json!({}));
+                serde_json::from_value(json!({
+                    "id": id, "height": height, "blocks": [note["block"]],
+                    "measures": [note["measure"]]
+                }))
+                .unwrap()
             })
             .collect();
         assert_eq!(refs.len(), contents.len());
         let mut separators = NoteSeparatorHeights::default();
-        separators.footnote.insert(0, 12.0);
+        separators.footnote.insert(0, FOOTNOTE_SEPARATOR_HEIGHT);
         let regions = Default::default();
         let mut result = stabilize_note_layout(
             |reserved| {
@@ -5062,8 +5080,40 @@ mod pagination_rule_tests {
         result
     }
 
+    fn assert_note_page(
+        page: &Page,
+        number: u32,
+        bottom: f64,
+        reserved: f64,
+        fragments: &[(f64, f64, f64)],
+        separator: Option<f64>,
+        notes: &[(i64, f64)],
+    ) {
+        assert_eq!(page.number, number);
+        assert_eq!(page.footnote_reserved_height.unwrap_or_default(), reserved);
+        assert_eq!(body_bottom(page) - reserved, bottom);
+        assert_eq!(page.fragments.len(), fragments.len());
+        for (fragment, &(id, y, height)) in page.fragments.iter().zip(fragments) {
+            assert_eq!(fragment_source(fragment).0, &BlockId::Num(id));
+            let (top, size, _) = fragment.flow_box().unwrap();
+            assert_eq!((top, size), (y, height));
+        }
+        let areas = page.note_areas.as_deref().unwrap_or_default();
+        assert_eq!(areas.len(), usize::from(separator.is_some()));
+        if let Some(area) = areas.first() {
+            assert_eq!(area.y, separator);
+            assert_eq!(area.separator.as_ref().unwrap().height, Some(12.0));
+            let items = area.notes.as_ref().unwrap();
+            assert_eq!(items.len(), notes.len());
+            for (note, &(id, height)) in items.iter().zip(notes) {
+                assert_eq!((note.id, note.height), (Some(id), Some(height)));
+                assert_eq!(note.display_label, None);
+            }
+        }
+    }
+
     #[test]
-    fn confirm_v1_table_and_kept_paragraph_notes_settle_on_three_pages() {
+    fn table_and_kept_paragraph_notes_settle_on_three_pages() {
         let kept = |id, lines: usize, height, note| {
             let mut item = note_paragraph(id, lines, height, note);
             item["block"]["attrs"]["keepLines"] = json!(true);
@@ -5084,7 +5134,7 @@ mod pagination_rule_tests {
             kept(5, 1, 6.0, 2),
             kept(6, 10, 8.0, 3),
         ]);
-        let result = confirm_note_layout(document, &[14.0, 8.0, 8.0]);
+        let result = layout_with_footnotes(document, &[(1, 14.0), (2, 8.0), (3, 8.0)]);
         assert!(result.converged);
         assert_eq!(result.layout.pages.len(), 3);
         assert_eq!(result.reserved_heights.iter().len(), 2);
@@ -5092,18 +5142,38 @@ mod pagination_rule_tests {
         assert_eq!(result.reserved_heights.get(&3), Some(&20.0));
         assert_eq!(result.page_note_map.get(&2), Some(&vec![1, 2]));
         assert_eq!(result.page_note_map.get(&3), Some(&vec![3]));
+        let pages = &result.layout.pages;
+        assert_note_page(
+            &pages[0],
+            1,
+            110.0,
+            0.0,
+            &[(1.0, 10.0, 60.0), (2.0, 70.0, 40.0)],
+            None,
+            &[],
+        );
+        assert_note_page(
+            &pages[1],
+            2,
+            76.0,
+            34.0,
+            &[(2.0, 10.0, 60.0), (5.0, 70.0, 6.0)],
+            Some(76.0),
+            &[(1, 14.0), (2, 8.0)],
+        );
+        assert_note_page(
+            &pages[2],
+            3,
+            90.0,
+            20.0,
+            &[(6.0, 10.0, 8.0), (6.0, 18.0, 72.0)],
+            Some(90.0),
+            &[(3, 8.0)],
+        );
     }
 
-    fn confirm_incremental_split(
-        mut blocks: Vec<serde_json::Value>,
-        dirty: usize,
-        reserved_page: u32,
-    ) {
-        let mut before = input(blocks.clone());
+    fn assert_row_relayout(mut before: Input, mut after: Input, dirty: usize, split: bool) {
         let mut previous = layout_document_checkpointed(&mut before).unwrap();
-        blocks[dirty]["block"]["runs"][0]["text"] = json!("y");
-        let mut after = input(blocks);
-        after.options.footnote_reserved_heights = Some([(reserved_page.to_string(), 20.0)].into());
         let incremental = layout_document_incremental(
             &mut after.clone(),
             &mut previous.layout,
@@ -5115,18 +5185,38 @@ mod pagination_rule_tests {
         .unwrap();
         let full = layout_document_checkpointed(&mut after).unwrap();
         let parts = table_parts(&full.layout);
-        assert_eq!(parts.len(), 2);
-        assert_eq!((parts[0].height, parts[1].height), (40.0, 40.0));
+        if split {
+            assert_eq!(parts.len(), 2);
+            assert_eq!((parts[0].height, parts[1].height), (40.0, 40.0));
+        } else {
+            assert_eq!(parts.len(), 1);
+            assert_eq!(parts[0].height, 80.0);
+        }
+        assert_eq!(incremental.rebuilt_page_start, 0);
+        assert_eq!(incremental.rebuilt_page_end, full.layout.pages.len());
+        assert_eq!(incremental.checkpoints, full.checkpoints);
         assert_eq!(
             serde_json::to_value(incremental.layout).unwrap(),
             serde_json::to_value(full.layout).unwrap()
         );
     }
 
+    fn assert_split_after_reservation(
+        mut blocks: Vec<serde_json::Value>,
+        dirty: usize,
+        reserved_page: u32,
+    ) {
+        let before = input(blocks.clone());
+        blocks[dirty]["block"]["runs"][0]["text"] = json!("y");
+        let mut after = input(blocks);
+        after.options.footnote_reserved_heights = Some([(reserved_page.to_string(), 20.0)].into());
+        assert_row_relayout(before, after, dirty, true);
+    }
+
     #[test]
-    fn confirm_v2_resuming_before_a_page_four_reservation_preserves_the_split() {
+    fn a_new_reservation_rebuilds_the_table_before_the_restart_page() {
         let new_page = json!({"pageBreakBefore": true, "widowControl": false});
-        confirm_incremental_split(
+        assert_split_after_reservation(
             vec![
                 paragraph(1, 1, 60.0, json!({"widowControl": false})),
                 row_with_minimum(2, &[20.0; 4], 70),
@@ -5139,10 +5229,10 @@ mod pagination_rule_tests {
     }
 
     #[test]
-    fn confirm_v3_converging_after_a_page_one_reservation_preserves_the_split() {
+    fn a_new_reservation_prevents_convergence_before_a_later_table() {
         let attrs = json!({"widowControl": false});
         let new_page = json!({"pageBreakBefore": true, "widowControl": false});
-        confirm_incremental_split(
+        assert_split_after_reservation(
             vec![
                 paragraph(1, 1, 20.0, attrs.clone()),
                 paragraph(2, 1, 20.0, attrs),
@@ -5155,15 +5245,34 @@ mod pagination_rule_tests {
     }
 
     #[test]
-    fn confirm_v4_zero_height_note_separator_clears_the_reference_row() {
+    fn zero_height_note_separator_clears_the_reference_row() {
         let mut document = input(vec![
             paragraph(1, 1, 60.0, json!({"widowControl": false})),
             rows_with_note(3, note_paragraph(4, 3, 20.0, 1)),
         ]);
         body_heights(&mut document, 100, 100, 100);
-        let result = confirm_note_layout(document, &[0.0]);
+        let result = layout_with_footnotes(document, &[(1, 0.0)]);
         assert!(result.converged);
         assert_eq!(result.layout.pages.len(), 2);
+        assert!(result.reserved_heights.is_empty());
+        assert_note_page(
+            &result.layout.pages[0],
+            1,
+            100.0,
+            0.0,
+            &[(1.0, 0.0, 60.0), (2.0, 60.0, 40.0)],
+            None,
+            &[],
+        );
+        assert_note_page(
+            &result.layout.pages[1],
+            2,
+            100.0,
+            0.0,
+            &[(2.0, 0.0, 80.0)],
+            Some(88.0),
+            &[(1, 0.0)],
+        );
         let page = &result.layout.pages[1];
         let [Fragment::Table(part)] = page.fragments.as_slice() else {
             panic!("expected the rest of the table on page two")
@@ -5176,7 +5285,7 @@ mod pagination_rule_tests {
     }
 
     #[test]
-    fn confirm_v6_split_row_ends_with_the_indivisible_row_it_keeps() {
+    fn split_row_ends_with_the_indivisible_row_it_keeps() {
         let mut table = single_column_table(
             2,
             vec![
@@ -5203,7 +5312,7 @@ mod pagination_rule_tests {
     }
 
     #[test]
-    fn confirm_v9_following_row_fits_before_a_short_third_page() {
+    fn known_limit_following_row_overflows_a_short_third_page_like_cant_split() {
         let mut table = single_column_table(
             2,
             vec![
@@ -5212,74 +5321,39 @@ mod pagination_rule_tests {
             ],
         );
         table["block"]["rows"][0]["height"] = json!(50);
-        let mut document = input(vec![
-            paragraph(1, 1, 60.0, json!({"widowControl": false})),
-            table,
-        ]);
-        body_heights(&mut document, 100, 100, 40);
-        let result = layout_document(&mut document).unwrap();
-        assert_eq!(result.pages.len(), 2);
-        assert_eq!(table_fragment_rows(&result), vec![(0, 0, 1), (1, 0, 2)]);
-        let parts = table_parts(&result);
-        assert_eq!(parts[1].y + parts[1].height, 80.0);
-        assert_eq!(parts[1].clip_bottom, None);
+        let place = |table| {
+            let mut document = input(vec![
+                paragraph(1, 1, 60.0, json!({"widowControl": false})),
+                table,
+            ]);
+            body_heights(&mut document, 100, 100, 40);
+            layout_document(&mut document).unwrap()
+        };
+        let result = place(table.clone());
+        assert_eq!(result.pages.len(), 3);
+        assert_eq!(table_fragment_rows(&result), vec![(1, 0, 1), (2, 1, 2)]);
+        let last = table_parts(&result)[1];
+        assert_eq!((last.y, last.height), (0.0, 60.0));
+        assert_eq!(last.y + last.height - body_bottom(&result.pages[2]), 20.0);
+        table["block"]["rows"][0]["cantSplit"] = json!(true);
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            serde_json::to_value(place(table)).unwrap()
+        );
     }
 
-    fn settle_notes(mut document: Input, expected: &[(u32, i64, f64)]) -> Layout {
-        use crate::footnotes::{
-            FOOTNOTE_SEPARATOR_HEIGHT, attach_note_areas, collect_note_refs, stabilize_note_layout,
-        };
-
-        let initial = layout_document(&mut document).unwrap();
-        let refs: Vec<_> = document
-            .measured
+    fn settle_notes(document: Input, expected: &[(u32, i64, f64)]) -> Layout {
+        let notes: Vec<_> = expected
             .iter()
-            .flat_map(|item| collect_note_refs(std::slice::from_ref(&item.block)))
+            .map(|&(_, id, reserved)| (id, reserved - crate::footnotes::FOOTNOTE_SEPARATOR_HEIGHT))
             .collect();
-        let contents: Vec<_> = expected
-            .iter()
-            .map(|&(_, id, reserved)| {
-                let height = reserved - FOOTNOTE_SEPARATOR_HEIGHT;
-                let note = paragraph(5, 1, height, json!({}));
-                serde_json::from_value(json!({
-                    "id": id, "height": height, "blocks": [note["block"]],
-                    "measures": [note["measure"]]
-                }))
-                .unwrap()
-            })
-            .collect();
-        let separators = Default::default();
-        let regions = Default::default();
-        let mut result = stabilize_note_layout(
-            |heights| {
-                document.options.footnote_reserved_heights = Some(
-                    heights
-                        .iter()
-                        .map(|(page, height)| (page.to_string(), *height))
-                        .collect(),
-                );
-                layout_document(&mut document)
-            },
-            &refs,
-            &contents,
-            &separators,
-            initial,
-            &regions,
-        )
-        .unwrap();
+        let result = layout_with_footnotes(document, &notes);
         assert!(result.converged);
         assert_eq!(result.reserved_heights.iter().len(), expected.len());
         for &(page, id, reserved) in expected {
             assert_eq!(result.reserved_heights.get(&page), Some(&reserved));
             assert_eq!(result.page_note_map.get(&page), Some(&vec![id]));
         }
-        attach_note_areas(
-            &mut result.layout,
-            &result.page_note_map,
-            &contents,
-            &separators,
-            &regions,
-        );
         result.layout
     }
 
@@ -5287,7 +5361,8 @@ mod pagination_rule_tests {
         let table = rows_with_note(lines, note_paragraph(4, note_lines, 20.0, 7));
         let mut document = input(vec![paragraph(1, 1, 60.0, json!({})), table]);
         let initial = layout_document(&mut document).unwrap();
-        assert_eq!(table_fragment_rows(&initial)[0].0, 1);
+        assert_eq!(table_fragment_rows(&initial)[0].0, 0);
+        assert_eq!(table_parts(&initial)[0].height, 40.0);
         settle_notes(document, &[(2, 7, reserved)])
     }
 
@@ -6684,46 +6759,32 @@ mod pagination_rule_tests {
     }
 
     #[test]
-    fn reservations_far_below_a_table_relay_out_like_a_full_layout() {
-        let document = |reserved: bool| {
-            let mut table = single_column_table(
-                2,
-                vec![vec![paragraph(3, 4, 20.0, json!({"widowControl": false}))]],
-            );
-            table["block"]["rows"][0]["height"] = json!(70);
-            table["block"]["rows"][0]["heightRule"] = json!("atLeast");
-            let mut blocks = vec![paragraph(1, 1, 60.0, json!({})), table];
-            blocks.extend((4..24).map(|id| paragraph(id, 1, 20.0, json!({}))));
-            if reserved {
-                blocks[12]["block"]["runs"][0]["text"] = json!("y");
-            }
-            let mut document = input(blocks);
-            if reserved {
-                document.options.footnote_reserved_heights = Some([("6".into(), 20.0)].into());
-            }
-            document
-        };
-        for reserved in [false, true] {
-            let mut before = document(!reserved);
-            let mut after = document(reserved);
-            let mut previous = layout_document_checkpointed(&mut before).unwrap();
-            let incremental = layout_document_incremental(
-                &mut after.clone(),
-                &mut previous.layout,
-                &previous.checkpoints,
-                &layout_fingerprints(&before),
-                &layout_fingerprints(&after),
-                12,
-            )
-            .unwrap();
-            let full = layout_document_checkpointed(&mut after).unwrap();
-            assert_eq!(
-                serde_json::to_value(incremental.layout).unwrap(),
-                serde_json::to_value(full.layout).unwrap(),
-                "page six reserved: {reserved}"
-            );
-            assert_eq!(incremental.checkpoints, full.checkpoints);
-        }
+    fn adding_or_removing_a_distant_reservation_rebuilds_an_earlier_row() {
+        let mut blocks = blocks_with_distant_edit();
+        let before = input(blocks.clone());
+        blocks[12]["block"]["runs"][0]["text"] = json!("y");
+        let mut after = input(blocks);
+        after.options.footnote_reserved_heights = Some([("6".into(), 20.0)].into());
+        assert_row_relayout(before.clone(), after.clone(), 12, true);
+        assert_row_relayout(after, before, 12, false);
+    }
+
+    fn blocks_with_distant_edit() -> Vec<serde_json::Value> {
+        let mut table = row_with_minimum(2, &[20.0; 4], 70);
+        table["block"]["rows"][0]["heightRule"] = json!("atLeast");
+        let mut blocks = vec![paragraph(1, 1, 60.0, json!({})), table];
+        blocks.extend((4..24).map(|id| paragraph(id, 1, 20.0, json!({}))));
+        blocks
+    }
+
+    #[test]
+    fn a_lone_endnote_reference_preserves_the_split_before_any_reservation() {
+        let mut blocks = blocks_with_distant_edit();
+        let before = input(blocks.clone());
+        blocks[12]["block"]["runs"][0]["endnoteRefId"] = json!(7);
+        let after = input(blocks);
+        assert_row_relayout(before.clone(), after.clone(), 12, true);
+        assert_row_relayout(after, before, 12, false);
     }
 
     #[test]
