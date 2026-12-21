@@ -325,7 +325,7 @@ pub(super) fn inline(run: Run) -> ParagraphContent {
     ParagraphContent::Inline(InlineNode::Run(run))
 }
 
-pub(super) fn attributes(attrs: &Attrs) -> Result<Properties, ProjectionError> {
+pub(crate) fn attributes(attrs: &Attrs) -> Result<Properties, ProjectionError> {
     properties(attrs)
 }
 
@@ -338,7 +338,7 @@ fn properties<T: serde::Serialize>(input: &T) -> Result<Properties, ProjectionEr
     }
 }
 
-fn direct(attrs: &Properties) -> Properties {
+pub(crate) fn direct(attrs: &Properties) -> Properties {
     let mut result = Properties::new();
     for (mark, property) in [
         ("bold", "bold"),
@@ -773,7 +773,7 @@ fn source_runs(paragraph: &Paragraph) -> Vec<SourceRun<'_>> {
             }
             InlineNode::SimpleField(_) | InlineNode::ComplexField(_) | InlineNode::Math(_) => 1,
             InlineNode::RawXml(raw)
-                if raw.xml.trim_start().starts_with("<w:")
+                if crate::seed::kept_word_inline(&raw.xml)
                     && !raw.xml.trim_end().ends_with("/>") =>
             {
                 1
@@ -1240,7 +1240,7 @@ fn edit_midpoint(
     None
 }
 
-fn run_content(text: &str, formatting: &Properties) -> Vec<RunContent> {
+pub(crate) fn run_content(text: &str, formatting: &Properties) -> Vec<RunContent> {
     let fonts: Vec<_> = ["ascii", "hAnsi", "eastAsia", "cs"]
         .into_iter()
         .filter_map(|slot| {

@@ -111,20 +111,21 @@ pub fn paint_text(pixmap: &mut Pixmap, run: &TextRun) {
         return;
     }
     let segments = segments(run.faces, run.stack, run.text);
-    let width: f32 = segments
+    let advances: Vec<f32> = segments
         .iter()
         .map(|&(index, text)| {
             with_face(run.faces, run.stack, index, |face| {
                 segment_width(face, text, run.font_size_pt)
             })
         })
-        .sum();
+        .collect();
+    let width: f32 = advances.iter().sum();
     let mut x = match run.align {
         Align::Left => run.x,
         Align::Center => run.x - width / 2.0,
         Align::Right => run.x - width,
     };
-    for (index, text) in segments {
+    for ((index, text), advance) in segments.into_iter().zip(advances) {
         let selected = run.faces.get(index);
         let part = TextRun {
             x,
@@ -134,10 +135,10 @@ pub fn paint_text(pixmap: &mut Pixmap, run: &TextRun) {
             italic: run.italic && selected.is_none_or(|face| !face.italic),
             ..*run
         };
-        x += with_face(run.faces, run.stack, index, |face| {
+        with_face(run.faces, run.stack, index, |face| {
             paint_text_face(pixmap, &part, face);
-            segment_width(face, text, run.font_size_pt)
         });
+        x += advance;
     }
 }
 
@@ -161,7 +162,7 @@ fn paint_text_face(pixmap: &mut Pixmap, run: &TextRun, face: RunFace<'_>) {
     paint.anti_alias = true;
 
     // tiny-skia mask clipping costs O(pixmap) per run; runs inside the clip
-    // paint directly, overflowing runs paint into a clip-sized scratch and blit.
+    // paint directly, overflowing runs paint into a scratch and blit.
     let ascent = face.ascender() as f32 * scale;
     let descent = face.descender() as f32 * scale;
     let run_width = total as f32 * scale;
@@ -177,11 +178,7 @@ fn paint_text_face(pixmap: &mut Pixmap, run: &TextRun, face: RunFace<'_>) {
         return;
     }
 
-    let ox = run.clip.x.floor();
-    let oy = run.clip.y.floor();
-    let sw = ((run.clip.x + run.clip.w).ceil() - ox).max(1.0) as u32;
-    let sh = ((run.clip.y + run.clip.h).ceil() - oy).max(1.0) as u32;
-    let Some(mut scratch) = Pixmap::new(sw, sh) else {
+    let Some((mut scratch, ox, oy)) = text_scratch(pixmap, run.clip) else {
         return;
     };
     paint_run(
@@ -231,6 +228,9 @@ fn paint_rotated_text_with_face(
     number_format: Option<&NumberFormatLayout>,
     face: RunFace<'_>,
 ) {
+    let Some((mut scratch, ox, oy)) = text_scratch(pixmap, run.clip) else {
+        return;
+    };
     let scale = run.font_size_pt * PX_PER_PT / face.units_per_em() as f32;
     let (segments, run_width) = match number_format {
         Some(layout) => {
@@ -289,13 +289,6 @@ fn paint_rotated_text_with_face(
     };
     let cx = bbox_left + bbox_w / 2.0;
     let cy = bbox_top + bbox_h / 2.0;
-    let ox = run.clip.x.floor();
-    let oy = run.clip.y.floor();
-    let sw = ((run.clip.x + run.clip.w).ceil() - ox).max(1.0) as u32;
-    let sh = ((run.clip.y + run.clip.h).ceil() - oy).max(1.0) as u32;
-    let Some(mut scratch) = Pixmap::new(sw, sh) else {
-        return;
-    };
     let mut paint = Paint::default();
     paint.set_color(run.color);
     paint.anti_alias = true;

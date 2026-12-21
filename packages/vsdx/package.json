@@ -1,6 +1,6 @@
 {
   "name": "@betteroffice/vsdx",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "description": "In-development VSDX parsing, editing, and rendering core for Rust and WebAssembly.",
   "type": "module",
@@ -48,8 +48,5 @@
     "type": "git",
     "url": "https://github.com/openooxml/betteroffice.git",
     "directory": "packages/vsdx"
-  },
-  "publishConfig": {
-    "access": "public"
   }
 }

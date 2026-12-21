@@ -16,10 +16,62 @@ from betteroffice_docx import (
     Document,
     RenderError,
 )
+from conftest import PARTS, R, W, _package
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 LAYOUT_TESTS = Path(__file__).resolve().parents[3] / "crates" / "docx-layout" / "tests"
 FONT_FIXTURES = Path(__file__).resolve().parents[3] / "crates/betteroffice-fonts/tests/fixtures"
+
+
+def test_missing_paragraph_defaults_render_like_word_spacing(font_bytes: bytes) -> None:
+    cases = json.loads(
+        (LAYOUT_TESTS.parents[1] / "docx-edit/tests/fixtures/paragraph-defaults/cases.json")
+        .read_text(encoding="utf-8")
+    )
+
+    def open_document(defaults: str) -> Document:
+        parts = PARTS.copy()
+        paragraph = (
+            '<w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/></w:rPr>'
+            '<w:t>Body</w:t></w:r></w:p>'
+        )
+        parts["word/document.xml"] = (
+            f'<w:document xmlns:w="{W}"><w:body>{paragraph * 35}</w:body></w:document>'
+        )
+        parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
+            "</Types>",
+            '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-'
+            'officedocument.wordprocessingml.styles+xml"/></Types>',
+        )
+        parts["word/_rels/document.xml.rels"] = parts["word/_rels/document.xml.rels"].replace(
+            "</Relationships>",
+            f'<Relationship Id="styles" Type="{R}/styles" Target="styles.xml"/></Relationships>',
+        )
+        parts["word/styles.xml"] = (
+            f'<w:styles xmlns:w="{W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" '
+            f'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">{defaults}</w:styles>'
+        )
+        document = Document.open(_package(parts))
+        document.register_font("Calibri", font_bytes)
+        return document
+
+    for case in cases:
+        document = open_document(case["xml"])
+        first = document.render_png({"page": 0}).bytes
+        assert first.startswith(PNG_MAGIC)
+        if case["after"] in (None, 0):
+            with pytest.raises(RenderError):
+                document.render_png({"page": 1})
+            continue
+        assert document.render_png({"page": 1}).bytes.startswith(PNG_MAGIC)
+        runs = "<w:rPrDefault><w:rPr><w:sz w:val='22'/></w:rPr></w:rPrDefault>" if (
+            "rPrDefault" in case["xml"]
+        ) else ""
+        reference = (
+            f'<w:docDefaults>{runs}<w:pPrDefault><w:pPr><w:spacing w:after="160" '
+            'w:line="278" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>'
+        )
+        assert first == open_document(reference).render_png({"page": 0}).bytes
 
 
 def _page(width: int, height: int) -> DisplayList:

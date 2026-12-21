@@ -212,3 +212,32 @@ test('MCP discovers comments and replies and resolves by id', async () => {
     } finally { reopened.close(); }
   } finally { await client.close(); await server.close(); await rm(root, { recursive: true, force: true }); }
 });
+
+test('stdio stdout carries only JSON-RPC while a table-cell edit accepted as tracked changes is exported', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'docx-stdout-mcp-'));
+  const client = new Client({ name: 'docx-stdout-test', version: '1' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve(import.meta.dir, '../src/cli.ts'), '--root', root], stderr: 'pipe', env: cliEnv() });
+  let stderr = '';
+  transport.stderr?.on('data', chunk => { stderr += String(chunk); });
+  const transportErrors: string[] = [];
+  client.onerror = error => { transportErrors.push(error.message); };
+  try {
+    await writeFile(join(root, 'report.docx'), await editFixture());
+    await client.connect(transport);
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const output = await client.callTool({ name, arguments: args });
+      expect(output.isError, JSON.stringify(output.structuredContent)).not.toBe(true);
+      return output.structuredContent as Record<string, any>;
+    };
+    const { document } = await call('office_open', { path: 'report.docx' });
+    const [hit] = (await call('office_grep', { document, query: '1.0M' })).matches;
+    const proposal = await call('office_propose', { document, author: 'MCP', edits: [{ match: hit.match, newText: '1.2M' }] });
+    await call('office_accept', { document, proposal: proposal.id, tracked: true, date: '2026-12-17' });
+    await call('office_export', { document, path: 'saved.docx' });
+    expect(transportErrors).toEqual([]);
+    expect(unexpectedStderr(stderr).replace(/^DOCX_MINIMAL_PATCH replace counts .*\n/gm, '')).toBe('');
+  } finally {
+    await client.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30000);
