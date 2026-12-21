@@ -576,7 +576,9 @@ fn assert_only_text_changed(
     let xml = std::str::from_utf8(body)?;
     let target = format!(">{before}</w:t>");
     assert_eq!(xml.matches(&target).count(), 1);
-    *body = xml.replace(&target, &format!(">{after}</w:t>")).into_bytes();
+    *body = xml
+        .replace(&target, &format!(">{after}</w:t>"))
+        .into_bytes();
     assert_eq!(ooxml_opc::unzip_parts(saved)?, expected);
     Ok(())
 }

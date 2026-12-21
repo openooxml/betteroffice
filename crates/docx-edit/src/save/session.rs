@@ -663,7 +663,8 @@ impl EditingDoc {
                     .retain(|legacy| legacy.ordinal != splice.ordinal);
                 part.paragraph_patches
                     .retain(|patch| patch.ordinal != splice.ordinal);
-                part.format_only.retain(|&ordinal| ordinal != splice.ordinal);
+                part.format_only
+                    .retain(|&ordinal| ordinal != splice.ordinal);
             }
         }
         validate_core_stamp(source, options)?;
