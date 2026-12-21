@@ -164,3 +164,15 @@ test('paragraph navigation respects the toolbar inset in CSS pixels', () => {
     expect(moves[2]).toBeCloseTo(100);
   }
 });
+
+test('nearest alignment keeps an oversized anchor start below the toolbar inset', () => {
+  const anchorRect = () => ({ pageIndex: 1, x: 0, y: 30, width: 10, height: 280 });
+  for (const zoom of [0.8, 1, 1.25]) {
+    for (const [scrollTop, expected] of [[100, 230], [240, 240], [580, 258]] as const) {
+      const { host, scroller, moves } = scene(zoom, scrollTop);
+      const api = scrollApi(host, scroller, { ...queries, anchorRect } as DisplayListQueries);
+      api.revealPositionImpl(1, undefined, { block: 'nearest', offset: 48 });
+      expect(moves[0]).toBeCloseTo(expected);
+    }
+  }
+});

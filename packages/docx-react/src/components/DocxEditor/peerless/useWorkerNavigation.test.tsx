@@ -872,3 +872,16 @@ test('focused plugin navigation leaves the requested toolbar inset', async () =>
     expect(nav.scroller.scrollTop).toBe(382);
   } finally { nav.dispose(); }
 });
+
+test('focused plugin nearest navigation keeps an oversized caret start below the toolbar inset', async () => {
+  const nav = paragraphNavigation({ ...paragraphFallback,
+    navigationTarget: { loc: { story: 'body', paraId: 'target', offset: 0 }, position: 50 } });
+  try {
+    const geometry = nav.viewStore.getSnapshot().geometry!;
+    nav.viewStore.installFrameGeometry({ ...geometry, frameEpoch: geometry.frameEpoch + 1,
+      caret: { x: 10, y: 60, width: 1, height: 150 } });
+    Object.defineProperty(nav.scroller, 'clientHeight', { value: 120 });
+    expect(await nav.navigation().revealParagraph('target', 'body', true, undefined, { block: 'nearest', offset: 48 })).toBe(true);
+    expect(nav.scroller.scrollTop).toBe(12);
+  } finally { nav.dispose(); }
+});

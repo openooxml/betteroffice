@@ -6,6 +6,12 @@ export interface ParagraphScroll {
 export function paragraphDelta(top: number, height: number, viewport: number, options: ParagraphScroll): number {
   const offset = typeof options.offset === 'number' && Number.isFinite(options.offset) ? Math.max(0, options.offset) : 0;
   if (options.block === 'center') return top - offset - (viewport - offset - height) / 2;
-  if (options.block === 'nearest' && top >= offset) return Math.max(0, top + height - viewport);
+  if (options.block === 'nearest') {
+    const start = top - offset;
+    const end = top + height - viewport;
+    if (start > 0 && end > 0) return Math.min(start, end);
+    if (start < 0 && end < 0) return Math.max(start, end);
+    return 0;
+  }
   return top - offset;
 }
