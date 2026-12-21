@@ -237,6 +237,47 @@ fn validating_changes_nothing() {
 }
 
 #[test]
+fn edit_batches_refuse_live_bookmarks_before_adoption() {
+    let start = r#"<w:bookmarkStart w:id="9" w:name="mark"/>"#;
+    let end = r#"<w:bookmarkEnd w:id="9"/>"#;
+    let run = r#"<w:r w:rsidR="00001234"><w:t>Beta</w:t></w:r>"#;
+    for content in [format!("{start}{run}{end}"), format!("{start}{end}{run}")] {
+        let source = package_with(&format!(r#"<w:p w14:paraId="1A000070">{content}</w:p>"#));
+        let mut document = Document::open(&source).unwrap();
+        let version = document.version();
+        let mut prepend = insert_text("1A000070", "X");
+        prepend["at"] = json!("start");
+        let delete = json!({
+            "op": "deleteText",
+            "target": {"kind": "paragraph", "story": "body", "paraId": "1A000070"}
+        });
+        for step in [prepend, delete] {
+            let batch = request(&document, json!([step]));
+            for result in [
+                document.validate_edits(&batch).map(|_| ()),
+                document.apply_edits(&batch).map(|_| ()),
+            ] {
+                assert!(
+                    matches!(
+                        &result,
+                        Err(Error::SessionSave(SessionSaveError::Unsupported(
+                            Unsupported::Paragraph {
+                                family: docx_edit::projection::ProjectionFamily::Markers,
+                                kind,
+                                paragraph: 0,
+                            }
+                        ))) if kind == "bookmarks"
+                    ),
+                    "{result:?}"
+                );
+            }
+            assert_eq!(document.version(), version);
+            assert_eq!(document.save().unwrap(), source);
+        }
+    }
+}
+
+#[test]
 fn an_applied_batch_saves_and_reopens_with_untouched_parts_kept() {
     let source = package();
     let mut document = Document::open(&source).unwrap();
