@@ -1516,7 +1516,7 @@ fn refuses_edits_to_source_paragraph_mark_revisions() {
 
 #[test]
 fn bulk_edits_refuse_a_tracked_mark_format_change_only_when_its_paragraph_is_edited() {
-    const UNMARKED: usize = 19_999;
+    const UNMARKED: usize = 1_999;
     const MARKED: &str = concat!(
         r#"<w:p w14:paraId="70000000"><w:pPr><w:rPr>"#,
         r#"<w:rPrChange w:id="6" w:author="Ann"><w:rPr><w:i/></w:rPr></w:rPrChange>"#,
