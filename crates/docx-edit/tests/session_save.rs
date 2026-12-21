@@ -1638,6 +1638,51 @@ fn refuses_edits_to_source_paragraph_mark_revisions() {
     }
 }
 
+#[test]
+fn bulk_edits_refuse_a_tracked_mark_format_change_only_when_its_paragraph_is_edited() {
+    const UNMARKED: usize = 1_999;
+    const MARKED: &str = concat!(
+        r#"<w:p w14:paraId="70000000"><w:pPr><w:rPr>"#,
+        r#"<w:rPrChange w:id="6" w:author="Ann"><w:rPr><w:i/></w:rPr></w:rPrChange>"#,
+        "</w:rPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>",
+    );
+    let mut body: String = (1..=UNMARKED)
+        .map(|id| format!(r#"<w:p w14:paraId="{id:08X}"><w:r><w:t>x</w:t></w:r></w:p>"#))
+        .collect();
+    body.push_str(MARKED);
+    let session = open(&package(&body));
+    session
+        .toggle_mark(
+            "body",
+            "00000001",
+            0,
+            &format!("{UNMARKED:08X}"),
+            1,
+            r#"{"type":"bold"}"#,
+            None,
+            None,
+        )
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains(MARKED));
+    assert_eq!(
+        xml.split("</w:p>").filter(|p| p.contains("<w:b/>")).count(),
+        UNMARKED
+    );
+
+    session
+        .insert_text("body", "70000000", 1, "y", None, None)
+        .unwrap();
+    assert_eq!(
+        refusal(&session),
+        Unsupported::Paragraph {
+            family: ProjectionFamily::Markers,
+            kind: "rPrChange".to_owned(),
+            paragraph: UNMARKED,
+        }
+    );
+}
+
 fn assert_selective_divergence(session: &EditSessionCore, source: &[u8]) {
     let result = session.save_docx(&selective_save(source));
     assert!(
