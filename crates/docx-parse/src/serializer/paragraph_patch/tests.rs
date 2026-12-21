@@ -1068,17 +1068,24 @@ fn paragraph_patch_empty_donor_resets_inherited_bold() {
 
 #[test]
 fn paragraph_patch_empty_donor_respects_explicit_complex_script_bold() {
+    let empty = "<w:p/>";
+    let direct = "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t/></w:r></w:p>";
+    let bold_off = r#"<w:p><w:r><w:rPr><w:b w:val="0"/></w:rPr><w:t>x</w:t></w:r></w:p>"#;
     let both_off =
         r#"<w:p><w:r><w:rPr><w:b w:val="0"/><w:bCs w:val="0"/></w:rPr><w:t>x</w:t></w:r></w:p>"#;
-    for (attrs_json, expected) in [
-        (json!({"bold": true}), "<w:p><w:r><w:t>x</w:t></w:r></w:p>"),
-        (json!({}), both_off),
-        (json!({"boldCs": false}), both_off),
+    for (source, attrs_json, expected) in [
         (
-            json!({"boldCs": true}),
-            r#"<w:p><w:r><w:rPr><w:b w:val="0"/></w:rPr><w:t>x</w:t></w:r></w:p>"#,
+            empty,
+            json!({"bold": true}),
+            "<w:p><w:r><w:t>x</w:t></w:r></w:p>",
         ),
+        (empty, json!({}), both_off),
+        (empty, json!({"boldCs": false}), both_off),
+        (empty, json!({"boldCs": true}), bold_off),
+        (direct, json!({}), bold_off),
+        (direct, json!({"boldCs": false}), both_off),
         (
+            empty,
             json!({"bold": true, "boldCs": false}),
             r#"<w:p><w:r><w:rPr><w:bCs w:val="0"/></w:rPr><w:t>x</w:t></w:r></w:p>"#,
         ),
@@ -1089,7 +1096,7 @@ fn paragraph_patch_empty_donor_respects_explicit_complex_script_bold() {
         plan.text_edits[0].insert[0].inherit = attrs(json!({"bold": true, "boldCs": true}));
         plan.mark_inherit = plan.text_edits[0].insert[0].inherit.clone();
         plan.seed.inherit.paragraph_mark = plan.mark_inherit.clone();
-        assert_eq!(write("<w:p/>", &plan).unwrap(), expected, "{attrs_json}");
+        assert_eq!(write(source, &plan).unwrap(), expected, "{attrs_json}");
     }
 }
 

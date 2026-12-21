@@ -414,7 +414,7 @@ pub(super) fn write(
     }
     let mut output = apply_bytes(source, coalesce_edits(source, lowered, &writes, &text_runs))?;
     if let Some(edit) = empty_insert {
-        output = write_empty(source, lowered, edit, current)?;
+        output = write_empty(source, lowered, edit, patch)?;
     }
     Ok((output, result_units))
 }
@@ -850,8 +850,9 @@ fn write_empty(
     source: &str,
     lowered: &Lowered,
     edit: &TextEditV1,
-    current: bool,
+    patch: &ParagraphPatchV1,
 ) -> Result<String, Failure> {
+    let current = patch.inheritance.is_current();
     let empty: Vec<_> = lowered
         .runs
         .iter()
@@ -879,6 +880,19 @@ fn write_empty(
         .or_else(|| ppr_rpr.map(|at| &source[lowered.xml.nodes[at].span.clone()]))
         .unwrap_or("");
     let defaults = direct_mark_attrs(original)?;
+    let paragraph_defaults = patch.para_inherit.get("defaultTextFormatting");
+    let donor_sets = |flag: &str, twin: &str| {
+        ppr_rpr
+            .into_iter()
+            .chain(empty.first().and_then(|(_, run)| run.properties))
+            .flat_map(|at| &lowered.xml.nodes[at].children)
+            .any(|&at| {
+                let node = &lowered.xml.nodes[at];
+                node.word("rStyle") || node.word(flag) || node.word(twin)
+            })
+    };
+    let direct_bold = donor_sets("b", "bCs");
+    let direct_italic = donor_sets("i", "iCs");
     let mut content = String::new();
     for insert in &edit.insert {
         let mut effective = insert.inherit.clone();
@@ -886,16 +900,17 @@ fn write_empty(
             overlay_default(effective.entry(key.clone()).or_insert(Value::Null), direct);
         }
         let mut deltas = attr_deltas(&effective, &insert.attrs);
-        let keep_twin = |key: &str, twin: &str| {
+        let keep_twin = |key: &str, twin: &str, direct: bool| {
             insert.attrs.contains_key(twin)
-                || (insert.inherit.get(twin) == Some(&Value::Bool(true))
+                || (!direct
+                    && insert.inherit.get(twin) == Some(&Value::Bool(true))
                     && insert.inherit.get(key) == Some(&Value::Bool(true))
-                    && effective.get(key) != insert.attrs.get(key)
+                    && paragraph_defaults.and_then(|v| v.get(key)) != Some(&Value::Bool(false))
                     && insert.attrs.get(key) != Some(&Value::Bool(true)))
         };
         deltas.retain(|delta| match delta.path.first().map(String::as_str) {
-            Some("boldCs") => keep_twin("bold", "boldCs"),
-            Some("italicCs") => keep_twin("italic", "italicCs"),
+            Some("boldCs") => keep_twin("bold", "boldCs", direct_bold),
+            Some("italicCs") => keep_twin("italic", "italicCs", direct_italic),
             _ => true,
         });
         let properties =
