@@ -507,6 +507,11 @@ describe('CI runner routing', () => {
     expect(integration.env).toEqual(rust.env);
     expect(integration.steps.find((step: any) => step.name === 'Test').run).toBe('node scripts/rust-integration-tests.mjs');
     expect(integration.steps.at(-2)).toEqual(rust.steps.at(-1));
+    expect(integration.steps.at(-1)).toEqual({
+      name: 'Remove the build folder before the cache export',
+      if: "always() && steps.ws.outputs.present == 'true'",
+      run: 'rm -rf target',
+    });
     expect(features.steps.map(stepLabel)).toEqual([
       ...setup,
       'Clippy optional features',
