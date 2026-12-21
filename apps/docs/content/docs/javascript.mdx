@@ -52,6 +52,11 @@ Both default to the worker-owned async editor, whose `onReady` API answers reads
 and exports with promises. The deprecated `legacySyncApi` prop enables the synchronous API.
 It stays available through 0.x and is planned for removal in 1.0.0.
 See [Migrating to 0.5](./migrating-to-0-5).
+
+Pass `numberLocale="de-DE"` to the async `XlsxEditor` to show `2.135,00` for `#,##0.00` and enter `80,5` as a number.
+The BCP-47 tag selects decimal and grouping separators independently of the UI language. The default is `en-US`.
+Formula syntax, dates, chart labels, search, clipboard data and API reads stay unchanged.
+
 The XLSX async API offers `calculationStatus()` and `setCalculationContext(ctx)` to read live status and pin the clock and random seed for later edits. Pass `null` to return to the automatic clock and seed.
 
 After pending input commits, `readConditionalFormats({ sheetId })` returns a sheet's rules and the workbook

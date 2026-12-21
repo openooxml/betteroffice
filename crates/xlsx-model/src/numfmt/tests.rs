@@ -856,3 +856,36 @@ fn concurrent_callers_agree_with_a_single_threaded_render() {
         }
     });
 }
+
+#[test]
+fn number_separators_only_change_numeric_tokens() {
+    let de = NumberSeparators {
+        decimal: ',',
+        group: '.',
+    };
+    for (number, code, us, expected) in [
+        (2135.0, "#,##0.00 [$€-407]", "2,135.00 €", "2.135,00 €"),
+        (2135.0, "#,##0.00 [$€-de-DE]", "2,135.00 €", "2.135,00 €"),
+        (2135.5, "General", "2135.5", "2135,5"),
+        (1.25e12, "General", "1.25E+12", "1,25E+12"),
+        (-2135.0, "#,##0.00;(#,##0.00)", "(2,135.00)", "(2.135,00)"),
+        (-2135.0, "#,##0.00", "-2,135.00", "-2.135,00"),
+        (0.125, "0.00%", "12.50%", "12,50%"),
+        (1230.0, "0.00E+00", "1.23E+03", "1,23E+03"),
+        (1234.5, "#,##0 ?/?", "1,234 1/2", "1.234 1/2"),
+        (2135.0, r#"0,.00" kg.,""#, "2.14 kg.,", "2,14 kg.,"),
+        (1.0, "dd.mm.yyyy", "01.01.1900", "01.01.1900"),
+    ] {
+        let render = |sep| format_value_with_separators(&num(number), code, DateSystem::V1900, sep);
+        assert_eq!(render(de).text, expected, "{code}");
+        assert_eq!(render(NumberSeparators::default()).text, us, "{code}");
+        assert_eq!(fv(number, code), us);
+    }
+    let fr = NumberSeparators {
+        decimal: ',',
+        group: '\u{202f}',
+    };
+    let result = format_value_with_separators(&num(1234.5), "#,##0.00_)", DateSystem::V1900, fr);
+    assert_eq!(result.text, "1\u{202f}234,50 ");
+    assert_eq!(result.layout[0].offset, "1\u{202f}234,50".len());
+}

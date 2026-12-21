@@ -66,14 +66,16 @@ impl FormattedValue {
         }
     }
 
-    fn digits(&mut self, text: &str) {
-        if !text.contains(' ') {
+    fn digits(&mut self, text: &str, group: char) {
+        if !text.contains(' ') && (group == ',' || !text.contains(',')) {
             self.push_str(text);
             return;
         }
         for character in text.chars() {
             if character == ' ' {
                 self.padding('0');
+            } else if character == ',' {
+                self.push(group);
             } else {
                 self.push(character);
             }
@@ -98,9 +100,44 @@ impl From<String> for FormattedValue {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct NumberSeparators {
+    pub decimal: char,
+    pub group: char,
+}
+
+impl Default for NumberSeparators {
+    fn default() -> Self {
+        Self {
+            decimal: '.',
+            group: ',',
+        }
+    }
+}
+
+impl NumberSeparators {
+    pub fn decimal_text(self, mut text: String) -> String {
+        if self.decimal != '.'
+            && let Some(index) = text.find('.')
+        {
+            text.replace_range(index..=index, self.decimal.encode_utf8(&mut [0; 4]));
+        }
+        text
+    }
+}
+
 /// format a cell value with a number-format code. bools, errors, and empties
 /// ignore the code; text uses the 4th section or an `@` placeholder.
 pub fn format_value(value: &CellValue, code: &str, date_system: DateSystem) -> FormattedValue {
+    format_value_with_separators(value, code, date_system, NumberSeparators::default())
+}
+
+pub fn format_value_with_separators(
+    value: &CellValue,
+    code: &str,
+    date_system: DateSystem,
+    separators: NumberSeparators,
+) -> FormattedValue {
     match value {
         CellValue::Bool { value } => FormattedValue {
             text: if *value { "TRUE" } else { "FALSE" }.to_string(),
@@ -114,7 +151,7 @@ pub fn format_value(value: &CellValue, code: &str, date_system: DateSystem) -> F
         },
         CellValue::Empty => FormattedValue::default(),
         CellValue::Text { value } => format_text_value(value, code),
-        CellValue::Number { value } => format_number_value(*value, code, date_system),
+        CellValue::Number { value } => format_number_value(*value, code, date_system, separators),
     }
 }
 
@@ -669,11 +706,31 @@ fn select(parsed: &[Section], n: f64) -> (usize, bool) {
     }
 }
 
-fn format_number_value(n: f64, code: &str, ds: DateSystem) -> FormattedValue {
+pub fn has_currency_suffix(code: &str, value: f64, symbol: &str) -> bool {
+    let sections = parsed_sections(code);
+    let section = &sections[select(&sections, value).0];
+    let Some(last) = section
+        .toks
+        .iter()
+        .rposition(|tok| matches!(tok, Tok::Digit(_)))
+    else {
+        return false;
+    };
+    section.toks[last + 1..]
+        .iter()
+        .any(|tok| matches!(tok, Tok::Literal(s) if s.trim() == symbol))
+}
+
+fn format_number_value(
+    n: f64,
+    code: &str,
+    ds: DateSystem,
+    separators: NumberSeparators,
+) -> FormattedValue {
     let trimmed = code.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("general") {
         return FormattedValue {
-            text: format_general(n),
+            text: format_general(n, separators),
             color: None,
             layout: Vec::new(),
         };
@@ -684,7 +741,7 @@ fn format_number_value(n: f64, code: &str, ds: DateSystem) -> FormattedValue {
     let mut formatted = if sec.has_date() {
         render_date_section(sec, n, ds)
     } else {
-        let mut body = render_number_section(sec, n.abs());
+        let mut body = render_number_section(sec, n.abs(), separators);
         if auto_minus {
             body.text.insert(0, '-');
             for part in &mut body.layout {
@@ -825,23 +882,28 @@ pub fn displayed_precision(value: f64, code: &str) -> Option<i32> {
     }
 }
 
-fn render_number_section(sec: &Section, mag: f64) -> FormattedValue {
+fn render_number_section(sec: &Section, mag: f64, separators: NumberSeparators) -> FormattedValue {
     if sec.has(|t| matches!(t, Tok::General)) {
-        return render_general_section(sec, mag);
+        return render_general_section(sec, mag, separators);
     }
     if degrades_to_general(sec) {
-        return format_general(mag).into();
+        return format_general(mag, separators).into();
     }
     if sec.has(|t| matches!(t, Tok::Exp(_))) {
-        return render_scientific(sec, mag);
+        return render_scientific(sec, mag, separators);
     }
     if let Some(pattern) = sec.fraction {
-        return render_fraction(sec, mag, pattern);
+        return render_fraction(sec, mag, pattern, separators);
     }
-    render_decimal_tokens(&sec.toks, mag, true)
+    render_decimal_tokens(&sec.toks, mag, true, separators)
 }
 
-fn render_decimal_tokens(toks: &[Tok], mag: f64, apply_scaling: bool) -> FormattedValue {
+fn render_decimal_tokens(
+    toks: &[Tok],
+    mag: f64,
+    apply_scaling: bool,
+    separators: NumberSeparators,
+) -> FormattedValue {
     let total_ph = toks.iter().filter(|t| matches!(t, Tok::Digit(_))).count();
     let has_at = toks.iter().any(|t| matches!(t, Tok::At));
     if total_ph == 0 && !has_at {
@@ -893,7 +955,7 @@ fn render_decimal_tokens(toks: &[Tok], mag: f64, apply_scaling: bool) -> Formatt
                         })
                         .count();
                     let end = int_number.len().saturating_sub(remaining);
-                    out.digits(&int_number[int_cursor..end]);
+                    out.digits(&int_number[int_cursor..end], separators.group);
                     int_cursor = end;
                 } else {
                     let j = frac_placeholder;
@@ -910,15 +972,15 @@ fn render_decimal_tokens(toks: &[Tok], mag: f64, apply_scaling: bool) -> Formatt
             Tok::Dot => {
                 passed_dot = true;
                 if int_kinds.is_empty() {
-                    out.digits(&int_number);
+                    out.digits(&int_number, separators.group);
                 }
                 if !frac_str.is_empty() {
-                    out.push('.');
+                    out.push(separators.decimal);
                 }
             }
             Tok::Comma => {}
             Tok::Percent => out.push('%'),
-            Tok::At => out.push_str(&format_general(mag)),
+            Tok::At => out.push_str(&format_general(mag, separators)),
             Tok::Literal(s) => out.push_str(s),
             Tok::Width(c) => out.padding(*c),
             Tok::Fill(c) => out.fill(*c),
@@ -1047,14 +1109,24 @@ fn fraction_parts(mag: f64, pattern: FractionPattern) -> Option<(u64, u64, u64)>
     Some((whole, numerator, denominator))
 }
 
-fn render_fraction(sec: &Section, mag: f64, pattern: FractionPattern) -> FormattedValue {
+fn render_fraction(
+    sec: &Section,
+    mag: f64,
+    pattern: FractionPattern,
+    separators: NumberSeparators,
+) -> FormattedValue {
     let Some((whole, numerator, denominator)) = fraction_parts(mag, pattern) else {
-        return format_general(mag).into();
+        return format_general(mag, separators).into();
     };
     let numerator_kinds = digit_kinds(&sec.toks[pattern.numerator..pattern.slash]);
     let denominator_kinds = digit_kinds(&sec.toks[pattern.slash + 1..pattern.denominator_end]);
     let hidden = pattern.mixed && numerator == 0 && !numerator_kinds.contains(&'0');
-    let mut out = render_decimal_tokens(&sec.toks[..pattern.numerator], whole as f64, false);
+    let mut out = render_decimal_tokens(
+        &sec.toks[..pattern.numerator],
+        whole as f64,
+        false,
+        separators,
+    );
     if hidden {
         for _ in &numerator_kinds {
             out.padding('0');
@@ -1069,11 +1141,10 @@ fn render_fraction(sec: &Section, mag: f64, pattern: FractionPattern) -> Formatt
             out.padding('0');
         }
     } else {
-        out.digits(&build_int_number(
-            &numerator_kinds,
-            &numerator.to_string(),
-            false,
-        ));
+        out.digits(
+            &build_int_number(&numerator_kinds, &numerator.to_string(), false),
+            separators.group,
+        );
         out.push('/');
         let digits = denominator.to_string();
         out.push_str(&digits);
@@ -1316,11 +1387,11 @@ fn emit_literals_only(toks: &[Tok]) -> FormattedValue {
     out
 }
 
-fn render_general_section(sec: &Section, mag: f64) -> FormattedValue {
+fn render_general_section(sec: &Section, mag: f64, separators: NumberSeparators) -> FormattedValue {
     let mut out = FormattedValue::default();
     for t in &sec.toks {
         match t {
-            Tok::General => out.push_str(&format_general(mag)),
+            Tok::General => out.push_str(&format_general(mag, separators)),
             Tok::Literal(s) => out.push_str(s),
             Tok::Width(c) => out.padding(*c),
             Tok::Fill(c) => out.fill(*c),
@@ -1332,7 +1403,7 @@ fn render_general_section(sec: &Section, mag: f64) -> FormattedValue {
 
 /// `0.00E+00` / engineering `##0.0E+0`: the count of integer placeholders sets
 /// the exponent step, so the mantissa's integer part fills 1..=p digits.
-fn render_scientific(sec: &Section, mag: f64) -> FormattedValue {
+fn render_scientific(sec: &Section, mag: f64, separators: NumberSeparators) -> FormattedValue {
     let exp_idx = sec
         .toks
         .iter()
@@ -1384,19 +1455,20 @@ fn render_scientific(sec: &Section, mag: f64) -> FormattedValue {
     } else {
         ""
     };
-    let mut out = render_decimal_tokens(mant_toks, mantissa, false);
+    let mut out = render_decimal_tokens(mant_toks, mantissa, false, separators);
     out.push_str(&format!("E{sign}"));
     out.append(render_decimal_tokens(
         exp_toks,
         exp_val.unsigned_abs() as f64,
         false,
+        separators,
     ));
     out
 }
 
 /// excel's "general" render: signed, ~11 significant digits, switching to
 /// scientific outside roughly 1e-4 .. 1e11.
-fn format_general(n: f64) -> String {
+fn format_general(n: f64, separators: NumberSeparators) -> String {
     if !n.is_finite() {
         return if n.is_nan() {
             "NaN".to_string()
@@ -1420,7 +1492,7 @@ fn format_general(n: f64) -> String {
         trim_trailing_zeros(&mut s);
         s
     };
-    if neg { format!("-{body}") } else { body }
+    separators.decimal_text(if neg { format!("-{body}") } else { body })
 }
 
 /// `a` in scientific notation with `decimals` mantissa places, rounded half

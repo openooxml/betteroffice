@@ -40,13 +40,14 @@ interface DraftControllerOptions {
   generation(): number;
   identity(): string;
   valueRevision?(): string;
+  numberSeparators?(): InputDraft['numberSeparators'];
   navigation(): number;
   selection(): Selection | null;
   sheet(): number;
   target(sheet: number, row: number, col: number): XlsxRangeTarget;
   resolveSheet(sheetId: string): number | undefined;
   editable(): boolean;
-  prefill(sheet: number, cell: CellAddr): Promise<string>;
+  prefill(sheet: number, cell: InputDraft): Promise<string>;
   select(sheet: number, cell: CellAddr, move?: Direction): void;
   selectionTarget(): WorkbookCommandSelection | undefined;
   dependency(): PeerlessWorkerCommandOptions['after'];
@@ -94,7 +95,7 @@ export class WorkerDraftController {
   get focusedCellIdentity(): string {
     const cell = this.options.selection()?.anchor;
     return JSON.stringify([this.options.identity(), this.options.navigation(), this.options.sheet(),
-      cell?.row, cell?.col, this.options.valueRevision?.()]);
+      cell?.row, cell?.col, this.options.valueRevision?.(), this.options.numberSeparators?.()]);
   }
   isComposing(source: InputDraft['source']): boolean { return this.composing?.source === source; }
   get ownsFocus(): boolean { return this.draft !== null || this.snapshot.cell !== null || this.composing !== null; }
@@ -112,7 +113,8 @@ export class WorkerDraftController {
   }
 
   private create(source: InputDraft['source'], cell: CellAddr, value: string, modified = true): WorkerNativeDraft {
-    return { generation: this.options.generation(), sheet: this.options.sheet(), ...cell, source, value,
+    const numberSeparators = this.options.numberSeparators?.();
+    return { ...numberSeparators && { numberSeparators }, generation: this.options.generation(), sheet: this.options.sheet(), ...cell, source, value,
       revision: ++this.revision, modified, after: this.options.dependency(),
       target: this.options.target(this.options.sheet(), cell.row, cell.col) };
   }

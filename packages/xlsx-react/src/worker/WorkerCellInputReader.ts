@@ -1,8 +1,10 @@
+import type { NumberSeparators } from '../numberLocale';
 import type { WorkbookSession } from '@betteroffice/xlsx';
 import type { PeerlessWorkerInputCoordinator } from '../commands/peerlessWorkerInputCoordinator';
 
-export function readWorkerCellInput(session: WorkbookSession, sheet: number, a1: string): Promise<string> {
-  return session.call.cellInputs(sheet, a1).then((result) => result.cells[0]?.[0]?.input ?? '');
+export function readWorkerCellInput(session: WorkbookSession, sheet: number, a1: string, separators?: NumberSeparators): Promise<string> {
+  const read = separators ? session.call.cellInputs(sheet, a1, separators) : session.call.cellInputs(sheet, a1);
+  return read.then((result) => result.cells[0]?.[0]?.input ?? '');
 }
 
 export function holdWorkerCellInputRead(coordinator: PeerlessWorkerInputCoordinator, read: () => Promise<string>,

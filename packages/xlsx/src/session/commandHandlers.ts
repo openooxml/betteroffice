@@ -367,6 +367,7 @@ function resolveReplayOp(handle: WorkbookHandle, state: WorkbookCommandState, co
   }
   if (!('args' in payload)) throw new WorkbookCommandRefusal('invalid-command');
   const op = { method: command.kind, args: [...payload.args], calculation: payload.calculation } as WorkbookReplayOp;
+  if (command.kind === 'editCell' && command.payload.numberSeparators) op.numberSeparators = command.payload.numberSeparators;
   const numericSheet = () => {
     if (state.bases.get(command.basis.version) !== state.sheetRevision) {
       throw new WorkbookCommandRefusal('stale-target');
