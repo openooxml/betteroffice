@@ -382,19 +382,6 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
     const dispatch = (event: PeerlessInputEvent, native: Event) => {
       const normalized = normalizeInputEvent(event, state);
       state = normalized.state;
-      const intent = normalized.intents[0];
-      if (normalized.intents.length === 1 && (intent?.kind === 'insertText' || intent?.kind === 'replaceSelection') &&
-        !docxInputText(intent.payload.text)) {
-        const { tail, compositionSlot } = admission.getSnapshot();
-        const view = viewStore.getSnapshot();
-        const worker = admission.session.state;
-        const selection = worker.throughSeq >= view.throughSeq && worker.selection !== undefined
-          ? worker.selection : view.workerSelection;
-        if (!tail && compositionSlot === null && (!selection || caretPoint(selection))) {
-          if (normalized.preventDefault) native.preventDefault();
-          return;
-        }
-      }
       if (normalized.intents.length > 0 && event.source !== 'paste') {
         pasteOptionsRef.current.dismiss();
       }
@@ -595,16 +582,16 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
         trailingCompositionText: text || null, lastHandledEventId: null };
       active = null;
       const recover = (committed: PeerlessCompositionState) => {
-        const clean = docxInputText(text);
-        if (mounted) callbacks.current.onCompositionChange?.({ ...committed, text: clean, phase: 'refused', recoverableText: text && !clean ? undefined : clean });
-        if (clean) callbacks.current.onRecoverableText?.(clean);
+        const { text } = committed;
+        if (mounted) callbacks.current.onCompositionChange?.({ ...committed, phase: 'refused', recoverableText: text });
+        if (text) callbacks.current.onRecoverableText?.(text);
       };
       let result: PeerlessCompositionEndResult;
       try {
         result = endComposition(admission, current, text, inputTime);
       } catch {
         element.value = '';
-        recover({ ...current, text });
+        recover({ ...current, text: docxInputText(text) });
         return;
       }
       element.value = '';

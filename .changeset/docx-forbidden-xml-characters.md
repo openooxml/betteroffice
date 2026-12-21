@@ -8,4 +8,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-DOCX filters characters XML cannot represent from new text and saved modifier names, preserving source characters during replacements. Agent and CLI proposals now reject U+FFFE and U+FFFF in replacement text.
+DOCX drops characters XML 1.0 cannot represent from typing, rich or plain paste, saved modifier names and replacement text unless the replaced text contains such characters. Agent proposals and the CLI `replace` command reject U+FFFE and U+FFFF in replacement text.

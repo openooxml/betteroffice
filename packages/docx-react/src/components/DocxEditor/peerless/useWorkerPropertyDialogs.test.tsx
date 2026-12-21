@@ -128,14 +128,20 @@ test('caret link opens expanded, editable, and submits display text', async () =
   expect(submit).toHaveBeenCalledWith({ kind: 'select', payload: { selection: { anchor: end, focus: end } } });
 });
 
-test('the link dialog places the caret after only the retained display text', async () => {
-  const { hook, applyQuery, selection, submit } = fixture();
+test.each([
+  ['source symbol', 'A\u0001B', 'A\u0001B', 3],
+  ['new label', 'Old', 'x\fy', 2],
+] as const)('link dialog caret for a %s', async (_, selectedText, displayText, offset) => {
+  const { hook, applyQuery, readAt, range, selection, submit } = fixture();
   selection.focus.offset = selection.anchor.offset;
+  readAt.mockResolvedValue({ selectedText });
+  range.end.offset = selectedText.length;
   await act(async () => { await hook.result.current.openLink(); });
   const dialog = hook.result.current.element.props.children[2];
-  await act(async () => { await dialog.props.onSubmit({ url: 'https://example.com/new', displayText: 'A\u0001B' }); });
-  expect(applyQuery.mock.calls[0]![1]).toMatchObject({ kind: 'setHyperlink', payload: { displayText: 'AB' } });
-  const end = { story: 'body', paraId: 'p', offset: 2 };
+  const href = 'https://example.com/new';
+  await act(async () => { await dialog.props.onSubmit({ url: href, displayText }); });
+  expect(applyQuery.mock.calls[0]![1]).toMatchObject({ kind: 'setHyperlink', payload: { displayText, hyperlink: { href } } });
+  const end = { story: range.story, ...range.start, offset };
   expect(submit).toHaveBeenCalledWith({ kind: 'select', payload: { selection: { anchor: end, focus: end } } });
 });
 

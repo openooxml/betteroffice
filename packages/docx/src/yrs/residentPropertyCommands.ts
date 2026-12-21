@@ -152,16 +152,16 @@ export function applyPropertyCommand(engine: DocxWorkerCommandEngine, command: D
   }
   switch (command.kind) {
     case 'setHyperlink': {
-      const displayText = docxInputText(command.payload.displayText ?? '');
+      const replace = !!docxInputText(command.payload.displayText ?? '');
       let range = commandSelectionRange(engine, command.payload.selection)!;
-      if (displayText) {
+      if (command.payload.displayText && replace) {
         const receipt = range.start.paraId === range.end.paraId && range.start.offset === range.end.offset
-          ? engine.insertText({ story: range.story, ...range.start }, displayText, command.payload.suggesting)
-          : engine.replaceRange(range, displayText, command.payload.suggesting);
+          ? engine.insertText({ story: range.story, ...range.start }, command.payload.displayText, command.payload.suggesting)
+          : engine.replaceRange(range, command.payload.displayText, command.payload.suggesting);
         if (!receipt.range) throw new Error('Text receipt lacks range');
         range = receipt.range;
       }
-      engine.setHyperlink(range, command.payload.hyperlink, displayText ? undefined : command.payload.suggesting);
+      engine.setHyperlink(range, command.payload.hyperlink, replace ? undefined : command.payload.suggesting);
       break;
     }
     case 'setObjectProperties': {

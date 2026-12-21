@@ -1740,21 +1740,26 @@ test('worker setHyperlink inserts and replaces display text', async () => {
   } finally { client.destroy(); }
 }, TIMEOUT);
 
-test('a filtered empty hyperlink label keeps the text and allows subsequent commands', async () => {
-  const { client, engine, initial, point } = await openWorker();
+test.each([
+  ['source symbol', '<w:t>A</w:t><w:sym w:font="Wingdings" w:char="0001"/><w:t>B</w:t>', 'A\u0001B', 'A\u0001B'],
+  ['new label', '<w:t>Old</w:t>', 'x\fy', 'xy'],
+] as const)('setHyperlink retains the right text for a %s', async (_, runs, displayText, text) => {
+  const bodyXml = '<w:p w14:paraId="00000001"><w:hyperlink w:anchor="old"><w:r>' + runs + '</w:r></w:hyperlink></w:p>';
+  const { client, engine, initial, point } = await openWorker({ bodyXml });
   try {
     const at = { ...point, offset: 0 };
     const inserted = await client.edit(intent(1, 0, 'setHyperlink', {
-      selection: { anchor: at, focus: at }, hyperlink: { href: '#original' },
-      displayText: 'A\u0001B', expectVersion: initial.frame.payload.documentVersion!,
+      selection: { anchor: at, focus: { ...at, offset: 3 } }, hyperlink: { href: '#new' },
+      displayText, expectVersion: initial.frame.payload.documentVersion!,
     }));
     expect(inserted.outcomes[0]?.status).toBe('applied');
-    const selection = { anchor: at, focus: { ...at, offset: 2 } };
+    expect(engine.storySegments('body')[0]).toMatchObject({ text, attributes: { hyperlink: { href: '#new' } } });
+    const selection = { anchor: at, focus: { ...at, offset: text.length } };
     const changed = await client.edit(intent(2, 1, 'setHyperlink', {
       selection, hyperlink: { href: '#target' }, displayText: '\u0001', expectVersion: inserted.frame!.payload.documentVersion!,
     }));
     expect(changed.outcomes[0]?.status).toBe('applied');
-    expect(engine.storySegments('body')[0]).toMatchObject({ text: 'AB', attributes: { hyperlink: { href: '#target' } } });
+    expect(engine.storySegments('body')[0]).toMatchObject({ text, attributes: { hyperlink: { href: '#target' } } });
     const removed = await client.edit(intent(3, 2, 'setHyperlink', {
       selection, hyperlink: null, expectVersion: changed.frame!.payload.documentVersion!,
     }));

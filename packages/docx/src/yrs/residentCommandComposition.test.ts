@@ -103,25 +103,29 @@ test('composition_step_is_refused_without_writing_when_other_text_is_before_the_
   expect(texts(arm)).toEqual(['가c']);
 }, TIMEOUT);
 
-test('replaceBefore matches source text exactly and typed text after filtering', async () => {
+test('replaceSelection preserves a source symbol and lands after it', async () => {
+  const bodyXml = '<w:p w14:paraId="00000001"><w:r><w:t>A</w:t><w:sym w:font="Wingdings" w:char="0001"/><w:t>B</w:t></w:r></w:p>';
+  const arm = await openCommandEngine([], { bodyXml });
+  const paraId = arm.state.selection!.focus.paraId;
+  const result = execute(arm, command(arm, 'replaceSelection', { text: 'A\u0001B', selection: selection(paraId, 0, 3) }));
+  expect(texts(arm)).toEqual(['A\u0001B']);
+  expectCaret(result, { story: 'body', paraId, offset: 3 });
+}, TIMEOUT);
+
+test('replaceBefore matches the exact text supplied', async () => {
   const arm = await openCommandEngine(['ab']);
   const id = arm.state.selection!.focus.paraId;
   execute(arm, command(arm, 'select', { selection: selection(id, 1) }));
+  expect(step(arm, 'x', '\u0001a')).toMatchObject({ status: 'refused', reason: 'replaced-text-mismatch' });
+  expect(step(arm, 'x', '\u0001', { selection: selection(id, 1, 2) }))
+    .toMatchObject({ status: 'refused', reason: 'replaced-text-mismatch' });
+  expect(step(arm, 'a').status).toBe('applied');
   const before = snapshot(arm);
   expect(step(arm, 'x', '\u0001a')).toMatchObject({ status: 'refused', reason: 'replaced-text-mismatch' });
   expect(snapshot(arm)).toEqual(before);
   expect(step(arm, 'a\u0001').status).toBe('applied');
   expect(step(arm, 'b', 'a\u0001').status).toBe('applied');
-  expect(texts(arm)).toEqual(['abb']);
-}, TIMEOUT);
-
-test('a filtered-out replaceBefore cannot overwrite a selection', async () => {
-  const arm = await openCommandEngine(['abc']);
-  const id = arm.state.selection!.focus.paraId;
-  const before = snapshot(arm);
-  expect(step(arm, 'x', '\u0001', { selection: selection(id, 1, 2) }))
-    .toMatchObject({ status: 'refused', reason: 'replaced-text-mismatch' });
-  expect(snapshot(arm)).toEqual(before);
+  expect(texts(arm)).toEqual(['aabb']);
 }, TIMEOUT);
 
 test('composition_step_payloads_are_validated', async () => {
@@ -364,70 +368,57 @@ async function commandAdmission(arm: CommandArm, workerSelection: ReturnType<typ
   return { admission, admitIntent, admitInputIntents };
 }
 
-test('undo keeps recent typing before a filtered paste or IME commit over a queued selection', async () => {
+test('IME cancellation preserves a queued selection and filtered paste has its own undo step', async () => {
   const { normalizeInputEvent } = await import(
     new URL('../../../docx-react/src/components/DocxEditor/peerless/inputEvents.ts', import.meta.url).href
   );
-  for (const text of ['\u0001', '\f', '\f\nnext']) {
+  for (const [source, text] of [['ime', ''], ['ime', 'a'], ['paste', '\f'], ['paste', '\f\nnext']] as const) {
     const arm = await openCommandEngine(['abc def']);
     const id = arm.state.selection!.focus.paraId;
     const { admission, admitIntent, admitInputIntents } = await commandAdmission(arm, null);
     try {
       admitIntent(admission, { kind: 'insertText', payload: { text: 'Z' } }, { inputTime: 10 });
-      admitIntent(admission, { kind: 'select', payload: { selection: selection(id, 5, 8) } }, { inputTime: 50 });
-      if (text === '\u0001') {
+      const selected = selection(id, 5, 8);
+      admitIntent(admission, { kind: 'select', payload: { selection: selected } }, { inputTime: 50 });
+      if (source === 'ime') {
         const { slot, target } = admission.reserveComposition(100);
         expect(target.kind).toBe('predecessor');
-        admission.settleComposition(slot, { text, target }, 150);
+        admission.composeText(slot, text, 110);
+        expect(admission.settleComposition(slot, { text: '\u0001', target }, 150).status).toBe('ignored');
+        expect(arm.state.selection).toMatchObject(selected);
       } else {
-        const event = { source: 'paste', text, eventId: 1, inputTime: 100 };
+        const event = { source, text, eventId: 1, inputTime: 100 };
         const state = { composing: false, compositionId: null, lastHandledEventId: null, trailingCompositionText: null };
         const { intents, fence } = normalizeInputEvent(event, state);
-        admitInputIntents(admission, intents, { source: 'paste', inputTime: event.inputTime, fence });
+        admitInputIntents(admission, intents, { source, inputTime: event.inputTime, fence });
+        await admission.getSnapshot().tail.ack;
+        expect(texts(arm)).toEqual(text.includes('\n') ? ['Zabc ', 'next'] : ['Zabc ']);
+        expect(execute(arm, command(arm, 'undo', {})).status).toBe('applied');
       }
-      await admission.getSnapshot().tail.ack;
-      expect(texts(arm)).toEqual(text.includes('\n') ? ['Zabc ', 'next'] : ['Zabc ']);
-      expect(execute(arm, command(arm, 'undo', {})).status).toBe('applied');
       expect(texts(arm)).toEqual(['Zabc def']);
-    } finally {
-      admission.dispose();
-    }
+      expect(execute(arm, command(arm, 'undo', {})).status).toBe('applied');
+      expect(texts(arm)).toEqual(['abc def']);
+    } finally { admission.dispose(); }
   }
 }, TIMEOUT);
 
-test('one undo restores the selection after a forbidden-only IME commit', async () => {
-  for (const [mode, preedit, committed] of [
-    ['selection', 'abc a', 'abc '],
-    ['suggesting', 'abc defa', 'abc def'],
-    ['typing', 'abc defZa', 'abc defZ'],
-  ] as const) {
-    const arm = await openCommandEngine(['abc def']);
-    const id = arm.state.selection!.focus.paraId;
-    const selected = selection(id, 4, 7);
-    const { admission, admitIntent } = await commandAdmission(arm, mode === 'selection' ? selected : null);
-    try {
-      if (mode === 'typing') {
-        admitIntent(admission, { kind: 'insertText', payload: { text: 'Z', selection: selection(id, 7) } }, { inputTime: 10 });
-      } else if (mode === 'suggesting') {
-        admission.setSuggesting(WRITER.name);
-        admitIntent(admission, { kind: 'select', payload: { selection: selected } });
-      }
-      const { slot, target } = admission.reserveComposition(100);
-      if (mode === 'typing') expect(target.kind).toBe('predecessor');
-      admission.composeText(slot, 'a', 110);
-      expect(texts(arm)).toEqual([preedit]);
-      const final = admission.settleComposition(slot, { text: '\u0001', target }, 710);
-      expect((await final.ticket.ack).status).toBe(mode === 'typing' ? 'noop' : 'applied');
-      expect(texts(arm)).toEqual([committed]);
-      expect(arm.engine.geometryReader.listRevisions()).toHaveLength(mode === 'suggesting' ? 1 : 0);
-      expect(execute(arm, command(arm, 'undo', {})).status).toBe('applied');
-      expect(texts(arm)).toEqual(['abc def']);
-      expect(arm.engine.geometryReader.listRevisions()).toHaveLength(0);
-      if (mode === 'typing') expect(step(arm, '!').status).toBe('applied');
-    } finally {
-      admission.dispose();
-    }
-  }
+test('a forbidden-only IME commit keeps the selection and peer text while suggesting', async () => {
+  const { arm, peer, id, sync } = await collaborators(['abc def.']);
+  const selected = selection(id, 4, 7);
+  const { admission } = await commandAdmission(arm, selected);
+  try {
+    admission.setSuggesting(WRITER.name);
+    const { slot, target } = admission.reserveComposition(100);
+    admission.composeText(slot, 'a', 110);
+    expect(texts(arm)).toEqual(['abc defa.']);
+    sync(peer, arm);
+    peer.engine.insertText({ story: 'body', paraId: id, offset: 9 }, 'X');
+    sync(arm, peer);
+    const final = admission.settleComposition(slot, { text: '\u0001', target }, 710);
+    expect(await final.removal.ack).toMatchObject({ status: 'applied', selection: selected });
+    expect(texts(arm)).toEqual(['abc def.X']);
+    expect(arm.engine.geometryReader.listRevisions()).toHaveLength(0);
+  } finally { admission.dispose(); }
 }, TIMEOUT);
 
 test('typing_after_an_empty_preedit_still_replaces_the_original_selection', async () => {

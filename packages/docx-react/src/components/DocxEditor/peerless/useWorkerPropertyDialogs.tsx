@@ -141,14 +141,16 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
     const hyperlink = data ? { href: data.bookmark ? `#${data.bookmark}` : data.url ?? '', ...(data.tooltip ? { tooltip: data.tooltip } : {}) } : null;
     const { anchor, focus } = opened.targetSelection;
     const collapsed = anchor.paraId === focus.paraId && anchor.offset === focus.offset;
-    const displayText = data && opened.replaceText
-      ? docxInputText(data.displayText ?? '') || (collapsed && docxInputText(hyperlink?.href ?? '')) || undefined
-      : undefined;
+    const label = data && opened.replaceText ? data.displayText || (collapsed ? hyperlink?.href : undefined) : undefined;
+    const clean = docxInputText(label ?? '');
+    const displayText = clean ? label : undefined;
     if (!await applyWorkerProperty(controller, opened.query, { kind: 'setHyperlink', payload: { selection: opened.targetSelection,
       hyperlink, displayText, expectVersion: opened.query.version } }, props.onError)) return false;
     if (data) {
       const range = opened.query.value.range;
-      const end = { story: range.story, ...(displayText ? { ...range.start, offset: range.start.offset + displayText.length } : range.end) };
+      const source = opened.initialData.displayText ?? '';
+      const retained = docxInputText(source) === source ? clean : displayText;
+      const end = { story: range.story, ...(retained ? { ...range.start, offset: range.start.offset + retained.length } : range.end) };
       await controller.submit({ kind: 'select', payload: { selection: { anchor: end, focus: end } } });
     }
     return true;

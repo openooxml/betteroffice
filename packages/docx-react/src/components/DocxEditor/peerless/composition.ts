@@ -93,7 +93,8 @@ export function endComposition(
     return record.result;
   }
 
-  const settled: PeerlessCompositionState = { ...record.state, text: docxInputText(text), phase: 'cancelled' };
+  text = docxInputText(text);
+  const settled: PeerlessCompositionState = { ...record.state, text, phase: 'cancelled' };
   const admissionResult = admission.settleComposition(
     settled.slot,
     text.length ? { text, target: settled.target } : null,
@@ -105,9 +106,9 @@ export function endComposition(
   record.state = settled;
   records.set(settled, record);
   if (admissionResult.status === 'ignored') {
-    if (settled.text.length) {
+    if (text.length) {
       settled.phase = 'refused';
-      settled.recoverableText = settled.text;
+      settled.recoverableText = text;
     }
     const removal = admissionResult.removal;
     record.result = removal ? { status: 'cancelled', state: settled, removal } : { status: 'cancelled', state: settled };
@@ -125,7 +126,7 @@ export function endComposition(
   record.result = { status: 'committed', state: settled, ticket };
   const retainText = () => {
     settled.phase = 'refused';
-    if (!text || settled.text) settled.recoverableText = settled.text;
+    settled.recoverableText = settled.text;
   };
   void ticket.ack.then((outcome) => {
     if (outcome.status === 'refused' || outcome.status === 'cancelled' || outcome.committed === false) {

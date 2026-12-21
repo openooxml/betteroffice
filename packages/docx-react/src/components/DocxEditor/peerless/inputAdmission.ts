@@ -604,14 +604,9 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       let failure: unknown;
       let result: PeerlessAdmissionResult = { status: 'ignored', reason: 'empty-composition' };
       try {
-        const raw = commit?.text ?? '';
-        const text = docxInputText(raw);
-        const target = current.target;
-        const emptyReplacement = !!raw && !text && (target.kind === 'predecessor' ||
-          (!!target.snapshot.workerSelection && !isCollapsed(target.snapshot.workerSelection)));
-        if (emptyReplacement && current.text) compose(current, '', inputTime);
-        const sent = compose(current, emptyReplacement ? raw : text, inputTime);
-        if (text || emptyReplacement) result = sent ?? { status: 'submitted', ticket: current.failed ?? current.ticket!, echoEnabled: false };
+        const text = docxInputText(commit?.text ?? '');
+        const sent = compose(current, text, inputTime);
+        if (text) result = sent ?? { status: 'submitted', ticket: current.failed ?? current.ticket!, echoEnabled: false };
         else {
           const removal = sent?.status === 'submitted' ? sent.ticket : current.modeRemoval ?? current.failed;
           if (removal) result = { status: 'ignored', reason: 'empty-composition', removal };
@@ -721,6 +716,11 @@ export function admitInputIntents(
       (next?.kind === 'deleteBackward' || next?.kind === 'deleteForward');
     const snapshot = admission.getSnapshot();
     const waiting = snapshot.tail !== undefined || snapshot.compositionSlot !== null;
+    if (!waiting && intents.length === 1 && (intent.kind === 'insertText' || intent.kind === 'replaceSelection') &&
+      !intent.payload.selection && !('replaceBefore' in intent.payload) && !docxInputText(intent.payload.text)) {
+      const selection = latestSelection(admission.session, admission.viewStore);
+      if (!selection || isCollapsed(selection)) continue;
+    }
     const readOnly = admission.getSnapshot().readOnly;
     if (deletionExtension && readOnly) continue;
     if (deletionExtension && !waiting && !isCollapsed(latestSelection(admission.session, admission.viewStore))) continue;

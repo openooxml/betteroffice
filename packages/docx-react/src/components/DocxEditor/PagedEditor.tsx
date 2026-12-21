@@ -1326,9 +1326,8 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             let range = existing?.range ?? selected;
             const collapsed =
               range.start.paraId === range.end.paraId && range.start.offset === range.end.offset;
-            const displayText = docxInputText(command.displayText ?? '') ||
-              (collapsed ? docxInputText(command.href) : undefined);
-            if ((collapsed || existing) && displayText) {
+            const displayText = command.displayText || (collapsed ? command.href : undefined);
+            if ((collapsed || existing) && displayText && docxInputText(displayText)) {
               const at = { story: range.story, ...range.start };
               const insertedRange = {
                 story: at.story,

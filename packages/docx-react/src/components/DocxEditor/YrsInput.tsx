@@ -857,8 +857,8 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       verticalCaretGoalRef.current.reset();
       if (!session || readOnly || text.length === 0) return;
       if (holdOperation({ kind: composition ? 'composition' : 'text', text, inputTime })) return;
-      text = docxInputText(text);
-      if (text) dispatchCaretInput();
+      const empty = !docxInputText(text);
+      if (!empty) dispatchCaretInput();
       const applyText = async (inputText: string) => {
         const current = ensureSelection();
         const map = current ? inputPositionMap(current.anchor.story) : null;
@@ -867,7 +867,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         const hasSelection =
           selectedRange.start.paraId !== selectedRange.end.paraId ||
           selectedRange.start.offset !== selectedRange.end.offset;
-        if (!inputText) {
+        if (empty) {
           if (!hasSelection) return;
           dispatchCaretInput();
         }
@@ -907,7 +907,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
               }
               const insertedStored =
                 carried ?? storedFormattingByParagraphRef.current.get(storedKey(insertedAt));
-              if (insertedStored && piece) {
+              if (insertedStored && docxInputText(piece)) {
                 const insertedRange: YrsStoryRange = {
                   story: insertedAt.story,
                   start: { paraId: insertedAt.paraId, offset: insertedAt.offset },
@@ -952,7 +952,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
 
       if (composition && replicaReadyRef) {
         enqueueInputOperation(async () => {
-          if (!text) {
+          if (empty) {
             const current = ensureSelection();
             if (!current || (current.anchor.paraId === current.head.paraId && current.anchor.offset === current.head.offset)) return;
           }
