@@ -1,5 +1,4 @@
 ---
-'@betteroffice/python-docx': patch
 '@betteroffice/rust-crates': patch
 ---
 
