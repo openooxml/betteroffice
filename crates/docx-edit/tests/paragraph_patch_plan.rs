@@ -372,7 +372,8 @@ fn save_planned_bytes(
             "paragraphs": paragraphs, "changed": part.changed,
             "inserted": inserted, "removed": part.removed,
             "paragraphPatches": part.paragraph_patches,
-            "legacyParagraphs": part.legacy_paragraphs
+            "legacyParagraphs": part.legacy_paragraphs,
+            "tablePatches": part.table_patches
         }));
     }
     save_with_paragraph_ids(
@@ -556,6 +557,65 @@ fn insert_into_empty_paragraph_uses_pilcrow() {
     doc.insert_text(&ctx(), Position::new("body", 0), "x", FormatPolicy::Inherit)
         .unwrap();
     assert_eq!(patch(&doc).text_edits[0].donor, DonorV1::Pilcrow);
+}
+
+#[test]
+fn turning_off_bold_keeps_no_proof_when_saving_a_cell_border_change() {
+    let style = concat!(
+        r#"<w:style w:type="paragraph" w:styleId="Answer"><w:name w:val="Answer"/>"#,
+        "<w:rPr><w:b/><w:bCs/></w:rPr></w:style>",
+    );
+    let styles = format!("<w:styles {NS}>{style}</w:styles>");
+    let body = concat!(
+        r#"<w:p w14:paraId="00000001"><w:pPr><w:pStyle w:val="Answer"/>"#,
+        "<w:rPr><w:noProof/><w:b/></w:rPr></w:pPr></w:p>",
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>"#,
+        r#"<w:tr><w:tc><w:tcPr><w:tcBorders><w:top w:val="single" w:sz="4"/>"#,
+        r#"</w:tcBorders></w:tcPr><w:p w14:paraId="00000003"><w:r><w:t>Cell</w:t></w:r>"#,
+        "</w:p></w:tc></w:tr></w:tbl>",
+    );
+    let bytes = package_body_with_styles(body, Some(&styles));
+    let doc = EditingDoc::new(71);
+    seed_from_docx(&doc, &bytes).unwrap();
+    let request = serde_json::from_value(json!({
+        "expectVersion": doc.version().as_str(),
+        "steps": [{
+            "op": "insertText",
+            "target": { "kind": "paragraph", "story": "body", "paraId": "00000001" },
+            "at": "end",
+            "runs": [{ "text": "שלום", "marks": { "bold": false } }],
+        }],
+    }))
+    .unwrap();
+    doc.apply_edits(&request, &UndoSession::new())
+        .unwrap()
+        .unwrap();
+    let range = TableRange::cell(CellLoc::new("body", 0, 0, 0));
+    let borders = json!({"top": {"style": "double", "size": 8}});
+    let sides = serde_json::from_value(borders.clone()).unwrap();
+    doc.set_cell_borders(&ctx(), &range, &sides).unwrap();
+
+    let plan = doc.paragraph_save_plan();
+    let part = body_plan(&plan);
+    assert_eq!(part.paragraph_patches.len(), 1);
+    assert_eq!(part.table_patches.len(), 1);
+    let (saved, _) = save_planned_bytes(&plan, Some(part), &bytes, |source| {
+        save_document(source, |document| {
+            document["content"][0]["content"] = json!([{
+                "type": "run", "formatting": {"bold": false},
+                "content": [{"type": "text", "text": "שלום"}]
+            }]);
+            let cell = &mut document["content"][1]["rows"][0]["cells"][0];
+            cell["formatting"]["borders"] = borders;
+        })
+    });
+    let xml = saved_document_xml(&saved);
+    let mark = "<w:rPr><w:noProof/><w:b/></w:rPr></w:pPr>";
+    assert!(xml.contains(mark), "{xml}");
+    let run = r#"<w:r><w:rPr><w:noProof/><w:b w:val="0"/></w:rPr><w:t>שלום</w:t></w:r>"#;
+    assert!(xml.contains(run), "{xml}");
+    let border = r#"<w:tcBorders><w:top w:val="double" w:sz="8"/></w:tcBorders>"#;
+    assert!(xml.contains(border), "{xml}");
 }
 
 #[test]

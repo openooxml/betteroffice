@@ -913,8 +913,35 @@ fn write_empty(
             Some("italicCs") => keep_twin("italic", "italicCs", direct_italic),
             _ => true,
         });
-        let properties =
+        let mut properties =
             properties::run_properties(original, &deltas, &insert.inherit, &insert.attrs, current)?;
+        let mark = patch.seed.properties.get("defaultTextFormatting");
+        for (key, twin, child, direct) in [
+            ("bold", "boldCs", "bCs", direct_bold),
+            ("italic", "italicCs", "iCs", direct_italic),
+        ] {
+            if !direct
+                || insert.attrs.contains_key(twin)
+                || insert.inherit.get(key) != Some(&Value::Bool(true))
+                || insert.attrs.get(key) == Some(&Value::Bool(true))
+            {
+                continue;
+            }
+            let base = paragraph_defaults.and_then(|v| v.get(key));
+            let plain_on = match mark.and_then(|v| v.get(key)).and_then(Value::as_bool) {
+                Some(on) => on,
+                None if mark.and_then(|v| v.get("styleId")).is_some() => current && base.is_none(),
+                None => !defaults.contains_key("runStyle"),
+            };
+            let inherited = insert.inherit.get(twin) == Some(&Value::Bool(true));
+            if plain_on
+                && base != Some(&Value::Bool(false))
+                && defaults.get(key) != Some(&Value::Bool(false))
+                && let Some(updated) = properties::turn_off_twin(&properties, child, inherited)
+            {
+                properties = updated;
+            }
+        }
         let run = if let Some((_, run)) = empty.first() {
             let node = &lowered.xml.nodes[run.node];
             let children: Vec<_> = node

@@ -849,6 +849,24 @@ fn text_typed_into_an_empty_paragraph_can_turn_off_inherited_complex_script_form
         r#"<w:style w:type="character" w:styleId="Light">"#,
         r#"<w:rPr><w:b w:val="0"/></w:rPr></w:style>"#,
     );
+    let tint = r#"<w:rStyle w:val="Tint"/>"#;
+    let tint_off = r#"<w:rStyle w:val="Tint"/><w:b w:val="0"/>"#;
+    let tint_style = concat!(
+        r#"<w:style w:type="character" w:styleId="Tint">"#,
+        r#"<w:rPr><w:color w:val="336699"/></w:rPr></w:style>"#,
+    );
+    let strong = r#"<w:rStyle w:val="Strong"/>"#;
+    let strong_off = r#"<w:rStyle w:val="Strong"/><w:b w:val="0"/><w:bCs w:val="0"/>"#;
+    let strong_style = concat!(
+        r#"<w:style w:type="character" w:styleId="Strong">"#,
+        "<w:rPr><w:b/><w:bCs/></w:rPr></w:style>",
+    );
+    let emphasis = r#"<w:rStyle w:val="Emphasis"/>"#;
+    let emphasis_off = r#"<w:rStyle w:val="Emphasis"/><w:i w:val="0"/><w:iCs w:val="0"/>"#;
+    let emphasis_style = concat!(
+        r#"<w:style w:type="character" w:styleId="Emphasis">"#,
+        "<w:rPr><w:i/><w:iCs/></w:rPr></w:style>",
+    );
     let default_style = concat!(
         r#"<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont">"#,
         "<w:rPr><w:b/></w:rPr></w:style>",
@@ -867,11 +885,23 @@ fn text_typed_into_an_empty_paragraph_can_turn_off_inherited_complex_script_form
         (bold, b_off_cs_on, "", None, b_off_cs_on),
         (italic, i_off_cs_on, "", None, i_off_cs_on),
         (bold, light, light_style, None, light_off),
-        (bold, "<w:bCs/>", "", Some("bold"), b_off_cs_on),
-        (bold, "<w:b/>", "", Some("bold"), b_off),
+        (bold, light, light_style, Some("bold"), light_off),
+        (bold, "<w:bCs/>", "", None, "<w:bCs/>"),
+        (bold, "<w:bCs/>", "", Some("bold"), both_b_off),
+        (bold, "<w:b/>", "", None, "<w:b/>"),
+        (bold, "<w:b/>", "", Some("bold"), both_b_off),
+        (bold, bold, "", None, bold),
+        (bold, bold, "", Some("bold"), both_b_off),
+        ("<w:b/>", "<w:bCs/>", "", Some("bold"), both_b_off),
+        (bold, tint, tint_style, None, tint),
+        (bold, tint, tint_style, Some("bold"), tint_off),
+        ("", strong, strong_style, None, strong),
+        ("", strong, strong_style, Some("bold"), strong_off),
+        ("", emphasis, emphasis_style, None, emphasis),
+        ("", emphasis, emphasis_style, Some("italic"), emphasis_off),
         (bold, "", default_style, None, b_off),
     ] {
-        let (p_style, styles) = if style.is_empty() {
+        let (p_style, styles) = if style.is_empty() && character.is_empty() {
             ("", None)
         } else {
             let styles = format!(
@@ -897,6 +927,43 @@ fn text_typed_into_an_empty_paragraph_can_turn_off_inherited_complex_script_form
         assert!(
             xml.contains(&format!("<w:r>{}<w:t>שלום</w:t></w:r>", rpr(expected))),
             "{style}, {mark}, {character}, clear={clear:?}: {xml}"
+        );
+    }
+}
+
+#[test]
+fn turning_off_bold_keeps_out_of_order_and_duplicate_paragraph_mark_properties() {
+    let styles = concat!(
+        r#"<w:style w:type="paragraph" w:styleId="Answer"><w:name w:val="Answer"/>"#,
+        "<w:rPr><w:b/><w:bCs/></w:rPr></w:style>",
+    );
+    for (mark, run) in [
+        ("<w:noProof/><w:b/>", r#"<w:noProof/><w:b w:val="0"/>"#),
+        (
+            "<w:b/><w:noProof/><w:noProof/>",
+            r#"<w:b w:val="0"/><w:noProof/><w:noProof/>"#,
+        ),
+    ] {
+        let properties =
+            format!(r#"<w:pPr><w:pStyle w:val="Answer"/><w:rPr>{mark}</w:rPr></w:pPr>"#);
+        let body = format!(r#"<w:p w14:paraId="1A000070">{properties}</w:p>"#);
+        let source = package_with_styles(&body, Some(styles));
+        let mut document = Document::open(&source).unwrap();
+        let batch = request(
+            &document,
+            json!([{
+                "op": "insertText",
+                "target": { "kind": "paragraph", "story": "body", "paraId": "1A000070" },
+                "at": "end",
+                "runs": [{ "text": "שלום", "marks": { "bold": false } }],
+            }]),
+        );
+        document.apply_edits(&batch).unwrap().unwrap();
+        let typed = format!("<w:r><w:rPr>{run}</w:rPr><w:t>שלום</w:t></w:r>");
+        assert_eq!(
+            document_xml(&document.save().unwrap()),
+            document_xml(&source).replace("</w:p>", &format!("{typed}</w:p>")),
+            "{mark}"
         );
     }
 }
