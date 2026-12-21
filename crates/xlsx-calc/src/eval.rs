@@ -305,10 +305,11 @@ impl<'a> EvalContext<'a> {
     }
 
     pub(crate) fn number(&self, value: &CellValue) -> Result<f64, ErrorValue> {
-        match value {
-            CellValue::Text { value } => self.numeric_operand(value).ok_or(ErrorValue::Value),
-            _ => to_number(value),
-        }
+        number_with(value, |raw| self.numeric_operand(raw))
+    }
+
+    pub(crate) fn array_number(&self, value: &CellValue) -> Result<f64, ErrorValue> {
+        number_with(value, |raw| self.parse_number(raw))
     }
 
     pub fn with_now(provider: &'a dyn CellProvider, sheet: SheetId, now_serial: f64) -> Self {
@@ -1450,12 +1451,16 @@ fn type_rank(v: &CellValue) -> u8 {
 /// coerce a value to a number for arithmetic. numeric text coerces (excel),
 /// non-numeric text is #VALUE!, errors propagate.
 pub(crate) fn to_number(v: &CellValue) -> Result<f64, ErrorValue> {
+    number_with(v, parse_num)
+}
+
+fn number_with(v: &CellValue, parse: impl FnOnce(&str) -> Option<f64>) -> Result<f64, ErrorValue> {
     match v {
         CellValue::Empty => Ok(0.0),
         CellValue::Number { value } if value.is_finite() => Ok(*value),
         CellValue::Number { .. } => Err(ErrorValue::Num),
         CellValue::Bool { value } => Ok(if *value { 1.0 } else { 0.0 }),
-        CellValue::Text { value } => parse_num(value).ok_or(ErrorValue::Value),
+        CellValue::Text { value } => parse(value).ok_or(ErrorValue::Value),
         CellValue::Error { value } => Err(*value),
     }
 }

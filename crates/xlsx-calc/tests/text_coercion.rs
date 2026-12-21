@@ -783,6 +783,45 @@ fn grouped_decimal_text_keeps_aggregate_criteria_and_text_semantics() {
 }
 
 #[test]
+fn grouped_decimal_text_preserves_array_aggregate_and_matrix_semantics() {
+    let formulas = [
+        r#"LET(x,{1,2},SUM(x,"1,234.56"))"#,
+        r#"LET(x,{1,2},COUNT(x,"1,234.56"))"#,
+        r#"SUM({1,2},"1,234.56")"#,
+        r#"COUNT({1,2},"1,234.56")"#,
+        "SUM(MMULT(A1,2))",
+        "SUM(TREND(VSTACK(A1,2,3)))",
+    ]
+    .map(String::from);
+    assert_eq!(
+        recalc("1,234.56", &[], None, &formulas),
+        [
+            value_error(),
+            value_error(),
+            value_error(),
+            number(2.0),
+            value_error(),
+            value_error(),
+        ]
+    );
+
+    let plain = ["SUM(MMULT(A1,2))", r#"LET(x,{1,2},SUM(x,A1&""))"#].map(String::from);
+    assert_eq!(
+        recalc("1234.56", &[], None, &plain),
+        [number(2469.12), number(1237.56)]
+    );
+
+    let products = [
+        r#"LET(x,{1,2},SUM(x*"1,234.56"))"#,
+        r#"LET(x,{1,2},SUM(x*"1234.56"))"#,
+    ]
+    .map(String::from);
+    let values = recalc("1,234.56", &[], None, &products);
+    assert_eq!(values[0], values[1]);
+    assert_eq!(values[0], number(3703.68));
+}
+
+#[test]
 fn grouped_decimal_text_coerces_in_percent_power_division_and_sumproduct() {
     let formulas = ["A1%", "A1^2", "1/A1", "SUMPRODUCT(A1*1)"].map(String::from);
     for text in ["1,234.56", "1,001.50"] {
@@ -807,6 +846,19 @@ fn round_rejects_ambiguous_or_invalid_grouped_text() {
             vec![value_error()],
             "{text}"
         );
+    }
+}
+
+#[test]
+fn days_reads_grouped_decimals_as_serials_and_preserves_date_text() {
+    for (text, formula, expected) in [
+        ("1,001.50", "DAYS(A1,INT(A1))", 0.0),
+        ("1,001.50", "DAYS(A1,1)", 1000.0),
+        ("1/2/2000", "DAYS(A1,\"1/1/2000\")", 1.0),
+        ("1,23.5", "DAYS(A1,1)", 38374.0),
+    ] {
+        let actual = recalc(text, &[], None, &[formula.into()]);
+        assert_eq!(actual, [number(expected)], "{text}: {formula}");
     }
 }
 
