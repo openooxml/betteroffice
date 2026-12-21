@@ -47,9 +47,11 @@ pub(crate) const RAW_INLINE_KIND: &str = "rawInline";
 const SEQUENCE_METADATA_CLIENT: u64 = 0x1_0000_05e9;
 
 fn cell_spacing_client(style_id: &str, inherited: bool) -> u64 {
-    let hash = style_id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    });
+    let hash = style_id
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
     (1 << 51) | ((hash & ((1 << 50) - 1)) << 1) | u64::from(inherited)
 }
 
