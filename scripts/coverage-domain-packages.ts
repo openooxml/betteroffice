@@ -99,7 +99,7 @@ if (import.meta.main) {
     const run = spawnSync(
       'bun',
       ['test', '--isolate', '--coverage', '--coverage-reporter=lcov', '--coverage-dir', dir, prefix],
-      { encoding: 'utf8' }
+      { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }
     );
     let files: FileCoverage[] = [];
     try {
