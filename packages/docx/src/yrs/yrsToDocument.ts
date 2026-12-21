@@ -31,6 +31,7 @@ import {
 } from './contentControlValues';
 import { sdtAttrsToProps } from '../types/sdtAttributes';
 import { tableRowGrid } from './storyPlainText';
+import { noteRowPair } from './rowDeletionReport';
 import { markCreatedListParagraph } from './listDefinitionSave';
 import {
   paragraphAttrsToFormatting,
@@ -3037,6 +3038,7 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
     };
     const ins = trackedInfo(attrs.trIns, true);
     const del = trackedInfo(attrs.trDel, true);
+    if (ins && del) noteRowPair(ins);
     if (ins) {
       row.structuralChange = { type: 'tableRowInsertion', info: ins };
       if (del) row.deletionAfterInsertion = { type: 'tableRowDeletion', info: del };

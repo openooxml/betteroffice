@@ -221,7 +221,6 @@ fn patch_formulas(
 ) -> Result<Option<Vec<u8>>, ParseError> {
     let mut xml = reader(bytes);
     let bom = utf8_bom_len(bytes);
-    let mut buffer = Vec::new();
     let mut depth = 0;
     let mut root = false;
     let mut columns = false;
@@ -229,7 +228,7 @@ fn patch_formulas(
     let mut output = Vec::new();
     let mut cursor = 0;
     loop {
-        match next_event(&mut xml, &mut buffer, &mut depth)? {
+        match next_event(&mut xml, &mut depth)? {
             Event::Start(element) => {
                 let name = element.local_name();
                 let name = name.as_ref();
@@ -244,7 +243,7 @@ fn patch_formulas(
                 }
                 let direct = depth == 4 && column;
                 let start = bom + xml.buffer_position() as usize;
-                let formula = collect_text(&mut xml, &mut buffer, &mut depth)?;
+                let formula = collect_text(&mut xml, &mut depth)?;
                 if !renames.iter().any(|rename| {
                     may_reference_table_column(
                         &formula,

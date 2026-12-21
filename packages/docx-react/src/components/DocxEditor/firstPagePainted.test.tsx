@@ -576,6 +576,44 @@ for (const route of ['worker', 'in-thread'] as const) {
   }, 30_000);
 
   if (route === 'worker') {
+    test('worker saves Hebrew without bold after toggling twice in an empty styled paragraph', async () => {
+      const zip = await JSZip.loadAsync(await pagedDocx(1));
+      const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+      const r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+      const types = await zip.file('[Content_Types].xml')!.async('string');
+      zip.file('[Content_Types].xml', types.replace('</Types>',
+        '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>'));
+      zip.file('word/_rels/document.xml.rels',
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        `<Relationship Id="rIdStyles" Type="${r}/styles" Target="styles.xml"/></Relationships>`);
+      zip.file('word/styles.xml', `<w:styles xmlns:w="${w}"><w:style w:type="paragraph" w:styleId="Answer">` +
+        '<w:name w:val="Answer"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style></w:styles>');
+      zip.file('word/document.xml', `<w:document xmlns:w="${w}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">` +
+        '<w:body><w:p w14:paraId="1A000070"><w:pPr><w:pStyle w:val="Answer"/></w:pPr></w:p><w:sectPr/></w:body></w:document>');
+
+      const { api, view } = await mountCommands(undefined, await zip.generateAsync({ type: 'arraybuffer' }));
+      const input = view.getByRole('textbox', { name: 'Document input' });
+      await act(async () => { api.focus(); });
+      for (const active of [true, false]) {
+        await act(async () => {
+          fireEvent.keyDown(input, { key: 'b', ctrlKey: true });
+          fireEvent.keyUp(input, { key: 'b' });
+          await api.flushPendingInput();
+        });
+        expect(api.commands.getState('bold').active).toBe(active);
+      }
+      await act(async () => {
+        fireEvent.input(input, { inputType: 'insertText', target: { value: 'שלום' } });
+        await api.flushPendingInput();
+      });
+      const saved = await api.save();
+      if (!saved) throw new Error('The editor did not return saved bytes');
+      const savedZip = await JSZip.loadAsync(saved);
+      expect(await savedZip.file('word/document.xml')!.async('string')).toContain(
+        '<w:r><w:rPr><w:b w:val="0"/><w:bCs w:val="0"/></w:rPr><w:t>שלום</w:t></w:r>'
+      );
+    }, 30_000);
+
     test('worker ref blur commits the active composition exactly once', async () => {
       const { api, view, worker } = await mountCommands();
       const input = view.getByRole('textbox', { name: 'Document input' });
