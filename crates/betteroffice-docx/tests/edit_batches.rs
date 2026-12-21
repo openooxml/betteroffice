@@ -237,6 +237,47 @@ fn validating_changes_nothing() {
 }
 
 #[test]
+fn edit_batches_refuse_live_bookmarks_before_adoption() {
+    let start = r#"<w:bookmarkStart w:id="9" w:name="mark"/>"#;
+    let end = r#"<w:bookmarkEnd w:id="9"/>"#;
+    let run = r#"<w:r w:rsidR="00001234"><w:t>Beta</w:t></w:r>"#;
+    for content in [format!("{start}{run}{end}"), format!("{start}{end}{run}")] {
+        let source = package_with(&format!(r#"<w:p w14:paraId="1A000070">{content}</w:p>"#));
+        let mut document = Document::open(&source).unwrap();
+        let version = document.version();
+        let mut prepend = insert_text("1A000070", "X");
+        prepend["at"] = json!("start");
+        let delete = json!({
+            "op": "deleteText",
+            "target": {"kind": "paragraph", "story": "body", "paraId": "1A000070"}
+        });
+        for step in [prepend, delete] {
+            let batch = request(&document, json!([step]));
+            for result in [
+                document.validate_edits(&batch).map(|_| ()),
+                document.apply_edits(&batch).map(|_| ()),
+            ] {
+                assert!(
+                    matches!(
+                        &result,
+                        Err(Error::SessionSave(SessionSaveError::Unsupported(
+                            Unsupported::Paragraph {
+                                family: docx_edit::projection::ProjectionFamily::Markers,
+                                kind,
+                                paragraph: 0,
+                            }
+                        ))) if kind == "bookmarks"
+                    ),
+                    "{result:?}"
+                );
+            }
+            assert_eq!(document.version(), version);
+            assert_eq!(document.save().unwrap(), source);
+        }
+    }
+}
+
+#[test]
 fn an_applied_batch_saves_and_reopens_with_untouched_parts_kept() {
     let source = package();
     let mut document = Document::open(&source).unwrap();
@@ -823,6 +864,82 @@ fn text_typed_into_an_empty_paragraph_saves_without_the_formatting_it_inherits()
         }
     }
     assert_eq!(failures, Vec::<String>::new());
+}
+
+#[test]
+fn text_typed_into_an_empty_paragraph_can_turn_off_inherited_complex_script_formatting() {
+    fn rpr(flags: &str) -> String {
+        if flags.is_empty() {
+            String::new()
+        } else {
+            format!("<w:rPr>{flags}</w:rPr>")
+        }
+    }
+
+    let bold = "<w:b/><w:bCs/>";
+    let italic = "<w:i/><w:iCs/>";
+    let b_off = r#"<w:b w:val="0"/>"#;
+    let i_off = r#"<w:i w:val="0"/>"#;
+    let b_off_cs_on = r#"<w:b w:val="0"/><w:bCs/>"#;
+    let i_off_cs_on = r#"<w:i w:val="0"/><w:iCs/>"#;
+    let both_b_off = r#"<w:b w:val="0"/><w:bCs w:val="0"/>"#;
+    let both_i_off = r#"<w:i w:val="0"/><w:iCs w:val="0"/>"#;
+    let light = r#"<w:rStyle w:val="Light"/>"#;
+    let light_off = r#"<w:rStyle w:val="Light"/><w:b w:val="0"/>"#;
+    let light_style = concat!(
+        r#"<w:style w:type="character" w:styleId="Light">"#,
+        r#"<w:rPr><w:b w:val="0"/></w:rPr></w:style>"#,
+    );
+    let default_style = concat!(
+        r#"<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont">"#,
+        "<w:rPr><w:b/></w:rPr></w:style>",
+    );
+    for (style, mark, character, clear, expected) in [
+        ("<w:b/>", "", "", None, ""),
+        ("<w:b/>", "", "", Some("bold"), b_off),
+        (bold, "", "", None, ""),
+        (bold, "", "", Some("bold"), both_b_off),
+        (italic, "", "", None, ""),
+        (italic, "", "", Some("italic"), both_i_off),
+        ("", bold, "", None, bold),
+        ("", bold, "", Some("bold"), "<w:bCs/>"),
+        (bold, b_off, "", None, b_off),
+        (italic, i_off, "", None, i_off),
+        (bold, b_off_cs_on, "", None, b_off_cs_on),
+        (italic, i_off_cs_on, "", None, i_off_cs_on),
+        (bold, light, light_style, None, light_off),
+        (bold, "<w:bCs/>", "", Some("bold"), b_off_cs_on),
+        (bold, "<w:b/>", "", Some("bold"), b_off),
+        (bold, "", default_style, None, b_off),
+    ] {
+        let (p_style, styles) = if style.is_empty() {
+            ("", None)
+        } else {
+            let styles = format!(
+                "<w:style w:type=\"paragraph\" w:styleId=\"Answer\"><w:name w:val=\"Answer\"/>\
+                 <w:rPr>{style}</w:rPr></w:style>{character}"
+            );
+            (r#"<w:pStyle w:val="Answer"/>"#, Some(styles))
+        };
+        let body = format!(
+            r#"<w:p w14:paraId="1A000070"><w:pPr>{p_style}{}</w:pPr></w:p>"#,
+            rpr(mark)
+        );
+        let source = package_with_styles(&body, styles.as_deref());
+        let mut document = Document::open(&source).unwrap();
+        let mut step = insert_text("1A000070", "שלום");
+        if let Some(key) = clear {
+            let text = step.as_object_mut().unwrap().remove("text").unwrap();
+            step["runs"] = json!([{ "text": text, "marks": { (key): false } }]);
+        }
+        let batch = request(&document, json!([step]));
+        document.apply_edits(&batch).unwrap().unwrap();
+        let xml = document_xml(&document.save().unwrap());
+        assert!(
+            xml.contains(&format!("<w:r>{}<w:t>שלום</w:t></w:r>", rpr(expected))),
+            "{style}, {mark}, {character}, clear={clear:?}: {xml}"
+        );
+    }
 }
 
 #[test]
