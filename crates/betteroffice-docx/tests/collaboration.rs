@@ -774,7 +774,7 @@ fn local_replacements_and_batches_omit_forbidden_xml_characters() {
 fn remote_text_that_cannot_be_written_as_xml_is_refused() {
     let source = package();
     let mut document = Document::open_collaborative(&source, 7).unwrap();
-    for text in ["\0", "\u{1}", "\u{fffe}"] {
+    for text in ["\0", "\u{1}", "\u{8}", "\u{c}", "\u{fffe}", "\u{ffff}"] {
         let peer = raw_peer(&source, 9);
         raw_append(&peer, text);
         let update = peer
@@ -785,6 +785,57 @@ fn remote_text_that_cannot_be_written_as_xml_is_refused() {
             Err(Error::SessionSave(_))
         ));
     }
+}
+
+#[test]
+fn remote_change_author_and_link_tooltip_must_be_writable_as_xml() {
+    let source = package();
+    let mut document = Document::open_collaborative(&source, 7).unwrap();
+    for author in [true, false] {
+        let peer = raw_peer(&source, 9);
+        if author {
+            peer.insert_text(
+                &EditCtx::local("A\u{1}B", DATE).suggesting(),
+                docx_edit::Position::new("body", 1),
+                "x",
+                docx_edit::FormatPolicy::Inherit,
+            )
+            .unwrap();
+        } else {
+            let link = json!({"href": "#target", "tooltip": "A\u{fffe}B"});
+            peer.set_hyperlink(
+                &EditCtx::local(REVIEWER, DATE),
+                docx_edit::StoryRange::new("body", 0, 5),
+                Some(serde_json::from_value(link).unwrap()),
+            )
+            .unwrap();
+        }
+        let update = peer
+            .encode_diff_v1(&document.encode_state_vector_v1().unwrap())
+            .unwrap();
+        assert!(matches!(
+            assert_unchanged_after(&mut document, |document| document.apply_update_v1(&update)),
+            Err(Error::SessionSave(_))
+        ));
+    }
+}
+
+#[test]
+fn source_symbol_does_not_prevent_a_valid_peer_edit() {
+    let source = with_body_xml(|xml| {
+        xml.replace(
+            "<w:t>Delta untouched</w:t>",
+            r#"<w:sym w:font="Wingdings" w:char="0001"/><w:t>Delta untouched</w:t>"#,
+        )
+    });
+    let mut document = Document::open_collaborative(&source, 7).unwrap();
+    let peer = raw_peer(&source, 9);
+    raw_append(&peer, "!");
+    let update = peer
+        .encode_diff_v1(&document.encode_state_vector_v1().unwrap())
+        .unwrap();
+    assert!(document.apply_update_v1(&update).unwrap());
+    assert_eq!(texts(&document)[1], "Epsilon plain!");
 }
 
 #[test]

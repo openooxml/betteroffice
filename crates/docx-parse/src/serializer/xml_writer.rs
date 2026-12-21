@@ -9,6 +9,17 @@ pub fn escape_xml(value: &str) -> String {
     escaped
 }
 
+pub(super) fn needs_preserve(value: &str) -> bool {
+    let mut previous = None;
+    for ch in value.chars().filter(|&ch| is_legal_xml_character(ch)) {
+        if ch == ' ' && matches!(previous, None | Some(' ')) {
+            return true;
+        }
+        previous = Some(ch);
+    }
+    previous == Some(' ')
+}
+
 /// Rounds ties toward positive infinity and maps invalid values to zero.
 pub fn int_attr(value: Option<f64>) -> String {
     let Some(value) = value.filter(|value| value.is_finite()) else {
@@ -179,6 +190,15 @@ fn write_escaped(value: &str, output: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserve_uses_the_spaces_remaining_after_xml_filtering() {
+        for value in ["\u{1} abc", "abc \u{ffff}", "a \u{c} b"] {
+            assert!(needs_preserve(value));
+        }
+        assert!(!needs_preserve("\u{1}a b\u{ffff}"));
+        assert!(!needs_preserve("\u{1}"));
+    }
 
     #[test]
     fn text_and_attributes_omit_only_forbidden_xml_characters() {

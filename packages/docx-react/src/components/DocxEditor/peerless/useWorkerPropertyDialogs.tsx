@@ -1,3 +1,4 @@
+import { docxInputText } from '../../../../../../shared/docxText';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { resolveImageLayoutAttrs, type ImageLayoutCurrentAttrs, type ImageLayoutTarget } from '@betteroffice/docx/docx';
 import type { EndnoteProperties, FootnoteProperties } from '@betteroffice/docx/types/document';
@@ -140,7 +141,9 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
     const hyperlink = data ? { href: data.bookmark ? `#${data.bookmark}` : data.url ?? '', ...(data.tooltip ? { tooltip: data.tooltip } : {}) } : null;
     const { anchor, focus } = opened.targetSelection;
     const collapsed = anchor.paraId === focus.paraId && anchor.offset === focus.offset;
-    const displayText = data && opened.replaceText ? data.displayText || (collapsed ? hyperlink?.href : undefined) || undefined : undefined;
+    const displayText = data && opened.replaceText
+      ? docxInputText(data.displayText ?? '') || (collapsed && docxInputText(hyperlink?.href ?? '')) || undefined
+      : undefined;
     if (!await applyWorkerProperty(controller, opened.query, { kind: 'setHyperlink', payload: { selection: opened.targetSelection,
       hyperlink, displayText, expectVersion: opened.query.version } }, props.onError)) return false;
     if (data) {

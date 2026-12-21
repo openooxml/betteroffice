@@ -542,11 +542,7 @@ fn serialize_run_content(
             preserve_space,
         } => {
             writer.start_element("w:t");
-            if *preserve_space == Some(true)
-                || text.starts_with(' ')
-                || text.ends_with(' ')
-                || text.contains("  ")
-            {
+            if *preserve_space == Some(true) || super::xml_writer::needs_preserve(text) {
                 writer.attribute("xml:space", "preserve");
             }
             writer.text(text).end_element();
@@ -628,7 +624,7 @@ fn serialize_run_content(
         }
         RunContent::InstrText { text } => {
             writer.start_element("w:instrText");
-            if text.starts_with(' ') || text.ends_with(' ') || text.contains("  ") {
+            if super::xml_writer::needs_preserve(text) {
                 writer.attribute("xml:space", "preserve");
             }
             writer.text(text).end_element();

@@ -1,3 +1,4 @@
+import { docxInputText } from '../../../../../../shared/docxText';
 import { isKeyReleasedFromInput, takeClipboardGesture } from '../../../../../../shared/keyboard/nativeGesture';
 import { Suspense, lazy, useCallback, useLayoutEffect, useRef, useSyncExternalStore, type ReactElement, type Ref, type RefObject } from 'react';
 import { effectiveZoom } from '@betteroffice/docx/layout/render';
@@ -381,6 +382,19 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
     const dispatch = (event: PeerlessInputEvent, native: Event) => {
       const normalized = normalizeInputEvent(event, state);
       state = normalized.state;
+      const intent = normalized.intents[0];
+      if (normalized.intents.length === 1 && (intent?.kind === 'insertText' || intent?.kind === 'replaceSelection') &&
+        !intent.payload.text) {
+        const { tail, compositionSlot } = admission.getSnapshot();
+        const view = viewStore.getSnapshot();
+        const worker = admission.session.state;
+        const selection = worker.throughSeq >= view.throughSeq && worker.selection !== undefined
+          ? worker.selection : view.workerSelection;
+        if (!tail && compositionSlot === null && (!selection || caretPoint(selection))) {
+          if (normalized.preventDefault) native.preventDefault();
+          return;
+        }
+      }
       if (normalized.intents.length > 0 && event.source !== 'paste') {
         pasteOptionsRef.current.dismiss();
       }
@@ -581,8 +595,9 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
         trailingCompositionText: text || null, lastHandledEventId: null };
       active = null;
       const recover = (committed: PeerlessCompositionState) => {
-        if (mounted) callbacks.current.onCompositionChange?.({ ...committed, phase: 'refused', recoverableText: text });
-        if (text) callbacks.current.onRecoverableText?.(text);
+        const clean = docxInputText(text);
+        if (mounted) callbacks.current.onCompositionChange?.({ ...committed, text: clean, phase: 'refused', recoverableText: text && !clean ? undefined : clean });
+        if (clean) callbacks.current.onRecoverableText?.(clean);
       };
       let result: PeerlessCompositionEndResult;
       try {
@@ -638,7 +653,8 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
           try {
             endComposition(admission, current, '');
           } catch {} finally {
-            if (current.text) callbacks.current.onRecoverableText?.(current.text);
+            const clean = docxInputText(current.text);
+            if (clean) callbacks.current.onRecoverableText?.(clean);
           }
         }
       } finally {

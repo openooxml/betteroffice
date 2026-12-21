@@ -1031,6 +1031,11 @@ impl EditingDoc {
         let text = xml_text(text);
         let len = crate::format::range_len(&range)?;
         if len == 0 && text.is_empty() {
+            if matches!(text, Cow::Owned(_)) {
+                let at = Position::new(range.story, range.start);
+                let receipt = self.insert_text(ctx, at, "", FormatPolicy::Plain)?;
+                return Ok((receipt, range.start));
+            }
             return Err(OpError::EmptyRange);
         }
         let story = range.story.clone();

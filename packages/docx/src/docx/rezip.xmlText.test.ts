@@ -7,3 +7,12 @@ test('modifier names escape markup and omit forbidden XML characters', () => {
   });
   expect(xml).toContain('<cp:lastModifiedBy>AB&amp;&lt;😀</cp:lastModifiedBy>');
 });
+
+test('modifier text forming a replacement token stays literal on insertion and update', () => {
+  for (const previous of ['', '<cp:lastModifiedBy>old</cp:lastModifiedBy>']) {
+    const xml = updateCoreProperties('<cp:coreProperties>' + previous + '</cp:coreProperties>', {
+      modifiedBy: '$\u0001&',
+    });
+    expect(xml).toBe('<cp:coreProperties><cp:lastModifiedBy>$&amp;</cp:lastModifiedBy></cp:coreProperties>');
+  }
+});

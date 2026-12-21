@@ -38,7 +38,7 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-async function mount(readOnly: boolean, suggesting = false) {
+async function mount(readOnly: boolean, suggesting = false, onCaretInputDispatched?: () => void) {
   const session = await createYrsSession();
   sessions.push(session);
   const { paraId } = session.createStory('body', 'Seed text');
@@ -59,6 +59,7 @@ async function mount(readOnly: boolean, suggesting = false) {
       locToDisplayPosition={(loc) => yrsLocToDisplayPosition(map(loc.story), loc)}
       onStateChange={() => {}}
       onDirectInput={() => {}}
+      onCaretInputDispatched={onCaretInputDispatched}
     />
   );
   const textarea = view.getByTestId('yrs-input') as HTMLTextAreaElement;
@@ -171,6 +172,20 @@ test('invalid bold clipboard text falls back to filtered plain text and places t
   expect(session.selectionContext({
     story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: 3 },
   }).bold).not.toBe(true);
+});
+
+test('forbidden-only input at a collapsed caret leaves the painted caret alone', async () => {
+  let dispatched = 0;
+  const { session, paraId, textarea } = await mount(false, false, () => { dispatched++; });
+  const at = { story: 'body', paraId, offset: 1 };
+  session.setSelection(at);
+  pasteWith(textarea, '', '\u0001\f');
+  fireEvent.compositionStart(textarea);
+  fireEvent.compositionEnd(textarea, { data: '\u0001' });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(dispatched).toBe(0);
+  expect(session.paragraphs('body')[0]!.text).toBe('Seed text');
+  expect(session.selection()?.head).toEqual(at);
 });
 
 test('plain paste of only forbidden characters deletes the selection', async () => {

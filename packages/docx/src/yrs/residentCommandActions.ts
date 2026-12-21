@@ -741,9 +741,15 @@ function projectCommandEditState(
 function filteredCommand(command: DocxCommandIntent): DocxCommandIntent {
   if (command.kind !== 'insertText' && command.kind !== 'replaceSelection') return command;
   const text = docxInputText(command.payload.text);
-  if (text === command.payload.text) return command;
+  const previous = command.kind === 'insertText' ? command.payload.replaceBefore : undefined;
+  const replaceBefore = previous && docxInputText(previous);
+  if (text === command.payload.text && previous === replaceBefore) return command;
   const filtered = structuredClone(command);
   filtered.payload.text = text;
+  if (filtered.kind === 'insertText') {
+    if (replaceBefore) filtered.payload.replaceBefore = replaceBefore;
+    else delete filtered.payload.replaceBefore;
+  }
   return filtered;
 }
 

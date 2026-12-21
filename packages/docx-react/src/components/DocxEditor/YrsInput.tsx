@@ -854,10 +854,14 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
 
   const insertText = useCallback(
     (value: string, inputTime?: number, composition = false): void => {
+      const text = docxInputText(value);
+      if (value && !text) {
+        const current = readSelection();
+        if (!current || (current.anchor.paraId === current.head.paraId && current.anchor.offset === current.head.offset)) return;
+      }
       verticalCaretGoalRef.current.reset();
       if (!session || readOnly || value.length === 0) return;
       if (holdOperation({ kind: composition ? 'composition' : 'text', text: value, inputTime })) return;
-      const text = docxInputText(value);
       dispatchCaretInput();
       const applyText = async (inputText: string) => {
         const current = ensureSelection();
@@ -996,6 +1000,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       isCurrentInput,
       isSuggesting,
       readOnly,
+      readSelection,
       replicaReadyRef,
       session,
       suggestingAuthor,

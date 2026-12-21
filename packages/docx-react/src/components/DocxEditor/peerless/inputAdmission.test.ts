@@ -1201,6 +1201,26 @@ test('a_commit_that_differs_from_the_last_step_types_one_more_step_over_it', () 
   admission.dispose();
 });
 
+test('a forbidden-only IME commit replaces a selection even after a preedit', () => {
+  for (const preedit of ['', 'a']) {
+    const { admission, submitted, snapshot, session } = lane();
+    const anchor = { story: 'body', paraId: 'p', offset: 1 };
+    const selection = { anchor, focus: { ...anchor, offset: 3 } };
+    snapshot.workerSelection = session.state.selection = selection;
+    const initial = beginComposition(admission, 1, 100);
+    const current = updateComposition(initial, preedit + '\u0001', admission, 110);
+    const result = endComposition(admission, current, '\u0001', 120);
+    expect(result.status).toBe('committed');
+    expect(result.state.text).toBe('');
+    expect(submitted[0]).toMatchObject({ kind: 'replaceSelection', payload: { text: preedit, selection } });
+    if (preedit) {
+      expect(submitted[1]).toMatchObject({ kind: 'insertText', payload: { text: '', replaceBefore: preedit } });
+      expect(submitted[1]!.options.inputTime).toBeUndefined();
+    }
+    admission.dispose();
+  }
+});
+
 test('a_cancelled_composition_removes_what_its_steps_typed_and_a_bare_one_sends_nothing', () => {
   const { admission, submitted } = lane();
   const bare = admission.reserveComposition(10);

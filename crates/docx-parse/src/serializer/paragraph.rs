@@ -1076,7 +1076,7 @@ fn serialize_complex_field_with_end(
         output.push_str("<w:r>");
         output.push_str(&properties);
         output.push_str("<w:instrText");
-        if needs_preserve(&field.instruction) {
+        if super::xml_writer::needs_preserve(&field.instruction) {
             output.push_str(" xml:space=\"preserve\"");
         }
         output.push('>');
@@ -1794,10 +1794,6 @@ fn write_frame(writer: &mut XmlWriter, frame: Option<&ParagraphFrame>) {
     optional_attr(writer, "w:yAlign", frame.y_align.as_deref());
     optional_attr(writer, "w:wrap", frame.wrap.as_deref());
     writer.end_element();
-}
-
-fn needs_preserve(value: &str) -> bool {
-    value.starts_with(' ') || value.ends_with(' ') || value.contains("  ")
 }
 
 fn optional_attr(writer: &mut XmlWriter, name: &'static str, value: Option<&str>) {

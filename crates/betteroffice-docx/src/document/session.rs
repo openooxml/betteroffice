@@ -2,6 +2,7 @@ use std::borrow::Cow;
 #[cfg(test)]
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -16,8 +17,7 @@ use docx_edit::{
 };
 use docx_parse::block::BlockContent;
 use docx_parse::document::DocumentBody;
-use docx_parse::inline::{InlineNode, Run, RunContent};
-use docx_parse::paragraph::{Paragraph, ParagraphContent};
+use docx_parse::paragraph::Paragraph;
 use docx_parse::paragraph_identity::{
     ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
 };
@@ -31,6 +31,8 @@ use docx_parse::serializer::{
     write_docx_s13_parts_with_report,
 };
 use docx_parse::xml::{ParseBudget, XmlElement, namespaces, parse_xml};
+use serde::Serialize;
+use serde_json::ser::{CharEscape, Formatter};
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -56,40 +58,37 @@ fn valid_xml_text(text: &str) -> bool {
         .all(|ch| matches!(ch, '\t' | '\n' | '\r' | ' '..='\u{fffd}' | '\u{10000}'..))
 }
 
-fn valid_body_text(blocks: &[BlockContent]) -> bool {
-    fn run_text(run: &Run) -> bool {
-        run.content.iter().all(|item| match item {
-            RunContent::Text { text, .. } | RunContent::InstrText { text } => valid_xml_text(text),
-            _ => true,
-        })
+struct XmlStrings;
+
+impl Formatter for XmlStrings {
+    fn write_string_fragment<W: ?Sized + io::Write>(
+        &mut self,
+        _: &mut W,
+        fragment: &str,
+    ) -> io::Result<()> {
+        if !valid_xml_text(fragment) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
     }
 
-    fn inline_text(node: &InlineNode) -> bool {
-        match node {
-            InlineNode::Run(run) => run_text(run),
-            InlineNode::Hyperlink(link) => link.children.iter().all(inline_text),
-            InlineNode::SimpleField(field) => field.content.iter().all(run_text),
-            InlineNode::ComplexField(field) => field.field_result.iter().all(run_text),
-            InlineNode::InlineSdt(sdt) => sdt.content.iter().all(inline_text),
-            InlineNode::Tracked(change) => change.content.iter().all(inline_text),
-            _ => true,
+    fn write_char_escape<W: ?Sized + io::Write>(
+        &mut self,
+        _: &mut W,
+        escape: CharEscape,
+    ) -> io::Result<()> {
+        match escape {
+            CharEscape::AsciiControl(_) | CharEscape::Backspace | CharEscape::FormFeed => {
+                Err(io::ErrorKind::InvalidData.into())
+            }
+            _ => Ok(()),
         }
     }
+}
 
-    blocks.iter().all(|block| match block {
-        BlockContent::Paragraph(paragraph) => paragraph.content.iter().all(|item| match item {
-            ParagraphContent::Inline(node) => inline_text(node),
-            ParagraphContent::Tracked(change) => change.content.iter().all(inline_text),
-            _ => true,
-        }),
-        BlockContent::Table(table) => table
-            .rows
-            .iter()
-            .flat_map(|row| &row.cells)
-            .all(|cell| valid_body_text(&cell.content)),
-        BlockContent::BlockSdt(sdt) => valid_body_text(&sdt.content),
-        BlockContent::RawXml(_) => true,
-    })
+fn valid_body_text(blocks: &[BlockContent]) -> bool {
+    let mut serializer = serde_json::Serializer::with_formatter(io::sink(), XmlStrings);
+    blocks.serialize(&mut serializer).is_ok()
 }
 
 pub(super) fn validate_client_id(client_id: u64) -> Result<()> {

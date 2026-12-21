@@ -454,15 +454,16 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     }
   };
   const compose = (
-    current: NonNullable<typeof composed>, text: string, inputTime: number | undefined
+    current: NonNullable<typeof composed>, text: string, inputTime: number | undefined, emptyReplacement = false
   ): PeerlessAdmissionResult | undefined => {
-    if (text === current.text || current.failed) return undefined;
+    if ((!emptyReplacement && text === current.text) || current.failed) return undefined;
     const intent: AdmissionIntent = current.text
       ? { kind: 'insertText', payload: { text, replaceBefore: current.text } }
       : { kind: 'replaceSelection', payload: { text } };
     const target: PeerlessAdmissionTarget = current.ticket
       ? { kind: 'predecessor', ticket: current.ticket, suggesting: current.target.suggesting } : current.target;
-    const start = current.startTime;
+    // Reusing the preedit's time for an empty step would undo it and restore the selection.
+    const start = emptyReplacement ? undefined : current.startTime;
     const result = submit(intent, {
       source: 'composition', fence: true,
       ...(start === undefined ? {} : { inputTime: start, lastInputTime: Math.max(start, inputTime ?? start) }),
@@ -590,7 +591,9 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     composeText(slot, text, inputTime) {
       if (disposed) throw disposedError();
       if (slot !== compositionSlot || !composed) throw new Error('Composition slot is not active');
-      return compose(composed, docxInputText(text), inputTime);
+      const clean = docxInputText(text);
+      if (text && !clean) return undefined;
+      return compose(composed, clean, inputTime);
     },
     settleComposition(slot, commit, inputTime) {
       if (disposed) throw disposedError();
@@ -603,8 +606,11 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       let result: PeerlessAdmissionResult = { status: 'ignored', reason: 'empty-composition' };
       try {
         const text = docxInputText(commit?.text ?? '');
-        const sent = compose(current, text, inputTime);
-        if (text) result = sent ?? { status: 'submitted', ticket: current.failed ?? current.ticket!, echoEnabled: false };
+        const target = current.target;
+        const emptyReplacement = !!commit?.text && !text && (target.kind === 'predecessor' ||
+          (!!target.snapshot.workerSelection && !isCollapsed(target.snapshot.workerSelection)));
+        const sent = compose(current, text, inputTime, emptyReplacement);
+        if (text || emptyReplacement) result = sent ?? { status: 'submitted', ticket: current.failed ?? current.ticket!, echoEnabled: false };
         else {
           const removal = sent?.status === 'submitted' ? sent.ticket : current.modeRemoval ?? current.failed;
           if (removal) result = { status: 'ignored', reason: 'empty-composition', removal };

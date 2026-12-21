@@ -1021,10 +1021,8 @@ function runContentToUnits(
     opaqueSequences.push(...nestedSequenceNames(model));
   }
   switch (content.type) {
-    case 'text': {
-      const text = xmlText(content.text);
-      return text ? [textUnit(text, marks)] : [];
-    }
+    case 'text':
+      return content.text ? [textUnit(content.text, marks)] : [];
     case 'tab':
       return [textUnit('\t', marks)];
     case 'break':
@@ -1051,8 +1049,7 @@ function runContentToUnits(
           csTheme: null,
         },
       };
-      const text = xmlText(String.fromCodePoint(codePoint));
-      return text ? [textUnit(text, withMark(marks, symbolMark))] : [];
+      return [textUnit(String.fromCodePoint(codePoint), withMark(marks, symbolMark))];
     }
     case 'commentReference':
       return [

@@ -1740,6 +1740,29 @@ test('worker setHyperlink inserts and replaces display text', async () => {
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('a filtered empty hyperlink label keeps the text and allows subsequent commands', async () => {
+  const { client, engine, initial, point } = await openWorker();
+  try {
+    const at = { ...point, offset: 0 };
+    const inserted = await client.edit(intent(1, 0, 'setHyperlink', {
+      selection: { anchor: at, focus: at }, hyperlink: { href: '#original' },
+      displayText: 'A\u0001B', expectVersion: initial.frame.payload.documentVersion!,
+    }));
+    expect(inserted.outcomes[0]?.status).toBe('applied');
+    const selection = { anchor: at, focus: { ...at, offset: 2 } };
+    const changed = await client.edit(intent(2, 1, 'setHyperlink', {
+      selection, hyperlink: { href: '#target' }, displayText: '\u0001', expectVersion: inserted.frame!.payload.documentVersion!,
+    }));
+    expect(changed.outcomes[0]?.status).toBe('applied');
+    expect(engine.storySegments('body')[0]).toMatchObject({ text: 'AB', attributes: { hyperlink: { href: '#target' } } });
+    const removed = await client.edit(intent(3, 2, 'setHyperlink', {
+      selection, hyperlink: null, expectVersion: changed.frame!.payload.documentVersion!,
+    }));
+    expect(removed.outcomes[0]?.status).toBe('applied');
+    expect(engine.storySegments('body')[0]?.attributes.hyperlink).toBeUndefined();
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('worker orders hyperlink note and watermark properties and refuses stale requests', async () => {
   const { client, engine, initial, point } = await openWorker();
   try {

@@ -28,7 +28,7 @@ test('typed text and replacement ranges exclude dropped characters', async () =>
   expect(step(arm, 'a\u000B').status).toBe('refused');
   expect(step(arm, '\f\uFFFF').status).toBe('noop');
   expectCaret(step(arm, 'A\u0001😀\f'), { story: 'body', paraId, offset: 3 });
-  expectCaret(step(arm, 'B\uFFFE', 'A😀'), { story: 'body', paraId, offset: 1 });
+  expectCaret(step(arm, 'B\uFFFE', 'A\u0001😀\f'), { story: 'body', paraId, offset: 1 });
   expect(texts(arm)).toEqual(['Babc']);
   const removed = execute(arm, command(arm, 'replaceSelection', {
     text: '\u0008\u001F', selection: selection(paraId, 0, 1),

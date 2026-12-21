@@ -128,6 +128,17 @@ test('caret link opens expanded, editable, and submits display text', async () =
   expect(submit).toHaveBeenCalledWith({ kind: 'select', payload: { selection: { anchor: end, focus: end } } });
 });
 
+test('the link dialog places the caret after only the retained display text', async () => {
+  const { hook, applyQuery, selection, submit } = fixture();
+  selection.focus.offset = selection.anchor.offset;
+  await act(async () => { await hook.result.current.openLink(); });
+  const dialog = hook.result.current.element.props.children[2];
+  await act(async () => { await dialog.props.onSubmit({ url: 'https://example.com/new', displayText: 'A\u0001B' }); });
+  expect(applyQuery.mock.calls[0]![1]).toMatchObject({ kind: 'setHyperlink', payload: { displayText: 'AB' } });
+  const end = { story: 'body', paraId: 'p', offset: 2 };
+  expect(submit).toHaveBeenCalledWith({ kind: 'select', payload: { selection: { anchor: end, focus: end } } });
+});
+
 test('link dialog keeps edited values across worker view updates', async () => {
   const { hook } = fixture();
   await act(async () => { await hook.result.current.openLink(); });

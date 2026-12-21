@@ -304,6 +304,24 @@ fn selective_save_with_raw_marks_matches_clean_text() {
 }
 
 #[test]
+fn only_filtered_empty_text_is_a_noop_at_a_collapsed_range() {
+    let doc = open(&source());
+    let before = doc.encode_state_as_update_v1();
+    let ctx = EditCtx::local("", "");
+    let range = StoryRange::new("body", 2, 2);
+    let receipt = doc
+        .replace_range(&ctx, range.clone(), "\u{c}\u{ffff}")
+        .unwrap();
+    let landed = receipt.range.unwrap();
+    assert_eq!((landed.start.offset, landed.end.offset), (2, 2));
+    assert!(matches!(
+        doc.replace_range(&ctx, range, ""),
+        Err(OpError::EmptyRange)
+    ));
+    assert_eq!(doc.encode_state_as_update_v1(), before);
+}
+
+#[test]
 fn rich_runs_that_filter_to_empty_leave_a_collapsed_range_unchanged() {
     let doc = open(&source());
     let before = doc.encode_state_as_update_v1();

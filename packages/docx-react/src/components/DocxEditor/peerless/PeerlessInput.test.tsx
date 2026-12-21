@@ -1247,6 +1247,19 @@ test('d2b_multiline_paste_forms_one_ordered_chain', () => {
   }
 });
 
+test('a forbidden-only IME commit at a caret sends and recovers nothing', () => {
+  const recovered: string[] = [];
+  const input = mount(false, { onRecoverableText: text => recovered.push(text) });
+  const point = { story: 'body', paraId: 'p1', offset: 2 };
+  input.snapshot.workerSelection = input.session.state.selection = { anchor: point, focus: point };
+  pasteWith(input, '', '\f');
+  fireEvent.compositionStart(input.textarea);
+  fireEvent.compositionUpdate(input.textarea, { data: '\u0001' });
+  fireEvent.compositionEnd(input.textarea, { data: '\u0001' });
+  expect(input.submitted).toEqual([]);
+  expect(recovered).toEqual([]);
+});
+
 test('d2b_terminal_failure_settles_admission_and_recovers_composition_text', async () => {
   const recovered: string[] = [];
   const phases: string[] = [];

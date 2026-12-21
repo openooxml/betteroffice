@@ -989,9 +989,10 @@ fn comment_text_patch(
                 if node.empty {
                     return Ok(None);
                 }
-                patches.push((node.range.clone(), escape_xml(replacement)));
-                let edge_whitespace = matches!(replacement.chars().next(), Some(' ' | '\t'))
-                    || matches!(replacement.chars().next_back(), Some(' ' | '\t'));
+                let escaped = escape_xml(replacement);
+                let edge_whitespace =
+                    escaped.starts_with([' ', '\t']) || escaped.ends_with([' ', '\t']);
+                patches.push((node.range.clone(), escaped));
                 if edge_whitespace && !node.preserve {
                     patches.push((
                         node.tag.clone(),
@@ -1333,15 +1334,17 @@ mod tests {
             "<w:t xml:space=\"default\">alpha</w:t>",
         );
         let source = comment("alpha", "Second identity ", "proofed there.");
-        let written = comment(" alpha ", "Second identity ", "proofed there.");
-        let patch = comment_text_patch(&source, &written, &fragment)
-            .unwrap()
-            .expect("a text-only change patches");
         let expected = fragment.replace(
             "<w:t xml:space=\"default\">alpha</w:t>",
             "<w:t xml:space=\"preserve\"> alpha </w:t>",
         );
-        assert_eq!(apply_patches(&fragment, patch), expected);
+        for text in [" alpha ", "\u{1} alpha \u{fffe}"] {
+            let written = comment(text, "Second identity ", "proofed there.");
+            let patch = comment_text_patch(&source, &written, &fragment)
+                .unwrap()
+                .expect("a text-only change patches");
+            assert_eq!(apply_patches(&fragment, patch), expected);
+        }
     }
 
     #[test]

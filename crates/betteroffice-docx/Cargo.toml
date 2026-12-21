@@ -32,6 +32,7 @@ ooxml-opc.workspace = true
 ooxml-pdf = { workspace = true, optional = true }
 ooxml-raster = { workspace = true, optional = true }
 ooxml-text = { workspace = true, optional = true }
+serde = "1"
 serde_json = "1"
 sha2 = "0.10"
 
