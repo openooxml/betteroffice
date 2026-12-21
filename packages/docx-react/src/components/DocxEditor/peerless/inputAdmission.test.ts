@@ -1481,3 +1481,205 @@ test('admitDeferredPaste resets verticalGoal on paste and text fallback, and pre
     admission.dispose();
   }
 });
+
+test('admitDeferredPaste retires the previous echo fence when an overlapping paste discards', async () => {
+  const fragment = { paragraphs: [{ text: '', inlines: [{ image: { src: 'data:image/png;base64,AA==', width: 10, height: 10 } }] }] };
+  for (const firstKind of ['picture', 'passthrough'] as const) {
+    const { admission, submitted, present } = lane();
+    try {
+      admitIntent(admission, { kind: 'insertText', payload: { text: 'A' } });
+      submitted[0]!.settle({ status: 'applied', seq: 1 });
+      present(1);
+      const firstReady = Promise.withResolvers<void>();
+      const secondReady = Promise.withResolvers<void>();
+      admitDeferredPaste(admission, {
+        isCurrent: () => true,
+        resolve: async (queuedPaste) => {
+          await firstReady.promise;
+          if (firstKind === 'picture') queuedPaste.pasteFragment(fragment, () => {});
+          return [];
+        },
+      });
+      admitIntent(admission, { kind: 'insertText', payload: { text: 'B' } });
+      admitDeferredPaste(admission, {
+        isCurrent: () => true,
+        resolve: async () => {
+          await secondReady.promise;
+          return [];
+        },
+      });
+      expect(submitted).toHaveLength(1);
+      firstReady.resolve();
+      secondReady.resolve();
+      for (let turn = 0; turn < 15; turn++) await Promise.resolve();
+      const expected = firstKind === 'picture'
+        ? [['insertText', { text: 'A' }], ['pasteFragment', { fragment }], ['insertText', { text: 'B' }]]
+        : [['insertText', { text: 'A' }], ['insertText', { text: 'B' }]];
+      expect(submitted.map(({ kind, payload }) => [kind, payload]) as unknown[]).toEqual(expected);
+      const bEntry = submitted.at(-1)!;
+      expect(bEntry.options.echo).toBeUndefined();
+      expect(bEntry.options.after).toBe(submitted.at(-2)!.ticket);
+      for (const entry of submitted.slice(1)) entry.settle({ status: 'applied', seq: entry.ticket.seq });
+      for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+      expect(admission.getSnapshot()).toMatchObject({ originalUnackedIntents: 0, echoEnabled: true, echoDisabledReason: null });
+      if (firstKind === 'picture') present(2);
+      expect(admitIntent(admission, { kind: 'insertText', payload: { text: 'C' } }))
+        .toMatchObject({ status: 'submitted', echoEnabled: false });
+      expect(submitted.at(-1)!.options.echo).toBeUndefined();
+      const cEntry = submitted.at(-1)!;
+      cEntry.settle({ status: 'applied', seq: cEntry.ticket.seq });
+      present(bEntry.ticket.seq!);
+      expect(admitIntent(admission, { kind: 'insertText', payload: { text: 'D' } }))
+        .toMatchObject({ status: 'submitted', echoEnabled: false });
+      const dEntry = submitted.at(-1)!;
+      dEntry.settle({ status: 'applied', seq: dEntry.ticket.seq });
+      present(dEntry.ticket.seq!);
+      expect(admitIntent(admission, { kind: 'insertText', payload: { text: 'E' } }))
+        .toMatchObject({ status: 'submitted', echoEnabled: true });
+    } finally {
+      admission.dispose();
+    }
+  }
+
+  const pictureOnly = lane();
+  try {
+    admitIntent(pictureOnly.admission, { kind: 'insertText', payload: { text: 'A' } });
+    pictureOnly.submitted[0]!.settle({ status: 'applied', seq: 1 });
+    pictureOnly.present(1);
+    const firstReady = Promise.withResolvers<void>();
+    const secondReady = Promise.withResolvers<void>();
+    admitDeferredPaste(pictureOnly.admission, {
+      isCurrent: () => true,
+      resolve: async (queuedPaste) => {
+        await firstReady.promise;
+        queuedPaste.pasteFragment(fragment, () => {});
+        return [];
+      },
+    });
+    admitDeferredPaste(pictureOnly.admission, {
+      isCurrent: () => true,
+      resolve: async () => {
+        await secondReady.promise;
+        return [];
+      },
+    });
+    firstReady.resolve();
+    secondReady.resolve();
+    for (let turn = 0; turn < 15; turn++) await Promise.resolve();
+    expect(pictureOnly.submitted.map(({ kind }) => kind)).toEqual(['insertText', 'pasteFragment']);
+    pictureOnly.submitted[1]!.settle({ status: 'applied', seq: 2 });
+    for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+    expect(admitIntent(pictureOnly.admission, { kind: 'insertText', payload: { text: 'C' } }))
+      .toMatchObject({ status: 'submitted', echoEnabled: false });
+    pictureOnly.submitted[2]!.settle({ status: 'applied', seq: 3 });
+    pictureOnly.present(3);
+    expect(admitIntent(pictureOnly.admission, { kind: 'insertText', payload: { text: 'D' } }))
+      .toMatchObject({ status: 'submitted', echoEnabled: true });
+  } finally {
+    pictureOnly.admission.dispose();
+  }
+});
+
+test.each(['picture', 'fallback'] as const)('admitDeferredPaste chained pastes with %s preserve order and resume echo after the second paste presents', async (secondKind) => {
+  const fragment1 = { paragraphs: [{ text: '', inlines: [{ image: { src: 'data:image/png;base64,AA==', width: 10, height: 10 } }] }] };
+  const fragment2 = { paragraphs: [{ text: '', inlines: [{ image: { src: 'data:image/png;base64,AQ==', width: 20, height: 20 } }] }] };
+  const { admission, submitted, present } = lane();
+  try {
+    admitIntent(admission, { kind: 'insertText', payload: { text: 'A' } });
+    submitted[0]!.settle({ status: 'applied', seq: 1 });
+    present(1);
+    const firstReady = Promise.withResolvers<void>();
+    const secondReady = Promise.withResolvers<void>();
+    admitDeferredPaste(admission, {
+      isCurrent: () => true,
+      resolve: async (queuedPaste) => {
+        await firstReady.promise;
+        queuedPaste.pasteFragment(fragment1, () => {});
+        return [];
+      },
+    });
+    admitIntent(admission, { kind: 'insertText', payload: { text: 'B' } });
+    admitDeferredPaste(admission, {
+      isCurrent: () => true,
+      resolve: async (queuedPaste) => {
+        await secondReady.promise;
+        if (secondKind === 'picture') {
+          queuedPaste.pasteFragment(fragment2, () => {});
+          return [];
+        }
+        return [{ kind: 'replaceSelection', payload: { text: 'fallback' } }];
+      },
+    });
+    admitIntent(admission, { kind: 'insertText', payload: { text: 'C' } });
+    firstReady.resolve();
+    secondReady.resolve();
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    expect(submitted.map(({ kind, payload }) => [kind, payload]) as unknown[]).toEqual([
+      ['insertText', { text: 'A' }],
+      ['pasteFragment', { fragment: fragment1 }],
+      ['insertText', { text: 'B' }],
+      secondKind === 'picture'
+        ? ['pasteFragment', { fragment: fragment2 }]
+        : ['replaceSelection', { text: 'fallback' }],
+      ['insertText', { text: 'C' }],
+    ]);
+    for (let i = 1; i < submitted.length; i += 1) {
+      expect(submitted[i]!.options.after).toBe(submitted[i - 1]!.ticket);
+    }
+    expect(submitted[2]!.options.echo).toBeUndefined();
+    expect(submitted[4]!.options.echo).toBeUndefined();
+    for (const entry of submitted.slice(1, 4)) entry.settle({ status: 'applied', seq: entry.ticket.seq });
+    for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+    present(2);
+    expect(admission.getSnapshot()).toMatchObject({ echoEnabled: false, echoDisabledReason: 'fence' });
+    expect(submitted[4]!.options.echo).toBeUndefined();
+    present(3);
+    expect(admission.getSnapshot()).toMatchObject({ echoEnabled: false, echoDisabledReason: 'fence' });
+    expect(submitted[4]!.options.echo).toBeUndefined();
+    present(4);
+    expect(admission.getSnapshot()).toMatchObject({ echoEnabled: true, echoDisabledReason: null });
+    expect(submitted[2]!.options.echo).toBeUndefined();
+    expect(submitted[4]!.options.echo?.intent.payload).toEqual({ text: 'C' });
+    expect(admitIntent(admission, { kind: 'insertText', payload: { text: 'D' } }))
+      .toMatchObject({ status: 'submitted', echoEnabled: true });
+  } finally {
+    admission.dispose();
+  }
+});
+
+test('cancelling a bare composition started behind a deferred paste still protects intervening typing', async () => {
+  const fragment = { paragraphs: [{ text: '', inlines: [{ image: { src: 'data:image/png;base64,AA==', width: 10, height: 10 } }] }] };
+  const { admission, submitted, present } = lane();
+  try {
+    admitIntent(admission, { kind: 'insertText', payload: { text: 'A' } });
+    submitted[0]!.settle({ status: 'applied', seq: 1 });
+    present(1);
+    const ready = Promise.withResolvers<void>();
+    admitDeferredPaste(admission, {
+      isCurrent: () => true,
+      resolve: async (queuedPaste) => {
+        await ready.promise;
+        queuedPaste.pasteFragment(fragment, () => {});
+        return [];
+      },
+    });
+    admitIntent(admission, { kind: 'insertText', payload: { text: 'B' } });
+    const reservation = admission.reserveComposition();
+    expect(admission.settleComposition(reservation.slot, null)).toEqual({ status: 'ignored', reason: 'empty-composition' });
+    ready.resolve();
+    for (let turn = 0; turn < 15; turn++) await Promise.resolve();
+    expect(submitted.map(({ kind }) => kind)).toEqual(['insertText', 'pasteFragment', 'insertText']);
+    submitted[1]!.settle({ status: 'applied', seq: 2 });
+    submitted[2]!.settle({ status: 'applied', seq: 3 });
+    for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+    present(2);
+    expect(admitIntent(admission, { kind: 'insertText', payload: { text: 'C' } }))
+      .toMatchObject({ status: 'submitted', echoEnabled: false });
+    submitted[3]!.settle({ status: 'applied', seq: 4 });
+    present(4);
+    expect(admitIntent(admission, { kind: 'insertText', payload: { text: 'D' } }))
+      .toMatchObject({ status: 'submitted', echoEnabled: true });
+  } finally {
+    admission.dispose();
+  }
+});

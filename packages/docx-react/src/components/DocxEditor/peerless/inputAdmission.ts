@@ -128,7 +128,12 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
   let originalUnackedIntents = 0;
   let pendingInputs = 0;
   let echoDisabledReason: PeerlessAdmissionSnapshot['echoDisabledReason'] = null;
-  let echoFence: { ticket?: CommandTicket; outcome?: TicketOutcome; aborted?: boolean; tickets: Array<{ ticket?: CommandTicket; settled?: boolean; dropped?: boolean }> } | undefined;
+  let echoFence: {
+    ticket?: CommandTicket;
+    outcome?: TicketOutcome;
+    aborted?: boolean;
+    tickets: Array<{ ticket?: CommandTicket; outcome?: TicketOutcome; settled?: boolean; dropped?: boolean }>;
+  } | undefined;
   let attachingEcho = false;
   let compositionSlot: number | null = null;
   /** The text the composition's steps have typed into the document, and the last step's ticket. */
@@ -182,7 +187,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     if (compositionSlot === null && (echoDisabledReason !== 'fence' || echoFence?.ticket?.seq === undefined ||
       echoFence?.outcome?.status !== 'applied')) {
       echoDisabledReason = null;
-      echoFence = undefined;
+      abortEchoFence(echoFence, echoFence?.outcome?.status === 'applied');
     }
   };
   const releaseCount = (count = 1) => {
@@ -206,7 +211,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     pending.set(ticket, 1);
     const settle = (outcome?: TicketOutcome) => {
       if (disposed) return;
-      if (echoFence?.ticket === ticket) echoFence.outcome = outcome;
+      if (echoFence?.ticket === ticket) echoFence.outcome = outcome ?? { status: 'cancelled', reason: 'failed' };
       const count = pending.get(ticket) ?? 0;
       pending.delete(ticket);
       releaseCount(count);
@@ -237,11 +242,16 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     unsubscribe = viewStore.subscribe(check);
     check();
   });
-  const abortEchoFence = (barrier: typeof echoFence) => {
+  const abortEchoFence = (barrier: typeof echoFence, includeFence = false) => {
     if (!barrier || barrier.aborted) return;
     barrier.aborted = true;
+    if (includeFence && barrier.ticket && (!barrier.outcome || barrier.outcome.status === 'applied')) {
+      markUnechoed(barrier.ticket);
+    }
     for (const entry of barrier.tickets) {
-      if (entry.ticket && !entry.dropped) markUnechoed(entry.ticket);
+      if (entry.ticket && !entry.dropped && (!entry.outcome || entry.outcome.status === 'applied')) {
+        markUnechoed(entry.ticket);
+      }
     }
     if (echoFence === barrier) echoFence = undefined;
   };
@@ -337,7 +347,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       stamped.add(intent);
     }
     let barrier: typeof echoFence;
-    let echoTicket: { ticket?: CommandTicket; settled?: boolean; dropped?: boolean } | undefined;
+    let echoTicket: { ticket?: CommandTicket; outcome?: TicketOutcome; settled?: boolean; dropped?: boolean } | undefined;
     try {
       if (!counted) count();
       if (!counted && !environment) notifySelectionActivity(session);
@@ -354,6 +364,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
         source === 'paste' || source === 'composition';
       const fenceEcho = fence || shiftDelete !== undefined;
       if (fenceEcho) {
+        abortEchoFence(echoFence, true);
         echoFence = source === 'composition' ? undefined : { tickets: [] };
         if (echoDisabledReason !== 'intent-cap') disableEcho('fence');
       }
@@ -456,12 +467,15 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
         : send(after) ?? defer(after, false, () => undefined);
       if (fenceEcho && barrier) barrier.ticket = ticket;
       if (isText(intent) && !echo && !echoTicket && (!fenceEcho || source === 'composition')) markUnechoed(ticket);
-      track(ticket, isRevision(intent), tabDirection !== undefined);
       if (echoTicket) {
         const entry = echoTicket;
         const drop = () => { entry.dropped = true; };
-        void ticket.ack.then((outcome) => { if (outcome.status === 'refused' || outcome.status === 'cancelled') drop(); }, drop);
+        void ticket.ack.then((outcome) => {
+          entry.outcome = outcome;
+          if (outcome.status === 'refused' || outcome.status === 'cancelled') drop();
+        }, drop);
       }
+      track(ticket, isRevision(intent), tabDirection !== undefined);
       if (!environment) {
         pendingInputs += 1;
         const done = () => {
@@ -506,6 +520,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
         held.push({ run: () => deferPaste(pasteOptions, true, author ?? null), release, drop });
         return { status: 'held', slot: compositionSlot, echoEnabled: false, released };
       }
+      abortEchoFence(echoFence, true);
       echoFence = { tickets: [] };
       if (echoDisabledReason !== 'intent-cap') disableEcho('fence');
       const barrier = echoFence;
@@ -634,7 +649,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       });
     } finally { attachingEcho = false; }
     if (barrier === echoFence && barrier.tickets.length !== ticketCount) {
-      echoFence = undefined;
+      abortEchoFence(barrier);
       echoPainter.disable('fence');
       return;
     }
@@ -674,7 +689,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       }
       const send = () => session.submit('setReadOnly', { readOnly: value }, { fence: true });
       const ticket = tail && deferred.has(tail) ? defer(tail, false, send, undefined, true) : send();
-      echoFence = undefined;
+      abortEchoFence(echoFence, true);
       requestedReadOnly = value;
       modeBarrier = tail = ticket;
       prefixes.set(ticket, ticket.ack.then((outcome) =>
@@ -699,7 +714,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       if (disposed) throw disposedError();
       if (compositionSlot !== null) throw new Error('Composition is already active');
       viewStore.setProvisionalCaret(null);
-      echoFence = undefined;
+      abortEchoFence(echoFence, true);
       compositionSlot = ++nextSlot;
       notifySelectionActivity(session);
       const target: PeerlessAdmissionTarget = tail
