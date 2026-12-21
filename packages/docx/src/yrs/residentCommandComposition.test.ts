@@ -1,4 +1,6 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
+import type { SubmitOptions } from '../../../../shared/office-session/commands/types';
+import type { DocxCommandKind, DocxCommandPayload } from './residentCommandProtocol';
 import {
   closeCommandEngines, command, execute, expectCaret, openCommandEngine, selection, snapshot, storyRange, texts, TIMEOUT,
   type CommandArm,
@@ -99,6 +101,15 @@ test('composition_step_is_refused_without_writing_when_other_text_is_before_the_
   expect(snapshot(arm)).toEqual(before);
   expect(step(arm, '가', 'ab').status).toBe('applied');
   expect(texts(arm)).toEqual(['가c']);
+}, TIMEOUT);
+
+test('a filtered-out replaceBefore cannot overwrite a selection', async () => {
+  const arm = await openCommandEngine(['abc']);
+  const id = arm.state.selection!.focus.paraId;
+  const before = snapshot(arm);
+  expect(step(arm, 'x', '\u0001', { selection: selection(id, 1, 2) }))
+    .toMatchObject({ status: 'refused', reason: 'replaced-text-mismatch' });
+  expect(snapshot(arm)).toEqual(before);
 }, TIMEOUT);
 
 test('composition_step_payloads_are_validated', async () => {
@@ -317,6 +328,62 @@ test('cancelling_a_composition_over_a_selection_gives_the_selection_back_with_it
   // The typing before the composition is a step of its own.
   execute(arm, command(arm, 'undo', {}));
   expect(texts(arm)).toEqual(['abc def']);
+}, TIMEOUT);
+
+test('one undo restores the selection after a forbidden-only IME commit', async () => {
+  const { admitIntent, createInputAdmission } = await import(
+    new URL('../../../docx-react/src/components/DocxEditor/peerless/inputAdmission.ts', import.meta.url).href
+  );
+  for (const [mode, preedit, committed] of [
+    ['selection', 'abc a', 'abc '],
+    ['suggesting', 'abc defa', 'abc def'],
+    ['typing', 'abc defZa', 'abc defZ'],
+  ] as const) {
+    const arm = await openCommandEngine(['abc def']);
+    const id = arm.state.selection!.focus.paraId;
+    const selected = selection(id, 4, 7);
+    const admission = createInputAdmission({
+      session: {
+        state: {}, flush: async () => {},
+        submit(kind: DocxCommandKind, payload: DocxCommandPayload, options: SubmitOptions<unknown>) {
+          const { after, inputTime, lastInputTime } = options;
+          expect(after?.seq).toBe(arm.seq || undefined);
+          const intent = command(arm, kind, payload, { afterSeq: after?.seq, inputTime, lastInputTime });
+          const result = execute(arm, intent, after && arm.state.selection);
+          expect(['applied', 'noop']).toContain(result.status);
+          return { id: arm.seq, seq: arm.seq, ack: Promise.resolve(result) };
+        },
+      },
+      viewStore: { getSnapshot: () => ({ workerSelection: mode === 'selection' ? selected : null }), setProvisionalCaret() {} },
+      echoPainter: { disable() {}, preview() {} },
+    });
+    let now = 1_000_000;
+    const clock = spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      if (mode === 'typing') {
+        admitIntent(admission, { kind: 'insertText', payload: { text: 'Z', selection: selection(id, 7) } }, { inputTime: 10 });
+      } else if (mode === 'suggesting') {
+        admission.setSuggesting(WRITER.name);
+        admitIntent(admission, { kind: 'select', payload: { selection: selected } });
+      }
+      const { slot, target } = admission.reserveComposition(100);
+      if (mode === 'typing') expect(target.kind).toBe('predecessor');
+      admission.composeText(slot, 'a', 110);
+      expect(texts(arm)).toEqual([preedit]);
+      now += 600;
+      const final = admission.settleComposition(slot, { text: '\u0001', target }, 710);
+      expect((await final.ticket.ack).status).toBe(mode === 'typing' ? 'noop' : 'applied');
+      expect(texts(arm)).toEqual([committed]);
+      expect(arm.engine.geometryReader.listRevisions()).toHaveLength(mode === 'suggesting' ? 1 : 0);
+      expect(execute(arm, command(arm, 'undo', {})).status).toBe('applied');
+      expect(texts(arm)).toEqual(['abc def']);
+      expect(arm.engine.geometryReader.listRevisions()).toHaveLength(0);
+      if (mode === 'typing') expect(step(arm, '!').status).toBe('applied');
+    } finally {
+      clock.mockRestore();
+      admission.dispose();
+    }
+  }
 }, TIMEOUT);
 
 test('typing_after_an_empty_preedit_still_replaces_the_original_selection', async () => {

@@ -1494,7 +1494,7 @@ fn plan_selection<T: ReadTxn>(
                 Shape::Raw { start: at, len },
             )
         }
-        Replacement::Text(_) => {
+        Replacement::Text(input) => {
             let (raw_start, raw_end) = if start == end {
                 let at = point(start)?;
                 (at, at)
@@ -1507,12 +1507,15 @@ fn plan_selection<T: ReadTxn>(
                 Claim::Span(raw_start, raw_end)
             };
             let total = content.iter().map(|run| utf16_len(&run.text)).sum::<u32>();
-            let changed = content.iter().any(|run| !run.overlay.is_empty())
-                || content
+            let same_text = match input {
+                Content::Plain(text) => text == selected,
+                Content::Runs(runs) => runs
                     .iter()
-                    .map(|run| run.text.as_str())
-                    .collect::<String>()
-                    != selected;
+                    .flat_map(|run| run.text.chars())
+                    .eq(selected.chars()),
+            };
+            let changed = (raw_start != raw_end || total > 0)
+                && (!same_text || content.iter().any(|run| !run.overlay.is_empty()));
             let effect = changed.then(|| Effect::Replace {
                 start: raw_start,
                 end: raw_end,

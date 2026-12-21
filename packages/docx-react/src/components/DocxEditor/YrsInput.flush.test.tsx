@@ -496,6 +496,21 @@ test('held selection deletion follows select-all on the full session', async () 
   expect(text(preview)).toBe('Seed');
 });
 
+test('held form feed paste clears a preceding select-all on replay', async () => {
+  const preview = await seededSession();
+  const full = await seededSession();
+  const input = createRef<YrsInputRef>();
+  const view = render(inputFor(preview, input, undefined, undefined, { holdInput: true, inputScope: 1 }));
+  const textarea = view.getByTestId('yrs-input');
+  fireEvent.keyDown(textarea, { key: 'a', ctrlKey: true });
+  fireEvent.paste(textarea, { clipboardData: { getData: (type: string) => type === 'text/plain' ? '\f' : '' } });
+  expect(text(preview)).toBe('Seed');
+  view.rerender(inputFor(full, input, undefined, undefined, { inputScope: 1 }));
+  await act(async () => { await input.current!.flushPendingInput(); });
+  expect(text(full)).toBe('');
+  expect(full.selection()?.head.offset).toBe(0);
+});
+
 test.each([100, 499, 500, 501, 650])(
   'worker opening replay groups undo by a %i ms held-input gap', async (gap) => {
     const session = await seededSession();

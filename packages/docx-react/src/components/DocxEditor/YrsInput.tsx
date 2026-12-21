@@ -853,16 +853,12 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
   }, [ensureSelection, inputPositionMap, session, suggestingAuthor]);
 
   const insertText = useCallback(
-    (value: string, inputTime?: number, composition = false): void => {
-      const text = docxInputText(value);
-      if (value && !text) {
-        const current = readSelection();
-        if (!current || (current.anchor.paraId === current.head.paraId && current.anchor.offset === current.head.offset)) return;
-      }
+    (text: string, inputTime?: number, composition = false): void => {
       verticalCaretGoalRef.current.reset();
-      if (!session || readOnly || value.length === 0) return;
-      if (holdOperation({ kind: composition ? 'composition' : 'text', text: value, inputTime })) return;
-      dispatchCaretInput();
+      if (!session || readOnly || text.length === 0) return;
+      if (holdOperation({ kind: composition ? 'composition' : 'text', text, inputTime })) return;
+      text = docxInputText(text);
+      if (text) dispatchCaretInput();
       const applyText = async (inputText: string) => {
         const current = ensureSelection();
         const map = current ? inputPositionMap(current.anchor.story) : null;
@@ -871,7 +867,10 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         const hasSelection =
           selectedRange.start.paraId !== selectedRange.end.paraId ||
           selectedRange.start.offset !== selectedRange.end.offset;
-        if (!inputText && !hasSelection) return;
+        if (!inputText) {
+          if (!hasSelection) return;
+          dispatchCaretInput();
+        }
         const stored = storedFormattingByParagraphRef.current.get(
           `${current.head.story}\u0000${current.head.paraId}`
         );
@@ -953,6 +952,10 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
 
       if (composition && replicaReadyRef) {
         enqueueInputOperation(async () => {
+          if (!text) {
+            const current = ensureSelection();
+            if (!current || (current.anchor.paraId === current.head.paraId && current.anchor.offset === current.head.offset)) return;
+          }
           session.addUndoBoundary();
           try {
             await applyText(text);
@@ -1000,7 +1003,6 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       isCurrentInput,
       isSuggesting,
       readOnly,
-      readSelection,
       replicaReadyRef,
       session,
       suggestingAuthor,

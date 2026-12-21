@@ -462,8 +462,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       : { kind: 'replaceSelection', payload: { text } };
     const target: PeerlessAdmissionTarget = current.ticket
       ? { kind: 'predecessor', ticket: current.ticket, suggesting: current.target.suggesting } : current.target;
-    // Reusing the preedit's time for an empty step would undo it and restore the selection.
-    const start = emptyReplacement ? undefined : current.startTime;
+    const start = current.startTime;
     const result = submit(intent, {
       source: 'composition', fence: true,
       ...(start === undefined ? {} : { inputTime: start, lastInputTime: Math.max(start, inputTime ?? start) }),
@@ -609,6 +608,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
         const target = current.target;
         const emptyReplacement = !!commit?.text && !text && (target.kind === 'predecessor' ||
           (!!target.snapshot.workerSelection && !isCollapsed(target.snapshot.workerSelection)));
+        if (emptyReplacement && current.text) compose(current, '', inputTime);
         const sent = compose(current, text, inputTime, emptyReplacement);
         if (text || emptyReplacement) result = sent ?? { status: 'submitted', ticket: current.failed ?? current.ticket!, echoEnabled: false };
         else {

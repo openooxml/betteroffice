@@ -771,6 +771,42 @@ fn local_replacements_and_batches_omit_forbidden_xml_characters() {
 }
 
 #[test]
+fn filtered_replacement_of_an_empty_paragraph_replays_before_a_batch() {
+    let source = with_body_xml(|xml| xml.replace("<w:r><w:t>Epsilon plain</w:t></w:r>", ""));
+    let mut document = Document::open(&source).unwrap();
+    assert_eq!(texts(&document)[1], "");
+    document
+        .replace_paragraph_text("1A000005", "\u{c}")
+        .unwrap();
+    document.replace_paragraph_text("1A000006", "New").unwrap();
+    edit(&mut document, json!([insert_text("1A000006", "!")]));
+    let saved = document.save().unwrap();
+    let reopened = Document::open(&saved).unwrap();
+    assert_eq!(&texts(&reopened)[1..3], &["", "New!"]);
+}
+
+#[test]
+fn replacing_a_source_symbol_with_its_own_text_is_a_noop() {
+    let source = with_body_xml(|xml| {
+        xml.replace(
+            "<w:t>Epsilon plain</w:t>",
+            r#"<w:sym w:font="Wingdings" w:char="0001"/><w:t>abc</w:t>"#,
+        )
+    });
+    for mut step in [
+        json!({"text": "\u{1}abc"}),
+        json!({"runs": [{"text": "\u{1}"}, {"text": "abc"}]}),
+    ] {
+        let mut document = Document::open(&source).unwrap();
+        step["op"] = json!("replaceText");
+        step["target"] = json!({"kind": "paragraph", "story": "body", "paraId": "1A000005"});
+        let batch = request(document.version().as_str(), json!([step]));
+        assert!(!document.apply_edits(&batch).unwrap().unwrap().applied);
+        assert_eq!(document.save().unwrap(), source);
+    }
+}
+
+#[test]
 fn replacing_a_paragraph_uses_the_full_length_of_the_source_text() {
     let source = with_body_xml(|xml| xml.replace("Epsilon plain", "a\u{1}b\u{1}c"));
     let mut document = Document::open(&source).unwrap();

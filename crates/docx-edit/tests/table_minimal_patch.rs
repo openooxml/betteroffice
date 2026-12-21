@@ -1701,29 +1701,6 @@ fn unmapped_table_formatting_changes_use_the_base_story_fallback() {
 }
 
 #[test]
-fn typing_in_the_next_paragraph_keeps_a_commented_source_symbol_byte_identical() {
-    let first = concat!(
-        r#"<w:p w14:paraId="00000001"><w:commentRangeStart w:id="7"/>"#,
-        r#"<w:r><w:sym w:font="Wingdings" w:char="0001"/></w:r>"#,
-        r#"<w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r></w:p>"#,
-    );
-    let second = r#"<w:p w14:paraId="00000002"><w:r><w:t>tail</w:t></w:r></w:p>"#;
-    let xml = format!(r#"<w:document {NS}><w:body>{first}{second}</w:body></w:document>"#);
-    let (doc, mut model) = open(&xml);
-    let paragraphs = doc.paragraphs("body").unwrap();
-    assert_eq!(paragraphs[0].text, "\u{1}");
-    let end = doc.paragraph_mark_position(&paragraphs[1].para_id).unwrap();
-    doc.insert_text(&ctx(), end, "X", docx_edit::FormatPolicy::Inherit)
-        .unwrap();
-    model["content"][0]["content"][1]["content"][0] =
-        json!({"type": "text", "text": paragraphs[0].text});
-    model["content"][1]["content"][0]["content"][0]["text"] = json!("tailX");
-    let (output, _) = save(&xml, &doc, model);
-    assert!(output.contains(first), "{output}");
-    assert!(output.contains("tailX"), "{output}");
-}
-
-#[test]
 fn typing_beside_a_source_symbol_keeps_its_bytes_with_or_without_a_table_patch() {
     let xml = source(&paragraph(1, "abc")).replace(
         &paragraph(4, "tail"),

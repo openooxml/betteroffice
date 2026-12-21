@@ -475,7 +475,7 @@ impl Document {
                         .then(|| SessionEdit {
                             para_id: edited_id,
                             ordinal,
-                            text: edited.clone(),
+                            text: text.to_owned(),
                             expected: edited,
                             context: context.clone(),
                         })

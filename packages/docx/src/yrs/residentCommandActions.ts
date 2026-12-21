@@ -738,18 +738,16 @@ function projectCommandEditState(
   return editState;
 }
 
-function filteredCommand(command: DocxCommandIntent): DocxCommandIntent {
+function filteredCommand(command: DocxCommandIntent): DocxCommandIntent | null {
   if (command.kind !== 'insertText' && command.kind !== 'replaceSelection') return command;
   const text = docxInputText(command.payload.text);
   const previous = command.kind === 'insertText' ? command.payload.replaceBefore : undefined;
   const replaceBefore = previous && docxInputText(previous);
+  if (previous && !replaceBefore) return null;
   if (text === command.payload.text && previous === replaceBefore) return command;
   const filtered = structuredClone(command);
   filtered.payload.text = text;
-  if (filtered.kind === 'insertText') {
-    if (replaceBefore) filtered.payload.replaceBefore = replaceBefore;
-    else delete filtered.payload.replaceBefore;
-  }
+  if (filtered.kind === 'insertText' && replaceBefore) filtered.payload.replaceBefore = replaceBefore;
   return filtered;
 }
 
@@ -769,6 +767,7 @@ export function preflightDocxCommand(
   const error = { reason: 'invalid-payload' };
   if (!validCommandIntent(envelope, error, environment)) return refuse(error.reason);
   const command = filteredCommand(envelope);
+  if (!command) return refuse('replaced-text-mismatch');
   if (commandPolicy(command.kind)?.origin === 'remote') {
     return { status: 'ready', prepared: { command, selection: state.selection, range: null } };
   }

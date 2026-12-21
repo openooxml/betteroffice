@@ -1209,14 +1209,19 @@ test('a forbidden-only IME commit replaces a selection even after a preedit', ()
     snapshot.workerSelection = session.state.selection = selection;
     const initial = beginComposition(admission, 1, 100);
     const current = updateComposition(initial, preedit + '\u0001', admission, 110);
-    const result = endComposition(admission, current, '\u0001', 120);
+    const result = endComposition(admission, current, '\u0001', 710);
     expect(result.status).toBe('committed');
     expect(result.state.text).toBe('');
     expect(submitted[0]).toMatchObject({ kind: 'replaceSelection', payload: { text: preedit, selection } });
     if (preedit) {
-      expect(submitted[1]).toMatchObject({ kind: 'insertText', payload: { text: '', replaceBefore: preedit } });
-      expect(submitted[1]!.options.inputTime).toBeUndefined();
+      expect(submitted[1]).toMatchObject({ kind: 'insertText', payload: { text: '', replaceBefore: preedit },
+        options: { after: submitted[0]!.ticket, inputTime: 100, lastInputTime: 710 } });
+      expect(submitted[2]).toMatchObject({ kind: 'replaceSelection', payload: { text: '' },
+        options: { after: submitted[1]!.ticket, inputTime: 100, lastInputTime: 710 } });
+      expect(submitted[2]!.payload).not.toHaveProperty('selection');
+      expect(result).toMatchObject({ ticket: submitted[2]!.ticket });
     }
+    expect(submitted).toHaveLength(preedit ? 3 : 1);
     admission.dispose();
   }
 });
