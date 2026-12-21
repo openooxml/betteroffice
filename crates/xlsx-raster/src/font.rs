@@ -824,7 +824,7 @@ mod tests {
             };
             let valign = [TextValign::Top, TextValign::Center, TextValign::Bottom][i / 3 % 3];
             let angle = [-34.5, 45.0, 90.0][i / 9 % 3];
-            check_text_pixels((80, 48), &run, &cell, angle, valign);
+            check_text_pixels((80, 48), &run, &cell, angle, valign, false);
         }
 
         for (size, w, h, x, y) in [
@@ -865,7 +865,43 @@ mod tests {
                 highlight: None,
                 dashed_underline: false,
             };
-            check_text_pixels(size, &run, &cell, 45.0, TextValign::Top);
+            check_text_pixels(size, &run, &cell, 45.0, TextValign::Top, false);
+        }
+
+        for (x, y) in [(-2000.25, 0.0), (0.0, -1980.5), (-2000.25, -1980.5)] {
+            let clip = DlRect {
+                x,
+                y,
+                w: 84.0 - x,
+                h: 50.0 - y,
+            };
+            let cell = DlRect {
+                x: 16.25,
+                y: 28.5,
+                w: 64.0,
+                h: 48.0,
+            };
+            let run = TextRun {
+                #[cfg(feature = "fonts")]
+                faces,
+                #[cfg(feature = "fonts")]
+                stack,
+                x: cell.x,
+                y: 60.5,
+                text: "H",
+                font_size_pt: 30.0,
+                color: Color::BLACK,
+                align: Align::Left,
+                clip: &clip,
+                bold: false,
+                italic: false,
+                underline: true,
+                double_underline: false,
+                strike: false,
+                highlight: None,
+                dashed_underline: false,
+            };
+            check_text_pixels((80, 48), &run, &cell, 90.0, TextValign::Top, true);
         }
     }
 
@@ -875,6 +911,7 @@ mod tests {
         cell: &DlRect,
         angle: f32,
         valign: TextValign,
+        expect_ink: bool,
     ) {
         let clip = run.clip;
         let DlRect { x, y, w, h } = *clip;
@@ -897,6 +934,12 @@ mod tests {
             };
             let expected = full_blit.as_ref().map(|_| render(true));
             let actual = render(false);
+            if expect_ink {
+                assert!(
+                    actual.data().iter().any(|&byte| byte != 255),
+                    "blank {width}x{height} mode {mode} {clip:?}"
+                );
+            }
             let matches = match expected {
                 Some(pixels) => pixels.data() == actual.data(),
                 None => actual.data().iter().all(|&byte| byte == 255),

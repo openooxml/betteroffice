@@ -4,4 +4,4 @@
 '@betteroffice/python-xlsx': patch
 ---
 
-Exporting a sheet with text in a very large merged range to PNG no longer aborts the process.
+Fix a crash when exporting a sheet with text in a very large merged range to PNG.
