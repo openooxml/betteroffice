@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::rc::Rc;
 
 use serde_json::{Value, json};
 
@@ -17,11 +18,11 @@ struct Insert {
     node: usize,
     at: u32,
     units: Vec<UnitV1>,
-    properties: String,
+    properties: Rc<str>,
 }
 
 struct Token {
-    properties: String,
+    properties: Rc<str>,
     raw: String,
     text: String,
     inserted: bool,
@@ -106,7 +107,7 @@ pub(super) fn write(
         .iter()
         .map(|cell| Some(cell.unit.clone()))
         .collect();
-    let mut formatting: Vec<Option<String>> = vec![None; retained.len()];
+    let mut formatting: Vec<Option<Rc<str>>> = vec![None; retained.len()];
     let mut symbols: Vec<Option<String>> = vec![None; retained.len()];
     let restyle = patch
         .para_deltas
@@ -194,12 +195,10 @@ pub(super) fn write(
                         } else {
                             written
                         };
-                        entry.insert(written)
+                        entry.insert((written != original).then(|| Rc::from(written)))
                     }
                 };
-                if properties.as_str() != run_properties(source, lowered, cell.run) {
-                    formatting[at] = Some(properties.clone());
-                }
+                formatting[at] = properties.clone();
                 *super::unit_attrs_mut(retained[at].as_mut().unwrap()) = attrs;
             }
         }
@@ -345,7 +344,7 @@ pub(super) fn write(
                             text: insert.text.clone(),
                             attrs: insert.attrs.clone(),
                         }]),
-                        properties,
+                        properties: Rc::from(properties),
                     });
                 }
                 changed_runs.insert(donor.run);
@@ -630,7 +629,7 @@ fn choose_donor<'a>(
 struct CellWrites<'a> {
     by_node: &'a BTreeMap<usize, Vec<usize>>,
     retained: &'a [Option<UnitV1>],
-    formatting: &'a [Option<String>],
+    formatting: &'a [Option<Rc<str>>],
     symbols: &'a [Option<String>],
 }
 
@@ -649,7 +648,6 @@ fn write_run(
     } = writes;
     let source_run = &lowered.runs[run];
     let node = &lowered.xml.nodes[source_run.node];
-    let original = run_properties(source, lowered, run);
     if source_run.from < source_run.to
         && node.children.iter().all(|&child| {
             #[cfg(test)]
@@ -671,7 +669,8 @@ fn write_run(
     {
         return Ok(String::new());
     }
-    let mut fragments: Vec<(String, String)> = Vec::new();
+    let original: Rc<str> = Rc::from(run_properties(source, lowered, run));
+    let mut fragments: Vec<(Rc<str>, String)> = Vec::new();
     let mut cursor = node.open.end;
     let mut leading = String::new();
     for &child in &node.children {
@@ -708,7 +707,7 @@ fn write_run(
                 };
                 tokens.push(Token {
                     element: None,
-                    properties: formatting[*at].as_deref().unwrap_or(original).to_owned(),
+                    properties: formatting[*at].as_ref().unwrap_or(&original).clone(),
                     raw: symbols[*at]
                         .clone()
                         .unwrap_or_else(|| source[cell.raw.clone()].to_owned()),
@@ -728,13 +727,13 @@ fn write_run(
         if child_node.word("t") {
             if tokens.is_empty() {
                 let element = text_element(source, child_node, "", "")?;
-                append(&mut fragments, original, &format!("{gap}{element}"));
+                append(&mut fragments, &original, &format!("{gap}{element}"));
             } else {
-                let mut groups: Vec<(String, String, String, Option<&'static str>)> = Vec::new();
+                let mut groups: Vec<(Rc<str>, String, String, Option<&'static str>)> = Vec::new();
                 for token in tokens {
                     if let Some((properties, raw, text, None)) = groups.last_mut()
                         && token.element.is_none()
-                        && *properties == token.properties
+                        && match_properties(properties, &token.properties)
                     {
                         raw.push_str(&token.raw);
                         text.push_str(&token.text);
@@ -760,15 +759,15 @@ fn write_run(
         } else if cells.is_empty() {
             append(
                 &mut fragments,
-                original,
+                &original,
                 &format!("{gap}{}", &source[child_node.span.clone()]),
             );
         } else {
-            let mut groups: Vec<(String, String, String, bool, Option<&'static str>)> = Vec::new();
+            let mut groups: Vec<(Rc<str>, String, String, bool, Option<&'static str>)> = Vec::new();
             for token in tokens {
                 if let Some((properties, raw, text, inserted, None)) = groups.last_mut()
                     && token.element.is_none()
-                    && *properties == token.properties
+                    && match_properties(properties, &token.properties)
                     && *inserted == token.inserted
                 {
                     raw.push_str(&token.raw);
@@ -784,7 +783,7 @@ fn write_run(
                 }
             }
             if groups.is_empty() {
-                append(&mut fragments, original, gap);
+                append(&mut fragments, &original, gap);
             }
             for (index, (properties, raw, text, inserted, special)) in
                 groups.into_iter().enumerate()
@@ -805,7 +804,7 @@ fn write_run(
         &source[cursor..node.close.start]
     };
     if fragments.is_empty() {
-        fragments.push((original.to_owned(), String::new()));
+        fragments.push((original, String::new()));
     }
     fragments.last_mut().unwrap().1.push_str(trailing);
     let properties_identified = || {
@@ -1076,13 +1075,24 @@ fn insert_tokens(insert: &Insert) -> Result<Vec<Token>, Failure> {
     Ok(tokens)
 }
 
-fn append(fragments: &mut Vec<(String, String)>, properties: &str, content: &str) {
+fn match_properties(previous: &mut Rc<str>, next: &Rc<str>) -> bool {
+    if Rc::ptr_eq(previous, next) {
+        return true;
+    }
+    if *previous != *next {
+        return false;
+    }
+    previous.clone_from(next);
+    true
+}
+
+fn append(fragments: &mut Vec<(Rc<str>, String)>, properties: &Rc<str>, content: &str) {
     if let Some((previous, text)) = fragments.last_mut()
-        && previous == properties
+        && match_properties(previous, properties)
     {
         text.push_str(content);
     } else {
-        fragments.push((properties.to_owned(), content.to_owned()));
+        fragments.push((properties.clone(), content.to_owned()));
     }
 }
 
