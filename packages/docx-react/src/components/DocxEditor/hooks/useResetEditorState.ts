@@ -1,7 +1,6 @@
 import { useCallback } from 'react';
 import type { Comment } from '@betteroffice/docx/types/content';
 import type { HeadingInfo } from '@betteroffice/docx/utils';
-import type { TrackedChangesResult } from '@betteroffice/docx/layout/render';
 import { EMPTY_ANCHOR_POSITIONS } from '../commentFactories';
 import type { PartEditTarget } from '../partEdit';
 
@@ -22,7 +21,7 @@ export function useResetEditorState({
   trackedChangesLoadedRef,
   sidebarAutoOpenedRef,
   setComments,
-  setYrsTrackedChangesResult,
+  resetSidebarProjection,
   setHeadingInfos,
   setShowCommentsSidebar,
   setIsAddingComment,
@@ -38,7 +37,7 @@ export function useResetEditorState({
   trackedChangesLoadedRef: React.RefObject<boolean>;
   sidebarAutoOpenedRef: React.RefObject<boolean>;
   setComments: React.Dispatch<React.SetStateAction<Comment[]>>;
-  setYrsTrackedChangesResult: React.Dispatch<React.SetStateAction<TrackedChangesResult>>;
+  resetSidebarProjection: () => void;
   setHeadingInfos: React.Dispatch<React.SetStateAction<HeadingInfo[]>>;
   setShowCommentsSidebar: React.Dispatch<React.SetStateAction<boolean>>;
   setIsAddingComment: React.Dispatch<React.SetStateAction<boolean>>;
@@ -57,7 +56,7 @@ export function useResetEditorState({
     trackedChangesLoadedRef.current = false;
     sidebarAutoOpenedRef.current = false;
     setComments([]);
-    setYrsTrackedChangesResult({ entries: [], commentToRevision: new Map() });
+    resetSidebarProjection();
     setHeadingInfos([]);
     setShowCommentsSidebar(false);
     setIsAddingComment(false);
@@ -76,7 +75,7 @@ export function useResetEditorState({
     trackedChangesLoadedRef,
     sidebarAutoOpenedRef,
     setComments,
-    setYrsTrackedChangesResult,
+    resetSidebarProjection,
     setHeadingInfos,
     setShowCommentsSidebar,
     setIsAddingComment,

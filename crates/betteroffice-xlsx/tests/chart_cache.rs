@@ -53,14 +53,20 @@ impl Fixture {
             .unwrap();
         let model = self.workbook.model();
         let owner = &model.sheet(SheetId(0)).unwrap().name;
-        preserved_chart_space(&part.1, model, owner, &model.styles.theme).unwrap()
+        let bytes = xlsx_parse::chart_bytes(&part.1, chart, model, owner).unwrap();
+        preserved_chart_space(&bytes, model, owner, &model.styles.theme).unwrap()
     }
 
     fn render(&self, counters: (u64, u64)) -> DisplayList {
+        self.render_at(0.0, counters)
+    }
+
+    fn render_at(&self, y: f32, counters: (u64, u64)) -> DisplayList {
+        let viewport = Viewport { y, ..viewport() };
         reset_chart_counters();
         let actual = self
             .workbook
-            .display_list_for(SheetId(0), &viewport())
+            .display_list_for(SheetId(0), &viewport)
             .unwrap();
         assert_eq!(chart_counters(), counters);
         assert_eq!(actual.charts.len(), 1);
@@ -68,7 +74,7 @@ impl Fixture {
         let reference = xlsx_render::build_display_list_with_charts(
             self.workbook.model(),
             SheetId(0),
-            &viewport(),
+            &viewport,
             |chart| Ok::<_, RenderError>(self.reference_space(chart)),
         )
         .unwrap();
@@ -178,15 +184,33 @@ fn referenced_value_edit_redecodes_chart_space() {
 }
 
 #[test]
+fn moved_references_rebuild_once_per_epoch() {
+    let mut fixture = Fixture::new();
+    let before = chart_output(&fixture.render((1, 1)));
+    fixture.apply(Op::InsertRows {
+        sheet: SheetId(0),
+        at: 0,
+        count: 1,
+    });
+    let moved = chart_output(&fixture.render((1, 1)));
+    fixture.render_at(8.0, (0, 0));
+    fixture.edit(SheetId(0), CellRef::new(19, 5), "7");
+    assert_eq!(chart_output(&fixture.render((1, 1))), moved);
+    assert_eq!(chart_output(&fixture.render((0, 0))), moved);
+    fixture.undo();
+    fixture.undo();
+    assert_eq!(chart_output(&fixture.render((0, 0))), before);
+}
+
+#[test]
 fn referenced_sheet_rename_and_undo_match_uncached_chart() {
     let mut fixture = Fixture::new();
     fixture.edit(SheetId(0), VALUE, "96");
     let before = chart_output(&fixture.render((1, 1)));
     fixture.apply(rename());
-    let renamed = chart_output(&fixture.render((0, 1)));
-    assert_ne!(renamed, before);
+    assert_eq!(chart_output(&fixture.render((1, 1))), before);
     fixture.undo();
-    assert_eq!(chart_output(&fixture.render((0, 1))), before);
+    assert_eq!(chart_output(&fixture.render((0, 0))), before);
 }
 
 #[test]
@@ -229,8 +253,8 @@ fn mixed_edits_match_uncached_chart_after_every_step() {
             (0, 0),
         ),
         (Step::Apply(number_format()), (0, 0)),
-        (Step::Apply(rename()), (0, 1)),
-        (Step::Undo, (0, 1)),
+        (Step::Apply(rename()), (1, 1)),
+        (Step::Undo, (0, 0)),
         (Step::Undo, (0, 0)),
         (Step::Edit(SheetId(0), CellRef::new(1, 0), "Q5"), (0, 1)),
         (Step::Undo, (0, 1)),
