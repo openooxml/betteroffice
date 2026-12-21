@@ -1536,3 +1536,54 @@ fn empty_paragraph_insertion_matrix() {
         outcomes.join("\n")
     );
 }
+
+#[test]
+fn replaces_paragraph_text_after_typing_into_an_empty_hyperlink() {
+    let link = r#"<w:hyperlink w:anchor="x"><w:r><w:t/></w:r></w:hyperlink>"#;
+    let source = package_with(&format!(r#"<w:p w14:paraId="1A000040">{link}</w:p>"#));
+    let mut document = Document::open(&source).unwrap();
+    let batch = request(&document, json!([insert_text("1A000040", "Typed")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    assert_eq!(texts(&document), ["Typed"]);
+
+    document
+        .replace_paragraph_text("1A000040", "Replacement")
+        .unwrap();
+    let saved = document.save().unwrap();
+    let xml = document_xml(&saved);
+    assert!(xml.contains("Replacement"), "{xml}");
+    assert_eq!(texts(&Document::open(&saved).unwrap()), ["Replacement"]);
+    assert_eq!(texts(&document), ["Replacement"]);
+    assert!(xml.contains(link), "{xml}");
+
+    document
+        .replace_paragraph_text("1A000040", "Third edit")
+        .unwrap();
+    check_empty_insert(&document, "Third edit");
+}
+
+#[test]
+fn session_replacement_refuses_mixed_paragraphs() {
+    for content in [
+        "<w:r><w:t>First</w:t></w:r>",
+        r#"<w:hyperlink w:anchor="x"><w:r><w:t>Link</w:t></w:r></w:hyperlink>"#,
+        r#"<w:hyperlink w:anchor="x"><w:r><w:t/></w:r></w:hyperlink>"#,
+        r#"<w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple>"#,
+        concat!(
+            "<w:r><w:drawing><wp:inline xmlns:wp=",
+            r#""http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"/>"#,
+            "</w:drawing></w:r>",
+        ),
+    ] {
+        let body = format!("{content}<w:r><w:t>Text</w:t></w:r>");
+        let mut document = Document::open(&empty_source(&body, false)).unwrap();
+        let batch = request(&document, json!([insert_text("1A000004", "Typed")]));
+        assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+        let version = document.version();
+        assert!(matches!(
+            document.replace_paragraph_text("1A000040", "Replacement"),
+            Err(Error::UnsupportedParagraphEdit(id)) if id == "1A000040"
+        ));
+        assert_eq!(document.version(), version);
+    }
+}

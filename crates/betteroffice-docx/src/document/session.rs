@@ -16,7 +16,8 @@ use docx_edit::{
 };
 use docx_parse::block::BlockContent;
 use docx_parse::document::DocumentBody;
-use docx_parse::paragraph::Paragraph;
+use docx_parse::inline::{Hyperlink, InlineNode, RunContent};
+use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::paragraph_identity::{
     ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
 };
@@ -394,6 +395,18 @@ fn resolve_context() -> EditCtx {
     EditCtx::local(String::new(), String::new())
 }
 
+fn empty_hyperlink(link: &Hyperlink) -> bool {
+    let children = link.structured_children.as_ref().unwrap_or(&link.children);
+    match children.as_slice() {
+        [] => true,
+        [InlineNode::Run(run)] => run
+            .content
+            .iter()
+            .all(|item| matches!(item, RunContent::Text { text, .. } if text.is_empty())),
+        _ => false,
+    }
+}
+
 impl Document {
     /// The optimistic-concurrency token of the current state. It changes with every edit and
     /// every [`Document::model_mut`] borrow; compare for equality only.
@@ -680,6 +693,20 @@ impl Document {
         }
     }
 
+    fn check_session_replacement(&self, paragraph: &Paragraph, label: &str) -> Result<()> {
+        let mut content = paragraph.content.as_slice();
+        if let [ParagraphContent::Inline(InlineNode::Hyperlink(link)), _] = content
+            && let Some(ordinal) = paragraph.source_ordinal
+            && self.empty_insertions.contains_key(&ordinal)
+            && empty_hyperlink(link)
+        {
+            content = &content[1..];
+        }
+        plain_run_template(content)
+            .map(|_| ())
+            .ok_or_else(|| Error::UnsupportedParagraphEdit(label.to_owned()))
+    }
+
     /// Replaces the located paragraph's text through the editing session. An ID the model lacks
     /// is taken as a session paragraph key.
     pub(super) fn replace_in_session(
@@ -693,7 +720,7 @@ impl Document {
         let unsupported = || Error::UnsupportedParagraphEdit(label.to_owned());
         let target = match (self.unique_located(locator, label), locator) {
             (Ok(paragraph), _) => {
-                plain_run_template(paragraph).ok_or_else(unsupported)?;
+                self.check_session_replacement(paragraph, label)?;
                 match (paragraph.source_ordinal, &paragraph.para_id) {
                     (Some(ordinal), _) => SessionTarget::Ordinal(ordinal),
                     (None, Some(para_id)) => SessionTarget::ParaId(para_id.clone()),
@@ -722,7 +749,7 @@ impl Document {
                 if paragraph.para_id.is_none() {
                     return Err(Error::ParagraphNotFound(label.to_owned()));
                 }
-                plain_run_template(paragraph).ok_or_else(unsupported)?;
+                document.check_session_replacement(paragraph, label)?;
             }
             let ParagraphRef::Session { story, para_id } = identity.paragraph else {
                 return Err(Error::ParagraphNotFound(label.to_owned()));
