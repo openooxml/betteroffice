@@ -162,7 +162,6 @@ impl InspectionBudget {
             return Read::Limited;
         }
         let mut reader = reader(bytes);
-        let mut buffer = Vec::new();
         let mut depth = 0;
         let mut count = 0;
         loop {
@@ -170,7 +169,7 @@ impl InspectionBudget {
                 return Read::Limited;
             };
             self.nodes = left;
-            match next_event(&mut reader, &mut buffer, &mut depth) {
+            match next_event(&mut reader, &mut depth) {
                 Ok(Event::Start(element)) if local_name(&element) == local => count += 1,
                 Ok(Event::Eof) => return Read::Done(count),
                 Ok(_) => {}
