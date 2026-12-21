@@ -890,8 +890,22 @@ fn write_empty(
                 node.word("rStyle") || node.word(flag) || node.word(twin)
             })
     };
-    let direct_bold = donor_sets("b", "bCs");
-    let direct_italic = donor_sets("i", "iCs");
+    let mark = patch.seed.properties.get("defaultTextFormatting");
+    let twin_policy = |key: &str, direct: bool| {
+        let base = paragraph_defaults.and_then(|v| v.get(key));
+        if base == Some(&Value::Bool(false)) {
+            return (false, false);
+        }
+        let plain_on = match mark.and_then(|v| v.get(key)).and_then(Value::as_bool) {
+            Some(on) => on,
+            None if mark.and_then(|v| v.get("styleId")).is_some() => current && base.is_none(),
+            None => !defaults.contains_key("runStyle"),
+        };
+        let try_direct = direct && plain_on && defaults.get(key) != Some(&Value::Bool(false));
+        (!direct, try_direct)
+    };
+    let (reset_bold, try_bold) = twin_policy("bold", donor_sets("b", "bCs"));
+    let (reset_italic, try_italic) = twin_policy("italic", donor_sets("i", "iCs"));
     let mut content = String::new();
     for insert in &edit.insert {
         let mut effective = insert.inherit.clone();
@@ -899,21 +913,31 @@ fn write_empty(
             overlay_default(effective.entry(key.clone()).or_insert(Value::Null), direct);
         }
         let mut deltas = attr_deltas(&effective, &insert.attrs);
-        let keep_twin = |key: &str, twin: &str, direct: bool| {
-            insert.attrs.contains_key(twin)
-                || (!direct
-                    && insert.inherit.get(twin) == Some(&Value::Bool(true))
-                    && insert.inherit.get(key) == Some(&Value::Bool(true))
-                    && paragraph_defaults.and_then(|v| v.get(key)) != Some(&Value::Bool(false))
-                    && insert.attrs.get(key) != Some(&Value::Bool(true)))
+        let inherits = |key: &str| insert.inherit.get(key) == Some(&Value::Bool(true));
+        let turns_off =
+            |key: &str| inherits(key) && insert.attrs.get(key) != Some(&Value::Bool(true));
+        let keep_twin = |key: &str, twin: &str, reset: bool| {
+            insert.attrs.contains_key(twin) || (reset && turns_off(key) && inherits(twin))
         };
         deltas.retain(|delta| match delta.path.first().map(String::as_str) {
-            Some("boldCs") => keep_twin("bold", "boldCs", direct_bold),
-            Some("italicCs") => keep_twin("italic", "italicCs", direct_italic),
+            Some("boldCs") => keep_twin("bold", "boldCs", reset_bold),
+            Some("italicCs") => keep_twin("italic", "italicCs", reset_italic),
             _ => true,
         });
-        let properties =
+        let mut properties =
             properties::run_properties(original, &deltas, &insert.inherit, &insert.attrs, current)?;
+        for (key, twin, child, try_reset) in [
+            ("bold", "boldCs", "bCs", try_bold),
+            ("italic", "italicCs", "iCs", try_italic),
+        ] {
+            if try_reset
+                && !insert.attrs.contains_key(twin)
+                && turns_off(key)
+                && let Some(updated) = properties::turn_off_twin(&properties, child, inherits(twin))
+            {
+                properties = updated;
+            }
+        }
         let run = if let Some((_, run)) = empty.first() {
             let node = &lowered.xml.nodes[run.node];
             let children: Vec<_> = node
