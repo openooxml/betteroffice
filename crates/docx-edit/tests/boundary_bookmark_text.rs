@@ -111,7 +111,10 @@ fn characters_at_bookmark_boundaries_match_ordinary_saves() {
 }
 
 fn check_batch(sources: &[Vec<u8>; 3], scalars: &[u32]) {
-    let text: String = scalars.iter().map(|&n| char::from_u32(n).unwrap()).collect();
+    let text: String = scalars
+        .iter()
+        .map(|&n| char::from_u32(n).unwrap())
+        .collect();
     let [ordinary, enclosing, _] = sources;
     let control = Edit::Middle
         .apply(ordinary, &text)
