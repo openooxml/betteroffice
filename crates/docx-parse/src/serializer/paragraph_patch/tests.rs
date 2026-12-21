@@ -626,6 +626,53 @@ fn paragraph_patch_splits_run_and_inserts_bold_in_schema_order() {
 }
 
 #[test]
+fn paragraph_patch_escapes_only_a_literal_cdata_end_in_text() {
+    let paragraph = |raw: &str| format!("<w:p><w:r><w:t>{raw}</w:t></w:r></w:p>");
+    for (before, from, to, insert, after, expected) in [
+        ("]]X>", 2, 3, "", "]]>", "]]&gt;"),
+        (">", 0, 0, "]]", "]]>", "]]&gt;"),
+        ("]]a", 2, 2, ">", "]]>a", "]]&gt;a"),
+    ] {
+        let mut plan = patch(vec![text(before, json!({}))], vec![text(after, json!({}))]);
+        replace(&mut plan, from, to, insert, json!({}));
+        assert_eq!(
+            write(&paragraph(before), &plan).unwrap(),
+            paragraph(expected)
+        );
+    }
+
+    let markup = "<![CDATA[x]]><!-- ]]> --><?keep ]]> ?>";
+    let raw = format!("{markup}a > b ]] > ]]&gt; ]]&#62; &#93;&#93;>");
+    let decoded = format!("{markup}a > b ]] > ]]> ]]> ]]>");
+    let mut plan = patch(
+        vec![text(&format!("]]X>{decoded}"), json!({}))],
+        vec![text(&format!("]]>{decoded}"), json!({}))],
+    );
+    replace(&mut plan, 2, 3, "", json!({}));
+    assert_eq!(
+        write(&paragraph(&format!("]]X>{raw}")), &plan).unwrap(),
+        paragraph(&format!("]]&gt;{raw}"))
+    );
+
+    let unchanged = patch(vec![text("]]>", json!({}))], vec![text("]]>", json!({}))]);
+    assert_eq!(
+        write(&paragraph("]]>"), &unchanged).unwrap(),
+        paragraph("]]>")
+    );
+}
+
+#[test]
+fn paragraph_patch_keeps_text_boundaries_when_merging_runs() {
+    let source = "<w:p><w:r><w:t>]]X</w:t></w:r><w:r><w:t>Y></w:t></w:r></w:p>";
+    let mut plan = patch(vec![text("]]XY>", json!({}))], vec![text("]]>", json!({}))]);
+    replace(&mut plan, 2, 4, "", json!({}));
+    assert_eq!(
+        write(source, &plan).unwrap(),
+        "<w:p><w:r><w:t>]]</w:t><w:t>></w:t></w:r></w:p>"
+    );
+}
+
+#[test]
 fn paragraph_patch_drops_only_emptied_text_runs() {
     for (tail, kept) in [
         ("<w:t>]</w:t>", ""),
