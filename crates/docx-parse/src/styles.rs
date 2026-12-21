@@ -253,6 +253,11 @@ fn parse_style(
 }
 
 fn omits_paragraph_defaults(root: &XmlElement, defaults: Option<&XmlElement>) -> bool {
+    fn has_alternate_content(element: &XmlElement) -> bool {
+        element.local_name() == "AlternateContent"
+            || element.child_elements().any(has_alternate_content)
+    }
+
     fn has_other_defaults(element: &XmlElement, known: Option<&XmlElement>) -> bool {
         element.child_elements().any(|child| {
             child.local_name() == "pPrDefault"
@@ -270,7 +275,7 @@ fn omits_paragraph_defaults(root: &XmlElement, defaults: Option<&XmlElement>) ->
                     .attributes
                     .keys()
                     .any(|key| key == "xmlns" || key.starts_with("xmlns:"))
-                && d.find_deep("mc", "AlternateContent").is_none()
+                && !has_alternate_content(d)
         })
         && !has_other_defaults(root, defaults)
 }
@@ -512,6 +517,8 @@ mod tests {
             ("<a:pPrDefault/>", None),
             ("<w:wrap><w:pPrDefault/></w:wrap>", None),
             ("<mc:AlternateContent/>", None),
+            ("<w:AlternateContent/>", None),
+            ("<a:AlternateContent/>", None),
         ] {
             let xml = format!(
                 "<w:styles xmlns:w='{W}'><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val='22'/></w:rPr></w:rPrDefault>{contents}</w:docDefaults></w:styles>"
@@ -643,7 +650,7 @@ mod tests {
             (other_x, "x:lang", x),
         ] {
             let rebinds_w = binding.contains(strict) || binding.contains("xmlns:w='urn:other'");
-            for site in ["lang", "rPr", "rPrDefault", "style"] {
+            for site in ["lang", "rPr", "rPrDefault", "docDefaults", "style"] {
                 if site == "style" && rebinds_w {
                     continue;
                 }
@@ -653,12 +660,27 @@ mod tests {
                 let base = if site == "style" { plain } else { &run };
                 let rpr = format!("<w:rPrDefault{}>{base}</w:rPrDefault>", at("rPrDefault"));
                 let attrs = format!("{} w:type='paragraph' w:styleId='T'", at("style"));
-                let run = if site == "rPrDefault" { plain } else { &run };
+                let run = if matches!(site, "rPrDefault" | "docDefaults") {
+                    plain
+                } else {
+                    &run
+                };
                 let style = format!("<w:style{attrs}>{run}</w:style>");
+                let dd = at("docDefaults");
                 docs.insert(style.clone());
-                docs.insert(format!("<w:docDefaults/>{style}"));
-                for p in ["", "<w:pPrDefault/>", stated] {
-                    let defaults = |r: &str| format!("<w:docDefaults>{r}{p}</w:docDefaults>");
+                docs.insert(format!("<w:docDefaults{dd}/>{style}"));
+                docs.insert(format!("<a:docDefaults/>{style}"));
+                for p in [
+                    "",
+                    "<w:pPrDefault/>",
+                    stated,
+                    "<mc:AlternateContent/>",
+                    "<w:AlternateContent/>",
+                    "<a:AlternateContent/>",
+                    "<a:docDefaults/>",
+                    "<a:pPrDefault/>",
+                ] {
+                    let defaults = |r: &str| format!("<w:docDefaults{dd}>{r}{p}</w:docDefaults>");
                     docs.insert(defaults(&rpr));
                     docs.insert(defaults("<w:rPrDefault/>") + &style);
                     docs.insert(defaults(&rpr) + &style);
@@ -667,28 +689,51 @@ mod tests {
         }
         let paragraph = |xml: &str| parse(xml).doc_defaults.and_then(|d| d.p_pr);
         let langs = |xml: &str| xml.matches("lang").count();
-        let (mut removed, mut word, mut refused) = (0, 0, 0);
+        let clear = r#""lang":null"#;
+        let mut eligible = [0; 3];
+        let mut ineligible = [0; 3];
+        let mut refused = 0;
         for inner in &docs {
             let xml = format!("<w:styles xmlns:w='{W}'>{inner}</w:styles>");
             let before = paragraph(&xml);
-            word += usize::from(before == word_spacing());
             let mut cleared = false;
+            let mut updated = false;
             let style = inner.contains("w:styleId").then_some("T");
             for id in std::iter::once("").chain(style) {
-                for edit in [r#""lang":null"#, r#""lang":"de-DE""#, r#""bidi":"he-IL""#] {
+                for edit in [clear, r#""lang":"de-DE""#, r#""bidi":"he-IL""#] {
                     let patch = format!(r#"{{"{id}":{{{edit}}}}}"#);
                     let Ok(after) = patch_style_languages(&xml, &patch) else {
                         refused += 1;
                         continue;
                     };
-                    cleared |= langs(&after) < langs(&xml);
+                    if edit == clear {
+                        cleared |= langs(&after) < langs(&xml);
+                    } else {
+                        updated |= after != xml;
+                    }
                     assert_eq!(paragraph(&after), before, "{xml} {patch}");
                 }
             }
-            removed += usize::from(cleared);
+            let [total, removed, changed] = if before == word_spacing() {
+                &mut eligible
+            } else {
+                &mut ineligible
+            };
+            *total += 1;
+            *removed += usize::from(cleared);
+            *changed += usize::from(updated);
         }
-        assert!(docs.len() > 300 && removed > 100 && word > 120);
-        assert_eq!(refused, 0);
+        let [total, removed, changed] = eligible;
+        assert!(
+            total >= 180 && removed >= 105 && changed >= 180,
+            "eligible: {total} documents, {removed} clears, {changed} changes"
+        );
+        let [total, removed, changed] = ineligible;
+        assert!(
+            total >= 1100 && removed >= 730 && changed >= 1100,
+            "ineligible: {total} documents, {removed} clears, {changed} changes"
+        );
+        assert_eq!(refused, 0, "{refused} refused edits");
     }
 
     #[test]

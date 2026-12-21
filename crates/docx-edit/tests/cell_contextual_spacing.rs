@@ -776,22 +776,24 @@ mod cell_spacing_round_trip {
     fn restyle_via_engine_batch_matches_reopen() {
         use docx_edit::{EditOperation, EditRequest, EditStep, ParagraphTarget, UndoSession};
 
-        via_engine(&[EMPTY, ""], 16.0, |doc, _, style, _| {
+        for defaults in [EMPTY, ""] {
             let undo = UndoSession::new();
-            let request = EditRequest {
-                expect_version: doc.version(),
-                source: docx_edit::EditSource::Host,
-                history: docx_edit::EditHistory::Separate,
-                steps: vec![EditStep::new(EditOperation::SetParagraphStyle {
-                    target: ParagraphTarget {
-                        story: CELL.to_owned(),
-                        para_id: FIRST.to_owned(),
-                    },
-                    style_id: style.to_owned(),
-                })],
-            };
-            assert!(doc.apply_edits(&request, &undo).unwrap().unwrap().applied);
-        });
+            via_engine(&[defaults], 16.0, |doc, _, style, _| {
+                let request = EditRequest {
+                    expect_version: doc.version(),
+                    source: docx_edit::EditSource::Host,
+                    history: docx_edit::EditHistory::Separate,
+                    steps: vec![EditStep::new(EditOperation::SetParagraphStyle {
+                        target: ParagraphTarget {
+                            story: CELL.to_owned(),
+                            para_id: FIRST.to_owned(),
+                        },
+                        style_id: style.to_owned(),
+                    })],
+                };
+                assert!(doc.apply_edits(&request, &undo).unwrap().unwrap().applied);
+            });
+        }
     }
 
     #[test]
