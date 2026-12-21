@@ -8,7 +8,7 @@ import { isSessionRevisionInfo } from '../docx/sessionRevisionIds';
 import type {
   BlockContent, Document, ParagraphContent, RunContent, Shape, StructuredFieldContent, StructuredFieldTree,
 } from '../types/document';
-import { preloadEditWasm } from '../wasm/edit';
+import { createEditSession as createRoutedEditSession, preloadEditWasm } from '../wasm/edit';
 import initProjectionWasm, { EditSession } from '../wasm/generated/edit/docx_edit.js';
 import { dirtyProjectionStory } from './dirtyProjectionStories';
 import type { YrsSession } from './index';
@@ -45,7 +45,7 @@ export function expectCellSpacing(
     expect(state.includes(key)).toBe(false);
     return;
   }
-  const marker = createEditSession(1);
+  const marker = createRoutedEditSession(1);
   try {
     marker.seed_opaque_sequences(JSON.stringify({ opaqueSequences: [], [key]: expected }));
     // Strip the v1 update's single-client count and empty delete set.
