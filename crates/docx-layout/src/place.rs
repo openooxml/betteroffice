@@ -4391,6 +4391,76 @@ mod pagination_rule_tests {
     }
 
     #[test]
+    fn known_limit_row_minimum_that_fills_the_page_exactly_moves() {
+        let above = 1206.0 / 15.0;
+        let minimum = 294.0 / 15.0;
+        let place = |height: f64| {
+            let mut table = single_column_table(
+                1,
+                vec![
+                    vec![paragraph(2, 1, above, json!({}))],
+                    vec![paragraph(3, 4, 15.0, json!({"widowControl": false}))],
+                    vec![paragraph(4, 1, 50.0, json!({}))],
+                ],
+            );
+            let rows = &mut table["block"]["rows"];
+            for (index, exact) in [(0, above), (2, 50.0)] {
+                rows[index]["heightRule"] = json!("exact");
+                rows[index]["height"] = json!(exact);
+            }
+            rows[1]["heightRule"] = json!("atLeast");
+            rows[1]["height"] = json!(height);
+            layout(vec![table])
+        };
+        let moved = place(minimum);
+        assert_eq!(moved.pages.len(), 3);
+        assert_eq!(
+            table_fragment_rows(&moved),
+            vec![(0, 0, 1), (1, 1, 2), (2, 2, 3)]
+        );
+        let middle = table_parts(&moved)[1];
+        assert_eq!(
+            (middle.height, middle.clip_top, middle.clip_bottom),
+            (60.0, None, None)
+        );
+
+        let split = place(minimum - 0.01);
+        assert_eq!(split.pages.len(), 2);
+        assert_eq!(table_fragment_rows(&split), vec![(0, 0, 2), (1, 1, 3)]);
+        let parts = table_parts(&split);
+        assert_eq!(parts[0].clip_bottom, Some(15.0));
+        assert_eq!((parts[1].clip_top, parts[1].height), (Some(15.0), 95.0));
+    }
+
+    #[test]
+    fn known_limit_empty_row_alone_above_a_moved_row() {
+        let mut empty = paragraph(2, 1, 60.0, json!({}));
+        empty["block"]["runs"] = json!([]);
+        empty["measure"]["lines"][0]["tailChar"] = json!(0);
+        empty["measure"]["lines"][0]["width"] = json!(0);
+        let mut table = single_column_table(
+            1,
+            vec![
+                vec![empty],
+                vec![paragraph(3, 4, 20.0, json!({"widowControl": false}))],
+            ],
+        );
+        table["block"]["rows"][0]["heightRule"] = json!("exact");
+        table["block"]["rows"][0]["height"] = json!(60);
+        table["block"]["rows"][1]["height"] = json!(70);
+        let placed = layout(vec![table.clone()]);
+        assert_eq!(placed.pages.len(), 2);
+        assert_eq!(table_fragment_rows(&placed), vec![(0, 0, 1), (1, 1, 2)]);
+        let parts = table_parts(&placed);
+        assert_eq!((parts[0].height, parts[1].height), (60.0, 80.0));
+        table["block"]["rows"][1]["cantSplit"] = json!(true);
+        assert_eq!(
+            serde_json::to_value(placed).unwrap(),
+            serde_json::to_value(layout(vec![table])).unwrap()
+        );
+    }
+
+    #[test]
     fn a_row_without_a_height_rule_still_splits_between_columns() {
         let mut table = single_column_table(
             2,
@@ -4836,18 +4906,20 @@ mod pagination_rule_tests {
 
     #[test]
     fn a_row_minimum_does_not_move_lines_above_a_float_band() {
-        let mut document = input(vec![
-            paragraph(1, 1, 40.0, json!({})),
-            row_with_shared_line_breaks(1),
-        ]);
-        document.options.section_page_float_bands = Some(
-            serde_json::from_value(json!([{"default": [{"top": 90, "bottom": 100}]}])).unwrap(),
-        );
-        let placed = layout_document(&mut document).unwrap();
-        let Some(Fragment::Table(first)) = placed.pages[0].fragments.last() else {
-            panic!("expected the row above the float")
-        };
-        assert_eq!((first.y, first.clip_bottom), (50.0, Some(40.0)));
+        for (variant, above) in [("first", 40.0), ("even", 60.0)] {
+            let mut document = input(vec![
+                paragraph(1, 1, above, json!({})),
+                row_with_minimum(2, &[20.0; 4], 70),
+            ]);
+            let bands = json!([{(variant): [{"top": 90, "bottom": 100}]}]);
+            document.options.section_page_float_bands =
+                Some(serde_json::from_value(bands).unwrap());
+            let placed = layout_document(&mut document).unwrap();
+            let Some(Fragment::Table(first)) = placed.pages[0].fragments.last() else {
+                panic!("expected the row to start on page one")
+            };
+            assert_eq!((first.y, first.clip_bottom), (10.0 + above, Some(40.0)));
+        }
     }
 
     #[test]
@@ -4855,7 +4927,7 @@ mod pagination_rule_tests {
         for target in 0..2 {
             let rows = (0..2)
                 .map(|i| {
-                    let lines = if i == target { 6 } else { 1 };
+                    let lines = if i == target { 4 } else { 1 };
                     vec![paragraph(
                         3 + i,
                         lines,
