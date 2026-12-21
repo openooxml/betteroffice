@@ -1343,6 +1343,7 @@ describe('release wiring', () => {
     });
 
     test.each(['full', 'shallow'])('compares the release SHA with current main in a %s checkout', (checkout) => {
+      const gitDeadline = performance.now() + SPAWN_BUDGET_MS - 5_000;
       const directory = mkdtempSync(join(tmpdir(), 'publisher-files-'));
       fixtureDirectories.push(directory);
       const origin = join(directory, 'origin');
@@ -1350,8 +1351,16 @@ describe('release wiring', () => {
       const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file' };
 
       function git(cwd: string, ...args: string[]) {
-        const result = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
-        expect(result.status, result.stderr).toBe(0);
+        const command = `git ${args.join(' ')}`;
+        const timeout = Math.min(SPAWN_BUDGET_MS / 2, Math.floor(gitDeadline - performance.now()));
+        if (timeout <= 0) throw new Error(`No time left to run ${command}`);
+        const result = spawnSync('git', args, { cwd, env, encoding: 'utf8', timeout });
+        const error: NodeJS.ErrnoException | undefined = result.error;
+        if (error?.code === 'ETIMEDOUT') throw new Error(`${command} timed out after ${timeout} ms`);
+        if (result.status !== 0) {
+          const reason = result.signal ? `signal ${result.signal}` : error?.message ?? `status ${result.status}`;
+          throw new Error(`${command} failed with ${reason}: ${result.stderr}`);
+        }
         return result.stdout.trim();
       }
 
@@ -1409,7 +1418,7 @@ describe('release wiring', () => {
         expect(movedHead.status).toBe(1);
         expect(movedHead.stdout + movedHead.stderr).toContain(`::error::Publisher file differs from main: ${publisher}`);
       }
-    });
+    }, SPAWN_BUDGET_MS);
   });
 
   test('each guard runs only on its publish path', () => {
