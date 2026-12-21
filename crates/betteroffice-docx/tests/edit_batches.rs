@@ -1563,6 +1563,32 @@ fn replaces_paragraph_text_after_typing_into_an_empty_hyperlink() {
     assert!(xml.contains(link), "{xml}");
 }
 
+#[test]
+fn clearing_text_beside_an_empty_hyperlink_allows_typing_again() {
+    let link = r#"<w:hyperlink w:anchor="x"><w:r><w:t/></w:r></w:hyperlink>"#;
+    let source = package_with(&format!(r#"<w:p w14:paraId="1A000040">{link}</w:p>"#));
+    let mut document = Document::open(&source).unwrap();
+    let batch = request(&document, json!([insert_text("1A000040", "Typed")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    assert_eq!(texts(&document), ["Typed"]);
+
+    document.replace_paragraph_text("1A000040", "").unwrap();
+    assert_eq!(texts(&document), [""]);
+    let xml = document_xml(&document.save().unwrap());
+    assert_eq!(xml, document_xml(&source));
+    assert_eq!(xml.matches("<w:hyperlink").count(), 1);
+
+    let batch = request(&document, json!([insert_text("1A000040", "Again")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    assert_eq!(texts(&document), ["Again"]);
+    document
+        .replace_paragraph_text("1A000040", "Replacement")
+        .unwrap();
+    let xml = check_empty_insert(&document, "Replacement");
+    assert!(xml.contains(link), "{xml}");
+    assert_eq!(xml.matches("<w:hyperlink").count(), 1);
+}
+
 fn assert_link_replacement_refused(
     document: &mut Document,
     link: &str,

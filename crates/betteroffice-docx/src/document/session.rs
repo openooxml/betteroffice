@@ -453,7 +453,7 @@ impl Document {
                     replica.model_ids.failure(&mut refusal.failure)?;
                     return Ok(Err(self.refusal(refusal.failure)));
                 }
-                if self.prepare_session_save(&replica.doc)?.is_some() {
+                if self.prepare_session_save(&replica.doc, None)?.is_some() {
                     replica.doc.checkpoint(&replica.base)?;
                     self.record_paragraph_ids(&replica.doc, &mut replica.model_ids)?;
                 }
@@ -792,6 +792,10 @@ impl Document {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             let mut replica = self.replica(client_id)?;
             let op = op(self, &replica.doc)?;
+            let preserve_link = match &op {
+                SessionOp::Replace { preserve_link, .. } => *preserve_link,
+                _ => None,
+            };
             let before = replica.doc.version();
             let mut outcome = replica.run(&op)?;
             let prepared = if matches!(
@@ -802,7 +806,8 @@ impl Document {
             {
                 None
             } else {
-                self.prepare_session_save(&replica.doc)?
+                let read_back = preserve_link.map(|(ordinal, _)| ordinal);
+                self.prepare_session_save(&replica.doc, read_back)?
             };
             if report_model_ids && let SessionOp::Batch(batch) = &op {
                 if prepared.is_some() {
@@ -819,11 +824,7 @@ impl Document {
             else {
                 return Ok(outcome);
             };
-            if let SessionOp::Replace {
-                preserve_link: Some((ordinal, label)),
-                ..
-            } = op
-            {
+            if let Some((ordinal, label)) = preserve_link {
                 let before = self
                     .empty_insertions
                     .get(&ordinal)
@@ -860,7 +861,11 @@ impl Document {
         })
     }
 
-    fn prepare_session_save(&self, session: &EditingDoc) -> Result<Option<PreparedSave>> {
+    fn prepare_session_save(
+        &self,
+        session: &EditingDoc,
+        read_back: Option<u32>,
+    ) -> Result<Option<PreparedSave>> {
         let Some(mut request) = session
             .save_docx_request(&SessionSaveOptions::default())
             .map_err(Error::SessionSave)?
@@ -930,6 +935,7 @@ impl Document {
                     request.paragraph_ids.as_ref()?,
                     &identities,
                     &body_part,
+                    read_back,
                 )
             })
             .filter(|_| !report.kept_unchanged.contains_key(&body_part));
@@ -1255,6 +1261,10 @@ struct WrittenParagraph<'a> {
     tail: &'a str,
 }
 
+fn paragraph_xml(tail: &str) -> Option<&str> {
+    Some(&tail[element_span(tail, &[])?])
+}
+
 fn read_empty_insertions(
     source: &DocumentBody,
     splices: &BTreeMap<u32, WrittenParagraph<'_>>,
@@ -1273,7 +1283,7 @@ fn read_empty_insertions(
             && let Some(saved) = splices.get(&ordinal)
             && docx_parse::get_paragraph_text(paragraph).is_empty()
         {
-            let xml = &saved.tail[element_span(saved.tail, &[])?];
+            let xml = paragraph_xml(saved.tail)?;
             empty.insert(saved.ordinal, (ordinal, xml));
         }
     }
@@ -1426,6 +1436,7 @@ fn preserved_body_splices<'a>(
     plan: &S13ParagraphIds,
     identities: &ParagraphIdentities,
     body_part: &str,
+    read_back: Option<u32>,
 ) -> Option<BTreeMap<u32, WrittenParagraph<'a>>> {
     let original = std::str::from_utf8(original).ok()?;
     let saved = std::str::from_utf8(saved).ok()?;
@@ -1464,17 +1475,25 @@ fn preserved_body_splices<'a>(
         }
         if !removed.contains(&ordinal) {
             let written = saved_order.next()?;
-            if edited_original.contains(&ordinal) {
+            let edited = edited_original.contains(&ordinal);
+            if edited {
                 edited_saved.insert(written.ordinal);
+            } else if paragraph.para_id != written.para_id {
+                ids.insert(ordinal, written.para_id.clone()?);
+            }
+            let tail = &saved[written.tag.start..];
+            if edited
+                || (read_back == Some(ordinal)
+                    && written.ordinal == ordinal
+                    && paragraph_xml(&original[paragraph.tag.start..])? == paragraph_xml(tail)?)
+            {
                 splices.insert(
                     ordinal,
                     WrittenParagraph {
                         ordinal: written.ordinal,
-                        tail: &saved[written.tag.start..],
+                        tail,
                     },
                 );
-            } else if paragraph.para_id != written.para_id {
-                ids.insert(ordinal, written.para_id.clone()?);
             }
         }
         while anchors
@@ -1871,7 +1890,7 @@ mod tests {
         );
 
         assert!(matches!(
-            document.prepare_session_save(&replica.doc),
+            document.prepare_session_save(&replica.doc, None),
             Err(Error::SessionSave(SessionSaveError::Unsupported(Unsupported::WholePart { part })))
                 if part == body_part
         ));
