@@ -299,9 +299,14 @@ impl<'a> EvalContext<'a> {
         parse_num(raw).or_else(|| self.currency_coercion.currency_number(raw))
     }
 
+    pub(crate) fn numeric_operand(&self, raw: &str) -> Option<f64> {
+        self.parse_number(raw)
+            .or_else(|| crate::coercion::CurrencyCoercion::grouped_number(raw.trim()))
+    }
+
     pub(crate) fn number(&self, value: &CellValue) -> Result<f64, ErrorValue> {
         match value {
-            CellValue::Text { value } => self.parse_number(value).ok_or(ErrorValue::Value),
+            CellValue::Text { value } => self.numeric_operand(value).ok_or(ErrorValue::Value),
             _ => to_number(value),
         }
     }

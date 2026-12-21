@@ -553,3 +553,71 @@ fn standalone_contexts_share_workbook_currency_evidence() {
         assert_eq!(xlsx_calc::evaluate(&expr, &ctx), number(13.0));
     }
 }
+
+#[test]
+fn grouped_decimal_text_coerces_without_changing_the_source() {
+    let formulas = [
+        "VALUE(A1)",
+        "IFERROR(VALUE(TRIM(CLEAN(A1))),0)",
+        "IFERROR(VALUE(SUBSTITUTE(A1,\" \",\"\")),0)",
+        "A1*1",
+        "--A1",
+        "A1+0",
+        "ROUND(SUM(B1:B6),3)",
+        "SUM(A1:A1)",
+        "ISTEXT(A1)",
+    ]
+    .map(String::from);
+    for (text, expected) in [
+        ("1,234.56", 1234.56),
+        (" +1,234.56 ", 1234.56),
+        ("-1,234.56", -1234.56),
+        ("1,234,567.125", 1234567.125),
+        ("0,000.00", 0.0),
+    ] {
+        let values = recalc(text, &[], None, &formulas);
+        assert_eq!(values[..6], vec![number(expected); 6], "{text}");
+        assert_eq!(values[6], number((expected * 6000.0).round() / 1000.0));
+        assert_eq!(values[7], number(0.0));
+        assert_eq!(values[8], CellValue::Bool { value: true });
+    }
+}
+
+#[test]
+fn grouped_decimal_text_does_not_guess_ambiguous_or_invalid_inputs() {
+    for text in [
+        "1,234",
+        "1,234,567",
+        "1,23",
+        "1,23.45",
+        "1.234,56",
+        "1,234.",
+        "1,2,3.45",
+        "1,234.5.6",
+        "1,234.56%",
+        "++1,234.56",
+        "unfilled",
+    ] {
+        let values = recalc(
+            text,
+            &[],
+            None,
+            &["IFERROR(VALUE(A1),7)".into(), "A1*1".into()],
+        );
+        assert_eq!(values, vec![number(7.0), value_error()], "{text}");
+    }
+}
+
+#[test]
+fn decimal_conversion_keeps_criteria_on_existing_text_semantics() {
+    let formulas = [
+        "VALUE(A1)",
+        "COUNTIF(A1:A1,1234.56)",
+        "SUMIF(A1:A1,1234.56,B1:B1)",
+    ]
+    .map(String::from);
+    let values = recalc("1,234.56", &[], None, &formulas);
+    assert_eq!(values[0], number(1234.56));
+    assert_eq!(values[1], number(0.0));
+    assert_eq!(values[2], number(0.0));
+}
