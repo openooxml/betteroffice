@@ -199,6 +199,11 @@ jobs:
           BETTEROFFICE_REQUIRE_WASM: "1"
         run: bun test scripts/wasm-size-budget.test.ts
 
+      - name: Check Wasm artifact size budgets
+        env:
+          BETTEROFFICE_REQUIRE_WASM: "1"
+        run: bun test scripts/wasm-artifact-size.test.ts
+
       - name: Check exact JSON number parsing in every artifact
         run: bun test scripts/serde-json-exact.test.ts
 
@@ -232,6 +237,9 @@ jobs:
 
       - name: Build
         run: bun run build:packages
+
+      - name: Type check the apps
+        run: bun run --filter './apps/*' typecheck
 
       - name: Check plugin declarations against the built packages
         env:
@@ -579,6 +587,10 @@ jobs:
         run: |
           df -h .
           du -sh target
+
+      - name: Remove the build folder before the cache export
+        if: always() && steps.ws.outputs.present == 'true'
+        run: rm -rf target
 
   rust-features:
     name: Rust optional features
