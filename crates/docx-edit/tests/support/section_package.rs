@@ -15,6 +15,14 @@ const TAB: &str = r#"<w:ptab w:relativeTo="margin" w:alignment="right" w:leader=
 const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
 fn package(extra: &str, wrap: impl FnOnce(String) -> String) -> Vec<u8> {
+    section_package(extra, wrap, |xml| xml)
+}
+
+fn section_package(
+    extra: &str,
+    wrap: impl FnOnce(String) -> String,
+    document: impl FnOnce(String) -> String,
+) -> Vec<u8> {
     let ns = format!(
         r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="{OFFICE}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14""#
     );
@@ -40,9 +48,9 @@ fn package(extra: &str, wrap: impl FnOnce(String) -> String) -> Vec<u8> {
         ),
         (
             "word/document.xml",
-            format!(
+            document(format!(
                 r#"<w:document {ns}><w:body>{before}{closer}{after}{LAST}</w:body></w:document>"#
-            ),
+            )),
         ),
         (
             "word/_rels/document.xml.rels",
