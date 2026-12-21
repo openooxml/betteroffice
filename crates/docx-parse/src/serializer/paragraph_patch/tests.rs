@@ -1070,6 +1070,8 @@ fn paragraph_patch_empty_donor_resets_inherited_bold() {
 fn paragraph_patch_empty_donor_respects_explicit_complex_script_bold() {
     let empty = "<w:p/>";
     let direct = "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t/></w:r></w:p>";
+    let disabled = r#"<w:p><w:r><w:rPr><w:b w:val="0"/></w:rPr><w:t/></w:r></w:p>"#;
+    let unordered = "<w:p><w:r><w:rPr><w:noProof/><w:b/></w:rPr><w:t/></w:r></w:p>";
     let bold_off = r#"<w:p><w:r><w:rPr><w:b w:val="0"/></w:rPr><w:t>x</w:t></w:r></w:p>"#;
     let both_off =
         r#"<w:p><w:r><w:rPr><w:b w:val="0"/><w:bCs w:val="0"/></w:rPr><w:t>x</w:t></w:r></w:p>"#;
@@ -1082,8 +1084,28 @@ fn paragraph_patch_empty_donor_respects_explicit_complex_script_bold() {
         (empty, json!({}), both_off),
         (empty, json!({"boldCs": false}), both_off),
         (empty, json!({"boldCs": true}), bold_off),
-        (direct, json!({}), bold_off),
+        (direct, json!({}), both_off),
         (direct, json!({"boldCs": false}), both_off),
+        (disabled, json!({}), bold_off),
+        (disabled, json!({"boldCs": false}), both_off),
+        (
+            unordered,
+            json!({}),
+            r#"<w:p><w:r><w:rPr><w:noProof/><w:b w:val="0"/></w:rPr><w:t>x</w:t></w:r></w:p>"#,
+        ),
+        (
+            "<w:p><w:r><w:rPr><w:b/><w:bCs/><w:bCs/></w:rPr><w:t/></w:r></w:p>",
+            json!({}),
+            r#"<w:p><w:r><w:rPr><w:b w:val="0"/><w:bCs/><w:bCs/></w:rPr><w:t>x</w:t></w:r></w:p>"#,
+        ),
+        (
+            r#"<w:p><w:r><w:rPr><w:b/><w:bCs w:extra="1"/></w:rPr><w:t/></w:r></w:p>"#,
+            json!({}),
+            concat!(
+                r#"<w:p><w:r><w:rPr><w:b w:val="0"/><w:bCs w:extra="1"/>"#,
+                "</w:rPr><w:t>x</w:t></w:r></w:p>",
+            ),
+        ),
         (
             empty,
             json!({"bold": true, "boldCs": false}),

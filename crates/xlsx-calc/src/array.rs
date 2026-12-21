@@ -2163,7 +2163,7 @@ fn aggregate(
                 CellValue::Error { value } if !skip_errors => return Value::error(value),
                 _ => {}
             },
-            Value::Scalar(value) => match ctx.number(&value) {
+            Value::Scalar(value) => match ctx.array_number(&value) {
                 Ok(number) => numbers.push(number),
                 Err(_) if matches!(value, CellValue::Empty) => {}
                 Err(error) => return Value::error(error),
@@ -2656,7 +2656,7 @@ fn regression_ys(
     let mut ys = Vec::with_capacity(output_cells(block.rows, block.cols)?);
     for row in 0..block.rows {
         for col in 0..block.cols {
-            let y = ctx.number(&block.at(row, col))?;
+            let y = ctx.array_number(&block.at(row, col))?;
             ys.push(match exponential {
                 false => y,
                 true if y > 0.0 => crate::fmath::ln(y),
@@ -2786,7 +2786,7 @@ fn project(args: &[Expr], ctx: &EvalContext<'_>, exponential: bool) -> Value {
             let mut cells = Vec::with_capacity(count);
             for row in 0..new_block.rows {
                 for col in 0..new_block.cols {
-                    cells.push(num(predict(&[ctx.number(&new_block.at(row, col))?])));
+                    cells.push(num(predict(&[ctx.array_number(&new_block.at(row, col))?])));
                 }
             }
             return Ok(reserved(new_block.rows, new_block.cols, cells));
@@ -2809,7 +2809,7 @@ fn project(args: &[Expr], ctx: &EvalContext<'_>, exponential: bool) -> Value {
                 } else {
                     new_block.at(v, point)
                 };
-                coordinates.push(ctx.number(&cell)?);
+                coordinates.push(ctx.array_number(&cell)?);
             }
             cells.push(num(predict(&coordinates)));
         }
@@ -2841,7 +2841,7 @@ fn known_x(
         let mut column = Vec::with_capacity(obs);
         for o in 0..obs {
             let cell = if down { xb.at(o, v) } else { xb.at(v, o) };
-            column.push(ctx.number(&cell)?);
+            column.push(ctx.array_number(&cell)?);
         }
         columns.push(column);
     }
@@ -3093,8 +3093,8 @@ fn mmult(args: &[Expr], ctx: &EvalContext<'_>) -> Value {
             for col in 0..right.cols {
                 let mut total = 0.0;
                 for inner in 0..left.cols {
-                    total +=
-                        ctx.number(&left.at(row, inner))? * ctx.number(&right.at(inner, col))?;
+                    total += ctx.array_number(&left.at(row, inner))?
+                        * ctx.array_number(&right.at(inner, col))?;
                 }
                 cells.push(num(total));
             }
