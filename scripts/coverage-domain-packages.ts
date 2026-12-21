@@ -96,12 +96,15 @@ if (import.meta.main) {
   for (const pkg of PACKAGES) {
     const dir = await mkdtemp(join(tmpdir(), `bo-coverage-${pkg}-`));
     const prefix = `packages/${pkg}/src/`;
-    const run = spawnSync('bun', ['test', '--isolate', '--coverage-reporter=lcov', '--coverage-dir', dir, prefix], {
-      encoding: 'utf8',
-    });
+    const run = spawnSync(
+      'bun',
+      ['test', '--isolate', '--coverage', '--coverage-reporter=lcov', '--coverage-dir', dir, prefix],
+      { encoding: 'utf8' }
+    );
     let files: FileCoverage[] = [];
     try {
       files = parseLcov(await readFile(join(dir, 'lcov.info'), 'utf8')).filter((file) => file.path.startsWith(prefix));
+      if (files.length === 0) failures.push(`${pkg}: no lcov.info records under ${prefix}`);
     } catch {
       failures.push(`${pkg}: no lcov.info written`);
     }
