@@ -264,7 +264,7 @@ fn generated_documents_lay_out_alike_in_steps() {
     }
 }
 
-fn generated_split_table(seed: u64) -> Vec<u8> {
+fn generated_split_table(seed: u64, with_minimum: bool) -> Vec<u8> {
     let mut rng = Rng(seed * 2_654_435_761 + 1);
     let table = |width: u64, rows: &str| {
         format!(
@@ -297,10 +297,13 @@ fn generated_split_table(seed: u64) -> Vec<u8> {
         "01000003",
         &format!(r#"{}<w:r><w:footnoteReference w:id="1"/></w:r>"#, r("Note")),
     );
+    let note_minimum = minimum(600 + rng.next(600));
+    let height = 480 + rng.next(1500);
+    let tall_minimum = minimum(if seed == 1 { 3300 } else { height });
     let rows = [
         row("<w:tblHeader/>", &p("01000002", &r("Header"))),
-        row(&minimum(600 + rng.next(600)), &note),
-        row(&minimum(480 + rng.next(1500)), &tall),
+        row(&note_minimum, &note),
+        row(if with_minimum { &tall_minimum } else { "" }, &tall),
         row("<w:cantSplit/>", &p("01000004", &r("Keep together"))),
     ]
     .concat();
@@ -320,8 +323,9 @@ fn split_table_rows_lay_out_alike_after_edits_around_the_split() {
     docx_layout::clear_measure_fonts();
     let font = docx_layout::register_measure_font(FONT).unwrap();
     let ctx = EditCtx::local("", "");
+    let mut moved_for_minimum = false;
     for seed in 1..=24 {
-        let bytes = generated_split_table(seed);
+        let bytes = generated_split_table(seed, true);
         let (engine, request) = seeded(&bytes, font);
         let initial: serde_json::Value =
             serde_json::from_str(&stepped(&engine, &request, 2)).unwrap();
@@ -339,6 +343,20 @@ fn split_table_rows_lay_out_alike_after_edits_around_the_split() {
             })
             .count();
         assert!(split_pages > 1, "seed {seed}: tall row must split");
+        let pages = &initial["layout"]["pages"];
+        let start = &pages[1]["fragments"][0];
+        if !moved_for_minimum
+            && pages[0]["fragments"][1]["rowEnd"] == 2
+            && start["rowStart"] == 2
+            && start["clipTop"].is_null()
+        {
+            let (control, request) = seeded(&generated_split_table(seed, false), font);
+            let without: serde_json::Value =
+                serde_json::from_str(&stepped(&control, &request, 2)).unwrap();
+            let first = &without["layout"]["pages"][0]["fragments"][1];
+            let clip = first["clipBottom"].as_f64().unwrap_or_default();
+            moved_for_minimum = first["rowEnd"] == 3 && clip > 0.0;
+        }
         engine.build_display_list_frame("{}", 0).unwrap();
         let check = |edit: &str| {
             engine
@@ -395,6 +413,74 @@ fn split_table_rows_lay_out_alike_after_edits_around_the_split() {
         .unwrap();
         check("type below");
     }
+    assert!(moved_for_minimum, "no seed moved a row with room for lines");
+}
+
+#[test]
+fn split_row_before_a_float_matches_full_after_an_edit() {
+    use docx_layout::place::{layout_document_checkpointed, layout_document_incremental};
+    use docx_layout::types::{Fragment, Input};
+    use serde_json::json;
+
+    let paragraph = |id: u32, lines: usize, height: f64| {
+        let line = json!({
+            "headRun": 0, "tailRun": 0, "headChar": 0, "tailChar": 1, "width": 10,
+            "ascent": height * 0.8, "descent": height * 0.2, "lineHeight": height
+        });
+        json!({
+            "block": {"kind": "paragraph", "id": id, "attrs": {"widowControl": false},
+                "runs": [{"kind": "text", "text": "x"}]},
+            "measure": {"kind": "paragraph", "lines": vec![line; lines],
+                "totalHeight": height * lines as f64}
+        })
+    };
+    let input = |height| -> Input {
+        let cell = paragraph(4, 3, 20.0);
+        let table = json!({
+            "block": {"kind": "table", "id": 3, "columnWidths": [100], "rows": [{
+                "id": 5, "height": 50, "heightRule": "atLeast",
+                "cells": [{"id": 6, "blocks": [cell["block"]]}]
+            }]},
+            "measure": {"kind": "table", "columnWidths": [100], "totalWidth": 100,
+                "totalHeight": 60, "rows": [{"height": 60, "cells": [{
+                    "width": 100, "height": 60, "blocks": [cell["measure"]]
+                }]}]}
+        });
+        serde_json::from_value(json!({
+            "measured": [paragraph(1, 1, height), paragraph(2, 1, 20.0), table],
+            "options": {
+                "pageSize": {"w": 100, "h": 100},
+                "margins": {"top": 0, "right": 0, "bottom": 0, "left": 0},
+                "sectionPageFloatBands": [{"even": [{"top": 20, "bottom": 40}]}]
+            }
+        }))
+        .unwrap()
+    };
+    let mut before = layout_document_checkpointed(&mut input(70.0)).unwrap();
+    let [Fragment::Table(first), Fragment::Table(last)] =
+        before.layout.pages[1].fragments.as_slice()
+    else {
+        panic!("expected the row to straddle the float")
+    };
+    assert_eq!((first.height, last.y, last.height), (20.0, 40.0, 40.0));
+    let incremental = layout_document_incremental(
+        &mut input(50.0),
+        &mut before.layout,
+        &before.checkpoints,
+        &[70, 20, 60],
+        &[50, 20, 60],
+        0,
+    )
+    .unwrap();
+    let full = layout_document_checkpointed(&mut input(50.0)).unwrap();
+    assert_eq!(
+        serde_json::to_value(incremental.layout).unwrap(),
+        serde_json::to_value(&full.layout).unwrap()
+    );
+    let Some(Fragment::Table(start)) = full.layout.pages[0].fragments.last() else {
+        panic!("expected one line above the page break")
+    };
+    assert_eq!((start.y, start.height), (70.0, 20.0));
 }
 
 #[test]

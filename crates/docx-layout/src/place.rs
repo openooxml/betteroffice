@@ -1431,7 +1431,12 @@ fn place<F: PartialEq>(
                     let content_width = paginator.get_content_width();
                     hooks::layout_floating_table(block, measure, paginator, content_width)?;
                 } else {
-                    let kept = keep_group.is_some_and(|(_, group)| group.follower == Some(i));
+                    let kept = keep_group.is_some_and(|(_, group)| group.follower == Some(i))
+                        || matches!(
+                            measured[..i].last().map(|mb| &mb.block),
+                            Some(LayoutBlock::Table(previous))
+                                if previous.rows.last().is_some_and(hooks::row_keeps_next)
+                        );
                     hooks::layout_table_with_position(block, measure, paginator, None, kept)?;
                 }
             }
@@ -4398,6 +4403,133 @@ mod pagination_rule_tests {
         assert_eq!((row.x, row.y, row.height), (130.0, 10.0, 80.0));
     }
 
+    fn row_with_minimum(id: u32, heights: &[f64], minimum: u32) -> serde_json::Value {
+        let cell = paragraph_with_line_heights(id + 1, heights, json!({"widowControl": false}));
+        let mut table = single_column_table(id, vec![vec![cell]]);
+        table["block"]["rows"][0]["height"] = json!(minimum);
+        table
+    }
+
+    #[test]
+    fn shorter_note_page_preserves_the_first_row_slice() {
+        for lines in [4, 5] {
+            let table = row_with_minimum(2, &vec![20.0; lines], 70);
+            let mut document = input(vec![paragraph(1, 1, 60.0, json!({})), table]);
+            document.options.footnote_reserved_heights = Some([("2".into(), 40.0)].into());
+            let result = layout_document(&mut document).unwrap();
+            assert_eq!(result.pages.len(), 2);
+            let [Fragment::Table(last)] = result.pages[1].fragments.as_slice() else {
+                panic!("expected the rest of the row on page two")
+            };
+            assert_eq!(last.clip_top, Some(40.0));
+            assert_eq!(last.height, (lines - 2) as f64 * 20.0);
+        }
+    }
+
+    #[test]
+    fn tall_first_line_stays_above_a_shorter_page() {
+        let table = row_with_minimum(2, &[60.0, 40.0], 70);
+        let mut document = input(vec![paragraph(1, 1, 40.0, json!({})), table]);
+        document.options.footnote_reserved_heights = Some([("2".into(), 60.0)].into());
+        let result = layout_document(&mut document).unwrap();
+        assert_eq!(result.pages.len(), 2);
+        let [Fragment::Table(last)] = result.pages[1].fragments.as_slice() else {
+            panic!("expected only the second line on page two")
+        };
+        assert_eq!((last.clip_top, last.height), (Some(60.0), 40.0));
+    }
+
+    #[test]
+    fn adjacent_tables_honor_the_last_rows_keep_next() {
+        for above in [0.0, 40.0] {
+            let mut blocks = Vec::new();
+            if above > 0.0 {
+                blocks.push(paragraph(1, 1, above, json!({})));
+            }
+            blocks.push(single_column_table(
+                2,
+                vec![vec![paragraph(
+                    3,
+                    1,
+                    60.0 - above,
+                    json!({"keepNext": true}),
+                )]],
+            ));
+            blocks.push(row_with_minimum(4, &[20.0; 4], 70));
+            let result = layout(blocks);
+            assert_eq!(
+                table_fragment_rows(&result),
+                vec![(0, 0, 1), (0, 0, 1), (1, 0, 1)]
+            );
+            let Some(Fragment::Table(first)) = result.pages[0].fragments.last() else {
+                panic!("expected the second table to start on page one")
+            };
+            assert_eq!(first.clip_bottom, Some(40.0));
+        }
+    }
+
+    #[test]
+    fn continuous_columns_use_both_short_columns() {
+        let mut document = input(vec![
+            paragraph(1, 1, 50.0, json!({})),
+            margined_section_break("section", "continuous", None),
+            row_with_shared_line_breaks(1),
+        ]);
+        continuous_body(&mut document);
+        document.options.page_size.as_mut().unwrap().w = 240.0;
+        document.options.columns = serde_json::from_value(json!({"count": 2, "gap": 20})).unwrap();
+        let result = layout_document(&mut document).unwrap();
+        assert_eq!(result.pages.len(), 2);
+        let [
+            Fragment::Paragraph(_),
+            Fragment::Table(a),
+            Fragment::Table(b),
+        ] = result.pages[0].fragments.as_slice()
+        else {
+            panic!("expected two lines in each short column")
+        };
+        assert_eq!((a.x, a.y, a.height), (10.0, 60.0, 40.0));
+        assert_eq!((b.x, b.y, b.height), (130.0, 60.0, 40.0));
+        let [Fragment::Table(last)] = result.pages[1].fragments.as_slice() else {
+            panic!("expected two remaining lines")
+        };
+        assert_eq!((last.clip_top, last.height), (Some(80.0), 40.0));
+    }
+
+    #[test]
+    fn next_page_band_preserves_room_before_the_float() {
+        let mut document = input(vec![
+            paragraph(1, 1, 150.0, json!({"spacing": {"after": 20}})),
+            row_with_minimum(2, &[20.0; 4], 70),
+            paragraph(4, 1, 80.0, json!({})),
+        ]);
+        document.options.page_size.as_mut().unwrap().h = 220.0;
+        document.options.section_page_float_bands =
+            Some(serde_json::from_value(json!([{"even": [{"top": 90, "bottom": 110}]}])).unwrap());
+        let result = layout_document(&mut document).unwrap();
+        assert_eq!(result.pages.len(), 2);
+        let [Fragment::Table(last), Fragment::Paragraph(below)] =
+            result.pages[1].fragments.as_slice()
+        else {
+            panic!("expected the row above the float and paragraph below")
+        };
+        assert_eq!((last.y, last.height, below.y), (10.0, 60.0, 110.0));
+    }
+
+    #[test]
+    fn shorter_even_page_keeps_the_following_paragraph_on_page_three() {
+        let mut document = input(vec![
+            paragraph(1, 1, 60.0, json!({})),
+            row_with_shared_line_breaks(1),
+            paragraph(6, 1, 50.0, json!({"keepLines": true})),
+        ]);
+        document.options.section_page_float_bands =
+            Some(serde_json::from_value(json!([{"even": [{"top": 70, "bottom": 110}]}])).unwrap());
+        let result = layout_document(&mut document).unwrap();
+        assert_eq!(result.pages.len(), 3);
+        assert_eq!(paragraph_slices(&result, 6.0), vec![(2, 0, 1)]);
+    }
+
     #[test]
     fn split_row_minimum_must_fit_a_fresh_column() {
         for (minimum, first_page, pages, tail) in [(100, 1, 3, 20.0), (101, 0, 2, 80.0)] {
@@ -4564,20 +4696,51 @@ mod pagination_rule_tests {
     }
 
     #[test]
-    fn repeated_header_starts_with_the_kept_body_rows() {
-        let mut table = single_column_table(
-            2,
+    fn repeated_header_respects_a_keep_before_a_row_minimum() {
+        for kept in [false, true] {
+            let mut table = single_column_table(
+                2,
+                vec![
+                    vec![paragraph(3, 1, 20.0, json!({}))],
+                    vec![paragraph(4, 1, 20.0, json!({"keepNext": kept}))],
+                    vec![paragraph(5, 4, 20.0, json!({"widowControl": false}))],
+                ],
+            );
+            table["block"]["rows"][0]["isHeader"] = json!(true);
+            table["block"]["rows"][2]["height"] = json!(60);
+            let result = layout(vec![paragraph(1, 1, 40.0, json!({})), table]);
+            let end = if kept { 3 } else { 2 };
+            assert_eq!(table_fragment_rows(&result), vec![(0, 0, end), (1, 2, 3)]);
+            let [Fragment::Table(last)] = result.pages[1].fragments.as_slice() else {
+                panic!("expected the repeated header and the final row")
+            };
+            assert_eq!(last.header_row_count, Some(1.0));
+            assert_eq!(last.clip_top, kept.then_some(20.0));
+        }
+    }
+
+    #[test]
+    fn known_limit_header_can_stand_alone_before_kept_body_rows() {
+        let mut first = single_column_table(2, vec![vec![paragraph(3, 1, 60.0, json!({}))]]);
+        first["block"]["rows"][0]["cantSplit"] = json!(true);
+        let mut second = single_column_table(
+            4,
             vec![
-                vec![paragraph(3, 1, 20.0, json!({}))],
-                vec![paragraph(4, 1, 20.0, json!({"keepNext": true}))],
-                vec![paragraph(5, 6, 20.0, json!({"widowControl": false}))],
+                vec![paragraph(5, 1, 20.0, json!({}))],
+                vec![paragraph(6, 1, 20.0, json!({"keepNext": true}))],
+                vec![paragraph(7, 1, 20.0, json!({}))],
             ],
         );
-        table["block"]["rows"][0]["isHeader"] = json!(true);
-        table["block"]["rows"][2]["heightRule"] = json!("atLeast");
-        table["block"]["rows"][2]["height"] = json!(60);
-        let placed = layout(vec![paragraph(1, 1, 40.0, json!({})), table]);
-        assert_eq!(table_fragment_rows(&placed)[0], (0, 0, 3));
+        second["block"]["rows"][0]["isHeader"] = json!(true);
+        let result = layout(vec![paragraph(1, 1, 60.0, json!({})), first, second]);
+        assert_eq!(
+            table_fragment_rows(&result),
+            vec![(1, 0, 1), (1, 0, 1), (2, 1, 3)]
+        );
+        let [Fragment::Table(last)] = result.pages[2].fragments.as_slice() else {
+            panic!("expected a repeated header above both kept rows")
+        };
+        assert_eq!((last.header_row_count, last.height), (Some(1.0), 60.0));
     }
 
     #[test]
@@ -4613,49 +4776,107 @@ mod pagination_rule_tests {
         assert_eq!(last.cell_clips.as_deref().unwrap_or_default().len(), 0);
     }
 
-    #[test]
-    fn last_line_reference_stays_with_its_footnote_after_a_carried_row() {
-        let mut reference = paragraph(3, 6, 20.0, json!({"widowControl": false}));
-        reference["block"]["runs"] = json!([
-            {"kind": "text", "text": "abcde"},
-            {"kind": "text", "text": "1", "footnoteRefId": 7}
-        ]);
-        for i in 0..5 {
-            reference["measure"]["lines"][i]["headChar"] = json!(i);
-            reference["measure"]["lines"][i]["tailChar"] = json!(i + 1);
+    fn table_with_footnote(lines: usize, note_lines: usize, reserved: f64) -> Layout {
+        use crate::footnotes::{
+            FOOTNOTE_SEPARATOR_HEIGHT, attach_note_areas, collect_note_refs, stabilize_note_layout,
+        };
+
+        let mut reference = paragraph(4, note_lines, 20.0, json!({"widowControl": false}));
+        let last = note_lines - 1;
+        reference["block"]["runs"] = json!(vec![json!({"kind": "text", "text": "x"}); note_lines]);
+        reference["block"]["runs"][last]["footnoteRefId"] = json!(7);
+        for i in 0..note_lines {
+            reference["measure"]["lines"][i]["headRun"] = json!(i);
+            reference["measure"]["lines"][i]["tailRun"] = json!(i);
         }
-        reference["measure"]["lines"][5]["headRun"] = json!(1);
-        reference["measure"]["lines"][5]["tailRun"] = json!(1);
         let mut table = single_column_table(
-            1,
+            2,
             vec![
-                vec![paragraph(2, 11, 20.0, json!({"widowControl": false}))],
+                vec![paragraph(3, lines, 20.0, json!({"widowControl": false}))],
                 vec![reference],
             ],
         );
-        table["block"]["rows"][0]["heightRule"] = json!("atLeast");
-        table["block"]["rows"][0]["height"] = json!(120);
-        let mut document = input(vec![table]);
-        document.options.page_size.as_mut().unwrap().h = 220.0;
-        document.options.footnote_reserved_heights = Some([("2".into(), 40.0)].into());
-        let result = layout_document(&mut document).unwrap();
-        let blocks = std::slice::from_ref(&document.measured[0].block);
-        let refs = crate::footnotes::collect_note_refs(blocks);
-        let anchors = crate::footnotes::map_note_anchors_to_pages(&result.pages, &refs);
-        assert_eq!(anchors.get(&2), Some(&vec![7]));
-        let [Fragment::Table(part)] = result.pages[1].fragments.as_slice() else {
-            panic!("expected the carried row and reference on page two")
-        };
-        assert_eq!((part.row_end, part.clip_bottom), (2, None));
-        assert_eq!(part.height, 20.0 + 120.0);
+        table["block"]["rows"][0]["height"] = json!(lines * 20 - 10);
+        let mut document = input(vec![paragraph(1, 1, 60.0, json!({})), table]);
+        let initial = layout_document(&mut document).unwrap();
+        assert_eq!(table_fragment_rows(&initial)[0].0, 1);
+        let refs = collect_note_refs(std::slice::from_ref(&document.measured[1].block));
+        let height = reserved - FOOTNOTE_SEPARATOR_HEIGHT;
+        let note = paragraph(5, 1, height, json!({}));
+        let contents = [serde_json::from_value(json!({
+            "id": 7, "height": height, "blocks": [note["block"]], "measures": [note["measure"]]
+        }))
+        .unwrap()];
+        let separators = Default::default();
+        let regions = Default::default();
+        let mut result = stabilize_note_layout(
+            |heights| {
+                document.options.footnote_reserved_heights = Some(
+                    heights
+                        .iter()
+                        .map(|(page, height)| (page.to_string(), *height))
+                        .collect(),
+                );
+                layout_document(&mut document)
+            },
+            &refs,
+            &contents,
+            &separators,
+            initial,
+            &regions,
+        )
+        .unwrap();
+        assert!(result.converged);
+        assert_eq!(result.reserved_heights.get(&2), Some(&reserved));
+        attach_note_areas(
+            &mut result.layout,
+            &result.page_note_map,
+            &contents,
+            &separators,
+            &regions,
+        );
+        result.layout
     }
 
     #[test]
-    fn repeated_header_moves_with_nested_rows_kept_with_the_next_row() {
+    fn last_line_reference_stays_with_its_footnote_after_a_carried_row() {
+        let result = table_with_footnote(3, 3, 20.0);
+        let reference_page = result
+            .pages
+            .iter()
+            .find(|page| {
+                page.fragments.iter().any(|fragment| {
+                    matches!(fragment, Fragment::Table(part)
+                        if part.row_end == 2 && part.clip_bottom.is_none())
+                })
+            })
+            .unwrap();
+        assert_eq!(reference_page.number, 2);
+        let area = &reference_page.note_areas.as_ref().unwrap()[0];
+        assert_eq!(area.notes.as_ref().unwrap()[0].id, Some(7));
+        let [Fragment::Table(part)] = result.pages[1].fragments.as_slice() else {
+            panic!("expected the carried row and reference on page two")
+        };
+        assert_eq!((part.clip_top, part.height), (Some(40.0), 80.0));
+        assert_eq!(area.y, Some(part.y + part.height));
+    }
+
+    #[test]
+    fn footnote_reservation_settles_after_the_row_splits() {
+        for reserved in [20.0, 40.0] {
+            let result = table_with_footnote(4, 1, reserved);
+            assert_eq!(result.pages.len(), 2);
+            assert_eq!(table_fragment_rows(&result), vec![(0, 0, 1), (1, 0, 2)]);
+            assert_eq!(result.pages[1].footnote_ids, Some(vec![7.0]));
+        }
+    }
+
+    #[test]
+    fn nested_table_row_moves_for_its_minimum_under_a_repeated_header() {
         let nested = single_column_table(
             4,
             vec![
-                vec![paragraph(5, 1, 20.0, json!({}))],
+                vec![paragraph(5, 1, 20.0, json!({"keepNext": true}))],
                 vec![paragraph(6, 1, 20.0, json!({}))],
             ],
         );
@@ -4663,13 +4884,19 @@ mod pagination_rule_tests {
             2,
             vec![
                 vec![paragraph(3, 1, 20.0, json!({}))],
-                vec![nested, paragraph(7, 1, 10.0, json!({"keepNext": true}))],
-                vec![paragraph(8, 1, 10.0, json!({}))],
+                vec![paragraph(7, 1, 20.0, json!({}))],
+                vec![nested, paragraph(8, 1, 20.0, json!({}))],
             ],
         );
         table["block"]["rows"][0]["isHeader"] = json!(true);
-        let result = layout(vec![paragraph(1, 1, 50.0, json!({})), table]);
-        assert_eq!(table_fragment_rows(&result), vec![(1, 0, 3)]);
+        table["block"]["rows"][2]["height"] = json!(50);
+        let result = layout(vec![paragraph(1, 1, 20.0, json!({})), table]);
+        assert_eq!(table_fragment_rows(&result), vec![(0, 0, 2), (1, 2, 3)]);
+        let [Fragment::Table(last)] = result.pages[1].fragments.as_slice() else {
+            panic!("expected the nested table under a repeated header")
+        };
+        assert_eq!((last.header_row_count, last.height), (Some(1.0), 80.0));
+        assert_eq!(last.clip_top, None);
     }
 
     #[test]

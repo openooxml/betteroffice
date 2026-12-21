@@ -15,7 +15,7 @@ use crate::table_row_break::{
 };
 use crate::types::{
     Fragment, LayoutBlock, MeasuredBlock, SectionBreakBlock, SectionBreakType, TableBlock,
-    TableExtent, TableFragment,
+    TableExtent, TableFragment, TableRow,
 };
 use crate::{break_policy, column_balancing, keep_together, section_breaks};
 
@@ -158,12 +158,10 @@ fn get_header_rows_height(measure: &TableExtent, header_row_count: usize) -> f64
     height
 }
 
-fn row_keeps_next(block: &TableBlock, index: usize) -> bool {
-    block.rows.get(index).is_some_and(|row| {
-        row.cells.first().is_some_and(|cell| {
-            matches!(cell.blocks.last(), Some(LayoutBlock::Paragraph(paragraph))
-                if paragraph.attrs.as_ref().and_then(|attrs| attrs.keep_next) == Some(true))
-        })
+pub(crate) fn row_keeps_next(row: &TableRow) -> bool {
+    row.cells.first().is_some_and(|cell| {
+        matches!(cell.blocks.last(), Some(LayoutBlock::Paragraph(paragraph))
+            if paragraph.attrs.as_ref().and_then(|attrs| attrs.keep_next) == Some(true))
     })
 }
 
@@ -176,7 +174,8 @@ pub(crate) fn row_keep_chains(
     measure: &TableExtent,
 ) -> Vec<Option<(f64, usize)>> {
     let rows = measure.rows.len();
-    let keeps_next = |index: usize| index + 1 < rows && row_keeps_next(block, index);
+    let keeps_next =
+        |index: usize| index + 1 < rows && block.rows.get(index).is_some_and(row_keeps_next);
     let mut chains = vec![None; rows];
     let mut index = 0;
     while index < rows {
@@ -301,9 +300,8 @@ pub(crate) fn layout_table_with_position(
     let mut cell_tops: Option<Vec<f64>> = None;
 
     'rows: while row_index < rows.len() {
-        breaks.set_every_cell_starts(
-            !paginator.has_float_bands() && !paginator.next_page_may_be_shorter(),
-        );
+        let stable_room = !paginator.has_float_bands() && !paginator.next_page_may_be_shorter();
+        breaks.set_every_cell_starts(stable_room);
         let state_idx = paginator.get_current();
         let available_height = paginator.get_available_height();
         let limited_by_float = available_height
@@ -623,11 +621,12 @@ pub(crate) fn layout_table_with_position(
                 slice => slice,
             };
             if start_off == 0.0
-                && !limited_by_float
+                && stable_room
+                && paginator.column_region_top == paginator.state(state_idx).content_top
                 && !header_above_unavoidable_split
                 && (placeable > 0.0 || cell_slice.is_some())
                 && (cur > header_row_count || (cur == start_row && !kept_with_previous))
-                && (cur == 0 || !row_keeps_next(block, cur - 1))
+                && (cur == 0 || !block.rows.get(cur - 1).is_some_and(row_keeps_next))
                 && let Some(minimum) = breaks.split_minimum(cur)
                 && minimum > budget
                 && minimum <= row_capacity

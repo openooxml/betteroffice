@@ -347,7 +347,7 @@ pub struct Paginator {
     pending_margins: Option<PageMargins>,
     pending_columns: Option<ColumnLayout>,
     column_width: f64,
-    column_region_top: f64,
+    pub(crate) column_region_top: f64,
     column_region_bottom: f64,
     footnote_reserved_heights: Option<Arc<std::collections::BTreeMap<String, f64>>>,
     start_page_number: u32,
