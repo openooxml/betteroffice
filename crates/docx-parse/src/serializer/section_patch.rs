@@ -172,6 +172,54 @@ fn section(nodes: &[Node<'_>], ordinal: Option<usize>) -> Option<Option<usize>> 
     }
 }
 
+fn paragraph_section(nodes: &[Node<'_>]) -> Option<usize> {
+    if !is(nodes.first()?, "p") {
+        return None;
+    }
+    let pr = children(nodes, 0, "pPr")??;
+    children(nodes, pr, "sectPr")?
+}
+
+pub(super) fn keep_paragraph_section(
+    source: &str,
+    replacement: &mut String,
+    properties: &SectionProperties,
+    inherited: &BTreeMap<String, String>,
+) -> Option<()> {
+    let original = nodes(source, inherited)?;
+    let donor = &original[paragraph_section(&original)?];
+    let written = nodes(replacement, inherited)?;
+    let target = &written[paragraph_section(&written)?];
+    let parent = &written[target.parent?];
+    let raw = &source[donor.span.clone()];
+    let mut scope = String::new();
+    let mut declarations = String::new();
+    for prefix in super::splice::required_prefixes(raw)? {
+        if let Some(uri) = donor.bindings.get(prefix) {
+            let declaration = format!(" xmlns:{prefix}=\"{}\"", escape_xml(uri));
+            scope.push_str(&declaration);
+            if parent.bindings.get(prefix) != Some(uri) {
+                declarations.push_str(&declaration);
+            }
+        }
+    }
+    let limits = ParseLimits::default();
+    let parsed = parse_xml_strict(
+        format!("<root{scope}>{raw}</root>").as_bytes(),
+        "word/document.xml",
+        &mut ParseBudget::new(&limits),
+    )
+    .ok()?;
+    let section = parsed.root()?.child_elements().next()?;
+    if parse_section_properties(Some(section)) != *properties {
+        return None;
+    }
+    let at = target.span.start + 1 + donor.tag.name.len();
+    replacement.replace_range(target.span.clone(), raw);
+    replacement.insert_str(at, &declarations);
+    Some(())
+}
+
 fn section_locations(nodes: &[Node<'_>]) -> Option<Vec<(Option<usize>, usize)>> {
     let body = body(nodes)?;
     let mut locations = Vec::new();

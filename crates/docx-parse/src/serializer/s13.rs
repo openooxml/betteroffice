@@ -1922,6 +1922,9 @@ impl StoryParts<'_> {
             });
         };
         super::permissions::keep(source, part, &mut written, &mut serialized);
+        if self.strict {
+            written.sections.clear();
+        }
         if strict && written.conflict {
             return Err(save_error("section splice conflict"));
         }

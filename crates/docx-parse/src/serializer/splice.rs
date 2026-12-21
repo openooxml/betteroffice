@@ -3176,6 +3176,27 @@ fn splice_story_part_inner(
         &removed,
         &part.table_patches,
     )?;
+    let replacement = |ordinal, original: &str, xml: &str| {
+        let mut xml = xml.to_owned();
+        if !patched.contains_key(&ordinal)
+            && let Some(properties) = recorded.sections.get(&ordinal)
+            && original.contains("sectPr")
+        {
+            let inherited = scopes.as_ref().map_or_else(
+                || {
+                    bound
+                        .iter()
+                        .map(|(&key, &value)| (key.to_owned(), value.to_owned()))
+                        .collect()
+                },
+                |scopes| scopes.context(&part.part, spans[&ordinal].start).namespaces,
+            );
+            let _ = super::section_patch::keep_paragraph_section(
+                original, &mut xml, properties, &inherited,
+            );
+        }
+        xml
+    };
     let rendered = if part.table_patches.is_empty() {
         BTreeMap::new()
     } else {
@@ -3184,7 +3205,7 @@ fn splice_story_part_inner(
             .map(|(&ordinal, xml)| {
                 let original = &source[span(ordinal)?];
                 let xml = if replaced.contains(&ordinal) {
-                    xml.clone()
+                    replacement(ordinal, original, xml)
                 } else if ranged.contains(&ordinal) {
                     changed_comment_ranges(original, xml, &unloaded)?
                 } else {
@@ -3220,8 +3241,10 @@ fn splice_story_part_inner(
         if rows.removed.contains(&ordinal) || tables.paragraphs.contains(&ordinal) {
             continue;
         }
+        let range = span(ordinal)?;
         let xml = written.get(&ordinal).map_or("", String::as_str);
-        edits.push((span(ordinal)?, 2, xml.to_owned()));
+        let xml = replacement(ordinal, &source[range.clone()], xml);
+        edits.push((range, 2, xml));
     }
     for &ordinal in &ranged {
         if tables.paragraphs.contains(&ordinal) {
@@ -3586,6 +3609,18 @@ pub(crate) fn replace_story_part(
                 && let Some(carried) = carry_field_characters(paragraph, &xml)
             {
                 xml = carried;
+            }
+            if !patched.contains_key(&ordinal)
+                && let Some(properties) = recorded.sections.get(&ordinal)
+                && paragraph.contains("sectPr")
+            {
+                let scope = scopes.context(&part.part, range.start);
+                let _ = super::section_patch::keep_paragraph_section(
+                    paragraph,
+                    &mut xml,
+                    properties,
+                    &scope.namespaces,
+                );
             }
             edits.push((range, 2, xml));
         }
