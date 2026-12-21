@@ -31,15 +31,14 @@ pub(crate) fn reader(data: &[u8]) -> Reader<&[u8]> {
     r
 }
 
-/// pull one owned event, maintaining nesting depth and rejecting input past
-/// `MAX_DEPTH`.
-pub(crate) fn next_event(
-    reader: &mut Reader<&[u8]>,
-    buf: &mut Vec<u8>,
+/// pull one event borrowed from the input, maintaining nesting depth and
+/// rejecting input past `MAX_DEPTH`. nothing is copied: callers that keep a
+/// slice past the next event own it themselves.
+pub(crate) fn next_event<'a>(
+    reader: &mut Reader<&'a [u8]>,
     depth: &mut usize,
-) -> Result<Event<'static>, ParseError> {
-    buf.clear();
-    let ev = reader.read_event_into(buf).map_err(xml_err)?;
+) -> Result<Event<'a>, ParseError> {
+    let ev = reader.read_event().map_err(xml_err)?;
     match &ev {
         Event::Start(_) => {
             *depth += 1;
@@ -50,20 +49,19 @@ pub(crate) fn next_event(
         Event::End(_) => *depth = depth.saturating_sub(1),
         _ => {}
     }
-    Ok(ev.into_owned())
+    Ok(ev)
 }
 
 /// collect all descendant text of the element whose start was just read,
 /// flattening nested markup. `depth` must already reflect that start element.
 pub(crate) fn collect_text(
     reader: &mut Reader<&[u8]>,
-    buf: &mut Vec<u8>,
     depth: &mut usize,
 ) -> Result<String, ParseError> {
     let target = *depth;
     let mut out = String::new();
     loop {
-        match next_event(reader, buf, depth)? {
+        match next_event(reader, depth)? {
             Event::Text(t) => out.push_str(&t.xml10_content().map_err(xml_err)?),
             Event::CData(t) => out.push_str(&t.xml10_content().map_err(xml_err)?),
             Event::GeneralRef(r) => {
