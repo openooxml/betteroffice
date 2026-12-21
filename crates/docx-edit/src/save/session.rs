@@ -577,7 +577,7 @@ impl EditingDoc {
             return Err(Unsupported::Sections.into());
         }
         let keys = self.body_keys()?;
-        if !retain_plain_text_edits
+        let section_edit = !retain_plain_text_edits
             && output.deferred.iter().any(|deferred| {
                 deferred.story_id == BODY_STORY
                     && deferred.kind == "sectionRanges"
@@ -585,8 +585,8 @@ impl EditingDoc {
                         .paragraph
                         .and_then(|i| keys.get(i))
                         .is_some_and(|key| written.writes(key))
-            })
-        {
+            });
+        if section_edit {
             self.refuse_paragraph_section_edits(&source_body.content, &keys)?;
             let plain = written_body_paragraphs(&plan, &body_part, true)?.plain_text;
             written.plain_text = plain
@@ -608,7 +608,8 @@ impl EditingDoc {
                     && options.modified_by.is_none()
                     && options.revision_ids.is_empty()
                     && options.source_paragraphs.is_none()
-                    && !self.holds_pending_update() =>
+                    && !self.holds_pending_update()
+                    && !section_edit =>
                 {
                     (slot, *paragraph)
                 }

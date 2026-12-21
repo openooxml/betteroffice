@@ -143,14 +143,14 @@ const SWEEP: Record<string, string[]> = {
   ],
   'sections-headers': [
     'saved',
-    'a section edit',
+    'saved',
     'a section edit',
     'an edit to word/header3.xml',
     'an edit to word/header1.xml',
   ],
   'sections-next-column': [
     'saved',
-    'a section edit',
+    'saved',
     'a section edit',
     'a section edit',
     'a section edit',
