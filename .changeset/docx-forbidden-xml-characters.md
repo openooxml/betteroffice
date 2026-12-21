@@ -8,4 +8,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Typed, pasted and replacement text in DOCX now loses characters XML cannot hold, such as form feeds, so documents still save; a vertical tab still splits a paste or is refused. DOCX agent edits and CLI `replace` refuse U+FFFE and U+FFFF.
+Typed, pasted and replacement text in DOCX now loses characters XML cannot hold, such as form feeds, unless the replaced text already has some. A vertical tab still splits a paste or is refused. DOCX agent edits and CLI `replace` refuse U+FFFE and U+FFFF.
