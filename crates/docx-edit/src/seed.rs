@@ -5371,10 +5371,10 @@ fn control_break_offsets(
     };
     let breaks_below = |node: &Value| {
         let mut tokens = Vec::new();
-        inline_tokens_in_control(std::slice::from_ref(node), &mut tokens, true);
+        inline_tokens_in_control(std::slice::from_ref(node), &[], &mut tokens, true);
         tokens
             .iter()
-            .filter(|token| matches!(**token, "pageBreak" | "columnBreak"))
+            .filter(|token| matches!(token.kind, "pageBreak" | "columnBreak"))
             .count()
     };
     for child in array(field(Some(sdt), "content")) {
@@ -5878,7 +5878,23 @@ fn floating_run_content(content: &Value) -> bool {
     }
 }
 
-fn run_tokens(run: &Value, tokens: &mut Vec<&'static str>) {
+#[derive(Clone)]
+struct FlowToken {
+    kind: &'static str,
+    marks: Vec<Mark>,
+}
+
+fn push_tracked_mark(marks: &[Mark], marker: Mark) -> Vec<Mark> {
+    let mut updated = marks.to_vec();
+    if let Some(existing) = updated.iter_mut().find(|mark| mark.name == marker.name) {
+        *existing = marker;
+    } else {
+        updated.push(marker);
+    }
+    updated
+}
+
+fn run_tokens(run: &Value, marks: &[Mark], tokens: &mut Vec<FlowToken>) {
     for content in array(field(Some(run), "content")) {
         if string(field(Some(content), "type")) == Some("break")
             && matches!(
@@ -5886,67 +5902,98 @@ fn run_tokens(run: &Value, tokens: &mut Vec<&'static str>) {
                 Some("page" | "column")
             )
         {
-            tokens.push(
-                if string(field(Some(content), "breakType")) == Some("column") {
+            tokens.push(FlowToken {
+                kind: if string(field(Some(content), "breakType")) == Some("column") {
                     "columnBreak"
                 } else {
                     "pageBreak"
                 },
-            );
+                marks: marks.to_vec(),
+            });
         } else if floating_run_content(content) {
-            tokens.push("floating");
+            tokens.push(FlowToken {
+                kind: "floating",
+                marks: Vec::new(),
+            });
         } else if string(field(Some(content), "type")) != Some("text")
             || !string(field(Some(content), "text"))
                 .unwrap_or_default()
                 .is_empty()
         {
-            tokens.push("visible");
+            tokens.push(FlowToken {
+                kind: "visible",
+                marks: Vec::new(),
+            });
         }
     }
 }
 
-fn inline_tokens(content: &[Value], tokens: &mut Vec<&'static str>) {
-    inline_tokens_in_control(content, tokens, false);
+fn inline_tokens(content: &[Value], tokens: &mut Vec<FlowToken>) {
+    inline_tokens_in_control(content, &[], tokens, false);
 }
 
-fn inline_tokens_in_control(content: &[Value], tokens: &mut Vec<&'static str>, in_control: bool) {
+fn inline_tokens_in_control(
+    content: &[Value],
+    marks: &[Mark],
+    tokens: &mut Vec<FlowToken>,
+    in_control: bool,
+) {
     for item in content {
         match string(field(Some(item), "type")).unwrap_or_default() {
-            "run" => run_tokens(item, tokens),
+            "run" => run_tokens(item, marks, tokens),
             "hyperlink" => {
                 for child in array(field(Some(item), "children")) {
                     if string(field(Some(child), "type")) == Some("run") {
-                        run_tokens(child, tokens);
+                        run_tokens(child, marks, tokens);
                     }
                 }
             }
             "simpleField" => {
                 for child in array(field(Some(item), "content")) {
                     if string(field(Some(child), "type")) == Some("run") {
-                        run_tokens(child, tokens);
+                        run_tokens(child, marks, tokens);
                     }
                 }
             }
             "complexField" => {
                 for key in ["fieldCode", "fieldResult"] {
                     for child in array(field(Some(item), key)) {
-                        run_tokens(child, tokens);
+                        run_tokens(child, marks, tokens);
                     }
                 }
             }
             "inlineSdt" => {
-                inline_tokens_in_control(array(field(Some(item), "content")), tokens, true);
+                inline_tokens_in_control(array(field(Some(item), "content")), marks, tokens, true);
             }
             content_type @ ("insertion" | "deletion" | "moveFrom" | "moveTo") => {
+                let kind = if matches!(content_type, "insertion" | "moveTo") {
+                    "insertion"
+                } else {
+                    "deletion"
+                };
+                let marker = tracked_mark(
+                    field(Some(item), "info").unwrap_or(&Value::Null),
+                    kind,
+                    matches!(content_type, "moveFrom" | "moveTo"),
+                );
+                let nested_marks = push_tracked_mark(marks, marker);
                 for child in array(field(Some(item), "content")) {
                     if string(field(Some(child), "type")) == Some("run") {
-                        run_tokens(child, tokens);
+                        run_tokens(child, &nested_marks, tokens);
                     } else if tracked_walks_child(content_type, child, in_control) {
-                        inline_tokens_in_control(std::slice::from_ref(child), tokens, in_control);
+                        inline_tokens_in_control(
+                            std::slice::from_ref(child),
+                            &nested_marks,
+                            tokens,
+                            in_control,
+                        );
                     }
                 }
             }
-            "mathEquation" => tokens.push("visible"),
+            "mathEquation" => tokens.push(FlowToken {
+                kind: "visible",
+                marks: Vec::new(),
+            }),
             _ => {}
         }
     }
@@ -5954,43 +6001,52 @@ fn inline_tokens_in_control(content: &[Value], tokens: &mut Vec<&'static str>, i
 
 /// A paragraph's flow tokens. Floating content before the first break takes
 /// no line room, so it drops out; after a break it is content on the next page.
-fn paragraph_tokens(paragraph: &Value) -> Vec<&'static str> {
+fn paragraph_tokens(paragraph: &Value) -> Vec<FlowToken> {
     let mut tokens = Vec::new();
     inline_tokens(array(field(Some(paragraph), "content")), &mut tokens);
     let first_break = tokens
         .iter()
-        .position(|token| matches!(*token, "pageBreak" | "columnBreak"));
+        .position(|token| matches!(token.kind, "pageBreak" | "columnBreak"));
     tokens
         .into_iter()
         .enumerate()
-        .filter_map(|(index, token)| match token {
+        .filter_map(|(index, token)| match token.kind {
             "floating" => first_break
                 .is_some_and(|first| index > first)
-                .then_some("visible"),
+                .then_some(FlowToken {
+                    kind: "visible",
+                    marks: Vec::new(),
+                }),
             _ => Some(token),
         })
         .collect()
 }
 
-fn paragraph_starts_with_page_break(paragraph: &Value) -> bool {
-    let tokens = paragraph_tokens(paragraph);
-    tokens.first() == Some(&"pageBreak") && tokens.contains(&"visible")
+fn is_untracked_leading_page_break(tokens: &[FlowToken]) -> bool {
+    tokens
+        .first()
+        .is_some_and(|token| token.kind == "pageBreak" && token.marks.is_empty())
+        && tokens.iter().any(|token| token.kind == "visible")
 }
 
-fn paragraph_flow_breaks(paragraph: &Value) -> (Vec<&'static str>, Vec<&'static str>) {
+fn paragraph_starts_with_page_break(paragraph: &Value) -> bool {
+    is_untracked_leading_page_break(&paragraph_tokens(paragraph))
+}
+
+fn paragraph_flow_breaks(paragraph: &Value) -> (Vec<FlowToken>, Vec<FlowToken>) {
     let tokens = paragraph_tokens(paragraph);
-    if !tokens.contains(&"visible") {
+    if !tokens.iter().any(|token| token.kind == "visible") {
         let split = tokens
             .iter()
-            .rposition(|token| *token == "columnBreak")
+            .rposition(|token| token.kind == "columnBreak")
             .map_or(0, |index| index + 1);
         return (tokens[..split].to_vec(), tokens[split..].to_vec());
     }
-    let mut leading = None;
+    let mut leading: Option<FlowToken> = None;
     let mut trailing = Vec::new();
     let mut visible = false;
     for token in tokens {
-        if matches!(token, "pageBreak" | "columnBreak") {
+        if matches!(token.kind, "pageBreak" | "columnBreak") {
             if visible || leading.is_some() {
                 trailing.push(token);
             } else {
@@ -6002,7 +6058,7 @@ fn paragraph_flow_breaks(paragraph: &Value) -> (Vec<&'static str>, Vec<&'static 
     }
     (
         leading
-            .filter(|kind| *kind == "columnBreak")
+            .filter(|token| token.kind == "columnBreak" || !token.marks.is_empty())
             .into_iter()
             .collect(),
         trailing,
@@ -7468,12 +7524,12 @@ fn record_breaks(
     let tokens = paragraph_tokens(paragraph);
     let expected = tokens
         .iter()
-        .filter(|token| matches!(**token, "pageBreak" | "columnBreak"))
+        .filter(|token| matches!(token.kind, "pageBreak" | "columnBreak"))
         .count();
     if breaks.len() != expected || breaks.is_empty() {
         return;
     }
-    let leading = tokens.first() == Some(&"pageBreak") && tokens.contains(&"visible");
+    let leading = is_untracked_leading_page_break(&tokens);
     let mut embeds = embeds.into_iter();
     for (index, found) in breaks.into_iter().enumerate() {
         let witness = if index == 0 && leading {
@@ -7610,12 +7666,12 @@ fn visit_story(
                 let (leading_breaks, trailing_breaks) = paragraph_flow_breaks(block);
                 let mut embeds = Vec::new();
                 if options.include_page_breaks {
-                    for kind in leading_breaks {
+                    for token in leading_breaks {
                         embeds.push(context.plans[plan_index].width());
                         context.plans[plan_index].units.push(embed_unit(
-                            kind,
+                            token.kind,
                             JsonObject::new(),
-                            &[],
+                            &token.marks,
                             1,
                         ));
                     }
@@ -7760,12 +7816,12 @@ fn visit_story(
                     .units
                     .push(embed_unit("pilcrow", ppr, &[], 1));
                 if options.include_page_breaks {
-                    for kind in trailing_breaks {
+                    for token in trailing_breaks {
                         embeds.push(context.plans[plan_index].width());
                         context.plans[plan_index].units.push(embed_unit(
-                            kind,
+                            token.kind,
                             JsonObject::new(),
-                            &[],
+                            &token.marks,
                             1,
                         ));
                     }
@@ -10458,6 +10514,14 @@ mod tests {
         json!({"type":"run","content":[{"type":"break","breakType":"page"}]})
     }
 
+    fn flow_break_kinds(paragraph: &Value) -> (Vec<&'static str>, Vec<&'static str>) {
+        let (leading, trailing) = paragraph_flow_breaks(paragraph);
+        (
+            leading.into_iter().map(|token| token.kind).collect(),
+            trailing.into_iter().map(|token| token.kind).collect(),
+        )
+    }
+
     #[test]
     fn anchored_drawing_before_page_break_makes_the_break_leading() {
         let paragraph = json!({"type":"paragraph","content":[
@@ -10465,7 +10529,7 @@ mod tests {
             page_break_run(),
             run("Version Control Table")
         ]});
-        assert_eq!(paragraph_flow_breaks(&paragraph), (Vec::new(), Vec::new()));
+        assert_eq!(flow_break_kinds(&paragraph), (Vec::new(), Vec::new()));
         assert!(paragraph_starts_with_page_break(&paragraph));
     }
 
@@ -10475,7 +10539,7 @@ mod tests {
             page_break_run(),
             drawing_run("inFront")
         ]});
-        assert_eq!(paragraph_flow_breaks(&paragraph), (Vec::new(), Vec::new()));
+        assert_eq!(flow_break_kinds(&paragraph), (Vec::new(), Vec::new()));
         assert!(paragraph_starts_with_page_break(&paragraph));
     }
 
@@ -10487,7 +10551,7 @@ mod tests {
             run("Version Control Table")
         ]});
         assert_eq!(
-            paragraph_flow_breaks(&paragraph),
+            flow_break_kinds(&paragraph),
             (Vec::new(), vec!["pageBreak"])
         );
         assert!(!paragraph_starts_with_page_break(&paragraph));
@@ -10500,10 +10564,91 @@ mod tests {
             page_break_run()
         ]});
         assert_eq!(
-            paragraph_flow_breaks(&paragraph),
+            flow_break_kinds(&paragraph),
             (Vec::new(), vec!["pageBreak"])
         );
         assert!(!paragraph_starts_with_page_break(&paragraph));
+    }
+
+    #[test]
+    fn nested_deleted_flow_breaks_carry_revision_marks_and_accept_cleanly() {
+        let nested_page = r#"<w:ins w:id="12" w:author="Alice"><w:del w:id="13" w:author="Bob"><w:r><w:br w:type="page"/></w:r></w:del></w:ins>"#;
+        let nested_col = r#"<w:ins w:id="14" w:author="Alice"><w:del w:id="15" w:author="Bob"><w:r><w:br w:type="column"/></w:r></w:del></w:ins>"#;
+        let bytes = fixture::Package::new(
+            &[
+                fixture::para(
+                    "00000011",
+                    &format!(
+                        "{}<w:r><w:br w:type=\"page\"/></w:r>{nested_page}",
+                        fixture::run("A")
+                    ),
+                ),
+                fixture::para("00000012", &format!("{nested_page}{}", fixture::run("B"))),
+                fixture::para("00000013", &format!("{}{nested_col}", fixture::run("C"))),
+            ]
+            .concat(),
+        )
+        .bytes();
+        let doc = EditingDoc::new(74106);
+        crate::seed_from_docx(&doc, &bytes).unwrap();
+        let segments = doc.story_segments("body").unwrap();
+        let flow_breaks: Vec<_> = segments
+            .iter()
+            .filter_map(|segment| match &segment.content {
+                crate::SegmentContent::OtherEmbed { kind, .. }
+                    if matches!(kind.as_str(), "pageBreak" | "columnBreak") =>
+                {
+                    Some((
+                        kind.as_str(),
+                        segment.attributes.contains_key("ins"),
+                        segment.attributes.contains_key("del"),
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            flow_breaks,
+            vec![
+                ("pageBreak", false, false),
+                ("pageBreak", true, true),
+                ("pageBreak", true, true),
+                ("columnBreak", true, true),
+            ]
+        );
+        let second_pilcrow = segments
+            .iter()
+            .find_map(|segment| match &segment.content {
+                crate::SegmentContent::Pilcrow(props) if props.para_id == "00000012" => Some(props),
+                _ => None,
+            })
+            .expect("second paragraph pilcrow");
+        assert!(!second_pilcrow.values.contains_key("pageBreakBeforeRun"));
+
+        doc.accept_change(
+            &crate::EditCtx::local("Reviewer", "2026-01-01T00:00:00Z"),
+            &crate::ChangeTarget::Revision("13".to_owned()),
+        )
+        .unwrap();
+        doc.accept_change(
+            &crate::EditCtx::local("Reviewer", "2026-01-01T00:00:00Z"),
+            &crate::ChangeTarget::Revision("15".to_owned()),
+        )
+        .unwrap();
+        let remaining: Vec<_> = doc
+            .story_segments("body")
+            .unwrap()
+            .into_iter()
+            .filter_map(|segment| match segment.content {
+                crate::SegmentContent::OtherEmbed { kind, .. }
+                    if matches!(kind.as_str(), "pageBreak" | "columnBreak") =>
+                {
+                    Some(kind)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(remaining, vec!["pageBreak".to_owned()]);
     }
 
     #[test]

@@ -1216,6 +1216,8 @@ struct UnitProjection {
     digest: [u8; 32],
     /// Digest of its table and block content control embeds, which open their own blocks.
     blocks: [u8; 32],
+    /// Digest of its page and column break embeds, which may belong to the preceding paragraph.
+    flow_breaks: [u8; 32],
     block_content: Vec<serde_json::Value>,
     content_digest: [u8; 32],
     section_digest: [u8; 32],
@@ -1293,6 +1295,11 @@ impl UnitState {
         use sha2::{Digest, Sha256};
         self.blocks != <[u8; 32]>::from(Sha256::new().finalize())
     }
+
+    fn has_flow_breaks(&self) -> bool {
+        use sha2::{Digest, Sha256};
+        self.flow_breaks != <[u8; 32]>::from(Sha256::new().finalize())
+    }
 }
 
 impl UnitProjection {
@@ -1300,6 +1307,7 @@ impl UnitProjection {
         self.key == other.key
             && self.digest == other.digest
             && self.blocks == other.blocks
+            && self.flow_breaks == other.flow_breaks
             && self.content_digest == other.content_digest
             && self.section_digest == other.section_digest
             && self.inline == other.inline
@@ -1962,6 +1970,7 @@ struct StoryFingerprint<'a> {
     units: Vec<UnitState>,
     unit: UnitDigest,
     blocks: sha2::Sha256,
+    flow_breaks: sha2::Sha256,
     block_content: Vec<serde_json::Value>,
     inline_content: sha2::Sha256,
     section_content: sha2::Sha256,
@@ -2028,6 +2037,7 @@ impl<'a> StoryFingerprint<'a> {
             units: Vec::new(),
             unit: UnitDigest::default(),
             blocks: sha2::Sha256::new(),
+            flow_breaks: sha2::Sha256::new(),
             block_content: Vec::new(),
             inline_content: sha2::Sha256::new(),
             section_content: sha2::Sha256::new(),
@@ -2104,6 +2114,7 @@ impl<'a> StoryFingerprint<'a> {
                             key: Some(properties.para_id.clone()),
                             digest: std::mem::take(&mut self.unit).finish(),
                             blocks: std::mem::take(&mut self.blocks).finalize().into(),
+                            flow_breaks: std::mem::take(&mut self.flow_breaks).finalize().into(),
                             block_content: std::mem::take(&mut self.block_content),
                             content_digest: std::mem::take(&mut self.inline_content)
                                 .finalize()
@@ -2124,6 +2135,13 @@ impl<'a> StoryFingerprint<'a> {
                     self.blocks.update(&self.bytes);
                     self.blocks.update(b"\n");
                     self.block_content.push(segment_value(&segment));
+                }
+                crate::SegmentContent::OtherEmbed { kind, .. }
+                    if matches!(kind.as_str(), "pageBreak" | "columnBreak") =>
+                {
+                    self.flow_breaks.update(&self.bytes);
+                    self.flow_breaks.update(b"\n");
+                    self.inline = true;
                 }
                 _ => self.inline = true,
             }
@@ -2225,6 +2243,7 @@ impl<'a> StoryFingerprint<'a> {
                     key: None,
                     digest: trailing,
                     blocks: self.blocks.finalize().into(),
+                    flow_breaks: self.flow_breaks.finalize().into(),
                     block_content: self.block_content,
                     content_digest: self.inline_content.finalize().into(),
                     section_digest: self.section_content.finalize().into(),
@@ -4958,6 +4977,7 @@ impl EditingDoc {
                                 live_units.get(key.as_str()).is_none_or(|(now_story, now)| {
                                     story != now_story
                                         || was.blocks != now.blocks
+                                        || was.flow_breaks != now.flow_breaks
                                         || (was.digest != now.digest && !formatting_alone(was, now))
                                 })
                             })
@@ -5420,7 +5440,7 @@ fn spliced_part<'a>(
                 return None;
             }
             for unit in &seed.units {
-                if unit.has_blocks() {
+                if unit.has_blocks() || unit.has_flow_breaks() {
                     return None;
                 }
                 let key = unit.key.as_deref()?;
@@ -5478,10 +5498,12 @@ fn spliced_part<'a>(
                 continue;
             }
             match source.view_of(key) {
-                Some(((part_index, ordinal), 0)) if part_index == index && !was.has_blocks() => {
+                Some(((part_index, ordinal), 0))
+                    if part_index == index && !was.has_blocks() && !was.has_flow_breaks() =>
+                {
                     removed.push(ordinal);
                 }
-                None if !was.inline && !was.has_blocks() => {}
+                None if !was.inline && !was.has_blocks() && !was.has_flow_breaks() => {}
                 _ => return None,
             }
         }
@@ -5497,6 +5519,7 @@ fn spliced_part<'a>(
             }
             let Some(was) = was_keys.get(key) else {
                 if !is.has_blocks()
+                    && !is.has_flow_breaks()
                     && let Some(((part_index, ordinal), 0)) = source.view_of(key)
                     && part_index == index
                     && seeded_story_by_key
@@ -5516,7 +5539,7 @@ fn spliced_part<'a>(
                     anchor = Some(ordinal);
                     continue;
                 }
-                if is.has_blocks() || source.view_of(key).is_some() {
+                if is.has_blocks() || is.has_flow_breaks() || source.view_of(key).is_some() {
                     return None;
                 }
                 if synthetic(key) && !is.inline {
@@ -5528,6 +5551,9 @@ fn spliced_part<'a>(
                 }
                 continue;
             };
+            if was.flow_breaks != is.flow_breaks {
+                return None;
+            }
             let same = was.content_digest == is.content_digest;
             match source.view_of(key) {
                 Some(((part_index, ordinal), 0)) if part_index == index => {
@@ -5572,7 +5598,7 @@ fn spliced_part<'a>(
         let anchor = *rows.inserted.get(story.as_str())?;
         for unit in &now.units {
             let key = unit.key.as_deref()?;
-            if unit.has_blocks() || source.view_of(key).is_some() {
+            if unit.has_blocks() || unit.has_flow_breaks() || source.view_of(key).is_some() {
                 return None;
             }
             if !synthetic(key) || unit.inline {

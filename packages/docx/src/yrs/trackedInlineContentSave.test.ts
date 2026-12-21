@@ -404,12 +404,190 @@ describe('nested deletion in another author’s insertion', () => {
     documentToYrs(projected, await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false }));
     for (const session of [engine, projected]) {
       const segments = session.storySegments('body');
-      expect(segments.filter(item => item.kind === 'embed' && item.embedKind === 'pageBreak')).toHaveLength(1);
+      const breaks = segments.filter(item => item.kind === 'embed' && item.embedKind === 'pageBreak');
+      expect(breaks).toHaveLength(2);
+      for (const entry of breaks) {
+        expect(entry.attributes).toMatchObject({ ins: { author: 'Alice' }, del: { author: 'Bob' } });
+      }
       const secondPilcrow = segments.find(
         item => item.kind === 'pilcrow' && item.paraId === '1A2B3C03'
       );
-      expect(secondPilcrow?.kind === 'pilcrow' && secondPilcrow.properties.pageBreakBeforeRun).toBe(true);
+      expect(secondPilcrow?.kind === 'pilcrow' && secondPilcrow.properties.pageBreakBeforeRun).toBeUndefined();
     }
+  });
+
+  for (const breakType of ['page', 'column'] as const) {
+    it(`keeps a nested deleted ${breakType} break inside its deletion on edit and removes it when accepted`, async () => {
+      const nestedBreak = `<w:ins w:id="12" w:author="Alice"><w:del w:id="13" w:author="Bob"><w:r><w:br w:type="${breakType}"/></w:r></w:del></w:ins>`;
+      const pattern = new RegExp(`<w:br\\b[^>]*w:type="${breakType}"[^>]*\\/>`, 'g');
+      const wrappedPattern = new RegExp(
+        `<w:ins w:id="12" w:author="Alice"[^>]*><w:del w:id="13" w:author="Bob"[^>]*><w:r[^>]*><w:br w:type="${breakType}"\\/><\\/w:r><\\/w:del><\\/w:ins>`
+      );
+      const bytes = docx(
+        `<w:p w14:paraId="1A2B3C02">${t('A')}${nestedBreak}</w:p>` +
+        `<w:p w14:paraId="1A2B3C03">${t('B')}</w:p>`
+      );
+
+      // Edit the paragraph holding the nested deleted break and verify it stays inside w:ins/w:del.
+      const edited = await typedAndSaved(bytes, 'X');
+      const editedXml = part(edited, 'word/document.xml');
+      expect(count(editedXml, pattern)).toBe(1);
+      expect(count(editedXml, /<w:del\b/g)).toBe(1);
+      expect(editedXml).toMatch(wrappedPattern);
+      const paragraphs = editedXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? [];
+      expect(paragraphs).toHaveLength(2);
+      expect(paragraphs[0]).toMatch(wrappedPattern);
+      expect(paragraphs[1]).not.toMatch(/<w:br\b/);
+      expect(render(body(editedXml))).toBe('XA[br]B');
+
+      // Accepting Bob's deletion after reopening the edited document removes the break cleanly.
+      const reopened = await opened(edited);
+      const deletion = reopened.listRevisions().find(r => r.kind === 'deletion' && r.author === 'Bob');
+      expect(deletion).toBeDefined();
+      reopened.acceptChange({ revisionId: deletion!.revisionId });
+      const acceptedAfterEdit = part(await save(reopened), 'word/document.xml');
+      expect(count(acceptedAfterEdit, /<w:br\b/g)).toBe(0);
+      expect(count(acceptedAfterEdit, /<w:del\b/g)).toBe(0);
+      expect(render(body(acceptedAfterEdit))).toBe('XAB');
+
+      // Accepting Bob's deletion directly on a freshly opened document also removes the break cleanly.
+      const direct = await opened(bytes);
+      const directDel = direct.listRevisions().find(r => r.kind === 'deletion' && r.author === 'Bob');
+      expect(directDel).toBeDefined();
+      direct.acceptChange({ revisionId: directDel!.revisionId });
+      const acceptedDirect = part(await save(direct), 'word/document.xml');
+      expect(count(acceptedDirect, /<w:br\b/g)).toBe(0);
+      expect(count(acceptedDirect, /<w:del\b/g)).toBe(0);
+      expect(render(body(acceptedDirect))).toBe('AB');
+    });
+  }
+
+  it('keeps a leading nested deleted page break inside its deletion on edit and removes it when accepted', async () => {
+    const nestedBreak = '<w:ins w:id="12" w:author="Alice"><w:del w:id="13" w:author="Bob"><w:r><w:br w:type="page"/></w:r></w:del></w:ins>';
+    const bytes = docx(`<w:p w14:paraId="1A2B3C03">${nestedBreak}${t('B')}</w:p>`);
+    const edited = await typedAndSaved(bytes, 'X');
+    const editedXml = part(edited, 'word/document.xml');
+    expect(count(editedXml, /<w:br\b[^>]*w:type="page"[^>]*\/>/g)).toBe(1);
+    expect(count(editedXml, EMPTY_RUN)).toBe(0);
+    expect(editedXml).toMatch(/<w:ins w:id="12" w:author="Alice"[^>]*><w:del w:id="13" w:author="Bob"[^>]*><w:r[^>]*>(?:<w:lastRenderedPageBreak\/>)?<w:br w:type="page"\/><\/w:r><\/w:del><\/w:ins>/);
+    expect(render(body(editedXml))).toBe('[br]XB');
+
+    const reopened = await opened(edited);
+    const deletion = reopened.listRevisions().find(r => r.kind === 'deletion' && r.author === 'Bob');
+    expect(deletion).toBeDefined();
+    reopened.acceptChange({ revisionId: deletion!.revisionId });
+    const accepted = part(await save(reopened), 'word/document.xml');
+    expect(count(accepted, /<w:br\b/g)).toBe(0);
+    expect(count(accepted, /<w:del\b/g)).toBe(0);
+    expect(render(body(accepted))).toBe('XB');
+  });
+
+  it('keeps a nested deleted page break surrounded by deleted text and resolves accept/reject cleanly', async () => {
+    const inner = `${dt('left')}<w:r><w:br w:type="page"/></w:r>${dt('right')}`;
+    const bytes = docx(paragraph(`<w:ins w:id="12" w:author="Alice"><w:del w:id="13" w:author="Bob">${inner}</w:del></w:ins>`));
+    const edited = await typedAndSaved(bytes, 'X');
+    const editedXml = part(edited, 'word/document.xml');
+    expect(count(editedXml, /<w:br\b[^>]*w:type="page"[^>]*\/>/g)).toBe(1);
+    expect(count(editedXml, /<w:del\b/g)).toBe(1);
+    expect(editedXml).toMatch(/<w:ins w:id="12" w:author="Alice"[^>]*><w:del w:id="13" w:author="Bob"[^>]*><w:r[^>]*><w:delText[^>]*>left<\/w:delText><\/w:r><w:r[^>]*><w:br w:type="page"\/><\/w:r><w:r[^>]*><w:delText[^>]*>right<\/w:delText><\/w:r><\/w:del><\/w:ins>/);
+
+    const forAccept = await opened(edited);
+    forAccept.acceptChange({ revisionId: forAccept.listRevisions().find(r => r.kind === 'deletion' && r.author === 'Bob')!.revisionId });
+    const acceptedXml = part(await save(forAccept), 'word/document.xml');
+    expect(count(acceptedXml, /<w:br\b/g)).toBe(0);
+    expect(count(acceptedXml, /<w:del\b/g)).toBe(0);
+    expect(render(body(acceptedXml))).toBe('XHead tail');
+
+    const forReject = await opened(edited);
+    forReject.rejectChange({ revisionId: forReject.listRevisions().find(r => r.kind === 'deletion' && r.author === 'Bob')!.revisionId });
+    const rejectedXml = part(await save(forReject), 'word/document.xml');
+    expect(count(rejectedXml, /<w:br\b[^>]*w:type="page"[^>]*\/>/g)).toBe(1);
+    expect(count(rejectedXml, /<w:del\b/g)).toBe(0);
+    expect(rejectedXml).toMatch(/<w:ins w:id="12" w:author="Alice"[^>]*><w:r[^>]*><w:t[^>]*>left<\/w:t><\/w:r><w:r[^>]*><w:br w:type="page"\/><\/w:r><w:r[^>]*><w:t[^>]*>right<\/w:t><\/w:r><\/w:ins>/);
+  });
+
+  for (const order of ['ordinary-first', 'deleted-first'] as const) {
+    it(`preserves an ordinary page break beside a nested deleted page break (${order}) on edit and acceptance`, async () => {
+      const ordinary = '<w:r><w:br w:type="page"/></w:r>';
+      const nestedBreak = '<w:ins w:id="12" w:author="Alice"><w:del w:id="13" w:author="Bob"><w:r><w:br w:type="page"/></w:r></w:del></w:ins>';
+      const bodyContent = order === 'ordinary-first'
+        ? `${t('A')}${ordinary}${t('B')}${nestedBreak}`
+        : `${t('A')}${nestedBreak}${t('B')}${ordinary}${t('C')}`;
+      const bytes = docx(
+        `<w:p w14:paraId="1A2B3C02">${bodyContent}</w:p>` +
+        `<w:p w14:paraId="1A2B3C03">${t('End')}</w:p>`
+      );
+
+      const edited = await typedAndSaved(bytes, 'X');
+      const editedXml = part(edited, 'word/document.xml');
+      expect(count(editedXml, /<w:br\b[^>]*w:type="page"[^>]*\/>/g)).toBe(2);
+      expect(count(editedXml, /<w:del\b/g)).toBe(1);
+      expect(editedXml).toMatch(/<w:ins w:id="12" w:author="Alice"[^>]*><w:del w:id="13" w:author="Bob"[^>]*><w:r[^>]*><w:br w:type="page"\/><\/w:r><\/w:del><\/w:ins>/);
+      const editedParagraphs = editedXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? [];
+      expect(editedParagraphs[1]).not.toMatch(/<w:br\b/);
+      expect(render(editedParagraphs[0]!)).toBe(order === 'ordinary-first' ? 'XA[br]B[br]' : 'XA[br]B[br]C');
+
+      const reopened = await opened(edited);
+      const deletion = reopened.listRevisions().find(r => r.kind === 'deletion' && r.author === 'Bob');
+      expect(deletion).toBeDefined();
+      reopened.acceptChange({ revisionId: deletion!.revisionId });
+      const acceptedXml = part(await save(reopened), 'word/document.xml');
+      expect(count(acceptedXml, /<w:br\b[^>]*w:type="page"[^>]*\/>/g)).toBe(1);
+      expect(count(acceptedXml, /<w:del\b/g)).toBe(0);
+      const acceptedParagraphs = acceptedXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? [];
+      expect(acceptedParagraphs[1]).not.toMatch(/<w:br\b/);
+      expect(render(acceptedParagraphs[0]!)).toBe(order === 'ordinary-first' ? 'XA[br]B' : 'XAB[br]C');
+    });
+  }
+
+  it('keeps an ordinary page break in place and keeps a nested deleted page break inside an inlineSdt wrapped until accepted', async () => {
+    const nestedBreak = '<w:ins w:id="12" w:author="Alice"><w:del w:id="13" w:author="Bob"><w:r><w:br w:type="page"/></w:r></w:del></w:ins>';
+    const control = `<w:sdt><w:sdtPr><w:id w:val="16"/></w:sdtPr><w:sdtContent>${t('In')}${nestedBreak}${t('Sdt')}</w:sdtContent></w:sdt>`;
+    const bytes = docx(
+      `<w:p w14:paraId="1A2B3C02">${t('A')}<w:r><w:br w:type="page"/></w:r>${t('B')}${control}</w:p>` +
+      `<w:p w14:paraId="1A2B3C03">${t('End')}</w:p>`
+    );
+    const edited = await typedAndSaved(bytes, 'X');
+    const editedXml = part(edited, 'word/document.xml');
+    expect(count(editedXml, /<w:br\b[^>]*w:type="page"[^>]*\/>/g)).toBe(2);
+    expect(count(editedXml, EMPTY_RUN)).toBe(0);
+    expect(editedXml).toMatch(/<w:ins w:id="12" w:author="Alice"[^>]*><w:del w:id="13" w:author="Bob"[^>]*><w:r[^>]*><w:br w:type="page"\/><\/w:r><\/w:del><\/w:ins>/);
+    const paragraphs = editedXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? [];
+    expect(render(paragraphs[0]!)).toBe('XA[br]BInSdt');
+
+    const reopened = await opened(edited);
+    const deletion = reopened.listRevisions().find(r => r.kind === 'deletion' && r.author === 'Bob');
+    expect(deletion).toBeDefined();
+    reopened.acceptChange({ revisionId: deletion!.revisionId });
+    const acceptedXml = part(await save(reopened), 'word/document.xml');
+    expect(count(acceptedXml, /<w:br\b[^>]*w:type="page"[^>]*\/>/g)).toBe(1);
+    expect(count(acceptedXml, /<w:del\b/g)).toBe(0);
+    const acceptedParagraphs = acceptedXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? [];
+    expect(render(acceptedParagraphs[0]!)).toBe('XA[br]BInSdt');
+    expect(acceptedParagraphs[1]).not.toMatch(/<w:br\b/);
+  });
+
+  it('keeps a nested deleted page break wrapped even when an ambiguous edit falls back to the break embed', async () => {
+    const nestedBreak = '<w:ins w:id="12" w:author="Alice"><w:del w:id="13" w:author="Bob"><w:r><w:br w:type="page"/></w:r></w:del></w:ins>';
+    const bytes = docx(
+      `<w:p w14:paraId="1A2B3C02">${t('A')}${nestedBreak}</w:p>` +
+      `<w:p w14:paraId="1A2B3C03">${t('B')}</w:p>`
+    );
+    const edited = await typedAndSaved(bytes, 'A');
+    const editedXml = part(edited, 'word/document.xml');
+    expect(count(editedXml, /<w:br\b[^>]*w:type="page"[^>]*\/>/g)).toBe(1);
+    expect(count(editedXml, /<w:del\b/g)).toBe(1);
+    expect(count(editedXml, EMPTY_RUN)).toBe(0);
+    expect(editedXml).toMatch(/<w:ins w:id="12" w:author="Alice"[^>]*><w:del w:id="13" w:author="Bob"[^>]*><w:r[^>]*><w:br w:type="page"\/><\/w:r><\/w:del><\/w:ins>/);
+
+    const reopened = await opened(edited);
+    const deletion = reopened.listRevisions().find(r => r.kind === 'deletion' && r.author === 'Bob');
+    expect(deletion).toBeDefined();
+    reopened.acceptChange({ revisionId: deletion!.revisionId });
+    const acceptedXml = part(await save(reopened), 'word/document.xml');
+    expect(count(acceptedXml, /<w:br\b/g)).toBe(0);
+    expect(count(acceptedXml, /<w:del\b/g)).toBe(0);
+    expect(render(body(acceptedXml))).toBe('AAB');
   });
 
   for (const tag of ['tab', 'br']) {

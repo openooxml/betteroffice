@@ -11,7 +11,7 @@ use docx_edit::structured::{
     StorySelection, UnlocatedReason, VerticalMerge, export_docx_markdown, export_docx_structured,
     export_package_structured, render_docx_markdown,
 };
-use docx_edit::{EditCtx, EditingDoc, RawOp, StoryRange, seed_from_docx};
+use docx_edit::{ChangeTarget, EditCtx, EditingDoc, RawOp, StoryRange, seed_from_docx};
 use fixture::{Package, image, para, run};
 use yrs::{Map, MapRef, ReadTxn, Transact};
 
@@ -1164,6 +1164,34 @@ fn ordinary_breaks_stay_in_place_beside_nested_deleted_breaks() {
             "accepted view keeps ordinary breaks inline and drops deleted breaks"
         );
     }
+    doc.accept_change(
+        &EditCtx::local("Reviewer", "2026-01-01T00:00:00Z"),
+        &ChangeTarget::Revision("13".to_owned()),
+    )
+    .unwrap();
+    doc.accept_change(
+        &EditCtx::local("Reviewer", "2026-01-01T00:00:00Z"),
+        &ChangeTarget::Revision("15".to_owned()),
+    )
+    .unwrap();
+    let after_accept = doc
+        .export_structured(&options(RevisionView::Markup))
+        .unwrap()
+        .content;
+    assert_eq!(
+        labels(paragraph(&after_accept, "0A000011")),
+        ["A", "<Page>", "B"]
+    );
+    assert_eq!(
+        labels(paragraph(&after_accept, "0A000012")),
+        ["A", "<Column>", "B"]
+    );
+    assert!(
+        body(&after_accept)
+            .iter()
+            .all(|block| !matches!(block.content, BlockKind::Break { .. })),
+        "accepting nested deleted breaks drops them cleanly while keeping ordinary breaks in place"
+    );
 }
 
 #[test]

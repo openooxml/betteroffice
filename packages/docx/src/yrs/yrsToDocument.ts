@@ -260,11 +260,27 @@ interface BookmarkBoundary extends CommentBoundary {
   colLast?: number;
 }
 
+interface BreakRevision {
+  type: TrackedWrapper['type'];
+  info: TrackedChangeInfo;
+}
+
+interface RecordedBreak {
+  offset: number;
+  type: BlockBreakKind;
+  revisions?: readonly BreakRevision[];
+}
+
+interface FlowBreakToken {
+  type: BlockBreakKind;
+  revisions?: readonly BreakRevision[];
+}
+
 interface OriginalRunBoundary {
   text: string;
   noteMarks?: string[];
   /** Flow breaks the run held, at their offsets into `text`. */
-  breaks?: Array<{ offset: number; type: 'page' | 'column' }>;
+  breaks?: RecordedBreak[];
   marksKey?: string;
   formatting?: TextFormatting;
   propertyChanges?: Run['propertyChanges'];
@@ -274,8 +290,8 @@ interface OriginalRunBoundary {
 }
 
 interface LiveParagraphBreaks {
-  leading: readonly BlockBreakKind[];
-  trailing: readonly BlockBreakKind[];
+  leading: readonly FlowBreakToken[];
+  trailing: readonly FlowBreakToken[];
   leadingPage: boolean;
 }
 
@@ -1600,6 +1616,7 @@ function buildParagraphContent(
   };
 
   for (const item of items) {
+    if (isBlockBreak(item)) continue;
     // An untracked note reference is handled before link marks.
     if (item.kind === 'embed' && item.embedKind === 'noteRef' && !item.attributes.ins && !item.attributes.del) {
       flushRun();
@@ -1837,6 +1854,143 @@ function boundaryContent(boundary: OriginalRunBoundary, formatting: TextFormatti
   return content;
 }
 
+function revisionSide(type: TrackedWrapper['type']): 'ins' | 'del' {
+  return type === 'insertion' || type === 'moveTo' ? 'ins' : 'del';
+}
+
+function appendBreakRevision(
+  revisions: readonly BreakRevision[],
+  next: BreakRevision
+): BreakRevision[] {
+  const side = revisionSide(next.type);
+  const index = revisions.findIndex(entry => revisionSide(entry.type) === side);
+  if (index < 0) return [...revisions, next];
+  const copy = [...revisions];
+  copy[index] = next;
+  return copy;
+}
+
+function sameBreakRevisions(
+  left: readonly BreakRevision[] | undefined,
+  right: readonly BreakRevision[] | undefined
+): boolean {
+  const a = left ?? [];
+  const b = right ?? [];
+  return a.length === b.length && a.every((entry, index) =>
+    entry.type === b[index]!.type && sameRevision(entry.info, b[index]!.info)
+  );
+}
+
+function sameFlowBreak(
+  left: FlowBreakToken | undefined,
+  right: FlowBreakToken | undefined
+): boolean {
+  return left !== undefined && right !== undefined &&
+    left.type === right.type &&
+    sameBreakRevisions(left.revisions, right.revisions);
+}
+
+function liveBreakRevisions(
+  attributes: Attrs,
+  revisionIds?: RevisionIds
+): BreakRevision[] | undefined {
+  const revisions: BreakRevision[] = [];
+  const insRaw = asObject(attributes.ins);
+  const delRaw = asObject(attributes.del);
+  if (insRaw) {
+    const info = trackedInfo(insRaw, false, mappedRevisionId(insRaw, 'insertion', revisionIds));
+    if (info) revisions.push({ type: insRaw.isMovePair === true ? 'moveTo' : 'insertion', info });
+  }
+  if (delRaw && !(insRaw && (insRaw.isMovePair === true || delRaw.isMovePair === true))) {
+    const info = trackedInfo(delRaw, false, mappedRevisionId(delRaw, 'deletion', revisionIds));
+    if (info) revisions.push({ type: delRaw.isMovePair === true ? 'moveFrom' : 'deletion', info });
+  }
+  return revisions.length > 0 ? revisions : undefined;
+}
+
+function trackedBreakContent(
+  breakType: BlockBreakKind,
+  revisions: readonly BreakRevision[] | undefined
+): ParagraphContent {
+  let node: ParagraphContent = { type: 'run', content: [{ type: 'break', breakType }] };
+  if (!revisions?.length) return node;
+  for (let index = revisions.length - 1; index >= 0; index -= 1) {
+    const revision = revisions[index]!;
+    node = {
+      type: revision.type,
+      info: revision.info,
+      content: [node as TrackedWrapper['content'][number]],
+    } as TrackedWrapper;
+  }
+  return node;
+}
+
+function coalesceTrackedContent(content: ParagraphContent[]): ParagraphContent[] {
+  const result: ParagraphContent[] = [];
+  for (const item of content) {
+    const previous = result[result.length - 1];
+    if (
+      isTrackedWrapper(previous) &&
+      isTrackedWrapper(item) &&
+      previous.type === item.type &&
+      sameRevision(previous.info, item.info)
+    ) {
+      const merged = [...previous.content];
+      const last = merged.at(-1);
+      const first = item.content[0];
+      if (last?.type === 'deletion' && first?.type === 'deletion' && sameRevision(last.info, first.info)) {
+        merged[merged.length - 1] = { ...last, content: [...last.content, ...first.content] };
+        merged.push(...item.content.slice(1));
+      } else {
+        merged.push(...item.content);
+      }
+      result[result.length - 1] = { ...previous, content: merged } as TrackedWrapper;
+    } else {
+      result.push(item);
+    }
+  }
+  return result;
+}
+
+function trackedSpanBoundary(
+  wrapper: TrackedWrapper,
+  revisions: readonly BreakRevision[] = []
+): OriginalRunBoundary | null {
+  const next = appendBreakRevision(revisions, { type: wrapper.type, info: wrapper.info });
+  let text = '';
+  const breaks: RecordedBreak[] = [];
+  for (const child of wrapper.content as ParagraphContent[]) {
+    if (child.type === 'run') {
+      for (const entry of child.content) {
+        if (entry.type === 'text') text += entry.text;
+        else if (entry.type === 'commentReference' || entry.type === 'tab') text += '\uFFFC';
+        else if (entry.type === 'break' && (entry.breakType === 'page' || entry.breakType === 'column')) {
+          breaks.push({ offset: text.length, type: entry.breakType, revisions: next });
+        } else if (
+          entry.type === 'break' &&
+          (entry.breakType === undefined || entry.breakType === 'textWrapping')
+        ) {
+          text += '\uFFFC';
+        } else return null;
+      }
+    } else if (child.type === 'hyperlink') {
+      const linkText = plainRunsText(child.structuredChildren ?? child.children);
+      if (linkText === null) return null;
+      text += linkText;
+    } else if (wrapper.type === 'insertion' && child.type === 'deletion') {
+      const nested = trackedSpanBoundary(child, next);
+      if (!nested) return null;
+      for (const entry of nested.breaks ?? []) {
+        breaks.push({ ...entry, offset: text.length + entry.offset });
+      }
+      text += nested.text;
+    } else {
+      return null;
+    }
+  }
+  return { text, ...(breaks.length ? { breaks } : {}), inline: true };
+}
+
 function sourceBreakBoundaries(paragraph: Paragraph | undefined): OriginalRunBoundary[] {
   const recorded = paragraph && projectedBlocks.get(paragraph)?.sourceRuns;
   if (recorded) return recorded;
@@ -1853,13 +2007,19 @@ function sourceBreakBoundaries(paragraph: Paragraph | undefined): OriginalRunBou
         child.type === 'moveFromRangeStart' || child.type === 'moveFromRangeEnd' ||
         child.type === 'moveToRangeStart' || child.type === 'moveToRangeEnd'
       ) continue;
+      if (isTrackedWrapper(child)) {
+        const span = trackedSpanBoundary(child);
+        if (span === null) return [];
+        boundaries.push(span);
+        continue;
+      }
       const span = inlineSpanText(child);
       if (span === null) return [];
       boundaries.push({ text: span, inline: true });
       continue;
     }
     let text = '';
-    const breaks: NonNullable<OriginalRunBoundary['breaks']> = [];
+    const breaks: RecordedBreak[] = [];
     for (const entry of child.content) {
       if (entry.type === 'text') text += entry.text;
       else if (entry.type === 'commentReference') text += '\uFFFC';
@@ -1914,49 +2074,160 @@ function plainRunsText(children: readonly unknown[]): string | null {
  * The content a recorded boundary stands for when its breaks are classified. A kept inline
  * element's unit takes no flow token, as its live embed takes none.
  */
-function boundarySource(boundary: OriginalRunBoundary): ParagraphContent {
-  return boundary.formatsRun === false
-    ? { type: 'rawXml', xml: '' }
-    : { type: 'run', content: boundaryContent(boundary, {}) };
+function boundarySource(boundary: OriginalRunBoundary): ParagraphContent[] {
+  if (boundary.formatsRun === false) return [{ type: 'rawXml', xml: '' }];
+  if (!boundary.breaks?.some(entry => entry.revisions?.length)) {
+    return [{ type: 'run', content: boundaryContent(boundary, {}) }];
+  }
+  const content: ParagraphContent[] = [];
+  let cursor = 0;
+  for (const entry of boundary.breaks) {
+    const at = Math.min(Math.max(entry.offset, cursor), boundary.text.length);
+    if (at > cursor) {
+      content.push({ type: 'run', content: [{ type: 'text', text: boundary.text.slice(cursor, at) }] });
+    }
+    content.push(trackedBreakContent(entry.type, entry.revisions));
+    cursor = at;
+  }
+  if (cursor < boundary.text.length) {
+    content.push({ type: 'run', content: [{ type: 'text', text: boundary.text.slice(cursor) }] });
+  }
+  return content;
+}
+
+function liveRevisionsMatchSource(
+  source: readonly BreakRevision[] | undefined,
+  live: readonly BreakRevision[] | undefined
+): boolean {
+  const a = source ?? [];
+  const b = live ?? [];
+  return b.every(entry => a.some(src => src.type === entry.type && sameRevision(src.info, entry.info)));
+}
+
+function matchLiveBreaks(
+  source: readonly FlowBreakToken[],
+  live: readonly FlowBreakToken[]
+): Array<FlowBreakToken | undefined> {
+  const m = source.length;
+  const n = Math.min(m, live.length);
+  const matched = new Array<FlowBreakToken | undefined>(m);
+  if (m === 0 || n === 0) return matched;
+  if (m <= live.length && source.every((entry, index) => sameFlowBreak(entry, live[index]))) {
+    for (let index = 0; index < m; index += 1) matched[index] = live[index];
+    return matched;
+  }
+  if (
+    source.every(entry => !entry.revisions?.length) &&
+    live.every(entry => !entry.revisions?.length)
+  ) {
+    let cursor = 0;
+    for (let index = 0; index < m && cursor < live.length; index += 1) {
+      if (source[index]!.type === live[cursor]!.type) {
+        matched[index] = live[cursor];
+        cursor += 1;
+      }
+    }
+    return matched;
+  }
+  const best: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(-1));
+  const take: boolean[][] = Array.from({ length: m + 1 }, () => new Array<boolean>(n + 1).fill(false));
+  for (let i = 0; i <= m; i += 1) best[i]![0] = 0;
+  for (let i = 1; i <= m; i += 1) {
+    const src = source[i - 1]!;
+    for (let j = 1; j <= Math.min(i, n); j += 1) {
+      let score = best[i - 1]![j]!;
+      let picked = false;
+      const target = live[j - 1]!;
+      const prev = best[i - 1]![j - 1]!;
+      if (prev >= 0 && src.type === target.type && liveRevisionsMatchSource(src.revisions, target.revisions)) {
+        const candidate = prev + (sameBreakRevisions(src.revisions, target.revisions) ? 1 : 0);
+        if (candidate > score) {
+          score = candidate;
+          picked = true;
+        }
+      }
+      best[i]![j] = score;
+      take[i]![j] = picked;
+    }
+  }
+  let j = n;
+  while (j > 0 && best[m]![j]! < 0) j -= 1;
+  for (let i = m; i > 0 && j > 0; i -= 1) {
+    if (take[i]![j]) {
+      matched[i - 1] = live[j - 1];
+      j -= 1;
+    }
+  }
+  return matched;
 }
 
 function liveRunBoundaries(
   boundaries: OriginalRunBoundary[],
   live: LiveParagraphBreaks
 ): OriginalRunBoundary[] {
-  const count = boundaries.reduce((sum, boundary) =>
-    sum + (noteMarkContent(boundary) ? 0 : (boundary.breaks?.length ?? 0)), 0);
-  if (count === 0) return boundaries;
-  const source = boundaries.map(boundarySource);
-  const hoisted = count - trailingBlockBreaks({ type: 'paragraph', content: source }).length;
-  const visible = flowTokens(source).includes('visible');
+  const sourceBreaks: FlowBreakToken[] = [];
+  for (const boundary of boundaries) {
+    if (noteMarkContent(boundary)) continue;
+    for (const entry of boundary.breaks ?? []) {
+      sourceBreaks.push({
+        type: entry.type,
+        ...(entry.revisions?.length ? { revisions: entry.revisions } : {}),
+      });
+    }
+  }
+  if (sourceBreaks.length === 0) return boundaries;
+  const source = boundaries.flatMap(boundarySource);
+  const sourceTokens = flowTokens(source);
+  const trailingCount = trailingBlockBreaks({ type: 'paragraph', content: source }).length;
+  const hoisted = sourceBreaks.length - trailingCount;
+  const untrackedLeadingPage = isUntrackedLeadingPageBreak(sourceTokens);
+  const leadingStart = untrackedLeadingPage ? 1 : 0;
+  const matchedLeading = matchLiveBreaks(sourceBreaks.slice(leadingStart, hoisted), live.leading);
+  const matchedTrailing = matchLiveBreaks(sourceBreaks.slice(hoisted), live.trailing);
   let index = 0;
-  let leading = 0;
-  let trailing = 0;
   return boundaries.map(boundary => {
     if (!boundary.breaks?.length || noteMarkContent(boundary)) return boundary;
-    const breaks = boundary.breaks.filter(entry => {
-      const before = index++ < hoisted;
-      if (before && visible && entry.type === 'page') return live.leadingPage;
-      if (before) {
-        if (entry.type !== live.leading[leading]) return false;
-        leading += 1;
-      } else {
-        if (entry.type !== live.trailing[trailing]) return false;
-        trailing += 1;
+    const breaks: RecordedBreak[] = [];
+    let changed = false;
+    for (const entry of boundary.breaks) {
+      const at = index++;
+      if (at === 0 && untrackedLeadingPage) {
+        if (live.leadingPage) breaks.push(entry);
+        else changed = true;
+        continue;
       }
-      return true;
-    });
-    return breaks.length === boundary.breaks.length ? boundary : { ...boundary, breaks };
+      const matched = at < hoisted
+        ? matchedLeading[at - leadingStart]
+        : matchedTrailing[at - hoisted];
+      if (!matched) {
+        changed = true;
+        continue;
+      }
+      if (sameBreakRevisions(entry.revisions, matched.revisions)) {
+        breaks.push(entry);
+      } else {
+        changed = true;
+        breaks.push({
+          offset: entry.offset,
+          type: entry.type,
+          ...(matched.revisions?.length ? { revisions: matched.revisions } : {}),
+        });
+      }
+    }
+    return changed ? { ...boundary, breaks } : boundary;
   });
 }
 
 function paragraphBreaksAreLive(content: ParagraphContent[], live: LiveParagraphBreaks): boolean {
   const paragraph: Paragraph = { type: 'paragraph', content };
   const tokens = flowTokens(content);
-  return (!(tokens[0] === 'page' && tokens.includes('visible')) || live.leadingPage) &&
-    leadingBlockBreaks(paragraph).every((kind, index) => kind === live.leading[index]) &&
-    trailingBlockBreaks(paragraph).every((kind, index) => kind === live.trailing[index]);
+  const leading = leadingBlockBreaks(paragraph);
+  const trailing = trailingBlockBreaks(paragraph);
+  return (!isUntrackedLeadingPageBreak(tokens) || live.leadingPage) &&
+    leading.length <= live.leading.length &&
+    leading.every((entry, index) => sameFlowBreak(entry, live.leading[index])) &&
+    trailing.length <= live.trailing.length &&
+    trailing.every((entry, index) => sameFlowBreak(entry, live.trailing[index]));
 }
 
 /**
@@ -1964,7 +2235,7 @@ function paragraphBreaksAreLive(content: ParagraphContent[], live: LiveParagraph
  * not kept. The story's own break embeds around the paragraph reach the save without it.
  */
 function withLiveLeadingPage(content: ParagraphContent[], live: LiveParagraphBreaks): ParagraphContent[] {
-  return live.leadingPage && flowTokens(content)[0] !== 'page'
+  return live.leadingPage && !startsWithUntrackedPageBreak(flowTokens(content))
     ? [{ type: 'run', content: [{ type: 'break', breakType: 'page' }] }, ...content]
     : content;
 }
@@ -1983,24 +2254,34 @@ function restoreRecordedBreaks(
   boundaries: OriginalRunBoundary[],
   liveBreaks: LiveParagraphBreaks
 ): ParagraphContent[] {
-  const breaks: { offset: number; type: BlockBreakKind }[] = [];
+  const breaks: RecordedBreak[] = [];
   let start = 0;
   for (const boundary of boundaries) {
     let cursor = 0;
     for (const entry of noteMarkContent(boundary) ? [] : (boundary.breaks ?? [])) {
       cursor = Math.min(Math.max(entry.offset, cursor), boundary.text.length);
-      breaks.push({ offset: start + cursor, type: entry.type });
+      breaks.push({
+        offset: start + cursor,
+        type: entry.type,
+        ...(entry.revisions?.length ? { revisions: entry.revisions } : {}),
+      });
     }
     start += boundary.text.length;
   }
   if (breaks.length === 0) return content;
-  const source = boundaries.map(boundarySource);
+  const source = boundaries.flatMap(boundarySource);
+  const sourceTokens = flowTokens(source);
   const trailing = trailingBlockBreaks({ type: 'paragraph', content: source });
   const hoisted = breaks.length - trailing.length;
-  const visible = flowTokens(source).includes('visible');
+  const untrackedLeadingPage = isUntrackedLeadingPageBreak(sourceTokens);
   const kept = breaks.filter(
-    (entry, index) => index >= hoisted || (visible && entry.type === 'page') || entry.offset > 0
+    (entry, index) =>
+      index >= hoisted ||
+      (index === 0 && untrackedLeadingPage && liveBreaks.leadingPage) ||
+      Boolean(entry.revisions?.length) ||
+      entry.offset > 0
   );
+  if (kept.length === 0) return content;
   const recorded = boundaries.map((boundary) => boundary.text).join('');
   const live = items
     .map((item) => (item.kind === 'text' ? item.text : isBlockBreak(item) ? '' : '\uFFFC'))
@@ -2009,21 +2290,24 @@ function restoreRecordedBreaks(
   const length = content.reduce((sum, child) => sum + paragraphContentLength(child), 0);
   if (
     boundaries.some((boundary) => boundary.inline) &&
-    !breakPlacesAreCertain(kept.map(({ offset }) => offset), recorded, live, content, alignment, length)
+    !breakPlacesAreCertain(kept, recorded, live, content, alignment, length)
   ) {
     return content;
   }
-  const placed = insertBoundaries(
+  const placed = coalesceTrackedContent(insertBoundaries(
     content,
     kept.map(({ offset }, id) => {
       const mapped = mapRecordedOffset(offset, recorded, live, alignment);
       return { id, kind: 'start', offset: Math.min(Math.max(mapped, 0), length) };
     }),
-    (boundary) => ({ type: 'run', content: [{ type: 'break', breakType: kept[boundary.id]!.type }] })
-  );
+    (boundary) => {
+      const entry = kept[boundary.id]!;
+      return trackedBreakContent(entry.type, entry.revisions);
+    }
+  ));
   const placedTrailing = trailingBlockBreaks({ type: 'paragraph', content: placed });
   return placedTrailing.length === trailing.length &&
-    placedTrailing.every((kind, index) => kind === trailing[index]) &&
+    placedTrailing.every((entry, index) => sameFlowBreak(entry, trailing[index])) &&
     paragraphBreaksAreLive(placed, liveBreaks)
     ? placed
     : content;
@@ -2065,20 +2349,39 @@ function mapRecordedOffset(
       : Math.min(offset, live.length - suffix);
 }
 
-function atChildBoundaries(content: ParagraphContent[], offsets: number[]): boolean {
+function atChildBoundaries(
+  content: readonly ParagraphContent[],
+  placed: readonly { offset: number; revisions?: readonly BreakRevision[] }[],
+  depth = 0
+): boolean {
   let index = 0;
   let start = 0;
   for (const child of content) {
     const end = start + paragraphContentLength(child);
-    while (index < offsets.length && offsets[index]! <= start) index += 1;
-    if (index < offsets.length && offsets[index]! < end) {
-      if (child.type !== 'run') return false;
-      let at = start;
-      for (const entry of child.content) {
-        const next = at + runContentLength(entry);
-        while (index < offsets.length && offsets[index]! <= at) index += 1;
-        if (entry.type !== 'text' && index < offsets.length && offsets[index]! < next) return false;
-        at = next;
+    while (index < placed.length && placed[index]!.offset <= start) index += 1;
+    if (index < placed.length && placed[index]!.offset < end) {
+      if (child.type === 'run') {
+        let at = start;
+        for (const entry of child.content) {
+          const next = at + runContentLength(entry);
+          while (index < placed.length && placed[index]!.offset <= at) index += 1;
+          if (entry.type !== 'text' && index < placed.length && placed[index]!.offset < next) return false;
+          at = next;
+        }
+      } else if (isTrackedWrapper(child)) {
+        const inner: { offset: number; revisions?: readonly BreakRevision[] }[] = [];
+        while (index < placed.length && placed[index]!.offset < end) {
+          const entry = placed[index]!;
+          const revision = entry.revisions?.[depth];
+          if (!revision || revision.type !== child.type || !sameRevision(revision.info, child.info)) {
+            return false;
+          }
+          inner.push({ offset: entry.offset - start, revisions: entry.revisions });
+          index += 1;
+        }
+        if (!atChildBoundaries(child.content as ParagraphContent[], inner, depth + 1)) return false;
+      } else {
+        return false;
       }
     }
     start = end;
@@ -2087,7 +2390,7 @@ function atChildBoundaries(content: ParagraphContent[], offsets: number[]): bool
 }
 
 function breakPlacesAreCertain(
-  offsets: number[],
+  breaks: readonly RecordedBreak[],
   recorded: string,
   live: string,
   content: ParagraphContent[],
@@ -2098,14 +2401,14 @@ function breakPlacesAreCertain(
   const last = textAlignment(recorded, live, false);
   const inside = (offset: number, { prefix, suffix }: TextAlignment): boolean =>
     prefix < offset && offset < recorded.length - suffix;
-  const mapped: number[] = [];
-  for (const offset of offsets) {
+  const mapped: { offset: number; revisions?: readonly BreakRevision[] }[] = [];
+  for (const { offset, revisions } of breaks) {
     if (inside(offset, first) || inside(offset, last)) return false;
     const place = mapRecordedOffset(offset, recorded, live, first);
     if (place !== mapRecordedOffset(offset, recorded, live, last)) return false;
-    mapped.push(place);
+    mapped.push({ offset: place, revisions });
   }
-  return atChildBoundaries(content, mapped.sort((left, right) => left - right));
+  return atChildBoundaries(content, mapped.sort((left, right) => left.offset - right.offset));
 }
 
 function restoreOriginalRuns(
@@ -4062,7 +4365,7 @@ interface ProjectedBlockMemo {
   /** Session key of the pilcrow a paragraph was projected from. */
   sessionKey?: string;
   /** The breaks of a projected paragraph that seeding moves behind it as block embeds. */
-  trailing?: readonly BlockBreakKind[];
+  trailing?: readonly FlowBreakToken[];
   sourceRuns?: OriginalRunBoundary[];
 }
 
@@ -4267,44 +4570,94 @@ function blockBreakKind(embedKind: string): BlockBreakKind | null {
   return embedKind === 'pageBreak' ? 'page' : embedKind === 'columnBreak' ? 'column' : null;
 }
 
-type FlowToken = BlockBreakKind | 'visible';
+type FlowToken = FlowBreakToken | 'visible';
 
-function runFlowTokens(run: Run, tokens: FlowToken[]): void {
+function runFlowTokens(
+  run: Run,
+  tokens: FlowToken[],
+  revisions: readonly BreakRevision[] = []
+): void {
   for (const content of run.content) {
     if (content.type === 'break' && (content.breakType === 'page' || content.breakType === 'column')) {
-      tokens.push(content.breakType);
+      tokens.push({
+        type: content.breakType,
+        ...(revisions.length > 0 ? { revisions } : {}),
+      });
     } else if (content.type !== 'text' || content.text.length > 0) tokens.push('visible');
   }
 }
 
-function flowTokens(content: readonly ParagraphContent[], tokens: FlowToken[] = []): FlowToken[] {
+function flowTokens(
+  content: readonly ParagraphContent[],
+  tokens: FlowToken[] = [],
+  inControl = false,
+  revisions: readonly BreakRevision[] = []
+): FlowToken[] {
   for (const item of content) {
-    if (item.type === 'run') runFlowTokens(item, tokens);
+    if (item.type === 'run') runFlowTokens(item, tokens, revisions);
     else if (item.type === 'hyperlink') {
-      for (const child of item.children) if (child.type === 'run') runFlowTokens(child, tokens);
+      for (const child of item.children) if (child.type === 'run') runFlowTokens(child, tokens, revisions);
     } else if (item.type === 'simpleField') {
-      for (const child of item.content) if (child.type === 'run') runFlowTokens(child, tokens);
+      for (const child of item.content) if (child.type === 'run') runFlowTokens(child, tokens, revisions);
     } else if (item.type === 'complexField') {
-      for (const child of [...item.fieldCode, ...item.fieldResult]) runFlowTokens(child, tokens);
-    } else if (item.type === 'inlineSdt') flowTokens(item.content as ParagraphContent[], tokens);
-    else if (item.type === 'insertion' || item.type === 'deletion' || item.type === 'moveFrom' || item.type === 'moveTo') {
-      for (const child of item.content) if (child.type === 'run') runFlowTokens(child, tokens);
+      for (const child of [...item.fieldCode, ...item.fieldResult]) runFlowTokens(child, tokens, revisions);
+    } else if (item.type === 'inlineSdt') {
+      flowTokens(item.content as ParagraphContent[], tokens, true, revisions);
+    } else if (isTrackedWrapper(item)) {
+      const next = appendBreakRevision(revisions, { type: item.type, info: item.info });
+      for (const child of item.content) {
+        if (child.type === 'run') runFlowTokens(child, tokens, next);
+        else if (
+          inControl ||
+          child.type === 'inlineSdt' ||
+          (item.type === 'insertion' && child.type === 'deletion') ||
+          hasTrackedControlContent(child)
+        ) {
+          flowTokens([child as ParagraphContent], tokens, inControl, next);
+        }
+      }
     } else if (item.type === 'mathEquation') tokens.push('visible');
   }
   return tokens;
 }
 
-function leadingBlockBreaks(paragraph: Paragraph): BlockBreakKind[] {
+function startsWithUntrackedPageBreak(tokens: readonly FlowToken[]): boolean {
+  const first = tokens[0];
+  return typeof first === 'object' && first.type === 'page' && !first.revisions?.length;
+}
+
+function isUntrackedLeadingPageBreak(tokens: readonly FlowToken[]): boolean {
+  return startsWithUntrackedPageBreak(tokens) && tokens.includes('visible');
+}
+
+function lastColumnBreakSplit(tokens: readonly FlowToken[]): number {
+  for (let index = tokens.length - 1; index >= 0; index -= 1) {
+    const token = tokens[index];
+    if (typeof token === 'object' && token.type === 'column') return index + 1;
+  }
+  return 0;
+}
+
+function leadingBlockBreaks(paragraph: Paragraph): FlowBreakToken[] {
   const tokens = flowTokens(paragraph.content);
-  if (!tokens.includes('visible')) return tokens.slice(0, tokens.lastIndexOf('column') + 1) as BlockBreakKind[];
-  return tokens[0] === 'column' ? ['column'] : [];
+  if (!tokens.includes('visible')) {
+    const split = lastColumnBreakSplit(tokens);
+    return tokens.slice(0, split) as FlowBreakToken[];
+  }
+  const first = tokens[0];
+  return typeof first === 'object' && (first.type === 'column' || Boolean(first.revisions?.length))
+    ? [first]
+    : [];
 }
 
 /** The breaks of `paragraph` that seeding moves behind it as block embeds, in order. */
-function trailingBlockBreaks(paragraph: Paragraph): BlockBreakKind[] {
+function trailingBlockBreaks(paragraph: Paragraph): FlowBreakToken[] {
   const tokens = flowTokens(paragraph.content);
-  if (!tokens.includes('visible')) return tokens.slice(tokens.lastIndexOf('column') + 1) as BlockBreakKind[];
-  const trailing: BlockBreakKind[] = [];
+  if (!tokens.includes('visible')) {
+    const split = lastColumnBreakSplit(tokens);
+    return tokens.slice(split) as FlowBreakToken[];
+  }
+  const trailing: FlowBreakToken[] = [];
   let leading = false;
   let visible = false;
   for (const token of tokens) {
@@ -4984,7 +5337,7 @@ class SaveContext {
     const blocks: BlockContent[] = [];
     const paragraphIds = this.session.storyParagraphIds(storyId);
     const segments = this.session.storySegments(storyId);
-    const trailingByParagraph = new Map<string, BlockBreakKind[]>();
+    const trailingByParagraph = new Map<string, FlowBreakToken[]>();
     const spanningEmbeds = new Map<string, Attrs[]>();
     let hasSpanningFieldProjection = false;
     let paragraphSpanning: Attrs[] = [];
@@ -5001,8 +5354,13 @@ class SaveContext {
           if (segment.payload.spanningFieldProjection !== undefined) hasSpanningFieldProjection = true;
         }
         const kind = segment.kind === 'embed' ? blockBreakKind(segment.embedKind) : null;
-        if (kind && closing !== undefined) trailingByParagraph.get(closing)!.push(kind);
-        else closing = undefined;
+        if (kind && closing !== undefined) {
+          const revisions = liveBreakRevisions(segment.attributes, this.revisionIds);
+          trailingByParagraph.get(closing)!.push({
+            type: kind,
+            ...(revisions ? { revisions } : {}),
+          });
+        } else closing = undefined;
       }
     }
     let items: InlineItem[] = [];
@@ -5101,8 +5459,8 @@ class SaveContext {
     };
 
     // Block breaks the previous paragraph's own content carries, and those only the stream does.
-    let witnesses: BlockBreakKind[] = [];
-    let breaks: BlockBreakKind[] = [];
+    let witnesses: FlowBreakToken[] = [];
+    let breaks: FlowBreakToken[] = [];
     for (const segment of segments) {
       engineProgressTick();
       if (segment.kind === 'text') {
@@ -5163,16 +5521,18 @@ class SaveContext {
           this.restoreCommentReferences(paragraph);
           const trailing = trailingBlockBreaks(paragraph);
           const leading = leadingBlockBreaks(paragraph);
-          const consumed = leading.every((kind, index) => kind === breaks[index]) ? leading.length : 0;
+          const consumed =
+            leading.length <= breaks.length &&
+            leading.every((entry, index) => sameFlowBreak(entry, breaks[index]))
+              ? leading.length
+              : 0;
           const pending = breaks.slice(consumed);
           if (pending.length) {
             paragraph = cloneProjectedParagraph(paragraph, {
-              content: [
-                ...pending.map((breakType): ParagraphContent => ({
-                  type: 'run', content: [{ type: 'break', breakType }],
-                })),
+              content: coalesceTrackedContent([
+                ...pending.map((entry) => trackedBreakContent(entry.type, entry.revisions)),
                 ...paragraph.content,
-              ],
+              ]),
             });
           }
           projectedBlocks.set(paragraph, { inputs: snapshot, sessionKey: segment.paraId, trailing, sourceRuns });
@@ -5276,15 +5636,21 @@ class SaveContext {
       }
       const kind = blockBreakKind(segment.embedKind);
       if (!kind) witnesses = [];
-      else if (witnesses.includes(kind)) witnesses.splice(witnesses.indexOf(kind), 1);
-      else breaks.push(kind);
+      else {
+        const revisions = liveBreakRevisions(segment.attributes, this.revisionIds);
+        const liveBreak: FlowBreakToken = {
+          type: kind,
+          ...(revisions ? { revisions } : {}),
+        };
+        const matched = witnesses.findIndex(entry => sameFlowBreak(entry, liveBreak));
+        if (matched >= 0) witnesses.splice(matched, 1);
+        else breaks.push(liveBreak);
+      }
       storyOffset += 1;
       if (items.every(isBlockBreak)) inlineStart = storyOffset;
     }
 
-    const pendingBreaks = breaks.map((breakType): ParagraphContent => ({
-      type: 'run', content: [{ type: 'break', breakType }],
-    }));
+    const pendingBreaks = breaks.map((entry) => trackedBreakContent(entry.type, entry.revisions));
     // Defensive recovery for malformed/legacy stories without a final pilcrow.
     if (items.length > 0) {
       const trailing = buildParagraphContent(
@@ -5294,7 +5660,10 @@ class SaveContext {
         this.revisionIds
       );
       if (trailing.length > 0) {
-        blocks.push({ type: 'paragraph', content: breaks.length ? [...pendingBreaks, ...trailing] : trailing });
+        blocks.push({
+          type: 'paragraph',
+          content: breaks.length ? coalesceTrackedContent([...pendingBreaks, ...trailing]) : trailing,
+        });
         breaks = [];
       }
     }
@@ -5304,10 +5673,10 @@ class SaveContext {
       const previous = blocks[index];
       if (previous?.type === 'paragraph') {
         blocks[index] = cloneProjectedParagraph(previous, {
-          content: [...previous.content, ...pendingBreaks],
+          content: coalesceTrackedContent([...previous.content, ...pendingBreaks]),
         });
       } else {
-        blocks.push({ type: 'paragraph', content: pendingBreaks });
+        blocks.push({ type: 'paragraph', content: coalesceTrackedContent(pendingBreaks) });
       }
     }
     const restored = restoreRawBlocks(blocks, baseBlocks ?? [], storyId);

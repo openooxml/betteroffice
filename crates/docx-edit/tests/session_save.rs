@@ -2709,3 +2709,28 @@ fn repro_m12_native_save_refuses_suggested_inline_image_deletion() {
         Unsupported::Paragraph { ref kind, .. } if kind == "image" || kind == "del"
     ));
 }
+
+#[test]
+fn accepting_nested_deleted_page_break_declines_stale_splice() {
+    let source = package(concat!(
+        r#"<w:p w14:paraId="1A000051"><w:r><w:t>A</w:t></w:r>"#,
+        r#"<w:ins w:id="12" w:author="Alice"><w:del w:id="13" w:author="Bob">"#,
+        r#"<w:r><w:br w:type="page"/></w:r></w:del></w:ins></w:p>"#,
+        r#"<w:p w14:paraId="1A000052"><w:r><w:t>B</w:t></w:r></w:p>"#,
+    ));
+    let session = open(&source);
+    session.accept_change(r#"{"revisionId":"13"}"#).unwrap();
+    let plan: Value = serde_json::from_str(&session.paragraph_save_plan().unwrap()).unwrap();
+    assert!(
+        plan["splicedParts"].as_array().is_none_or(|parts| !parts
+            .iter()
+            .any(|entry| entry["part"] == "word/document.xml")),
+        "removing a flow break embed between paragraphs must not splice only the following paragraph: {plan}"
+    );
+    assert_eq!(
+        refusal(&session),
+        Unsupported::WholePart {
+            part: "word/document.xml".to_owned()
+        }
+    );
+}
