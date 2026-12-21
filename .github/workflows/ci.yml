@@ -177,6 +177,7 @@ jobs:
           bun scripts/api-surface.ts --check xlsx-native
           bun scripts/api-surface.ts --check pptx-native
           bun scripts/api-surface.ts --check docx
+          bun scripts/api-surface.ts --check vsdx
           bun scripts/api-surface.ts --check fonts
           bun scripts/api-surface.ts --check agents
 
@@ -622,10 +623,8 @@ jobs:
         continue-on-error: true
         with:
           version: 1.31.0
-          github-cache-mode: objects
+          backend: local
           cache-links: false
-          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
-          cache-generation: rust-features-v1
 
       - name: Route Cargo through mbx
         if: steps.ws.outputs.present == 'true' && steps.mbx.outcome == 'success'
