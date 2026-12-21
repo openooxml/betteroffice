@@ -1683,7 +1683,8 @@ fn plan_insert_paragraphs<'a, T: ReadTxn>(
         });
     let mut records = Vec::with_capacity(paragraphs.len());
     for paragraph in paragraphs {
-        let runs = Content::of(&paragraph.text, &paragraph.runs, &requested)?.runs(&requested, "")?;
+        let runs =
+            Content::of(&paragraph.text, &paragraph.runs, &requested)?.runs(&requested, "")?;
         for run in &runs {
             validate_text(&run.text).map_err(|_| {
                 invalid(
