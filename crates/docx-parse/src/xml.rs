@@ -1495,7 +1495,9 @@ pub(crate) fn parse_xml_strict(
             });
             if let Some(index) = alias {
                 let (_, value) = element.attributes.shift_remove_index(index).unwrap();
-                element.attributes.shift_insert(index, "w:val".into(), value);
+                element
+                    .attributes
+                    .shift_insert(index, "w:val".into(), value);
             }
         }
         element
