@@ -2521,6 +2521,9 @@ fn apply_para_delta(txn: &mut TransactionMut<'_>, map: &MapRef, delta: &ParaAttr
     for (key, value) in &delta.other {
         set_or_remove(txn, map, key, value.clone());
     }
+    if delta.other.contains_key("contextualSpacing") {
+        sync_original_formatting(txn, map, &["contextualSpacing"], &[]);
+    }
     let moved = before
         .is_some_and(|before| !crate::list_definitions::same_list(&before, &list_keys(txn, map)));
     if moved {
@@ -2541,7 +2544,7 @@ fn list_keys(txn: &TransactionMut<'_>, map: &MapRef) -> BTreeMap<String, Any> {
 
 /// Mirrors the current values of `keys` into the pilcrow's `_originalFormatting`, the direct
 /// formatting a save writes, and drops `dropped` from it.
-fn sync_original_formatting(
+pub(crate) fn sync_original_formatting(
     txn: &mut TransactionMut<'_>,
     map: &MapRef,
     keys: &[&str],

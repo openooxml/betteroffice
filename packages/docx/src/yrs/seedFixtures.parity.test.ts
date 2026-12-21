@@ -2,11 +2,12 @@ import { beforeAll, describe, expect, it } from 'bun:test';
 
 import { parseDocx } from '../docx';
 import { repackDocx } from '../docx/rezip';
+import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { readDocxContainer } from '../docx/zipContainer';
 import type { Document } from '../types/document';
 import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
 import { documentToYrs } from './documentToYrs';
-import { buildFixtureDocx, preloadSeedParityWasm, seedParityFixtures } from './projectionParity.support';
+import { buildFixtureDocx, expectCellSpacing, preloadSeedParityWasm, seedParityFixtures } from './projectionParity.support';
 import { yrsToDocument } from './yrsToDocument';
 
 /** Required parsed node kinds by fixture. */
@@ -64,6 +65,8 @@ function nodeKinds(node: unknown, kinds = new Set<string>(), depth = 0): Set<str
 
 function expectEquivalentStories(left: YrsSession, right: YrsSession): void {
   expect(left.storyIds()).toEqual(right.storyIds());
+  expectCellSpacing(left);
+  expectCellSpacing(right);
   for (const storyId of left.storyIds()) {
     expect(left.storySegments(storyId)).toEqual(right.storySegments(storyId));
   }
@@ -71,9 +74,108 @@ function expectEquivalentStories(left: YrsSession, right: YrsSession): void {
 
 const fixtures = seedParityFixtures();
 
+function cellEdgeFixture(kind: string) {
+  const word = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const rels = (entries: string) => toBytes(
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${entries}</Relationships>`
+  );
+  const main = kind === 'moved main' ? 'moved.xml' : 'document.xml';
+  const office = kind === 'moved main' || kind === 'Strict'
+    ? 'http://purl.oclc.org/ooxml/officeDocument/relationships' : rel;
+  const on = '<w:pPr><w:contextualSpacing/></w:pPr>';
+  const style = (id: string) =>
+    `<w:style w:type="paragraph" w:default="${kind === 'no default' ? 0 : 1}" w:styleId="${id}">
+      <w:name w:val="${kind === 'renamed' ? 'Other' : 'Normal'}"/>
+      ${kind === 'Normal' ? on : kind === 'basedOn' ? '<w:basedOn w:val="Base"/>' : ''}
+      ${kind === 'override' ? '<w:pPr><w:contextualSpacing w:val="0"/></w:pPr>' : ''}
+    </w:style>`;
+  const contentType = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const tables = readDocxContainer(buildFixtureDocx('tables').slice().buffer);
+  const parts = new Map([
+    ['[Content_Types].xml', toBytes(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+      <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+      <Default Extension="xml" ContentType="application/xml"/>
+      <Override PartName="/word/${main}" ContentType="${contentType}.document.main+xml"/>
+      <Override PartName="/word/styles.xml" ContentType="${contentType}.styles+xml"/>
+      <Override PartName="/word/settings.xml" ContentType="${contentType}.settings+xml"/>
+    </Types>`)],
+    ['_rels/.rels', rels(`<Relationship Id="main" Type="${office}/officeDocument" Target="/word/./${main}"
+      TargetMode="${kind === 'external' ? 'External' : 'Internal'}"/>`)],
+    [`word/${main}`, tables.file('word/document.xml')!],
+    [`word/_rels/${main}.rels`, rels(`
+      <Relationship Id="styles" Type="${rel}/styles" Target="${kind === 'orphan styles' ? 'other.xml' : '/word/styles.xml'}"/>
+      <Relationship Id="settings" Type="${rel}/settings" Target="${kind === 'orphan settings' ? 'other.xml' : './settings.xml'}"
+        TargetMode="${kind === 'external settings' ? 'External' : 'Internal'}"/>`)],
+    ['word/styles.xml', toBytes(`<w:styles xmlns:w="${word}">
+      ${kind === 'defaults' || kind === 'override' ? `<w:docDefaults><w:pPrDefault>${on}</w:pPrDefault></w:docDefaults>` : ''}
+      ${kind === 'basedOn' ? `<w:style w:type="paragraph" w:styleId="Base">${on}</w:style>` : ''}
+      ${kind === 'table' ? `<w:style w:type="table" w:styleId="Grid">${on}</w:style>` : ''}
+      ${kind === 'conditional' ? `<w:style w:type="table" w:styleId="Grid">
+        <w:tblStylePr w:type="firstRow">${on}</w:tblStylePr></w:style>` : ''}
+      ${style('N')}${kind === 'two defaults' ? style('N2') : ''}
+    </w:styles>`)],
+    ['word/settings.xml', toBytes(`<w:settings xmlns:w="${word}"><w:compat>
+      ${kind === 'allow' ? '<w:allowSpaceOfSameStyleInTable/>' : ''}
+      <w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="${kind === 'mode 12' ? 12 : 15}"/>
+    </w:compat></w:settings>`)],
+  ]);
+  if (kind === 'moved main') {
+    parts.set('word/document.xml', toBytes(`<w:document xmlns:w="${word}"><w:body><w:p/></w:body></w:document>`));
+  }
+  if (kind === 'missing relationships') parts.delete(`word/_rels/${main}.rels`);
+  if (kind === 'missing root') parts.delete('_rels/.rels');
+  if (kind === 'missing settings') parts.delete('word/settings.xml');
+  if (kind === 'no mode') parts.set('word/settings.xml', toBytes(`<w:settings xmlns:w="${word}"/>`));
+  return new Uint8Array(rezipPartsToArrayBuffer(parts));
+}
+
 // Yrs formatting marker counts make seeded state vectors nondeterministic.
 describe('DOCX seeding across document features', () => {
   beforeAll(preloadSeedParityWasm, 30_000);
+
+  for (const [kind, inherited] of [
+    ['standard', false], ['Strict', false], ['missing root', false], ['moved main', null],
+    ['missing relationships', null], ['orphan settings', null], ['mode 12', null],
+    ['allow', null], ['two defaults', null], ['renamed', null], ['orphan styles', null],
+    ['missing settings', null], ['Normal', true], ['basedOn', true], ['defaults', true],
+    ['table', true], ['conditional', true], ['override', false], ['no default', null],
+    ['external settings', null], ['no mode', null],
+  ] as const) {
+    it(`seeds the same cell edge style from bytes and a parsed document with ${kind}`, async () => {
+      const bytes = cellEdgeFixture(kind);
+      const parsed = await parseDocx(bytes.slice().buffer, { preloadFonts: false });
+      const engine = await createYrsSession();
+      const projected = await createYrsSession();
+      try {
+        engine.seedFromDocx(bytes);
+        documentToYrs(projected, parsed);
+        const expected = inherited === null ? undefined : { styleId: 'N', inherited };
+        expectCellSpacing(engine, expected);
+        expectCellSpacing(projected, expected);
+      } finally {
+        projected.destroy();
+        engine.destroy();
+      }
+    });
+  }
+
+  it('omits the parsed cell edge style without a readable original package', async () => {
+    const bytes = cellEdgeFixture('standard');
+    const parsed = await parseDocx(bytes.slice().buffer, { preloadFonts: false });
+    const detached = bytes.slice().buffer;
+    structuredClone(detached, { transfer: [detached] });
+    const external = cellEdgeFixture('external').slice().buffer;
+    for (const originalBuffer of [undefined, detached, external, new ArrayBuffer(0), new ArrayBuffer(32)]) {
+      const session = await createYrsSession();
+      try {
+        documentToYrs(session, { ...parsed, originalBuffer });
+        expectCellSpacing(session);
+      } finally {
+        session.destroy();
+      }
+    }
+  });
 
   it('exports reanchored comments with metadata intact through three undo/redo cycles', async () => {
     const bytes = buildFixtureDocx('comments');

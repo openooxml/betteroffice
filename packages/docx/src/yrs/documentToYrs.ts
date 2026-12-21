@@ -4,6 +4,8 @@
 
 import { isRawXml } from '../types/content/rawXml';
 import { hasTrackedControlContent } from '../utils/trackedControlContent';
+import { readModelSaveDirectory, readModelSaveMember } from '../docx/modelSave';
+import { parseRelationshipsXmlWithRust } from '../docx/rustParseFacade';
 import { isWrapNone } from '../docx/wrapTypes';
 import { sdtPropsToAttrs } from '../types/sdtAttributes';
 import { createStyleResolver, type StyleResolver } from '../styles';
@@ -50,6 +52,7 @@ import type { YrsOpeningOptions, YrsRawOp, YrsSession } from './index';
 import { RAW_INLINE_KIND, noteYrsStoriesDirty, unlinkedTocEntryRuns } from './yrsToDocument';
 import { calculateRowSpans, type RowSpanInfo } from './tableRowSpans';
 import { recoverGroupedStorySeeds } from './groupedStorySeed';
+import { resolvedRelationshipTarget } from './listDefinitionSave';
 import { sessionMaterializedSource } from './sessionInternals';
 import { residentEngine } from '../wasm/residentEngine';
 import {
@@ -236,6 +239,77 @@ interface LoweringContext {
 function compatibilityModeFromDocument(document: Document): number {
   const mode = document.package.settings?.compatibilityFlags?.compatibilityMode;
   return typeof mode === 'number' && Number.isFinite(mode) ? Math.trunc(mode) : 12;
+}
+
+const MAIN_PART = 'word/document.xml';
+
+function hasStandardMainPart(buffer: ArrayBuffer | undefined): boolean {
+  if (!buffer?.byteLength) return false;
+  try {
+    const parts = readModelSaveDirectory(buffer);
+    if (!parts) return false;
+    const seen = new Set<string>();
+    for (const [name, member] of parts) {
+      const path = name.replace(/\\/g, '/');
+      if (path.endsWith('/')) continue;
+      if (member.duplicate || path.startsWith('/') || (path.charCodeAt(0) < 128 && path[1] === ':')) return false;
+      const segments = path.split('/').filter(segment => segment && segment !== '.');
+      const normalized = segments.join('/').toLowerCase();
+      if (!normalized || segments.includes('..') || seen.has(normalized)) return false;
+      seen.add(normalized);
+    }
+    const path = '_rels/.rels';
+    const root = parts.get(path);
+    if (!root) return parts.has(MAIN_PART);
+    const bytes = readModelSaveMember(new DataView(buffer), root);
+    if (!bytes) return false;
+    const xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    for (const rel of parseRelationshipsXmlWithRust(xml, path).values()) {
+      if (
+        rel.type !== 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument' &&
+        rel.type !== 'http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument'
+      ) continue;
+      if (rel.targetMode === 'External') return false;
+      const main = resolvedRelationshipTarget(path, rel.target);
+      return main.toLowerCase() === MAIN_PART && parts.has(main);
+    }
+    return parts.has(MAIN_PART);
+  } catch {
+    return false;
+  }
+}
+
+function cellEdgeContextualSpacing(document: Document, resolver: StyleResolver | null) {
+  const { settings, styles, relationships } = document.package;
+  const flags = settings?.compatibilityFlags;
+  if (!resolver || !styles?.styles || !relationships) return null;
+  if (flags?.allowSpaceOfSameStyleInTable !== false) return null;
+  if (!Number.isFinite(flags.compatibilityMode) || flags.compatibilityMode === 12) return null;
+  const defaults = styles.styles.filter(
+    style => style.type === 'paragraph' && style.default === true && resolver.getStyle(style.styleId) === style
+  );
+  if (defaults.length !== 1 || defaults[0].name !== 'Normal') return null;
+  let hasSettings = false;
+  let hasStyles = false;
+  for (const rel of relationships.values()) {
+    if (rel.targetMode === 'External') continue;
+    try {
+      const target = resolvedRelationshipTarget(MAIN_PART, rel.target).toLowerCase();
+      hasSettings ||= target === 'word/settings.xml';
+      hasStyles ||= target === 'word/styles.xml';
+    } catch {
+      continue;
+    }
+    if (hasSettings && hasStyles) break;
+  }
+  if (!hasSettings || !hasStyles || !hasStandardMainPart(document.originalBuffer)) return null;
+  const { styleId } = defaults[0];
+  const inherited = resolver.resolveParagraphStyle(styleId).paragraphFormatting?.contextualSpacing === true
+    || styles.styles.some(style =>
+      style.type === 'table' && resolver.getStyle(style.styleId) === style &&
+      (style.pPr?.contextualSpacing || style.tblStylePr?.some(part => part.pPr?.contextualSpacing))
+    );
+  return { styleId, inherited };
 }
 
 const BOOLEAN_MARKS = new Set([
@@ -2645,6 +2719,10 @@ function seedDocument(
 
   for (const plan of context.plans) session.createStory(plan.storyId, '', 'Normal', 'left');
   for (const plan of context.plans) seedPlan(session, plan);
-  session.seedOpaqueSequences(context.opaqueSequences);
+  const spacing = cellEdgeContextualSpacing(document, context.styleResolver);
+  const metadata = spacing
+    ? { opaqueSequences: context.opaqueSequences, cellEdgeContextualSpacing: spacing }
+    : context.opaqueSequences;
+  session.seedOpaqueSequences(metadata as readonly string[]);
   session.beginOpening(options.generation);
 }

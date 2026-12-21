@@ -35,6 +35,28 @@ export function createEditSession(clientId: number): EditSession {
   return new EditSession(clientId);
 }
 
+export function expectCellSpacing(
+  session: Pick<YrsSession, 'encodeState'>,
+  expected?: { styleId: string; inherited: boolean }
+): void {
+  const state = Buffer.from(session.encodeState());
+  const key = 'cellEdgeContextualSpacing';
+  if (!expected) {
+    expect(state.includes(key)).toBe(false);
+    return;
+  }
+  const marker = createEditSession(1);
+  try {
+    marker.seed_opaque_sequences(JSON.stringify({ opaqueSequences: [], [key]: expected }));
+    // Strip the v1 update's single-client count and empty delete set.
+    const entry = Buffer.from(marker.encode_state()).subarray(1, -1);
+    expect(entry.includes(key)).toBe(true);
+    expect(state.includes(entry)).toBe(true);
+  } finally {
+    marker.free();
+  }
+}
+
 const PACKAGE_RELS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rIdPkg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>

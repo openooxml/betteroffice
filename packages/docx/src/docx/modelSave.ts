@@ -362,6 +362,16 @@ function unpackZipPayload(member: ZipMember, payload: Uint8Array): Uint8Array | 
   return bytes?.byteLength === member.uncompressedSize ? bytes : undefined;
 }
 
+export function readModelSaveMember(view: DataView<ArrayBuffer>, member: ZipMember): Uint8Array | undefined {
+  if (member.duplicate) return undefined;
+  try {
+    const payload = readZipPayload(view, member);
+    return payload && unpackZipPayload(member, payload);
+  } catch {
+    return undefined;
+  }
+}
+
 export function sameModelSavePackageMetadata(original: ArrayBuffer, written: ArrayBuffer): boolean {
   try {
     const before = readModelSaveDirectory(original);
@@ -373,11 +383,9 @@ export function sameModelSavePackageMetadata(original: ArrayBuffer, written: Arr
       if (path !== CORE_PROPERTIES && path !== CONTENT_TYPES && !path.endsWith('.rels')) continue;
       const old = before.get(path);
       const current = after.get(path);
-      if (!old || !current || old.duplicate || current.duplicate) return false;
-      const oldPayload = readZipPayload(originalView, old);
-      const currentPayload = readZipPayload(writtenView, current);
-      const oldBytes = oldPayload && unpackZipPayload(old, oldPayload);
-      const currentBytes = currentPayload && unpackZipPayload(current, currentPayload);
+      if (!old || !current) return false;
+      const oldBytes = readModelSaveMember(originalView, old);
+      const currentBytes = readModelSaveMember(writtenView, current);
       if (!oldBytes || !currentBytes || !sameBytes(oldBytes, currentBytes)) return false;
     }
     return true;

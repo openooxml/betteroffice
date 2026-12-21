@@ -2149,7 +2149,16 @@ impl EditingDoc {
             });
         };
         identity::promote(self, &mut txn, &pilcrow);
+        let contextual = key == "contextualSpacing";
         pilcrow.insert(&mut txn, key, value);
+        if contextual {
+            ops::paragraph::sync_original_formatting(
+                &mut txn,
+                &pilcrow,
+                &["contextualSpacing"],
+                &[],
+            );
+        }
         Ok(())
     }
 
