@@ -665,6 +665,12 @@ fn reservation_options(reserved: &OrderedMap<u32, f64>) -> Option<BTreeMap<Strin
     })
 }
 
+fn reserve_preview_notes(options: &mut docx_layout::types::LayoutOptions) {
+    // Page zero disables minimum-row moves without taking space.
+    let heights = options.footnote_reserved_heights.get_or_insert_default();
+    heights.entry("0".to_owned()).or_insert(0.0);
+}
+
 fn layout_error_message(error: docx_layout::LayoutError) -> String {
     match error {
         docx_layout::LayoutError::Unsupported(_) => "UNSUPPORTED".to_owned(),
@@ -7215,7 +7221,11 @@ impl EngineSession {
     /// first blocks: such a document's layouts count only its own pages, so
     /// they render NUMPAGES empty.
     pub fn set_partial_document(&self, partial: bool) {
-        self.partial_document.set(partial);
+        if self.partial_document.replace(partial) && !partial {
+            let mut pagination = self.pagination.borrow_mut();
+            pagination.invalidate_checkpoints();
+            pagination.region_placements.clear();
+        }
     }
 
     /// Stories with header and footer visibility from the current complete layout.
@@ -9832,6 +9842,10 @@ impl EngineSession {
         if let Some(env) = &parsed_render_env {
             self.apply_tracked_change_options(&mut input.options, env);
         }
+        let partial = self.partial_document.get();
+        if partial && self.has_note_stories() {
+            reserve_preview_notes(&mut input.options);
+        }
         let request_options = input.options.clone();
         let revision_preview_key = parsed_render_env
             .as_ref()
@@ -10054,14 +10068,11 @@ impl EngineSession {
                                     |sections| sections.through(last),
                                 ),
                             };
-                            let has_notes = !exact && self.has_note_stories();
+                            let has_notes = !partial && !exact && self.has_note_stories();
                             let through = |last| {
                                 let mut options = section_options(last);
                                 if has_notes {
-                                    // Page zero disables minimum-row moves without taking space.
-                                    let heights =
-                                        options.footnote_reserved_heights.get_or_insert_default();
-                                    heights.entry("0".to_owned()).or_insert(0.0);
+                                    reserve_preview_notes(&mut options);
                                 }
                                 options
                             };

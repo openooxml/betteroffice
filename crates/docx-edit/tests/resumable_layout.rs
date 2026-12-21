@@ -568,11 +568,8 @@ fn assert_first_row(pages: &[serde_json::Value], split: bool) {
     }
 }
 
-#[test]
-fn first_pages_preview_leaves_a_row_split_when_the_document_has_a_note() {
-    docx_layout::clear_measure_fonts();
-    let font = docx_layout::register_measure_font(FONT).unwrap();
-    let mut parts = ooxml_opc::unzip_parts(&minimum_row_document(None)).unwrap();
+fn without_note_stories(bytes: &[u8]) -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(bytes).unwrap();
     for (name, xml) in &mut parts {
         let root = match name.as_str() {
             "word/footnotes.xml" => "footnotes",
@@ -584,33 +581,194 @@ fn first_pages_preview_leaves_a_row_split_when_the_document_has_a_note() {
         )
         .into_bytes();
     }
-    for (bytes, has_note) in [
-        (minimum_row_document(Some(LAST_BODY_LINE)), true),
-        (ooxml_opc::rezip_parts(&parts).unwrap(), false),
-    ] {
-        let (engine, request) = seeded(&bytes, font);
-        let preview = EngineSession::new(71);
-        assert!(docx_edit::seed_docx_preview(preview.doc(), &bytes, 64).unwrap());
-        for session in [&engine, &preview] {
-            let prefix = session
-                .layout_document_with_regions_prefix_retained_json(&request, 1)
-                .unwrap();
-            let prefix: serde_json::Value = serde_json::from_str(&prefix).unwrap();
-            assert_eq!(prefix["provisional"], true);
-            let pages = prefix["layout"]["pages"].as_array().unwrap();
-            assert_first_row(pages, has_note);
-            assert!(
-                pages
-                    .iter()
-                    .all(|page| page.get("footnoteReservedHeight").is_none())
-            );
-        }
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
 
-        engine
-            .layout_document_with_regions_retained(&request)
+fn assert_partial_row(json: &str, split: bool, provisional: bool) {
+    let output: serde_json::Value = serde_json::from_str(json).unwrap();
+    assert_eq!(output["provisional"].as_bool().unwrap_or(false), provisional);
+    assert_eq!(output["layout"]["partial"], true);
+    let pages = output["layout"]["pages"].as_array().unwrap();
+    assert_first_row(pages, split);
+    assert!(
+        pages
+            .iter()
+            .all(|page| page.get("footnoteReservedHeight").is_none())
+    );
+}
+
+fn assert_row_preview(bytes: &[u8], font: u32, preview_split: bool, full_split: bool) {
+    let (engine, request) = seeded(bytes, font);
+    let preview = EngineSession::new(71);
+    assert!(docx_edit::seed_docx_preview(preview.doc(), bytes, 64).unwrap());
+    for session in [&engine, &preview] {
+        let prefix = session
+            .layout_document_with_regions_prefix_retained_json(&request, 1)
             .unwrap();
-        assert_minimum_row(&engine, has_note, has_note);
-        assert_retained_matches_fresh("completing a preview", &engine, &request, &bytes, font);
+        assert_partial_row(&prefix, preview_split, true);
+    }
+
+    engine
+        .layout_document_with_regions_retained(&request)
+        .unwrap();
+    assert_minimum_row(&engine, full_split, preview_split && full_split);
+    assert_retained_matches_fresh("completing a preview", &engine, &request, bytes, font);
+}
+
+#[test]
+fn first_pages_preview_leaves_a_row_split_when_the_document_has_a_note() {
+    docx_layout::clear_measure_fonts();
+    let font = docx_layout::register_measure_font(FONT).unwrap();
+    let with_note = minimum_row_document(Some(LAST_BODY_LINE));
+    let without_note = without_note_stories(&minimum_row_document(None));
+    for (bytes, split) in [(&with_note, true), (&without_note, false)] {
+        assert_row_preview(bytes, font, split, split);
+
+        let session = EngineSession::new(71);
+        assert!(docx_edit::seed_docx_preview(session.doc(), bytes, 8).unwrap());
+        session.set_partial_document(true);
+        let request = region_request(&session, bytes, font).to_string();
+        let prefix = session
+            .layout_document_with_regions_prefix_retained_json(&request, 1)
+            .unwrap();
+        assert_partial_row(&prefix, split, false);
+        let retained = session
+            .layout_document_with_regions_retained_json(&request)
+            .unwrap();
+        assert_partial_row(&retained, split, false);
+
+        for story in session.doc().list_stories().stories {
+            session.doc().delete_story(&story.story).unwrap();
+        }
+        seed_from_docx(session.doc(), bytes).unwrap();
+        session.set_partial_document(false);
+        let request = region_request(&session, bytes, font).to_string();
+        let meta = session
+            .layout_document_with_regions_retained_meta(&request)
+            .unwrap();
+        assert!(!meta.partial);
+        assert_minimum_row(&session, split, split);
+        let inputs: serde_json::Value =
+            serde_json::from_str(&session.retained_kernel_inputs_json().unwrap()).unwrap();
+        assert!(inputs["options"]["footnoteReservedHeights"]["0"].is_null());
+    }
+}
+
+#[test]
+fn known_limit_first_pages_preview_misjudges_a_note_without_a_visible_reference() {
+    docx_layout::clear_measure_fonts();
+    let font = docx_layout::register_measure_font(FONT).unwrap();
+    let reference_only = without_note_stories(&minimum_row_document(Some(LAST_BODY_LINE)));
+    let stories_only = minimum_row_document(None);
+    assert_row_preview(&reference_only, font, false, true);
+    assert_row_preview(&stories_only, font, true, false);
+}
+
+#[test]
+fn row_starts_ignore_notes_that_never_reserve_room() {
+    const NOTE: &str = r#"<w:footnoteReference w:id="1"/>"#;
+    const HEADER: &str = r#"<w:headerReference w:type="default" r:id="rIdHeader1"/>"#;
+    let text_box = format!(
+        r#"<w:r><w:drawing
+            xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+            xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+            <wp:inline><wp:extent cx="914400" cy="304800"/><wp:docPr id="1" name="Box"/>
+            <a:graphic><a:graphicData
+                uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+            <wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:prstGeom prst="rect"/></wps:spPr>
+            <wps:txbx><w:txbxContent><w:p><w:r><w:t>Box</w:t></w:r><w:r>{NOTE}</w:r></w:p>
+            </w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>
+            </wp:inline></w:drawing></w:r>"#
+    );
+    let hidden = format!("<w:r><w:rPr><w:vanish/></w:rPr>{NOTE}</w:r>");
+    docx_layout::clear_measure_fonts();
+    let font = docx_layout::register_measure_font(FONT).unwrap();
+    let base = ooxml_opc::unzip_parts(&minimum_row_document(None)).unwrap();
+    let last = 100 + LAST_BODY_LINE;
+    for (name, story, extra) in [
+        ("header", "hf:rIdHeader1", None),
+        ("box", "body", Some(text_box)),
+        ("hidden", "body", Some(hidden)),
+    ] {
+        let package = |note: &str| {
+            let mut parts = base.clone();
+            let mut replace = |part: &str, from: &str, to: &str| {
+                let (_, data) = parts.iter_mut().find(|(path, _)| path == part).unwrap();
+                let xml = std::str::from_utf8(data).unwrap();
+                assert!(xml.contains(from));
+                *data = xml.replacen(from, to, 1).into_bytes();
+            };
+            if let Some(run) = &extra {
+                let content = run.replace(NOTE, note) + &r("Body");
+                replace(
+                    "word/document.xml",
+                    &exact_line(last, 600, &r("Body")),
+                    &exact_line(last, 600, &content),
+                );
+            } else {
+                let section = format!("<w:sectPr>{HEADER}");
+                let end = format!("<w:r>{note}</w:r></w:p>");
+                replace("word/document.xml", "<w:sectPr>", &section);
+                replace("word/header1.xml", "</w:p>", &end);
+            }
+            ooxml_opc::rezip_parts(&parts).unwrap()
+        };
+        let bytes = package(NOTE);
+        let (engine, request) = seeded(&bytes, font);
+        let (control, control_request) = seeded(&package(""), font);
+        let segments = engine.doc().story_segments(story).unwrap();
+        let has_reference = segments.iter().any(|segment| {
+            let SegmentContent::OtherEmbed { kind, payload } = &segment.content else {
+                return false;
+            };
+            if name == "box" {
+                matches!(
+                    payload.get("shapeJson"),
+                    Some(yrs::Any::String(shape)) if shape.contains("footnoteRef")
+                )
+            } else {
+                kind == "noteRef"
+            }
+        });
+        assert!(has_reference, "{name}");
+        let row = |session: &EngineSession, request: &str| {
+            let output = session
+                .layout_document_with_regions_retained_json(request)
+                .unwrap();
+            let output: serde_json::Value = serde_json::from_str(&output).unwrap();
+            let pages = output["layout"]["pages"].as_array().unwrap();
+            assert_first_row(pages, false);
+            for page in pages {
+                assert!(page.get("footnoteReservedHeight").is_none(), "{name}");
+                assert!(page.get("noteAreas").is_none(), "{name}");
+            }
+            if name == "header" {
+                assert_eq!(pages[0]["headerFooterRefs"]["headerDefault"], "rIdHeader1");
+            } else if name == "box" {
+                let inputs = session.retained_kernel_inputs_json().unwrap();
+                let inputs: serde_json::Value = serde_json::from_str(&inputs).unwrap();
+                assert!(
+                    inputs["measured"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .flat_map(|entry| entry["block"]["runs"].as_array().into_iter().flatten())
+                        .any(|run| run["inlineShape"].is_object())
+                );
+            }
+            pages[1]["fragments"][0].clone()
+        };
+        let expected = row(&control, &control_request);
+        assert_eq!(row(&engine, &request), expected, "{name}");
+        let ctx = EditCtx::local("", "");
+        let at = engine.doc().story_len("body").unwrap() - 3;
+        engine
+            .doc()
+            .replace_range(&ctx, StoryRange::new("body", at, at + 1), "x")
+            .unwrap();
+        assert_eq!(row(&engine, &request), expected, "{name}");
+        assert_retained_matches_fresh(name, &engine, &request, &bytes, font);
     }
 }
 

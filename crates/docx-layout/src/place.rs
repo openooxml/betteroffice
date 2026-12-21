@@ -4814,12 +4814,18 @@ mod pagination_rule_tests {
                 2,
                 vec![
                     vec![paragraph(3, 1, 20.0, json!({}))],
-                    vec![paragraph(4, 6, 20.0, json!({"keepLines": keep_lines}))],
+                    vec![
+                        paragraph(4, 2, 20.0, json!({"keepLines": keep_lines})),
+                        paragraph(5, 2, 20.0, json!({"keepLines": keep_lines})),
+                    ],
                 ],
             );
-            table["block"]["rows"][0]["isHeader"] = json!(true);
             table["block"]["rows"][1]["height"] = json!(70);
-            let placed = layout(vec![paragraph(1, 1, 40.0, json!({})), table]);
+            let above = paragraph(1, 1, 40.0, json!({}));
+            let ordinary = layout(vec![above.clone(), table.clone()]);
+            assert_eq!(table_fragment_rows(&ordinary), vec![(0, 0, 1), (1, 1, 2)]);
+            table["block"]["rows"][0]["isHeader"] = json!(true);
+            let placed = layout(vec![above, table]);
             assert_eq!(table_fragment_rows(&placed), vec![(0, 0, 2), (1, 1, 2)]);
             let Some(Fragment::Table(first)) = placed.pages[0].fragments.last() else {
                 panic!("expected a header with the start of the row")
@@ -4882,26 +4888,32 @@ mod pagination_rule_tests {
     #[test]
     fn a_row_minimum_preserves_the_split_at_a_note_reference() {
         for (kind, map_id) in [("footnoteRefId", 7), ("endnoteRefId", -8)] {
-            let mut table = row_with_shared_line_breaks(1);
-            table["block"]["rows"][0]["cells"][0]["blocks"][0]["runs"][0][kind] = json!(7);
-            let mut document = input(vec![paragraph(1, 1, 60.0, json!({})), table]);
-            let placed = layout_document(&mut document).unwrap();
-            assert_eq!(table_fragment_rows(&placed), vec![(0, 0, 1), (1, 0, 1)]);
-            let blocks = std::slice::from_ref(&document.measured[1].block);
-            let refs = crate::footnotes::collect_note_refs(blocks);
-            let anchors = crate::footnotes::map_note_anchors_to_pages(&placed.pages, &refs);
-            assert_eq!(anchors.get(&1), Some(&vec![map_id]));
+            for in_cell in [false, true] {
+                let mut above = paragraph(1, 1, 60.0, json!({}));
+                let mut table = row_with_minimum(2, &[20.0; 4], 70);
+                let run = if in_cell {
+                    &mut table["block"]["rows"][0]["cells"][0]["blocks"][0]["runs"][0]
+                } else {
+                    &mut above["block"]["runs"][0]
+                };
+                run[kind] = json!(7);
+                run["pmStart"] = json!(0);
+                let mut document = input(vec![above, table]);
+                let placed = layout_document(&mut document).unwrap();
+                assert_eq!(table_fragment_rows(&placed), vec![(0, 0, 1), (1, 0, 1)]);
+                assert_eq!(table_parts(&placed)[0].clip_bottom, Some(40.0));
+                let block = &document.measured[usize::from(in_cell)].block;
+                let refs = crate::footnotes::collect_note_refs(std::slice::from_ref(block));
+                let anchors = crate::footnotes::map_note_anchors_to_pages(&placed.pages, &refs);
+                assert_eq!(anchors.get(&1), Some(&vec![map_id]));
+            }
         }
     }
 
     #[test]
     fn keep_next_heading_shares_a_page_with_the_first_table_line() {
-        let mut table = single_column_table(
-            3,
-            vec![vec![paragraph(4, 6, 20.0, json!({"widowControl": false}))]],
-        );
+        let mut table = row_with_minimum(3, &[20.0; 4], 70);
         table["block"]["rows"][0]["heightRule"] = json!("atLeast");
-        table["block"]["rows"][0]["height"] = json!(70);
         let placed = layout(vec![
             paragraph(1, 1, 40.0, json!({})),
             paragraph(2, 1, 20.0, json!({"keepNext": true})),
@@ -4909,6 +4921,7 @@ mod pagination_rule_tests {
         ]);
         assert_eq!(paragraph_slices(&placed, 2.0), vec![(0, 0, 1)]);
         assert_eq!(table_fragment_rows(&placed), vec![(0, 0, 1), (1, 0, 1)]);
+        assert_eq!(table_parts(&placed)[0].clip_bottom, Some(40.0));
     }
 
     #[test]

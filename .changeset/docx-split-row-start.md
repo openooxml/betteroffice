@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-In documents without footnote or endnote references, a splittable table row in single-column text can now start on the next page when its minimum height exceeds the remaining space and the whole row fits there.
+In single-column documents whose text has no footnotes or endnotes, a table row that may split now starts on the next page when the space left is below its minimum height and the whole row fits there.
