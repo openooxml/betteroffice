@@ -886,8 +886,16 @@ fn write_empty(
             overlay_default(effective.entry(key.clone()).or_insert(Value::Null), direct);
         }
         let mut deltas = attr_deltas(&effective, &insert.attrs);
+        let keep_twin = |key: &str, twin: &str| {
+            insert.attrs.contains_key(twin)
+                || (insert.inherit.get(twin) == Some(&Value::Bool(true))
+                    && insert.inherit.get(key) == Some(&Value::Bool(true))
+                    && effective.get(key) != insert.attrs.get(key)
+                    && insert.attrs.get(key) != Some(&Value::Bool(true)))
+        };
         deltas.retain(|delta| match delta.path.first().map(String::as_str) {
-            Some(key @ ("boldCs" | "italicCs")) => insert.attrs.contains_key(key),
+            Some("boldCs") => keep_twin("bold", "boldCs"),
+            Some("italicCs") => keep_twin("italic", "italicCs"),
             _ => true,
         });
         let properties =

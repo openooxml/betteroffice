@@ -826,6 +826,52 @@ fn text_typed_into_an_empty_paragraph_saves_without_the_formatting_it_inherits()
 }
 
 #[test]
+fn text_typed_into_an_empty_paragraph_can_turn_off_inherited_complex_script_formatting() {
+    let bold = "<w:b/><w:bCs/>";
+    let italic = "<w:i/><w:iCs/>";
+    let bold_off = r#"<w:b w:val="0"/><w:bCs w:val="0"/>"#;
+    let italic_off = r#"<w:i w:val="0"/><w:iCs w:val="0"/>"#;
+    for (properties, on_mark, key, plain, off) in [
+        ("<w:b/>", false, "bold", "", r#"<w:b w:val="0"/>"#),
+        (bold, false, "bold", "", bold_off),
+        (italic, false, "italic", "", italic_off),
+        (bold, true, "bold", bold, "<w:bCs/>"),
+    ] {
+        let ppr = if on_mark {
+            format!("<w:rPr>{properties}</w:rPr>")
+        } else {
+            r#"<w:pStyle w:val="Answer"/>"#.to_owned()
+        };
+        let body = format!(r#"<w:p w14:paraId="1A000070"><w:pPr>{ppr}</w:pPr></w:p>"#);
+        let style = format!(
+            "<w:style w:type=\"paragraph\" w:styleId=\"Answer\"><w:name w:val=\"Answer\"/>\
+             <w:rPr>{properties}</w:rPr></w:style>"
+        );
+        let source = package_with_styles(&body, (!on_mark).then_some(style.as_str()));
+        for (clear, expected) in [(false, plain), (true, off)] {
+            let mut document = Document::open(&source).unwrap();
+            let mut step = insert_text("1A000070", "שלום");
+            if clear {
+                let text = step.as_object_mut().unwrap().remove("text").unwrap();
+                step["runs"] = json!([{ "text": text, "marks": { (key): false } }]);
+            }
+            let batch = request(&document, json!([step]));
+            document.apply_edits(&batch).unwrap().unwrap();
+            let xml = document_xml(&document.save().unwrap());
+            let rpr = if expected.is_empty() {
+                String::new()
+            } else {
+                format!("<w:rPr>{expected}</w:rPr>")
+            };
+            assert!(
+                xml.contains(&format!("<w:r>{rpr}<w:t>שלום</w:t></w:r>")),
+                "{properties}, on_mark={on_mark}, clear={clear}: {xml}"
+            );
+        }
+    }
+}
+
+#[test]
 fn text_typed_into_a_header_row_cell_of_a_bold_table_style_saves_as_a_plain_run() {
     let styles = concat!(
         r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults>"#,

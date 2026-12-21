@@ -1067,15 +1067,20 @@ fn paragraph_patch_empty_donor_resets_inherited_bold() {
 }
 
 #[test]
-fn paragraph_patch_empty_donor_resets_a_complex_script_twin_only_when_the_text_sets_it() {
+fn paragraph_patch_empty_donor_respects_explicit_complex_script_bold() {
+    let both_off =
+        r#"<w:p><w:r><w:rPr><w:b w:val="0"/><w:bCs w:val="0"/></w:rPr><w:t>x</w:t></w:r></w:p>"#;
     for (attrs_json, expected) in [
+        (json!({"bold": true}), "<w:p><w:r><w:t>x</w:t></w:r></w:p>"),
+        (json!({}), both_off),
+        (json!({"boldCs": false}), both_off),
         (
-            json!({}),
-            "<w:p><w:r><w:rPr><w:b w:val=\"0\"/></w:rPr><w:t>x</w:t></w:r></w:p>",
+            json!({"boldCs": true}),
+            r#"<w:p><w:r><w:rPr><w:b w:val="0"/></w:rPr><w:t>x</w:t></w:r></w:p>"#,
         ),
         (
-            json!({"boldCs": false}),
-            "<w:p><w:r><w:rPr><w:b w:val=\"0\"/><w:bCs w:val=\"0\"/></w:rPr><w:t>x</w:t></w:r></w:p>",
+            json!({"bold": true, "boldCs": false}),
+            r#"<w:p><w:r><w:rPr><w:bCs w:val="0"/></w:rPr><w:t>x</w:t></w:r></w:p>"#,
         ),
     ] {
         let mut plan = patch(Vec::new(), vec![text("x", attrs_json.clone())]);
