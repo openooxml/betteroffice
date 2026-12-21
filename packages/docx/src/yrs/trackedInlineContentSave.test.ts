@@ -428,7 +428,6 @@ describe('nested deletion in another author’s insertion', () => {
         `<w:p w14:paraId="1A2B3C03">${t('B')}</w:p>`
       );
 
-      // Edit the paragraph holding the nested deleted break and verify it stays inside w:ins/w:del.
       const edited = await typedAndSaved(bytes, 'X');
       const editedXml = part(edited, 'word/document.xml');
       expect(count(editedXml, pattern)).toBe(1);
@@ -440,7 +439,6 @@ describe('nested deletion in another author’s insertion', () => {
       expect(paragraphs[1]).not.toMatch(/<w:br\b/);
       expect(render(body(editedXml))).toBe('XA[br]B');
 
-      // Accepting Bob's deletion after reopening the edited document removes the break cleanly.
       const reopened = await opened(edited);
       const deletion = reopened.listRevisions().find(r => r.kind === 'deletion' && r.author === 'Bob');
       expect(deletion).toBeDefined();
@@ -450,7 +448,6 @@ describe('nested deletion in another author’s insertion', () => {
       expect(count(acceptedAfterEdit, /<w:del\b/g)).toBe(0);
       expect(render(body(acceptedAfterEdit))).toBe('XAB');
 
-      // Accepting Bob's deletion directly on a freshly opened document also removes the break cleanly.
       const direct = await opened(bytes);
       const directDel = direct.listRevisions().find(r => r.kind === 'deletion' && r.author === 'Bob');
       expect(directDel).toBeDefined();
