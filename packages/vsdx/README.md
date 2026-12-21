@@ -1,8 +1,8 @@
 # @betteroffice/vsdx
 
 In-development VSDX parsing, editing, and rendering through a Rust/WebAssembly engine.
-A VSDX document is a ShapeSheet model: every cell holds a formula and a cached value, and
-lengths are inches.
+A VSDX document uses the ShapeSheet model. A cell can hold a formula, a cached value,
+or both. Lengths are in inches.
 
 ## Usage
 
@@ -22,8 +22,7 @@ export async function renderFirstPage(
   });
   try {
     const page = diagram.layoutPage(0);
-    const dpr = window.devicePixelRatio;
-    sizeCanvasForPage(canvas, page, dpr);
+    const dpr = sizeCanvasForPage(canvas, page, window.devicePixelRatio);
     const context = canvas.getContext('2d');
     if (!context) throw new Error('Canvas 2D is unavailable');
     await paintPage(context, page, dpr);
@@ -33,9 +32,13 @@ export async function renderFirstPage(
 }
 ```
 
+`paintPage` skips embedded pictures unless you pass the `resolveImage` option.
+In the callback, decode the bytes from `diagram.mediaBytes(assetId)` and return a
+`CanvasImageSource` or `null`, directly or through a promise.
+
 `openDiagram` returns a `DiagramHandle` for reads, edits, layout, and `save()`. Pages are
-zero-based. `initWasm()` must resolve before any other call; browser hosts can omit the input,
-Node hosts pass the WASM bytes.
+zero-based. `initWasm()` must resolve before you open a diagram. Browser hosts can omit
+the input. Node hosts pass the WASM bytes.
 
 ## Entry points
 

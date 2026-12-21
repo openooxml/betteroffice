@@ -5,9 +5,7 @@ bar, in-place text editing, connectors, and save.
 
 ## Install
 
-```bash
-bun add @betteroffice/vsdx-react react react-dom
-```
+This package is not published yet. Use it from this repository's workspace.
 
 Peer dependencies: `react` and `react-dom` 18 or 19.
 
@@ -41,5 +39,3 @@ All props are optional except `fonts`.
 | `onChange` | Called after a committed edit. |
 | `onError` | Called with an error the editor catches. |
 | `leftPanel`, `rightPanel`, `statusBar` | Replace the default panels and status bar. |
-
-The package is not published yet.
