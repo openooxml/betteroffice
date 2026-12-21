@@ -187,10 +187,34 @@ pub(super) fn keep_paragraph_section(
     inherited: &BTreeMap<String, String>,
 ) -> Option<String> {
     let original = nodes(source, inherited)?;
-    let donor = &original[paragraph_section(&original)?];
+    let index = paragraph_section(&original)?;
+    let donor = &original[index];
     let parent = &original[donor.parent?];
-    if !parent.tag.attributes.is_empty() {
+    let changes_scope = |node: &Node<'_>| {
+        node.tag.attributes.iter().any(|(name, _)| {
+            *name == "xmlns"
+                || name.starts_with("xmlns:")
+                || expanded(name, &node.bindings, true).0 == crate::xml::namespaces::MC
+        })
+    };
+    if !parent.tag.attributes.is_empty() || changes_scope(&original[0]) {
         return None;
+    }
+    let strict_word = crate::xml::strict_namespace(W);
+    for node in original[index..]
+        .iter()
+        .take_while(|node| donor.span.contains(&node.span.start))
+    {
+        let (uri, local) = expanded(node.tag.name, &node.bindings, false);
+        let word = uri == W || strict_word == Some(uri);
+        let marker = matches!(
+            local,
+            "permStart" | "permEnd" | "bookmarkStart" | "bookmarkEnd" | "proofErr"
+        ) || local.ends_with("RangeStart")
+            || local.ends_with("RangeEnd");
+        if changes_scope(node) || (word && !node.tag.name.starts_with("w:")) || marker {
+            return None;
+        }
     }
     let written = nodes(replacement, inherited)?;
     let target = &written[paragraph_section(&written)?];

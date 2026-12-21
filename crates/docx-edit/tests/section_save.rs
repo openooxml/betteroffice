@@ -4,6 +4,7 @@ use docx_edit::save::session::SessionSaveOptions;
 use docx_edit::{EditCtx, EditingDoc, FormatPolicy, Position, seed_from_docx};
 use docx_parse::paragraph_patch::{LegacyParagraphV1, PatchErrorCode};
 use docx_parse::serializer::{S13TablePatch, SectionEdit, SectionEdits, write_docx_s13};
+use docx_parse::xml::namespaces;
 use docx_parse::{BlockContent, S9ParseOptions, S13SaveRequest, parse_docx_s9_wire};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -113,7 +114,7 @@ fn writing_a_whole_paragraph_keeps_the_section() {
     check_saved(&saved, FIRST, "Section end!");
 }
 
-fn rewrite_closer(source: &[u8], text: &str) -> Vec<u8> {
+fn closer_request(source: &[u8], text: &str) -> S13SaveRequest {
     let options = S9ParseOptions {
         source_ordinals: true,
         ..Default::default()
@@ -143,7 +144,11 @@ fn rewrite_closer(source: &[u8], text: &str) -> Vec<u8> {
     }))
     .unwrap();
     rewrite(&mut request);
-    write_docx_s13(request, source).unwrap()
+    request
+}
+
+fn rewrite_closer(source: &[u8], text: &str) -> Vec<u8> {
+    write_docx_s13(closer_request(source, text), source).unwrap()
 }
 
 #[test]
@@ -301,20 +306,17 @@ fn known_limit_changing_page_width_without_a_section_edit_loses_unmodelled_detai
 }
 
 #[test]
-fn copying_a_section_break_writes_both_sections_from_the_model() {
-    let source = package(TAB, |p| p);
-    let mut request = insert(&source, 18);
-    let plan = &mut request.paragraph_ids.as_mut().unwrap().spliced_parts[0];
-    plan.paragraphs.push(1);
+fn writing_one_source_ordinal_twice_disables_section_carry_on_a_splice() {
+    let source = section_package("", |p| p, with_sentinels);
+    let mut request = closer_request(&source, "Section end!");
     let copy = request.document.content[1].clone();
     assert!(matches!(&copy, BlockContent::Paragraph(p) if p.source_ordinal == Some(1)));
     request.document.content.push(copy);
     let saved = write_docx_s13(request, &source).unwrap();
     let xml = part(&saved, "word/document.xml");
-    assert_eq!(xml.matches(MODEL_SECTION).count(), 2, "{xml}");
-    let paragraphs = open(&saved).paragraphs("body").unwrap();
-    assert_eq!(paragraphs[1].text, "Section end!");
-    assert_eq!(paragraphs[3].text, "Section end!");
+    assert!(xml.contains(BEFORE) && xml.contains(FINAL), "{xml}");
+    assert_section(&saved, MODEL_SECTION);
+    assert_eq!(xml.matches("Section end!").count(), 1, "{xml}");
 }
 
 const NS: &str = r#"xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml""#;
@@ -354,7 +356,7 @@ fn known_limit_ignorable_on_ppr() {
 }
 
 #[test]
-fn a_declaration_on_the_paragraph_or_section_keeps_the_section() {
+fn known_limit_declaration_on_the_paragraph_or_section() {
     for on_paragraph in [true, false] {
         let mut section = FIRST.replace("w:probeExtra", "w15:probeExtra");
         if !on_paragraph {
@@ -369,9 +371,187 @@ fn a_declaration_on_the_paragraph_or_section_keeps_the_section() {
             }
         });
         let saved = write_docx_s13(insert(&source, 18), &source).unwrap();
-        check_saved(&saved, &section, "Section end!");
-        assert!(part(&saved, "word/document.xml").contains(NS));
+        check_saved(&saved, MODEL_SECTION, "Section end!");
+        assert_eq!(part(&saved, "word/document.xml").contains(NS), on_paragraph);
     }
+}
+
+#[test]
+fn known_limit_ignorable_only_on_the_paragraph() {
+    for prefix in ["mc", "互換"] {
+        let attr = format!(r#"{prefix}:Ignorable="w14""#);
+        let source = section_package(
+            "",
+            |p| p.replace("<w:p ", &format!("<w:p {attr} ")),
+            |xml| {
+                xml.replacen(r#" mc:Ignorable="w14""#, "", 1)
+                    .replace("xmlns:mc=", &format!("xmlns:{prefix}="))
+            },
+        );
+        let mut request = closer_request(&source, "Section end!");
+        let BlockContent::Paragraph(p) = &mut request.document.content[1] else {
+            panic!()
+        };
+        assert_eq!(p.extra_attributes[0].name, format!("{prefix}:Ignorable"));
+        Arc::make_mut(p).extra_attributes.clear();
+        let saved = write_docx_s13(request, &source).unwrap();
+        assert_section(&saved, MODEL_SECTION);
+        assert!(!part(&saved, "word/document.xml").contains(&attr));
+    }
+}
+
+#[test]
+fn known_limit_local_scope_inside_the_section() {
+    let root = format!(r#"<w:document xmlns:互換="{}" "#, namespaces::MC);
+    for attr in [NS, r#"互換:Ignorable="w14""#] {
+        let source = section_package(
+            "",
+            |p| p.replace("<w:sectPr><w:pgSz", &format!("<w:sectPr {attr}><w:pgSz")),
+            |xml| xml.replace("<w:document ", &root),
+        );
+        let saved = rewrite_closer(&source, "Section end!");
+        assert_section(&saved, MODEL_SECTION);
+    }
+}
+
+fn word_alias(prefix: &str, local: &str) -> Vec<u8> {
+    section_package(
+        "",
+        |p| p.replacen(&format!("<w:{local} "), &format!("<{prefix}:{local} "), 1),
+        |xml| {
+            let binding = format!(r#"xmlns:{prefix}="{}""#, namespaces::W);
+            xml.replace("<w:document ", &format!("<w:document {binding} "))
+        },
+    )
+}
+
+#[test]
+fn a_removed_header_reference_under_a_rebound_pic_prefix_stays_removed() {
+    let source = word_alias("pic", "headerReference");
+    let mut request = closer_request(&source, "Section end!");
+    let BlockContent::Paragraph(p) = &mut request.document.content[1] else {
+        panic!()
+    };
+    let section = Arc::make_mut(p).section_properties.as_mut().unwrap();
+    let headers = section.header_references.take().unwrap();
+    assert_eq!(headers[0].relationship_id, "rId7");
+    let saved = write_docx_s13(request, &source).unwrap();
+    let expected =
+        MODEL_SECTION.replace(r#"<w:headerReference w:type="default" r:id="rId7"/>"#, "");
+    assert_section(&saved, &expected);
+    assert!(!part(&saved, "word/document.xml").contains("headerReference"));
+}
+
+#[test]
+fn a_cleared_page_size_under_a_rebound_v_prefix_stays_cleared() {
+    let source = word_alias("v", "pgSz");
+    let mut request = closer_request(&source, "Section end!");
+    let BlockContent::Paragraph(p) = &mut request.document.content[1] else {
+        panic!()
+    };
+    let section = Arc::make_mut(p).section_properties.as_mut().unwrap();
+    assert_eq!(section.page_width.take(), Some(16838.0));
+    assert_eq!(section.page_height.take(), Some(11906.0));
+    assert_eq!(section.orientation.take().as_deref(), Some("landscape"));
+    let saved = write_docx_s13(request, &source).unwrap();
+    let size = r#"<w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>"#;
+    let expected = MODEL_SECTION.replace(size, "");
+    assert_section(&saved, &expected);
+    assert!(!part(&saved, "word/document.xml").contains("<v:pgSz"));
+}
+
+#[test]
+fn known_limit_word_alias_or_rebound_standard_prefix_at_the_root() {
+    let rebound = section_package(
+        "",
+        |p| p,
+        |xml| xml.replace("<w:document ", r#"<w:document xmlns:a="urn:other" "#),
+    );
+    for source in [word_alias("alias", "pgSz"), rebound] {
+        let saved = rewrite_closer(&source, "Section end!");
+        assert_section(&saved, MODEL_SECTION);
+    }
+}
+
+fn check_section_range(kind: &str) {
+    for boundary in ["Start", "End"] {
+        let tag = format!(r#"<w:{kind}{boundary} w:id="7"/>"#);
+        let source = package("", |p| {
+            p.replace("<w:sectPr><w:pgSz", &format!("<w:sectPr>{tag}<w:pgSz"))
+        });
+        let saved = rewrite_closer(&source, "Section end!");
+        assert_section(&saved, MODEL_SECTION);
+        let xml = part(&saved, "word/document.xml");
+        let expected = usize::from(kind == "perm");
+        assert_eq!(xml.matches(&tag).count(), expected, "{xml}");
+    }
+}
+
+#[test]
+fn permission_markers_in_section_history_are_written_once_outside_the_section() {
+    check_section_range("perm");
+}
+
+#[test]
+fn bookmarks_in_section_history_prevent_carry() {
+    check_section_range("bookmark");
+}
+
+#[test]
+fn comment_ranges_in_section_history_prevent_carry() {
+    check_section_range("commentRange");
+}
+
+#[test]
+fn move_ranges_in_section_history_prevent_carry() {
+    check_section_range("moveFromRange");
+    check_section_range("moveToRange");
+}
+
+#[test]
+fn custom_xml_ranges_in_section_history_prevent_carry() {
+    check_section_range("customXmlInsRange");
+    check_section_range("customXmlDelRange");
+    check_section_range("customXmlMoveFromRange");
+    check_section_range("customXmlMoveToRange");
+}
+
+#[test]
+fn a_root_ignorable_extension_in_the_section_keeps_its_bytes() {
+    let section = FIRST.replace("w:probeExtra", "ext:probeExtra");
+    let binding = r#"xmlns:ext="urn:extension" mc:Ignorable="w14 ext""#;
+    let source = section_package(
+        "",
+        |p| p.replace(FIRST, &section),
+        |xml| xml.replace(r#"mc:Ignorable="w14""#, binding),
+    );
+    let saved = rewrite_closer(&source, "Section end!");
+    assert_section(&saved, &section);
+    assert!(part(&saved, "word/document.xml").contains(binding));
+    assert_eq!(
+        open(&saved).paragraphs("body").unwrap()[1].text,
+        "Section end!"
+    );
+}
+
+#[test]
+fn rewriting_a_closer_in_two_nested_block_controls_keeps_the_section() {
+    let source = package("", |p| {
+        [2, 1].into_iter().fold(p, |inner, id| {
+            format!(
+                r#"<w:sdt><w:sdtPr><w:id w:val="{id}"/></w:sdtPr><w:sdtContent>{inner}</w:sdtContent></w:sdt>"#
+            )
+        })
+    });
+    let story = "body:sdt0:sdt0";
+    let mut request = insert_at(&source, story, 11);
+    rewrite(&mut request);
+    let saved = write_docx_s13(request, &source).unwrap();
+    assert_section(&saved, FIRST);
+    assert_eq!(
+        open(&saved).paragraphs(story).unwrap()[0].text,
+        "Section end!"
+    );
 }
 
 #[test]

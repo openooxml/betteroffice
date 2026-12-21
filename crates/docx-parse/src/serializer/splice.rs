@@ -3302,6 +3302,17 @@ fn keep_paragraph_sections(
             let Some(uri) = unescaped(source, range.clone()) else {
                 return;
             };
+            let expected = match prefix {
+                "a" => Some(crate::xml::namespaces::A),
+                "pic" => Some(crate::xml::namespaces::PIC),
+                _ => crate::xml::canonical_namespace(prefix),
+            };
+            if let Some(expected) = expected
+                && uri != expected
+                && crate::xml::strict_namespace(expected) != Some(uri.as_str())
+            {
+                return;
+            }
             inherited.insert(prefix.to_owned(), uri);
         }
     }
