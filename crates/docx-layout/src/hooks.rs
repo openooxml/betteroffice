@@ -298,10 +298,12 @@ pub(crate) fn layout_table_with_position(
     let mut row_index = 0usize;
     let mut consumed = 0.0f64; // px of rows[row_index] already placed on a previous fragment
     let mut cell_tops: Option<Vec<f64>> = None;
+    let mut keep_start_whole = false;
 
     'rows: while row_index < rows.len() {
-        let stable_room = !paginator.has_float_bands() && !paginator.next_page_may_be_shorter();
-        breaks.set_every_cell_starts(stable_room);
+        breaks.set_every_cell_starts(
+            !paginator.has_float_bands() && !paginator.next_page_may_be_shorter(),
+        );
         let state_idx = paginator.get_current();
         let available_height = paginator.get_available_height();
         let limited_by_float = available_height
@@ -319,11 +321,11 @@ pub(crate) fn layout_table_with_position(
             .map_or(rows[row_index].height - consumed, |tops| {
                 breaks.cell_remaining(row_index, tops)
             });
-        let row_cant_split = block
-            .rows
-            .get(row_index)
-            .and_then(|row| row.cant_split)
-            .unwrap_or(false);
+        let row_cant_split = std::mem::take(&mut keep_start_whole)
+            || block
+                .rows
+                .get(row_index)
+                .is_some_and(|row| row.cant_split == Some(true));
         // An exact-height row is atomic (its break geometry holds only the
         // full-height boundary), so like `cantSplit` it must move whole to the
         // next page when it fits there but not in the remaining space. A row
@@ -464,6 +466,7 @@ pub(crate) fn layout_table_with_position(
         let start_row = row_index;
         let clip_top = consumed;
         let mut used = 0.0f64;
+        let mut visible_body = false;
         let mut cur = row_index;
         // Px of `cur` already placed on a previous fragment. Only the first row of
         // this fragment can carry one (the rest start at 0); `cur == row_end` holds
@@ -530,6 +533,7 @@ pub(crate) fn layout_table_with_position(
 
             if used + remaining <= available_height {
                 // The rest of this row fits whole.
+                visible_body |= cur >= header_row_count && remaining > 0.0;
                 used += remaining;
                 if let Some(tops) = active_tops {
                     cell_clips.extend(breaks.cell_remainder(cur, tops).clips);
@@ -620,25 +624,25 @@ pub(crate) fn layout_table_with_position(
                 }
                 slice => slice,
             };
+            let free_to_move = if cur == 0 {
+                !kept_with_previous && !row_cant_split
+            } else {
+                visible_body && !block.rows.get(cur - 1).is_some_and(row_keeps_next)
+            };
             if start_off == 0.0
-                && stable_room
-                && paginator.column_region_top == paginator.state(state_idx).content_top
-                && !header_above_unavoidable_split
-                && (placeable > 0.0 || cell_slice.is_some())
-                && (cur > header_row_count || (cur == start_row && !kept_with_previous))
-                && (cur == 0 || !block.rows.get(cur - 1).is_some_and(row_keeps_next))
-                && let Some(minimum) = breaks.split_minimum(cur)
-                && minimum > budget
-                && minimum <= row_capacity
+                && free_to_move
+                && cell_slice
+                    .as_ref()
+                    .map_or(placeable > 0.0, |slice| !slice.complete)
+                && row_height <= column_capacity - header_rows_height
+                && paginator.same_single_column_next_page(state_idx)
+                && breaks.split_minimum(cur).is_some_and(|min| min > budget)
             {
-                if row_end > start_row {
-                    break;
-                }
-                if paginator.state(state_idx).pen_y != paginator.state(state_idx).content_top
-                    && fit_moved_cursor(paginator, minimum + header_overhead + pending_spacing)
-                {
+                keep_start_whole = true;
+                if cur == start_row {
                     continue 'rows;
                 }
+                break;
             }
             if let Some(slice) = cell_slice {
                 used += slice.height;
@@ -650,6 +654,7 @@ pub(crate) fn layout_table_with_position(
                 }
                 cell_clips.extend(slice.clips);
                 if slice.complete {
+                    visible_body |= cur >= header_row_count && slice.height > 0.0;
                     cur += 1;
                     continue;
                 }
@@ -819,7 +824,11 @@ pub(crate) fn layout_table_with_position(
             } else {
                 &breaks.kept
             };
-            let next_slice = minimum_row_slice(block, measure, next_breaks, row_index, consumed);
+            let next_slice = if keep_start_whole {
+                rows[row_index].height
+            } else {
+                minimum_row_slice(block, measure, next_breaks, row_index, consumed)
+            };
             let next_needed = if row_index >= header_row_count
                 && header_row_count > 0
                 && header_rows_height + next_slice <= column_capacity

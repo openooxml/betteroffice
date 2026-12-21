@@ -327,6 +327,20 @@ impl<'a> RowBreaks<'a> {
                 .is_some_and(|rule| rule != "atLeast")
             || source.cells.len() != measured.cells.len()
             || self.cells(row)?.is_empty()
+            || source.source_row.is_some()
+            || source
+                .cells
+                .iter()
+                .any(|cell| cell.merge_continuation == Some(true))
+            || measured
+                .cells
+                .iter()
+                .any(|cell| cell.row_span.is_some_and(|span| span != 1.0))
+            || self.block.rows.get(row + 1).is_some_and(|next| {
+                next.cells
+                    .iter()
+                    .any(|cell| cell.merge_continuation == Some(true))
+            })
         {
             return None;
         }

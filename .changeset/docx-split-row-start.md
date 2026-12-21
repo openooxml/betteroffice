@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Start a splittable table row on the next page or column when its minimum height fits there but exceeds the space left here.
+In single-column text, a splittable table row can now start on the next page when its minimum height exceeds the remaining space and the whole row fits there.
