@@ -9,7 +9,7 @@ use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::paragraph_identity::{
     ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
 };
-use docx_parse::paragraph_patch::{InsertedTextV1, UnitV1};
+use docx_parse::paragraph_patch::{InsertedTextV1, PatchErrorCode, UnitV1};
 use docx_parse::s9::{S9DocumentBodyWire, S9PackageWire, S9SectionWire};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::s13::{element_span, update_core_properties};
@@ -30,8 +30,8 @@ use super::revision_ids::{RevisionIdsError, SaveRevisionIds, assign_projected_re
 use super::sections::json_equal;
 use crate::compare::{Namespaces, is_revision, word_ids};
 use crate::identity::{
-    ParagraphIdentities, ParagraphOrigin, ParagraphRef, ParagraphSavePlan, SourceIndex,
-    SpliceAnchor, SplicedPart,
+    ParagraphIdOrigin, ParagraphIdentities, ParagraphOrigin, ParagraphRef, ParagraphSavePlan,
+    SourceIndex, SpliceAnchor, SplicedPart,
 };
 use crate::ops::utf16_len;
 use crate::projection::{
@@ -315,7 +315,7 @@ impl BodySourceCheck {
 
 enum SaveTarget<'a> {
     Request(bool),
-    Native(&'a mut Option<BookmarkSplice>),
+    Native(&'a mut Option<SessionSave>),
 }
 
 impl EditingDoc {
@@ -330,16 +330,6 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<SessionSave, SessionSaveError> {
-        let mut bookmark = None;
-        self.save_native(options, &mut bookmark)
-            .map_err(|error| bookmark.map_or(error, |splice| splice.refusal.into()))
-    }
-
-    fn save_native(
-        &self,
-        options: &SessionSaveOptions,
-        bookmark: &mut Option<BookmarkSplice>,
-    ) -> Result<SessionSave, SessionSaveError> {
         self.refuse_explicit_ids_beside_saved_ids(options)?;
         let index = self.source_index().ok_or(SessionSaveError::NoSource)?;
         let source = index.bytes();
@@ -349,14 +339,18 @@ impl EditingDoc {
             .validate()
             .map_err(|error| SessionSaveError::Write(error.to_string()))?;
         let stamping = options.update_modified_date || options.modified_by.is_some();
+        let mut bookmark = None;
         let Some(mut prepared) = self.prepare_save(
             options,
             &index,
             unchanged,
             determinism,
-            SaveTarget::Native(bookmark),
+            SaveTarget::Native(&mut bookmark),
         )?
         else {
+            if let Some(saved) = bookmark {
+                return Ok(saved);
+            }
             let saved = if stamping {
                 save_stamp(&source, options)?
             } else {
@@ -377,12 +371,6 @@ impl EditingDoc {
             prepared.assign_revision_ids(&original_parts, None)?;
             write_docx_s13_parts_with_report(prepared.request, &original_parts, Some(&source))
                 .map_err(|error| SessionSaveError::Write(error.to_string()))?
-        };
-        let bytes = match bookmark {
-            Some(splice) => splice
-                .apply(&bytes, &index.parse_limits)
-                .ok_or_else(|| SessionSaveError::Unsupported(splice.refusal.clone()))?,
-            None => bytes,
         };
         let mut saved_parts: BTreeMap<_, _> = ooxml_opc::unzip_parts(&bytes)
             .map_err(SessionSaveError::Write)?
@@ -420,7 +408,7 @@ impl EditingDoc {
         }
         changed_parts.extend(saved_parts.into_keys());
         let mut saved_revision_ids = self.saved_revision_ids.lock().unwrap();
-        if bookmark.is_none() && (!options.revision_ids.is_empty() || self.version() == version) {
+        if !options.revision_ids.is_empty() || self.version() == version {
             *saved_revision_ids = None;
         }
         Ok(SessionSave {
@@ -516,7 +504,7 @@ impl EditingDoc {
         source: &SourceIndex,
         unchanged: bool,
         determinism: SerializerDeterminism,
-        mut target: SaveTarget<'_>,
+        target: SaveTarget<'_>,
     ) -> Result<Option<PreparedSave>, SessionSaveError> {
         if options.source_paragraphs.is_some() || !options.revision_ids.is_empty() {
             let part = source.body_part_path().ok_or_else(|| {
@@ -541,7 +529,7 @@ impl EditingDoc {
         self.refuse_comment_edits(false)?;
         self.refuse_session_state(false)?;
         let identities = self.paragraph_identities();
-        let mut plan = self.paragraph_save_plan();
+        let plan = self.paragraph_save_plan();
         let body_part = body_part(&identities);
         let retain_plain_text_edits = matches!(target, SaveTarget::Request(true));
         let written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
@@ -570,7 +558,7 @@ impl EditingDoc {
         }
         let keys = self.body_keys()?;
         if let Err(refusal) = refuse_deferrals(&output, &keys, &written, false) {
-            let (slot, paragraph) = match (&mut target, &refusal) {
+            let (slot, paragraph) = match (target, &refusal) {
                 (
                     SaveTarget::Native(slot),
                     Unsupported::Paragraph {
@@ -578,25 +566,34 @@ impl EditingDoc {
                         kind,
                         paragraph,
                     },
-                ) if kind == "bookmarks" => (slot, *paragraph),
+                ) if kind == "bookmarks"
+                    && !options.update_modified_date
+                    && options.modified_by.is_none()
+                    && options.revision_ids.is_empty()
+                    && options.source_paragraphs.is_none() =>
+                {
+                    (slot, *paragraph)
+                }
                 _ => return Err(refusal.into()),
             };
             let key = &keys[paragraph];
             let ordinal = *written.seeded.get(key).ok_or_else(|| refusal.clone())?;
-            if written.changed.len() != 1
-                || !written.inserted.is_empty()
-                || !written.removed.is_empty()
+            let package = &output.document.package;
+            let source_package = &source_model.document.package;
+            if !bookmark_plan(&plan, &body_part, ordinal, key)
+                || source.body_part_path() != Some(body_part.as_str())
+                || !output.created_list_sites.is_empty()
+                || !output.session_revision_placeholders.is_empty()
+                || package.numbering != source_package.numbering
+                || package.settings != source_package.settings
+                || package.document.comments != source_body.comments
             {
                 return Err(refusal.into());
             }
-            let original =
-                source_paragraph(&source_body.content, ordinal).ok_or_else(|| refusal.clone())?;
-            let projected = output
-                .document
-                .package
+            let projected = package
                 .document
                 .content
-                .iter_mut()
+                .iter()
                 .filter_map(|block| match block {
                     BlockContent::Paragraph(p) => Some(p),
                     _ => None,
@@ -604,24 +601,37 @@ impl EditingDoc {
                 .nth(paragraph)
                 .filter(|p| p.source_ordinal == Some(ordinal))
                 .ok_or_else(|| refusal.clone())?;
-            let mut retained = Arc::clone(original);
-            if projected.para_id != original.para_id {
-                let paragraph = Arc::make_mut(&mut retained);
-                paragraph.para_id.clone_from(&projected.para_id);
-                paragraph.repeated_para_id = projected.repeated_para_id;
+            let original =
+                source_paragraph(&source_body.content, ordinal).ok_or_else(|| refusal.clone())?;
+            let allocated = bookmark_allocation(&identities, key).ok_or_else(|| refusal.clone())?;
+            if projected.para_id.as_deref() != allocated.or(original.para_id.as_deref()) {
+                return Err(refusal.into());
             }
-            **slot = Some(
-                self.bookmark_splice(source, &body_part, &retained, key, &refusal)
-                    .ok_or(refusal)?,
-            );
-            *projected = retained;
             output.deferred.retain(|deferred| {
                 !(deferred.story_id == BODY_STORY
                     && deferred.paragraph == Some(paragraph)
                     && deferred.family == ProjectionFamily::Markers
                     && deferred.kind == "bookmarks")
             });
-            refuse_deferrals(&output, &keys, &written, false)?;
+            if refuse_deferrals(&output, &keys, &written, false).is_err()
+                || refuse_spanning_fields(&output, &keys, &written).is_err()
+                || refuse_written_source_fields(
+                    source,
+                    &body_part,
+                    &written,
+                    &keys,
+                    std::iter::once(ordinal),
+                    true,
+                )
+                .is_err()
+            {
+                return Err(refusal.into());
+            }
+            *slot = Some(
+                self.save_bookmark(source, &body_part, original, key, allocated)
+                    .ok_or(refusal)?,
+            );
+            return Ok(None);
         }
         refuse_spanning_fields(&output, &keys, &written)?;
         if !output.created_list_sites.is_empty() {
@@ -643,7 +653,7 @@ impl EditingDoc {
         } = output;
         if let Some(part) = plan
             .spliced_parts
-            .iter_mut()
+            .iter()
             .find(|part| part.part == body_part)
         {
             refuse_written_source_fields(
@@ -654,18 +664,6 @@ impl EditingDoc {
                 part.changed.iter().copied(),
                 true,
             )?;
-            if let SaveTarget::Native(Some(splice)) = target {
-                if part.changed != [splice.ordinal] {
-                    return Err(splice.refusal.clone().into());
-                }
-                part.changed.retain(|&ordinal| ordinal != splice.ordinal);
-                part.legacy_paragraphs
-                    .retain(|legacy| legacy.ordinal != splice.ordinal);
-                part.paragraph_patches
-                    .retain(|patch| patch.ordinal != splice.ordinal);
-                part.format_only
-                    .retain(|&ordinal| ordinal != splice.ordinal);
-            }
         }
         validate_core_stamp(source, options)?;
         let request = save_request(
@@ -1407,15 +1405,70 @@ fn typed_as_inherited(text: &InsertedTextV1, mark: Option<&serde_json::Value>) -
             .all(|(key, value)| text.inherit.get(key) == Some(value))
 }
 
-struct BookmarkSplice {
-    refusal: Unsupported,
-    part: String,
-    ordinal: u32,
-    expected: String,
-    path: [u32; 2],
-    replacement: String,
-    text: String,
-    end: u32,
+fn bookmark_plan(plan: &ParagraphSavePlan, body: &str, ordinal: u32, key: &str) -> bool {
+    let [(path, touched)] = plan.touched_parts.as_slice() else {
+        return false;
+    };
+    if path != body
+        || touched.as_slice() != [ordinal]
+        || !plan.assignments.is_empty()
+        || !plan.whole_parts.is_empty()
+        || !plan.section_spliced_parts.is_empty()
+        || plan.patched_parts.iter().any(|(_, ids)| !ids.is_empty())
+    {
+        return false;
+    }
+    let Some(part) = plan.spliced_parts.iter().find(|part| part.part == body) else {
+        return false;
+    };
+    if part.changed != [ordinal]
+        || !part.inserted.is_empty()
+        || !part.removed.is_empty()
+        || !part.section_only.is_empty()
+        || !part.format_only.is_empty()
+        || !part.table_patches.is_empty()
+    {
+        return false;
+    }
+    match (
+        part.paragraph_patches.as_slice(),
+        part.legacy_paragraphs.as_slice(),
+    ) {
+        ([patch], []) => {
+            patch.ordinal == ordinal
+                && patch.session_key == key
+                && patch.run_edits.is_empty()
+                && patch.para_deltas.is_empty()
+                && patch.text_edits.len() == 1
+        }
+        ([], [marker]) => {
+            marker.ordinal == ordinal
+                && marker.code == PatchErrorCode::UnsupportedStructure
+                && marker.detail == "marker: mutation or touch"
+        }
+        _ => false,
+    }
+}
+
+fn bookmark_allocation<'a>(
+    identities: &'a ParagraphIdentities,
+    key: &str,
+) -> Option<Option<&'a str>> {
+    let mut allocated = None;
+    for identity in &identities.paragraphs {
+        if matches!(identity.id_origin, None | Some(ParagraphIdOrigin::Source)) {
+            continue;
+        }
+        if allocated.is_some()
+            || identity.id_origin != Some(ParagraphIdOrigin::Persisted)
+            || !matches!(&identity.paragraph, ParagraphRef::Session { story, para_id }
+                if story == BODY_STORY && para_id == key)
+        {
+            return None;
+        }
+        allocated = Some(identity.ooxml_para_id.as_deref()?);
+    }
+    Some(allocated)
 }
 
 fn source_paragraph(blocks: &[BlockContent], ordinal: u32) -> Option<&Arc<Paragraph>> {
@@ -1430,82 +1483,45 @@ fn paragraph_span(xml: &str, ordinal: u32) -> Option<std::ops::Range<usize>> {
     Some(start..start + element_span(&xml[start..], &[])?.end)
 }
 
-impl BookmarkSplice {
-    fn apply(&self, bytes: &[u8], limits: &ParseLimits) -> Option<Vec<u8>> {
-        let mut parts = ooxml_opc::unzip_parts(bytes).ok()?;
-        ooxml_opc::parse_content_types(&parts).ok()?;
-        if let Some((_, core)) = parts.iter().find(|(path, _)| path == CORE_PROPERTIES_PART)
-            && !docx_parse::xml::reads_as_written(core)
-        {
-            return None;
+fn bookmark_text_span(paragraph: &str, path: [u32; 2]) -> Option<std::ops::Range<usize>> {
+    let target = element_span(paragraph, &path)?;
+    let element = paragraph.get(target.clone())?;
+    let mut quote = None;
+    let from = element.find(|ch| match quote {
+        Some(open) if ch == open => {
+            quote = None;
+            false
         }
-        let (_, body) = parts.iter_mut().find(|(path, _)| path == &self.part)?;
-        let mut xml = String::from_utf8(std::mem::take(body)).ok()?;
-        let span = paragraph_span(&xml, self.ordinal)?;
-        let paragraph = &xml[span.clone()];
-        if paragraph != self.expected {
-            return None;
+        None if matches!(ch, '\'' | '"') => {
+            quote = Some(ch);
+            false
         }
-        let target = element_span(paragraph, &self.path)?;
-        let element = &paragraph[target.clone()];
-        let mut quote = None;
-        let from = element.find(|ch| match quote {
-            Some(open) if ch == open => {
-                quote = None;
-                false
-            }
-            None if matches!(ch, '\'' | '"') => {
-                quote = Some(ch);
-                false
-            }
-            _ => quote.is_none() && ch == '>',
-        })? + 1;
-        let to = element.rfind("</w:t")?;
-        if element.get(from..to)?.contains('<') {
-            return None;
-        }
-        let start = span.start + target.start;
-        xml.replace_range(start + from..start + to, &self.replacement);
-        *body = xml.into_bytes();
-        let saved = ooxml_opc::rezip_parts_preserving(&parts, bytes).ok()?;
-        let options = docx_parse::S9ParseOptions {
-            source_ordinals: true,
-            ..Default::default()
-        };
-        let (parsed, reopened) =
-            docx_parse::parse_docx_s9_wire_parts_with_limits(&saved, options, limits).ok()?;
-        let paragraph = source_paragraph(&parsed.document.package.document.content, self.ordinal)?;
-        let offsets = paragraph.content.iter().filter_map(|item| match item {
-            ParagraphContent::Inline(InlineNode::BookmarkStart(mark)) => {
-                Some((true, mark.position.as_ref().and_then(|pos| pos.offset)))
-            }
-            ParagraphContent::Inline(InlineNode::BookmarkEnd(mark)) => {
-                Some((false, mark.position.as_ref().and_then(|pos| pos.offset)))
-            }
-            _ => None,
-        });
-        (parts == reopened
-            && get_paragraph_text(paragraph) == self.text
-            && offsets.eq([(true, Some(0.0)), (false, Some(f64::from(self.end)))]))
-        .then_some(saved)
+        _ => quote.is_none() && ch == '>',
+    })? + 1;
+    let to = element.rfind("</w:t")?;
+    if element.get(from..to)?.contains('<') {
+        return None;
     }
+    Some(target.start + from..target.start + to)
 }
 
 impl EditingDoc {
-    fn bookmark_splice(
+    fn save_bookmark(
         &self,
         source: &SourceIndex,
         part: &str,
         retained: &Paragraph,
         key: &str,
-        refusal: &Unsupported,
-    ) -> Option<BookmarkSplice> {
+        allocated: Option<&str>,
+    ) -> Option<SessionSave> {
         let ordinal = retained.source_ordinal?;
-        let bytes = read_source_part(&source.bytes(), part).ok()?;
-        let xml = std::str::from_utf8(&bytes).ok()?;
+        let bytes = source.bytes();
+        let mut parts = ooxml_opc::unzip_parts(&bytes).ok()?;
+        let (_, body) = parts.iter_mut().find(|(path, _)| path == part)?;
+        let xml = std::str::from_utf8(body).ok()?;
         let mut budget = ParseBudget::new(&source.parse_limits);
         budget.record_source_ordinals();
-        let root = parse_source_part(&bytes, part, &mut budget).ok()??;
+        let root = parse_source_part(body, part, &mut budget).ok()??;
         let paragraph = root
             .child("w", "body")?
             .children_named("w", "p")
@@ -1561,25 +1577,119 @@ impl EditingDoc {
         {
             return None;
         }
-        let stamped;
-        let xml = if let Some(id) = &retained.para_id
-            && paragraph.attributes.get("w14:paraId") != Some(id)
+        let span = paragraph_span(xml, ordinal)?;
+        let path = [props as u32 + 1 + u32::from(collapsed), index];
+        let range = bookmark_text_span(xml.get(span.clone())?, path)?;
+        let mut edited = xml.to_owned();
+        edited.replace_range(
+            span.start + range.start..span.start + range.end,
+            &docx_parse::serializer::escape_xml(new),
+        );
+        if let Some(id) = allocated {
+            if retained.para_id.is_some() {
+                return None;
+            }
+            let ids = BTreeMap::from([(ordinal, id.to_owned())]);
+            edited = patch_paragraph_ids(&edited, &ids, true)?;
+        }
+        let changed = paragraph_span(&edited, ordinal)?;
+        if xml[..span.start] != edited[..changed.start]
+            || xml[span.end..] != edited[changed.end..]
+            || edited == xml
         {
-            stamped = patch_paragraph_ids(xml, &BTreeMap::from([(ordinal, id.clone())]), true)?;
-            &stamped
-        } else {
-            xml
+            return None;
+        }
+        *body = edited.into_bytes();
+        let saved = ooxml_opc::rezip_parts_preserving(&parts, &bytes).ok()?;
+        let options = docx_parse::S9ParseOptions {
+            source_ordinals: true,
+            ..Default::default()
         };
-        Some(BookmarkSplice {
-            refusal: refusal.clone(),
-            part: part.to_owned(),
-            ordinal,
-            expected: xml[paragraph_span(xml, ordinal)?].to_owned(),
-            path: [props as u32 + 1 + u32::from(collapsed), index],
-            replacement: docx_parse::serializer::escape_xml(new),
-            end: if collapsed { 0 } else { utf16_len(&text) },
-            text,
+        let (parsed, reopened) =
+            docx_parse::parse_docx_s9_wire_parts_with_limits(&saved, options, &source.parse_limits)
+                .ok()?;
+        let paragraph = source_paragraph(&parsed.document.package.document.content, ordinal)?;
+        let offsets = paragraph.content.iter().filter_map(|item| match item {
+            ParagraphContent::Inline(InlineNode::BookmarkStart(mark)) => {
+                Some((true, mark.position.as_ref().and_then(|pos| pos.offset)))
+            }
+            ParagraphContent::Inline(InlineNode::BookmarkEnd(mark)) => {
+                Some((false, mark.position.as_ref().and_then(|pos| pos.offset)))
+            }
+            _ => None,
+        });
+        let end = if collapsed { 0 } else { utf16_len(&text) };
+        if parts != reopened
+            || paragraph.para_id.as_deref() != allocated.or(retained.para_id.as_deref())
+            || get_paragraph_text(paragraph) != text
+            || !offsets.eq([(true, Some(0.0)), (false, Some(f64::from(end)))])
+        {
+            return None;
+        }
+        let fresh = EditingDoc::new(1);
+        crate::seed::seed_stories_with_limits(&fresh, &saved, &source.parse_limits).ok()?;
+        self.verify_bookmark_segments(&fresh, key, allocated, new)?;
+        Some(SessionSave {
+            bytes: saved,
+            report: SessionSaveReport {
+                changed_parts: vec![part.to_owned()],
+                ..Default::default()
+            },
         })
+    }
+
+    fn verify_bookmark_segments(
+        &self,
+        fresh: &EditingDoc,
+        key: &str,
+        allocated: Option<&str>,
+        new: &str,
+    ) -> Option<()> {
+        let mut expected = self.story_segments(BODY_STORY).ok()?;
+        let props = expected
+            .iter_mut()
+            .find_map(|segment| match &mut segment.content {
+                SegmentContent::Pilcrow(props) if props.para_id == key => Some(props),
+                _ => None,
+            })?;
+        if let Some(id) = allocated {
+            props.para_id = id.to_owned();
+        }
+        if let Some(yrs::Any::Array(runs)) = props.values.get_mut("_originalRunBoundaries") {
+            let yrs::Any::Map(first) = Arc::make_mut(runs).first_mut()? else {
+                return None;
+            };
+            let first = Arc::make_mut(first);
+            first.insert("text".to_owned(), yrs::Any::String(Arc::from(new)));
+            if new.is_empty() {
+                first.remove("marksKey");
+            }
+        }
+        if fresh.story_segments(BODY_STORY).ok()? != expected {
+            return None;
+        }
+        let stories = |doc: &EditingDoc| {
+            let txn = doc.yrs_doc().transact();
+            let stories = txn.get_map(crate::STORIES)?;
+            Some(
+                crate::live_stories(&stories, &txn)
+                    .map(|(id, _)| id.to_owned())
+                    .collect::<BTreeSet<_>>(),
+            )
+        };
+        let ids = stories(self)?;
+        if ids != stories(fresh)? {
+            return None;
+        }
+        for id in ids {
+            if self.story_paragraph_ids(&id).ok()? != fresh.story_paragraph_ids(&id).ok()?
+                || (id != BODY_STORY
+                    && self.story_segments(&id).ok()? != fresh.story_segments(&id).ok()?)
+            {
+                return None;
+            }
+        }
+        Some(())
     }
 
     fn bookmark_edit(
@@ -1589,10 +1699,6 @@ impl EditingDoc {
         old: &str,
         collapsed: bool,
     ) -> Option<(String, u32)> {
-        let seeded = EditingDoc::new(1);
-        crate::seed::seed_stories_with_limits(&seeded, &source.bytes(), &source.parse_limits)
-            .ok()?;
-        let mut expected = seeded.paragraph_segments(BODY_STORY, key).ok()??;
         let live = self.paragraph_segments(BODY_STORY, key).ok()??;
         let mut text = String::new();
         for segment in &live {
@@ -1606,6 +1712,10 @@ impl EditingDoc {
         let width = utf16_len(old);
         let length = utf16_len(&text);
         let at = self.bookmark_insert_offset(key, width, length)?;
+        let seeded = EditingDoc::new(1);
+        crate::seed::seed_stories_with_limits(&seeded, &source.bytes(), &source.parse_limits)
+            .ok()?;
+        let mut expected = seeded.paragraph_segments(BODY_STORY, key).ok()??;
         if text.is_empty() {
             if !matches!(&expected.first()?.content, SegmentContent::Text(value) if value == old) {
                 return None;

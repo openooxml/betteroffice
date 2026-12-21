@@ -306,22 +306,7 @@ fn boundary_bookmark_matrix() {
                     Ok(bytes) => bytes,
                     Err(e) if required => return Err(format!("refused:{}", reason(e))),
                     Err(e) => {
-                        if edit == Edit::InsertEnd
-                            && matches!(
-                                shape,
-                                "whole"
-                                    | "collapsed_start"
-                                    | "collapsed_end"
-                                    | "collapsed_both"
-                                    | "zero_width_start"
-                                    | "cross_paragraph"
-                                    | "nested"
-                                    | "overlapping"
-                                    | "unicode"
-                            )
-                        {
-                            assert_paragraph_error(&e, ProjectionFamily::Markers, "bookmarks");
-                        }
+                        assert_matrix_refusal(shape, edit, &e);
                         return Ok(format!("refused:{}", reason(e)));
                     }
                 };
@@ -370,6 +355,39 @@ fn boundary_bookmark_matrix() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn assert_matrix_refusal(shape: &str, edit: Edit, error: &SessionSaveError) {
+    let SessionSaveError::Unsupported(actual) = error else {
+        panic!("unexpected save error {error:?}");
+    };
+    if shape == "comment" {
+        assert_eq!(*actual, Unsupported::Comments);
+        return;
+    }
+    let paragraph = match (shape, edit) {
+        (_, Edit::JoinPrevious) => 0,
+        ("collapsed_start" | "collapsed_both" | "zero_width_start", Edit::EnterStart) => 1,
+        (_, Edit::EnterStart) | ("collapsed_end", Edit::EnterMiddle) => 2,
+        _ => 1,
+    };
+    let (family, kind) = match (shape, edit) {
+        ("field", Edit::JoinPrevious | Edit::EnterStart) => {
+            (ProjectionFamily::Fields, "unsourcedField")
+        }
+        (_, Edit::DeleteAll | Edit::ReplaceAll) => (ProjectionFamily::Markers, "bookmarks"),
+        ("hyperlink" | "control_hyperlink", _) => (ProjectionFamily::Fields, "hyperlink"),
+        ("tracked", _) => (ProjectionFamily::Markers, "ins"),
+        _ => (ProjectionFamily::Markers, "bookmarks"),
+    };
+    assert_eq!(
+        *actual,
+        Unsupported::Paragraph {
+            family,
+            kind: kind.to_owned(),
+            paragraph,
+        }
+    );
 }
 
 #[test]
@@ -597,7 +615,7 @@ fn bookmarked_doc_with_core() -> TestResult<EditingDoc> {
     let mut parts = Package::new(&para("1A000001", &format!("{START}{BETA}{END}"))).parts();
     parts.push((
         "docProps/core.xml".to_owned(),
-        br#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"><cp:lastModifiedBy>Original</cp:lastModifiedBy></cp:coreProperties>"#.to_vec(),
+        br#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"><cp:lastModifiedBy xml:space="preserve"> Original </cp:lastModifiedBy></cp:coreProperties>"#.to_vec(),
     ));
     let doc = EditingDoc::new(7);
     seed_from_docx(&doc, &ooxml_opc::rezip_parts(&parts)?)?;
@@ -611,61 +629,110 @@ fn prepending_keeps_the_persisted_bookmarked_paragraph_id() -> TestResult<()> {
     seed_from_docx(&doc, &source)?;
     let ids = doc.persist_paragraph_ids().unwrap();
     let id = &ids.assignments[0].ooxml_para_id;
-    let baseline = doc.save_docx()?.bytes;
     prepend_x(&doc)?;
     let saved = doc.save_docx()?.bytes;
     let paragraph = saved_paragraph(&saved, 0)?;
     assert_eq!(paragraph.attributes.get("w14:paraId"), Some(id));
-    assert_only_text_changed(&baseline, &saved, "Beta", "XBeta")
+    let expected = Package::new(&para(id, &format!("{START}{BETA}{END}"))).bytes();
+    assert_only_text_changed(&expected, &saved, "Beta", "XBeta")
 }
 
 #[test]
-fn invalid_modified_by_keeps_the_bookmark_refusal() -> TestResult<()> {
+fn persisting_another_paragraph_id_keeps_the_bookmark_refusal() -> TestResult<()> {
+    let body = format!("<w:p>{START}{BETA}{END}</w:p><w:p>{BETA}</w:p>");
+    let source = Package::new(&body).bytes();
+    let doc = EditingDoc::new(7);
+    seed_from_docx(&doc, &source)?;
+    assert_eq!(doc.persist_paragraph_ids().unwrap().assignments.len(), 2);
+    prepend_x(&doc)?;
+    assert_first_bookmark_refusal(doc.save_docx().unwrap_err());
+    Ok(())
+}
+
+#[test]
+fn revision_id_validation_precedes_the_bookmark_refusal() -> TestResult<()> {
     let doc = bookmarked_doc_with_core()?;
-    let mut options = SessionSaveOptions {
-        modified_by: Some("Ada".to_owned()),
+    prepend_x(&doc)?;
+    let mut options = SessionSaveOptions::default();
+    let numbers = RevisionNumbers {
+        insertion: Some(101),
+        deletion: None,
+    };
+    options.revision_ids.insert("first".to_owned(), numbers);
+    assert_first_bookmark_refusal(doc.save_docx_with_options(&options).unwrap_err());
+    options.revision_ids.insert("second".to_owned(), numbers);
+    assert!(matches!(
+        doc.save_docx_with_options(&options),
+        Err(SessionSaveError::Write(message))
+            if message == "mapped revision id 101 is shared by multiple revisions"
+    ));
+    Ok(())
+}
+
+#[test]
+fn stamping_a_bookmark_with_preserved_last_modified_by_is_refused() -> TestResult<()> {
+    let doc = bookmarked_doc_with_core()?;
+    prepend_x(&doc)?;
+    for author in ["Ada", "A\u{1}B"] {
+        let options = SessionSaveOptions {
+            modified_by: Some(author.to_owned()),
+            ..Default::default()
+        };
+        assert_first_bookmark_refusal(doc.save_docx_with_options(&options).unwrap_err());
+    }
+    let options = SessionSaveOptions {
+        update_modified_date: true,
         ..Default::default()
     };
-    let baseline = doc.save_docx_with_options(&options)?.bytes;
-    prepend_x(&doc)?;
-    let saved = doc.save_docx_with_options(&options)?.bytes;
-    assert_only_text_changed(&baseline, &saved, "Beta", "XBeta")?;
-    options.modified_by = Some("A\u{1}B".to_owned());
     assert_first_bookmark_refusal(doc.save_docx_with_options(&options).unwrap_err());
     Ok(())
 }
 
-#[test]
-fn duplicate_header_override_keeps_the_bookmark_refusal() -> TestResult<()> {
+fn header_parts(id: &str) -> Vec<(String, Vec<u8>)> {
     let header_text = para("10000002", &run("Header"));
     let header = format!(r#"<w:hdr {NS}>{header_text}</w:hdr>"#);
     let body = format!(
-        r#"{}<w:sectPr><w:headerReference r:id="rId0" w:type="default"/></w:sectPr>"#,
+        r#"{}<w:sectPr><w:headerReference r:id="{id}" w:type="default"/></w:sectPr>"#,
         para("10000001", &format!("{START}{}{END}", run("Body")))
     );
-    let mut parts = Package::new(&body)
-        .part("header1.xml", "rId0", "header", "header", &header)
-        .parts();
-    let baseline = ooxml_opc::rezip_parts(&parts)?;
-    let plain = EditingDoc::new(7);
-    seed_from_docx(&plain, &baseline)?;
-    prepend_x(&plain)?;
-    assert_only_text_changed(&baseline, &plain.save_docx()?.bytes, "Body", "XBody")?;
-    let (_, types) = parts
-        .iter_mut()
-        .find(|(path, _)| path == "[Content_Types].xml")
-        .unwrap();
-    *types = std::str::from_utf8(types)?
-        .replace(
-            r#"PartName="/word/header1.xml""#,
-            "PartName='/word/header1.xml'",
-        )
-        .into_bytes();
+    Package::new(&body)
+        .part("header1.xml", id, "header", "header", &header)
+        .parts()
+}
+
+fn assert_header_preserved(parts: &[(String, Vec<u8>)]) -> TestResult<()> {
+    let source = ooxml_opc::rezip_parts(parts)?;
     let doc = EditingDoc::new(7);
-    seed_from_docx(&doc, &ooxml_opc::rezip_parts(&parts)?)?;
+    seed_from_docx(&doc, &source)?;
     prepend_x(&doc)?;
-    assert_first_bookmark_refusal(doc.save_docx().unwrap_err());
+    let saved = doc.save_docx()?;
+    assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
+    assert!(saved.report.kept_unchanged.is_empty());
+    assert!(saved.report.kept_paragraphs.is_empty());
+    assert!(saved.report.structure_dropped.is_empty());
+    assert_only_text_changed(&source, &saved.bytes, "Body", "XBody")
+}
+
+#[test]
+fn bookmark_save_preserves_single_quoted_header_attributes() -> TestResult<()> {
+    assert_header_preserved(&header_parts("rId0"))?;
+    for (part, attr) in [
+        ("word/_rels/document.xml.rels", r#"Id="rId0""#),
+        ("[Content_Types].xml", r#"PartName="/word/header1.xml""#),
+    ] {
+        let mut parts = header_parts("rId0");
+        let (_, bytes) = parts.iter_mut().find(|(path, _)| path == part).unwrap();
+        let xml = std::str::from_utf8(bytes)?;
+        assert_eq!(xml.matches(attr).count(), 1);
+        *bytes = xml.replace(attr, &attr.replace('"', "'")).into_bytes();
+        assert_header_preserved(&parts)?;
+    }
     Ok(())
+}
+
+#[test]
+fn bookmark_save_preserves_a_non_ascii_header_relationship_id() -> TestResult<()> {
+    assert_header_preserved(&header_parts("rIdé"))
 }
 
 #[test]
@@ -800,27 +867,12 @@ fn prepending_to_bookmarked_text_keeps_second_run_shading_or_refuses() -> TestRe
 }
 
 #[test]
-fn editing_bookmarked_and_following_text_preserves_the_run_border_or_refuses() -> TestResult<()> {
+fn editing_bookmarked_and_following_bordered_text_is_refused() -> TestResult<()> {
     let next = r#"<w:r><w:rPr><w:bdr w:val="single" w:sz="8"/></w:rPr><w:t>Next</w:t></w:r>"#;
     let fixture = package(&format!("{START}{}{END}", run("Beta")), next);
     let session = prepend(fixture, "X")?;
     session.insert_text("body", "1A000003", 2, "Y", None, None)?;
-    match save(&session) {
-        Ok(bytes) => {
-            let expected = package(
-                &format!("{START}{}{END}", run("XBeta")),
-                &next.replace("Next", "NeYxt"),
-            );
-            assert_eq!(document_xml(&bytes)?, document_xml(&expected.bytes())?);
-            let paragraph = saved_paragraph(&bytes, 2)?;
-            assert!(paragraph.children_named("w", "r").any(|run| {
-                run.child("w", "rPr")
-                    .and_then(|props| props.child("w", "bdr"))
-                    .is_some()
-            }));
-        }
-        Err(error) => assert_paragraph_error(&error, ProjectionFamily::Markers, "bookmarks"),
-    }
+    assert_bookmark_refusal(&session);
     Ok(())
 }
 
@@ -984,11 +1036,12 @@ fn two_closing_brackets_prepended_to_greater_than_beta() -> TestResult<()> {
 #[test]
 fn cdata_terminators_in_source_and_inserted_text_are_escaped() -> TestResult<()> {
     let source = format!("{START}{END}<w:r><w:t>]]&gt;Beta</w:t></w:r>");
+    check_insert(&source, 3, "]]>", None)?;
     check_insert(
         &source,
-        3,
+        4,
         "]]>",
-        Some(&source.replace("Beta", "]]&gt;Beta")),
+        Some(&source.replace("Beta", "B]]&gt;eta")),
     )
 }
 
