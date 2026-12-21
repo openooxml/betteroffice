@@ -2636,7 +2636,10 @@ fn find_max_relationship_id(xml: &str) -> u64 {
         if let Ok(value) = digits.parse::<u64>() {
             maximum = maximum.max(value);
         }
-        cursor = start + digits.len().max(1);
+        cursor = start + digits.len();
+        if digits.is_empty() {
+            cursor += xml[start..].chars().next().map_or(0, char::len_utf8);
+        }
     }
     maximum
 }
@@ -2708,7 +2711,7 @@ impl RelationshipsIndex {
             .map(|tag| RelationshipEntry::parse(&xml, tag))
             .collect();
         Self {
-            next_number: find_max_relationship_id(&xml) + 1,
+            next_number: find_max_relationship_id(&xml).wrapping_add(1),
             existing_count: entries.len(),
             entries,
             xml,
@@ -2841,7 +2844,7 @@ impl RelationshipsIndex {
                 .parse::<u64>()
                 .ok()
         }) {
-            self.next_number = self.next_number.max(number + 1);
+            self.next_number = self.next_number.max(number.wrapping_add(1));
         }
         let position = self.entries.len();
         let entry = RelationshipEntry::staged(self.appended.len(), &element);
@@ -6200,5 +6203,148 @@ mod tests {
         assert!(allocates(&written));
         let copied = spanning_field(json!([drawing_run("")]), json!([]));
         assert!(!allocates(&copied));
+    }
+
+    #[test]
+    fn relationship_id_scan_advances_past_digits_or_one_character() {
+        assert_eq!(find_max_relationship_id(r#"Id="rIdId="rId7""#), 0);
+        assert_eq!(find_max_relationship_id(r#"Id="rId3Id="rId7""#), 7);
+        assert_eq!(find_max_relationship_id(r#"Id="rIdéId="rId7""#), 7);
+        assert_eq!(find_max_relationship_id(r#"Id="rId"#), 0);
+    }
+
+    #[test]
+    fn relationship_ids_wrap_to_zero_after_existing_maximum() {
+        let xml = r#"<Relationships><Relationship Id="rId18446744073709551615"/></Relationships>"#;
+        let index = RelationshipsIndex::parse(xml.to_owned());
+        assert_eq!(index.next_id(), "rId0");
+    }
+
+    #[test]
+    fn relationship_ids_repeat_the_maximum_after_pushing_it() {
+        let xml = r#"<Relationships><Relationship Id="rId18446744073709551614"/></Relationships>"#;
+        let mut index = RelationshipsIndex::parse(xml.to_owned());
+        let id = index.next_id();
+        assert_eq!(id, "rId18446744073709551615");
+        index.push_new(id, "type", "a.xml".to_owned(), None);
+        assert_eq!(index.next_id(), "rId18446744073709551615");
+    }
+
+    #[test]
+    fn relationship_ids_survive_unicode_and_overflow_suffixes() {
+        const SUFFIXES: [&str; 13] = [
+            "",
+            "é",
+            "😀",
+            "1é",
+            "x",
+            "0",
+            "1",
+            "2",
+            "7",
+            "007",
+            "18446744073709551614",
+            "18446744073709551615",
+            "99999999999999999999999",
+        ];
+        for first in SUFFIXES {
+            for second in SUFFIXES {
+                let elements: Vec<String> = [first, second]
+                    .iter()
+                    .enumerate()
+                    .map(|(index, suffix)| {
+                        format!(
+                            "<Relationship Id=\"rId{suffix}\" Type=\"{}\" Target=\"target{index}.xml\"/>",
+                            relationship_types::HYPERLINK
+                        )
+                    })
+                    .collect();
+                let xml = format!(
+                    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}</Relationships>",
+                    elements.concat()
+                );
+                let mut index = RelationshipsIndex::parse(xml);
+                let existing: HashSet<String> = [first, second]
+                    .iter()
+                    .map(|suffix| format!("rId{suffix}"))
+                    .collect();
+                let mut added = Vec::new();
+                for number in 0..3 {
+                    let id = index.next_id();
+                    index.push_new(
+                        id.clone(),
+                        relationship_types::HYPERLINK,
+                        format!("new{number}.xml"),
+                        None,
+                    );
+                    added.push(id);
+                }
+                let wraps = [first, second]
+                    .iter()
+                    .any(|suffix| suffix.parse::<u64>().is_ok_and(|n| n >= u64::MAX - 1));
+                if !wraps {
+                    for id in &added {
+                        assert!(!existing.contains(id), "rId{first}, rId{second}: {id}");
+                    }
+                    let unique: HashSet<&String> = added.iter().collect();
+                    assert_eq!(unique.len(), added.len(), "rId{first}, rId{second}");
+                }
+                let serialized = index
+                    .serialize()
+                    .unwrap_or_else(|| panic!("rId{first}, rId{second}"));
+                for element in &elements {
+                    assert!(serialized.contains(element), "rId{first}, rId{second}");
+                }
+                for id in &added {
+                    assert!(serialized.contains(&format!("Id=\"{id}\"")));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn relationship_ids_survive_quoted_and_character_reference_ids() {
+        let elements = [
+            "<Relationship Id='rIdé' Type=\"type\" Target=\"a.xml\"/>",
+            "<Relationship Id='rId7' Type=\"type\" Target=\"b.xml\"/>",
+            "<Relationship Id=\"rId&#55;\" Type=\"type\" Target=\"c.xml\"/>",
+            "<Relationship Id=\"rId&#233;\" Type=\"type\" Target=\"d.xml\"/>",
+            "<Relationship Id='rId&#x1F600;' Type=\"type\" Target=\"e.xml\"/>",
+            "<Relationship Id=\"rId12\" Type=\"type\" Target=\"f.xml\"/>",
+        ];
+        let xml = format!(
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}</Relationships>",
+            elements.concat()
+        );
+        let mut index = RelationshipsIndex::parse(xml);
+        let mut added = Vec::new();
+        for number in 0..3 {
+            let id = index.next_id();
+            index.push_new(id.clone(), "type", format!("new{number}.xml"), None);
+            added.push(id);
+        }
+        assert_eq!(added.first().map(String::as_str), Some("rId13"));
+        let unique: HashSet<&String> = added.iter().collect();
+        assert_eq!(unique.len(), added.len());
+        let serialized = index.serialize().expect("serialized relationships");
+        for element in elements {
+            assert!(serialized.contains(element), "{serialized}");
+        }
+        for id in &added {
+            assert!(serialized.contains(&format!("Id=\"{id}\"")), "{serialized}");
+        }
+    }
+
+    #[test]
+    fn relationship_ids_after_ordinary_ids_are_next_numbers() {
+        let xml = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"type\" Target=\"a.xml\"/><Relationship Id=\"rId3\" Type=\"type\" Target=\"b.xml\"/><Relationship Id=\"rId12\" Type=\"type\" Target=\"c.xml\"/></Relationships>";
+        let mut index = RelationshipsIndex::parse(xml.to_owned());
+        let mut added = Vec::new();
+        for number in 0..3 {
+            let id = index.next_id();
+            index.push_new(id.clone(), "type", format!("new{number}.xml"), None);
+            added.push(id);
+        }
+        assert_eq!(added, ["rId13", "rId14", "rId15"]);
     }
 }
