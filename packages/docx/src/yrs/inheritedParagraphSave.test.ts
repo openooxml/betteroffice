@@ -5,6 +5,7 @@ import { parseDocx } from '../docx';
 import { repackDocx } from '../docx/rezip';
 import { rezipPartsToArrayBuffer, toBytes, type PartsMap } from '../docx/rezip/parts';
 import { readDocxContainer } from '../docx/zipContainer';
+import { computeLayout, getLayoutKernelInputs } from '../editor/computeLayout';
 import type { LayoutBlock } from '../layout/pagination/types';
 import type { Document } from '../types/document';
 import { preloadEditWasm } from '../wasm/edit';
@@ -35,11 +36,12 @@ function fixture(
   extraStyles = '',
   {
     styles, numbering, table, normalBasedOn, firstProperties, tableStyle, cellProperties, headerProperties, latentStyles,
+    extraParagraphs = 0,
     defaults = '<w:spacing w:after="200" w:line="276" w:lineRule="auto"/>',
   }: {
     styles?: string; numbering?: string; table?: boolean; normalBasedOn?: string;
     firstProperties?: string; tableStyle?: string; cellProperties?: string; headerProperties?: string;
-    latentStyles?: string; defaults?: string;
+    latentStyles?: string; defaults?: string; extraParagraphs?: number;
   } = {}
 ): Uint8Array {
   const parts: PartsMap = new Map();
@@ -72,7 +74,7 @@ function fixture(
   const tableProperties = tableStyle ? `<w:tblPr><w:tblStyle w:val="${tableStyle}"/></w:tblPr>` : '';
   parts.set('word/document.xml', toBytes(`<w:document xmlns:w="${W}"${headerProperties ? ` xmlns:r="${R}"` : ''}><w:body>
   <w:p>${firstProperties ? `<w:pPr>${firstProperties}</w:pPr>` : ''}<w:r><w:t>Finding QA</w:t></w:r></w:p>
-  <w:p><w:r><w:t>Conclusion QA</w:t></w:r></w:p>
+  <w:p><w:r><w:t>Conclusion QA</w:t></w:r></w:p>${'<w:p><w:r><w:t>Body QA</w:t></w:r></w:p>'.repeat(extraParagraphs)}
   ${thirdProperties ? `<w:p><w:pPr>${thirdProperties}</w:pPr><w:r><w:t>Override QA</w:t></w:r></w:p>` : ''}
   ${table ? `<w:tbl>${tableProperties}<w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p>${cellProperties ? `<w:pPr>${cellProperties}</w:pPr>` : ''}<w:r><w:t>Cell QA</w:t></w:r></w:p></w:tc></w:tr></w:tbl>` : ''}
   ${headerProperties ? `<w:sectPr><w:headerReference w:type="default" r:id="${HEADER_RELATIONSHIP}"/></w:sectPr>` : ''}
@@ -877,6 +879,76 @@ test('adjustRightInd and a paragraph cnfStyle survive a text edit', async () => 
   expect(saved).toContain('<w:adjustRightInd w:val="0"/>');
   expect(saved).toContain(cnfStyle);
 });
+
+test('a spacing edit is kept when the resolver synthesizes the paragraph defaults', async () => {
+  const styles = `<w:styles xmlns:w="${W}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+    <mc:AlternateContent><mc:Fallback><w:docDefaults/></mc:Fallback></mc:AlternateContent>
+  </w:styles>`;
+  const bytes = fixture('', '', '', { styles });
+  const xml = await repackAfter(bytes, (session) => setFirst(session, { spaceAfter: 160 }));
+  expect(paragraphs(xml)[0]).toContain('w:after="160"');
+});
+
+test('explicit paragraph spacing preserves layout on repack when styles omit paragraph defaults', async () => {
+  function snapshot(session: YrsSession, document: Document) {
+    const { layout } = computeLayout({
+      session, document, pageGap: 24, renderEnv: {},
+      measurement: {
+        fontChains: {}, defaults: { fontSize: 11, fontFamily: 'Calibri' },
+        compat: { noLeading: false, doNotExpandShiftReturn: false },
+        authoritativeShaping: true,
+      },
+    });
+    const { measured } = getLayoutKernelInputs(layout)!;
+    expect(measured).toHaveLength(50);
+    expect(layout.pages.length).toBeGreaterThan(1);
+    const spacing = measured.map(({ block }) => {
+      if (block.kind !== 'paragraph') throw new Error('expected paragraph');
+      return block.attrs?.spacing;
+    });
+    const positions = layout.pages.map(page => page.fragments.map(({ x, y }) => [x, y]));
+    expect(positions.flat()).toHaveLength(measured.length);
+    return { spacing, positions };
+  }
+
+  for (const styles of [`<w:styles xmlns:w="${W}"/>`, `<w:styles xmlns:w="${W}"><w:docDefaults/></w:styles>`]) {
+    const bytes = fixture('', '', '', { styles, extraParagraphs: 48 });
+    const layouts = [];
+    for (const [after, line] of [[160, 278], [200, 300]] as const) {
+      const session = await createYrsSession({ clientId: 66106 });
+      const reopened = await createYrsSession({ clientId: 66107 });
+      try {
+        session.seedFromDocx(bytes);
+        const base = session.materializeDocx()!;
+        const { paraId } = session.paragraphs('body')[0]!;
+        session.setParagraphAttr(paraId, 'spaceAfter', after);
+        session.setParagraphAttr(paraId, 'lineSpacing', line);
+        session.setParagraphAttr(paraId, 'lineSpacingRule', 'auto');
+        const live = snapshot(session, base);
+        layouts.push(live.positions);
+        for (const [index, spacing] of live.spacing.entries()) {
+          expect(spacing?.after).toBeCloseTo((index === 0 ? after : 160) / 15, 6);
+          expect(spacing?.line).toBeCloseTo((index === 0 ? line : 278) / 240, 9);
+          expect(spacing?.lineRule).toBe('auto');
+        }
+        const saved = new Uint8Array(await repackDocx(yrsToDocument(session, base)));
+        const first = paragraphs(documentXml(saved))[0]!;
+        expect(first).toContain('Finding QA');
+        if (after === 160) {
+          expect(first).not.toContain('<w:spacing');
+        } else {
+          expect(spacingTags(first)).toEqual(['<w:spacing w:after="200" w:line="300" w:lineRule="auto"/>']);
+        }
+        reopened.seedFromDocx(saved);
+        expect(snapshot(reopened, reopened.materializeDocx()!)).toEqual(live);
+      } finally {
+        reopened.destroy();
+        session.destroy();
+      }
+    }
+    expect(layouts[1]).not.toEqual(layouts[0]);
+  }
+}, 20_000);
 
 for (const edit of ['add numbering', 'clear spaceAfter', 'set spaceAfter to 160'] as const) {
   test(`${edit} on a bare paragraph saves the same properties with omitted and explicit defaults`, async () => {

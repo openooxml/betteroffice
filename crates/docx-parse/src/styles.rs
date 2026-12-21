@@ -482,7 +482,10 @@ mod tests {
             ("<w:styles xmlns:w='urn:other'/>", &None),
             ("<w:settings><w:docDefaults/></w:settings>", &empty),
             ("<w:styles><a:docDefaults/></w:styles>", &None),
-            ("<w:styles><w:wrap><w:docDefaults/></w:wrap></w:styles>", &None),
+            (
+                "<w:styles><w:wrap><w:docDefaults/></w:wrap></w:styles>",
+                &None,
+            ),
             (
                 "<w:styles><w:wrap><w:inner><a:pPrDefault/></w:inner></w:wrap></w:styles>",
                 &None,
