@@ -150,7 +150,7 @@ const layoutCases: Fixture[] = [
     body: p(run('<w:br w:type="column"/>')),
     section: section('', '<w:cols w:num="2" w:space="720"/>'),
   },
-  { name: 'last-rendered-page-break', body: p(run(text('First') + '<w:lastRenderedPageBreak/>' + text('Second'))) },
+  { name: 'last-rendered-page-break', body: p(run('<w:lastRenderedPageBreak/>' + text('First') + text('Second'))) },
   { name: 'page-break-before', body: line('Second line.', '<w:pageBreakBefore/>') },
   { name: 'first-line-zero', styles: hanging, body: line(sample, styleRef('Hanging') + firstLine) },
   {
@@ -166,8 +166,8 @@ const layoutCases: Fixture[] = [
   },
   {
     name: 'numbering-restart',
-    numbering: numbering(level(0, '%1.') + level(1, '%1.%2.', { restart: 1 })),
-    body: entries([0, 1, 1, 0, 1, 1]),
+    numbering: numbering(level(0, '%1.') + level(1, '%1.%2.') + level(2, '%1.%2.%3.', { restart: 1 })),
+    body: entries([0, 1, 2, 1, 2]),
   },
   {
     name: 'picture-bullet',

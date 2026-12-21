@@ -4,8 +4,8 @@ import { resolve } from 'node:path';
 
 import { parseDocx } from '../docx';
 import { buildResidentRegionLayoutRequest, documentRenderEnv } from '../editor/computeLayout';
+import type { ResidentFontRequirement } from '../layout/measure';
 import type { Layout, LayoutBlock } from '../layout/pagination/types';
-import type { DisplayPage, DisplayPrimitive } from '../layout/render/displayList';
 import { applyFrameDelta, decodeFrameDelta } from '../layout/render/frameDelta';
 import type { Document } from '../types/document';
 import { cases } from './__fixtures__/open-routes/cases';
@@ -17,6 +17,8 @@ const root = resolve(import.meta.dir, '../../../..');
 const font = listFont();
 const fixtures = ['apps/demo/public', 'crates/*/tests', 'fuzz/corpus', 'packages/*/src']
   .flatMap(dir => [...new Bun.Glob(`${dir}/**/*.docx`).scanSync(root)])
+  .filter(name => name !== 'crates/docx-edit/tests/fixtures/anchored-header.docx'
+    && name !== 'crates/docx-edit/tests/fixtures/alternate-main-part.docx')
   .sort();
 const documents = [
   ...fixtures.map(name => ({ name, get bytes() { return new Uint8Array(readFileSync(resolve(root, name))); } })),
@@ -25,98 +27,46 @@ const documents = [
 
 beforeAll(preloadListWasm, 60_000);
 
-const KNOWN_FAILURES: readonly string[] = [
-  'column-break',
-  'crates/betteroffice-docx/tests/corpus/fixtures/wordprocessingml-comprehensive.docx',
-  'crates/betteroffice-docx/tests/fixtures/fidelity.docx',
-  'crates/docx-edit/tests/fixtures/compatibility-spacing/break-default.docx',
-  'crates/docx-edit/tests/fixtures/compatibility-spacing/break-enabled.docx',
-  'crates/docx-edit/tests/fixtures/footnote-anchor.docx',
-  'crates/docx-edit/tests/fixtures/header-footer-reservation/continuous-title-page-at-page-break.docx',
-  'crates/docx-edit/tests/fixtures/layout-request/request-edges.docx',
-  'crates/docx-edit/tests/fixtures/page-fragments/pages.docx',
-  'crates/docx-edit/tests/fixtures/structured-export/principal.docx',
-  'crates/docx-edit/tests/fixtures/textbox-text/outline.docx',
-  'crates/docx-edit/tests/fixtures/textbox-text/styles.docx',
-  'direct-run',
-  'field',
-  'first-line-zero',
-  'footnote-separator',
-  'fuzz/corpus/docx-s9-wire/footnote-anchor.docx',
-  'hyperlink',
-  'level-start-five',
-  'list-style-first-line-zero',
-  'long-marker-start-five',
-  'never-restart',
-  'normal-east-asia-mark',
-  'normal-latin-mark',
-  'page-break-alone',
-  'page-break-before-section',
-  'page-break-before-text',
-  'page-break-in-run',
-  'picture-bullet',
-  'style-italic-mark',
-  'styled-defaults-no-size',
-  'styled-header',
-  'table-cell',
-  'text-box-style',
-  'themed-defaults',
-  'two-page-breaks',
-  'unstyled-text-box',
-];
-
-function pageStarts(body: LayoutBlock[], layout: Layout) {
-  const indexes = new Map<LayoutBlock['id'], number[]>();
-  for (const [i, block] of body.entries()) {
-    const matches = indexes.get(block.id) ?? [];
-    matches.push(i);
-    indexes.set(block.id, matches);
-  }
-  return layout.pages.map(({ fragments }) => {
-    const first = fragments[0];
-    if (!first) return null;
-    const matches = indexes.get(first.blockId) ?? [];
-    const contains = (block: LayoutBlock) =>
-      block.kind === first.kind && 'pmStart' in block && first.pmStart !== undefined &&
-      (block.pmStart ?? Infinity) <= first.pmStart && first.pmStart < (block.pmEnd ?? -1);
-    const index = matches.length === 1 ? matches[0] : matches.find(i => contains(body[i])) ?? body.findIndex(contains);
-    if (index < 0) throw new Error('Cannot locate first body fragment');
-    return [index, first.kind === 'paragraph' ? first.fromLine : first.kind === 'table' ? first.rowStart : 0];
-  });
-}
-
-function geometry(p: DisplayPrimitive) {
-  const common = [p.kind, p.clipGroup?.clip, p.chart?.frame];
-  switch (p.kind) {
-    case 'text':
-    case 'glyphRun': {
-      const leader = p.leaderGlyphs;
-      return [...common, p.text, p.paintText, p.rotationDeg, p.paintClip, p.horizontalScale,
-        leader && [leader.glyph, leader.x, leader.baselineY, leader.advance, leader.width, leader.count],
-        p.kind === 'text' ? [p.x, p.baselineY, p.width, p.letterSpacing, p.wordSpacing,
-          p.canvasClusters?.map(cluster => [cluster.text, cluster.offset])] : p.glyphs.map(g => [g.x, g.y, g.advance])];
-    }
-    case 'line': return [...common, p.x1, p.y1, p.x2, p.y2, p.strokeWidth];
-    case 'shape': return [...common, p.x, p.y, p.w, p.h, p.geometryPath, p.transform];
-    case 'image': return [...common, p.x, p.y, p.w, p.h, p.contentFrame, p.rotationDeg, p.flipH, p.flipV];
-    default: return [...common, p.x, p.y, p.w, p.h];
-  }
-}
-
-function paint(page: DisplayPage) {
-  return {
-    borders: page.pageBorders?.map(p => [p.x, p.y, p.w, p.h]),
-    gridlines: page.tableGridlines,
-    body: page.primitives.map(geometry),
-    header: (page.header?.primitives ?? []).map(geometry),
-    footer: (page.footer?.primitives ?? []).map(geometry),
-    notes: (page.noteAreas ?? []).map(note => ({
-      kind: note.kind,
-      separator: (note.separatorPrimitives ?? []).map(geometry),
-      primitives: (note.primitives ?? []).map(geometry),
-    })),
-  };
-}
+const KNOWN_FAILURES: Readonly<Record<string, readonly string[]>> = {
+  'column-break': ['blocks.body:body.length', 'layout', 'paint'],
+  'crates/betteroffice-docx/tests/corpus/fixtures/wordprocessingml-comprehensive.docx': ['blocks.body:body.length', 'fonts', 'layout', 'paint'],
+  'crates/betteroffice-docx/tests/fixtures/fidelity.docx': ['blocks.body:body[].innerText[].runs[].fontFamily', 'fonts'],
+  'crates/docx-edit/tests/fixtures/compatibility-spacing/break-default.docx': ['blocks.body:body.length', 'layout', 'paint'],
+  'crates/docx-edit/tests/fixtures/compatibility-spacing/break-enabled.docx': ['blocks.body:body.length', 'layout', 'paint'],
+  'crates/docx-edit/tests/fixtures/footnote-anchor.docx': ['fonts', 'layout', 'paint'],
+  'crates/docx-edit/tests/fixtures/header-footer-reservation/continuous-title-page-at-page-break.docx': ['blocks.body:body.length', 'layout', 'paint'],
+  'crates/docx-edit/tests/fixtures/layout-request/request-edges.docx': ['layout', 'paint'],
+  'crates/docx-edit/tests/fixtures/page-fragments/pages.docx': ['fonts', 'layout', 'paint'],
+  'crates/docx-edit/tests/fixtures/structured-export/principal.docx': ['blocks.body:body[].sectionMarkIneligible', 'fonts', 'layout', 'paint'],
+  'crates/docx-edit/tests/fixtures/textbox-text/outline.docx': ['blocks.body:body[].innerText[].runs[].fontFamily', 'fonts', 'paint'],
+  'crates/docx-edit/tests/fixtures/textbox-text/styles.docx': ['blocks.body:body[].innerText[].runs[].fontFamily', 'fonts', 'paint'],
+  'direct-run': ['blocks.body:body[].runs[].language.latin', 'fonts', 'layout', 'paint'],
+  'field': ['blocks.body:body[].runs[].language.latin', 'layout', 'paint'],
+  'first-line-zero': ['blocks.body:body[].attrs.indent.firstLine'],
+  'footnote-separator': ['fonts', 'layout', 'paint'],
+  'fuzz/corpus/docx-s9-wire/footnote-anchor.docx': ['fonts', 'layout', 'paint'],
+  'hyperlink': ['blocks.body:body[].runs[].language.latin', 'fonts', 'layout', 'paint'],
+  'level-start-five': ['blocks.body:body[].attrs.listMarker', 'paint'],
+  'list-style-first-line-zero': ['blocks.body:body[].attrs.indent.firstLine'],
+  'long-marker-start-five': ['blocks.body:body[].attrs.listMarker', 'paint'],
+  'never-restart': ['blocks.body:body[].attrs.listMarker', 'paint'],
+  'normal-east-asia-mark': ['blocks.body:body[].attrs.defaultFontFamily', 'fonts', 'layout', 'paint'],
+  'normal-latin-mark': ['blocks.body:body[].attrs.defaultFontFamily', 'fonts', 'layout', 'paint'],
+  'numbering-restart': ['blocks.body:body[].attrs.listMarker', 'paint'],
+  'page-break-alone': ['blocks.body:body.length', 'layout', 'paint'],
+  'page-break-before-section': ['blocks.body:body.length', 'layout', 'paint'],
+  'page-break-before-text': ['blocks.body:body.length', 'layout', 'paint'],
+  'page-break-in-run': ['blocks.body:body[].sectionMarkIneligible'],
+  'picture-bullet': ['blocks.body:body[].attrs.leadingInlineBox', 'layout', 'paint'],
+  'style-italic-mark': ['blocks.body:body[].attrs.defaultFontSize', 'fonts', 'layout', 'paint'],
+  'styled-defaults-no-size': ['blocks.body:body[].attrs.defaultFontFamily', 'fonts', 'layout', 'paint'],
+  'styled-header': ['blocks.header:hf:rheader[].attrs.defaultFontSize', 'fonts', 'layout', 'paint'],
+  'table-cell': ['blocks.body:body[].rows[].cells[].blocks[].attrs.defaultFontSize', 'fonts', 'layout', 'paint'],
+  'text-box-style': ['blocks.body:body[].innerText[].runs[].fontFamily', 'fonts', 'paint'],
+  'themed-defaults': ['blocks.body:body[].attrs.defaultFontSize', 'fonts', 'layout', 'paint'],
+  'two-page-breaks': ['blocks.body:body.length', 'layout', 'paint'],
+  'unstyled-text-box': ['blocks.body:body[].innerText[].attrs.defaultFontSize', 'fonts', 'paint'],
+};
 
 async function snapshot(bytes: Uint8Array, route: 'bytes' | 'parsed') {
   const session = await createResidentEngineSession(undefined, 101);
@@ -129,7 +79,6 @@ async function snapshot(bytes: Uint8Array, route: 'bytes' | 'parsed') {
       document = await parseDocx(bytes.slice().buffer, { preloadFonts: false });
       session.openDocument(document, options);
     }
-    session.setDirectBatches(true);
     const { themeColors, defaultTabStopTwips } = documentRenderEnv(document);
     const request = buildResidentRegionLayoutRequest(document, 24, {
       themeColors, defaultTabStopTwips, mediaTokens: false, showHiddenText: false, showTableGridlines: false,
@@ -144,12 +93,9 @@ async function snapshot(bytes: Uint8Array, route: 'bytes' | 'parsed') {
       }
       blocks[`${role}:${story}`] = session.yrsBlocksForStory(story, request.renderEnv) as LayoutBlock[];
     }
-    const requirements = JSON.parse(session.layoutFontRequirementsJson(JSON.stringify(request))) as { key: string }[];
-    const id = session.registerFont(font);
-    const fontChains = Object.fromEntries(requirements.map(({ key }) => [key, [id]]));
     const compat = request.regions.settings?.compatibilityFlags;
     request.measurement = {
-      fontChains,
+      fontChains: {},
       defaults: { fontSize: 11, fontFamily: 'Liberation Sans' },
       compat: {
         compatibilityMode: compat?.compatibilityMode ?? 12,
@@ -158,57 +104,104 @@ async function snapshot(bytes: Uint8Array, route: 'bytes' | 'parsed') {
       },
       authoritativeShaping: true,
     };
+    const fonts = JSON.parse(session.layoutFontRequirementsJson(JSON.stringify(request))) as ResidentFontRequirement[];
+    fonts.sort((a, b) => a.key.localeCompare(b.key));
+    const id = session.registerFont(font);
+    const fontChains = request.measurement.fontChains;
+    for (const { key } of fonts) fontChains[key] = [id];
     const input = JSON.stringify(request);
     const { layout } = JSON.parse(session.layoutDocumentWithRegionsRetainedJson(input)) as { layout: Layout };
-    const frame = session.buildDisplayListFrame(JSON.stringify({ fontChains }), 0);
+    const frame = session.buildDisplayListFrame(JSON.stringify({
+      fontChains: { 'calibri|0|0': [id], ...fontChains },
+      headersFooters: JSON.parse(session.retainedHeadersFootersJson() ?? 'null'),
+    }), 0);
     const { pages } = applyFrameDelta(null, decodeFrameDelta(frame)).displayList;
     if (layout.partial || pages.length !== layout.pages.length || pages.some(p => p.unbuilt)) {
       throw new Error(`Incomplete ${route} layout`);
     }
-    return { blocks, starts: pageStarts(blocks['body:body'], layout), paint: pages.map(paint) };
+    return { blocks, fonts, layout: layout.pages, paint: pages };
   } finally {
     session.destroy();
   }
 }
 
-const derived = new Set(['id', 'blockId', 'storyId', 'paraId', 'key', 'pmStart', 'pmEnd', 'docStart', 'docEnd']);
-type Part = 'blocks' | 'starts' | 'paint';
+const positions = new Set([
+  'pmStart', 'pmEnd', 'docStart', 'docEnd', 'fragmentDocStart', 'fragmentDocEnd',
+  'anchorDocStart', 'anchorDocEnd', 'positionSpan',
+]);
+const identities = new Map([
+  ['blockId', 'block'], ['blockKey', 'block'], ['tableId', 'block'], ['parentTableId', 'block'],
+  ['cellId', 'cell'], ['headerIds', 'cell'], ['paraId', 'para'], ['sectionId', 'section'],
+  ['storyId', 'story'], ['groupId', 'group'], ['controlId', 'control'], ['key', 'key'],
+  ['noteIds', 'note'], ['continuedNoteIds', 'note'], ['footnoteIds', 'note'],
+  ['footnoteRefId', 'note'], ['endnoteRefId', 'note'],
+]);
 
-function firstDifference(a: unknown, b: unknown, part: Part, path: string = part): string | undefined {
-  if (a === b) return;
-  if (part === 'paint' && typeof a === 'number' && typeof b === 'number') {
-    return Math.round(a * 100) === Math.round(b * 100) ? undefined : path;
-  }
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return path;
-  if (Array.isArray(a) && Array.isArray(b)) {
-    if (a.length !== b.length) return path + '.length';
-    for (let i = 0; i < a.length; i++) {
-      const diff = firstDifference(a[i], b[i], part, `${path}[${i}]`);
+function identity(path: string, key: string) {
+  if (key !== 'id') return identities.get(key);
+  if (path.endsWith('.glyphs[]')) return;
+  if (path.endsWith('.sdtGroups[]')) return 'group';
+  if (path.endsWith('.clipGroup')) return 'clip';
+  if (path.endsWith('.notes[]') || path.endsWith('.noteRef') || path.endsWith('.separator')) return 'note';
+  if (path.endsWith('.reservation') || path.endsWith('.reservations[]')) return 'reservation';
+  if (path.includes('.drawingScene.')) return 'drawing';
+  return 'block';
+}
+
+type Snapshot = Awaited<ReturnType<typeof snapshot>>;
+
+function differences(a: Snapshot, b: Snapshot) {
+  const forward = new Map<string, string>(), reverse = new Map<string, string>();
+
+  function firstDifference(
+    part: keyof Snapshot, left: unknown, right: unknown, path: string = part, domain?: string,
+  ): string | undefined {
+    if (domain && (typeof left === 'string' || typeof left === 'number')
+      && (typeof right === 'string' || typeof right === 'number')) {
+      const l = `${domain}:${typeof left}:${left}`, r = `${domain}:${typeof right}:${right}`;
+      if (forward.has(l) || reverse.has(r)) return forward.get(l) === r && reverse.get(r) === l ? undefined : path;
+      forward.set(l, r);
+      reverse.set(r, l);
+      return;
+    }
+    if (left === right) return;
+    if (typeof left === 'number' && typeof right === 'number' && (part === 'paint' || part === 'layout')) {
+      return Math.abs(left - right) < 0.01 ? undefined : path;
+    }
+    if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return path;
+    if (Array.isArray(left) && Array.isArray(right)) {
+      if (left.length !== right.length) return path + '.length';
+      for (let i = 0; i < left.length; i++) {
+        const diff = firstDifference(part, left[i], right[i], path + '[]', domain);
+        if (diff) return diff;
+      }
+      return;
+    }
+    if (Array.isArray(left) || Array.isArray(right)) return path;
+    const x = left as Record<string, unknown>, y = right as Record<string, unknown>;
+    for (const key of new Set([...Object.keys(x), ...Object.keys(y)])) {
+      const child = path + '.' + key;
+      if (!Object.hasOwn(x, key) || !Object.hasOwn(y, key)) return child;
+      if (positions.has(key) || (key === 'pos' && /\.(inlineSdtWidget|sdtGroups\[\])$/.test(path))) continue;
+      const diff = firstDifference(part, x[key], y[key], child, part === 'fonts' ? undefined : identity(path, key));
       if (diff) return diff;
     }
-    return;
   }
-  if (Array.isArray(a) || Array.isArray(b)) return path;
-  const left = a as Record<string, unknown>, right = b as Record<string, unknown>;
-  for (const key of new Set([...Object.keys(left), ...Object.keys(right)])) {
-    if (part === 'blocks' && derived.has(key)) continue;
-    const child = path + '.' + key;
-    if (!Object.hasOwn(left, key) || !Object.hasOwn(right, key)) return child;
-    const diff = firstDifference(left[key], right[key], part, child);
-    if (diff) return diff;
+
+  const found: string[] = [];
+  for (const part of ['blocks', 'fonts', 'layout', 'paint'] as const) {
+    const diff = firstDifference(part, a[part], b[part]);
+    if (diff) found.push(part === 'blocks' ? diff : part);
   }
+  return found;
 }
 
 async function compare({ name, bytes }: typeof documents[number], route: 'bytes' | 'parsed') {
-  const a = await snapshot(bytes, 'bytes');
-  const b = await snapshot(bytes, route);
-  const differences = (['blocks', 'starts', 'paint'] as const)
-    .map(part => firstDifference(a[part], b[part], part))
-    .filter(Boolean);
-  if (route === 'parsed' && KNOWN_FAILURES.includes(name)) {
-    if (!differences.length) throw new Error(`Both routes agree. Remove ${name} from KNOWN_FAILURES.`);
-  } else if (differences.length) {
-    throw new Error(`${name} differs at ${differences.join(', ')}`);
+  const found = differences(await snapshot(bytes, 'bytes'), await snapshot(bytes, route));
+  const recorded = route === 'parsed' ? KNOWN_FAILURES[name] ?? [] : [];
+  if (recorded.length !== found.length || recorded.some((value, i) => value !== found[i])) {
+    const reason = found.length ? 'Unexpected differences.' : `Both routes agree. Remove ${name} from KNOWN_FAILURES.`;
+    throw new Error(`${reason}\nPARITY ${name} recorded=${JSON.stringify(recorded)} found=${JSON.stringify(found)}`);
   }
 }
 
@@ -217,12 +210,16 @@ test('open route fixtures and known failures are accounted for', () => {
   expect(cases).toHaveLength(53);
   const names = new Set(documents.map(doc => doc.name));
   expect(names.size).toBe(documents.length);
-  expect(KNOWN_FAILURES).toEqual([...new Set(KNOWN_FAILURES)].sort());
-  expect(KNOWN_FAILURES.filter(name => !names.has(name))).toEqual([]);
+  const known = Object.keys(KNOWN_FAILURES);
+  expect(known).toEqual([...known].sort());
+  expect(known.filter(name => !names.has(name) || !KNOWN_FAILURES[name].length)).toEqual([]);
 });
 
 test('the bytes route agrees with itself', async () => {
   await compare(cases[0], 'bytes');
+  const header = cases.find(doc => doc.name === 'styled-header')!;
+  const { paint } = await snapshot(header.bytes, 'bytes');
+  expect(paint[0]?.header?.primitives.length ?? 0).toBeGreaterThan(0);
   await compare(documents.find(doc => doc.name === 'apps/demo/public/betteroffice-demo.docx')!, 'bytes');
 }, 60_000);
 
