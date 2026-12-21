@@ -20,7 +20,8 @@ afterEach(() => { opened.splice(0).forEach(doc => doc.close()); });
 async function restyleFixture(properties: string, runProperties: string) {
   const zip = await JSZip.loadAsync(await editFixture());
   const styles = await zip.file('word/styles.xml')!.async('string');
-  zip.file('word/styles.xml', styles.replace('<w:pPr><w:outlineLvl w:val="0"/></w:pPr>', STYLE_PROPERTIES));
+  zip.file('word/styles.xml', styles.replace('</w:docDefaults>', '<w:pPrDefault/></w:docDefaults>')
+    .replace('<w:pPr><w:outlineLvl w:val="0"/></w:pPr>', STYLE_PROPERTIES));
   const run = `<w:r>${runProperties}<w:t>Other</w:t></w:r>`;
   const paragraph = '<w:p w14:paraId="00004304">' + properties + run + '</w:p>';
   const document = (await zip.file('word/document.xml')!.async('string'))
