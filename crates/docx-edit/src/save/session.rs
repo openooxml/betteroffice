@@ -35,7 +35,7 @@ use crate::identity::{
 };
 use crate::ops::utf16_len;
 use crate::projection::{
-    ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput, ProjectionRevisionIds,
+    ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput, ProjectionRevisionIds, runs,
 };
 use crate::{EditingDoc, SegmentContent};
 
@@ -557,7 +557,7 @@ impl EditingDoc {
             return Err(Unsupported::Sections.into());
         }
         let keys = self.body_keys()?;
-        if let Err(refusal) = refuse_deferrals(&output, &keys, &written, false) {
+        let bookmark = if let Err(refusal) = refuse_deferrals(&output, &keys, &written, false) {
             let (slot, paragraph) = match (target, &refusal) {
                 (
                     SaveTarget::Native(slot),
@@ -570,7 +570,8 @@ impl EditingDoc {
                     && !options.update_modified_date
                     && options.modified_by.is_none()
                     && options.revision_ids.is_empty()
-                    && options.source_paragraphs.is_none() =>
+                    && options.source_paragraphs.is_none()
+                    && !self.holds_pending_update() =>
                 {
                     (slot, *paragraph)
                 }
@@ -582,7 +583,6 @@ impl EditingDoc {
             let source_package = &source_model.document.package;
             if !bookmark_plan(&plan, &body_part, ordinal, key)
                 || source.body_part_path() != Some(body_part.as_str())
-                || !output.created_list_sites.is_empty()
                 || !output.session_revision_placeholders.is_empty()
                 || package.numbering != source_package.numbering
                 || package.settings != source_package.settings
@@ -607,83 +607,83 @@ impl EditingDoc {
             if projected.para_id.as_deref() != allocated.or(original.para_id.as_deref()) {
                 return Err(refusal.into());
             }
-            output.deferred.retain(|deferred| {
-                !(deferred.story_id == BODY_STORY
-                    && deferred.paragraph == Some(paragraph)
-                    && deferred.family == ProjectionFamily::Markers
-                    && deferred.kind == "bookmarks")
+            output.deferred.retain(|entry| {
+                entry.block
+                    || entry.story_id != BODY_STORY
+                    || entry.paragraph != Some(paragraph)
+                    || entry.family != ProjectionFamily::Markers
+                    || entry.kind != "bookmarks"
             });
-            if refuse_deferrals(&output, &keys, &written, false).is_err()
-                || refuse_spanning_fields(&output, &keys, &written).is_err()
-                || refuse_written_source_fields(
+            if refuse_deferrals(&output, &keys, &written, false).is_err() {
+                return Err(refusal.into());
+            }
+            Some((slot, refusal, key, original, allocated.map(str::to_owned)))
+        } else {
+            None
+        };
+        let prepare = |mut output: ProjectionOutput| -> Result<_, SessionSaveError> {
+            refuse_spanning_fields(&output, &keys, &written)?;
+            if !output.created_list_sites.is_empty() {
+                return Err(Unsupported::CreatedLists.into());
+            }
+            if !written.removed.is_empty()
+                && !written.removed.is_subset(&self.seeded_ordinals(BODY_STORY))
+            {
+                return Err(Unsupported::NestedParagraph.into());
+            }
+            let top_level: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
+            let nested =
+                self.retained_paragraph_text(&identities, &top_level, &written, &body_part)?;
+            retain_nested_text(&mut output.document.package.document.content, nested)?;
+            let synthetic = synthetic_keys(&identities);
+            if let Some(part) = plan
+                .spliced_parts
+                .iter()
+                .find(|part| part.part == body_part)
+            {
+                refuse_written_source_fields(
                     source,
                     &body_part,
                     &written,
                     &keys,
-                    std::iter::once(ordinal),
+                    part.changed.iter().copied(),
                     true,
-                )
-                .is_err()
-            {
-                return Err(refusal.into());
+                )?;
             }
+            validate_core_stamp(source, options)?;
+            let request = save_request(
+                output.document,
+                &keys,
+                &synthetic,
+                &written,
+                determinism,
+                save_options(options),
+                plan.into(),
+            )?;
+            Ok((request, output.session_revision_placeholders))
+        };
+        let (request, session_revision_placeholders) = prepare(output).map_err(|error| {
+            bookmark
+                .as_ref()
+                .map_or(error, |(_, refusal, ..)| refusal.clone().into())
+        })?;
+        let body = BodySourceCheck {
+            part: body_part,
+            written,
+            identities,
+        };
+        if let Some((slot, refusal, key, original, allocated)) = bookmark {
             *slot = Some(
-                self.save_bookmark(source, &body_part, original, key, allocated)
+                self.save_bookmark(source, body, original, key, allocated.as_deref())
                     .ok_or(refusal)?,
             );
             return Ok(None);
         }
-        refuse_spanning_fields(&output, &keys, &written)?;
-        if !output.created_list_sites.is_empty() {
-            return Err(Unsupported::CreatedLists.into());
-        }
-        if !written.removed.is_empty()
-            && !written.removed.is_subset(&self.seeded_ordinals(BODY_STORY))
-        {
-            return Err(Unsupported::NestedParagraph.into());
-        }
-        let top_level: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
-        let nested = self.retained_paragraph_text(&identities, &top_level, &written, &body_part)?;
-        retain_nested_text(&mut output.document.package.document.content, nested)?;
-        let synthetic = synthetic_keys(&identities);
-        let ProjectionOutput {
-            document,
-            session_revision_placeholders,
-            ..
-        } = output;
-        if let Some(part) = plan
-            .spliced_parts
-            .iter()
-            .find(|part| part.part == body_part)
-        {
-            refuse_written_source_fields(
-                source,
-                &body_part,
-                &written,
-                &keys,
-                part.changed.iter().copied(),
-                true,
-            )?;
-        }
-        validate_core_stamp(source, options)?;
-        let request = save_request(
-            document,
-            &keys,
-            &synthetic,
-            &written,
-            determinism,
-            save_options(options),
-            plan.into(),
-        )?;
         Ok(Some(PreparedSave {
             request,
             session_revision_placeholders,
             save_revision_ids,
-            spliced_body: Some(BodySourceCheck {
-                part: body_part,
-                written,
-                identities,
-            }),
+            spliced_body: Some(body),
         }))
     }
 
@@ -1509,11 +1509,12 @@ impl EditingDoc {
     fn save_bookmark(
         &self,
         source: &SourceIndex,
-        part: &str,
+        check: BodySourceCheck,
         retained: &Paragraph,
         key: &str,
         allocated: Option<&str>,
     ) -> Option<SessionSave> {
+        let part = check.part.as_str();
         let ordinal = retained.source_ordinal?;
         let bytes = source.bytes();
         let mut parts = ooxml_opc::unzip_parts(&bytes).ok()?;
@@ -1564,18 +1565,31 @@ impl EditingDoc {
         if get_paragraph_text(retained) != old {
             return None;
         }
-        let (text, at) = self.bookmark_edit(source, key, &old, collapsed)?;
+        let live = self.paragraph_segments(BODY_STORY, key).ok()??;
+        let (text, at) = self.bookmark_edit(source, key, &old, &live, collapsed)?;
         if !trailing.is_empty() && (at == 0 || at >= utf16_len(&initial)) {
             return None;
         }
         let new = text.strip_suffix(&trailing)?;
-        if ((new.starts_with(char::is_whitespace) || new.ends_with(char::is_whitespace))
-            && target.attributes.get("xml:space").map(String::as_str) != Some("preserve"))
-            || new
-                .chars()
-                .any(|ch| ch < ' ' || matches!(ch, '\u{fffe}' | '\u{ffff}'))
+        if (new.starts_with(' ') || new.ends_with(' ') || new.contains("  "))
+            && target.attributes.get("xml:space").map(String::as_str) != Some("preserve")
         {
             return None;
+        }
+        if new
+            .chars()
+            .any(|ch| matches!(ch, ..='\u{1f}' | '\u{f000}'..='\u{f8ff}' | '\u{fffe}' | '\u{ffff}'))
+        {
+            return None;
+        }
+        if !new.is_empty() {
+            let attrs = runs::attributes(&live.first()?.attributes).ok()?;
+            if !matches!(
+                runs::run_content(new, &runs::direct(&attrs)).as_slice(),
+                [RunContent::Text { text, .. }] if text == new
+            ) {
+                return None;
+            }
         }
         let span = paragraph_span(xml, ordinal)?;
         let path = [props as u32 + 1 + u32::from(collapsed), index];
@@ -1599,6 +1613,10 @@ impl EditingDoc {
         {
             return None;
         }
+        let part = part.to_owned();
+        check
+            .verify(Some((body, edited.as_bytes())), &S13SaveReport::default())
+            .ok()?;
         *body = edited.into_bytes();
         let saved = ooxml_opc::rezip_parts_preserving(&parts, &bytes).ok()?;
         let options = docx_parse::S9ParseOptions {
@@ -1632,7 +1650,7 @@ impl EditingDoc {
         Some(SessionSave {
             bytes: saved,
             report: SessionSaveReport {
-                changed_parts: vec![part.to_owned()],
+                changed_parts: vec![part],
                 ..Default::default()
             },
         })
@@ -1697,11 +1715,11 @@ impl EditingDoc {
         source: &SourceIndex,
         key: &str,
         old: &str,
+        live: &[crate::StorySegment],
         collapsed: bool,
     ) -> Option<(String, u32)> {
-        let live = self.paragraph_segments(BODY_STORY, key).ok()??;
         let mut text = String::new();
-        for segment in &live {
+        for segment in live {
             match &segment.content {
                 SegmentContent::Text(value) => text.push_str(value),
                 SegmentContent::OtherEmbed { kind, .. } if kind == "break" => text.push('\n'),

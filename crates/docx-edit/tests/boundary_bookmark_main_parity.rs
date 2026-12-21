@@ -12,8 +12,19 @@ mod fixture;
 
 use fixture::{Package, para, run};
 
-const START: &str = r#"<w:bookmarkStart w:id="9" w:name="mark"/>"#;
-const END: &str = r#"<w:bookmarkEnd w:id="9"/>"#;
+include!("support/bookmark_cases.rs");
+
+#[test]
+fn rejected_character_edits_keep_the_first_deferral() {
+    for_each_case(|edit, text, allowed, [_, enclosing, collapsed]| {
+        if !allowed {
+            for source in [enclosing, collapsed] {
+                let error = edit.apply(source, text).save_docx().unwrap_err();
+                assert_refusal(error, 0, text);
+            }
+        }
+    });
+}
 
 #[test]
 fn unedited_bookmarks_match_across_json_and_typed_writers() {
@@ -40,12 +51,8 @@ fn unedited_bookmarks_match_across_json_and_typed_writers() {
         assert_eq!(write_docx_s13_json(&json, &source).unwrap(), expected);
         assert_eq!(write_docx_s13(typed, &source).unwrap(), expected);
         assert_ne!(expected, source);
-        let written = ooxml_opc::unzip_parts(&expected).unwrap();
-        for (path, xml) in parts {
-            if path == "word/document.xml" {
-                assert!(written.contains(&(path, xml)));
-            }
-        }
+        parts.last_mut().unwrap().1 = br#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"><cp:lastModifiedBy>Ada</cp:lastModifiedBy></cp:coreProperties>"#.to_vec();
+        assert_eq!(ooxml_opc::unzip_parts(&expected).unwrap(), parts);
     }
 }
 

@@ -736,6 +736,45 @@ fn bookmark_save_preserves_a_non_ascii_header_relationship_id() -> TestResult<()
 }
 
 #[test]
+fn native_bookmark_save_rejects_explicit_ids_beside_saved_ids() -> TestResult<()> {
+    let doc = bookmarked_doc_with_core()?;
+    let stamp = SessionSaveOptions {
+        modified_by: Some("Ada".to_owned()),
+        ..Default::default()
+    };
+    assert!(doc.save_docx_request(&stamp)?.is_some());
+    prepend_x(&doc)?;
+    let mut options = SessionSaveOptions::default();
+    options.revision_ids.insert(
+        "revision".to_owned(),
+        RevisionNumbers {
+            insertion: Some(101),
+            deletion: None,
+        },
+    );
+    assert!(matches!(
+        doc.save_docx_with_options(&options),
+        Err(SessionSaveError::Write(message))
+            if message == "explicit revision ids need a session that holds no saved revision ids"
+    ));
+    Ok(())
+}
+
+#[test]
+fn header_edits_precede_bookmark_admission() -> TestResult<()> {
+    let doc = EditingDoc::new(7);
+    seed_from_docx(&doc, &ooxml_opc::rezip_parts(&header_parts("rId0"))?)?;
+    prepend_x(&doc)?;
+    let at = doc.paragraph_mark_position("10000002")?;
+    doc.insert_text(&EditCtx::local("", ""), at, "Y", FormatPolicy::Inherit)?;
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Part { part })) if part == "word/header1.xml"
+    ));
+    Ok(())
+}
+
+#[test]
 fn native_bookmark_save_preserves_the_explicit_revision_id_refusal() -> TestResult<()> {
     let doc = bookmarked_doc_with_core()?;
     let baseline = doc.save_docx()?.bytes;
