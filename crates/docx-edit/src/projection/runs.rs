@@ -325,7 +325,7 @@ pub(super) fn inline(run: Run) -> ParagraphContent {
     ParagraphContent::Inline(InlineNode::Run(run))
 }
 
-pub(super) fn attributes(attrs: &Attrs) -> Result<Properties, ProjectionError> {
+pub(crate) fn attributes(attrs: &Attrs) -> Result<Properties, ProjectionError> {
     properties(attrs)
 }
 
@@ -338,7 +338,7 @@ fn properties<T: serde::Serialize>(input: &T) -> Result<Properties, ProjectionEr
     }
 }
 
-fn direct(attrs: &Properties) -> Properties {
+pub(crate) fn direct(attrs: &Properties) -> Properties {
     let mut result = Properties::new();
     for (mark, property) in [
         ("bold", "bold"),
@@ -1240,7 +1240,7 @@ fn edit_midpoint(
     None
 }
 
-fn run_content(text: &str, formatting: &Properties) -> Vec<RunContent> {
+pub(crate) fn run_content(text: &str, formatting: &Properties) -> Vec<RunContent> {
     let fonts: Vec<_> = ["ascii", "hAnsi", "eastAsia", "cs"]
         .into_iter()
         .filter_map(|slot| {
