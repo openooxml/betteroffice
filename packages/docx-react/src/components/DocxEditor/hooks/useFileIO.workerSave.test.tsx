@@ -20,7 +20,7 @@ import {
 import { residentWorkerFactory, type InProcessResidentWorker } from '@betteroffice/docx/yrs/__fixtures__/residentWorker';
 import { createStyleResolver } from '@betteroffice/docx/styles';
 import { isMacPlatform } from '../../../commands/descriptors';
-import type { DocxEditorProps, DocxEditorRef } from '../../DocxEditor';
+import type { DocxEditorProps, DocxEditorRef, DocxEditorSaveInfo } from '../../DocxEditor';
 import type { PagedEditorRef } from '../PagedEditor';
 import { createCommentIdAllocator } from '../commentFactories';
 import { awaitWorkerOpenReplica, requestWorkerOpenReplica, workerOpenReplicaStarted } from '../internals/workerOpenReplica';
@@ -114,6 +114,7 @@ async function workerOpened(
     return open.apply(this, args);
   });
   const saved: ArrayBuffer[] = [];
+  const onSave = mock((buffer: ArrayBuffer, _info?: DocxEditorSaveInfo) => { saved.push(buffer); });
   const errors: Error[] = [];
   const opens: boolean[] = [];
   const bootstraps: Parameters<YrsSession['bootstrapPeer']>[] = [];
@@ -199,7 +200,7 @@ async function workerOpened(
       resolveImage: () => null,
       comments: host?.document.package.document.comments ?? [],
       documentName: undefined,
-      onSave: (buffer) => saved.push(buffer),
+      onSave,
       onSaveRequest,
       downloadOnSave: false,
       onOpen: undefined,
@@ -279,7 +280,7 @@ async function workerOpened(
     capture.mockRestore();
   }
   const session = hook.result.current.core.session!;
-  return { hook, session, client, worker: workers.at(-1)!, saved, errors, opens, bootstraps, snapshots, flush, project };
+  return { hook, session, client, worker: workers.at(-1)!, saved, onSave, errors, opens, bootstraps, snapshots, flush, project };
 }
 
 function expectPeerBootstrap(opened: Awaited<ReturnType<typeof workerOpened>>) {
@@ -944,6 +945,26 @@ test('a viewer with a main-thread selection surface still refuses a missing work
   expect(opened.project).not.toHaveBeenCalled();
   expect(opened.flush).not.toHaveBeenCalled();
   expect(workerOpenReplicaStarted(opened.session)).toBe(false);
+});
+
+test('worker saves pass structureDropped to onSave and call it with only the buffer on the next clean save', async () => {
+  const { hook, onSave } = await workerOpened(true, false, zeroLengthBodyComment());
+  const { io, workerDocument } = hook.result.current;
+  const info = { structureDropped: [{ part: 'word/document.xml', dropped: ['w:del'], paragraphs: [] }] };
+  const reports = [info, undefined];
+  const save = spyOn(workerDocument.current!, 'save').mockImplementation(async request => {
+    const report = reports.shift();
+    (request as { onSaveReport?: (info?: DocxEditorSaveInfo) => void }).onSaveReport?.(report);
+    return new ArrayBuffer(reports.length);
+  });
+  try {
+    const first = await io.handleSave();
+    const second = await io.handleSave();
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(onSave.mock.calls).toStrictEqual([[first, info], [second]]);
+  } finally {
+    save.mockRestore();
+  }
 });
 
 test('worker saves read current host metadata without projecting or changing the host package', async () => {
