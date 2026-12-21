@@ -4,8 +4,8 @@ use docx_parse::shape::Shape;
 use serde_json::Value;
 
 use super::{
-    BlockContent, Dirty, Document, EditCtx, Error, InlineNode, Paragraph, ParagraphContent,
-    Receipt, Result, RunContent, collect_paragraphs, edit_plain_paragraph, get_paragraph_text,
+    BlockContent, Document, EditCtx, Error, InlineNode, Paragraph, ParagraphContent, Receipt,
+    Result, RunContent, edit_plain_paragraph,
 };
 
 impl Document {
@@ -19,7 +19,6 @@ impl Document {
         let canonical =
             |error: serde_json::Error| docx_parse::ParseError::Canonical(error.to_string());
         let mut receipt = None;
-        let mut unchanged = false;
         let body = edit_blocks(&self.model.body.content, id, &mut |value, locked| {
             if context.suggesting.is_some() {
                 return Err(Error::SuggestingEditUnsupported);
@@ -31,7 +30,6 @@ impl Document {
                 return Err(Error::UnsupportedParagraphEdit(id.to_owned()));
             }
             let mut paragraph = serde_json::from_value(value.clone()).map_err(canonical)?;
-            unchanged = self.dirty == Dirty::Clean && get_paragraph_text(&paragraph) == text;
             let (edited, _) = edit_plain_paragraph(&mut paragraph, id, text, client_id, context)?;
             let value = serde_json::to_value(paragraph).map_err(canonical)?;
             receipt = Some(edited);
@@ -40,28 +38,6 @@ impl Document {
         let Some(body) = body else {
             return Ok(None);
         };
-        // A text box edit rewrites the entire body, including marks outside the box.
-        let marks = self.tracked_mark_ordinals()?;
-        if !marks.is_empty() {
-            if unchanged {
-                return Ok(receipt);
-            }
-            let mut paragraphs = Vec::new();
-            collect_paragraphs(&body, &mut paragraphs);
-            let marked = |value: &Value| {
-                value["sourceOrdinal"]
-                    .as_u64()
-                    .and_then(|n| u32::try_from(n).ok())
-                    .is_some_and(|ordinal| marks.contains(&ordinal))
-            };
-            let unsupported = || Error::UnsupportedParagraphEdit(id.to_owned());
-            for paragraph in paragraphs {
-                if paragraph.source_ordinal.is_some_and(|n| marks.contains(&n)) {
-                    return Err(unsupported());
-                }
-                edit_paragraph(paragraph, &marked, &mut |_, _| Err(unsupported()))?;
-            }
-        }
         let mut sections = self.model.body.sections.clone();
         if let Some(sections) = &mut sections {
             let mut start = 0;
@@ -72,6 +48,16 @@ impl Document {
                     .ok_or_else(|| Error::UnsupportedParagraphEdit(id.to_owned()))?;
                 section.content.clone_from_slice(content);
                 start = end;
+            }
+        }
+        let before = self.marks_before_box_edit()?;
+        if before > 0 {
+            let mut candidate = self.model.body.clone();
+            candidate.content.clone_from_slice(&body);
+            candidate.sections.clone_from(&sections);
+            let after = self.save_model_report(candidate, Default::default());
+            if self.saved_mark_count(after)? < before {
+                return Err(Error::UnsupportedParagraphEdit(id.to_owned()));
             }
         }
         let model = self.model_mut();
@@ -90,10 +76,8 @@ fn edit_blocks(
     let mut updated = None;
     for (index, block) in blocks.iter().enumerate() {
         let replacement = match block {
-            BlockContent::Paragraph(paragraph) => {
-                edit_paragraph(paragraph, &|value| value["paraId"] == id, edit)?
-                    .map(|paragraph| BlockContent::Paragraph(Arc::new(paragraph)))
-            }
+            BlockContent::Paragraph(paragraph) => edit_paragraph(paragraph, id, edit)?
+                .map(|paragraph| BlockContent::Paragraph(Arc::new(paragraph))),
             BlockContent::Table(table) => {
                 let mut replacement = None;
                 for (row_index, row) in table.rows.iter().enumerate() {
@@ -122,7 +106,7 @@ fn edit_blocks(
 
 fn edit_paragraph(
     paragraph: &Paragraph,
-    matches: &impl Fn(&Value) -> bool,
+    id: &str,
     edit: &mut impl FnMut(&Value, bool) -> Result<Value>,
 ) -> Result<Option<Paragraph>> {
     let mut replacement = None;
@@ -132,7 +116,7 @@ fn edit_paragraph(
                 if let RunContent::Shape { shape, .. } = content {
                     visit_box_paragraphs(
                         shape,
-                        matches,
+                        id,
                         &mut Vec::new(),
                         &mut |shapes, path, value, locked| {
                             let value = edit(value, locked)?;
@@ -190,13 +174,13 @@ enum Visit<'a> {
 
 fn visit_box_paragraphs<'a>(
     shape: &'a Shape,
-    matches: &impl Fn(&Value) -> bool,
+    id: &str,
     shapes: &mut Vec<usize>,
     visit: &mut impl FnMut(&[usize], &[ValueIndex<'a>], &Value, bool) -> Result<()>,
 ) -> Result<()> {
     for (index, child) in shape.children.iter().flatten().enumerate() {
         shapes.push(index);
-        visit_box_paragraphs(child, matches, shapes, visit)?;
+        visit_box_paragraphs(child, id, shapes, visit)?;
         shapes.pop();
     }
     let Some(body) = &shape.text_body else {
@@ -215,7 +199,7 @@ fn visit_box_paragraphs<'a>(
             continue;
         };
         path.push(index);
-        if value["type"] == "paragraph" && matches(value) {
+        if value["type"] == "paragraph" && value["paraId"] == id {
             visit(shapes, &path, value, locked)?;
             path.pop();
             continue;

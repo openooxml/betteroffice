@@ -38,7 +38,7 @@ use super::{
     SAVE_SEED_MAX_PARAGRAPHS, body_part, collect_paragraphs, part_path, plain_run_template,
     story_paragraph_range, visit_paragraphs_mut,
 };
-use crate::{Error, Result};
+use crate::{Error, Result, SaveReport};
 
 static OPENED: AtomicU64 = AtomicU64::new(0);
 
@@ -420,6 +420,32 @@ impl EmptyInsertion {
     }
 }
 
+fn tracked_marks_in_part(
+    part: &str,
+    xml: &[u8],
+    budget: &mut ParseBudget<'_>,
+) -> Result<BTreeSet<u32>> {
+    let mut marks = BTreeSet::new();
+    if !String::from_utf8_lossy(xml).contains("rPrChange") {
+        return Ok(marks);
+    }
+    budget.record_source_ordinals();
+    let document = parse_xml(xml, part, budget)?;
+    let mut pending = document.root().into_iter().collect::<Vec<_>>();
+    while let Some(node) = pending.pop() {
+        if let Some(id) = node.paragraph_ordinal
+            && node
+                .child("w", "pPr")
+                .and_then(|properties| properties.child("w", "rPr"))
+                .is_some_and(|mark| mark.child("w", "rPrChange").is_some())
+        {
+            marks.insert(id);
+        }
+        pending.extend(node.child_elements());
+    }
+    Ok(marks)
+}
+
 impl Document {
     /// The optimistic-concurrency token of the current state. It changes with every edit and
     /// every [`Document::model_mut`] borrow; compare for equality only.
@@ -532,29 +558,45 @@ impl Document {
         }
         let mut budget = ParseBudget::new(&self.parse_limits);
         let path = office_document_path(&self.original_parts, &mut budget)?;
-        let mut marks = BTreeSet::new();
-        if let Some((part, xml)) = self
+        let marks = match self
             .original_parts
             .iter()
             .find(|(part, _)| part.eq_ignore_ascii_case(&path))
-            && String::from_utf8_lossy(xml).contains("rPrChange")
         {
-            budget.record_source_ordinals();
-            let document = parse_xml(xml, part, &mut budget)?;
-            let mut pending = document.root().into_iter().collect::<Vec<_>>();
-            while let Some(node) = pending.pop() {
-                if let Some(id) = node.paragraph_ordinal
-                    && node
-                        .child("w", "pPr")
-                        .and_then(|properties| properties.child("w", "rPr"))
-                        .is_some_and(|mark| mark.child("w", "rPrChange").is_some())
-                {
-                    marks.insert(id);
-                }
-                pending.extend(node.child_elements());
-            }
-        }
+            Some((part, xml)) => tracked_marks_in_part(part, xml, &mut budget)?,
+            None => BTreeSet::new(),
+        };
         Ok(self.tracked_marks.insert(marks))
+    }
+
+    pub(super) fn marks_before_box_edit(&mut self) -> Result<usize> {
+        let cached = self.tracked_marks.is_some();
+        if self.tracked_mark_ordinals()?.is_empty() {
+            return Ok(0);
+        }
+        if !cached {
+            self.tracked_marks = None;
+        }
+        self.saved_mark_count(self.save_report())
+    }
+
+    pub(super) fn saved_mark_count(&self, saved: Result<SaveReport>) -> Result<usize> {
+        let Ok(report) = saved else {
+            return Ok(0);
+        };
+        let limits = docx_parse::xml::ParseLimits::default();
+        let mut budget = ParseBudget::new(&limits);
+        let path = office_document_path(&self.original_parts, &mut budget)?;
+        let parts = ooxml_opc::unzip_parts_where(
+            &report.bytes,
+            ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES,
+            |part| part.eq_ignore_ascii_case(&path),
+        )
+        .map_err(docx_parse::ParseError::Container)?;
+        match parts.first() {
+            Some((part, xml)) => Ok(tracked_marks_in_part(part, xml, &mut budget)?.len()),
+            None => Ok(0),
+        }
     }
 
     pub(super) fn check_collaborative_source(&self) -> Result<()> {

@@ -721,7 +721,7 @@ impl Document {
     pub fn save_report_with_options(&self, options: SaveOptions) -> Result<SaveReport> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             if self.dirty == Dirty::ModelChanged {
-                return self.save_model_report(options);
+                return self.save_model_report(self.model.body.clone(), options);
             }
             let determinism = SerializerDeterminism {
                 seed: self.seed.clone(),
@@ -740,7 +740,9 @@ impl Document {
                         )));
                     }
                 }
+                let body = self.session_write_body.as_ref().unwrap_or(&self.model.body);
                 let request = self.save_request(
+                    Self::with_authored_ids(body.clone(), &self.authored_ids),
                     determinism,
                     options.update_modified_date,
                     options.modified_by,
@@ -768,6 +770,7 @@ impl Document {
             let paragraph_ids = self.session_save_plan()?;
             let whole_model_write = paragraph_ids.is_none();
             let request = self.save_request(
+                Self::with_authored_ids(self.model.body.clone(), &self.authored_ids),
                 determinism,
                 options.update_modified_date,
                 options.modified_by,
@@ -783,18 +786,15 @@ impl Document {
 
     fn save_request(
         &self,
+        document: DocumentBody,
         determinism: SerializerDeterminism,
         update_modified_date: bool,
         modified_by: Option<String>,
         paragraph_ids: Option<S13ParagraphIds>,
     ) -> S13SaveRequest {
-        let body = match self.dirty {
-            Dirty::Session => self.session_write_body.as_ref().unwrap_or(&self.model.body),
-            _ => &self.model.body,
-        };
         S13SaveRequest {
             determinism,
-            document: Self::with_authored_ids(body.clone(), &self.authored_ids),
+            document,
             header_entries: self.model.headers.clone(),
             footer_entries: self.model.footers.clone(),
             footnotes: self.model.footnotes.clone(),

@@ -622,6 +622,13 @@ fn text_box(mark: &str) -> String {
     text_box.replace("<w:r><w:t>Boxed", &format!("{mark}<w:r><w:t>Boxed"))
 }
 
+fn other_text_box(mark: &str) -> String {
+    text_box(mark)
+        .replace(r#"id="31""#, r#"id="32""#)
+        .replace("1A000050", "1A000051")
+        .replace("1A000060", "1A000061")
+}
+
 fn text_box_package(mark: &str, outside: &str) -> Vec<u8> {
     let text_box = text_box(mark);
     {
@@ -640,10 +647,7 @@ fn text_box_package(mark: &str, outside: &str) -> Vec<u8> {
 #[test]
 fn text_box_replacement_refuses_tracked_mark_formatting_before_mutation() {
     let outside = marked_paragraph();
-    let other = text_box(MARK)
-        .replace(r#"id="31""#, r#"id="32""#)
-        .replace("1A000050", "1A000051")
-        .replace("1A000060", "1A000061");
+    let other = other_text_box(MARK);
     let control = format!(
         r#"<w:sdt><w:sdtPr><w:id w:val="41"/></w:sdtPr><w:sdtContent>{outside}</w:sdtContent></w:sdt>"#
     );
@@ -666,10 +670,58 @@ fn text_box_replacement_refuses_tracked_mark_formatting_before_mutation() {
         assert_eq!(document.save().unwrap(), source);
 
         document.replace_paragraph_text_at(1, "Other").unwrap();
-        assert!(matches!(
-            document.replace_paragraph_text("1A000050", "Boxed"),
-            Err(Error::UnsupportedParagraphEdit(_))
-        ));
+        let before = document.save().unwrap();
+        let version = document.version();
+        let mut candidate = Document::open(&source).unwrap();
+        candidate.model_mut().body = document.body().clone();
+        candidate
+            .replace_paragraph_text("1A000050", "Boxed")
+            .unwrap();
+        let after = candidate.save().unwrap();
+        let marks = |bytes: &[u8]| document_xml(bytes).matches("<w:rPrChange").count();
+        let result = document.replace_paragraph_text("1A000050", "Boxed");
+        if marks(&after) < marks(&before) {
+            assert!(matches!(result, Err(Error::UnsupportedParagraphEdit(_))));
+            assert_eq!(document.version(), version);
+            assert_eq!(document.save().unwrap(), before);
+        } else {
+            result.unwrap();
+            assert_eq!(document.save().unwrap(), after);
+        }
+    }
+}
+
+#[test]
+fn text_box_replacement_keeps_tracked_marks_in_replayed_drawings() {
+    let other = other_text_box(MARK);
+    let bookmarked = other.replace(
+        "<w:r><w:t>Boxed</w:t></w:r>",
+        r#"<w:bookmarkStart w:id="7" w:name="mark"/><w:r><w:t>Boxed</w:t></w:r><w:bookmarkEnd w:id="7"/>"#,
+    );
+    let grouped = other
+        .replace("wordprocessingShape", "wordprocessingGroup")
+        .replace(
+            "<wps:wsp>",
+            r#"<wpg:wgp xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:cNvGrpSpPr/><wpg:grpSpPr/><wps:wsp><wps:cNvPr id="33" name="Child"/>"#,
+        )
+        .replace("</wps:wsp>", "</wps:wsp></wpg:wgp>");
+    let pict = format!(
+        r#"<w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape id="Inner" style="width:72pt;height:36pt"><v:textbox><w:txbxContent>{}</w:txbxContent></v:textbox></v:shape></w:pict>"#,
+        marked_paragraph()
+    );
+    let nested = other_text_box("").replace("<w:t>Boxed</w:t>", &pict);
+    for (name, outside) in [
+        ("bookmark", bookmarked),
+        ("group", grouped),
+        ("VML", nested),
+    ] {
+        let mut document = Document::open(&text_box_package("", &outside)).unwrap();
+        document
+            .replace_paragraph_text("1A000050", "Edited")
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let xml = document_xml(&document.save().unwrap());
+        assert!(xml.contains("<w:t>Edited</w:t>"), "{name}");
+        assert!(xml.contains("<w:rPrChange"), "{name}");
     }
 }
 
