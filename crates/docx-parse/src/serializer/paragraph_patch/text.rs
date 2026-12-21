@@ -1153,7 +1153,26 @@ fn text_element(source: &str, node: &Node, raw: &str, text: &str) -> Result<Stri
     } else {
         source[node.close.clone()].to_owned()
     };
-    Ok(format!("{opener}{raw}{close}"))
+    if !raw.contains("]]>") {
+        return Ok(format!("{opener}{raw}{close}"));
+    }
+    let mut output = opener;
+    let mut rest = raw;
+    while let Some(at) = rest.find('<') {
+        output.push_str(&rest[..at].replace("]]>", "]]&gt;"));
+        let markup = &rest[at..];
+        let mut reader = quick_xml::Reader::from_str(markup);
+        let end = match reader.read_event() {
+            Ok(_) => reader.buffer_position() as usize,
+            Err(_) => markup.len(),
+        };
+        let (kept, tail) = markup.split_at(end);
+        output.push_str(kept);
+        rest = tail;
+    }
+    output.push_str(&rest.replace("]]>", "]]&gt;"));
+    output.push_str(&close);
+    Ok(output)
 }
 
 fn direct_mark_attrs(source: &str) -> Result<Attrs, Failure> {
