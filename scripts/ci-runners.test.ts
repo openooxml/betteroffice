@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { LABEL, ROUTER, parseGroups } from './ci-route.mjs';
 
 const REPOSITORY = 'openooxml/betteroffice';
@@ -380,6 +383,8 @@ describe('CI runner routing', () => {
     }
   });
 
+  const repairWarning = "::warning::dpkg's repair did not finish within 3 minutes; its lock may still be held";
+
   test('Playwright installs browsers without system packages, which only a separate retried install-deps step adds', () => {
     const installers = jobs.filter(({ job }) => runSteps(job).some((run) => /\bplaywright install-deps\b/.test(run)));
     expect(installers.map(({ name }) => name).sort()).toEqual(['ci.yml render-parity', 'e2e.yml browser', 'visual-fidelity.yml measure']);
@@ -391,7 +396,14 @@ describe('CI runner routing', () => {
           expect(run.match(/\bplaywright\s+install-deps\b/g), name).toHaveLength(1);
           expect(run, name).toMatch(/^for attempt in 1 2 3; do\n  if timeout --kill-after=[1-9]\d*s [1-9]\d*m bunx playwright install-deps chromium; then exit 0; else status=\$\?; fi$/m);
           expect(run, name).not.toMatch(/\btimeout \d+ bunx playwright install-deps\b/);
-          expect(run, name).toMatch(/^  if \[ "\$status" = 124 \] \|\| \[ "\$status" = 137 \]; then\n    echo "\$warning \(timed out\)"\n    sudo pkill -KILL -x apt-get \|\| true\n    sudo pkill -KILL -x dpkg \|\| true\n    sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=[1-9]\d*s [1-9]\d*m dpkg --configure -a \|\| true\n  else$/m);
+          expect(run, name).toContain(`  if [ "$status" = 124 ] || [ "$status" = 137 ]; then
+    echo "$warning (timed out)"
+    sudo pkill -KILL -x apt-get || true
+    sudo pkill -KILL -x dpkg || true
+    sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=10s 3m sh -c 'until dpkg --configure -a || [ $? -ne 2 ]; do sleep 5; done' ||
+      echo "${repairWarning}"
+  else`);
+          expect(run, name).not.toMatch(/dpkg --configure -a.*\|\|\s*true/);
           expect(run.trimEnd(), name).toMatch(/\ndone\necho "::group::Resolver diagnosis"\ncat \/etc\/resolv\.conf \|\| true\nresolvectl status 2>\/dev\/null \| head -20 \|\| true\ngetent hosts archive\.ubuntu\.com \|\| echo "lookup failed"\necho "::endgroup::"\nexit 1$/);
           expect(run, name).toMatch(/Acquire::Retries "1"; Acquire::http::Timeout "20"; Acquire::https::Timeout "20"; DPkg::Lock::Timeout "60"; Acquire::AllowReleaseInfoChange::Label "true";' \| sudo tee \/etc\/apt\/apt\.conf\.d\/80-ci-retries\b/);
           expect(run, name).not.toMatch(/AllowReleaseInfoChange(?!::Label "true";)|allow-releaseinfo-change/);
@@ -399,6 +411,47 @@ describe('CI runner routing', () => {
       }
     }
   });
+
+  test('Chromium installation waits for the dpkg lock but retries with unconfigured packages', () => {
+    const stubs = {
+      sudo: 'if [[ $1 == DEBIAN_FRONTEND=* ]]; then shift; fi; exec "$@"',
+      timeout: 'shift 2; [[ $1 == sh ]] || exec "$@"; shift; : > repairs; /bin/sh -e "$@" || exit 124',
+      bunx: 'echo install; [[ -f unlocked ]] || exit 124',
+      dpkg: `printf x >> repairs
+if [[ $SCENARIO == unconfigured ]]; then : > unlocked; exit 1; fi
+if [[ $(<repairs) == xxx && $SCENARIO == released ]]; then : > unlocked; exit 0; fi
+echo "dpkg: database locked" >&2
+exit 2`,
+      sleep: '[[ $1 != 5 || $(<repairs) != xxx ]]',
+      tee: 'read -r line', pkill: ':', cat: ':', resolvectl: ':', head: ':', getent: ':',
+    };
+    for (const file of ['ci.yml', 'e2e.yml', 'visual-fidelity.yml']) {
+      const { run } = jobs.filter((entry) => entry.file === file)
+        .flatMap(({ job }) => job.steps ?? [])
+        .find((step: any) => step.name === 'Install the Chromium system packages');
+      for (const scenario of ['released', 'held', 'unconfigured']) {
+        const cwd = mkdtempSync(join(tmpdir(), 'chromium-deps-'));
+        try {
+          for (const [command, body] of Object.entries(stubs)) {
+            writeFileSync(join(cwd, command), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+          }
+          const result = spawnSync('/bin/bash', ['-e', '-c', run], {
+            cwd, env: { PATH: cwd, SCENARIO: scenario }, encoding: 'utf8', timeout: 30_000,
+          });
+          const context = `${file} ${scenario}: ${result.stderr}`;
+          const held = scenario === 'held';
+          expect(result.status, context).toBe(held ? 1 : 0);
+          expect(readFileSync(join(cwd, 'repairs'), 'utf8'), context).toBe(scenario === 'unconfigured' ? 'x' : 'xxx');
+          const events = result.stdout.match(/^(?:install|::warning::dpkg.*|::group::Resolver diagnosis)$/gm);
+          expect(events, context).toEqual(held
+            ? ['install', repairWarning, 'install', repairWarning, 'install', repairWarning, '::group::Resolver diagnosis']
+            : ['install', 'install']);
+        } finally {
+          rmSync(cwd, { recursive: true, force: true });
+        }
+      }
+    }
+  }, 30_000);
 
   test('kyora jobs read no secrets, write nothing, use no Docker and end before the class timeout', () => {
     for (const { name, id, workflow, triggers, job } of kyoraJobs) {
