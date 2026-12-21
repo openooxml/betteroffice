@@ -1487,7 +1487,9 @@ pub(crate) fn parse_xml_strict(
             .map(str::to_owned);
             element.paragraph_ordinal = Some(paragraphs);
             paragraphs += 1;
-        } else if element.name == "w:contextualSpacing" && !element.attributes.contains_key("w:val")
+        } else if element.name == "w:contextualSpacing"
+            && !element.attributes.contains_key("w:val")
+            && namespace("w").is_none_or(|uri| is_wordprocessing(Some(uri)))
         {
             let alias = element.attributes.keys().position(|key| {
                 key.strip_suffix(":val")
@@ -2435,6 +2437,8 @@ mod tests {
                     <w:contextualSpacing x:val="off"></w:contextualSpacing>
                     <w:contextualSpacing xmlns:x="urn:other" x:val="0"/>
                     <w:contextualSpacing w:val="1" x:val="0"/>
+                    <w:contextualSpacing xmlns:w="urn:other" x:val="0"/>
+                    <w:contextualSpacing xmlns:w="{uri}" x:val="0"/>
                     <w:keepNext x:val="0"/>
                     <w:pPr xmlns:x="urn:other">
                         <w:contextualSpacing x:val="0"/>
@@ -2450,7 +2454,7 @@ mod tests {
                     .map(|child| child.parse_boolean("w"))
                     .collect::<Vec<_>>()
             };
-            assert_eq!(flags(root), [false, false, true, true]);
+            assert_eq!(flags(root), [false, false, true, true, true, false]);
             assert!(root.child("w", "keepNext").unwrap().parse_boolean("w"));
             assert_eq!(flags(root.child("w", "pPr").unwrap()), [true, false]);
         }

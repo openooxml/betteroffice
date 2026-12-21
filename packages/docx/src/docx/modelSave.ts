@@ -252,7 +252,7 @@ function readZipName(
   ).join('');
 }
 
-export function readModelSaveDirectory(buffer: ArrayBuffer): Map<string, ZipMember> | undefined {
+export function readModelSaveDirectory(buffer: ArrayBuffer, maxEntries = Infinity): Map<string, ZipMember> | undefined {
   const view = new DataView(buffer);
   const last = view.byteLength - ZIP_FOOTER_SIZE;
   const first = Math.max(0, last - 0xffff);
@@ -268,7 +268,7 @@ export function readModelSaveDirectory(buffer: ArrayBuffer): Map<string, ZipMemb
   if (footer < first) return undefined;
 
   const directory = zipDirectoryLocation(view, footer);
-  if (!directory || directory.count * ZIP_ENTRY_SIZE > directory.size) return undefined;
+  if (!directory || directory.count > maxEntries || directory.count * ZIP_ENTRY_SIZE > directory.size) return undefined;
   let offset = directory.end - directory.size;
   const archiveOffset = offset - directory.offset;
   if (archiveOffset < 0) return undefined;

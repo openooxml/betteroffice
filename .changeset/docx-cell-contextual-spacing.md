@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-DOCX tables now match Word’s contextual spacing at cell edges across previews, editing and collaboration. Inserted and pasted tables follow the destination document’s settings immediately.
+DOCX tables now match Word's contextual spacing at cell edges across previews, editing and collaboration. Inserted and pasted tables follow the destination document's settings immediately.

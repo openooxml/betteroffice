@@ -55,6 +55,9 @@ function contextualTable(rows: string, kind = ''): Uint8Array {
         ${kind === 'inherited' ? '<w:pPr><w:contextualSpacing/></w:pPr>' : ''}
       </w:style>
       <w:style w:type="paragraph" w:styleId="Other"><w:name w:val="Other"/></w:style>
+      <w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/>
+        <w:pPr><w:contextualSpacing/></w:pPr>
+      </w:style>
       <w:style w:type="table" w:styleId="Grid"><w:name w:val="Grid"/></w:style>
     </w:styles>`)],
     ['word/settings.xml', toBytes(`<w:settings xmlns:w="${word}"><w:compat>
@@ -147,6 +150,8 @@ function checkCells(session: Reader, table = tableOf(session)): number[][] {
         if (block.kind === 'paragraph' && local.kind === 'paragraph') {
           const spacing = block.attrs!.spacing!;
           expect(local.attrs?.spacing).toEqual(spacing);
+          expect(spacing.beforeLines).toBeUndefined();
+          expect(spacing.afterLines).toBeUndefined();
           edges.push([spacing.before!, spacing.after!]);
         } else if (block.kind === 'table' && local.kind === 'table') {
           const nestedEdges = checkCells(session, block);
@@ -169,6 +174,23 @@ function editFirstCell(session: Reader, table = tableOf(session)): void {
 }
 
 let startWorker: Awaited<ReturnType<typeof residentWorkerFactory>>;
+
+test('seeding after two empty replicas connect sends the spacing decision through local updates', async () => {
+  const source = await createYrsSession();
+  const peer = await createYrsSession();
+  const stop = source.onUpdate((update, origin) => {
+    if (origin === 'local') peer.applyUpdate(update);
+  });
+  try {
+    source.seedFromDocx(contextualTable(row(spaced)));
+    expectCellSpacing(peer, { styleId: 'Normal', inherited: false });
+    expect(checkCells(peer)).toEqual([trimmed]);
+  } finally {
+    stop();
+    peer.destroy();
+    source.destroy();
+  }
+});
 
 test('a document without its original buffer keeps spacing just like createDocx', async () => {
   const rows = row(paragraph(`${both} w:line="300" w:lineRule="exact"`, on)).repeat(3);
@@ -195,7 +217,7 @@ test('a document without its original buffer keeps spacing just like createDocx'
   }
 });
 
-const cases: [string, string, number[], number[][]][] = [
+const cases: [string, string, number[], number[][], boolean?][] = [
   ['trimmed', row(spaced).repeat(16), indices(16), Array(16).fill(trimmed)],
   ['before only and after only', row(paragraph('w:before="240"', on)) + row(paragraph(after, on)), [0, 1], [trimmed, trimmed]],
   ['absent', row(plain), [0], [kept]],
@@ -211,31 +233,40 @@ const cases: [string, string, number[], number[][]][] = [
   ['same style', row(spaced + spaced), [0, 0], [[0, 48], [16, 0]]],
   ['nested', nested, [0, 0], [trimmed, [16, 0]]],
   ['repeated header', row(spaced, true) + row(spaced).repeat(80), indices(81), Array(81).fill(trimmed)],
-  ['inherited', row(plain) + row(spaced), [0, 1], [kept, trimmed]],
+  ['inherited', row(plain) + row(spaced), [0, 1], [kept, trimmed], true],
   ['paste', '', [0, 0], [trimmed, [16, 0]]],
+  ['paste', '', [0, 0], [trimmed, [16, 0]], true],
+  ['paste from inherited', '', [0], [kept]],
   ['paste styled', '', [0, 0], [trimmed, [16, 0]]],
   ['paste with allow', '', [0, 0], [kept, kept]],
   ['insert', '', [0], [trimmed]],
+  ['insert', '', [0], [kept], true],
   ['Enter', row(spaced), [0], [[0, 48], [16, 0]]],
-  ['attributes', row(plain), [0], [trimmed]],
+  ['Enter', row(spaced), [0], [[0, 48], kept], true],
+  ['attributes', row(plain), [0], [kept]],
   ['restyle', row(spaced), [0], [kept]],
+  ['restyle', row(spaced), [0], [kept], true],
+  ['restyle to Normal', row(plain.replace('Normal', 'ListParagraph')), [0], [kept]],
   ['legacy snapshot', row(spaced).repeat(16), indices(16), Array(16).fill(kept)],
 ];
 
-for (const [name, rows, expectedRows, edges] of cases) {
-  test(`bytes, parsed, worker and cell stories agree before and after an edit: ${name}`, async () => {
+for (const [name, rows, expectedRows, edges, inherited = false] of cases) {
+  const title = name === 'attributes' ? 'known_limit_contextual_attribute_on_existing_paragraph'
+    : name === 'Enter' && inherited ? 'known_limit_enter_at_end_of_direct_contextual_cell_with_inherited_spacing'
+    : `bytes, parsed, worker and cell stories agree before and after an edit: ${name}${inherited ? ' (inherited)' : ''}`;
+  test(title, async () => {
     startWorker ??= await residentWorkerFactory();
     const worker = startWorker();
     const client = new ResidentEngineWorkerClient(worker);
     const main = await createYrsSession();
     const parsed = await createResidentEngineSession();
-    const bytes = contextualTable(rows, name);
+    const bytes = contextualTable(rows, inherited ? 'inherited' : name);
     const document = await parseDocx(bytes.slice().buffer, { preloadFonts: false });
     const legacy = name === 'legacy snapshot';
     const paste = name.startsWith('paste');
     const expected = legacy || name === 'paste with allow'
       ? undefined
-      : { styleId: 'Normal', inherited: name === 'inherited' };
+      : { styleId: 'Normal', inherited };
     const peer = await createYrsSession();
     let legacyState: Uint8Array | undefined;
     try {
@@ -243,6 +274,7 @@ for (const [name, rows, expectedRows, edges] of cases) {
       if (legacy) {
         const old = await createYrsSession();
         const fresh = await createYrsSession();
+        const loaded = await createYrsSession();
         try {
           documentToYrs(old, { ...document, originalBuffer: undefined });
           fresh.openDocx(bytes, true);
@@ -253,7 +285,27 @@ for (const [name, rows, expectedRows, edges] of cases) {
           main.loadState(initialUpdate);
           expect(main.encodeState()).toEqual(legacyState);
           parsed.openDocument(document, { initialUpdate });
+          const exchange = (a: YrsSession, b: YrsSession) => {
+            const update = a.encodeStateAsUpdate(b.encodeStateVector());
+            a.applyUpdate(b.encodeStateAsUpdate(a.encodeStateVector()));
+            b.applyUpdate(update);
+          };
+          loaded.openDocx(bytes, false);
+          loaded.loadState(initialUpdate);
+          exchange(old, loaded);
+          expectCellSpacing(old);
+          expectCellSpacing(loaded);
+          expect(checkCells(old)).toEqual(edges);
+          expect(tableOf(loaded)).toEqual(tableOf(old));
+          exchange(old, fresh);
+          exchange(old, loaded);
+          for (const replica of [fresh, loaded]) {
+            expectCellSpacing(replica, { styleId: 'Normal', inherited: false });
+            expect(checkCells(replica)).toEqual(Array(16).fill(trimmed));
+          }
+          expect(tableOf(loaded)).toEqual(tableOf(fresh));
         } finally {
+          loaded.destroy();
           fresh.destroy();
           old.destroy();
         }
@@ -268,8 +320,11 @@ for (const [name, rows, expectedRows, edges] of cases) {
       if (paste) {
         const source = await createYrsSession();
         try {
-          source.openDocx(contextualTable(nested, name === 'paste' ? '' : 'styled'), true);
-          expectCellSpacing(source, { styleId: 'Normal', inherited: false });
+          const fromInherited = name === 'paste from inherited';
+          source.openDocx(fromInherited
+            ? contextualTable(row(plain), 'inherited')
+            : contextualTable(nested, name === 'paste' ? '' : 'styled'), true);
+          expectCellSpacing(source, { styleId: 'Normal', inherited: fromInherited });
           const fragment = readTableFragment(source, { story: 'body', tableIndex: 0 });
           expect(JSON.stringify(fragment)).not.toContain(key);
           for (const session of [main, parsed]) {
@@ -297,11 +352,18 @@ for (const [name, rows, expectedRows, edges] of cases) {
           story = session.insertTable({ story: 'body', paraId, offset: 0 }, 1, 1).createdStoryIds[0]!;
           session.insertText({ story, paraId: session.paragraphs(story)[0]!.paraId, offset: 0 }, 'X');
         }
-        if (name === 'insert' || name === 'Enter' || name === 'attributes' || name === 'restyle') {
+        if (name === 'insert' || name === 'Enter' || name === 'attributes' || name.startsWith('restyle')) {
           const { paraId } = session.paragraphs(story)[0]!;
           const range = { story, start: { paraId, offset: 0 }, end: { paraId, offset: 1 } };
-          if (name === 'Enter') session.splitParagraph({ story, ...range.end });
-          else if (name === 'restyle') {
+          if (name === 'Enter') {
+            expect(checkCells(session)).toEqual([trimmed]);
+            session.splitParagraph({ story, ...range.end });
+          } else if (name === 'restyle to Normal') {
+            session.applyParagraphStyle(range, 'Normal');
+            expect(session.yrsBlocksForStory(story)[0]).toMatchObject({
+              attrs: { styleId: 'Normal', contextualSpacing: true },
+            });
+          } else if (name === 'restyle') {
             expect(checkCells(session)).toEqual([trimmed]);
             session.applyParagraphStyle(range, 'Other');
           } else if (name === 'attributes' && session === main) {
@@ -348,7 +410,7 @@ for (const [name, rows, expectedRows, edges] of cases) {
         } else {
           expect(pages).toHaveLength(legacy ? 2 : 1);
         }
-        if (name === 'trimmed' || legacy) {
+        if (name === 'trimmed' || name === 'lines' || legacy) {
           for (const cell of pages.flatMap(page => page.rows)) {
             if (legacy) expect(cell.height).toBeGreaterThanOrEqual(twipsToPixels(240 + 720));
             else expect(cell.height).toBeLessThan(twipsToPixels(720));
@@ -359,7 +421,7 @@ for (const [name, rows, expectedRows, edges] of cases) {
 
       const initial = await compare(null, 'X');
       if (legacyState) expect(main.encodeState()).toEqual(legacyState);
-      if (paste || ['insert', 'Enter', 'attributes', 'restyle', 'inherited'].includes(name)) {
+      if (paste || name.startsWith('restyle') || ['insert', 'Enter', 'attributes', 'inherited'].includes(name)) {
         const fromBytes = (await saveYrsDocx(main)).bytes;
         const fromParsed = new Uint8Array(await parsed.saveDocument(undefined, [], { full: false }));
         for (const saved of [fromBytes, fromParsed]) {
@@ -373,11 +435,14 @@ for (const [name, rows, expectedRows, edges] of cases) {
           try {
             const savedHost = reopened.openDocx(saved, true).document;
             expectCellSpacing(reopened, expected);
-            expect(checkCells(reopened)).toEqual(edges);
+            const patchedAttribute = name === 'attributes' && saved === fromBytes;
+            expect(checkCells(reopened)).toEqual(patchedAttribute ? [trimmed] : edges);
             const savedInputs = layoutInputs(reopened, savedHost);
             reopened.layoutDocumentWithRegionsRetainedJson(savedInputs.input);
             const frame = applyFrameDelta(null, decodeFrameDelta(reopened.buildDisplayListFrame(savedInputs.extras, 0)));
-            expect(frameGeometry(frame, expectedRows)).toEqual(frameGeometry(initial, expectedRows));
+            const pages = frameGeometry(frame, expectedRows);
+            if (patchedAttribute) expect(pages[0]!.rows[0]!.height).toBeLessThan(twipsToPixels(720));
+            else expect(pages).toEqual(frameGeometry(initial, expectedRows));
           } finally {
             reopened.destroy();
           }

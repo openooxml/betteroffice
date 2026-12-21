@@ -45,7 +45,13 @@ pub(crate) const RAW_INLINE_KIND: &str = "rawInline";
 /// Writes the first marker, so a seed keeps the operation ids an earlier seed of the same
 /// document gave its stories and session: replicas that seeded it before still converge.
 const SEQUENCE_METADATA_CLIENT: u64 = 0x1_0000_05e9;
-const CELL_EDGE_SPACING_CLIENT: u64 = 0x1_0000_05ea;
+
+fn cell_spacing_client(style_id: &str, inherited: bool) -> u64 {
+    let hash = style_id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    (1 << 51) | ((hash & ((1 << 50) - 1)) << 1) | u64::from(inherited)
+}
 
 pub(crate) fn seed_opaque_sequences(document: &EditingDoc, names: &[String], seeded: Option<bool>) {
     let mut txn = document.transact_for(&EditCtx::system(""));
@@ -84,35 +90,50 @@ pub(crate) fn seed_opaque_sequences(document: &EditingDoc, names: &[String], see
         return;
     }
     drop(txn);
-    seed_marker(document, SEQUENCE_METADATA_CLIENT, OPAQUE_SEQUENCES, names);
+    let update = seed_marker(SEQUENCE_METADATA_CLIENT, OPAQUE_SEQUENCES, names);
+    document
+        .apply_verbatim_v1(&update)
+        .expect("a one-entry session update applies");
 }
 
-pub(crate) fn seed_cell_edge_spacing(document: &EditingDoc, style_id: &str, inherited: bool) {
-    if document.has_opening() {
+pub(crate) fn seed_cell_edge_spacing(document: &EditingDoc, spacing: Option<(&str, bool)>) {
+    use yrs::updates::decoder::Decode;
+
+    let mut txn = document.transact_for(&EditCtx::system(""));
+    let session = txn
+        .get_map(crate::identity::SESSION)
+        .expect("session root is declared by EditingDoc::new");
+    let key = CELL_EDGE_CONTEXTUAL_SPACING;
+    let previous = session.get(&txn, key);
+    let Some((style_id, inherited)) = spacing else {
+        if previous.is_some() {
+            session.remove(&mut txn, key);
+        }
         return;
-    }
+    };
     let value = HashMap::from([
         ("styleId".to_owned(), Any::String(style_id.into())),
         ("inherited".to_owned(), Any::Bool(inherited)),
     ]);
-    seed_marker(
-        document,
-        CELL_EDGE_SPACING_CLIENT,
-        CELL_EDGE_CONTEXTUAL_SPACING,
-        Any::Map(value.into()),
-    );
+    let value = Any::Map(value.into());
+    let client = cell_spacing_client(style_id, inherited);
+    if previous.is_some() || txn.before_state().get(&yrs::ClientID::new(client)) != 0 {
+        if previous != Some(Out::Any(value.clone())) {
+            session.insert(&mut txn, key, value);
+        }
+        return;
+    }
+    let update = seed_marker(client, key, value);
+    txn.apply_update(yrs::Update::decode_v1(&update).unwrap())
+        .expect("a one-entry session update applies");
 }
 
-fn seed_marker(document: &EditingDoc, client: u64, key: &'static str, value: Any) {
+fn seed_marker(client: u64, key: &'static str, value: Any) -> Vec<u8> {
     let marker = yrs::Doc::with_client_id(client);
     let root = marker.get_or_insert_map(crate::identity::SESSION);
     let mut marker_txn = marker.transact_mut();
     root.insert(&mut marker_txn, key, value);
-    let update = marker_txn.encode_update_v1();
-    drop(marker_txn);
-    document
-        .apply_verbatim_v1(&update)
-        .expect("a one-entry session update applies");
+    marker_txn.encode_update_v1()
 }
 
 /// Whether a story embeds anything that names a SEQ field (a field instruction, nested
@@ -8638,11 +8659,11 @@ fn seed_lowered(
         .map_err(|error| error.to_string())?;
     document.package_depth.set(context.package_depth);
     seed_opaque_sequences(document, &context.opaque_sequences, seeded);
-    if lowered.has_document_path
-        && let Some((id, inherited)) = cell_edge_contextual_spacing(&read, &context.styles)
-    {
-        seed_cell_edge_spacing(document, id, inherited);
-    }
+    let spacing = lowered
+        .has_document_path
+        .then(|| cell_edge_contextual_spacing(&read, &context.styles))
+        .flatten();
+    seed_cell_edge_spacing(document, spacing);
     document.set_media_sources(sources);
     read.pin(document, &ranges);
     let mut structure = context.source;
@@ -9886,6 +9907,33 @@ mod tests {
         );
     }
 
+    fn cell_spacing_entry(doc: &yrs::Doc) -> Option<Out> {
+        let txn = doc.transact();
+        txn.get_map(crate::identity::SESSION)
+            .unwrap()
+            .get(&txn, CELL_EDGE_CONTEXTUAL_SPACING)
+    }
+
+    #[test]
+    fn different_cell_spacing_markers_converge() {
+        for spacing in [("N", true), ("Other", false)] {
+            let left = EditingDoc::new(2);
+            let right = EditingDoc::new(3);
+            seed_cell_edge_spacing(&left, Some(("N", false)));
+            seed_cell_edge_spacing(&right, Some(spacing));
+            let a = cell_spacing_entry(left.yrs_doc());
+            let b = cell_spacing_entry(right.yrs_doc());
+            assert_ne!(a, b);
+            let state = left.encode_state_as_update_v1();
+            left.apply_update_v1(&right.encode_state_as_update_v1())
+                .unwrap();
+            right.apply_update_v1(&state).unwrap();
+            let merged = cell_spacing_entry(left.yrs_doc());
+            assert!(merged == a || merged == b);
+            assert_eq!(merged, cell_spacing_entry(right.yrs_doc()));
+        }
+    }
+
     #[test]
     fn cell_spacing_is_one_independent_marker_across_seed_and_sync() {
         use yrs::updates::decoder::Decode;
@@ -9928,9 +9976,25 @@ mod tests {
         assert_eq!(right.encode_state_as_update_v1(), state);
 
         let marker = EditingDoc::new(4);
-        seed_cell_edge_spacing(&marker, "N", false);
+        seed_cell_edge_spacing(&marker, Some(("N", false)));
         let clocks = marker.yrs_doc().transact().state_vector();
-        assert_eq!(clocks.get(&yrs::ClientID::new(CELL_EDGE_SPACING_CLIENT)), 1);
+        let client = cell_spacing_client("N", false);
+        assert!(client > 1 << 32 && client < crate::SEED_CLIENT_START);
+        assert_ne!(client, SEQUENCE_METADATA_CLIENT);
+        assert_eq!(clocks.get(&yrs::ClientID::new(client)), 1);
+        for i in 0..64 {
+            let style_id = format!("Style{i}Normal");
+            for inherited in [false, true] {
+                let client = cell_spacing_client(&style_id, inherited);
+                assert!((1 << 51..1 << 52).contains(&client));
+                assert!(client < crate::SEED_CLIENT_START);
+                let doc = EditingDoc::new(4);
+                seed_cell_edge_spacing(&doc, Some((&style_id, inherited)));
+                let state = doc.encode_state_as_update_v1();
+                crate::update_chunks::validate_peer_update(&state, &BTreeSet::new(), 5, 0).unwrap();
+            }
+        }
+
         let without = seed(5, &package("<w:allowSpaceOfSameStyleInTable/>"));
         assert_eq!(
             crate::deterministic::encode_state_as_update_v1(&left.yrs_doc().transact(), &clocks),
@@ -9940,15 +10004,9 @@ mod tests {
         let plain = yrs::Doc::with_client_id(6);
         plain.get_or_insert_map(crate::STORIES);
         plain.get_or_insert_map(crate::identity::SESSION);
-        let entry = |doc: &yrs::Doc| {
-            let txn = doc.transact();
-            txn.get_map(crate::identity::SESSION)
-                .unwrap()
-                .get(&txn, CELL_EDGE_CONTEXTUAL_SPACING)
-        };
-        let original = entry(left.yrs_doc());
+        let original = cell_spacing_entry(left.yrs_doc());
         assert!(original.is_some());
-        assert_eq!(entry(without.yrs_doc()), None);
+        assert_eq!(cell_spacing_entry(without.yrs_doc()), None);
         plain
             .transact_mut()
             .apply_update(Update::decode_v1(&state).unwrap())
@@ -9962,8 +10020,8 @@ mod tests {
         left.apply_update_v1(&update).unwrap();
         let synced = left.encode_state_as_update_v1();
         assert_ne!(synced, state);
-        assert_eq!(entry(&plain), original);
-        assert_eq!(entry(left.yrs_doc()), original);
+        assert_eq!(cell_spacing_entry(&plain), original);
+        assert_eq!(cell_spacing_entry(left.yrs_doc()), original);
         assert_eq!(
             crate::deterministic::encode_state_as_update_v1(
                 &plain.transact(),

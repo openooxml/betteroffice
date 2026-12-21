@@ -183,9 +183,7 @@ impl EditSessionCore {
         self.on_stack(|| {
             let doc = self.engine.doc();
             crate::seed::seed_opaque_sequences(doc, &names, None);
-            if let Some((id, inherited)) = spacing {
-                crate::seed::seed_cell_edge_spacing(doc, id, inherited);
-            }
+            crate::seed::seed_cell_edge_spacing(doc, spacing);
         });
         Ok(())
     }

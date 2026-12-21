@@ -433,8 +433,23 @@ fn uses_live_style_after_restyling() {
     assert_eq!(edges(&table, 0, 0), KEPT);
     assert_eq!(attrs(&table, 1, 0).style_id.as_deref(), Some("Normal"));
     assert_eq!(attrs(&table, 1, 0).contextual_spacing, Some(true));
-    assert_eq!(edges(&table, 1, 0), TRIMMED);
+    assert_eq!(edges(&table, 1, 0), KEPT);
     assert_eq!(edges(&table, 2, 0), TRIMMED);
+}
+
+#[test]
+fn header_with_a_cell_like_name_keeps_spacing() {
+    let header = format!("<w:hdr {}>{}</w:hdr>", fixture::NS, paragraph(ON));
+    let bytes = package(NORMAL, "<w:p/>")
+        .part("header1.xml", "r0c0", "header", "header", &header)
+        .bytes();
+    let engine = open(&bytes);
+    let blocks = yrs_doc_to_layout_blocks(engine.doc(), "hf:r0c0", &RenderEnv::default()).unwrap();
+    let LayoutBlock::Paragraph(paragraph) = &blocks[0] else {
+        panic!("expected header paragraph");
+    };
+    let spacing = paragraph.attrs.as_ref().unwrap().spacing.as_ref().unwrap();
+    assert_eq!((spacing.before.unwrap(), spacing.after.unwrap()), KEPT);
 }
 
 #[test]

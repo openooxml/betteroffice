@@ -608,12 +608,9 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
             .rmatch_indices(":repeat:")
             .map(|(end, _)| &story_id[..end])
     };
-    let inside_cell = std::iter::once(story_id)
-        .chain(
-            story_id
-                .rmatch_indices(":sdt")
-                .map(|(end, _)| &story_id[..end]),
-        )
+    let inside_cell = story_id
+        .rmatch_indices(":sdt")
+        .map(|(end, _)| &story_id[..end])
         .chain(repeat_bases())
         .any(|id| crate::structured::source::cell_table(id).is_some())
         || (story_id.contains(":repeat:")
@@ -623,9 +620,8 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
                     .map_or(true, |owners| {
                         owners.is_empty() || owners.iter().any(|owner| owner.cell)
                     })));
-    let cell_edges = if crate::structured::source::cell_table(story_id).is_some()
-        || (story_id != "body" && crate::read_state::is_table_cell_story(doc, &txn, story_id))
-    {
+    let is_cell = story_id != "body" && crate::read_state::is_table_cell_story(doc, &txn, story_id);
+    let cell_edges = if is_cell {
         CellEdges::for_cell(spacing.as_ref())
     } else {
         CellEdges {
@@ -6504,12 +6500,12 @@ fn suppress_cell_edge_spacing(
     let contextual = attrs.contextual_spacing == Some(true)
         && edges.spacing.is_some_and(|spacing| {
             style_id.is_none_or(|id| id == spacing.style_id.as_ref())
-                && (!spacing.inherited
-                    || values
-                        .get("_originalFormatting")
-                        .and_then(any_map)
-                        .and_then(|original| map_bool(original, "contextualSpacing"))
-                        == Some(true))
+                && values
+                    .get("_originalFormatting")
+                    .and_then(any_map)
+                    .map_or(!spacing.inherited, |original| {
+                        map_bool(original, "contextualSpacing") == Some(true)
+                    })
         });
     if edges.before
         && (contextual || paragraph_auto_spacing(values, "beforeAutospacing"))

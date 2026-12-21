@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from 'bun:test';
+import JSZip from 'jszip';
 
 import { parseDocx } from '../docx';
 import { repackDocx } from '../docx/rezip';
@@ -100,9 +101,9 @@ function cellEdgeFixture(kind: string) {
       <Override PartName="/word/styles.xml" ContentType="${contentType}.styles+xml"/>
       <Override PartName="/word/settings.xml" ContentType="${contentType}.settings+xml"/>
     </Types>`)],
-    ['_rels/.rels', rels(`<Relationship Id="main" Type="${office}/officeDocument" Target="/word/./${main}"
+    [kind === 'normalized root' ? './_RELS\\.rels' : '_rels/.rels', rels(`<Relationship Id="main" Type="${office}/officeDocument" Target="/word/./${main}"
       TargetMode="${kind === 'external' ? 'External' : 'Internal'}"/>`)],
-    [`word/${main}`, tables.file('word/document.xml')!],
+    [kind === 'mixed case without root' ? 'Word/Document.xml' : `word/${main}`, tables.file('word/document.xml')!],
     [`word/_rels/${main}.rels`, rels(`
       <Relationship Id="styles" Type="${rel}/styles" Target="${kind === 'orphan styles' ? 'other.xml' : '/word/styles.xml'}"/>
       <Relationship Id="settings" Type="${rel}/settings" Target="${kind === 'orphan settings' ? 'other.xml' : './settings.xml'}"
@@ -124,7 +125,7 @@ function cellEdgeFixture(kind: string) {
     parts.set('word/document.xml', toBytes(`<w:document xmlns:w="${word}"><w:body><w:p/></w:body></w:document>`));
   }
   if (kind === 'missing relationships') parts.delete(`word/_rels/${main}.rels`);
-  if (kind === 'missing root') parts.delete('_rels/.rels');
+  if (kind === 'missing root' || kind === 'mixed case without root') parts.delete('_rels/.rels');
   if (kind === 'missing settings') parts.delete('word/settings.xml');
   if (kind === 'no mode') parts.set('word/settings.xml', toBytes(`<w:settings xmlns:w="${word}"/>`));
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
@@ -140,7 +141,7 @@ describe('DOCX seeding across document features', () => {
     ['allow', null], ['two defaults', null], ['renamed', null], ['orphan styles', null],
     ['missing settings', null], ['Normal', true], ['basedOn', true], ['defaults', true],
     ['table', true], ['conditional', true], ['override', false], ['no default', null],
-    ['external settings', null], ['no mode', null],
+    ['external settings', null], ['no mode', null], ['mixed case without root', false], ['normalized root', false],
   ] as const) {
     it(`seeds the same cell edge style from bytes and a parsed document with ${kind}`, async () => {
       const bytes = cellEdgeFixture(kind);
@@ -159,6 +160,37 @@ describe('DOCX seeding across document features', () => {
       }
     });
   }
+
+  it('normalizes both member names and bounds the directory and root relationships before seeding', async () => {
+    const bytes = cellEdgeFixture('standard');
+    const parsed = await parseDocx(bytes.slice().buffer, { preloadFonts: false });
+    const check = async (originalBuffer: ArrayBuffer, eligible: boolean) => {
+      const session = await createYrsSession();
+      try {
+        documentToYrs(session, { ...parsed, originalBuffer });
+        expectCellSpacing(session, eligible ? { styleId: 'N', inherited: false } : undefined);
+      } finally {
+        session.destroy();
+      }
+    };
+    const root = '_rels/.rels';
+    const main = 'word/document.xml';
+    const parts = readDocxContainer(bytes.slice().buffer);
+    const external = readDocxContainer(cellEdgeFixture('external').slice().buffer);
+    const zip = (name: string, rels: string, xml: Uint8Array) =>
+      rezipPartsToArrayBuffer(new Map([[name, parts.file(main)!], [rels, xml]]));
+    await check(zip('./Word\\Document.xml', root, parts.file(root)!), true);
+    await check(zip(main, './_RELS\\.rels', external.file(root)!), false);
+    const limit = 1024 * 1024;
+    for (const size of [limit, limit + 1]) {
+      await check(zip(main, root, toBytes(parts.text(root)!.padEnd(size))), size === limit);
+    }
+    const many = new JSZip().file(main, parts.file(main)!, { createFolders: false });
+    for (let i = 1; i < 5_000; i++) many.file(String(i), '');
+    await check(await many.generateAsync({ type: 'arraybuffer' }), true);
+    many.file('extra', '');
+    await check(await many.generateAsync({ type: 'arraybuffer' }), false);
+  });
 
   it('omits the parsed cell edge style without a readable original package', async () => {
     const bytes = cellEdgeFixture('standard');

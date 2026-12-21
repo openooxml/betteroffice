@@ -105,6 +105,42 @@ fn malformed_metadata_never_seeds_even_the_sequence_names() {
 }
 
 #[test]
+fn seeding_replaces_and_clears_the_previous_spacing_decision() {
+    let body = table(concat!(
+        r#"<w:tr><w:tc><w:p><w:pPr><w:pStyle w:val="Normal"/><w:spacing w:after="720"/>"#,
+        "<w:contextualSpacing/></w:pPr><w:r><w:t>X</w:t></w:r></w:p></w:tc></w:tr>"
+    ));
+    let eligible = package(&body);
+    let plain = fixture::Package::new(&body).bytes();
+    let session = session(&eligible);
+    let after = || spacing(&body_table(&session).rows[0].cells[0].blocks[0]).after;
+    let state = session.encode_state();
+    session.open_docx(&plain, false, None, None).unwrap();
+    assert_eq!(session.encode_state(), state);
+    for (bytes, expected) in [(&plain, 48.0), (&eligible, 0.0)] {
+        session.delete_story("body:t0:r0c0").unwrap();
+        session.delete_story("body").unwrap();
+        session.open_docx(bytes, true, None, None).unwrap();
+        assert_eq!(after(), Some(expected));
+    }
+    let metadata = |style: &str| {
+        json!({
+            "opaqueSequences": [],
+            "cellEdgeContextualSpacing": {"styleId": style, "inherited": false}
+        })
+        .to_string()
+    };
+    for absent in [r#"{"opaqueSequences":[]}"#, "[]"] {
+        session.seed_opaque_sequences(&metadata("Other")).unwrap();
+        assert_eq!(after(), Some(48.0));
+        session.seed_opaque_sequences(&metadata("Normal")).unwrap();
+        assert_eq!(after(), Some(0.0));
+        session.seed_opaque_sequences(absent).unwrap();
+        assert_eq!(after(), Some(48.0));
+    }
+}
+
+#[test]
 fn aliased_false_keeps_cell_spacing_after() {
     let session = open(r#"<w:contextualSpacing x:val="0"/>"#);
     let table = body_table(&session);
@@ -320,6 +356,8 @@ fn generated_cell_spacing_matches_across_stories_and_after_edits() {
         let expected = retained_geometry(&fresh);
         if case == "header" {
             assert!(expected.0.as_array().unwrap().len() >= 2);
+        }
+        if matches!(case, "header" | "lines") {
             assert!(expected.1.iter().all(|height| *height < 48.0));
         }
         assert_eq!(retained_geometry(&resident), expected, "{case}");

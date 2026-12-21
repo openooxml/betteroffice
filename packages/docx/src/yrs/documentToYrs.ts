@@ -246,21 +246,23 @@ const MAIN_PART = 'word/document.xml';
 function hasStandardMainPart(buffer: ArrayBuffer | undefined): boolean {
   if (!buffer?.byteLength) return false;
   try {
-    const parts = readModelSaveDirectory(buffer);
+    const parts = readModelSaveDirectory(buffer, 5_000);
     if (!parts) return false;
-    const seen = new Set<string>();
+    const members: typeof parts = new Map();
     for (const [name, member] of parts) {
       const path = name.replace(/\\/g, '/');
       if (path.endsWith('/')) continue;
       if (member.duplicate || path.startsWith('/') || (path.charCodeAt(0) < 128 && path[1] === ':')) return false;
       const segments = path.split('/').filter(segment => segment && segment !== '.');
       const normalized = segments.join('/').toLowerCase();
-      if (!normalized || segments.includes('..') || seen.has(normalized)) return false;
-      seen.add(normalized);
+      if (!normalized || segments.includes('..') || members.has(normalized)) return false;
+      members.set(normalized, member);
     }
     const path = '_rels/.rels';
-    const root = parts.get(path);
-    if (!root) return parts.has(MAIN_PART);
+    if (!members.has(MAIN_PART)) return false;
+    const root = members.get(path);
+    if (!root) return true;
+    if (root.uncompressedSize > 1024 * 1024) return false;
     const bytes = readModelSaveMember(new DataView(buffer), root);
     if (!bytes) return false;
     const xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -271,9 +273,9 @@ function hasStandardMainPart(buffer: ArrayBuffer | undefined): boolean {
       ) continue;
       if (rel.targetMode === 'External') return false;
       const main = resolvedRelationshipTarget(path, rel.target);
-      return main.toLowerCase() === MAIN_PART && parts.has(main);
+      return main.toLowerCase() === MAIN_PART;
     }
-    return parts.has(MAIN_PART);
+    return true;
   } catch {
     return false;
   }
