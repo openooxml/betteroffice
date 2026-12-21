@@ -35,7 +35,8 @@ use crate::identity::{
 };
 use crate::ops::utf16_len;
 use crate::projection::{
-    ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput, ProjectionRevisionIds, runs,
+    ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput, ProjectionRevisionIds,
+    runs,
 };
 use crate::{EditingDoc, SegmentContent};
 
@@ -1576,10 +1577,9 @@ impl EditingDoc {
         {
             return None;
         }
-        if new
-            .chars()
-            .any(|ch| matches!(ch, ..='\u{1f}' | '\u{f000}'..='\u{f8ff}' | '\u{fffe}' | '\u{ffff}'))
-        {
+        if new.chars().any(|ch| {
+            matches!(ch, '\0'..='\u{1f}' | '\u{f000}'..='\u{f8ff}' | '\u{fffe}' | '\u{ffff}')
+        }) {
             return None;
         }
         if !new.is_empty() {

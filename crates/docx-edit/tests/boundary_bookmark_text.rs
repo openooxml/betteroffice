@@ -1,6 +1,8 @@
 use docx_edit::projection::ProjectionFamily;
 use docx_edit::save::session::{SessionSaveError, SessionSaveOptions, Unsupported};
-use docx_edit::{EditCtx, EditingDoc, FormatPolicy, ListKind, Position, StoryRange, seed_from_docx};
+use docx_edit::{
+    EditCtx, EditingDoc, FormatPolicy, ListKind, Position, StoryRange, seed_from_docx,
+};
 use docx_parse::serializer::escape_xml;
 use docx_parse::xml::{ParseBudget, ParseLimits, XmlNode, parse_xml, reads_as_written};
 use docx_parse::{S13SourceParagraph, S13SourceParagraphs};
