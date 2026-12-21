@@ -475,12 +475,27 @@ impl EditingDoc {
         {
             return None;
         }
+        let (insert, body) = InlineInsertion::recorded(self, paragraph, &proof, kind)?;
+        let original = String::from_utf8(read_source_part(&index.bytes(), path).ok()?).ok()?;
+        let candidates = insert.candidates(&original, ordinal, kind)?;
+        refuse_written_source_fields_in_xml(
+            &index,
+            path,
+            &written,
+            &keys,
+            &[ordinal],
+            true,
+            original.as_bytes(),
+        )
+        .ok()?;
         if !self.has_note_separator_state(&[]) {
             let seeded = self.note_separator_state().ok()??;
             if !self.has_note_separator_state(&seeded) {
                 return None;
             }
         }
+        #[cfg(test)]
+        INLINE_PROJECTIONS.set(INLINE_PROJECTIONS.get() + 1);
         let (mut output, _, _) = self
             .project_document_for_native_save(&ProjectionInput::default())
             .ok()?;
@@ -492,14 +507,21 @@ impl EditingDoc {
         });
         refuse_deferrals(&output, &keys, &written, false).ok()?;
         refuse_spanning_fields(&output, &keys, &written).ok()?;
-        refuse_written_source_fields(&index, path, &written, &keys, [ordinal].into_iter(), true)
-            .ok()?;
         if !output.created_list_sites.is_empty() || !output.session_revision_placeholders.is_empty()
         {
             return None;
         }
-        let insert = InlineInsertion::recorded(self, &index, paragraph, &proof, kind)?;
-        let saved = insert.save(&index, ordinal, kind, output.document.package)?;
+        let mut projected = output.document.package;
+        normalize_inline_runs(&mut projected, ordinal, kind)?;
+        {
+            let txn = self.yrs_doc().transact();
+            if self.version() != version {
+                return None;
+            }
+            InlineInsertion::verify_seed(&body, &txn, &index)?;
+        }
+        drop(body);
+        let saved = InlineInsertion::save(&index, ordinal, kind, projected, candidates)?;
         if self.version() != version {
             return None;
         }
@@ -1343,6 +1365,16 @@ fn save_stamp(
     Ok(SessionSave { bytes, report })
 }
 
+#[cfg(test)]
+thread_local! {
+    static INLINE_PROJECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static INLINE_RESEEDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static INLINE_REOPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static INLINE_SPAN_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+const MAX_INLINE_TEXT_SITES: usize = 2;
+
 struct InlineInsertion {
     from: u32,
     text: String,
@@ -1351,11 +1383,10 @@ struct InlineInsertion {
 impl InlineInsertion {
     fn recorded(
         doc: &EditingDoc,
-        index: &SourceIndex,
         paragraph: usize,
         proof: &crate::provenance::Proof,
         kind: &str,
-    ) -> Option<Self> {
+    ) -> Option<(Self, crate::segments::SegmentIndex)> {
         let [edit] = proof.edits.as_slice() else {
             return None;
         };
@@ -1411,11 +1442,13 @@ impl InlineInsertion {
         if !body.splice_indexed_unit(paragraph, 0, edit.live_from, edit.live_to, "", None) {
             return None;
         }
-        Self::verify_seed(&body, &txn, index)?;
-        Some(Self {
-            from: edit.from,
-            text,
-        })
+        Some((
+            Self {
+                from: edit.from,
+                text,
+            },
+            body,
+        ))
     }
 
     fn verify_seed(
@@ -1423,6 +1456,8 @@ impl InlineInsertion {
         txn: &impl ReadTxn,
         index: &SourceIndex,
     ) -> Option<()> {
+        #[cfg(test)]
+        INLINE_RESEEDS.set(INLINE_RESEEDS.get() + 1);
         let seed = EditingDoc::new(0);
         let bytes = index.bytes();
         crate::seed::seed_stories_with_limits(&seed, &bytes, &index.parse_limits).ok()?;
@@ -1453,35 +1488,21 @@ impl InlineInsertion {
     }
 
     fn save(
-        &self,
         index: &SourceIndex,
         ordinal: u32,
         kind: &str,
-        mut projected: S9PackageWire,
+        projected: S9PackageWire,
+        candidates: impl Iterator<Item = String>,
     ) -> Option<SessionSave> {
         let path = index.body_part_path()?;
         let source = index.bytes();
         let mut parts = ooxml_opc::unzip_parts(&source).ok()?;
         let position = parts.iter().position(|(name, _)| name == path)?;
-        let original = String::from_utf8(std::mem::take(&mut parts[position].1)).ok()?;
-        let start = paragraph_occurrences(&original)?
-            .get(ordinal as usize)?
-            .tag
-            .start;
-        let rest = original.get(start..)?;
-        let paragraph = rest.get(element_span(rest, &[])?)?;
-        let sites = self.text_sites(paragraph, kind)?;
-        normalize_inline_runs(&mut projected, ordinal, kind)?;
-        let escaped = self.escaped();
-        for site in sites {
-            let at = start + site;
-            let mut saved = original.clone();
-            saved.insert_str(at, &escaped);
-            if !self.verifies_insertion(&original, &saved, start, kind)? {
-                continue;
-            }
+        for saved in candidates {
             parts[position].1 = saved.into_bytes();
             let bytes = ooxml_opc::rezip_parts_preserving(&parts, &source).ok()?;
+            #[cfg(test)]
+            INLINE_REOPENS.set(INLINE_REOPENS.get() + 1);
             let (mut reopened, saved_parts) =
                 crate::seed::parse_docx_package_with_digest_and_limits(
                     &bytes,
@@ -1503,26 +1524,41 @@ impl InlineInsertion {
         None
     }
 
-    fn verifies_insertion(
+    fn candidates<'a>(
         &self,
-        original: &str,
-        saved: &str,
-        start: usize,
+        original: &'a str,
+        ordinal: u32,
         kind: &str,
-    ) -> Option<bool> {
+    ) -> Option<impl Iterator<Item = String> + 'a> {
+        let start = paragraph_occurrences(original)?
+            .get(ordinal as usize)?
+            .tag
+            .start;
         let rest = original.get(start..)?;
         let paragraph = rest.get(element_span(rest, &[])?)?;
+        let mut sites = self.text_sites(paragraph, kind)?;
         let escaped = self.escaped();
-        Some(self.text_sites(paragraph, kind)?.into_iter().any(|site| {
+        let bytes = original.as_bytes();
+        sites.retain(|&site| {
             let at = start + site;
-            let window = at.saturating_sub(2)..(at + escaped.len() + 2).min(saved.len());
+            let window = [
+                &bytes[at.saturating_sub(2)..at],
+                escaped.as_bytes(),
+                &bytes[at..(at + 2).min(bytes.len())],
+            ]
+            .concat();
+            !window.windows(3).any(|bytes| bytes == b"]]>")
+        });
+        if sites.is_empty() {
+            return None;
+        }
+        Some(sites.into_iter().map(move |site| {
+            let at = start + site;
+            let mut saved = String::with_capacity(original.len() + escaped.len());
+            saved.push_str(&original[..at]);
+            saved.push_str(&escaped);
+            saved.push_str(&original[at..]);
             saved
-                .strip_prefix(&original[..at])
-                .and_then(|tail| tail.strip_prefix(&escaped))
-                == Some(&original[at..])
-                && !saved.as_bytes()[window]
-                    .windows(3)
-                    .any(|bytes| bytes == b"]]>")
         }))
     }
 
@@ -1576,7 +1612,10 @@ impl InlineInsertion {
             touched_properties = Some(properties);
             Some(())
         };
+        let mut cursor = start_tag_end(paragraph)?;
         for (i, child) in root.child_elements().enumerate() {
+            let range = next_child_span(paragraph, &mut cursor)?;
+            let raw_child = paragraph.get(range.clone())?;
             match child.name.as_str() {
                 "w:pPr" if i == 0 => continue,
                 "w:sdt" if kind == "sdt" => {
@@ -1584,7 +1623,7 @@ impl InlineInsertion {
                     let base = offset;
                     offset = offset.checked_add(1)?;
                     if (base..=offset).contains(&self.from) {
-                        touch(control_run_properties(paragraph, i as u32, child)?)?;
+                        touch(control_run_properties(raw_child, child)?)?;
                     }
                     continue;
                 }
@@ -1627,28 +1666,42 @@ impl InlineInsertion {
                 {
                     continue;
                 }
-                let span = element_span(paragraph, &[i as u32, j as u32])?;
-                let raw = paragraph.get(span.clone())?;
-                sites.push(span.start + text_byte(raw, &text[..byte])?);
+                let span = inline_span(raw_child, &[j as u32])?;
+                let raw = raw_child.get(span.clone())?;
+                sites.push(range.start + span.start + text_byte(raw, &text[..byte])?);
             }
             if touched {
                 let properties = if child.child_by_full_name("w:rPr").is_some() {
-                    paragraph.get(element_span(paragraph, &[i as u32, 0])?)?
+                    raw_child.get(inline_span(raw_child, &[0])?)?
                 } else {
                     ""
                 };
                 touch(properties)?;
             }
         }
+        debug_assert!(sites.len() <= MAX_INLINE_TEXT_SITES);
         (atoms == 1).then_some(sites)
     }
 }
 
-fn control_run_properties<'a>(
-    paragraph: &'a str,
-    index: u32,
-    control: &XmlElement,
-) -> Option<&'a str> {
+fn inline_span(xml: &str, path: &[u32]) -> Option<std::ops::Range<usize>> {
+    let span = element_span(xml, path)?;
+    #[cfg(test)]
+    {
+        let bytes = if path.is_empty() { span.end } else { xml.len() };
+        INLINE_SPAN_BYTES.set(INLINE_SPAN_BYTES.get() + bytes);
+    }
+    Some(span)
+}
+
+fn next_child_span(paragraph: &str, cursor: &mut usize) -> Option<std::ops::Range<usize>> {
+    let span = inline_span(paragraph.get(*cursor..)?, &[])?;
+    let start = *cursor + span.start;
+    *cursor += span.end;
+    Some(start..*cursor)
+}
+
+fn control_run_properties<'a>(raw: &'a str, control: &XmlElement) -> Option<&'a str> {
     let mut contents = control
         .child_elements()
         .enumerate()
@@ -1669,10 +1722,10 @@ fn control_run_properties<'a>(
     if properties.next().is_some() {
         return None;
     }
-    paragraph.get(element_span(paragraph, &[index, i as u32, 0, j as u32])?)
+    raw.get(inline_span(raw, &[i as u32, 0, j as u32])?)
 }
 
-fn text_byte(element: &str, prefix: &str) -> Option<usize> {
+fn start_tag_end(element: &str) -> Option<usize> {
     let mut quote = None;
     let end = element.find(|ch| match quote {
         Some(open) => {
@@ -1687,7 +1740,11 @@ fn text_byte(element: &str, prefix: &str) -> Option<usize> {
         }
         None => ch == '>',
     })?;
-    let mut raw = element.get(end + 1..)?;
+    Some(end + 1)
+}
+
+fn text_byte(element: &str, prefix: &str) -> Option<usize> {
+    let mut raw = element.get(start_tag_end(element)?..)?;
     if raw.split_once('<')?.1 != "/w:t>" {
         return None;
     }
@@ -2478,21 +2535,41 @@ fn refuse_written_source_fields(
         return Ok(());
     }
     let xml = read_source_part(&source.bytes(), part).map_err(SessionSaveError::Write)?;
-    let spanning = memchr::memmem::find(&xml, b"<w:fldChar").is_some();
+    refuse_written_source_fields_in_xml(
+        source,
+        part,
+        written,
+        keys,
+        &changed,
+        rewrites_paragraph_properties,
+        &xml,
+    )
+}
+
+fn refuse_written_source_fields_in_xml(
+    source: &SourceIndex,
+    part: &str,
+    written: &WrittenParagraphs,
+    keys: &[String],
+    changed: &[u32],
+    rewrites_paragraph_properties: bool,
+    xml: &[u8],
+) -> Result<(), SessionSaveError> {
+    let spanning = memchr::memmem::find(xml, b"<w:fldChar").is_some();
     let marked = rewrites_paragraph_properties
         && !changed.is_empty()
-        && memchr::memmem::find(&xml, b"rPrChange").is_some();
+        && memchr::memmem::find(xml, b"rPrChange").is_some();
     if spanning || marked {
         let mut budget = ParseBudget::new(&source.parse_limits);
         budget.record_source_ordinals();
-        if let Some(body) = parse_source_part(&xml, part, &mut budget)
+        if let Some(body) = parse_source_part(xml, part, &mut budget)
             .map_err(|error| SessionSaveError::Write(error.to_string()))?
         {
             if spanning {
                 refuse_source_spanning_fields(written, &body, keys, changed.iter().copied())?;
             }
             if marked {
-                refuse_source_mark_revisions(written, &body, keys, &changed)?;
+                refuse_source_mark_revisions(written, &body, keys, changed)?;
             }
         }
     }
@@ -3137,6 +3214,68 @@ mod inline_tests {
         }
     }
 
+    #[test]
+    fn lexical_child_spans() {
+        let xml = concat!(
+            r#"<w:p a=">"><!-- <x/> --><w:pPr/>"#,
+            "<?pi <w:r/> ?><w:r a='>'><w:rPr><w:b/></w:rPr><w:t>A</w:t></w:r>",
+            "<![CDATA[<w:r/>]]><w:r/><w:sdt><w:sdtContent/></w:sdt></w:p>"
+        );
+        let mut cursor = start_tag_end(xml).unwrap();
+        for i in 0..4 {
+            let expected = element_span(xml, &[i]).unwrap();
+            assert_eq!(next_child_span(xml, &mut cursor), Some(expected));
+        }
+        assert_eq!(next_child_span(xml, &mut cursor), None);
+    }
+
+    #[test]
+    fn empty_runs_scale_linearly() {
+        let work = |count| {
+            let empty = "<w:r><w:rPr/><w:t/></w:r>".repeat(count);
+            let xml = format!("<w:p>{empty}<w:r><w:rPr/><w:t>Oryx</w:t></w:r><w:sdt/></w:p>");
+            let insert = InlineInsertion {
+                from: 0,
+                text: "X".to_owned(),
+            };
+            INLINE_SPAN_BYTES.set(0);
+            let sites = insert.text_sites(&xml, "sdt").unwrap();
+            assert_eq!(sites, [xml.find("Oryx").unwrap()]);
+            INLINE_SPAN_BYTES.get()
+        };
+        assert!(work(2_000) < 3 * work(1_000));
+    }
+
+    #[test]
+    fn inline_save_work() {
+        let control = inline_atom("sdt");
+        let rich = control.replace("<w:text/>", "<w:richText/>");
+        for (text, atom, projections, saves) in [
+            ("O>ryx", &control, 0, 0),
+            ("Oryx", &rich, 1, 0),
+            ("O&gt;ryx", &control, 1, 1),
+        ] {
+            let doc = seeded(&inline_package(&format!("{}{atom}", run(text))));
+            doc.insert_text(
+                &EditCtx::local("", ""),
+                Position::new("body", 1),
+                "]]",
+                FormatPolicy::Inherit,
+            )
+            .unwrap();
+            INLINE_SPAN_BYTES.set(0);
+            INLINE_PROJECTIONS.set(0);
+            INLINE_RESEEDS.set(0);
+            INLINE_REOPENS.set(0);
+            let saved = doc.save_inline_insertion(0, "sdt");
+            assert_eq!(saved.is_some(), saves == 1);
+            assert!(INLINE_SPAN_BYTES.get() > 0);
+            assert_eq!(INLINE_PROJECTIONS.get(), projections);
+            assert_eq!(INLINE_RESEEDS.get(), saves);
+            assert_eq!(INLINE_REOPENS.get(), saves);
+        }
+    }
+
     fn changed_atom_before_insertion(load: bool) {
         let content = r#"[{"kind":"text","text":"Plum","attrs":{}}]"#;
         for (kind, key, value) in [
@@ -3332,14 +3471,9 @@ mod inline_tests {
         };
         let correct = original.replace("Oryx", "OXryx");
         let misplaced = original.replace("Oryx", "OrXyx");
-        assert_eq!(
-            insert.verifies_insertion(original, &correct, 0, "sdt"),
-            Some(true)
-        );
-        assert_eq!(
-            insert.verifies_insertion(original, &misplaced, 0, "sdt"),
-            Some(false)
-        );
+        let candidates: Vec<_> = insert.candidates(original, 0, "sdt").unwrap().collect();
+        assert!(candidates.contains(&correct));
+        assert!(!candidates.contains(&misplaced));
     }
 
     #[test]
@@ -3367,7 +3501,14 @@ mod inline_tests {
                 from: 1,
                 text: "X".to_owned(),
             };
-            assert!(insertion.save(&index, 0, kind, projected.clone()).is_some());
+            let original = read_source_part(&source, index.body_part_path().unwrap()).unwrap();
+            let original = String::from_utf8(original).unwrap();
+            let save = |mut projected| {
+                let candidates = insertion.candidates(&original, 0, kind).unwrap();
+                normalize_inline_runs(&mut projected, 0, kind).unwrap();
+                InlineInsertion::save(&index, 0, kind, projected, candidates)
+            };
+            assert!(save(projected.clone()).is_some());
             let BlockContent::Paragraph(p) = &mut projected.document.content[0] else {
                 unreachable!()
             };
@@ -3399,7 +3540,7 @@ mod inline_tests {
                 }
                 _ => unreachable!(),
             }
-            assert!(insertion.save(&index, 0, kind, projected).is_none());
+            assert!(save(projected).is_none());
         }
     }
 
