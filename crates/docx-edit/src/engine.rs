@@ -3109,6 +3109,20 @@ struct FlowedTail {
 }
 
 impl PaginationState {
+    fn snapshot_line_marks(&mut self) -> Vec<LineMarks> {
+        let layout = self.layout.as_mut().expect("retained region layout");
+        layout
+            .pages
+            .iter_mut()
+            .map(|page| {
+                let marks = page.take_line_marks();
+                let snapshot = marks.clone();
+                page.put_line_marks(marks);
+                snapshot
+            })
+            .collect()
+    }
+
     fn invalidate_measured_reuse(&mut self) {
         self.note_passes = None;
         self.measured_with = None;
@@ -5990,6 +6004,7 @@ const MAX_RETAINED_DISPLAY_REBUILT_PAGES: usize = 256;
 
 struct RegionPlacementPasses {
     previous: Vec<RegionPlacementState>,
+    primary_line_marks: Vec<LineMarks>,
     next: Vec<RegionPlacementState>,
     eligible: bool,
     allow_coupled: bool,
@@ -6209,7 +6224,7 @@ impl RegionPlacementState {
         false
     }
 
-    fn restore_metadata(&mut self, primary: &PaginationState) {
+    fn restore_metadata(&mut self, primary: &PaginationState, primary_line_marks: &[LineMarks]) {
         let Some(compact) = self.compact.take() else {
             return;
         };
@@ -6223,7 +6238,7 @@ impl RegionPlacementState {
                 if let Some((_, marks)) = line_marks.next_if(|(i, _)| *i == index) {
                     page.put_line_marks(marks);
                 } else {
-                    page.put_line_marks(layout.pages[index].clone().take_line_marks());
+                    page.put_line_marks(primary_line_marks[index].clone());
                 }
                 self.layout.pages.push(page);
             }
@@ -6749,7 +6764,7 @@ fn place_region_pass(
                 .map(|index| passes.previous.remove(index))
         });
     if let Some(retained) = &mut retained {
-        retained.restore_metadata(previous);
+        retained.restore_metadata(previous, &passes.primary_line_marks);
     }
     let mut incremental = false;
     let mut restored_fragment_pages = Vec::new();
@@ -10996,16 +11011,23 @@ impl EngineSession {
             || input.measured.iter().any(|measured| {
                 matches!(&measured.block, LayoutBlock::Shape(shape) if wraps_by_page_side(shape))
             })) && incremental_structure_eligible(&self.pagination.borrow(), &input, None);
-        let mut placement_passes = RegionPlacementPasses {
-            eligible: passes_eligible,
-            allow_coupled: {
-                let previous = self.pagination.borrow();
-                previous.doc_epoch != self.doc_epoch()
-                    && previous.revision_preview_key == revision_preview_key
-            },
-            previous: std::mem::take(&mut self.pagination.borrow_mut().region_placements),
-            next: Vec::new(),
-            placed_blocks: 0,
+        let mut placement_passes = {
+            let mut pagination = self.pagination.borrow_mut();
+            let previous = std::mem::take(&mut pagination.region_placements);
+            let primary_line_marks = if previous.iter().any(|pass| pass.compact.is_some()) {
+                pagination.snapshot_line_marks()
+            } else {
+                Vec::new()
+            };
+            RegionPlacementPasses {
+                eligible: passes_eligible,
+                allow_coupled: pagination.doc_epoch != self.doc_epoch()
+                    && pagination.revision_preview_key == revision_preview_key,
+                previous,
+                primary_line_marks,
+                next: Vec::new(),
+                placed_blocks: 0,
+            }
         };
         let mut arena_reshaped = resident_body
             && self
@@ -17709,7 +17731,8 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let expected = page_marks(&pass.layout);
         assert!(pass.compact(&mut primary));
         assert_eq!(pass.compact.as_ref().unwrap().page_runs.len(), 1);
-        pass.restore_metadata(&primary);
+        let primary_marks = primary.snapshot_line_marks();
+        pass.restore_metadata(&primary, &primary_marks);
         assert_eq!(page_marks(&pass.layout), expected);
     }
 
@@ -17720,7 +17743,8 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         assert!(pass.compact(&mut primary));
         assert!(pass.compact.as_ref().unwrap().line_marks.is_empty());
         let entries = pass.retained_entries();
-        pass.restore_metadata(&primary);
+        let primary_marks = primary.snapshot_line_marks();
+        pass.restore_metadata(&primary, &primary_marks);
         assert_eq!(
             page_marks(&pass.layout),
             page_marks(primary.layout.as_ref().unwrap())
@@ -17734,7 +17758,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             [(1, HashMap::new())]
         );
         assert_eq!(pass.retained_entries(), entries + 1);
-        pass.restore_metadata(&primary);
+        pass.restore_metadata(&primary, &primary_marks);
         assert_eq!(page_marks(&pass.layout), expected);
     }
 
@@ -17809,7 +17833,8 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let mut pass = make_pass(&primary);
         assert!(pass.compact(&mut primary));
         assert!(pass.compact.as_ref().unwrap().checkpoints.is_empty());
-        pass.restore_metadata(&primary);
+        let primary_marks = primary.snapshot_line_marks();
+        pass.restore_metadata(&primary, &primary_marks);
         assert_eq!(
             pass.checkpoints[1]
                 .flow
@@ -17827,7 +17852,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let checkpoints = &pass.compact.as_ref().unwrap().checkpoints;
         assert_eq!(checkpoints.len(), 1);
         assert_eq!(checkpoints[0].0, 1);
-        pass.restore_metadata(&primary);
+        pass.restore_metadata(&primary, &primary_marks);
         assert_eq!(
             pass.checkpoints[1].flow.leading_spacing_spent.to_bits(),
             (-0.0_f64).to_bits()
