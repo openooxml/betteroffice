@@ -166,6 +166,7 @@ enum SessionOp<'a> {
         key: String,
         text: String,
         context: EditCtx,
+        preserve_link: Option<(u32, &'a str)>,
     },
     Remote(&'a [u8]),
 }
@@ -249,6 +250,7 @@ impl Replica {
                 key,
                 text,
                 context,
+                ..
             } => {
                 let range = story_paragraph_range(&self.doc, story, key)?
                     .ok_or_else(|| Error::ParagraphNotFound(key.clone()))?;
@@ -404,6 +406,17 @@ fn empty_hyperlink(link: &Hyperlink) -> bool {
             .iter()
             .all(|item| matches!(item, RunContent::Text { text, .. } if text.is_empty())),
         _ => false,
+    }
+}
+
+impl EmptyInsertion {
+    fn hyperlink_xml(&self, limits: &docx_parse::ParseLimits) -> Option<&str> {
+        let parsed = parse_xml(self.xml.as_bytes(), "w:p", &mut ParseBudget::new(limits)).ok()?;
+        let index = parsed
+            .root()?
+            .child_elements()
+            .position(|child| child.matches_name("w", "hyperlink"))?;
+        Some(&self.xml[element_span(&self.xml, &[index as u32])?])
     }
 }
 
@@ -682,10 +695,10 @@ impl Document {
         self.resolve(1, |_, _| Ok(SessionOp::Reject(target.clone())))
     }
 
-    fn resolve(
+    fn resolve<'a>(
         &mut self,
         client_id: u64,
-        op: impl FnOnce(&Self, &EditingDoc) -> Result<SessionOp<'static>>,
+        op: impl FnOnce(&Self, &EditingDoc) -> Result<SessionOp<'a>>,
     ) -> Result<Receipt> {
         match self.commit(client_id, false, op)? {
             Outcome::Resolved(receipt) => Ok(receipt),
@@ -693,18 +706,21 @@ impl Document {
         }
     }
 
-    fn check_session_replacement(&self, paragraph: &Paragraph, label: &str) -> Result<()> {
-        let mut content = paragraph.content.as_slice();
+    fn check_session_replacement(&self, paragraph: &Paragraph, label: &str) -> Result<Option<u32>> {
+        let content = paragraph.content.as_slice();
+        if plain_run_template(content).is_some() {
+            return Ok(None);
+        }
         if let [ParagraphContent::Inline(InlineNode::Hyperlink(link)), _] = content
             && let Some(ordinal) = paragraph.source_ordinal
             && self.empty_insertions.contains_key(&ordinal)
             && empty_hyperlink(link)
+            && plain_run_template(&content[1..]).is_some()
+            && !docx_parse::get_paragraph_text(paragraph).is_empty()
         {
-            content = &content[1..];
+            return Ok(Some(ordinal));
         }
-        plain_run_template(content)
-            .map(|_| ())
-            .ok_or_else(|| Error::UnsupportedParagraphEdit(label.to_owned()))
+        Err(Error::UnsupportedParagraphEdit(label.to_owned()))
     }
 
     /// Replaces the located paragraph's text through the editing session. An ID the model lacks
@@ -718,9 +734,10 @@ impl Document {
         context: &EditCtx,
     ) -> Result<Receipt> {
         let unsupported = || Error::UnsupportedParagraphEdit(label.to_owned());
+        let mut preserve_link = None;
         let target = match (self.unique_located(locator, label), locator) {
             (Ok(paragraph), _) => {
-                self.check_session_replacement(paragraph, label)?;
+                preserve_link = self.check_session_replacement(paragraph, label)?;
                 match (paragraph.source_ordinal, &paragraph.para_id) {
                     (Some(ordinal), _) => SessionTarget::Ordinal(ordinal),
                     (None, Some(para_id)) => SessionTarget::ParaId(para_id.clone()),
@@ -749,7 +766,7 @@ impl Document {
                 if paragraph.para_id.is_none() {
                     return Err(Error::ParagraphNotFound(label.to_owned()));
                 }
-                document.check_session_replacement(paragraph, label)?;
+                preserve_link = document.check_session_replacement(paragraph, label)?;
             }
             let ParagraphRef::Session { story, para_id } = identity.paragraph else {
                 return Err(Error::ParagraphNotFound(label.to_owned()));
@@ -759,6 +776,7 @@ impl Document {
                 key: para_id,
                 text: text.to_owned(),
                 context: context.clone(),
+                preserve_link: preserve_link.map(|ordinal| (ordinal, label)),
             })
         })
     }
@@ -801,6 +819,22 @@ impl Document {
             else {
                 return Ok(outcome);
             };
+            if let SessionOp::Replace {
+                preserve_link: Some((ordinal, label)),
+                ..
+            } = op
+            {
+                let before = self
+                    .empty_insertions
+                    .get(&ordinal)
+                    .and_then(|entry| entry.hyperlink_xml(&self.parse_limits));
+                let after = empty_insertions
+                    .get(&ordinal)
+                    .and_then(|entry| entry.hyperlink_xml(&self.parse_limits));
+                if before.is_none() || before != after {
+                    return Err(Error::UnsupportedParagraphEdit(label.to_owned()));
+                }
+            }
             let checkpoint = replica.doc.checkpoint(&replica.base)?;
             self.authored_ids = authored_ids;
             let model = &mut self.model;
@@ -1883,6 +1917,7 @@ mod tests {
                 key: "1A000001".to_owned(),
                 text: "Updated".to_owned(),
                 context: EditCtx::local("Reviewer", "2026-01-01T00:00:00Z"),
+                preserve_link: None,
             })
             .unwrap();
         let options = SessionSaveOptions {
@@ -1949,6 +1984,7 @@ mod tests {
                 key: inserted(4),
                 text: format!("Replaced {step}"),
                 context: EditCtx::local("Reviewer", "2026-01-01T00:00:00Z").suggesting(),
+                preserve_link: None,
             },
             5 => batch(json!([{
                 "op": "insertText", "target": paragraph("1A000001"), "at": "end",

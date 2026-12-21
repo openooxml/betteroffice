@@ -1539,7 +1539,7 @@ fn empty_paragraph_insertion_matrix() {
 
 #[test]
 fn replaces_paragraph_text_after_typing_into_an_empty_hyperlink() {
-    let link = r#"<w:hyperlink w:anchor="x"><w:r><w:t/></w:r></w:hyperlink>"#;
+    let link = r#"<w:hyperlink w:anchor="x" w:tooltip="A&amp;B"><w:r><w:t/></w:r></w:hyperlink>"#;
     let source = package_with(&format!(r#"<w:p w14:paraId="1A000040">{link}</w:p>"#));
     let mut document = Document::open(&source).unwrap();
     let batch = request(&document, json!([insert_text("1A000040", "Typed")]));
@@ -1559,7 +1559,77 @@ fn replaces_paragraph_text_after_typing_into_an_empty_hyperlink() {
     document
         .replace_paragraph_text("1A000040", "Third edit")
         .unwrap();
-    check_empty_insert(&document, "Third edit");
+    let xml = check_empty_insert(&document, "Third edit");
+    assert!(xml.contains(link), "{xml}");
+}
+
+fn assert_link_replacement_refused(
+    document: &mut Document,
+    link: &str,
+    text: &str,
+    replacement: &str,
+    context: Option<&EditCtx>,
+) {
+    let version = document.version();
+    let state = document.encode_state_as_update_v1().unwrap();
+    let model = document.model().clone();
+    let saved = document.save().unwrap();
+    let result = match context {
+        Some(context) => document.replace_paragraph_text_with("1A000040", replacement, 1, context),
+        None => document.replace_paragraph_text("1A000040", replacement),
+    };
+    assert!(matches!(
+        result,
+        Err(Error::UnsupportedParagraphEdit(id)) if id == "1A000040"
+    ));
+    assert_eq!(document.version(), version);
+    assert_eq!(document.encode_state_as_update_v1().unwrap(), state);
+    assert_eq!(document.model(), &model);
+    assert_eq!(texts(document), [text]);
+    let after = document.save().unwrap();
+    assert_eq!(after, saved);
+    let xml = document_xml(&after);
+    assert!(xml.contains(link), "{xml}");
+    assert_eq!(texts(&Document::open(&after).unwrap()), [text]);
+}
+
+#[test]
+fn replacement_refuses_to_drop_the_empty_hyperlink_after_typing() {
+    let link = r#"<w:hyperlink w:anchor="x"><w:r><w:t/></w:r></w:hyperlink>"#;
+    let source = package_with(&format!(r#"<w:p w14:paraId="1A000040">{link}</w:p>"#));
+    let mut document = Document::open(&source).unwrap();
+    let batch = request(&document, json!([insert_text("1A000040", "Typed")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+
+    let context = EditCtx::local(REVIEWER, DATE).suggesting();
+    assert_link_replacement_refused(&mut document, link, "Typed", "Suggested", Some(&context));
+    assert_link_replacement_refused(&mut document, link, "Typed", "\u{f000}", None);
+    document
+        .replace_paragraph_text("1A000040", "Replacement")
+        .unwrap();
+    check_empty_insert(&document, "Replacement");
+}
+
+#[test]
+fn restyling_an_empty_hyperlink_does_not_enable_replacement() {
+    let link = concat!(
+        r#"<w:hyperlink w:anchor="x"><w:commentRangeStart w:id="7"/>"#,
+        r#"<w:r><w:t/></w:r><w:commentRangeEnd w:id="7"/></w:hyperlink>"#,
+    );
+    let body = format!(r#"<w:p w14:paraId="1A000040">{link}<w:r><w:t/></w:r></w:p>"#);
+    let style = r#"<w:style w:type="paragraph" w:styleId="H1"><w:name w:val="H1"/></w:style>"#;
+    let source = package_with_styles(&body, Some(style));
+    let mut document = Document::open(&source).unwrap();
+    let batch = request(
+        &document,
+        json!([{
+            "op": "setParagraphStyle",
+            "target": { "story": "body", "paraId": "1A000040" },
+            "styleId": "H1",
+        }]),
+    );
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    assert_link_replacement_refused(&mut document, link, "", "X", None);
 }
 
 #[test]
