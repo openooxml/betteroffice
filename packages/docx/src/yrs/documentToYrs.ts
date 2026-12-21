@@ -4,6 +4,7 @@
 
 import { isRawXml } from '../types/content/rawXml';
 import { hasTrackedControlContent } from '../utils/trackedControlContent';
+import { xmlText } from '../utils/xmlText';
 import { isWrapNone } from '../docx/wrapTypes';
 import { sdtPropsToAttrs } from '../types/sdtAttributes';
 import { createStyleResolver, type StyleResolver } from '../styles';
@@ -1020,8 +1021,10 @@ function runContentToUnits(
     opaqueSequences.push(...nestedSequenceNames(model));
   }
   switch (content.type) {
-    case 'text':
-      return content.text ? [textUnit(content.text, marks)] : [];
+    case 'text': {
+      const text = xmlText(content.text);
+      return text ? [textUnit(text, marks)] : [];
+    }
     case 'tab':
       return [textUnit('\t', marks)];
     case 'break':
@@ -1048,7 +1051,8 @@ function runContentToUnits(
           csTheme: null,
         },
       };
-      return [textUnit(String.fromCodePoint(codePoint), withMark(marks, symbolMark))];
+      const text = xmlText(String.fromCodePoint(codePoint));
+      return text ? [textUnit(text, withMark(marks, symbolMark))] : [];
     }
     case 'commentReference':
       return [
@@ -1577,7 +1581,7 @@ function unitsForParagraphContent(content: ParagraphContent): number {
 
 function moveRangeAttribute(name: string, value: string | undefined): string {
   if (value === undefined) return '';
-  const escaped = value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+  const escaped = xmlText(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;').replaceAll("'", '&apos;');
   return ` w:${name}="${escaped}"`;
 }

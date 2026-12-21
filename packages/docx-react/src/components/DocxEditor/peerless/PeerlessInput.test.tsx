@@ -6,7 +6,7 @@ import type { PeerlessEchoIntent, PeerlessEchoPainter } from './echoPainter';
 import type { PeerlessFrameGeometry, PeerlessViewSnapshot, PeerlessViewStore } from './viewStore';
 import { Activity } from 'react';
 import { PeerlessInput, type PeerlessInputProps, type PeerlessPasteRecorder } from './PeerlessInput';
-import { clipboardFragmentHtml } from '../internals/clipboardHtml';
+import { clipboardFragmentHtml, parseClipboardHtml } from '../internals/clipboardHtml';
 import type { DocxClipboardFragment, DocxTableFragment } from '@betteroffice/docx/yrs';
 import { admitIntent, createInputAdmission, submitFormattingIntent, submitInputIntent, submitPasteFragment, type PeerlessInputAdmission } from './inputAdmission';
 import { clipboardFragmentPlainText, plainTextClipboardFragment } from '../pasteOptions/pasteText';
@@ -1526,6 +1526,24 @@ test('paste_text_only_html_keeps_text_intents', () => {
     expect(calls).toBe(0);
     expect(input.submitted).toEqual(['replaceSelection']);
     expect(input.entries.map(({ payload }) => payload)).toEqual([{ text: 'Hello' }]);
+  } finally {
+    input.unmount();
+    input.admission.dispose();
+  }
+});
+
+test('invalid bold HTML bypasses rich paste and submits filtered plain text', () => {
+  let calls = 0;
+  const input = mount(false, { onPasteFragment: () => { calls += 1; return true; } });
+  try {
+    const html = '<p><strong>Ri\u0001ch</strong></p>';
+    expect(new DOMParser().parseFromString(html, 'text/html').body.textContent).toContain('Ri\u0001ch');
+    expect(parseClipboardHtml(html.replace('\u0001', ''), { formatted: true })).not.toBeNull();
+    expect(parseClipboardHtml(html, { formatted: true })).toBeNull();
+    pasteWith(input, html, 'A\f😀');
+    expect(calls).toBe(0);
+    expect(input.submitted).toEqual(['replaceSelection']);
+    expect(input.entries.map(({ payload }) => payload)).toEqual([{ text: 'A😀' }]);
   } finally {
     input.unmount();
     input.admission.dispose();

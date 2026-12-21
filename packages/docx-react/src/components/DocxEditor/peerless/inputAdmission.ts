@@ -1,3 +1,4 @@
+import { docxInputText } from '../../../../../../shared/docxText';
 import type { CommandTicket, PresentationStatus, SubmitOptions, TicketOutcome } from '../../../../../../shared/office-session/commands/types';
 import type {
   DocxCommandSelection,
@@ -589,7 +590,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     composeText(slot, text, inputTime) {
       if (disposed) throw disposedError();
       if (slot !== compositionSlot || !composed) throw new Error('Composition slot is not active');
-      return compose(composed, text, inputTime);
+      return compose(composed, docxInputText(text), inputTime);
     },
     settleComposition(slot, commit, inputTime) {
       if (disposed) throw disposedError();
@@ -601,7 +602,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       let failure: unknown;
       let result: PeerlessAdmissionResult = { status: 'ignored', reason: 'empty-composition' };
       try {
-        const text = commit?.text ?? '';
+        const text = docxInputText(commit?.text ?? '');
         const sent = compose(current, text, inputTime);
         if (text) result = sent ?? { status: 'submitted', ticket: current.failed ?? current.ticket!, echoEnabled: false };
         else {

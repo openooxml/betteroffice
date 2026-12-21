@@ -10,6 +10,7 @@
 
 import type { HeaderFooter } from '../types/content';
 import type { Document } from '../types/document';
+import { xmlText } from '../utils/xmlText';
 import type { RawDocxContent } from './unzip';
 import {
   modelMatchesSource,
@@ -342,7 +343,7 @@ export function collectHeaderFooterUpdates(doc: Document): Map<string, string> {
 }
 
 function escapeXml(value: string): string {
-  return value
+  return xmlText(value)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')

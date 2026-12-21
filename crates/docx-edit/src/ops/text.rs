@@ -1,5 +1,6 @@
 //! Text editing operations.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -25,6 +26,25 @@ use crate::{
 };
 
 const FORBIDDEN_TEXT_CHARS: [char; 5] = ['\n', '\r', '\u{000B}', '\u{2028}', '\u{2029}'];
+
+pub(crate) fn xml_character(ch: char) -> bool {
+    matches!(ch, '\t' | '\n' | '\r' | ' '..='\u{fffd}' | '\u{10000}'..)
+}
+
+pub(crate) fn xml_text(text: &str) -> Cow<'_, str> {
+    if text.chars().all(xml_character) {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.chars().filter(|&ch| xml_character(ch)).collect())
+    }
+}
+
+pub(crate) fn edit_text(text: &str) -> Cow<'_, str> {
+    if text.contains('\u{b}') {
+        return Cow::Borrowed(text);
+    }
+    xml_text(text)
+}
 
 pub(crate) struct IndexedReplacement {
     pub(crate) start: u32,
@@ -142,6 +162,16 @@ pub struct RichRun {
     pub attrs: BTreeMap<String, Any>,
 }
 
+pub(crate) fn edit_runs(runs: &[RichRun]) -> Cow<'_, [RichRun]> {
+    let mut result = Cow::Borrowed(runs);
+    for (index, run) in runs.iter().enumerate() {
+        if let Cow::Owned(text) = edit_text(&run.text) {
+            result.to_mut()[index].text = text;
+        }
+    }
+    result
+}
+
 /// One run of inserted text and the formatting written over the insertion point's;
 /// `Any::Null` removes a key.
 #[derive(Clone, Copy, Debug)]
@@ -166,7 +196,7 @@ pub(crate) struct OverlayRun {
 impl OverlayRun {
     pub(crate) fn plain(text: &str) -> Self {
         Self {
-            text: text.to_owned(),
+            text: edit_text(text).into_owned(),
             overlay: Vec::new(),
         }
     }
@@ -650,7 +680,7 @@ impl EditingDoc {
         text: &str,
         policy: FormatPolicy,
     ) -> OpResult<Receipt> {
-        self.insert_text_observed(ctx, at, text, policy, |_| {})
+        self.insert_text_observed(ctx, at, &edit_text(text), policy, |_| {})
     }
 
     pub(crate) fn insert_text_observed(
@@ -998,6 +1028,7 @@ impl EditingDoc {
     ) -> OpResult<(Receipt, u32)> {
         self.refuse_cell_write(&range.story)?;
         validate_text(text)?;
+        let text = xml_text(text);
         let len = crate::format::range_len(&range)?;
         if len == 0 && text.is_empty() {
             return Err(OpError::EmptyRange);
@@ -1011,7 +1042,7 @@ impl EditingDoc {
             &mut txn,
             ctx,
             range,
-            &[RunSlice::plain(text)],
+            &[RunSlice::plain(&text)],
             true,
             observed,
         )?;
@@ -1273,7 +1304,19 @@ impl EditingDoc {
         range: StoryRange,
         runs: &[RichRun],
     ) -> OpResult<Receipt> {
-        self.replace_range_rich_placed(ctx, range, runs)
+        let runs = edit_runs(runs);
+        if range.start == range.end
+            && matches!(runs, Cow::Owned(_))
+            && runs.iter().all(|run| run.text.is_empty())
+        {
+            return self.insert_text(
+                ctx,
+                Position::new(range.story, range.start),
+                "",
+                FormatPolicy::Plain,
+            );
+        }
+        self.replace_range_rich_placed(ctx, range, &runs)
             .map(|(receipt, _)| receipt)
     }
 

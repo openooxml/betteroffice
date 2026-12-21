@@ -1,20 +1,11 @@
 //! XML writer with stable escaping and ordering.
 
-use std::fmt::Write as _;
+use crate::xml::is_legal_xml_character;
 
 /// Escapes XML in ampersand-first replacement order.
 pub fn escape_xml(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
-    for character in value.chars() {
-        match character {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&apos;"),
-            _ => escaped.push(character),
-        }
-    }
+    write_escaped(value, &mut escaped);
     escaped
 }
 
@@ -179,10 +170,8 @@ fn write_escaped(value: &str, output: &mut String) {
             '>' => output.push_str("&gt;"),
             '"' => output.push_str("&quot;"),
             '\'' => output.push_str("&apos;"),
-            _ => {
-                // Writing a char to String is infallible.
-                let _ = output.write_char(character);
-            }
+            _ if is_legal_xml_character(character) => output.push(character),
+            _ => {}
         }
     }
 }
@@ -190,6 +179,20 @@ fn write_escaped(value: &str, output: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_and_attributes_omit_only_forbidden_xml_characters() {
+        let value = "a\0\u{1}\u{8}\u{b}\u{c}\u{e}\u{1f}\u{fffe}\u{ffff}&\t\n\r\u{85}😀";
+        let escaped = "a&amp;\t\n\r\u{85}😀";
+        assert_eq!(escape_xml(value), escaped);
+        let mut writer = XmlWriter::new();
+        writer
+            .start_element("p")
+            .attribute("v", value)
+            .text(value)
+            .end_element();
+        assert_eq!(writer.finish(), format!(r#"<p v="{escaped}">{escaped}</p>"#));
+    }
 
     #[test]
     fn escape_xml_applies_ampersand_first_replacement_order() {

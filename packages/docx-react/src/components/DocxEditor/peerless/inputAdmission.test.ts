@@ -1003,6 +1003,23 @@ test('history_intents_share_the_composition_and_typing_admission_tail', () => {
   admission.dispose();
 });
 
+test('typing and plain paste filter text before submitting commands', () => {
+  const state = { composing: false, compositionId: null, lastHandledEventId: null, trailingCompositionText: null };
+  const event = { eventId: 1, inputTime: 0 };
+  expect(normalizeInputEvent({
+    ...event, source: 'beforeinput', inputType: 'insertText', data: 'A\u0001😀\uFFFF', isComposing: false,
+  }, state).intents).toEqual([{ kind: 'insertText', payload: { text: 'A😀' } }]);
+  expect(normalizeInputEvent({
+    ...event, source: 'paste', text: '\u0008\f\r\nA\u001FB\u000BC\uFFFE',
+  }, state).intents).toEqual([
+    { kind: 'replaceSelection', payload: { text: '' } },
+    { kind: 'paragraphBreak', payload: {} },
+    { kind: 'insertText', payload: { text: 'AB' } },
+    { kind: 'paragraphBreak', payload: {} },
+    { kind: 'insertText', payload: { text: 'C' } },
+  ]);
+});
+
 test('line breaks and paragraph breaks normalize into distinct fenced commands', () => {
   const state = { composing: false, compositionId: null, lastHandledEventId: null, trailingCompositionText: null };
   for (const [inputType, kind] of [['insertLineBreak', 'lineBreak'], ['insertParagraph', 'paragraphBreak']] as const) {

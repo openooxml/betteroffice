@@ -4041,8 +4041,10 @@ fn drawing_marks(marks: &[Mark]) -> Vec<Mark> {
 }
 
 /// Returns nonempty text emitted by a run content node.
-fn run_content_text(content: &Value) -> Option<&str> {
-    string(field(Some(content), "text")).filter(|text| !text.is_empty())
+fn run_content_text(content: &Value) -> Option<Cow<'_, str>> {
+    string(field(Some(content), "text"))
+        .map(crate::ops::text::xml_text)
+        .filter(|text| !text.is_empty())
 }
 
 /// Whether a run break emits an inline unit.
@@ -4055,6 +4057,7 @@ fn run_content_symbol_char(content: &Value) -> Option<char> {
     string(field(Some(content), "char"))
         .and_then(|value| u32::from_str_radix(value, 16).ok())
         .and_then(char::from_u32)
+        .filter(|&ch| crate::ops::text::xml_character(ch))
 }
 
 /// Counts emitted units without lowering a run content node.
@@ -4073,7 +4076,10 @@ fn run_content_unit_count(content: &Value) -> usize {
 /// Measures emitted UTF-16 text and single-width embeds without lowering.
 fn run_content_width(content: &Value) -> u32 {
     match string(field(Some(content), "type")).unwrap_or_default() {
-        "text" => run_content_text(content).map(utf16_len).unwrap_or_default(),
+        "text" => run_content_text(content)
+            .as_deref()
+            .map(utf16_len)
+            .unwrap_or_default(),
         "symbol" => run_content_symbol_char(content)
             .map(|codepoint| codepoint.len_utf16() as u32)
             .unwrap_or_default(),
@@ -4088,7 +4094,7 @@ fn run_content_to_units(
 ) -> Vec<InlineUnit> {
     match string(field(Some(content), "type")).unwrap_or_default() {
         "text" => run_content_text(content)
-            .map(|text| vec![text_unit(text.to_owned(), marks)])
+            .map(|text| vec![text_unit(text.into_owned(), marks)])
             .unwrap_or_default(),
         "tab" => vec![text_unit("\t".to_owned(), marks)],
         "break" if run_content_is_text_wrapping_break(content) => {

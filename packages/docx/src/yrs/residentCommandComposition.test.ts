@@ -12,6 +12,31 @@ function step(arm: CommandArm, text: string, replaceBefore?: string, extra: Reco
   return execute(arm, command(arm, 'insertText', { text, ...(replaceBefore === undefined ? {} : { replaceBefore }), ...extra }));
 }
 
+test('plain paste places the worker caret after the retained UTF-16 units', async () => {
+  const arm = await openCommandEngine(['Seed text']);
+  const paraId = arm.engine.paragraphs('body')[0]!.paraId;
+  const pasted = execute(arm, command(arm, 'replaceSelection', {
+    text: 'A\f😀', selection: selection(paraId, 0, 4),
+  }));
+  expectCaret(pasted, { story: 'body', paraId, offset: 3 });
+  expect(texts(arm)).toEqual(['A😀 text']);
+}, TIMEOUT);
+
+test('typed text and replacement ranges exclude dropped characters', async () => {
+  const arm = await openCommandEngine(['abc']);
+  const paraId = arm.engine.paragraphs('body')[0]!.paraId;
+  expect(step(arm, 'a\u000B').status).toBe('refused');
+  expect(step(arm, '\f\uFFFF').status).toBe('noop');
+  expectCaret(step(arm, 'A\u0001😀\f'), { story: 'body', paraId, offset: 3 });
+  expectCaret(step(arm, 'B\uFFFE', 'A😀'), { story: 'body', paraId, offset: 1 });
+  expect(texts(arm)).toEqual(['Babc']);
+  const removed = execute(arm, command(arm, 'replaceSelection', {
+    text: '\u0008\u001F', selection: selection(paraId, 0, 1),
+  }));
+  expectCaret(removed, { story: 'body', paraId, offset: 0 });
+  expect(texts(arm)).toEqual(['abc']);
+}, TIMEOUT);
+
 test('composition_steps_replace_the_text_before_the_caret_and_keep_stored_marks', async () => {
   const arm = await openCommandEngine(['abc']);
   const id = arm.engine.paragraphs('body')[0]!.paraId;

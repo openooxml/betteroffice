@@ -1,6 +1,7 @@
 /** Text and IME input surface backed by sticky session positions. */
 
 import { isKeyReleasedFromInput, takeClipboardGesture } from '../../../../../shared/keyboard/nativeGesture';
+import { docxInputText } from '../../../../../shared/docxText';
 import type { DocxClipboardFragment } from '@betteroffice/docx/yrs';
 import React, {
   forwardRef,
@@ -852,10 +853,11 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
   }, [ensureSelection, inputPositionMap, session, suggestingAuthor]);
 
   const insertText = useCallback(
-    (text: string, inputTime?: number, composition = false): void => {
+    (value: string, inputTime?: number, composition = false): void => {
       verticalCaretGoalRef.current.reset();
-      if (!session || readOnly || text.length === 0) return;
-      if (holdOperation({ kind: composition ? 'composition' : 'text', text, inputTime })) return;
+      if (!session || readOnly || value.length === 0) return;
+      if (holdOperation({ kind: composition ? 'composition' : 'text', text: value, inputTime })) return;
+      const text = docxInputText(value);
       dispatchCaretInput();
       const applyText = async (inputText: string) => {
         const current = ensureSelection();
@@ -865,6 +867,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         const hasSelection =
           selectedRange.start.paraId !== selectedRange.end.paraId ||
           selectedRange.start.offset !== selectedRange.end.offset;
+        if (!inputText && !hasSelection) return;
         const stored = storedFormattingByParagraphRef.current.get(
           `${current.head.story}\u0000${current.head.paraId}`
         );

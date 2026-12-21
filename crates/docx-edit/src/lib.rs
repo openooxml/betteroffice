@@ -2029,8 +2029,9 @@ impl EditingDoc {
         }
         empty_cells::refuse_write(&txn, &story_id)?;
         let story = insert_story(&mut txn, &stories, story_id);
+        let initial_text = ops::text::xml_text(initial_text);
         if !initial_text.is_empty() {
-            story.insert_with_attributes(&mut txn, 0, initial_text, insertion_attrs(None, None));
+            story.insert_with_attributes(&mut txn, 0, &initial_text, insertion_attrs(None, None));
         }
         let at = story.len(&txn);
         let pilcrow = story.insert_embed_with_attributes(
@@ -2069,9 +2070,10 @@ impl EditingDoc {
         let mut para_ids = Vec::with_capacity(paragraphs.len());
         let attrs = Box::new(insertion_attrs(None, None));
         for paragraph in paragraphs.iter() {
-            if !paragraph.text.is_empty() {
+            let text = ops::text::xml_text(&paragraph.text);
+            if !text.is_empty() {
                 deltas.push(Delta::Inserted(
-                    In::Any(Any::String(Arc::from(paragraph.text.as_str()))),
+                    In::Any(Any::String(Arc::from(text.as_ref()))),
                     Some(attrs.clone()),
                 ));
             }

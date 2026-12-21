@@ -16,7 +16,8 @@ use docx_edit::{
 };
 use docx_parse::block::BlockContent;
 use docx_parse::document::DocumentBody;
-use docx_parse::paragraph::Paragraph;
+use docx_parse::inline::{InlineNode, Run, RunContent};
+use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::paragraph_identity::{
     ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
 };
@@ -49,6 +50,47 @@ thread_local! {
 const STANDALONE_CLIENT_ID: u64 = 1;
 const SEED_CLIENT_START: u64 = (1 << 53) - (1 << 49);
 const MAX_CLIENT_ID: u64 = SEED_CLIENT_START - 1;
+
+fn valid_xml_text(text: &str) -> bool {
+    text.chars()
+        .all(|ch| matches!(ch, '\t' | '\n' | '\r' | ' '..='\u{fffd}' | '\u{10000}'..))
+}
+
+fn valid_body_text(blocks: &[BlockContent]) -> bool {
+    fn run_text(run: &Run) -> bool {
+        run.content.iter().all(|item| match item {
+            RunContent::Text { text, .. } | RunContent::InstrText { text } => valid_xml_text(text),
+            _ => true,
+        })
+    }
+
+    fn inline_text(node: &InlineNode) -> bool {
+        match node {
+            InlineNode::Run(run) => run_text(run),
+            InlineNode::Hyperlink(link) => link.children.iter().all(inline_text),
+            InlineNode::SimpleField(field) => field.content.iter().all(run_text),
+            InlineNode::ComplexField(field) => field.field_result.iter().all(run_text),
+            InlineNode::InlineSdt(sdt) => sdt.content.iter().all(inline_text),
+            InlineNode::Tracked(change) => change.content.iter().all(inline_text),
+            _ => true,
+        }
+    }
+
+    blocks.iter().all(|block| match block {
+        BlockContent::Paragraph(paragraph) => paragraph.content.iter().all(|item| match item {
+            ParagraphContent::Inline(node) => inline_text(node),
+            ParagraphContent::Tracked(change) => change.content.iter().all(inline_text),
+            _ => true,
+        }),
+        BlockContent::Table(table) => table
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .all(|cell| valid_body_text(&cell.content)),
+        BlockContent::BlockSdt(sdt) => valid_body_text(&sdt.content),
+        BlockContent::RawXml(_) => true,
+    })
+}
 
 pub(super) fn validate_client_id(client_id: u64) -> Result<()> {
     if !(2..=MAX_CLIENT_ID).contains(&client_id) {
@@ -841,16 +883,10 @@ impl Document {
             })
             .map_err(|error| Error::SessionSave(SessionSaveError::Write(error)))?;
         if self.is_collaborative()
-            && let Some((_, body)) = saved.first()
-            && !std::str::from_utf8(body).is_ok_and(|xml| {
-                xml.chars().all(|scalar| {
-                    matches!(
-                        scalar,
-                        '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}'
-                            | '\u{10000}'..='\u{10ffff}'
-                    )
-                })
-            })
+            && (!valid_body_text(&request.document.content)
+                || saved.first().is_some_and(|(_, body)| {
+                    !std::str::from_utf8(body).is_ok_and(valid_xml_text)
+                }))
         {
             return Err(Error::SessionSave(SessionSaveError::Write(
                 "body projection contains invalid XML characters".to_owned(),

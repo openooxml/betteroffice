@@ -809,8 +809,5 @@ fn insert_into_root(
 }
 
 fn valid_xml_text(text: &str) -> bool {
-    text.chars().all(|scalar| {
-        matches!(scalar, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}'
-            | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')
-    })
+    text.chars().all(crate::xml::is_legal_xml_character)
 }

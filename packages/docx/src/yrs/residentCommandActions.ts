@@ -1,3 +1,4 @@
+import { docxInputText } from '../../../../shared/docxText';
 import { isEngineTrap } from '../../../../shared/office-session/trap';
 import { applyCommandBatch, commandBatchRequest } from './residentCommandBatches';
 import { isTableUnavailableRefusal } from './tableUnavailable';
@@ -737,10 +738,19 @@ function projectCommandEditState(
   return editState;
 }
 
+function filteredCommand(command: DocxCommandIntent): DocxCommandIntent {
+  if (command.kind !== 'insertText' && command.kind !== 'replaceSelection') return command;
+  const text = docxInputText(command.payload.text);
+  if (text === command.payload.text) return command;
+  const filtered = structuredClone(command);
+  filtered.payload.text = text;
+  return filtered;
+}
+
 export function preflightDocxCommand(
   engine: DocxWorkerCommandEngine,
   state: DocxWorkerCommandState,
-  command: DocxCommandEnvelope,
+  envelope: DocxCommandEnvelope,
   context: DocxCommandApplyContext,
   environment?: DocxCommandHooksEnvironment
 ): DocxCommandPreflightResult {
@@ -751,7 +761,8 @@ export function preflightDocxCommand(
   };
   const readOnly = state.readOnly && !context.replayPreviouslyApplied;
   const error = { reason: 'invalid-payload' };
-  if (!validCommandIntent(command, error, environment)) return refuse(error.reason);
+  if (!validCommandIntent(envelope, error, environment)) return refuse(error.reason);
+  const command = filteredCommand(envelope);
   if (commandPolicy(command.kind)?.origin === 'remote') {
     return { status: 'ready', prepared: { command, selection: state.selection, range: null } };
   }

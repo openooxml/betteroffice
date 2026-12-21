@@ -144,16 +144,18 @@ fn assert_unchanged_after<T>(
 }
 
 fn raw_append(peer: &EditingDoc, text: &str) {
-    let batch = request(
-        peer.version().as_str(),
-        json!([insert_text("1A000005", text)]),
-    );
-    assert!(
-        peer.apply_edits(&batch, &UndoSession::new())
-            .unwrap()
-            .unwrap()
-            .applied
-    );
+    let key = &peer.paragraphs("body").unwrap()[1].para_id;
+    let index = peer.paragraph_mark_position(key).unwrap().index;
+    peer.apply_raw_ops(
+        "body",
+        vec![docx_edit::RawOp::Insert {
+            index,
+            text: text.to_owned(),
+            attrs: Default::default(),
+        }],
+        &EditCtx::local(REVIEWER, DATE),
+    )
+    .unwrap();
 }
 
 /// Sends `from`'s changes that `to` lacks.
@@ -746,6 +748,25 @@ fn a_reopened_client_refuses_a_clock_it_has_never_emitted() {
             reopened.encode_state_as_update_v1().unwrap();
             assert!(reopened.encode_diff_v1(&known).is_ok());
         });
+    }
+}
+
+#[test]
+fn local_replacements_and_batches_omit_forbidden_xml_characters() {
+    let bytes = package();
+    for mut document in [
+        Document::open(&bytes).unwrap(),
+        Document::open_collaborative(&bytes, 7).unwrap(),
+    ] {
+        let receipt = document
+            .replace_paragraph_text("1A000005", "A\u{1}😀\u{c}")
+            .unwrap();
+        assert_eq!(receipt.range.unwrap().end.offset, 3);
+        assert_eq!(texts(&document)[1], "A😀");
+        let applied = edit(&mut document, json!([insert_text("1A000005", "\u{ffff}B")]));
+        assert_eq!(applied.receipts[0].range.as_ref().unwrap().end.offset, 4);
+        let saved = document.save().unwrap();
+        assert_eq!(texts(&Document::open(&saved).unwrap())[1], "A😀B");
     }
 }
 

@@ -475,7 +475,7 @@ impl Document {
                         .then(|| SessionEdit {
                             para_id: edited_id,
                             ordinal,
-                            text: text.to_owned(),
+                            text: edited.clone(),
                             expected: edited,
                             context: context.clone(),
                         })
@@ -1440,7 +1440,7 @@ fn edit_plain_paragraph(
     };
     let receipt = editor.replace_range(
         context,
-        StoryRange::new("body", 0, utf16_len(&current)),
+        StoryRange::new("body", 0, editor.story_len("body")? - 1),
         text,
     )?;
     let edited = editor
