@@ -8,4 +8,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-DOCX drops characters XML 1.0 cannot represent from typing, rich or plain paste, saved modifier names and replacement text unless the replaced text contains such characters. Agent proposals and the CLI `replace` command reject U+FFFE and U+FFFF in replacement text.
+Typed, pasted and replacement text in DOCX now loses characters XML cannot hold, such as form feeds, so documents still save; a vertical tab still splits a paste or is refused. DOCX agent edits and CLI `replace` refuse U+FFFE and U+FFFF.

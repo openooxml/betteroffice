@@ -103,13 +103,25 @@ test('composition_step_is_refused_without_writing_when_other_text_is_before_the_
   expect(texts(arm)).toEqual(['가c']);
 }, TIMEOUT);
 
+const symbolBody = '<w:p w14:paraId="00000001"><w:r><w:t>A</w:t><w:sym w:font="Wingdings" w:char="0001"/><w:t>B</w:t></w:r></w:p>';
+
 test('replaceSelection preserves a source symbol and lands after it', async () => {
-  const bodyXml = '<w:p w14:paraId="00000001"><w:r><w:t>A</w:t><w:sym w:font="Wingdings" w:char="0001"/><w:t>B</w:t></w:r></w:p>';
-  const arm = await openCommandEngine([], { bodyXml });
+  const arm = await openCommandEngine([], { bodyXml: symbolBody });
   const paraId = arm.state.selection!.focus.paraId;
   const result = execute(arm, command(arm, 'replaceSelection', { text: 'A\u0001B', selection: selection(paraId, 0, 3) }));
   expect(texts(arm)).toEqual(['A\u0001B']);
   expectCaret(result, { story: 'body', paraId, offset: 3 });
+}, TIMEOUT);
+
+test('known_limit insertText deletes a source symbol when replacing it with itself', async () => {
+  const arm = await openCommandEngine([], { bodyXml: symbolBody });
+  const paraId = arm.state.selection!.focus.paraId;
+  expect(texts(arm)).toEqual(['A\u0001B']);
+  execute(arm, command(arm, 'select', { selection: selection(paraId, 2) }));
+  const result = step(arm, '\u0001', '\u0001');
+  expect(result.status).toBe('applied');
+  expect(texts(arm)).toEqual(['AB']);
+  expectCaret(result, { story: 'body', paraId, offset: 1 });
 }, TIMEOUT);
 
 test('replaceBefore matches the exact text supplied', async () => {

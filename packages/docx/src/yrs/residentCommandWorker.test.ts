@@ -1768,6 +1768,20 @@ test.each([
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('known_limit setHyperlink ignores a new label of only U+0001', async () => {
+  const bodyXml = '<w:p w14:paraId="00000001"><w:hyperlink w:anchor="old"><w:r>' +
+    '<w:t>A</w:t><w:sym w:font="Wingdings" w:char="0001"/><w:t>B</w:t></w:r></w:hyperlink></w:p>';
+  const { client, engine, initial, point } = await openWorker({ bodyXml });
+  try {
+    const selection = { anchor: { ...point, offset: 0 }, focus: { ...point, offset: 3 } };
+    const changed = await client.edit(intent(1, 0, 'setHyperlink', {
+      selection, hyperlink: { href: '#new' }, displayText: '\u0001', expectVersion: initial.frame.payload.documentVersion!,
+    }));
+    expect(changed.outcomes[0]?.status).toBe('applied');
+    expect(engine.storySegments('body')[0]).toMatchObject({ text: 'A\u0001B', attributes: { hyperlink: { href: '#new' } } });
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('worker orders hyperlink note and watermark properties and refuses stale requests', async () => {
   const { client, engine, initial, point } = await openWorker();
   try {

@@ -145,6 +145,22 @@ test.each([
   expect(submit).toHaveBeenCalledWith({ kind: 'select', payload: { selection: { anchor: end, focus: end } } });
 });
 
+test('known_limit link dialog leaves the caret one unit short when a pending deletion hides a symbol', async () => {
+  const { hook, applyQuery, readAt, range, selection, submit } = fixture();
+  selection.focus.offset = selection.anchor.offset;
+  range.start.offset = selection.anchor.offset;
+  range.end.offset = range.start.offset + 'A\u0001'.length;
+  readAt.mockResolvedValue({ selectedText: 'A' });
+  await act(async () => { await hook.result.current.openLink(); });
+  const dialog = hook.result.current.element.props.children[2];
+  expect(dialog.props.initialData.displayText).toBe('A');
+  const displayText = 'X\u0001Y';
+  await act(async () => { await dialog.props.onSubmit({ url: 'https://example.com/new', displayText }); });
+  expect(applyQuery.mock.calls[0]![1]).toMatchObject({ kind: 'setHyperlink', payload: { displayText } });
+  const caret = { story: range.story, ...range.start, offset: range.start.offset + 2 };
+  expect(submit).toHaveBeenCalledWith({ kind: 'select', payload: { selection: { anchor: caret, focus: caret } } });
+});
+
 test('link dialog keeps edited values across worker view updates', async () => {
   const { hook } = fixture();
   await act(async () => { await hook.result.current.openLink(); });
