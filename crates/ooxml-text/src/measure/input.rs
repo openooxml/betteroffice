@@ -201,12 +201,21 @@ impl FontChainDependencies {
     }
 }
 
+/// `fontChains` key listing font ids the host explicitly registered or embedded
+/// for their chain, rather than supplying as a fallback or backstop.
+pub const REGISTERED_FACES: &str = "@betteroffice/fonts/registered";
+
 impl FontChains<'_> {
     fn paragraph_mark_face(&self) -> Option<FontId> {
         let [id] = self.get("@betteroffice/fonts/paragraph-mark")? else {
             return None;
         };
         Some(FontId(*id))
+    }
+
+    pub fn is_registered_face(&self, id: u32) -> bool {
+        self.get(REGISTERED_FACES)
+            .is_some_and(|ids| ids.contains(&id))
     }
 
     pub(super) fn symbols_shape(&self) -> bool {
@@ -288,7 +297,12 @@ impl FontChains<'_> {
         let Some(primary) = ids.first() else {
             return ids;
         };
-        let backstop = |id: &u32| store.backstop_style(FontId::from_u32(*id)).is_some();
+        if self.is_registered_face(*primary) {
+            return ids;
+        }
+        let backstop = |id: &u32| {
+            !self.is_registered_face(*id) && store.backstop_style(FontId::from_u32(*id)).is_some()
+        };
         let primary_backstop = backstop(primary);
         if !(primary_backstop
             || matches!(store.family_widths(FontId::from_u32(*primary)), Ok(Some(_))))
@@ -925,6 +939,16 @@ mod tests {
             FontChains::BTree(&map).word_substitute(&store, "aptos narrow|district|0|0", &[proxy]),
             [proxy]
         );
+        // An explicitly registered face carrying the built-in Latin bytes is
+        // preserved instead of being treated as a missing backstop.
+        let mut explicit = BTreeMap::from([
+            ("aptos narrow|0|0".to_owned(), vec![base.to_u32()]),
+            ("calibri|0|0".to_owned(), vec![calibri]),
+            (REGISTERED_FACES.to_owned(), vec![base.to_u32(), calibri]),
+        ]);
+        assert_eq!(chain(&explicit, false), [base]);
+        explicit.remove(REGISTERED_FACES);
+        assert_eq!(chain(&explicit, false), [FontId::from_u32(calibri)]);
     }
 
     #[test]

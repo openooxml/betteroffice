@@ -1,8 +1,8 @@
-#[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
-use std::collections::BTreeMap;
 use std::collections::HashMap;
 #[cfg(feature = "fonts")]
 use std::collections::HashSet;
+#[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::PoisonError;
 
 #[cfg(feature = "fonts")]
@@ -35,6 +35,9 @@ pub(crate) struct FontRegistry {
     /// application faces and the face the font manager resolves it to.
     #[cfg(feature = "fonts")]
     own: HashSet<(String, ooxml_text::FontId)>,
+    /// Font ids explicitly supplied by the document (embedded) or caller
+    /// (`Document::register_font` / `OpenOptions::fonts`).
+    registered: BTreeSet<u32>,
     registrations: usize,
 }
 
@@ -90,8 +93,9 @@ impl FontRegistry {
     }
 
     fn insert(&mut self, key: String, id: ooxml_text::FontId, priority: u8) -> u32 {
-        #[cfg(feature = "fonts")]
         if priority < 2 {
+            self.registered.insert(id.to_u32());
+            #[cfg(feature = "fonts")]
             self.own.insert((key.clone(), id));
         }
         let chain = self.chains.entry(key.clone()).or_default();
@@ -347,12 +351,14 @@ impl FontRegistry {
         merged.into_values().collect()
     }
 
-    /// Every chain as layout reads it, plus the face of the tracked paragraph
-    /// mark when `requirements` name the default family and its chain starts
-    /// with that family's own face.
-    #[cfg(feature = "fonts")]
+    /// Every chain as layout reads it, including explicitly supplied font ids
+    /// and (with `fonts`) the face of the tracked paragraph mark when
+    /// `requirements` name the default family and its chain starts with that
+    /// family's own face.
+    #[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
     pub(crate) fn layout_chains(
         &self,
+        #[cfg_attr(not(feature = "fonts"), allow(unused_variables))]
         requirements: &[FontRequirement],
     ) -> BTreeMap<String, Vec<u32>> {
         let mut chains: BTreeMap<String, Vec<u32>> = self
@@ -360,18 +366,27 @@ impl FontRegistry {
             .iter()
             .map(|(key, ids)| (key.clone(), ids.iter().map(|id| id.to_u32()).collect()))
             .collect();
-        let key = chain_key(DEFAULT_LAYOUT_FAMILY, false, false);
-        let named = requirements.iter().any(|requirement| {
-            chain_key(&requirement.family, requirement.bold, requirement.italic) == key
-        });
-        if let Some(&head) = self.chains.get(&key).and_then(|chain| chain.first())
-            && named
-            && self.own.contains(&(key, head))
-        {
+        if !self.registered.is_empty() {
             chains.insert(
-                docx_layout::display_list::PARAGRAPH_MARK_FACE.to_owned(),
-                vec![head.to_u32()],
+                ooxml_text::measure::REGISTERED_FACES.to_owned(),
+                self.registered.iter().copied().collect(),
             );
+        }
+        #[cfg(feature = "fonts")]
+        {
+            let key = chain_key(DEFAULT_LAYOUT_FAMILY, false, false);
+            let named = requirements.iter().any(|requirement| {
+                chain_key(&requirement.family, requirement.bold, requirement.italic) == key
+            });
+            if let Some(&head) = self.chains.get(&key).and_then(|chain| chain.first())
+                && named
+                && self.own.contains(&(key, head))
+            {
+                chains.insert(
+                    docx_layout::display_list::PARAGRAPH_MARK_FACE.to_owned(),
+                    vec![head.to_u32()],
+                );
+            }
         }
         chains
     }

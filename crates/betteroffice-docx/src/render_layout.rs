@@ -97,19 +97,13 @@ impl Document {
             fonts.table_aliases(engine, &requirements, &mut aliases);
         }
         let report = fonts.substitutions(&crate::font::run_counts(&requirements), &aliases);
-        #[cfg(feature = "fonts")]
         let mut chains = fonts.layout_chains(&requirements);
-        #[cfg(not(feature = "fonts"))]
-        let mut chains: BTreeMap<String, Vec<u32>> = fonts
-            .chains
-            .iter()
-            .map(|(key, ids)| (key.clone(), ids.iter().map(|id| id.to_u32()).collect()))
-            .collect();
         chains.extend(
             aliases
                 .iter()
                 .map(|(key, (ids, _))| (key.clone(), ids.iter().map(|id| id.to_u32()).collect())),
         );
+        engine.set_host_resolved_font_alternates(true);
         let display_list = docx_layout::with_measure_font_store(&mut fonts.store, || {
             request["measurement"]["fontChains"] = json!(chains);
             let request = request.to_string();
@@ -194,4 +188,263 @@ fn review_case_saved_font_chains() {
         })
         .unwrap();
     assert!(!aliases.contains_key("garden|0|0"));
+}
+
+#[cfg(all(test, feature = "raster"))]
+#[test]
+fn registered_base_latin_face_is_preserved_in_layout_and_saved_rendering() {
+    use docx_layout::display_list::Primitive;
+
+    const BASE_LATIN: &[u8] =
+        include_bytes!("../../base-latin/fonts/BetterOfficeBaseLatin-Regular.ttf");
+    const ORCHARD: &[u8] = include_bytes!("../../docx-raster/tests/assets/Carlito-Regular.ttf");
+
+    let parts = [
+        (
+            "[Content_Types].xml",
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/></Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="fonts" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable" Target="fontTable.xml"/></Relationships>"#,
+        ),
+        (
+            "word/document.xml",
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:rPr><w:rFonts w:ascii="Garden" w:hAnsi="Garden"/></w:rPr><w:t>Silver lanterns in the courtyard</w:t></w:r></w:p></w:body></w:document>"#,
+        ),
+        (
+            "word/fontTable.xml",
+            r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:font w:name="Garden"><w:altName w:val="Orchard"/></w:font></w:fonts>"#,
+        ),
+    ]
+    .map(|(name, xml)| (name.to_owned(), xml.as_bytes().to_vec()));
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+
+    let page_runs = |list: &DisplayList| -> (Vec<u32>, f64) {
+        let mut fonts = Vec::new();
+        let mut width = 0.0;
+        for primitive in &list.pages[0].primitives {
+            if let Primitive::GlyphRun(run) = primitive
+                && !run.glyphs.is_empty()
+            {
+                fonts.push(run.font_id);
+                width += run.glyphs.iter().map(|g| g.advance).sum::<f64>();
+            }
+        }
+        assert!(!fonts.is_empty(), "expected glyph runs on page 0");
+        (fonts, width)
+    };
+
+    let measure_line_width = |doc: &Document| -> f64 {
+        let package = layout_package(doc.model()).unwrap();
+        let engine = docx_edit::EngineSession::new(1);
+        docx_edit::seed_from_parsed_docx(
+            engine.doc(),
+            doc.envelope(),
+            doc.original_parts.clone(),
+            doc.source_bytes(),
+            doc.source_depth,
+        )
+        .unwrap();
+        let (width, _, _) = doc
+            .seeded_display_list(&engine, &package, FontPolicy::Fallback, |request, _| {
+                let output: Value = serde_json::from_str(
+                    &engine
+                        .layout_document_with_regions_json(request)
+                        .map_err(render_error)?,
+                )
+                .map_err(json_error)?;
+                Ok(output["measured"][0]["measure"]["lines"][0]["width"]
+                    .as_f64()
+                    .unwrap())
+            })
+            .unwrap();
+        width
+    };
+
+    // Unregistered Garden falls back to registered Orchard in layout, model
+    // rendering, and saved rendering.
+    let mut doc = Document::open(&bytes).unwrap();
+    let orchard = doc.register_font("Orchard", false, false, ORCHARD).unwrap();
+    let orchard_measured = measure_line_width(&doc);
+    let (model_list, model_aliases, model_report) = doc
+        .model_display_list(FontPolicy::Fallback, &|_| true)
+        .unwrap();
+    let (model_fonts, model_width) = page_runs(&model_list.unwrap().0);
+    assert!(
+        model_fonts.iter().all(|&id| id == orchard),
+        "{model_fonts:?}"
+    );
+    assert!(
+        (model_width - orchard_measured).abs() < 0.05,
+        "model_width={model_width}, orchard_measured={orchard_measured}"
+    );
+    assert_eq!(model_aliases["garden|0|0"].0[0].to_u32(), orchard);
+    assert!(
+        model_report
+            .iter()
+            .any(|e| e.requested.eq_ignore_ascii_case("garden")
+                && e.used.eq_ignore_ascii_case("orchard"))
+    );
+    doc.with_saved_display_list(FontPolicy::Fallback, |saved, aliases, report| {
+        let (saved_fonts, saved_width) = page_runs(saved);
+        assert!(
+            saved_fonts.iter().all(|&id| id == orchard),
+            "{saved_fonts:?}"
+        );
+        assert!(
+            (saved_width - orchard_measured).abs() < 0.05,
+            "saved_width={saved_width}, orchard_measured={orchard_measured}"
+        );
+        assert_eq!(aliases["garden|0|0"].0[0].to_u32(), orchard);
+        assert!(
+            report
+                .iter()
+                .any(|e| e.requested.eq_ignore_ascii_case("garden")
+                    && e.used.eq_ignore_ascii_case("orchard"))
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    // Explicitly registering the built-in Latin bytes as Garden preserves
+    // Garden in layout measurement, model rendering, and saved rendering.
+    let garden = doc
+        .register_font("Garden", false, false, BASE_LATIN)
+        .unwrap();
+    let garden_measured = measure_line_width(&doc);
+    assert!(
+        (garden_measured - orchard_measured).abs() > 1.0,
+        "expected distinct measured widths: garden={garden_measured}, orchard={orchard_measured}"
+    );
+    let (model_list, model_aliases, model_report) = doc
+        .model_display_list(FontPolicy::Fallback, &|_| true)
+        .unwrap();
+    let (model_fonts, model_width) = page_runs(&model_list.unwrap().0);
+    assert!(
+        model_fonts.iter().all(|&id| id == garden),
+        "{model_fonts:?}"
+    );
+    assert!(
+        (model_width - garden_measured).abs() < 0.05,
+        "model_width={model_width}, garden_measured={garden_measured}"
+    );
+    assert!(!model_aliases.contains_key("garden|0|0"));
+    assert!(
+        !model_report
+            .iter()
+            .any(|e| e.requested.eq_ignore_ascii_case("garden"))
+    );
+    doc.with_saved_display_list(FontPolicy::Fallback, |saved, aliases, report| {
+        let (saved_fonts, saved_width) = page_runs(saved);
+        assert!(
+            saved_fonts.iter().all(|&id| id == garden),
+            "{saved_fonts:?}"
+        );
+        assert!(
+            (saved_width - garden_measured).abs() < 0.05,
+            "saved_width={saved_width}, garden_measured={garden_measured}"
+        );
+        assert!(!aliases.contains_key("garden|0|0"));
+        assert!(
+            !report
+                .iter()
+                .any(|e| e.requested.eq_ignore_ascii_case("garden"))
+        );
+        Ok(())
+    })
+    .unwrap();
+    let model_png = doc
+        .render_png(
+            crate::PngTarget { page: 0 },
+            &crate::RenderOptions::default(),
+        )
+        .unwrap();
+    let saved_png = doc
+        .render_png_saved(
+            crate::PngTarget { page: 0 },
+            &crate::RenderOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(model_png.bytes, saved_png.bytes);
+}
+
+#[cfg(all(test, feature = "raster"))]
+#[test]
+fn registered_non_declaring_face_is_preserved_against_declaring_alternate() {
+    use docx_layout::display_list::Primitive;
+
+    const CARLITO: &[u8] = include_bytes!("../../docx-raster/tests/assets/Carlito-Regular.ttf");
+    const LIBERATION: &[u8] =
+        include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+
+    let parts = [
+        (
+            "[Content_Types].xml",
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/></Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="fonts" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable" Target="fontTable.xml"/></Relationships>"#,
+        ),
+        (
+            "word/document.xml",
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:rPr><w:rFonts w:ascii="Garden" w:hAnsi="Garden"/></w:rPr><w:t>Silver lanterns in the courtyard</w:t></w:r></w:p></w:body></w:document>"#,
+        ),
+        (
+            "word/fontTable.xml",
+            r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:font w:name="Garden"><w:altName w:val="Liberation Sans"/></w:font></w:fonts>"#,
+        ),
+    ]
+    .map(|(name, xml)| (name.to_owned(), xml.as_bytes().to_vec()));
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+
+    let mut doc = Document::open(&bytes).unwrap();
+    let _lib = doc
+        .register_font("Liberation Sans", false, false, LIBERATION)
+        .unwrap();
+    let garden = doc.register_font("Garden", false, false, CARLITO).unwrap();
+
+    let first_font = |list: &DisplayList| -> u32 {
+        list.pages[0]
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                Primitive::GlyphRun(run) if !run.glyphs.is_empty() => Some(run.font_id),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (model_list, model_aliases, _) = doc
+        .model_display_list(FontPolicy::Fallback, &|_| true)
+        .unwrap();
+    assert_eq!(first_font(&model_list.unwrap().0), garden);
+    assert!(!model_aliases.contains_key("garden|0|0"));
+    doc.with_saved_display_list(FontPolicy::Fallback, |saved, aliases, _| {
+        assert_eq!(first_font(saved), garden);
+        assert!(!aliases.contains_key("garden|0|0"));
+        Ok(())
+    })
+    .unwrap();
+    let model_png = doc
+        .render_png(
+            crate::PngTarget { page: 0 },
+            &crate::RenderOptions::default(),
+        )
+        .unwrap();
+    let saved_png = doc
+        .render_png_saved(
+            crate::PngTarget { page: 0 },
+            &crate::RenderOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(model_png.bytes, saved_png.bytes);
 }

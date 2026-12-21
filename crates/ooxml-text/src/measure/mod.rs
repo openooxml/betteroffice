@@ -132,8 +132,8 @@ mod tabs;
 pub use font_slots::{FontSlotUse, font_slot_characters, font_slot_use};
 pub use input::{
     AttrsIn, BlockIn, CompatIn, DefaultsIn, FloatSegmentIn, FloatZoneIn, FontChainDependencies,
-    FontChains, IndentIn, MeasureInput, MeasureRequest, RotationBoundsIn, RunFontSlotsIn, RunIn,
-    RunLanguageSlotsIn, SpacingIn, TabStopIn,
+    FontChains, IndentIn, MeasureInput, MeasureRequest, REGISTERED_FACES, RotationBoundsIn,
+    RunFontSlotsIn, RunIn, RunLanguageSlotsIn, SpacingIn, TabStopIn,
 };
 pub use intrinsic::measure_intrinsic_widths;
 pub use list_marker::{
