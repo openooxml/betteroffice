@@ -586,7 +586,10 @@ fn without_note_stories(bytes: &[u8]) -> Vec<u8> {
 
 fn assert_partial_row(json: &str, split: bool, provisional: bool) {
     let output: serde_json::Value = serde_json::from_str(json).unwrap();
-    assert_eq!(output["provisional"].as_bool().unwrap_or(false), provisional);
+    assert_eq!(
+        output["provisional"].as_bool().unwrap_or(false),
+        provisional
+    );
     assert_eq!(output["layout"]["partial"], true);
     let pages = output["layout"]["pages"].as_array().unwrap();
     assert_first_row(pages, split);
