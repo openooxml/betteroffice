@@ -1782,6 +1782,25 @@ test('known_limit setHyperlink ignores a new label of only U+0001', async () => 
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('known_limit setHyperlink links two paragraphs when the label is a form feed', async () => {
+  const bodyXml = sectionParagraph(1, 'One') + sectionParagraph(2, 'Two');
+  const { client, engine, initial, point } = await openWorker({ bodyXml });
+  try {
+    const anchor = { ...point, offset: 0 };
+    const focus = { ...point, paraId: engine.paragraphs('body')[1]!.paraId, offset: 3 };
+    const hyperlink = { href: '#target' };
+    const changed = await client.edit(intent(1, 0, 'setHyperlink', {
+      selection: { anchor, focus }, hyperlink, displayText: '\f', expectVersion: initial.frame.payload.documentVersion!,
+    }));
+    expect(changed.outcomes[0]?.status).toBe('applied');
+    expect(engine.paragraphs('body').map(paragraph => paragraph.text)).toEqual(['One', 'Two']);
+    expect(engine.storySegments('body').filter(segment => segment.kind === 'text')).toMatchObject([
+      { text: 'One', attributes: { hyperlink } },
+      { text: 'Two', attributes: { hyperlink } },
+    ]);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('worker orders hyperlink note and watermark properties and refuses stale requests', async () => {
   const { client, engine, initial, point } = await openWorker();
   try {
