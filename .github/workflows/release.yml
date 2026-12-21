@@ -58,7 +58,7 @@ jobs:
 
       - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
 
@@ -132,7 +132,7 @@ jobs:
         with:
           bun-version: "1.4.3"
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
 
@@ -272,7 +272,7 @@ jobs:
           bun-version: "1.4.3"
 
       # Node 24 ships npm >= 11.5.1, required for provenance and OIDC publishing.
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
@@ -509,8 +509,8 @@ jobs:
       needs.native-build-retry.result == 'success' ||
       (needs.native-build.result == 'skipped' && needs.plan.outputs.native == '[]')) }}
     runs-on: ubuntu-latest
-    # Covers native-dist (75 minutes on the Intel Mac, then 15 for the smoke tests), publishing (15 minutes) and runner queueing.
-    timeout-minutes: 135
+    # Covers two builds with smoke tests (75 + 15 minutes each), publishing (15 minutes) and runner queueing.
+    timeout-minutes: 225
     permissions:
       contents: read
       actions: write
@@ -538,7 +538,7 @@ jobs:
             bindings=$(jq -nr --argjson built "$built" --argjson pending "$pending" '$built[] | select(. as $b | $pending | index($b))')
           fi
           # shellcheck disable=SC2086 # binding names contain no spaces
-          bash scripts/dispatch-publishers.sh publish-native.yml 125 '@betteroffice/%s-native' $bindings
+          bash scripts/dispatch-publishers.sh publish-native.yml 215 '@betteroffice/%s-native' $bindings
 
   held-npm:
     name: Publish packages that need the native packages
@@ -550,7 +550,7 @@ jobs:
       (needs.native-npm.result == 'success' ||
       (needs.native-npm.result == 'skipped' && needs.plan.outputs.skip_native == 'true'))
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     permissions:
       contents: write
       id-token: write
@@ -563,7 +563,7 @@ jobs:
         with:
           bun-version: "1.4.3"
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
@@ -638,7 +638,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
 
@@ -739,8 +739,8 @@ jobs:
     needs: canary
     if: needs.canary.outputs.publish == 'true' && (github.event_name != 'schedule' || vars.CANARY_RELEASE == 'true')
     runs-on: ubuntu-latest
-    # The 110-minute watches run in parallel, leaving 40 minutes for setup, dispatch, cleanup, both gates and the final publish.
-    timeout-minutes: 150
+    # The 225-minute watches run in parallel, leaving 65 minutes for setup, dispatch, cleanup, both gates and the final publish.
+    timeout-minutes: 290
     permissions:
       contents: read
       actions: write
@@ -752,7 +752,7 @@ jobs:
 
       # Node 24 ships npm >= 11.5.1, required for OIDC publishing. No registry-url:
       # npm reaches the public registry by default and the job writes no .npmrc.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -783,7 +783,7 @@ jobs:
         run: |
           CANARY_VERSIONS=$(node scripts/canary-release.mjs native-versions "$RUNNER_TEMP/canary")
           export CANARY_VERSIONS
-          bash scripts/dispatch-publishers.sh publish-native.yml 110 '@betteroffice/%s-native' docx xlsx pptx
+          bash scripts/dispatch-publishers.sh publish-native.yml 225 '@betteroffice/%s-native' docx xlsx pptx
 
       - name: Check again after the native canaries
         id: final-gate

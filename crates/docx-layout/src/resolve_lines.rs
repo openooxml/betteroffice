@@ -21,6 +21,7 @@ pub fn utf16_len(s: &str) -> usize {
 }
 
 /// Slices a string by UTF-16 code-unit offsets.
+#[cfg(test)]
 fn utf16_slice(s: &str, start: usize, end: usize) -> String {
     let units: Vec<u16> = s.encode_utf16().collect();
     let start = start.min(units.len());
@@ -68,7 +69,7 @@ pub(crate) fn resolve_line_segments_in<'a>(
                 let end = end_char.clamp(start, text_len);
                 let text = match (index.exact_byte(start), index.exact_byte(end)) {
                     (Some(low), Some(high)) => text_run.text[low..high].to_string(),
-                    _ => utf16_slice(&text_run.text, start_char, end_char),
+                    _ => index.lossy_slice(start_char, end_char),
                 };
                 // Both offsets are relative to the run start.
                 let sliced = TextRun {

@@ -36,6 +36,9 @@ struct LayoutCache {
     /// every read would otherwise re-parse the formula and run a fresh
     /// evaluation engine.
     cells: RefCell<HashMap<(u32, usize), Option<f64>>>,
+    /// the page's ShapeSheet, resolved once per page instead of once per
+    /// dimension and route-style lookup.
+    page_sheet: Option<ResolvedShape>,
 }
 
 /// Slot for the shape cells layout reads repeatedly; other names bypass the
@@ -642,13 +645,14 @@ impl Renderer {
             }
         };
         let connectivity = resolver.resolve_page_connectivity_with(page_part, shapes)?;
-        let mut cache = LayoutCache::default();
-        let transforms = vsdx_resolve::scene_transforms(page, shapes, |id, shape, name| {
-            evaluated(package, references.as_ref(), shape, id, name, &cache)
-        });
-        let page_height = page_dimension(&resolver, package, page_part, "PageHeight")
+        let Some(page_sheet) = resolve_page_sheet(&resolver, package, page_part) else {
+            return Err(RenderError::PageDimensions(
+                "PageHeight is unavailable".into(),
+            ));
+        };
+        let page_height = page_dimension(package, &page_sheet, "PageHeight")
             .ok_or_else(|| RenderError::PageDimensions("PageHeight is unavailable".into()))?;
-        let page_width = page_dimension(&resolver, package, page_part, "PageWidth")
+        let page_width = page_dimension(package, &page_sheet, "PageWidth")
             .ok_or_else(|| RenderError::PageDimensions("PageWidth is unavailable".into()))?;
         if page_height <= 0.0
             || page_width <= 0.0
@@ -661,7 +665,7 @@ impl Renderer {
                 "dimensions must be positive finite canvas values".into(),
             ));
         }
-        let print_tile = print_tile_inches(&resolver, package, page_part, page_width, page_height);
+        let print_tile = print_tile_inches(package, &page_sheet, page_width, page_height);
         let mut state = State {
             count: 0,
             z_order: 0,
@@ -673,6 +677,13 @@ impl Renderer {
             jump_overrides: Vec::new(),
             connectors: Vec::new(),
         };
+        let mut cache = LayoutCache {
+            page_sheet: Some(page_sheet),
+            ..LayoutCache::default()
+        };
+        let transforms = vsdx_resolve::scene_transforms(page, shapes, |id, shape, name| {
+            evaluated(package, references.as_ref(), shape, id, name, &cache)
+        });
         let layers = self.effective_page_layers(package, page_part);
         let page_shadow = shadow::page_shadow(&resolver, package, page_part);
         let context = shadow::ShadowContext {
@@ -912,10 +923,10 @@ impl Renderer {
         {
             return self.layout_connector(
                 package,
-                resolver,
                 connectivity,
                 references,
                 page_part,
+                cache.page_sheet.as_ref(),
                 shape,
                 id,
                 z_order,
@@ -1149,10 +1160,10 @@ impl Renderer {
     fn layout_connector(
         &self,
         package: &VsdxPackage,
-        resolver: &Resolver<'_>,
         connectivity: &vsdx_resolve::PageConnectivity,
         references: Option<&PageShapeReferences>,
         page_part: &str,
+        page_sheet: Option<&ResolvedShape>,
         shape: &Shape,
         id: String,
         z_order: u32,
@@ -1227,7 +1238,7 @@ impl Renderer {
             needs_fill,
             needs_stroke,
         );
-        let style = connector_route_style(package, resolver, page_part, resolved);
+        let style = connector_route_style(package, page_sheet, resolved);
         let path = connector_geometry(
             package, references, resolved, shape.id, transforms, begin, end, cache,
         )
@@ -1651,8 +1662,7 @@ fn connector_route(
 /// Per-shape ShapeRouteStyle wins, zero means the page RouteStyle, absent page means no routing intent.
 fn connector_route_style(
     package: &VsdxPackage,
-    resolver: &Resolver<'_>,
-    page_part: &str,
+    page_sheet: Option<&ResolvedShape>,
     resolved: &ResolvedShape,
 ) -> f64 {
     if let Some(style) = paint::number(resolved, "ShapeRouteStyle")
@@ -1660,7 +1670,9 @@ fn connector_route_style(
     {
         return style;
     }
-    page_dimension(resolver, package, page_part, "RouteStyle").unwrap_or(0.0)
+    page_sheet
+        .and_then(|sheet| page_dimension(package, sheet, "RouteStyle"))
+        .unwrap_or(0.0)
 }
 /// Free when unglued, point when tied to a connection row, shape otherwise.
 fn connector_glue(
@@ -1830,15 +1842,18 @@ fn master_dimension(
         .ok()
         .filter(|value: &f64| value.is_finite())
 }
-fn page_dimension(
+/// The page's ShapeSheet resolved once: every dimension and route-style read
+/// comes from this copy instead of re-resolving the sheet per cell.
+fn resolve_page_sheet(
     resolver: &Resolver<'_>,
     package: &VsdxPackage,
     page: &str,
-    name: &str,
-) -> Option<f64> {
+) -> Option<ResolvedShape> {
     let page_id = package.page_part_ids.get(page)?;
     let sheet = package.page_sheets.get(page_id)?;
-    let resolved = resolver.resolve_sheet(sheet).ok()?;
+    resolver.resolve_sheet(sheet).ok()
+}
+fn page_dimension(package: &VsdxPackage, resolved: &ResolvedShape, name: &str) -> Option<f64> {
     let Lookup::Found(cell) = resolved.cell(name)? else {
         return None;
     };
@@ -1846,9 +1861,9 @@ fn page_dimension(
         && let Evaluation::Evaluated(result) = evaluate_cell_with_shape_package_theme(
             name,
             formula,
-            &resolved,
+            resolved,
             &ParseLimits::default(),
-            &resolved,
+            resolved,
             package,
         )
         && let Value::Number(number) = result.value
@@ -1896,9 +1911,8 @@ fn paper_inches(kind: f64) -> Option<(f64, f64)> {
         .map(|(_, width, height)| (*width, *height))
 }
 /// Drawing units per printed inch: the page's `PageScale`:`DrawingScale` ratio, 1 when unscaled.
-fn drawing_scale(resolver: &Resolver<'_>, package: &VsdxPackage, page: &str) -> f64 {
-    let positive =
-        |name: &str| page_dimension(resolver, package, page, name).filter(|value| *value > 0.0);
+fn drawing_scale(package: &VsdxPackage, sheet: &ResolvedShape) -> f64 {
+    let positive = |name: &str| page_dimension(package, sheet, name).filter(|value| *value > 0.0);
     match (positive("PageScale"), positive("DrawingScale")) {
         (Some(page_unit), Some(drawing_unit)) => drawing_unit / page_unit,
         _ => 1.0,
@@ -1908,25 +1922,22 @@ fn drawing_scale(resolver: &Resolver<'_>, package: &VsdxPackage, page: &str) -> 
 /// drawing scale. Paper follows the page's own aspect unless `PrintPageOrientation` states one, and
 /// a page whose file names no paper falls back to its own extent, which is one sheet.
 fn print_tile_inches(
-    resolver: &Resolver<'_>,
     package: &VsdxPackage,
-    page: &str,
+    sheet: &ResolvedShape,
     page_width: f64,
     page_height: f64,
 ) -> (f64, f64) {
-    let Some(paper) = page_dimension(resolver, package, page, "PaperKind").and_then(paper_inches)
-    else {
+    let Some(paper) = page_dimension(package, sheet, "PaperKind").and_then(paper_inches) else {
         return (page_width, page_height);
     };
-    let landscape =
-        match page_dimension(resolver, package, page, "PrintPageOrientation").map(f64::round) {
-            Some(1.0) => false,
-            Some(2.0) => true,
-            _ => page_width > page_height,
-        };
+    let landscape = match page_dimension(package, sheet, "PrintPageOrientation").map(f64::round) {
+        Some(1.0) => false,
+        Some(2.0) => true,
+        _ => page_width > page_height,
+    };
     let (paper_width, paper_height) = if landscape { (paper.1, paper.0) } else { paper };
     let margin = |name: &str| {
-        page_dimension(resolver, package, page, name)
+        page_dimension(package, sheet, name)
             .filter(|value| *value >= 0.0)
             .unwrap_or(0.0)
     };
@@ -1938,7 +1949,7 @@ fn print_tile_inches(
         printable_axis(paper_width, "PageLeftMargin", "PageRightMargin"),
         printable_axis(paper_height, "PageTopMargin", "PageBottomMargin"),
     );
-    let scale = drawing_scale(resolver, package, page);
+    let scale = drawing_scale(package, sheet);
     let tile = (printable.0 * scale, printable.1 * scale);
     let usable = |value: f64| value > 0.0 && (value as f32 * PIXELS_PER_INCH).is_finite();
     if usable(tile.0) && usable(tile.1) {
