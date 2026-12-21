@@ -847,11 +847,10 @@ fn contains_formula_in(
     affected: impl Fn(&str) -> bool,
 ) -> Result<bool, ParseError> {
     let mut xml = reader(bytes);
-    let mut buffer = Vec::new();
     let mut depth = 0;
     let mut ancestor_depth = None;
     loop {
-        match next_event(&mut xml, &mut buffer, &mut depth)? {
+        match next_event(&mut xml, &mut depth)? {
             Event::Start(start)
                 if ancestor_depth.is_none() && ancestor == Some(start.local_name().as_ref()) =>
             {
@@ -873,7 +872,7 @@ fn contains_formula_in(
                 if (ancestor.is_none() || ancestor_depth.is_some())
                     && elements.contains(&start.local_name().as_ref()) =>
             {
-                let formula = collect_text(&mut xml, &mut buffer, &mut depth)?;
+                let formula = collect_text(&mut xml, &mut depth)?;
                 if affected(&formula) {
                     return Ok(true);
                 }
@@ -889,10 +888,9 @@ fn comment_move_unsupported(
     affected: impl Fn(CellRef) -> bool,
 ) -> Result<bool, ParseError> {
     let mut xml = reader(bytes);
-    let mut buffer = Vec::new();
     let mut depth = 0;
     loop {
-        match next_event(&mut xml, &mut buffer, &mut depth)? {
+        match next_event(&mut xml, &mut depth)? {
             Event::Start(start)
                 if matches!(
                     local_name(&start).as_slice(),
@@ -917,10 +915,9 @@ fn comment_move_unsupported(
 /// The first worksheet element that refuses a fill, named as its feature.
 fn source_fill_blocker(bytes: &[u8], exact: bool) -> Result<Option<&'static str>, ParseError> {
     let mut xml = reader(bytes);
-    let mut buffer = Vec::new();
     let mut depth = 0;
     loop {
-        match next_event(&mut xml, &mut buffer, &mut depth)? {
+        match next_event(&mut xml, &mut depth)? {
             Event::Start(start) => match local_name(&start).as_slice() {
                 b"dataValidations" | b"dataValidation" => return Ok(Some("data validations")),
                 b"extLst" | b"AlternateContent" => return Ok(Some("conditional formats")),
@@ -1427,7 +1424,7 @@ impl XmlTemplate {
                     break;
                 }
                 Event::Eof => return Err(ParseError::Malformed("missing template root".into())),
-                event => writer.write_event(event.into_owned()).map_err(xml_err)?,
+                event => writer.write_event(event).map_err(xml_err)?,
             }
         }
         template.prefix = writer.into_inner();
@@ -1918,7 +1915,7 @@ impl XmlTemplate {
                         String::from_utf8_lossy(element.name().as_ref())
                     );
                     element.set_name(name.as_bytes());
-                    Event::Start(element.into_owned())
+                    Event::Start(element)
                 }
                 Event::Empty(mut element) if !element.name().as_ref().contains(&b':') => {
                     let name = format!(
@@ -1926,7 +1923,7 @@ impl XmlTemplate {
                         String::from_utf8_lossy(element.name().as_ref())
                     );
                     element.set_name(name.as_bytes());
-                    Event::Empty(element.into_owned())
+                    Event::Empty(element)
                 }
                 Event::End(element) if !element.name().as_ref().contains(&b':') => {
                     let name = format!(
@@ -1936,7 +1933,7 @@ impl XmlTemplate {
                     Event::End(BytesEnd::new(name))
                 }
                 Event::Eof => break,
-                event => event.into_owned(),
+                event => event,
             };
             writer.write_event(event).map_err(xml_err)?;
         }
@@ -2086,20 +2083,20 @@ fn bind_default_namespace(fragment: &[u8], namespace: &str) -> Result<Vec<u8>, P
                     element.push_attribute(("xmlns", namespace));
                 }
                 depth += 1;
-                Event::Start(element.into_owned())
+                Event::Start(element)
             }
             Event::Empty(mut element) => {
                 if depth == 0 {
                     element.push_attribute(("xmlns", namespace));
                 }
-                Event::Empty(element.into_owned())
+                Event::Empty(element)
             }
             Event::End(element) => {
                 depth = depth.saturating_sub(1);
-                Event::End(element.into_owned())
+                Event::End(element)
             }
             Event::Eof => break,
-            event => event.into_owned(),
+            event => event,
         };
         writer.write_event(event).map_err(xml_err)?;
     }
@@ -2148,11 +2145,10 @@ pub(crate) fn relationship_part_path(part_path: &str) -> String {
 
 pub(crate) fn parse_relationships(data: &[u8]) -> Result<Vec<Relationship>, ParseError> {
     let mut reader = reader(data);
-    let mut buffer = Vec::new();
     let mut depth = 0;
     let mut relationships = Vec::new();
     loop {
-        match next_event(&mut reader, &mut buffer, &mut depth)? {
+        match next_event(&mut reader, &mut depth)? {
             Event::Start(element) if local_name(&element) == b"Relationship" => {
                 relationships.push(Relationship {
                     attributes: attributes(&element)?,
@@ -2167,11 +2163,10 @@ pub(crate) fn parse_relationships(data: &[u8]) -> Result<Vec<Relationship>, Pars
 
 fn parse_content_types(data: &[u8]) -> Result<Vec<ContentTypeEntry>, ParseError> {
     let mut reader = reader(data);
-    let mut buffer = Vec::new();
     let mut depth = 0;
     let mut entries = Vec::new();
     loop {
-        match next_event(&mut reader, &mut buffer, &mut depth)? {
+        match next_event(&mut reader, &mut depth)? {
             Event::Start(element) => {
                 let name = local_name(&element);
                 if matches!(name.as_slice(), b"Default" | b"Override") {
@@ -2217,12 +2212,11 @@ struct SheetEntry {
 
 fn parse_sheet_entries(data: &[u8]) -> Result<Vec<SheetEntry>, ParseError> {
     let mut reader = reader(data);
-    let mut buffer = Vec::new();
     let mut depth = 0;
     let mut sheets_depth = None;
     let mut entries = Vec::new();
     loop {
-        match next_event(&mut reader, &mut buffer, &mut depth)? {
+        match next_event(&mut reader, &mut depth)? {
             Event::Start(element) if local_name(&element) == b"sheets" && depth == 2 => {
                 sheets_depth = Some(depth);
             }
