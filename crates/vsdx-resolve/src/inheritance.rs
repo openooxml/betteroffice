@@ -447,12 +447,15 @@ impl<'a> Resolver<'a> {
             }
             sources.truncate(position);
         }
+        let source_keys: Vec<Vec<String>> = sources
+            .iter()
+            .map(|(_, section)| section.map(row_keys).unwrap_or_default())
+            .collect();
         let mut keys = Vec::new();
-        for (_, section) in &sources {
-            let Some(section) = section else { continue };
-            for key in row_keys(section) {
-                if !keys.contains(&key) {
-                    keys.push(key);
+        for section_keys in &source_keys {
+            for key in section_keys {
+                if !keys.contains(key) {
+                    keys.push(key.clone());
                 }
             }
         }
@@ -469,14 +472,15 @@ impl<'a> Resolver<'a> {
         for key in keys {
             let rows: Vec<(Provenance, Option<&Row>)> = sources
                 .iter()
-                .map(|(p, section)| {
+                .zip(source_keys.iter())
+                .map(|((p, section), section_keys)| {
                     (
                         *p,
                         section.and_then(|s| {
-                            row_keys(s)
-                                .into_iter()
+                            section_keys
+                                .iter()
                                 .zip(s.rows())
-                                .find(|(row_key, _)| row_key == &key)
+                                .find(|(row_key, _)| row_key.as_str() == key.as_str())
                                 .map(|(_, row)| row)
                         }),
                     )
