@@ -489,7 +489,7 @@ impl EditingDoc {
             path,
             &written,
             &keys,
-            &[ordinal],
+            &BTreeSet::from([ordinal]),
             true,
             original.as_bytes(),
         )
@@ -2552,7 +2552,7 @@ fn refuse_written_source_fields_in_xml(
     part: &str,
     written: &WrittenParagraphs,
     keys: &[String],
-    changed: &[u32],
+    changed: &BTreeSet<u32>,
     rewrites_paragraph_properties: bool,
     xml: &[u8],
 ) -> Result<(), SessionSaveError> {
