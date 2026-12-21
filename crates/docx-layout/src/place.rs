@@ -4610,7 +4610,10 @@ mod pagination_rule_tests {
         );
         table["block"]["rows"][0]["isHeader"] = json!(true);
         table["block"]["rows"][2]["height"] = json!(70);
-        let result = layout(vec![paragraph(1, 1, 40.0, json!({"keepNext": true})), table]);
+        let result = layout(vec![
+            paragraph(1, 1, 40.0, json!({"keepNext": true})),
+            table,
+        ]);
         assert_eq!(paragraph_slices(&result, 1.0), vec![(0, 0, 1)]);
         assert_eq!(table_fragment_rows(&result), vec![(0, 0, 3), (1, 2, 3)]);
         let parts = table_parts(&result);

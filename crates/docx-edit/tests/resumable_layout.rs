@@ -264,7 +264,12 @@ fn generated_documents_lay_out_alike_in_steps() {
     }
 }
 
-fn generated_split_table(seed: u64, with_minimum: bool) -> Vec<u8> {
+enum SplitRowSize {
+    FitsPage,
+    Oversized,
+}
+
+fn generated_split_table(seed: u64, size: SplitRowSize, with_minimum: bool) -> Vec<u8> {
     let mut rng = Rng(seed * 2_654_435_761 + 1);
     let table = |width: u64, rows: &str| {
         format!(
@@ -275,6 +280,33 @@ fn generated_split_table(seed: u64, with_minimum: bool) -> Vec<u8> {
         format!("<w:tr><w:trPr>{properties}</w:trPr><w:tc>{content}</w:tc></w:tr>")
     };
     let minimum = |height: u64| format!(r#"<w:trHeight w:val="{height}" w:hRule="atLeast"/>"#);
+    if matches!(size, SplitRowSize::FitsPage) {
+        let line = |id: u64, height: u64, text: &str| {
+            p(
+                &format!("{id:08X}"),
+                &format!(
+                    r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="{height}" w:lineRule="exact"/><w:widowControl w:val="0"/></w:pPr>{}"#,
+                    r(text)
+                ),
+            )
+        };
+        let content: String = (0..11 + rng.next(2))
+            .map(|i| line(10 + i, 300, "Cell"))
+            .collect();
+        let height = minimum(1800 + rng.next(300));
+        let body = [
+            line(1, 4320, "A"),
+            line(2, 300, "B"),
+            line(3, 1350 + rng.next(150), "Above"),
+            table(
+                3000 + rng.next(1200),
+                &row(if with_minimum { &height } else { "" }, &content),
+            ),
+            section(1, true),
+        ]
+        .concat();
+        return with_body(&body);
+    }
     let nested: String = (0..3 + rng.next(3))
         .map(|i| {
             row(
@@ -325,7 +357,7 @@ fn oversized_rows_keep_their_first_slice_and_lay_out_alike_after_edits() {
     let ctx = EditCtx::local("", "");
     let mut checked_slice = false;
     for seed in 1..=24 {
-        let bytes = generated_split_table(seed, true);
+        let bytes = generated_split_table(seed, SplitRowSize::Oversized, true);
         let (engine, request) = seeded(&bytes, font);
         let initial: serde_json::Value =
             serde_json::from_str(&stepped(&engine, &request, 2)).unwrap();
@@ -346,7 +378,8 @@ fn oversized_rows_keep_their_first_slice_and_lay_out_alike_after_edits() {
         let pages = &initial["layout"]["pages"];
         let start = &pages[0]["fragments"][1];
         if !checked_slice {
-            let (control, request) = seeded(&generated_split_table(seed, false), font);
+            let plain = generated_split_table(seed, SplitRowSize::Oversized, false);
+            let (control, request) = seeded(&plain, font);
             let without: serde_json::Value =
                 serde_json::from_str(&stepped(&control, &request, 2)).unwrap();
             let first = &without["layout"]["pages"][0]["fragments"][1];
@@ -413,6 +446,77 @@ fn oversized_rows_keep_their_first_slice_and_lay_out_alike_after_edits() {
         check("type below");
     }
     assert!(checked_slice, "no seed started the tall row on page one");
+}
+
+#[test]
+fn edits_above_a_row_move_it_to_the_next_page_and_back() {
+    docx_layout::clear_measure_fonts();
+    let font = docx_layout::register_measure_font(FONT).unwrap();
+    let ctx = EditCtx::local("", "");
+    let mut started = false;
+    let mut stopped = false;
+    for seed in 1..=8 {
+        let bytes = generated_split_table(seed, SplitRowSize::FitsPage, true);
+        let plain = generated_split_table(seed, SplitRowSize::FitsPage, false);
+        let (engine, request) = seeded(&bytes, font);
+        let (control, _) = seeded(&plain, font);
+        let mut request: serde_json::Value = serde_json::from_str(&request).unwrap();
+        request["notes"]["contents"] = serde_json::json!([]);
+        let request = request.to_string();
+        let place = |session: &EngineSession| {
+            let output = session
+                .layout_document_with_regions_retained_json(&request)
+                .unwrap();
+            let layout: serde_json::Value = serde_json::from_str(&output).unwrap();
+            let pages = layout["layout"]["pages"].as_array().unwrap();
+            for (page, value) in pages.iter().enumerate() {
+                for part in value["fragments"].as_array().unwrap() {
+                    if part["kind"] == "table" {
+                        assert!(part["clipTop"].is_null());
+                        return (page, part["clipBottom"].as_f64());
+                    }
+                }
+            }
+            panic!("seed {seed}: missing table")
+        };
+        let initial = place(&engine);
+        assert_eq!(initial, place(&control));
+        assert!(initial.1.is_some_and(|clip| clip > 0.0));
+        let at = "A\nB\nAb".len() as u32;
+        let mut moved = false;
+        for insert in [true, false] {
+            let edit = |session: &EngineSession, source: &[u8]| {
+                let before = session.stats().incremental_pagination_calls;
+                let doc = session.doc();
+                if insert {
+                    doc.insert_hard_break(&ctx, Position::new("body", at))
+                        .unwrap();
+                } else {
+                    doc.delete_range(&ctx, StoryRange::new("body", at, at + 1))
+                        .unwrap();
+                }
+                let start = place(session);
+                assert!(session.stats().incremental_pagination_calls > before);
+                assert_retained_matches_fresh(
+                    &format!("seed {seed}, insert break: {insert}"),
+                    session,
+                    &request,
+                    source,
+                    font,
+                );
+                start
+            };
+            let actual = edit(&engine, &bytes);
+            let without = edit(&control, &plain);
+            assert!(without.1.is_some_and(|clip| clip > 0.0));
+            let now = actual == (without.0 + 1, None);
+            started |= !moved && now;
+            stopped |= moved && actual == without;
+            moved = now;
+        }
+    }
+    assert!(started, "no edit moved a row that had room for lines");
+    assert!(stopped, "no edit restored the split above the page break");
 }
 
 #[test]
