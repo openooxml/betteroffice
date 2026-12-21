@@ -1572,6 +1572,25 @@ fn append_story(txn: &mut TransactionMut<'_>, destination: &TextRef, chunks: &[S
     }
 }
 
+// A fixed-width first row participates in layout. A stale tcW after a
+// merge/split shifts the painted border away from the draggable grid.
+fn sync_cell_width(anchor: &mut CellAnchor, grid: &[Any]) {
+    if anchor.cell.tc_pr.get("widthType") != Some(&Any::from("dxa")) {
+        return;
+    }
+    if let Some(span) = grid.get(anchor.column..anchor.column + anchor.colspan)
+        && let Some(width) = span
+            .iter()
+            .map(|w| any_number(Some(w)).filter(|n| *n > 0.0))
+            .sum::<Option<f64>>()
+    {
+        anchor
+            .cell
+            .tc_pr
+            .insert("width".to_owned(), Any::Number(width));
+    }
+}
+
 fn ensure_grid(data: &mut TableData, columns: usize) {
     if data.grid.len() == columns
         && data
@@ -2694,11 +2713,61 @@ impl EditingDoc {
             .skip(1)
             .map(|anchor| anchor.cell.story.clone())
             .collect();
+        // A cell needs one terminating paragraph. Do not concatenate those
+        // placeholders as blank lines. Preserve multiple paragraphs, numbering,
+        // revisions, embedded content and paragraphs carrying comment anchors.
+        let mut commented = HashSet::new();
+        if let Some(comments) = txn.get_map(crate::COMMENTS) {
+            for (_, value) in comments.iter(&txn) {
+                if let Out::YMap(comment) = value
+                    && let Some(Out::Any(Any::Array(anchors))) = comment.get(&txn, "anchors")
+                {
+                    for anchor in anchors.iter() {
+                        if let Any::Map(fields) = anchor
+                            && let Some(Any::String(id)) = fields.get("story")
+                        {
+                            commented.insert(id.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        let placeholder = |story: &TextRef, id: &str| {
+            if story.len(&txn) != 1 || commented.contains(id) {
+                return false;
+            }
+            story.diff(&txn, YChange::identity).iter().any(|diff| {
+                matches!(&diff.insert, Out::YMap(map) if is_pilcrow(map, &txn)
+                    && map.iter(&txn).all(|(key, value)| {
+                        is_identity_key(key) || matches!(key,
+                            "defaultTextFormatting" | "hangingIndent" | "lineSpacing"
+                            | "lineSpacingRule" | "spaceAfter" | "spaceBefore" | "widowControl"
+                            | "alignment" | "pStyle" | "indentLeft" | "indentRight"
+                        ) || (key == "_originalRunBoundaries"
+                            && matches!(value, Out::Any(Any::Array(runs)) if runs.iter().all(|run|
+                                matches!(run, Any::Map(fields) if fields.len() == 1
+                                    && matches!(fields.get("text"), Some(Any::String(text)) if text.is_empty()))
+                            )))
+                    }))
+                    && diff
+                        .attributes
+                        .as_ref()
+                        .is_none_or(|attrs| attrs.is_empty())
+            })
+        };
+        let empty_target = placeholder(&destination, &target.cell.story);
         let mut sources = Vec::new();
         let mut offsets = HashMap::new();
-        let mut offset = destination.len(&txn);
+        let mut offset = if empty_target {
+            0
+        } else {
+            destination.len(&txn)
+        };
         for source in selected.iter().skip(1) {
             let source_story = story_ref(&txn, &source.cell.story).map_err(OpError::from)?;
+            if placeholder(&source_story, &source.cell.story) {
+                continue;
+            }
             sources.push(snapshot_story(&source_story, &txn)?);
             offsets.insert(source.cell.story.clone(), offset);
             offset = offset
@@ -2706,6 +2775,9 @@ impl EditingDoc {
                 .ok_or_else(|| invalid("merged story exceeds the length limit"))?;
         }
         let comments = merged_comments(&txn, &offsets)?;
+        if empty_target && !sources.is_empty() {
+            destination.remove_range(&mut txn, 0, 1);
+        }
         for chunks in sources {
             append_story(&mut txn, &destination, &chunks);
         }
@@ -2725,6 +2797,9 @@ impl EditingDoc {
         survivor.column = rect.left;
         survivor.rowspan = rect.bottom - rect.top;
         survivor.colspan = rect.right - rect.left;
+        if survivor.colspan != target.colspan {
+            sync_cell_width(survivor, &data.grid);
+        }
         data.rows = reconstruct_rows(data.rows, kept)?;
         write_table(&mut txn, &table, &data);
         let mut receipt = receipt(locator, Some(&data), Vec::new(), deleted, Vec::new())?;
@@ -2873,6 +2948,13 @@ impl EditingDoc {
             .collect::<Vec<_>>();
         data.grid
             .splice(target.column..target_column_end, replacement);
+        for anchor in &mut next_anchors {
+            if (target.row..target.row + requested_rows).contains(&anchor.row)
+                && (target.column..target.column + requested_columns).contains(&anchor.column)
+            {
+                sync_cell_width(anchor, &data.grid);
+            }
+        }
         data.rows = reconstruct_rows(data.rows, next_anchors)?;
         anchors(&data)?;
         for story_id in &created {

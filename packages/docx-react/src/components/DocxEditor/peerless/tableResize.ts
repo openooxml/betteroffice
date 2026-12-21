@@ -29,6 +29,16 @@ export interface TableResizeHandle {
   columns: number;
 }
 
+function visibleBands(parts: { top: number; bottom: number }[]) {
+  const bands: { top: number; bottom: number }[] = [];
+  for (const { top, bottom } of parts.sort((a, b) => a.top - b.top)) {
+    const last = bands[bands.length - 1];
+    if (last && top <= last.bottom + 0.5) last.bottom = Math.max(last.bottom, bottom);
+    else bands.push({ top, bottom });
+  }
+  return bands;
+}
+
 function isBodyStory(story: string): boolean {
   return story === 'body' || story.startsWith('body:');
 }
@@ -48,7 +58,7 @@ export function tableResizeHandles(geometry: PeerlessFrameGeometry | null | unde
   const objects = presentedObjects(geometry);
   if (!objects) return [];
   const fragments = new Map<string, { table: string; pageIndex: number; columns: number; cell: string; cellColumn: number;
-    edges: Map<number, number[]>; top: number; bottom: number }>();
+    edges: Map<number, { x: number; top: number; bottom: number }[]> }>();
   for (const object of objects.objects) {
     const placement = object.cell;
     if (object.kind !== 'cell' || !placement?.exact || !isBodyStory(object.story)) continue;
@@ -58,15 +68,14 @@ export function tableResizeHandles(geometry: PeerlessFrameGeometry | null | unde
       let fragment = fragments.get(key);
       if (!fragment) {
         fragment = { table: placement.table, pageIndex: rect.pageIndex, columns: placement.columns, cell: object.handle,
-          cellColumn: placement.column, edges: new Map(), top: rect.y, bottom: rect.y + rect.height };
+          cellColumn: placement.column, edges: new Map() };
         fragments.set(key, fragment);
       }
-      fragment.top = Math.min(fragment.top, rect.y);
-      fragment.bottom = Math.max(fragment.bottom, rect.y + rect.height);
       for (const [edge, x] of [[placement.column, rect.x], [placement.column + placement.colspan, rect.x + rect.width]] as const) {
         const seen = fragment.edges.get(edge);
-        if (seen) seen.push(x);
-        else fragment.edges.set(edge, [x]);
+        const segment = { x, top: rect.y, bottom: rect.y + rect.height };
+        if (seen) seen.push(segment);
+        else fragment.edges.set(edge, [segment]);
       }
     }
   }
@@ -74,7 +83,7 @@ export function tableResizeHandles(geometry: PeerlessFrameGeometry | null | unde
   for (const fragment of fragments.values()) {
     const at = (edge: number) => {
       const seen = fragment.edges.get(edge);
-      return seen ? seen.reduce((sum, x) => sum + x, 0) / seen.length : undefined;
+      return seen ? seen.reduce((sum, { x }) => sum + x, 0) / seen.length : undefined;
     };
     const known = [...fragment.edges.keys()].sort((a, b) => a - b);
     for (let edge = 1; edge <= fragment.columns; edge += 1) {
@@ -85,12 +94,17 @@ export function tableResizeHandles(geometry: PeerlessFrameGeometry | null | unde
       const previous = at(before)!;
       const next = after === undefined ? undefined : at(after)!;
       const kind = edge === fragment.columns ? 'right' : 'col';
-      handles.push({
-        id: `${fragment.table}@${fragment.pageIndex}:${edge}`, kind, table: fragment.table, pageIndex: fragment.pageIndex,
-        columnEdge: edge, x, top: fragment.top, bottom: fragment.bottom, cell: fragment.cell,
-        cellColumn: fragment.cellColumn, columns: fragment.columns,
-        minDelta: Math.min(0, MIN_COLUMN_PX - (x - previous)),
-        maxDelta: next === undefined ? Infinity : Math.max(0, next - x - MIN_COLUMN_PX),
+      // Union visible pieces only. A spanning cell can interrupt the same
+      // border several times, and must still accept ordinary text clicks.
+      const bands = visibleBands(fragment.edges.get(edge)!);
+      bands.forEach(({ top, bottom }, index) => {
+        handles.push({
+          id: `${fragment.table}@${fragment.pageIndex}:${edge}:${index}`, kind, table: fragment.table, pageIndex: fragment.pageIndex,
+          columnEdge: edge, x, top, bottom, cell: fragment.cell,
+          cellColumn: fragment.cellColumn, columns: fragment.columns,
+          minDelta: Math.min(0, MIN_COLUMN_PX - (x - previous)),
+          maxDelta: next === undefined ? Infinity : Math.max(0, next - x - MIN_COLUMN_PX),
+        });
       });
     }
   }
@@ -140,9 +154,24 @@ export function tableRowResizeHandles(geometry: PeerlessFrameGeometry | null | u
     cells.push({ row: placement.row, rowspan: placement.rowspan, boxes: object.rects, cell: object.handle });
     tables.set(placement.table, cells);
   }
-  return [...tables].flatMap(([table, cells]) => tableRowEdges(cells, pageIndices).map((edge) => ({
-    ...edge, id: `${table}@${edge.pageIndex}:row${edge.row}`, minDelta: Math.min(0, MIN_ROW_PX - edge.paintedHeight),
-  })));
+  return [...tables].flatMap(([table, cells]) => {
+    const bottoms = new Map<number, TableCellBox[]>();
+    for (const { row, rowspan, boxes } of cells) {
+      const index = row + rowspan - 1;
+      const list = bottoms.get(index) ?? [];
+      for (const box of boxes) list.push(box);
+      bottoms.set(index, list);
+    }
+    return tableRowEdges(cells, pageIndices).flatMap(edge => {
+      const parts = (bottoms.get(edge.row) ?? [])
+        .filter(box => box.pageIndex === edge.pageIndex && !box.repeatedHeader)
+        .map(box => ({ top: box.x, bottom: box.x + box.width }));
+      return visibleBands(parts).map(({ top: left, bottom: right }, index) => ({
+        ...edge, left, right, id: `${table}@${edge.pageIndex}:row${edge.row}:${index}`,
+        minDelta: Math.min(0, MIN_ROW_PX - edge.paintedHeight),
+      }));
+    });
+  });
 }
 
 /** @internal The row border nearest page-local `x`, `y` on `pageIndex`, within `tolerance` px. */

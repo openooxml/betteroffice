@@ -666,7 +666,8 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     setTableDragPreview({ id: active.id, axis: active.axis, delta: tableDragDelta(active, event) });
   };
   const finishTableDrag = (active: NonNullable<typeof tableDrag.current>, event: PointerEvent<HTMLDivElement>) => {
-    const intent = active.moved ? active.intent(tableDragDelta(active, event)) : null;
+    const moved = active.moved || Math.abs(tableDragOffset(active, event)) >= TABLE_DRAG_SLOP_PX;
+    const intent = moved ? active.intent(tableDragDelta(active, event)) : null;
     endTableDrag();
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     if (intent && tables?.canResize()) tables.resize(intent);

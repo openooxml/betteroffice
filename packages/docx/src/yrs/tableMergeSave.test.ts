@@ -111,6 +111,27 @@ async function reopenedStoryTexts(bytes: Uint8Array): Promise<Record<string, str
 describe('saving merged table cells after an earlier save', () => {
   beforeAll(() => preloadEditWasm(new Uint8Array(readFileSync(WASM))), 30_000);
 
+  for (const [left, right, expected] of [
+    ['', '', ['']], ['', 'B', ['B']], ['A', '', ['A']], ['A', 'B', ['A', 'B']],
+  ] as const) {
+    it(`merges "${left}" and "${right}" without extra paragraphs or stale widths`, async () => {
+      const session = await opened(docx(table(paragraph(left), paragraph(right))));
+      try {
+        session.mergeCells(FIRST_ROW);
+        const saved = await saveYrsDocx(session);
+        const xml = new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml']);
+        expect(xml).toMatch(/<w:tcW\b[^>]*w:w="9360"/);
+        expect(await reopenedStoryTexts(saved.bytes)).toEqual({ 'body:t0:r0c0': [...expected] });
+        session.splitCell(FIRST_ROW.anchor, 1, 2);
+        const split = await saveYrsDocx(session);
+        const restored = new TextDecoder().decode(unzipContainer(split.bytes)['word/document.xml']);
+        expect(restored.match(/<w:tcW\b[^>]*w:w="4680"/g)).toHaveLength(2);
+      } finally {
+        session.destroy();
+      }
+    });
+  }
+
   it('keeps the merged-in cell text', async () => {
     const session = await opened(
       docx(paragraph('Before') + table(paragraph('CellA'), paragraph('CellB')) + paragraph('After'))

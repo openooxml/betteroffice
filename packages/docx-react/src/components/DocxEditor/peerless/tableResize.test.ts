@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { tableHandleAt, tableResizeHandles, tableResizeIntent, tableRowHandleAt, tableRowResizeHandles, tableRowResizeIntent } from './tableResize';
 import type { PeerlessFrameGeometry } from './viewStore';
 
-type Cell = { story: string; row: number; column: number; colspan?: number; rects: { pageIndex: number; x: number; y: number; width: number; height: number }[] };
+type Cell = { story: string; row: number; column: number; colspan?: number; rowspan?: number; rects: { pageIndex: number; x: number; y: number; width: number; height: number }[] };
 
 function geometry(cells: Cell[], overrides: { version?: string; columns?: number; table?: string; handles?: string; exact?: boolean } = {}): PeerlessFrameGeometry {
   return {
@@ -12,7 +12,7 @@ function geometry(cells: Cell[], overrides: { version?: string; columns?: number
       objects: cells.map((cell, index) => ({
         kind: 'cell' as const, handle: `${overrides.handles ?? 'cell'}-${index}`, story: cell.story,
         rects: cell.rects.map((rect) => ({ pageId: `p${rect.pageIndex}`, ...rect })),
-        cell: { table: overrides.table ?? 'body#0', row: cell.row, column: cell.column, rowspan: 1, colspan: cell.colspan ?? 1, columns: overrides.columns ?? 3,
+        cell: { table: overrides.table ?? 'body#0', row: cell.row, column: cell.column, rowspan: cell.rowspan ?? 1, colspan: cell.colspan ?? 1, columns: overrides.columns ?? 3,
           exact: overrides.exact ?? true },
       })),
     },
@@ -122,4 +122,27 @@ test('a point finds the row border near it', () => {
   expect(tableRowHandleAt(handles, 0, 200, 124, 3)).toBeNull();
   expect(tableRowHandleAt(handles, 0, 90, 120, 3)).toBeNull();
   expect(tableRowHandleAt(handles, 1, 200, 120, 3)).toBeNull();
+});
+
+test('a merged middle row interrupts the column handle without blocking text clicks', () => {
+  const [left, , right] = grid(1, 120);
+  left!.colspan = 2;
+  left!.rects[0]!.width = 416;
+  const handles = tableResizeHandles(geometry([...grid(0, 100), left!, right!, ...grid(2, 140)]), new Set([0]));
+  expect(tableHandleAt(handles, 0, 304, 110, 3)?.columnEdge).toBe(1);
+  expect(tableHandleAt(handles, 0, 304, 130, 3)).toBeNull();
+  expect(tableHandleAt(handles, 0, 304, 150, 3)?.columnEdge).toBe(1);
+  expect(tableHandleAt(handles, 0, 512, 130, 3)?.columnEdge).toBe(2);
+});
+
+test('a vertical merge leaves the row handle only on actual borders', () => {
+  const first = grid(0, 100);
+  first[1]!.rowspan = 2;
+  first[1]!.rects[0]!.height = 40;
+  const cells = [...first, ...grid(1, 120).filter(cell => cell.column !== 1)];
+  const handles = tableRowResizeHandles(geometry(cells), new Set([0]));
+  expect(tableRowHandleAt(handles, 0, 150, 120, 3)?.row).toBe(0);
+  expect(tableRowHandleAt(handles, 0, 400, 120, 3)).toBeNull();
+  expect(tableRowHandleAt(handles, 0, 550, 120, 3)?.row).toBe(0);
+  expect(tableRowHandleAt(handles, 0, 400, 140, 3)?.row).toBe(1);
 });
