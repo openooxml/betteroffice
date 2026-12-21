@@ -809,3 +809,28 @@ fn round_rejects_ambiguous_or_invalid_grouped_text() {
         );
     }
 }
+
+#[test]
+fn days360_reads_grouped_decimals_as_serials_and_preserves_date_text() {
+    let grouped = ["DAYS360(A1,\"1,234.56\")", "DAYS360(\"1,234.56\",A1)"].map(String::from);
+    let plain = ["DAYS360(A1,\"1234.56\")", "DAYS360(\"1234.56\",A1)"].map(String::from);
+    let actual = recalc("1,001.50", &[], None, &grouped);
+    assert_eq!(actual, [number(231.0), number(-231.0)]);
+    assert_eq!(actual, recalc("1001.50", &[], None, &plain));
+
+    for (text, formula, expected) in [
+        ("1,001.50", "DAYS360(A1,\"1/1/2000\")", number(35014.0)),
+        ("1/1/2000", "DAYS360(A1,\"1/2/2000\")", number(1.0)),
+        ("1,23.5", "DAYS360(A1,\"1/2/2000\")", number(-1821.0)),
+        (
+            "-1,001.50",
+            "DAYS360(A1,2000)",
+            CellValue::Error {
+                value: ErrorValue::Num,
+            },
+        ),
+    ] {
+        let actual = recalc(text, &[], None, &[formula.into()]);
+        assert_eq!(actual, [expected], "{text}");
+    }
+}
