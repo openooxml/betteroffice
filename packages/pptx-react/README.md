@@ -71,6 +71,8 @@ optional except `fonts`.
 | `onSaveState` | `(state: AutosaveState, info: AutosaveInfo) => void` | Receive `idle`, `dirty`, `saving`, `saved` and `error` for host chrome. |
 | `toolbar` | `ReactNode` | Replace built-in controls; `null` removes them. |
 | `showToolbar` | `boolean` | Show the toolbar region; defaults to `true`. |
+| `showSlidePanel` | `boolean` | Show the slide panel; defaults to `true`. |
+| `showNotes` | `boolean` | Show the speaker notes field; defaults to `true`. |
 | `collaboration` | `PptxAsyncCollaborationOptions` | Shared seed, replica callback, and presence options. |
 | `plugins` | `readonly PptxPlugin[]` | Host-owned tools, panels, and overlays. |
 | `pluginGrants` | `Readonly<Record<string, PptxPluginGrant>>` | Permissions keyed by plugin ID. |

@@ -2697,6 +2697,22 @@ describe('PptxEditor commands', () => {
     expect(view.getByTestId('pptx-present')).toBeDefined();
   }, 60_000);
 
+  it('hides the slide panel and speaker notes', async () => {
+    let ready = false;
+    const fonts = faces();
+    const ui = (shown: boolean) => (
+      <PptxEditor legacySyncApi experimentalWorkerOpen={false} file={fixture} fonts={fonts}
+        showSlidePanel={shown} showNotes={shown} onReady={() => { ready = true; }} />
+    );
+    const view = render(ui(true));
+    await waitFor(() => expect(ready).toBe(true), { timeout: 15_000 });
+    expect(view.getByRole('complementary', { name: 'Slides' })).toBeDefined();
+    expect(view.getByTestId('pptx-notes-textarea')).toBeDefined();
+    view.rerender(ui(false));
+    expect(view.queryByRole('complementary', { name: 'Slides' })).toBeNull();
+    expect(view.queryByTestId('pptx-notes-textarea')).toBeNull();
+  }, 60_000);
+
   it('hides built-in commands in a host replacement toolbar', async () => {
     const replacement = <EditorToolbar mode="commands" className="host-toolbar" />;
     const fonts = faces();
