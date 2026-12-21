@@ -550,6 +550,10 @@ fn assert_minimum_row(engine: &EngineSession, split: bool, reserved: bool) {
             .is_some_and(|height| height > 0.0)
     });
     assert_eq!(has_reservation, reserved);
+    assert_first_row(pages, split);
+}
+
+fn assert_first_row(pages: &[serde_json::Value], split: bool) {
     let first = pages[0]["fragments"].as_array().unwrap();
     let second = &pages[1]["fragments"][0];
     assert_eq!(second["kind"], "table");
@@ -565,27 +569,49 @@ fn assert_minimum_row(engine: &EngineSession, split: bool, reserved: bool) {
 }
 
 #[test]
-fn known_limit_first_pages_preview_ignores_a_footnote_beyond_its_cut() {
+fn first_pages_preview_leaves_a_row_split_when_the_document_has_a_note() {
     docx_layout::clear_measure_fonts();
     let font = docx_layout::register_measure_font(FONT).unwrap();
-    let bytes = minimum_row_document(Some(LAST_BODY_LINE));
-    let (engine, request) = seeded(&bytes, font);
-    let preview = engine
-        .layout_document_with_regions_prefix_retained_json(&request, 1)
-        .unwrap();
-    let preview: serde_json::Value = serde_json::from_str(&preview).unwrap();
-    assert_eq!(preview["provisional"], true);
-    let pages = &preview["layout"]["pages"];
-    assert_eq!(pages[0]["fragments"].as_array().unwrap().len(), 1);
-    let row = &pages[1]["fragments"][0];
-    assert_eq!(row["kind"], "table");
-    assert!(row["clipTop"].is_null() && row["clipBottom"].is_null());
+    let mut parts = ooxml_opc::unzip_parts(&minimum_row_document(None)).unwrap();
+    for (name, xml) in &mut parts {
+        let root = match name.as_str() {
+            "word/footnotes.xml" => "footnotes",
+            "word/endnotes.xml" => "endnotes",
+            _ => continue,
+        };
+        *xml = format!(
+            r#"<w:{root} xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#
+        )
+        .into_bytes();
+    }
+    for (bytes, has_note) in [
+        (minimum_row_document(Some(LAST_BODY_LINE)), true),
+        (ooxml_opc::rezip_parts(&parts).unwrap(), false),
+    ] {
+        let (engine, request) = seeded(&bytes, font);
+        let preview = EngineSession::new(71);
+        assert!(docx_edit::seed_docx_preview(preview.doc(), &bytes, 64).unwrap());
+        for session in [&engine, &preview] {
+            let prefix = session
+                .layout_document_with_regions_prefix_retained_json(&request, 1)
+                .unwrap();
+            let prefix: serde_json::Value = serde_json::from_str(&prefix).unwrap();
+            assert_eq!(prefix["provisional"], true);
+            let pages = prefix["layout"]["pages"].as_array().unwrap();
+            assert_first_row(pages, has_note);
+            assert!(
+                pages
+                    .iter()
+                    .all(|page| page.get("footnoteReservedHeight").is_none())
+            );
+        }
 
-    engine
-        .layout_document_with_regions_retained(&request)
-        .unwrap();
-    assert_minimum_row(&engine, true, true);
-    assert_retained_matches_fresh("completing a preview", &engine, &request, &bytes, font);
+        engine
+            .layout_document_with_regions_retained(&request)
+            .unwrap();
+        assert_minimum_row(&engine, has_note, has_note);
+        assert_retained_matches_fresh("completing a preview", &engine, &request, &bytes, font);
+    }
 }
 
 #[test]
