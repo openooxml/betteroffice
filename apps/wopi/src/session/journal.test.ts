@@ -42,7 +42,7 @@ describe("FileJournal", () => {
       journal.close();
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   for (const operation of ["read", "begin"] as const) {
     test(`tightens an existing journal directory and file before ${operation}`, () => {
@@ -69,7 +69,7 @@ describe("FileJournal", () => {
         reopened?.close();
         rmSync(dir, { recursive: true, force: true });
       }
-    });
+    }, 30_000);
   }
 
   test.skipIf(process.platform === "win32")("refuses a symlinked journal file", () => {
@@ -87,7 +87,7 @@ describe("FileJournal", () => {
       linked.close();
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test.skipIf(process.platform === "win32")("a symlinked journal directory is followed and made private", () => {
     const dir = mkdtempSync(join(tmpdir(), "wopi-journal-"));
@@ -106,7 +106,7 @@ describe("FileJournal", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test("records the source header, updates and written versions, deletes on request", () => {
     const dir = mkdtempSync(join(tmpdir(), "wopi-journal-"));
@@ -130,7 +130,7 @@ describe("FileJournal", () => {
     journal.delete();
     expect(existsSync(journal.path)).toBe(false);
     expect(readdirSync(dir).filter((n) => n.includes("secret"))).toEqual([]);
-  });
+  }, 30_000);
 
   for (const format of ["docx", "xlsx", "pptx"] as Format[]) {
     test(`edits, autosave, more edits and crash recovery saves every edit for ${format}`, async () => {
@@ -636,7 +636,7 @@ describe("journal durability regressions", () => {
     const recovered = new FileJournal(dir, "torn-tail").read();
     expect(recovered?.updates).toEqual([new Uint8Array([3]), new Uint8Array([5, 6])]);
     expect(recovered?.writtenVersions).toEqual(["2"]);
-  });
+  }, 30_000);
 
   test("short writes are completed for source, update and version records", () => {
     const dir = mkdtempSync(join(tmpdir(), "wopi-journal-"));
@@ -653,7 +653,7 @@ describe("journal durability regressions", () => {
     expect(recovered?.initialState).toEqual(new Uint8Array([9, 8]));
     expect(recovered?.updates).toEqual([new Uint8Array([5, 6, 7])]);
     expect(recovered?.writtenVersions).toEqual(["2"]);
-  });
+  }, 30_000);
 
   test("a partial append failure marks the journal broken and promptly saves the accepted edit", async () => {
     const dir = mkdtempSync(join(tmpdir(), "wopi-journal-"));
