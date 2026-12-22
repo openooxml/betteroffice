@@ -37,7 +37,6 @@ function coveredByArtwork(list: SlideDisplayList, path: readonly SlidePrimitive[
     for (let i = siblings.length - 1; i >= 0 && siblings[i] !== layer; i--) {
       const item = siblings[i];
       if (item.shapeId) continue;
-      if (siblings === list.primitives && item.x === 0 && item.y === 0 && item.w === list.width && item.h === list.height) continue;
       const { x, y } = localPoint(item, point);
       if (x >= item.x && x <= item.x + item.w && y >= item.y && y <= item.y + item.h) return true;
     }

@@ -409,6 +409,17 @@ test('editing clears the hand and places the caret', async () => {
   expect(opened).not.toHaveBeenCalled();
 });
 
+test('switching to read-only with an insert tool clears the hand on plain text', async () => {
+  const { at, canvas, view, ui, api } = await openLinks({ readOnly: false });
+  await act(async () => { expect(await api.commands!.execute('tool', { value: 'textBox' })).toMatchObject({ ok: true }); });
+  view.rerender(ui(true));
+  await act(async () => { await api.flushPendingInput(); });
+  fireEvent.pointerMove(canvas, { ...at(1, 'there'), buttons: 0 });
+  expect(canvas.style.cursor).toBe('pointer');
+  fireEvent.pointerMove(canvas, { ...at(0, 'plain'), buttons: 0 });
+  expect(canvas.style.cursor).not.toBe('pointer');
+});
+
 test('onLinkClick receives pointer and keyboard links and can cancel them', async () => {
   let cancel = true;
   const onLinkClick = mock((_link: PptxLink, event: { preventDefault(): void }) => { if (cancel) event.preventDefault(); });
@@ -450,12 +461,12 @@ test('link hits follow rotation, partial runs and covering shapes', () => {
   expect(slideLinkAt({ ...list, primitives: [...list.primitives, cover] }, { x: 210, y: 50 })).toBeNull();
 });
 
-test('a slide background leaves links clickable while smaller anonymous artwork covers them', () => {
+test('slide-sized anonymous artwork drawn after a link covers it', () => {
   const list = rotatedLink();
   const cover = { kind: 'image', objectId: 2, name: '', x: 0, y: 0, w: list.width, h: list.height } as const;
   const point = { x: 210, y: 50 };
-  expect(links.slideLinkAt({ ...list, primitives: [...list.primitives, cover] }, point)).toEqual({ kind: 'url', href });
-  expect(links.slideLinkAt({ ...list, primitives: [...list.primitives, { ...cover, w: list.width - 1 }] }, point)).toBeNull();
+  expect(links.slideLinkAt({ ...list, primitives: [cover, ...list.primitives] }, point)).toEqual({ kind: 'url', href });
+  expect(links.slideLinkAt({ ...list, primitives: [...list.primitives, cover] }, point)).toBeNull();
 });
 
 test('later anonymous artwork blocks links', () => {

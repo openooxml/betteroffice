@@ -584,6 +584,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
           }
           const cursor = link ? 'pointer' : insertion.tool === 'select' ? shapes.hoverCursor(event) : null;
           if (cursor && canvas.current) canvas.current.style.cursor = cursor;
+          else if (!cursor && !capturedPointer.current) clearLinkCursor();
           if (!insertion.onPointerMove(event) && !shapes.onPointerMove(event)) selection.onPointerMove(event);
         }}
         onPointerLeave={(event) => {
