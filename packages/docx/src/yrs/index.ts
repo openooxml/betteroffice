@@ -700,6 +700,8 @@ export interface YrsRenderEnv {
   showHiddenText?: boolean;
   /** Report borderless table cell edges as view-only guides on each display page. */
   showTableGridlines?: boolean;
+  /** Raised by one to renumber the table of contents; edits keep the shown numbers. Absent, every layout renumbers. */
+  pageNumberRefresh?: number;
   /** Revision id → decision shown in layout; unlisted revisions render as tracked changes. */
   revisionPreview?: Readonly<Record<string, 'accepted' | 'rejected'>>;
   /** View-only layout reservations; saves and paged exports leave them out. @internal */

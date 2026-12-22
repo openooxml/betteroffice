@@ -1669,7 +1669,7 @@ test('worker render props initialize layout and update through the shared comman
   await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
   const opened = requests.find((request) => request.type === 'commandInit');
   if (opened?.type !== 'commandInit') throw new Error('Worker did not initialize');
-  expect(JSON.parse(opened.request.layoutInput).renderEnv).toMatchObject({ themeColors: { accent1: 'FF0000' }, showHiddenText: true, showTableGridlines: true });
+  expect(JSON.parse(opened.request.layoutInput).renderEnv).toMatchObject({ themeColors: { accent1: 'FF0000' }, showHiddenText: true, showTableGridlines: true, pageNumberRefresh: 0 });
   expect(ref.current!.commands.getState('tableGridlines').active).toBe(true);
   expect(view.getByTestId('docx-editor').classList.contains('dark')).toBe(true);
   view.rerender(<DocxEditor {...peerlessProps} ref={ref} theme={{ colorScheme: { accent1: '0000FF' } } as DocxEditorProps['theme']}
@@ -1677,6 +1677,11 @@ test('worker render props initialize layout and update through the shared comman
   await waitFor(() => expect(requests.filter((request) => request.type === 'edit' && request.command.kind === 'setRenderEnvironment')).toHaveLength(1));
   expect(requests.find((request) => request.type === 'edit' && request.command.kind === 'setRenderEnvironment')).toMatchObject({ command: {
     payload: { themeColors: { accent1: '0000FF' }, showHiddenText: false, showTableGridlines: false },
+  } });
+  act(() => ref.current!.refreshPageNumbers());
+  await waitFor(() => expect(requests.filter((request) => request.type === 'edit' && request.command.kind === 'setRenderEnvironment')).toHaveLength(2));
+  expect(requests.filter((request) => request.type === 'edit' && request.command.kind === 'setRenderEnvironment').at(-1)).toMatchObject({ command: {
+    payload: { pageNumberRefresh: 1 },
   } });
   expect(view.getByTestId('docx-editor').classList.contains('dark')).toBe(false);
   expect(requests.filter((request) => request.type === 'openSource')).toHaveLength(1);

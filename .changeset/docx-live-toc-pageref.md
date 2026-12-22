@@ -1,8 +1,9 @@
 ---
 '@betteroffice/docx': patch
+'@betteroffice/docx-react': patch
 '@betteroffice/docx-native': patch
 '@betteroffice/python-docx': patch
 '@betteroffice/rust-crates': patch
 ---
 
-Show live bookmark page labels in tabbed table of contents entries after pagination, including restarted section numbers. If numbering oscillates, fall back to the saved labels. Opening and saving a document leaves the original field results unchanged.
+Show live page numbers in tabbed table of contents entries, including restarted section numbers. In the worker editor, edits keep them until `refreshPageNumbers` or printing updates them. Saved documents keep the original field results.

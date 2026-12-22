@@ -117,6 +117,11 @@ pub struct RenderEnv {
     /// Report borderless table cell edges as view-only guides.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub show_table_gridlines: bool,
+    /// Counts the host's requests to renumber the table of contents. Edits
+    /// keep the numbers resolved for the current count; without one, every
+    /// layout renumbers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_number_refresh: Option<u32>,
     /// Revision id, as [`crate::ChangeInfo`] reports it, to the decision
     /// shown in place of its markup. A decided insertion or deletion renders
     /// as plain text or not at all, at its original positions; any other

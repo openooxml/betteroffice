@@ -110,6 +110,7 @@ export const DOCX_REF_REPLICA_ACCESS = {
   scrollToPosition: 'sync',
   openPrintPreview: 'sync',
   print: 'sync',
+  refreshPageNumbers: 'independent',
   loadDocument: 'independent',
   loadDocumentBuffer: 'independent',
   readParagraphs: 'await',
@@ -864,6 +865,8 @@ export function useDocxEditorRefApi({
         pagedEditorRef.current?.scrollToPosition(displayPosition),
       openPrintPreview: () => void commands.execute('print', null),
       print: () => void commands.execute('print', null),
+      // Every layout on this thread renumbers already.
+      refreshPageNumbers: () => {},
       loadDocument: loadParsedDocument,
       loadDocumentBuffer: loadBuffer,
 

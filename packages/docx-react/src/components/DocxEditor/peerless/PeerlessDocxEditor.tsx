@@ -226,6 +226,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     return (await worker.current.save(request)).bytes;
   }, [documentProjection]);
   const printCaptures = useRef(new Set<ReturnType<typeof createWorkerPrintCapture>>());
+  const pageNumberRefresh = useRef(0);
+  const refreshPageNumbers = useRef<() => void>(() => {});
   const print = useCallback(async (preview = false) => {
     const popup = openPrintWindow('Print', '');
     let capture: ReturnType<typeof createWorkerPrintCapture> | null = null;
@@ -236,6 +238,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       if (!current || !client) throw new Error('The document worker is not ready');
       capture = createWorkerPrintCapture(current.binding, printBitmap, () => active.current === current && !popup.closed);
       printCaptures.current.add(capture);
+      // Edits keep the contents' page numbers, so printing renumbers them first.
+      refreshPageNumbers.current();
       const pages = await capture.collect(
         (indices, epoch) => client.buildPages(indices, epoch), (epoch) => client.completeLayout(epoch),
         async () => (await client.documentRead({ kind: 'fontOutlinesInstalled' })).value.lateInstalls);
@@ -263,7 +267,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     covers?: (requirements: ResidentFontRequirement[]) => boolean }>());
   const [commentsOpen, setCommentsOpen] = useControllableBoolean(props.commentsSidebarOpen, props.onCommentsSidebarOpenChange);
   const [expandedSidebarItem, setExpandedSidebarItem] = useState<string | null>(null);
-  const controllerOptions = { ...recoverableProps, zoom, focus, blur, read, readAt, save, loadBuffer, loadDocument, print, onZoom: setZoom, isDark,
+  const controllerOptions = { ...recoverableProps, zoom, focus, blur, read, readAt, save, loadBuffer, loadDocument, print, refreshPageNumbers: () => refreshPageNumbers.current(), onZoom: setZoom, isDark,
     comments: () => sourceComments.current, hostComments: props.comments,
     commentsSidebar: { open: commentsOpen, control: props.commentsSidebarOpen === undefined ? 'internal' as const : props.onCommentsSidebarOpenChange ? 'host' as const : 'fixed' as const,
       toggle: () => { setCommentsOpen(open => !open); setExpandedSidebarItem(null); } },
@@ -701,8 +705,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
           (sentWordAppearance ? 'default' : undefined);
         sentWordAppearance ||= appearance === 'word';
         const environment = { themeColors, showHiddenText: settings.current.showHiddenText, showTableGridlines: settings.current.showTableGridlines,
+          ...(pageNumberRefresh.current ? { pageNumberRefresh: pageNumberRefresh.current } : {}),
           ...(appearance ? { trackedChangeAppearance: appearance } : {}) };
-        const layout = buildResidentRegionLayoutRequest(metadata, 24, { ...environment,
+        const layout = buildResidentRegionLayoutRequest(metadata, 24, { ...environment, pageNumberRefresh: pageNumberRefresh.current,
           defaultTabStopTwips: metadata.package.settings?.defaultTabStop ?? null, mediaTokens: settings.current.mediaTokens === true });
         const requirements = JSON.parse(await client.fontRequirements(JSON.stringify(layout))) as ResidentFontRequirement[];
         signal.throwIfAborted();
@@ -933,6 +938,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       (renderEnvironment.current.sentWordAppearance ? 'default' : undefined);
     const payload = {
       themeColors, showHiddenText: settings.current.showHiddenText, showTableGridlines: settings.current.showTableGridlines,
+      ...(pageNumberRefresh.current ? { pageNumberRefresh: pageNumberRefresh.current } : {}),
       ...(appearance ? { trackedChangeAppearance: appearance } : {}),
       ...(reservations ? { reservations } : {}),
     };
@@ -957,6 +963,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       reserved.sent = reserved.payload !== null;
     }
   }, [sentReservations, reportRecoverableError]);
+  refreshPageNumbers.current = () => { pageNumberRefresh.current += 1; updateRenderEnvironment(); };
   const updateFontEnvironment = useCallback((requirementsChanged = false) => {
     const current = active.current;
     const client = worker.current;

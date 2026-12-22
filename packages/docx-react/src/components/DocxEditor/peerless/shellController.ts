@@ -91,6 +91,7 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
   loadBuffer?(buffer: DocxInput): Promise<void>;
   loadDocument?(document: NonNullable<DocxEditorProps['document']>): Promise<void>;
   print?(preview?: boolean): Promise<void>;
+  refreshPageNumbers?(): void;
   currentPage?(): number;
   scrollToPage?(number: number): void;
   scrollToParagraph?: DocxEditorRef['scrollToParagraph'];
@@ -1201,6 +1202,7 @@ export function createPeerlessShellController(initial: Options) {
       void options.loadDocument?.(document).catch(() => {});
     },
     print: () => { void options.print?.().catch(() => {}); },
+    refreshPageNumbers: () => { options.refreshPageNumbers?.(); },
     openPrintPreview: () => { void options.print?.(true).catch(() => {}); },
     getCurrentPage: () => options.currentPage?.() ?? 1,
     getTotalPages: () => snapshot.view?.geometry?.pages.length ?? 0,

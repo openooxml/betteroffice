@@ -778,6 +778,11 @@ export interface DocxEditorRef {
   openPrintPreview: () => void;
   /** Print the document directly */
   print: () => void;
+  /**
+   * Update the page numbers in the table of contents. Edits in the worker
+   * editor keep them as they were; printing updates them first.
+   */
+  refreshPageNumbers: () => void;
   /** Load a pre-parsed document programmatically */
   loadDocument: (doc: Document) => void;
   /** Load a DOCX buffer programmatically (ArrayBuffer, Uint8Array, Blob, or File) */

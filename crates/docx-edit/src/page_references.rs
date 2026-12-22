@@ -163,6 +163,14 @@ impl Entry {
     }
 }
 
+/// The page numbers shown in contents entries, held between refreshes.
+#[derive(Default)]
+pub(crate) struct ShownLabels {
+    pub(crate) labels: Labels,
+    /// The refresh request, measurement and fonts the labels were resolved for.
+    pub(crate) resolved_for: Option<(Option<u32>, u64, (u64, usize))>,
+}
+
 impl PageReferences {
     fn target(&mut self, key: &str, mark: &Value, offset: u32) {
         if let Some(name) = mark["name"].as_str().filter(|name| !name.is_empty()) {
@@ -340,6 +348,17 @@ pub(crate) struct Resolution {
 }
 
 impl Resolution {
+    /// Starts from the numbers already shown.
+    pub(crate) fn showing(labels: &Labels) -> Self {
+        Self {
+            history: (!labels.is_empty())
+                .then(|| labels.clone())
+                .into_iter()
+                .collect(),
+            restored: false,
+        }
+    }
+
     pub(crate) fn update(&mut self, next: Labels) -> Step {
         if self.restored
             || self

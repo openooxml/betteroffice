@@ -307,7 +307,7 @@ const DOCX_COMMAND_POLICIES = {
   toggleMark: { keys: ['mark'] }, formatRange: { keys: ['delta'] }, clearFormatting: { keys: [] },
   setParagraphAttrs: { keys: ['attrs'] }, applyParagraphStyle: { keys: ['styleId'] },
   setReadOnly: { keys: ['readOnly'], exact: true },
-  setRenderEnvironment: { keys: ['themeColors', 'showHiddenText', 'showTableGridlines', 'trackedChangeAppearance', 'reservations'], exact: true },
+  setRenderEnvironment: { keys: ['themeColors', 'showHiddenText', 'showTableGridlines', 'pageNumberRefresh', 'trackedChangeAppearance', 'reservations'], exact: true },
 } satisfies Record<DocxCommandKind, DocxCommandPolicy>;
 
 function commandPolicy(kind: string): DocxCommandPolicy | undefined {
@@ -492,6 +492,8 @@ function validCommandIntent(
       if (!object(payload.themeColors) || !Object.values(payload.themeColors).every(value =>
         typeof value === 'string' && /^[0-9a-f]{6}$/i.test(value)) || !boolean(payload.showHiddenText) ||
         (payload.showTableGridlines !== undefined && !boolean(payload.showTableGridlines)) ||
+        (payload.pageNumberRefresh !== undefined && (!Number.isSafeInteger(payload.pageNumberRefresh) ||
+          (payload.pageNumberRefresh as number) < 0 || (payload.pageNumberRefresh as number) > 0xffffffff)) ||
         (payload.trackedChangeAppearance !== undefined &&
           !oneOf('default', 'word')(payload.trackedChangeAppearance)) ||
         (payload.reservations !== undefined && !validReservationsPayload(payload.reservations))) return refuse('invalid-payload');

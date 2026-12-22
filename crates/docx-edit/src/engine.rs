@@ -585,7 +585,7 @@ impl PreparedRegionLayout {
 /// A region layout left between two measurement steps, valid only while the
 /// document and the measurement fonts are as they were when it began.
 struct ResumableRegionLayout {
-    resolution: crate::page_references::Resolution,
+    resolution: Option<crate::page_references::Resolution>,
     version: crate::batch::DocumentVersion,
     prepared: PreparedRegionLayout,
 }
@@ -3399,6 +3399,7 @@ pub struct EngineSession {
     doc: EditingDoc,
     doc_epoch: Rc<Cell<u64>>,
     typing_epoch: Cell<Option<u64>>,
+    page_labels: RefCell<crate::page_references::ShownLabels>,
     /// The document epoch a plain paragraph split through
     /// [`Self::split_resident_paragraph`] produced.
     split_epoch: Cell<Option<u64>>,
@@ -6928,6 +6929,7 @@ impl EngineSession {
             doc,
             doc_epoch,
             typing_epoch: Cell::new(None),
+            page_labels: RefCell::default(),
             split_epoch: Cell::new(None),
             typing_preserves_seeds: Cell::new(false),
             typing_reseeds: Cell::new(false),
@@ -7641,7 +7643,13 @@ impl EngineSession {
         {
             return None;
         }
-        if !lowered.local.can_patch(edit) {
+        if !lowered.local.can_patch(edit)
+            || self
+                .page_labels
+                .borrow()
+                .labels
+                .contains_key(edit.paragraph.as_str())
+        {
             return None;
         }
         let block_count = lowered.blocks.len();
@@ -8125,7 +8133,10 @@ impl EngineSession {
             .cloned()
             .collect();
         let patched = (|| {
-            if previous != *env || !lowered.local.preview_blocked {
+            if previous != *env
+                || !lowered.local.preview_blocked
+                || !self.page_labels.borrow().labels.is_empty()
+            {
                 return None;
             }
             let units = lowered.preview.as_ref()?;
@@ -8307,7 +8318,7 @@ impl EngineSession {
         } else {
             crate::bridge::preview::lower_recorded(&self.doc, story, env, &mut local, record)
         };
-        let (blocks, map, revealable_blocks, preview) = match lowered {
+        let (mut blocks, map, revealable_blocks, preview) = match lowered {
             Ok(lowered) => lowered,
             Err(error) => {
                 let mut render = self.render.borrow_mut();
@@ -8324,6 +8335,13 @@ impl EngineSession {
                 return Ok(());
             }
         };
+        if story == "body"
+            && let Some(source) = self.doc.source_metadata()
+        {
+            source
+                .page_references()
+                .apply(&mut blocks, &self.page_labels.borrow().labels);
+        }
         let table_embeds = std::mem::take(&mut local.table_embeds);
         if let Some(mut retained) = retained_local {
             if local.blocked {
@@ -9729,16 +9747,6 @@ impl EngineSession {
         prefix: Option<PagePrefix>,
         trigger: RelayoutTrigger,
     ) -> Result<PreparedRegionLayout, String> {
-        self.prepare_numbered_layout(input_json, prefix, trigger, None)
-    }
-
-    fn prepare_numbered_layout(
-        &self,
-        input_json: &str,
-        prefix: Option<PagePrefix>,
-        trigger: RelayoutTrigger,
-        labels: Option<&crate::page_references::Labels>,
-    ) -> Result<PreparedRegionLayout, String> {
         self.certified_measurement_epoch.set(None);
         if trigger != RelayoutTrigger::Interactive {
             self.pagination.borrow_mut().note_passes = None;
@@ -9934,7 +9942,7 @@ impl EngineSession {
                         if margin_floats || (floats && blocks.iter().any(|block| matches!(block, LayoutBlock::Shape(shape) if wraps_by_page_side(shape)))) {
                             return Ok(Arena::Full(blocks.to_vec(), true));
                         }
-                        if page_source.is_some() {
+                        if page_source.is_some() && render_env.page_number_refresh.is_none() {
                             return Ok(Arena::Full(blocks.to_vec(), false));
                         }
                         match self.resident_region_measured(
@@ -9988,9 +9996,6 @@ impl EngineSession {
                     }
                 }
                 Arena::Full(mut blocks, coupled) => {
-                    if let (Some(source), Some(labels)) = (page_source, labels) {
-                        source.page_references().apply(&mut blocks, labels);
-                    }
                     self.pagination.borrow_mut().measured_shift_safe.clear();
                     #[cfg(test)]
                     BODY_MEASUREMENT_WORK.with(|work| work.borrow_mut().1 += 1);
@@ -10935,7 +10940,7 @@ impl EngineSession {
     fn finish_numbered_pass(
         &self,
         prepared: PreparedRegionLayout,
-        resolution: &mut crate::page_references::Resolution,
+        resolution: &mut Option<crate::page_references::Resolution>,
     ) -> Result<(RegionPass, Option<PreparedRegionLayout>), String> {
         use crate::page_references::Step;
         let Some(source) = self.doc.source_metadata().filter(|source| {
@@ -10946,6 +10951,17 @@ impl EngineSession {
         }) else {
             return Ok((self.finish_region_pass(prepared)?, None));
         };
+        let request = (
+            prepared
+                .parsed_render_env
+                .as_ref()
+                .and_then(|env| env.page_number_refresh),
+            prepared.measurement_fingerprint,
+            prepared.fonts,
+        );
+        if request.0.is_some() && self.page_labels.borrow().resolved_for == Some(request) {
+            return Ok((self.finish_region_pass(prepared)?, None));
+        }
         let input = prepared.input_json.clone();
         let trigger = prepared.trigger;
         let pass = self.finish_region_pass(prepared)?;
@@ -10959,12 +10975,22 @@ impl EngineSession {
             };
             source.page_references().resolve(&self.doc, layout)
         };
+        let resolution = resolution.get_or_insert_with(|| {
+            crate::page_references::Resolution::showing(&self.page_labels.borrow().labels)
+        });
         let labels = match resolution.update(labels) {
-            Step::Settled => return Ok((pass, None)),
-            Step::Remeasure(values) => Some(values),
-            Step::RestoreCache => None,
+            Step::Settled => {
+                self.page_labels.borrow_mut().resolved_for = Some(request);
+                return Ok((pass, None));
+            }
+            Step::Remeasure(values) => values,
+            Step::RestoreCache => Default::default(),
         };
-        let next = self.prepare_numbered_layout(&input, None, trigger, labels.as_ref())?;
+        self.page_labels.borrow_mut().labels = labels;
+        // The labels are part of the lowered body, so it lowers again.
+        self.render.borrow_mut().stories.remove("body");
+        self.typing_epoch.set(None);
+        let next = self.prepare_region_layout(&input, None, trigger)?;
         Ok((pass, Some(next)))
     }
 
@@ -14143,13 +14169,6 @@ impl EngineSession {
         phase: &mut impl FnMut(RegionResidentPhase),
         trigger: RelayoutTrigger,
     ) -> Result<bool, String> {
-        if self
-            .doc
-            .source_metadata()
-            .is_some_and(|source| source.page_references().active())
-        {
-            return Ok(false);
-        }
         if !trigger.uses_region_path() {
             self.clear_region_retention();
         }
@@ -14209,7 +14228,13 @@ impl EngineSession {
             };
             lowered.env.clone()
         };
-        if env != pass_env {
+        if env != pass_env
+            || (env.page_number_refresh.is_none()
+                && self
+                    .doc
+                    .source_metadata()
+                    .is_some_and(|source| source.page_references().active()))
+        {
             return Ok(false);
         }
         if self.regional_fingerprint(&regions, &env) != regional
@@ -17411,6 +17436,65 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             .len();
         assert!(pages > 1);
         assert_eq!(measured_reference(&engine), pages.to_string());
+    }
+
+    #[test]
+    fn a_held_toc_keeps_edits_incremental_until_it_is_refreshed() {
+        let filler =
+            "<w:p><w:r><w:t>Copper lanterns and silver skies.</w:t></w:r></w:p>".repeat(60);
+        let xml = format!(
+            r#"<w:p><w:r><w:t>Chapter</w:t><w:tab/></w:r><w:fldSimple w:instr=" PAGEREF Silver "><w:r><w:t>99</w:t></w:r></w:fldSimple></w:p>
+            <w:p><w:r><w:t>Intro</w:t></w:r></w:p>{filler}
+            <w:p><w:bookmarkStart w:id="0" w:name="Silver"/><w:r><w:t>End</w:t></w:r><w:bookmarkEnd w:id="0"/></w:p>
+            <w:sectPr><w:pgSz w:w="6400" w:h="4800"/><w:pgMar w:top="480" w:right="600" w:bottom="480" w:left="600"/></w:sectPr>"#
+        );
+        let bytes = lowering_fixture::Package::new(&xml).bytes();
+        let engine = EngineSession::new(1);
+        crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+        let font = docx_layout::register_measure_font(lowering_pages::FONT).unwrap();
+        let input = lowering_pages::region_request(&engine, &bytes, font).to_string();
+        engine
+            .layout_document_with_regions_retained(&refreshed_request(&input, 0))
+            .unwrap();
+        let shown = measured_reference(&engine);
+        assert_ne!(shown, "99");
+        engine.build_display_list_frame("{}", 0).unwrap();
+        let whole_body = || BODY_MEASUREMENT_WORK.with(|work| work.borrow().1);
+        let before = whole_body();
+        for at in [9, 10] {
+            engine
+                .edit_resident_text(
+                    crate::StoryRange::new("body", at + 2, at + 2),
+                    Some("x"),
+                    true,
+                )
+                .unwrap();
+            engine.apply_and_layout("body", 1).unwrap();
+            assert_eq!(measured_reference(&engine), shown);
+        }
+        assert_eq!(whole_body(), before, "an edit measures only its paragraph");
+
+        engine
+            .doc()
+            .insert_text(
+                &crate::EditCtx::local("", ""),
+                engine.doc().paragraph_mark_position("body:p1").unwrap(),
+                &" Copper lanterns and silver skies.".repeat(80),
+                crate::FormatPolicy::Inherit,
+            )
+            .unwrap();
+        for (count, moved) in [(0, false), (1, true), (1, true)] {
+            engine
+                .layout_document_with_regions_retained(&refreshed_request(&input, count))
+                .unwrap();
+            assert_eq!(measured_reference(&engine) != shown, moved);
+        }
+    }
+
+    fn refreshed_request(input: &str, count: u32) -> String {
+        let mut request: serde_json::Value = serde_json::from_str(input).unwrap();
+        request["renderEnv"]["pageNumberRefresh"] = json!(count);
+        request.to_string()
     }
 
     #[test]

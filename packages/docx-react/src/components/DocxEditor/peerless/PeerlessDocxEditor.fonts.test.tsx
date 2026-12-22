@@ -86,6 +86,7 @@ async function openFontConnection(hold = false, fontKeys: readonly string[] = ['
     worker: { current: null },
     sourceComments: { current: [] },
     renderEnvironment: { current: { theme: null, requested: '' } },
+    pageNumberRefresh: { current: 0 },
     ResidentEngineWorkerClient: function () { return client; },
     decodeDocxHostJson: () => ({ document: { package: { document: { comments: [] }, settings: {} } } }),
     buildResidentRegionLayoutRequest: () => ({}),

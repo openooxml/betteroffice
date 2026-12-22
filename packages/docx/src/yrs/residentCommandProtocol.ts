@@ -341,6 +341,8 @@ export interface DocxCommandPayloads {
     themeColors: Record<string, string>;
     showHiddenText: boolean;
     showTableGridlines?: boolean;
+    /** Raised by one to renumber the table of contents; edits keep the shown numbers. */
+    pageNumberRefresh?: number;
     /** Applied only while the document version is still `reservations.version`. */
     reservations?: DocxReservationsPayload;
   };
@@ -592,6 +594,8 @@ export interface DocxCommandHooksEnvironment {
     themeColors: Record<string, string>;
     showHiddenText: boolean;
     showTableGridlines?: boolean;
+    /** Raised by one to renumber the table of contents; edits keep the shown numbers. */
+    pageNumberRefresh?: number;
     reservations?: DocxResolvedReservations;
   }, set?: DocxFrameReservations | null): void;
 }
