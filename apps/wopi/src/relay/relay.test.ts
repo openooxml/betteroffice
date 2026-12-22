@@ -110,6 +110,62 @@ async function waitFor(fn: () => boolean, label: string, timeoutMs = 8000): Prom
   }
 }
 
+async function startPausedRawClient(relay: CollabRelay, handle: string, baselineGeneration: number) {
+  const websocket = relay.websocket;
+  const data = { handle, baselineGeneration };
+  let socket!: RelaySocket & Pick<Bun.ServerWebSocket, "getBufferedAmount">;
+  const server = Bun.serve<typeof data>({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request, server) {
+      if (!server.upgrade(request, { data })) return new Response("upgrade failed", { status: 400 });
+    },
+    websocket: {
+      ...websocket,
+      open(ws: typeof socket) {
+        socket = ws;
+        websocket.open(ws);
+      },
+    } as never,
+  });
+  servers.push(server);
+  const raw = createConnection({ host: "127.0.0.1", port: server.port! });
+  cleanups.push(() => { raw.destroy(); });
+  const chunks: Buffer[] = [];
+  let received = 0;
+  let failure: Error | undefined;
+  let ended = false;
+  raw.on("error", (error) => { failure = error; });
+  raw.on("data", (chunk: Buffer) => { chunks.push(chunk); received += chunk.length; });
+  raw.on("end", () => { ended = true; });
+  raw.write([
+    "GET /collab HTTP/1.1",
+    `Host: 127.0.0.1:${server.port}`,
+    "Connection: Upgrade",
+    "Upgrade: websocket",
+    "Sec-WebSocket-Version: 13",
+    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+    "", "",
+  ].join("\r\n"));
+  await waitFor(() => {
+    if (failure) throw failure;
+    return Buffer.concat(chunks).includes("\r\n\r\n");
+  }, "WebSocket upgrade");
+  expect(Buffer.concat(chunks).toString()).toStartWith("HTTP/1.1 101");
+  raw.pause();
+  chunks.length = 0;
+  received = 0;
+  return {
+    websocket,
+    get socket() { return socket; },
+    raw,
+    chunks,
+    get received() { return received; },
+    get ended() { return ended; },
+    get failure() { return failure; },
+  };
+}
+
 class FrameClient {
   client: TestClient;
   ws: WebSocket;
@@ -350,48 +406,8 @@ describe("collab relay", () => {
     const a = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[0]!, accessTokenTtl: 0, mode: "edit" });
     cleanups.push(() => a.session.abandon());
     const relay = new CollabRelay(h.registry);
-    const websocket = relay.websocket;
-    const data = { handle: a.user.id, baselineGeneration: a.session.baselineGeneration };
-    let socket!: RelaySocket & Pick<Bun.ServerWebSocket, "getBufferedAmount">;
-    const server = Bun.serve<typeof data>({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch(request, server) {
-        if (!server.upgrade(request, { data })) return new Response("upgrade failed", { status: 400 });
-      },
-      websocket: {
-        ...websocket,
-        open(ws: typeof socket) {
-          socket = ws;
-          websocket.open(ws);
-        },
-      } as never,
-    });
-    servers.push(server);
-    const raw = createConnection({ host: "127.0.0.1", port: server.port! });
-    cleanups.push(() => { raw.destroy(); });
-    const chunks: Buffer[] = [];
-    let received = 0;
-    let failure: Error | undefined;
-    raw.on("error", (error) => { failure = error; });
-    raw.on("data", (chunk: Buffer) => { chunks.push(chunk); received += chunk.length; });
-    raw.write([
-      "GET /collab HTTP/1.1",
-      `Host: 127.0.0.1:${server.port}`,
-      "Connection: Upgrade",
-      "Upgrade: websocket",
-      "Sec-WebSocket-Version: 13",
-      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
-      "", "",
-    ].join("\r\n"));
-    await waitFor(() => {
-      if (failure) throw failure;
-      return Buffer.concat(chunks).includes("\r\n\r\n");
-    }, "WebSocket upgrade");
-    expect(Buffer.concat(chunks).toString()).toStartWith("HTTP/1.1 101");
-    raw.pause();
-    chunks.length = 0;
-    received = 0;
+    const paused = await startPausedRawClient(relay, a.user.id, a.session.baselineGeneration);
+    const { websocket, socket, raw, chunks } = paused;
 
     const replica = a.session.replica!;
     const syncHeaderBytes = 2 + encodeVarUint(MAX_COLLABORATION_FRAME_BYTES).byteLength;
@@ -424,12 +440,110 @@ describe("collab relay", () => {
     expect(websocket.backpressureLimit).toBeGreaterThanOrEqual(expected.length);
     raw.resume();
     await waitFor(() => {
-      if (failure) throw failure;
-      return received >= expected.length || raw.destroyed;
+      if (paused.failure) throw paused.failure;
+      return paused.received >= expected.length || raw.destroyed;
     }, "queued WebSocket frames", 30_000);
-    expect(received).toBe(expected.length);
+    expect(paused.received).toBe(expected.length);
     expect(Buffer.concat(chunks).equals(expected)).toBe(true);
     expect(socket.readyState).toBe(WebSocket.OPEN);
+  }, 45_000);
+
+  test("a frame that would queue past the backpressure limit closes with 1013 instead of sending", async () => {
+    const h = makeHarness();
+    TOKENS.forEach((token, i) => addToken(h, token, `user-${i}`, { canWrite: false }));
+    const joins = [
+      await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[0]!, accessTokenTtl: 0, mode: "view" }),
+      await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[1]!, accessTokenTtl: 0, mode: "view" }),
+      await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[2]!, accessTokenTtl: 0, mode: "view" }),
+    ];
+    const session = joins[0]!.session;
+    const relay = new CollabRelay(h.registry);
+    const limit = relay.websocket.backpressureLimit;
+    const makeReply = (bytes: number) => {
+      const payload = new Uint8Array(bytes - (2 + encodeVarUint(bytes).byteLength)).fill(0x5a);
+      const frame = encodeSyncStep2(payload);
+      expect(frame.byteLength).toBe(bytes);
+      return { payload, frame };
+    };
+    const reply = makeReply(14 * 1024 * 1024);
+    const encode = spyOn(session.replica!, "encodeStateAsUpdate").mockReturnValue(reply.payload);
+    const makeSocket = (queued: number) => {
+      const frames: Uint8Array[] = [];
+      const closed: number[] = [];
+      const socket: RelaySocket = {
+        send: (frame) => { frames.push(frame); return -1; },
+        close: (code) => { closed.push(code!); },
+        getBufferedAmount: () => queued,
+      };
+      return { socket, frames, closed };
+    };
+    try {
+      const blocked = makeSocket(limit - reply.frame.byteLength - 10 + 1);
+      relay.attach(blocked.socket, relay.resolve(joins[0]!.user.id)!, session.baselineGeneration);
+      relay.handleMessage(blocked.socket, encodeSyncStep1(Uint8Array.of(0)));
+      expect(blocked.frames).toEqual([]);
+      expect(blocked.closed).toEqual([1013]);
+      expect(relay.hasSocket(session, joins[0]!.user.id)).toBe(false);
+
+      const fits = makeSocket(limit - reply.frame.byteLength - 10);
+      relay.attach(fits.socket, relay.resolve(joins[1]!.user.id)!, session.baselineGeneration);
+      relay.handleMessage(fits.socket, encodeSyncStep1(Uint8Array.of(0)));
+      expect(fits.frames).toEqual([reply.frame]);
+      expect(fits.closed).toEqual([]);
+      expect(relay.hasSocket(session, joins[1]!.user.id)).toBe(true);
+
+      const large = makeReply(limit + 1024);
+      encode.mockReturnValue(large.payload);
+      const empty = makeSocket(0);
+      relay.attach(empty.socket, relay.resolve(joins[2]!.user.id)!, session.baselineGeneration);
+      relay.handleMessage(empty.socket, encodeSyncStep1(Uint8Array.of(0)));
+      expect(empty.frames).toEqual([large.frame]);
+      expect(empty.closed).toEqual([]);
+      expect(relay.hasSocket(session, joins[2]!.user.id)).toBe(true);
+    } finally {
+      encode.mockRestore();
+      session.abandon();
+    }
+  });
+
+  test("a paused TCP reader receives the first large frame and a 1013 close, not the second large frame", async () => {
+    const h = makeHarness();
+    addToken(h, TOKENS[0]!, "user-a", { canWrite: false });
+    const a = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[0]!, accessTokenTtl: 0, mode: "view" });
+    cleanups.push(() => a.session.abandon());
+    const relay = new CollabRelay(h.registry);
+    const paused = await startPausedRawClient(relay, a.user.id, a.session.baselineGeneration);
+    const { socket, raw, chunks } = paused;
+    const replica = a.session.replica!;
+    const replyBytes = MAX_COLLABORATION_FRAME_BYTES;
+    const update = new Uint8Array(replyBytes - (2 + encodeVarUint(replyBytes).byteLength)).fill(0x5a);
+    const reply = encodeSyncStep2(update);
+    expect(reply.byteLength).toBe(replyBytes);
+    const encode = spyOn(replica, "encodeStateAsUpdate").mockReturnValue(update);
+    try {
+      relay.handleMessage(socket, encodeSyncStep1(Uint8Array.of(0)));
+      await waitFor(
+        () => socket.getBufferedAmount() > relay.websocket.backpressureLimit - replyBytes,
+        "first frame queued past the second frame threshold",
+        30_000,
+      );
+      relay.handleMessage(socket, encodeSyncStep1(Uint8Array.of(0)));
+      expect(relay.hasSocket(a.session, a.user.id)).toBe(false);
+    } finally {
+      encode.mockRestore();
+    }
+
+    const header = Buffer.alloc(10);
+    header.set([0x82, 127]);
+    header.writeBigUInt64BE(BigInt(reply.byteLength), 2);
+    const closePayload = Buffer.concat([Buffer.from([0x03, 0xf5]), Buffer.from("delivery dropped, reconnect")]);
+    const expected = Buffer.concat([header, reply, Buffer.from([0x88, closePayload.length]), closePayload]);
+    raw.resume();
+    await waitFor(() => {
+      if (paused.failure) throw paused.failure;
+      return paused.ended;
+    }, "connection end after the close frame", 30_000);
+    expect(Buffer.concat(chunks).equals(expected)).toBe(true);
   }, 45_000);
 
   for (const failure of [0, "throw"] as const) {

@@ -21,6 +21,7 @@ import {
 export interface RelaySocket {
   send(data: Uint8Array): unknown;
   close(code?: number, reason?: string): unknown;
+  getBufferedAmount?: () => number;
   readonly readyState?: number;
   data?: RelaySocketData;
 }
@@ -36,6 +37,8 @@ export interface ResolvedHandle {
   user: UserSession;
 }
 
+const BACKPRESSURE_LIMIT_BYTES = MAX_COLLABORATION_FRAME_BYTES + 2 * 1024 * 1024;
+const MAX_FRAME_HEADER_BYTES = 10;
 const AWARENESS_RATE_CAPACITY = 30;
 const AWARENESS_REFILL_PER_SECOND = 30;
 /** Client ids one socket may keep in awareness; a page announces only its own. */
@@ -253,8 +256,11 @@ export class CollabRelay {
   #send(state: SocketState, frame: Uint8Array): boolean {
     if (!this.#authorize(state)) return false;
     try {
-      const sent = state.ws.send(frame.slice());
-      if (sent !== 0) return true;
+      const queued = state.ws.getBufferedAmount?.() ?? 0;
+      if (queued === 0 || queued + frame.byteLength + MAX_FRAME_HEADER_BYTES <= BACKPRESSURE_LIMIT_BYTES) {
+        const sent = state.ws.send(frame.slice());
+        if (sent !== 0) return true;
+      }
     } catch {}
     this.#close(state, 1013, "delivery dropped, reconnect");
     this.detach(state.ws);
@@ -458,7 +464,7 @@ export class CollabRelay {
   get websocket() {
     return {
       maxPayloadLength: MAX_COLLABORATION_FRAME_BYTES + 4096,
-      backpressureLimit: MAX_COLLABORATION_FRAME_BYTES + 2 * 1024 * 1024,
+      backpressureLimit: BACKPRESSURE_LIMIT_BYTES,
       open: (ws: RelaySocket) => {
         const handle = ws.data?.handle;
         const resolved = handle ? this.resolve(handle) : null;
