@@ -80,6 +80,24 @@ test('the first slide inserted into an empty deck is painted when both panels ar
   } finally { globalThis.ResizeObserver = originalObserver; }
 });
 
+test('the emptied, zoomed and refilled deck with both panels hidden is painted at the present zoom', async () => {
+  const value = await open({ showSlidePanel: false, showNotes: false });
+  const access = await value.api.handleAsync();
+  for (const slide of [...value.client.state.slides]) {
+    await act(async () => { await access.deleteSlide(slide.id); });
+  }
+  expect(value.client.state.slides).toHaveLength(0);
+  await waitFor(() => expect(value.view.getByTestId('pptx-worker-status').textContent).toBe('No slides'));
+  await act(async () => { expect(await value.api.commands.execute('zoom', { scale: 0.5 })).toMatchObject({ ok: true }); });
+  await act(async () => { expect(await value.api.commands.execute('insertSlide', {})).toMatchObject({ ok: true }); });
+  expect(value.client.state.slides).toHaveLength(1);
+  await waitFor(() => expect(value.view.queryByTestId('pptx-worker-status')).toBeNull());
+  await waitFor(() => expect(value.canvas.style.width).toBe(`${value.list.width * 0.5}px`));
+  expect(value.canvas.style.height).toBe(`${value.list.height * 0.5}px`);
+  expect(value.view.queryByRole('complementary', { name: 'Slides' })).toBeNull();
+  expect(value.view.queryByTestId('pptx-notes-textarea')).toBeNull();
+});
+
 test('showNotes={false} hides the notes field with and without notes', async () => {
   const options: Partial<PptxAsyncEditorProps> = { readOnly: false, showNotes: false };
   const value = await open(options);

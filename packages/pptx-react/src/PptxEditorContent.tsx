@@ -2937,6 +2937,7 @@ export function PptxEditorContent({
       />
     ) : null;
 
+  const showProposalStrip = Boolean(canvasReview.reviewing && canvasReview.selected && handleRef.current && canvasReview.diff);
   const editor = (
     <div dir="ltr" ref={rootRef} className={className} style={{ ...styles.root, ...style }}>
       {toolbarRegion}
@@ -2968,9 +2969,9 @@ export function PptxEditorContent({
         }}>{t('worker.recovery')}</button>}
       </div>}
       <div ref={dockAreaRef} style={styles.workspace}>
-        {showSlidePanel && <aside style={styles.slideStrip} aria-label={t('slides.panelLabel')}>
-          {canvasReview.reviewing && canvasReview.selected && handleRef.current && canvasReview.diff ? (
-            <ProposalSlideStrip entries={handleRef.current.proposalSlideStrip(canvasReview.selected.id)}
+        {(showSlidePanel || showProposalStrip) && <aside style={styles.slideStrip} aria-label={t('slides.panelLabel')}>
+          {showProposalStrip ? (
+            <ProposalSlideStrip entries={handleRef.current!.proposalSlideStrip(canvasReview.selected!.id)}
               selectedSlideId={canvasReview.previewSlideId ?? currentSlideId}
               load={loadProposalSlide} decodeImage={decodePresentationImage}
               resolveImage={resolveSlideImage} onSelect={canvasReview.selectSlide} />

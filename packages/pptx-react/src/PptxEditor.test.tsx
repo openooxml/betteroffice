@@ -2713,6 +2713,29 @@ describe('PptxEditor commands', () => {
     expect(view.queryByTestId('pptx-notes-textarea')).toBeNull();
   }, 60_000);
 
+  it('shows the proposal strip during a preview with the slide panel hidden', async () => {
+    const { view, api, story } = await open({ showSlidePanel: false });
+    expect(view.queryByRole('complementary', { name: 'Slides' })).toBeNull();
+    expect(view.getByTestId('pptx-notes-textarea')).toBeDefined();
+    const slides = api.handle.snapshot().slides;
+    await act(async () => {
+      api.handle.propose('Review agent', 'Review both slides', [
+        { type: 'replaceText', storyId: story.id, start: 0, end: 0, text: 'Proposed ' },
+        { type: 'setSlideNotes', slideId: slides[1].id, text: 'Second slide' },
+      ]);
+      api.refreshProposals();
+    });
+    await waitFor(() => expect(view.getByTestId('pptx-proposal-slide-strip')).toBeDefined(), { timeout: 15_000 });
+    const panel = view.getByRole('complementary', { name: 'Slides' });
+    const expected = api.handle.proposalSlideStrip(api.handle.listProposals()[0].id).map((entry) => entry.slideId);
+    expect([...panel.querySelectorAll('button[data-slide-id]')].map((button) => button.getAttribute('data-slide-id'))).toEqual(expected);
+    expect(expected).toEqual(expect.arrayContaining(slides.slice(0, 2).map((slide) => slide.id)));
+    expect(view.getByTestId('pptx-notes-textarea')).toBeDefined();
+    await act(async () => { await api.commands.execute('proposalDiff', { enabled: false }); });
+    await waitFor(() => expect(view.queryByRole('complementary', { name: 'Slides' })).toBeNull(), { timeout: 15_000 });
+    expect(view.queryByTestId('pptx-proposal-slide-strip')).toBeNull();
+  }, 60_000);
+
   it('hides built-in commands in a host replacement toolbar', async () => {
     const replacement = <EditorToolbar mode="commands" className="host-toolbar" />;
     const fonts = faces();
