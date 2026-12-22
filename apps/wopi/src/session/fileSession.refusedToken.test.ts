@@ -498,6 +498,43 @@ describe("the token of a user who left", () => {
     }
   });
 
+  test("saves the edits of an editor who reconnects twice during a try", async () => {
+    const h = refusingHost({});
+    const a = await joinEditor(h, "tok-a");
+    const { session } = a;
+    const typing = await typist(session, a);
+    const hanging = { end: null as (() => void) | null };
+    const fetching = h.host.fetch.bind(h.host);
+    let status: number | null = 500;
+    h.host.fetch = async (request: Request) => {
+      if (status === null || overrideOf(request) !== "PUT") return fetching(request);
+      if (status === 503) await new Promise<void>((resolve) => { hanging.end = resolve; });
+      return new Response(null, { status: 500 });
+    };
+    try {
+      typing.type("first ");
+      await session.disconnect(a.user.id);
+      expect(session.awaitingFlushToken).toBe(true);
+      status = 503;
+      const trying = h.clock.advance(AUTOSAVE_DEBOUNCE_MS);
+      for (let i = 0; i < 500 && !hanging.end; i += 1) await Bun.sleep(5);
+      session.connect(a.user.id);
+      session.connect(a.user.id);
+      status = null;
+      hanging.end!();
+      await trying;
+      await h.clock.flush();
+      expect(session.awaitingFlushToken).toBe(false);
+      typing.type("second ");
+      session.heartbeat(a.user.id);
+      await h.clock.advance(AUTOSAVE_DEBOUNCE_MS);
+      expect(await saved(h, "second")).toBe(true);
+    } finally {
+      typing.destroy();
+      session.abandon();
+    }
+  });
+
   test("is dropped as soon as another editor is there", async () => {
     const { h, session, statuses, calls } = await lastOneLeaves(403);
     try {

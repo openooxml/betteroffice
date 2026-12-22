@@ -1142,7 +1142,7 @@ export class FileSession {
     user.connected = true;
     this.#unsavedLeavers.delete(user);
     this.#enqueueTask(async () => {
-      if (this.#state !== "open" || !this.#users.has(user.id) || !user.connected || user.connectionGeneration !== generation) return;
+      if (this.#state !== "open" || !this.#users.has(user.id) || !user.connected) return;
       if (this.#holdPending && this.#isConnectedEditor(user)) {
         this.#endHold();
       }
@@ -1386,6 +1386,7 @@ export class FileSession {
         });
         if (versionAtStart !== null) {
           this.#savedVersion = Math.max(this.#savedVersion, versionAtStart);
+          this.#lastSaver = candidate.connected ? null : candidate;
           if (!this.dirty) {
             this.#firstDirtyAt = null;
             this.#unsavedLeavers.clear();
