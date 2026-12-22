@@ -2696,7 +2696,7 @@ export interface LineDraft {
     /** With `toSide`, routes a bent connector; the route picks the `bentConnector` preset. */
     fromSide?: ConnectorSide;
     toSide?: ConnectorSide;
-    /** How far, in EMU, a route runs past its ends when it has to turn back. */
+    /** How far, in EMU, a route runs past its ends when it has to turn back; at least 2,500. */
     detour?: number;
     /** Bend positions (`adj1` to `adj3`) of a bent connector as fractions of its frame, replacing the computed ones. */
     adjustValues?: Record<string, number>;

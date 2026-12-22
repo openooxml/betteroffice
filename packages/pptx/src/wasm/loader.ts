@@ -1210,6 +1210,9 @@ function openPresentationInternal(
       return jsonWasmCall(() => doc.addShapeJson(JSON.stringify({ slideId, draft })), true);
     },
     addLine(slideId, draft): ShapeReceipt {
+      if (draft.detour != null && !Number.isFinite(draft.detour)) {
+        throw new Error('connector detour must be a finite number');
+      }
       return jsonWasmCall(() => doc.addLineJson(JSON.stringify({ slideId, draft })), true);
     },
     addPicture(slideId, draft): ShapeReceipt {

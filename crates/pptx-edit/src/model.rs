@@ -487,7 +487,7 @@ pub struct LineDraft {
     pub from_side: Option<ConnectorSide>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_side: Option<ConnectorSide>,
-    /// How far, in EMU, a route runs past its ends when it has to turn back.
+    /// How far, in EMU, a route runs past its ends when it has to turn back; at least 2,500.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detour: Option<i64>,
     /// Bend positions of a bent connector as fractions of its frame, replacing the computed ones.

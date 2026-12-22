@@ -895,22 +895,25 @@ fn routed_connectors_leave_and_arrive_at_right_angles_to_their_sides() {
             };
             for from_side in SIDES {
                 for to_side in SIDES {
-                    let name = format!("{dx} {dy} {from_side:?} {to_side:?}");
-                    session
-                        .add_line(
-                            &context(),
-                            &slide_id,
-                            &LineDraft {
-                                name: name.clone(),
-                                from,
-                                to,
-                                from_side: Some(from_side),
-                                to_side: Some(to_side),
-                                ..LineDraft::default()
-                            },
-                        )
-                        .unwrap();
-                    routes.push((name, to, from_side, to_side));
+                    for detour in [None, Some(2_500)] {
+                        let name = format!("{dx} {dy} {from_side:?} {to_side:?} {detour:?}");
+                        session
+                            .add_line(
+                                &context(),
+                                &slide_id,
+                                &LineDraft {
+                                    name: name.clone(),
+                                    from,
+                                    to,
+                                    from_side: Some(from_side),
+                                    to_side: Some(to_side),
+                                    detour,
+                                    ..LineDraft::default()
+                                },
+                            )
+                            .unwrap();
+                        routes.push((name, to, from_side, to_side));
+                    }
                 }
             }
         }
@@ -1062,7 +1065,7 @@ fn explicit_bends_replace_the_defaults_and_round_trip() {
         },
         &|draft| {
             (draft.from_side, draft.to_side) = sides;
-            draft.detour = Some(0);
+            draft.detour = Some(2_499);
         },
         &|draft| {
             (draft.from_side, draft.to_side) = sides;

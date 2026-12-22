@@ -1715,5 +1715,6 @@ mod tests {
         assert_eq!(shape.geometry, "bentConnector3");
         assert_eq!(shape.rotation_deg, 90.0);
         assert_eq!(shape.adjust_values.get("adj1").copied(), Some(2.5));
+        assert_eq!(peer.snapshot().unwrap(), worker.snapshot().unwrap());
     }
 }

@@ -1124,9 +1124,9 @@ impl DeckSession {
                     )));
                 }
                 let detour = draft.detour.unwrap_or(DEFAULT_CONNECTOR_DETOUR);
-                if !(1..=MAX_CONNECTOR_DETOUR).contains(&detour) {
+                if !(MIN_CONNECTOR_DETOUR..=MAX_CONNECTOR_DETOUR).contains(&detour) {
                     return Err(EditError::InvalidGeometry(format!(
-                        "detour must be between 1 and {MAX_CONNECTOR_DETOUR} EMU"
+                        "detour must be between {MIN_CONNECTOR_DETOUR} and {MAX_CONNECTOR_DETOUR} EMU"
                     )));
                 }
                 route_connector(draft.from, draft.to, from_side, to_side, detour)
@@ -3979,6 +3979,8 @@ pub(crate) fn is_connector_geometry(geometry: &str) -> bool {
 }
 
 const DEFAULT_CONNECTOR_DETOUR: i64 = 342_900;
+/// A shorter detour can be lost to `MIN_ROUTED_EXTENT` or to rounding on save.
+const MIN_CONNECTOR_DETOUR: i64 = 2_500;
 const MAX_CONNECTOR_DETOUR: i64 = 50_000_000;
 /// Smallest extent of an axis with a computed adjustment, which is a fraction of that extent.
 const MIN_ROUTED_EXTENT: i64 = 2_500;
