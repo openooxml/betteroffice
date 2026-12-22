@@ -3509,7 +3509,7 @@ impl<'a> Exporter<'a> {
                     depth,
                 ),
             }
-        } else if simple_result(&nodes) && !hidden_by_code(&nodes, base) {
+        } else if simple_result(&nodes) && !needs_run_visibility(&nodes, base, self.source) {
             CachedResult::Inline {
                 inlines: if display.is_empty() || !self.grow(0, display.len() + INLINE_OVERHEAD) {
                     Vec::new()
@@ -4175,15 +4175,21 @@ fn simple_result(nodes: &[Value]) -> bool {
     }
 }
 
-/// Whether the hidden mark of a field with the single result run `nodes` may come from its code:
-/// the field takes the formatting of its code when that run has none of its own.
-fn hidden_by_code(nodes: &[Value], base: &Atom) -> bool {
-    base.marks
-        .as_ref()
-        .is_some_and(|marks| marks.contains(&FormattingMark::Hidden))
-        && nodes
-            .iter()
-            .any(|run| run.get("formatting").is_none_or(Value::is_null))
+/// Field marks can inherit hidden from the code or miss a result style's hidden toggle.
+fn needs_run_visibility(nodes: &[Value], base: &Atom, source: Option<&SourceMetadata>) -> bool {
+    let [run] = nodes else {
+        return false;
+    };
+    match run.get("formatting") {
+        None | Some(Value::Null) => base
+            .marks
+            .as_ref()
+            .is_some_and(|marks| marks.contains(&FormattingMark::Hidden)),
+        Some(formatting) => formatting
+            .get("styleId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| source.is_some_and(|source| source.run_style_toggles_hidden(id))),
+    }
 }
 
 /// Adds `block` to the `ordinal`-th hidden-block field result of `owner`, or hands it back.

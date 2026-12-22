@@ -1431,6 +1431,10 @@ impl SourceMetadata {
         ))
     }
 
+    pub(crate) fn run_style_toggles_hidden(&self, style_id: &str) -> bool {
+        boolean(field(self.styles.run_style_own(Some(style_id)), "hidden")) == Some(true)
+    }
+
     /// Whether paragraph styles `left` and `right` give runs the same bold, italic, underline,
     /// strike, vertical alignment and hidden state.
     pub(crate) fn same_run_marks(&self, left: Option<&str>, right: Option<&str>) -> bool {

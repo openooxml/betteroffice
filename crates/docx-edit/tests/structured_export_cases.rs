@@ -1744,11 +1744,50 @@ fn a_hidden_field_code_does_not_hide_the_result() {
         field("<w:r><w:t>Shown</w:t></w:r>"),
         field(&part("<w:vanish/>", "<w:t>Secret</w:t>")),
     );
-    let markdown = export_docx_markdown(&Package::new(&xml).bytes(), &options(RevisionView::Accepted))
-        .unwrap()
-        .markdown;
+    let markdown = export_docx_markdown(
+        &Package::new(&xml).bytes(),
+        &options(RevisionView::Accepted),
+    )
+    .unwrap()
+    .markdown;
     assert!(markdown.contains("Shown"), "{markdown}");
     assert!(!markdown.contains("Secret"), "{markdown}");
+}
+
+#[test]
+fn field_results_resolve_hidden_character_style_toggles() {
+    let styles = format!(
+        r#"<w:styles {}>
+            <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+            <w:style w:type="paragraph" w:styleId="SecretPara"><w:rPr><w:vanish/></w:rPr></w:style>
+            <w:style w:type="character" w:styleId="SecretChar"><w:rPr><w:vanish/></w:rPr></w:style>
+            <w:style w:type="character" w:styleId="Derived"><w:basedOn w:val="SecretChar"/></w:style>
+        </w:styles>"#,
+        fixture::namespaces()
+    );
+    let xml = r#"
+        <w:p w14:paraId="0E640001">
+            <w:fldSimple w:instr=" REF x "><w:r><w:rPr><w:rStyle w:val="Derived"/></w:rPr><w:t>Secret</w:t></w:r></w:fldSimple>
+        </w:p>
+        <w:p w14:paraId="0E640002">
+            <w:pPr><w:pStyle w:val="SecretPara"/></w:pPr>
+            <w:fldSimple w:instr=" REF y "><w:r><w:rPr><w:rStyle w:val="SecretChar"/></w:rPr><w:t>Shown</w:t></w:r></w:fldSimple>
+        </w:p>"#;
+    let bytes = Package::new(xml).styles(&styles).bytes();
+    let options = options(RevisionView::Accepted);
+    let content = export(&bytes, &options);
+    for (index, word, hidden) in [(0, "Secret", true), (1, "Shown", false)] {
+        let results = field_results(&body(&content)[index]);
+        let [(_, CachedResult::Inline { inlines })] = results.as_slice() else {
+            panic!("an inline cached result");
+        };
+        assert_eq!(label(&inlines[0]), word);
+        let marks = inlines[0].marks.as_ref().unwrap();
+        assert_eq!(marks.contains(&FormattingMark::Hidden), hidden);
+    }
+    let markdown = export_docx_markdown(&bytes, &options).unwrap().markdown;
+    assert!(!markdown.contains("Secret"), "{markdown}");
+    assert!(markdown.contains("Shown"), "{markdown}");
 }
 
 #[test]
