@@ -41,7 +41,8 @@ use docx_parse::s9::{
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::{
     S13ParagraphId, S13ParagraphIds, S13PatchedPart, S13SaveOptions, S13SaveReport, S13SaveRequest,
-    S13SpliceAnchor, S13SplicedPart, SerializerDeterminism, write_docx_s13_parts_with_report,
+    S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
+    write_docx_s13_parts_with_complete_changes, write_docx_s13_parts_with_report,
 };
 use docx_parse::table::Table;
 use docx_parse::xml::ParseLimits;
@@ -65,6 +66,7 @@ pub struct Document {
     /// Inflated package parts retained from open for `save` to reuse.
     pub(crate) original_parts: Vec<(String, Vec<u8>)>,
     source: Vec<u8>,
+    tracked_marks: Option<BTreeSet<u32>>,
     seed: String,
     model: ModelSlot,
     pub(crate) nesting_depth: usize,
@@ -213,6 +215,7 @@ impl Document {
             let document = Self {
                 original_parts,
                 source: bytes.to_vec(),
+                tracked_marks: None,
                 seed: format!("{:x}", Sha256::digest(bytes)),
                 session_baseline: Some(SavedFields::of(&model)),
                 source_body: None,
@@ -451,7 +454,14 @@ impl Document {
                     return self.replace_in_session(locator, label, text, client_id, context);
                 }
                 (Err(error), _) => return Err(error),
-                (Ok(_), _) => {}
+                (Ok(paragraph), _) => {
+                    if let Some(ordinal) = paragraph.source_ordinal
+                        && get_paragraph_text(paragraph) != text
+                        && self.tracked_mark_ordinals()?.contains(&ordinal)
+                    {
+                        return Err(Error::UnsupportedParagraphEdit(label.to_owned()));
+                    }
+                }
             }
             let paragraph = find_paragraph_mut(&mut self.model.body.content, locator)
                 .ok_or_else(|| Error::ParagraphNotFound(label.to_owned()))?;
@@ -710,7 +720,7 @@ impl Document {
     pub fn save_report_with_options(&self, options: SaveOptions) -> Result<SaveReport> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             if self.dirty == Dirty::ModelChanged {
-                return self.save_model_report(options);
+                return self.save_model_report(self.model.body.clone(), options);
             }
             let determinism = SerializerDeterminism {
                 seed: self.seed.clone(),
@@ -729,13 +739,15 @@ impl Document {
                         )));
                     }
                 }
+                let body = self.session_write_body.as_ref().unwrap_or(&self.model.body);
                 let request = self.save_request(
+                    Self::with_authored_ids(body.clone(), &self.authored_ids),
                     determinism,
                     options.update_modified_date,
                     options.modified_by,
                     self.session_plan.clone(),
                 );
-                let (bytes, report) = write_docx_s13_parts_with_report(
+                let (bytes, report) = write_docx_s13_parts_with_complete_changes(
                     request,
                     &self.original_parts,
                     Some(&self.source),
@@ -757,6 +769,7 @@ impl Document {
             let paragraph_ids = self.session_save_plan()?;
             let whole_model_write = paragraph_ids.is_none();
             let request = self.save_request(
+                Self::with_authored_ids(self.model.body.clone(), &self.authored_ids),
                 determinism,
                 options.update_modified_date,
                 options.modified_by,
@@ -764,26 +777,27 @@ impl Document {
             );
             #[cfg(test)]
             session_save_tests::count_package_write();
-            let (bytes, report) =
-                write_docx_s13_parts_with_report(request, &self.original_parts, None)?;
+            let write = if self.dirty == Dirty::LoggedEdits && !whole_model_write {
+                write_docx_s13_parts_with_complete_changes
+            } else {
+                write_docx_s13_parts_with_report
+            };
+            let (bytes, report) = write(request, &self.original_parts, None)?;
             Ok(save_report(bytes, report, whole_model_write))
         })
     }
 
     fn save_request(
         &self,
+        document: DocumentBody,
         determinism: SerializerDeterminism,
         update_modified_date: bool,
         modified_by: Option<String>,
         paragraph_ids: Option<S13ParagraphIds>,
     ) -> S13SaveRequest {
-        let body = match self.dirty {
-            Dirty::Session => self.session_write_body.as_ref().unwrap_or(&self.model.body),
-            _ => &self.model.body,
-        };
         S13SaveRequest {
             determinism,
-            document: Self::with_authored_ids(body.clone(), &self.authored_ids),
+            document,
             header_entries: self.model.headers.clone(),
             footer_entries: self.model.footers.clone(),
             footnotes: self.model.footnotes.clone(),
@@ -1953,6 +1967,78 @@ mod session_save_tests {
         let unchanged = [first_paragraph(), paragraph("0000000C", &run("Delta"))];
         let unchanged: Vec<&str> = unchanged.iter().map(String::as_str).collect();
         assert_plan_keeps(&document, &unchanged, "Charlie edited");
+    }
+
+    fn open_with_comment(xml: &str, id: &str) -> Document {
+        let mut parts = ooxml_opc::unzip_parts(&package(xml)).unwrap();
+        let comments = format!(
+            r#"<w:comments {NAMESPACES}><w:comment w:id="{id}" w:author="Ada">{}</w:comment></w:comments>"#,
+            paragraph("0000000C", &run("Note"))
+        );
+        parts.push(("word/comments.xml".to_owned(), comments.into_bytes()));
+        Document::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn replace_paragraph_text_keeps_padded_comment_ids_in_untouched_paragraphs() {
+        let untouched = paragraph(
+            "0000000A",
+            r#"<w:commentRangeStart w:id="07"/><w:r><w:t>Keep</w:t></w:r><w:commentRangeEnd w:id="07"/><w:r><w:commentReference w:id="07"/></w:r>"#,
+        );
+        let table = format!(
+            r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>{untouched}</w:tc></w:tr></w:tbl>"#
+        );
+        let edited = paragraph("0000000B", &run("Before"));
+        for kept in [&untouched, &table] {
+            let xml = document_xml(&format!("{kept}{edited}"));
+            for present in [true, false] {
+                let mut document = if present {
+                    open_with_comment(&xml, "7")
+                } else {
+                    open_with(&xml)
+                };
+                assert_eq!(document.model().body.comments.is_some(), present);
+                document
+                    .replace_paragraph_text("0000000B", "After")
+                    .unwrap();
+                let saved = main_part(&document);
+                assert!(saved.contains("After"), "{saved}");
+                assert!(saved.contains(kept), "{saved}");
+            }
+        }
+    }
+
+    #[test]
+    fn replace_paragraph_text_restores_an_unloaded_reference_after_an_untouched_range() {
+        for (id, expected) in [
+            ("7", "7"),
+            ("1e3", "1"),
+            ("9007199254740993", "9007199254740992"),
+        ] {
+            let range = paragraph(
+                "0000000A",
+                &format!(
+                    r#"<w:commentRangeStart w:id="{id}"/><w:r><w:t>Keep</w:t></w:r><w:commentRangeEnd w:id="{id}"/>"#
+                ),
+            );
+            let edited = paragraph(
+                "0000000B",
+                &format!(
+                    r#"<w:r><w:t>old</w:t><mc:AlternateContent><mc:Choice Requires="w14"><w:commentReference w:id="{id}"/></mc:Choice><mc:Fallback/></mc:AlternateContent></w:r>"#
+                ),
+            );
+            let mut document = open_with_comment(&document_xml(&format!("{range}{edited}")), id);
+            document
+                .replace_paragraph_text("0000000B", "After")
+                .unwrap();
+
+            let saved = main_part(&document);
+            let (first, second) = saved.split_once("</w:p>").unwrap();
+            assert!(second.contains("After"), "{saved}");
+            assert_eq!(saved.matches("<w:commentReference").count(), 1, "{saved}");
+            let reference = format!(r#"<w:commentReference w:id="{expected}""#);
+            assert!(first.contains(&reference), "{id}: {saved}");
+        }
     }
 
     #[test]
