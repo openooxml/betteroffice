@@ -1,16 +1,12 @@
-#![cfg(all(
-    feature = "raster",
-    feature = "fonts-latin",
-    feature = "fonts-intl",
-    feature = "fonts-cjk"
-))]
+#![cfg(feature = "raster")]
 
-use betteroffice_docx::structured::{
-    Anchor, BlockKind, ExportOptions, RevisionView, StorySelection,
+use betteroffice_agents::docx::Anchor;
+use betteroffice_agents::{
+    DocumentToolError, DocxAgentDocument, Margin, PageRect, Rect, RenderAround, attach_docx,
 };
-use betteroffice_docx::{
-    Document, Error, Margin, PageRect, ParseLimits, PngTarget, Rect, RenderAround, RenderOptions,
-};
+use betteroffice_docx::structured::{BlockKind, ExportOptions, RevisionView, StorySelection};
+use betteroffice_docx::{Document, ParagraphTarget, ParseLimits, PngTarget, RenderOptions};
+use serde_json::json;
 
 const CARLITO: &[u8] = include_bytes!("../../docx-raster/tests/assets/Carlito-Regular.ttf");
 const PARAGRAPHS: usize = 36;
@@ -76,24 +72,24 @@ fn package(body: &str, section: &str, stories: &[(&str, &str, &str)]) -> Vec<u8>
     ooxml_opc::rezip_parts(&parts).unwrap()
 }
 
-fn open() -> Document {
+fn open() -> DocxAgentDocument {
     with_fonts(Document::open(&fixture()).unwrap())
 }
 
-fn with_fonts(mut document: Document) -> Document {
+fn with_fonts(mut document: Document) -> DocxAgentDocument {
     for bold in [false, true] {
         document
             .register_font("Calibri", bold, false, CARLITO)
             .unwrap();
     }
-    document
+    attach_docx(document)
 }
 
 fn paragraph(index: usize) -> Anchor {
-    Anchor::Paragraph {
+    Anchor::Paragraph(ParagraphTarget {
         story: "body".to_owned(),
         para_id: id(index),
-    }
+    })
 }
 
 fn decode(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
@@ -141,7 +137,7 @@ fn has_ink(page: &[u8], bounds: &Rect) -> bool {
     })
 }
 
-fn locate_all(document: &Document) -> Vec<Vec<PageRect>> {
+fn locate_all(document: &DocxAgentDocument) -> Vec<Vec<PageRect>> {
     (0..PARAGRAPHS)
         .map(|index| document.locate(&paragraph(index)).unwrap())
         .collect()
@@ -151,16 +147,17 @@ fn locate_all(document: &Document) -> Vec<Vec<PageRect>> {
 fn locate_agrees_with_the_pages_render_png_paints() {
     let document = open();
     let located = locate_all(&document);
-    let mut last_page = 0;
+    let mut last_page = 1;
     for (index, hits) in located.iter().enumerate() {
         assert!(!hits.is_empty(), "paragraph {index} has no page");
         for hit in hits {
             assert!(hit.page >= last_page, "paragraph {index} went backwards");
             last_page = hit.page;
             let page = document
+                .document()
                 .render_png(
                     PngTarget {
-                        page: hit.page as usize,
+                        page: hit.page as usize - 1,
                     },
                     &RenderOptions::default(),
                 )
@@ -172,12 +169,13 @@ fn locate_agrees_with_the_pages_render_png_paints() {
             );
         }
     }
-    assert!(last_page >= 1, "the fixture must paginate");
+    assert!(last_page >= 2, "the fixture must paginate");
     assert!(
         document
+            .document()
             .render_png(
                 PngTarget {
-                    page: last_page as usize + 1
+                    page: last_page as usize
                 },
                 &RenderOptions::default()
             )
@@ -190,7 +188,7 @@ fn a_mid_page_crop_is_the_cut_of_the_full_page() {
     let document = open();
     let located = locate_all(&document);
     let index = (1..SPLIT)
-        .find(|index| located[*index].len() == 1 && located[*index][0].page == 0 && *index > 5)
+        .find(|index| located[*index].len() == 1 && located[*index][0].page == 1 && *index > 5)
         .expect("a single-page paragraph in the middle of page one");
     let scale = 1.5;
     let areas = document
@@ -204,7 +202,7 @@ fn a_mid_page_crop_is_the_cut_of_the_full_page() {
         .unwrap();
     assert_eq!(areas.len(), 1);
     let area = &areas[0];
-    assert_eq!(area.page, Some(0));
+    assert_eq!(area.page, 1);
     assert_eq!(area.scale, scale);
     assert!(!area.anchor_bounds.is_empty());
     for rect in &area.anchor_bounds {
@@ -214,6 +212,7 @@ fn a_mid_page_crop_is_the_cut_of_the_full_page() {
     assert!(area.bounds.height > located[index][0].bounds.height + 20.0);
 
     let full = document
+        .document()
         .render_png(
             PngTarget { page: 0 },
             &RenderOptions {
@@ -240,9 +239,11 @@ fn a_size_limit_lowers_the_scale_and_still_cuts_the_page() {
         .unwrap();
     let area = &areas[0];
     let (width, height, _) = decode(&area.png);
+    assert_eq!((area.width, area.height), (width, height));
     assert!(width <= 300 && height <= 200);
     assert!(area.scale < 4.0);
     let full = document
+        .document()
         .render_png(
             PngTarget { page: 0 },
             &RenderOptions {
@@ -273,11 +274,14 @@ fn a_paragraph_split_by_a_page_break_returns_two_areas() {
         .unwrap();
     assert_eq!(areas.len(), located.len());
     for (area, hit) in areas.iter().zip(&located) {
-        assert_eq!(area.page, Some(hit.page));
+        assert_eq!(area.page, hit.page);
+        assert!(area.page_count >= area.page);
+        assert_eq!(area.page_count, areas[0].page_count);
         let full = document
+            .document()
             .render_png(
                 PngTarget {
-                    page: hit.page as usize,
+                    page: hit.page as usize - 1,
                 },
                 &RenderOptions::default(),
             )
@@ -290,6 +294,7 @@ fn a_paragraph_split_by_a_page_break_returns_two_areas() {
 fn an_edited_document_locates_through_the_saved_bytes() {
     let mut document = open();
     document
+        .document_mut()
         .replace_paragraph_text(&id(2), "Edited paragraph")
         .unwrap();
     let hits = document.locate(&paragraph(2)).unwrap();
@@ -304,14 +309,11 @@ fn an_edited_document_locates_through_the_saved_bytes() {
         })
         .unwrap();
     assert_eq!(area.len(), 1);
-    assert!(
-        document
-            .locate(&Anchor::Paragraph {
-                story: "body".to_owned(),
-                para_id: "missing".to_owned()
-            })
-            .is_err()
-    );
+    let missing = Anchor::Paragraph(ParagraphTarget {
+        story: "body".to_owned(),
+        para_id: "missing".to_owned(),
+    });
+    assert_eq!(document.locate(&missing).unwrap_err().code, "UNKNOWN_REF");
 }
 
 fn range(from: (usize, u32), to: (usize, u32)) -> Anchor {
@@ -319,7 +321,7 @@ fn range(from: (usize, u32), to: (usize, u32)) -> Anchor {
 }
 
 fn story_range(story: &str, from: (usize, u32), to: (usize, u32), view: &str) -> Anchor {
-    serde_json::from_value(serde_json::json!({
+    serde_json::from_value(json!({
         "kind": "range",
         "story": story,
         "start": {"paraId": id(from.0), "offset": from.1},
@@ -352,11 +354,11 @@ fn a_short_range_stays_on_the_pages_it_covers() {
     assert!(neighbour[0].page <= whole[0].page);
 }
 
-fn open_body(body: &str) -> Document {
+fn open_body(body: &str) -> DocxAgentDocument {
     with_fonts(Document::open(&package(body, "", &[])).unwrap())
 }
 
-fn run_fixture(runs: &str) -> Document {
+fn run_fixture(runs: &str) -> DocxAgentDocument {
     open_body(&format!(r#"<w:p w14:paraId="{}">{runs}</w:p>"#, id(0)))
 }
 
@@ -393,15 +395,11 @@ fn a_sub_run_range_has_only_the_selected_character_bounds() {
 #[test]
 fn reversed_ranges_are_rejected() {
     let document = run_fixture(r#"<w:r><w:t>abcdefghij</w:t></w:r>"#);
-    assert!(matches!(
-        document.locate(&range((0, 8), (0, 2))),
-        Err(Error::Render(_))
-    ));
+    let error = document.locate(&range((0, 8), (0, 2))).unwrap_err();
+    assert_eq!(error.code, "INVALID_RANGE");
     let document = open();
-    assert!(matches!(
-        document.locate(&range((1, 1), (0, 1))),
-        Err(Error::Render(_))
-    ));
+    let error = document.locate(&range((1, 1), (0, 1))).unwrap_err();
+    assert_eq!(error.code, "INVALID_RANGE");
 }
 
 #[test]
@@ -447,10 +445,9 @@ fn ranges_touching_a_deleted_paragraph_mark_are_explicitly_rejected() {
         range((1, 0), (1, 2)),
         range((1, 2), (1, 3)),
     ] {
-        assert!(
-            matches!(document.locate(&anchor), Err(Error::Render(message))
-            if message.contains("tracked paragraph-mark revision"))
-        );
+        let error = document.locate(&anchor).unwrap_err();
+        assert_eq!(error.code, "UNSUPPORTED");
+        assert!(error.message.contains("tracked paragraph-mark revision"));
     }
     assert!(document.locate(&range((2, 0), (2, 3))).is_ok());
 }
@@ -556,10 +553,9 @@ fn a_truncated_export_returns_a_limit_error_for_a_late_anchor() {
         id(10_000)
     ));
     let document = open_body(&body);
-    assert!(matches!(
-        document.locate(&paragraph(10_000)),
-        Err(Error::ResourceLimit(message)) if message.contains("export")
-    ));
+    let error = document.locate(&paragraph(10_000)).unwrap_err();
+    assert_eq!(error.code, "LIMIT_EXCEEDED");
+    assert!(error.message.contains("export"));
 }
 
 #[test]
@@ -594,16 +590,17 @@ fn fallback_locating_uses_the_documents_parse_limits() {
 fn invalid_scales_are_rejected() {
     let document = run_fixture(r#"<w:r><w:t>Text</w:t></w:r>"#);
     for scale in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        assert!(matches!(
-            document.render_around(&RenderAround {
+        let error = document
+            .render_around(&RenderAround {
                 anchor: paragraph(0),
                 margin: Margin::Px(0.0),
                 scale,
                 max_width: None,
                 max_height: None,
-            }),
-            Err(Error::Render(message)) if message.contains("scale")
-        ));
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "INVALID_SCALE");
+        assert!(error.message.contains("scale"));
     }
 }
 
@@ -650,6 +647,7 @@ fn ranges_locate_in_headers_footers_footnotes_and_table_cells() {
     );
     let document = with_fonts(Document::open(&bytes).unwrap());
     let structured = document
+        .document()
         .export_structured(&ExportOptions {
             stories: Some(vec![
                 StorySelection::Body,
@@ -678,13 +676,13 @@ fn ranges_locate_in_headers_footers_footnotes_and_table_cells() {
             .locate(&story_range(story, (index, 1), (index, 2), "accepted"))
             .unwrap();
         let whole = document
-            .locate(&Anchor::Paragraph {
+            .locate(&Anchor::Paragraph(ParagraphTarget {
                 story: story.to_owned(),
                 para_id: id(index),
-            })
+            }))
             .unwrap();
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].page, 0);
+        assert_eq!(hits[0].page, 1);
         assert_eq!(hits[0].rects.len(), 1);
         assert!(inside(&whole[0].bounds, &hits[0].bounds));
         assert!(hits[0].bounds.x > whole[0].bounds.x);
@@ -707,6 +705,7 @@ fn an_unreadable_input_fails_as_render_png_does() {
         id(1),
     ));
     let full = document
+        .document()
         .render_png(PngTarget { page: 0 }, &RenderOptions::default())
         .unwrap_err();
     let crop = document
@@ -718,7 +717,7 @@ fn an_unreadable_input_fails_as_render_png_does() {
             max_height: None,
         })
         .unwrap_err();
-    assert_eq!(format!("{crop:?}"), format!("{full:?}"));
+    assert_eq!(crop, DocumentToolError::from(full));
 }
 
 #[test]
@@ -728,6 +727,7 @@ fn range_locate_uses_the_same_unreadable_revision_fallback_as_rendering() {
         r#"<w:ins w:id="100000000000000000000" w:author="Author" w:date="2024-01-01T00:00:00Z"><w:r><w:t>Inserted</w:t></w:r></w:ins>"#,
     ));
     let full = document
+        .document()
         .render_png(PngTarget { page: 0 }, &RenderOptions::default())
         .unwrap_err();
     let anchor = range((0, 0), (0, 1));
@@ -741,6 +741,28 @@ fn range_locate_uses_the_same_unreadable_revision_fallback_as_rendering() {
         })
         .unwrap_err();
     let located = document.locate(&anchor).unwrap_err();
-    assert_eq!(format!("{located:?}"), format!("{full:?}"));
-    assert_eq!(format!("{crop:?}"), format!("{full:?}"));
+    assert_eq!(located, crop);
+    assert_eq!(crop, DocumentToolError::from(full));
+}
+
+#[test]
+fn paragraph_request_and_area_wire_form() {
+    let mut input = json!({
+        "anchor": { "kind": "paragraph", "story": "body", "paraId": id(0) },
+        "maxWidth": 300,
+    });
+    let request: RenderAround<Anchor> = serde_json::from_value(input.clone()).unwrap();
+    let mut expected = RenderAround::new(paragraph(0));
+    expected.max_width = Some(300);
+    assert_eq!(request, expected);
+    input["extra"] = json!(true);
+    assert!(serde_json::from_value::<RenderAround<Anchor>>(input).is_err());
+
+    let document = run_fixture(r#"<w:r><w:t>Text</w:t></w:r>"#);
+    let areas = document.render_around(&request).unwrap();
+    let area = serde_json::to_value(&areas[0]).unwrap();
+    assert_eq!(area["page"], 1);
+    assert_eq!(area["pageCount"], 1);
+    assert!(area["anchorBounds"].is_array());
+    assert!(area.get("png").is_none());
 }

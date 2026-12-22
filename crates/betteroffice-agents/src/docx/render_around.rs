@@ -1,294 +1,126 @@
-//! Where an anchor lies on the pages, and a crop of a page around it.
-
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::mem::{Discriminant, discriminant};
 use std::ops::Range;
 use std::rc::Rc;
 
-use betteroffice_fonts::FontPolicy;
-use docx_edit::bridge::{RenderEnv, yrs_doc_to_mapped_layout_blocks};
+use betteroffice_docx::{Error, ParagraphTarget, RenderLayout, RenderedPage, TextRange};
+use docx_edit::bridge::{BridgeError, RenderEnv, yrs_doc_to_mapped_layout_blocks};
 use docx_edit::structured::{
-    Anchor, DocxLayoutMap, FragmentSlice, OccurrenceRegion, PageExportOptions, PageFragment,
-    RevisionView, StoryOccurrence, StorySelection,
+    Anchor as FragmentAnchor, DocxLayoutMap, FragmentSlice, OccurrenceRegion, PageExportOptions,
+    PageFragment, RevisionView, StoryOccurrence, StorySelection,
 };
-use docx_edit::{EditTextView, SegmentContent, TextRange};
+use docx_edit::{EditTextView, SegmentContent};
 use docx_layout::display_list::{DisplayList, DisplayPage, DocAttrs, Primitive};
 use docx_layout::footnotes::SectionNoteNumbering;
 use docx_layout::hit::{RangeRectIndex, caret_rect, note_primitives};
 use docx_layout::regions::RegionLayoutInput;
-use docx_parse::s9::S9ParseOptions;
 use serde::{Deserialize, Serialize};
 
-use crate::font::BackstopFonts;
-use crate::requirements::{json_error, layout_package, render_error};
-use crate::{Document, Error, RenderOptions, RenderedPage, Result};
+use super::DocxAgentDocument;
+use crate::crop::CropPlan;
+use crate::render::{image_warnings, union};
+use crate::{DocumentToolError, PageRect, Rect, RenderAround, RenderedArea, Result};
 
-/// A rectangle in CSS pixels from the page's top-left corner.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Rect {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
-/// Context kept around the anchor on every side.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "unit", content = "amount", rename_all = "camelCase")]
-pub enum Margin {
-    /// CSS pixels.
-    Px(f64),
-    /// Multiples of the height of the anchor's tallest line.
-    Lines(f64),
-}
-
-/// Where an anchor lies on one page.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PageRect {
-    pub page: u32,
-    /// The union of `rects`.
-    pub bounds: Rect,
-    /// One rectangle per line of text, or frame, the anchor occupies on the page.
-    pub rects: Vec<Rect>,
-}
-
-/// What to render and how much context to keep.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RenderAround {
-    /// A paragraph or a text range, as the structured export addresses them.
-    pub anchor: Anchor,
-    pub margin: Margin,
-    pub scale: f32,
-    pub max_width: Option<u32>,
-    pub max_height: Option<u32>,
-}
-
-/// One page's crop around the anchor.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RenderedArea {
-    pub png: Vec<u8>,
-    pub page: Option<u32>,
-    /// The crop in page CSS pixels, snapped to whole pixels of `scale`.
-    pub bounds: Rect,
-    /// The anchor's rectangles on this page, in page CSS pixels.
-    pub anchor_bounds: Vec<Rect>,
-    /// The scale the page was rendered at: the request's, lowered to fit `max_width`/`max_height`.
-    pub scale: f32,
-    pub skipped_images: usize,
-    pub skipped_pictures: Vec<docx_raster::SkippedPicture>,
-    pub skipped_effects: BTreeMap<String, usize>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Anchor {
+    Paragraph(ParagraphTarget),
+    Range(TextRange),
 }
 
 struct Found {
     hits: Vec<(PageRect, (f64, f64))>,
     lists: Vec<(usize, Rc<DisplayList>)>,
-    aliases: BackstopFonts,
+    page_count: u32,
 }
 
-impl Document {
-    /// The pages `anchor` lies on and its rectangles on each, in page order.
+impl DocxAgentDocument {
+    /// Returns the anchor's rectangles in page order.
     pub fn locate(&self, anchor: &Anchor) -> Result<Vec<PageRect>> {
-        let found = self.through_engine(anchor, false, Ok)?;
-        Ok(found.hits.into_iter().map(|(hit, _)| hit).collect())
+        self.document.with_render_layout(
+            |layout| find(layout, anchor, false),
+            |found, _| Ok(found.hits.into_iter().map(|(hit, _)| hit).collect()),
+        )
     }
 
-    /// One crop per page the anchor lies on, each the anchor plus `margin`, clamped to the page,
-    /// cut from the page rendered at the effective scale.
-    pub fn render_around(&self, request: &RenderAround) -> Result<Vec<RenderedArea>> {
+    /// Renders one crop per page occupied by the anchor.
+    pub fn render_around(&self, request: &RenderAround<Anchor>) -> Result<Vec<RenderedArea>> {
         if !request.scale.is_finite() || request.scale <= 0.0 {
-            return Err(Error::Render("scale must be finite and positive".into()));
-        }
-        self.through_engine(&request.anchor, true, |found| {
-            let mut areas = Vec::with_capacity(found.hits.len());
-            for ((hit, page_size), (page, list)) in found.hits.iter().zip(&found.lists) {
-                areas.push(self.crop_page(
-                    request,
-                    hit,
-                    *page_size,
-                    *page,
-                    list,
-                    found.aliases.clone(),
-                )?);
-            }
-            Ok(areas)
-        })
-    }
-
-    fn crop_page(
-        &self,
-        request: &RenderAround,
-        hit: &PageRect,
-        page_size: (f64, f64),
-        page: usize,
-        list: &DisplayList,
-        aliases: BackstopFonts,
-    ) -> Result<RenderedArea> {
-        let line = hit.rects.iter().map(|rect| rect.height).fold(0.0, f64::max);
-        let (margin, unit) = match request.margin {
-            Margin::Px(px) => (px, 1.0),
-            Margin::Lines(lines) => (lines, line),
-        };
-        if !margin.is_finite() || margin < 0.0 {
-            return Err(Error::Render(
-                "margin must be finite and nonnegative".into(),
+            return Err(DocumentToolError::new(
+                "INVALID_SCALE",
+                "scale must be finite and positive",
             ));
         }
-        let bounds = hit.bounds;
-        let surface = list
-            .pages
-            .get(page)
-            .ok_or_else(|| Error::Render("page could not be built".into()))?;
-        let surface_width = surface.width.as_f64().unwrap_or_default();
-        let surface_height = surface.height.as_f64().unwrap_or_default();
-        let plan = ooxml_raster::plan_crop(
-            [bounds.x, bounds.y, bounds.width, bounds.height],
-            margin * unit,
-            page_size,
-            request.scale,
-            request.max_width,
-            request.max_height,
-            |scale| {
-                let extent = |size: f64| {
-                    if scale == 1.0 {
-                        (size as f32).ceil() as u32
-                    } else {
-                        (size * f64::from(scale)).ceil() as u32
-                    }
-                };
-                (extent(surface_width), extent(surface_height))
+        self.document.with_render_layout(
+            |layout| find(layout, &request.anchor, true),
+            |found, paint| {
+                let mut areas = Vec::with_capacity(found.hits.len());
+                for ((hit, size), (page, list)) in found.hits.into_iter().zip(found.lists) {
+                    let surface = list
+                        .pages
+                        .get(page)
+                        .ok_or_else(|| DocumentToolError::engine("page could not be built"))?;
+                    let plan = page_plan(request, &hit, size, surface)?;
+                    let rendered = paint(&list, page, plan.scale)?;
+                    areas.push(RenderedArea::from_page(
+                        &rendered.bytes,
+                        hit,
+                        found.page_count,
+                        plan,
+                        warnings(&rendered),
+                    )?);
+                }
+                Ok(areas)
             },
         )
-        .map_err(Error::Render)?;
-        let RenderedPage {
-            bytes,
-            skipped_images,
-            skipped_pictures,
-            skipped_effects,
-            ..
-        } = self.render_display_list_scaled(
-            list,
-            page,
-            &RenderOptions {
-                scale: plan.scale,
-                ..RenderOptions::default()
-            },
-            aliases,
-            None,
-        )?;
-        let png = ooxml_raster::crop_png(&bytes, plan.x, plan.y, plan.width, plan.height)
-            .map_err(Error::Render)?;
-        let [x, y, width, height] = plan.bounds;
-        Ok(RenderedArea {
-            png,
-            page: Some(hit.page),
-            bounds: Rect {
-                x,
-                y,
-                width,
-                height,
-            },
-            anchor_bounds: hit.rects.clone(),
-            scale: plan.scale,
-            skipped_images,
-            skipped_pictures,
-            skipped_effects,
-        })
-    }
-
-    /// Locates `anchor` in the display lists used by [`Document::render_png`].
-    fn through_engine<R>(
-        &self,
-        anchor: &Anchor,
-        with_lists: bool,
-        finish: impl FnOnce(Found) -> Result<R>,
-    ) -> Result<R> {
-        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            if self.renders_from_model() {
-                let package = layout_package(self.model())?;
-                let engine = docx_edit::EngineSession::new(1);
-                docx_edit::seed_from_parsed_docx(
-                    engine.doc(),
-                    self.envelope(),
-                    self.original_parts.clone(),
-                    self.source_bytes(),
-                    self.source_depth,
-                )
-                .map_err(render_error)?;
-                let (found, aliases, _) = self.seeded_display_list(
-                    &engine,
-                    &package,
-                    FontPolicy::default(),
-                    |request, chains| {
-                        if engine
-                            .layout_document_with_regions_retained(request)
-                            .is_err()
-                        {
-                            return Ok(None);
-                        }
-                        find(&engine, chains, request, anchor, with_lists, None)
-                    },
-                )?;
-                let found = found.map(|found| Found { aliases, ..found });
-                if let Some(found) = found {
-                    return finish(found);
-                }
-            }
-            let bytes = self.save()?;
-            let (parsed, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
-                &bytes,
-                S9ParseOptions {
-                    detect_variables: false,
-                    source_ordinals: true,
-                    ..Default::default()
-                },
-                &self.parse_limits,
-            )?;
-            docx_parse::nesting::with_nesting_stack(depth, || {
-                let package = serde_json::to_value(&parsed.document.package).map_err(json_error)?;
-                let engine = docx_edit::EngineSession::new(1);
-                docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, &bytes, depth)
-                    .map_err(render_error)?;
-                let (found, aliases, _) = self.seeded_display_list(
-                    &engine,
-                    &package,
-                    FontPolicy::default(),
-                    |request, chains| {
-                        let output = engine
-                            .layout_document_with_regions_json(request)
-                            .map_err(render_error)?;
-                        let mut output: serde_json::Value =
-                            docx_parse::json::reparse_scanned_model(&output, depth).map_err(
-                                |error| match error {
-                                    docx_parse::ParseError::Canonical(message) => {
-                                        Error::Render(message)
-                                    }
-                                    error => error.into(),
-                                },
-                            )?;
-                        output["fontChains"] = serde_json::json!(chains);
-                        let display = Rc::new(
-                            docx_layout::build_display_list_from_layout(output)
-                                .map_err(Error::Render)?,
-                        );
-                        find(&engine, chains, request, anchor, with_lists, Some(display))
-                    },
-                )?;
-                let found = found.map(|found| Found { aliases, ..found });
-                finish(found.ok_or_else(|| Error::Render("page could not be built".into()))?)
-            })
-        })
     }
 }
 
-fn find(
-    engine: &docx_edit::EngineSession,
-    chains: &BTreeMap<String, Vec<u32>>,
-    request: &str,
-    anchor: &Anchor,
-    with_lists: bool,
-    saved_display: Option<Rc<DisplayList>>,
-) -> Result<Option<Found>> {
+fn page_plan(
+    request: &RenderAround<Anchor>,
+    hit: &PageRect,
+    size: (f64, f64),
+    surface: &DisplayPage,
+) -> Result<CropPlan> {
+    let width = surface.width.as_f64().unwrap_or_default();
+    let height = surface.height.as_f64().unwrap_or_default();
+    request.plan(hit, None, size, |scale| {
+        let extent = |size: f64| {
+            if scale == 1.0 {
+                (size as f32).ceil() as u32
+            } else {
+                (size * f64::from(scale)).ceil() as u32
+            }
+        };
+        (extent(width), extent(height))
+    })
+}
+
+fn warnings(page: &RenderedPage) -> Vec<String> {
+    let mut warnings = image_warnings(page.skipped_images);
+    match page.skipped_pictures.len() {
+        0 => {}
+        1 => warnings.push(
+            "1 picture could not be drawn; the preview shows a placeholder in its place.".into(),
+        ),
+        n => warnings.push(format!(
+            "{n} pictures could not be drawn; the preview shows a placeholder in their place."
+        )),
+    }
+    for (name, count) in &page.skipped_effects {
+        if *count > 0 {
+            warnings.push(format!("Skipped effect {name} ({count})."));
+        }
+    }
+    if !page.substitutions.is_empty() {
+        warnings.push("Preview uses BetterOffice layout and bundled substitute fonts.".into());
+    }
+    warnings
+}
+
+fn find(layout: &RenderLayout<'_>, anchor: &Anchor, with_lists: bool) -> Result<Option<Found>> {
+    let engine = layout.engine;
     let options = PageExportOptions {
         stories: Some(vec![
             StorySelection::Body,
@@ -302,11 +134,12 @@ fn find(
     };
     let export = engine
         .export_structured_with_pages(&options)
-        .map_err(|refusal| Error::Render(refusal.failure.message))?
+        .map_err(|refusal| Error::Export(refusal.failure))?
         .content;
     if export.structured.truncated || export.layout.truncated {
-        return Err(Error::ResourceLimit(
-            "document exceeds the structured export limits for locating anchors".into(),
+        return Err(DocumentToolError::new(
+            "LIMIT_EXCEEDED",
+            "document exceeds the structured export limits for locating anchors",
         ));
     }
     let map = export.layout;
@@ -325,28 +158,20 @@ fn find(
         .collect();
     let mut geometry = RangeGeometry {
         engine,
-        request,
+        request: layout.request,
         positions: HashMap::new(),
     };
     let mut hits = Vec::new();
     let mut lists = Vec::new();
     for (page_index, fragments) in pages {
         let page = page_index as usize;
-        let display = if let Some(list) = &saved_display {
-            Rc::clone(list)
-        } else {
-            let Ok((list, unreadable)) = engine.retained_page_display_list(chains, page) else {
-                return Ok(None);
-            };
-            if !unreadable.is_empty() {
-                return Ok(None);
-            }
-            Rc::new(list)
+        let Some(display) = layout.page_display(page) else {
+            return Ok(None);
         };
         let display_page = display
             .pages
             .get(page)
-            .ok_or_else(|| Error::Render("page could not be built".into()))?;
+            .ok_or_else(|| DocumentToolError::engine("page could not be built"))?;
         let mut indexes = HashMap::new();
         let mut blocks = HashMap::new();
         for fragment in fragments {
@@ -358,7 +183,7 @@ fn find(
                     let occurrence = occurrences
                         .get(fragment.occurrence_id.as_str())
                         .ok_or_else(|| {
-                            Error::Render("fragment names an unknown occurrence".into())
+                            DocumentToolError::engine("fragment names an unknown occurrence")
                         })?;
                     block.insert((
                         geometry.rects(
@@ -397,11 +222,11 @@ fn find(
             .pages
             .get(page)
             .filter(|record| record.page_index == page_index)
-            .ok_or_else(|| Error::Render("fragment names an unknown page".into()))?
+            .ok_or_else(|| DocumentToolError::engine("fragment names an unknown page"))?
             .size;
         hits.push((
             PageRect {
-                page: page_index,
+                page: page_index + 1,
                 bounds: union(&rects),
                 rects,
             },
@@ -413,40 +238,16 @@ fn find(
         }
     }
     if hits.is_empty() {
-        return Err(Error::ParagraphNotFound(
-            "anchor has no placed content".into(),
+        return Err(DocumentToolError::new(
+            "UNKNOWN_REF",
+            "anchor has no placed content",
         ));
     }
     Ok(Some(Found {
         hits,
         lists,
-        aliases: BackstopFonts::new(),
+        page_count: map.pages.len() as u32,
     }))
-}
-
-fn union(rects: &[Rect]) -> Rect {
-    let left = rects
-        .iter()
-        .map(|rect| rect.x)
-        .fold(f64::INFINITY, f64::min);
-    let top = rects
-        .iter()
-        .map(|rect| rect.y)
-        .fold(f64::INFINITY, f64::min);
-    let right = rects
-        .iter()
-        .map(|rect| rect.x + rect.width)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let bottom = rects
-        .iter()
-        .map(|rect| rect.y + rect.height)
-        .fold(f64::NEG_INFINITY, f64::max);
-    Rect {
-        x: left,
-        y: top,
-        width: right - left,
-        height: bottom - top,
-    }
 }
 
 fn rect_order(left: &Rect, right: &Rect) -> std::cmp::Ordering {
@@ -580,9 +381,10 @@ impl RangeGeometry<'_> {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let request: RegionLayoutInput =
-                    serde_json::from_str(self.request).map_err(json_error)?;
+                    serde_json::from_str(self.request).map_err(DocumentToolError::engine)?;
                 let (_, regions, _, _, env, _) = request.split();
-                let mut env: RenderEnv = serde_json::from_value(env).map_err(json_error)?;
+                let mut env: RenderEnv =
+                    serde_json::from_value(env).map_err(DocumentToolError::engine)?;
                 if regions.sections.len() <= 1 {
                     let line = regions.paragraph_spacing_line_px(0);
                     env.paragraph_spacing_line_px = (line != 16.0).then_some(line);
@@ -591,7 +393,10 @@ impl RangeGeometry<'_> {
                 env.note_numbering = SectionNoteNumbering::for_regions(&regions);
                 let (_, map) =
                     yrs_doc_to_mapped_layout_blocks(self.engine.doc(), &occurrence.story, &env)
-                        .map_err(|error| render_error(error.to_string()))?;
+                        .map_err(|error| match error {
+                            BridgeError::Edit(error) => DocumentToolError::from(Error::Edit(error)),
+                            error => DocumentToolError::engine(error),
+                        })?;
                 let mut positions = DisplayPositions::new();
                 for span in map.spans {
                     let (slot, id) = &map.paragraphs[span.paragraph as usize];
@@ -650,8 +455,7 @@ impl RangeGeometry<'_> {
             return Ok(Vec::new());
         };
         if let Some(edge) = selection.and_then(|selection| selection.caret) {
-            let primitives = region_primitives(occurrence, page)
-                .ok_or_else(|| Error::Render("anchor's page region could not be built".into()))?;
+            let primitives = region_primitives(occurrence, page).ok_or_else(missing_region)?;
             let &(start, end) = match edge {
                 CaretEdge::Leading => positions.first(),
                 CaretEdge::Trailing => positions.last(),
@@ -675,8 +479,7 @@ fn page_range_index<'page, 'index>(
     let index = match indexes.entry(key) {
         Entry::Occupied(entry) => entry.into_mut(),
         Entry::Vacant(entry) => {
-            let primitives = region_primitives(occurrence, page)
-                .ok_or_else(|| Error::Render("anchor's page region could not be built".into()))?;
+            let primitives = region_primitives(occurrence, page).ok_or_else(missing_region)?;
             entry.insert(LineRangeIndex::new(
                 primitives,
                 occurrence.page_index as usize,
@@ -684,6 +487,10 @@ fn page_range_index<'page, 'index>(
         }
     };
     Ok(index)
+}
+
+fn missing_region() -> DocumentToolError {
+    DocumentToolError::engine("anchor's page region could not be built")
 }
 
 fn region_primitives<'a>(
@@ -769,14 +576,14 @@ fn caret_on_page(
 
 fn paragraph_of(fragment: &PageFragment) -> Option<(&str, &str)> {
     match &fragment.anchor {
-        Anchor::Paragraph { story, para_id } => Some((story, para_id)),
-        Anchor::Range(range) => Some((&range.story, &range.start.para_id)),
+        FragmentAnchor::Paragraph { story, para_id } => Some((story, para_id)),
+        FragmentAnchor::Range(range) => Some((&range.story, &range.start.para_id)),
         _ => None,
     }
 }
 
 fn selected_units(doc: &docx_edit::EditingDoc, range: &TextRange) -> Result<StoryUnits> {
-    let units = doc.story_segment_units(&range.story)?;
+    let units = doc.story_segment_units(&range.story).map_err(Error::from)?;
     let hidden = match range.view {
         EditTextView::Accepted => "del",
         EditTextView::Original => "ins",
@@ -809,14 +616,18 @@ fn selected_units(doc: &docx_edit::EditingDoc, range: &TextRange) -> Result<Stor
     let first = position(&range.start.para_id)?;
     let last = position(&range.end.para_id)?;
     if (first, range.start.offset) > (last, range.end.offset) {
-        return Err(Error::Render("range end precedes its start".into()));
+        return Err(DocumentToolError::new(
+            "INVALID_RANGE",
+            "range end precedes its start",
+        ));
     }
     if physical[first.saturating_sub(1)..=last]
         .iter()
         .any(|&(_, _, revised)| revised)
     {
-        return Err(Error::Render(
-            "range touches a paragraph affected by a tracked paragraph-mark revision".into(),
+        return Err(DocumentToolError::new(
+            "UNSUPPORTED",
+            "range touches a paragraph affected by a tracked paragraph-mark revision",
         ));
     }
     let mut selected = StoryUnits {
@@ -860,8 +671,9 @@ fn selected_units(doc: &docx_edit::EditingDoc, range: &TextRange) -> Result<Stor
             projected
         };
         if from > projected || to > projected {
-            return Err(Error::Render(
-                "range offset exceeds paragraph length".into(),
+            return Err(DocumentToolError::new(
+                "INVALID_RANGE",
+                "range offset exceeds paragraph length",
             ));
         }
         if range.start == range.end {
@@ -898,13 +710,8 @@ fn select<'a>(
     selection: Option<&StoryUnits>,
 ) -> Result<Vec<&'a PageFragment>> {
     let (story, para_id) = match anchor {
-        Anchor::Paragraph { story, para_id } => (story, para_id),
+        Anchor::Paragraph(target) => (&target.story, &target.para_id),
         Anchor::Range(range) => (&range.story, &range.start.para_id),
-        _ => {
-            return Err(Error::Render(
-                "anchor must be a paragraph or a range".into(),
-            ));
-        }
     };
     let found: Vec<_> = map
         .fragments
@@ -920,7 +727,7 @@ fn select<'a>(
         })
         .collect();
     if found.is_empty() {
-        return Err(Error::ParagraphNotFound(para_id.clone()));
+        return Err(Error::ParagraphNotFound(para_id.clone()).into());
     }
     Ok(found)
 }

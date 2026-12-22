@@ -1,9 +1,12 @@
 #![cfg(feature = "raster")]
 
+use betteroffice_agents::xlsx::{Anchor, Margin, RenderAround, RenderedArea};
+use betteroffice_agents::{XlsxAgentWorkbook, attach_xlsx};
 use betteroffice_xlsx::{
-    Anchor, CellRange, CellRef, Error, FreezePane, Margin, RenderAround, RenderOptions,
-    RenderedArea, Sheet, SheetId, Workbook, WorkbookModel,
+    CellRange, CellRef, FreezePane, Op, RenderOptions, Sheet, SheetId, Viewport, Workbook,
+    WorkbookModel,
 };
+use serde_json::json;
 use xlsx_render::geometry::{geometry_prefix_counters, reset_geometry_counters};
 
 const SHOWCASE: &[u8] = include_bytes!("../../../apps/demo/public/showcase.xlsx");
@@ -20,8 +23,8 @@ fn at(row: u32, col: u32) -> CellRef {
 fn request(range: CellRange, margin: Margin) -> RenderAround {
     RenderAround {
         anchor: Anchor {
-            sheet: SheetId(0),
-            range,
+            sheet: "sheet:0".into(),
+            range: range.to_a1(),
         },
         margin,
         scale: 1.5,
@@ -30,16 +33,18 @@ fn request(range: CellRange, margin: Margin) -> RenderAround {
     }
 }
 
-fn workbook_with_sheet(sheet: Sheet) -> Workbook {
-    Workbook::from_model(WorkbookModel {
+fn workbook_with_sheet(sheet: Sheet) -> XlsxAgentWorkbook {
+    let workbook = Workbook::from_model(WorkbookModel {
         sheets: vec![sheet],
         ..Default::default()
     })
-    .unwrap()
+    .unwrap();
+    attach_xlsx(workbook)
 }
 
 fn assert_contains_anchor(area: &RenderedArea, range: CellRange) {
-    assert!(area.range.contains(range.start) && area.range.contains(range.end));
+    let drawn = CellRange::parse_a1(&area.range).unwrap();
+    assert!(drawn.contains(range.start) && drawn.contains(range.end));
     let anchor = area.anchor_bounds[0];
     assert!(area.bounds.x <= anchor.x && area.bounds.y <= anchor.y);
     assert!(area.bounds.x + area.bounds.width >= anchor.x + anchor.width);
@@ -48,7 +53,7 @@ fn assert_contains_anchor(area: &RenderedArea, range: CellRange) {
 
 #[test]
 fn a_range_with_margin_is_the_render_of_the_widened_range() {
-    let workbook = Workbook::open_for_read(SHOWCASE).unwrap();
+    let workbook = attach_xlsx(Workbook::open_for_read(SHOWCASE).unwrap());
     let range = CellRange {
         start: at(4, 2),
         end: at(6, 3),
@@ -60,9 +65,10 @@ fn a_range_with_margin_is_the_render_of_the_widened_range() {
         start: at(2, 1),
         end: at(8, 4),
     };
-    assert_eq!(area.range, widened);
-    assert_eq!(area.page, Some(0));
+    assert_eq!(area.range, widened.to_a1());
+    assert_eq!(area.sheet, "sheet:0");
     let expected = workbook
+        .workbook()
         .render_sheet(
             SheetId(0),
             &RenderOptions {
@@ -84,7 +90,7 @@ fn a_range_with_margin_is_the_render_of_the_widened_range() {
 
 #[test]
 fn the_margin_stops_at_the_sheet_edge() {
-    let workbook = Workbook::open_for_read(SHOWCASE).unwrap();
+    let workbook = attach_xlsx(Workbook::open_for_read(SHOWCASE).unwrap());
     let range = CellRange {
         start: at(0, 0),
         end: at(1, 1),
@@ -92,19 +98,19 @@ fn the_margin_stops_at_the_sheet_edge() {
     let area = workbook
         .render_around(&request(range, Margin { rows: 3, cols: 3 }))
         .unwrap();
-    assert_eq!(area.range.start, at(0, 0));
-    assert_eq!(area.range.end, at(4, 4));
+    let drawn = CellRange::parse_a1(&area.range).unwrap();
+    assert_eq!(drawn.start, at(0, 0));
+    assert_eq!(drawn.end, at(4, 4));
     assert_eq!(area.bounds.x, 0.0);
     assert_eq!(area.bounds.y, 0.0);
     let backwards = CellRange {
         start: at(3, 3),
         end: at(1, 1),
     };
-    assert!(
-        workbook
-            .render_around(&request(backwards, Margin::default()))
-            .is_err()
-    );
+    let error = workbook
+        .render_around(&request(backwards, Margin::default()))
+        .unwrap_err();
+    assert_eq!(error.code, "INVALID_RANGE");
 }
 
 #[test]
@@ -120,10 +126,11 @@ fn a_capped_render_reports_what_it_drew() {
     request.max_width = Some(150);
     let area = workbook.render_around(&request).unwrap();
     assert!(area.width <= 150);
-    assert!(f64::from(area.bounds.width) * f64::from(request.scale) <= 150.0 + 1.0);
-    assert!(area.range.end.col < 1 + 8);
+    assert!(area.bounds.width * f64::from(request.scale) <= 150.0 + 1.0);
+    assert!(CellRange::parse_a1(&area.range).unwrap().end.col < 1 + 8);
     assert_contains_anchor(&area, range);
     let expected = workbook
+        .workbook()
         .render_sheet(
             SheetId(0),
             &RenderOptions {
@@ -164,13 +171,19 @@ fn a_width_cap_keeps_partial_leading_margin_at_the_last_column() {
     assert_eq!(area.width, 80);
     assert_eq!(area.bounds.width, 80.0);
     assert_eq!(area.anchor_bounds[0].x - area.bounds.x, 16.0);
-    assert_eq!(area.range, CellRange::parse_a1("XFC1:XFD1").unwrap());
+    assert_eq!(area.range, "XFC1:XFD1");
     assert_contains_anchor(&area, range);
     let expected = workbook
+        .workbook()
         .render_png(
             betteroffice_xlsx::PngTarget::Viewport {
                 sheet: SheetId(0),
-                viewport: area.bounds,
+                viewport: Viewport {
+                    x: area.bounds.x as f32,
+                    y: area.bounds.y as f32,
+                    width: area.bounds.width as f32,
+                    height: area.bounds.height as f32,
+                },
             },
             &RenderOptions::default(),
         )
@@ -212,11 +225,14 @@ fn render_around_refuses_sheets_with_frozen_panes() {
     sheet.freeze_pane = Some(FreezePane::new(1, 1, at(1, 1)));
     let workbook = workbook_with_sheet(sheet);
     let range = CellRange::parse_a1("B2").unwrap();
-    assert!(matches!(
-        workbook.render_around(&request(range, Margin::default())),
-        Err(Error::InvalidOperation(message))
-            if message == "render_around does not support sheets with frozen panes"
-    ));
+    let error = workbook
+        .render_around(&request(range, Margin::default()))
+        .unwrap_err();
+    assert_eq!(error.code, "UNSUPPORTED");
+    assert_eq!(
+        error.message,
+        "render_around does not support sheets with frozen panes"
+    );
 }
 
 #[test]
@@ -263,7 +279,7 @@ fn hidden_rows_and_columns_remain_part_of_the_anchor_range() {
     let area = workbook
         .render_around(&request(range, Margin::default()))
         .unwrap();
-    assert_eq!(area.range, range);
+    assert_eq!(area.range, range.to_a1());
     assert_contains_anchor(&area, range);
 }
 
@@ -274,21 +290,92 @@ fn invalid_scales_caps_and_sheet_ids_return_errors() {
     let mut request = request(range, Margin::default());
     for scale in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         request.scale = scale;
-        assert!(matches!(
-            workbook.render_around(&request),
-            Err(Error::InvalidScale(_))
-        ));
+        let error = workbook.render_around(&request).unwrap_err();
+        assert_eq!(error.code, "INVALID_SCALE");
     }
     request.scale = 1.0;
     request.max_width = Some(0);
-    assert!(workbook.render_around(&request).is_err());
+    let error = workbook.render_around(&request).unwrap_err();
+    assert_eq!(error.code, "INVALID_ARGUMENT");
     request.max_width = None;
     request.max_height = Some(0);
-    assert!(workbook.render_around(&request).is_err());
+    let error = workbook.render_around(&request).unwrap_err();
+    assert_eq!(error.code, "INVALID_ARGUMENT");
     request.max_height = None;
-    request.anchor.sheet = SheetId(1);
-    assert!(matches!(
-        workbook.render_around(&request),
-        Err(Error::SheetOutOfRange(SheetId(1)))
-    ));
+    request.anchor.sheet = "sheet:1".into();
+    let error = workbook.render_around(&request).unwrap_err();
+    assert_eq!(error.code, "UNKNOWN_SHEET");
+    assert!(error.message.contains("sheet:1"));
+}
+
+#[test]
+fn sheet_names_and_a1_ranges() {
+    let workbook = workbook_with_sheet(Sheet::new("My Data"));
+    let render = |sheet: &str, range: &str| {
+        workbook.render_around(&RenderAround::new(Anchor {
+            sheet: sheet.into(),
+            range: range.into(),
+        }))
+    };
+    let area = render("My Data", "$b$2:c$3").unwrap();
+    assert_eq!(area.sheet, "sheet:0");
+    assert_eq!(area.range, "B2:C3");
+    assert_eq!(area, render("sheet:0", "B2:C3").unwrap());
+    assert_eq!(render("My Data", "$B2").unwrap().range, "B2");
+    for sheet in ["my data", "My Data ", "sheet:00", "sheet:+0"] {
+        let error = render(sheet, "B2").unwrap_err();
+        assert_eq!(error.code, "UNKNOWN_SHEET");
+        assert_eq!(error.details.unwrap()["sheets"][0]["name"], "My Data");
+    }
+    for range in [
+        "A0", "A01", "D1:C2", "A2:B1", "XFE1", "A1048577", "Data!A1", " A1", "A1:B2:C3",
+    ] {
+        assert_eq!(render("My Data", range).unwrap_err().code, "INVALID_RANGE");
+    }
+}
+
+#[test]
+fn inserting_a_sheet_keeps_existing_sheet_ids() {
+    let mut workbook = workbook_with_sheet(Sheet::new("Data"));
+    let insert = Op::AddSheet {
+        index: 0,
+        name: "First".into(),
+    };
+    workbook
+        .workbook_mut()
+        .apply_ops(vec![insert], Default::default())
+        .unwrap();
+    let mut request = RenderAround::new(Anchor {
+        sheet: "Data".into(),
+        range: "A1".into(),
+    });
+    let area = workbook.render_around(&request).unwrap();
+    assert_eq!(area.sheet, "sheet:0");
+    request.anchor.sheet = "First".into();
+    assert_eq!(workbook.render_around(&request).unwrap().sheet, "sheet:1");
+}
+
+#[test]
+fn range_request_and_area_wire_form() {
+    let mut input = json!({
+        "anchor": { "sheet": "sheet:0", "range": "A1" },
+        "maxWidth": 200,
+    });
+    let request: RenderAround = serde_json::from_value(input.clone()).unwrap();
+    let mut expected = RenderAround::new(Anchor {
+        sheet: "sheet:0".into(),
+        range: "A1".into(),
+    });
+    expected.max_width = Some(200);
+    assert_eq!(request, expected);
+    input["extra"] = json!(true);
+    assert!(serde_json::from_value::<RenderAround>(input).is_err());
+
+    let workbook = workbook_with_sheet(Sheet::new("Data"));
+    let area = workbook.render_around(&request).unwrap();
+    let output = serde_json::to_value(&area).unwrap();
+    assert_eq!(output["version"], workbook.workbook().version().as_str());
+    assert_eq!(output["range"], "A1");
+    assert!(output["anchorBounds"].is_array());
+    assert!(output.get("png").is_none());
 }

@@ -1,8 +1,81 @@
-//! The pixel rectangle a crop around an anchor takes out of a page raster.
+use crate::{DocumentToolError, Result};
 
-/// A crop in the pixels of a page rendered at `scale`, and the page-unit rectangle it covers.
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+const MAX_SURFACE_DIM: u32 = 16_384;
+const MAX_SURFACE_PIXELS: u64 = 16_777_216;
+
+fn surface_fits(width: u32, height: u32) -> bool {
+    width <= MAX_SURFACE_DIM
+        && height <= MAX_SURFACE_DIM
+        && u64::from(width) * u64::from(height) <= MAX_SURFACE_PIXELS
+}
+
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let header = bytes
+        .strip_prefix(PNG_SIGNATURE)?
+        .strip_prefix(b"\0\0\0\x0dIHDR")?
+        .get(..17)?;
+    let width = u32::from_be_bytes(header[..4].try_into().ok()?);
+    let height = u32::from_be_bytes(header[4..8].try_into().ok()?);
+    let valid_format = matches!(
+        (header[9], header[8]),
+        (0, 1 | 2 | 4 | 8 | 16) | (2 | 4 | 6, 8 | 16) | (3, 1 | 2 | 4 | 8)
+    );
+    (width > 0 && height > 0 && valid_format).then_some((width, height))
+}
+
+fn crop_png(bytes: &[u8], x: u32, y: u32, width: u32, height: u32) -> Result<Vec<u8>> {
+    let (full_width, full_height) =
+        png_size(bytes).ok_or_else(|| DocumentToolError::engine("invalid PNG header"))?;
+    if !surface_fits(full_width, full_height) {
+        return Err(DocumentToolError::new(
+            "PREVIEW_LIMIT",
+            "source image exceeds the crop size limits",
+        ));
+    }
+    let fits = |origin: u32, extent: u32, limit: u32| {
+        extent > 0 && origin.checked_add(extent).is_some_and(|end| end <= limit)
+    };
+    if !fits(x, width, full_width) || !fits(y, height, full_height) {
+        return Err(DocumentToolError::engine("crop rectangle lies outside the image"));
+    }
+    let limits = png::Limits {
+        bytes: MAX_SURFACE_PIXELS as usize * 4,
+    };
+    let mut reader = png::Decoder::new_with_limits(std::io::Cursor::new(bytes), limits)
+        .read_info()
+        .map_err(DocumentToolError::engine)?;
+    let (color, depth) = reader.output_color_type();
+    if color != png::ColorType::Rgba || depth != png::BitDepth::Eight {
+        return Err(DocumentToolError::engine("crop needs an 8-bit RGBA PNG"));
+    }
+    let row = full_width as usize * 4;
+    let mut pixels = vec![0; row * full_height as usize];
+    reader
+        .next_frame(&mut pixels)
+        .map_err(DocumentToolError::engine)?;
+    let mut cropped = Vec::with_capacity(width as usize * height as usize * 4);
+    for line in y..y + height {
+        let start = line as usize * row + x as usize * 4;
+        cropped.extend_from_slice(&pixels[start..start + width as usize * 4]);
+    }
+    let mut data = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut data, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
+        let mut writer = encoder.write_header().map_err(DocumentToolError::engine)?;
+        writer
+            .write_image_data(&cropped)
+            .map_err(DocumentToolError::engine)?;
+    }
+    Ok(data)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CropPlan {
+pub(crate) struct CropPlan {
     pub scale: f32,
     pub x: u32,
     pub y: u32,
@@ -13,9 +86,13 @@ pub struct CropPlan {
 
 const SIZE_ERROR: &str = "the area does not fit the size limits";
 
-/// Plans a pixel crop containing `anchor` and as much of `margin` as fits.
-/// `page_pixels` gives the renderer's raster extent, which must grow monotonically with scale.
-pub fn plan_crop(
+impl CropPlan {
+    pub(crate) fn crop(&self, bytes: &[u8]) -> Result<Vec<u8>> {
+        crop_png(bytes, self.x, self.y, self.width, self.height)
+    }
+}
+
+pub(crate) fn plan_crop(
     anchor: [f64; 4],
     margin: f64,
     page: (f64, f64),
@@ -23,15 +100,21 @@ pub fn plan_crop(
     max_width: Option<u32>,
     max_height: Option<u32>,
     page_pixels: impl Fn(f32) -> (u32, u32),
-) -> Result<CropPlan, String> {
+) -> Result<CropPlan> {
     if !scale.is_finite() || scale <= 0.0 {
-        return Err("scale must be finite and positive".to_owned());
+        return Err(DocumentToolError::new(
+            "INVALID_SCALE",
+            "scale must be finite and positive",
+        ));
     }
     if !margin.is_finite() || margin < 0.0 {
-        return Err("margin must be finite and nonnegative".to_owned());
+        return Err(DocumentToolError::new(
+            "INVALID_ARGUMENT",
+            "margin must be finite and nonnegative",
+        ));
     }
     if max_width == Some(0) || max_height == Some(0) {
-        return Err(SIZE_ERROR.to_owned());
+        return Err(DocumentToolError::new("INVALID_ARGUMENT", SIZE_ERROR));
     }
     let [left, top, width, height] = anchor;
     let right = left + width;
@@ -44,10 +127,13 @@ pub fn plan_crop(
         || width < 0.0
         || height < 0.0
     {
-        return Err("invalid crop geometry".to_owned());
+        return Err(DocumentToolError::engine("invalid crop geometry"));
     }
     if left < 0.0 || top < 0.0 || right > page.0 || bottom > page.1 {
-        return Err("the anchor lies outside the page".to_owned());
+        return Err(DocumentToolError::new(
+            "INVALID_ARGUMENT",
+            "the anchor lies outside the page",
+        ));
     }
 
     let horizontal = ((left - margin).max(0.0), (right + margin).min(page.0));
@@ -58,15 +144,14 @@ pub fn plan_crop(
         .min(f64::from(max_width) / (right - left))
         .min(f64::from(max_height) / (bottom - top))) as f32;
     if scale_limit == 0.0 {
-        return Err(SIZE_ERROR.to_owned());
+        return Err(DocumentToolError::new("PREVIEW_LIMIT", SIZE_ERROR));
     }
     let mut scale = scale.min(scale_limit.next_up());
     let fits = |scale| {
         let (width, height) = page_pixels(scale);
-        super::surface_fits(width, height)
+        surface_fits(width, height)
     };
     if !fits(scale) {
-        // Positive floats have the same ordering as their bit patterns.
         let mut low = 0;
         let mut high = scale.to_bits();
         while high - low > 1 {
@@ -78,14 +163,14 @@ pub fn plan_crop(
             }
         }
         if low == 0 {
-            return Err(SIZE_ERROR.to_owned());
+            return Err(DocumentToolError::new("PREVIEW_LIMIT", SIZE_ERROR));
         }
         scale = f32::from_bits(low);
     }
     let (page_width, page_height) = loop {
         let (page_width, page_height) = page_pixels(scale);
         if page_width == 0 || page_height == 0 {
-            return Err(SIZE_ERROR.to_owned());
+            return Err(DocumentToolError::new("PREVIEW_LIMIT", SIZE_ERROR));
         }
         let next = axis_scale_limit((left, right), page_width, max_width, scale).min(
             axis_scale_limit((top, bottom), page_height, max_height, scale),
@@ -94,7 +179,7 @@ pub fn plan_crop(
             break (page_width, page_height);
         }
         if next <= 0.0 {
-            return Err(SIZE_ERROR.to_owned());
+            return Err(DocumentToolError::new("PREVIEW_LIMIT", SIZE_ERROR));
         }
         scale = next;
     };
@@ -123,7 +208,6 @@ fn axis_scale_limit(anchor: (f64, f64), page: u32, cap: u32, scale: f32) -> f32 
     if anchor.1.mul_add(factor, -end) <= 0.0 {
         return scale;
     }
-    // A lower scale cannot raise this pixel ceiling, so each repeated correction lowers it.
     let limit = (end / anchor.1) as f32;
     if anchor.1.mul_add(f64::from(limit), -end) > 0.0 {
         limit.next_down()
@@ -164,7 +248,120 @@ fn crop_axis(
 
 #[cfg(test)]
 mod tests {
+    use ooxml_raster::encode_png;
+    use tiny_skia::Pixmap;
+
     use super::*;
+
+    #[test]
+    fn png_size_requires_a_complete_ihdr() {
+        let png = encode_png(Pixmap::new(2, 1).unwrap(), 2, 1).unwrap();
+        assert_eq!(png_size(&png), Some((2, 1)));
+        assert_eq!(png_size(&png[..24]), None);
+        let mut header = png[..33].to_vec();
+        header[12..16].copy_from_slice(b"IDAT");
+        assert_eq!(png_size(&header), None);
+        header[12..16].copy_from_slice(b"IHDR");
+        header[11] = 12;
+        assert_eq!(png_size(&header), None);
+    }
+
+    #[test]
+    fn png_size_rejects_invalid_color_and_bit_depth_pairs() {
+        let mut header = encode_png(Pixmap::new(1, 1).unwrap(), 1, 1).unwrap();
+        for (color, depth) in [
+            (0, 3),
+            (1, 8),
+            (2, 4),
+            (3, 16),
+            (4, 2),
+            (5, 8),
+            (6, 4),
+            (7, 8),
+        ] {
+            header[24] = depth;
+            header[25] = color;
+            assert_eq!(png_size(&header), None, "color {color}, depth {depth}");
+        }
+    }
+
+    #[test]
+    fn crop_rejects_rectangles_outside_the_image() {
+        let png = encode_png(Pixmap::new(2, 1).unwrap(), 2, 1).unwrap();
+        for (x, y, width, height) in [
+            (1, 0, 2, 1),
+            (0, 1, 1, 1),
+            (u32::MAX, 0, 1, 1),
+            (0, 0, 0, 1),
+        ] {
+            assert!(crop_png(&png, x, y, width, height).is_err());
+        }
+    }
+
+    #[test]
+    fn crop_rejects_non_rgba_pngs() {
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, 1, 1);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[0; 3])
+            .unwrap();
+        assert!(crop_png(&png, 0, 0, 1, 1).is_err());
+    }
+
+    #[test]
+    fn crop_rejects_a_huge_rgba_surface_before_allocating_pixels() {
+        let png = encode_png(Pixmap::new(1, 1).unwrap(), 1, 1).unwrap();
+        let mut oversized = Vec::new();
+        let mut encoder = png::Encoder::new(&mut oversized, 32_768, 32_768);
+        encoder.set_color(png::ColorType::Rgba);
+        drop(encoder.write_header().unwrap());
+        oversized.truncate(33);
+        oversized.extend_from_slice(&png[33..]);
+
+        assert_eq!(
+            crop_png(&oversized, 0, 0, 1, 1),
+            Err(DocumentToolError::new(
+                "PREVIEW_LIMIT",
+                "source image exceeds the crop size limits",
+            ))
+        );
+    }
+
+    #[test]
+    fn crop_rejects_malformed_and_oversized_headers_before_decoding() {
+        let png = encode_png(Pixmap::new(1, 1).unwrap(), 1, 1).unwrap();
+        let mut malformed = png[..33].to_vec();
+        malformed[12..16].copy_from_slice(b"IDAT");
+        assert_eq!(
+            crop_png(&malformed, 0, 0, 1, 1),
+            Err(DocumentToolError::engine("invalid PNG header"))
+        );
+
+        let width = 16_385;
+        let png = encode_png(Pixmap::new(width, 1).unwrap(), width, 1).unwrap();
+        assert_eq!(
+            crop_png(&png, 0, 0, 1, 1),
+            Err(DocumentToolError::new(
+                "PREVIEW_LIMIT",
+                "source image exceeds the crop size limits",
+            ))
+        );
+
+        let mut oversized = Vec::new();
+        let mut encoder = png::Encoder::new(&mut oversized, 4097, 4096);
+        encoder.set_color(png::ColorType::Rgba);
+        drop(encoder.write_header().unwrap());
+        assert_eq!(
+            crop_png(&oversized, 0, 0, 1, 1),
+            Err(DocumentToolError::new(
+                "PREVIEW_LIMIT",
+                "source image exceeds the crop size limits",
+            ))
+        );
+    }
 
     fn plan_around(
         anchor: [f64; 4],
@@ -173,7 +370,7 @@ mod tests {
         scale: f32,
         max_width: Option<u32>,
         max_height: Option<u32>,
-    ) -> Result<CropPlan, String> {
+    ) -> Result<CropPlan> {
         plan_crop(
             anchor,
             margin,

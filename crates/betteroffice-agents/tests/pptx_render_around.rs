@@ -3,10 +3,13 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
+use betteroffice_agents::pptx::Anchor;
+use betteroffice_agents::{Margin, PptxAgentPresentation, Rect, RenderAround, attach_pptx};
 use betteroffice_pptx::{
-    Anchor, Margin, PngTarget, PositionedTextLine, Presentation, Primitive, Rect, RenderAround,
-    RenderOptions, ShapeSnapshot, ShapeTarget, TextRange,
+    PngTarget, PositionedTextLine, Presentation, Primitive, RenderOptions, ShapeSnapshot,
+    ShapeTarget, TextRange,
 };
+use serde_json::json;
 
 const FIXTURE: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
 const FONT: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
@@ -31,14 +34,14 @@ unsafe impl GlobalAlloc for CountAllocations {
 #[global_allocator]
 static ALLOCATOR: CountAllocations = CountAllocations;
 
-fn deck() -> Presentation {
+fn deck() -> PptxAgentPresentation {
     let mut presentation = Presentation::open(FIXTURE).unwrap();
     for bold in [false, true] {
         presentation
             .register_font("Arial", bold, false, FONT)
             .unwrap();
     }
-    presentation
+    attach_pptx(presentation)
 }
 
 fn decode(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
@@ -76,8 +79,8 @@ fn inside(outer: &Rect, inner: &Rect) -> bool {
         && inner.y + inner.height <= outer.y + outer.height + 1e-6
 }
 
-fn first_text_shape(presentation: &Presentation) -> (usize, String, ShapeSnapshot) {
-    let snapshot = presentation.snapshot().unwrap();
+fn first_text_shape(presentation: &PptxAgentPresentation) -> (usize, String, ShapeSnapshot) {
+    let snapshot = presentation.presentation().snapshot().unwrap();
     for (index, slide) in snapshot.slides.iter().enumerate() {
         if let Some(shape) = slide
             .shapes
@@ -99,8 +102,8 @@ fn a_shape_crop_is_the_cut_of_the_full_slide() {
         shape_id: shape.id.clone(),
     });
     let located = presentation.locate(&anchor).unwrap();
-    assert_eq!(located.len(), 1);
-    assert_eq!(located[0].slide as usize, index);
+    assert_eq!(located.rects.len(), 1);
+    assert_eq!(located.page as usize, index + 1);
 
     let scale = 2.0;
     let area = presentation
@@ -112,13 +115,17 @@ fn a_shape_crop_is_the_cut_of_the_full_slide() {
             max_height: None,
         })
         .unwrap();
-    assert_eq!(area.page, Some(index as u32));
+    assert_eq!(area.page, index as u32 + 1);
+    let slides = presentation.presentation().slide_ids().unwrap();
+    assert_eq!(area.page_count as usize, slides.len());
+    assert_eq!(area.anchor_bounds, located.rects);
     for rect in &area.anchor_bounds {
         assert!(inside(&area.bounds, rect));
     }
     assert!(area.bounds.width < 1280.0 && area.bounds.height < 720.0);
 
     let full = presentation
+        .presentation()
         .render_png(
             PngTarget { slide: index },
             &RenderOptions {
@@ -144,7 +151,7 @@ fn a_text_range_is_located_inside_its_shape_and_cut_from_the_slide() {
             slide_id: slide_id.clone(),
             shape_id: shape.id.clone(),
         }))
-        .unwrap()[0]
+        .unwrap()
         .bounds;
     let anchor = Anchor::Text(TextRange {
         slide_id,
@@ -153,8 +160,8 @@ fn a_text_range_is_located_inside_its_shape_and_cut_from_the_slide() {
         start: 0,
         end: 3,
     });
-    let hit = presentation.locate(&anchor).unwrap().remove(0);
-    assert_eq!(hit.slide as usize, index);
+    let hit = presentation.locate(&anchor).unwrap();
+    assert_eq!(hit.page as usize, index + 1);
     assert!(hit.bounds.width < frame.width + 1.0);
     assert!(hit.bounds.height <= frame.height + 1.0);
 
@@ -169,8 +176,10 @@ fn a_text_range_is_located_inside_its_shape_and_cut_from_the_slide() {
         })
         .unwrap();
     let (width, height, _) = decode(&area.png);
+    assert_eq!((area.width, area.height), (width, height));
     assert!(width <= 400 && height <= 300);
     let full = presentation
+        .presentation()
         .render_png(
             PngTarget { slide: index },
             &RenderOptions {
@@ -189,20 +198,23 @@ fn a_text_range_is_located_inside_its_shape_and_cut_from_the_slide() {
 #[test]
 fn an_unknown_anchor_is_refused() {
     let presentation = deck();
-    let slide_id = presentation.snapshot().unwrap().slides[0].id.clone();
+    let snapshot = presentation.presentation().snapshot().unwrap();
+    let slide_id = snapshot.slides[0].id.clone();
     let missing = Anchor::Shape(ShapeTarget {
         slide_id,
         shape_id: "missing".to_owned(),
     });
-    assert!(presentation.locate(&missing).is_err());
+    let error = presentation.locate(&missing).unwrap_err();
+    assert_eq!(error.code, "UNKNOWN_SHAPE");
     let gone = Anchor::Shape(ShapeTarget {
         slide_id: "gone".to_owned(),
         shape_id: "x".to_owned(),
     });
-    assert!(presentation.locate(&gone).is_err());
+    let error = presentation.locate(&gone).unwrap_err();
+    assert_eq!(error.code, "UNKNOWN_SLIDE");
 }
 
-fn deck_with(content: &str) -> Presentation {
+fn deck_with(content: &str) -> PptxAgentPresentation {
     let parts = [
         ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>"#.to_owned()),
         ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>"#.to_owned()),
@@ -221,7 +233,7 @@ fn deck_with(content: &str) -> Presentation {
             .register_font("Arial", bold, false, FONT)
             .unwrap();
     }
-    presentation
+    attach_pptx(presentation)
 }
 
 fn textbox(id: u32, xfrm_attrs: &str, height: u32, paragraphs: &[&str]) -> String {
@@ -246,12 +258,12 @@ fn group(id: u32, children: &str) -> String {
 fn a_group_is_located_and_cropped_through_its_children() {
     let group = group(2, &textbox(3, "", 600_000, &["Grouped"]));
     let presentation = deck_with(&group);
-    let snapshot = presentation.snapshot().unwrap();
+    let snapshot = presentation.presentation().snapshot().unwrap();
     let anchor = Anchor::Shape(ShapeTarget {
         slide_id: snapshot.slides[0].id.clone(),
         shape_id: snapshot.slides[0].shapes[0].id.clone(),
     });
-    let hit = presentation.locate(&anchor).unwrap().remove(0);
+    let hit = presentation.locate(&anchor).unwrap();
     assert!(hit.bounds.width > 100.0);
     presentation
         .render_around(&RenderAround {
@@ -264,8 +276,8 @@ fn a_group_is_located_and_cropped_through_its_children() {
         .unwrap();
 }
 
-fn lines_of(presentation: &Presentation) -> Vec<(u32, u32, f32)> {
-    let rendered = presentation.render_slide(0).unwrap();
+fn lines_of(presentation: &PptxAgentPresentation) -> Vec<(u32, u32, f32)> {
+    let rendered = presentation.presentation().render_slide(0).unwrap();
     let json = serde_json::to_value(&rendered.display_list).unwrap();
     let mut lines = Vec::new();
     for primitive in json["primitives"].as_array().unwrap() {
@@ -283,14 +295,13 @@ fn lines_of(presentation: &Presentation) -> Vec<(u32, u32, f32)> {
 #[test]
 fn a_range_ending_at_a_line_start_stays_on_its_own_lines() {
     let presentation = deck_with(&textbox(2, "", 2_000_000, &["Alpha", "Beta"]));
-    let story = presentation.snapshot().unwrap().slides[0].shapes[0].text_stories[0]
-        .id
-        .clone();
+    let snapshot = presentation.presentation().snapshot().unwrap();
+    let story = &snapshot.slides[0].shapes[0].text_stories[0].id;
     let lines = lines_of(&presentation);
     assert!(lines.len() >= 2, "{lines:?}");
     let (second_start, height) = (lines[1].0, lines[0].2);
-    let rendered = presentation.render_slide(0).unwrap();
-    let rects = rendered.story_bounds(&story, 0, second_start);
+    let rendered = presentation.presentation().render_slide(0).unwrap();
+    let rects = rendered.story_bounds(story, 0, second_start);
     assert_eq!(rects.len(), 1, "{rects:?}");
     assert!(rects[0][3] <= height + 0.5);
 }
@@ -303,9 +314,9 @@ fn overflowing_text_of_a_flipped_shape_stays_inside_its_bounds() {
         300_000,
         &["One", "Two", "Three", "Four"],
     ));
-    let snapshot = presentation.snapshot().unwrap();
+    let snapshot = presentation.presentation().snapshot().unwrap();
     let shape = &snapshot.slides[0].shapes[0];
-    let rendered = presentation.render_slide(0).unwrap();
+    let rendered = presentation.presentation().render_slide(0).unwrap();
     let bounds = rendered.shape_bounds(&shape.id).unwrap();
     let story = &shape.text_stories[0];
     let rects = rendered.story_bounds(&story.id, 0, story.length);
@@ -326,8 +337,8 @@ fn overflowing_text_of_a_flipped_shape_stays_inside_its_bounds() {
     }
 }
 
-fn text_range(presentation: &Presentation, start: u32, end: u32) -> TextRange {
-    let snapshot = presentation.snapshot().unwrap();
+fn text_range(presentation: &PptxAgentPresentation, start: u32, end: u32) -> TextRange {
+    let snapshot = presentation.presentation().snapshot().unwrap();
     let slide = &snapshot.slides[0];
     let shape = &slide.shapes[0];
     TextRange {
@@ -339,8 +350,9 @@ fn text_range(presentation: &Presentation, start: u32, end: u32) -> TextRange {
     }
 }
 
-fn text_line(presentation: &Presentation) -> PositionedTextLine {
+fn text_line(presentation: &PptxAgentPresentation) -> PositionedTextLine {
     presentation
+        .presentation()
         .render_slide(0)
         .unwrap()
         .display_list
@@ -362,7 +374,7 @@ fn the_first_rtl_character_is_located_at_its_visual_edge() {
     let next = line.caret_stops[1].x;
     assert!(start > next);
     let range = Anchor::Text(text_range(&presentation, 0, 1));
-    let hit = presentation.locate(&range).unwrap()[0].bounds;
+    let hit = presentation.locate(&range).unwrap().bounds;
     assert!((hit.x - f64::from(next)).abs() < 0.01, "{hit:?}");
     assert!(
         (hit.x + hit.width - f64::from(start)).abs() < 0.01,
@@ -377,7 +389,7 @@ fn a_range_ending_at_a_bidi_run_boundary_uses_its_own_run_edge() {
     let line = text_line(&presentation);
     let hebrew = line.runs.iter().find(|run| run.start == 0).unwrap();
     let range = Anchor::Text(text_range(&presentation, 0, 3));
-    let hit = presentation.locate(&range).unwrap()[0].bounds;
+    let hit = presentation.locate(&range).unwrap().bounds;
     assert!((hit.x - f64::from(hebrew.x)).abs() < 0.01, "{hit:?}");
     assert!(
         (hit.width - f64::from(hebrew.width)).abs() < 0.01,
@@ -396,12 +408,12 @@ fn a_rotated_text_range_and_its_carets_follow_the_visual_line() {
     let mut turned_y = Vec::new();
     for (offset, x) in [(0, line.caret_stops[0].x), (3, line.caret_stops[3].x)] {
         let flat_range = Anchor::Text(text_range(&flat, offset, offset));
-        let flat_hit = flat.locate(&flat_range).unwrap()[0].bounds;
+        let flat_hit = flat.locate(&flat_range).unwrap().bounds;
         assert!((flat_hit.x - f64::from(x)).abs() < 0.01);
         assert_eq!(flat_hit.width, 0.0);
 
         let rotated_range = Anchor::Text(text_range(&rotated, offset, offset));
-        let turned = rotated.locate(&rotated_range).unwrap()[0].bounds;
+        let turned = rotated.locate(&rotated_range).unwrap().bounds;
         assert!((turned.width - flat_hit.height).abs() < 0.01, "{turned:?}");
         assert!(turned.height < 0.01, "{turned:?}");
         turned_y.push(turned.y);
@@ -410,7 +422,7 @@ fn a_rotated_text_range_and_its_carets_follow_the_visual_line() {
     assert!((turned_y[0] - turned_y[1] - advance).abs() < 0.01);
 
     let range = Anchor::Text(text_range(&rotated, 0, 3));
-    let hit = rotated.locate(&range).unwrap()[0].bounds;
+    let hit = rotated.locate(&range).unwrap().bounds;
     assert!((hit.y - turned_y[1]).abs() < 0.01);
     assert!((hit.height - advance).abs() < 0.01);
 }
@@ -425,12 +437,12 @@ fn a_table_cell_range_is_located_inside_its_table() {
             slide_id: range.slide_id.clone(),
             shape_id: range.shape_id.clone(),
         }))
-        .unwrap()[0]
+        .unwrap()
         .bounds;
-    let first = presentation.locate(&Anchor::Text(range)).unwrap()[0].bounds;
+    let first = presentation.locate(&Anchor::Text(range)).unwrap().bounds;
     let full = presentation
         .locate(&Anchor::Text(text_range(&presentation, 0, 3)))
-        .unwrap()[0]
+        .unwrap()
         .bounds;
     assert!(inside(&frame, &first), "{frame:?} {first:?}");
     assert!(
@@ -445,14 +457,15 @@ fn a_clipped_table_cell_range_stops_at_its_own_cell_edge() {
     let presentation = deck_with(table);
     let visible = presentation
         .locate(&Anchor::Text(text_range(&presentation, 0, 6)))
-        .unwrap()[0]
+        .unwrap()
         .bounds;
     assert_eq!((visible.x, visible.width), (100.0, 20.0));
 
     let suffix = text_range(&presentation, 2, 6);
-    let rendered = presentation.render_slide(0).unwrap();
+    let rendered = presentation.presentation().render_slide(0).unwrap();
     assert!(rendered.story_bounds(&suffix.story_id, 2, 6).is_empty());
-    assert!(presentation.locate(&Anchor::Text(suffix)).is_err());
+    let error = presentation.locate(&Anchor::Text(suffix)).unwrap_err();
+    assert_eq!(error.code, "INVALID_RANGE");
 }
 
 #[test]
@@ -461,30 +474,31 @@ fn a_text_anchor_rejects_a_story_from_another_shape() {
     let second = textbox(3, "", 600_000, &["DEF"]);
     let presentation = deck_with(&(first + &second));
     let mut range = text_range(&presentation, 0, 1);
-    range.shape_id = presentation.snapshot().unwrap().slides[0].shapes[1]
-        .id
-        .clone();
-    assert!(presentation.locate(&Anchor::Text(range)).is_err());
+    let snapshot = presentation.presentation().snapshot().unwrap();
+    range.shape_id = snapshot.slides[0].shapes[1].id.clone();
+    let error = presentation.locate(&Anchor::Text(range)).unwrap_err();
+    assert_eq!(error.code, "UNKNOWN_STORY");
 }
 
 #[test]
 fn a_reversed_text_range_is_refused() {
     let presentation = deck_with(&textbox(2, "", 600_000, &["ABCD"]));
     let range = text_range(&presentation, 3, 1);
-    let rendered = presentation.render_slide(0).unwrap();
+    let rendered = presentation.presentation().render_slide(0).unwrap();
     assert!(rendered.story_bounds(&range.story_id, 3, 1).is_empty());
-    assert!(presentation.locate(&Anchor::Text(range)).is_err());
+    let error = presentation.locate(&Anchor::Text(range)).unwrap_err();
+    assert_eq!(error.code, "INVALID_RANGE");
 }
 
 #[test]
 fn a_nested_group_includes_its_painted_descendant() {
     let content = group(2, &group(3, &textbox(4, "", 600_000, &["Grouped"])));
     let presentation = deck_with(&content);
-    let snapshot = presentation.snapshot().unwrap();
+    let snapshot = presentation.presentation().snapshot().unwrap();
     let slide = &snapshot.slides[0];
     let root = &slide.shapes[0];
     let leaf = &root.children[0].children[0];
-    let rendered = presentation.render_slide(0).unwrap();
+    let rendered = presentation.presentation().render_slide(0).unwrap();
     let expected = rendered.shape_bounds(&leaf.id).unwrap();
     assert_eq!(rendered.shape_bounds(&root.id), Some(expected));
 }
@@ -503,9 +517,9 @@ fn a_wide_group_includes_the_bounds_of_all_its_children() {
         .unwrap();
     }
     let presentation = deck_with(&group(2, &children));
-    let snapshot = presentation.snapshot().unwrap();
+    let snapshot = presentation.presentation().snapshot().unwrap();
     let root = &snapshot.slides[0].shapes[0];
-    let rendered = presentation.render_slide(0).unwrap();
+    let rendered = presentation.presentation().render_slide(0).unwrap();
     let first = rendered.shape_bounds(&root.children[0].id).unwrap();
     let last = rendered
         .shape_bounds(&root.children.last().unwrap().id)
@@ -518,4 +532,34 @@ fn a_wide_group_includes_the_bounds_of_all_its_children() {
         bounds,
         [first[0], first[1], last[0] + last[2] - first[0], first[3]]
     );
+}
+
+#[test]
+fn text_request_and_area_wire_form() {
+    let presentation = deck_with(&textbox(2, "", 600_000, &["Hello"]));
+    let range = text_range(&presentation, 0, 3);
+    let mut input = json!({
+        "anchor": {
+            "kind": "text",
+            "slideId": range.slide_id,
+            "shapeId": range.shape_id,
+            "storyId": range.story_id,
+            "start": 0,
+            "end": 3,
+        },
+        "maxHeight": 100,
+    });
+    let request: RenderAround<Anchor> = serde_json::from_value(input.clone()).unwrap();
+    let mut expected = RenderAround::new(Anchor::Text(range));
+    expected.max_height = Some(100);
+    assert_eq!(request, expected);
+    input["extra"] = json!(true);
+    assert!(serde_json::from_value::<RenderAround<Anchor>>(input).is_err());
+
+    let area = presentation.render_around(&request).unwrap();
+    let output = serde_json::to_value(&area).unwrap();
+    assert_eq!(output["page"], 1);
+    assert_eq!(output["pageCount"], 1);
+    assert!(output["anchorBounds"].is_array());
+    assert!(output.get("png").is_none());
 }
