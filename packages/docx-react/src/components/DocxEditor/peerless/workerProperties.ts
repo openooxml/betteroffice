@@ -12,6 +12,8 @@ function sectionAt(paragraphs: readonly { story: string; paraId: string }[], clo
 
 export async function readWorkerSection(controller: WorkerShellController, { atCaret = true }: { atCaret?: boolean } = {}): Promise<WorkerPropertyQuery> {
   const inBody = ({ story }: { story: string }) => story === 'body' || story.startsWith('body:');
+  const identity = () => JSON.stringify(controller.getSnapshot().view?.identity);
+  const opened = identity();
   for (let attempt = 0; atCaret && attempt < 3 && controller.getSnapshot().view?.workerSelection; attempt += 1) {
     try {
       const { version, value: { sections }, selection } = await controller.query({ kind: 'sectionProperties', paragraphs: [] });
@@ -30,7 +32,7 @@ export async function readWorkerSection(controller: WorkerShellController, { atC
       }
       const result = await controller.query({ kind: 'properties', target: { kind: 'section', section: target } });
       if (result.value && result.version === version) return result;
-    } catch { /* A read overtaken by a change is asked again. */ }
+    } catch (error) { if (identity() !== opened) throw error; }
   }
   const parts = await controller.query({ kind: 'partSnapshot' });
   const pageIndex = controller.ref.getCurrentPage() - 1;

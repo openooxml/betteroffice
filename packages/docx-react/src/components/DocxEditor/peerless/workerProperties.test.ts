@@ -130,6 +130,16 @@ for (const overtaken of [1, 2, 3]) {
   });
 }
 
+test('page setup does not open for a document that replaced the one it was asked for', async () => {
+  const { controller, query } = controllerOf(at('a'));
+  const { view } = controller.getSnapshot();
+  let session = 'one';
+  controller.getSnapshot = () => ({ view: { ...view, identity: { session, incarnation: 0, epoch: 0 } } }) as unknown as ReturnType<typeof controller.getSnapshot>;
+  query.mockImplementation(async () => { session = 'two'; throw new Error('Document was replaced'); });
+  await expect(readWorkerSection(controller)).rejects.toThrow('Document was replaced');
+  expect(query).toHaveBeenCalledTimes(1);
+});
+
 test('page setup keeps the page in view when every caret read is overtaken', async () => {
   const { controller, query } = controllerOf(at('a'));
   const answer = query.getMockImplementation()!;
