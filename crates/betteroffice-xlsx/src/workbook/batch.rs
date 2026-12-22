@@ -2897,6 +2897,7 @@ impl Workbook {
             step.operation.is_structure()
                 || step.operation.is_defined_name()
                 || step.operation.is_conditional_format()
+                || matches!(step.operation, EditOperation::AddTable { .. })
         });
         if request.steps.len() > MAX_STEPS
             && (history_step.is_some() || request.expect_version == version)
@@ -2912,6 +2913,11 @@ impl Workbook {
         {
             let message = if request.steps[index].operation.is_structure() {
                 "structure edits must be recorded in history"
+            } else if matches!(
+                request.steps[index].operation,
+                EditOperation::AddTable { .. }
+            ) {
+                "addTable edits must be recorded in history"
             } else {
                 "conditional-format and defined-name edits must be recorded in history"
             };
@@ -3206,6 +3212,14 @@ impl Workbook {
                     continue;
                 }
                 change.layout = true;
+                if matches!(op, Op::AddTable { .. }) {
+                    change
+                        .cells
+                        .extend(inverse.iter().filter_map(|undone| match undone {
+                            Op::SetCell { sheet, at, .. } => Some((*sheet, at.row, at.col)),
+                            _ => None,
+                        }));
+                }
             } else if let Op::SetCell { sheet, at, .. } = &op {
                 if moving
                     && current_cell_state(&self.model, *sheet, *at)

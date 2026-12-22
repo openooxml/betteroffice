@@ -4113,6 +4113,7 @@ pub(crate) fn is_structural_op(op: &Op) -> bool {
             | Op::DeleteDefinedName { .. }
             | Op::SetDefinedNames { .. }
             | Op::SetTables { .. }
+            | Op::RestoreTable { .. }
             | Op::AddTable { .. }
             | Op::RestoreTableColumn { .. }
     )
@@ -5179,6 +5180,7 @@ fn requires_full_semantic_sync(op: &Op) -> bool {
             | Op::RenameSheet { .. }
             | Op::RestoreSheet { .. }
             | Op::SetTables { .. }
+            | Op::RestoreTable { .. }
             | Op::AddTable { .. }
             | Op::RestoreTableColumn { .. }
     )
@@ -5226,6 +5228,7 @@ fn targeted_sheet_keys(
             }
             Op::SetDefinedNames { .. }
             | Op::SetTables { .. }
+            | Op::RestoreTable { .. }
             | Op::RestoreTableColumn { .. }
             | Op::SetDefinedName { .. }
             | Op::DeleteDefinedName { .. } => targets.push(None),
@@ -5316,6 +5319,7 @@ fn op_sheet(op: &Op) -> Option<SheetId> {
         | Op::DeleteDefinedName { .. }
         | Op::SetDefinedNames { .. }
         | Op::SetTables { .. }
+        | Op::RestoreTable { .. }
         | Op::RestoreTableColumn { .. } => None,
     }
 }

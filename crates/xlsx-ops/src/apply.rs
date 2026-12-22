@@ -923,6 +923,30 @@ fn apply_in_place_with_cell_restoration(
                 style: style.as_deref(),
             },
         ),
+        Op::RestoreTable { name, index, table } => {
+            let undone = match table {
+                Some(table) => {
+                    let index = (*index).min(wb.tables.len());
+                    wb.tables.insert(index, table.clone());
+                    Op::RestoreTable {
+                        name: name.clone(),
+                        index,
+                        table: None,
+                    }
+                }
+                None => {
+                    let Some(index) = wb.tables.iter().position(|table| table.name == *name) else {
+                        return Ok(InvertedOp(vec![]));
+                    };
+                    Op::RestoreTable {
+                        name: name.clone(),
+                        index,
+                        table: Some(wb.tables.remove(index)),
+                    }
+                }
+            };
+            Ok(InvertedOp(vec![undone]))
+        }
         Op::RestoreTableColumn { .. } => Ok(InvertedOp(vec![restore_table_column(wb, op)?])),
         Op::InsertRows { sheet, at, count } => insert_rows(wb, *sheet, *at, *count, op),
         Op::DeleteRows { sheet, at, count } => delete_rows(wb, *sheet, *at, *count, op),

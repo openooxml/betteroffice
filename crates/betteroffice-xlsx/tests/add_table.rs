@@ -370,3 +370,71 @@ fn shifting_or_sharing_a_created_table_is_refused() {
     let refusal = apply(&mut shared, json!([step("A1:B3", "Sales", json!({}))])).unwrap_err();
     assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
 }
+
+#[test]
+fn undoing_a_table_keeps_untracked_edits_to_others() {
+    let mut workbook = from_file(model());
+    apply(
+        &mut workbook,
+        json!([input("F1", "Key"), step("F1:F3", "Other", json!({}))]),
+    )
+    .unwrap();
+    apply(&mut workbook, json!([step("A1:B3", "Sales", json!({}))])).unwrap();
+    let untracked = |workbook: &mut Workbook, steps: Value| {
+        let request =
+            json!({ "expectVersion": workbook.version(), "steps": steps, "history": "none" });
+        workbook
+            .apply_edits(&serde_json::from_value(request).unwrap())
+            .unwrap()
+    };
+    let refusal = untracked(&mut workbook, json!([step("H1:H3", "Third", json!({}))])).unwrap_err();
+    assert_eq!(refusal.failure.code, EditFailureCode::InvalidStep);
+    untracked(&mut workbook, json!([input("F1", "Renamed")])).unwrap();
+    workbook.undo(CalculationOptions::default()).unwrap();
+    assert_eq!(workbook.model().tables.len(), 1);
+    assert_eq!(headers(&workbook), ["Renamed"]);
+    assert_saves(&workbook);
+}
+
+#[test]
+fn written_headers_are_reported() {
+    let mut workbook = from_file(model());
+    let applied = apply(&mut workbook, json!([step("B1:D3", "Sales", json!({}))])).unwrap();
+    assert_eq!(applied.receipts[0].changed_cells.len(), 2);
+    let cells = serde_json::to_value(&applied.receipts[0].changed_cells).unwrap();
+    assert_eq!(
+        (&cells[0]["a1"], &cells[1]["a1"]),
+        (&json!("C1"), &json!("D1"))
+    );
+}
+
+#[test]
+fn protected_sheets_refuse_tables_from_raw_ops() {
+    let mut parts = ooxml_opc::unzip_parts(&from_file(model()).save().unwrap()).unwrap();
+    for (path, bytes) in &mut parts {
+        if path == "xl/worksheets/sheet1.xml" {
+            *bytes = String::from_utf8(bytes.clone())
+                .unwrap()
+                .replace(
+                    "</sheetData>",
+                    r#"</sheetData><sheetProtection sheet="1"/>"#,
+                )
+                .into_bytes();
+        }
+    }
+    let mut workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+    let before = workbook.model().clone();
+    let op = Op::AddTable {
+        sheet: SheetId(0),
+        range: CellRange::parse_a1("C1:D3").unwrap(),
+        name: "Sales".into(),
+        style: None,
+        header_row: true,
+        totals_row: false,
+    };
+    let error = workbook
+        .apply_ops(vec![op], CalculationOptions::default())
+        .unwrap_err();
+    assert!(error.to_string().contains("protected"), "{error}");
+    assert_eq!(*workbook.model(), before);
+}

@@ -5647,6 +5647,7 @@ impl Workbook {
                 | Op::SetChartAnchor { .. }
                 | Op::SetDefinedNames { .. }
                 | Op::SetTables { .. }
+                | Op::RestoreTable { .. }
                 | Op::AddConditionalFormat { .. }
                 | Op::RemoveConditionalFormat { .. }
                 | Op::SetConditionalFormats { .. }
@@ -6851,6 +6852,7 @@ fn worksheet_edit_target(op: &Op) -> Option<SheetId> {
         | Op::RestoreSheet { .. }
         | Op::SetDefinedNames { .. }
         | Op::SetTables { .. }
+        | Op::RestoreTable { .. }
         | Op::RestoreTableColumn { .. }
         | Op::SetDefinedName { .. }
         | Op::DeleteDefinedName { .. } => None,
@@ -7186,6 +7188,7 @@ fn validate_op(model: &WorkbookModel, op: &Op) -> Result<()> {
         Op::RestoreSheet { .. }
         | Op::SetDefinedNames { .. }
         | Op::SetTables { .. }
+        | Op::RestoreTable { .. }
         | Op::RestoreTableColumn { .. }
         | Op::SetCharts { .. }
         | Op::SetConditionalFormats { .. }
@@ -8599,6 +8602,7 @@ impl CalculationScope {
             | Op::RestoreRowDimension { .. } => Self::Full,
             Op::SetDefinedNames { .. }
             | Op::SetTables { .. }
+            | Op::RestoreTable { .. }
             | Op::AddTable { .. }
             | Op::RestoreTableColumn { .. }
             | Op::SetDefinedName { .. }

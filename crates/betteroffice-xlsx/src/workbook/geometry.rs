@@ -105,7 +105,8 @@ impl Workbook {
                 | Op::SetDefinedName { .. }
                 | Op::DeleteDefinedName { .. }
                 | Op::SetDefinedNames { .. }
-                | Op::SetTables { .. } => {}
+                | Op::SetTables { .. }
+                | Op::RestoreTable { .. } => {}
                 Op::AddTable { sheet, range, .. } => {
                     delta
                         .sheets

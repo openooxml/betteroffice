@@ -766,6 +766,14 @@ fn op(tag: u8) -> S<Op> {
                 1..3
             )
         }),
+        47 => operation!(RestoreTable {
+            name: text(),
+            index: any::<usize>(),
+            table: opt(table(
+                0..3,
+                opt(record!(CreatedTable { style: opt(text()) }))
+            ))
+        }),
         _ => unreachable!(),
     }
 }
@@ -782,7 +790,7 @@ fn all_ops() -> S<Vec<Op>> {
 }
 
 fn any_op() -> S<Op> {
-    prop_oneof![40 => (0u8..40).prop_flat_map(op), 1 => op(44), 1 => op(45), 1 => op(46)].boxed()
+    prop_oneof![40 => (0u8..40).prop_flat_map(op), 1 => op(44), 1 => op(45), 1 => op(46), 1 => op(47)].boxed()
 }
 
 fn history() -> S<Vec<Vec<Op>>> {

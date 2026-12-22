@@ -418,6 +418,31 @@ impl Codec for Stylesheet {
     }
 }
 
+type TableRecord = (Option<StyledTable>, Option<CreatedTableRecord>);
+
+fn write_tables(tables: &[Table], w: &mut Writer) {
+    let styled = |table: &Table| (table.clone(), table.style.clone());
+    tables
+        .iter()
+        .map(|table| match &table.created {
+            Some(created) => (None, Some((styled(table), created.style.clone()))),
+            None => (Some(styled(table)), None),
+        })
+        .collect::<Vec<TableRecord>>()
+        .write(w);
+}
+
+fn read_tables(r: &mut Reader<'_>) -> SnapshotResult<Vec<Table>> {
+    Vec::<TableRecord>::read(r)?
+        .into_iter()
+        .map(|entry| match entry {
+            (Some(table), None) => Ok(styled_table(table)),
+            (None, Some(table)) => Ok(created_table(table)),
+            _ => Err(SnapshotError::new("invalid recovery table")),
+        })
+        .collect()
+}
+
 impl Codec for Op {
     fn write(&self, w: &mut Writer) {
         match self {
@@ -777,15 +802,13 @@ impl Codec for Op {
             }
             Self::SetTables { tables } if tables.iter().any(|table| table.created.is_some()) => {
                 w.u8(46);
-                let styled = |table: &Table| (table.clone(), table.style.clone());
-                tables
-                    .iter()
-                    .map(|table| match &table.created {
-                        Some(created) => (None, Some((styled(table), created.style.clone()))),
-                        None => (Some(styled(table)), None),
-                    })
-                    .collect::<Vec<(Option<StyledTable>, Option<CreatedTableRecord>)>>()
-                    .write(w);
+                write_tables(tables, w);
+            }
+            Self::RestoreTable { name, index, table } => {
+                w.u8(47);
+                name.write(w);
+                index.write(w);
+                write_tables(table.as_slice(), w);
             }
             Self::SetTables { tables } => {
                 w.u8(44);
@@ -1027,15 +1050,18 @@ impl Codec for Op {
                 style: Codec::read(r)?,
             },
             46 => Self::SetTables {
-                tables: Vec::<(Option<StyledTable>, Option<CreatedTableRecord>)>::read(r)?
-                    .into_iter()
-                    .map(|entry| match entry {
-                        (Some(table), None) => Ok(styled_table(table)),
-                        (None, Some(table)) => Ok(created_table(table)),
-                        _ => Err(SnapshotError::new("invalid recovery table")),
-                    })
-                    .collect::<SnapshotResult<_>>()?,
+                tables: read_tables(r)?,
             },
+            47 => {
+                let name = Codec::read(r)?;
+                let index = Codec::read(r)?;
+                let mut tables = read_tables(r)?;
+                let table = tables.pop();
+                if !tables.is_empty() {
+                    return Err(SnapshotError::new("invalid recovery table"));
+                }
+                Self::RestoreTable { name, index, table }
+            }
             _ => return Err(SnapshotError::new("invalid recovery Op")),
         })
     }

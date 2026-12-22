@@ -702,6 +702,33 @@ fn goldens() -> Vec<Golden> {
             canonical_minimal: r##"{"type":"setTables","tables":[]}"##,
         },
         Golden {
+            op: Op::RestoreTable {
+                name: "Sales".into(),
+                index: 1,
+                table: Some(xlsx_model::Table {
+                    name: "Sales".into(),
+                    sheet,
+                    range,
+                    header_rows: 1,
+                    totals_rows: 0,
+                    columns: vec!["Year".into()],
+                    style: Vec::new(),
+                    created: Some(xlsx_model::CreatedTable { style: None }),
+                }),
+            },
+            json: concat!(
+                r##"{"type":"restoreTable","name":"Sales","index":1,"##,
+                r##""table":{"name":"Sales","sheet":2,"##,
+                r##""range":{"start":{"row":0,"col":0},"end":{"row":1,"col":1}},"##,
+                r##""header_rows":1,"totals_rows":0,"columns":["Year"],"created":{}}}"##,
+            ),
+            minimal: r##"{"type":"restoreTable","name":"Sales","index":1}"##,
+            canonical_minimal: concat!(
+                r##"{"type":"restoreTable","name":"Sales","index":1,"##,
+                r##""table":null}"##,
+            ),
+        },
+        Golden {
             op: Op::AddTable {
                 sheet,
                 range,
@@ -1036,7 +1063,7 @@ mod well_formed {
     #[test]
     fn every_variant_has_full_and_minimal_serialization_goldens() {
         let cases = goldens();
-        assert_eq!(cases.len(), 43);
+        assert_eq!(cases.len(), 44);
         for Golden {
             op,
             json,

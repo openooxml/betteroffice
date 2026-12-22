@@ -29,6 +29,7 @@ INTERNAL_TAGS = {
     "restoreColStyles",
     "restoreRowStyles",
     "restoreSheet",
+    "restoreTable",
     "restoreTableColumn",
     "setTables",
 }

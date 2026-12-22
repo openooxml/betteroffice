@@ -34,8 +34,10 @@ pub(crate) fn add_table(
     };
     let columns = column_names(workbook, new)?;
     let sheet = &mut workbook.sheets[new.sheet.0 as usize];
-    let mut inverse = vec![Op::SetTables {
-        tables: workbook.tables.clone(),
+    let mut inverse = vec![Op::RestoreTable {
+        name: new.name.to_owned(),
+        index: workbook.tables.len(),
+        table: None,
     }];
     if new.header_row {
         for (col, name) in (new.range.start.col..).zip(&columns) {

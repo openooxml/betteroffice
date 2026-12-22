@@ -425,6 +425,13 @@ define_ops! {
             header_row: bool,
             totals_row: bool,
         },
+        /// Puts `table` at `index`, or removes the one called `name`.
+        #[doc(hidden)]
+        RestoreTable => "restoreTable" {
+            name: String,
+            index: usize,
+            table: Option<Table>,
+        },
         #[doc(hidden)]
         RestoreTableColumn => "restoreTableColumn" {
             sheet: SheetId,

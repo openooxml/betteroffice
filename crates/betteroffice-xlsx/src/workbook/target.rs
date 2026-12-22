@@ -714,6 +714,7 @@ impl Workbook {
             Op::DeleteRows { sheet, .. } => (sheet, "deleteRows", "deleting rows"),
             Op::InsertCols { sheet, .. } => (sheet, "insertColumns", "inserting columns"),
             Op::DeleteCols { sheet, .. } => (sheet, "deleteColumns", "deleting columns"),
+            Op::AddTable { sheet, .. } => (sheet, "", "adding tables"),
             _ => return Ok(()),
         };
         let (Some(origin), Some(slot)) = (
