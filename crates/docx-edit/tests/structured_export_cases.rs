@@ -2283,6 +2283,13 @@ fn quotes_start_below_the_text_of_long_and_empty_numbered_items() {
         "100. Item\n     > Box\n",
         "<!-- docx-export:1 -->\n101. \n     > Box\n"
     )));
+
+    let numbering = numbering
+        .replace("decimal", "lowerLetter")
+        .replace("%1.", " (%1)");
+    let bytes = Package::new(&xml).numbering(&numbering).bytes();
+    let result = export_docx_markdown(&bytes, &options(RevisionView::Accepted)).unwrap();
+    assert!(result.markdown.contains(" Item\n   > Box\n"));
 }
 
 #[test]
@@ -2292,15 +2299,20 @@ fn quotes_leave_out_the_names_and_notes_of_shapes_without_text() {
     let result = box_markdown(&para("0E820019", &box_run(1, &blocks)));
     assert!(result.markdown.ends_with("\n\n> Total\n"));
 
+    let math = "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>";
     let empty = box_run(1, &format!("<w:p>{shape}</w:p>"));
-    let result = box_markdown(&para("0E82001A", &empty));
+    let result = box_markdown(&para("0E82001A", &format!("{math}{empty}")));
     assert_box_marker(&result, "wps:txbx");
     assert!(!result.markdown.contains("\n>"));
     let unsupported = result
         .diagnostics
         .iter()
-        .filter(|note| note.code == DiagnosticCode::UnsupportedContent);
-    assert_eq!(unsupported.count(), 1);
+        .filter(|note| note.code == DiagnosticCode::UnsupportedContent)
+        .map(|note| note.message.as_str());
+    assert!(unsupported.eq([
+        "An inline m:oMath is not represented in the export.",
+        "An inline wps:txbx is not represented in the export.",
+    ]));
 }
 
 #[test]

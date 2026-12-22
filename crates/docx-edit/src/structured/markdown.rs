@@ -905,15 +905,14 @@ impl<'a> Renderer<'a> {
             } => {
                 let text = lines(&self.trimmed_inlines(&paragraph.inlines));
                 let marker = self.list_marker(list);
+                let item = format!("{marker} {}", text.trim_start());
+                let content = item
+                    .trim_start_matches(|ch: char| ch != ' ')
+                    .trim_start_matches(' ');
+                let level = usize::from(list.level) * 4;
+                indent = level + item.len() - content.len();
                 output.push_str(prefix);
-                let _ = writeln!(
-                    output,
-                    "{}{marker} {}",
-                    "    ".repeat(usize::from(list.level)),
-                    text.trim_start()
-                );
-                let width = marker.find(' ').unwrap_or(marker.len()) + 1;
-                indent = usize::from(list.level) * 4 + width;
+                let _ = writeln!(output, "{:level$}{item}", "");
                 self.in_list = true;
             }
             BlockKind::Table { table } => {

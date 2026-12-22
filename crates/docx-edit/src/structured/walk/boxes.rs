@@ -104,21 +104,26 @@ impl Exporter<'_> {
             let story = format!("box:{}", self.scratch_stories);
             self.scratch_stories += 1;
             let before = self.building;
+            let pending = std::mem::take(&mut self.pending);
+            let counts = self.pending_counts.clone();
             let outer = std::mem::replace(&mut self.show_hidden, self.styles_disagree_on_hidden);
             let wrappers = std::mem::replace(&mut self.boxes.outer_wrappers, self.wrappers);
             let built = self.scratch_blocks(ctx, &story, nodes, owner, depth);
             self.boxes.outer_wrappers = wrappers;
             self.show_hidden = outer;
+            let rest = std::mem::replace(&mut self.pending, pending);
             if let Ok(built) = built {
                 let (blocks, notes): (Vec<_>, Vec<_>) = built
                     .into_iter()
                     .map(|built| (built.block, built.diagnostics))
                     .unzip();
                 if has_text(&blocks, self.options.markdown) {
-                    self.pending.extend(notes.into_iter().flatten());
+                    self.pending
+                        .extend(notes.into_iter().flatten().chain(rest));
                     stories.push(blocks);
                 } else {
                     self.building = before;
+                    self.pending_counts = counts;
                 }
             }
         }
