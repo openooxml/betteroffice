@@ -23,6 +23,7 @@ export interface RelaySocket {
   close(code?: number, reason?: string): unknown;
   /** Ends the connection at once and gives up what is still queued. */
   terminate?(): unknown;
+  ping?(data?: Uint8Array): unknown;
   /** Bytes accepted by send() that have not left the process yet. */
   getBufferedAmount?(): number;
   readonly readyState?: number;
@@ -50,6 +51,8 @@ export const MAX_AWARENESS_CLIENTS_PER_SOCKET = 8;
 /** How long a closing socket may stand still: before anything left its queue, and after that. */
 const CLOSING_STALL_MS = 16_000;
 const CLOSING_PAUSE_MS = 104_000;
+/** Payload of the ping behind the last byte: its pong says that the client has read everything. */
+const DELIVERED = new TextEncoder().encode("delivered");
 
 interface SocketState {
   ws: RelaySocket;
@@ -68,13 +71,14 @@ interface SocketState {
   owesAwareness: boolean;
 }
 
-/** A socket out of its room that closes once its queue is delivered. */
+/** A socket out of its room that closes once the client has read its queue. */
 interface ClosingSocket {
   userId: string;
   fileKey: string;
   code: number;
   reason: string;
   timer: ReturnType<typeof setTimeout>;
+  pinged: boolean;
 }
 
 function queuedBytes(ws: RelaySocket): number {
@@ -285,6 +289,7 @@ export class CollabRelay {
         code,
         reason: safeReason(reason),
         timer: setTimeout(() => this.#terminate(ws), CLOSING_STALL_MS).unref(),
+        pinged: false,
       });
       this.detach(ws);
       return;
@@ -308,24 +313,38 @@ export class CollabRelay {
     } catch {}
   }
 
-  /** Answers what a socket is owed, or closes a closing one, once its queue is empty. */
+  /** Answers what a socket is owed; asks the client of a closing one, once its queue is empty, whether everything has arrived. */
   drained(ws: RelaySocket): void {
     const closing = this.#closing.get(ws);
-    if (queuedBytes(ws) > 0) {
-      if (!closing) return;
-      clearTimeout(closing.timer);
-      closing.timer = setTimeout(() => this.#terminate(ws), CLOSING_PAUSE_MS).unref();
-      return;
-    }
     if (!closing) {
       const state = this.#bySocket.get(ws);
       if (state && this.#authorize(state)) this.#answer(state);
       return;
     }
-    this.#forgetClosing(ws);
+    if (closing.pinged) return;
+    clearTimeout(closing.timer);
+    if (queuedBytes(ws) > 0) {
+      closing.timer = setTimeout(() => this.#terminate(ws), CLOSING_PAUSE_MS).unref();
+      return;
+    }
+    closing.pinged = true;
+    closing.timer = setTimeout(() => this.#finish(ws), CLOSING_PAUSE_MS).unref();
+    try {
+      ws.ping?.(DELIVERED);
+    } catch {}
+  }
+
+  #finish(ws: RelaySocket): void {
+    const closing = this.#forgetClosing(ws);
+    if (!closing) return;
     try {
       ws.close(closing.code, closing.reason);
     } catch {}
+  }
+
+  #pong(ws: RelaySocket, data?: Uint8Array): void {
+    if (data && this.#closing.get(ws)?.pinged && Buffer.from(DELIVERED).equals(data)) this.#finish(ws);
+    else this.ping(ws);
   }
 
   #send(state: SocketState, frame: Uint8Array): boolean {
@@ -576,8 +595,7 @@ export class CollabRelay {
         this.handleMessage(ws, message);
       },
       drain: (ws: RelaySocket) => {
-        // Bun does not end the TCP connection for a close() inside this handler.
-        setTimeout(() => this.drained(ws), 0);
+        this.drained(ws);
       },
       close: (ws: RelaySocket) => {
         this.#forgetClosing(ws);
@@ -586,8 +604,8 @@ export class CollabRelay {
       ping: (ws: RelaySocket) => {
         this.ping(ws);
       },
-      pong: (ws: RelaySocket) => {
-        this.ping(ws);
+      pong: (ws: RelaySocket, data?: Uint8Array) => {
+        this.#pong(ws, data);
       },
     };
   }
