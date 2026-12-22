@@ -176,7 +176,7 @@
       "invalidArguments": "Denne værdi er ikke gyldig.",
       "inputFailed": "Celleindtastningen før denne kunne ikke gemmes.",
       "editUnsupported": "Denne ændring kan ikke anvendes her. Projektmappen er uændret.",
-      "editUnsupportedChart": "Denne ændring kan ikke anvendes: Et diagram bruger celler, som den ville flytte. Projektmappen er uændret.",
+      "editUnsupportedChart": "Denne ændring kan ikke anvendes: Et diagram, et billede eller en figur bruger celler, som den ville flytte. Projektmappen er uændret.",
       "editUnsupportedTable": "Denne ændring kan ikke anvendes: En tabel bruger celler, som den ville flytte. Projektmappen er uændret.",
       "editUnsupportedPivot": "Denne ændring kan ikke anvendes: En pivottabel bruger celler, som den ville flytte. Projektmappen er uændret.",
       "editUnsupportedFill": "Denne udfyldning kan ikke anvendes: Den ville ændre celler med links, noter eller regler. Projektmappen er uændret.",

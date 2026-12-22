@@ -176,7 +176,7 @@
       "invalidArguments": "此值无效。",
       "inputFailed": "之前的单元格输入无法保存。",
       "editUnsupported": "无法在此处应用此编辑。工作簿未更改。",
-      "editUnsupportedChart": "无法应用此编辑：图表使用了此编辑会移动的单元格。工作簿未更改。",
+      "editUnsupportedChart": "无法应用此编辑：图表、图片或形状使用了此编辑会移动的单元格。工作簿未更改。",
       "editUnsupportedTable": "无法应用此编辑：表格使用了此编辑会移动的单元格。工作簿未更改。",
       "editUnsupportedPivot": "无法应用此编辑：数据透视表使用了此编辑会移动的单元格。工作簿未更改。",
       "editUnsupportedFill": "无法应用此填充：它会更改包含链接、批注或规则的单元格。工作簿未更改。",
