@@ -1047,14 +1047,14 @@ export function createPeerlessShellController(initial: Options) {
     if (receipt) return receipt;
     return { ok: false as const, version: request.expectVersion, failure: { code: (outcome.reason ?? 'unsupported') as import('@betteroffice/docx/yrs').DocxEditFailureCode, message: outcome.reason ?? 'Worker batch failed' } };
   };
-  const refreshPageNumbersResult = async (current: PeerlessEditSessionBinding, ticket: Extract<PeerlessAdmissionResult, { status: 'submitted' }>['ticket']) => {
+  const refreshPageNumbersResult = async (current: PeerlessEditSessionBinding, ticket: Extract<PeerlessAdmissionResult, { status: 'submitted' }>['ticket']): ReturnType<DocxEditorRef['refreshPageNumbers']> => {
     const outcome = await ticket.ack;
     if (binding !== current) throw new Error('Document was replaced');
     const receipt = outcome.seq === undefined ? undefined : pageNumberResults.get(outcome.seq);
     if (outcome.seq !== undefined) pageNumberResults.delete(outcome.seq);
     if (receipt) return receipt;
-    if (outcome.reason === 'read-only' || outcome.reason === 'no-source' || outcome.reason === 'no-layout' || outcome.reason === 'unsettled') return { ok: false as const, reason: outcome.reason };
-    return { ok: false as const, reason: 'unsupported' as const };
+    const reason = (['read-only', 'no-source', 'no-layout', 'unsettled'] as const).find(reason => reason === outcome.reason);
+    return { ok: false, reason: reason ?? 'unsupported' };
   };
   const refreshPageNumbers: DocxEditorRef['refreshPageNumbers'] = async () => {
     if (mode() === 'suggesting') return { ok: false, reason: 'suggesting' };

@@ -129,6 +129,7 @@ export function useWorkerContextMenu(options: {
     if (!read || env.readOnly || env.mode !== 'editing') return;
     const pointed = async () => {
       if (!geometry || !page || !box?.width || !box.height) return snapshot.workerSelection?.focus;
+      if (!geometry.documentVersion) return undefined;
       const hit = await read({ kind: 'pointPosition', expectVersion: geometry.documentVersion,
         hit: { position: -1, pageIndex: page.page.pageIndex, region: 'body' }, nativePoint: { page: page.page,
           x: (event.clientX - box.left) * page.bounds.width / box.width, y: (event.clientY - box.top) * page.bounds.height / box.height,

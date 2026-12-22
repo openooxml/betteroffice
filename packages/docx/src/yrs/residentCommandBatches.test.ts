@@ -100,28 +100,28 @@ test('refreshPageNumbers renumbers contents entries as one undo step and then ch
   const arm = await openCommandEngine([], { bodyXml });
   expect(arm.engine.isInContents('body', arm.engine.paragraphs('body')[0]!.paraId)).toBe(true);
   expect(arm.engine.isInContents('body', arm.engine.paragraphs('body')[2]!.paraId)).toBe(false);
+  const numbers = () => [texts(arm)[0]!.split('\t')[1], arm.engine.storySegments('body').flatMap((segment) =>
+    segment.kind === 'embed' && segment.embedKind === 'field' ? [segment.payload.displayText] : []).at(-1)];
+  expect(numbers()).toEqual(['99', '98']);
   const refreshCommand = command(arm, 'refreshPageNumbers', {});
   const refreshed = execute(arm, refreshCommand);
   expect(refreshed.status).toBe('applied');
-  expect(refreshed.editState.pageNumbers).toEqual({ seq: refreshCommand.seq, result: { ok: true, changed: 2 } });
-  expect(texts(arm).join('\n')).not.toContain('99');
-  expect(texts(arm).join('\n')).not.toContain('98');
+  expect(refreshed.editState?.pageNumbers).toEqual({ seq: refreshCommand.seq, result: { ok: true, changed: 2 } });
+  expect(numbers()).toEqual(['1', '1']);
   const version = arm.engine.proposalEngine.version();
   const again = execute(arm, command(arm, 'refreshPageNumbers', {}));
   expect(again.status).toBe('noop');
-  expect(again.editState.pageNumbers?.result).toEqual({ ok: true, changed: 0 });
+  expect(again.editState?.pageNumbers?.result).toEqual({ ok: true, changed: 0 });
   expect(arm.engine.proposalEngine.version()).toBe(version);
   expect(snapshot(arm).canUndo).toBe(true);
   execute(arm, command(arm, 'undo', {}));
-  expect(texts(arm).join('\n')).toContain('99');
-  expect(texts(arm).join('\n')).toContain('98');
+  expect(numbers()).toEqual(['99', '98']);
   execute(arm, command(arm, 'redo', {}));
-  expect(texts(arm).join('\n')).not.toContain('99');
+  expect(numbers()).toEqual(['1', '1']);
   arm.state.readOnly = true;
   const before = snapshot(arm);
   const refused = execute(arm, command(arm, 'refreshPageNumbers', {}));
-  expect(refused.status).toBe('refused');
-  expect(refused.reason).toBe('read-only');
+  expect(refused).toMatchObject({ status: 'refused', reason: 'read-only' });
   expect(snapshot(arm)).toEqual(before);
 }, TIMEOUT);
 

@@ -251,7 +251,7 @@ class FakeWorker {
             cancelled ? { reason: 'dependency-refused' } : pasted === 'refused' ? { reason: 'paste-changed' } : {}),
         }],
         editState: { ...state.editState, readOnly, ...this.documentVersion(),
-          ...(command.kind === 'refreshPageNumbers' && !refused && !cancelled ? { pageNumbers: { seq: command.seq, result: { ok: true, changed: 2 } } } : {}) },
+          ...(command.kind === 'refreshPageNumbers' && !refused && !cancelled ? { pageNumbers: { seq: command.seq, result: { ok: true as const, changed: 2 } } } : {}) },
         ...((command.kind === 'select' || (command.kind === 'navigate' && (command.payload as yrs.DocxCommandPayloads['navigate']).extend)) ? { selection: { anchor: { story: 'body', paraId: 'a', offset: 0 }, focus: { story: 'body', paraId: 'a', offset: 13 } } } : {}),
         ...(pasted === 'applied' ? { selection: this.selection } : {}),
         ...(realSurface ? { frame: { ...commandFrame(command.seq + 1), coversThroughSeq: command.seq } } : {}),
