@@ -38,7 +38,6 @@ import type { WrapType } from '@betteroffice/docx/docx/wrapTypes';
 import type { ReactSidebarItem } from '../../plugin-api/types';
 import type { RenderedDomContext } from '../../plugin-api/types';
 import type { YrsToolbarSelection } from './yrsToolbar';
-import type { TrackedChangesResult } from '@betteroffice/docx/layout/render';
 import type { DocxEditorCollaborationOptions } from './types';
 import type { YrsCoreSession } from './hooks/useYrsCoreSession';
 import { partEditStory, type NoteEdit, type PartEdit, type PartEditTarget } from './partEdit';
@@ -114,7 +113,7 @@ export function DocxEditorPagedArea({
   sidebarItems,
   anchorPositions,
   onAnchorPositionsChange,
-  onYrsTrackedChangesChange,
+  beginTrackedChangesRead,
   onViewerCommentRangesChange,
   viewerSidebarActive,
   pluginRenderedDomContext,
@@ -224,7 +223,7 @@ export function DocxEditorPagedArea({
   sidebarItems: ReactSidebarItem[];
   anchorPositions: Map<string, number>;
   onAnchorPositionsChange: (positions: Map<string, number>) => void;
-  onYrsTrackedChangesChange: (result: TrackedChangesResult) => void;
+  beginTrackedChangesRead: PagedEditorProps['beginTrackedChangesRead'];
   onViewerCommentRangesChange?: PagedEditorProps['onViewerCommentRangesChange'];
   viewerSidebarActive?: boolean;
   pluginRenderedDomContext: RenderedDomContext | null | undefined;
@@ -526,7 +525,7 @@ export function DocxEditorPagedArea({
         commentsSidebarOpen={sidebarOpen}
         onAnchorPositionsChange={onAnchorPositionsChange}
         sidebarCommentIds={sidebarCommentIds}
-        onYrsTrackedChangesChange={onYrsTrackedChangesChange}
+        beginTrackedChangesRead={beginTrackedChangesRead}
         onViewerCommentRangesChange={onViewerCommentRangesChange}
         viewerSidebarActive={viewerSidebarActive}
         onTotalPagesChange={onTotalPagesChange}

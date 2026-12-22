@@ -576,6 +576,68 @@ for (const route of ['worker', 'in-thread'] as const) {
   }, 30_000);
 
   if (route === 'worker') {
+    const bold = '<w:b/><w:bCs/>';
+    const strong = '<w:rStyle w:val="Strong"/>';
+    const bothOff = '<w:b w:val="0"/><w:bCs w:val="0"/>';
+
+    async function saveHebrew(paragraph: string, mark: string) {
+      const zip = await JSZip.loadAsync(await pagedDocx(1));
+      const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+      const r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+      const types = await zip.file('[Content_Types].xml')!.async('string');
+      zip.file('[Content_Types].xml', types.replace('</Types>',
+        '<Override PartName="/word/styles.xml" ContentType="application/' +
+        'vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>'));
+      zip.file('word/_rels/document.xml.rels',
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        `<Relationship Id="rIdStyles" Type="${r}/styles" Target="styles.xml"/></Relationships>`);
+      zip.file('word/styles.xml', `<w:styles xmlns:w="${w}">` +
+        '<w:style w:type="paragraph" w:styleId="Answer">' +
+        `<w:name w:val="Answer"/><w:rPr>${paragraph}</w:rPr></w:style>` +
+        '<w:style w:type="character" w:styleId="Strong">' +
+        `<w:rPr>${bold}</w:rPr></w:style></w:styles>`);
+      const properties = mark ? `<w:rPr>${mark}</w:rPr>` : '';
+      zip.file('word/document.xml', `<w:document xmlns:w="${w}" ` +
+        'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">' +
+        '<w:body><w:p w14:paraId="1A000070"><w:pPr><w:pStyle w:val="Answer"/>' +
+        `${properties}</w:pPr></w:p><w:sectPr/></w:body></w:document>`);
+
+      const buffer = await zip.generateAsync({ type: 'arraybuffer' });
+      const { api, view } = await mountCommands(undefined, buffer);
+      const input = view.getByRole('textbox', { name: 'Document input' });
+      await act(async () => { api.focus(); });
+      const initiallyBold = api.commands.getState('bold').active === true;
+      for (const active of initiallyBold ? [false] : [true, false]) {
+        await act(async () => {
+          fireEvent.keyDown(input, { key: 'b', ctrlKey: true });
+          fireEvent.keyUp(input, { key: 'b' });
+          await api.flushPendingInput();
+        });
+        expect(api.commands.getState('bold').active).toBe(active);
+      }
+      await act(async () => {
+        fireEvent.input(input, { inputType: 'insertText', target: { value: 'שלום' } });
+        await api.flushPendingInput();
+      });
+      const saved = await api.save();
+      if (!saved) throw new Error('The editor did not return saved bytes');
+      const savedZip = await JSZip.loadAsync(saved);
+      return savedZip.file('word/document.xml')!.async('string');
+    }
+
+    for (const [label, paragraph, mark, expected] of [
+      ['no mark formatting', bold, '', bothOff],
+      ['a bold mark', bold, '<w:b/>', bothOff],
+      ['a complex-script bold mark', bold, '<w:bCs/>', bothOff],
+      ['both bold flags on the mark', bold, bold, bothOff],
+      ['the Strong character style alone', '', strong, strong + bothOff],
+    ] as const) {
+      test(`worker saves Hebrew without bold with ${label}`, async () => {
+        const xml = await saveHebrew(paragraph, mark);
+        expect(xml).toContain(`<w:r><w:rPr>${expected}</w:rPr><w:t>שלום</w:t></w:r>`);
+      }, 30_000);
+    }
+
     test('worker ref blur commits the active composition exactly once', async () => {
       const { api, view, worker } = await mountCommands();
       const input = view.getByRole('textbox', { name: 'Document input' });
