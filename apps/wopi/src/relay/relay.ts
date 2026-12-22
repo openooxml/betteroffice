@@ -38,6 +38,7 @@ export interface ResolvedHandle {
 }
 
 const BACKPRESSURE_LIMIT_BYTES = MAX_COLLABORATION_FRAME_BYTES + 2 * 1024 * 1024;
+const CONTROL_FRAME_HEADROOM_BYTES = 64 * 1024;
 const MAX_FRAME_HEADER_BYTES = 10;
 const AWARENESS_RATE_CAPACITY = 30;
 const AWARENESS_REFILL_PER_SECOND = 30;
@@ -464,7 +465,7 @@ export class CollabRelay {
   get websocket() {
     return {
       maxPayloadLength: MAX_COLLABORATION_FRAME_BYTES + 4096,
-      backpressureLimit: BACKPRESSURE_LIMIT_BYTES,
+      backpressureLimit: BACKPRESSURE_LIMIT_BYTES + CONTROL_FRAME_HEADROOM_BYTES,
       open: (ws: RelaySocket) => {
         const handle = ws.data?.handle;
         const resolved = handle ? this.resolve(handle) : null;

@@ -62,6 +62,7 @@ afterEach(async () => {
 });
 
 const TOKENS = ["SECRETTOKEN-relay-a-111", "SECRETTOKEN-relay-b-222", "SECRETTOKEN-relay-c-333"];
+const SEND_BACKPRESSURE_LIMIT_BYTES = 18 * 1024 * 1024;
 
 interface Setup {
   h: Harness;
@@ -458,7 +459,8 @@ describe("collab relay", () => {
     ];
     const session = joins[0]!.session;
     const relay = new CollabRelay(h.registry);
-    const limit = relay.websocket.backpressureLimit;
+    const limit = SEND_BACKPRESSURE_LIMIT_BYTES;
+    expect(relay.websocket.backpressureLimit).toBeGreaterThan(limit);
     const makeReply = (bytes: number) => {
       const payload = new Uint8Array(bytes - (2 + encodeVarUint(bytes).byteLength)).fill(0x5a);
       const frame = encodeSyncStep2(payload);
@@ -522,8 +524,9 @@ describe("collab relay", () => {
     const encode = spyOn(replica, "encodeStateAsUpdate").mockReturnValue(update);
     try {
       relay.handleMessage(socket, encodeSyncStep1(Uint8Array.of(0)));
+      expect(relay.hasSocket(a.session, a.user.id)).toBe(true);
       await waitFor(
-        () => socket.getBufferedAmount() > relay.websocket.backpressureLimit - replyBytes,
+        () => socket.getBufferedAmount() > SEND_BACKPRESSURE_LIMIT_BYTES - replyBytes,
         "first frame queued past the second frame threshold",
         30_000,
       );
