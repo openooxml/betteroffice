@@ -118,8 +118,7 @@ impl Exporter<'_> {
                     .map(|built| (built.block, built.diagnostics))
                     .unzip();
                 if has_text(&blocks, self.options.markdown) {
-                    self.pending
-                        .extend(notes.into_iter().flatten().chain(rest));
+                    self.pending.extend(notes.into_iter().flatten().chain(rest));
                     stories.push(blocks);
                 } else {
                     self.building = before;
