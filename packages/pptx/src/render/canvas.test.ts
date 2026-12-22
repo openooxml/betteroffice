@@ -736,11 +736,11 @@ describe('PPTX canvas replay', () => {
       calls: [{ text: 'ab ', x: 40 }, { text: '1', x: 70 }],
       scales: [1, 1.25],
     });
-    const squeezed = syntheticPositionedRun('ab', [[0, 40, 8], [1, 48, 8]]);
-    squeezed.width = 9.6;
+    const squeezed = syntheticPositionedRun('a\u6f22', [[0, 40, 4.8], [1, 44.8, 8]]);
+    squeezed.width = 12.8;
     expect(await fittedPositionedRun(squeezed)).toEqual({
-      calls: [{ text: 'ab', x: 40 }],
-      scales: [1],
+      calls: [{ text: 'a', x: 40 }, { text: '\u6f22', x: 44.8 }],
+      scales: [1, 1],
     });
   });
 

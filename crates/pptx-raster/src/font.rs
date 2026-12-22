@@ -128,8 +128,8 @@ const UNKERNED: ShapeFeature = ShapeFeature {
     tag: *b"kern",
     value: 0,
 };
-const FIT_MIN: f64 = 0.5;
-const FIT_TRAIL_MIN: f64 = 0.75;
+const FIT_SINGLE_MIN: f64 = 0.5;
+const FIT_MIN: f64 = 0.75;
 const FIT_MAX: f64 = 1.45;
 
 /// Whitespace as the canvas backend's `\s` reads it: ECMAScript white space and line terminators.
@@ -305,9 +305,9 @@ fn pieces(run: &PositionedTextRun) -> Option<(Vec<u16>, Vec<Piece>)> {
 }
 
 /// The stretch and shift of a piece measured `own` wide, as the canvas backend scales its pieces: the span to the next piece
-/// over the measured width, left at 1 for CJK, tab or degenerate pieces and outside 0.5 to 1.45, or 0.75 to 1.45 for the
-/// last piece or a piece ending in white space. The last piece's span ends at the run's stored width. A piece of one
-/// `1` or punctuation character is centered in a wider span.
+/// over the measured width, left at 1 for CJK, tab or degenerate pieces and outside 0.5 to 1.45 for a piece of one
+/// character that is not the last, or 0.75 to 1.45 for every other piece. The last piece's span ends at the run's
+/// stored width. A piece of one `1` or punctuation character is centered in a wider span.
 fn piece_fit(piece: &Piece, text: &[u16], own: f64, last: bool) -> (f64, f64) {
     let cjk = char::decode_utf16(text.iter().copied())
         .filter_map(Result::ok)
@@ -319,17 +319,15 @@ fn piece_fit(piece: &Piece, text: &[u16], own: f64, last: bool) -> (f64, f64) {
     } else {
         width / own
     };
-    let ends_in_space = char::decode_utf16(text.iter().copied())
-        .last()
-        .is_some_and(|ch| ch.is_ok_and(is_space));
-    let min = if last || ends_in_space {
-        FIT_TRAIL_MIN
+    let mut decoded = char::decode_utf16(text.iter().copied());
+    let first = decoded.next();
+    let single = matches!(&first, Some(Ok(_))) && decoded.next().is_none();
+    let min = if single && !last {
+        FIT_SINGLE_MIN
     } else {
         FIT_MIN
     };
-    let mut decoded = char::decode_utf16(text.iter().copied());
-    let centered =
-        matches!(decoded.next(), Some(Ok(ch)) if is_centered(ch)) && decoded.next().is_none();
+    let centered = single && matches!(&first, Some(Ok(ch)) if is_centered(*ch));
     if (fit - 1.0).abs() < 0.001 || !(min..=FIT_MAX).contains(&fit) {
         (1.0, 0.0)
     } else if fit > 1.0 && centered {
@@ -686,6 +684,46 @@ mod tests {
             .map(|glyph| (glyph.x, glyph.stretch))
             .collect();
         assert_eq!(drawn, [(40.0, 1.25), (50.0, 0.53125), (54.25, 1.0)]);
+    }
+
+    #[test]
+    fn a_two_character_piece_keeps_its_width_where_a_single_character_narrows() {
+        let placed = fitted_pieces(
+            &run(
+                "axWb",
+                &[
+                    (0, 40.0, 8.0),
+                    (1, 50.0, 8.0),
+                    (2, 58.0, 8.0),
+                    (3, 61.04, 8.0),
+                ],
+                29.04,
+            ),
+            0.0,
+            per_unit(8.0),
+        )
+        .unwrap();
+        let drawn: Vec<_> = placed
+            .iter()
+            .map(|glyph| (glyph.x, glyph.stretch))
+            .collect();
+        assert_eq!(
+            drawn,
+            [(40.0, 1.25), (50.0, 1.0), (58.0, 1.0), (61.04, 1.0)]
+        );
+        let placed = fitted_pieces(
+            &run(
+                "aWb",
+                &[(0, 40.0, 8.0), (1, 50.0, 8.0), (2, 55.52, 8.0)],
+                23.52,
+            ),
+            0.0,
+            per_unit(8.0),
+        )
+        .unwrap();
+        assert_eq!(placed[0].stretch, 1.25, "{placed:?}");
+        assert!((placed[1].stretch - 0.69).abs() < 1e-4, "{placed:?}");
+        assert_eq!(placed[2].stretch, 1.0, "{placed:?}");
     }
 
     #[test]

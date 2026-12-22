@@ -107,6 +107,28 @@ test('a piece ending in a space keeps its width where the same letter without it
   ]);
 });
 
+test('a two-character piece keeps its width where a single character narrows at the same ratio', () => {
+  const glyph = (cluster: number, x: number, advance: number) => ({ glyphId: cluster + 1, cluster, x, advance, xOffset: 0, yOffset: 0 });
+  const pair = {
+    text: 'axWb', start: 0, end: 4, x: 40, width: 29.04, fontId: 1, fontFamily: 'Franklin Gothic Book', fontSizePx: 20,
+    bold: false, italic: false, underline: false, color: '#000000',
+    glyphs: [glyph(0, 40, 8), glyph(1, 50, 8), glyph(2, 58, 8), glyph(3, 61.04, 8)],
+  } as PositionedTextRun;
+  expect(fittedPieceDecisions(pair, (text) => text.length * 8)).toEqual([
+    { start: 0, scale: 1.25, shift: 0 }, { start: 1, scale: 1, shift: 0 }, { start: 3, scale: 1, shift: 0 },
+  ]);
+  const single = {
+    text: 'aWb', start: 0, end: 3, x: 40, width: 23.52, fontId: 1, fontFamily: 'Franklin Gothic Book', fontSizePx: 20,
+    bold: false, italic: false, underline: false, color: '#000000',
+    glyphs: [glyph(0, 40, 8), glyph(1, 50, 8), glyph(2, 55.52, 8)],
+  } as PositionedTextRun;
+  const pieces = fittedPieceDecisions(single, (text) => text.length * 8)!;
+  expect(pieces.map(({ start }) => start)).toEqual([0, 1, 2]);
+  expect(pieces[0]!.scale).toBe(1.25);
+  expect(pieces[1]!.scale).toBeCloseTo(0.69, 5);
+  expect(pieces[2]!.scale).toBe(1);
+});
+
 test('a piece of several centered characters is stretched, and a lone 1 is centered', () => {
   const glyph = (cluster: number, x: number, advance: number) => ({ glyphId: cluster + 1, cluster, x, advance, xOffset: 0, yOffset: 0 });
   const several = {
