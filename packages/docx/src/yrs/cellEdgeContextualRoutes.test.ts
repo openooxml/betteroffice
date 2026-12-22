@@ -18,7 +18,7 @@ import { readTableFragment } from './clipboardFragment';
 import { documentToYrs } from './documentToYrs';
 import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
 import { buildDocxFromParts, expectCellSpacing, preloadSeedParityWasm } from './projectionParity.support';
-import { createResidentEngineSession } from './residentEngineSession';
+import { createResidentEngineSession, type ResidentEngineSession } from './residentEngineSession';
 import { ResidentEngineWorkerClient } from './residentEngineWorkerClient';
 
 beforeAll(async () => {
@@ -51,6 +51,7 @@ function contextualTable(rows: string, kind = ''): Uint8Array {
       <Relationship Id="rIdSettings" Type="${rel}/settings" Target="settings.xml"/>
     </Relationships>`)],
     ['word/styles.xml', toBytes(`<w:styles xmlns:w="${word}">
+      ${kind === 'implicit paragraph defaults' ? '' : '<w:docDefaults><w:pPrDefault/></w:docDefaults>'}
       <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>
         ${kind === 'inherited' ? '<w:pPr><w:contextualSpacing/></w:pPr>' : ''}
       </w:style>
@@ -229,6 +230,44 @@ test('a document without its original buffer keeps spacing just like createDocx'
   } finally {
     opened.destroy();
     projected.destroy();
+  }
+});
+
+test('known_limit_inserted_table_row_lacks_the_default_paragraph_spacing_until_reopened', async () => {
+  const bytes = contextualTable('', 'implicit paragraph defaults');
+  const height = (session: YrsSession | ResidentEngineSession, document: Document) => {
+    const { input, extras } = layoutInputs(session, document);
+    session.layoutDocumentWithRegionsRetainedJson(input);
+    const frame = applyFrameDelta(null, decodeFrameDelta(session.buildDisplayListFrame(extras, 0)));
+    return frameGeometry(frame, [0])[0]!.rows[0]!.height;
+  };
+  for (const createSession of [createYrsSession, createResidentEngineSession]) {
+    const session = await createSession();
+    try {
+      let document: Document;
+      if ('openDocument' in session) {
+        document = await parseDocx(bytes.slice().buffer, { preloadFonts: false });
+        session.openDocument(document, {});
+      } else {
+        document = session.openDocx(bytes, true).document;
+      }
+      const { paraId } = session.paragraphs('body')[0]!;
+      const story = session.insertTable({ story: 'body', paraId, offset: 0 }, 1, 1).createdStoryIds[0]!;
+      session.insertText({ story, paraId: session.paragraphs(story)[0]!.paraId, offset: 0 }, 'X');
+      expect(height(session, document)).toBeCloseTo(16.667, 2);
+      const saved = 'saveDocument' in session
+        ? new Uint8Array(await session.saveDocument(undefined, [], { full: false }))
+        : (await saveYrsDocx(session)).bytes;
+      const reopened = await createYrsSession();
+      try {
+        const host = reopened.openDocx(saved, true).document;
+        expect(height(reopened, host)).toBeCloseTo(29.667, 2);
+      } finally {
+        reopened.destroy();
+      }
+    } finally {
+      session.destroy();
+    }
   }
 });
 
