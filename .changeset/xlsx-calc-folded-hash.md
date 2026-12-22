@@ -1,5 +1,8 @@
 ---
 '@betteroffice/rust-crates': patch
+'@betteroffice/xlsx': patch
+'@betteroffice/xlsx-native': patch
+'@betteroffice/python-xlsx': patch
 ---
 
-xlsx-calc now uses hashbrown's maps for its dependency graph and folds sheet, name and table lookups into a stack buffer, dropping one heap allocation per sheet reference.
+Recalculating workbooks with many formulas is faster.

@@ -31,7 +31,7 @@ const FOLDED_STACK: usize = 64;
 /// runs `f` with `name` lowercased the same way the graph's maps are keyed,
 /// without allocating when the name is short and ASCII. names are folded into
 /// a stack buffer; anything else (long, or non-ASCII where `to_lowercase` can
-/// change the byte length) allocates, exactly as before.
+/// change the byte length) allocates.
 fn with_folded<R>(name: &str, f: impl FnOnce(&str) -> R) -> R {
     let bytes = name.as_bytes();
     if name.is_ascii() && bytes.len() <= FOLDED_STACK {
@@ -1559,6 +1559,28 @@ mod tests {
             .collect();
         out.sort();
         out
+    }
+
+    #[test]
+    fn with_folded_matches_to_lowercase() {
+        let mixed = "Ab".repeat(100);
+        for name in [
+            "",
+            "A",
+            &mixed[..63],
+            &mixed[..64],
+            &mixed[..65],
+            mixed.as_str(),
+            "Sheet 12.Q4_Total",
+            "İstanbul",
+            "K",
+            "ẞ",
+            "ΑΣ",
+            "年度",
+        ] {
+            let folded = with_folded(name, str::to_owned);
+            assert_eq!(folded, name.to_lowercase(), "{name:?}");
+        }
     }
 
     #[test]
