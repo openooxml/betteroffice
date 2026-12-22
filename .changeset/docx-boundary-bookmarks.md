@@ -1,6 +1,5 @@
 ---
-'@betteroffice/docx': patch
 '@betteroffice/rust-crates': patch
 ---
 
-Native session saves now preserve a bookmark enclosing a plain paragraph or collapsed at its start when you insert text at the start or in the middle, or delete all the text.
+In Rust, `EditingDoc::save_docx` now preserves a single bookmark around a one-run body paragraph or collapsed at its start when you insert plain text at the start or in the middle, or delete all the text.

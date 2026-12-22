@@ -11,4 +11,4 @@
 '@betteroffice/xlsx-native': patch
 ---
 
-Text shaping no longer allocates per character when preparing a measured run, removing two heap allocations per character on the per-keystroke layout path. Output is unchanged.
+Laying out text does less work per character while you type. Output is unchanged.
