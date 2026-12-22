@@ -2076,3 +2076,48 @@ fn text_box_replacement_keeps_tracked_marks_in_raw_blocks() {
     assert!(xml.contains("w:rPrChange"));
     assert!(xml.contains("<w:t>Edited</w:t>"));
 }
+
+fn raised_limits_text_box_package(outside: &str) -> Vec<u8> {
+    let mut parts = parts(&text_box_package("", outside));
+    let xml = String::from_utf8(parts.remove("word/document.xml").unwrap()).unwrap();
+    let padding: String = (0..1100)
+        .map(|index| format!(r#" w:budget{index}="x""#))
+        .collect();
+    let xml = xml.replacen("<w:body>", &format!("<w:body{padding}>"), 1);
+    parts.insert("word/document.xml".to_owned(), xml.into_bytes());
+    ooxml_opc::rezip_parts(&parts.into_iter().collect::<Vec<_>>()).unwrap()
+}
+
+#[test]
+fn text_box_replacement_with_raised_limits_keeps_tracked_mark() {
+    let marked = marked_paragraph();
+    let wrapper = format!(r#"<x:wrapper xmlns:x="urn:probe">{marked}</x:wrapper>"#);
+    let source = raised_limits_text_box_package(&wrapper);
+    let limits = ParseLimits {
+        max_attributes_per_element: 2048,
+        ..ParseLimits::default()
+    };
+    let mut document = Document::open_with_limits(&source, &limits).unwrap();
+    document
+        .replace_paragraph_text("1A000050", "Edited")
+        .unwrap();
+    let xml = document_xml(&document.save().unwrap());
+    assert_eq!(xml.matches("<w:rPrChange").count(), 1);
+    assert!(xml.contains("<w:t>Edited</w:t>"));
+}
+
+#[test]
+fn text_box_replacement_with_raised_limits_refuses_losing_tracked_mark() {
+    let source = raised_limits_text_box_package(&marked_paragraph());
+    let limits = ParseLimits {
+        max_attributes_per_element: 2048,
+        ..ParseLimits::default()
+    };
+    let mut document = Document::open_with_limits(&source, &limits).unwrap();
+    let result = document.replace_paragraph_text("1A000050", "Edited");
+    assert!(matches!(result, Err(Error::UnsupportedParagraphEdit(_))));
+    let xml = document_xml(&document.save().unwrap());
+    assert_eq!(xml.matches("<w:rPrChange").count(), 1);
+    assert!(xml.contains("<w:t>Boxed</w:t>"));
+    assert!(!xml.contains("<w:t>Edited</w:t>"));
+}

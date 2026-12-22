@@ -569,10 +569,10 @@ impl Document {
         Ok(self.tracked_marks.insert(marks))
     }
 
-    pub(super) fn marks_before_box_edit(&mut self) -> Result<usize> {
+    pub(super) fn marks_before_box_edit(&mut self) -> Option<usize> {
         let cached = self.tracked_marks.is_some();
-        if self.tracked_mark_ordinals()?.is_empty() {
-            return Ok(0);
+        if self.tracked_mark_ordinals().ok()?.is_empty() {
+            return Some(0);
         }
         if !cached {
             self.tracked_marks = None;
@@ -580,22 +580,21 @@ impl Document {
         self.saved_mark_count(self.save_report())
     }
 
-    pub(super) fn saved_mark_count(&self, saved: Result<SaveReport>) -> Result<usize> {
-        let Ok(report) = saved else {
-            return Ok(0);
-        };
-        let limits = docx_parse::xml::ParseLimits::default();
-        let mut budget = ParseBudget::new(&limits);
-        let path = office_document_path(&self.original_parts, &mut budget)?;
+    pub(super) fn saved_mark_count(&self, saved: Result<SaveReport>) -> Option<usize> {
+        let report = saved.ok()?;
+        let mut budget = ParseBudget::new(&self.parse_limits);
+        let path = office_document_path(&self.original_parts, &mut budget).ok()?;
         let parts = ooxml_opc::unzip_parts_where(
             &report.bytes,
             ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES,
             |part| part.eq_ignore_ascii_case(&path),
         )
-        .map_err(docx_parse::ParseError::Container)?;
+        .ok()?;
         match parts.first() {
-            Some((part, xml)) => Ok(tracked_marks_in_part(part, xml, &mut budget)?.len()),
-            None => Ok(0),
+            Some((part, xml)) => tracked_marks_in_part(part, xml, &mut budget)
+                .ok()
+                .map(|marks| marks.len()),
+            None => Some(0),
         }
     }
 
