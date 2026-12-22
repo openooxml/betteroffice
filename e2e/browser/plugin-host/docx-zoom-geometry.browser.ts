@@ -17,6 +17,7 @@ type Normalized = { x: number; y: number; width: number; height: number };
 
 interface ZoomGeometryApi {
   ready(): boolean;
+  whenLayoutComplete(): Promise<number>;
   read(which: 'held' | 'evented' | 'fresh'): Promise<ZoomRead>;
   setZoom(zoom: number): void;
   setWidth(px: number): void;
@@ -78,11 +79,19 @@ function settled(reads: Reads, zoom: number, baseline: Normalized | null) {
 async function open(page: Page, route: string) {
   await page.goto(route === 'in-thread'
     ? '/docx-zoom-geometry.html?engine=in-thread'
-    : '/docx-zoom-geometry.html');
+    : route === 'legacy-sync'
+      ? '/docx-zoom-geometry.html?engine=legacy-sync'
+      : '/docx-zoom-geometry.html');
   await expect(page.locator('canvas[data-page-index="0"]')).toBeVisible({ timeout: 120_000 });
   await expect.poll(() => page.evaluate(() =>
     (window as unknown as { __zoomGeometry: ZoomGeometryApi }).__zoomGeometry.ready()
   ), { timeout: 60_000 }).toBe(true);
+  await page.evaluate(async () => {
+    const api = (window as unknown as { __zoomGeometry: ZoomGeometryApi }).__zoomGeometry;
+    await document.fonts.ready;
+    await api.whenLayoutComplete();
+    await document.fonts.ready;
+  });
 }
 
 async function pollReads(page: Page, zoom: number, baseline: Normalized | null): Promise<Reads> {
@@ -98,6 +107,22 @@ async function pollReads(page: Page, zoom: number, baseline: Normalized | null):
 async function eventMark(page: Page): Promise<number> {
   return page.evaluate(() =>
     (window as unknown as { __zoomGeometry: ZoomGeometryApi }).__zoomGeometry.events().length);
+}
+
+async function lastLayoutId(page: Page): Promise<string | null> {
+  const events = await page.evaluate(() =>
+    (window as unknown as { __zoomGeometry: ZoomGeometryApi }).__zoomGeometry.events());
+  return events.filter((event) => event.type === 'layout-change').at(-1)?.layoutId ?? null;
+}
+
+async function waitForNewLayout(page: Page, route: string, previous: string | null) {
+  const deadline = Date.now() + 10_000;
+  let current = await lastLayoutId(page);
+  while (current === previous && Date.now() < deadline) {
+    await page.waitForTimeout(100);
+    current = await lastLayoutId(page);
+  }
+  expect(current, `${route} edit layout id`).not.toBe(previous);
 }
 
 async function nullViewportsSince(page: Page, since: number): Promise<number> {
@@ -152,15 +177,27 @@ async function setZoom(page: Page, zoom: number) {
     (window as unknown as { __zoomGeometry: ZoomGeometryApi }).__zoomGeometry.setZoom(value), zoom);
 }
 
-for (const route of ['in-thread', 'worker'] as const) {
+for (const route of ['in-thread', 'worker', 'legacy-sync'] as const) {
   test(`held geometry survives zoom 1 to 1.5 (${route})`, async ({ page }) => {
     await open(page, route);
     const baseline = await baselineAtZoomOne(page, route);
     const since = await eventMark(page);
     await setZoom(page, 1.5);
-    await assertStep(page, route, 'zoom-1-to-1.5', 1.5, baseline, since, route === 'in-thread');
+    await assertStep(page, route, 'zoom-1-to-1.5', 1.5, baseline, since, route !== 'worker');
   });
 
+  test(`held geometry survives zoom there and back (${route})`, async ({ page }) => {
+    await open(page, route);
+    const baseline = await baselineAtZoomOne(page, route);
+    const since = await eventMark(page);
+    await setZoom(page, 1.5);
+    await frames(page, 1);
+    await setZoom(page, 1);
+    await assertStep(page, route, 'there-and-back', 1, baseline, since, route !== 'worker');
+  });
+}
+
+for (const route of ['in-thread', 'worker'] as const) {
   test(`held geometry survives zoom 1.5 to 0.75 (${route})`, async ({ page }) => {
     await open(page, route);
     const baseline = await baselineAtZoomOne(page, route);
@@ -184,24 +221,19 @@ for (const route of ['in-thread', 'worker'] as const) {
     await assertStep(page, route, 'two-zooms-one-tick', 0.9, baseline, since, route === 'in-thread');
   });
 
-  test(`held geometry survives zoom there and back (${route})`, async ({ page }) => {
-    await open(page, route);
-    const baseline = await baselineAtZoomOne(page, route);
-    const since = await eventMark(page);
-    await setZoom(page, 1.5);
-    await frames(page, 1);
-    await setZoom(page, 1);
-    await assertStep(page, route, 'there-and-back', 1, baseline, since, route === 'in-thread');
-  });
-
   test(`held geometry survives a container width change (${route})`, async ({ page }) => {
     await open(page, route);
     const baseline = await baselineAtZoomOne(page, route);
+    const beforePageRect = (await readAll(page)).held.pageRect;
     const since = await eventMark(page);
     await page.evaluate(() =>
       (window as unknown as { __zoomGeometry: ZoomGeometryApi }).__zoomGeometry.setWidth(680));
     await frames(page, 2);
-    await assertStep(page, route, 'width-change', 1, baseline, since);
+    const reads = await assertStep(page, route, 'width-change', 1, baseline, since);
+    const afterPageRect = reads.held.pageRect;
+    expect(beforePageRect !== null && afterPageRect !== null &&
+      (afterPageRect.x !== beforePageRect.x || afterPageRect.width !== beforePageRect.width),
+      `${route} width-change pageRect`).toBe(true);
   });
 
   test(`held geometry survives hidden and shown (${route})`, async ({ page }) => {
@@ -254,8 +286,12 @@ for (const route of ['in-thread', 'worker'] as const) {
     await open(page, route);
     const baseline = await baselineAtZoomOne(page, route);
     const since = await eventMark(page);
-    await operate(page, async () =>
-      (window as unknown as { __zoomGeometry: ZoomGeometryApi }).__zoomGeometry.editText());
+    const layoutBefore = await lastLayoutId(page);
+    const edited = await operate(page, async () =>
+      (window as unknown as { __zoomGeometry: ZoomGeometryApi }).__zoomGeometry.editText()) as { ok?: unknown; applied?: unknown };
+    expect(edited.ok, `${route} edit ok`).toBe(true);
+    expect(edited.applied, `${route} edit applied`).toBe(true);
+    await waitForNewLayout(page, route, layoutBefore);
     await assertStep(page, route, 'edit', 1, baseline, since);
   });
 }

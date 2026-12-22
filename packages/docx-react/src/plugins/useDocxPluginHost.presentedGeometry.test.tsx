@@ -133,7 +133,7 @@ function setup(viewer = false, overlay?: DocxPluginDefinition<null>['overlay']) 
     pages,
     layer,
     present: () => markPresented(pages, displayList),
-    attachLayer: () => result.current.overlayLayerRef(layer),
+    attachLayer: (element: HTMLDivElement = layer) => result.current.overlayLayerRef(element),
     emitDom: () =>
       result.current.onRenderedDomContext(createRenderedDomContext(pages, 1), queries),
   };
@@ -446,4 +446,29 @@ test('geometry kept from before still answers when an equal context is published
     view.present();
   });
   expect(answers()).toBe(true);
+});
+
+test('geometry kept from before answers null when its layer was replaced and an equal context is published again', async () => {
+  const view = setup();
+  await act(async () => { view.attachLayer(); view.emitDom(); view.present(); });
+  await waitFor(() => expect(Boolean(view.result.current.activations[0]?.context.geometry)).toBe(true));
+  const kept = view.result.current.activations[0]!.context.geometry!;
+  const answers = (geometry: typeof kept | null) => {
+    const rect = geometry?.toOverlayRect({ x: 0, y: 0, width: 100, height: 200 });
+    return rect !== null && rect !== undefined;
+  };
+  expect(answers(kept)).toBe(true);
+  const nextLayer = document.createElement('div');
+  nextLayer.getBoundingClientRect = () => new DOMRect(0, 0, 100, 200);
+  view.layer.remove();
+  document.body.append(nextLayer);
+  await act(async () => {
+    view.attachLayer(nextLayer);
+    view.result.current.onRenderedDomContext(createRenderedDomContext(view.pages, 1), view.queries);
+    view.present();
+  });
+  await waitFor(() => expect(answers(view.result.current.activations[0]?.context.geometry ?? null)).toBe(true));
+  expect(answers(kept)).toBe(false);
+  expect(kept.toOverlayRect({ x: 0, y: 0, width: 100, height: 200 }) === null).toBe(true);
+  nextLayer.remove();
 });

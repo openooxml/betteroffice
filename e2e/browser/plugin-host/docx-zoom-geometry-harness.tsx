@@ -37,6 +37,7 @@ type Which = 'held' | 'fresh' | 'evented';
 
 interface ZoomGeometryApi {
   ready(): boolean;
+  whenLayoutComplete(): Promise<number>;
   target(): Promise<DocxGeometryTarget | null>;
   read(which: Which): Promise<ZoomRead>;
   setZoom(zoom: number): void;
@@ -46,7 +47,9 @@ interface ZoomGeometryApi {
   events(): ZoomEvent[];
 }
 
-const inThread = new URLSearchParams(window.location.search).get('engine') === 'in-thread';
+const engine = new URLSearchParams(window.location.search).get('engine');
+const inThread = engine === 'in-thread';
+const legacySync = engine === 'legacy-sync';
 setGoogleFontsEnabled(false);
 
 const probe = {
@@ -66,6 +69,10 @@ const api: ZoomGeometryApi = {
   ready() {
     return !!probe.editor && !!probe.held && !!probe.fresh &&
       !!document.querySelector('canvas[data-page-index="0"]');
+  },
+  whenLayoutComplete() {
+    if (!probe.editor) return Promise.reject(new Error('Editor is not ready'));
+    return probe.editor.whenLayoutComplete();
   },
   async target() {
     const editor = probe.editor;
@@ -219,14 +226,25 @@ function Harness() {
       ref={(element) => { probe.wrapper = element; }}
       style={{ width: 1000, height: '100%', margin: '0 auto' }}
     >
-      <DocxEditor
-        ref={(value) => { editor.current = value; probe.editor = value; }}
-        documentBuffer={buffer}
-        experimentalWorkerOpen={inThread ? false : undefined}
-        plugins={PLUGINS}
-        fonts={faces}
-        measurementFontProvider={inThread ? undefined : fonts}
-      />
+      {legacySync ? (
+        <DocxEditor
+          ref={(value) => { editor.current = value; probe.editor = value; }}
+          documentBuffer={buffer}
+          legacySyncApi
+          plugins={PLUGINS}
+          fonts={faces}
+          measurementFontProvider={fonts}
+        />
+      ) : (
+        <DocxEditor
+          ref={(value) => { editor.current = value; probe.editor = value; }}
+          documentBuffer={buffer}
+          experimentalWorkerOpen={inThread ? false : undefined}
+          plugins={PLUGINS}
+          fonts={faces}
+          measurementFontProvider={inThread ? undefined : fonts}
+        />
+      )}
     </div>
   );
 }
