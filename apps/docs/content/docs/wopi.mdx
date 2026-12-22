@@ -31,8 +31,9 @@ All editors of one file share one file session in one app process:
   autosave.
 - The app holds the WOPI lock for the session. A save leader (the earliest
   connected editor whose token can write and stays valid) signs host calls
-  such as lock refresh and save. Leadership hands over when the leader leaves
-  or their token nears expiry.
+  such as lock refresh and save. Leadership hands over when the leader leaves,
+  when their token nears expiry, or when the host refuses it and accepts
+  another editor's.
 - When the last editor leaves, the app flushes pending edits before it
   unlocks. A crash loses at most the edits since the last autosave, unless
   the optional journal is on (see Security).
@@ -175,7 +176,9 @@ opens the editor. It is held in server memory for the session and sent to
 the host as the `access_token` query parameter on WOPI calls. It is never
 put in app URLs or page HTML, never written to disk, and log output redacts
 it from URLs. Do not add proxies that log request bodies between the host
-and the app.
+and the app. The token of a user who left is used only to save the edits
+that were open at that moment, and no longer once the host refuses it or it
+expires.
 
 If no connected editor can write for longer, the server tries to save
 pending edits five minutes and again 15 seconds before access expires.

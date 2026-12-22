@@ -1,0 +1,264 @@
+import { beforeAll, describe, expect, test } from "bun:test";
+import { initEngines } from "../replica/engines";
+import { openFreshClient, openTestClient, sourceBytes, type TestClient } from "../../test/replica/clients";
+import { addToken, makeHarness, SRC, type Harness } from "../../test/session/harness";
+import { AUTOSAVE_DEBOUNCE_MS, LOCK_REFRESH_MS, type FileSession } from "./fileSession";
+
+beforeAll(async () => {
+  await initEngines();
+}, 30_000);
+
+let clientId = 97000;
+
+/** A host that answers every call of a listed token with that status. */
+function refusingHost(statuses: Record<string, number>): Harness {
+  const h = makeHarness({ reconnectGraceMs: 0 });
+  for (const token of ["tok-a", "tok-b", "tok-c"]) addToken(h, token, `user-${token.at(-1)}`);
+  const answer = h.host.fetch.bind(h.host);
+  h.host.fetch = async (request: Request) => {
+    const status = statuses[new URL(request.url).searchParams.get("access_token") ?? ""];
+    return status ? new Response(null, { status }) : answer(request);
+  };
+  return h;
+}
+
+const joinEditor = (h: Harness, token: string, accessTokenTtl = 0) =>
+  h.registry.join({ wopiSrc: SRC, accessToken: token, accessTokenTtl, mode: "edit" });
+
+async function typist(session: FileSession, joined: Awaited<ReturnType<typeof joinEditor>>) {
+  const client: TestClient = await openTestClient(joined.joinPayload, sourceBytes("xlsx"), (clientId += 11));
+  let slot = 0;
+  return {
+    type(marker: string) {
+      client.edit(marker, slot++);
+      expect(session.applyUpdate(joined.user.id, client.encodeStateAsUpdate(session.replica!.encodeStateVector())).accepted).toBe(true);
+    },
+    destroy: () => client.destroy(),
+  };
+}
+
+async function saved(h: Harness, marker: string): Promise<boolean> {
+  const fresh = await openFreshClient("xlsx", h.host.files.get("file1")!.bytes, (clientId += 11));
+  try {
+    return fresh.contains(marker);
+  } finally {
+    fresh.destroy();
+  }
+}
+
+const putTokens = (h: Harness) => h.callsFor("PUT").map((call) => call.token);
+
+describe("a token the host refuses", () => {
+  for (const status of [401, 403, 404]) {
+    test(`with ${status} on a save makes the next writer save at once, and ends only that user`, async () => {
+      const statuses: Record<string, number> = {};
+      const h = refusingHost(statuses);
+      const a = await joinEditor(h, "tok-a");
+      const b = await joinEditor(h, "tok-b");
+      const { session } = a;
+      const out: string[] = [];
+      const failed: string[] = [];
+      session.on("userInvalidated", ({ userId }) => out.push(userId));
+      session.on("saveFailed", ({ kind }) => failed.push(kind));
+      const typing = await typist(session, b);
+      try {
+        typing.type("taken-over ");
+        statuses["tok-a"] = status;
+        await h.clock.advance(AUTOSAVE_DEBOUNCE_MS);
+        expect(putTokens(h)).toEqual(["tok-a", "tok-b"]);
+        expect(await saved(h, "taken-over")).toBe(true);
+        expect(failed).toEqual([]);
+        expect(out).toEqual([a.user.id]);
+        expect(session.leader?.id).toBe(b.user.id);
+        typing.type("goes-on ");
+        await h.clock.advance(AUTOSAVE_DEBOUNCE_MS);
+        expect(putTokens(h)).toEqual(["tok-a", "tok-b", "tok-b"]);
+        expect(await saved(h, "goes-on")).toBe(true);
+      } finally {
+        typing.destroy();
+        session.abandon();
+      }
+    });
+  }
+
+  test("does not end anybody when every writer is refused, and uploads once per try", async () => {
+    const statuses: Record<string, number> = {};
+    const h = refusingHost(statuses);
+    const joined = [await joinEditor(h, "tok-a"), await joinEditor(h, "tok-b"), await joinEditor(h, "tok-c")];
+    const a = joined[0]!;
+    const { session } = a;
+    const autosave = async () => {
+      for (const { user } of joined) session.heartbeat(user.id);
+      await h.clock.advance(AUTOSAVE_DEBOUNCE_MS);
+    };
+    const out: string[] = [];
+    const failed: string[] = [];
+    session.on("userInvalidated", ({ userId }) => out.push(userId));
+    session.on("saveFailed", ({ kind }) => failed.push(kind));
+    const typing = await typist(session, a);
+    try {
+      typing.type("kept ");
+      for (const token of ["tok-a", "tok-b", "tok-c"]) statuses[token] = 404;
+      await autosave();
+      await autosave();
+      expect(putTokens(h)).toEqual(["tok-a", "tok-a"]);
+      expect(failed).toEqual(["refused", "refused"]);
+      expect(out).toEqual([]);
+      expect(session.dirty).toBe(true);
+      for (const token of Object.keys(statuses)) delete statuses[token];
+      await autosave();
+      expect(await saved(h, "kept")).toBe(true);
+      expect(out).toEqual([]);
+    } finally {
+      typing.destroy();
+      session.abandon();
+    }
+  });
+
+  test("on a lock refresh hands the lock to the next writer", async () => {
+    const statuses: Record<string, number> = {};
+    const h = refusingHost(statuses);
+    const a = await joinEditor(h, "tok-a");
+    const b = await joinEditor(h, "tok-b");
+    const { session } = a;
+    try {
+      statuses["tok-a"] = 403;
+      for (let at = 0; at < LOCK_REFRESH_MS; at += AUTOSAVE_DEBOUNCE_MS) {
+        session.heartbeat(a.user.id);
+        session.heartbeat(b.user.id);
+        await h.clock.advance(AUTOSAVE_DEBOUNCE_MS);
+      }
+      expect(h.callsFor("REFRESH_LOCK").map((call) => call.token).slice(0, 2)).toEqual(["tok-a", "tok-b"]);
+      expect(session.lockHeld).toBe(true);
+      expect(session.isUserTokenValid(a.user.id)).toBe(false);
+      expect(session.leader?.id).toBe(b.user.id);
+    } finally {
+      session.abandon();
+    }
+  });
+
+  test("a server error does not use another writer's token", async () => {
+    const statuses: Record<string, number> = {};
+    const h = refusingHost(statuses);
+    const a = await joinEditor(h, "tok-a");
+    await joinEditor(h, "tok-b");
+    const typing = await typist(a.session, a);
+    try {
+      typing.type("waits ");
+      statuses["tok-a"] = 503;
+      expect((await a.session.requestSave(a.user.id)).saved).toBe(false);
+      expect(putTokens(h)).toEqual(["tok-a"]);
+      expect(a.session.isUserTokenValid(a.user.id)).toBe(true);
+    } finally {
+      typing.destroy();
+      a.session.abandon();
+    }
+  });
+});
+
+describe("the token of a user who left", () => {
+  test("still saves what was open at that moment, and is not used afterwards", async () => {
+    const statuses: Record<string, number> = {};
+    const h = refusingHost(statuses);
+    const a = await joinEditor(h, "tok-a");
+    const b = await joinEditor(h, "tok-b");
+    const { session } = a;
+    const typing = await typist(session, a);
+    try {
+      typing.type("before-leaving ");
+      await session.leave(b.user.id);
+      statuses["tok-a"] = 404;
+      await session.leave(a.user.id);
+      expect(putTokens(h)).toEqual(["tok-a", "tok-b"]);
+      expect(await saved(h, "before-leaving")).toBe(true);
+      expect(h.callsFor("UNLOCK").map((call) => call.token)).toEqual(["tok-b"]);
+      expect(session.state).toBe("closed");
+    } finally {
+      typing.destroy();
+      session.abandon();
+    }
+  });
+
+  test("is not used again after the host refuses it", async () => {
+    const statuses: Record<string, number> = {};
+    const h = refusingHost(statuses);
+    const a = await joinEditor(h, "tok-a");
+    const typing = await typist(a.session, a);
+    try {
+      typing.type("refused ");
+      statuses["tok-a"] = 403;
+      await a.session.leave(a.user.id);
+      expect(putTokens(h)).toEqual(["tok-a"]);
+      expect(a.session.awaitingFlushToken).toBe(true);
+      const calls = h.calls.length;
+      await h.clock.advance(5 * AUTOSAVE_DEBOUNCE_MS);
+      expect(h.calls.length).toBe(calls);
+      const b = await joinEditor(h, "tok-b");
+      expect(b.session).toBe(a.session);
+      expect(await saved(h, "refused")).toBe(true);
+    } finally {
+      typing.destroy();
+      a.session.abandon();
+    }
+  });
+
+  test("tries again while the host is down, until the token expires", async () => {
+    const statuses: Record<string, number> = {};
+    const h = refusingHost(statuses);
+    const a = await joinEditor(h, "tok-a", h.clock.t + 3 * 60_000);
+    const typing = await typist(a.session, a);
+    try {
+      typing.type("host-down ");
+      statuses["tok-a"] = 503;
+      await a.session.leave(a.user.id);
+      await h.clock.advance(2 * 60_000);
+      expect(putTokens(h).length).toBeGreaterThan(2);
+      await h.clock.advance(60_000);
+      const calls = h.calls.length;
+      await h.clock.advance(5 * 60_000);
+      expect(h.calls.length).toBe(calls);
+    } finally {
+      typing.destroy();
+      a.session.abandon();
+    }
+  });
+
+  for (const how of ["leave", "disconnect"] as const) {
+    test(`is not used once their edits are saved (${how})`, async () => {
+      const statuses: Record<string, number> = {};
+      const h = refusingHost(statuses);
+      const a = await joinEditor(h, "tok-a");
+      const b = await joinEditor(h, "tok-b");
+      const { session } = a;
+      const typing = await typist(session, a);
+      try {
+        typing.type("first ");
+        await session[how](b.user.id);
+        expect((await session.requestSave(a.user.id)).saved).toBe(true);
+        typing.type("second ");
+        statuses["tok-a"] = 401;
+        const before = h.calls.length;
+        expect((await session.requestSave(a.user.id)).saved).toBe(false);
+        expect(h.calls.slice(before).map((call) => call.token)).toEqual(["tok-a"]);
+      } finally {
+        typing.destroy();
+        session.abandon();
+      }
+    });
+  }
+});
+
+test("a recovery copy is written only with the uploader's own token", async () => {
+  const statuses: Record<string, number> = {};
+  const h = refusingHost(statuses);
+  const a = await joinEditor(h, "tok-a");
+  await joinEditor(h, "tok-b");
+  try {
+    statuses["tok-a"] = 401;
+    await expect(a.session.recoverCopy(a.user.id, sourceBytes("xlsx"))).rejects.toThrow("recovery copy failed");
+    expect(h.callsFor("PUT_RELATIVE").map((call) => call.token)).toEqual(["tok-a"]);
+    expect([...h.host.files.keys()]).toEqual(["file1"]);
+  } finally {
+    a.session.abandon();
+  }
+});

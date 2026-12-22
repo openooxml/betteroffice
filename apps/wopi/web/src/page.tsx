@@ -22,6 +22,17 @@ function sessionEndedMessage(tokenExpiresAt: number | null, withDownload = false
     : "This session has ended. Reload the page to continue editing.";
 }
 
+function downloadFile(bytes: Uint8Array, name: string): void {
+  const url = URL.createObjectURL(new Blob([bytes.slice().buffer], { type: "application/octet-stream" }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = name;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
 /** Records page progress for diagnostics. */
 export function wopiDebug(patch: Record<string, unknown>): void {
   const holder = window as unknown as { __wopiDebug?: Record<string, unknown> };
@@ -114,6 +125,7 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
   const recoveryVersion = useRef(0);
   const downloadedVersion = useRef(0);
   const [recoveryFailed, setRecoveryFailed] = useState(false);
+  const [saveRefused, setSaveRefused] = useState(false);
   const editorApi = useRef<EditorApi | null>(null);
   const transportRef = useRef<WopiTransport | null>(null);
   const editorContainer = useRef<HTMLElement | null>(null);
@@ -420,16 +432,16 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
     return pending;
   }, [api, completeClose, handleClosed, lifetime, endSession, offerLocalRecovery]);
 
+  const downloadCopy = useCallback(async () => {
+    const editor = editorApi.current;
+    if (!editor) return;
+    await editor.flushPendingInput();
+    downloadFile(await editor.serialize(), config.fileName);
+  }, [config.fileName]);
+
   const downloadRecovery = useCallback(() => {
     if (!localRecovery) return;
-    const url = URL.createObjectURL(new Blob([localRecovery.bytes.slice().buffer], { type: "application/octet-stream" }));
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = localRecovery.name;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 0);
+    downloadFile(localRecovery.bytes, localRecovery.name);
     if (closeRecovery.current === "pending") {
       closeRecovery.current = "downloaded";
       downloadedVersion.current = recoveryVersion.current;
@@ -474,9 +486,11 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
       } else if (event.type === "rejoinRequired") {
         rejoin();
       } else if (event.type === "saved") {
+        setSaveRefused(false);
         if (localVersion.current <= savedLocalVersion.current) setSaveState("saved");
       } else if (event.type === "saveFailed") {
         setSaveState("failed");
+        setSaveRefused(event.kind === "refused" && writable.current);
       } else if (event.type === "conflict") {
         setConflictName(event.copyName || "a copy");
         setBanner(`The file changed on the host. Your edits were saved as ${event.copyName || "a copy"}.`);
@@ -580,6 +594,10 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
         {banner}
         {localRecovery ? <button type="button" onClick={downloadRecovery}>Download recovered document</button> : null}
         {recoveryFailed ? <button type="button" onClick={() => recover(rejoining.current ? "baseline" : "local")}>Retry</button> : null}
+      </div> : null}
+      {saveRefused && !localRecovery ? <div className="wopi-banner" role="alert">
+        The host refused to save this document. The file may no longer exist, or your access may have changed.
+        <button type="button" onClick={() => void downloadCopy().catch(() => setBanner("Could not download a copy."))}>Download a copy</button>
       </div> : null}
       {conflictName ? <div className="wopi-banner" role="alert">Saved as a conflict copy: {conflictName}</div> : null}
       <main className="wopi-editor" ref={editorContainer}>

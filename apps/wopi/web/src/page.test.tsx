@@ -210,7 +210,7 @@ async function mount(replaceBeforeAttach = false, format: PreparedFile["format"]
     failSource() { failSource = true; },
     closedEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode("event: closed\ndata: {}\n\n")); },
     savedEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode('event: saved\ndata: {"itemVersion":"2"}\n\n')); },
-    saveFailedEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode('event: saveFailed\ndata: {"kind":"network"}\n\n')); },
+    saveFailedEvent(kind = "network") { streams.at(-1)!.enqueue(new TextEncoder().encode(`event: saveFailed\ndata: ${JSON.stringify({ kind })}\n\n`)); },
     tokenExpiringEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode("event: tokenExpiring\ndata: {}\n\n")); },
     viewOnlyEvent() {
       canWrite = false;
@@ -1056,6 +1056,27 @@ test("a failed server autosave shows Save failed", async () => {
   const h = await mount();
   await act(async () => h.saveFailedEvent());
   expect(h.view.getByRole("status").textContent).toBe("Save failed");
+});
+
+test("a save the host refuses offers a copy until a save works again", async () => {
+  const h = await mount();
+  let blob: Blob | undefined;
+  const createUrl = spyOn(URL, "createObjectURL").mockImplementation((value) => { blob = value as Blob; return "blob:copy"; });
+  const click = spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  serialize = async () => Uint8Array.of(7, 8);
+  try {
+    await act(async () => h.saveFailedEvent());
+    expect(h.view.queryByRole("button", { name: "Download a copy" })).toBeNull();
+    await act(async () => h.saveFailedEvent("refused"));
+    expect(h.view.getByRole("alert").textContent).toMatch(/host refused to save/i);
+    await act(async () => h.view.getByRole("button", { name: "Download a copy" }).click());
+    expect(new Uint8Array(await blob!.arrayBuffer())).toEqual(Uint8Array.of(7, 8));
+    await act(async () => h.savedEvent());
+    expect(h.view.queryByRole("alert")).toBeNull();
+  } finally {
+    createUrl.mockRestore();
+    click.mockRestore();
+  }
 });
 
 test.each([false, true])("token expiry directs the user back to the host with pending edits=%s", async (pending) => {
