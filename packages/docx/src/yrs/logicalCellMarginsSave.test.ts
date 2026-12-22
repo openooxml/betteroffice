@@ -122,3 +122,84 @@ describe('logical cell margins survive a save after an edit', () => {
     });
   });
 });
+
+const rowCell = (text: string, ownLeft: boolean) =>
+  `<w:tc><w:tcPr><w:tcW w:w="3600" w:type="dxa"/>${ownLeft ? '<w:tcMar><w:left w:w="60" w:type="dxa"/></w:tcMar>' : ''}</w:tcPr>` +
+  `<w:p><w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p></w:tc>`;
+
+const ROW_BODY =
+  '<w:tbl><w:tblPr><w:tblW w:w="7200" w:type="dxa"/>' +
+  '<w:tblCellMar><w:top w:w="40" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:bottom w:w="50" w:type="dxa"/><w:right w:w="110" w:type="dxa"/></w:tblCellMar></w:tblPr>' +
+  '<w:tblGrid><w:gridCol w:w="3600"/><w:gridCol w:w="3600"/></w:tblGrid>' +
+  '<w:tr><w:tblPrEx><w:tblCellMar><w:top w:w="200" w:type="dxa"/><w:left w:w="180" w:type="dxa"/></w:tblCellMar></w:tblPrEx>' +
+  `${rowCell('First one', true)}${rowCell('First two', false)}</w:tr>` +
+  `<w:tr>${rowCell('Second one', false)}${rowCell('Second two', false)}</w:tr></w:tbl><w:sectPr/>`;
+
+function rowMarginFixture(): Uint8Array {
+  const parts: PartsMap = new Map();
+  parts.set('[Content_Types].xml', toBytes(
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    '<Default Extension="xml" ContentType="application/xml"/>' +
+    `<Override PartName="/word/document.xml" ContentType="${OFFICE}.wordprocessingml.document.main+xml"/></Types>`
+  ));
+  parts.set('_rels/.rels', toBytes(
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    `<Relationship Id="rIdDoc" Type="${R}/officeDocument" Target="word/document.xml"/></Relationships>`
+  ));
+  parts.set('word/document.xml', toBytes(
+    `<w:document xmlns:w="${W}" xmlns:r="${R}"><w:body>${ROW_BODY}</w:body></w:document>`
+  ));
+  return new Uint8Array(rezipPartsToArrayBuffer(parts));
+}
+
+describe('row cell margin exceptions', () => {
+  it('uses a row side where the cell sets none, and sides neither sets stay unset for the table', async () => {
+    const session = await createYrsSession();
+    owned.push(session);
+    session.openDocx(rowMarginFixture().slice(), true);
+    const payload = session.tablePayload('body', 0) as {
+      rows: Array<{ cells: Array<{ tcPr: { margins?: Record<string, number | null | undefined> } }> }>;
+    } | null;
+    const sides = payload?.rows.map((row) =>
+      row.cells.map((cell) => [
+        cell.tcPr.margins?.top ?? null,
+        cell.tcPr.margins?.right ?? null,
+        cell.tcPr.margins?.bottom ?? null,
+        cell.tcPr.margins?.left ?? null,
+      ])
+    );
+    expect(sides).toEqual([
+      [
+        [200, null, null, 60],
+        [200, null, null, 180],
+      ],
+      [
+        [40, 110, 50, 100],
+        [40, 110, 50, 100],
+      ],
+    ]);
+  });
+
+  it('returns word/document.xml unchanged on an untouched save', async () => {
+    const bytes = rowMarginFixture();
+    const session = await createYrsSession();
+    owned.push(session);
+    session.openDocx(bytes.slice(), true);
+    expect(documentXml((await saveYrsDocx(session)).bytes)).toBe(documentXml(bytes));
+  });
+
+  it('keeps the row margin exception and adds no cell margins on a save after an edit', async () => {
+    const xml = documentXml(await saveAfterReplace(rowMarginFixture(), 'First one', 'First edited'));
+    expect(xml).toContain('First edited');
+    const rows = xml.match(/<w:tr>[\s\S]*?<\/w:tr>/g) ?? [];
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain(
+      '<w:tblPrEx><w:tblCellMar><w:top w:w="200" w:type="dxa"/><w:left w:w="180" w:type="dxa"/></w:tblCellMar></w:tblPrEx>'
+    );
+    const firstRowCells = rows[0]!.match(/<w:tc>[\s\S]*?<\/w:tc>/g) ?? [];
+    expect(firstRowCells).toHaveLength(2);
+    expect(firstRowCells[0]).toContain('<w:tcMar><w:left w:w="60" w:type="dxa"/></w:tcMar>');
+    expect(firstRowCells[1]).not.toContain('<w:tcMar');
+  });
+});

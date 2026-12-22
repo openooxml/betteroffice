@@ -862,6 +862,19 @@ mod tests {
     }
 
     #[test]
+    fn a_row_whose_only_property_is_the_margin_exception_has_no_empty_row_properties() {
+        let row: TableRow=serde_json::from_value(serde_json::json!({
+            "type":"tableRow","formatting":{"cellMargins":{"top":{"value":200,"type":"dxa"},"left":{"value":180,"type":"dxa"}}},"cells":[]
+        })).unwrap();
+        let xml = serialize_table_row(&row, &mut context()).unwrap();
+        assert_eq!(
+            xml,
+            "<w:tr><w:tblPrEx><w:tblCellMar><w:top w:w=\"200\" w:type=\"dxa\"/>\
+             <w:left w:w=\"180\" w:type=\"dxa\"/></w:tblCellMar></w:tblPrEx></w:tr>"
+        );
+    }
+
+    #[test]
     fn a_row_rebinding_a_standard_prefix_keeps_it_off_cell_content() {
         let row: TableRow = serde_json::from_value(serde_json::json!({
             "type": "tableRow",
