@@ -397,7 +397,9 @@ fn underline_metrics(bytes: &[u8]) -> Option<(f32, f32)> {
     let font = FontRef::new(bytes).ok()?;
     let metrics = font.metrics(Size::unscaled(), LocationRef::default());
     let em = f32::from(metrics.units_per_em);
-    let decoration = metrics.underline.filter(|_| em >= 16.0)?;
+    let decoration = metrics
+        .underline
+        .filter(|_| (16.0..=16_384.0).contains(&em))?;
     Some((decoration.offset / em, decoration.thickness / em))
 }
 
