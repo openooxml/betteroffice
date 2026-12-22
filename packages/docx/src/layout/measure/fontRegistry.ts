@@ -12,15 +12,6 @@ import { isImplicitFontCdnError, reportImplicitCdnFailure } from '../../../../..
 
 const standInKey = Symbol.for('@betteroffice/docx/standInFamily');
 
-/** Families backed by Selawik (upright-only): italic falls through to a true italic face instead of shearing Selawik. */
-const SELAWIK_FAMILIES = new Set([
-  'selawik',
-  'segoe ui',
-  'segoe ui light',
-  'segoe ui semilight',
-  'segoe ui semibold',
-]);
-
 /** What the default provider tells the registry about the families it stands in for. */
 interface StandInHook {
   standsIn(family: string): boolean;
@@ -594,12 +585,7 @@ export class TextMeasureFontRegistry {
     if (bundled === undefined && typeof this.bundledSource === 'function') retryable = true;
     let loader: BundledFontLoader | undefined;
     try {
-      const selawik = SELAWIK_FAMILIES.has(family.trim().toLowerCase());
-      loader = bundled?.resolve(family, bold, italic)
-        ?? bundled?.resolveFamily?.(family, bold, italic)
-        ?? (italic && !selawik
-          ? bundled?.resolveFamily?.(family, bold, false) ?? (bold ? bundled?.resolveFamily?.(family, false, false) : undefined)
-          : undefined);
+      loader = bundled?.resolve(family, bold, italic);
     } catch (error) {
       retryable = true;
       this.warnFailure(

@@ -584,18 +584,13 @@ export function resolveBundledFamilyFace(
   bold: boolean,
   italic: boolean,
 ): BundledFontFace | undefined {
-  const key = family.trim().toLowerCase();
-  if (key === BASE_LATIN_FAMILY.toLowerCase()) {
+  if (family.trim().toLowerCase() === BASE_LATIN_FAMILY.toLowerCase()) {
     return BASE_LATIN_FONTS.find((face) => face.weight === (bold ? 700 : 400) && face.style === (italic ? 'italic' : 'normal'));
   }
-  if (key === 'selawik' || resolveMetricCompatFamily(family) === 'Selawik') {
-    if (italic) return undefined;
-    if (key === 'selawik') {
-      const weight = bold ? 700 : 400;
-      return BUNDLED_FONTS.find((f) => f.family === 'Selawik' && f.weight === weight && f.style === 'normal');
-    }
-    return resolveMetricCompatFace(family, bold, false);
+  if (resolveMetricCompatFamily(family) === 'Selawik') {
+    return italic ? undefined : resolveMetricCompatFace(family, bold, false);
   }
+  const key = family.trim().toLowerCase();
   const bundled =
     bundledFamilyByName.get(key) ??
     UNVENDORED_NOTO_SERIF[key] ??
