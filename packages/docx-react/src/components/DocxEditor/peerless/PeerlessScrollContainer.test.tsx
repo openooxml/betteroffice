@@ -93,8 +93,7 @@ async function mount(withCaret = false) {
   Object.defineProperties(scroller, { clientHeight: { value: 60 }, scrollHeight: { value: stride * 20 } });
   await waitFor(() => expect(view.container.querySelector('canvas[data-page-id=\"1\"]')).not.toBeNull());
   await waitFor(() => expect(requests.length).toBeGreaterThan(0));
-  const canvas = view.container.querySelector<HTMLCanvasElement>('canvas[data-page-id=\"1\"]')!;
-  return { ...view, scroller, column: canvas.parentElement!.parentElement!.parentElement!, requests };
+  return { ...view, scroller, column: view.container.querySelector<HTMLElement>('[data-docx-caret-host]')!, requests };
 }
 
 test('peerless_scroll_container_exposes_computed_overflow_before_document_open', () => {

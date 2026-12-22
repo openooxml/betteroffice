@@ -84,7 +84,7 @@ function provisionalTextHitAtPoint(page: PageGeometry, x: number, y: number, cac
  * Kept outside the zoomed pages host so the browser shows each bitmap pixel for pixel instead of
  * resampling it through the host's scale.
  */
-const PageImagePlane = createContext<{ element: HTMLDivElement; zoom: number } | null>(null);
+const PageImagePlane = createContext<{ ref: RefObject<HTMLDivElement | null>; zoom: number } | null>(null);
 
 const PeerlessPage = memo(function PeerlessPage({ geometry, canvasForPage, visible, noteAnchorRevision, hold, fullMirror }: {
   geometry: PageGeometry;
@@ -95,35 +95,30 @@ const PeerlessPage = memo(function PeerlessPage({ geometry, canvasForPage, visib
   hold: PageChromeHold;
   fullMirror: boolean;
 }): ReactElement {
-  const surface = useRef<HTMLDivElement>(null);
   const plane = useContext(PageImagePlane);
   const { x, y, width, height } = geometry.bounds;
   useLayoutEffect(() => {
-    if (!visible) return;
+    const layer = plane?.ref.current;
+    if (!visible || !plane || !layer) return;
     const canvas = canvasForPage(geometry.page);
-    if (!canvas || !surface.current) return;
+    if (!canvas) return;
     canvas.dataset.pageIndex = String(geometry.page.pageIndex);
     canvas.dataset.pageId = geometry.page.pageId;
-    canvas.style.display = 'block';
-    if (plane) {
-      // column units times zoom land on whole device pixels: page boxes are multiples of 1 / rasterScale
-      Object.assign(canvas.style, {
-        position: 'absolute', left: `${x * plane.zoom}px`, top: `${y * plane.zoom}px`,
-        width: `${width * plane.zoom}px`, height: `${height * plane.zoom}px`, background: 'white',
-      });
-      plane.element.appendChild(canvas);
-    } else {
-      Object.assign(canvas.style, { position: '', left: '', top: '', width: '100%', height: '100%', background: '' });
-      surface.current.appendChild(canvas);
-    }
+    // page boxes are multiples of 1 / rasterScale, so these land on whole device pixels; rounding
+    // drops the float error a product like (715 / 0.9) * 0.9 leaves
+    const ratio = window.devicePixelRatio || 1;
+    const px = (length: number) => `${Math.round(length * plane.zoom * ratio) / ratio}px`;
+    Object.assign(canvas.style, {
+      display: 'block', position: 'absolute', left: px(x), top: px(y), width: px(width), height: px(height), background: 'white',
+    });
+    layer.appendChild(canvas);
     return () => { canvas.remove(); };
   }, [canvasForPage, geometry.page.pageId, geometry.page.pageIndex, visible, plane, x, y, width, height]);
   return <div
-    ref={surface}
     data-page-id={geometry.page.pageId}
     data-page-index={geometry.page.pageIndex}
     className="paged-editor__page canvas-page"
-    style={{ position: 'absolute', left: geometry.bounds.x, top: geometry.bounds.y, width: geometry.bounds.width, height: geometry.bounds.height, background: plane ? undefined : 'white', touchAction: 'manipulation', cursor: 'text',
+    style={{ position: 'absolute', left: geometry.bounds.x, top: geometry.bounds.y, width: geometry.bounds.width, height: geometry.bounds.height, background: visible ? undefined : 'white', touchAction: 'manipulation', cursor: 'text',
       contentVisibility: 'auto', containIntrinsicSize: `${geometry.bounds.width}px ${geometry.bounds.height}px` }}
   >{geometry.displayPage && <CanvasPageMirror page={geometry.displayPage} active={visible && fullMirror} visible={visible}
     noteAnchorRevision={noteAnchorRevision} hold={hold} />}</div>;
@@ -302,8 +297,8 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
   const { height } = layout;
   const layoutZoom = fitToWidth ? zoom : undefined;
   const column = useRef<HTMLDivElement>(null);
-  const [planeElement, setPlaneElement] = useState<HTMLDivElement | null>(null);
-  const plane = useMemo(() => (planeElement ? { element: planeElement, zoom } : null), [planeElement, zoom]);
+  const pageImages = useRef<HTMLDivElement>(null);
+  const plane = useMemo(() => ({ ref: pageImages, zoom }), [zoom]);
   const [mirrorCurrentPage, setMirrorCurrentPage] = useState(0);
   const mirrorNavigate = useCallback((number: number) => {
     setMirrorCurrentPage(number - 1);
@@ -324,7 +319,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     const view = host.ownerDocument.defaultView ?? window;
     let applied = { x: 0, y: 0 };
     let frame: number | null = null;
-    const images = column.current?.querySelector<HTMLDivElement>('[data-docx-page-images]');
+    const images = pageImages.current;
     const align = () => {
       frame = null;
       // the image layer starts where the pages host does, before the host's scale
@@ -360,7 +355,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
       host.style.translate = '';
       if (images) images.style.translate = '';
     };
-  }, [zoom, layoutZoom, width, height, planeElement]);
+  }, [zoom, layoutZoom, width, height]);
   useLayoutEffect(() => {
     const host = column.current?.querySelector<HTMLDivElement>('[data-docx-pages-host]');
     if (!host) return;
@@ -839,7 +834,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
         pasteOptions={pasteOptions} onReplacePasteFragment={onReplacePasteFragment} pasteRecorder={pasteRecorder}
         onPasteOptionsLiveChange={binding.setPasteOptionsLive}
         caretHostRef={column} zoom={zoom} onNavigateCell={onNavigateCell} />
-      <div ref={setPlaneElement} data-docx-page-images
+      <div ref={pageImages} data-docx-page-images
         style={{ position: 'absolute', left: 0, top: 0, width: width * zoom, height: height * zoom, pointerEvents: 'none' }} />
       <PageImagePlane.Provider value={plane}>
       <div data-docx-pages-host data-table-resize={tableAxis && (tableAxis === 'x' ? 'col' : 'row')} style={{ position: 'relative', width, height, zoom: layoutZoom, transform: `scale(${layoutZoom ? 1 : zoom})`, transformOrigin: 'top left', touchAction: 'manipulation' }}
