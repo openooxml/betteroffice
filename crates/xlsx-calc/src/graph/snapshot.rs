@@ -400,6 +400,7 @@ impl SnapshotGraphBuilder {
                             totals_rows: table.totals_rows,
                             columns,
                             style: Vec::new(),
+                            created: None,
                         });
                         self.column = 0;
                         return Ok((false, 1, bytes));

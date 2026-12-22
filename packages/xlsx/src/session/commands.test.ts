@@ -1143,6 +1143,22 @@ describe('workbook commands', () => {
     } finally { await session.dispose(); }
   });
 
+  test('an addTable command makes one undoable table and refuses malformed steps', async () => {
+    const session = await createTestWorkbookSession(bytes);
+    try {
+      const table = { op: 'addTable' as const, target: { ...selected, range: { kind: 'a1' as const, a1: 'X1:Y3' } }, name: 'Made' };
+      const request = (steps: unknown[]) => ({ args: [{ expectVersion: session.confirmedBasis.version, steps }] });
+      expect(await session.submit(command(session, 1, 'applyEdits', request([{ ...table, headerRow: 'yes' }]) as never)))
+        .toMatchObject({ status: 'refused' });
+      expect(await session.submit(command(session, 2, 'applyEdits', request([table]) as never)))
+        .toMatchObject({ status: 'applied', committed: true, result: { ok: true, applied: true } });
+      const header = async () => (await session.call.cellInputs(0, 'X1:Y1')).cells[0].map(({ input }) => input);
+      expect(await header()).toEqual(['Column1', 'Column2']);
+      expect(await session.submit(command(session, 3, 'undo', { args: [] }))).toMatchObject({ status: 'applied' });
+      expect(await header()).toEqual(['', '']);
+    } finally { await session.dispose(); }
+  });
+
   test('mixed structure batches respect request size and worker admission', async () => {
     const session = await createTestWorkbookSession(bytes);
     const handle = wasm.openWorkbook(bytes);

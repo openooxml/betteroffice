@@ -4113,6 +4113,7 @@ pub(crate) fn is_structural_op(op: &Op) -> bool {
             | Op::DeleteDefinedName { .. }
             | Op::SetDefinedNames { .. }
             | Op::SetTables { .. }
+            | Op::AddTable { .. }
             | Op::RestoreTableColumn { .. }
     )
 }
@@ -5178,6 +5179,7 @@ fn requires_full_semantic_sync(op: &Op) -> bool {
             | Op::RenameSheet { .. }
             | Op::RestoreSheet { .. }
             | Op::SetTables { .. }
+            | Op::AddTable { .. }
             | Op::RestoreTableColumn { .. }
     )
 }
@@ -5295,6 +5297,7 @@ fn op_sheet(op: &Op) -> Option<SheetId> {
         | Op::SetConditionalFormats { sheet, .. }
         | Op::SetAutoFilter { sheet, .. }
         | Op::RestoreAutoFilter { sheet, .. }
+        | Op::AddTable { sheet, .. }
         | Op::RestoreColStyles { sheet, .. }
         | Op::RestoreRowStyles { sheet, .. }
         | Op::SetCharts { sheet, .. }
@@ -8587,6 +8590,7 @@ pub(crate) mod open_test_cases {
                 totals_rows: 0,
                 columns: vec!["First".into(), "Second".into()],
                 style: Vec::new(),
+                created: None,
             });
             model.sheets[0].charts.push(SheetChart {
                 raw_xml: None,

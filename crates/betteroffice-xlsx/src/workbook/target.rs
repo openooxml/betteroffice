@@ -582,9 +582,9 @@ impl Workbook {
             EditOperation::SetRowHeight { .. } | EditOperation::SetRowsHidden { .. } => {
                 self.layout_protection_refusal(target.sheet, "formatRows")
             }
-            EditOperation::MergeCells { .. } | EditOperation::UnmergeCells { .. } => {
-                self.sheet_write_refusal(target.sheet)
-            }
+            EditOperation::MergeCells { .. }
+            | EditOperation::UnmergeCells { .. }
+            | EditOperation::AddTable { .. } => self.sheet_write_refusal(target.sheet),
             EditOperation::SetAutoFilter { .. } => {
                 self.layout_protection_refusal(target.sheet, "autoFilter")
             }

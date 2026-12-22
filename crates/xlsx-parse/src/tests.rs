@@ -3569,6 +3569,60 @@ fn binds_new_strict_sheets_to_the_strict_relationship_namespace() {
     );
 }
 
+#[test]
+fn a_created_table_takes_the_namespaces_and_place_of_its_sheet() {
+    let strict = "http://purl.oclc.org/ooxml";
+    for prefix in ["", "x:"] {
+        let bound = if prefix.is_empty() { "" } else { ":x" };
+        let main = format!(r#"xmlns{bound}="{strict}/spreadsheetml/main""#);
+        let workbook_xml = format!(
+            r#"<{prefix}workbook {main} xmlns:rel="{strict}/officeDocument/relationships"><{prefix}sheets><{prefix}sheet name="Sheet1" sheetId="1" rel:id="rId1"/></{prefix}sheets></{prefix}workbook>"#
+        );
+        let sheet_xml = format!(
+            r#"<{prefix}worksheet {main}><{prefix}sheetData><{prefix}row r="1"><{prefix}c r="A1" t="inlineStr"><{prefix}is><{prefix}t>A &amp; B</{prefix}t></{prefix}is></{prefix}c></{prefix}row></{prefix}sheetData><{prefix}pageMargins left="1" right="1" top="1" bottom="1" header="1" footer="1"/><{prefix}extLst><{prefix}ext uri="kept"/></{prefix}extLst></{prefix}worksheet>"#
+        );
+        let mut parts = package("<sheetData/>", &[], false);
+        for (path, bytes) in &mut parts {
+            match path.as_str() {
+                "xl/workbook.xml" => *bytes = workbook_xml.clone().into_bytes(),
+                "xl/worksheets/sheet1.xml" => *bytes = sheet_xml.clone().into_bytes(),
+                _ => {}
+            }
+        }
+        let parsed = parse_workbook_with_package(&parts).unwrap();
+        let mut workbook = parsed.workbook.clone();
+        workbook.tables.push(xlsx_model::Table {
+            name: "Sales".into(),
+            sheet: xlsx_model::SheetId(0),
+            range: xlsx_model::CellRange::parse_a1("A1:A2").unwrap(),
+            header_rows: 1,
+            totals_rows: 0,
+            columns: vec!["A & B".into()],
+            style: Vec::new(),
+            created: Some(xlsx_model::CreatedTable::default()),
+        });
+        let saved =
+            serialize_workbook_with_package_and_origins(&workbook, &parsed.package, &[Some(0)])
+                .unwrap();
+        let sheet = String::from_utf8(part_bytes(&saved, "xl/worksheets/sheet1.xml")).unwrap();
+        let (margins, list, rest) = (
+            sheet.find("pageMargins").unwrap(),
+            sheet.find("tableParts").unwrap(),
+            sheet.find("extLst").unwrap(),
+        );
+        assert!(margins < list && list < rest, "{sheet}");
+        assert!(sheet.contains(&format!("{strict}/officeDocument/relationships")));
+        let table = String::from_utf8(part_bytes(&saved, "xl/tables/table1.xml")).unwrap();
+        assert!(
+            table.contains(&format!("{strict}/spreadsheetml/main")),
+            "{table}"
+        );
+        let reopened = parse_workbook_with_package(&saved).unwrap().workbook;
+        assert_eq!(reopened.tables[0].columns, ["A & B"]);
+        assert_eq!(reopened.tables[0].range, workbook.tables[0].range);
+    }
+}
+
 fn edit_a1(workbook: &mut Workbook, value: f64) {
     workbook.sheets[0].set_cell(
         CellRef::parse_a1("A1").unwrap(),

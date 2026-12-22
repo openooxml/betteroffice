@@ -11,6 +11,7 @@ use xlsx_model::{
     DefinedName, DifferentialFormat, Hyperlink, RowId, Sheet, SheetId, Workbook,
 };
 
+use crate::add_table::{NewTable, add_table};
 use crate::formatting::{mutate_number_format, patch_cell_format};
 use crate::op::{CellState, Op};
 use crate::remap::{
@@ -71,6 +72,7 @@ pub enum OpError {
     InvalidStyle(String),
     InvalidConditionalFormat(String),
     InvalidAutoFilter(String),
+    InvalidTable(String),
     ConditionalFormatNotFound(String),
     InvalidDefinedName(String),
     TooManyDefinedNames,
@@ -128,9 +130,9 @@ impl fmt::Display for OpError {
             OpError::InvalidStyle(message) | OpError::InvalidDefinedName(message) => {
                 f.write_str(message)
             }
-            OpError::InvalidAutoFilter(message) | OpError::InvalidConditionalFormat(message) => {
-                f.write_str(message)
-            }
+            OpError::InvalidAutoFilter(message)
+            | OpError::InvalidTable(message)
+            | OpError::InvalidConditionalFormat(message) => f.write_str(message),
             OpError::ConditionalFormatNotFound(id) => {
                 write!(f, "conditional format {id} not found")
             }
@@ -900,6 +902,27 @@ fn apply_in_place_with_cell_restoration(
                 tables: std::mem::replace(&mut wb.tables, tables.clone()),
             }]))
         }
+        Op::AddTable {
+            sheet,
+            range,
+            name,
+            header_row,
+            totals_row,
+            style,
+        } => add_table(
+            wb,
+            &NewTable {
+                sheet: *sheet,
+                range: CellRange::new(
+                    CellRef::new(range.start.row, range.start.col),
+                    CellRef::new(range.end.row, range.end.col),
+                ),
+                name,
+                header_row: *header_row,
+                totals_row: *totals_row,
+                style: style.as_deref(),
+            },
+        ),
         Op::RestoreTableColumn { .. } => Ok(InvertedOp(vec![restore_table_column(wb, op)?])),
         Op::InsertRows { sheet, at, count } => insert_rows(wb, *sheet, *at, *count, op),
         Op::DeleteRows { sheet, at, count } => delete_rows(wb, *sheet, *at, *count, op),
@@ -6200,6 +6223,7 @@ mod track_move_tests {
             totals_rows: 0,
             columns: Vec::new(),
             style: Vec::new(),
+            created: None,
         });
         let base = wb.clone();
 

@@ -129,7 +129,26 @@ class ReplaceText(_Step, total=False):
     within: Literal["sheet", "workbook"]
 
 
-EditStep = Union[SetCellInputs, SetFormulas, SetNumberFormat, PatchStyle, ReplaceText]
+class _AddTable(_Guarded):
+    op: Literal["addTable"]
+    name: str
+
+
+class AddTable(_AddTable, total=False):
+    """Makes a table of ``target``, header and totals rows included.
+
+    Header cells name the columns and become unique text. ``headerRow`` defaults to true,
+    ``totalsRow`` to false and ``style`` to ``TableStyleMedium2``; ``None`` draws no style.
+    """
+
+    headerRow: bool
+    totalsRow: bool
+    style: Optional[str]
+
+
+EditStep = Union[
+    SetCellInputs, SetFormulas, SetNumberFormat, PatchStyle, ReplaceText, AddTable
+]
 
 
 class CalculationRequest(TypedDict, total=False):

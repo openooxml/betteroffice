@@ -3197,6 +3197,7 @@ impl Workbook {
                 self.ensure_structure_allowed(staged, &origins, op)?;
             }
             self.ensure_references_stay_valid(&names, op)?;
+            refuse_created_table_shift(staged, op)?;
             drawings_move |= self.ensure_drawings_follow(&origins, &axes, op)?;
 
             self.ensure_move_keeps_inline_text(&origins, op)?;
@@ -5148,9 +5149,11 @@ impl Workbook {
         if old == name.as_ref() {
             return Ok(());
         }
-        package
-            .validate_table_column_rename(model, origins, table, column, &name)
-            .map_err(unsupported)?;
+        if table.created.is_none() {
+            package
+                .validate_table_column_rename(model, origins, table, column, &name)
+                .map_err(unsupported)?;
+        }
         if old.to_lowercase() == name.to_lowercase() {
             return Ok(());
         }
@@ -5580,6 +5583,7 @@ impl Workbook {
                 | Op::MoveSheet { .. }
                 | Op::RenameSheet { .. }
                 | Op::RestoreSheet { .. }
+                | Op::AddTable { .. }
                 | Op::RestoreTableColumn { .. } => {
                     *slot = None;
                     return;
@@ -6460,6 +6464,28 @@ fn changed_cells_between(before: &WorkbookModel, after: &WorkbookModel) -> Vec<C
     changed
 }
 
+/// A created table keeps its range as one the source defines does, so an edit that would move
+/// it is refused.
+fn refuse_created_table_shift(model: &WorkbookModel, op: &Op) -> Result<()> {
+    let (sheet, at, rows) = match *op {
+        Op::InsertRows { sheet, at, .. } | Op::DeleteRows { sheet, at, .. } => (sheet, at, true),
+        Op::InsertCols { sheet, at, .. } | Op::DeleteCols { sheet, at, .. } => (sheet, at, false),
+        _ => return Ok(()),
+    };
+    match model.tables.iter().find(|table| {
+        let end = table.range.end;
+        table.created.is_some()
+            && table.sheet == sheet
+            && at <= if rows { end.row } else { end.col }
+    }) {
+        Some(table) => Err(Error::InvalidOperation(format!(
+            "table {:?} covers cells this edit would move, and tables cannot be moved yet",
+            table.name
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// What a collaborative batch may not do. `sheets` is the sheet count the batch
 /// starts from, so a batch can append more than one sheet.
 fn refuse_collaborative_structure(ops: &[Op], mut sheets: usize) -> Result<()> {
@@ -6808,6 +6834,7 @@ fn worksheet_edit_target(op: &Op) -> Option<SheetId> {
         | Op::SetConditionalFormats { sheet, .. }
         | Op::SetAutoFilter { sheet, .. }
         | Op::RestoreAutoFilter { sheet, .. }
+        | Op::AddTable { sheet, .. }
         | Op::RestoreColStyles { sheet, .. }
         | Op::RestoreRowStyles { sheet, .. }
         | Op::SetCharts { sheet, .. }
@@ -7031,6 +7058,10 @@ fn validate_op(model: &WorkbookModel, op: &Op) -> Result<()> {
                 validate_cell_ref(range.start)?;
                 validate_cell_ref(range.end)?;
             }
+        }
+        Op::AddTable { sheet, range, .. } => {
+            require_sheet(model, *sheet)?;
+            validate_range(*range)?;
         }
         Op::SetFreezePane { sheet, pane } => {
             require_sheet(model, *sheet)?;
@@ -8568,6 +8599,7 @@ impl CalculationScope {
             | Op::RestoreRowDimension { .. } => Self::Full,
             Op::SetDefinedNames { .. }
             | Op::SetTables { .. }
+            | Op::AddTable { .. }
             | Op::RestoreTableColumn { .. }
             | Op::SetDefinedName { .. }
             | Op::DeleteDefinedName { .. }
