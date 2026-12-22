@@ -522,12 +522,19 @@ fn span(range: CellRange, rows: &[u32], columns: &[u32]) -> Option<MergeSpan> {
     })
 }
 
+/// The formula of a cell without a result. Blank text and `false` are results unless the
+/// export calls them missing.
 fn formula_to_show(cell: &XlsxExportCell) -> Option<&str> {
-    cell.formula.as_deref().filter(|formula| {
-        !formula.trim().is_empty()
-            && (cell.formula_result == Some(XlsxFormulaResult::Missing)
-                || matches!(cell.value, XlsxExportValue::Empty))
-    })
+    let missing = cell.formula_result == Some(XlsxFormulaResult::Missing);
+    let no_result = match &cell.value {
+        XlsxExportValue::Empty => true,
+        XlsxExportValue::Text { value } => missing && value.is_empty(),
+        XlsxExportValue::Bool { value } => missing && !value,
+        _ => false,
+    };
+    cell.formula
+        .as_deref()
+        .filter(|formula| no_result && !formula.trim().is_empty())
 }
 
 #[derive(Default)]

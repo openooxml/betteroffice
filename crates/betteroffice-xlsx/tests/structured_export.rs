@@ -1656,6 +1656,30 @@ fn markdown_distinguishes_missing_formula_results_from_empty_text() {
 }
 
 #[test]
+fn markdown_shows_the_stored_result_when_a_cell_is_written_twice() {
+    let content = export(
+        &one_sheet_package(
+            r#"<sheetData><row r="1"><c r="A1"><f>1+1</f></c><c r="A1"><f>1+1</f><v>2</v></c></row></sheetData>"#,
+            &[],
+            Vec::new(),
+        ),
+        json!({}),
+    );
+    let rendered = render_xlsx_markdown(&content, &XlsxMarkdownOptions::default()).unwrap();
+    assert!(
+        rendered.markdown.contains("| 1 | 2 |\n"),
+        "{}",
+        rendered.markdown
+    );
+    assert!(
+        !rendered
+            .diagnostics
+            .iter()
+            .any(|d| d.message == FORMULA_NOTE)
+    );
+}
+
+#[test]
 fn markdown_keeps_a_formula_without_a_result_after_a_format_edit() {
     let bytes = one_sheet_package(
         r#"<sheetData><row r="1"><c r="A1"><f>1+1</f></c><c r="B1"><v>0.5</v></c></row></sheetData>"#,
