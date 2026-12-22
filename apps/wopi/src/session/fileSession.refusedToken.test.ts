@@ -184,8 +184,8 @@ describe("a token the host refuses", () => {
     const b = await joinEditor(h, "tok-b");
     const { session } = a;
     try {
-      statuses["tok-a"] = 403;
       for (let at = 0; at < LOCK_REFRESH_MS; at += AUTOSAVE_DEBOUNCE_MS) {
+        if (at + AUTOSAVE_DEBOUNCE_MS >= LOCK_REFRESH_MS) statuses["tok-a"] = 403;
         session.heartbeat(a.user.id);
         session.heartbeat(b.user.id);
         await h.clock.advance(AUTOSAVE_DEBOUNCE_MS);
