@@ -212,7 +212,7 @@ export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
   toolbar?: ReactNode;
   /** Shows the toolbar region; defaults to true. */
   showToolbar?: boolean;
-  /** Shows the slide panel; defaults to true. */
+  /** Shows the slide panel; defaults to true, and it still appears while a proposal is previewed. */
   showSlidePanel?: boolean;
   /** Shows the speaker notes field; defaults to true. Read-only slides without notes never show it. */
   showNotes?: boolean;

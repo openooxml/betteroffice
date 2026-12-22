@@ -93,6 +93,14 @@ function useStageFit(stage: RefObject<HTMLDivElement | null>, run: PeerlessPrese
     return () => { observer?.disconnect(); window.removeEventListener('resize', resize); };
   }, [stage, measure]);
   useLayoutEffect(() => { measure(); }, [run, chrome, toolbar, showToolbarShell, measure]);
+  useLayoutEffect(() => {
+    if (!run || measured.current?.run === run) return;
+    const unsubscribe = run.store.subscribePresentation(() => {
+      measure();
+      if (measured.current?.run === run) unsubscribe();
+    });
+    return unsubscribe;
+  }, [run, measure]);
   const previewFit = useCallback((frame: PeerlessConfirmedFrame, run: PeerlessPresentation): SlideFit | null => {
     const token = measured.current?.run === run ? measured.current.token : run.getVisualSnapshot()?.fit;
     return token ? { ...token, scale: fitSlideScale(128, Number.MAX_VALUE, frame.displayList, 0) } : null;
@@ -432,7 +440,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     <div ref={workspace} data-pptx-compact={compact ? '' : undefined}
       style={compact ? styles.compactLayout : styles.workspace}>
       <PeerlessImagePicker input={picker} origin={pictureOrigin} onError={(error) => callbacks.current.onError?.(error)} />
-      {props.showSlidePanel !== false && chrome && slides && (slides.length > 0 || review.diff && review.selectedId) && <PeerlessSlideStrip run={chrome} commands={commands} previewFit={previewFit} current={current}
+      {(props.showSlidePanel !== false || review.diff && review.selectedId) && chrome && slides && (slides.length > 0 || review.diff && review.selectedId) && <PeerlessSlideStrip run={chrome} commands={commands} previewFit={previewFit} current={current}
         onNavigate={navigate} proposalId={review.diff ? review.selectedId : null} previewSlideId={review.slideVersion && review.slideVersion !== chrome.client.state.version ? null : review.slideId}
         onPreviewSlide={previewSlide} orientation={compact ? 'horizontal' : 'vertical'} />}
       <div style={compact ? styles.workspaceRow : styles.contents}>
