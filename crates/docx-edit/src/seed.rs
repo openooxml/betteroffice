@@ -1435,9 +1435,20 @@ impl SourceMetadata {
         boolean(field(self.styles.run_style_own(Some(style_id)), "hidden")) == Some(true)
     }
 
-    /// Whether paragraph styles `left` and `right` give runs the same bold, italic, underline,
-    /// strike, vertical alignment and hidden state.
-    pub(crate) fn same_run_marks(&self, left: Option<&str>, right: Option<&str>) -> bool {
+    /// Whether both paragraph styles give runs the same exported marks.
+    pub(crate) fn same_run_marks(
+        &self,
+        left: Option<&str>,
+        right: Option<&str>,
+        include_formatting: bool,
+    ) -> bool {
+        if !include_formatting {
+            let hidden = |style_id: Option<&str>| {
+                let style = self.styles.resolve_paragraph_style(style_id);
+                boolean(field(style.run.as_deref(), "hidden")) == Some(true)
+            };
+            return hidden(left) == hidden(right);
+        }
         let marks = |style_id: Option<&str>| {
             let style = self.styles.resolve_paragraph_style(style_id);
             [

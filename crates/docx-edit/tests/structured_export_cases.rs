@@ -11,7 +11,7 @@ use docx_edit::structured::{
     StorySelection, UnlocatedReason, VerticalMerge, export_docx_markdown, export_docx_structured,
     export_package_structured, render_docx_markdown,
 };
-use docx_edit::{EditCtx, EditingDoc, RawOp, StoryRange, seed_from_docx};
+use docx_edit::{EditCtx, EditingDoc, InlineFormatDelta, RawOp, StoryRange, seed_from_docx};
 use fixture::{Package, image, para, run};
 use yrs::{Map, MapRef, ReadTxn, Transact};
 
@@ -1724,6 +1724,77 @@ fn exports_without_formatting_still_leave_hidden_text_out_of_markdown() {
 }
 
 #[test]
+fn without_formatting_only_tracked_visibility_changes_clear_hidden_marks() {
+    let styles = format!(
+        r#"<w:styles {}>
+            <w:style w:type="paragraph" w:default="1" w:styleId="Normal"/>
+            <w:style w:type="paragraph" w:styleId="Secret"><w:rPr><w:vanish/></w:rPr></w:style>
+        </w:styles>"#,
+        fixture::namespaces()
+    );
+    let xml = r#"
+        <w:p w14:paraId="0E670001">
+            <w:r><w:rPr><w:vanish/>
+                <w:rPrChange w:id="71" w:author="Ann"><w:rPr/></w:rPrChange>
+            </w:rPr><w:t>Run</w:t></w:r>
+        </w:p>
+        <w:p w14:paraId="0E670002">
+            <w:pPr><w:pStyle w:val="Secret"/>
+                <w:pPrChange w:id="72" w:author="Ann">
+                    <w:pPr><w:pStyle w:val="Normal"/></w:pPr>
+                </w:pPrChange>
+            </w:pPr>
+            <w:r><w:t>Paragraph</w:t></w:r>
+            <w:fldSimple w:instr=" REF x ">
+                <w:r><w:rPr><w:vanish/></w:rPr><w:t>Nested</w:t></w:r>
+                <w:r><w:t>Result</w:t></w:r>
+            </w:fldSimple>
+        </w:p>
+        <w:p w14:paraId="0E670003">
+            <w:r><w:rPr><w:vanish/></w:rPr><w:t>Secret</w:t></w:r>
+            <w:r><w:rPr><w:b/>
+                <w:rPrChange w:id="73" w:author="Ann"><w:rPr/></w:rPrChange>
+            </w:rPr><w:t>Bold</w:t></w:r>
+        </w:p>"#;
+    let bytes = Package::new(xml).styles(&styles).bytes();
+    for view in [RevisionView::Original, RevisionView::Markup] {
+        let options = ExportOptions {
+            include_formatting: Some(false),
+            ..options(view)
+        };
+        let content = export(&bytes, &options);
+        let blocks = body(&content);
+        let unmarked = |inlines: &[Inline]| inlines.iter().all(|inline| inline.marks.is_none());
+        assert_eq!(labels(&blocks[0]), ["Run"]);
+        assert!(unmarked(inlines(&blocks[0])));
+        let mut visible = vec!["Run", "Bold"];
+        if view == RevisionView::Original {
+            assert_eq!(labels(&blocks[1]), ["Paragraph", "<field>"]);
+            assert!(unmarked(inlines(&blocks[1])));
+            let results = field_results(&blocks[1]);
+            let [(_, CachedResult::Inline { inlines: nested })] = results.as_slice() else {
+                panic!("an inline cached result");
+            };
+            assert!(unmarked(nested));
+            visible.extend(["Paragraph", "Nested", "Result"]);
+        } else {
+            assert_eq!(count(&content, DiagnosticCode::UnsupportedRevision), 1);
+        }
+        assert_eq!(labels(&blocks[2]), ["Secret", "Bold"]);
+        assert!(matches!(
+            inlines(&blocks[2])[0].marks.as_deref(),
+            Some([FormattingMark::Hidden])
+        ));
+        assert!(inlines(&blocks[2])[1].marks.is_none());
+        let markdown = export_docx_markdown(&bytes, &options).unwrap().markdown;
+        for word in visible {
+            assert!(markdown.contains(word), "{markdown}");
+        }
+        assert!(!markdown.contains("Secret"), "{markdown}");
+    }
+}
+
+#[test]
 fn a_hidden_field_code_does_not_hide_the_result() {
     let part = |properties: &str, content: &str| {
         format!("<w:r><w:rPr>{properties}</w:rPr>{content}</w:r>")
@@ -1752,6 +1823,92 @@ fn a_hidden_field_code_does_not_hide_the_result() {
     .markdown;
     assert!(markdown.contains("Shown"), "{markdown}");
     assert!(!markdown.contains("Secret"), "{markdown}");
+}
+
+#[test]
+fn unformatted_field_results_inherit_table_and_paragraph_visibility() {
+    let styles = format!(
+        r#"<w:styles {}>
+            <w:style w:type="table" w:styleId="SecretTable"><w:rPr><w:vanish/></w:rPr></w:style>
+            <w:style w:type="paragraph" w:styleId="Secret"><w:rPr><w:vanish/></w:rPr></w:style>
+        </w:styles>"#,
+        fixture::namespaces()
+    );
+    let shown = r#"<w:rPr><w:vanish w:val="0"/></w:rPr>"#;
+    let xml = format!(
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="SecretTable"/></w:tblPr>
+            <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+            <w:tr><w:tc><w:p w14:paraId="0E650001">
+                <w:fldSimple w:instr=" REF x "><w:r><w:t>Cell</w:t></w:r></w:fldSimple>
+            </w:p></w:tc></w:tr>
+        </w:tbl>
+        <w:p w14:paraId="0E650002">
+            <w:pPr><w:pStyle w:val="Secret"/></w:pPr>
+            <w:r>{shown}<w:fldChar w:fldCharType="begin"/></w:r>
+            <w:r>{shown}<w:instrText> REF y </w:instrText></w:r>
+            <w:r>{shown}<w:fldChar w:fldCharType="separate"/></w:r>
+            <w:r><w:t>Result</w:t></w:r>
+            <w:r>{shown}<w:fldChar w:fldCharType="end"/></w:r>
+        </w:p>"#
+    );
+    let bytes = Package::new(&xml).styles(&styles).bytes();
+    for include_formatting in [true, false] {
+        let options = ExportOptions {
+            include_formatting: Some(include_formatting),
+            ..options(RevisionView::Accepted)
+        };
+        let content = export(&bytes, &options);
+        let cell = &tables(&content)[0].rows[0].cells[0].blocks[0];
+        assert_hidden_result(cell, "Cell");
+        assert_hidden_result(paragraph(&content, "0E650002"), "Result");
+        let markdown = export_docx_markdown(&bytes, &options).unwrap().markdown;
+        assert!(!markdown.contains("Cell"), "{markdown}");
+        assert!(!markdown.contains("Result"), "{markdown}");
+    }
+}
+
+fn assert_hidden_result(block: &Block, text: &str) {
+    let results = field_results(block);
+    let [(_, CachedResult::Inline { inlines })] = results.as_slice() else {
+        panic!("an inline cached result");
+    };
+    assert_eq!(label(&inlines[0]), text);
+    assert!(matches!(
+        inlines[0].marks.as_deref(),
+        Some([FormattingMark::Hidden])
+    ));
+}
+
+#[test]
+fn hiding_a_paragraph_in_session_also_hides_its_simple_field_result() {
+    let bytes = Package::new(
+        r#"<w:p w14:paraId="0E660001">
+            <w:r><w:t>Before</w:t></w:r>
+            <w:fldSimple w:instr=" REF x "><w:r><w:t>Result</w:t></w:r></w:fldSimple>
+            <w:r><w:t>After</w:t></w:r>
+        </w:p>"#,
+    )
+    .bytes();
+    let doc = open(&bytes);
+    let end = doc.paragraph_mark_position("0E660001").unwrap().index;
+    doc.format_range(
+        &EditCtx::local("", ""),
+        StoryRange::new("body", 0, end),
+        &InlineFormatDelta {
+            other: [("hidden".to_owned(), Some(yrs::Any::Bool(true)))].into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let content = doc
+        .export_structured(&options(RevisionView::Accepted))
+        .unwrap()
+        .content;
+    assert_hidden_result(&body(&content)[0], "Result");
+    let markdown = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+    for word in ["Before", "Result", "After"] {
+        assert!(!markdown.markdown.contains(word), "{}", markdown.markdown);
+    }
 }
 
 #[test]
