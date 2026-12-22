@@ -17,8 +17,8 @@ use betteroffice_xlsx::{
     CellRef, CellValue, ChartMutation, Error as CoreError, HorizontalAlignment,
     MAX_COLLABORATION_BYTES, MAX_COLLABORATION_CLIENT_ID, MutationResult, NumberFormatMutation, Op,
     Proposal, ProposalEditInput, ProposalPreview, ProposalRequest, ProtectedSheets, RenderOptions,
-    Sheet, SheetId, StylePatch, TextWrapping, VerticalAlignment, Workbook as CoreWorkbook,
-    WorkbookModel,
+    Sheet, SheetId, StylePatch, Stylesheet, TextWrapping, VerticalAlignment,
+    Workbook as CoreWorkbook, WorkbookModel,
 };
 use pyo3::types::PyDict;
 
@@ -779,18 +779,43 @@ impl PyWorkbook {
     }
 }
 
+fn blank_stylesheet() -> Stylesheet {
+    let mut styles = Stylesheet::default();
+    styles.fonts.push(Default::default());
+    styles.fonts[0].name = Some("Calibri".to_owned());
+    styles.fonts[0].size_pt = Some(11.0);
+    styles.fills.push(Default::default());
+    styles.fills.push(
+        serde_json::from_value(serde_json::json!({
+            "Pattern": {"pattern": "gray125", "fg": null, "bg": null}
+        }))
+        .expect("gray125 fill"),
+    );
+    styles.borders.push(Default::default());
+    styles.cell_xfs.push(Default::default());
+    styles.cell_xfs[0].font = Some(0);
+    styles.cell_xfs[0].fill = Some(0);
+    styles.cell_xfs[0].border = Some(0);
+    styles.cell_xfs[0].num_fmt_id = Some(0);
+    styles
+}
+
 #[pymethods]
 impl PyWorkbook {
     /// A workbook with one empty sheet, `Sheet1`. Reopened from its saved
     /// package so it behaves like any opened file, including sheet visibility.
     #[staticmethod]
     fn new(py: Python<'_>) -> PyResult<Self> {
-        let data = CoreWorkbook::from_model(WorkbookModel {
-            sheets: vec![Sheet::new("Sheet1")],
-            ..WorkbookModel::default()
-        })
-        .and_then(|workbook| workbook.save())
-        .map_err(map_error)?;
+        let data = py
+            .detach(|| {
+                CoreWorkbook::from_model(WorkbookModel {
+                    sheets: vec![Sheet::new("Sheet1")],
+                    styles: blank_stylesheet(),
+                    ..WorkbookModel::default()
+                })
+                .and_then(|workbook| workbook.save())
+            })
+            .map_err(map_error)?;
         Self::open_bytes(py, &data, None)
     }
 
