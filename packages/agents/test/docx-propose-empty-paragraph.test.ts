@@ -159,18 +159,48 @@ test('hidden hyperlink changes and tracked breaks refuse fills in the body, a ce
   expect(doc.read(blank.ref).text).toBe('Acme');
 });
 
-test('a session without its source file fills only paragraphs made in it', async () => {
+test('a session without its source file refuses every paragraph', async () => {
   const owner = await sample(`<w:p><w:hyperlink w:anchor="x"><w:ins ${change}><w:r><w:t>Pending</w:t></w:r></w:ins></w:hyperlink></w:p><w:p/>`);
   const replica = await createYrsSession();
   replica.loadState(owner.session.encodeState());
   const doc = attachDocx(replica);
   try {
-    for (const item of doc.list({ story: 'body' }).items) await expect(fill(doc, item)).rejects.toMatchObject({ code: 'UNSUPPORTED_TARGET' });
     replica.splitParagraph({ story: 'body', paraId: replica.paragraphSpans('body')[1]!.paraId, offset: 0 });
-    const made = doc.list({ story: 'body' }).items[2]!;
-    await doc.accept((await fill(doc, made)).id);
-    expect(doc.read(made.ref).text).toBe('Acme');
+    const { items } = doc.list({ story: 'body' });
+    expect(items.map(item => item.text)).toEqual(['', '', '']);
+    for (const item of items) await expect(fill(doc, item)).rejects.toMatchObject({ code: 'UNSUPPORTED_TARGET' });
   } finally { doc.close(); replica.destroy(); }
+});
+
+test('an editor whose worker holds the document fills an empty paragraph and refuses a stale one', async () => {
+  const { session } = await sample('<w:p/><w:p/>');
+  const suggest = { author: 'Form filler', date: '2026-12-17T00:00:00Z' };
+  const mirror = () => {
+    const { version, proposals, ...state } = session.getProposals();
+    session.mirrorWorkerDocument({ version: `worker:${version}`, proposals: { ...state, entries: proposals.map(record => ({ record, key: record.id, suggest })) } });
+  };
+  const worker = <T extends { expectVersion: string }>(act: (request: T) => ReturnType<typeof session.proposeChanges>) => async (request: T) => {
+    session.mirrorWorkerDocument(null);
+    try {
+      const result = act({ ...request, expectVersion: request.expectVersion.replace('worker:', '') });
+      mirror();
+      return result.ok ? { ...result, snapshot: session.getProposals() } : result;
+    } finally { if (!session.workerDocumentMirrored()) mirror(); }
+  };
+  const doc = attachDocx(session, { editPeer: {
+    proposeChanges: worker(request => session.proposeChanges(request)),
+    setProposalStates: worker(request => session.setProposalStates(request)),
+    withdrawProposals: worker(request => session.withdrawProposals(request)),
+  } });
+  opened.unshift(doc);
+  mirror();
+  expect(session.version()).not.toBe(session.listStories().version);
+  const [first, second] = doc.list({ story: 'body' }).items;
+  const proposal = await fill(doc, first!);
+  expect(session.readParagraphs({ story: 'body', view: 'accepted' })).toMatchObject({ ok: true, paragraphs: [{ text: 'Acme' }, { text: '' }] });
+  await doc.accept(proposal.id);
+  expect(doc.read(first!.ref).text).toBe('Acme');
+  await expect(fill(doc, { ref: second!.ref, revision: second!.revision + 1 })).rejects.toMatchObject({ code: 'STALE_TARGET' });
 });
 
 test('a repeated paragraph ID does not hide a deletion, an empty run or empty text', async () => {

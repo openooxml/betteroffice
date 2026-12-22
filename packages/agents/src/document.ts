@@ -119,6 +119,7 @@ const UNSUPPORTED_PARAGRAPH = 'This paragraph may hold or touch content without 
 
 function plainSourceParagraphs(session: YrsSession) {
   const source = session.materializeDocx()?.package;
+  if (!source) return () => false;
   const plain = new Map<string, boolean>();
   const visit = (story: string, blocks: BlockContent[]) => {
     let paragraph = 0, table = 0, sdt = 0;
@@ -146,12 +147,12 @@ function plainSourceParagraphs(session: YrsSession) {
       }
     }
   };
-  if (source) visit('body', source.document.content);
-  for (const parts of [source?.headers, source?.footers]) {
+  visit('body', source.document.content);
+  for (const parts of [source.headers, source.footers]) {
     for (const [id, part] of parts ?? []) visit(`hf:${id}`, part.content);
   }
-  for (const note of source?.footnotes ?? []) visit(`fn:${note.id}`, note.content);
-  for (const note of source?.endnotes ?? []) visit(`en:${note.id}`, note.content);
+  for (const note of source.footnotes ?? []) visit(`fn:${note.id}`, note.content);
+  for (const note of source.endnotes ?? []) visit(`en:${note.id}`, note.content);
   let authored: Set<string> | undefined;
   return ({ story, paraId }: DocxParagraphTarget) => {
     const key = JSON.stringify([story, paraId]);
@@ -217,11 +218,13 @@ function fillGuards(session: YrsSession) {
 
 function validateFills(session: YrsSession, fills: NonNullable<HeldProposal['fills']>, plain?: ReturnType<typeof plainSourceParagraphs>) {
   const check = fillGuards(session);
+  // In an editor with a document worker, session.version() is the worker's and this check runs here.
+  const { version } = session.listStories();
   for (const fill of fills) {
     const { ref, story, paraId, newText } = fill;
     check(fill);
     if (plain && !plain(fill)) throw new DocumentToolError('UNSUPPORTED_TARGET', UNSUPPORTED_PARAGRAPH, { ref });
-    const validation = session.validateEdits({ expectVersion: session.version(), steps: [{ op: 'insertText', target: { kind: 'paragraph', story, paraId }, at: 'start', text: newText }] });
+    const validation = session.validateEdits({ expectVersion: version, steps: [{ op: 'insertText', target: { kind: 'paragraph', story, paraId }, at: 'start', text: newText }] });
     if (validation.ok) continue;
     if (validation.failure.code === 'locked-target') {
       throw new DocumentToolError('PROTECTED_CONTENT', 'This paragraph is in a content control whose content is locked.', { ref });
