@@ -399,7 +399,7 @@ test('hit-test warm-up pauses until 150 ms after the last scroll', async () => {
 
 test('a page canvas shows its backing pixels unfiltered', async () => {
   const editor = await mount();
-  await waitFor(() => { expect(editor.container.querySelector('[data-page-id="1"] canvas')).toBe(editor.canvas); });
+  await waitFor(() => { expect(editor.container.querySelector('canvas[data-page-id=\"1\"]')).toBe(editor.canvas); });
   expect(editor.canvas.style.getPropertyValue('image-rendering')).toBe('pixelated');
 });
 
@@ -458,7 +458,7 @@ test('a page canvas uses browser filtering during visual viewport pinch zoom', a
 test('peerless accessibility exposes retained offscreen pages without allocating their canvases', async () => {
   const editor = await mount(false, true);
   await waitFor(() => expect(editor.getByText('Readable page 13')).toBeTruthy());
-  expect(editor.container.querySelector('[data-page-id="13"] canvas')).toBeNull();
+  expect(editor.container.querySelector('canvas[data-page-id=\"13\"]')).toBeNull();
   expect(editor.getByRole('status').getAttribute('aria-live')).toBe('polite');
 });
 
@@ -796,7 +796,7 @@ test('worker_frame_installs_through_frame_presentation_and_retires_echo', async 
   expect(reconcile.mock.calls[0]![2]).toEqual([]);
   expect(await ticket.presented).toBe('presented');
   expect(editor.binding.viewStore.getSnapshot().geometry?.frameEpoch).toBe(2);
-  expect(editor.container.querySelector('[data-page-id="1"] canvas')).toBe(editor.canvas);
+  expect(editor.container.querySelector('canvas[data-page-id=\"1\"]')).toBe(editor.canvas);
   expect(editor.textarea.value).toBe('未確定');
   await waitFor(() => { expect(editor.commands).toHaveLength(2); });
   expect(editor.commands[1]).toMatchObject({ kind: 'replaceSelection', payload: { text: '未確定' } });
@@ -1431,7 +1431,7 @@ test('an echo clear does not remove a click caret the painter did not publish', 
 test('touch presses allow native panning without selecting or focusing the input', async () => {
   const editor = await mount();
   const { host, capture } = pointerHost(editor.container);
-  const surface = editor.canvas.parentElement!;
+  const surface = editor.container.querySelector<HTMLElement>('.canvas-page[data-page-id="1"]')!;
   expect(host.style.touchAction).toBe('manipulation');
   expect(surface.style.touchAction).toBe('manipulation');
   const down = new PointerEvent('pointerdown', { pointerId: 1, pointerType: 'touch', isPrimary: true,
@@ -1498,10 +1498,12 @@ test('a touch long press keeps selecting when capture transfers from the canvas 
   jest.useFakeTimers();
   restorers.push(() => jest.useRealTimers());
   const point = { pointerId: 1, pointerType: 'touch', isPrimary: true, button: 0, clientX: 50, clientY: 10 };
-  fireEvent.pointerDown(editor.canvas, { ...point, buttons: 1 });
+  // a touch lands on the page box: the page bitmap sits in a layer that takes no pointer events
+  const pageBox = editor.container.querySelector<HTMLElement>('.canvas-page[data-page-id="1"]')!;
+  fireEvent.pointerDown(pageBox, { ...point, buttons: 1 });
   act(() => { jest.advanceTimersByTime(500); });
   expect(capture).toHaveBeenCalledWith(1);
-  fireEvent.lostPointerCapture(editor.canvas, { ...point, bubbles: true });
+  fireEvent.lostPointerCapture(pageBox, { ...point, bubbles: true });
   expect(release).not.toHaveBeenCalled();
   expect(host.style.touchAction).toBe('none');
   fireEvent.pointerMove(host, { ...point, buttons: 1, clientX: 80 });
