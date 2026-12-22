@@ -9,7 +9,7 @@ export interface WopiPageConfig {
   viewOnlyReason: string | null;
   postMessageOrigin: string;
   closeUrl: string;
-  closePostMessage: boolean;
+  closePostMessage?: boolean;
   locale: string | null;
   userFriendlyName: string;
   tokenExpiresAt: number | null;
@@ -52,7 +52,7 @@ export function parseWopiConfig(raw: unknown): WopiPageConfig {
     viewOnlyReason: asNullableString(record.viewOnlyReason),
     postMessageOrigin: normalizeHttpOrigin(asString(record.postMessageOrigin)),
     closeUrl: asHttpUrl(record.closeUrl),
-    closePostMessage: record.closePostMessage === true,
+    closePostMessage: record.closePostMessage === undefined ? undefined : record.closePostMessage === true,
     locale: asNullableString(record.locale),
     userFriendlyName: asString(record.userFriendlyName).trim(),
     tokenExpiresAt: typeof record.tokenExpiresAt === "number" && Number.isFinite(record.tokenExpiresAt) ? record.tokenExpiresAt : null,

@@ -6,7 +6,7 @@ use docx_parse::{
 };
 use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 
-use super::{body_from_wire, save_report};
+use super::{DocumentBody, body_from_wire, save_report};
 use crate::{Document, Result, SaveOptions, SaveReport};
 
 const CORE_PROPERTIES: &str = "docProps/core.xml";
@@ -17,12 +17,17 @@ fn is_package_metadata(path: &str) -> bool {
 }
 
 impl Document {
-    pub(super) fn save_model_report(&self, options: SaveOptions) -> Result<SaveReport> {
+    pub(super) fn save_model_report(
+        &self,
+        body: DocumentBody,
+        options: SaveOptions,
+    ) -> Result<SaveReport> {
         let determinism = SerializerDeterminism {
             seed: self.seed.clone(),
             now: options.now,
         };
         let request = self.save_request(
+            body,
             determinism,
             options.update_modified_date,
             options.modified_by,
@@ -72,7 +77,7 @@ impl Document {
             selective: None,
             paragraph_ids: None,
         };
-        if original.document != self.model.body || original != *request {
+        if original != *request {
             return false;
         }
         // Signed zero can change emitted attributes even when typed equality holds.
