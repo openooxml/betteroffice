@@ -333,10 +333,6 @@ fn parse_text_anchor(anchor: Option<&str>) -> PyResult<Option<TextVerticalAnchor
         .transpose()
 }
 
-fn text_anchor_name(anchor: TextVerticalAnchor) -> &'static str {
-    anchor.as_str()
-}
-
 fn parse_autofit(autofit: Option<&str>) -> PyResult<Option<TextAutofitMode>> {
     autofit
         .map(|value| match value {
@@ -407,78 +403,6 @@ fn line_end_map(end: &LineEnd) -> BTreeMap<String, String> {
         out.insert("length".to_owned(), length.clone());
     }
     out
-}
-
-fn parse_stroke(stroke: Option<&Bound<'_, PyDict>>) -> PyResult<Option<ShapeStroke>> {
-    let Some(stroke) = stroke else {
-        return Ok(None);
-    };
-    let mut parsed = ShapeStroke::default();
-    for (key, value) in stroke.iter() {
-        let key = key
-            .extract::<String>()
-            .map_err(|_| PyTypeError::new_err("stroke keys must be strings"))?;
-        match key.as_str() {
-            "color" => {
-                parsed.color =
-                    if value.is_none() {
-                        None
-                    } else {
-                        Some(value.extract::<String>().map_err(|_| {
-                            PyTypeError::new_err("stroke['color'] must be a string")
-                        })?)
-                    };
-            }
-            "width_pt" => {
-                parsed.width_pt = if value.is_none() {
-                    None
-                } else if value.is_instance_of::<PyBool>() {
-                    return Err(PyTypeError::new_err(
-                        "stroke['width_pt'] must be a number, not bool",
-                    ));
-                } else {
-                    Some(value.extract::<f64>()?)
-                };
-            }
-            "dash" => {
-                parsed.dash = if value.is_none() {
-                    None
-                } else {
-                    Some(
-                        value
-                            .extract::<String>()
-                            .map_err(|_| PyTypeError::new_err("stroke['dash'] must be a string"))?,
-                    )
-                };
-            }
-            "head_end" => {
-                parsed.head_end = if value.is_none() {
-                    None
-                } else {
-                    let dict = value
-                        .cast::<PyDict>()
-                        .map_err(|_| PyTypeError::new_err("stroke['head_end'] must be a dict"))?;
-                    parse_line_end(Some(dict), "stroke['head_end']")?
-                };
-            }
-            "tail_end" => {
-                parsed.tail_end = if value.is_none() {
-                    None
-                } else {
-                    let dict = value
-                        .cast::<PyDict>()
-                        .map_err(|_| PyTypeError::new_err("stroke['tail_end'] must be a dict"))?;
-                    parse_line_end(Some(dict), "stroke['tail_end']")?
-                };
-            }
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "unknown stroke key {other:?}"
-                )));
-            }
-        }
-    }
-    Ok(Some(parsed))
 }
 
 fn parse_text_insets(insets: Option<&Bound<'_, PyDict>>) -> PyResult<Option<TextInsets>> {
@@ -923,7 +847,7 @@ impl PyShape {
                 .as_ref()
                 .and_then(|placeholder| placeholder.placeholder_type.clone()),
             media_path: shape.media_part_path.clone(),
-            text_anchor: shape.text_anchor.map(text_anchor_name),
+            text_anchor: shape.text_anchor.map(TextVerticalAnchor::as_str),
             autofit: shape.autofit.map(autofit_name),
             text_insets: shape.text_insets.as_ref().map(text_insets_map),
             stories,
@@ -2164,11 +2088,11 @@ impl PyPresentation {
 
     #[pyo3(signature = (
         slide, geometry, *, x, y, width, height, fill = None, name = None,
-        stroke = None, text = None,
+        text = None,
         bold = None, italic = None, font_size = None,
         color = None, font_family = None, underline = None, strike = None,
         spacing_pt = None, baseline_pct = None, kern_pt = None, caps = None,
-        text_anchor = None, autofit = None, text_insets = None
+        text_anchor = None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn add_shape(
@@ -2181,7 +2105,6 @@ impl PyPresentation {
         height: i64,
         fill: Option<String>,
         name: Option<String>,
-        stroke: Option<&Bound<'_, PyDict>>,
         text: Option<String>,
         bold: Option<bool>,
         italic: Option<bool>,
@@ -2195,8 +2118,6 @@ impl PyPresentation {
         kern_pt: Option<f64>,
         caps: Option<&str>,
         text_anchor: Option<&str>,
-        autofit: Option<&str>,
-        text_insets: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<PyShapeEdit> {
         let slide_id = self.resolve_slide_id(slide)?;
         let parsed_style = text_style(
@@ -2217,12 +2138,9 @@ impl PyPresentation {
             geometry,
             rect: rect(x, y, width, height),
             fill,
-            stroke: parse_stroke(stroke)?,
             text,
             style: (parsed_style != TextStyle::default()).then_some(parsed_style),
             text_anchor: parse_text_anchor(text_anchor)?,
-            autofit: parse_autofit(autofit)?,
-            text_insets: parse_text_insets(text_insets)?,
         };
         let receipt = self.committed(self.presentation.add_shape(
             &self.edit_ctx(),

@@ -3732,6 +3732,7 @@ export interface TextReceipt {
     end: number;
     text: string;
 }
+/** Vertical text alignment (`a:bodyPr/@anchor`): top, center or bottom. */
 export type TextVerticalAnchor = 't' | 'ctr' | 'b';
 export type TextAutofitMode = 'normal' | 'none';
 /** Text body margins (`a:bodyPr/@lIns`, `tIns`, `rIns`, `bIns`), in EMU. */
@@ -3775,12 +3776,9 @@ export interface PresetShapeDraft {
     geometry: string;
     rect: ShapeRect;
     fill?: string | null;
-    stroke?: ShapeStroke | null;
     text?: string;
     style?: TextStyle;
     textAnchor?: TextVerticalAnchor;
-    autofit?: TextAutofitMode;
-    textInsets?: TextInsets;
 }
 export interface PictureDraft {
     name: string;

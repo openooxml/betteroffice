@@ -1600,89 +1600,33 @@ mod tests {
     }
 
     #[test]
-    fn shape_json_supports_embedded_text_anchor_and_rejects_bad_autofit_or_insets() {
+    fn shape_json_adds_anchored_text_and_ignores_unknown_fields() {
         let document = Document::open_collaborative(DECK, 92.0, TEST_HOST).unwrap();
         let slide_id = &document.session().slide_ids().unwrap()[0];
-        let bad_insets = json!({
-            "name": "Card",
-            "geometry": "roundRect",
-            "rect": {"x": 0, "y": 0, "width": 1_000_000, "height": 500_000},
-            "text": "Hi",
-            "textInsets": {"left": 0, "lIns": 0},
-        });
+        let add = |anchor: &str| {
+            let draft = json!({
+                "name": "Card",
+                "geometry": "roundRect",
+                "rect": {"x": 0, "y": 0, "width": 1_000_000, "height": 500_000},
+                "text": "Node",
+                "style": {"bold": true, "fontSizePt": 14},
+                "textAnchor": anchor,
+                "unknownField": true,
+            });
+            document.add_shape_json(&json!({"slideId": slide_id, "draft": draft}).to_string())
+        };
         assert!(matches!(
-            document.add_shape_json(&json!({"slideId": slide_id, "draft": bad_insets}).to_string()),
-            Err(error) if error.message.contains("unknown field `lIns`")
+            add("middle"),
+            Err(error) if error.message.contains("unknown variant `middle`")
         ));
-        let bad_autofit = json!({
-            "name": "Card",
-            "geometry": "roundRect",
-            "rect": {"x": 0, "y": 0, "width": 1_000_000, "height": 500_000},
-            "text": "Hi",
-            "autofit": "shrink",
-        });
-        assert!(
-            document
-                .add_shape_json(&json!({"slideId": slide_id, "draft": bad_autofit}).to_string())
-                .is_err()
-        );
-        let bad_anchor = json!({
-            "name": "Card",
-            "geometry": "roundRect",
-            "rect": {"x": 0, "y": 0, "width": 1_000_000, "height": 500_000},
-            "text": "Hi",
-            "textAnchor": "middle",
-        });
-        assert!(
-            document
-                .add_shape_json(&json!({"slideId": slide_id, "draft": bad_anchor}).to_string())
-                .is_err()
-        );
-        let bad_unknown = json!({
-            "name": "Card",
-            "geometry": "roundRect",
-            "rect": {"x": 0, "y": 0, "width": 1_000_000, "height": 500_000},
-            "unknownField": true,
-        });
-        assert!(matches!(
-            document.add_shape_json(&json!({"slideId": slide_id, "draft": bad_unknown}).to_string()),
-            Err(error) if error.message.contains("unknown field `unknownField`")
-        ));
-        let bad_stroke_unknown = json!({
-            "name": "Card",
-            "geometry": "roundRect",
-            "rect": {"x": 0, "y": 0, "width": 1_000_000, "height": 500_000},
-            "stroke": {"color": "#4F46E5", "bogus": 1},
-        });
-        assert!(matches!(
-            document.add_shape_json(&json!({"slideId": slide_id, "draft": bad_stroke_unknown}).to_string()),
-            Err(error) if error.message.contains("unknown field `bogus`")
-        ));
-        let good = json!({
-            "name": "Card",
-            "geometry": "roundRect",
-            "rect": {"x": 0, "y": 0, "width": 1_000_000, "height": 500_000},
-            "stroke": {"color": "#4F46E5", "widthPt": 1.5, "dash": "dash"},
-            "text": "Node",
-            "style": {"bold": true, "fontSizePt": 14},
-            "textAnchor": "ctr",
-            "autofit": "none",
-            "textInsets": {"left": 0, "right": 0},
-        });
-        let receipt = envelope(
-            &document
-                .add_shape_json(&json!({"slideId": slide_id, "draft": good}).to_string())
-                .unwrap(),
-        );
-        let shape_id = receipt["shapeId"].as_str().unwrap();
-        let shape = document.session().snapshot().unwrap().slides[0]
+        let receipt = envelope(&add("ctr").unwrap());
+        let snapshot = document.session().snapshot().unwrap();
+        let shape = snapshot.slides[0]
             .shapes
             .iter()
-            .find(|shape| shape.id == shape_id)
-            .cloned()
+            .find(|shape| shape.id == receipt["shapeId"].as_str().unwrap())
             .unwrap();
         assert_eq!(shape.text_anchor, Some(crate::TextVerticalAnchor::Center));
-        assert_eq!(shape.autofit, Some(crate::TextAutofitMode::None));
         assert_eq!(shape.text_stories[0].plain_text(), "Node");
     }
 

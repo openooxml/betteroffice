@@ -984,17 +984,11 @@ impl DeckSession {
     ) -> EditResult<ShapeReceipt> {
         validate_rect(draft.rect)?;
         crate::model::validate_xml_text(&draft.name)?;
-        if draft.text.is_none()
-            && (draft.style.is_some()
-                || draft.text_anchor.is_some()
-                || draft.autofit.is_some()
-                || draft.text_insets.is_some())
-        {
+        if draft.text.is_none() && (draft.style.is_some() || draft.text_anchor.is_some()) {
             return Err(EditError::InvalidText(
-                "shape style, textAnchor, autofit, and textInsets require text".to_owned(),
+                "shape style and textAnchor require text".to_owned(),
             ));
         }
-        validate_text_insets(draft.text_insets.as_ref()).map_err(EditError::InvalidGeometry)?;
         if let Some(text) = &draft.text {
             crate::model::validate_xml_text(text)?;
             if let Some(style) = &draft.style {
@@ -1025,12 +1019,6 @@ impl DeckSession {
             )));
         }
         let fill = shape_fill(draft.fill.as_deref())?;
-        let outline = draft
-            .stroke
-            .as_ref()
-            .filter(|stroke| !is_empty_stroke(stroke))
-            .map(|stroke| stroked_outline(None, stroke))
-            .transpose()?;
         let adjust_values = preset_geometry_default_adjustments(&draft.geometry)
             .into_iter()
             .collect::<BTreeMap<_, _>>();
@@ -1038,19 +1026,6 @@ impl DeckSession {
             .map_err(|error| EditError::Json(error.to_string()))?;
         let fill_json =
             serde_json::to_string(&fill).map_err(|error| EditError::Json(error.to_string()))?;
-        let outline_json = outline
-            .as_ref()
-            .map(|outline| {
-                serde_json::to_string(outline).map_err(|error| EditError::Json(error.to_string()))
-            })
-            .transpose()?;
-        let text_insets_json = draft
-            .text_insets
-            .filter(|insets| !insets.is_empty())
-            .map(|insets| {
-                serde_json::to_string(&insets).map_err(|error| EditError::Json(error.to_string()))
-            })
-            .transpose()?;
         let (order, index, shapes, stories) = {
             let txn = self.doc.transact();
             let slide = slide_ref(&txn, slide_id)?;
@@ -1098,17 +1073,8 @@ impl DeckSession {
         shape.insert(&mut txn, "geometry", draft.geometry.as_str());
         shape.insert(&mut txn, "adjustValuesJson", adjust_values_json);
         shape.insert(&mut txn, "fillJson", fill_json);
-        if let Some(outline_json) = outline_json {
-            shape.insert(&mut txn, "outlineJson", outline_json);
-        }
         if let Some(anchor) = draft.text_anchor {
             shape.insert(&mut txn, "textAnchor", anchor.as_str());
-        }
-        if let Some(autofit) = draft.autofit {
-            shape.insert(&mut txn, "autofit", autofit.as_str());
-        }
-        if let Some(insets_json) = text_insets_json {
-            shape.insert(&mut txn, "textInsetsJson", insets_json);
         }
         shape.insert(&mut txn, "textStories", string_array(&story_ids));
         shape.insert(&mut txn, "children", string_array(&[]));
@@ -4526,12 +4492,9 @@ mod tests {
             geometry: "rect".into(),
             rect,
             fill: None,
-            stroke: None,
             text: None,
             style: None,
             text_anchor: None,
-            autofit: None,
-            text_insets: None,
         };
         let picture = PictureDraft {
             name: "Picture".into(),
@@ -5010,12 +4973,9 @@ mod tests {
                     geometry: "rect".into(),
                     rect,
                     fill: None,
-                    stroke: None,
                     text: None,
                     style: None,
                     text_anchor: None,
-                    autofit: None,
-                    text_insets: None,
                 },
             )
         });

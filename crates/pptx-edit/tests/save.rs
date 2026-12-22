@@ -455,12 +455,9 @@ fn added_shapes_survive_reopen() {
                     height: 1_000_000,
                 },
                 fill: Some("#00AAFF".to_owned()),
-                stroke: None,
                 text: None,
                 style: None,
                 text_anchor: None,
-                autofit: None,
-                text_insets: None,
             },
         )
         .unwrap();

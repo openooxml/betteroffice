@@ -140,12 +140,9 @@ describe('@betteroffice/pptx-native', () => {
         geometry: 'roundRect',
         rect: { x: 100_000, y: 100_000, width: 2_400_000, height: 1_000_000 },
         fill: '#EEF2FF',
-        stroke: { color: '#4F46E5', widthPt: 1.5, dash: 'dash' },
         text: 'Service Node',
         style: { fontFamily: 'Liberation Sans', fontSizePt: 14, bold: true },
         textAnchor: 'ctr',
-        autofit: 'none',
-        textInsets: { left: 19_050, right: 19_050 },
       });
       const footer = doc.addTextBox(slide.slideId, {
         name: 'Anchored Footer',
@@ -155,10 +152,7 @@ describe('@betteroffice/pptx-native', () => {
         textAnchor: 'b',
       });
       const shapes = doc.snapshot().slides.at(-1)!.shapes;
-      const cardSnap = shapes.find((s) => s.id === card.shapeId)!;
-      expect(cardSnap.textAnchor).toBe('ctr');
-      expect(cardSnap.autofit).toBe('none');
-      expect(cardSnap.textInsets).toEqual({ left: 19_050, right: 19_050 });
+      expect(shapes.find((s) => s.id === card.shapeId)!.textAnchor).toBe('ctr');
       expect(shapes.find((s) => s.id === footer.shapeId)!.textAnchor).toBe('b');
       saved = doc.save();
     } finally {
@@ -171,7 +165,7 @@ describe('@betteroffice/pptx-native', () => {
       .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
       .sort((a, b) => Number(a.match(/\d+/)![0]) - Number(b.match(/\d+/)![0]));
     const lastSlideXml = await zip.file(slideFiles.at(-1)!)!.async('string');
-    expect(lastSlideXml).toContain('<a:bodyPr anchor="ctr" lIns="19050" rIns="19050"><a:noAutofit/></a:bodyPr>');
+    expect(lastSlideXml).toContain('<a:bodyPr anchor="ctr"/>');
     expect(lastSlideXml).toContain('<a:bodyPr anchor="b"/>');
   });
 });

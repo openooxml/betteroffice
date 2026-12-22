@@ -332,6 +332,7 @@ export interface TextReceipt {
   text: string;
 }
 
+/** Vertical text alignment (`a:bodyPr/@anchor`): top, center or bottom. */
 export type TextVerticalAnchor = 't' | 'ctr' | 'b';
 
 export type TextAutofitMode = 'normal' | 'none';
@@ -406,12 +407,9 @@ export interface PresetShapeDraft {
   geometry: string;
   rect: ShapeRect;
   fill?: string | null;
-  stroke?: ShapeStroke | null;
   text?: string;
   style?: TextStyle;
   textAnchor?: TextVerticalAnchor;
-  autofit?: TextAutofitMode;
-  textInsets?: TextInsets;
 }
 
 export interface PictureDraft {

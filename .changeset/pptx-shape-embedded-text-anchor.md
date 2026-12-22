@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': minor
 ---
 
-Adds optional stroke, embedded text, style, vertical `textAnchor` (`'t'` | `'ctr'` | `'b'`), `autofit`, and `textInsets` to PPTX `PresetShapeDraft` and Python `add_shape`, plus vertical `textAnchor` on `ShapeDraft`, `add_text_box`, and `ShapeSnapshot`. Opt-in; defaults are unchanged.
+`addShape` and Python `add_shape` can create a preset shape with `text` and its style. A vertical `textAnchor` (`'t'`, `'ctr'` or `'b'`) can be set on added shapes and text boxes, and shape snapshots report it.

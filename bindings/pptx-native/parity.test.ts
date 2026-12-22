@@ -104,7 +104,6 @@ describe('pptx native/wasm package parity', () => {
         geometry: 'roundRect',
         rect: { x: 800_000, y: 600_000, width: 2_400_000, height: 1_000_000 },
         fill: '#EEF2FF',
-        stroke: { color: '#4F46E5', widthPt: 1.5, dash: 'dash' },
         text: 'Service Node',
         style: { bold: true, fontSizePt: 14, color: '#1E1B4B' },
         textAnchor: 'ctr',

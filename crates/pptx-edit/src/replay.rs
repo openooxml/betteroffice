@@ -82,7 +82,7 @@ enum Op {
     SetSlideNotes(String, String),
     SetSlideLayout(String, String, Vec<(String, u32)>),
     AddTextBox(String, ShapeDraft),
-    AddShape(String, Box<PresetShapeDraft>),
+    AddShape(String, PresetShapeDraft),
     AddLine(String, Box<LineDraft>),
     AddPicture(String, PictureDraft),
     RemoveShape(String, String),
@@ -270,7 +270,6 @@ fn validate_nested(value: &Value) -> Result<(), PeerError> {
                                 "strike",
                                 "spacingPt",
                                 "baselinePct",
-                                "kernPt",
                                 "caps",
                             ],
                         )?,
@@ -337,72 +336,30 @@ impl WireOp {
                     "baselinePct",
                 ],
             )?,
-            "addTextBox" if self.args.len() >= 2 => {
-                fields(
-                    &self.args[1],
-                    &[
-                        "name",
-                        "rect",
-                        "text",
-                        "style",
-                        "textAnchor",
-                        "autofit",
-                        "textInsets",
-                    ],
-                )?;
-                if let Some(insets) = self.args[1].get("textInsets")
-                    && !insets.is_null()
-                {
-                    fields(insets, &["left", "top", "right", "bottom"])?;
-                }
-            }
-            "addShape" if self.args.len() >= 2 => {
-                fields(
-                    &self.args[1],
-                    &[
-                        "name",
-                        "geometry",
-                        "rect",
-                        "fill",
-                        "stroke",
-                        "text",
-                        "style",
-                        "textAnchor",
-                        "autofit",
-                        "textInsets",
-                    ],
-                )?;
-                if let Some(insets) = self.args[1].get("textInsets")
-                    && !insets.is_null()
-                {
-                    fields(insets, &["left", "top", "right", "bottom"])?;
-                }
-                if let Some(stroke) = self.args[1].get("stroke")
-                    && !stroke.is_null()
-                {
-                    validate_stroke_fields(stroke)?;
-                }
-                if let Some(style) = self.args[1].get("style")
-                    && !style.is_null()
-                {
-                    fields(
-                        style,
-                        &[
-                            "bold",
-                            "italic",
-                            "fontSizePt",
-                            "color",
-                            "fontFamily",
-                            "underline",
-                            "strike",
-                            "spacingPt",
-                            "baselinePct",
-                            "kernPt",
-                            "caps",
-                        ],
-                    )?;
-                }
-            }
+            "addTextBox" if self.args.len() >= 2 => fields(
+                &self.args[1],
+                &[
+                    "name",
+                    "rect",
+                    "text",
+                    "style",
+                    "textAnchor",
+                    "autofit",
+                    "textInsets",
+                ],
+            )?,
+            "addShape" if self.args.len() >= 2 => fields(
+                &self.args[1],
+                &[
+                    "name",
+                    "geometry",
+                    "rect",
+                    "fill",
+                    "text",
+                    "style",
+                    "textAnchor",
+                ],
+            )?,
             "addLine" if self.args.len() >= 2 => {
                 fields(&self.args[1], &["name", "from", "to", "geometry", "stroke"])?;
                 if let Some(from) = self.args[1].get("from") {
@@ -541,7 +498,7 @@ impl WireOp {
             }
             "addShape" => {
                 let (id, draft) = tuple(a, 2, 2)?;
-                Op::AddShape(id, Box::new(draft))
+                Op::AddShape(id, draft)
             }
             "addLine" => {
                 let (id, draft) = tuple(a, 2, 2)?;
@@ -1631,7 +1588,7 @@ mod tests {
     }
 
     #[test]
-    fn add_shape_replay_accepts_embedded_text_stroke_and_anchor_and_rejects_unknown_fields() {
+    fn add_shape_replay_accepts_embedded_text_and_anchor_and_rejects_unknown_fields() {
         let (worker, peer) = pair();
         let slide = worker.snapshot().unwrap().slides[0].id.clone();
         let rect = json!({"x": 100, "y": 200, "width": 1_200_000, "height": 600_000});
@@ -1661,12 +1618,9 @@ mod tests {
                     "geometry": "roundRect",
                     "rect": rect,
                     "fill": "#EEF2FF",
-                    "stroke": {"color": "#4F46E5", "widthPt": 1.5, "dash": "dash"},
                     "text": "Service Node",
-                    "style": {"bold": true, "fontSizePt": 14, "kernPt": 12},
-                    "textAnchor": "ctr",
-                    "autofit": "none",
-                    "textInsets": {"left": 19050, "right": 19050}
+                    "style": {"bold": true, "fontSizePt": 14},
+                    "textAnchor": "ctr"
                 }]
             }),
         );
@@ -1679,21 +1633,7 @@ mod tests {
             .unwrap();
         assert!(!shape.text_box);
         assert_eq!(shape.text_anchor, Some(crate::TextVerticalAnchor::Center));
-        assert_eq!(shape.autofit, Some(crate::TextAutofitMode::None));
-        assert_eq!(
-            shape.text_insets,
-            Some(crate::TextInsets {
-                left: Some(19_050),
-                top: None,
-                right: Some(19_050),
-                bottom: None,
-            })
-        );
         assert_eq!(shape.text_stories.len(), 1);
         assert_eq!(shape.text_stories[0].plain_text(), "Service Node");
-        assert_eq!(
-            shape.outline.as_ref().unwrap().style.as_deref(),
-            Some("dash")
-        );
     }
 }

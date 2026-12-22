@@ -725,12 +725,9 @@ describe('PPTX wasm boundary', () => {
         geometry: 'roundRect',
         rect: { x: 100_000, y: 200_000, width: 2_400_000, height: 1_000_000 },
         fill: '#EEF2FF',
-        stroke: { color: '#4F46E5', widthPt: 1.5, dash: 'dash' },
         text: 'Service Node',
         style: { bold: true, fontSizePt: 14, color: '#1E1B4B' },
         textAnchor: 'ctr',
-        autofit: 'none',
-        textInsets: { left: 19_050, right: 19_050 },
       });
       const footer = source.addTextBox(slideId, {
         name: 'Footer',
@@ -743,15 +740,13 @@ describe('PPTX wasm boundary', () => {
       const liveCard = live.find((shape) => shape.id === card.shapeId)!;
       expect(liveCard.textBox).toBeUndefined();
       expect(liveCard.textAnchor).toBe('ctr');
-      expect(liveCard.autofit).toBe('none');
-      expect(liveCard.textInsets).toEqual({ left: 19_050, right: 19_050 });
       expect(liveCard.textStories[0]!.paragraphs[0]!.runs[0]!.text).toBe('Service Node');
       expect(live.find((shape) => shape.id === footer.shapeId)!.textAnchor).toBe('b');
 
       const saved = source.save();
       const zip = await JSZip.loadAsync(saved);
       const slideXml = await zip.file('ppt/slides/slide1.xml')!.async('string');
-      expect(slideXml).toContain('<a:bodyPr anchor="ctr" lIns="19050" rIns="19050"><a:noAutofit/></a:bodyPr>');
+      expect(slideXml).toContain('<a:bodyPr anchor="ctr"/>');
       expect(slideXml).toContain('<a:bodyPr anchor="b"/>');
 
       const reopened = openPresentation(saved);
@@ -759,11 +754,7 @@ describe('PPTX wasm boundary', () => {
         const shapes = reopened.snapshot().slides[0]!.shapes;
         const reopenedCard = shapes.find((shape) => shape.name === 'Service Card')!;
         expect(reopenedCard.textAnchor).toBe('ctr');
-        expect(reopenedCard.autofit).toBe('none');
-        expect(reopenedCard.textInsets).toEqual({ left: 19_050, right: 19_050 });
         expect(reopenedCard.resolvedFillColor).toBe('#EEF2FF');
-        expect(reopenedCard.resolvedOutlineColor).toBe('#4F46E5');
-        expect(reopenedCard.outline?.style).toBe('dash');
         expect(reopenedCard.textStories[0]!.paragraphs[0]!.runs[0]!.text).toBe('Service Node');
         expect(shapes.find((shape) => shape.name === 'Footer')!.textAnchor).toBe('b');
       } finally {

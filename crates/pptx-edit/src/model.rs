@@ -440,7 +440,7 @@ impl TextInsets {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct ShapeDraft {
     pub name: String,
     pub rect: ShapeRect,
@@ -479,25 +479,18 @@ fn default_line_name() -> String {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct PresetShapeDraft {
     pub name: String,
     pub geometry: String,
     pub rect: ShapeRect,
-    #[serde(default)]
     pub fill: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stroke: Option<ShapeStroke>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<TextStyle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_anchor: Option<TextVerticalAnchor>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub autofit: Option<TextAutofitMode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text_insets: Option<TextInsets>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -527,7 +520,7 @@ mod picture_media_base64 {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct ShapeStroke {
     pub color: Option<String>,
     pub width_pt: Option<f64>,

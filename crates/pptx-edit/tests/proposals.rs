@@ -70,12 +70,9 @@ fn formatting_geometry_and_notes_preview_and_survive_save() {
                 geometry: "roundRect".into(),
                 rect,
                 fill: None,
-                stroke: None,
                 text: None,
                 style: None,
                 text_anchor: None,
-                autofit: None,
-                text_insets: None,
             },
         )
         .unwrap();
@@ -1231,12 +1228,9 @@ fn created_shape_refs_do_not_capture_unrelated_live_shapes() {
                     height: 100000,
                 },
                 fill: None,
-                stroke: None,
                 text: None,
                 style: None,
                 text_anchor: None,
-                autofit: None,
-                text_insets: None,
             },
         )
         .unwrap();
