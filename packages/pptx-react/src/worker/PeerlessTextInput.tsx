@@ -207,10 +207,11 @@ export function PeerlessTextInput({ store, visual = store, viewport, onShortcut,
 
     function paste(event: ClipboardEvent): void {
       if (store.getSnapshot().composition || store.getSnapshot().editState.readOnly) return;
+      const prevented = event.defaultPrevented;
       event.preventDefault();
       const gesture = takeClipboardGesture(input!);
       if (gesture === 'ignore') return;
-      if (!gesture && picturePasteRef.current?.(event)) { clearInput(); return; }
+      if (!prevented && !gesture && picturePasteRef.current?.(event)) { clearInput(); return; }
       const text = event.clipboardData?.getData('text/plain') ?? '';
       pastedText = text;
       insert(text, event.timeStamp, true);

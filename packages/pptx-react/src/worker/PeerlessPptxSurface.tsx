@@ -468,7 +468,11 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
         }}
         onPaste={(event) => {
           const target = event.target instanceof Element ? event.target : null;
-          if (event.defaultPrevented || !target || !event.currentTarget.contains(target) || target.closest('textarea, input, select, [contenteditable]') || inPluginChrome(target) || pluginEventStore(event.nativeEvent) || takeClipboardGesture(target) !== null) return;
+          const focused = (event.currentTarget.getRootNode() as Document | ShadowRoot).activeElement;
+          if (event.defaultPrevented || !target || !event.currentTarget.contains(target) ||
+            !focused || !event.currentTarget.contains(focused) || pluginEventStore(event.nativeEvent) ||
+            [target, focused].some((element) => inPluginChrome(element) || element.closest('textarea, input, select, [contenteditable]')) ||
+            takeClipboardGesture(focused) !== null) return;
           picturePaste(event.nativeEvent);
         }}
         onPointerDown={(event) => {

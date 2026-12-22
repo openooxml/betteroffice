@@ -79,7 +79,7 @@ export async function insertPeerlessPicture(origin: PeerlessInsertionOrigin, fil
   const operation = run.store.dispatch({ kind: 'insertPicture', payload: { ...prepared,
     slideId: origin.slideId, name: file.name || 'Picture', rect, inputTime: performance.now(), undoGroup: 'picture' } });
   if (keepSelection) void run.store.dispatch({ kind: 'setSelection', payload: { selection: keepSelection,
-    inputTime: performance.now(), undoGroup: 'selection' } }, { reportRefusal: false }).catch(() => {});
+    inputTime: performance.now(), undoGroup: 'selection' } }, { reportRefusal: false, waitForPredecessor: true }).catch(() => {});
   const ack = await operation;
   run.require();
   return ack;

@@ -11,11 +11,13 @@ import type {
 import { decodeCommandDisplayList, presentationSharedInputs } from '@betteroffice/pptx/worker';
 import { createSessionHost } from '../../../../shared/office-session/host';
 import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
-import { createSharedPresentationCommandClient } from '../../../pptx/src/session/commandClient';
+import { createPresentationCommandClient, createSharedPresentationCommandClient } from '../../../pptx/src/session/commandClient';
 import { registerPresentationCommandHandlers } from '../../../pptx/src/session/commandHost';
 import * as wasm from '../../../pptx/src/wasm/loader';
 import { PptxEditor } from '../PptxEditor';
 import { armClipboardGesture } from '../../../../shared/keyboard/nativeGesture';
+import { isMacPlatform } from '../commands/descriptors';
+import type { PptxAsyncEditorApi } from './createPeerlessEditorApi';
 import { peerlessPainterFactories, peerlessSessionOpener } from './usePeerlessPresentation';
 import { peerlessImagePreparation } from './usePeerlessInsertion';
 
@@ -26,7 +28,8 @@ const restorers: (() => void)[] = [];
 let client: PresentationCommandClient;
 let commands: PresentationCommandEnvelope[];
 let owner: PptxWorkerSession | undefined;
-let setSelectionGate: Promise<void> | null = null;
+let createClient: typeof createPresentationCommandClient;
+let gate: { kind: PresentationCommandEnvelope['kind']; pending: Promise<void> } | undefined;
 
 
 function bounded<T>(promise: Promise<T>): Promise<T> {
@@ -64,7 +67,8 @@ beforeEach(() => {
   });
   restorers.push(() => toolbarRect.mockRestore());
   commands = [];
-  setSelectionGate = null;
+  createClient = createSharedPresentationCommandClient;
+  gate = undefined;
 
   const createPainter = peerlessPainterFactories.frame;
   const painter = spyOn(peerlessPainterFactories, 'frame').mockImplementation((canvas, options) =>
@@ -102,7 +106,7 @@ beforeEach(() => {
     const command = registration.handlers.command;
     const received = spyOn(registration.handlers, 'command').mockImplementation(async (context, envelope) => {
       commands.push(envelope);
-      if (setSelectionGate && envelope.kind === 'setSelection') await setSelectionGate;
+      if (gate?.kind === envelope.kind) await gate.pending;
       return command(context, envelope);
     });
     restorers.push(() => received.mockRestore());
@@ -110,7 +114,7 @@ beforeEach(() => {
       handlers: registration.handlers, policies: registration.policies, context: null, onDispose: registration.dispose,
     });
     const ready = bounded(readFile(new URL('../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url))
-      .then((font) => createSharedPresentationCommandClient(bytes, { session: 'insert-session', incarnation: 'insert-worker',
+      .then((font) => createClient(bytes, { session: 'insert-session', incarnation: 'insert-worker',
         readOnly: options.readOnly, activeSlideIndex: options.activeSlideIndex,
         fonts: [{ family: 'Liberation Sans', bytes: new Uint8Array(font).buffer }] }, pair.client))
       .then((value) => { client = value; return value; }));
@@ -129,7 +133,7 @@ afterEach(async () => {
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
 async function open(small = false, twoSlides = false, onError?: (error: Error) => void) {
-  const ready = mock(() => {});
+  const ready = mock((_api: PptxAsyncEditorApi) => {});
   const bytes = await bounded(deck(small, twoSlides));
   const view = render(<PptxEditor fonts={[]} file={bytes} onReady={ready} onError={onError} />);
   await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
@@ -149,7 +153,7 @@ async function open(small = false, twoSlides = false, onError?: (error: Error) =
     await waitFor(() => expect(client.state.selection).toMatchObject({ kind: 'object', shapeId: box.shapeId }));
     await waitFor(() => expect(view.getAllByTestId(/pptx-resize-/)).toHaveLength(8));
   };
-  return { view, stage, canvas, box, point, select, list, bytes };
+  return { view, stage, canvas, box, point, select, list, bytes, api: ready.mock.calls[0]![0] };
 }
 
 test('textbox_focus', async () => {
@@ -222,7 +226,8 @@ function deferredPrepare() {
   return { prepare, resolve: () => resolve({ bytes, contentType: 'image/png', width: 10, height: 10 }) };
 }
 
-function paste(target: Element, files: File[], text = '') {
+function paste(target: HTMLElement, files: File[], text = '') {
+  if (target.matches('[role="application"], button[data-slide-id]')) act(() => { target.focus(); });
   const clipboardData = { files, getData: (type: string) => (type === 'text/plain' ? text : '') };
   fireEvent.paste(target, { clipboardData });
 }
@@ -235,11 +240,13 @@ function pasteEventOn(target: Element, files: File[], text = '') {
   return event;
 }
 
-function holdSetSelectionAck() {
+function holdCommand(kind: PresentationCommandEnvelope['kind']) {
   let release!: () => void;
-  setSelectionGate = new Promise<void>((done) => { release = done; });
-  return () => { setSelectionGate = null; release(); };
+  gate = { kind, pending: new Promise<void>((done) => { release = done; }) };
+  return () => { gate = undefined; release(); };
 }
+
+const holdSetSelectionAck = () => holdCommand('setSelection');
 
 const pictureCommands = () => commands.filter((command) => command.kind === 'insertPicture');
 
@@ -708,6 +715,76 @@ test('worker_refusing_picture_reports_exactly_one_error', async () => {
   expect(imageCount()).toBe(0);
 });
 
+test('typing follows the moved caret through a stale picture refusal and an accepted retry', async () => {
+  createClient = (source, options, transport) => createSharedPresentationCommandClient(source,
+    { ...options, clientId: 7811, collaboration: true }, transport);
+  const onError = mock((_error: Error) => {});
+  const { view, api, box, bytes } = await open(false, false, onError);
+  const input = view.getByRole('textbox', { name: 'Slide text' });
+  const storyId = box.storyId!;
+  const expectTyping = async (letters: string) => {
+    const read = await bounded(api.readContent());
+    if (!read.ok) throw new Error(read.failure.message);
+    expect(read.stories.find((story) => story.storyId === storyId)?.text).toBe(`REMOTEalpha${letters} beta\nx\nalpha beta`);
+    const position = 'REMOTEalpha'.length + letters.length;
+    expect(client.state.selection).toMatchObject({ storyId, anchor: position, focus: position });
+  };
+  await act(async () => {
+    expect(await api.selectText({ slide: 1, shapeId: box.shapeId!, storyId, start: 5, end: 5 })).toBe(true);
+    input.focus();
+  });
+  const vector = await bounded(client.access!('encodeStateVector'));
+  const remote = wasm.openPresentation(bytes, { clientId: 7812 });
+  let update: ArrayBuffer;
+  try {
+    remote.setCollaborative();
+    remote.insertText(storyId, 0, 'REMOTE');
+    update = remote.encodeStateAsUpdate(vector).slice().buffer;
+  } finally { remote.dispose(); }
+  stubPrepare();
+  const releaseMerge = holdCommand('applyRemoteUpdate');
+  const merge = client.dispatch({ kind: 'applyRemoteUpdate', payload: { bytes: update, inputTime: 1, undoGroup: 'remote' } });
+  try {
+    paste(input, [pngFile()], 'picture.png');
+    await waitFor(() => expect(client.pendingIntents!().some(({ intent }) => intent.kind === 'insertPicture')).toBe(true));
+    act(() => { typeText(input, 'abcdefghi'); });
+  } finally { releaseMerge(); }
+  await act(async () => {
+    expect((await bounded(merge)).selection).toMatchObject({ storyId, anchor: 11, focus: 11 });
+    await expectTyping('abcdefghi');
+  });
+  expect(pictureCommands()).toHaveLength(1);
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(onError.mock.calls[0]![0]).toMatchObject({ operation: 'insertPicture',
+    outcome: { status: 'refused', reason: 'stale-basis' } });
+  expect(imageCount()).toBe(0);
+
+  const releasePicture = holdCommand('insertPicture');
+  try {
+    paste(input, [pngFile()], 'picture.png');
+    await waitFor(() => expect(pictureCommands()).toHaveLength(2));
+    act(() => { typeText(input, 'jkl'); });
+  } finally { releasePicture(); }
+  await act(async () => { await expectTyping('abcdefghijkl'); });
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(imageCount()).toBe(1);
+});
+
+test.each([false, true])('a refused edit still cancels an API selection (shared: %p)', async (shared) => {
+  if (!shared) createClient = createPresentationCommandClient;
+  const { api, box } = await open();
+  const target = { slide: 1, shapeId: box.shapeId!, storyId: box.storyId!, start: 5, end: 5 };
+  await act(async () => {
+    expect(await api.selectText(target)).toBe(true);
+    const edit = api.applyEdits({ steps: [] } as never);
+    const selection = api.selectText({ ...target, start: 1, end: 1 });
+    expect(await bounded(edit)).toMatchObject({ ok: false, failure: { message: 'invalid-payload' } });
+    expect(await bounded(selection)).toBe(false);
+  });
+  expect(commands.filter((command) => command.kind === 'setSelection')).toHaveLength(1);
+  expect(client.state.selection).toMatchObject({ storyId: target.storyId, anchor: 5, focus: 5 });
+});
+
 test('paste_disabled_by_shortcuts_inserts_nothing_on_stage_or_thumbnail', async () => {
   const { view, stage, bytes } = await open();
   stubPrepare();
@@ -723,6 +800,62 @@ test('paste_disabled_by_shortcuts_inserts_nothing_on_stage_or_thumbnail', async 
   await act(async () => {});
   expect(pictureCommands()).toHaveLength(0);
   expect(stripEvent.defaultPrevented).toBe(false);
+});
+
+test.each(['stage child', 'thumbnail child', 'strip aside'])('paste on the %s follows the focused element’s shortcut', async (surface) => {
+  const { view, stage, bytes } = await open();
+  const prepare = stubPrepare();
+  const focused = surface === 'stage child' ? stage : view.container.querySelector<HTMLButtonElement>('button[data-slide-id]')!;
+  const target = surface === 'strip aside' ? focused.closest('aside')!
+    : focused.querySelector(focused === stage ? 'span[aria-live="polite"]' : 'span')!;
+  const keyPaste = (shiftKey: boolean) => {
+    act(() => { focused.focus(); });
+    expect(document.activeElement).toBe(focused);
+    fireEvent.keyDown(focused, { key: shiftKey ? 'V' : 'v', ctrlKey: !isMacPlatform(), metaKey: isMacPlatform(), shiftKey });
+    return pasteEventOn(target, [pngFile()], 'picture.png');
+  };
+  view.rerender(<PptxEditor fonts={[]} file={bytes} shortcuts={{ paste: null }} />);
+  expect(keyPaste(false).defaultPrevented).toBe(false);
+  view.rerender(<PptxEditor fonts={[]} file={bytes} />);
+  expect(keyPaste(true).defaultPrevented).toBe(false);
+  await act(async () => {});
+  expect(prepare).not.toHaveBeenCalled();
+  expect(pictureCommands()).toHaveLength(0);
+  expect(keyPaste(false).defaultPrevented).toBe(true);
+  await waitFor(() => expect(pictureCommands()).toHaveLength(1));
+  await bounded(client.flush());
+  expect(imageCount()).toBe(1);
+});
+
+test('menu paste on a stage child requires focus inside the stage', async () => {
+  const { stage, canvas } = await open();
+  const prepare = stubPrepare();
+  const outside = document.body.appendChild(document.createElement('button'));
+  try {
+    act(() => { outside.focus(); });
+    expect(document.activeElement).toBe(outside);
+    expect(pasteEventOn(canvas, [pngFile()], 'picture.png').defaultPrevented).toBe(false);
+    await act(async () => {});
+    expect(prepare).not.toHaveBeenCalled();
+    expect(pictureCommands()).toHaveLength(0);
+  } finally { outside.remove(); }
+  act(() => { stage.focus(); });
+  expect(pasteEventOn(canvas, [pngFile()], 'picture.png').defaultPrevented).toBe(true);
+  await waitFor(() => expect(pictureCommands()).toHaveLength(1));
+  await bounded(client.flush());
+  expect(imageCount()).toBe(1);
+});
+
+test('a text box paste prevented in capture keeps the text path and skips the picture', async () => {
+  const { view, stage, canvas, point, api } = await open();
+  const input = await editTextBox(view, stage, canvas, point);
+  const prepare = stubPrepare();
+  stage.addEventListener('paste', (event) => event.preventDefault(), { capture: true, once: true });
+  paste(input, [pngFile()], 'picture.png');
+  await bounded(api.flushPendingInput());
+  expect(await storyTexts()).toContain('picture.png');
+  expect(prepare).not.toHaveBeenCalled();
+  expect(pictureCommands()).toHaveLength(0);
 });
 
 test('slideshow_opened_while_picture_is_read_inserts_nothing', async () => {
