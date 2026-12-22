@@ -5,8 +5,8 @@ use betteroffice_xlsx::{
     EditOperation, EditRequest, EditSource, EditStep, Error, Op, ProposalEditInput,
     ProposalRequest, RangeAddress, RangeTarget, ReadRequest, SheetId, Workbook, XlsxAnchor,
     XlsxExportCell, XlsxExportDiagnosticCode, XlsxExportFailureCode, XlsxExportOptions,
-    XlsxExportScope, XlsxExportValue, XlsxFormulaResult, XlsxMarkdownOptions, XlsxObjectKind,
-    XlsxStructuredContent, export_xlsx_markdown, export_xlsx_structured,
+    XlsxExportScope, XlsxExportSeverity, XlsxExportValue, XlsxFormulaResult, XlsxMarkdownOptions,
+    XlsxObjectKind, XlsxStructuredContent, export_xlsx_markdown, export_xlsx_structured,
     export_xlsx_structured_json, render_xlsx_markdown, render_xlsx_markdown_json,
 };
 use serde_json::{Value, json};
@@ -1590,6 +1590,246 @@ fn markers(markdown: &str) -> Vec<&str> {
         .collect()
 }
 
+const FORMULA_NOTE: &str = "Formulas without a stored result are shown as the formula.";
+const LINE_BREAK_NOTE: &str =
+    "Line breaks and control characters inside cell text are shown as spaces.";
+
+#[test]
+fn markdown_distinguishes_missing_formula_results_from_empty_text() {
+    let cases = [
+        ("", "", "`=1+1`"),
+        ("", "<v></v>", "`=1+1`"),
+        ("", "<v/>", "`=1+1`"),
+        (r#"t="n""#, "", "`=1+1`"),
+        (r#"t="n""#, "<v></v>", "`=1+1`"),
+        (r#"t="n""#, "<v/>", "`=1+1`"),
+        (r#"t="str""#, "<v></v>", ""),
+        (r#"t="str""#, "<v/>", ""),
+        (r#"t="str""#, "", "`=1+1`"),
+        (r#"t="b""#, "", "`=1+1`"),
+        (r#"t="e""#, "", "`=1+1`"),
+        (r#"t="b""#, "<v/>", "FALSE"),
+        (r#"t="e""#, "<v/>", ""),
+        (r#"t="str""#, "<v>a|b</v>", r"a\|b"),
+        (r#"t="b""#, "<v>0</v>", "FALSE"),
+        (r#"t="e""#, "<v>#DIV/0!</v>", r"\#DIV/0\!"),
+        ("", "<v>0</v>", "0"),
+        ("", "<v>2</v>", "2"),
+        (r#"s="1""#, "", "`=1+1`"),
+        (r#"s="1""#, "<v>45000</v>", "3/15/23"),
+        (r#"s="2""#, "<v>2</v>", ""),
+    ];
+    let mut xml = String::from("<sheetData>");
+    for (index, (attrs, result, _)) in cases.iter().enumerate() {
+        let row = index + 1;
+        xml.push_str(&format!(
+            r#"<row r="{row}"><c r="A{row}" {attrs}><f>1+1</f>{result}</c></row>"#
+        ));
+    }
+    xml.push_str("</sheetData>");
+    let styles = format!(
+        r#"<styleSheet xmlns="{MAIN}"><numFmts count="1"><numFmt numFmtId="164" formatCode=";;;"/></numFmts><cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/><xf numFmtId="164" applyNumberFormat="1"/></cellXfs></styleSheet>"#
+    );
+    let bytes = one_sheet_package(&xml, &[], vec![("xl/styles.xml", styles)]);
+    let content = export(&bytes, json!({}));
+    let rendered = render_xlsx_markdown(&content, &XlsxMarkdownOptions::default()).unwrap();
+    for (index, (attrs, result, expected)) in cases.iter().enumerate() {
+        let row = index + 1;
+        assert!(
+            rendered
+                .markdown
+                .contains(&format!("| {row} | {expected} |\n")),
+            "{attrs} {result} in {}",
+            rendered.markdown
+        );
+    }
+    assert!(codes(&content).contains(&XlsxExportDiagnosticCode::FormulaResultMissing));
+    assert!(rendered.diagnostics.starts_with(&content.diagnostics));
+    let notes = &rendered.diagnostics[content.diagnostics.len()..];
+    assert_eq!(notes.len(), 2);
+    assert_eq!(
+        notes[0].message,
+        "Markdown shows each cell's display text; formulas, typed values and number formats stay in the structured export."
+    );
+    assert_eq!(notes[1].message, FORMULA_NOTE);
+    assert_eq!(notes[1].code, XlsxExportDiagnosticCode::MarkdownLossy);
+    assert_eq!(notes[1].severity, XlsxExportSeverity::Info);
+    assert!(notes[1].anchor.is_none());
+}
+
+#[test]
+fn markdown_shows_shared_and_array_formulas_on_included_hidden_sheets() {
+    let bytes = package(vec![
+        ("[Content_Types].xml", content_types()),
+        (
+            "_rels/.rels",
+            relationships(&[("rId1", "officeDocument", "xl/workbook.xml")]),
+        ),
+        (
+            "xl/workbook.xml",
+            format!(
+                r#"<workbook xmlns="{MAIN}" xmlns:r="{DOC_RELS}"><sheets><sheet name="Open" sheetId="1" r:id="rId1"/><sheet name="Secret" state="hidden" sheetId="2" r:id="rId2"/></sheets></workbook>"#
+            ),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            relationships(&[
+                ("rId1", "worksheet", "worksheets/sheet1.xml"),
+                ("rId2", "worksheet", "worksheets/sheet2.xml"),
+            ]),
+        ),
+        ("xl/worksheets/sheet1.xml", worksheet("<sheetData/>")),
+        (
+            "xl/worksheets/sheet2.xml",
+            worksheet(concat!(
+                r#"<sheetData><row r="1"><c r="A1"><f t="shared" si="0" ref="A1:A3">C1+1</f><v>1</v></c><c r="B1"><f t="array" ref="B1:B2">C1:C2*2</f></c></row>"#,
+                r#"<row r="2"><c r="A2"><f t="shared" si="0"/></c><c r="B2"/></row>"#,
+                r#"<row r="3"><c r="A3"><f t="shared" si="0"/><v/></c><c r="B3"><f></f></c></row></sheetData>"#,
+            )),
+        ),
+    ]);
+    let render = |include| {
+        export_xlsx_markdown(
+            &bytes,
+            &options(json!({"includeHiddenSheets": include})),
+            &XlsxMarkdownOptions::default(),
+        )
+        .unwrap()
+    };
+    let visible = render(false);
+    assert!(!visible.markdown.contains("Secret"));
+    assert!(!visible.diagnostics.iter().any(|d| d.message == FORMULA_NOTE));
+    let rendered = render(true);
+    assert!(rendered.markdown.contains("## Secret (hidden)"));
+    assert!(
+        rendered
+            .markdown
+            .contains("| 1 | 1 | `=C1:C2*2` |\n| 2 | `=C2+1` |  |\n| 3 | `=C3+1` |  |\n")
+    );
+    let found = markers(&rendered.markdown);
+    assert_eq!(rendered.anchors.len(), 3);
+    assert_eq!(found.len(), rendered.anchors.len());
+    for (index, anchor) in rendered.anchors.iter().enumerate() {
+        assert_eq!(anchor.marker, format!("<!-- xlsx-export:{index} -->"));
+        assert_eq!(found[index], anchor.marker);
+    }
+    assert_eq!(
+        to_json(&rendered.anchors[2].anchor),
+        json!({"kind": "range", "sheet": {"sheetId": "sheet:1", "index": 1, "name": "Secret"}, "a1": "A1:B3"})
+    );
+}
+
+#[test]
+fn markdown_keeps_formula_code_on_one_line() {
+    for (formula, expected) in [
+        (r#""a|b"&amp;"&lt;i&gt;""#, r#"`="a\|b"&"<i>"`"#),
+        (r#""\|&lt;b&gt;""#, r#"<code>="\\\|&lt;b&gt;"</code>"#),
+        (r#""a``b`""#, r#"```="a``b`"```"#),
+        ("x`", "`` =x` ``"),
+        ("1+&#10;2+&#x2028;3", "`=1+ 2+ 3`"),
+    ] {
+        let bytes = one_sheet_package(
+            &format!(r#"<sheetData><row r="1"><c r="A1"><f>{formula}</f></c></row></sheetData>"#),
+            &[],
+            Vec::new(),
+        );
+        let rendered = export_xlsx_markdown(
+            &bytes,
+            &XlsxExportOptions::default(),
+            &XlsxMarkdownOptions::default(),
+        )
+        .unwrap();
+        assert!(
+            rendered.markdown.contains(&format!("| 1 | {expected} |\n")),
+            "{}",
+            rendered.markdown
+        );
+        assert_eq!(
+            rendered
+                .diagnostics
+                .iter()
+                .any(|d| d.message == LINE_BREAK_NOTE),
+            formula.contains("&#10;")
+        );
+    }
+}
+
+#[test]
+fn markdown_escapes_merged_formulas_and_reports_covered_ones() {
+    let bytes = one_sheet_package(
+        concat!(
+            r#"<sheetData><row r="1"><c r="A1"><f>"&lt;b&gt;|&#10;"</f></c>"#,
+            r#"<c r="B1"><f>HIDDEN(&#10;)</f></c><c r="C1"><f>A1&amp;"!"</f></c></row></sheetData>"#,
+            r#"<mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells>"#,
+        ),
+        &[],
+        Vec::new(),
+    );
+    for range in ["A1:C1", "B1"] {
+        let rendered = export_xlsx_markdown(
+            &bytes,
+            &options(json!({"scope": [{"sheet": 0, "range": range}]})),
+            &XlsxMarkdownOptions::default(),
+        )
+        .unwrap();
+        assert!(!rendered.markdown.contains("HIDDEN"));
+        assert!(
+            rendered
+                .diagnostics
+                .iter()
+                .any(|d| d.message.starts_with("Values stored in cells a merge covers"))
+        );
+        if range == "A1:C1" {
+            assert!(rendered.markdown.contains(
+                r#"data-merge="A1:B1"><code>=&quot;&lt;b&gt;| &quot;</code></td><td><code>=A1&amp;&quot;!&quot;</code></td>"#
+            ));
+        } else {
+            assert!(rendered.markdown.contains("[merged from A1]"));
+        }
+        for note in [FORMULA_NOTE, LINE_BREAK_NOTE] {
+            assert_eq!(
+                rendered.diagnostics.iter().any(|d| d.message == note),
+                range == "A1:C1"
+            );
+        }
+    }
+}
+
+#[test]
+fn markdown_writes_a_long_formula_whole_or_stops_before_its_row() {
+    let formula = format!(r#""{}""#, "x".repeat(5_000));
+    let bytes = one_sheet_package(
+        &format!(
+            r#"<sheetData><row r="1"><c r="A1"><v>7</v></c></row><row r="2"><c r="A2"><f>{formula}</f></c></row></sheetData>"#
+        ),
+        &[],
+        Vec::new(),
+    );
+    let content = export(&bytes, json!({}));
+    let full = render_xlsx_markdown(&content, &XlsxMarkdownOptions::default()).unwrap();
+    assert!(full.markdown.contains(&format!("| 2 | `={formula}` |\n")));
+    let bounded = render_xlsx_markdown(
+        &content,
+        &XlsxMarkdownOptions {
+            max_bytes: Some(4_096),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(bounded.truncated);
+    assert!(bounded.markdown.len() <= 4_096);
+    assert!(
+        bounded
+            .markdown
+            .ends_with("| 1 | 7 |\n\n\n_Markdown stopped at its maxBytes limit._\n")
+    );
+    assert_eq!(
+        bounded.diagnostics.last().unwrap().code,
+        XlsxExportDiagnosticCode::Truncated
+    );
+    assert!(!bounded.diagnostics.iter().any(|d| d.message == FORMULA_NOTE));
+}
+
 #[test]
 fn markdown_renders_bounded_labelled_grids() {
     let rendered = export_xlsx_markdown(
@@ -1604,7 +1844,9 @@ fn markdown_renders_bounded_labelled_grids() {
         markdown.contains("<thead><tr><th></th><th>A</th><th>B</th><th>C</th><th>D</th><th>F</th>")
     );
     assert!(!markdown.contains("<th>E</th>"));
-    assert!(markdown.contains("<tr><th>3</th><td>Pear &lt;script&gt;|*x* &amp; [y](z)</td>"));
+    assert!(markdown.contains(
+        "<tr><th>3</th><td>Pear &lt;script&gt;|*x* &amp; [y](z)</td><td>2</td><td></td><td><code>=B3*C3</code></td>"
+    ));
     assert!(!markdown.contains("<script>"));
     assert!(!markdown.contains("<tr><th>4</th>"));
     assert!(markdown.contains(

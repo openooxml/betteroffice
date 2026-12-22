@@ -90,6 +90,7 @@ pub fn render_xlsx_markdown(
         max: limits.bytes - RESERVE,
         anchors: Vec::new(),
         diagnostics: content.diagnostics.clone(),
+        notes: GridNotes::default(),
         stopped: false,
         truncated: content.truncated,
     };
@@ -109,10 +110,7 @@ pub fn render_xlsx_markdown(
             .iter()
             .any(|cell| cell.display_text.chars().any(breaks_line))
     }) {
-        writer.lossy(
-            None,
-            "Line breaks and control characters inside cell text are shown as spaces.",
-        );
+        writer.note_line_breaks();
     }
     let mut cells = limits.cells;
     for sheet in &content.sheets {
@@ -149,6 +147,7 @@ struct Writer {
     max: usize,
     anchors: Vec<XlsxMarkdownAnchor>,
     diagnostics: Vec<XlsxExportDiagnostic>,
+    notes: GridNotes,
     stopped: bool,
     truncated: bool,
 }
@@ -161,6 +160,31 @@ impl Writer {
             return false;
         }
         self.out.push_str(text);
+        true
+    }
+
+    fn note_line_breaks(&mut self) {
+        self.notes.line_breaks = true;
+        self.lossy(
+            None,
+            "Line breaks and control characters inside cell text are shown as spaces.",
+        );
+    }
+
+    fn push_row(&mut self, line: &str, notes: GridNotes) -> bool {
+        if !self.push(line) {
+            return false;
+        }
+        if notes.formula && !self.notes.formula {
+            self.notes.formula = true;
+            self.lossy(
+                None,
+                "Formulas without a stored result are shown as the formula.",
+            );
+        }
+        if notes.line_breaks && !self.notes.line_breaks {
+            self.note_line_breaks();
+        }
         true
     }
 
@@ -498,6 +522,67 @@ fn span(range: CellRange, rows: &[u32], columns: &[u32]) -> Option<MergeSpan> {
     })
 }
 
+fn formula_to_show(cell: &XlsxExportCell) -> Option<&str> {
+    cell.formula.as_deref().filter(|formula| {
+        !formula.is_empty()
+            && (cell.formula_result == Some(XlsxFormulaResult::Missing)
+                || matches!(cell.value, XlsxExportValue::Empty))
+    })
+}
+
+#[derive(Default)]
+struct GridNotes {
+    formula: bool,
+    line_breaks: bool,
+}
+
+impl GridNotes {
+    fn formula_text(&mut self, cell: &XlsxExportCell) -> Option<String> {
+        let formula = formula_to_show(cell)?;
+        self.formula = true;
+        self.line_breaks |= formula.chars().any(breaks_line);
+        Some(format!("={formula}"))
+    }
+
+    fn pipe_cell(&mut self, cell: &XlsxExportCell) -> String {
+        match self.formula_text(cell) {
+            Some(text) => pipe_formula(&text),
+            None => inline(&cell.display_text),
+        }
+    }
+
+    fn html_cell(&mut self, cell: &XlsxExportCell) -> String {
+        match self.formula_text(cell) {
+            Some(text) => format!("<code>{}</code>", html(&text)),
+            None => html(&cell.display_text),
+        }
+    }
+}
+
+fn pipe_formula(text: &str) -> String {
+    if text.contains(r"\|") {
+        return format!("<code>{}</code>", inline(text));
+    }
+    let mut body = String::with_capacity(text.len());
+    let (mut run, mut longest) = (0, 0);
+    for c in text.chars() {
+        if c == '`' {
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+        match c {
+            '|' => body.push_str(r"\|"),
+            c if breaks_line(c) => body.push(' '),
+            c => body.push(c),
+        }
+    }
+    let fence = "`".repeat(longest + 1);
+    let pad = if text.ends_with('`') { " " } else { "" };
+    format!("{fence}{pad}{body}{pad}{fence}")
+}
+
 fn pipe_table(
     writer: &mut Writer,
     anchor: XlsxAnchor,
@@ -516,15 +601,16 @@ fn pipe_table(
     }
     for &row in rows {
         let mut line = format!("| {} |", row + 1);
+        let mut notes = GridNotes::default();
         for &col in columns {
             let text = values
                 .get(&(row, col))
-                .map(|cell| inline(&cell.display_text))
+                .map(|cell| notes.pipe_cell(cell))
                 .unwrap_or_default();
             line.push_str(&format!(" {text} |"));
         }
         line.push('\n');
-        if !writer.push(&line) {
+        if !writer.push_row(&line, notes) {
             break;
         }
     }
@@ -553,27 +639,28 @@ fn html_table(
     let (mut suppressed, mut clipped) = (false, false);
     for (row_index, &row) in rows.iter().enumerate() {
         let mut line = format!("<tr><th>{}</th>", row + 1);
+        let mut notes = GridNotes::default();
         for (col_index, &col) in columns.iter().enumerate() {
             let value = values.get(&(row, col));
             let Some(&merge) = covering.get(&(row_index, col_index)) else {
-                let text = value
-                    .map(|cell| html(&cell.display_text))
-                    .unwrap_or_default();
+                let text = value.map(|cell| notes.html_cell(cell)).unwrap_or_default();
                 line.push_str(&format!("<td>{text}</td>"));
                 continue;
             };
             let span = &spans[merge];
+            let origin = CellRef::new(span.range.start.row, span.range.start.col);
+            let at_origin = (row, col) == (origin.row, origin.col);
+            if !at_origin {
+                suppressed |= value.is_some_and(|cell| {
+                    !cell.display_text.is_empty() || formula_to_show(cell).is_some()
+                });
+            }
             if (row_index, col_index) != (span.rows.start, span.columns.start) {
-                suppressed |= value.is_some_and(|cell| !cell.display_text.is_empty());
                 continue;
             }
-            let origin = CellRef::new(span.range.start.row, span.range.start.col);
-            let text = if (row, col) == (origin.row, origin.col) {
-                value
-                    .map(|cell| html(&cell.display_text))
-                    .unwrap_or_default()
+            let text = if at_origin {
+                value.map(|cell| notes.html_cell(cell)).unwrap_or_default()
             } else {
-                suppressed |= value.is_some_and(|cell| !cell.display_text.is_empty());
                 format!("[merged from {}]", origin.to_a1())
             };
             clipped |= span.clipped(rows, columns);
@@ -585,7 +672,7 @@ fn html_table(
             ));
         }
         line.push_str("</tr>\n");
-        if !writer.push(&line) {
+        if !writer.push_row(&line, notes) {
             break;
         }
     }
