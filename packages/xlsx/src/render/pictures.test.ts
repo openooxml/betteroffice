@@ -29,6 +29,60 @@ test('skips a PNG in a part above the byte cap before decoding', async () => {
   } finally { pictures.dispose(); }
 });
 
+function pngOf(width: number, height: number): Uint8Array {
+  const bytes = png.slice();
+  const header = new DataView(bytes.buffer);
+  header.setUint32(16, width);
+  header.setUint32(20, height);
+  return bytes;
+}
+
+test.each([
+  [4096, 4096, undefined],
+  [4097, 4096, { resizeWidth: 4095 }],
+  [8064, 6048, { resizeWidth: 3547 }],
+  [6048, 8064, { resizeWidth: 3547 }],
+  [16_384, 8192, { resizeWidth: 2896 }],
+])('decodes a %d x %d picture within the decoded limit', async (width, height, options) => {
+  const decode = mock(async (_blob: Blob, _options?: ImageBitmapOptions) => ({ width: 1, height: 1, close() {} }));
+  stubDecoder(decode);
+  const pictures = createSheetPictures(() => pngOf(width, height));
+  try {
+    const resolve = await pictures.loadAll(['picture.png']);
+    expect(resolve('picture.png')).not.toBeNull();
+    expect(decode.mock.calls.map(([, given]) => given)).toEqual([options]);
+  } finally { pictures.dispose(); }
+});
+
+test('skips a picture above the source limit before decoding', async () => {
+  const decode = mock(async () => ({ width: 1, height: 1, close() {} }));
+  stubDecoder(decode);
+  const pictures = createSheetPictures(() => pngOf(16_385, 8192));
+  try {
+    const resolve = await pictures.loadAll(['huge.png']);
+    expect(resolve('huge.png')).toBeNull();
+    expect(decode).not.toHaveBeenCalled();
+  } finally { pictures.dispose(); }
+});
+
+test('decodes large pictures one at a time until the bitmap budget is used', async () => {
+  let running = 0;
+  let most = 0;
+  stubDecoder(async () => {
+    most = Math.max(most, ++running);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    running--;
+    return { width: 3547, height: 2661, close() {} };
+  });
+  const pictures = createSheetPictures(() => pngOf(8064, 6048));
+  const assetIds = Array.from({ length: 7 }, (_, index) => `photo${index}.png`);
+  try {
+    const resolve = await pictures.loadAll(assetIds);
+    expect(assetIds.map((assetId) => resolve(assetId) !== null)).toEqual([true, true, true, true, true, true, false]);
+    expect(most).toBe(1);
+  } finally { pictures.dispose(); }
+});
+
 test('returns null for invalid headers and undecodable PNG bytes', async () => {
   const invalid = png.slice();
   invalid[41] = 0;
