@@ -529,7 +529,11 @@ fn a_merged_cell_keeps_its_column_in_every_row_it_covers() {
     assert_eq!(second.cells[2].text, format!("last{}", second.index));
     let mut read_words = Vec::new();
     for page in &read.pages {
-        read_words.extend(page.text.split_whitespace().filter(|w| w.starts_with("word")));
+        read_words.extend(
+            page.text
+                .split_whitespace()
+                .filter(|w| w.starts_with("word")),
+        );
     }
     assert_eq!(read_words, words);
 }
@@ -539,9 +543,7 @@ fn text_merged_into_deleted_rows_is_read() {
     let words = numbered(120);
     let mut rows = format!("<w:tr>{}</w:tr>", merge("restart", &paragraphs(&words)));
     let deleted = r#"<w:trPr><w:del w:id="1" w:author="Editor"/></w:trPr>"#;
-    rows.push_str(
-        &format!("<w:tr>{deleted}{}</w:tr>", merge("continue", "<w:p/>")).repeat(119),
-    );
+    rows.push_str(&format!("<w:tr>{deleted}{}</w:tr>", merge("continue", "<w:p/>")).repeat(119));
     check_split(&columns(1, &rows), &words);
 }
 
@@ -565,7 +567,9 @@ fn a_deleted_equation_is_left_out() {
     let math = r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x=2</m:t></m:r></m:oMath>"#;
     let delete = |inner: &str| format!(r#"<w:del w:id="1" w:author="Editor">{inner}</w:del>"#);
     for deleted in [
-        delete(&format!(r#"<w:hyperlink w:anchor="b">{math}</w:hyperlink>"#)),
+        delete(&format!(
+            r#"<w:hyperlink w:anchor="b">{math}</w:hyperlink>"#
+        )),
         format!(
             "<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>",
             delete(math)
