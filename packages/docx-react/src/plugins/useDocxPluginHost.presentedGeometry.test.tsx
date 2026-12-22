@@ -362,3 +362,41 @@ test('T4d: a new DV document version clears selection and settles once as none',
     expect(view.settles).toHaveLength(1);
   } finally { stop(); controller.reset(); cleanup(); clock.restore(); }
 });
+
+test('geometry handed out on a zoom render answers once its pages are painted at that zoom', async () => {
+  const view = setup();
+  await act(async () => { view.attachLayer(); view.emitDom(); view.present(); });
+  await waitFor(() => expect(view.result.current.activations[0]?.context.geometry).toBeTruthy());
+  const handed = () => view.result.current.heldGeometry ?? view.result.current.activations[0]?.context.geometry ?? null;
+  const keyOf = (geometry: NonNullable<ReturnType<typeof handed>>) =>
+    `${geometry.layout.id}\u0000${geometry.layout.version}\u0000${geometry.layout.zoom}`;
+  const mismatched: Array<NonNullable<ReturnType<typeof handed>>> = [];
+  let kept = handed();
+  let keptKey = kept ? keyOf(kept) : null;
+  const observe = () => {
+    for (const candidate of [view.result.current.heldGeometry, view.result.current.activations[0]?.context.geometry]) {
+      if (candidate && candidate.dom.zoom !== candidate.layout.zoom) mismatched.push(candidate);
+    }
+    const current = handed();
+    if (current && keyOf(current) !== keptKey) {
+      kept = current;
+      keptKey = keyOf(current);
+    }
+  };
+  observe();
+  const eventsBeforeZoom = view.events.length;
+  await act(async () => view.rerender({ ...view.options, zoom: 2 }));
+  observe();
+  const eventHandedMismatched = view.events.length > eventsBeforeZoom &&
+    view.events.slice(eventsBeforeZoom).some(Boolean) && mismatched.length > 0;
+  await act(async () => {
+    view.result.current.onRenderedDomContext(createRenderedDomContext(view.pages, 2), view.queries);
+    view.present();
+  });
+  await waitFor(() => expect(view.result.current.activations[0]?.context.geometry?.dom.zoom).toBe(2));
+  observe();
+  expect(mismatched).toEqual([]);
+  expect(eventHandedMismatched).toBe(false);
+  expect(kept?.layout.zoom).toBe(2);
+  expect(kept?.toOverlayRect({ x: 0, y: 0, width: 100, height: 200 })).not.toBeNull();
+});
