@@ -509,6 +509,15 @@ describe("collab relay", () => {
     expect(blocked.frames).toEqual([]);
     expect(blocked.closed).toEqual([1013]);
 
+    const entries = Array.from({ length: 300 }, (_, i) => [...encodeVarUint(1000 + i), ...encodeVarUint(1)]);
+    const vector = Uint8Array.from([...encodeVarUint(entries.length), ...entries.flat()]);
+    const owed = connect(1, limit - vector.byteLength - announce.byteLength);
+    relay.handleMessage(owed.socket, encodeSyncStep1(vector));
+    expect(relay.hasSocket(session, joins[1]!.user.id)).toBe(true);
+    relay.handleMessage(peer.socket, encodeAwarenessFrame([{ clientId: 954001, clock: 2, state: { user: { name: "Peer", color: "#000000" }, cursor: null } }]));
+    expect(owed.frames).toEqual([]);
+    expect(relay.hasSocket(session, joins[1]!.user.id)).toBe(false);
+
     const large = new Uint8Array(limit + 1024).fill(0x5a);
     const encode = spyOn(session.replica!, "encodeStateAsUpdate").mockReturnValue(large);
     try {
@@ -524,9 +533,9 @@ describe("collab relay", () => {
   test("requests that come while bytes are queued get one answer each once the queue is empty", async () => {
     const h = makeHarness();
     addToken(h, TOKENS[0]!, "user-a");
-    addToken(h, TOKENS[1]!, "viewer-b", { canWrite: false });
+    addToken(h, TOKENS[1]!, "user-b");
     const a = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[0]!, accessTokenTtl: 0, mode: "edit" });
-    const b = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[1]!, accessTokenTtl: 0, mode: "view" });
+    const b = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[1]!, accessTokenTtl: 0, mode: "edit" });
     cleanups.push(() => a.session.abandon());
     const relay = new CollabRelay(h.registry);
     const peer: RelaySocket = { send: (frame) => frame.length, close: () => {} };
@@ -557,7 +566,7 @@ describe("collab relay", () => {
 
     drain(0);
     expect(encode).toHaveBeenCalledTimes(1);
-    expect(frames.splice(0)).toEqual([reply]);
+    expect(frames.splice(0)).toEqual([reply, encodeSyncStep1(newest)]);
     drain(0);
     const awareness = frames.splice(0).flatMap((frame) => decodeMessages(frame));
     expect(awareness.map((message) => message.type === "awareness" && message.entries.map((entry) => entry.clientId))).toEqual([[954101]]);

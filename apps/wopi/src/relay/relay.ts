@@ -332,7 +332,8 @@ export class CollabRelay {
     if (!this.#authorize(state)) return false;
     try {
       const queued = queuedBytes(state.ws);
-      if (queued === 0 || queued + frame.byteLength + MAX_FRAME_HEADER_BYTES <= BACKPRESSURE_LIMIT_BYTES) {
+      const held = queued + (state.owedSync?.byteLength ?? 0);
+      if (queued === 0 || held + frame.byteLength + MAX_FRAME_HEADER_BYTES <= BACKPRESSURE_LIMIT_BYTES) {
         const sent = state.ws.send(frame.slice());
         if (sent !== 0) return true;
       }
