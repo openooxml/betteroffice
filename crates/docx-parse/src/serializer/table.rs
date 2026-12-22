@@ -1018,7 +1018,7 @@ mod tests {
         );
         assert_eq!(
             xml,
-            "<w:tcPr><w:cellMerge w:id=\"0\" w:author=\"Unknown\"/></w:tcPr>"
+            "<w:tcPr><w:cellMerge w:id=\"-1\" w:author=\"Unknown\"/></w:tcPr>"
         );
     }
 
