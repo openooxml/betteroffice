@@ -38,7 +38,9 @@ fn crop_png(bytes: &[u8], x: u32, y: u32, width: u32, height: u32) -> Result<Vec
         extent > 0 && origin.checked_add(extent).is_some_and(|end| end <= limit)
     };
     if !fits(x, width, full_width) || !fits(y, height, full_height) {
-        return Err(DocumentToolError::engine("crop rectangle lies outside the image"));
+        return Err(DocumentToolError::engine(
+            "crop rectangle lies outside the image",
+        ));
     }
     let limits = png::Limits {
         bytes: MAX_SURFACE_PIXELS as usize * 4,
@@ -402,9 +404,19 @@ mod tests {
         for (target, scale, cap, code) in [
             ([0.0, 0.0, 10.0, 10.0], 0.0, Some(1), "INVALID_SCALE"),
             ([0.0, 0.0, 10.0, 10.0], f32::NAN, Some(1), "INVALID_SCALE"),
-            ([0.0, 0.0, 10.0, 10.0], f32::INFINITY, Some(1), "INVALID_SCALE"),
+            (
+                [0.0, 0.0, 10.0, 10.0],
+                f32::INFINITY,
+                Some(1),
+                "INVALID_SCALE",
+            ),
             ([0.0, 0.0, 10.0, 10.0], 1.0, Some(0), "INVALID_ARGUMENT"),
-            ([0.0, 0.0, f64::INFINITY, 10.0], 1.0, Some(1), "ENGINE_ERROR"),
+            (
+                [0.0, 0.0, f64::INFINITY, 10.0],
+                1.0,
+                Some(1),
+                "ENGINE_ERROR",
+            ),
             ([f64::NAN, 0.0, 10.0, 10.0], 1.0, Some(1), "ENGINE_ERROR"),
             ([0.0, 0.0, 1e46, 10.0], 1.0, Some(1), "PAGE_TOO_LARGE"),
         ] {

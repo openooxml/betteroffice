@@ -318,10 +318,7 @@ fn an_edited_document_locates_through_the_saved_bytes() {
             &RenderOptions::default(),
         )
         .unwrap();
-    assert_eq!(
-        decode(&area[0].png),
-        cut(&page.bytes, &area[0].bounds, 1.0)
-    );
+    assert_eq!(decode(&area[0].png), cut(&page.bytes, &area[0].bounds, 1.0));
     assert_ne!(decode(&area[0].png), decode(&before[0].png));
     let missing = Anchor::Paragraph(ParagraphTarget {
         story: "body".to_owned(),

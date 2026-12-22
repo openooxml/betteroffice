@@ -126,9 +126,8 @@ impl PptxAgentPresentation {
                     (extent(width), extent(height))
                 })?;
                 let page = paint(plan.scale)?;
-                let mut warnings = image_warnings(
-                    page.skipped_images.saturating_sub(page.unavailable_images),
-                );
+                let mut warnings =
+                    image_warnings(page.skipped_images.saturating_sub(page.unavailable_images));
                 match page.unavailable_images {
                     0 => {}
                     1 => warnings.push("1 image was unavailable.".into()),
