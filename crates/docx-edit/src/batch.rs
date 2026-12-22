@@ -5,6 +5,7 @@
 //! rehearses the fork's update against an untouched copy of the base, and adopts it as one
 //! transaction.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -24,7 +25,7 @@ use crate::ops::content_control::{
     unsupported_char,
 };
 use crate::ops::paragraph::{ParagraphRecord, StylePlan, plan_paragraph_style};
-use crate::ops::text::{OverlayRun, RichRun, validate_text};
+use crate::ops::text::{OverlayRun, RichRun, edit_text, validate_text, xml_character};
 use crate::ops::utf16_len;
 use crate::read_types::Anchor;
 use crate::seed::{Restoration, SourceMetadata, is_closed_pageref};
@@ -1158,12 +1159,21 @@ fn inserted_units(step: &BatchStep<'_>) -> (usize, usize) {
             );
         }
     };
+    let length = |text: &str| {
+        if matches!(step.operation, EditOperation::ReplaceText { .. }) {
+            return text.encode_utf16().count();
+        }
+        text.chars()
+            .filter(|&ch| xml_character(ch) || ch == '\u{b}')
+            .map(char::len_utf16)
+            .sum::<usize>()
+    };
     let units = |text: &str, runs: &Option<Vec<TextRun>>| {
-        text.encode_utf16().count()
+        length(text)
             + runs
                 .iter()
                 .flatten()
-                .map(|run| run.text.encode_utf16().count())
+                .map(|run| length(&run.text))
                 .sum::<usize>()
     };
     match &step.operation {
@@ -1235,30 +1245,41 @@ impl<'a> Content<'a> {
     }
 
     /// The runs to insert; `runs` must be non-empty and every run's text too.
-    fn runs(self, target: &EditTarget) -> Result<Vec<OverlayRun>, EditFailure> {
+    fn runs(self, target: &EditTarget, replaced: &str) -> Result<Vec<OverlayRun>, EditFailure> {
+        let filter = replaced.chars().all(xml_character);
+        let clean = |text: &'a str| {
+            if filter {
+                edit_text(text)
+            } else {
+                Cow::Borrowed(text)
+            }
+        };
         let runs = match self {
-            Self::Plain(text) => return Ok(vec![OverlayRun::plain(text)]),
+            Self::Plain(text) => return Ok(vec![OverlayRun::plain(&clean(text))]),
             Self::Runs(runs) => runs,
         };
         if runs.is_empty() {
             return Err(invalid("runs must hold at least one run", target));
         }
-        runs.iter()
-            .map(|run| {
-                if run.text.is_empty() {
-                    return Err(invalid("a run's text must not be empty", target));
-                }
-                let overlay = match &run.marks {
-                    Some(marks) => crate::format::text_marks_overlay(marks)
-                        .map_err(|message| invalid(message, target))?,
-                    None => Vec::new(),
-                };
-                Ok(OverlayRun {
-                    text: run.text.clone(),
+        let mut content = Vec::with_capacity(runs.len());
+        for run in runs {
+            if run.text.is_empty() {
+                return Err(invalid("a run's text must not be empty", target));
+            }
+            let overlay = match &run.marks {
+                Some(marks) => crate::format::text_marks_overlay(marks)
+                    .map_err(|message| invalid(message, target))?,
+                None => Vec::new(),
+            };
+            let text = clean(&run.text);
+            if !text.is_empty() {
+                content.push(OverlayRun {
+                    text: text.into_owned(),
                     overlay,
-                })
-            })
-            .collect()
+                });
+            }
+        }
+        Ok(content)
     }
 }
 
@@ -1360,7 +1381,8 @@ fn plan_selection<T: ReadTxn>(
     selection: Selection,
     replacement: Replacement<'_>,
 ) -> Result<Planned, EditFailure> {
-    guard(expect, &selection.text(), &requested)?;
+    let selected = selection.text();
+    guard(expect, &selected, &requested)?;
     let story = selection.view.story.clone();
     views.check_story_writable(&story, &requested)?;
     check_opaque_order(views, source, &story, &requested)?;
@@ -1379,7 +1401,8 @@ fn plan_selection<T: ReadTxn>(
     let ctx = edit_ctx(suggest, &requested)?;
     let suggesting = suggest.is_some();
     let content = match replacement {
-        Replacement::Insert(content, _) | Replacement::Text(content) => content.runs(&requested)?,
+        Replacement::Insert(content, _) => content.runs(&requested, "")?,
+        Replacement::Text(content) => content.runs(&requested, &selected)?,
         Replacement::Rich(_) | Replacement::Delete => Vec::new(),
     };
     let inserted: Vec<&str> = match replacement {
@@ -1480,7 +1503,6 @@ fn plan_selection<T: ReadTxn>(
         }
         Ok((raw_start, raw_end))
     };
-    let selected = selection.text();
     let (start, end) = (selection.start, selection.end);
     let (claims, effect, shape) = match replacement {
         Replacement::Insert(_, edge) => {
@@ -1612,7 +1634,7 @@ fn plan_selection<T: ReadTxn>(
 struct NumberedInserts<'a> {
     enabled: bool,
     first_refusal: Option<EditFailure>,
-    paragraphs: Vec<(u32, usize, &'a str, &'a str)>,
+    paragraphs: Vec<(u32, usize, &'a str, Cow<'a, str>)>,
     styles: HashMap<&'a str, docx_parse::StyleMap>,
 }
 
@@ -1673,7 +1695,8 @@ fn plan_insert_paragraphs<'a, T: ReadTxn>(
         });
     let mut records = Vec::with_capacity(paragraphs.len());
     for paragraph in paragraphs {
-        let runs = Content::of(&paragraph.text, &paragraph.runs, &requested)?.runs(&requested)?;
+        let runs =
+            Content::of(&paragraph.text, &paragraph.runs, &requested)?.runs(&requested, "")?;
         for run in &runs {
             validate_text(&run.text).map_err(|_| {
                 invalid(
@@ -1709,7 +1732,7 @@ fn plan_insert_paragraphs<'a, T: ReadTxn>(
                 .at(index)
             });
             let refused = || (*first).clone();
-            let text = unmarked_paragraph_text(paragraph).ok_or_else(&refused)?;
+            let text = edit_text(unmarked_paragraph_text(paragraph).ok_or_else(&refused)?);
             let id = paragraph.style_id.as_deref().ok_or_else(&refused)?;
             if !allow_numbered
                 || text.is_empty()
@@ -1734,13 +1757,14 @@ fn plan_insert_paragraphs<'a, T: ReadTxn>(
             });
             continue;
         }
+        let (text, runs) = if paragraph.runs.is_some() {
+            (String::new(), runs)
+        } else {
+            (runs.into_iter().next().unwrap().text, Vec::new())
+        };
         records.push(ParagraphRecord {
-            text: paragraph.text.clone(),
-            runs: if paragraph.runs.is_some() {
-                runs
-            } else {
-                Vec::new()
-            },
+            text,
+            runs,
             properties: styled.properties,
             run: styled.run,
         });
@@ -4069,7 +4093,7 @@ impl EditingDoc {
                 let record = source.numbered_paragraph(
                     &numbered.styles[style],
                     style,
-                    text,
+                    &text,
                     &mut budget,
                     &mut ids,
                 );

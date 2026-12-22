@@ -10,6 +10,7 @@
 
 import type { HeaderFooter } from '../types/content';
 import type { Document } from '../types/document';
+import { xmlText } from '../utils/xmlText';
 import type { RawDocxContent } from './unzip';
 import {
   modelMatchesSource,
@@ -260,10 +261,10 @@ export function updateCoreProperties(
       : result.replace('</cp:coreProperties>', `${modified}</cp:coreProperties>`);
   }
   if (options.modifiedBy) {
-    const modifier = `<cp:lastModifiedBy>${escapeXml(options.modifiedBy)}</cp:lastModifiedBy>`;
+    const modifier = `<cp:lastModifiedBy>${escapeXml(xmlText(options.modifiedBy))}</cp:lastModifiedBy>`;
     result = result.includes('<cp:lastModifiedBy')
-      ? result.replace(/<cp:lastModifiedBy>[^<]*<\/cp:lastModifiedBy>/, modifier)
-      : result.replace('</cp:coreProperties>', `${modifier}</cp:coreProperties>`);
+      ? result.replace(/<cp:lastModifiedBy>[^<]*<\/cp:lastModifiedBy>/, () => modifier)
+      : result.replace('</cp:coreProperties>', () => `${modifier}</cp:coreProperties>`);
   }
   return result;
 }
