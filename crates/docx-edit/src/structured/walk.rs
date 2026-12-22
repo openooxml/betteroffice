@@ -2328,9 +2328,9 @@ impl<'a> Exporter<'a> {
                 let mut blocks = self.nested(views, ctx, &child, depth, list, &anchor);
                 if let Some(content) = state
                     && let [block] = blocks.as_mut_slice()
-                    && let (BlockKind::Paragraph { paragraph }
+                    && let BlockKind::Paragraph { paragraph }
                     | BlockKind::Heading { paragraph, .. }
-                    | BlockKind::ListItem { paragraph, .. }) = &mut block.content
+                    | BlockKind::ListItem { paragraph, .. } = &mut block.content
                 {
                     let inline = Inline {
                         id: String::new(),
