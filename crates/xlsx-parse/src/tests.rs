@@ -3617,9 +3617,38 @@ fn a_created_table_takes_the_namespaces_and_place_of_its_sheet() {
             table.contains(&format!("{strict}/spreadsheetml/main")),
             "{table}"
         );
-        let reopened = parse_workbook_with_package(&saved).unwrap().workbook;
-        assert_eq!(reopened.tables[0].columns, ["A & B"]);
-        assert_eq!(reopened.tables[0].range, workbook.tables[0].range);
+        let reopened = parse_workbook_with_package(&saved).unwrap();
+        assert_eq!(reopened.workbook.tables[0].columns, ["A & B"]);
+        assert_eq!(
+            reopened.workbook.tables[0].range,
+            workbook.tables[0].range
+        );
+        let mut again = reopened.workbook.clone();
+        again.tables.push(xlsx_model::Table {
+            name: "More".into(),
+            range: xlsx_model::CellRange::parse_a1("C1:C2").unwrap(),
+            header_rows: 0,
+            columns: vec!["Column1".into()],
+            ..workbook.tables[0].clone()
+        });
+        let twice =
+            serialize_workbook_with_package_and_origins(&again, &reopened.package, &[Some(0)])
+                .unwrap();
+        for (parts, count) in [(&saved, 1), (&twice, 2)] {
+            let sheet = String::from_utf8(part_bytes(parts, "xl/worksheets/sheet1.xml")).unwrap();
+            let list = &sheet[sheet.find("tableParts").unwrap()..];
+            let list = &list[..list.find('>').unwrap()];
+            assert!(list.contains(&format!(r#"count="{count}""#)), "{list}");
+            assert!(list.matches("xmlns=").count() <= 1, "{list}");
+        }
+        assert_eq!(
+            parse_workbook_with_package(&twice)
+                .unwrap()
+                .workbook
+                .tables
+                .len(),
+            2
+        );
     }
 }
 

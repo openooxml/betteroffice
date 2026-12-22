@@ -35,6 +35,9 @@ pub(super) fn created_parts(
     last_id: u32,
     used: &mut HashSet<String>,
 ) -> Result<Vec<CreatedPart>, ParseError> {
+    if workbook.tables.iter().all(|table| table.created.is_none()) {
+        return Ok(Vec::new());
+    }
     let defined = DefinedFunctionNames::new(&workbook.defined_names);
     let mut number = 0_u32;
     workbook
