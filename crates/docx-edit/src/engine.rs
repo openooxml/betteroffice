@@ -941,7 +941,11 @@ fn initial_float_page_geometry(
     }
 }
 
-/// Extends a prefix through section marks, page breaks and keep-with-next dependencies.
+/// A block index a measured prefix may end at. The extent of a bare paragraph
+/// mark depends on whether a section break follows it, so no prefix ends just
+/// before one, or just before a mark that precedes one. A keep-with-next run
+/// is placed by its height through its follower, so no prefix ends inside one.
+/// Include a bare mark's page break and any block that disqualifies it.
 fn prefix_boundary(blocks: &[LayoutBlock], mut end: usize) -> usize {
     let breaks_at = |index: usize| matches!(blocks.get(index), Some(LayoutBlock::SectionBreak(_)));
     let keeps_with_next = |index: usize| {
@@ -951,12 +955,24 @@ fn prefix_boundary(blocks: &[LayoutBlock], mut end: usize) -> usize {
                 if paragraph.attrs.as_ref().and_then(|attrs| attrs.keep_next) == Some(true)
         )
     };
+    let break_after_empty = |index: usize| {
+        index > 0
+            && matches!(blocks[index], LayoutBlock::PageBreak(_))
+            && matches!(&blocks[index - 1], LayoutBlock::Paragraph(p) if p.runs.is_empty())
+    };
+    let disqualifies_break = |block: &LayoutBlock| match block {
+        LayoutBlock::Paragraph(p) => {
+            p.attrs.as_ref().and_then(|a| a.page_break_before_run) == Some(true)
+        }
+        LayoutBlock::Table(_) | LayoutBlock::SectionBreak(_) => false,
+        _ => true,
+    };
     while end < blocks.len()
         && (breaks_at(end)
             || breaks_at(end + 1)
-            || (end > 0
-                && (keeps_with_next(end - 1)
-                    || matches!(blocks[end - 1], LayoutBlock::PageBreak(_)))))
+            || (end > 0 && keeps_with_next(end - 1))
+            || break_after_empty(end)
+            || (end > 0 && break_after_empty(end - 1) && disqualifies_break(&blocks[end])))
     {
         end += 1;
     }
@@ -30626,15 +30642,16 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let page_break = |id: &str| {
             serde_json::from_value(serde_json::json!({"kind": "pageBreak", "id": id})).unwrap()
         };
+        let blocks = [paragraph(false), page_break("a"), paragraph(false)];
+        assert_eq!(prefix_boundary(&blocks, 1), 2);
+        assert_eq!(prefix_boundary(&blocks, 2), 2);
         let blocks = [
             paragraph(false),
             page_break("a"),
             page_break("b"),
             paragraph(false),
-            paragraph(false),
         ];
-        assert_eq!(prefix_boundary(&blocks, 2), 4);
-        assert_eq!(prefix_boundary(&blocks, 3), 4);
+        assert_eq!(prefix_boundary(&blocks, 2), 3);
     }
 
     #[test]

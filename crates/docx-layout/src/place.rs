@@ -196,11 +196,7 @@ fn allows_page_break_fit(paginator: &mut Paginator) -> bool {
 }
 
 /// Whether a paragraph leaves the page only because its first line has no room.
-fn first_line_overflows(
-    measured: &MeasuredBlock,
-    paginator: &mut Paginator,
-    break_fit: Option<(f64, f64)>,
-) -> bool {
+fn first_line_overflows(measured: &MeasuredBlock, paginator: &mut Paginator) -> bool {
     let (LayoutBlock::Paragraph(block), BlockExtent::Paragraph(measure)) =
         (&measured.block, &measured.measure)
     else {
@@ -216,17 +212,14 @@ fn first_line_overflows(
         return false;
     }
     let state_idx = paginator.get_current();
-    let first_line = &measure.lines[0];
-    let (before, tail) = break_fit.unwrap_or_else(|| {
-        (
-            get_spacing_before(block),
-            trailing_leading(block, first_line),
-        )
-    });
     let leading = paginator
-        .leading_spacing(before)
+        .leading_spacing(get_spacing_before(block))
         .max(paginator.state(state_idx).deferred_spacing);
-    !paginator.fits_on_current_page(first_line.line_height + leading, tail)
+    let first_line = &measure.lines[0];
+    !paginator.fits_on_current_page(
+        first_line.line_height + leading,
+        trailing_leading(block, first_line),
+    )
 }
 
 /// Moves a hoisted run onto the page its paragraph landed on, ahead of the
@@ -837,16 +830,15 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
     plan.section_page_restarts = options.section_page_restarts.clone().unwrap_or_default();
     let initial_config = plan.section_configs.first().cloned().unwrap_or(body_config);
     let restart = restart_index(&plan.keep_with_next, dirty_index);
-    let preceding_empty = |start: usize, index: usize| {
-        let preceding = input.measured.get(start..index)?;
-        let i = start
-            + preceding
-                .iter()
-                .rposition(|mb| !matches!(mb.block, LayoutBlock::PageBreak(_)))?;
+    let preceding_empty = |index: usize| {
+        let mut i = index.checked_sub(1)?;
+        if matches!(input.measured.get(i)?.block, LayoutBlock::PageBreak(_)) {
+            i = i.checked_sub(1)?;
+        }
         matches!(&input.measured[i].block, LayoutBlock::Paragraph(p) if p.runs.is_empty())
             .then_some(i)
     };
-    let restart = preceding_empty(0, dirty_index).map_or(restart, |index| {
+    let restart = preceding_empty(dirty_index).map_or(restart, |index| {
         restart.min(restart_index(&plan.keep_with_next, index))
     });
     let follows_section_mark = |index: usize| {
@@ -895,12 +887,12 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
                 .collect()
         });
     // Section marks depend on the previous block. Empty paragraphs can depend
-    // on the first block beyond a run of page breaks.
+    // on the block after their page break.
     let dirty: Option<Vec<usize>> = changed.as_ref().map(|changed| {
         let mut dirty = Vec::new();
         for &index in changed {
             let start = dirty.last().map_or(0, |&last| last + 1);
-            dirty.extend(preceding_empty(start, index));
+            dirty.extend(preceding_empty(index).filter(|&i| i >= start));
             dirty.extend(index.max(start)..(index + 2).min(next_fingerprints.len()));
         }
         dirty
@@ -1320,6 +1312,8 @@ fn place<F: PartialEq>(
             && let Some((_, whole_group)) =
                 plan.keep_with_next.groups_by_head.range(..=i).next_back()
             && i <= whole_group.tail_index
+            && let (LayoutBlock::Paragraph(block), BlockExtent::Paragraph(measure)) =
+                (&mb.block, &mb.measure)
         {
             let state_idx = paginator.get_current();
             let page_content_height =
@@ -1329,28 +1323,25 @@ fn place<F: PartialEq>(
             // with the run, so a table follower keeps its whole first row there
             let split_first_row = !paginator.has_float_bands();
             let every_cell_starts = split_first_row && !paginator.next_page_may_be_shorter();
-            let droppable = can_drop_lead_skip(paginator);
-            let fresh_top = at_fresh_page_top(paginator, page_index_offset);
-            let (lead_skip, fresh_lead_skip) = match (&mb.block, &mb.measure) {
-                (LayoutBlock::Paragraph(block), BlockExtent::Paragraph(measure))
-                    if droppable && !paragraph_can_split(block, measure) =>
-                {
-                    let kept = paginator
-                        .leading_spacing(get_spacing_before(block))
-                        .max(paginator.state(state_idx).deferred_spacing);
-                    (
-                        if fresh_top {
-                            removable_lead_skip(&measured[..i], block, measure, kept)
-                        } else {
-                            0.0
-                        },
-                        removable_lead_skip(&measured[..i], block, measure, 0.0),
-                    )
-                }
-                _ => (0.0, 0.0),
+            let can_split = paragraph_can_split(block, measure);
+            let (lead_skip, fresh_lead_skip) = if !can_split && can_drop_lead_skip(paginator) {
+                let kept = paginator
+                    .leading_spacing(get_spacing_before(block))
+                    .max(paginator.state(state_idx).deferred_spacing);
+                (
+                    if at_fresh_page_top(paginator, page_index_offset) {
+                        removable_lead_skip(&measured[..i], block, measure, kept)
+                    } else {
+                        0.0
+                    },
+                    removable_lead_skip(&measured[..i], block, measure, 0.0),
+                )
+            } else {
+                (0.0, 0.0)
             };
-            // Hide the following break from keep calculations where the full line must fit.
-            let (keep_run, measured) = if allows_page_break_fit(paginator) {
+            // A splittable paragraph may end on a later page with note space,
+            // so its keep must always reserve the full break line.
+            let (keep_run, measured) = if !can_split && allows_page_break_fit(paginator) {
                 (&mut keep_run, measured)
             } else {
                 let end = whole_group.follower.unwrap_or(whole_group.tail_index);
@@ -1374,14 +1365,11 @@ fn place<F: PartialEq>(
                 lead_skip,
                 fresh_lead_skip,
             );
-            if let (LayoutBlock::Paragraph(block), BlockExtent::Paragraph(measure)) =
-                (&mb.block, &mb.measure)
-                && let Some((group_height, fresh_page_height, group_trailing)) = heights
-            {
+            if let Some((group_height, fresh_page_height, group_trailing)) = heights {
                 let leading = paginator
                     .leading_spacing(get_spacing_before(block))
                     .max(paginator.state(state_idx).deferred_spacing);
-                if paragraph_can_split(block, measure) && fresh_page_height <= page_content_height {
+                if can_split && fresh_page_height <= page_content_height {
                     keep_with_next_after = Some((
                         (group_height + lead_skip
                             - leading
@@ -1390,7 +1378,7 @@ fn place<F: PartialEq>(
                         group_trailing,
                     ));
                 }
-                let must_advance = !paragraph_can_split(block, measure)
+                let must_advance = !can_split
                     && hooks::keep_with_next_group_must_advance_from(
                         group_height,
                         fresh_page_height,
@@ -1431,9 +1419,9 @@ fn place<F: PartialEq>(
                 let tail = page_break_tail(paragraph);
                 let mut before = get_spacing_before(block);
                 let available = paginator.get_available_height();
-                if before + line.line_height - tail > available {
+                if paginator.leading_spacing(before) + line.line_height - tail > available {
                     // Round inward so adding the line back cannot push it over the edge.
-                    before = ((available + tail).next_down() - line.line_height).max(0.0);
+                    before = (available + tail - line.line_height - 1e-6).max(0.0);
                 }
                 (before, tail)
             });
@@ -1442,7 +1430,7 @@ fn place<F: PartialEq>(
                 let state_idx = paginator.get_current();
                 paginator.state(state_idx).page_index == page
             })
-            && first_line_overflows(mb, paginator, break_fit);
+            && first_line_overflows(mb, paginator);
         match &mb.block {
             LayoutBlock::Paragraph(block) => {
                 let BlockExtent::Paragraph(measure) = &mb.measure else {
@@ -3686,7 +3674,8 @@ mod pagination_rule_tests {
             mark["block"]["runs"] = json!([]);
             mark["measure"]["lines"][0]["tailChar"] = json!(0);
             blocks.push(mark);
-            for id in 0..=draw(3) {
+            let breaks = if case % 4 == 0 { 2 + draw(2) } else { 1 };
+            for id in 0..breaks {
                 blocks.push(json!({
                     "block": {"kind": "pageBreak", "id": format!("break-{id}")},
                     "measure": {"kind": "pageBreak"}
@@ -5395,27 +5384,6 @@ mod pagination_rule_tests {
     }
 
     #[test]
-    fn a_shape_follows_its_page_break_only_when_the_single_line_overflows() {
-        for (height, page) in [(79.0, 0), (81.0, 1)] {
-            let mut mark = anchor_lines(
-                json!([led_line(30.0)]),
-                json!({"spacing": {"before": 12}, "spacingExplicit": {"before": true}}),
-            );
-            mark["block"]["runs"] = json!([]);
-            mark["measure"]["lines"][0]["tailChar"] = json!(0);
-            let result = layout(vec![
-                paragraph(0, 1, height, json!({})),
-                hoisted_shape("a", "paragraph"),
-                mark,
-                json!({"block":{"kind":"pageBreak","id":"page"},"measure":{"kind":"pageBreak"}}),
-                paragraph(2, 1, 10.0, json!({})),
-            ]);
-            assert_eq!(shape_pages(&result, "a"), [page]);
-            assert_eq!(paragraph_slices(&result, 1.0), [(page, 0, 1)]);
-        }
-    }
-
-    #[test]
     fn a_shape_stays_behind_a_kept_paragraph_whose_first_line_fits_without_its_leading() {
         let mut value = input(vec![
             paragraph(0, 3, 25.0, json!({})),
@@ -5672,6 +5640,50 @@ mod pagination_rule_tests {
         assert!(incremental.placed_blocks < full.placed_blocks);
         assert_eq!(incremental.rebuilt_page_start, 0);
         assert_eq!(incremental.rebuilt_page_end, 1);
+    }
+
+    #[test]
+    fn a_later_note_reservation_does_not_move_a_kept_page_break() {
+        let mut mark = anchor_lines(json!([led_line(30.0)]), json!({}));
+        mark["block"]["id"] = json!(2);
+        mark["block"]["runs"] = json!([]);
+        mark["measure"]["lines"][0]["tailChar"] = json!(0);
+        let mut blocks = vec![
+            paragraph(0, 1, 65.0, json!({})),
+            paragraph(1, 1, 10.0, json!({"keepNext": true})),
+            mark,
+            json!({"block":{"kind":"pageBreak","id":"page"},"measure":{"kind":"pageBreak"}}),
+        ];
+        blocks.extend((4..14).map(|id| paragraph(id, 1, 20.0, json!({}))));
+        let plain = input(blocks);
+        let mut reserved = plain.clone();
+        reserved.options.footnote_reserved_heights =
+            serde_json::from_value(json!({"3": 20})).unwrap();
+        let fingerprints = layout_fingerprints(&plain);
+        for (before, after) in [(&plain, &reserved), (&reserved, &plain)] {
+            let previous = layout_document_checkpointed(&mut before.clone()).unwrap();
+            let full = layout_document_checkpointed(&mut after.clone()).unwrap();
+            let incremental = layout_document_incremental(
+                &mut after.clone(),
+                &mut previous.layout.clone(),
+                &previous.checkpoints,
+                &fingerprints,
+                &fingerprints,
+                9,
+            )
+            .unwrap();
+            assert_eq!(incremental.rebuilt_page_start, 1);
+            assert_eq!(page_paragraphs(&previous.layout)[0], [0, 1, 2]);
+            assert_eq!(
+                serde_json::to_vec(&incremental.layout.pages[0]).unwrap(),
+                serde_json::to_vec(&previous.layout.pages[0]).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_vec(&incremental.layout).unwrap(),
+                serde_json::to_vec(&full.layout).unwrap()
+            );
+            assert_eq!(incremental.checkpoints, full.checkpoints);
+        }
     }
 
     #[test]
