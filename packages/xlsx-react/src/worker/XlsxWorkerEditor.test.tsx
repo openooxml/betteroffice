@@ -5066,7 +5066,7 @@ describe('peerless workbook worker editor', () => {
     expect(host.sent[2]).toMatchObject({ kind: 'editCell', payload: { args: [0, 0, 0, 'x'] } });
   });
 
-  it('leaves no input pending without a paste event and disarms on keyup or the next key', async () => {
+  it('leaves no input pending without a paste event and disarms on the next key', async () => {
     const host = peerlessHarness();
     const read = forbidClipboardReads();
     const view = await host.mount();
@@ -5076,12 +5076,51 @@ describe('peerless workbook worker editor', () => {
     await advance();
     expect(read).not.toHaveBeenCalled();
     expect(host.sent).toEqual([]);
-    fireEvent.keyUp(scroll, pasteKey);
-    expect(fireEvent.paste(scroll)).toBe(true);
-    fireEvent.keyDown(scroll, pasteKey);
     fireEvent.keyDown(scroll, { key: 'ArrowRight' });
     expect(host.sent[0].kind).toBe('select');
     expect(fireEvent.paste(scroll)).toBe(true);
+  });
+
+  it('pastes once after both keys are released', async () => {
+    const host = peerlessHarness(false, true);
+    const scroll = (await host.mount()).getByTestId('xlsx-scroll');
+    act(() => scroll.focus());
+    fireEvent.keyDown(scroll, pasteKey);
+    fireEvent.keyUp(scroll, pasteKey);
+    fireEvent.keyUp(scroll, { key: isMacPlatform() ? 'Meta' : 'Control' });
+    const data = { clipboardData: { types: ['text/plain'], getData: () => 'late' } };
+    expect(fireEvent.paste(document.body, data)).toBe(false);
+    expect(fireEvent.paste(document.body, data)).toBe(true);
+    await act(async () => {});
+    await act(async () => host.ack(host.sent[0]));
+    expect(host.sent).toHaveLength(1);
+    expect(host.cells.get('0:0:0')).toBe('late');
+  });
+
+  it('leaves a paste alone after a mouse press on another cell', async () => {
+    const host = peerlessHarness();
+    const scroll = (await host.mount()).getByTestId('xlsx-scroll');
+    act(() => scroll.focus());
+    fireEvent.keyDown(scroll, pasteKey);
+    fireEvent.mouseDown(scroll, { clientX: 120, clientY: 12, button: 0 });
+    expect(fireEvent.paste(scroll, { clipboardData: { types: ['text/plain'], getData: () => 'late' } })).toBe(true);
+    await act(async () => {});
+    expect(host.sent).toMatchObject([{ kind: 'select', payload: { selection: { activeCell: { row: 0, col: 1 } } } }]);
+  });
+
+  it('leaves a paste alone after workbook replacement', async () => {
+    const host = peerlessHarness();
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    act(() => scroll.focus());
+    fireEvent.keyDown(scroll, pasteKey);
+    await act(async () => host.replace(view));
+    await opened();
+    await waitFor(() => expect(host.ready).toHaveBeenCalledTimes(2));
+    act(() => view.getByTestId('xlsx-scroll').focus());
+    expect(fireEvent.paste(document.body, { clipboardData: { types: ['text/plain'], getData: () => 'late' } })).toBe(true);
+    await act(async () => {});
+    expect(host.sent).toEqual([]);
   });
 
   it('cancels the read-only key without taking a paste event', async () => {
