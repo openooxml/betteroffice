@@ -693,10 +693,7 @@ fn a_right_to_left_row_margin_exception_reads_start_and_end_from_the_row() {
         "<w:bidiVisual/>{}",
         margin_xml("tblCellMar", &[("bottom", 50)])
     );
-    let exception = margin_xml(
-        "tblCellMar",
-        &[("top", 200), ("start", 180), ("end", 120)],
-    );
+    let exception = margin_xml("tblCellMar", &[("top", 200), ("start", 180), ("end", 120)]);
     let rows = with_exception(
         row_xml(COLUMN, "", &[("", &short), ("", &short)]),
         &exception,
