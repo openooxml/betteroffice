@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use pyo3::create_exception;
-use pyo3::exceptions::{PyException, PyIndexError, PyKeyError, PyTypeError, PyValueError};
+use pyo3::exceptions::{
+    PyException, PyIndexError, PyKeyError, PyRuntimeWarning, PyTypeError, PyValueError,
+};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyInt, PyString};
 use python_common::{host_font, map_io_error};
@@ -1742,9 +1744,23 @@ impl PyDocument {
                 })
             })
             .transpose()?;
-        let read = py
-            .detach(|| self.inner.read_pages(start, limit))
+        let (read, fonts) = py
+            .detach(|| self.inner.read_pages_with_fonts(start, limit))
             .map_err(map_error)?;
+        let mut missing: Vec<_> = fonts
+            .iter()
+            .filter(|font| font.reason == betteroffice_docx::SubstitutionReason::Fallback)
+            .map(|font| font.requested.as_str())
+            .collect();
+        missing.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        if !missing.is_empty() {
+            let message = std::ffi::CString::new(format!(
+                "missing fonts: {}; page breaks can differ from Word until register_font adds them",
+                missing.join(", ")
+            ))?;
+            let category = py.get_type::<PyRuntimeWarning>();
+            PyErr::warn(py, category.as_any(), &message, 2)?;
+        }
         pages::PyPages::from_core(py, read)
     }
 

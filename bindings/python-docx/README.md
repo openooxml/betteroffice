@@ -158,8 +158,9 @@ for page in pages:
 document out once, so read the pages you need in one call. The layout releases
 the GIL.
 
-A font that is neither bundled nor registered is measured with a substitute,
-where `render_png` raises an error.
+A font that is neither bundled nor registered is measured with another one, which
+can move page breaks. Each call then gives one `RuntimeWarning` that names the
+missing fonts; `register_font` adds them.
 
 A paragraph or table row that runs over a page break is read on each page with
 the lines that stand there. Text deleted with tracked changes is left out and

@@ -2,6 +2,7 @@ import json
 import math
 import struct
 import sys
+import warnings
 import zlib
 from collections import UserDict
 from pathlib import Path
@@ -264,6 +265,32 @@ def test_read_pages_honours_its_window(minimal_bytes: bytes) -> None:
     ):
         with pytest.raises(ValueError):
             document.read_pages(start, limit)  # type: ignore[arg-type]
+
+
+def test_read_pages_warns_once_about_missing_fonts(font_bytes: bytes) -> None:
+    parts = PARTS.copy()
+    runs = "".join(
+        f'<w:r><w:rPr>{style}<w:rFonts w:ascii="{family}" w:hAnsi="{family}"/></w:rPr>'
+        "<w:t>Text</w:t></w:r>"
+        for family in ("Calibri", "Imaginary One", "Imaginary Two")
+        for style in ("", "<w:b/>")
+    )
+    parts["word/document.xml"] = parts["word/document.xml"].replace(
+        "<w:t>Second section</w:t></w:r>", f"<w:t>Second section</w:t></w:r>{runs}"
+    )
+    document = Document.open(_package(parts))
+    with pytest.warns(RuntimeWarning) as caught:
+        document.read_pages()
+    (warning,) = caught
+    assert warning.filename == __file__
+    assert str(warning.message).startswith("missing fonts: Imaginary One, Imaginary Two; ")
+
+    for family in ("Imaginary One", "Imaginary Two"):
+        document.register_font(family, font_bytes)
+        document.register_font(family, font_bytes, bold=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        document.read_pages()
 
 
 def test_read_pages_reads_chart_values_as_numbers(minimal_bytes: bytes) -> None:

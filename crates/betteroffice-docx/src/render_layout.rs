@@ -31,20 +31,32 @@ impl Document {
     /// Reads from zero-based `start`, through the end for `limit = None`.
     /// Past the end, returns no pages and the full `page_count`. Each call lays
     /// out the whole document once and draws nothing. Headers, footers and
-    /// notes have their own fields.
+    /// notes have their own fields. A missing font is measured with another face,
+    /// which `RenderedPage::substitutions` names.
     pub fn read_pages(&self, start: usize, limit: Option<usize>) -> Result<DocumentPages> {
+        Ok(self.read_pages_with_fonts(start, limit)?.0)
+    }
+
+    /// [`Document::read_pages`] with the faces that stood in, for the bindings.
+    #[doc(hidden)]
+    pub fn read_pages_with_fonts(
+        &self,
+        start: usize,
+        limit: Option<usize>,
+    ) -> Result<(DocumentPages, Vec<FontSubstitution>)> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             let read = |engine: &docx_edit::EngineSession, _: &BTreeMap<String, Vec<u32>>| {
                 engine.read_pages(start, limit).map_err(render_error)
             };
             let policy = FontPolicy::default();
-            if self.renders_from_model() {
-                Ok(self.with_model_layout(policy, read)?.0)
+            let (pages, _, fonts) = if self.renders_from_model() {
+                self.with_model_layout(policy, read)?
             } else {
                 self.with_saved_engine(|engine, package, _| {
-                    Ok(self.with_retained_layout(engine, package, policy, read)?.0)
-                })
-            }
+                    self.with_retained_layout(engine, package, policy, read)
+                })?
+            };
+            Ok((pages, fonts))
         })
     }
 
