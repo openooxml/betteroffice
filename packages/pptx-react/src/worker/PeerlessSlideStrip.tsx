@@ -185,8 +185,8 @@ function SlideActions({ run, active, disabled }: { run: PeerlessPresentation; ac
   </div>;
 }
 
-export const PeerlessSlideStrip = memo(function PeerlessSlideStrip({ run, commands, previewFit, current, onNavigate, proposalId, previewSlideId, onPreviewSlide, orientation = 'vertical' }: {
-  run: PeerlessPresentation; commands: PptxCommandStore; previewFit(frame: PeerlessConfirmedFrame, run: PeerlessPresentation): SlideFit | null;
+export const PeerlessSlideStrip = memo(function PeerlessSlideStrip({ run, commands, onPicturePaste, previewFit, current, onNavigate, proposalId, previewSlideId, onPreviewSlide, orientation = 'vertical' }: {
+  run: PeerlessPresentation; commands: PptxCommandStore; onPicturePaste?: (event: ClipboardEvent) => boolean; previewFit(frame: PeerlessConfirmedFrame, run: PeerlessPresentation): SlideFit | null;
   current(token: SlideFit, run: PeerlessPresentation): boolean;
   onNavigate(): void;
   proposalId?: string | null;
@@ -269,7 +269,11 @@ export const PeerlessSlideStrip = memo(function PeerlessSlideStrip({ run, comman
   const readStrip = useCallback((id: string) => client.access!('proposalSlideStrip', id), [client, view]);
   const loadProposalSlide = useCallback((slideId: string) => peerlessProposalFrameSource(run, proposalId!, slideId), [run, proposalId, view]);
   return <div data-pptx-slide-strip="" style={horizontal ? { ...styles.strip, ...styles.horizontalStrip } : styles.strip}>
-    <aside ref={strip} style={horizontal ? styles.horizontalThumbnails : styles.verticalThumbnails} aria-label={t('slides.panelLabel')}>
+    <aside ref={strip} style={horizontal ? styles.horizontalThumbnails : styles.verticalThumbnails} aria-label={t('slides.panelLabel')}
+      onPaste={(event) => {
+        if (!(event.target instanceof Element) || !event.target.closest('button[data-slide-id]')) return;
+        onPicturePaste?.(event.nativeEvent);
+      }}>
       {proposalId && onPreviewSlide ? <AsyncProposalSlideStrip id={proposalId} read={readStrip}
         load={loadProposalSlide} fontCoverage={run.fontCoverage?.thumbnails}
         selectedSlideId={previewSlideId ?? view.active} onSelect={onPreviewSlide} horizontal={horizontal} activeButtonRef={revealSlide} />

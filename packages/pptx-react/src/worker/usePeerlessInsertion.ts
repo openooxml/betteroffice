@@ -57,9 +57,13 @@ function requireOrigin(origin: PeerlessInsertionOrigin): void {
     !origin.run.client.state.slides.some((slide) => slide.id === origin.slideId)) throw new Error('Picture target changed');
 }
 
-export async function insertPeerlessPicture(origin: PeerlessInsertionOrigin, file: File): Promise<PresentationCommandAck> {
+const PICTURE_STEP = 228600;
+
+export async function insertPeerlessPicture(origin: PeerlessInsertionOrigin, file: File,
+  offset = 0, guard?: () => Promise<void>): Promise<PresentationCommandAck> {
   requireOrigin(origin);
   const prepared = await peerlessImagePreparation.prepare(file, origin.run);
+  if (guard) await guard();
   requireOrigin(origin);
   const run = origin.run;
   const size = run.client.state.size;
@@ -67,7 +71,8 @@ export async function insertPeerlessPicture(origin: PeerlessInsertionOrigin, fil
   const scale = Math.min(frame.width * 0.5 / prepared.width, frame.height * 0.5 / prepared.height, 1);
   const width = prepared.width * scale * size.width / frame.width;
   const height = prepared.height * scale * size.height / frame.height;
-  const rect = { x: Math.round((size.width - width) / 2), y: Math.round((size.height - height) / 2),
+  const rect = { x: Math.round((size.width - width) / 2) + offset * PICTURE_STEP,
+    y: Math.round((size.height - height) / 2) + offset * PICTURE_STEP,
     width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height)) };
   const ack = await run.store.dispatch({ kind: 'insertPicture', payload: { ...prepared,
     slideId: origin.slideId, name: file.name || 'Picture', rect, inputTime: performance.now(), undoGroup: 'picture' } });
