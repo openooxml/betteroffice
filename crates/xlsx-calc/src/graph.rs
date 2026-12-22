@@ -98,8 +98,8 @@ pub struct DepGraph {
     /// array anchors whose result fills more than their own cell: a formula
     /// reading anywhere in that rectangle depends on the anchor.
     spills: HashMap<NodeKey, CellRange>,
-    /// the same rectangles grouped by sheet, for scanning them per read range.
-    spills_by_sheet: HashMap<SheetId, Vec<(NodeKey, CellRange)>>,
+    /// the same rectangles grouped by sheet, indexed on first read.
+    spills_by_sheet: HashMap<SheetId, SheetSpills>,
     /// parsed formula text -> ast, shared with recalc eval so each formula
     /// parses once across graph construction and every subsequent recalc.
     asts: ParseCache,
@@ -114,6 +114,117 @@ pub struct DepGraph {
     /// formula. an entry outlives a value typed over the formula, so undoing
     /// that brings the answer back.
     answered: std::sync::Mutex<HashMap<NodeKey, Answer>>,
+}
+
+/// a read takes each rectangle at the first column they share. wide rectangles
+/// are filed only at their start and checked separately for reads starting later.
+#[derive(Debug, Default)]
+struct SpillIndex {
+    covering: BTreeMap<ColId, Vec<SpillEntry>>,
+    opening: BTreeMap<ColId, Vec<SpillEntry>>,
+    wide: Vec<(CellRange, SpillEntry)>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SpillEntry {
+    pub(crate) anchor: (SheetId, RowId, ColId),
+    first: RowId,
+    last: RowId,
+    /// the largest `last` of the entries of the column up to this one.
+    through: RowId,
+}
+
+/// what a read touches: one rectangle, or a run of a column's entries.
+pub(crate) enum SpillRead<'a> {
+    One(&'a SpillEntry),
+    Run(ColId, &'a [SpillEntry], std::ops::Range<usize>),
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SPILL_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl SpillEntry {
+    pub(crate) fn first(&self) -> RowId {
+        #[cfg(test)]
+        SPILL_CHECKS.set(SPILL_CHECKS.get() + 1);
+        self.first
+    }
+}
+
+impl SpillIndex {
+    fn build(rectangles: &[(NodeKey, CellRange)]) -> Self {
+        let mut index = Self::default();
+        for &(at, range) in rectangles {
+            let spill = SpillEntry {
+                anchor: (at.sheet, at.row, at.col),
+                first: range.start.row,
+                last: range.end.row,
+                through: range.end.row,
+            };
+            let start = range.start.col;
+            index.opening.entry(start).or_default().push(spill);
+            let last = if range.end.col - start >= 64 {
+                index.wide.push((range, spill));
+                start
+            } else {
+                range.end.col
+            };
+            for col in start..=last {
+                index.covering.entry(col).or_default().push(spill);
+            }
+        }
+        index.wide.sort_unstable_by_key(|(rect, _)| rect.start.col);
+        let covering = index.covering.values_mut();
+        for column in covering.chain(index.opening.values_mut()) {
+            column.sort_unstable_by_key(|s| (s.first, s.anchor));
+            let mut through = 0;
+            for spill in column {
+                through = through.max(spill.last);
+                spill.through = through;
+            }
+        }
+        index
+    }
+
+    fn reads(&self, range: CellRange) -> impl Iterator<Item = SpillRead<'_>> {
+        use std::ops::Bound::{Excluded, Included};
+
+        let first = self.covering.get_key_value(&range.start.col);
+        let later = (Excluded(range.start.col), Included(range.end.col));
+        let columns = first.into_iter().chain(self.opening.range(later));
+        let runs = columns.flat_map(move |(&col, entries)| {
+            let first = entries.partition_point(|s| s.first() < range.start.row);
+            let last = entries.partition_point(|s| s.first() <= range.end.row);
+            let run = match &entries[first..last] {
+                [] => None,
+                [one] => Some(SpillRead::One(one)),
+                _ => Some(SpillRead::Run(col, entries, first..last)),
+            };
+            let earlier = entries[..first]
+                .iter()
+                .rev()
+                .take_while(move |s| {
+                    #[cfg(test)]
+                    SPILL_CHECKS.set(SPILL_CHECKS.get() + 1);
+                    s.through >= range.start.row
+                })
+                .filter(move |s| s.last >= range.start.row)
+                .map(SpillRead::One);
+            run.into_iter().chain(earlier)
+        });
+        let wide = self.wide.partition_point(|(rect, _)| {
+            #[cfg(test)]
+            SPILL_CHECKS.set(SPILL_CHECKS.get() + 1);
+            rect.start.col < range.start.col
+        });
+        runs.chain(self.wide[..wide].iter().filter_map(move |(rect, spill)| {
+            #[cfg(test)]
+            SPILL_CHECKS.set(SPILL_CHECKS.get() + 1);
+            rect.overlaps(&range).then_some(SpillRead::One(spill))
+        }))
+    }
 }
 
 /// what a recalc wrote for a formula with no value of excel's to keep.
@@ -157,25 +268,36 @@ const MAX_RANGE_BANDS: u32 = 16;
 const BLOCK_COLUMNS: u32 = 16;
 const MAX_TALL_BLOCKS: u32 = 64;
 
-#[derive(Debug, Default)]
-struct SheetEdges {
-    edges: Vec<(CellRange, NodeKey)>,
-    index: OnceLock<Box<ReaderLookup>>,
+type SheetEdges = IndexedEdges<(CellRange, NodeKey), ReaderLookup>;
+type SheetSpills = IndexedEdges<(NodeKey, CellRange), SpillIndex>;
+
+#[derive(Debug)]
+struct IndexedEdges<E, I> {
+    edges: Vec<E>,
+    index: OnceLock<Box<I>>,
 }
 
-impl SheetEdges {
-    fn edges_mut(&mut self) -> &mut Vec<(CellRange, NodeKey)> {
+impl<E, I> Default for IndexedEdges<E, I> {
+    fn default() -> Self {
+        Self {
+            edges: Vec::new(),
+            index: OnceLock::new(),
+        }
+    }
+}
+
+impl<E, I> IndexedEdges<E, I> {
+    fn edges_mut(&mut self) -> &mut Vec<E> {
         self.index.take();
         &mut self.edges
     }
 
-    fn lookup(&self) -> &ReaderLookup {
-        self.index
-            .get_or_init(|| Box::new(ReaderLookup::build(&self.edges)))
+    fn lookup(&self, build: fn(&[E]) -> I) -> &I {
+        self.index.get_or_init(|| Box::new(build(&self.edges)))
     }
 }
 
-impl PartialEq for SheetEdges {
+impl<E: PartialEq, I> PartialEq for IndexedEdges<E, I> {
     fn eq(&self, other: &Self) -> bool {
         self.edges == other.edges
     }
@@ -514,6 +636,23 @@ impl DepGraph {
     /// re-index the spill rectangles from the workbook's current extents, which
     /// recalc moves as results grow and shrink.
     pub fn refresh_spills(&mut self, wb: &Workbook) {
+        let mut sheets = self.spills_by_sheet.values();
+        if sheets.any(|s| s.index.get().is_some()) {
+            let mut count = 0;
+            let unchanged = wb.sheets.iter().enumerate().all(|(i, sheet)| {
+                sheet.array_formulas().all(|(anchor, range)| {
+                    let at = NodeKey::new(SheetId(i as u32), anchor);
+                    let Some(old) = self.spills.get(&at) else {
+                        return range.start == range.end || !self.deps.contains_key(&at);
+                    };
+                    count += 1;
+                    *old == range
+                })
+            });
+            if unchanged && count == self.spills.len() {
+                return;
+            }
+        }
         self.spills.clear();
         self.spills_by_sheet.clear();
         for (index, sheet) in wb.sheets.iter().enumerate() {
@@ -548,12 +687,24 @@ impl DepGraph {
             self.spills_by_sheet
                 .entry(key.sheet)
                 .or_default()
+                .edges_mut()
                 .push((key, range));
         }
     }
 
-    /// array anchors on `sheet` whose rectangle a read of `range` touches, so
-    /// the reader is ordered after the anchor that fills those cells.
+    /// each array anchor on `sheet` whose rectangle a read of `range` touches, once.
+    pub(crate) fn spill_reads(
+        &self,
+        sheet: SheetId,
+        range: CellRange,
+    ) -> impl Iterator<Item = SpillRead<'_>> {
+        self.spills_by_sheet
+            .get(&sheet)
+            .into_iter()
+            .flat_map(move |s| s.lookup(SpillIndex::build).reads(range))
+    }
+
+    #[cfg(test)]
     pub(crate) fn spill_sources(
         &self,
         sheet: SheetId,
@@ -562,8 +713,11 @@ impl DepGraph {
         self.spills_by_sheet
             .get(&sheet)
             .into_iter()
-            .flatten()
-            .filter(move |(_, spill)| spill.overlaps(&range))
+            .flat_map(|s| &s.edges)
+            .filter(move |(_, spill)| {
+                SPILL_CHECKS.set(SPILL_CHECKS.get() + 1);
+                spill.overlaps(&range)
+            })
             .map(|(anchor, _)| (anchor.sheet, anchor.cell()))
     }
 
@@ -592,7 +746,7 @@ impl DepGraph {
         self.spills_by_sheet
             .get(&sheet)
             .into_iter()
-            .flatten()
+            .flat_map(|s| &s.edges)
             .any(|(_, spill)| spill.start != spill.end && spill.overlaps(&range))
     }
 
@@ -646,10 +800,11 @@ impl DepGraph {
     /// an index over the reverse edges into `sheet` that answers
     /// [`Self::dependents_of`] without scanning every edge of the sheet.
     pub(crate) fn reader_index(&self, sheet: SheetId) -> ReaderIndex<'_> {
+        let edges = self.by_sheet.get(&sheet);
         ReaderIndex {
             graph: self,
             sheet,
-            lookup: self.by_sheet.get(&sheet).map(SheetEdges::lookup),
+            lookup: edges.map(|s| s.lookup(ReaderLookup::build)),
         }
     }
 }
@@ -1013,9 +1168,10 @@ impl DepGraph {
             }
         }
         self.volatile.remove(&key);
-        self.spills.remove(&key);
-        if let Some(anchors) = self.spills_by_sheet.get_mut(&key.sheet) {
-            anchors.retain(|(anchor, _)| *anchor != key);
+        if self.spills.remove(&key).is_some()
+            && let Some(anchors) = self.spills_by_sheet.get_mut(&key.sheet)
+        {
+            anchors.edges_mut().retain(|(anchor, _)| *anchor != key);
         }
     }
 
@@ -1972,5 +2128,29 @@ mod tests {
                 .is_empty()
         );
         assert!(graph.volatile_cells().next().is_none());
+    }
+
+    #[test]
+    fn spill_index_is_lazy_and_tracks_rectangle_changes() {
+        let mut wb = wb2();
+        let s = SheetId(0);
+        let at = a1("A1");
+        let cell = CellRange::new(a1("B2"), a1("B2"));
+        let sheet = &mut wb.sheets[0];
+        sheet.set_cell(at, formula_cell("SEQUENCE(2,2)"));
+        sheet.set_array_formula(at, CellRange::new(at, cell.end));
+        let mut graph = DepGraph::build(&wb);
+        assert!(graph.spills_by_sheet[&s].index.get().is_none());
+        assert_eq!(graph.spill_reads(s, cell).count(), 1);
+        graph.refresh_spills(&wb);
+        assert!(graph.spills_by_sheet[&s].index.get().is_some());
+
+        wb.sheets[0].set_array_formula(at, CellRange::new(at, a1("B1")));
+        graph.refresh_spills(&wb);
+        assert_eq!(graph.spill_reads(s, cell).count(), 0);
+        let first = CellRange::new(at, at);
+        assert_eq!(graph.spill_reads(s, first).count(), 1);
+        graph.set_formula(s, at, None);
+        assert_eq!(graph.spill_reads(s, first).count(), 0);
     }
 }

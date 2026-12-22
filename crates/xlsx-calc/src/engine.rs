@@ -26,7 +26,7 @@ use crate::deps::reads_other_workbook;
 use crate::eval::{
     EvalContext, EvaluationBudget, HeldCells, MAX_RECALCULATION_CELL_VISITS, evaluate_cell_formula,
 };
-use crate::graph::{Answer, DepGraph, Gap, ReaderIndex, UnevaluatedCell};
+use crate::graph::{Answer, DepGraph, Gap, ReaderIndex, SpillRead, UnevaluatedCell};
 
 #[cfg(feature = "test-counters")]
 thread_local! {
@@ -643,11 +643,16 @@ impl HeldCells for DerivedWatch<'_> {
 /// the formulas whose value a read of the cell at `at` takes: its own, and
 /// any array formula the graph knows to spill over it.
 fn holders(graph: &DepGraph, sheet: SheetId, at: CellRef) -> impl Iterator<Item = Key> + '_ {
+    let own = key(sheet, at);
     let spilled = graph
-        .spill_sources(sheet, CellRange::new(at, at))
-        .filter(move |&(_, anchor)| anchor != at)
-        .map(|(sheet, anchor)| key(sheet, anchor));
-    std::iter::once(key(sheet, at)).chain(spilled)
+        .spill_reads(sheet, CellRange::new(at, at))
+        .flat_map(|read| match read {
+            SpillRead::One(spill) => std::slice::from_ref(spill),
+            SpillRead::Run(_, entries, span) => &entries[span],
+        })
+        .map(|s| s.anchor)
+        .filter(move |&anchor| anchor != own);
+    std::iter::once(own).chain(spilled)
 }
 
 /// the rectangle an array formula's result would fill over the current
