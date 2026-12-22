@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Text in rounded boxes keeps clear of the corners when the file specifies a corner size and follows the corner handle as you drag it.
+In boxes with one or four rounded corners, text keeps clear of the corners when the file specifies their size and follows the corner handle as you drag it.

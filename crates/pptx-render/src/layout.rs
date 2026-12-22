@@ -3633,7 +3633,7 @@ impl<'a> LayoutBuilder<'a> {
         rect: PxRect,
         transform: Transform,
         space: Space,
-        preset_inset: [f32; 4],
+        mut preset_inset: [f32; 4],
         content: TextContent,
         cascade: BodyCascade<'_>,
     ) -> Result<Option<TextHit>, RenderError> {
@@ -3655,6 +3655,9 @@ impl<'a> LayoutBuilder<'a> {
         let top = cascade.inset_top().unwrap_or(DEFAULT_INSET_VERTICAL_EMU);
         let bottom = cascade.inset_bottom().unwrap_or(DEFAULT_INSET_VERTICAL_EMU);
         let [left, top, right, bottom] = flow.layout_insets([left, top, right, bottom]);
+        if transform.flip_h != transform.flip_v {
+            preset_inset.swap(0, 2);
+        }
         let [preset_left, preset_top, preset_right, preset_bottom] =
             flow.layout_insets(preset_inset);
         let content_rect = PxRect {
