@@ -935,9 +935,9 @@ fn renders_output_agrees_with_format_value_for_every_builtin_code() {
 fn renders_output_agrees_with_format_value_for_every_token_class() {
     let tokens = [
         "0", "#", "?", ".", "#.##", "#,##0", "#,", ",", "%", "\"x\"", "\"\"", "\\x", "_x", "*x",
-        "@", "General", "E+", "E-", "?/?", "?/8", "# ?/?", "/", "yy", "mm", "dd", "hh", "h:mm",
-        "ss", "[h]", "AM/PM", "ss.000", "[Red]", "[>0]", "[$-409]", "[$$-409]", "\"x", "[", "\\",
-        "_", "*",
+        "@", "General", "E+", "E-", "?/?", "?/8", "# ?/?", "#/#", "/", "yy", "mm", "dd", "hh",
+        "h:mm", "ss", "[h]", "AM/PM", "ss.000", "[Red]", "[>0]", "[$-409]", "[$$-409]", "\"x", "[",
+        "\\", "_", "*",
     ];
     let values = [
         num(0.0),
