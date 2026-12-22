@@ -265,9 +265,12 @@ test('a web link preserves pointerdown defaults and Page Down with readOnlySelec
   const { at, canvas, stage, slideIndex } = await openLinks({ readOnly: true, readOnlySelection: false });
   const point = at(1, 'there');
   expect(fireEvent.pointerDown(canvas, point)).toBe(true);
+  // A browser focuses the stage on a press that keeps its default.
+  stage.focus();
   fireEvent.pointerUp(stage, point);
   fireEvent.click(stage, point);
   expect(opened).toHaveBeenCalledWith(href, '_blank', 'noopener,noreferrer');
+  expect(document.activeElement).toBe(stage);
   expect(slideIndex()).toBe(0);
   fireEvent.keyDown(stage, { key: 'PageDown' });
   await waitFor(() => expect(slideIndex()).toBe(1));
