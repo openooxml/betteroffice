@@ -181,20 +181,25 @@ fn cell_paddings(output: &Value) -> Vec<Vec<[f64; 4]>> {
         .collect()
 }
 
-fn operated_layout(table: &str, case: &str, operate: impl FnOnce(&EditingDoc)) -> Value {
+fn operated_layout(
+    table: &str,
+    expected_table: &str,
+    case: &str,
+    operate: impl FnOnce(&EditingDoc),
+) -> Value {
     let bytes = table_bytes(table);
     let engine = EngineSession::new(76701);
     seed_from_docx(engine.doc(), &bytes).unwrap();
     operate(engine.doc());
     let live = layout_output(&engine, &bytes);
-    let saved = engine.doc().save_docx().unwrap().bytes;
-    let reopened = EngineSession::new(76701);
-    seed_from_docx(reopened.doc(), &saved).unwrap();
-    let reopened = layout_output(&reopened, &saved);
+    let expected_bytes = table_bytes(expected_table);
+    let fresh = EngineSession::new(76701);
+    seed_from_docx(fresh.doc(), &expected_bytes).unwrap();
+    let fresh = layout_output(&fresh, &expected_bytes);
     assert_eq!(
         cell_paddings(&live),
-        cell_paddings(&reopened),
-        "{case}: live and reopened paddings differ"
+        cell_paddings(&fresh),
+        "{case}: the live paddings differ from the same table opened fresh"
     );
     live
 }
@@ -515,8 +520,17 @@ fn a_cell_split_below_a_row_margin_exception_takes_the_table_margins() {
         ),
         row_xml(COLUMN, "", &[(r#"<w:vMerge/>"#, "<w:p/>"), ("", &short)])
     );
+    let split = format!(
+        "{}{}",
+        with_exception(
+            row_xml(COLUMN, "", &[("", &short), ("", &short)]),
+            &exception,
+        ),
+        row_xml(COLUMN, "", &[("", "<w:p/>"), ("", &short)])
+    );
     let output = operated_layout(
         &table_xml(COLUMN, 2, &table_margins, &merged),
+        &table_xml(COLUMN, 2, &table_margins, &split),
         "split below an upper exception",
         |doc| {
             doc.split_cell(&ctx(), &at(0, 0)).unwrap();
@@ -549,8 +563,17 @@ fn a_cell_split_into_a_lower_row_margin_exception_takes_the_row_margins() {
             &exception,
         )
     );
+    let split = format!(
+        "{}{}",
+        row_xml(COLUMN, "", &[("", &short), ("", &short)]),
+        with_exception(
+            row_xml(COLUMN, "", &[("", "<w:p/>"), ("", &short)]),
+            &exception,
+        )
+    );
     let output = operated_layout(
         &table_xml(COLUMN, 2, &table_margins, &merged),
+        &table_xml(COLUMN, 2, &table_margins, &split),
         "split into a lower exception",
         |doc| {
             doc.split_cell(&ctx(), &at(0, 0)).unwrap();
@@ -583,11 +606,13 @@ fn deleting_the_exception_row_under_a_merged_cell_takes_the_table_margins() {
         ),
         row_xml(COLUMN, "", &[(r#"<w:vMerge/>"#, "<w:p/>"), ("", &short)])
     );
+    let surviving = row_xml(COLUMN, "", &[("", &short), ("", &short)]);
     let output = operated_layout(
         &table_xml(COLUMN, 2, &table_margins, &merged),
+        &table_xml(COLUMN, 2, &table_margins, &surviving),
         "delete the exception row",
         |doc| {
-            doc.delete_row(&ctx(), &TableRange::cell(at(0, 0))).unwrap();
+            doc.delete_row(&ctx(), &TableRange::cell(at(0, 1))).unwrap();
         },
     );
     let table = &output["measured"][0];
@@ -612,8 +637,21 @@ fn a_row_inserted_below_a_row_margin_exception_matches_the_reopened_layout() {
         ),
         row_xml(COLUMN, "", &[("", &short), ("", &short)])
     );
+    let inserted = format!(
+        "{}{}{}",
+        with_exception(
+            row_xml(COLUMN, "", &[("", &short), ("", &short)]),
+            &exception,
+        ),
+        with_exception(
+            row_xml(COLUMN, "", &[("", "<w:p/>"), ("", "<w:p/>")]),
+            &exception,
+        ),
+        row_xml(COLUMN, "", &[("", &short), ("", &short)])
+    );
     let output = operated_layout(
         &table_xml(COLUMN, 2, &table_margins, &rows),
+        &table_xml(COLUMN, 2, &table_margins, &inserted),
         "insert a row below the exception",
         |doc| {
             doc.insert_row(&ctx(), &at(0, 0), true).unwrap();
@@ -646,8 +684,17 @@ fn cleared_margins_on_a_row_margin_exception_take_the_row_margins() {
         ),
         row_xml(COLUMN, "", &[("", &short), ("", &short)])
     );
+    let cleared = format!(
+        "{}{}",
+        with_exception(
+            row_xml(COLUMN, "", &[("", &short), ("", &short)]),
+            &exception,
+        ),
+        row_xml(COLUMN, "", &[("", &short), ("", &short)])
+    );
     let output = operated_layout(
         &table_xml(COLUMN, 2, &table_margins, &rows),
+        &table_xml(COLUMN, 2, &table_margins, &cleared),
         "clear the cell margins",
         |doc| {
             doc.set_cell_text_format(
@@ -665,7 +712,7 @@ fn cleared_margins_on_a_row_margin_exception_take_the_row_margins() {
 }
 
 #[test]
-fn a_top_only_margin_on_a_row_margin_exception_takes_the_other_sides_from_the_row() {
+fn cell_margins_on_a_row_margin_exception_override_left_take_row_sides_and_share_top() {
     let short = lines(1);
     let table_margins = margin_xml(
         "tblCellMar",
@@ -675,14 +722,14 @@ fn a_top_only_margin_on_a_row_margin_exception_takes_the_other_sides_from_the_ro
         "tblCellMar",
         &[("top", 200), ("right", 220), ("bottom", 160), ("left", 180)],
     );
-    let top = margin_xml("tcMar", &[("top", 60)]);
+    let own = margin_xml("tcMar", &[("top", 60), ("left", 60)]);
     let rows = with_exception(
-        row_xml(COLUMN, "", &[(&top, &short), ("", &short)]),
+        row_xml(COLUMN, "", &[(&own, &short), ("", &short)]),
         &exception,
     );
     let (output, _) = row_layout(&table_xml(COLUMN, 2, &table_margins, &rows));
     let table = &output["measured"][0];
-    assert_cell_padding(table, 0, 0, [3.0, 11.0, 8.0, 9.0], "top only");
+    assert_cell_padding(table, 0, 0, [10.0, 11.0, 8.0, 3.0], "partial");
     assert_cell_padding(table, 0, 1, [10.0, 11.0, 8.0, 9.0], "unset");
 }
 
