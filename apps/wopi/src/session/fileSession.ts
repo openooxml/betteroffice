@@ -17,6 +17,7 @@ export const AUTOSAVE_MAX_MS = 5 * 60 * 1000;
 export const HEARTBEAT_TIMEOUT_MS = 60 * 1000;
 export const HOLD_FLUSH_MS = 30 * 60 * 1000;
 export const TOKEN_EXPIRY_WARNING_MS = 5 * 60 * 1000;
+const TOKEN_EXPIRY_SAVE_MS = 15 * 1000;
 export const OUR_LOCK_PREFIX = "bo1:";
 export const MAX_TIMER_MS = 2147483647;
 
@@ -750,20 +751,31 @@ export class FileSession {
   }
 
   #scheduleUserTimers(user: UserSession): void {
-    if (user.expiresAt === null) return;
+    const expiresAt = user.expiresAt;
+    if (expiresAt === null) return;
     const handles: Array<ReturnType<typeof setTimeout>> = [];
     this.#userTimers.set(user.id, handles);
-    this.#setTimerAt(user.expiresAt - TOKEN_EXPIRY_WARNING_MS, () => {
+    const saveBeforeExpiry = () => {
+      this.#enqueueTask(() => {
+        if (this.#deps.autosave === false || this.viewOnly || !this.#isConnectedEditor(user)) return;
+        if (this.#connectedEditors().some((editor) => editor.expiresAt === null || editor.expiresAt > expiresAt)) return;
+        return this.#runAutosave();
+      });
+    };
+    this.#setTimerAt(expiresAt - TOKEN_EXPIRY_WARNING_MS, () => {
       if (this.#users.has(user.id)) {
         this.#emit("tokenExpiring", { userId: user.id, hostUserId: user.userId, expiresAt: user.expiresAt });
+        saveBeforeExpiry();
       }
     }, handles);
-    this.#setTimerAt(user.expiresAt - 2 * 60 * 1000 + 1, () => {
+    this.#setTimerAt(expiresAt - 2 * 60 * 1000 + 1, () => {
       this.#enqueueTask(async () => {
         if (this.#users.has(user.id)) await this.#refreshLeader();
       });
     }, handles);
-    this.#setTimerAt(user.expiresAt, () => {
+    const saveAt = expiresAt - TOKEN_EXPIRY_SAVE_MS;
+    if (saveAt > this.#now()) this.#setTimerAt(saveAt, saveBeforeExpiry, handles);
+    this.#setTimerAt(expiresAt, () => {
       if (!this.#users.has(user.id) || this.#state !== "open") return;
       this.#clearReconnectTimer(user.id);
       this.#emit("userInvalidated", { userId: user.id });
