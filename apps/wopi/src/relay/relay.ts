@@ -44,7 +44,9 @@ const AWARENESS_RATE_CAPACITY = 30;
 const AWARENESS_REFILL_PER_SECOND = 30;
 /** Client ids one socket may keep in awareness; a page announces only its own. */
 export const MAX_AWARENESS_CLIENTS_PER_SOCKET = 8;
+/** How long a closing socket may stand still: before anything left its queue, and after that. */
 const CLOSING_STALL_MS = 16_000;
+const CLOSING_PAUSE_MS = 104_000;
 
 interface SocketState {
   ws: RelaySocket;
@@ -66,7 +68,7 @@ interface ClosingSocket {
   fileKey: string;
   code: number;
   reason: string;
-  stall: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 function queuedBytes(ws: RelaySocket): number {
@@ -128,15 +130,14 @@ export class CollabRelay {
       try { ws.close(4409, "rejoin from source"); } catch {}
       return null;
     }
-    let closing = 0;
+    const others = new Set([...(this.#rooms.get(resolved.session.fileKey) ?? [])].map((state) => state.user.id));
     for (const [socket, entry] of this.#closing) {
       if (entry.userId === resolved.user.id) this.#terminate(socket);
-      else if (entry.fileKey === resolved.session.fileKey) closing += 1;
+      else if (entry.fileKey === resolved.session.fileKey) others.add(entry.userId);
     }
+    others.delete(resolved.user.id);
     const previous = this.#byUser.get(resolved.user.id);
-    const sockets = this.#rooms.get(resolved.session.fileKey);
-    const others = closing + (sockets ? sockets.size - (previous && sockets.has(previous) ? 1 : 0) : 0);
-    if (others >= resolved.session.maxEditorsPerFile) {
+    if (others.size >= resolved.session.maxEditorsPerFile) {
       try { ws.close(1013, "too many editors"); } catch {}
       return null;
     }
@@ -270,14 +271,12 @@ export class CollabRelay {
     const { ws } = state;
     if (this.#closing.has(ws)) return;
     if (queuedBytes(ws) > 0) {
-      const stall = setTimeout(() => this.#terminate(ws), CLOSING_STALL_MS);
-      stall.unref();
       this.#closing.set(ws, {
         userId: state.user.id,
         fileKey: state.session.fileKey,
         code,
         reason: safeReason(reason),
-        stall,
+        timer: setTimeout(() => this.#terminate(ws), CLOSING_STALL_MS).unref(),
       });
       this.detach(ws);
       return;
@@ -289,7 +288,7 @@ export class CollabRelay {
 
   #forgetClosing(ws: RelaySocket): ClosingSocket | undefined {
     const closing = this.#closing.get(ws);
-    if (closing) clearTimeout(closing.stall);
+    if (closing) clearTimeout(closing.timer);
     this.#closing.delete(ws);
     return closing;
   }
@@ -306,7 +305,8 @@ export class CollabRelay {
     const closing = this.#closing.get(ws);
     if (!closing) return;
     if (queuedBytes(ws) > 0) {
-      closing.stall.refresh();
+      clearTimeout(closing.timer);
+      closing.timer = setTimeout(() => this.#terminate(ws), CLOSING_PAUSE_MS).unref();
       return;
     }
     this.#forgetClosing(ws);
@@ -538,7 +538,8 @@ export class CollabRelay {
         this.handleMessage(ws, message);
       },
       drain: (ws: RelaySocket) => {
-        this.drained(ws);
+        // Bun does not end the TCP connection for a close() inside this handler.
+        setTimeout(() => this.drained(ws), 0);
       },
       close: (ws: RelaySocket) => {
         this.#forgetClosing(ws);
