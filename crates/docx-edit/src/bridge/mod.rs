@@ -2751,6 +2751,13 @@ fn lower_table<T: ReadTxn>(
             )
         })?;
         let row_formatting = tr_pr.get("_originalFormatting").and_then(any_map);
+        let row_margins_value = row_formatting
+            .and_then(|formatting| formatting.get("cellMargins"))
+            .and_then(any_json);
+        let row_margins = crate::seed::cell_margin_sides(
+            row_margins_value.as_ref(),
+            map_bool(tbl_pr, "bidi") == Some(true),
+        );
         let grid_count = |key| {
             row_formatting
                 .and_then(|value| map_number(value, key))
@@ -2974,7 +2981,12 @@ fn lower_table<T: ReadTxn>(
                     Some(merged) => lower_cell_borders(merged, env),
                     None => lower_cell_borders(tc_pr, env),
                 },
-                padding: Some(lower_cell_padding(tc_pr, table_margins, default_margins)),
+                padding: Some(lower_cell_padding(
+                    tc_pr,
+                    row_margins,
+                    table_margins,
+                    default_margins,
+                )),
                 no_wrap: (map_bool(tc_pr, "noWrap") == Some(true)).then_some(true),
                 tracked_marker: tc_pr.get("cellMarker").and_then(any_json),
                 merge_continuation: (v_merge == Some("continue")).then_some(true),
@@ -4315,15 +4327,26 @@ fn lower_floating_table(value: &std::collections::HashMap<String, Any>) -> Float
 
 fn lower_cell_padding(
     tc_pr: &std::collections::HashMap<String, Any>,
+    row_margins: [Option<f64>; 4],
     table_margins: Option<&std::collections::HashMap<String, Any>>,
     default_margins: DefaultCellMargins,
 ) -> BoxEdges {
     let cell_margins = tc_pr.get("margins").and_then(any_map);
+    let row_side = |key: &str| {
+        match key {
+            "top" => row_margins[0],
+            "right" => row_margins[1],
+            "bottom" => row_margins[2],
+            _ => row_margins[3],
+        }
+        .map(twips_to_pixels)
+    };
     let side = |key: &str| {
         cell_margins
             .and_then(|margins| map_number(margins, key))
             .map(twips_to_pixels)
             .filter(|value| *value >= 0.0)
+            .or_else(|| row_side(key))
             .or_else(|| {
                 table_margins
                     .and_then(|margins| map_number(margins, key))
@@ -8177,7 +8200,8 @@ mod tests {
             ("left".to_owned(), Any::Number(108.0)),
             ("right".to_owned(), Any::Number(108.0)),
         ]);
-        let padding = lower_cell_padding(&cell, Some(&table), DefaultCellMargins([0.0; 4]));
+        let padding =
+            lower_cell_padding(&cell, [None; 4], Some(&table), DefaultCellMargins([0.0; 4]));
         assert_eq!(padding.left, 0.0);
         assert!((padding.right - 7.2).abs() < 1e-10);
     }
@@ -8186,7 +8210,7 @@ mod tests {
     fn unset_cell_sides_take_the_resolved_default_margins() {
         let empty = std::collections::HashMap::new();
         let normal_table = DefaultCellMargins([0.0, 108.0, 0.0, 108.0]);
-        let padding = lower_cell_padding(&empty, None, normal_table);
+        let padding = lower_cell_padding(&empty, [None; 4], None, normal_table);
         assert!((padding.left - 7.2).abs() < 1e-10);
         assert!((padding.right - 7.2).abs() < 1e-10);
         assert_eq!((padding.top, padding.bottom), (0.0, 0.0));
@@ -8194,13 +8218,14 @@ mod tests {
             ("left".to_owned(), Any::Number(0.0)),
             ("top".to_owned(), Any::Number(60.0)),
         ]);
-        let padding = lower_cell_padding(&empty, Some(&table), normal_table);
+        let padding = lower_cell_padding(&empty, [None; 4], Some(&table), normal_table);
         assert_eq!(padding.left, 0.0);
         assert!((padding.right - 7.2).abs() < 1e-10);
         assert!((padding.top - 4.0).abs() < 1e-10);
         assert_eq!(padding.bottom, 0.0);
         let padding = lower_cell_padding(
             &empty,
+            [None; 4],
             None,
             style_cell_margins(&empty, &RenderEnv::default(), None),
         );

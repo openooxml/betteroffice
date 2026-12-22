@@ -680,7 +680,7 @@ impl UnseededTableStyle<'_> {
                 table_borders: borders,
                 style_cell: style_cell.as_ref(),
                 default_margins: None,
-                row_margins: None,
+                row_margins: false,
                 theme: self.theme.as_ref(),
                 table_bidi: truthy(field(formatting, "bidi")),
             },
@@ -6178,7 +6178,7 @@ struct CellOptions<'a> {
     table_borders: Option<&'a Value>,
     style_cell: Option<&'a Value>,
     default_margins: Option<&'a Value>,
-    row_margins: Option<&'a Value>,
+    row_margins: bool,
     theme: Option<&'a Value>,
     table_bidi: bool,
 }
@@ -6208,14 +6208,7 @@ fn project_cell<'a>(cell: &'a Value, options: CellOptions<'_>) -> ProjectedCell<
     let width_type = field(field(formatting, "width"), "type")
         .cloned()
         .or_else(|| options.grid_width.map(|_| Value::String("pct".to_owned())));
-    let margins = if let Some(row) = options.row_margins {
-        let cell = cell_margin_sides(field(formatting, "margins"), options.table_bidi);
-        let row = cell_margin_sides(Some(row), options.table_bidi);
-        Some(json!({
-            "top":cell[0].or(row[0]),"right":cell[1].or(row[1]),
-            "bottom":cell[2].or(row[2]),"left":cell[3].or(row[3])
-        }))
-    } else if let Some(margins) = field(formatting, "margins") {
+    let margins = if let Some(margins) = field(formatting, "margins") {
         Some(json!({
             "top": nullish(field(field(Some(margins), "top"), "value")),
             "bottom": nullish(field(field(Some(margins), "bottom"), "value")),
@@ -6236,6 +6229,8 @@ fn project_cell<'a>(cell: &'a Value, options: CellOptions<'_>) -> ProjectedCell<
                 })
             )
         }))
+    } else if options.row_margins {
+        None
     } else {
         options.default_margins.cloned()
     };
@@ -6323,6 +6318,7 @@ struct TableStyleContext<'a> {
     style: Option<&'a Value>,
     borders: Option<&'a Value>,
     margins: Option<&'a Value>,
+    row_margins: bool,
     theme: Option<&'a Value>,
 }
 
@@ -6628,6 +6624,7 @@ fn project_row<'a>(
     style_context: &TableStyleContext<'_>,
 ) -> ProjectedRow<'a> {
     let formatting = field(Some(row), "formatting");
+    let row_margins = style_context.row_margins;
     let mut attrs = map_from_value(json!({
         "height": nullish(field(field(formatting, "height"), "value")),
         "heightRule": nullish(field(formatting, "heightRule")),
@@ -6696,7 +6693,7 @@ fn project_row<'a>(
                         "firstRow",
                     )),
                 rowspan: span.map(|(rowspan, _)| *rowspan).unwrap_or(1),
-                row_margins: field(formatting, "cellMargins"),
+                row_margins,
                 grid_width,
                 first_row: outer[0],
                 last_row: outer[1],
@@ -6763,7 +6760,7 @@ fn project_row<'a>(
                     )),
                 rowspan: 1,
                 grid_width: (total_width > 0.0).then_some(100.0),
-                row_margins: field(formatting, "cellMargins"),
+                row_margins,
                 first_row: outer[0],
                 last_row: outer[1],
                 first_column: outer[2],
@@ -6910,6 +6907,10 @@ fn project_table<'a>(
     }
     let row_spans = calculate_row_spans(table);
     let column_count = table_column_count(table);
+    let row_margins = array(field(Some(table), "rows")).iter().any(|row| {
+        field(field(Some(row), "formatting"), "cellMargins")
+            .is_some_and(|margins| !margins.is_null())
+    });
     let rows = array(field(Some(table), "rows"))
         .iter()
         .enumerate()
@@ -6924,6 +6925,7 @@ fn project_table<'a>(
                     style,
                     borders,
                     margins: default_margins.as_ref(),
+                    row_margins,
                     theme,
                 },
             )

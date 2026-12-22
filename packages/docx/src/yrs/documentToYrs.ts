@@ -1817,28 +1817,6 @@ function cellBorders(
     : undefined;
 }
 
-function cellMarginSides(
-  margins: CellMargins | undefined,
-  tableBidi: boolean
-): [number | undefined, number | undefined, number | undefined, number | undefined] {
-  const logicalLeft = tableBidi ? margins?.end : margins?.start;
-  const logicalRight = tableBidi ? margins?.start : margins?.end;
-  const side = (primary?: { value?: number }, fallback?: { value?: number }): number | undefined => {
-    for (const candidate of [primary?.value, fallback?.value]) {
-      if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate >= 0) {
-        return candidate;
-      }
-    }
-    return undefined;
-  };
-  return [
-    side(margins?.top),
-    side(margins?.right, logicalRight),
-    side(margins?.bottom),
-    side(margins?.left, logicalLeft),
-  ];
-}
-
 function projectCell(
   cell: TableCell,
   options: {
@@ -1852,7 +1830,7 @@ function projectCell(
     tableBorders?: TableBorders;
     styleCell?: Pick<TableCellFormatting, 'shading' | 'borders'>;
     defaultMargins?: { top?: number; bottom?: number; left?: number; right?: number };
-    rowMargins?: CellMargins;
+    hasRowMargins?: boolean;
     theme: Theme | null;
     tableBidi: boolean;
   }
@@ -1882,18 +1860,7 @@ function projectCell(
         options.firstColumn,
         options.lastColumn
       ) ?? null,
-    margins: options.rowMargins
-      ? (() => {
-          const cellSides = cellMarginSides(formatting?.margins, options.tableBidi);
-          const rowSides = cellMarginSides(options.rowMargins, options.tableBidi);
-          return {
-            top: cellSides[0] ?? rowSides[0],
-            right: cellSides[1] ?? rowSides[1],
-            bottom: cellSides[2] ?? rowSides[2],
-            left: cellSides[3] ?? rowSides[3],
-          };
-        })()
-      : formatting?.margins
+    margins: formatting?.margins
       ? {
           top: formatting.margins.top?.value,
           bottom: formatting.margins.bottom?.value,
@@ -1904,7 +1871,9 @@ function projectCell(
             formatting.margins.right?.value ??
             (options.tableBidi ? formatting.margins.start?.value : formatting.margins.end?.value),
         }
-      : (options.defaultMargins ?? null),
+      : options.hasRowMargins
+        ? null
+        : (options.defaultMargins ?? null),
     textDirection: formatting?.textDirection ?? null,
     noWrap: formatting?.noWrap ?? false,
     _originalFormatting: formatting ?? null,
@@ -1941,6 +1910,7 @@ function projectRow(
   rowSpans: Map<string, RowSpanInfo>,
   tableBorders: TableBorders | undefined,
   defaultMargins: { top?: number; bottom?: number; left?: number; right?: number } | undefined,
+  hasRowMargins: boolean,
   theme: Theme | null,
   tableStyle: Style | undefined,
   styleColumns: number
@@ -2022,7 +1992,7 @@ function projectRow(
           outer
         ),
         defaultMargins,
-        rowMargins: row.formatting?.cellMargins,
+        hasRowMargins,
         theme,
         tableBidi: Boolean(table.formatting?.bidi),
       }),
@@ -2057,7 +2027,7 @@ function projectRow(
           tableBorders,
           styleCell: tableCellStyleProperties(table, tableStyle, rowIndex, 0, totalColumns, styleColumns, 1, outer),
           defaultMargins,
-          rowMargins: row.formatting?.cellMargins,
+          hasRowMargins,
           theme,
           tableBidi: Boolean(table.formatting?.bidi),
         }
@@ -2104,6 +2074,7 @@ function projectTable(
           right: marginSide('right', logicalRight),
         }
       : undefined;
+  const hasRowMargins = table.rows.some((row) => row.formatting?.cellMargins != null);
   const basedOnStyleIds: string[] = [];
   const visited = new Set<string>();
   let inherited = tableStyle;
@@ -2150,6 +2121,7 @@ function projectTable(
         rowSpans,
         borders,
         defaultMargins,
+        hasRowMargins,
         theme,
         tableStyle ?? defaultStyle,
         styleColumns

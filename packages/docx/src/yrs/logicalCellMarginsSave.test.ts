@@ -154,7 +154,7 @@ function rowMarginFixture(): Uint8Array {
 }
 
 describe('row cell margin exceptions', () => {
-  it('uses a row side where the cell sets none, and sides neither sets stay unset for the table', async () => {
+  it('keeps only a cell\u2019s own sides in a row with a margin exception', async () => {
     const session = await createYrsSession();
     owned.push(session);
     session.openDocx(rowMarginFixture().slice(), true);
@@ -171,12 +171,12 @@ describe('row cell margin exceptions', () => {
     );
     expect(sides).toEqual([
       [
-        [200, null, null, 60],
-        [200, null, null, 180],
+        [null, null, null, 60],
+        [null, null, null, null],
       ],
       [
-        [40, 110, 50, 100],
-        [40, 110, 50, 100],
+        [null, null, null, null],
+        [null, null, null, null],
       ],
     ]);
   });
