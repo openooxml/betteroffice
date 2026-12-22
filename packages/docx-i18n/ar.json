@@ -543,6 +543,10 @@
     "tableDeleted": "تم حذف جدول"
   },
   "pasteOptions": {
+    "menu": "خيارات اللصق",
+    "pasteTextOnly": "لصق النص فقط",
+    "clipboardUnsupported": "لا يستطيع هذا المتصفح قراءة الحافظة.",
+    "clipboardDenied": "رُفض إذن قراءة الحافظة.",
     "button": "خيارات اللصق (Ctrl)",
     "keepSource": "الاحتفاظ بتنسيق المصدر",
     "merge": "دمج التنسيق",

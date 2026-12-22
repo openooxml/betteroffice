@@ -165,6 +165,7 @@ import {
   DocxEditor,
   EditorToolbar,
   ToolbarButton,
+  ToolbarCommand,
   ToolbarCommandButton,
   ToolbarCommandSelect,
   ToolbarGroup,
@@ -175,6 +176,7 @@ import {
   toolbar={
     <EditorToolbar>
       <EditorToolbar.Toolbar>
+        <ToolbarCommand id="paste" />
         <ToolbarGroup label="Formatting">
           <ToolbarCommandSelect id="paragraphStyle" />
           <ToolbarCommandButton id="bold" />
@@ -187,6 +189,11 @@ import {
   }
 />;
 ```
+
+In the worker-based editor, the **Paste** button reads the clipboard like **Paste**
+in the context menu and shows no message if the browser blocks the read.
+When the clipboard has no formatted content, the button reads it twice, so
+Firefox and Safari may ask for permission twice.
 
 Omit `toolbar` for the default chrome, pass `null` for none, or render the same
 parts outside the editor inside `<DocxCommandProvider commands={commands}>`, with
