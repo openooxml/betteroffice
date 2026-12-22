@@ -172,6 +172,71 @@ fn section(nodes: &[Node<'_>], ordinal: Option<usize>) -> Option<Option<usize>> 
     }
 }
 
+fn paragraph_section(nodes: &[Node<'_>]) -> Option<usize> {
+    if !is(nodes.first()?, "p") {
+        return None;
+    }
+    let pr = children(nodes, 0, "pPr")??;
+    children(nodes, pr, "sectPr")?
+}
+
+pub(super) fn keep_paragraph_section(
+    source: &str,
+    replacement: &str,
+    properties: &SectionProperties,
+    inherited: &BTreeMap<String, String>,
+) -> Option<String> {
+    let original = nodes(source, inherited)?;
+    let index = paragraph_section(&original)?;
+    let donor = &original[index];
+    let parent = &original[donor.parent?];
+    let changes_scope = |node: &Node<'_>| {
+        node.tag.attributes.iter().any(|(name, _)| {
+            *name == "xmlns"
+                || name.starts_with("xmlns:")
+                || expanded(name, &node.bindings, true).0 == crate::xml::namespaces::MC
+        })
+    };
+    if !parent.tag.attributes.is_empty() || changes_scope(&original[0]) {
+        return None;
+    }
+    let strict_word = crate::xml::strict_namespace(W);
+    for node in original[index..]
+        .iter()
+        .take_while(|node| donor.span.contains(&node.span.start))
+    {
+        let (uri, local) = expanded(node.tag.name, &node.bindings, false);
+        let word = uri == W || strict_word == Some(uri);
+        let marker = matches!(
+            local,
+            "permStart" | "permEnd" | "bookmarkStart" | "bookmarkEnd" | "proofErr"
+        ) || local.ends_with("RangeStart")
+            || local.ends_with("RangeEnd");
+        if changes_scope(node) || (word && !node.tag.name.starts_with("w:")) || marker {
+            return None;
+        }
+    }
+    let written = nodes(replacement, inherited)?;
+    let target = &written[paragraph_section(&written)?];
+    if parent.bindings != written[target.parent?].bindings {
+        return None;
+    }
+    let raw = &source[donor.span.clone()];
+    let limits = ParseLimits::default();
+    let parsed = parse_xml_strict(
+        raw.as_bytes(),
+        "word/document.xml",
+        &mut ParseBudget::new(&limits),
+    )
+    .ok()?;
+    if parse_section_properties(Some(parsed.root()?)) != *properties {
+        return None;
+    }
+    let mut kept = replacement.to_owned();
+    kept.replace_range(target.span.clone(), raw);
+    Some(kept)
+}
+
 fn section_locations(nodes: &[Node<'_>]) -> Option<Vec<(Option<usize>, usize)>> {
     let body = body(nodes)?;
     let mut locations = Vec::new();
