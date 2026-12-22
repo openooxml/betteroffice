@@ -579,6 +579,8 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
     let mut stories = StoryWalk::default();
     let mut map = preview::LoweringOutput::default();
     let session = txn.get_map(crate::identity::SESSION);
+    let spacing = CellSpacing::read(&txn);
+    local.cell_spacing.clone_from(&spacing);
     let has_sequence_metadata = session
         .as_ref()
         .is_some_and(|session| session.contains_key(&txn, crate::seed::OPAQUE_SEQUENCES));
@@ -606,12 +608,9 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
             .rmatch_indices(":repeat:")
             .map(|(end, _)| &story_id[..end])
     };
-    let inside_cell = std::iter::once(story_id)
-        .chain(
-            story_id
-                .rmatch_indices(":sdt")
-                .map(|(end, _)| &story_id[..end]),
-        )
+    let inside_cell = story_id
+        .rmatch_indices(":sdt")
+        .map(|(end, _)| &story_id[..end])
         .chain(repeat_bases())
         .any(|id| crate::structured::source::cell_table(id).is_some())
         || (story_id.contains(":repeat:")
@@ -621,6 +620,16 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
                     .map_or(true, |owners| {
                         owners.is_empty() || owners.iter().any(|owner| owner.cell)
                     })));
+    let is_cell = story_id != "body" && crate::read_state::is_table_cell_story(doc, &txn, story_id);
+    let cell_edges = if is_cell {
+        CellEdges::for_cell(spacing.as_ref())
+    } else {
+        CellEdges {
+            inside_cell,
+            spacing: spacing.as_ref(),
+            ..CellEdges::default()
+        }
+    };
     let (mut blocks, _) = lower_story_with_preview(
         &txn,
         story_id,
@@ -628,10 +637,7 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
         0,
         &mut stories,
         &mut list_state,
-        CellEdges {
-            inside_cell,
-            ..CellEdges::default()
-        },
+        cell_edges,
         &mut map,
         &mut opaque_sequences,
         revealable,
@@ -654,12 +660,48 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
     Ok((blocks, map.map))
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct CellSpacing {
+    style_id: Arc<str>,
+    inherited: bool,
+}
+
+impl CellSpacing {
+    fn read(txn: &impl ReadTxn) -> Option<Self> {
+        let session = txn.get_map(crate::identity::SESSION)?;
+        let Any::Map(value) = shared_any(&session, txn, crate::seed::CELL_EDGE_CONTEXTUAL_SPACING)?
+        else {
+            return None;
+        };
+        let (Any::String(id), Any::Bool(inherited)) =
+            (value.get("styleId")?, value.get("inherited")?)
+        else {
+            return None;
+        };
+        (!id.is_empty()).then(|| Self {
+            style_id: id.clone(),
+            inherited: *inherited,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct CellEdges<'a> {
     before: bool,
     after: bool,
     inside_cell: bool,
-    contextual_styles: Option<&'a crate::seed::SourceMetadata>,
+    spacing: Option<&'a CellSpacing>,
+}
+
+impl<'a> CellEdges<'a> {
+    fn for_cell(spacing: Option<&'a CellSpacing>) -> Self {
+        Self {
+            before: true,
+            after: true,
+            inside_cell: true,
+            spacing,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1351,7 +1393,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         story_id,
                         story_index,
                         pm_cursor,
-                        cell_edges.inside_cell,
+                        cell_edges,
                         env,
                         stories,
                         unnumbered.as_mut().unwrap_or(&mut *list_state),
@@ -2604,7 +2646,7 @@ fn lower_table<T: ReadTxn>(
     parent_story: &str,
     story_index: u32,
     pm_start: u64,
-    inside_cell: bool,
+    parent_edges: CellEdges<'_>,
     env: &RenderEnv,
     stories: &mut StoryWalk,
     list_state: &mut ListState,
@@ -2683,9 +2725,8 @@ fn lower_table<T: ReadTxn>(
                 env.font_theme.as_ref(),
             )
         });
-    let contextual_styles = source
-        .as_deref()
-        .filter(|_| original.is_some() || cell_text.is_some());
+    let inside_cell = parent_edges.inside_cell;
+    let cell_edges = CellEdges::for_cell(parent_edges.spacing);
     let grid_widths: Vec<Option<f64>> = grid.iter().map(any_number).collect();
     let total_grid_width: f64 = grid_widths.iter().flatten().sum();
     let mut column_row_ends = vec![0usize; grid_widths.len()];
@@ -2784,12 +2825,6 @@ fn lower_table<T: ReadTxn>(
                 vertical_merge_end = vertical_merge_end.max(row_index.saturating_add(rowspan));
             }
             let colspan = col_span.unwrap_or(1.0) as usize;
-            let cell_edges = CellEdges {
-                before: true,
-                after: true,
-                inside_cell: true,
-                contextual_styles,
-            };
             let outer_cell_text = cell_text
                 .take()
                 .zip(style.as_ref())
@@ -6463,15 +6498,15 @@ fn suppress_cell_edge_spacing(
         .or(attrs.style_id.as_deref())
         .filter(|id| !id.is_empty());
     let contextual = attrs.contextual_spacing == Some(true)
-        && values
-            .get("_originalFormatting")
-            .and_then(any_map)
-            .and_then(|original| map_bool(original, "contextualSpacing"))
-            == Some(true)
-        && edges
-            .contextual_styles
-            .and_then(|source| source.cell_spacing_normal_style_id())
-            .is_some_and(|normal| style_id.is_none_or(|id| id == normal));
+        && edges.spacing.is_some_and(|spacing| {
+            style_id.is_none_or(|id| id == spacing.style_id.as_ref())
+                && values
+                    .get("_originalFormatting")
+                    .and_then(any_map)
+                    .map_or(!spacing.inherited, |original| {
+                        map_bool(original, "contextualSpacing") == Some(true)
+                    })
+        });
     if edges.before
         && (contextual || paragraph_auto_spacing(values, "beforeAutospacing"))
         && let Some(spacing) = blocks.iter_mut().find_map(|block| match block {

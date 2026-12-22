@@ -17,6 +17,7 @@ import type { Comment, Paragraph } from '../types/content';
 import type { BlockContent, Document } from '../types/document';
 import type { YrsCommentInfo, YrsSession } from './index';
 import { checkedProjection } from './commentRangeCheck';
+import { reportRowDeletions } from './rowDeletionReport';
 import { resolveCommentMedia } from './hostMedia';
 import { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
 import { savedCommentIds } from './residentCommentProjection';
@@ -808,6 +809,7 @@ export async function writeSessionSave(
   const isStale = ({ session: anchor, persisted }: DocxSavedParagraph) =>
     stale.has(`${anchor.paraId}\u0000${persisted.paraId}`);
   listPlan?.commit();
+  reportRowDeletions(output, structureDropped, capture);
   return {
     bytes,
     paragraphs: written.filter((paragraph) => !isStale(paragraph)),

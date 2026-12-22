@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::rc::Rc;
 
 use serde_json::{Value, json};
 
@@ -17,11 +18,11 @@ struct Insert {
     node: usize,
     at: u32,
     units: Vec<UnitV1>,
-    properties: String,
+    properties: Rc<str>,
 }
 
 struct Token {
-    properties: String,
+    properties: Rc<str>,
     raw: String,
     text: String,
     inserted: bool,
@@ -106,7 +107,7 @@ pub(super) fn write(
         .iter()
         .map(|cell| Some(cell.unit.clone()))
         .collect();
-    let mut formatting: Vec<Option<String>> = vec![None; retained.len()];
+    let mut formatting: Vec<Option<Rc<str>>> = vec![None; retained.len()];
     let mut symbols: Vec<Option<String>> = vec![None; retained.len()];
     let restyle = patch
         .para_deltas
@@ -194,12 +195,10 @@ pub(super) fn write(
                         } else {
                             written
                         };
-                        entry.insert(written)
+                        entry.insert((written != original).then(|| Rc::from(written)))
                     }
                 };
-                if properties.as_str() != run_properties(source, lowered, cell.run) {
-                    formatting[at] = Some(properties.clone());
-                }
+                formatting[at] = properties.clone();
                 *super::unit_attrs_mut(retained[at].as_mut().unwrap()) = attrs;
             }
         }
@@ -345,7 +344,7 @@ pub(super) fn write(
                             text: insert.text.clone(),
                             attrs: insert.attrs.clone(),
                         }]),
-                        properties,
+                        properties: Rc::from(properties),
                     });
                 }
                 changed_runs.insert(donor.run);
@@ -414,7 +413,7 @@ pub(super) fn write(
     }
     let mut output = apply_bytes(source, coalesce_edits(source, lowered, &writes, &text_runs))?;
     if let Some(edit) = empty_insert {
-        output = write_empty(source, lowered, edit, current)?;
+        output = write_empty(source, lowered, edit, patch)?;
     }
     Ok((output, result_units))
 }
@@ -630,7 +629,7 @@ fn choose_donor<'a>(
 struct CellWrites<'a> {
     by_node: &'a BTreeMap<usize, Vec<usize>>,
     retained: &'a [Option<UnitV1>],
-    formatting: &'a [Option<String>],
+    formatting: &'a [Option<Rc<str>>],
     symbols: &'a [Option<String>],
 }
 
@@ -649,7 +648,6 @@ fn write_run(
     } = writes;
     let source_run = &lowered.runs[run];
     let node = &lowered.xml.nodes[source_run.node];
-    let original = run_properties(source, lowered, run);
     if source_run.from < source_run.to
         && node.children.iter().all(|&child| {
             #[cfg(test)]
@@ -671,7 +669,8 @@ fn write_run(
     {
         return Ok(String::new());
     }
-    let mut fragments: Vec<(String, String)> = Vec::new();
+    let original: Rc<str> = Rc::from(run_properties(source, lowered, run));
+    let mut fragments: Vec<(Rc<str>, String)> = Vec::new();
     let mut cursor = node.open.end;
     let mut leading = String::new();
     for &child in &node.children {
@@ -708,7 +707,7 @@ fn write_run(
                 };
                 tokens.push(Token {
                     element: None,
-                    properties: formatting[*at].as_deref().unwrap_or(original).to_owned(),
+                    properties: formatting[*at].as_ref().unwrap_or(&original).clone(),
                     raw: symbols[*at]
                         .clone()
                         .unwrap_or_else(|| source[cell.raw.clone()].to_owned()),
@@ -728,13 +727,13 @@ fn write_run(
         if child_node.word("t") {
             if tokens.is_empty() {
                 let element = text_element(source, child_node, "", "")?;
-                append(&mut fragments, original, &format!("{gap}{element}"));
+                append(&mut fragments, &original, &format!("{gap}{element}"));
             } else {
-                let mut groups: Vec<(String, String, String, Option<&'static str>)> = Vec::new();
+                let mut groups: Vec<(Rc<str>, String, String, Option<&'static str>)> = Vec::new();
                 for token in tokens {
                     if let Some((properties, raw, text, None)) = groups.last_mut()
                         && token.element.is_none()
-                        && *properties == token.properties
+                        && match_properties(properties, &token.properties)
                     {
                         raw.push_str(&token.raw);
                         text.push_str(&token.text);
@@ -760,15 +759,15 @@ fn write_run(
         } else if cells.is_empty() {
             append(
                 &mut fragments,
-                original,
+                &original,
                 &format!("{gap}{}", &source[child_node.span.clone()]),
             );
         } else {
-            let mut groups: Vec<(String, String, String, bool, Option<&'static str>)> = Vec::new();
+            let mut groups: Vec<(Rc<str>, String, String, bool, Option<&'static str>)> = Vec::new();
             for token in tokens {
                 if let Some((properties, raw, text, inserted, None)) = groups.last_mut()
                     && token.element.is_none()
-                    && *properties == token.properties
+                    && match_properties(properties, &token.properties)
                     && *inserted == token.inserted
                 {
                     raw.push_str(&token.raw);
@@ -784,7 +783,7 @@ fn write_run(
                 }
             }
             if groups.is_empty() {
-                append(&mut fragments, original, gap);
+                append(&mut fragments, &original, gap);
             }
             for (index, (properties, raw, text, inserted, special)) in
                 groups.into_iter().enumerate()
@@ -805,7 +804,7 @@ fn write_run(
         &source[cursor..node.close.start]
     };
     if fragments.is_empty() {
-        fragments.push((original.to_owned(), String::new()));
+        fragments.push((original, String::new()));
     }
     fragments.last_mut().unwrap().1.push_str(trailing);
     let properties_identified = || {
@@ -850,8 +849,9 @@ fn write_empty(
     source: &str,
     lowered: &Lowered,
     edit: &TextEditV1,
-    current: bool,
+    patch: &ParagraphPatchV1,
 ) -> Result<String, Failure> {
+    let current = patch.inheritance.is_current();
     let empty: Vec<_> = lowered
         .runs
         .iter()
@@ -879,6 +879,33 @@ fn write_empty(
         .or_else(|| ppr_rpr.map(|at| &source[lowered.xml.nodes[at].span.clone()]))
         .unwrap_or("");
     let defaults = direct_mark_attrs(original)?;
+    let paragraph_defaults = patch.para_inherit.get("defaultTextFormatting");
+    let donor_sets = |flag: &str, twin: &str| {
+        ppr_rpr
+            .into_iter()
+            .chain(empty.first().and_then(|(_, run)| run.properties))
+            .flat_map(|at| &lowered.xml.nodes[at].children)
+            .any(|&at| {
+                let node = &lowered.xml.nodes[at];
+                node.word("rStyle") || node.word(flag) || node.word(twin)
+            })
+    };
+    let mark = patch.seed.properties.get("defaultTextFormatting");
+    let twin_policy = |key: &str, direct: bool| {
+        let base = paragraph_defaults.and_then(|v| v.get(key));
+        if base == Some(&Value::Bool(false)) {
+            return (false, false);
+        }
+        let plain_on = match mark.and_then(|v| v.get(key)).and_then(Value::as_bool) {
+            Some(on) => on,
+            None if mark.and_then(|v| v.get("styleId")).is_some() => current && base.is_none(),
+            None => !defaults.contains_key("runStyle"),
+        };
+        let try_direct = direct && plain_on && defaults.get(key) != Some(&Value::Bool(false));
+        (!direct, try_direct)
+    };
+    let (reset_bold, try_bold) = twin_policy("bold", donor_sets("b", "bCs"));
+    let (reset_italic, try_italic) = twin_policy("italic", donor_sets("i", "iCs"));
     let mut content = String::new();
     for insert in &edit.insert {
         let mut effective = insert.inherit.clone();
@@ -886,12 +913,31 @@ fn write_empty(
             overlay_default(effective.entry(key.clone()).or_insert(Value::Null), direct);
         }
         let mut deltas = attr_deltas(&effective, &insert.attrs);
+        let inherits = |key: &str| insert.inherit.get(key) == Some(&Value::Bool(true));
+        let turns_off =
+            |key: &str| inherits(key) && insert.attrs.get(key) != Some(&Value::Bool(true));
+        let keep_twin = |key: &str, twin: &str, reset: bool| {
+            insert.attrs.contains_key(twin) || (reset && turns_off(key) && inherits(twin))
+        };
         deltas.retain(|delta| match delta.path.first().map(String::as_str) {
-            Some(key @ ("boldCs" | "italicCs")) => insert.attrs.contains_key(key),
+            Some("boldCs") => keep_twin("bold", "boldCs", reset_bold),
+            Some("italicCs") => keep_twin("italic", "italicCs", reset_italic),
             _ => true,
         });
-        let properties =
+        let mut properties =
             properties::run_properties(original, &deltas, &insert.inherit, &insert.attrs, current)?;
+        for (key, twin, child, try_reset) in [
+            ("bold", "boldCs", "bCs", try_bold),
+            ("italic", "italicCs", "iCs", try_italic),
+        ] {
+            if try_reset
+                && !insert.attrs.contains_key(twin)
+                && turns_off(key)
+                && let Some(updated) = properties::turn_off_twin(&properties, child, inherits(twin))
+            {
+                properties = updated;
+            }
+        }
         let run = if let Some((_, run)) = empty.first() {
             let node = &lowered.xml.nodes[run.node];
             let children: Vec<_> = node
@@ -1029,13 +1075,24 @@ fn insert_tokens(insert: &Insert) -> Result<Vec<Token>, Failure> {
     Ok(tokens)
 }
 
-fn append(fragments: &mut Vec<(String, String)>, properties: &str, content: &str) {
+fn match_properties(previous: &mut Rc<str>, next: &Rc<str>) -> bool {
+    if Rc::ptr_eq(previous, next) {
+        return true;
+    }
+    if *previous != *next {
+        return false;
+    }
+    previous.clone_from(next);
+    true
+}
+
+fn append(fragments: &mut Vec<(Rc<str>, String)>, properties: &Rc<str>, content: &str) {
     if let Some((previous, text)) = fragments.last_mut()
-        && previous == properties
+        && match_properties(previous, properties)
     {
         text.push_str(content);
     } else {
-        fragments.push((properties.to_owned(), content.to_owned()));
+        fragments.push((properties.clone(), content.to_owned()));
     }
 }
 
@@ -1096,7 +1153,26 @@ fn text_element(source: &str, node: &Node, raw: &str, text: &str) -> Result<Stri
     } else {
         source[node.close.clone()].to_owned()
     };
-    Ok(format!("{opener}{raw}{close}"))
+    if !raw.contains("]]>") {
+        return Ok(format!("{opener}{raw}{close}"));
+    }
+    let mut output = opener;
+    let mut rest = raw;
+    while let Some(at) = rest.find('<') {
+        output.push_str(&rest[..at].replace("]]>", "]]&gt;"));
+        let markup = &rest[at..];
+        let mut reader = quick_xml::Reader::from_str(markup);
+        let end = match reader.read_event() {
+            Ok(_) => reader.buffer_position() as usize,
+            Err(_) => markup.len(),
+        };
+        let (kept, tail) = markup.split_at(end);
+        output.push_str(kept);
+        rest = tail;
+    }
+    output.push_str(&rest.replace("]]>", "]]&gt;"));
+    output.push_str(&close);
+    Ok(output)
 }
 
 fn direct_mark_attrs(source: &str) -> Result<Attrs, Failure> {

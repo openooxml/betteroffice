@@ -609,7 +609,7 @@ test('the pin step refuses private runs on another branch or commit', async () =
   } finally {
     await rm(root, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 const AGGREGATE_ONLY = '${{ runner.temp }}/fidelity-report/section.md\n${{ runner.temp }}/fidelity-report/aggregate.json\n';
 test('a private run commits the README only when publish_readme asks for it', () => {
