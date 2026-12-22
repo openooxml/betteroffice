@@ -1877,6 +1877,42 @@ fn markdown_shares_positions_before_walking_stored_cells() {
 }
 
 #[test]
+fn markdown_shares_bytes_after_reserving_unequal_sheet_headings() {
+    let mut model = xlsx_model::Workbook::default();
+    for (name, size) in [("A".to_owned(), 1990), ("表".repeat(31), 2000)] {
+        let value = "x".repeat(size - name.len() - 85);
+        let mut sheet = xlsx_model::Sheet::new(name);
+        sheet.set_cell(
+            CellRef::new(0, 0),
+            xlsx_model::Cell {
+                value: CellValue::Text { value },
+                ..Default::default()
+            },
+        );
+        model.sheets.push(sheet);
+    }
+    model.defined_names.push(xlsx_model::DefinedName {
+        name: "Total".to_owned(),
+        formula: "x".repeat(449),
+        local_sheet: None,
+        hidden: false,
+    });
+    let bytes = ooxml_opc::rezip_parts(&xlsx_parse::serialize_workbook(&model).unwrap()).unwrap();
+    let content = export(&bytes, json!({}));
+    let full = render_xlsx_markdown(&content, &Default::default()).unwrap();
+    let (sheets, _) = full.markdown.split_once("## Defined names").unwrap();
+    assert_eq!(sheets.len(), 3990);
+    let limits = XlsxMarkdownOptions {
+        max_bytes: Some(4096),
+        ..Default::default()
+    };
+    let rendered = render_xlsx_markdown(&content, &limits).unwrap();
+    check_markdown(&rendered, 4096, true);
+    assert!(rendered.markdown.starts_with(sheets));
+    assert!(partial_sheets(&rendered).is_empty());
+}
+
+#[test]
 fn markdown_spends_only_leftover_bytes_on_defined_names() {
     let mut content = export(&fixture(), json!({}));
     content.defined_names[1].formula = "x".repeat(4096);

@@ -1451,6 +1451,7 @@ diagnosed rather than exported. Anchors are sheet index, sheet
 name and A1 in that version or snapshot, not identities that survive structural
 edits. Structured exports stop at a complete record and set `truncated` when
 they reach `maxCells` or `maxBytes`.
+The export's `maxCells` limit on stored cells can also stop Markdown before later sheets.
 Markdown renders one labelled grid per sheet (200 rows, 50 columns and 10,000
 positions by default), escaped HTML tables for merges, and
 `<!-- xlsx-export:N -->` markers whose anchors are returned beside it.

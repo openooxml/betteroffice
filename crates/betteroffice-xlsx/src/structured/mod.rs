@@ -558,7 +558,7 @@ impl Workbook {
         )
     }
 
-    /// [`Workbook::export_structured`] rendered as Markdown from the one captured read.
+    /// Exports Markdown in one independent read of the cells its grids can show.
     pub fn export_markdown(
         &self,
         options: &XlsxExportOptions,
@@ -645,7 +645,7 @@ pub fn export_xlsx_structured(
     .map_err(|failure| Error::InvalidRequest(failure.message))
 }
 
-/// [`export_xlsx_structured`] rendered as Markdown.
+/// Exports Markdown from XLSX bytes in an independent read of the cells its grids can show.
 pub fn export_xlsx_markdown(
     bytes: &[u8],
     options: &XlsxExportOptions,

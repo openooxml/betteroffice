@@ -73,6 +73,7 @@ columns and names are opt-in, and a sheet without source visibility (from
 session; omissions are diagnostics. Reading the retained package is budgeted,
 and a part past a parser cap or the budget truncates the export. For structured
 export, `max_cells` and `max_bytes` stop at a complete record with `truncated`.
+The export's `max_cells` limit on stored cells can also stop Markdown before later sheets.
 `export_markdown` reads only the cells its grids can show. The smaller supplied
 `max_bytes` limit applies to the UTF-8 bytes of the returned Markdown, including
 anchor markers, escaped text and links. Links can point only to `http`,

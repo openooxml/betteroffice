@@ -221,6 +221,7 @@ a complete record with `truncated` when they reach `max_cells` or `max_bytes` of
 compact JSON. Markdown shares grid positions and UTF-8 bytes across sheets,
 keeping whole rows. The smaller of `max_bytes` and `markdown_options["maxBytes"]`
 limits the returned Markdown, defaulting to 8 MiB if neither is set.
+The export's `max_cells` limit on stored cells can also stop Markdown before later sheets.
 Unusable scopes come back as
 `{"ok": False, ...}`; malformed options raise `ValueError`.
 

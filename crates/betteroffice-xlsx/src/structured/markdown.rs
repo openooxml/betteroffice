@@ -268,7 +268,6 @@ pub(super) fn render(
         render_sheet(&mut part, sheet, window).map_err(Error::InvalidRequest)?;
         first_marker += part.anchors.len();
         let need = if part.stopped {
-            part = Writer::new(0, part.first_marker);
             limits.bytes + 1
         } else {
             part.out.len()
@@ -276,7 +275,10 @@ pub(super) fn render(
         let minimum = need.min(heading + OMITTED_SHORT.len());
         reserved = reserved.saturating_add(minimum);
         total = total.saturating_add(need);
-        order.push((need, sheets.len(), minimum));
+        if total > limits.bytes {
+            part = Writer::new(0, part.first_marker);
+        }
+        order.push((need - minimum, sheets.len(), minimum));
         sheets.push(part);
     }
     let mut names = Writer::new(limits.bytes.saturating_sub(total), first_marker);
@@ -293,11 +295,11 @@ pub(super) fn render(
         }
         let mut spare = writer.max - reserved;
         order.sort_unstable();
-        for (rank, (need, index, minimum)) in order.into_iter().enumerate() {
-            let budget = minimum + spare / (sheets.len() - rank);
+        for (rank, (extra, index, minimum)) in order.into_iter().enumerate() {
+            let share = spare / (sheets.len() - rank);
             let part = &mut sheets[index];
-            if need > budget {
-                *part = Writer::new(budget, part.first_marker);
+            if part.max == 0 || extra > share {
+                *part = Writer::new(minimum + share, part.first_marker);
                 render_sheet(part, &content.sheets[index], &windows[index])
                     .map_err(Error::InvalidRequest)?;
             }
