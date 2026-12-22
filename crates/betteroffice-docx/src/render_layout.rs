@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::font::BackstopFonts;
 use crate::requirements::{engine_requirements, json_error, layout_package, render_error};
-use crate::{Document, Error, ParseLimits, Result};
+use crate::{Document, DocumentPages, Error, ParseLimits, Result};
 
 type RetainedDisplayList = (DisplayList, Vec<UnreadableDisplayInput>);
 
@@ -28,21 +28,23 @@ impl Document {
         })
     }
 
-    /// Body text, tables, pictures and cached chart values on up to 64 pages.
-    /// The offset is zero-based. Open saved bytes again after an edit.
-    pub fn page_guide_json(&self, start: usize, limit: usize) -> Result<String> {
-        if !self.renders_from_model() {
-            return Err(Error::Render(
-                "page inspection requires an unmodified document opened with default limits".into(),
-            ));
-        }
+    /// Reads from zero-based `start`, through the end for `limit = None`.
+    /// Past the end, returns no pages and the full `page_count`. Each call lays
+    /// out the whole document once and draws nothing. Headers, footers and
+    /// notes have their own fields.
+    pub fn read_pages(&self, start: usize, limit: Option<usize>) -> Result<DocumentPages> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            let (guide, _, _) = self.with_model_layout(FontPolicy::Strict, |engine, chains| {
-                engine
-                    .retained_page_guide_json(chains, start, limit)
-                    .map_err(render_error)
-            })?;
-            Ok(guide)
+            let read = |engine: &docx_edit::EngineSession, _: &BTreeMap<String, Vec<u32>>| {
+                engine.read_pages(start, limit).map_err(render_error)
+            };
+            let policy = FontPolicy::default();
+            if self.renders_from_model() {
+                Ok(self.with_model_layout(policy, read)?.0)
+            } else {
+                self.with_saved_engine(|engine, package, _| {
+                    Ok(self.with_retained_layout(engine, package, policy, read)?.0)
+                })
+            }
         })
     }
 
@@ -61,18 +63,27 @@ impl Document {
             self.source_depth,
         )
         .map_err(render_error)?;
-        self.seeded_display_list(&engine, &package, policy, |request, chains| {
+        self.with_retained_layout(&engine, &package, policy, consume)
+    }
+
+    fn with_retained_layout<T>(
+        &self,
+        engine: &docx_edit::EngineSession,
+        package: &Value,
+        policy: FontPolicy,
+        consume: impl FnOnce(&docx_edit::EngineSession, &BTreeMap<String, Vec<u32>>) -> Result<T>,
+    ) -> Result<(T, BackstopFonts, Vec<FontSubstitution>)> {
+        self.with_layout_request(engine, package, policy, |request, chains| {
             engine
                 .layout_document_with_regions_retained(request)
                 .map_err(render_error)?;
-            consume(&engine, chains)
+            consume(engine, chains)
         })
     }
 
-    pub(crate) fn with_saved_display_list<T>(
+    fn with_saved_engine<T>(
         &self,
-        policy: FontPolicy,
-        consume: impl FnOnce(&DisplayList, BackstopFonts, Vec<FontSubstitution>) -> Result<T>,
+        consume: impl FnOnce(&docx_edit::EngineSession, &Value, usize) -> Result<T>,
     ) -> Result<T> {
         let bytes = self.save()?;
         let (parsed, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
@@ -89,8 +100,18 @@ impl Document {
             let engine = docx_edit::EngineSession::new(1);
             docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, &bytes, depth)
                 .map_err(render_error)?;
+            consume(&engine, &package, depth)
+        })
+    }
+
+    pub(crate) fn with_saved_display_list<T>(
+        &self,
+        policy: FontPolicy,
+        consume: impl FnOnce(&DisplayList, BackstopFonts, Vec<FontSubstitution>) -> Result<T>,
+    ) -> Result<T> {
+        self.with_saved_engine(|engine, package, depth| {
             let (display_list, aliases, report) =
-                self.seeded_display_list(&engine, &package, policy, |request, chains| {
+                self.with_layout_request(engine, package, policy, |request, chains| {
                     let output = engine
                         .layout_document_with_regions_json(request)
                         .map_err(render_error)?;
@@ -106,7 +127,7 @@ impl Document {
         })
     }
 
-    fn seeded_display_list<T>(
+    fn with_layout_request<T>(
         &self,
         engine: &docx_edit::EngineSession,
         package: &Value,

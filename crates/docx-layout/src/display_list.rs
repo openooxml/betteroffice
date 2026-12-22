@@ -15072,24 +15072,16 @@ fn primitive_v_extent(p: &Primitive) -> (f64, f64) {
     }
 }
 
-#[doc(hidden)]
-pub fn primitive_attrs(primitive: &Primitive) -> &DocAttrs {
-    match primitive {
-        Primitive::Text(run) => &run.attrs,
-        Primitive::GlyphRun(run) => &run.attrs,
-        Primitive::Rect(rect) => &rect.attrs,
-        Primitive::Line(line) => &line.attrs,
-        Primitive::Image(image) => &image.attrs,
-        Primitive::Shape(shape) => &shape.attrs,
-        Primitive::Decoration(decoration) => &decoration.attrs,
-    }
-}
-
 /// The document attributes a primitive carries, if its class has any.
 pub(crate) fn doc_attrs(p: &Primitive) -> Option<&DocAttrs> {
     match p {
+        Primitive::Text(t) => Some(&t.attrs),
+        Primitive::GlyphRun(g) => Some(&g.attrs),
+        Primitive::Rect(r) => Some(&r.attrs),
+        Primitive::Image(i) => Some(&i.attrs),
+        Primitive::Shape(s) => Some(&s.attrs),
+        Primitive::Decoration(d) => Some(&d.attrs),
         Primitive::Line(_) => None,
-        _ => Some(primitive_attrs(p)),
     }
 }
 

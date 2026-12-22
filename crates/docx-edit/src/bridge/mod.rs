@@ -3610,6 +3610,7 @@ fn lower_shape_block<T: ReadTxn>(
     let text_box = map_bool(&values, "textBox") == Some(true) || shape_type == "textBox";
     Ok(Some((
         ShapeBlock {
+            is_deletion: false,
             sdt_groups: None,
             id: BlockId::Str(format!("shape:{pm_start}")),
             shape_type,
@@ -3857,6 +3858,7 @@ fn lower_chart_block(
         env,
     );
     Ok(Some(ChartBlock {
+        is_deletion: false,
         sdt_groups: None,
         id: BlockId::Str(
             pm_start
@@ -4807,8 +4809,14 @@ fn retain_visible_drawings(
     env: &RenderEnv,
     opaque_sequences: &mut BTreeSet<String>,
 ) {
-    drawings.retain(|drawing| {
+    drawings.retain_mut(|drawing| {
         if drawing.visible(env) {
+            let deleted = drawing.formatting.is_deletion == Some(true);
+            match &mut drawing.block {
+                LayoutBlock::Shape(shape) => shape.is_deletion = deleted,
+                LayoutBlock::Chart(chart) => chart.is_deletion = deleted,
+                _ => {}
+            }
             return true;
         }
         if !drawing.revision_hidden
@@ -5806,7 +5814,11 @@ fn raw_run_to_layout(raw: RawRun, paragraph_pm_start: u64) -> Run {
             width: None,
             leader_glyphs: None,
         }),
-        RawRunKind::LineBreak => Run::LineBreak(LineBreakRun { pm_start, pm_end }),
+        RawRunKind::LineBreak => Run::LineBreak(LineBreakRun {
+            is_deletion: raw.formatting.is_deletion == Some(true),
+            pm_start,
+            pm_end,
+        }),
         RawRunKind::Image(mut image) => {
             image.pm_start = pm_start;
             image.pm_end = pm_end;

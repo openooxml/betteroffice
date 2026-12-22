@@ -9,7 +9,7 @@ use super::pictures::{PagePictures, Picture, PictureKey};
 use super::{PdfAdapterError as Error, PdfWarning, PdfWarningKind, Result};
 use crate::display_list::{
     DecorationPrimitive, DisplayBorderStyle, DisplayPage, DocAttrs, LinePrimitive,
-    PageBorderPrimitive, PageBorderZOrder, Primitive, TableCellRef, primitive_attrs as attrs,
+    PageBorderPrimitive, PageBorderZOrder, Primitive, TableCellRef,
 };
 use crate::text_placement::{FontChains, FontSpecCache};
 
@@ -243,6 +243,18 @@ pub(super) fn paint_page(
         ops: painter.ops,
         artifacts: painter.artifacts,
     })
+}
+
+fn attrs(primitive: &Primitive) -> &DocAttrs {
+    match primitive {
+        Primitive::Text(run) => &run.attrs,
+        Primitive::GlyphRun(run) => &run.attrs,
+        Primitive::Rect(rect) => &rect.attrs,
+        Primitive::Line(line) => &line.attrs,
+        Primitive::Image(image) => &image.attrs,
+        Primitive::Shape(shape) => &shape.attrs,
+        Primitive::Decoration(decoration) => &decoration.attrs,
+    }
 }
 
 impl<'a, 'r> Painter<'a, 'r> {

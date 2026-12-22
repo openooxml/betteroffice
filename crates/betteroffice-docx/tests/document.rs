@@ -335,18 +335,17 @@ const BAR_CHART: &[u8] = br#"<?xml version="1.0" encoding="UTF-8" standalone="ye
 
 #[cfg(all(feature = "raster", feature = "fonts-latin"))]
 #[test]
-fn page_guide_reads_the_body_chart_once_without_header_or_note_values() {
+fn read_pages_reads_the_body_chart_once_without_header_or_note_values() {
     let source = charted_story_docx(Some(BAR_CHART));
     let document = Document::open(&source).unwrap();
-    let guide: serde_json::Value =
-        serde_json::from_str(&document.page_guide_json(0, 64).unwrap()).unwrap();
-    assert_eq!(guide["pages"][0]["values"], serde_json::json!([]));
-    let page = &guide["pages"][1];
-    assert_eq!(page["charts"], 1);
-    assert_eq!(
-        page["values"],
-        serde_json::json!([{"categories": ["Q1"], "series": [{"name": "Sales", "values": ["2"]}]}])
-    );
+    let read = document.read_pages(0, None).unwrap();
+    assert!(read.pages[0].charts.is_empty());
+    let charts = &read.pages[1].charts;
+    assert_eq!(charts.len(), 1);
+    assert_eq!(charts[0].categories, ["Q1"]);
+    assert_eq!(charts[0].series.len(), 1);
+    assert_eq!(charts[0].series[0].name.as_deref(), Some("Sales"));
+    assert_eq!(charts[0].series[0].values, [Some(2.0)]);
     assert_eq!(document.save().unwrap(), source);
 }
 

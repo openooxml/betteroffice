@@ -14904,10 +14904,6 @@ impl EngineSession {
     /// and header rows a table repeats on later pages read only once. Text
     /// boxes, shapes, headers, footers and notes are not read.
     pub fn page_texts_json(&self, pages: &[usize]) -> Result<String, String> {
-        serde_json::to_string(&self.page_texts(pages)?).map_err(|error| error.to_string())
-    }
-
-    fn page_texts(&self, pages: &[usize]) -> Result<Vec<serde_json::Value>, String> {
         let headings = self.page_text_headings()?;
         let source = self.doc().source_metadata();
         let pagination = self.pagination.borrow();
@@ -14955,66 +14951,7 @@ impl EngineSession {
                     serde_json::json!({ "pageIndex": page.page_index, "paragraphs": paragraphs })
                 })
                 .collect();
-        Ok(texts)
-    }
-
-    #[doc(hidden)]
-    pub fn retained_page_guide_json(
-        &self,
-        chains: &BTreeMap<String, Vec<u32>>,
-        start: usize,
-        limit: usize,
-    ) -> Result<String, String> {
-        use docx_layout::display_list::{Primitive, primitive_attrs};
-        use docx_layout::types::Fragment;
-        use serde_json::{Value, json};
-
-        let pagination = self.pagination.borrow();
-        let layout = pagination
-            .layout
-            .as_ref()
-            .ok_or("resident layout is not built")?;
-        let count = layout.pages.len();
-        let indices: Vec<_> = (start..count).take(limit.min(64)).collect();
-        let mut pages = self.page_texts(&indices)?;
-        let range = start..start + indices.len();
-        let (display, unreadable) =
-            self.retained_pages_display_list(chains, &|i| range.contains(&i))?;
-        for (page, index) in pages.iter_mut().zip(indices) {
-            let fragments = &layout.pages[index].fragments;
-            let primitives = &display
-                .pages
-                .get(index)
-                .ok_or("missing display page")?
-                .primitives;
-            page["tables"] = json!(
-                fragments
-                    .iter()
-                    .filter(|f| matches!(f, Fragment::Table(_)))
-                    .count()
-            );
-            page["charts"] = json!(
-                fragments
-                    .iter()
-                    .filter(|f| matches!(f, Fragment::Chart(_)))
-                    .count()
-            );
-            page["images"] = json!(
-                primitives
-                    .iter()
-                    .filter(|p| matches!(p, Primitive::Image(image) if !image.decorative))
-                    .count()
-            );
-            let mut charts = primitives
-                .iter()
-                .filter_map(|p| primitive_attrs(p).chart.as_ref()?.data.as_deref());
-            let values: Vec<_> = charts.by_ref().take(8).collect();
-            page["values"] = json!(values);
-            page["valuesTruncated"] = json!(charts.next().is_some());
-        }
-        let mut guide = json!({"pageCount": count, "unreadable": unreadable.len()});
-        guide["pages"] = Value::Array(pages);
-        Ok(guide.to_string())
+        serde_json::to_string(&texts).map_err(|error| error.to_string())
     }
 
     fn page_text_headings(&self) -> Result<Rc<HashMap<String, u8>>, String> {
@@ -15184,6 +15121,35 @@ impl EngineSession {
         String,
     > {
         self.retained_pages_display_list(font_chains, &|index| index == page)
+    }
+
+    #[doc(hidden)]
+    pub fn read_pages(
+        &self,
+        start: usize,
+        limit: Option<usize>,
+    ) -> Result<crate::page_read::DocumentPages, String> {
+        let pagination = self.pagination.borrow();
+        let layout = pagination.layout.as_ref().ok_or("missing retained layout")?;
+        let input = pagination.input.as_ref().ok_or("missing measured blocks")?;
+        let capture = self.capture.borrow();
+        let capture = capture.as_ref().ok_or("missing region layout capture")?;
+        let regions = self.regions.borrow();
+        let regions = regions.as_ref().ok_or("missing region state")?;
+        let headings = self.page_text_headings()?;
+        crate::page_read::read_pages(
+            docx_layout::placement::PlacementInput {
+                layout,
+                measured: &input.measured,
+                headers_footers: capture.headers_footers.as_deref(),
+                bands_composed: regions.headers_footers.is_some(),
+                notes: &capture.notes,
+            },
+            &headings,
+            self.doc().source_metadata().as_deref(),
+            start,
+            limit,
+        )
     }
 
     #[doc(hidden)]

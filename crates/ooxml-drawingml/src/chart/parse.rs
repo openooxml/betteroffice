@@ -35,6 +35,8 @@ const MAX_TEXT_SPACING_HUNDREDTHS: f64 = 400_000.0;
 struct Budget {
     series: usize,
     points: usize,
+    omitted_series: usize,
+    omitted_points: usize,
 }
 
 impl Budget {
@@ -42,6 +44,8 @@ impl Budget {
         Self {
             series: MAX_CHART_SERIES,
             points: MAX_CHART_POINTS,
+            omitted_series: 0,
+            omitted_points: 0,
         }
     }
 
@@ -88,16 +92,20 @@ pub trait ChartXml: Sized {
 /// Parse a `c:chartSpace` root. `None` when it carries no recognized plot.
 pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
     let plot_area = first_deep(chart_space, "plotArea", 0)?;
-    let chart_elements = plot_area
+    let mut plots = plot_area
         .child_elements()
-        .filter(|child| plot_type_for(*child).is_some())
-        .take(MAX_PLOT_GROUPS)
-        .collect::<Vec<_>>();
+        .filter(|child| plot_type_for(*child).is_some());
+    let chart_elements = plots.by_ref().take(MAX_PLOT_GROUPS).collect::<Vec<_>>();
     if chart_elements.is_empty() {
         return None;
     }
     let plot_layout = parse_plot_layout(plot_area);
     let budget = &mut Budget::new();
+    for chart in plots {
+        for series in children(chart, "ser") {
+            budget.omit_series(series);
+        }
+    }
     let mut plot_groups = chart_elements
         .iter()
         .map(|chart| parse_plot_group(*chart, budget))
@@ -173,6 +181,8 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
         fill: parse_fill(child(chart_space, "spPr")),
         plot_layout,
         user_shapes: Vec::new(),
+        omitted_series: budget.omitted_series,
+        omitted_points: budget.omitted_points,
     })
 }
 
@@ -406,26 +416,30 @@ fn take_points<'a, E: ChartXml + 'a, T>(
     values
 }
 
-fn parse_string_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> Vec<String> {
-    let Some(parent) = parent else {
-        return Vec::new();
-    };
-    let Some(cache) = first_deep(parent, "strCache", 0)
+fn string_cache<E: ChartXml>(parent: &E) -> Option<&E> {
+    first_deep(parent, "strCache", 0)
         .or_else(|| first_deep(parent, "multiLvlStrCache", 0))
         .or_else(|| first_deep(parent, "numCache", 0))
         .or_else(|| first_deep(parent, "strLit", 0))
         .or_else(|| first_deep(parent, "numLit", 0))
-    else {
-        return Vec::new();
-    };
+}
+
+fn cache_points<E: ChartXml>(cache: &E) -> &E {
     // A multi-level cache keeps its points in `c:lvl`, innermost level first.
-    let points = if cache.local_name() == "multiLvlStrCache" {
+    if cache.local_name() == "multiLvlStrCache" {
         child(cache, "lvl")
             .filter(|level| child(*level, "pt").is_some())
             .unwrap_or(cache)
     } else {
         cache
+    }
+}
+
+fn parse_string_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> Vec<String> {
+    let Some(cache) = parent.and_then(string_cache) else {
+        return Vec::new();
     };
+    let points = cache_points(cache);
     let mut next = 0;
     let entries = take_points(children(points, "pt"), budget, |point| {
         let text = child(point, "v")
@@ -450,8 +464,15 @@ fn parse_num_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> Vec<
     };
     let mut next = 0;
     let entries = take_points(children(cache, "pt"), budget, |point| {
-        let text = decode_xstring(&child(point, "v")?.descendant_text());
-        let value = parse_number(Some(text.trim()))?;
+        let text = child(point, "v").map(|v| decode_xstring(&v.descendant_text()));
+        let value = match parse_number(text.as_deref()) {
+            Some(number) => number,
+            None if point.attribute(None, "idx").is_some()
+                || text.as_deref().is_some_and(|s| {
+                    s.trim().is_empty() || s.trim().parse::<f64>().is_ok_and(|n| !n.is_finite())
+                }) => f64::NAN,
+            None => return None,
+        };
         let index = point_index_attr(point, next);
         next = index.saturating_add(1);
         Some((index, value))
@@ -567,6 +588,49 @@ fn vary_point_colors<E: ChartXml>(chart: &E, series: &mut ChartSeries, budget: &
     }
 }
 
+impl Budget {
+    fn omit_series<E: ChartXml>(&mut self, series: &E) {
+        self.omitted_series += 1;
+        self.omitted_points += omitted_points(series, [0; 4]);
+    }
+}
+
+/// Merge the omitted suffixes by point index without allocating for discarded data.
+fn omitted_points<E: ChartXml>(series: &E, kept: [usize; 4]) -> usize {
+    let sources = [
+        child(series, "cat"),
+        child(series, "val").or_else(|| child(series, "yVal")),
+        child(series, "xVal"),
+        child(series, "bubbleSize"),
+    ];
+    let mut caches = sources
+        .into_iter()
+        .zip(kept)
+        .filter_map(|(source, length)| {
+            let cache = string_cache(source?)?;
+            let declared = parse_index(val_attr(child(cache, "ptCount"))).map(|n| n as usize);
+            let mut next = 0;
+            Some(
+                children(cache_points(cache), "pt")
+                    .filter_map(move |point| {
+                        let index = point_index_attr(point, next);
+                        next = index.saturating_add(1);
+                        (index >= length && declared.is_none_or(|n| index < n)).then_some(index)
+                    })
+                    .peekable(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut count = 0;
+    while let Some(index) = caches.iter_mut().filter_map(|c| c.peek().copied()).min() {
+        for cache in &mut caches {
+            while cache.next_if_eq(&index).is_some() {}
+        }
+        count += 1;
+    }
+    count
+}
+
 fn parse_series<E: ChartXml>(
     chart: &E,
     grouping: Option<&str>,
@@ -575,7 +639,9 @@ fn parse_series<E: ChartXml>(
 ) -> Vec<ChartSeries> {
     let cap = budget.series_cap();
     let varies = paints_points(chart);
-    let series = children(chart, "ser")
+    let mut elements = children(chart, "ser");
+    let series = elements
+        .by_ref()
         .enumerate()
         .take(cap)
         .map(|(index, series)| {
@@ -622,6 +688,18 @@ fn parse_series<E: ChartXml>(
             if !uses_x_as_category {
                 x_values = parse_num_cache(x_value, budget);
             }
+            let bubble_sizes = child(series, "bubbleSize")
+                .map(|element| parse_num_cache(Some(element), budget))
+                .filter(|values| !values.is_empty());
+            let lengths = [
+                categories.len(),
+                values.len(),
+                x_values.len(),
+                bubble_sizes.as_ref().map_or(0, Vec::len),
+            ];
+            if budget.points == 0 || lengths.contains(&MAX_POINTS) {
+                budget.omitted_points += omitted_points(series, lengths);
+            }
             ChartSeries {
                 name: parse_series_name(series),
                 categories,
@@ -654,15 +732,16 @@ fn parse_series<E: ChartXml>(
                 }),
                 smooth: (val_attr(child(series, "smooth")) == Some("1")).then_some(true),
                 x_values: (!x_values.is_empty()).then_some(x_values),
-                bubble_sizes: child(series, "bubbleSize")
-                    .map(|element| parse_num_cache(Some(element), budget))
-                    .filter(|values| !values.is_empty()),
+                bubble_sizes,
                 data_labels: parse_data_labels(child(series, "dLbls"), budget),
                 line: parse_line(child(series, "spPr")),
             }
         })
         .collect::<Vec<_>>();
     budget.spend_series(series.len());
+    for element in elements {
+        budget.omit_series(element);
+    }
     series
 }
 
@@ -1314,6 +1393,8 @@ mod tests {
 
         let parsed = parse_chart_space(&space).expect("chart space parses");
         assert_eq!(parsed.plot_groups[0].series.len(), MAX_CHART_SERIES);
+        assert_eq!(parsed.omitted_series, 2_000 - MAX_CHART_SERIES);
+        assert_eq!(parsed.omitted_points, 0);
         assert_eq!(parsed.plot_groups[0].axis_ids.len(), MAX_AXIS_IDS);
         assert!(
             parsed.plot_groups[0].series.iter().all(|series| series
@@ -1998,6 +2079,17 @@ mod tests {
     }
 
     #[test]
+    fn limits_count_each_cut_point_once_across_category_and_value_caches() {
+        let truncated = outlying_points(1, "100001", "100000");
+        assert_eq!(truncated.omitted_points, 1);
+        let exhausted = outlying_points(3, "100000", "99999");
+        assert_eq!(exhausted.omitted_points, 2);
+        let series = outlying_points(MAX_CHART_SERIES + 2, "1", "0");
+        assert_eq!(series.omitted_series, 2);
+        assert_eq!(series.omitted_points, 2);
+    }
+
+    #[test]
     fn an_outlying_point_index_allocates_within_the_chart_budget() {
         for (count, index) in [("100000", "99999"), ("4294967295", "4294967294")] {
             let space = outlying_points(16, count, index);
@@ -2285,6 +2377,45 @@ mod tests {
                 vec![Node::el("c:plotArea", vec![group])],
             )],
         )
+    }
+
+    #[test]
+    fn a_pair_of_large_series_retains_all_values() {
+        let values = vec![3.0; 5_001];
+        let series = || Node::el("c:ser", vec![num_cache("c:val", &values)]);
+        let chart = plot_area(Node::el("c:lineChart", vec![series(), series()]));
+        let space = parse_chart_space(&chart).unwrap();
+        assert_eq!((space.omitted_series, space.omitted_points), (0, 0));
+        assert_eq!(space.plot_groups[0].series.len(), 2);
+        for series in &space.plot_groups[0].series {
+            assert_eq!(series.values, values);
+        }
+    }
+
+    #[test]
+    fn a_truncated_series_accounts_for_every_point() {
+        let count = MAX_POINTS + 7;
+        let series = Node::el("c:ser", vec![num_cache("c:val", &vec![1.0; count])]);
+        let space = parse_chart_space(&plot_area(Node::el("c:lineChart", vec![series]))).unwrap();
+        assert_eq!(space.omitted_points, 7);
+        assert_eq!(space.series[0].values.len() + space.omitted_points, count);
+    }
+
+    #[test]
+    fn scatter_counts_a_missing_coordinate_once() {
+        let mut budget = Budget::new();
+        budget.spend_points(MAX_CHART_POINTS - 4);
+        let series = Node::el(
+            "c:ser",
+            vec![
+                num_cache("c:xVal", &[1.0, 2.0, 3.0]),
+                num_cache("c:yVal", &[4.0, 5.0, 6.0]),
+            ],
+        );
+        let chart = Node::el("c:scatterChart", vec![series]);
+        let parsed = parse_series(&chart, None, &[], &mut budget);
+        assert_eq!(parsed[0].values, [4.0]);
+        assert_eq!(budget.omitted_points, 2);
     }
 
     #[test]

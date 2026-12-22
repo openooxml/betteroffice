@@ -1,0 +1,347 @@
+#![cfg(all(feature = "raster", feature = "fonts-latin"))]
+
+use betteroffice_docx::{Document, DocumentPages};
+
+const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape""#;
+const DRAWING: &str = r#"<w:r><w:drawing><wp:inline><wp:extent cx="1828800" cy="914400"/><wp:docPr id="7" name="Chart" descr="Quarterly sales"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="chart"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#;
+const PICTURE: &str = r#"<w:r><w:drawing><wp:inline><wp:extent cx="457200" cy="228600"/><wp:docPr id="8" name="Photo" descr="Lake"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="8" name="Photo"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="image"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="457200" cy="228600"/></a:xfrm><a:prstGeom prst="rect"/></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#;
+const CHART: &str = r#"<c:barChart><c:barDir val="col"/><c:ser><c:tx><c:v>Sales</c:v></c:tx><c:cat><c:strLit><c:pt idx="0"><c:v>Q1</c:v></c:pt></c:strLit></c:cat><c:val><c:numLit><c:formatCode>0%</c:formatCode><c:pt idx="0"><c:v>0.5</c:v></c:pt></c:numLit></c:val></c:ser></c:barChart>"#;
+const PAGE: &str = r#"<w:fldSimple w:instr=" PAGE "><w:r><w:t>99</w:t></w:r></w:fldSimple>"#;
+const TOTAL: &str = r#"<w:fldSimple w:instr=" NUMPAGES "><w:r><w:t>88</w:t></w:r></w:fldSimple>"#;
+const BREAK: &str = r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#;
+
+fn docx(body: &str, chart: &str, bands: bool) -> Vec<u8> {
+    let refs = if bands {
+        r#"<w:headerReference w:type="default" r:id="header"/><w:footerReference w:type="default" r:id="footer"/>"#
+    } else {
+        ""
+    };
+    let mut parts = vec![
+        ("_rels/.rels".to_owned(), br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="main" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_vec()),
+        ("word/document.xml".to_owned(), format!(r#"<w:document {NS}><w:body>{body}<w:sectPr>{refs}<w:pgSz w:w="9000" w:h="8640"/><w:pgMar w:top="1080" w:right="900" w:bottom="1080" w:left="900" w:header="360" w:footer="360"/></w:sectPr></w:body></w:document>"#).into_bytes()),
+    ];
+    let mut types = String::from(r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#);
+    let mut rels = String::from(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#);
+    let mut add = |kind: &str, target: &str, xml: String| {
+        let mime = if kind == "chart" {
+            "drawingml.chart".to_owned()
+        } else {
+            format!("wordprocessingml.{kind}")
+        };
+        types.push_str(&format!(r#"<Override PartName="/word/{target}" ContentType="application/vnd.openxmlformats-officedocument.{mime}+xml"/>"#));
+        rels.push_str(&format!(r#"<Relationship Id="{kind}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="{target}"/>"#));
+        parts.push((format!("word/{target}"), xml.into_bytes()));
+    };
+    if !chart.is_empty() {
+        add("chart", "charts/chart1.xml", format!(r#"<c:chartSpace {NS}><c:chart><c:plotArea>{chart}</c:plotArea></c:chart></c:chartSpace>"#));
+    }
+    if bands {
+        add("header", "header1.xml", format!(r#"<w:hdr {NS}><w:p><w:r><w:t>H</w:t></w:r>{PAGE}</w:p></w:hdr>"#));
+        add("footer", "footer1.xml", format!(r#"<w:ftr {NS}><w:p><w:r><w:t>F</w:t></w:r>{PAGE}</w:p></w:ftr>"#));
+        add("footnotes", "footnotes.xml", format!(r#"<w:footnotes {NS}><w:footnote w:id="1"><w:p><w:r><w:t>Note</w:t></w:r>{PAGE}</w:p></w:footnote></w:footnotes>"#));
+    }
+    if body.contains("<w:numPr>") {
+        add("numbering", "numbering.xml", format!(r#"<w:numbering {NS}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#));
+    }
+    if body.contains("r:embed") {
+        use base64::Engine;
+        rels.push_str(r#"<Relationship Id="image" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image.png"/>"#);
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+            .unwrap();
+        parts.push(("word/media/image.png".into(), png));
+    }
+    types.push_str("</Types>");
+    rels.push_str("</Relationships>");
+    parts.push(("[Content_Types].xml".into(), types.into_bytes()));
+    parts.push(("word/_rels/document.xml.rels".into(), rels.into_bytes()));
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+fn document(body: &str) -> Document {
+    Document::open(&docx(body, "", false)).unwrap()
+}
+
+fn table(rows: &str) -> String {
+    format!(r#"<w:tbl><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid>{rows}</w:tbl>"#)
+}
+
+fn row(content: &str) -> String {
+    format!("<w:tr><w:tc>{content}</w:tc></w:tr>")
+}
+
+fn chart_pages(body: &str, chart: &str) -> DocumentPages {
+    Document::open(&docx(body, chart, false)).unwrap().read_pages(0, None).unwrap()
+}
+
+#[test]
+fn values_are_complete_until_the_parser_limit() {
+    for (count, series) in [(5_001usize, 2), (100_003, 1)] {
+        let points: String = (0..count)
+            .map(|n| format!(r#"<c:pt idx="{n}"><c:v>{n}</c:v></c:pt>"#))
+            .collect();
+        let data = format!("<c:ser><c:val><c:numLit>{points}</c:numLit></c:val></c:ser>");
+        let chart = format!("<c:lineChart>{}</c:lineChart>", data.repeat(series));
+        let pages = chart_pages(&format!("<w:p>{DRAWING}</w:p>"), &chart);
+        let result = &pages.pages[0].charts[0];
+        assert_eq!(result.series.len(), series);
+        assert_eq!(result.omitted_series, 0);
+        assert_eq!(result.omitted_points, count.saturating_sub(100_000));
+        for values in &result.series {
+            assert_eq!(values.values.len() + result.omitted_points, count);
+            for (index, value) in values.values.iter().enumerate() {
+                assert_eq!(*value, Some(index as f64));
+            }
+        }
+    }
+}
+
+#[test]
+fn chart_data_follows_every_anchor_and_pictures_are_separate() {
+    let alone = format!("<w:p>{DRAWING}</w:p>");
+    let next_to_text = format!("<w:p><w:r><w:t>Sales</w:t></w:r>{DRAWING}</w:p>");
+    let boxed = format!(r#"<w:p><w:r><w:drawing><wp:anchor relativeHeight="1" behindDoc="0" layoutInCell="1" allowOverlap="1"><wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="2743200" cy="1600200"/><wp:wrapNone/><wp:docPr id="1" name="Box"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:prstGeom prst="rect"/></wps:spPr><wps:txbx><w:txbxContent>{next_to_text}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>"#);
+    let revised = boxed.replace(
+        "<w:r><w:t>Sales</w:t></w:r>",
+        r#"<w:del w:author="Editor" w:id="1"><w:r><w:delText>Old</w:delText></w:r></w:del><w:ins w:author="Editor" w:id="2"><w:r><w:t>Sales</w:t></w:r></w:ins>"#,
+    );
+    let reference = chart_pages(&alone, CHART);
+    let expected = &reference.pages[0].charts;
+    assert_eq!(expected.len(), 1);
+    assert_eq!(expected[0].series[0].values, [Some(0.5)]);
+    assert_eq!(expected[0].series[0].number_format.as_deref(), Some("0%"));
+    assert_eq!(expected[0].alt_text.as_deref(), Some("Quarterly sales"));
+    for body in [next_to_text, table(&row(&alone)), table(&row(&boxed)), boxed, revised] {
+        let read = chart_pages(&body, CHART);
+        assert_eq!(&read.pages[0].charts, expected);
+        assert!(read.pages[0].images.is_empty());
+        if body.contains("txbxContent") {
+            assert_eq!(read.pages[0].text, "Sales");
+            assert_eq!(read.pages[0].paragraphs[0].in_table, body.starts_with("<w:tbl>"));
+        }
+    }
+    let both = chart_pages(&format!("<w:p>{DRAWING}{PICTURE}{DRAWING}</w:p>"), CHART);
+    let page = &both.pages[0];
+    assert_eq!(page.charts.len(), 2);
+    assert_eq!(page.images.len(), 1);
+    assert_eq!(page.images[0].rel_id.as_deref(), Some("image"));
+    assert_eq!((page.images[0].width, page.images[0].height), (36.0, 18.0));
+}
+
+#[test]
+fn scatter_series_have_independent_x_values_and_blanks() {
+    let series = |x| format!(r#"<c:ser><c:xVal><c:numLit><c:pt idx="0"><c:v>{x}</c:v></c:pt></c:numLit></c:xVal><c:yVal><c:numLit><c:pt idx="0"><c:v>5</c:v></c:pt><c:pt idx="1"><c:v>NaN</c:v></c:pt></c:numLit></c:yVal></c:ser>"#);
+    let chart = format!("<c:scatterChart>{}{}</c:scatterChart>", series(1), series(2));
+    let pages = chart_pages(&format!("<w:p>{DRAWING}</w:p>"), &chart);
+    let chart = &pages.pages[0].charts[0];
+    assert!(chart.categories.is_empty());
+    assert_eq!(chart.series.len(), 2);
+    assert_eq!(chart.series[0].x_values, [Some(1.0)]);
+    assert_eq!(chart.series[1].x_values, [Some(2.0)]);
+    assert_eq!(chart.series[1].values, [Some(5.0), None]);
+}
+
+fn numbered(count: usize) -> Vec<String> {
+    (0..count).map(|i| format!("word{i:04}")).collect()
+}
+
+fn paragraph(text: &str) -> String {
+    format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>")
+}
+
+fn paragraphs(words: &[String]) -> String {
+    words.iter().map(|word| paragraph(word)).collect()
+}
+
+fn check_split(body: &str, expected: &[String]) -> DocumentPages {
+    let doc = document(body);
+    let read = doc.read_pages(0, None).unwrap();
+    assert!(read.page_count >= 3);
+    let words: Vec<_> = read.pages.iter().flat_map(|p| p.text.split_whitespace()).collect();
+    assert_eq!(words, expected);
+    let middle = doc.read_pages(1, Some(1)).unwrap();
+    assert_eq!(middle.pages, read.pages[1..2]);
+    #[cfg(feature = "pdf")]
+    {
+        let (_, painted, ..) = doc.pdf_agreement_data(&Default::default()).unwrap();
+        assert_eq!(painted.len(), read.page_count);
+        let mut seen = std::collections::HashSet::new();
+        for (page, (paint, _)) in read.pages.iter().zip(&painted) {
+            let shown: Vec<_> = paint.split_whitespace().filter(|s| seen.insert(*s)).collect();
+            assert_eq!(page.text.split_whitespace().collect::<Vec<_>>(), shown);
+        }
+    }
+    read
+}
+
+#[test]
+fn a_split_row_reads_only_the_paragraphs_painted_on_each_page() {
+    let words = numbered(120);
+    let read = check_split(&table(&row(&paragraphs(&words))), &words);
+    for page in &read.pages {
+        let row = &page.tables[0].rows[0];
+        assert_eq!(row.continued_from_previous, page.index > 0);
+        assert_eq!(row.continued_on_next, page.index + 1 < read.page_count);
+        assert_eq!(row.cells[0].text.replace('\n', " "), page.text);
+        assert!(page.paragraphs.iter().all(|p| p.in_table));
+    }
+}
+
+#[test]
+fn each_page_reads_only_its_lines_of_a_long_paragraph() {
+    let words = numbered(900);
+    let read = check_split(&paragraph(&words.join(" ")), &words);
+    for page in &read.pages {
+        assert_eq!(page.paragraphs.len(), 1);
+        let p = &page.paragraphs[0];
+        assert_eq!(p.text, page.text);
+        assert_eq!(p.continued_from_previous, page.index > 0);
+        assert_eq!(p.continued_on_next, page.index + 1 < read.page_count);
+    }
+}
+
+#[test]
+fn nested_rows_stay_inside_their_split_parent_cell() {
+    let words = numbered(120);
+    let rows: String = words.iter().map(|word| row(&paragraph(word))).collect();
+    let read = check_split(&table(&row(&format!("{}<w:p/>", table(&rows)))), &words);
+    for page in read.pages.iter().filter(|page| !page.text.is_empty()) {
+        assert_eq!(page.tables.len(), 1);
+        let nested = &page.tables[0].rows[0].cells[0].tables;
+        assert_eq!(nested.len(), 1);
+        let lines: Vec<_> = nested[0].rows.iter().map(|r| r.cells[0].text.as_str()).collect();
+        assert_eq!(lines.join(" "), page.text);
+    }
+}
+
+#[test]
+fn a_vertical_merge_reads_its_later_lines_across_the_break() {
+    let words = numbered(120);
+    let mut body = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr>{}</w:tc><w:tc><w:p/></w:tc></w:tr>"#,
+        paragraphs(&words)
+    );
+    body.push_str(&"<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr>".repeat(119));
+    body.push_str("</w:tbl>");
+    let read = check_split(&body, &words);
+    let cell = &read.pages[0].tables[0].rows[0].cells[0];
+    assert_eq!(cell.v_merge.as_deref(), Some("restart"));
+    assert!(read.pages[1].tables[0].rows.iter().flat_map(|r| &r.cells)
+        .any(|cell| !cell.text.is_empty()));
+}
+
+#[test]
+fn tracked_deletions_moves_hidden_runs_and_deleted_rows_and_cells_are_omitted() {
+    let changes = |id, text: &str| format!(r#"<w:p><w:r><w:t>A</w:t></w:r><w:del w:id="{id}" w:author="Editor"><w:r><w:delText>gone</w:delText><w:tab/><w:br/></w:r>{PICTURE}{DRAWING}</w:del><w:ins w:id="{}" w:author="Editor"><w:r><w:t>{text}</w:t></w:r></w:ins><w:r><w:rPr><w:vanish/></w:rPr><w:t>hidden</w:t></w:r></w:p>"#, id + 1);
+    let moved = r#"<w:p><w:moveFrom w:author="Editor" w:id="5"><w:r><w:delText>moved</w:delText></w:r></w:moveFrom></w:p><w:p><w:moveTo w:author="Editor" w:id="6"><w:r><w:t>moved</w:t></w:r></w:moveTo></w:p>"#;
+    let rows = format!(
+        r#"<w:tr><w:trPr><w:del w:id="7" w:author="Editor"/></w:trPr><w:tc>{}</w:tc></w:tr><w:tr><w:tc><w:tcPr><w:cellDel w:id="8" w:author="Editor"/></w:tcPr>{}</w:tc></w:tr>{}"#,
+        paragraph("row"), paragraph("cell"), row(&changes(3, "new"))
+    );
+    let body = format!("{}{moved}{}", changes(1, "body"), table(&rows));
+    let pages = chart_pages(&body, CHART);
+    let page = &pages.pages[0];
+    assert_eq!(page.text, "Abody\nmoved\nAnew");
+    assert_eq!(page.paragraphs.len(), 3);
+    assert!(page.images.is_empty());
+    assert!(page.charts.is_empty());
+}
+
+#[test]
+fn bands_and_notes_use_their_own_fields_and_page_numbers() {
+    let body = format!(r#"<w:p><w:r><w:t>Body</w:t></w:r>{PAGE}<w:r><w:t>/</w:t></w:r>{TOTAL}</w:p>{BREAK}<w:p><w:r><w:t>Other</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>"#);
+    let doc = Document::open(&docx(&body, "", true)).unwrap();
+    let read = doc.read_pages(0, None).unwrap();
+    assert_eq!(read.page_count, 2);
+    assert_eq!(read.pages[0].text, "Body1/2");
+    assert_eq!(read.pages[1].text, "Other1");
+    assert!(read.pages[0].notes.is_empty());
+    assert!(read.pages[1].notes.contains("Note2"));
+    for page in read.pages {
+        assert_eq!(page.header, format!("H{}", page.index + 1));
+        assert_eq!(page.footer, format!("F{}", page.index + 1));
+    }
+}
+
+#[test]
+fn reading_preserves_source_bytes_and_sees_unsaved_edits() {
+    let bytes = docx(r#"<w:p w14:paraId="11111111"><w:r><w:t>Before</w:t></w:r></w:p>"#, "", false);
+    let mut doc = Document::open(&bytes).unwrap();
+    assert_eq!(doc.read_pages(0, None).unwrap().pages[0].text, "Before");
+    assert_eq!(doc.save().unwrap(), bytes);
+    doc.replace_paragraph_text("11111111", "After").unwrap();
+    let edited = doc.read_pages(0, None).unwrap();
+    assert_eq!(edited.pages[0].text, "After");
+    let reopened = Document::open(&doc.save().unwrap()).unwrap();
+    assert_eq!(edited, reopened.read_pages(0, None).unwrap());
+}
+
+#[test]
+fn windows_use_physical_pages_and_keep_the_total_count() {
+    let doc = document(&paragraphs(&numbered(120)));
+    let all = doc.read_pages(0, None).unwrap();
+    assert!(all.page_count >= 3);
+    assert_eq!(all.page_count, all.pages.len());
+    #[cfg(feature = "pdf")]
+    {
+        let (_, pages, ..) = doc.pdf_agreement_data(&Default::default()).unwrap();
+        assert_eq!(all.page_count, pages.len());
+    }
+    for (start, limit) in [(all.page_count + 1, None), (0, Some(0)), (usize::MAX, Some(usize::MAX))] {
+        let window = doc.read_pages(start, limit).unwrap();
+        assert_eq!(window.page_count, all.page_count);
+        assert!(window.pages.is_empty());
+    }
+    assert_eq!(doc.read_pages(1, Some(2)).unwrap().pages, all.pages[1..3]);
+    assert_eq!(doc.read_pages(1, None).unwrap().pages, all.pages[1..]);
+    assert_eq!(doc.read_pages(1, Some(usize::MAX)).unwrap().pages, all.pages[1..]);
+}
+
+#[test]
+fn repeated_headers_are_read_again_only_in_text_and_rows() {
+    let header = r#"<w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc><w:p><w:r><w:t>Header</w:t></w:r></w:p></w:tc></w:tr>"#;
+    let rows: String = numbered(100).iter().map(|word| row(&paragraph(word))).collect();
+    let body = format!(r#"<w:p w14:paraId="12345678"><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>Title</w:t></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Entry</w:t></w:r></w:p>{}"#, table(&format!("{header}{rows}")));
+    let read = document(&body).read_pages(0, None).unwrap();
+    let first = &read.pages[0];
+    assert!(first.text.starts_with("Title\n1. Entry\nHeader\n"));
+    assert_eq!(first.paragraphs[0].outline_level, Some(0));
+    assert_eq!(first.paragraphs[1].marker.as_deref(), Some("1."));
+    assert_eq!(first.paragraphs[1].text, "Entry");
+    assert_eq!(first.paragraphs[2].text, "Header");
+    assert!(!first.tables[0].rows[0].repeated_header);
+    let second = &read.pages[1];
+    assert!(second.text.starts_with("Header\n"));
+    let header = &second.tables[0].rows[0];
+    assert_eq!(header.cells[0].text, "Header");
+    assert!(header.repeated_header);
+    assert!(second.paragraphs.iter().all(|p| p.text != "Header"));
+}
+
+#[test]
+fn repeated_headers_do_not_repeat_media() {
+    let header = format!(
+        "<w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc><w:p>{DRAWING}{PICTURE}</w:p></w:tc></w:tr>"
+    );
+    let rows: String = numbered(45).iter().map(|word| row(&paragraph(word))).collect();
+    let read = chart_pages(&table(&format!("{header}{rows}")), CHART);
+    assert_eq!(read.pages[0].charts.len(), 1);
+    assert_eq!(read.pages[0].images.len(), 1);
+    assert!(read.pages[1].tables[0].rows[0].repeated_header);
+    for page in &read.pages[1..] {
+        assert!(page.charts.is_empty() && page.images.is_empty());
+    }
+}
+
+#[test]
+fn cell_separators_are_flat_only_in_the_body() {
+    let content = "<w:p><w:r><w:t>a</w:t><w:tab/><w:t>b</w:t><w:br/><w:t>c</w:t></w:r></w:p><w:p/><w:p><w:r><w:t>d</w:t></w:r></w:p>";
+    let body = format!(r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>{content}</w:tc><w:tc>{}</w:tc></w:tr></w:tbl>"#, paragraph("e"));
+    let read = document(&body).read_pages(0, None).unwrap();
+    let page = &read.pages[0];
+    assert_eq!(page.text, "a b c d\te");
+    let cell = &page.tables[0].rows[0].cells[0];
+    assert_eq!(cell.text, "a\tb\nc\nd");
+    assert_eq!(cell.grid_span, Some(2));
+    assert_eq!(page.paragraphs.len(), 3);
+}

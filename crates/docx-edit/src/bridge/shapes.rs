@@ -245,6 +245,7 @@ fn lower_shape(
     let position = shape_position(shape);
 
     Some(ShapeBlock {
+        is_deletion: false,
         sdt_groups: None,
         id: BlockId::Str(block_id),
         shape_type,
@@ -783,7 +784,7 @@ fn shape_content_runs(
                 .flat_map(|child| shape_content_runs(child, depth + 1, nested_sequences, styles))
                 .collect()
         }
-        Some("inlineSdt") => array(content, "content")
+        Some("inlineSdt" | "insertion" | "moveTo") => array(content, "content")
             .into_iter()
             .flatten()
             .flat_map(|child| shape_content_runs(child, depth + 1, nested_sequences, styles))
@@ -974,6 +975,7 @@ fn shape_document_runs(run: &Value, styles: &ShapeRunStyles<'_>) -> Vec<Run> {
                 leader_glyphs: None,
             })),
             Some("break") => Some(Run::LineBreak(LineBreakRun {
+                is_deletion: formatting.is_deletion == Some(true),
                 pm_start: None,
                 pm_end: None,
             })),

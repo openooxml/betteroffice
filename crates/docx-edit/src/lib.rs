@@ -105,6 +105,7 @@ mod style_languages;
 pub use resident_font::{ResidentFontError, decode_resident_font};
 mod op;
 mod ops;
+pub mod page_read;
 mod paragraph_patch_plan;
 mod part_metadata;
 mod peer_bootstrap;

@@ -442,6 +442,8 @@ pub struct ImageRun {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LineBreakRun {
+    #[serde(skip)]
+    pub is_deletion: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_start: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1166,6 +1168,8 @@ pub struct ImageBlock {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeBlock {
+    #[serde(skip)]
+    pub is_deletion: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sdt_groups: Option<Vec<SdtGroup>>,
     pub id: BlockId,
@@ -1231,6 +1235,8 @@ pub struct ShapeBlock {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartBlock {
+    #[serde(skip)]
+    pub is_deletion: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sdt_groups: Option<Vec<SdtGroup>>,
     pub id: BlockId,
@@ -1671,6 +1677,7 @@ impl PartialEq for ReservedBlock {
 impl PartialEq for LineBreakRun {
     fn eq(&self, other: &Self) -> bool {
         let Self {
+            is_deletion: _,
             pm_start: _,
             pm_end: _,
         } = other;
@@ -1827,6 +1834,7 @@ impl PartialEq for ImageBlock {
 impl PartialEq for ShapeBlock {
     fn eq(&self, other: &Self) -> bool {
         let Self {
+            is_deletion: _,
             sdt_groups: _,
             id: _,
             shape_type: _,
@@ -1892,6 +1900,7 @@ impl PartialEq for ShapeBlock {
 impl PartialEq for ChartBlock {
     fn eq(&self, other: &Self) -> bool {
         let Self {
+            is_deletion: _,
             sdt_groups: _,
             id: _,
             chart: _,
