@@ -6,7 +6,7 @@ use betteroffice_docx::{
 };
 use pyo3::PyClass;
 use pyo3::prelude::*;
-use pyo3::types::{PyIterator, PyList};
+use pyo3::types::{PyIterator, PyList, PyTuple};
 
 use crate::optional_repr;
 
@@ -28,23 +28,27 @@ where
 pub struct PyPages {
     #[pyo3(get)]
     page_count: usize,
-    #[pyo3(get)]
-    pages: Vec<Py<PyPage>>,
+    pages: Py<PyTuple>,
 }
 
 impl PyPages {
     pub fn from_core(py: Python<'_>, read: DocumentPages) -> PyResult<Self> {
         Ok(Self {
             page_count: read.page_count,
-            pages: objects(py, read.pages, PyPage::from_core)?,
+            pages: PyTuple::new(py, objects(py, read.pages, PyPage::from_core)?)?.unbind(),
         })
     }
 }
 
 #[pymethods]
 impl PyPages {
-    fn __len__(&self) -> usize {
-        self.pages.len()
+    #[getter]
+    fn pages<'py>(&self, py: Python<'py>) -> Bound<'py, PyList> {
+        self.pages.bind(py).to_list()
+    }
+
+    fn __len__(&self, py: Python<'_>) -> usize {
+        self.pages.bind(py).len()
     }
 
     fn __getitem__<'py>(
@@ -52,18 +56,18 @@ impl PyPages {
         py: Python<'py>,
         index: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        PyList::new(py, &self.pages)?.as_any().get_item(index)
+        self.pages.bind(py).as_any().get_item(index)
     }
 
     fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyIterator>> {
-        PyList::new(py, &self.pages)?.try_iter()
+        self.pages.bind(py).try_iter()
     }
 
-    fn __repr__(&self) -> String {
+    fn __repr__(&self, py: Python<'_>) -> String {
         format!(
             "Pages(page_count={}, pages={})",
             self.page_count,
-            self.pages.len()
+            self.__len__(py)
         )
     }
 }

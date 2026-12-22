@@ -156,6 +156,8 @@ for page in pages:
 ```
 
 Every call lays the whole document out once, so read the pages you need in one call.
+A font that is neither bundled nor registered is measured with a substitute, where
+`render_png` raises an error.
 
 `export_structured` returns anchored content in the shared camelCase schema;
 `export_markdown` renders Markdown:

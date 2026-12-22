@@ -539,12 +539,119 @@ fn a_merged_cell_keeps_its_column_in_every_row_it_covers() {
 }
 
 #[test]
-fn text_merged_into_deleted_rows_is_read() {
+fn text_merged_into_deleted_rows_is_read_in_its_column() {
     let words = numbered(120);
-    let mut rows = format!("<w:tr>{}</w:tr>", merge("restart", &paragraphs(&words)));
+    let row = |mark: &str, first: String, second: String| {
+        format!(
+            "<w:tr>{mark}{first}{second}<w:tc>{}</w:tc></w:tr>",
+            paragraph("last")
+        )
+    };
+    let mut rows = row(
+        "",
+        merge("restart", &paragraph("first")),
+        merge("restart", &paragraphs(&words)),
+    );
+    let next = || merge("continue", "<w:p/>");
     let deleted = r#"<w:trPr><w:del w:id="1" w:author="Editor"/></w:trPr>"#;
-    rows.push_str(&format!("<w:tr>{deleted}{}</w:tr>", merge("continue", "<w:p/>")).repeat(119));
-    check_split(&columns(1, &rows), &words);
+    rows.push_str(&row(deleted, next(), next()).repeat(119));
+    let read = document(&columns(3, &rows)).read_pages(0, None).unwrap();
+    assert!(read.page_count >= 3);
+    let text: String = read.pages.iter().map(|p| p.text.clone() + "\n").collect();
+    let read_words = text.split_whitespace().filter(|w| w.starts_with("word"));
+    assert_eq!(read_words.collect::<Vec<_>>(), words);
+    assert_eq!(text.matches("last").count(), 1);
+    for page in &read.pages[1..] {
+        let [row] = &page.tables[0].rows[..] else {
+            panic!("{:?}", page.tables);
+        };
+        let cells: Vec<_> = row.cells.iter().map(|cell| cell.text.as_str()).collect();
+        assert_eq!((cells.len(), cells[0], cells[2]), (3, "", ""));
+        assert!(cells[1].starts_with("word") && page.text.starts_with("\tword"));
+    }
+}
+
+#[test]
+fn a_nested_table_in_a_merged_cell_says_that_it_goes_on() {
+    let words = numbered(120);
+    let nested = format!("{}<w:p/>", table(&row(&paragraphs(&words))));
+    let mut rows = format!("<w:tr>{}<w:tc><w:p/></w:tc></w:tr>", merge("restart", &nested));
+    let next = format!(
+        "<w:tr>{}<w:tc><w:p/></w:tc></w:tr>",
+        merge("continue", "<w:p/>")
+    );
+    rows.push_str(&next.repeat(119));
+    let read = check_split(&columns(2, &rows), &words);
+    let nested: Vec<_> = read
+        .pages
+        .iter()
+        .flat_map(|page| &page.tables[0].rows)
+        .flat_map(|row| &row.cells[0].tables)
+        .map(|table| (table.continued_from_previous, table.continued_on_next))
+        .collect();
+    assert_eq!(nested.len(), read.page_count);
+    for (page, flags) in nested.into_iter().enumerate() {
+        assert_eq!(flags, (page > 0, page + 1 < read.page_count));
+    }
+}
+
+#[test]
+fn a_paragraph_over_two_columns_is_read_whole_on_its_page() {
+    let words = numbered(1500);
+    let body = format!(
+        r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="9000" w:h="8640"/><w:pgMar w:top="1080" w:right="900" w:bottom="1080" w:left="900"/><w:cols w:num="2" w:space="400"/></w:sectPr></w:pPr><w:r><w:t>{}</w:t></w:r></w:p>"#,
+        words.join(" ")
+    );
+    let read = document(&body).read_pages(0, None).unwrap();
+    let pages: Vec<_> = read.pages.iter().filter(|p| !p.text.is_empty()).collect();
+    assert!(pages.len() >= 3);
+    for (index, page) in pages.iter().enumerate() {
+        let [paragraph] = &page.paragraphs[..] else {
+            panic!("{} paragraphs", page.paragraphs.len());
+        };
+        assert_eq!(paragraph.text, page.text);
+        assert!(!page.text.contains('\n'));
+        assert_eq!(paragraph.continued_from_previous, index > 0);
+        assert_eq!(paragraph.continued_on_next, index + 1 < pages.len());
+    }
+    let read_words = pages.iter().flat_map(|page| page.text.split_whitespace());
+    assert_eq!(read_words.collect::<Vec<_>>(), words);
+}
+
+#[test]
+fn lines_an_exact_row_hides_do_not_go_on() {
+    let body = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="300" w:hRule="exact"/></w:trPr><w:tc><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+        numbered(60).join(" ")
+    );
+    let read = document(&body).read_pages(0, None).unwrap();
+    assert_eq!(read.page_count, 1);
+    let paragraph = &read.pages[0].paragraphs[0];
+    assert!(paragraph.text.starts_with("word0000") && !paragraph.text.contains("word0059"));
+    assert!(!paragraph.continued_on_next);
+}
+
+#[test]
+fn a_drawn_rule_is_no_paragraph() {
+    let rule = r#"<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><v:rect style="width:0;height:1.5pt" o:hralign="center" o:hrstd="t" o:hr="t" fillcolor="gray" stroked="f"/></w:pict></w:r></w:p>"#;
+    let body = [paragraph("A").as_str(), rule, &paragraph("B")].concat();
+    let page = &document(&body).read_pages(0, None).unwrap().pages[0];
+    assert_eq!(page.text, "A\nB");
+    assert_eq!(page.paragraphs.len(), 2);
+}
+
+#[test]
+fn a_deleted_floating_picture_is_left_out() {
+    let floating = PICTURE
+        .replace("<wp:inline>", r#"<wp:anchor behindDoc="0" simplePos="0" relativeHeight="1" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>"#)
+        .replace("<wp:docPr", r#"<wp:wrapSquare wrapText="bothSides"/><wp:docPr"#)
+        .replace("</wp:inline>", "</wp:anchor>");
+    let deleted = format!(r#"<w:del w:id="1" w:author="Editor">{floating}</w:del>"#);
+    for (picture, count) in [(&floating, 1), (&deleted, 0)] {
+        let body = format!("<w:p>{picture}<w:r><w:t>A</w:t></w:r></w:p>");
+        let page = &document(&body).read_pages(0, None).unwrap().pages[0];
+        assert_eq!((page.text.as_str(), page.images.len()), ("A", count));
+    }
 }
 
 #[test]

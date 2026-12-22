@@ -158,6 +158,9 @@ for page in pages:
 document out once, so read the pages you need in one call. The layout releases
 the GIL.
 
+A font that is neither bundled nor registered is measured with a substitute,
+where `render_png` raises an error.
+
 A paragraph or table row that runs over a page break is read on each page with
 the lines that stand there. Text deleted with tracked changes is left out and
 inserted text is in. `page.header`, `page.footer` and `page.notes` are separate

@@ -62,7 +62,9 @@ pub struct PageParagraph {
     /// List number or bullet on the first line, excluded from `text`.
     pub marker: Option<String>,
     pub in_table: bool,
+    /// Begins on an earlier page. In a table also in an earlier column of this one.
     pub continued_from_previous: bool,
+    /// Goes on over the next page. In a table also over the next column.
     pub continued_on_next: bool,
 }
 
@@ -71,7 +73,9 @@ pub struct PageParagraph {
 #[non_exhaustive]
 pub struct PageTable {
     pub rows: Vec<PageTableRow>,
+    /// Begins on an earlier page, or in an earlier column of this one.
     pub continued_from_previous: bool,
+    /// Goes on over the next page or column.
     pub continued_on_next: bool,
 }
 
@@ -83,7 +87,10 @@ pub struct PageTableRow {
     pub index: usize,
     pub cells: Vec<PageTableCell>,
     pub repeated_header: bool,
+    /// Begins on an earlier page, or in an earlier column of this one. Both flags
+    /// stay false in a nested table.
     pub continued_from_previous: bool,
+    /// Goes on over the next page or column.
     pub continued_on_next: bool,
 }
 
@@ -222,6 +229,7 @@ fn grid(block: &TableBlock) -> Grid {
 struct Seen {
     lines: HashMap<*const ParagraphBlock, usize>,
     blocks: HashSet<*const LayoutBlock>,
+    nested: HashSet<*const TableBlock>,
     units: HashMap<*const Run, Vec<u16>>,
     grids: HashMap<*const TableBlock, Rc<Grid>>,
 }
@@ -242,6 +250,9 @@ impl Seen {
             match item {
                 PlacedItem::Paragraph(p) if !p.repeated_header => {
                     self.first_line(p);
+                }
+                PlacedItem::Table(table) if !table.repeated_header => {
+                    self.nested.insert(ptr::from_ref(table.block));
                 }
                 PlacedItem::Block(block) => {
                     self.blocks.insert(ptr::from_ref(*block));
@@ -318,8 +329,14 @@ pub(crate) fn read_pages(
     Ok(result)
 }
 
+/// A drawn rule is laid out as a zero-width space.
+fn blank(text: &str) -> bool {
+    text.trim_matches(|c: char| c.is_whitespace() || c == '\u{200b}')
+        .is_empty()
+}
+
 fn append(out: &mut String, text: &str) {
-    if !text.trim().is_empty() {
+    if !blank(text) {
         if !out.is_empty() {
             out.push('\n');
         }
@@ -341,6 +358,8 @@ struct Context {
     in_table: bool,
     repeated: bool,
     in_shape: bool,
+    /// The page break does not cut this cell, so lines it hides are on no page.
+    ends_here: bool,
 }
 
 impl Reader<'_> {
@@ -355,12 +374,29 @@ impl Reader<'_> {
                         items,
                         next: 0,
                     };
-                    let table = self.table(table, &mut cells, 0)?;
+                    let split = table.rows.last().is_some_and(|row| row.continued_on_next);
+                    let table = self.table(table, &mut cells, 0, split)?;
                     items = &items[cells.next..];
                     append(&mut out, &table.text());
                     if self.body && !table.rows.is_empty() {
                         self.page.tables.push(table);
                     }
+                }
+                PlacedItem::Paragraph(p) => {
+                    let mut whole = p.clone();
+                    while let Some((PlacedItem::Paragraph(next), rest)) = items.split_first()
+                        && ptr::eq(next.block, p.block)
+                        && next.lines.start == whole.lines.end
+                    {
+                        whole.lines.end = next.lines.end;
+                        whole.continued_on_next = next.continued_on_next;
+                        items = rest;
+                    }
+                    self.item(
+                        &PlacedItem::Paragraph(whole),
+                        Context::default(),
+                        &mut out,
+                    )?;
                 }
                 _ => self.item(item, Context::default(), &mut out)?,
             }
@@ -391,7 +427,7 @@ impl Reader<'_> {
                         p.block,
                         lines,
                         first > 0 || p.continued_from_previous,
-                        p.continued_on_next,
+                        p.continued_on_next && !context.ends_here,
                         context,
                         out,
                     )?;
@@ -596,7 +632,10 @@ impl Reader<'_> {
             .and_then(|a| a.list_marker.as_ref())
             .filter(|s| !s.is_empty())
             .cloned();
-        if !text.trim().is_empty() || marker.is_some() {
+        if blank(&text) {
+            text.clear();
+        }
+        if !text.is_empty() || marker.is_some() {
             match &marker {
                 Some(label) if text.is_empty() => append(out, label),
                 Some(label) => append(out, &format!("{label} {text}")),
@@ -635,12 +674,26 @@ impl Reader<'_> {
         Ok(())
     }
 
+    /// `split` when the page break cuts through the last row shown.
     fn table(
         &mut self,
         table: &PlacedTable<'_>,
         cells: &mut Cells<'_, '_>,
         depth: usize,
+        split: bool,
     ) -> Result<PageTable, String> {
+        let grid = Rc::clone(
+            self.seen
+                .grids
+                .entry(ptr::from_ref(table.block))
+                .or_insert_with(|| Rc::new(grid(table.block))),
+        );
+        let last = table.rows.last().map_or(0, |row| row.row_index);
+        let covers = |row: usize, r: usize, c: usize| {
+            grid.get(row)
+                .is_some_and(|cells| cells.iter().any(|cell| (cell.1, cell.2) == (r, c)))
+        };
+        let mut unfinished = HashMap::new();
         let mut content = HashMap::<(usize, usize), PageTableCell>::new();
         let mut repeated = HashSet::new();
         for row in &table.rows {
@@ -648,7 +701,7 @@ impl Reader<'_> {
                 repeated.insert(row.row_index);
             }
         }
-        while let Some(&(r, c, _)) = cells.paths.get(cells.next).and_then(|p| p.get(depth)) {
+        while let Some(&(r, c, b)) = cells.paths.get(cells.next).and_then(|p| p.get(depth)) {
             let item = &cells.items[cells.next];
             cells.next += 1;
             let row = &table.block.rows[r];
@@ -664,8 +717,11 @@ impl Reader<'_> {
                 continue;
             }
             let target = content.entry((r, c)).or_default();
+            let cut = covers(last, r, c) && (split || covers(last + 1, r, c));
+            let mut goes_on = matches!(item, PlacedItem::Paragraph(p) if p.continued_on_next);
             if let PlacedItem::Table(nested) = item {
-                let nested = self.table(nested, cells, depth + 1)?;
+                let nested = self.table(nested, cells, depth + 1, cut)?;
+                goes_on = nested.continued_on_next;
                 append(&mut target.text, &nested.text());
                 if !nested.rows.is_empty() {
                     target.tables.push(nested);
@@ -675,16 +731,12 @@ impl Reader<'_> {
                     in_table: true,
                     repeated: repeated.contains(&r) || table.repeated_header,
                     in_shape: false,
+                    ends_here: !cut,
                 };
                 self.item(item, context, &mut target.text)?;
             }
+            unfinished.insert((r, c), cut && (goes_on || b + 1 < cell.blocks.len()));
         }
-        let grid = Rc::clone(
-            self.seen
-                .grids
-                .entry(ptr::from_ref(table.block))
-                .or_insert_with(|| Rc::new(grid(table.block))),
-        );
         let mut rows = Vec::new();
         for placed in &table.rows {
             let r = placed.row_index;
@@ -692,18 +744,17 @@ impl Reader<'_> {
             let mut cells = Vec::new();
             for &(_, origin, c) in &grid[r] {
                 let cell = &table.block.rows[origin].cells[c];
-                // A merged cell is read in its first row on the page, even if that row is deleted.
-                let value = content
-                    .remove(&(origin, c))
-                    .filter(|v| !v.text.is_empty() || !v.tables.is_empty());
-                if deleted_cell(cell) || (row.tracked_del.is_some() && value.is_none()) {
+                if deleted_cell(cell) {
                     continue;
                 }
-                let mut value = value.unwrap_or_default();
+                let mut value = content.remove(&(origin, c)).unwrap_or_default();
                 value.set_span(cell, origin < r);
                 cells.push(value);
             }
-            if row.tracked_del.is_some() && cells.is_empty() {
+            // A deleted row stays when a merged cell from above has text in it.
+            if row.tracked_del.is_some()
+                && cells.iter().all(|c| c.text.is_empty() && c.tables.is_empty())
+            {
                 continue;
             }
             rows.push(PageTableRow {
@@ -719,9 +770,9 @@ impl Reader<'_> {
             continued_from_previous: if depth == 0 {
                 table.continued_from_previous
             } else {
-                table.rows.first().is_some_and(|row| row.row_index > 0)
+                !table.repeated_header && !self.seen.nested.insert(ptr::from_ref(table.block))
             },
-            continued_on_next: table.continued_on_next,
+            continued_on_next: table.continued_on_next || unfinished.values().any(|open| *open),
         })
     }
 }

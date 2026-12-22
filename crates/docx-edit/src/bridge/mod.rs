@@ -1817,6 +1817,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         omml,
                         display,
                         fallback: text,
+                        deleted: attribute(attributes, DEL).is_some(),
                     },
                     formatting: RunFormatting {
                         italic: Some(true),
@@ -4222,6 +4223,7 @@ fn lower_inline_sdt_values(
                         omml,
                         display,
                         fallback: text,
+                        deleted: formatting.is_deletion == Some(true),
                     },
                     formatting: RunFormatting {
                         italic: Some(true),
@@ -4564,6 +4566,7 @@ enum RawRunKind {
         omml: String,
         display: bool,
         fallback: String,
+        deleted: bool,
     },
 }
 
@@ -5382,8 +5385,10 @@ fn flush_paragraph(
             omml,
             display,
             fallback,
+            deleted,
         } = &mut run.kind
         {
+            let deleted = *deleted;
             run.kind = lower_math_kind(
                 omml,
                 *display,
@@ -5391,7 +5396,7 @@ fn flush_paragraph(
                 run.formatting.font_size,
             );
             if let RawRunKind::Image(image) = &mut run.kind {
-                image.deleted_math = run.formatting.is_deletion == Some(true);
+                image.deleted_math = deleted;
             }
         }
     }

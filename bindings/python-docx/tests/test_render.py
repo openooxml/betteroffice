@@ -245,6 +245,7 @@ def test_read_pages_honours_its_window(minimal_bytes: bytes) -> None:
     assert [page.index for page in whole] == [0, 1]
     assert whole[-1].text == whole.pages[1].text
     assert [page.index for page in whole[1:]] == [1]
+    assert [page.index for page in whole.pages] == [0, 1]
     assert repr(whole[0]) == 'Page(index=0, text="Hello DOCX")'
     for index in (2, -3, 1 << 128):
         with pytest.raises(IndexError):

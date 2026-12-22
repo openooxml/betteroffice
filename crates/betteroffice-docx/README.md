@@ -65,7 +65,7 @@ let rendered = document.render_png(PngTarget { page: 0 }, &RenderOptions::defaul
 
 `read_pages` tells what stands on each page without drawing it: text, tables,
 pictures and chart values, with header, footer and notes in their own fields.
-Every call lays the whole document out once.
+Every call lays the whole document out once, with the default `FontPolicy`.
 
 ```rust
 let pages = document.read_pages(0, None)?;

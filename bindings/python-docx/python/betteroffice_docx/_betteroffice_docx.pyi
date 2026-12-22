@@ -1,5 +1,5 @@
 import os
-from typing import TypedDict, Any, Iterator, Literal, Mapping, final
+from typing import TypedDict, Any, Iterator, Literal, Mapping, final, overload
 
 class PngTarget(TypedDict):
     page: int
@@ -329,10 +329,12 @@ class PageTableRow:
         """True when a header row is shown again on this page."""
     @property
     def continued_from_previous(self) -> bool:
-        """True when it begins on an earlier page."""
+        """True when it begins on an earlier page, or in an earlier column.
+        Always False for a row of a nested table."""
     @property
     def continued_on_next(self) -> bool:
-        """True when it goes on over the next page."""
+        """True when it goes on over the next page or column. Always
+        False for a row of a nested table."""
 
 @final
 class PageTable:
@@ -341,10 +343,10 @@ class PageTable:
         """The rows on this page."""
     @property
     def continued_from_previous(self) -> bool:
-        """True when it begins on an earlier page."""
+        """True when it begins on an earlier page, or in an earlier column."""
     @property
     def continued_on_next(self) -> bool:
-        """True when it goes on over the next page."""
+        """True when it goes on over the next page or column."""
 
 @final
 class PageParagraph:
@@ -363,10 +365,10 @@ class PageParagraph:
     def in_table(self) -> bool: ...
     @property
     def continued_from_previous(self) -> bool:
-        """True when it begins on an earlier page."""
+        """True when it begins on an earlier page; in a table also in an earlier column."""
     @property
     def continued_on_next(self) -> bool:
-        """True when it goes on over the next page."""
+        """True when it goes on over the next page; in a table also over the next column."""
 
 @final
 class Page:
@@ -404,7 +406,10 @@ class Pages:
     def pages(self) -> list[Page]: ...
     def __len__(self) -> int:
         """Pages read."""
-    def __getitem__(self, index: int) -> Page: ...
+    @overload
+    def __getitem__(self, index: int, /) -> Page: ...
+    @overload
+    def __getitem__(self, index: slice, /) -> tuple[Page, ...]: ...
     def __iter__(self) -> Iterator[Page]: ...
 
 @final
