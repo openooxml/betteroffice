@@ -16,6 +16,7 @@ for (const kind of ['header', 'footer'] as const) {
       partDocument: () => ({ package: { document: { sections, content: [] } } }),
       retainedLayoutJson: () => JSON.stringify({ layout: { pages: [{ number: 2 }] } }),
       partStory: (id: string) => `hf:${id}`,
+      inheritedReferences: () => ({}),
       geometryReader: { hasStory: (story: string) => stories.has(story) },
     } as unknown as ResidentEngineSession;
     const resolve = (section = 'final') =>
@@ -31,4 +32,22 @@ for (const kind of ['header', 'footer'] as const) {
     sections[2]!.properties[key]!.unshift({ type: 'even', rId: 'missing' });
     expect(resolve()?.story).toBe('hf:last');
   });
+
+  for (const left of [undefined, []]) {
+    test(`resident ${kind} opens the one the file gives a section whose mark lists ${left ? 'nothing any more' : 'none'}`, () => {
+      const key = kind === 'header' ? 'headerReferences' : 'footerReferences';
+      const stories = new Set(['hf:inherited']);
+      const engine = {
+        partDocument: () => ({ package: { document: { sections: [{ id: 'second', content: [], properties: { [key]: left } }], content: [] } } }),
+        retainedLayoutJson: () => JSON.stringify({ layout: { pages: [{ number: 2 }] } }),
+        partStory: (id: string) => `hf:${id}`,
+        inheritedReferences: () => ({ [key]: [{ type: 'first', rId: 'removed' }, { type: 'default', rId: 'inherited' }] }),
+        geometryReader: { hasStory: (story: string) => stories.has(story) },
+      } as unknown as ResidentEngineSession;
+      const resolve = (variant: 'default' | 'first') =>
+        resolvePart(engine, { kind, variant, section: 'second', page: 0, expectVersion: '' });
+      expect(resolve('default')?.story).toBe('hf:inherited');
+      expect(resolve('first')).toBeNull();
+    });
+  }
 }

@@ -95,7 +95,7 @@ export function resolvePart(engine: ResidentEngineSession, target: DocxPartTarge
       missing.add(ref.rId);
     }
   };
-  const own = find(props);
+  const own = find(props) ?? find(engine.inheritedReferences(target.section));
   if (own) return own;
   if (!props[key]?.some(ref => ref.type === variant)) return null;
   const sections = document.package.document.sections ?? [];

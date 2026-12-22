@@ -96,6 +96,8 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     repeatControlAt(at: ResidentControlPosition, remove: boolean): boolean;
     setControlValue(at: ResidentControlPosition, value: import('./index').YrsContentControlValue): void;
     partDocument(): Document;
+    /** The header and footer references a section of the opened file takes over from earlier ones, which its mark does not list; empty until margins change. */
+    inheritedReferences(section: string): Pick<SectionProperties, 'headerReferences' | 'footerReferences'>;
     setPartDocument(document: Document, removeStories?: string[]): boolean;
     partStory(relationshipId: string): string;
     partGeometry(frame: RetainedFrame): ResidentPartGeometry[];
