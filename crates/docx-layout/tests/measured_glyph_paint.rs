@@ -570,7 +570,10 @@ fn only_italic_text_on_an_upright_face_needs_synthetic_italic() {
             let runs = glyph_runs(&list);
             assert!(!runs.is_empty());
             for run in runs {
-                assert_eq!(run.font_id, fixture.face.to_u32());
+                assert_eq!(
+                    fixture.store.canonical_face(FontId::from_u32(run.font_id)),
+                    fixture.store.canonical_face(fixture.face)
+                );
                 assert_eq!(run.synthetic_italic, expected);
             }
         }
