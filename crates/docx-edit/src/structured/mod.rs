@@ -754,8 +754,8 @@ impl EditingDoc {
     /// [`EditingDoc::export_structured`] rendered as Markdown from that one read.
     /// Text hidden in Word is left out until the document is first changed; after that it is
     /// printed.
-    /// Direct export shows the state of empty form fields and checkbox controls, while rendering
-    /// an already exported structure leaves them empty.
+    /// Direct export shows the state of empty checkbox and drop-down form fields and of empty
+    /// checkbox controls, while rendering an already exported structure leaves them empty.
     pub fn export_markdown(
         &self,
         options: &ExportOptions,
@@ -788,8 +788,8 @@ pub fn export_docx_structured(
 }
 
 /// [`export_docx_structured`] rendered as Markdown.
-/// Direct export shows the state of empty form fields and checkbox controls, while rendering
-/// an already exported structure leaves them empty.
+/// Direct export shows the state of empty checkbox and drop-down form fields and of empty
+/// checkbox controls, while rendering an already exported structure leaves them empty.
 pub fn export_docx_markdown(
     bytes: &[u8],
     options: &ExportOptions,
@@ -844,8 +844,8 @@ pub fn export_package_structured(
     snapshot(envelope, Some(&parts), &resolved)
 }
 
-/// Direct export shows the state of empty form fields and checkbox controls, while rendering
-/// an already exported structure leaves them empty.
+/// Direct export shows the state of empty checkbox and drop-down form fields and of empty
+/// checkbox controls, while rendering an already exported structure leaves them empty.
 #[doc(hidden)]
 pub fn export_package_markdown(
     envelope: docx_parse::S9WireEnvelope,

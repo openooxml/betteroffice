@@ -713,6 +713,10 @@ impl<'a> Exporter<'a> {
         self.options.view
     }
 
+    fn show_form_state(&self) -> bool {
+        self.options.form_state && self.wrappers == 0
+    }
+
     fn marks(&mut self, attr: impl Fn(&str) -> Option<Any>) -> Option<Vec<FormattingMark>> {
         let marks = if self.options.include_formatting {
             marks_of(attr)
@@ -978,6 +982,22 @@ impl<'a> Exporter<'a> {
     fn story_units<T: ReadTxn>(views: &Views<'_, T>, story: &str) -> usize {
         let txn = views.txn();
         story_text(txn, story).map_or(0, |text| yrs::Text::len(&text, txn) as usize)
+    }
+
+    fn empty_control_story<T: ReadTxn>(
+        &self,
+        views: &Views<'_, T>,
+        prov: &Prov,
+        story: &str,
+    ) -> bool {
+        let source = match prov {
+            Prov::Main => self.read().map(|read| &read.provenance),
+            Prov::Scratch(scratch) => Some(&scratch.provenance),
+        };
+        Self::story_units(views, story) == 1
+            && source.is_none_or(|source| {
+                !source.by_story.contains_key(story) && !source.raw_blocks.contains_key(story)
+            })
     }
 
     /// Stops the export before a story whose projection would outgrow the remaining budget.
@@ -2291,7 +2311,13 @@ impl<'a> Exporter<'a> {
                     ));
                 }
                 let control = control_metadata(control_id, |key| payload.get(key));
-                if present(payload.get("value")).is_some() {
+                let state = if self.show_form_state() {
+                    forms::control(&payload)
+                        .filter(|_| self.empty_control_story(views, &ctx.prov, &child))
+                } else {
+                    None
+                };
+                if state.is_none() && present(payload.get("value")).is_some() {
                     self.note(
                         DiagnosticCode::LegacyControlValue,
                         Severity::Warning,
@@ -2300,11 +2326,11 @@ impl<'a> Exporter<'a> {
                     );
                 }
                 let mut blocks = self.nested(views, ctx, &child, depth, list, &anchor);
-                if self.options.form_state
+                if let Some(content) = state
                     && let [block] = blocks.as_mut_slice()
-                    && let BlockKind::Paragraph { paragraph } = &mut block.content
-                    && paragraph.inlines.is_empty()
-                    && let Some(content) = forms::control(&payload)
+                    && let (BlockKind::Paragraph { paragraph }
+                    | BlockKind::Heading { paragraph, .. }
+                    | BlockKind::ListItem { paragraph, .. }) = &mut block.content
                 {
                     let inline = Inline {
                         id: String::new(),
@@ -3546,6 +3572,13 @@ impl<'a> Exporter<'a> {
         } || present(payload.get("resultProjection")).is_some();
         let nodes = data.as_ref().map(result_nodes).unwrap_or_default();
         let projected = self.projected_result.take();
+        if self.show_form_state()
+            && projected.is_none()
+            && let Some(data) = &data
+            && let Some(state) = forms::field(&field_type, data, &nodes)
+        {
+            return state;
+        }
         let hides_blocks = numeric_field_instruction(&instruction)
             && matches!(payload.get("fieldResultBlocks"), Some(Any::Array(ids)) if !ids.is_empty());
         let outer = self.show_hidden;
@@ -3615,13 +3648,6 @@ impl<'a> Exporter<'a> {
             }
         };
         self.show_hidden = outer;
-        if self.options.form_state
-            && let Some(data) = &data
-            && let Some(state) =
-                forms::field(&field_type, data, &cached_result, self.options.markdown)
-        {
-            return state;
-        }
         let named = if field_type.is_empty() {
             "A field"
         } else {
@@ -3798,6 +3824,17 @@ impl<'a> Exporter<'a> {
         records: Vec<Record>,
         depth: usize,
     ) -> Inline {
+        let items: &[Any] = match payload.get("content") {
+            Some(Any::Array(items)) => items,
+            _ => &[],
+        };
+        if self.show_form_state()
+            && items.is_empty()
+            && records.is_empty()
+            && let Some(content) = forms::control(payload)
+        {
+            return base.inline(content);
+        }
         let control_anchor = ctx.anchor(Anchor::Control {
             story: ctx.story.clone(),
             control_id: control_id.clone(),
@@ -3813,10 +3850,6 @@ impl<'a> Exporter<'a> {
         }
         let mut inlines = Vec::new();
         let mut nested = 0usize;
-        let items: &[Any] = match payload.get("content") {
-            Some(Any::Array(items)) => items,
-            _ => &[],
-        };
         let (positioned, trailing): (Vec<Record>, Vec<Record>) = records
             .into_iter()
             .partition(|record| record.control_offset().is_some());
@@ -3928,12 +3961,6 @@ impl<'a> Exporter<'a> {
         }
         for record in positioned.chain(trailing) {
             inlines.extend(self.record_inline(&control_anchor, record));
-        }
-        if self.options.form_state
-            && let Some(content) = forms::control(payload)
-            && markdown::visibility(&inlines).is_none()
-        {
-            return base.inline(content);
         }
         Inline {
             id: String::new(),

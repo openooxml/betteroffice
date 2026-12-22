@@ -3,36 +3,35 @@ use std::collections::HashMap;
 use serde_json::Value;
 use yrs::Any;
 
-use super::{CachedResult, Inline, InlineKind, markdown, source};
+use super::{InlineKind, source};
 use crate::bridge::any_bool;
 use crate::read_types::payload_str;
 
-fn text(value: &str) -> InlineKind {
+fn checkbox(checked: bool) -> InlineKind {
+    let value = if checked { "☒" } else { "☐" };
     InlineKind::Text {
         text: value.to_owned(),
-        display_text: None,
+        display_text: Some(value.to_owned()),
     }
 }
 
-fn checkbox(checked: bool) -> InlineKind {
-    text(if checked { "☒" } else { "☐" })
+fn blank_run(run: &Value) -> bool {
+    run["type"] == "run"
+        && run["content"].as_array().is_some_and(|items| {
+            items.iter().all(|item| {
+                item["type"] == "text"
+                    && item["text"]
+                        .as_str()
+                        .is_some_and(|text| text.trim().is_empty())
+            })
+        })
 }
 
-pub(super) fn field(
-    kind: &str,
-    data: &Value,
-    result: &CachedResult,
-    omit_hidden: bool,
-) -> Option<InlineKind> {
-    if !matches!(kind, "FORMCHECKBOX" | "FORMDROPDOWN") {
-        return None;
-    }
-    let inlines: &[Inline] = match result {
-        CachedResult::Missing => &[],
-        CachedResult::Inline { inlines } => inlines,
-        CachedResult::Blocks { .. } => return None,
-    };
-    if markdown::visibility(inlines).is_some_and(|visible| visible || !omit_hidden) {
+pub(super) fn field(kind: &str, data: &Value, nodes: &[Value]) -> Option<InlineKind> {
+    if !matches!(kind, "FORMCHECKBOX" | "FORMDROPDOWN")
+        || docx_parse::StructuredFieldContent::value_spans_paragraphs(data.get("structuredResult"))
+        || !nodes.iter().all(blank_run)
+    {
         return None;
     }
     let xml = source::parse_fragment(data.get("rawFormDataXml")?.as_str()?)?;
@@ -55,7 +54,10 @@ pub(super) fn field(
     };
     let entry = list.children_named("w", "listEntry").nth(index)?;
     let value = entry.attribute(Some("w"), "val")?;
-    (!value.is_empty()).then(|| text(value))
+    (!value.is_empty()).then(|| InlineKind::Text {
+        text: value.to_owned(),
+        display_text: None,
+    })
 }
 
 pub(super) fn control(payload: &HashMap<String, Any>) -> Option<InlineKind> {

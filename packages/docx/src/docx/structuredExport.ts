@@ -63,8 +63,8 @@ export async function exportDocxStructured(
 
 /**
  * {@link exportDocxStructured} rendered as Markdown with source anchors.
- * Direct export shows the state of empty form fields and checkbox controls, while rendering
- * an already exported structure leaves them empty.
+ * Direct export shows the state of empty checkbox and drop-down form fields and of empty
+ * checkbox controls, while rendering an already exported structure leaves them empty.
  */
 export async function exportDocxMarkdown(
   bytes: Uint8Array,

@@ -419,6 +419,7 @@ fn markdown_shows_legacy_checkboxes_without_results() {
     for (xml, expected, notes) in [
         (form_paragraph(&own), "LYesR", cached),
         (form_paragraph(&checked), "L☒R", &[]),
+        (form_paragraph(&checkbox(default, &run(" "))), "L☒R", &[]),
         (form_paragraph(&checkbox(default, "")), "L☒R", &[]),
         (form_paragraph(&checkbox(&off, "")), "L☐R", &[]),
         (form_paragraph(&unchecked), "L☐R", &[]),
@@ -428,6 +429,52 @@ fn markdown_shows_legacy_checkboxes_without_results() {
     ] {
         form_markdown(&xml, expected, notes);
     }
+}
+
+#[test]
+fn markdown_keeps_hidden_form_results_hidden() {
+    let hidden = |item: &str| {
+        let run = format!("<w:r><w:rPr><w:vanish/></w:rPr>{item}</w:r>");
+        form_paragraph(&checkbox("<w:checked/>", &run))
+    };
+    let cached = &[DiagnosticCode::FieldCachedResult];
+    form_markdown(&hidden("<w:t>Hidden</w:t>"), "LR", cached);
+
+    let xml = hidden(r#"<w:footnoteReference w:id="1"/>"#);
+    let notes = format!(
+        r#"<w:footnotes {}><w:footnote w:id="1">{}</w:footnote></w:footnotes>"#,
+        fixture::namespaces(),
+        para("0E810002", &run("Hidden note"))
+    );
+    let bytes = Package::new(&xml)
+        .part("footnotes.xml", "rIdNotes", "footnotes", "footnotes", &notes)
+        .bytes();
+    let options = with_stories(
+        RevisionView::Accepted,
+        &[StorySelection::Body, StorySelection::Footnotes],
+    );
+    let result = export_docx_markdown(&bytes, &options).unwrap();
+    assert!(result.markdown.contains("LR"), "{}", result.markdown);
+    assert!(!result.markdown.contains("Hidden note"));
+    assert_note(&result, OMITTED_NOTE);
+}
+
+#[test]
+fn markdown_preserves_a_nested_checkbox_result_and_its_notes() {
+    let field = checkbox("<w:checked/>", &checkbox("", ""));
+    let bytes = Package::new(&form_paragraph(&field)).bytes();
+    let options = options(RevisionView::Accepted);
+    let content = export(&bytes, &options);
+    let rendered = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+    assert_eq!(export_docx_markdown(&bytes, &options).unwrap(), rendered);
+    assert!(rendered.markdown.contains("LR"));
+}
+
+#[test]
+fn markdown_omits_bold_delimiters_around_a_checkbox_before_a_letter() {
+    let bold = "<w:r><w:rPr><w:b/></w:rPr>";
+    let field = checkbox("<w:checked/>", "").replacen("<w:r>", bold, 1);
+    form_markdown(&form_paragraph(&field), "L☒R", &[]);
 }
 
 #[test]
@@ -485,11 +532,15 @@ fn markdown_shows_only_empty_checkbox_controls() {
     let inline = |kind, content| form_paragraph(&form_control(kind, content));
     let empty = para("0E810002", "");
     let filled = para("0E810003", &run("Yes"));
+    let heading = para("0E810004", r#"<w:pPr><w:outlineLvl w:val="0"/></w:pPr>"#);
+    let item = numbered("0E810005", 1, 0, "");
     for (xml, expected) in [
         (inline(checked, ""), "L☒R"),
         (inline(unchecked, ""), "L☐R"),
         (inline(checked, &run("✓")), "L✓R"),
         (form_control(checked, &empty), "\n☒\n"),
+        (form_control(checked, &heading), "\n# ☒\n"),
+        (form_control(checked, &item), "\n- ☒\n"),
         (form_control(checked, &filled), "\nYes\n"),
         (inline("<w:dropDownList/>", ""), "LR"),
     ] {
@@ -499,6 +550,40 @@ fn markdown_shows_only_empty_checkbox_controls() {
     let bytes = Package::new(&multiple).bytes();
     let result = export_docx_markdown(&bytes, &options(RevisionView::Accepted)).unwrap();
     assert!(!result.markdown.contains('☒'));
+}
+
+#[test]
+fn markdown_does_not_restore_revised_checkbox_content() {
+    let checked = r#"<w14:checkbox><w14:checked w14:val="1"/></w14:checkbox>"#;
+    for (tag, text, excluded) in [
+        ("del", "delText", RevisionView::Accepted),
+        ("ins", "t", RevisionView::Original),
+    ] {
+        let revision = format!(
+            r#"<w:{tag} w:id="1" w:author="Ann"><w:r><w:{text}>☒</w:{text}></w:r></w:{tag}>"#
+        );
+        for xml in [
+            form_paragraph(&form_control(checked, &revision)),
+            form_control(checked, &para("0E810002", &revision)),
+        ] {
+            let bytes = Package::new(&xml).bytes();
+            for view in [
+                RevisionView::Accepted,
+                RevisionView::Original,
+                RevisionView::Markup,
+            ] {
+                let markdown = export_docx_markdown(&bytes, &options(view)).unwrap().markdown;
+                assert_eq!(
+                    markdown.matches('☒').count(),
+                    usize::from(view != excluded),
+                    "{markdown}"
+                );
+                if view == RevisionView::Markup {
+                    assert!(markdown.contains(&format!(">☒</{tag}>")), "{markdown}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -537,6 +622,12 @@ fn edited_markdown_shows_form_fields_and_authored_checkbox_values() {
     let options = options(RevisionView::Accepted);
     let result = doc.export_markdown(&options).unwrap().content;
     assert!(result.markdown.contains("☒☒"), "{}", result.markdown);
+    assert!(
+        !result
+            .diagnostics
+            .iter()
+            .any(|note| note.code == DiagnosticCode::LegacyControlValue)
+    );
 }
 
 #[test]
