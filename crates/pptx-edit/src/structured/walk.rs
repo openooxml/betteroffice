@@ -9,8 +9,8 @@ use std::rc::Rc;
 use ooxml_drawingml::Theme;
 use pptx_parse::{
     Bullet, GraphicFrameData, MediaKind, OmittedElement, OmittedInline, ParagraphProperties,
-    Placeholder, PptxPackage, Presentation, RunProperties, ShapeNode, SourceShape, TableCell,
-    TableRow, TargetMode, TextBody, TextParagraph, TextRun,
+    PptxPackage, Presentation, RunProperties, ShapeNode, SourceShape, TableCell, TableRow,
+    TargetMode, TextBody, TextParagraph, TextRun,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -135,6 +135,18 @@ fn fallback_has_text(story: &ExportStory) -> bool {
         })
 }
 
+fn fallback_body(node: &ShapeNode, cell: Option<(usize, usize)>) -> Option<&TextBody> {
+    let Some((row, column)) = cell else {
+        return node_text(node);
+    };
+    if let ShapeNode::GraphicFrame(frame) = node
+        && let GraphicFrameData::Table(table) = &frame.data
+    {
+        return Some(&table.rows.get(row)?.cells.get(column)?.text);
+    }
+    None
+}
+
 fn cell_cascade(body: &TextBody) -> ParagraphCascade<'_> {
     ParagraphCascade {
         primary: Some(body),
@@ -220,8 +232,13 @@ struct SlideEntry {
     hidden: Option<bool>,
 }
 
-type ChoiceParagraph = (usize, Vec<u32>, Vec<(u32, Option<usize>)>);
-type ChoiceStory = (Option<(usize, usize)>, TextBody, Vec<ChoiceParagraph>);
+type ChoiceParagraph = (usize, u32, Vec<(u32, Option<usize>)>);
+type ChoiceStory = (
+    Option<(usize, usize)>,
+    Vec<u32>,
+    TextBody,
+    Vec<ChoiceParagraph>,
+);
 type ChoiceShape = (Vec<u32>, String, Vec<ChoiceStory>);
 type EquationChoices = BTreeMap<Vec<u32>, ChoiceShape>;
 
@@ -971,7 +988,7 @@ impl<T: ReadTxn> Walker<'_, T> {
                 },
             }
             if !self.budget.stopped
-                && let Some(source) = inventory
+                && let (Some(source), Some(node)) = (inventory, node)
                 && source.path.len() >= depth + 5
                 && let Some((part, _)) = &context.part
             {
@@ -981,7 +998,7 @@ impl<T: ReadTxn> Walker<'_, T> {
                     .or_insert_with(|| Rc::new(self.package.equation_choices(part)))
                     .clone();
                 if let Some(choice) = choices.get(&source.path) {
-                    self.equation_choice(out, context, shape.placeholder.as_ref(), choice);
+                    self.equation_choice(out, context, &shape, node, choice);
                 }
             }
         }
@@ -998,18 +1015,35 @@ impl<T: ReadTxn> Walker<'_, T> {
         &mut self,
         out: &mut Vec<ExportShape>,
         context: &SlideContext<'_>,
-        placeholder: Option<&Placeholder>,
+        shape: &ShapeSnapshot,
+        node: &ShapeNode,
         (path, name, stories): &ChoiceShape,
     ) {
         let Some((part, part_sha256)) = &context.part else {
             return;
         };
+        if !self.budget.visit() {
+            return;
+        }
         let anchor = |path| PptxAnchor::SourcePart {
             part: part.clone(),
             part_sha256: part_sha256.clone(),
             path,
         };
         let fallback = out.last().expect("just pushed");
+        let mut moved = HashMap::new();
+        if let (Some(table), Some(structure)) = (&fallback.table, &shape.table_structure) {
+            for (row, source) in table.rows.iter().zip(&structure.rows) {
+                for (cell, &copied) in row.cells.iter().zip(&source.copied_cells) {
+                    if !copied
+                        && let PptxAnchor::Range(range) = &cell.anchor
+                        && let Some(at) = crate::table::source_cell(shape, &range.story_id)
+                    {
+                        moved.insert(at, cell);
+                    }
+                }
+            }
+        }
         let mut record = ExportShape {
             id: format!("{}.c", fallback.id),
             anchor: anchor(path.clone()),
@@ -1025,40 +1059,53 @@ impl<T: ReadTxn> Walker<'_, T> {
             object: None,
             children: Vec::new(),
         };
-        let cost = push_cost(out.len(), json_len(&record));
-        if !self.budget.visit() || !self.budget.admit(cost, 1) {
-            return;
-        }
+        let mut admitted = false;
         for choice in stories {
             if !self.budget.visit() {
                 break;
             }
-            let (cell, body, paragraphs) = choice;
-            let (fallback_story, cascade) = match *cell {
-                Some((row, column)) => (
-                    fallback
-                        .table
-                        .as_ref()
-                        .and_then(|table| table.rows.get(row))
-                        .and_then(|row| row.cells.get(column))
-                        .and_then(|cell| cell.story.as_ref()),
-                    cell_cascade(body),
-                ),
-                None => (
-                    fallback.stories.first(),
-                    shape_cascade(
-                        &context.parents,
-                        context.presentation,
-                        placeholder,
-                        Some(body),
-                    ),
+            let (cell, path, body, _) = choice;
+            let live = match *cell {
+                Some((row, column)) if shape.table_structure.is_some() => {
+                    let Some(cell) = moved.get(&[row, column]) else {
+                        continue;
+                    };
+                    cell.story.as_ref()
+                }
+                Some((row, column)) => fallback
+                    .table
+                    .as_ref()
+                    .and_then(|table| table.rows.get(row))
+                    .and_then(|row| row.cells.get(column))
+                    .and_then(|cell| cell.story.as_ref()),
+                None => fallback.stories.first(),
+            };
+            if !admitted {
+                let cost = push_cost(out.len(), json_len(&record));
+                if !self.budget.admit(cost, 1) {
+                    return;
+                }
+                admitted = true;
+            }
+            let cascade = match cell {
+                Some(_) => cell_cascade(body),
+                None => shape_cascade(
+                    &context.parents,
+                    context.presentation,
+                    shape.placeholder.as_ref(),
+                    Some(body),
                 ),
             };
-            let equations_only = fallback_story.is_some_and(fallback_has_text);
-            let (_, path, _) = &paragraphs[0];
+            let equations_only = live.is_some_and(fallback_has_text)
+                || fallback_body(node, *cell).is_some_and(|body| {
+                    body.paragraphs
+                        .iter()
+                        .flat_map(|p| &p.runs)
+                        .any(|run| !run.text.trim().is_empty())
+                });
             let story = ExportStory {
                 id: format!("{}.t{}", record.id, record.stories.len()),
-                anchor: anchor(path[..path.len() - 1].to_vec()),
+                anchor: anchor(path.clone()),
                 paragraphs: Vec::new(),
             };
             let cost = push_cost(record.stories.len(), json_len(&story));
@@ -1069,20 +1116,22 @@ impl<T: ReadTxn> Walker<'_, T> {
             let story = record.stories.last_mut().expect("just pushed");
             self.choice_paragraphs(story, choice, cascade, equations_only, context, anchor);
         }
-        out.push(record);
+        if admitted {
+            out.push(record);
+        }
     }
 
     fn choice_paragraphs(
         &mut self,
         story: &mut ExportStory,
-        (_, body, paragraphs): &ChoiceStory,
+        (_, path, body, paragraphs): &ChoiceStory,
         cascade: ParagraphCascade<'_>,
         equations_only: bool,
         context: &SlideContext<'_>,
         anchor: impl Fn(Vec<u32>) -> PptxAnchor,
     ) {
         let mut counters = ListCounters::default();
-        for (index, path, runs) in paragraphs {
+        for (index, paragraph_ordinal, runs) in paragraphs {
             if !self.budget.visit() {
                 return;
             }
@@ -1094,11 +1143,11 @@ impl<T: ReadTxn> Walker<'_, T> {
             let authored = source.properties.bullet.as_ref();
             let properties = cascade.properties(*index, level, authored);
             let mut pending = Vec::new();
-            let at = anchor(path.clone());
+            let at = anchor([path.as_slice(), &[*paragraph_ordinal]].concat());
             let has_text = !equations_only
                 && runs
                     .iter()
-                    .any(|(_, run)| run.is_some_and(|i| !source.runs[i].text.is_empty()));
+                    .any(|(_, run)| run.is_none_or(|i| !source.runs[i].text.is_empty()));
             let list = paragraph_list(
                 &mut counters,
                 &properties,
@@ -1133,7 +1182,7 @@ impl<T: ReadTxn> Walker<'_, T> {
                     self.budget.stopped = true;
                     return;
                 }
-                let at = anchor([path.as_slice(), &[*ordinal]].concat());
+                let at = anchor([path.as_slice(), &[*paragraph_ordinal, *ordinal]].concat());
                 let run = self.choice_run(
                     run,
                     properties.default_run.as_ref(),
@@ -1141,6 +1190,18 @@ impl<T: ReadTxn> Walker<'_, T> {
                     context,
                     &mut pending,
                 );
+                if let Some(last) = paragraph.runs.last_mut()
+                    && last.marks == run.marks
+                    && last.link == run.link
+                    && let ExportRunKind::Text { text: previous } = &mut last.content
+                    && let ExportRunKind::Text { text } = &run.content
+                {
+                    if !self.budget.admit(escaped_len(text), 0) {
+                        return;
+                    }
+                    previous.push_str(text);
+                    continue;
+                }
                 let cost = push_cost(paragraph.runs.len(), json_len(&run));
                 if !self.budget.admit(cost, 0) {
                     return;

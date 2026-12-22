@@ -35,13 +35,8 @@ fn render(
         built: 0,
     };
     'slides: for slide in &content.slides {
-        if !renderer.slide(slide) {
+        if !renderer.slide(slide) || !renderer.shapes(&slide.shapes) {
             break;
-        }
-        for shape in &slide.shapes {
-            if !renderer.shape(shape) {
-                break 'slides;
-            }
         }
         if let Some(notes) = &slide.notes
             && !renderer.notes(notes)
@@ -330,6 +325,9 @@ impl Validator {
                     )));
                 }
                 match &cell.story {
+                    Some(_) if matches!(shape_anchor, PptxAnchor::SourcePart { .. }) => {
+                        return Err(invalid("a sourcePart table cannot contain cell stories"));
+                    }
                     Some(story) => {
                         if cell.anchor != story.anchor {
                             return Err(invalid(format!(
@@ -854,6 +852,14 @@ fn story_text(story: &ExportStory) -> bool {
     story.paragraphs.iter().any(has_text)
 }
 
+fn blank_run(run: &ExportRun) -> bool {
+    match &run.content {
+        ExportRunKind::Text { text } | ExportRunKind::Field { text, .. } => text.trim().is_empty(),
+        ExportRunKind::LineBreak => true,
+        ExportRunKind::Unsupported { .. } => false,
+    }
+}
+
 /// The fewest bytes `text` escapes to: a line separator, three bytes, becomes one space and
 /// nothing else shrinks.
 fn least(text: &str) -> usize {
@@ -1001,14 +1007,23 @@ impl Renderer {
         })
     }
 
-    fn shape(&mut self, shape: &ExportShape) -> bool {
-        let title = is_title(shape);
-        for story in &shape.stories {
-            for paragraph in story
-                .paragraphs
-                .iter()
-                .filter(|paragraph| has_text(paragraph))
-            {
+    fn shapes(&mut self, shapes: &[ExportShape]) -> bool {
+        shapes
+            .iter()
+            .enumerate()
+            .all(|(i, shape)| self.shape(shape, shapes.get(i + 1)))
+    }
+
+    fn shape(&mut self, shape: &ExportShape, next: Option<&ExportShape>) -> bool {
+        let paragraphs = shape.stories.iter().flat_map(|story| &story.paragraphs);
+        let paired = shape.kind == ExportShapeKind::Shape
+            && next.is_some_and(|choice| {
+                choice.kind == ExportShapeKind::Unknown
+                    && choice.id.strip_suffix(".c") == Some(shape.id.as_str())
+            });
+        if !paired || !paragraphs.clone().flat_map(|p| &p.runs).all(blank_run) {
+            let title = is_title(shape);
+            for paragraph in paragraphs.filter(|p| has_text(p)) {
                 if !self.block(least_runs(&paragraph.runs), |renderer| {
                     renderer.paragraph(paragraph, title)
                 }) {
@@ -1033,7 +1048,7 @@ impl Renderer {
         {
             return false;
         }
-        shape.children.iter().all(|child| self.shape(child))
+        self.shapes(&shape.children)
     }
 
     fn object(&mut self, shape: &ExportShape, object: &ExportObject) -> String {

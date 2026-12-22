@@ -3,7 +3,8 @@ use super::*;
 const MARKER: &str = "<!-- pptx-unsupported: a14:m -->";
 const WORDS: &str = r#"<a:p><a:pPr algn="ctr"><a:buChar char="*"/></a:pPr>
     <a:r><a:t>First </a:t></a:r><eq:m/><a:r><a:t> last</a:t></a:r></a:p>
-    <a:p><a:r><a:rPr b="1"/><a:t>Next</a:t></a:r><a:br/>
+    <a:p><a:r><a:rPr b="1"/><a:t>Ne</a:t></a:r>
+    <a:r><a:rPr b="1"/><a:t>xt</a:t></a:r><a:br/>
     <a:fld id="f" type="slidenum"><a:t>7</a:t></a:fld></a:p>"#;
 
 fn deck(shapes: &str) -> Vec<u8> {
@@ -92,6 +93,14 @@ fn export(shapes: &str) -> PptxStructuredContent {
     export_pptx_structured(&deck(shapes), &PptxExportOptions::default()).unwrap()
 }
 
+fn read(session: &DeckSession) -> PptxStructuredContent {
+    session
+        .export_structured(&Default::default())
+        .unwrap()
+        .unwrap()
+        .content
+}
+
 fn markdown(content: &PptxStructuredContent) -> String {
     render_pptx_markdown(content, &PptxMarkdownOptions::default())
         .unwrap()
@@ -132,6 +141,8 @@ fn choice_words_and_equations_keep_their_order_and_source_paths() {
             && d.anchor.as_ref() == Some(&equation.anchor)
     }));
     let second = &story.paragraphs[1].runs;
+    assert_eq!(second[0].anchor, at(&[0, 0, 2, 0, 0, 2, 3, 0]));
+    assert!(matches!(&second[0].content, ExportRunKind::Text { text } if text == "Next"));
     assert_eq!(second[1].content, ExportRunKind::LineBreak);
     assert!(matches!(&second[2].content, ExportRunKind::Field { text, .. } if text == "7"));
     let md = markdown(&content);
@@ -164,12 +175,34 @@ fn body_inherits_lists_alignment_and_marks_like_a_plain_shape() {
 #[test]
 fn title_choice_uses_the_fallback_placeholder() {
     let title = shape(2, "<a:p><a:r><a:t>Title</a:t></a:r><eq:m/></a:p>");
-    let content = export(&alternate(&title, &placeholder("title", "<a:p/>")));
+    let fallback = placeholder("title", "<a:p><a:r><a:t> </a:t></a:r></a:p>");
+    let content = export(&alternate(&title, &fallback));
     let shapes = &content.slides[0].shapes;
+    let plain = export(&fallback);
+    assert_eq!(shapes[0].stories, plain.slides[0].shapes[0].stories);
     assert_eq!(shapes[1].placeholder, shapes[0].placeholder);
     let md = markdown(&content);
     assert_eq!(md.matches("### ").count(), 1);
     assert!(md.contains(&format!("### Title{MARKER}")));
+}
+
+#[test]
+fn numbering_counts_the_equation_but_skips_the_blank_fallback_in_markdown() {
+    let lines = r#"<a:p><a:pPr lvl="1"/><a:r><a:t>Four</a:t></a:r></a:p>
+        <a:p><a:pPr lvl="1"/><eq:m/></a:p>
+        <a:p><a:pPr lvl="1"/><a:r><a:t>Six</a:t></a:r></a:p>"#;
+    let blank = r#"<a:p><a:pPr lvl="1"/><a:r><a:t> </a:t></a:r></a:p>"#;
+    let content = export(&alternate(&shape(2, lines), &placeholder("body", blank)));
+    let fallback = &content.slides[0].shapes[0].stories[0].paragraphs[0];
+    assert!(matches!(
+        fallback.list,
+        Some(ExportList::Number { value: 4, .. })
+    ));
+    let md = markdown(&content);
+    assert_eq!(md.matches("4. ").count(), 1);
+    assert!(md.contains("4. Four"));
+    assert!(md.contains(&format!("5. {MARKER}")));
+    assert!(md.contains("6. Six"));
 }
 
 #[test]
@@ -207,8 +240,7 @@ fn group_visibility_and_other_shape_addresses_follow_the_fallback() {
     assert!(shown.slides[0].shapes[0].children[2].hidden);
 }
 
-#[test]
-fn each_equation_cell_uses_its_own_fallback() {
+fn equation_table() -> String {
     let table = |rows: [[&str; 2]; 2]| {
         let mut cells = String::new();
         for row in rows {
@@ -235,7 +267,12 @@ fn each_equation_cell_uses_its_own_fallback() {
         ["<a:r><a:t>Skip</a:t></a:r>", &format!("{filled}<eq:m/>")],
     ]);
     let fallback = table([[neighbor, ""], ["", filled]]);
-    let content = export(&alternate(&choice, &fallback));
+    alternate(&choice, &fallback)
+}
+
+#[test]
+fn each_equation_cell_uses_its_own_fallback() {
+    let content = export(&equation_table());
     assert!(content.slides[0].shapes[0].table.is_some());
     let stories = &content.slides[0].shapes[1].stories;
     assert_eq!(stories.len(), 2);
@@ -250,6 +287,40 @@ fn each_equation_cell_uses_its_own_fallback() {
 }
 
 #[test]
+fn equations_follow_original_cells_through_row_edits() {
+    let session = DeckSession::open(&deck(&equation_table()), 1).unwrap();
+    let snapshot = session.snapshot().unwrap();
+    let slide = &snapshot.slides[0];
+    let shape = &slide.shapes[0].id;
+    let ctx = crate::EditCtx::local("test");
+    session
+        .insert_table_row(
+            &ctx,
+            &slide.id,
+            shape,
+            0,
+            crate::TableInsertPosition::Before,
+            &[String::new(), "New".into()],
+        )
+        .unwrap();
+    let md = markdown(&read(&session));
+    assert!(md.contains(&format!("Kept{MARKER}")));
+    assert_eq!(md.matches("Filled").count(), 1);
+    assert_eq!(md.matches(MARKER).count(), 2);
+
+    session.delete_table_row(&ctx, &slide.id, shape, 0).unwrap();
+    session.delete_table_row(&ctx, &slide.id, shape, 0).unwrap();
+    let md = markdown(&read(&session));
+    assert!(!md.contains("Kept"));
+    assert_eq!(md.matches("Filled").count(), 1);
+    assert_eq!(md.matches(MARKER).count(), 1);
+    session
+        .delete_table_column(&ctx, &slide.id, shape, 1)
+        .unwrap();
+    assert_eq!(read(&session).slides[0].shapes.len(), 1);
+}
+
+#[test]
 fn a_filled_title_only_adds_the_equation_marker() {
     let fallback = placeholder("title", "<a:p><a:r><a:t>Live</a:t></a:r></a:p>");
     let content = export(&alternate(&shape(2, WORDS), &fallback));
@@ -260,6 +331,20 @@ fn a_filled_title_only_adds_the_equation_marker() {
     let md = markdown(&content);
     assert_eq!(md.matches("### ").count(), 1);
     assert!(md.contains("### Live") && md.contains(MARKER));
+}
+
+#[test]
+fn clearing_fallback_text_does_not_restore_choice_words() {
+    let fallback = shape(2, "<a:p><a:r><a:t>First</a:t></a:r></a:p>");
+    let session = DeckSession::open(&deck(&alternate(&shape(2, WORDS), &fallback)), 1).unwrap();
+    let snapshot = session.snapshot().unwrap();
+    let story = &snapshot.slides[0].shapes[0].text_stories[0];
+    session
+        .delete_text(&crate::EditCtx::local("test"), &story.id, 0, 5)
+        .unwrap();
+    let md = markdown(&read(&session));
+    assert!(md.contains(MARKER));
+    assert!(!md.contains("First") && !md.contains("Next"));
 }
 
 #[test]
@@ -290,6 +375,17 @@ fn source_anchors_must_belong_to_their_parent_and_increase_in_order() {
     let mut broken = content.clone();
     broken.slides[0].shapes[1].stories[0].paragraphs.swap(0, 1);
     rejected(&broken);
+    let mut broken = export(&equation_table());
+    let mut table = broken.slides[0].shapes[0].table.take().unwrap();
+    let choice = &mut broken.slides[0].shapes[1];
+    table.rows.truncate(1);
+    table.rows[0].cells.truncate(1);
+    let cell = &mut table.rows[0].cells[0];
+    let story = choice.stories.remove(0);
+    cell.anchor = story.anchor.clone();
+    cell.story = Some(story);
+    choice.table = Some(table);
+    rejected(&broken);
     let mut broken = content;
     let runs = &mut broken.slides[0].shapes[1].stories[0].paragraphs[0].runs;
     runs.swap(0, 1);
@@ -302,7 +398,9 @@ fn source_anchors_must_belong_to_their_parent_and_increase_in_order() {
 #[test]
 fn choices_accept_strict_and_reject_unrelated_namespaces() {
     let strict = export_pptx_structured(&package(&equation(), true), &Default::default()).unwrap();
-    assert_eq!(markdown(&strict), markdown(&export(&equation())));
+    let md = markdown(&strict);
+    assert!(md.contains(MARKER));
+    assert_eq!(md, markdown(&export(&equation())));
     for other in [
         equation().replace("<eq:m/>", r#"<eq:m xmlns:eq="urn:other"/>"#),
         equation().replace(r#"Requires="eq""#, r#"Requires="a""#),
@@ -335,8 +433,6 @@ fn unequal_shape_counts_do_not_pair_a_prefix() {
 fn live_and_duplicated_slides_need_a_matching_shape_and_source_bytes() {
     let session = DeckSession::open(&deck(&equation()), 1).unwrap();
     let joined = DeckSession::open_from_update(&session.encode_state_as_update_v1(), 2).unwrap();
-    let options = PptxExportOptions::default();
-    let read = |s: &DeckSession| s.export_structured(&options).unwrap().unwrap().content;
     let joined = read(&joined);
     assert_eq!(joined.slides[0].shapes.len(), 1);
     assert!(!markdown(&joined).contains(MARKER));

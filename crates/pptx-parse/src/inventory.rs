@@ -321,8 +321,13 @@ fn branch_with_index(alternate: &XmlElement) -> Option<(usize, &XmlElement)> {
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const A14: &str = "http://schemas.microsoft.com/office/drawing/2010/main";
 
-type ChoiceParagraph = (usize, Vec<u32>, Vec<(u32, Option<usize>)>);
-type ChoiceStory = (Option<(usize, usize)>, TextBody, Vec<ChoiceParagraph>);
+type ChoiceParagraph = (usize, u32, Vec<(u32, Option<usize>)>);
+type ChoiceStory = (
+    Option<(usize, usize)>,
+    Vec<u32>,
+    TextBody,
+    Vec<ChoiceParagraph>,
+);
 type EquationChoices = BTreeMap<Vec<u32>, (Vec<u32>, String, Vec<ChoiceStory>)>;
 
 impl PptxPackage {
@@ -515,21 +520,31 @@ impl Scoped<'_> {
             }
             let mut runs = Vec::new();
             let mut modeled = 0..parsed.runs.len();
+            let mut namespaces = BTreeMap::new();
             for child in paragraph.children() {
-                if child.is(A14, "m") {
+                let name = child.xml.name.as_str();
+                let (prefix, local) = name.split_once(':').unwrap_or(("", name));
+                let uri = if child.xml.attributes.keys().any(|k| k.starts_with("xmlns")) {
+                    child.namespace(prefix)
+                } else {
+                    *namespaces
+                        .entry(prefix)
+                        .or_insert_with(|| paragraph.namespace(prefix))
+                };
+                if local == "m" && uri == Some(A14) {
                     budget.charge_run("mc:Choice").ok()?;
                     has_equation = true;
                     runs.push((child.ordinal, None));
-                } else if matches!(child.xml.local_name(), "r" | "br" | "fld")
+                } else if matches!(local, "r" | "br" | "fld")
                     && let Some(run) = modeled.next()
-                    && child.is(DRAWINGML_NS, child.xml.local_name())
+                    && matches!(uri, Some(DRAWINGML_NS | STRICT_DRAWINGML_NS))
                 {
                     runs.push((child.ordinal, Some(run)));
                 }
             }
-            paragraphs.push((index, paragraph.path(), runs));
+            paragraphs.push((index, paragraph.ordinal, runs));
         }
-        has_equation.then_some((cell, body, paragraphs))
+        has_equation.then(|| (cell, self.path(), body, paragraphs))
     }
 }
 
