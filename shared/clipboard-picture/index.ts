@@ -1,7 +1,6 @@
 import { readImageHeader } from './imageHeader';
 
 export const MAX_PICTURE_BYTES = 8 * 1024 * 1024;
-export const MAX_PICTURE_PIXELS = 16_777_216;
 export const MAX_CLIPBOARD_PICTURES = 8;
 
 const imageTypes: Readonly<Record<string, string>> = Object.freeze({
@@ -102,8 +101,6 @@ export async function readClipboardPictures(files: readonly File[]): Promise<{
     const header = readImageHeader(bytes);
     if (!header || (header.type !== 'image/png' && header.type !== 'image/jpeg')) {
       refused.push('unsupported');
-    } else if (header.width * header.height > MAX_PICTURE_PIXELS) {
-      refused.push('too-large');
     } else {
       pictures.push({ bytes, type: header.type, name: file.name });
     }
