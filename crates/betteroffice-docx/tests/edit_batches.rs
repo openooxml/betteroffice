@@ -181,6 +181,21 @@ fn texts(document: &Document) -> Vec<String> {
 }
 
 #[test]
+fn a_batch_keeps_an_untouched_paragraph_with_a_missing_comment() {
+    let untouched = UNTOUCHED.replace(
+        "<w:r><w:t>Delta untouched</w:t></w:r>",
+        r#"<w:commentRangeStart w:id="07"/><w:r><w:t>Delta untouched</w:t></w:r><w:commentRangeEnd w:id="07"/><w:r><w:commentReference w:id="07"/></w:r>"#,
+    );
+    let source = package_with(&body().replace(UNTOUCHED, &untouched));
+    let mut document = Document::open(&source).unwrap();
+    let batch = request(&document, json!([insert_text("1A000005", " typed")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    let xml = document_xml(&document.save().unwrap());
+    assert!(xml.contains("typed"), "{xml}");
+    assert!(xml.contains(&untouched), "{xml}");
+}
+
+#[test]
 fn a_batch_built_against_an_older_version_is_refused() {
     let mut document = Document::open(&package()).unwrap();
     let stale = request(&document, json!([insert_text("1A000005", " second")]));
