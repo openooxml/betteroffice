@@ -254,7 +254,7 @@ export class CollabRelay {
     if (!this.#authorize(state)) return false;
     try {
       const sent = state.ws.send(frame.slice());
-      if (sent !== 0 && sent !== -1) return true;
+      if (sent !== 0) return true;
     } catch {}
     this.#close(state, 1013, "delivery dropped, reconnect");
     this.detach(state.ws);
@@ -458,6 +458,7 @@ export class CollabRelay {
   get websocket() {
     return {
       maxPayloadLength: MAX_COLLABORATION_FRAME_BYTES + 4096,
+      backpressureLimit: MAX_COLLABORATION_FRAME_BYTES + 2 * 1024 * 1024,
       open: (ws: RelaySocket) => {
         const handle = ws.data?.handle;
         const resolved = handle ? this.resolve(handle) : null;

@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { createConnection } from "node:net";
 
 import { generateKeyPair } from "../proof";
 import { startServer } from "../server";
@@ -20,9 +21,11 @@ import {
   encodeSyncStep1,
   encodeSyncStep2,
   encodeUpdateFrame,
+  encodeVarUint,
+  MAX_COLLABORATION_FRAME_BYTES,
 } from "./frames";
 import { CollabRelay, MAX_AWARENESS_CLIENTS_PER_SOCKET, type RelaySocket } from "./relay";
-import { decodeSequenceAck, encodeSequencedFrame, type SocketSaveBarrier } from "./sequence";
+import { decodeSequenceAck, encodeSequenceAck, encodeSequencedFrame, type SocketSaveBarrier } from "./sequence";
 import { CollaborationProvider as DocxProvider } from "../../../../packages/docx/src/collaboration/index";
 import { CollaborationProvider as XlsxProvider } from "../../../../packages/xlsx/src/collaboration/index";
 import { CollaborationProvider as PptxProvider } from "../../../../packages/pptx/src/collaboration/index";
@@ -99,8 +102,8 @@ async function hydrate(s: Setup, handle: string, clientId: number): Promise<Hydr
   return Object.assign(await openTestClient(decodeJoinPayload(join), source, clientId), { baselineGeneration: join.baselineGeneration });
 }
 
-async function waitFor(fn: () => boolean, label: string): Promise<void> {
-  const deadline = Date.now() + 8000;
+async function waitFor(fn: () => boolean, label: string, timeoutMs = 8000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
   while (!fn()) {
     if (Date.now() > deadline) throw new Error(`timeout waiting for ${label}`);
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -291,7 +294,137 @@ describe("collab relay", () => {
     });
   }
 
-  for (const failure of [0, -1, "throw"] as const) {
+  test("queued sync replies, broadcasts and sequence acknowledgements stay attached and in order", async () => {
+    const h = makeHarness();
+    addToken(h, TOKENS[0]!, "user-a");
+    addToken(h, TOKENS[1]!, "user-b");
+    const a = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[0]!, accessTokenTtl: 0, mode: "edit" });
+    const b = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[1]!, accessTokenTtl: 0, mode: "edit" });
+    const relay = new CollabRelay(h.registry);
+    const frames: Uint8Array[] = [];
+    const closed: number[] = [];
+    const queued: RelaySocket = {
+      send: (frame) => { frames.push(frame); return -1; },
+      close: (code) => { closed.push(code!); },
+    };
+    const peer: RelaySocket = { send: (frame) => frame.length, close: () => {} };
+    relay.attach(queued, relay.resolve(a.user.id)!, a.session.baselineGeneration);
+    relay.attach(peer, relay.resolve(b.user.id)!, b.session.baselineGeneration);
+    const client = await openTestClient(b.joinPayload, b.session.sourceBytes!, 909201);
+    try {
+      const connectionId = crypto.randomUUID();
+      const vector = client.encodeStateVector();
+      const reply = encodeSyncStep2(a.session.replica!.encodeStateAsUpdate(vector));
+      const request = encodeSyncStep1(a.session.replica!.encodeStateVector());
+      relay.handleMessage(queued, encodeSequencedFrame({ connectionId, seq: 0 }));
+      relay.handleMessage(queued, encodeSequencedFrame({ connectionId, seq: 1 }, encodeSyncStep1(vector)));
+      expect(relay.appliedSequence(a.session, a.user.id, connectionId)).toBe(1);
+
+      client.edit("queued-broadcast ", 0);
+      const update = encodeUpdateFrame(client.encodeStateAsUpdate());
+      relay.handleMessage(peer, update);
+      relay.handleMessage(queued, encodeSequencedFrame({ connectionId, seq: 2 }, encodeQueryAwarenessFrame()));
+      expect(closed).toEqual([]);
+      expect(relay.hasSocket(a.session, a.user.id)).toBe(true);
+      expect(relay.appliedSequence(a.session, a.user.id, connectionId)).toBe(2);
+      expect(frames).toEqual([
+        reply, request, encodeSequenceAck({ connectionId, seq: 1 }), update, encodeSequenceAck({ connectionId, seq: 2 }),
+      ]);
+    } finally {
+      client.destroy();
+      a.session.abandon();
+    }
+  });
+
+  test("a paused TCP reader receives a maximum sync reply and subsequent frames in order", async () => {
+    const h = makeHarness();
+    addToken(h, TOKENS[0]!, "user-a");
+    const a = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[0]!, accessTokenTtl: 0, mode: "edit" });
+    cleanups.push(() => a.session.abandon());
+    const relay = new CollabRelay(h.registry);
+    const websocket = relay.websocket;
+    const data = { handle: a.user.id, baselineGeneration: a.session.baselineGeneration };
+    let socket!: RelaySocket & Pick<Bun.ServerWebSocket, "getBufferedAmount">;
+    const server = Bun.serve<typeof data>({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request, server) {
+        if (!server.upgrade(request, { data })) return new Response("upgrade failed", { status: 400 });
+      },
+      websocket: {
+        ...websocket,
+        open(ws: typeof socket) {
+          socket = ws;
+          websocket.open(ws);
+        },
+      } as never,
+    });
+    servers.push(server);
+    const raw = createConnection({ host: "127.0.0.1", port: server.port! });
+    cleanups.push(() => { raw.destroy(); });
+    const chunks: Buffer[] = [];
+    let received = 0;
+    let failure: Error | undefined;
+    raw.on("error", (error) => { failure = error; });
+    raw.on("data", (chunk: Buffer) => { chunks.push(chunk); received += chunk.length; });
+    raw.write([
+      "GET /collab HTTP/1.1",
+      `Host: 127.0.0.1:${server.port}`,
+      "Connection: Upgrade",
+      "Upgrade: websocket",
+      "Sec-WebSocket-Version: 13",
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+      "", "",
+    ].join("\r\n"));
+    await waitFor(() => {
+      if (failure) throw failure;
+      return Buffer.concat(chunks).includes("\r\n\r\n");
+    }, "WebSocket upgrade");
+    expect(Buffer.concat(chunks).toString()).toStartWith("HTTP/1.1 101");
+    raw.pause();
+    chunks.length = 0;
+    received = 0;
+
+    const replica = a.session.replica!;
+    const syncHeaderBytes = 2 + encodeVarUint(MAX_COLLABORATION_FRAME_BYTES).byteLength;
+    const update = new Uint8Array(MAX_COLLABORATION_FRAME_BYTES - syncHeaderBytes).fill(0x5a);
+    const reply = encodeSyncStep2(update);
+    expect(reply.byteLength).toBe(MAX_COLLABORATION_FRAME_BYTES);
+    const connectionId = crypto.randomUUID();
+    const acks = [1, 2, 3, 4].map((seq) => encodeSequenceAck({ connectionId, seq }));
+    const small = [encodeSyncStep1(replica.encodeStateVector()), ...acks];
+    const encode = spyOn(replica, "encodeStateAsUpdate").mockReturnValueOnce(update);
+    try {
+      relay.handleMessage(socket, encodeSequencedFrame({ connectionId, seq: 0 }));
+      relay.handleMessage(socket, encodeSequencedFrame({ connectionId, seq: 1 }, encodeSyncStep1(Uint8Array.of(0))));
+      expect(socket.getBufferedAmount()).toBeGreaterThan(0);
+      for (let seq = 2; seq <= acks.length; seq++) {
+        relay.handleMessage(socket, encodeSequencedFrame({ connectionId, seq }, encodeQueryAwarenessFrame()));
+      }
+      expect(relay.hasSocket(a.session, a.user.id)).toBe(true);
+    } finally {
+      encode.mockRestore();
+    }
+
+    const header = Buffer.alloc(10);
+    header.set([0x82, 127]);
+    header.writeBigUInt64BE(BigInt(reply.byteLength), 2);
+    const expected = Buffer.concat([header, reply, ...small.flatMap((frame) => {
+      expect(frame.byteLength).toBeLessThan(126);
+      return [Buffer.from([0x82, frame.byteLength]), frame];
+    })]);
+    expect(websocket.backpressureLimit).toBeGreaterThanOrEqual(expected.length);
+    raw.resume();
+    await waitFor(() => {
+      if (failure) throw failure;
+      return received >= expected.length || raw.destroyed;
+    }, "queued WebSocket frames", 30_000);
+    expect(received).toBe(expected.length);
+    expect(Buffer.concat(chunks).equals(expected)).toBe(true);
+    expect(socket.readyState).toBe(WebSocket.OPEN);
+  }, 45_000);
+
+  for (const failure of [0, "throw"] as const) {
     for (const delivery of ["broadcast", "sync"] as const) {
       test(`${delivery} delivery ${failure} closes and detaches the dropped socket`, async () => {
         const h = makeHarness();
