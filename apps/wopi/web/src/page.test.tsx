@@ -210,6 +210,8 @@ async function mount(replaceBeforeAttach = false, format: PreparedFile["format"]
     failSource() { failSource = true; },
     closedEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode("event: closed\ndata: {}\n\n")); },
     savedEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode('event: saved\ndata: {"itemVersion":"2"}\n\n')); },
+    saveFailedEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode('event: saveFailed\ndata: {"kind":"network"}\n\n')); },
+    tokenExpiringEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode("event: tokenExpiring\ndata: {}\n\n")); },
     viewOnlyEvent() {
       canWrite = false;
       readOnlyRelay = true;
@@ -1050,8 +1052,42 @@ test("source and join from different generations retry before preparing an edito
   expect(baseline.join.baselineGeneration).toBe(2);
 });
 
-test.each(["unauthorized", "rejected upgrade", "closed event"])("an ended session blocks input and stops retries after %s", async (reason) => {
+test("a failed server autosave shows Save failed", async () => {
   const h = await mount();
+  await act(async () => h.saveFailedEvent());
+  expect(h.view.getByRole("status").textContent).toBe("Save failed");
+});
+
+test.each([false, true])("token expiry directs the user back to the host with pending edits=%s", async (pending) => {
+  const expiresAt = Date.now() + 60000;
+  const h = await mount(false, "docx", { tokenExpiresAt: expiresAt });
+  hasPendingUpdates = () => pending;
+  const clock = spyOn(Date, "now").mockReturnValue(expiresAt);
+  try {
+    await act(async () => h.closedEvent());
+    const message = h.view.getByRole("alert").textContent;
+    expect(message).toMatch(/session.*ended.*open the document.*from the host/i);
+    expect(message).not.toMatch(/reload/i);
+    if (pending) {
+      expect(message).toMatch(/download.*first.*reopen/i);
+      expect(h.view.getByRole("button", { name: "Download recovered document" })).toBeDefined();
+    }
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("token expiring then a session end before the page clock reaches expiry directs the user back to the host", async () => {
+  const h = await mount(false, "docx", { tokenExpiresAt: Date.now() + 60000 });
+  await act(async () => h.tokenExpiringEvent());
+  await act(async () => h.closedEvent());
+  const message = h.view.getByRole("alert").textContent;
+  expect(message).toMatch(/session.*ended.*open the document.*from the host/i);
+  expect(message).not.toMatch(/reload/i);
+});
+
+test.each(["unauthorized", "rejected upgrade", "closed event"])("an ended session blocks input and stops retries after %s", async (reason) => {
+  const h = await mount(false, "docx", { tokenExpiresAt: Date.now() + 60000 });
   await act(async () => {
     if (reason === "closed event") {
       h.endSession();
