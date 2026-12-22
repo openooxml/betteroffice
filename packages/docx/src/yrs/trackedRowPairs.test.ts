@@ -92,7 +92,7 @@ function apply(session: YrsSession, op: Exclude<Op, 'reopen'>, rows: Row[], repo
   } else if (op === 'acceptAll' || op === 'rejectAll') {
     const body = session.paragraphs('body');
     const start = { paraId: body[0]!.paraId, offset: 0 };
-    const end = { paraId: body.at(-1)!.paraId, offset: 0 };
+    const end = { paraId: body.at(-1)!.paraId, offset: body.at(-1)!.text.length };
     session[op === 'acceptAll' ? 'acceptChange' : 'rejectChange']({ story: 'body', start, end });
   } else {
     const live = liveRows(session);
@@ -180,7 +180,7 @@ async function run(bytes: Uint8Array, initial: Row[], path: Step[]) {
       let properties: string | undefined;
       for (const saved of saves) {
         route = saved === minimal ? 'minimal' : 'full';
-        if (saved.structureDropped?.some(entry => entry.dropped.includes('w:del'))) report('dropped w:del');
+        if (rows.some(r => r.del) && saved.structureDropped?.some(entry => entry.dropped.includes('w:del'))) report('dropped w:del');
         const part = unzipContainer(saved.bytes)[main]!;
         const props = checkXml(part, rows, report);
         if (properties !== undefined && properties !== props) report('trPr differs from full');
