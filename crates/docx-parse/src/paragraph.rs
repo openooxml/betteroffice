@@ -545,7 +545,7 @@ pub(crate) fn parse_tracked_change_info(element: &XmlElement) -> TrackedChangeIn
     let parsed = element
         .attribute(Some("w"), "id")
         .and_then(parse_javascript_integer_prefix)
-        .filter(|id| id.fract() == 0.0 && *id >= 0.0)
+        .filter(|id| id.fract() == 0.0)
         .unwrap_or(0.0);
     let author = element
         .attribute(Some("w"), "author")
