@@ -28,6 +28,7 @@ fn render(
         anchors: Vec::new(),
         lossy: BTreeSet::new(),
         diagnostics: content.diagnostics.clone(),
+        started_shapes: 0,
         max_bytes,
         truncated: false,
         in_list: false,
@@ -55,36 +56,10 @@ fn render(
         }
         renderer.end_list();
     }
-    let mut diagnostics = renderer.diagnostics;
-    if shown < content.slides.len() {
-        let (kept, dropped) = content.slides.split_at(shown);
-        let mut ids = HashSet::new();
-        let mut parts = HashSet::new();
-        for slide in dropped {
-            if let PptxAnchor::Slide { slide_id } = &slide.anchor {
-                ids.insert(slide_id);
-            }
-            if let Some(source) = &slide.provenance {
-                parts.insert(&source.part);
-            }
-        }
-        for slide in kept {
-            if let Some(source) = &slide.provenance {
-                parts.remove(&source.part);
-            }
-        }
-        diagnostics.retain(|d| match &d.anchor {
-            Some(
-                PptxAnchor::Slide { slide_id }
-                | PptxAnchor::Shape { slide_id, .. }
-                | PptxAnchor::Notes { slide_id, .. }
-                | PptxAnchor::Comment { slide_id, .. }
-                | PptxAnchor::Range(TextRange { slide_id, .. }),
-            ) => !ids.contains(slide_id),
-            Some(PptxAnchor::SourcePart { part, .. }) => !parts.contains(part),
-            None => true,
-        });
+    if renderer.truncated && !renderer.diagnostics.is_empty() {
+        renderer.retain_shown_diagnostics(&content.slides, shown);
     }
+    let mut diagnostics = renderer.diagnostics;
     for message in &renderer.lossy {
         diagnostics.push(ExportDiagnostic {
             code: ExportDiagnosticCode::MarkdownLossy,
@@ -560,6 +535,7 @@ struct Renderer {
     anchors: Vec<MarkdownAnchor>,
     lossy: BTreeSet<&'static str>,
     diagnostics: Vec<ExportDiagnostic>,
+    started_shapes: usize,
     max_bytes: usize,
     truncated: bool,
     in_list: bool,
@@ -1041,6 +1017,64 @@ fn alternative_text(shape: &ExportShape) -> Option<&str> {
 }
 
 impl Renderer {
+    fn retain_shown_diagnostics(&mut self, slides: &[ExportSlide], started_slides: usize) {
+        let mut dropped_slides = HashSet::new();
+        let mut dropped_shapes = HashSet::new();
+        let mut sources = HashMap::new();
+        let mut depths = BTreeSet::new();
+        let mut count = 0;
+        for (index, slide) in slides.iter().enumerate() {
+            if index >= started_slides
+                && let PptxAnchor::Slide { slide_id } = &slide.anchor
+            {
+                dropped_slides.insert(slide_id.as_str());
+            }
+            if let Some(source) = &slide.provenance {
+                depths.insert(source.path.len());
+                sources
+                    .entry((&source.part, source.path.as_slice()))
+                    .or_insert(index < started_slides);
+            }
+            let mut pending: Vec<_> = slide.shapes.iter().rev().collect();
+            while let Some(shape) = pending.pop() {
+                pending.extend(shape.children.iter().rev());
+                count += 1;
+                let shown = count <= self.started_shapes;
+                if !shown
+                    && let PptxAnchor::Shape { slide_id, shape_id } = &shape.anchor
+                {
+                    dropped_shapes.insert((slide_id.as_str(), shape_id.as_str()));
+                }
+                let (part, path) = match (&shape.anchor, &shape.provenance) {
+                    (PptxAnchor::SourcePart { part, path, .. }, _) => (part, path),
+                    (_, Some(source)) => (&source.part, &source.path),
+                    _ => continue,
+                };
+                depths.insert(path.len());
+                sources.entry((part, path.as_slice())).or_insert(shown);
+            }
+        }
+        let shown = |slide: &str, shape: &str| {
+            !dropped_slides.contains(slide) && !dropped_shapes.contains(&(slide, shape))
+        };
+        self.diagnostics.retain(|d| match &d.anchor {
+            Some(
+                PptxAnchor::Slide { slide_id }
+                | PptxAnchor::Notes { slide_id, .. }
+                | PptxAnchor::Comment { slide_id, .. },
+            ) => !dropped_slides.contains(slide_id.as_str()),
+            Some(PptxAnchor::Shape { slide_id, shape_id }) => shown(slide_id, shape_id),
+            Some(PptxAnchor::Range(range)) => shown(&range.slide_id, &range.shape_id),
+            Some(PptxAnchor::SourcePart { part, path, .. }) => depths
+                .range(..=path.len())
+                .rev()
+                .find_map(|&len| sources.get(&(part, &path[..len])))
+                .copied()
+                .unwrap_or(true),
+            None => true,
+        });
+    }
+
     fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
             output: self.output.len(),
@@ -1143,13 +1177,14 @@ impl Renderer {
     }
 
     fn shape(&mut self, shape: &ExportShape, next: Option<&ExportShape>) -> bool {
+        self.started_shapes += 1;
         let paragraphs = shape.stories.iter().flat_map(|story| &story.paragraphs);
-        let choice = next.filter(|choice| {
+        let has_choice = next.is_some_and(|choice| {
             choice.kind == ExportShapeKind::Unknown
                 && choice.id.strip_suffix(".c") == Some(shape.id.as_str())
         });
         if shape.kind != ExportShapeKind::Shape
-            || choice.is_none()
+            || !has_choice
             || !paragraphs.clone().flat_map(|p| &p.runs).all(blank_run)
         {
             let title = is_title(shape);
@@ -1164,12 +1199,6 @@ impl Renderer {
         if let Some(table) = &shape.table
             && !self.table(&shape.anchor, table)
         {
-            if let Some(PptxAnchor::SourcePart { part, path, .. }) = choice.map(|c| &c.anchor) {
-                self.diagnostics.retain(|d| {
-                    !matches!(&d.anchor, Some(PptxAnchor::SourcePart { part: owner, path: at, .. })
-                        if owner == part && at.starts_with(path))
-                });
-            }
             return false;
         }
         if let Some(object) = &shape.object
@@ -1684,6 +1713,7 @@ mod tests {
         let hello = "<a:r><a:t>Hello</a:t></a:r>";
         let spaced = format!("<a:r><a:t>{}Hello</a:t></a:r>", " ".repeat(1_100));
         let lines = format!("<a:r><a:t>A{}B</a:t></a:r>", "\u{2028}\u{2029}".repeat(200));
+        let merged = table_shape(3, true).replace("left 1", &"x".repeat(70_000));
         let picture = format!(
             r#"<p:pic><p:nvPicPr><p:cNvPr id="2" name="Pic" descr="Logo" title="{large}"/></p:nvPicPr></p:pic>"#
         );
@@ -1691,7 +1721,7 @@ mod tests {
             (text_box(hello, &format!(r#"descr="{large}""#)), "Hello"),
             (text_box(&spaced, ""), "Hello"),
             (text_box(&lines, ""), "A  "),
-            (table_shape(3, true).replace("left 1", &large), "right 2"),
+            (merged, "right 2"),
             (picture, "![Logo]()"),
         ] {
             let content = whole(&deck_with_shapes(&shapes), 1_024);

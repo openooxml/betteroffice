@@ -580,14 +580,12 @@ impl<T: ReadTxn> Walker<'_, T> {
         hash
     }
 
-    fn load_story(&mut self, story_id: &str) -> EditResult<Option<StorySnapshot>> {
+    fn load_story(&mut self, story_id: &str, shown: bool) -> EditResult<Option<StorySnapshot>> {
         let story = story_ref(self.txn, story_id)?;
         let length = story.len(self.txn) as usize;
+        let remaining = self.budget.remaining_text;
         if self.budget.bytes + length > self.budget.max_bytes
-            || self
-                .budget
-                .remaining_text
-                .is_some_and(|remaining| length > 4 * remaining + 64 * 1024)
+            || (shown && remaining.is_some_and(|bytes| length > 4 * bytes + 64 * 1024))
         {
             self.budget.stopped = true;
             return Ok(None);
@@ -894,7 +892,7 @@ impl<T: ReadTxn> Walker<'_, T> {
                         _ => None,
                     };
                     for (story_index, story_id) in story_ids.iter().enumerate() {
-                        let Some(story) = self.load_story(story_id)? else {
+                        let Some(story) = self.load_story(story_id, true)? else {
                             return Ok(());
                         };
                         let input = StoryInput {
@@ -1530,7 +1528,7 @@ impl<T: ReadTxn> Walker<'_, T> {
                     .cloned()
                     .unwrap_or(prefix);
                 let story = if story_ids.contains(&story_id) {
-                    let Some(story) = self.load_story(&story_id)? else {
+                    let Some(story) = self.load_story(&story_id, !cell.merged)? else {
                         return Ok(false);
                     };
                     Some(story)
