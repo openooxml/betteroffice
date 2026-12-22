@@ -201,9 +201,8 @@ fn has_inline_text(inlines: &[Inline], omit_hidden: bool) -> bool {
             !display_text.as_deref().unwrap_or(text).trim().is_empty()
         }
         InlineKind::NoteReference { .. } => true,
-        InlineKind::Unsupported { .. } | InlineKind::Image { .. } => {
-            !inline.id.is_empty() || markdown::quotable(inline)
-        }
+        InlineKind::Unsupported { .. } => !inline.id.is_empty() || markdown::quotable(inline),
+        InlineKind::Image { alt_text, .. } => !inline.id.is_empty() || alt_text.is_some(),
         _ => false,
     })
 }

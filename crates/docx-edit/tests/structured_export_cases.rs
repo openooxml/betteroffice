@@ -2305,6 +2305,19 @@ fn quotes_start_below_the_text_of_long_and_empty_numbered_items() {
 }
 
 #[test]
+fn quoted_images_read_as_in_the_body_but_make_no_quote_alone() {
+    let picture = image("rIdMissing", "");
+    let mixed = para("0E82001B", &format!("{}{picture}", run("Logo")));
+    let result = box_markdown(&para("0E82001C", &box_run(1, &mixed)));
+    assert!(result.markdown.ends_with("\n\n> Logo![image]()\n"));
+
+    let alone = para("0E82001D", &picture);
+    let result = box_markdown(&para("0E82001E", &box_run(1, &alone)));
+    assert_box_marker(&result, "wps:txbx");
+    assert!(!result.markdown.contains("\n>"));
+}
+
+#[test]
 fn quotes_leave_out_the_names_and_notes_of_shapes_without_text() {
     let shape = box_run(2, "<w:p/>");
     let blocks = format!("<w:p>{}{shape}</w:p>", run("Total"));

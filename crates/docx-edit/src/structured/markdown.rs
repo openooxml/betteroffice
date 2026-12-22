@@ -626,7 +626,6 @@ pub(super) fn quotable(inline: &Inline) -> bool {
         InlineKind::Unsupported {
             element, alt_text, ..
         } => alt_text.is_some() && !element.starts_with("wps:"),
-        InlineKind::Image { alt_text, .. } => alt_text.is_some(),
         InlineKind::Break { break_type } => *break_type == BreakType::Line,
         _ => true,
     }
