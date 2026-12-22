@@ -268,6 +268,7 @@ const DOCX_COMMAND_POLICIES = {
   collabPipe: { keys: ['provider', 'ops'], exact: true, session: 'collaboration', origin: 'remote',
     payload: (payload) => validPipePayload(payload, MAX_FRAME_BYTES, PIPE_SHAPE) },
   applyEdits: { keys: ['request', 'suggesting'], exact: true },
+  refreshPageNumbers: { keys: [], exact: true },
   setFontEnvironment: { keys: ['faces', 'chains', 'families', 'progressive'], exact: true },
   setContentControlValue: { keys: [] }, addRepeatingItem: { keys: [] }, removeRepeatingItem: { keys: [] },
   openPart: { keys: [] }, ensurePart: { keys: [] }, removePart: { keys: [] },
@@ -308,7 +309,7 @@ const DOCX_COMMAND_POLICIES = {
   toggleMark: { keys: ['mark'] }, formatRange: { keys: ['delta'] }, clearFormatting: { keys: [] },
   setParagraphAttrs: { keys: ['attrs'] }, applyParagraphStyle: { keys: ['styleId'] },
   setReadOnly: { keys: ['readOnly'], exact: true },
-  setRenderEnvironment: { keys: ['themeColors', 'showHiddenText', 'showTableGridlines', 'pageNumberRefresh', 'trackedChangeAppearance', 'reservations'], exact: true },
+  setRenderEnvironment: { keys: ['themeColors', 'showHiddenText', 'showTableGridlines', 'trackedChangeAppearance', 'reservations'], exact: true },
 } satisfies Record<DocxCommandKind, DocxCommandPolicy>;
 
 function commandPolicy(kind: string): DocxCommandPolicy | undefined {
@@ -493,8 +494,6 @@ function validCommandIntent(
       if (!object(payload.themeColors) || !Object.values(payload.themeColors).every(value =>
         typeof value === 'string' && /^[0-9a-f]{6}$/i.test(value)) || !boolean(payload.showHiddenText) ||
         (payload.showTableGridlines !== undefined && !boolean(payload.showTableGridlines)) ||
-        (payload.pageNumberRefresh !== undefined && (!Number.isSafeInteger(payload.pageNumberRefresh) ||
-          (payload.pageNumberRefresh as number) < 0 || (payload.pageNumberRefresh as number) > 0xffffffff)) ||
         (payload.trackedChangeAppearance !== undefined &&
           !oneOf('default', 'word')(payload.trackedChangeAppearance)) ||
         (payload.reservations !== undefined && !validReservationsPayload(payload.reservations))) return refuse('invalid-payload');
@@ -829,6 +828,10 @@ export function preflightDocxCommand(
       if (!range) return refuse('invalid-selection');
       return { status: 'ready', prepared: { command: structuredClone(command), selection, range, cells } };
     }
+  }
+  if (command.kind === 'refreshPageNumbers') {
+    if (readOnly) return refuse('read-only');
+    return { status: 'ready', prepared: { command: structuredClone(command), selection: state.selection, range: null } };
   }
   if (command.kind === 'applyEdits') {
     if (readOnly) return refuse('read-only');
@@ -1223,6 +1226,19 @@ function applyPreparedDocxCommand(
         : retainReservationOwners(reservations, environment?.getLayoutReservations?.() ?? null) }
       : rest, reservations ? (current ? { version: reservations.version, key: reservations.key ?? null } : null) : undefined);
     return result('noop');
+  }
+  if (command.kind === 'refreshPageNumbers') {
+    engine.beginUndoCapture();
+    engine.addUndoBoundary();
+    let refreshed: ReturnType<DocxWorkerCommandEngine['refreshPageNumbers']>;
+    try {
+      refreshed = engine.refreshPageNumbers();
+    } finally {
+      engine.addUndoBoundary();
+    }
+    const projected = result(refreshed.ok && refreshed.changed ? 'applied' : 'noop');
+    projected.editState!.pageNumbers = { seq: command.seq, result: refreshed };
+    return refreshed.ok ? projected : { ...projected, status: 'refused', reason: refreshed.reason };
   }
   if (command.kind === 'applyEdits') {
     const applied = applyCommandBatch(engine, state, command.payload);

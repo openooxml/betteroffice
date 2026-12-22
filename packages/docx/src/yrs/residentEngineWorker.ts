@@ -674,6 +674,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           await loadRustDisplayListQueryEngine();
         }
         if (prefix && !(await host.withFrameWork(async () => canUsePrefix(command, context)))) await completeCommandPrefix(host);
+        if (command.kind === 'refreshPageNumbers' && (changes.layoutStale || layoutDirty)) relayout();
         selectionPage = command.kind === 'moveEmbed'
           ? (command.payload as { drop?: { page?: DocxCommandPageIdentity } } | null)?.drop?.page
           : command.kind === 'selectPoint' || command.kind === 'extendSelection'
@@ -1688,7 +1689,7 @@ function classify(request: ScheduledRequest): SchedulerMessage {
 }
 
 function isUserInputCommand(kind: string): boolean {
-  return kind === 'moveEmbed' || kind === 'resizeObject' || kind === 'moveObject' || kind === 'setSectionMargins' || kind === 'setTabStops' || kind === 'removeTabStop' || kind === 'setHyperlink' || kind === 'setObjectProperties' || kind === 'setSectionProperties' || kind === 'setNoteProperties' || kind === 'setWatermark' || kind === 'setContentControlValue' || kind === 'addRepeatingItem' || kind === 'removeRepeatingItem' || kind === 'openPart' || kind === 'ensurePart' || kind === 'removePart' || kind === 'replaceMatches' || kind === 'undo' || kind === 'redo' || kind === 'select' || kind === 'insertText' || kind === 'replaceSelection' ||
+  return kind === 'refreshPageNumbers' || kind === 'moveEmbed' || kind === 'resizeObject' || kind === 'moveObject' || kind === 'setSectionMargins' || kind === 'setTabStops' || kind === 'removeTabStop' || kind === 'setHyperlink' || kind === 'setObjectProperties' || kind === 'setSectionProperties' || kind === 'setNoteProperties' || kind === 'setWatermark' || kind === 'setContentControlValue' || kind === 'addRepeatingItem' || kind === 'removeRepeatingItem' || kind === 'openPart' || kind === 'ensurePart' || kind === 'removePart' || kind === 'replaceMatches' || kind === 'undo' || kind === 'redo' || kind === 'select' || kind === 'insertText' || kind === 'replaceSelection' ||
     kind === 'deleteBackward' || kind === 'deleteForward' || kind === 'paragraphBreak' || kind === 'lineBreak' ||
     kind === 'toggleMark' || kind === 'formatRange' || kind === 'clearFormatting' ||
     kind === 'setParagraphAttrs' || kind === 'applyParagraphStyle' || kind === 'formatSelection' || kind === 'toggleStrike' ||
@@ -2445,6 +2446,9 @@ async function handle(request: ScheduledRequest): Promise<void> {
       }
       case 'validateEdits':
         value = engine.validateEdits(request.read.request);
+        break;
+      case 'isInContents':
+        value = session.isInContents(request.read.story, request.read.paraId);
         break;
       case 'contentControlHandles': {
         const frame = retainedFrame && retainedLayoutVersion === engine.version() ? retainedFrame : undefined;

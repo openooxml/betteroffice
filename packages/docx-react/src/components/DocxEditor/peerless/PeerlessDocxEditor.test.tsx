@@ -246,11 +246,12 @@ class FakeWorker {
         outcomes: [{
           seq: command.seq,
           status: refused ? 'refused' as const : cancelled ? 'cancelled' as const : pasted === 'refused' ? 'refused' as const :
-            command.kind === 'insertText' || pasted === 'applied' ? 'applied' as const : 'noop' as const,
+            command.kind === 'insertText' || command.kind === 'refreshPageNumbers' || pasted === 'applied' ? 'applied' as const : 'noop' as const,
           ...(refused ? { reason: readOnlyRefusal ? 'read-only' : 'stale-version' } :
             cancelled ? { reason: 'dependency-refused' } : pasted === 'refused' ? { reason: 'paste-changed' } : {}),
         }],
-        editState: { ...state.editState, readOnly, ...this.documentVersion() },
+        editState: { ...state.editState, readOnly, ...this.documentVersion(),
+          ...(command.kind === 'refreshPageNumbers' && !refused && !cancelled ? { pageNumbers: { seq: command.seq, result: { ok: true, changed: 2 } } } : {}) },
         ...((command.kind === 'select' || (command.kind === 'navigate' && (command.payload as yrs.DocxCommandPayloads['navigate']).extend)) ? { selection: { anchor: { story: 'body', paraId: 'a', offset: 0 }, focus: { story: 'body', paraId: 'a', offset: 13 } } } : {}),
         ...(pasted === 'applied' ? { selection: this.selection } : {}),
         ...(realSurface ? { frame: { ...commandFrame(command.seq + 1), coversThroughSeq: command.seq } } : {}),
@@ -1669,7 +1670,7 @@ test('worker render props initialize layout and update through the shared comman
   await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
   const opened = requests.find((request) => request.type === 'commandInit');
   if (opened?.type !== 'commandInit') throw new Error('Worker did not initialize');
-  expect(JSON.parse(opened.request.layoutInput).renderEnv).toMatchObject({ themeColors: { accent1: 'FF0000' }, showHiddenText: true, showTableGridlines: true, pageNumberRefresh: 0 });
+  expect(JSON.parse(opened.request.layoutInput).renderEnv).toMatchObject({ themeColors: { accent1: 'FF0000' }, showHiddenText: true, showTableGridlines: true });
   expect(ref.current!.commands.getState('tableGridlines').active).toBe(true);
   expect(view.getByTestId('docx-editor').classList.contains('dark')).toBe(true);
   view.rerender(<DocxEditor {...peerlessProps} ref={ref} theme={{ colorScheme: { accent1: '0000FF' } } as DocxEditorProps['theme']}
@@ -1678,14 +1679,24 @@ test('worker render props initialize layout and update through the shared comman
   expect(requests.find((request) => request.type === 'edit' && request.command.kind === 'setRenderEnvironment')).toMatchObject({ command: {
     payload: { themeColors: { accent1: '0000FF' }, showHiddenText: false, showTableGridlines: false },
   } });
-  act(() => ref.current!.refreshPageNumbers());
-  await waitFor(() => expect(requests.filter((request) => request.type === 'edit' && request.command.kind === 'setRenderEnvironment')).toHaveLength(2));
-  expect(requests.filter((request) => request.type === 'edit' && request.command.kind === 'setRenderEnvironment').at(-1)).toMatchObject({ command: {
-    payload: { pageNumberRefresh: 1 },
-  } });
+  await expect(ref.current!.refreshPageNumbers()).resolves.toEqual({ ok: false, reason: 'read-only' });
+  expect(requests.filter((request) => request.type === 'edit' && request.command.kind === 'refreshPageNumbers')).toHaveLength(0);
+  const editsBeforePrint = requests.filter((request) => request.type === 'edit').length;
+  act(() => ref.current!.print());
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(requests.filter((request) => request.type === 'edit' && request.command.kind === 'refreshPageNumbers')).toHaveLength(0);
+  expect(requests.filter((request) => request.type === 'edit').length).toBe(editsBeforePrint);
   expect(view.getByTestId('docx-editor').classList.contains('dark')).toBe(false);
   expect(requests.filter((request) => request.type === 'openSource')).toHaveLength(1);
   expect(coreSession).not.toHaveBeenCalled();
+});
+
+test('refreshPageNumbers sends the worker command and resolves its changed count', async () => {
+  const ref = createRef<DocxEditorRef>();
+  const view = render(<DocxEditor {...peerlessProps} ref={ref} showToolbar={false} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  await expect(ref.current!.refreshPageNumbers()).resolves.toEqual({ ok: true, changed: 2 });
+  expect(requests.filter((request) => request.type === 'edit' && request.command.kind === 'refreshPageNumbers')).toMatchObject([{ command: { payload: {} } }]);
 });
 
 test('font callbacks follow worker readiness and a reverted provider is reapplied after a held acknowledgement', async () => {

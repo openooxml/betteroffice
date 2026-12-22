@@ -91,7 +91,6 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
   loadBuffer?(buffer: DocxInput): Promise<void>;
   loadDocument?(document: NonNullable<DocxEditorProps['document']>): Promise<void>;
   print?(preview?: boolean): Promise<void>;
-  refreshPageNumbers?(): void;
   currentPage?(): number;
   scrollToPage?(number: number): void;
   scrollToParagraph?: DocxEditorRef['scrollToParagraph'];
@@ -186,7 +185,7 @@ export function createPeerlessShellController(initial: Options) {
     fontRevision = 0; fontFamilies = []; metadata = null; revisions = null; firstPainted = false; readyAnnounced = false; workerMemory = null;
     unsubscribe?.(); binding = null; reviewValue = null; reviewBinding = null; reviewIdentity = null; nativeProbe = null;
     resetCommentCleanup(); commentComposerOpen = false;
-    batchResults.clear(); commentResults.clear(); appliedBatches.clear(); commentList = null; snapshot = { status, view: null, error, recoveryFailed, mode: mode(), preview: null, previewPainted: false, readyFor: null }; publish();
+    batchResults.clear(); pageNumberResults.clear(); commentResults.clear(); appliedBatches.clear(); commentList = null; snapshot = { status, view: null, error, recoveryFailed, mode: mode(), preview: null, previewPainted: false, readyFor: null }; publish();
     if (selected) selectionChanged(null);
   };
   const publish = (frame = false) => {
@@ -698,6 +697,7 @@ export function createPeerlessShellController(initial: Options) {
   };
   commands.attach(commandBinding);
   const batchResults = new Map<number, DocxEditResult>();
+  const pageNumberResults = new Map<number, { ok: true; changed: number } | { ok: false; reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only' }>();
   const appliedBatches = new Map<{ readonly seq: number | undefined }, { binding: PeerlessEditSessionBinding; applied: (view: PeerlessViewSnapshot) => void }>();
   const commentResults = new Map<number, { id?: number; comments: Comment[] }>();
   let commentTail: Promise<unknown> = Promise.resolve();
@@ -1047,6 +1047,31 @@ export function createPeerlessShellController(initial: Options) {
     if (receipt) return receipt;
     return { ok: false as const, version: request.expectVersion, failure: { code: (outcome.reason ?? 'unsupported') as import('@betteroffice/docx/yrs').DocxEditFailureCode, message: outcome.reason ?? 'Worker batch failed' } };
   };
+  const refreshPageNumbersResult = async (current: PeerlessEditSessionBinding, ticket: Extract<PeerlessAdmissionResult, { status: 'submitted' }>['ticket']) => {
+    const outcome = await ticket.ack;
+    if (binding !== current) throw new Error('Document was replaced');
+    const receipt = outcome.seq === undefined ? undefined : pageNumberResults.get(outcome.seq);
+    if (outcome.seq !== undefined) pageNumberResults.delete(outcome.seq);
+    if (receipt) return receipt;
+    if (outcome.reason === 'read-only' || outcome.reason === 'no-source' || outcome.reason === 'no-layout' || outcome.reason === 'unsettled') return { ok: false as const, reason: outcome.reason };
+    return { ok: false as const, reason: 'unsupported' as const };
+  };
+  const refreshPageNumbers: DocxEditorRef['refreshPageNumbers'] = async () => {
+    if (mode() === 'suggesting') return { ok: false, reason: 'suggesting' };
+    if (options.readOnly === true || mode() === 'viewing') return { ok: false, reason: 'read-only' };
+    const current = await flush();
+    if (mode() === 'suggesting') return { ok: false, reason: 'suggesting' };
+    const env = environment();
+    if (env.readOnly || env.mode === 'viewing') return { ok: false, reason: 'read-only' };
+    const admitted = current.commands.submit({ kind: 'refreshPageNumbers', payload: {} }, { fence: true });
+    if (admitted.status === 'held') {
+      const released = await admitted.released;
+      if (released.status !== 'submitted') return { ok: false, reason: released.status === 'ignored' && released.reason === 'read-only' ? 'read-only' : 'unsupported' };
+      return refreshPageNumbersResult(current, released.ticket);
+    }
+    if (admitted.status !== 'submitted') return { ok: false, reason: admitted.reason === 'read-only' ? 'read-only' : 'unsupported' };
+    return refreshPageNumbersResult(current, admitted.ticket);
+  };
   const whenLayoutComplete: DocxEditorRef['whenLayoutComplete'] = ({ timeoutMs = 30000 } = {}) => new Promise<number>((resolve, reject) => {
     let current: PeerlessEditSessionBinding | null = null;
     let flushed = false;
@@ -1202,7 +1227,7 @@ export function createPeerlessShellController(initial: Options) {
       void options.loadDocument?.(document).catch(() => {});
     },
     print: () => { void options.print?.().catch(() => {}); },
-    refreshPageNumbers: () => { options.refreshPageNumbers?.(); },
+    refreshPageNumbers,
     openPrintPreview: () => { void options.print?.(true).catch(() => {}); },
     getCurrentPage: () => options.currentPage?.() ?? 1,
     getTotalPages: () => snapshot.view?.geometry?.pages.length ?? 0,
@@ -1354,6 +1379,10 @@ export function createPeerlessShellController(initial: Options) {
           batchResults.set(view.editState.batch.seq, view.editState.batch.result);
           if (batchResults.size > 256) batchResults.delete(batchResults.keys().next().value!);
         }
+        if (view.editState?.pageNumbers) {
+          pageNumberResults.set(view.editState.pageNumbers.seq, view.editState.pageNumbers.result);
+          if (pageNumberResults.size > 256) pageNumberResults.delete(pageNumberResults.keys().next().value!);
+        }
         for (const comment of [view.editState?.comment, view.editState?.commentChange]) {
           if (!comment || comment === snapshot.view?.editState?.comment || comment === snapshot.view?.editState?.commentChange) continue;
           rememberComments(next, view, comment.comments);
@@ -1409,7 +1438,7 @@ export function createPeerlessShellController(initial: Options) {
       replace();
       reset('empty');
     },
-    dispose() { resetCommentCleanup(); clearRevisionRead(); unsubscribe?.(); binding = null; batchResults.clear(); commentResults.clear(); appliedBatches.clear(); closed = true; publish(); commands.detach(commandBinding); listeners.clear(); shellListeners.clear(); changes.clear(); selections.clear(); },
+    dispose() { resetCommentCleanup(); clearRevisionRead(); unsubscribe?.(); binding = null; batchResults.clear(); pageNumberResults.clear(); commentResults.clear(); appliedBatches.clear(); closed = true; publish(); commands.detach(commandBinding); listeners.clear(); shellListeners.clear(); changes.clear(); selections.clear(); },
   };
 }
 

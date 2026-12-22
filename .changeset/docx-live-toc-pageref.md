@@ -1,9 +1,10 @@
 ---
-'@betteroffice/docx': patch
-'@betteroffice/docx-react': patch
-'@betteroffice/docx-native': patch
-'@betteroffice/python-docx': patch
-'@betteroffice/rust-crates': patch
+'@betteroffice/docx': minor
+'@betteroffice/docx-react': minor
+'@betteroffice/docx-i18n': minor
+'@betteroffice/docx-native': minor
+'@betteroffice/python-docx': minor
+'@betteroffice/rust-crates': minor
 ---
 
-Show live page numbers in tabbed table of contents entries, including restarted section numbers. In the worker editor, edits keep them until `refreshPageNumbers` or printing updates them. Saved documents keep the original field results.
+Contents page numbers can be updated on request through `DocxEditorRef.refreshPageNumbers()` and the right-click menu. The update is one undoable edit that everybody sees.

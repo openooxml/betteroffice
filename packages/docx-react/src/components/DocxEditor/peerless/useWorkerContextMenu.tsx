@@ -14,6 +14,8 @@ import { WorkerObjectDialog } from './WorkerObjectDialog';
 import type { PeerlessPasteRecorder } from './PeerlessInput';
 import type { PeerlessPropertyIntent } from './inputEvents';
 import type { DocxCommandResult } from '../../../commands/types';
+import type { DocxEditorRef } from '../../DocxEditor';
+import type { createPeerlessShellController } from './shellController';
 import type { PeerlessViewSnapshot } from './viewStore';
 
 const IMAGE_WRAP_TARGETS: ReadonlySet<string> = new Set<ImageLayoutTarget>([
@@ -46,6 +48,7 @@ function sameDocument(a: PeerlessViewSnapshot, b: PeerlessViewSnapshot): boolean
 /** Whether a click still acts on what the menu opened for. Sticky position bytes never count; an edit also needs the opened version. */
 export function sameContextTarget(action: TextContextAction, opened: PeerlessViewSnapshot, current: PeerlessViewSnapshot): boolean {
   if (!sameDocument(opened, current)) return false;
+  if (action === 'updatePageNumbers') return true;
   if (!NON_EDITING_ACTIONS.has(action) && opened.version !== current.version) return false;
   if (action === 'selectAll') return true;
   if (action === 'selectTable' || action === 'deleteTable') {
@@ -87,10 +90,13 @@ export function useWorkerContextMenu(options: {
   onError?: (error: Error) => void;
   beginAddComment?(): Promise<void>;
   focusEditor?(): void;
+  read?: ReturnType<typeof createPeerlessShellController>['read'];
+  updatePageNumbers?: DocxEditorRef['refreshPageNumbers'];
 }) {
   const [menu, setMenu] = useState<{
     binding: PeerlessEditSessionBinding; snapshot: ReturnType<PeerlessEditSessionBinding['viewStore']['getSnapshot']>;
     position: { x: number; y: number };
+    inContents?: boolean;
     object?: { kind: 'image' | 'cell'; handle: string; version: string; story?: string; x: number; y: number; width: number; height: number };
   } | null>(null);
   const [dialog, setDialog] = useState<{ menu: NonNullable<typeof menu>; action: 'resizeImage' | 'moveImage' | 'resizeColumn' } | null>(null);
@@ -118,6 +124,21 @@ export function useWorkerContextMenu(options: {
       }
     }
     setMenu({ binding, snapshot, object, position: { x: event.clientX, y: event.clientY } });
+    const env = options.environment();
+    const { read } = options;
+    if (!read || env.readOnly || env.mode !== 'editing') return;
+    const pointed = async () => {
+      if (!geometry || !page || !box?.width || !box.height) return snapshot.workerSelection?.focus;
+      const hit = await read({ kind: 'pointPosition', expectVersion: geometry.documentVersion,
+        hit: { position: -1, pageIndex: page.page.pageIndex, region: 'body' }, nativePoint: { page: page.page,
+          x: (event.clientX - box.left) * page.bounds.width / box.width, y: (event.clientY - box.top) * page.bounds.height / box.height,
+          frameEpoch: geometry.frameEpoch, layoutRevision: geometry.layoutRevision, clickCount: 1,
+          modifiers: { shift: false, alt: false, ctrl: false, meta: false } } });
+      return hit?.target.kind === 'range' ? { story: hit.target.story, paraId: hit.target.start.paraId } : undefined;
+    };
+    void pointed().then(at => at ? read({ kind: 'isInContents', story: at.story, paraId: at.paraId }) : false).then((inContents) => {
+      if (inContents) setMenu((current) => current?.snapshot === snapshot ? { ...current, inContents } : current);
+    }, () => {});
   };
   const selection = menu?.snapshot.workerSelection;
   const hasSelection = !!selection && (selection.anchor.story !== selection.focus.story ||
@@ -151,6 +172,9 @@ export function useWorkerContextMenu(options: {
   ];
   if (hasSelection && !readOnly && options.beginAddComment && (selection?.focus.story === 'body' || selection?.focus.story.startsWith('body:'))) {
     items.push({ action: 'addComment', label: t('contextMenu.addComment') });
+  }
+  if (menu?.inContents && !readOnly && options.environment().mode === 'editing' && options.updatePageNumbers) {
+    items.push({ action: 'updatePageNumbers', label: t('contextMenu.updatePageNumbers') });
   }
   if (menu?.object && !readOnly && options.submit) {
     if (menu.object.kind === 'image') {
@@ -283,6 +307,11 @@ export function useWorkerContextMenu(options: {
       if (action === 'copy' || action === 'cut') { await options.clipboard(action === 'cut'); return; }
       if (action === 'selectAll') { selectAll(current); return; }
       if (options.environment().readOnly || options.environment().mode === 'viewing') return;
+      if (action === 'updatePageNumbers') {
+        const updated = await options.updatePageNumbers?.();
+        if (updated?.ok === false) throw new Error(`Page numbers were not updated: ${updated.reason}`);
+        return;
+      }
       if (action === 'addComment') await options.beginAddComment?.();
       else if (action === 'delete' && selection) current.commands.submit({ kind: 'replaceSelection', payload: { text: '', selection } }, { fence: true, source: 'paste' });
       else await options.commands.execute('tableAction', action as never);

@@ -865,8 +865,7 @@ export function useDocxEditorRefApi({
         pagedEditorRef.current?.scrollToPosition(displayPosition),
       openPrintPreview: () => void commands.execute('print', null),
       print: () => void commands.execute('print', null),
-      // Every layout on this thread renumbers already.
-      refreshPageNumbers: () => {},
+      refreshPageNumbers: async () => ({ ok: false, reason: 'unsupported' }),
       loadDocument: loadParsedDocument,
       loadDocumentBuffer: loadBuffer,
 
