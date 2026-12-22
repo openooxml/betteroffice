@@ -7304,10 +7304,10 @@ describe('async editor host props', () => {
     expect(await api.readCells({ ranges: [{ sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1' } }] })).toMatchObject({ ok: true });
   });
 
-  it('uses numberLocale for typing in the in-thread editor', async () => {
+  it('uses formatLocale for typing in the in-thread editor', async () => {
     let api!: XlsxAsyncEditorApi;
     const mounted = readySignal<XlsxAsyncEditorApi>();
-    const view = render(<XlsxEditor experimentalWorkerOpen={false} numberLocale="de-DE" file={plain.bytes}
+    const view = render(<XlsxEditor experimentalWorkerOpen={false} formatLocale="de-DE" file={plain.bytes}
       onReady={(value) => { api = value; mounted.onReady(value); }} />);
     await mounted.ready();
     fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'F2' });

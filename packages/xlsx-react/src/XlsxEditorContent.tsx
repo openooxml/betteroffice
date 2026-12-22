@@ -1,4 +1,4 @@
-import { numberSeparators, type NumberSeparators } from './numberLocale';
+import { numberSeparators, type NumberSeparators } from './formatLocale';
 import { columnLetter } from './columnLetter';
 import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
 import { commandReason } from './commands/evaluate';
@@ -453,7 +453,7 @@ function editableCell(handle: WorkbookHandle, sheet: number, row: number, col: n
 }
 
 export function XlsxEditorContent({
-  numberLocale,
+  formatLocale,
   file,
   fileName,
   onSave,
@@ -490,7 +490,7 @@ export function XlsxEditorContent({
   asyncHostRef?: RefObject<XlsxInThreadHostFunctions | undefined>;
 }) {
   const { t, lang } = useTranslation();
-  const separators = useMemo(() => numberSeparators(numberLocale), [numberLocale]);
+  const separators = useMemo(() => numberSeparators(formatLocale), [formatLocale]);
   const collaborationEnabled = collaboration !== undefined;
   const collaborationClientId = collaboration?.clientId;
   const collaborationInitialUpdate = collaboration?.initialUpdate;

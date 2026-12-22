@@ -117,8 +117,8 @@ export interface XlsxEditorCollaborationOptions {
 export interface XlsxDocumentChange { version: string }
 
 interface XlsxHostProps {
-  /** BCP-47 locale for number separators in the grid and typed input. Defaults to en-US. */
-  numberLocale?: string;
+  /** BCP-47 tag for how values are shown and typed. Numbers today; dates follow. Defaults to en-US. */
+  formatLocale?: string;
   /** Receives the version after a committed edit changes the workbook. */
   onDocumentChange?: (change: XlsxDocumentChange) => void;
   /** Whether Save also downloads a copy. Defaults to true without onSave, false with it. */

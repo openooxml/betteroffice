@@ -1,4 +1,4 @@
-import type { NumberSeparators } from '../numberLocale';
+import type { NumberSeparators } from '../formatLocale';
 import type { WorkbookSession } from '@betteroffice/xlsx';
 import type { PeerlessWorkerInputCoordinator } from '../commands/peerlessWorkerInputCoordinator';
 

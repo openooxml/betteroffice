@@ -1,4 +1,4 @@
-import type { NumberSeparators } from '../numberLocale';
+import type { NumberSeparators } from '../formatLocale';
 import { XlsxCommandAdmissionError } from './createXlsxCommandStore';
 
 /** Cell text typed into the in-cell editor or the formula bar and not yet written. */

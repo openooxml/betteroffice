@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock,
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import * as xlsx from '@betteroffice/xlsx';
-import { numberSeparators } from '../numberLocale';
+import { numberSeparators } from '../formatLocale';
 import type { Translations } from '@betteroffice/xlsx-i18n';
 import { systemAutosaveTimers } from '../../../../shared/autosave/autosave';
 import { initWasm } from '../../../xlsx/src/wasm/loader';
@@ -82,14 +82,14 @@ async function flushFrames() {
   });
 }
 
-async function mount(protectedSheet: boolean, formatCells = false, i18n?: Translations, numberLocale?: string) {
+async function mount(protectedSheet: boolean, formatCells = false, i18n?: Translations, formatLocale?: string) {
   const bytes = await workbook(protectedSheet, formatCells);
   const session = await createTestWorkbookSession(bytes, undefined, { includeEditState: true });
   sessionToDispose = session;
   const open = spyOn(editableWorkbookSessionBackend, 'open').mockResolvedValue(session);
   restorers.push(() => open.mockRestore());
   const ready = mock((_api: XlsxAsyncEditorApi) => {});
-  const view = render(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} i18n={i18n} numberLocale={numberLocale} />);
+  const view = render(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} i18n={i18n} formatLocale={formatLocale} />);
   await waitFor(async () => {
     await flushFrames();
     expect(ready).toHaveBeenCalledTimes(1);
@@ -115,7 +115,7 @@ it('resolves host separators independently of the UI and rejects bad locale tags
   expect(() => numberSeparators('zz-ZZ')).toThrow(RangeError);
 });
 
-it('uses numberLocale for typing, the grid and F2 while workbook reads stay invariant', async () => {
+it('uses formatLocale for typing, the grid and F2 while workbook reads stay invariant', async () => {
   const { view, session, bytes, ready } = await mount(false, false, undefined, 'de-DE');
   await enter(view, '1.234,56');
   const read = async () => (await session.call.cellInputs(0, 'A1')).cells[0][0].input;
@@ -147,7 +147,7 @@ it('uses numberLocale for typing, the grid and F2 while workbook reads stay inva
   fireEvent.change(name, { target: { value: 'A1' } });
   fireEvent.keyDown(name, { key: 'Enter' });
   await waitFor(() => expect(formula.value).toBe('1234,56'));
-  view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} numberLocale="en-US" />);
+  view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} formatLocale="en-US" />);
   await expectGrid('1,234.56');
   await waitFor(() => expect(formula.value).toBe('1234.56'));
   expect(ready).toHaveBeenCalledTimes(1);
@@ -165,7 +165,7 @@ for (const [start, finish, expected] of [
     const formula = view.getByTestId('xlsx-formula-input') as HTMLInputElement;
     await waitFor(() => expect(formula.value).toBe('1'));
     fireEvent.change(formula, { target: { value: '1,234' } });
-    if (finish !== start) view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} numberLocale={finish} />);
+    if (finish !== start) view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} formatLocale={finish} />);
     fireEvent.keyDown(formula, { key: 'Enter' });
     const sheetId = session.state.sheets[0].id;
     await waitFor(async () => {
@@ -175,7 +175,7 @@ for (const [start, finish, expected] of [
   });
 }
 
-it('does not reuse separators from a draft committed without moving after numberLocale changes', async () => {
+it('does not reuse separators from a draft committed without moving after formatLocale changes', async () => {
   const { view, session, bytes, ready } = await mount(false, false, undefined, 'de-DE');
   const formula = view.getByTestId('xlsx-formula-input') as HTMLInputElement;
   await waitFor(() => expect(formula.value).toBe('1'));

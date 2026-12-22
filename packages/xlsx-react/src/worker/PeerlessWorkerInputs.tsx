@@ -1,4 +1,4 @@
-import type { NumberSeparators } from '../numberLocale';
+import type { NumberSeparators } from '../formatLocale';
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import type { Rect } from '@betteroffice/xlsx';

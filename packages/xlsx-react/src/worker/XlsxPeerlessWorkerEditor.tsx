@@ -1,4 +1,4 @@
-import { numberSeparators } from '../numberLocale';
+import { numberSeparators } from '../formatLocale';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../sheetLimits';
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
 import { useAutosave } from '../../../../shared/autosave/useAutosave';
@@ -257,7 +257,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const pluginBindingRef = useRef<XlsxPluginHostBinding | null>(null);
   const gateCommitRef = useRef<(draft: InputDraft, target: XlsxRangeTarget) => (() => Promise<string>) | null>(() => null);
   useLayoutEffect(() => () => pluginBindingRef.current?.host.close('unmounted'), []);
-  const separators = useMemo(() => numberSeparators(props.numberLocale), [props.numberLocale]);
+  const separators = useMemo(() => numberSeparators(props.formatLocale), [props.formatLocale]);
   const separatorsRef = useRef(separators);
   separatorsRef.current = separators;
   const propsRef = useRef(props);
