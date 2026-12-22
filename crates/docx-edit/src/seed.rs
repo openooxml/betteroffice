@@ -1407,8 +1407,16 @@ impl SourceMetadata {
         self.styles.style(style_id).is_some()
     }
 
-    pub(crate) fn run_style_shows_text(&self, style_id: Option<&str>) -> bool {
-        boolean(field(self.styles.run_style_own(style_id), "hidden")) == Some(false)
+    /// Whether one style hides text and another turns hidden off: how the two combine in a run is
+    /// in doubt.
+    pub(crate) fn styles_disagree_on_hidden(&self) -> bool {
+        let styles = self.styles.styles.values().chain(&self.styles.doc_defaults);
+        let any = |hidden| {
+            styles
+                .clone()
+                .any(|style| boolean(field(style.get("rPr"), "hidden")) == Some(hidden))
+        };
+        any(true) && any(false)
     }
 
     pub(crate) fn table_style_hides_text(&self, style_id: Option<&str>) -> bool {
@@ -1461,8 +1469,9 @@ impl SourceMetadata {
         if !cached_run_texts(run).flat_map(str::bytes).eq(text.bytes()) {
             return None;
         }
-        let direct = run.get("formatting");
-        let formatting = self.styles.effective_run_formatting(style, direct);
+        let formatting = self
+            .styles
+            .effective_run_formatting(style, run.get("formatting"));
         let mut attrs = Attrs::new();
         for (key, attr) in [
             ("fontFamily", "fontFamily"),
@@ -1471,11 +1480,13 @@ impl SourceMetadata {
             ("hidden", "hidden"),
         ] {
             if let Some(value) = field(formatting.as_ref(), key) {
-                attrs.insert(attr.into(), any_from_value(value.clone()).ok()?);
+                let mut value = value.clone();
+                // Seeding a run drops the hint as well.
+                if let Some(fonts) = value.as_object_mut() {
+                    fonts.remove("hint");
+                }
+                attrs.insert(attr.into(), any_from_value(value).ok()?);
             }
-        }
-        if self.run_style_shows_text(string(field(direct, "styleId"))) {
-            attrs.remove("hidden");
         }
         Some(attrs)
     }

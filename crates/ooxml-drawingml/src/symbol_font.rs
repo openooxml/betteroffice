@@ -124,6 +124,7 @@ impl SymbolFont {
                 };
                 match (self, usize::from(slot)) {
                     (_, 0x20) => Some(' '),
+                    (Self::Symbol, 0x6D) => Some('\u{3bc}'),
                     (Self::Symbol, 0xD2 | 0xE2) => Some('®'),
                     (Self::Symbol, 0xD3 | 0xE3) => Some('©'),
                     (Self::Symbol, 0xD4 | 0xE4) => Some('™'),
@@ -488,7 +489,7 @@ mod tests {
             (SymbolFont::Wingdings3, "pfghijklmno", "▲←→↑↓↖↗↙↘↔↕"),
             (SymbolFont::Wingdings3, "\u{a5}\u{a6}\u{b3}\u{b4}Z[", "←→←→⇦⇨"),
             (SymbolFont::Webdings, "ar", "✔✕"),
-            (SymbolFont::Symbol, "a\u{f0b3}", "α≥"),
+            (SymbolFont::Symbol, "am\u{f0b3}", "α\u{3bc}≥"),
             (
                 SymbolFont::Symbol,
                 "\u{d2}\u{d3}\u{d4}\u{f0e2}\u{f0e3}\u{f0e4}",

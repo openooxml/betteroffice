@@ -1102,7 +1102,7 @@ impl Renderer {
         if !self.charge(text) {
             return String::new();
         }
-        if text.contains(|ch| matches!(ch, '\u{f000}'..='\u{f0ff}')) {
+        if !text.is_ascii() && text.contains(|ch| matches!(ch, '\u{f000}'..='\u{f0ff}')) {
             self.lossy(
                 "Symbol characters without a known Unicode character are written as stored.",
             );
