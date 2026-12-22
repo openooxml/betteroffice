@@ -1,5 +1,6 @@
 use betteroffice_xlsx::{
-    CalculationOptions, EditRequest, Op, ReadRequest, Sheet, SheetId, Workbook, WorkbookModel,
+    CalculationOptions, CellRef, CellState, CellValue, EditRequest, Op, ReadRequest, Sheet, SheetId,
+    Workbook, WorkbookModel,
 };
 use serde_json::json;
 
@@ -112,6 +113,64 @@ fn batch_sheet_ops_activate_the_first_surviving_visible_neighbor() {
         book.redo(OPTIONS).unwrap();
         assert_eq!(active_name(&book), expected, "{case} redo");
     }
+}
+
+#[test]
+fn replacing_the_only_visible_sheet_activates_the_added_sheet() {
+    let remove = |index| Op::RemoveSheet { index };
+    let add = |index, name: &str| Op::AddSheet {
+        index,
+        name: name.into(),
+    };
+    for (count, setup, before) in [
+        (2, vec![Op::MoveSheet { from: 0, to: 1 }], "Tab0"),
+        (3, vec![remove(0)], "Tab2"),
+        (4, vec![remove(2), remove(0)], "Tab3"),
+        (2, vec![add(2, "Earlier"), remove(0)], "Earlier"),
+    ] {
+        let mut book = Workbook::open(&source(count, true)).unwrap();
+        book.apply_ops(setup, OPTIONS).unwrap();
+        book.set_active_sheet(SheetId(1)).unwrap();
+        assert_eq!(active_name(&book), before);
+
+        book.apply_ops(vec![add(0, "New"), remove(2)], OPTIONS)
+            .unwrap();
+        assert_eq!(active_name(&book), "New");
+        book.undo(OPTIONS).unwrap();
+        assert_eq!(active_name(&book), before);
+        book.redo(OPTIONS).unwrap();
+        assert_eq!(active_name(&book), "New");
+    }
+}
+
+#[test]
+fn redo_removing_the_newly_active_sheet_skips_hidden_neighbors() {
+    let mut book = Workbook::open(&source(4, true)).unwrap();
+    book.set_active_sheet(SheetId(3)).unwrap();
+    book.apply_ops(vec![Op::RemoveSheet { index: 0 }], OPTIONS)
+        .unwrap();
+    book.undo(OPTIONS).unwrap();
+    book.set_active_sheet(SheetId(0)).unwrap();
+    book.redo(OPTIONS).unwrap();
+    assert_eq!(active_name(&book), "Tab2");
+    remove_active(&mut book, false);
+    assert_eq!(active_name(&book), "Tab3");
+}
+
+#[test]
+fn cell_edits_keep_an_explicitly_activated_hidden_sheet_active() {
+    let mut book = Workbook::open(&source(2, true)).unwrap();
+    book.set_active_sheet(SheetId(1)).unwrap();
+    let edit = Op::SetCell {
+        sheet: SheetId(0),
+        at: CellRef::new(0, 0),
+        cell: CellState {
+            value: CellValue::Number { value: 1.0 },
+            ..CellState::default()
+        },
+    };
+    book.apply_ops(vec![edit], OPTIONS).unwrap();
+    assert_eq!(active_name(&book), "Tab1");
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -3318,7 +3318,7 @@ impl Workbook {
             CalculationScope::of(&self.model, &ops)
         };
         let reached = reached_sheets(&ops);
-        let mut active_sheet = self.active_sheet_after_ops(&ops, self.active_sheet);
+        let active_sheet = self.active_sheet_after_ops(&ops, self.active_sheet);
         let surviving_neighbor = if active_sheet.is_none() {
             self.visible_sheet_candidates(self.active_sheet.0 as usize)
                 .find_map(|candidate| self.active_sheet_after_ops(&ops, SheetId(candidate as u32)))
@@ -3362,19 +3362,10 @@ impl Workbook {
             } else {
                 None
             };
-        let active_sheet_history = active_sheet.is_none().then(|| {
-            let after = surviving_neighbor
-                .unwrap_or_else(|| Self::clamped_sheet(self.active_sheet, &prepared.model));
-            active_sheet = Some(after);
-            ActiveSheetHistory {
-                before: self.active_sheet,
-                after,
-            }
-        });
         Ok(PreparedOps {
             commit: prepared,
-            active_sheet,
-            active_sheet_history,
+            active_sheet: active_sheet.or(surviving_neighbor),
+            active_sheet_history: active_sheet.is_none().then_some(self.active_sheet),
             scope,
             rewritten,
             staged_calculation,
@@ -3397,12 +3388,15 @@ impl Workbook {
             staged_calculation,
         } = prepared;
         let update = self.commit_prepared(commit)?;
-        if let Some(active) = active_sheet_history
+        self.restore_active_sheet(active_sheet);
+        if let Some(before) = active_sheet_history
             && let Some(history) = self.preserved_undo.last_mut()
         {
-            history.active_sheet = Some(active);
+            history.active_sheet = Some(ActiveSheetHistory {
+                before,
+                after: self.active_sheet,
+            });
         }
-        self.restore_active_sheet(active_sheet);
         mark(EditStage::Applied);
         let result = match staged_calculation {
             Some((graph, recalc, Some(result))) => {
@@ -6099,6 +6093,13 @@ impl Workbook {
 
     fn restore_active_sheet(&mut self, previous: Option<SheetId>) {
         self.active_sheet = Self::clamped_sheet(previous.unwrap_or(self.active_sheet), &self.model);
+        let index = self.active_sheet.0 as usize;
+        if previous.is_none()
+            && !self.sheet_is_visible(index)
+            && let Some(neighbor) = self.visible_sheet_neighbor(index)
+        {
+            self.active_sheet = SheetId(neighbor as u32);
+        }
     }
 
     pub fn last_calculation(&self) -> &CalculationResult {
@@ -6566,7 +6567,7 @@ struct StagedOps {
 struct PreparedOps {
     commit: PreparedCommit,
     active_sheet: Option<SheetId>,
-    active_sheet_history: Option<ActiveSheetHistory>,
+    active_sheet_history: Option<SheetId>,
     scope: CalculationScope,
     rewritten: Vec<(SheetId, CellRef)>,
     staged_calculation: Option<(DepGraph, RecalcResult, Option<CalculationResult>)>,

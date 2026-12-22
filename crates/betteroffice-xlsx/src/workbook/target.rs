@@ -492,7 +492,7 @@ impl Workbook {
         self.is_worksheet(SheetId(index as u32)) && self.sheet_is_visible(index)
     }
 
-    fn sheet_is_visible(&self, index: usize) -> bool {
+    pub(super) fn sheet_is_visible(&self, index: usize) -> bool {
         let facts = self.source_package.as_ref().map(|slot| slot.facts());
         !matches!(
             crate::structured::sheet_visibility(
