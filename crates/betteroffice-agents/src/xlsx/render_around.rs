@@ -15,7 +15,7 @@ use crate::{DocumentToolError, Rect, Result};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Anchor {
-    /// A zero-based `sheet:N` ID or an exact sheet name.
+    /// A `sheet:N` ID from an earlier result or an exact sheet name.
     pub sheet: String,
     /// An A1 cell or rectangle without a sheet prefix.
     pub range: String,
@@ -291,6 +291,12 @@ fn plan(geometry: &GridGeometry, request: &RenderAround, range: CellRange) -> Re
         capped_extent(request.max_width, scale),
         |col| geometry.col_x(col),
     )?;
+    if width <= 0.0 || height <= 0.0 {
+        return Err(DocumentToolError::new(
+            "PREVIEW_LIMIT",
+            "every row or column of the range is hidden",
+        ));
+    }
     let bounds = Viewport {
         x,
         y,
@@ -318,7 +324,7 @@ fn rect(viewport: Viewport) -> Rect {
 }
 
 impl XlsxAgentWorkbook {
-    /// Renders the committed range with as much context as fits.
+    /// Renders the committed range with as much of its margin as the caps allow.
     pub fn render_around(&self, request: &RenderAround) -> Result<RenderedArea> {
         let (sheet, id) = self
             .catalog

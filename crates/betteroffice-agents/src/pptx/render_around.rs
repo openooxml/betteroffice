@@ -47,6 +47,15 @@ fn anchor_slide(presentation: &Presentation, anchor: &Anchor) -> Result<(usize, 
     let slide = ids.iter().position(|id| id == slide_id).ok_or_else(|| {
         DocumentToolError::new("UNKNOWN_SLIDE", format!("slide {slide_id} does not exist"))
     })?;
+    if let Anchor::Text(range) = anchor
+        && let Ok(story) = presentation.story(&range.story_id)
+        && range.end >= story.length
+    {
+        return Err(DocumentToolError::new(
+            "INVALID_RANGE",
+            "the text range ends past the end of the story",
+        ));
+    }
     Ok((slide, ids.len() as u32))
 }
 

@@ -403,6 +403,44 @@ fn reversed_ranges_are_rejected() {
 }
 
 #[test]
+fn a_range_of_only_a_paragraph_mark_is_not_an_unknown_paragraph() {
+    let document = open_body(&format!(
+        r#"<w:p w14:paraId="{}"><w:r><w:t>abc</w:t></w:r></w:p><w:p w14:paraId="{}"/><w:p w14:paraId="{}"/>"#,
+        id(0),
+        id(1),
+        id(2)
+    ));
+    for anchor in [range((0, 3), (1, 0)), range((1, 0), (2, 0))] {
+        assert_eq!(document.locate(&anchor).unwrap_err().code, "INVALID_RANGE");
+    }
+    assert_eq!(document.locate(&range((1, 0), (1, 0))).unwrap().len(), 1);
+}
+
+#[test]
+fn a_substituted_font_is_reported_with_the_crop() {
+    let body = format!(
+        r#"<w:p w14:paraId="{}"><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/></w:rPr><w:t>abc</w:t></w:r></w:p>"#,
+        id(0)
+    );
+    let bytes = package(&body, "", &[]);
+    let request = RenderAround::new(paragraph(0));
+    let warned = |document: &DocxAgentDocument| {
+        let areas = document.render_around(&request).unwrap();
+        areas[0]
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("substitute fonts"))
+    };
+    let bundled = attach_docx(Document::open(&bytes).unwrap());
+    let page = bundled
+        .document()
+        .render_png(PngTarget { page: 0 }, &RenderOptions::default())
+        .unwrap();
+    assert_eq!(warned(&bundled), !page.substitutions.is_empty());
+    assert!(warned(&bundled));
+}
+
+#[test]
 fn ranges_select_only_their_revision_view() {
     let document = run_fixture(concat!(
         r#"<w:del w:id="1" w:author="Author"><w:r><w:delText>Deleted</w:delText></w:r></w:del>"#,

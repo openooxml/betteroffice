@@ -54,7 +54,7 @@ impl From<betteroffice_docx::Error> for DocumentToolError {
             | Error::Operation(
                 OpError::EmptyRange | OpError::InvalidRange { .. } | OpError::OutOfBounds { .. },
             ) => "INVALID_RANGE",
-            Error::RenderTooLarge { .. } | Error::RenderAreaTooLarge { .. } => "PREVIEW_LIMIT",
+            Error::RenderTooLarge { .. } | Error::RenderAreaTooLarge { .. } => "PAGE_TOO_LARGE",
             Error::ResourceLimit(_) | Error::Parse(ParseError::ResourceLimit { .. }) => {
                 "LIMIT_EXCEEDED"
             }
@@ -84,7 +84,7 @@ impl From<betteroffice_pptx::Error> for DocumentToolError {
             Error::Edit(EditError::SlideNotFound(_)) => "UNKNOWN_SLIDE",
             Error::Render(RenderError::SlideNotFound(index)) => {
                 let page = index.saturating_add(1);
-                return Self::new("UNKNOWN_SLIDE", format!("slide {page} does not exist"));
+                return Self::new("SLIDE_OUT_OF_RANGE", format!("slide {page} does not exist"));
             }
             Error::Edit(EditError::ShapeNotFound(_)) => "UNKNOWN_SHAPE",
             Error::Edit(EditError::StoryNotFound(_)) => "UNKNOWN_STORY",
@@ -153,6 +153,16 @@ mod tests {
             serde_json::to_value(error).unwrap(),
             json!({ "code": "ENGINE_ERROR", "message": "too large" })
         );
+        let error = DocumentToolError::from(betteroffice_docx::Error::RenderTooLarge {
+            width: 16_385,
+            height: 1,
+            max: 16_384,
+        });
+        assert_eq!(error.code, "PAGE_TOO_LARGE");
+        let render = betteroffice_pptx::RenderError::SlideNotFound(9);
+        let error = DocumentToolError::from(betteroffice_pptx::Error::Render(render));
+        assert_eq!(error.code, "SLIDE_OUT_OF_RANGE");
+        assert_eq!(error.message, "slide 10 does not exist");
         let render = betteroffice_pptx::RenderError::ResourceLimit("too large".into());
         let error = DocumentToolError::from(betteroffice_pptx::Error::Render(render));
         assert_eq!(error.code, "LIMIT_EXCEEDED");

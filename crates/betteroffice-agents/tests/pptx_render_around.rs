@@ -215,10 +215,14 @@ fn an_unknown_anchor_is_refused() {
 }
 
 fn deck_with(content: &str) -> PptxAgentPresentation {
+    deck_of(5_143_500, content)
+}
+
+fn deck_of(height: u32, content: &str) -> PptxAgentPresentation {
     let parts = [
         ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>"#.to_owned()),
         ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>"#.to_owned()),
-        ("ppt/presentation.xml", r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="slide"/></p:sldIdLst><p:sldSz cx="9144000" cy="5143500"/></p:presentation>"#.to_owned()),
+        ("ppt/presentation.xml", format!(r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="slide"/></p:sldIdLst><p:sldSz cx="9144000" cy="{height}"/></p:presentation>"#)),
         ("ppt/_rels/presentation.xml.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="slide" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>"#.to_owned()),
         ("ppt/slides/slide1.xml", format!(r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{content}</p:spTree></p:cSld></p:sld>"#)),
     ];
@@ -478,6 +482,47 @@ fn a_text_anchor_rejects_a_story_from_another_shape() {
     range.shape_id = snapshot.slides[0].shapes[1].id.clone();
     let error = presentation.locate(&Anchor::Text(range)).unwrap_err();
     assert_eq!(error.code, "UNKNOWN_STORY");
+}
+
+#[test]
+fn a_text_range_past_the_end_of_its_story_is_refused() {
+    let presentation = deck_with(&textbox(2, "", 600_000, &["ABC"]));
+    let error = |end| {
+        let range = text_range(&presentation, 0, end);
+        presentation.locate(&Anchor::Text(range)).err()
+    };
+    assert_eq!(error(3), None);
+    for end in [4, u32::MAX] {
+        assert_eq!(error(end).unwrap().code, "INVALID_RANGE");
+    }
+}
+
+#[test]
+fn a_shape_that_covers_the_slide_is_cropped_to_it() {
+    let shape = |x: i32, width: u32, height: u32| {
+        format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="Cover"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="{x}" y="0"/><a:ext cx="{width}" cy="{height}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="336699"/></a:solidFill></p:spPr></p:sp>"#
+        )
+    };
+    for (slide_height, content) in [
+        (5_145_088, shape(0, 9_144_000, 5_145_088)),
+        (5_143_500, shape(-95_250, 9_334_500, 5_143_500)),
+    ] {
+        let presentation = deck_of(slide_height, &content);
+        let snapshot = presentation.presentation().snapshot().unwrap();
+        let anchor = Anchor::Shape(ShapeTarget {
+            slide_id: snapshot.slides[0].id.clone(),
+            shape_id: snapshot.slides[0].shapes[0].id.clone(),
+        });
+        let area = presentation
+            .render_around(&RenderAround::new(anchor))
+            .unwrap();
+        let slide = presentation
+            .presentation()
+            .render_png(PngTarget { slide: 0 }, &RenderOptions::default())
+            .unwrap();
+        assert_eq!(decode(&area.png), decode(&slide.bytes));
+    }
 }
 
 #[test]

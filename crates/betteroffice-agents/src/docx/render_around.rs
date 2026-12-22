@@ -163,9 +163,6 @@ fn find(layout: &RenderLayout<'_>, anchor: &Anchor) -> Result<Option<Found>> {
         request: layout.request,
         positions: HashMap::new(),
     };
-    if pages.is_empty() {
-        return Err(not_placed());
-    }
     let Some(display) = layout.display(&|page| pages.contains_key(&(page as u32))) else {
         return Ok(None);
     };
@@ -238,17 +235,16 @@ fn find(layout: &RenderLayout<'_>, anchor: &Anchor) -> Result<Option<Found>> {
         ));
     }
     if hits.is_empty() {
-        return Err(not_placed());
+        return Err(DocumentToolError::new(
+            "UNKNOWN_REF",
+            "anchor has no placed content",
+        ));
     }
     Ok(Some(Found {
         hits,
         display,
         page_count: map.pages.len() as u32,
     }))
-}
-
-fn not_placed() -> DocumentToolError {
-    DocumentToolError::new("UNKNOWN_REF", "anchor has no placed content")
 }
 
 fn rect_order(left: &Rect, right: &Rect) -> std::cmp::Ordering {
@@ -701,6 +697,12 @@ fn selected_units(doc: &docx_edit::EditingDoc, range: &TextRange) -> Result<Stor
                     .push(raw + (start - span.start)..raw + (end - span.start));
             }
         }
+    }
+    if selected.by_paragraph.is_empty() {
+        return Err(DocumentToolError::new(
+            "INVALID_RANGE",
+            "the range selects no text",
+        ));
     }
     Ok(selected)
 }

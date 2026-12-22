@@ -335,8 +335,25 @@ fn sheet_names_and_a1_ranges() {
 }
 
 #[test]
+fn a_hidden_anchor_without_margin_names_the_reason() {
+    let mut sheet = Sheet::new("Data");
+    sheet.row_heights.insert(4, 0.0);
+    let workbook = workbook_with_sheet(sheet);
+    let range = CellRange::parse_a1("A5").unwrap();
+    let error = workbook
+        .render_around(&request(range, Margin::default()))
+        .unwrap_err();
+    assert_eq!(error.code, "PREVIEW_LIMIT");
+    assert!(error.message.contains("hidden"));
+    let margin = Margin { rows: 1, cols: 0 };
+    assert!(workbook.render_around(&request(range, margin)).is_ok());
+}
+
+#[test]
 fn inserting_a_sheet_keeps_existing_sheet_ids() {
-    let mut workbook = workbook_with_sheet(Sheet::new("Data"));
+    let mut sheet = Sheet::new("Data");
+    sheet.row_heights.insert(0, 40.0);
+    let mut workbook = workbook_with_sheet(sheet);
     let insert = Op::AddSheet {
         index: 0,
         name: "First".into(),
@@ -352,7 +369,20 @@ fn inserting_a_sheet_keeps_existing_sheet_ids() {
     let area = workbook.render_around(&request).unwrap();
     assert_eq!(area.sheet, "sheet:0");
     request.anchor.sheet = "First".into();
-    assert_eq!(workbook.render_around(&request).unwrap().sheet, "sheet:1");
+    let first = workbook.render_around(&request).unwrap();
+    assert_eq!(first.sheet, "sheet:1");
+    assert!(area.height > first.height);
+    for (index, crop) in [(0, &first), (1, &area)] {
+        let options = RenderOptions {
+            range: Some(CellRange::parse_a1("A1").unwrap()),
+            ..Default::default()
+        };
+        let cell = workbook
+            .workbook()
+            .render_sheet(SheetId(index), &options)
+            .unwrap();
+        assert_eq!(crop.png, cell.bytes);
+    }
 }
 
 #[test]

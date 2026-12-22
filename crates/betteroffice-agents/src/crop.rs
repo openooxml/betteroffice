@@ -117,9 +117,7 @@ pub(crate) fn plan_crop(
         return Err(DocumentToolError::new("INVALID_ARGUMENT", SIZE_ERROR));
     }
     let [left, top, width, height] = anchor;
-    let right = left + width;
-    let bottom = top + height;
-    if ![left, top, right, bottom, page.0, page.1]
+    if ![left, top, left + width, top + height, page.0, page.1]
         .into_iter()
         .all(f64::is_finite)
         || page.0 <= 0.0
@@ -129,12 +127,14 @@ pub(crate) fn plan_crop(
     {
         return Err(DocumentToolError::engine("invalid crop geometry"));
     }
-    if left < 0.0 || top < 0.0 || right > page.0 || bottom > page.1 {
+    let (Some((left, right)), Some((top, bottom))) =
+        (on_page(left, width, page.0), on_page(top, height, page.1))
+    else {
         return Err(DocumentToolError::new(
             "INVALID_ARGUMENT",
             "the anchor lies outside the page",
         ));
-    }
+    };
 
     let horizontal = ((left - margin).max(0.0), (right + margin).min(page.0));
     let vertical = ((top - margin).max(0.0), (bottom + margin).min(page.1));
@@ -199,6 +199,18 @@ pub(crate) fn plan_crop(
             f64::from(height) / factor,
         ],
     })
+}
+
+/// The part of an anchor that lies on the page. A zero-width anchor may sit up to one pixel past the
+/// edge, because page sizes are rounded and anchor positions are not.
+fn on_page(start: f64, extent: f64, page: f64) -> Option<(f64, f64)> {
+    let clamped = (start.clamp(0.0, page), (start + extent).clamp(0.0, page));
+    let visible = if extent > 0.0 {
+        clamped.0 < clamped.1
+    } else {
+        (-1.0..=page + 1.0).contains(&start)
+    };
+    visible.then_some(clamped)
 }
 
 fn axis_scale_limit(anchor: (f64, f64), page: u32, cap: u32, scale: f32) -> f32 {
@@ -387,21 +399,21 @@ mod tests {
 
     #[test]
     fn invalid_geometry_scale_and_caps_are_rejected_before_planning() {
-        for (target, scale, cap) in [
-            ([0.0, 0.0, 10.0, 10.0], 0.0, Some(1)),
-            ([0.0, 0.0, 10.0, 10.0], f32::NAN, Some(1)),
-            ([0.0, 0.0, 10.0, 10.0], f32::INFINITY, Some(1)),
-            ([0.0, 0.0, 10.0, 10.0], 1.0, Some(0)),
-            ([0.0, 0.0, f64::INFINITY, 10.0], 1.0, Some(1)),
-            ([f64::NAN, 0.0, 10.0, 10.0], 1.0, Some(1)),
-            ([0.0, 0.0, 1e46, 10.0], 1.0, Some(1)),
+        for (target, scale, cap, code) in [
+            ([0.0, 0.0, 10.0, 10.0], 0.0, Some(1), "INVALID_SCALE"),
+            ([0.0, 0.0, 10.0, 10.0], f32::NAN, Some(1), "INVALID_SCALE"),
+            ([0.0, 0.0, 10.0, 10.0], f32::INFINITY, Some(1), "INVALID_SCALE"),
+            ([0.0, 0.0, 10.0, 10.0], 1.0, Some(0), "INVALID_ARGUMENT"),
+            ([0.0, 0.0, f64::INFINITY, 10.0], 1.0, Some(1), "ENGINE_ERROR"),
+            ([f64::NAN, 0.0, 10.0, 10.0], 1.0, Some(1), "ENGINE_ERROR"),
+            ([0.0, 0.0, 1e46, 10.0], 1.0, Some(1), "PREVIEW_LIMIT"),
         ] {
-            assert!(
-                plan_crop(target, 0.0, (1e46, 100.0), scale, cap, None, |_| {
-                    panic!("invalid input reached the renderer's dimensions")
-                })
-                .is_err()
-            );
+            let error = plan_crop(target, 0.0, (1e46, 100.0), scale, cap, None, |_| {
+                panic!("invalid input reached the renderer's dimensions")
+            })
+            .err()
+            .unwrap();
+            assert_eq!(error.code, code);
         }
     }
 
@@ -439,9 +451,10 @@ mod tests {
     #[test]
     fn negative_and_non_finite_margins_are_rejected() {
         for margin in [-0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert!(
-                plan_around([2.0, 2.0, 4.0, 4.0], margin, (10.0, 10.0), 1.0, None, None).is_err()
-            );
+            let error = plan_around([2.0, 2.0, 4.0, 4.0], margin, (10.0, 10.0), 1.0, None, None)
+                .err()
+                .unwrap();
+            assert_eq!(error.code, "INVALID_ARGUMENT");
         }
     }
 
@@ -509,8 +522,30 @@ mod tests {
     }
 
     #[test]
-    fn an_anchor_partly_outside_the_page_is_rejected() {
-        assert!(plan_around([9.0, 2.0, 2.0, 4.0], 0.0, (10.0, 10.0), 1.0, None, None).is_err());
+    fn an_anchor_partly_outside_the_page_is_cut_at_its_edges() {
+        for (anchor, bounds) in [
+            ([9.0, 2.0, 2.0, 4.0], [9.0, 2.0, 1.0, 4.0]),
+            ([-3.0, -1.0, 20.0, 30.0], [0.0, 0.0, 10.0, 10.0]),
+            ([0.0, 0.0, 10.0, 10.000_015], [0.0, 0.0, 10.0, 10.0]),
+            ([0.0, 10.3, 10.0, 0.0], [0.0, 9.0, 10.0, 1.0]),
+        ] {
+            let plan = plan_around(anchor, 0.0, (10.0, 10.0), 1.0, None, None).unwrap();
+            assert_eq!(plan.bounds, bounds, "{anchor:?}");
+        }
+    }
+
+    #[test]
+    fn an_anchor_wholly_outside_the_page_is_refused() {
+        for anchor in [
+            [10.0, 2.0, 2.0, 4.0],
+            [-2.0, 2.0, 2.0, 4.0],
+            [2.0, 12.0, 4.0, 0.0],
+        ] {
+            let error = plan_around(anchor, 0.0, (10.0, 10.0), 1.0, None, None)
+                .err()
+                .unwrap();
+            assert_eq!(error.code, "INVALID_ARGUMENT", "{anchor:?}");
+        }
     }
 
     #[test]
