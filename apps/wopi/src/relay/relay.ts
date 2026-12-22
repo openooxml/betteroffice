@@ -595,7 +595,8 @@ export class CollabRelay {
         this.handleMessage(ws, message);
       },
       drain: (ws: RelaySocket) => {
-        this.drained(ws);
+        // Bun does not end the TCP connection for a close() inside this handler.
+        setTimeout(() => this.drained(ws), 0);
       },
       close: (ws: RelaySocket) => {
         this.#forgetClosing(ws);
