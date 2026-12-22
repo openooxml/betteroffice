@@ -129,7 +129,7 @@ class ReplaceText(_Step, total=False):
     within: Literal["sheet", "workbook"]
 
 
-class _AddTable(_Guarded):
+class _AddTable(_Step):
     op: Literal["addTable"]
     name: str
 
