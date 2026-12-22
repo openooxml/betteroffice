@@ -3356,10 +3356,14 @@ impl Workbook {
             } else {
                 None
             };
+        let active_sheet_history = active_sheet.is_none().then(|| ActiveSheetHistory {
+            before: self.active_sheet,
+            after: Self::clamped_sheet(self.active_sheet, &prepared.model),
+        });
         Ok(PreparedOps {
             commit: prepared,
             active_sheet,
-            active_sheet_history: None,
+            active_sheet_history,
             scope,
             rewritten,
             staged_calculation,
@@ -6069,9 +6073,13 @@ impl Workbook {
         self.adopt_rebased_proposals(Some(proposals));
     }
 
+    fn clamped_sheet(sheet: SheetId, model: &WorkbookModel) -> SheetId {
+        let last = model.sheets.len().saturating_sub(1) as u32;
+        SheetId(sheet.0.min(last))
+    }
+
     fn restore_active_sheet(&mut self, previous: Option<SheetId>) {
-        let last = self.model.sheets.len().saturating_sub(1) as u32;
-        self.active_sheet = SheetId(previous.unwrap_or(self.active_sheet).0.min(last));
+        self.active_sheet = Self::clamped_sheet(previous.unwrap_or(self.active_sheet), &self.model);
     }
 
     pub fn last_calculation(&self) -> &CalculationResult {
