@@ -1,5 +1,5 @@
 ---
-'@betteroffice/docx-react': minor
+'@betteroffice/docx-react': patch
 '@betteroffice/docx-i18n': patch
 ---
 
