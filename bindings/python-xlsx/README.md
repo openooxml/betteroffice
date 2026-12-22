@@ -216,8 +216,12 @@ Anchors carry `sheet: {"sheetId", "index", "name"}`: a cell or range anchor's
 is its `apply_edits` target at the exported version (`sheet:{index}` ids for
 bytes). Hidden sheets, rows, columns and names are excluded unless asked for
 (`include_hidden_sheets=True`, ...). Comments, rich-text runs, charts and
-pictures are diagnosed or exported as placeholders. `max_cells` and `max_bytes`
-stop at a complete record with `truncated`. Unusable scopes come back as
+pictures are diagnosed or exported as placeholders. Structured exports stop at
+a complete record with `truncated` when they reach `max_cells` or `max_bytes` of
+compact JSON. Markdown shares grid positions and UTF-8 bytes across sheets,
+keeping whole rows. The smaller of `max_bytes` and `markdown_options["maxBytes"]`
+limits the returned Markdown, defaulting to 8 MiB if neither is set.
+Unusable scopes come back as
 `{"ok": False, ...}`; malformed options raise `ValueError`.
 
 ## Formatting

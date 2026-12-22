@@ -242,7 +242,7 @@ test('export anchors keep command catalog identities after removing a sheet', as
   } finally { main.dispose(); await session.dispose(); }
 });
 
-test('exports budget command sheet identities after adding a sheet', async () => {
+test('only structured JSON counts command sheet identities toward maxBytes', async () => {
   const { session } = await opened();
   const main = wasm.openWorkbook(bytes);
   try {
@@ -263,23 +263,23 @@ test('exports budget command sheet identities after adding a sheet', async () =>
     const maxBytes = encoder.encode(JSON.stringify(raw)).byteLength + 512;
     expect(content(main.exportStructured({ scope, maxBytes }))).toEqual(raw);
     expect(encoder.encode(JSON.stringify(translated)).byteLength).toBeGreaterThan(maxBytes);
-    for (const method of ['exportStructured', 'exportMarkdown'] as const) {
-      expect(main[method]({ scope, maxBytes }).ok).toBe(true);
-      expect(await session.call[method]({ scope, maxBytes })).toMatchObject({
-        ok: false, version: session.confirmedBasis.version,
-        failure: { code: 'limit-exceeded', target: null },
-      });
-      const result = await session.call[method]({ scope, maxBytes: encoder.encode(JSON.stringify(translated)).byteLength });
-      const expected = translateWorkbookSheetIds(main[method]({ scope }), main.sheetInfo().sheetIds, ids);
-      expect(result).toEqual({ ...expected, version: session.confirmedBasis.version });
-    }
+    expect(await session.call.exportStructured({ scope, maxBytes })).toMatchObject({
+      ok: false, version: session.confirmedBasis.version,
+      failure: { code: 'limit-exceeded', target: null },
+    });
+    const result = await session.call.exportStructured({ scope, maxBytes: encoder.encode(JSON.stringify(translated)).byteLength });
+    expect(content(result)).toEqual(translated);
+    const expected = translateWorkbookSheetIds(main.exportMarkdown({ scope }), main.sheetInfo().sheetIds, ids);
+    expect(await session.call.exportMarkdown({ scope, maxBytes })).toEqual({
+      ...expected, version: session.confirmedBasis.version,
+    });
     expect(session.failure).toBeUndefined();
   } finally { main.dispose(); await session.dispose(); }
 });
 
 for (const method of ['exportStructured', 'exportMarkdown'] as const) {
   for (const maxBytes of [NaN, Infinity]) {
-    test(`${method} budgets expanded sheet identities with maxBytes ${maxBytes}`, async () => {
+    test(`${method} uses its default byte limit with maxBytes ${maxBytes}`, async () => {
       const { session } = await opened();
       const main = wasm.openWorkbook(bytes);
       try {
@@ -307,10 +307,15 @@ for (const method of ['exportStructured', 'exportMarkdown'] as const) {
         const translated = translateWorkbookSheetIds(raw, main.sheetInfo().sheetIds, ids);
         expect(encoder.encode(JSON.stringify(translated)).byteLength).toBeGreaterThan(defaultMaxBytes);
         expect(main[method]({ scope, maxBytes }).ok).toBe(true);
-        expect(await session.call[method]({ scope, maxBytes })).toMatchObject({
-          ok: false, version: session.confirmedBasis.version,
-          failure: { code: 'limit-exceeded', target: null },
-        });
+        const result = await session.call[method]({ scope, maxBytes });
+        if (method === 'exportMarkdown') {
+          expect(result).toMatchObject({ ok: true, content: { truncated: false } });
+        } else {
+          expect(result).toMatchObject({
+            ok: false, version: session.confirmedBasis.version,
+            failure: { code: 'limit-exceeded', target: null },
+          });
+        }
         expect(session.failure).toBeUndefined();
       } finally { main.dispose(); await session.dispose(); }
     }, 30_000);

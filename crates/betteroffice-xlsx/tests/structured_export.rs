@@ -5,9 +5,10 @@ use betteroffice_xlsx::{
     EditOperation, EditRequest, EditSource, EditStep, Error, Op, ProposalEditInput,
     ProposalRequest, RangeAddress, RangeTarget, ReadRequest, SheetId, Workbook, XlsxAnchor,
     XlsxExportCell, XlsxExportDiagnosticCode, XlsxExportFailureCode, XlsxExportOptions,
-    XlsxExportScope, XlsxExportSeverity, XlsxExportValue, XlsxFormulaResult, XlsxMarkdownOptions,
-    XlsxObjectKind, XlsxStructuredContent, export_xlsx_markdown, export_xlsx_structured,
-    export_xlsx_structured_json, render_xlsx_markdown, render_xlsx_markdown_json,
+    XlsxExportScope, XlsxExportSeverity, XlsxExportValue, XlsxFormulaResult, XlsxMarkdownContent,
+    XlsxMarkdownOptions, XlsxObjectKind, XlsxStructuredContent, export_xlsx_markdown,
+    export_xlsx_structured, export_xlsx_structured_json, render_xlsx_markdown,
+    render_xlsx_markdown_json,
 };
 use serde_json::{Value, json};
 
@@ -1590,6 +1591,322 @@ fn markers(markdown: &str) -> Vec<&str> {
         .collect()
 }
 
+fn check_markdown(rendered: &XlsxMarkdownContent, limit: usize, byte_cut: bool) {
+    let text = &rendered.markdown;
+    assert!(text.len() <= limit, "{} > {limit}", text.len());
+    let found = markers(text);
+    assert_eq!(found.len(), rendered.anchors.len());
+    for (index, anchor) in rendered.anchors.iter().enumerate() {
+        assert_eq!(anchor.marker, format!("<!-- xlsx-export:{index} -->"));
+        assert_eq!(found[index], anchor.marker);
+    }
+    let stop = "Markdown stopped at its maxBytes limit";
+    assert_eq!(text.matches(stop).count(), usize::from(byte_cut));
+    assert_eq!(
+        rendered
+            .diagnostics
+            .iter()
+            .filter(|note| note.code == XlsxExportDiagnosticCode::Truncated)
+            .count(),
+        usize::from(byte_cut)
+    );
+    if byte_cut {
+        assert!(rendered.truncated);
+        assert!(rendered.diagnostics.last().unwrap().message.contains(stop));
+    }
+}
+
+fn grid_bytes(sizes: &[(u32, usize)], merge: bool) -> Vec<u8> {
+    let mut model = xlsx_model::Workbook::default();
+    for (index, &(rows, width)) in sizes.iter().enumerate() {
+        let mut sheet = xlsx_model::Sheet::new(format!("Grid{index}"));
+        for row in 0..rows {
+            let values = [format!("S{index}R{}", row + 1), "é".repeat(width)];
+            for (col, value) in values.into_iter().enumerate() {
+                sheet.set_cell(
+                    CellRef::new(row, col as u32),
+                    xlsx_model::Cell {
+                        value: CellValue::Text { value },
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        if merge && index == 0 {
+            sheet.merges.push(CellRange::new(
+                CellRef::new(0, 0),
+                CellRef::new(rows - 1, 0),
+            ));
+        }
+        model.sheets.push(sheet);
+    }
+    ooxml_opc::rezip_parts(&xlsx_parse::serialize_workbook(&model).unwrap()).unwrap()
+}
+
+#[test]
+fn markdown_shares_utf8_bytes_in_either_sheet_order_and_option_object() {
+    for large in [0, 1] {
+        let mut sizes = [(3, 1); 2];
+        sizes[large] = (200, 30);
+        let bytes = grid_bytes(&sizes, false);
+        let small = 1 - large;
+        let content = export(&bytes, json!({}));
+        let markdown = XlsxMarkdownOptions {
+            max_bytes: Some(4096),
+            ..Default::default()
+        };
+        let expected = render_xlsx_markdown(&content, &markdown).unwrap();
+        check_markdown(&expected, 4096, true);
+        let text = &expected.markdown;
+        assert!(text.find("## Grid0\n").unwrap() < text.find("## Grid1\n").unwrap());
+        assert!(text.contains(&format!("| 3 | S{small}R3 | é |\n")));
+        let count = text.matches(&format!("S{large}R")).count();
+        assert!((40..60).contains(&count), "{count}");
+        for row in 1..=count {
+            assert!(text.contains(&format!("| {row} | S{large}R{row} | {} |\n", "é".repeat(30))));
+        }
+        assert!(matches!(
+            &expected.anchors[large * 2 + 1].anchor,
+            XlsxAnchor::Range { a1, .. } if a1 == &format!("A1:B{count}")
+        ));
+        let workbook = Workbook::open_for_read(&bytes).unwrap();
+        for (export_max, markdown_max) in [
+            (Some(4096), None),
+            (None, Some(4096)),
+            (Some(4096), Some(8192)),
+            (Some(8192), Some(4096)),
+        ] {
+            let options = XlsxExportOptions {
+                max_bytes: export_max,
+                ..Default::default()
+            };
+            let limits = XlsxMarkdownOptions {
+                max_bytes: markdown_max,
+                ..Default::default()
+            };
+            let snapshot = export_xlsx_markdown(&bytes, &options, &limits).unwrap();
+            let live = workbook.export_markdown(&options, &limits).unwrap().unwrap();
+            for rendered in [snapshot, live.content] {
+                check_markdown(&rendered, 4096, true);
+                assert_eq!(rendered.markdown, *text);
+            }
+        }
+    }
+}
+
+#[test]
+fn markdown_keeps_ten_grids_and_renumbers_markers_after_an_omission() {
+    let limits = XlsxMarkdownOptions {
+        max_bytes: Some(4096),
+        ..Default::default()
+    };
+    for first in [24, 700, 3000] {
+        let mut sizes = [(40, 24); 10];
+        sizes[0] = (1, first);
+        sizes[5] = (1, 1);
+        sizes[9] = (1, 1);
+        let bytes = grid_bytes(&sizes, false);
+        let rendered = export_xlsx_markdown(&bytes, &Default::default(), &limits).unwrap();
+        check_markdown(&rendered, 4096, true);
+        let text = &rendered.markdown;
+        for index in 0..10 {
+            assert!(text.contains(&format!("## Grid{index}\n")));
+            if index == 0 && first > 24 {
+                assert!(text.contains("## Grid0\n\n_Grid omitted"));
+                assert!(!text.contains("S0R1"));
+            } else {
+                assert!(text.contains(&format!("| 1 | S{index}R1 |")));
+            }
+        }
+        assert_eq!(rendered.anchors.len(), if first > 24 { 19 } else { 20 });
+    }
+}
+
+#[test]
+fn markdown_walk_counts_only_visible_cells_in_the_requested_window() {
+    let options = options(json!({
+        "scope": [{"sheet": 0, "range": "D3:H1000"}, {"sheet": 1, "range": "A1"}],
+        "maxCells": 2, "maxBytes": 4096
+    }));
+    let limits = XlsxMarkdownOptions {
+        max_rows: Some(2),
+        max_columns: Some(2),
+        ..Default::default()
+    };
+    let rendered = export_xlsx_markdown(&fixture(), &options, &limits).unwrap();
+    check_markdown(&rendered, 4096, false);
+    assert!(rendered.truncated);
+    assert!(rendered.markdown.contains("|  | D | F |\n"));
+    assert!(
+        rendered
+            .markdown
+            .contains("| 3 | `=B3*C3` |  |\n| 5 |  |  |\n")
+    );
+    assert!(rendered.markdown.contains("## Summary\n"));
+    assert!(rendered.markdown.contains("| 1 | 4.5 |\n"));
+    assert!(rendered.markdown.contains("Table Sales at A1:D3, clipped"));
+    assert!(
+        rendered
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("only part of this sheet"))
+    );
+}
+
+#[test]
+fn markdown_rows_past_max_rows_spend_no_stored_cells() {
+    let bytes = grid_bytes(&[(300, 1), (2, 1)], false);
+    let limits = XlsxMarkdownOptions {
+        max_rows: Some(2),
+        ..Default::default()
+    };
+    let options = options(json!({"maxCells": 8, "maxBytes": 4096}));
+    let rendered = export_xlsx_markdown(&bytes, &options, &limits).unwrap();
+    check_markdown(&rendered, 4096, false);
+    assert!(rendered.truncated);
+    assert!(!rendered.markdown.contains("S0R3"));
+    assert!(rendered.markdown.contains("| 2 | S1R2 | é |\n"));
+    let structured = export_xlsx_structured(&bytes, &options).unwrap();
+    assert_eq!(structured.sheets.len(), 1);
+    assert!(structured.truncated);
+}
+
+#[test]
+fn markdown_shares_positions_before_walking_stored_cells() {
+    let bytes = grid_bytes(&[(300, 1), (300, 1), (1, 1)], false);
+    let limits = XlsxMarkdownOptions {
+        max_cells: Some(16),
+        max_bytes: Some(4096),
+        ..Default::default()
+    };
+    let export_options = options(json!({"maxCells": 14}));
+    let rendered = export_xlsx_markdown(&bytes, &export_options, &limits).unwrap();
+    check_markdown(&rendered, 4096, false);
+    assert!(rendered.truncated);
+    assert_eq!(rendered.markdown.matches("| 3 |").count(), 2);
+    assert!(!rendered.markdown.contains("| 4 |"));
+    assert!(rendered.markdown.contains("| 1 | S2R1 | é |"));
+    let from_content = render_xlsx_markdown(&export(&bytes, json!({})), &limits).unwrap();
+    assert_eq!(rendered, from_content);
+
+    let limits = XlsxMarkdownOptions {
+        max_cells: Some(1),
+        ..limits
+    };
+    let omitted = export_xlsx_markdown(&bytes, &export_options, &limits).unwrap();
+    check_markdown(&omitted, 4096, false);
+    assert_eq!(omitted.anchors.len(), 3);
+    assert_eq!(
+        omitted
+            .markdown
+            .matches("_Grid omitted: the Markdown cell limit was reached._")
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn markdown_spends_only_leftover_bytes_on_defined_names() {
+    let mut content = export(&fixture(), json!({}));
+    content.defined_names[1].formula = "x".repeat(4096);
+    let limits = XlsxMarkdownOptions {
+        max_rows: Some(2),
+        max_columns: Some(2),
+        max_bytes: Some(4096),
+        ..Default::default()
+    };
+    let rendered = render_xlsx_markdown(&content, &limits).unwrap();
+    check_markdown(&rendered, 4096, true);
+    let text = &rendered.markdown;
+    assert!(text.contains("## Dialog (dialogsheet)\n\n## Defined names\n"));
+    assert!(text.contains("Total: Data"));
+    assert!(!text.contains("Local (Summary)"));
+}
+
+#[test]
+fn markdown_keeps_headings_when_rows_or_even_the_omission_lines_do_not_fit() {
+    let bytes = grid_bytes(&[(1, 1); 70], false);
+    let options = options(json!({"maxBytes": 4096}));
+    let rendered = export_xlsx_markdown(&bytes, &options, &Default::default()).unwrap();
+    check_markdown(&rendered, 4096, true);
+    assert_eq!(rendered.anchors.len(), 70);
+    assert_eq!(rendered.markdown.matches("_Grid omitted").count(), 70);
+    assert!(rendered.markdown.contains("## Grid69\n"));
+
+    let bytes = grid_bytes(&[(1, 1); 150], false);
+    let rendered = export_xlsx_markdown(&bytes, &options, &Default::default()).unwrap();
+    check_markdown(&rendered, 4096, true);
+    assert!((1..150).contains(&rendered.anchors.len()));
+    assert!(rendered.markdown.contains("## Grid0\n"));
+}
+
+#[test]
+fn markdown_validates_both_byte_limits_before_taking_the_smaller() {
+    let bytes = grid_bytes(&[(1, 1)], false);
+    let workbook = Workbook::open_for_read(&bytes).unwrap();
+    for (export_max, markdown_max, expected) in [
+        (100, 4096, "maxBytes must be at least 1024"),
+        (4096, 100, "maxBytes must be at least 4096"),
+        (16_777_217, 4096, "maxBytes is at most 16777216"),
+        (4096, 16_777_217, "maxBytes is at most 16777216"),
+    ] {
+        let options = options(json!({"maxBytes": export_max}));
+        let limits = XlsxMarkdownOptions {
+            max_bytes: Some(markdown_max),
+            ..Default::default()
+        };
+        let refusal = workbook
+            .export_markdown(&options, &limits)
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(refusal.failure.code, XlsxExportFailureCode::LimitExceeded);
+        assert_eq!(refusal.failure.message, expected);
+        assert!(matches!(
+            export_xlsx_markdown(&bytes, &options, &limits),
+            Err(Error::InvalidRequest(message)) if message == expected
+        ));
+    }
+}
+
+#[test]
+fn markdown_closes_a_cut_html_grid_and_clips_its_rowspan() {
+    let bytes = grid_bytes(&[(100, 40), (2, 1)], true);
+    let rendered = export_xlsx_markdown(
+        &bytes,
+        &options(json!({"maxBytes": 4096})),
+        &XlsxMarkdownOptions::default(),
+    )
+    .unwrap();
+    check_markdown(&rendered, 4096, true);
+    let text = &rendered.markdown;
+    let rows = text.matches("<tr><th>").count() - 1;
+    assert!((1..100).contains(&rows));
+    assert!(text.contains(&format!("rowspan=\"{rows}\" colspan=\"1\" data-merge=\"A1:A100\"")));
+    assert!(text.contains("</td></tr>\n</tbody>\n</table>\n\n<!-- xlsx-export:2 -->\n## Grid1"));
+    assert!(text.contains("| 2 | S1R2 | é |\n"));
+}
+
+#[test]
+fn markdown_fits_exactly_without_a_truncation_reserve() {
+    let bytes = grid_bytes(&[(100, 19), (3, 1)], false);
+    let full = export_xlsx_markdown(&bytes, &Default::default(), &Default::default()).unwrap();
+    let size = full.markdown.len();
+    assert!(size > 4096);
+    let bounded = export_xlsx_markdown(
+        &bytes,
+        &options(json!({"maxBytes": size})),
+        &XlsxMarkdownOptions::default(),
+    )
+    .unwrap();
+    check_markdown(&bounded, size, false);
+    assert!(!bounded.truncated);
+    assert_eq!(bounded, full);
+    assert!(bounded.markdown.starts_with(concat!(
+        "<!-- xlsx-export:0 -->\n## Grid0\n\n<!-- xlsx-export:1 -->\n",
+        "|  | A | B |\n| ---: | --- | --- |\n| 1 | S0R1 | "
+    )));
+}
+
 const FORMULA_NOTE: &str = "Formulas without a stored result are shown as the formula.";
 const LINE_BREAK_NOTE: &str =
     "Line breaks and control characters inside cell text are shown as spaces.";
@@ -1969,16 +2286,9 @@ fn markdown_renders_bounded_labelled_grids() {
         &serde_json::from_value(json!({"maxRows": 2, "maxColumns": 2, "maxCells": 4})).unwrap(),
     )
     .unwrap();
-    assert!(
-        small.markdown.contains(
-            "|  | A | B |\n| ---: | --- | --- |\n| 1 | Name | Qty |\n| 2 | Apple | 3 |\n\n"
-        )
-    );
-    assert!(
-        small
-            .markdown
-            .contains("Grid omitted: the Markdown cell limit was reached.")
-    );
+    assert!(small.markdown.contains("| 1 | Name | Qty |\n\n"));
+    assert!(small.markdown.contains("| 1 | 4.5 |\n| 2 | 45000.5 |\n\n"));
+    check_markdown(&small, 8_388_608, false);
 
     for max_bytes in [4_096, 5_000, 8_000] {
         let bounded = export_xlsx_markdown(
@@ -2138,11 +2448,11 @@ fn exports_match_their_goldens() {
         "fixture.json",
         &(serde_json::to_string_pretty(&content).unwrap() + "\n"),
     );
-    let rendered = render_xlsx_markdown(
-        &content,
-        &serde_json::from_value(json!({"maxRows": 12, "maxColumns": 10})).unwrap(),
-    )
-    .unwrap();
+    let limits = serde_json::from_value(json!({"maxRows": 12, "maxColumns": 10})).unwrap();
+    let rendered = render_xlsx_markdown(&content, &limits).unwrap();
+    let direct = export_xlsx_markdown(&bytes, &Default::default(), &limits).unwrap();
+    check_markdown(&direct, 8_388_608, false);
+    assert_eq!(direct.markdown, rendered.markdown);
     golden("fixture.md", &rendered.markdown);
     golden(
         "fixture.markdown-anchors.json",

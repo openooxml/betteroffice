@@ -10,8 +10,22 @@ use xlsx_model::{CellRange, CellRef, MAX_COLS, MAX_ROWS};
 
 use super::*;
 
-/// Room kept for closing an open table and the truncation note.
-const RESERVE: usize = 160;
+const STOPPED: &str = "\n_Markdown stopped at its maxBytes limit._\n";
+const OMITTED: &str = "_Grid omitted: the Markdown cell limit was reached._\n\n";
+const OMITTED_BYTES: &str = "_Grid omitted: the Markdown byte limit was reached._\n\n";
+const OMITTED_SHORT: &str = "_Grid omitted._\n\n";
+
+fn share(needs: &[usize], mut total: usize) -> Vec<usize> {
+    let mut order = (0..needs.len()).collect::<Vec<_>>();
+    order.sort_unstable_by_key(|&index| (needs[index], index));
+    let mut parts = vec![0; needs.len()];
+    for (rank, index) in order.into_iter().enumerate() {
+        let part = needs[index].min(total / (needs.len() - rank));
+        parts[index] = part;
+        total -= part;
+    }
+    parts
+}
 
 pub(super) struct MarkdownLimits {
     rows: usize,
@@ -30,6 +44,7 @@ fn refused(code: XlsxExportFailureCode, message: String) -> XlsxExportFailure {
 
 pub(super) fn limits(
     options: &XlsxMarkdownOptions,
+    export_bytes: Option<u32>,
 ) -> std::result::Result<MarkdownLimits, XlsxExportFailure> {
     let bounded = |value: Option<u32>, default: u32, max: u32, name: &str| {
         let value = value.unwrap_or(default);
@@ -73,8 +88,110 @@ pub(super) fn limits(
             MAX_MARKDOWN_CELLS,
             "maxCells",
         )?,
-        bytes: bounded(Some(bytes), bytes, MAX_EXPORT_BYTES, "maxBytes")?,
+        bytes: {
+            bounded(Some(bytes), bytes, MAX_EXPORT_BYTES, "maxBytes")?;
+            options
+                .max_bytes
+                .into_iter()
+                .chain(export_bytes)
+                .min()
+                .unwrap_or(DEFAULT_EXPORT_MAX_BYTES) as usize
+        },
     })
+}
+
+#[derive(Default)]
+pub(super) struct Window {
+    rows: Vec<u32>,
+    columns: Vec<u32>,
+    clipped: bool,
+    omitted: bool,
+}
+
+impl Window {
+    pub(super) fn new(
+        range: CellRange,
+        hidden_rows: impl Iterator<Item = (u32, u32)>,
+        hidden_columns: impl Iterator<Item = (u32, u32)>,
+        included: XlsxExportIncluded,
+        limits: &MarkdownLimits,
+    ) -> Self {
+        let (columns, columns_clipped) = axis(
+            range.start.col,
+            range.end.col,
+            (!included.hidden_columns).then_some(hidden_columns),
+            limits.columns,
+        );
+        if columns.is_empty() {
+            return Self::default();
+        }
+        let (rows, rows_clipped) = axis(
+            range.start.row,
+            range.end.row,
+            (!included.hidden_rows).then_some(hidden_rows),
+            limits.rows,
+        );
+        Self {
+            rows,
+            columns,
+            clipped: rows_clipped || columns_clipped,
+            omitted: false,
+        }
+    }
+
+    fn from_sheet(
+        sheet: &XlsxExportSheet,
+        included: XlsxExportIncluded,
+        limits: &MarkdownLimits,
+    ) -> Self {
+        if sheet.kind != XlsxSheetKind::Worksheet {
+            return Self::default();
+        }
+        let Some(range) = sheet.selected_range.as_deref().and_then(canonical_range) else {
+            return Self::default();
+        };
+        Self::new(
+            range,
+            spans(&sheet.hidden_rows, parse_row_span).into_iter(),
+            spans(&sheet.hidden_columns, parse_column_span).into_iter(),
+            included,
+            limits,
+        )
+    }
+
+    pub(super) fn positions(&self) -> impl Iterator<Item = CellRef> + '_ {
+        self.rows
+            .iter()
+            .flat_map(move |&row| self.columns.iter().map(move |&col| CellRef::new(row, col)))
+    }
+
+    fn covered(&mut self, sheet: &XlsxExportSheet) {
+        if !sheet.truncated {
+            return;
+        }
+        let last = sheet.cells.last().and_then(|cell| cell_ref(&cell.anchor));
+        let before = self.rows.len();
+        let full = last.is_some_and(|at| self.columns.last().is_some_and(|&c| c <= at.col));
+        self.rows
+            .retain(|&row| last.is_some_and(|at| row < at.row || (row == at.row && full)));
+        self.clipped |= self.rows.len() < before;
+    }
+}
+
+pub(super) fn share_positions(windows: &mut [Window], limits: &MarkdownLimits) {
+    let needs = windows
+        .iter()
+        .map(|w| w.rows.len() * w.columns.len())
+        .collect::<Vec<_>>();
+    for (window, part) in windows.iter_mut().zip(share(&needs, limits.cells)) {
+        if let Some(rows) = part.checked_div(window.columns.len())
+            && rows < window.rows.len()
+        {
+            window.rows.truncate(rows);
+            window.clipped = true;
+            window.omitted = rows == 0;
+        }
+    }
 }
 
 /// Renders `content` as Markdown. Content that does not validate, and options outside
@@ -83,16 +200,34 @@ pub fn render_xlsx_markdown(
     content: &XlsxStructuredContent,
     options: &XlsxMarkdownOptions,
 ) -> Result<XlsxMarkdownContent> {
-    let limits = limits(options).map_err(|failure| Error::InvalidRequest(failure.message))?;
+    let limits = limits(options, None).map_err(|failure| Error::InvalidRequest(failure.message))?;
+    render(content, &limits, None)
+}
+
+pub(super) fn render(
+    content: &XlsxStructuredContent,
+    limits: &MarkdownLimits,
+    planned: Option<Vec<Window>>,
+) -> Result<XlsxMarkdownContent> {
     validate(content).map_err(Error::InvalidRequest)?;
+    let from_content = planned.is_none();
+    let mut windows = planned.unwrap_or_else(|| {
+        content
+            .sheets
+            .iter()
+            .map(|sheet| Window::from_sheet(sheet, content.included, limits))
+            .collect()
+    });
+    for (sheet, window) in content.sheets.iter().zip(&mut windows) {
+        window.covered(sheet);
+    }
+    if from_content {
+        share_positions(&mut windows, limits);
+    }
     let mut writer = Writer {
-        out: String::new(),
-        max: limits.bytes - RESERVE,
-        anchors: Vec::new(),
         diagnostics: content.diagnostics.clone(),
-        notes: GridNotes::default(),
-        stopped: false,
         truncated: content.truncated,
+        ..Writer::new(limits.bytes, 0)
     };
     if content.sheets.iter().any(|sheet| {
         sheet.cells.iter().any(|cell| {
@@ -112,14 +247,95 @@ pub fn render_xlsx_markdown(
     }) {
         writer.note_line_breaks();
     }
-    let mut cells = limits.cells;
-    for sheet in &content.sheets {
-        if writer.stopped {
+    let mut sheets = Vec::new();
+    let mut needs = Vec::new();
+    let mut minimum = Vec::new();
+    let mut first_marker = 0;
+    let mut total = 0usize;
+    for (sheet, window) in content.sheets.iter().zip(&windows) {
+        let mut part = Writer::new(limits.bytes, first_marker);
+        let heading = part.marker().len() + 1 + sheet_heading(sheet).len();
+        render_sheet(&mut part, sheet, window).map_err(Error::InvalidRequest)?;
+        first_marker += part.anchors.len();
+        let need = if part.stopped {
+            limits.bytes + 1
+        } else {
+            part.out.len()
+        };
+        minimum.push(need.min(heading + OMITTED_SHORT.len()));
+        total = total.saturating_add(need);
+        needs.push(need);
+        sheets.push((!part.stopped).then_some(part));
+    }
+    if total <= limits.bytes {
+        let mut names = Writer::new(limits.bytes - total, first_marker);
+        render_names(&mut names, content);
+        if !names.stopped {
+            for sheet in sheets.into_iter().flatten() {
+                writer.append(sheet);
+            }
+            writer.append(names);
+            return Ok(writer.finish());
+        }
+    }
+
+    writer.max -= STOPPED.len();
+    let mut parts = share(&needs, writer.max);
+    if parts.iter().zip(&minimum).any(|(part, min)| part < min) {
+        let reserved = minimum.iter().copied().fold(0usize, usize::saturating_add);
+        if reserved > writer.max {
+            render_headings(&mut writer, content, &windows);
+            writer.stopped = true;
+            return Ok(writer.finish());
+        }
+        let extra = needs
+            .iter()
+            .zip(&minimum)
+            .map(|(need, min)| need - min)
+            .collect::<Vec<_>>();
+        parts = share(&extra, writer.max - reserved);
+        for (part, min) in parts.iter_mut().zip(minimum) {
+            *part += min;
+        }
+    }
+    for (index, cached) in sheets.into_iter().enumerate() {
+        let sheet = &content.sheets[index];
+        let part = parts[index];
+        if let Some(full) = cached
+            && needs[index] <= part
+        {
+            writer.append(full);
+        } else {
+            let mut cut = Writer::new(part, writer.anchors.len());
+            render_sheet(&mut cut, sheet, &windows[index]).map_err(Error::InvalidRequest)?;
+            writer.append(cut);
+        }
+    }
+    render_names(&mut writer, content);
+    writer.stopped = true;
+    Ok(writer.finish())
+}
+
+fn render_headings(writer: &mut Writer, content: &XlsxStructuredContent, windows: &[Window]) {
+    let mut spare = writer.max;
+    for (index, sheet) in content.sheets.iter().enumerate() {
+        let size = marker(index).len() + 1 + sheet_heading(sheet).len();
+        spare = spare.saturating_sub(size);
+    }
+    for (sheet, window) in content.sheets.iter().zip(windows) {
+        if !writer.marked(sheet.anchor.clone(), &sheet_heading(sheet)) {
             break;
         }
-        render_sheet(&mut writer, content, sheet, &limits, &mut cells)
-            .map_err(Error::InvalidRequest)?;
+        if spare >= OMITTED_SHORT.len() && (window.omitted || !window.rows.is_empty()) {
+            writer.push(OMITTED_SHORT);
+            spare -= OMITTED_SHORT.len();
+        }
     }
+}
+
+fn render_names(writer: &mut Writer, content: &XlsxStructuredContent) {
+    let start = writer.out.len();
+    let anchors = writer.anchors.len();
     if !content.defined_names.is_empty() && writer.push("## Defined names\n\n") {
         for defined in &content.defined_names {
             let scope = defined
@@ -135,16 +351,24 @@ pub fn render_xlsx_markdown(
                 inline(&defined.formula)
             );
             if !writer.item(defined.anchor.clone(), &line) {
+                if writer.anchors.len() == anchors {
+                    writer.out.truncate(start);
+                }
                 break;
             }
         }
     }
-    Ok(writer.finish())
 }
 
+fn marker(index: usize) -> String {
+    format!("<!-- xlsx-export:{index} -->")
+}
+
+#[derive(Default)]
 struct Writer {
     out: String,
     max: usize,
+    first_marker: usize,
     anchors: Vec<XlsxMarkdownAnchor>,
     diagnostics: Vec<XlsxExportDiagnostic>,
     notes: GridNotes,
@@ -153,6 +377,41 @@ struct Writer {
 }
 
 impl Writer {
+    fn new(max: usize, first_marker: usize) -> Self {
+        Self {
+            max,
+            first_marker,
+            ..Self::default()
+        }
+    }
+
+    fn append(&mut self, part: Self) {
+        if self.anchors.len() == part.first_marker {
+            self.out.push_str(&part.out);
+            self.anchors.extend(part.anchors);
+        } else {
+            let mut rest = part.out.as_str();
+            for mut anchor in part.anchors {
+                let (before, after) = rest
+                    .split_once(anchor.marker.as_str())
+                    .expect("marker in output");
+                self.out.push_str(before);
+                anchor.marker = self.marker();
+                self.out.push_str(&anchor.marker);
+                self.anchors.push(anchor);
+                rest = after;
+            }
+            self.out.push_str(rest);
+        }
+        debug_assert!(self.out.len() <= self.max);
+        self.truncated |= part.truncated;
+        for note in part.diagnostics {
+            if note.anchor.is_some() || !self.diagnostics.contains(&note) {
+                self.diagnostics.push(note);
+            }
+        }
+    }
+
     /// Appends `text` whole, or stops the rendering if it does not fit.
     fn push(&mut self, text: &str) -> bool {
         if self.stopped || self.out.len() + text.len() > self.max {
@@ -161,6 +420,14 @@ impl Writer {
         }
         self.out.push_str(text);
         true
+    }
+
+    fn omit_grid(&mut self, line: &str) {
+        if self.out.len() + line.len() <= self.max {
+            self.push(line);
+        } else {
+            self.push(OMITTED_SHORT);
+        }
     }
 
     fn note_line_breaks(&mut self) {
@@ -190,7 +457,7 @@ impl Writer {
 
     /// The marker the next recorded anchor takes.
     fn marker(&self) -> String {
-        format!("<!-- xlsx-export:{} -->", self.anchors.len())
+        marker(self.first_marker + self.anchors.len())
     }
 
     /// `body` on the lines after a marker line.
@@ -221,8 +488,7 @@ impl Writer {
     fn finish(mut self) -> XlsxMarkdownContent {
         if self.stopped {
             self.truncated = true;
-            self.out
-                .push_str("\n_Markdown stopped at its maxBytes limit._\n");
+            self.out.push_str(STOPPED);
             self.diagnostics.push(XlsxExportDiagnostic {
                 code: XlsxExportDiagnosticCode::Truncated,
                 severity: XlsxExportSeverity::Warning,
@@ -240,15 +506,9 @@ impl Writer {
     }
 }
 
-fn render_sheet(
-    writer: &mut Writer,
-    content: &XlsxStructuredContent,
-    sheet: &XlsxExportSheet,
-    limits: &MarkdownLimits,
-    budget: &mut usize,
-) -> std::result::Result<(), String> {
+fn sheet_heading(sheet: &XlsxExportSheet) -> String {
     let XlsxAnchor::Sheet { sheet: identity } = &sheet.anchor else {
-        return Ok(());
+        unreachable!("validated sheet anchor");
     };
     let kind = match sheet.kind {
         XlsxSheetKind::Worksheet => "",
@@ -263,24 +523,29 @@ fn render_sheet(
         XlsxSheetVisibility::VeryHidden => " (very hidden)",
         XlsxSheetVisibility::Unknown => " (visibility unknown)",
     };
-    if !writer.marked(
-        sheet.anchor.clone(),
-        &format!("## {}{kind}{hidden}\n\n", inline(&identity.name)),
-    ) {
+    format!("## {}{kind}{hidden}\n\n", inline(&identity.name))
+}
+
+fn render_sheet(
+    writer: &mut Writer,
+    sheet: &XlsxExportSheet,
+    window: &Window,
+) -> std::result::Result<(), String> {
+    let XlsxAnchor::Sheet { sheet: identity } = &sheet.anchor else {
+        return Ok(());
+    };
+    if !writer.marked(sheet.anchor.clone(), &sheet_heading(sheet)) {
         return Ok(());
     }
-    let range = sheet
-        .selected_range
-        .as_deref()
-        .and_then(|a1| CellRange::parse_a1(a1).ok());
-    match range {
-        Some(range) if sheet.kind == XlsxSheetKind::Worksheet => {
-            render_grid(writer, content, sheet, identity, range, limits, budget)?;
-        }
-        None if sheet.kind == XlsxSheetKind::Worksheet => {
+    if sheet.kind == XlsxSheetKind::Worksheet {
+        if sheet.selected_range.is_some() {
+            render_grid(writer, sheet, identity, window)?;
+        } else {
             writer.push("_No cells._\n\n");
         }
-        _ => {}
+    }
+    if writer.stopped {
+        return Ok(());
     }
     for table in &sheet.tables {
         let a1 = range_a1(&table.anchor);
@@ -380,67 +645,36 @@ fn render_sheet(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_grid(
     writer: &mut Writer,
-    content: &XlsxStructuredContent,
     sheet: &XlsxExportSheet,
     identity: &XlsxSheetIdentity,
-    range: CellRange,
-    limits: &MarkdownLimits,
-    budget: &mut usize,
+    window: &Window,
 ) -> std::result::Result<(), String> {
-    let hidden_rows = spans(&sheet.hidden_rows, parse_row_span);
-    let hidden_columns = spans(&sheet.hidden_columns, parse_column_span);
-    let covered_until = if sheet.truncated {
-        match sheet.cells.last().and_then(|cell| cell_ref(&cell.anchor)) {
-            Some(last) => Some(last),
-            None => {
-                writer.push("_Export stopped before this sheet's cells._\n\n");
-                return Ok(());
-            }
-        }
-    } else {
-        None
-    };
-    let (columns, columns_clipped) = axis(
-        range.start.col,
-        range.end.col,
-        (!content.included.hidden_columns).then_some(hidden_columns.as_slice()),
-        limits.columns,
-    );
+    if sheet.truncated && sheet.cells.is_empty() {
+        writer.push("_Export stopped before this sheet's cells._\n\n");
+        return Ok(());
+    }
+    let rows = window.rows.as_slice();
+    let columns = window.columns.as_slice();
     let (Some(&first_col), Some(&last_col)) = (columns.first(), columns.last()) else {
         writer.push("_Every column of the selected range is hidden and excluded._\n\n");
         return Ok(());
     };
-    let row_limit = limits.rows.min(*budget / columns.len());
-    if row_limit == 0 {
+    if window.omitted {
         writer.truncated = true;
         writer.lossy(
             Some(sheet.anchor.clone()),
             "The Markdown cell limit was reached before this sheet; its grid is omitted.",
         );
-        writer.push("_Grid omitted: the Markdown cell limit was reached._\n\n");
+        writer.omit_grid(OMITTED);
         return Ok(());
-    }
-    let (mut rows, mut rows_clipped) = axis(
-        range.start.row,
-        range.end.row,
-        (!content.included.hidden_rows).then_some(hidden_rows.as_slice()),
-        row_limit,
-    );
-    if let Some(last) = covered_until {
-        let full = last.col >= last_col;
-        let before = rows.len();
-        rows.retain(|&row| row < last.row || (row == last.row && full));
-        rows_clipped |= rows.len() < before;
     }
     let (Some(&first_row), Some(&last_row)) = (rows.first(), rows.last()) else {
         writer.push("_No rows of this sheet are covered._\n\n");
         return Ok(());
     };
-    *budget -= rows.len() * columns.len();
-    if rows_clipped || columns_clipped {
+    if window.clipped {
         writer.truncated = true;
         writer.lossy(
             Some(sheet.anchor.clone()),
@@ -466,16 +700,12 @@ fn render_grid(
     let spans = sheet
         .merges
         .iter()
-        .filter_map(|merge| span(canonical_range(&range_a1(&merge.anchor))?, &rows, &columns))
+        .filter_map(|merge| span(canonical_range(&range_a1(&merge.anchor))?, rows, columns))
         .collect::<Vec<_>>();
     let anchor = XlsxAnchor::Range {
         sheet: identity.clone(),
         a1: window_a1(window),
     };
-    if spans.is_empty() {
-        pipe_table(writer, anchor, &rows, &columns, &values);
-        return Ok(());
-    }
     let mut covering = BTreeMap::new();
     for (index, span) in spans.iter().enumerate() {
         for row in span.rows.clone() {
@@ -486,9 +716,38 @@ fn render_grid(
             }
         }
     }
-    html_table(
-        writer, sheet, anchor, &rows, &columns, &values, &spans, &covering,
-    );
+    let start = writer.out.len();
+    let anchors = writer.anchors.len();
+    let close = if spans.is_empty() {
+        "\n"
+    } else {
+        "</tbody>\n</table>\n\n"
+    };
+    let max = writer.max;
+    writer.max = max.saturating_sub(close.len());
+    let shown = if spans.is_empty() {
+        pipe_table(writer, anchor, rows, columns, &values)
+    } else {
+        html_table(
+            writer, sheet, anchor, rows, columns, &values, &spans, &covering,
+        )
+    };
+    writer.max = max;
+    if shown == 0 {
+        writer.out.truncate(start);
+        writer.anchors.truncate(anchors);
+        writer.stopped = false;
+        writer.omit_grid(OMITTED_BYTES);
+        writer.stopped = true;
+    } else {
+        writer.out.push_str(close);
+        if shown < rows.len()
+            && let XlsxAnchor::Range { a1, .. } = &mut writer.anchors[anchors].anchor
+        {
+            let end = CellRef::new(rows[shown - 1], last_col);
+            *a1 = window_a1(CellRange::new(window.start, end));
+        }
+    }
     Ok(())
 }
 
@@ -589,20 +848,26 @@ fn pipe_table(
     rows: &[u32],
     columns: &[u32],
     values: &BTreeMap<(u32, u32), &XlsxExportCell>,
-) {
+) -> usize {
     let mut header = String::from("|  |");
     let mut rule = String::from("| ---: |");
     for &col in columns {
+        if writer.out.len() + header.len() + rule.len() > writer.max {
+            return 0;
+        }
         header.push_str(&format!(" {} |", col_to_letters(col)));
         rule.push_str(" --- |");
     }
     if !writer.marked(anchor, &format!("{header}\n{rule}\n")) {
-        return;
+        return 0;
     }
-    for &row in rows {
+    for (index, &row) in rows.iter().enumerate() {
         let mut line = format!("| {} |", row + 1);
         let mut notes = GridNotes::default();
         for &col in columns {
+            if writer.out.len() + line.len() > writer.max {
+                break;
+            }
             let text = values
                 .get(&(row, col))
                 .map(|cell| notes.pipe_cell(cell))
@@ -611,10 +876,10 @@ fn pipe_table(
         }
         line.push('\n');
         if !writer.push_row(&line, notes) {
-            break;
+            return index;
         }
     }
-    writer.out.push('\n');
+    rows.len()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -627,20 +892,30 @@ fn html_table(
     values: &BTreeMap<(u32, u32), &XlsxExportCell>,
     spans: &[MergeSpan],
     covering: &BTreeMap<(usize, usize), usize>,
-) {
+) -> usize {
     let mut header = String::from("<table>\n<thead><tr><th></th>");
     for &col in columns {
+        if writer.out.len() + header.len() > writer.max {
+            return 0;
+        }
         header.push_str(&format!("<th>{}</th>", col_to_letters(col)));
     }
     header.push_str("</tr></thead>\n<tbody>\n");
     if !writer.marked(anchor, &header) {
-        return;
+        return 0;
     }
+    let mut shown = 0;
+    let mut rowspans = Vec::new();
     let (mut suppressed, mut clipped) = (false, false);
     for (row_index, &row) in rows.iter().enumerate() {
         let mut line = format!("<tr><th>{}</th>", row + 1);
         let mut notes = GridNotes::default();
+        let mut row_suppressed = false;
+        let mut row_clipped = false;
         for (col_index, &col) in columns.iter().enumerate() {
+            if writer.out.len() + line.len() > writer.max {
+                break;
+            }
             let value = values.get(&(row, col));
             let Some(&merge) = covering.get(&(row_index, col_index)) else {
                 let text = value.map(|cell| notes.html_cell(cell)).unwrap_or_default();
@@ -651,7 +926,7 @@ fn html_table(
             let origin = CellRef::new(span.range.start.row, span.range.start.col);
             let at_origin = (row, col) == (origin.row, origin.col);
             if !at_origin {
-                suppressed |= value.is_some_and(|cell| {
+                row_suppressed |= value.is_some_and(|cell| {
                     !cell.display_text.is_empty() || formula_to_show(cell).is_some()
                 });
             }
@@ -663,7 +938,11 @@ fn html_table(
             } else {
                 format!("[merged from {}]", origin.to_a1())
             };
-            clipped |= span.clipped(rows, columns);
+            row_clipped |= span.clipped(rows, columns);
+            if span.rows.len() > 1 {
+                let offset = writer.out.len() + line.len() + "<td rowspan=\"".len();
+                rowspans.push((offset, span));
+            }
             line.push_str(&format!(
                 "<td rowspan=\"{}\" colspan=\"{}\" data-merge=\"{}\">{text}</td>",
                 span.rows.len(),
@@ -675,8 +954,19 @@ fn html_table(
         if !writer.push_row(&line, notes) {
             break;
         }
+        suppressed |= row_suppressed;
+        clipped |= row_clipped;
+        shown += 1;
     }
-    writer.out.push_str("</tbody>\n</table>\n\n");
+    for (offset, span) in rowspans.into_iter().rev() {
+        if span.rows.start < shown && shown < span.rows.end {
+            let end = offset + span.rows.len().to_string().len();
+            writer
+                .out
+                .replace_range(offset..end, &(shown - span.rows.start).to_string());
+            clipped = true;
+        }
+    }
     if suppressed {
         writer.lossy(
             Some(sheet.anchor.clone()),
@@ -689,17 +979,23 @@ fn html_table(
             "Some merged ranges extend past the rendered grid; each shows only its rendered part, and data-merge names the full range.",
         );
     }
+    shown
 }
 
 /// Up to `limit` indices from `start` through `end`, skipping `hidden` spans, and whether
 /// any were left out by the limit.
-fn axis(start: u32, end: u32, hidden: Option<&[(u32, u32)]>, limit: usize) -> (Vec<u32>, bool) {
+fn axis(
+    start: u32,
+    end: u32,
+    hidden: Option<impl Iterator<Item = (u32, u32)>>,
+    limit: usize,
+) -> (Vec<u32>, bool) {
     let mut out = Vec::new();
     let mut next = start;
-    let mut spans = hidden.unwrap_or_default().iter().peekable();
+    let mut spans = hidden.into_iter().flatten().peekable();
     while next <= end {
         while spans.next_if(|span| span.1 < next).is_some() {}
-        if let Some(&&(first, last)) = spans.peek()
+        if let Some(&(first, last)) = spans.peek()
             && first <= next
         {
             match last.checked_add(1) {
@@ -1049,4 +1345,36 @@ fn validate(content: &XlsxStructuredContent) -> std::result::Result<(), String> 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::share;
+
+    #[test]
+    fn all_fit() {
+        assert_eq!(share(&[4, 1, 3], 8), [4, 1, 3]);
+        assert_eq!(share(&[4, 1, 3], 10), [4, 1, 3]);
+    }
+
+    #[test]
+    fn one_large() {
+        assert_eq!(share(&[100, 1, 2], 12), [9, 1, 2]);
+    }
+
+    #[test]
+    fn two_large_and_one_small() {
+        assert_eq!(share(&[80, 2, 90], 13), [5, 2, 6]);
+    }
+
+    #[test]
+    fn more_sheets_than_room() {
+        assert_eq!(share(&[2, 2, 2, 2], 2), [0, 0, 1, 1]);
+    }
+
+    #[test]
+    fn zero_needs() {
+        assert_eq!(share(&[0, 8, 0, 4], 5), [0, 3, 0, 2]);
+        assert!(share(&[], 3).is_empty());
+    }
 }

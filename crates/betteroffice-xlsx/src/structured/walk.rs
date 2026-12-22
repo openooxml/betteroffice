@@ -1,5 +1,4 @@
-//! The one walker behind live and bytes exports. Every record is charged against the
-//! budgets before it joins the content, so a stop leaves a complete prefix.
+//! The one walker behind live and bytes exports.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
@@ -20,6 +19,7 @@ use xlsx_parse::{
 };
 use xlsx_render::{display_text, format_code_for_cell};
 
+use super::markdown::{MarkdownLimits, Window};
 use super::*;
 use crate::CalculationResult;
 use crate::workbook::target::{RangeAddress, parse_range};
@@ -95,6 +95,19 @@ impl ExportSource<'_> {
     fn origin(&self, index: usize) -> Option<(usize, &PreservedPackage)> {
         let origin = self.origins.get(index).copied().flatten()?;
         Some((origin, self.package?))
+    }
+
+    fn kind(&self, index: usize) -> XlsxSheetKind {
+        let kind = self
+            .origin(index)
+            .and_then(|(origin, package)| package.source_sheet_kind(origin));
+        match kind {
+            None | Some(SourceSheetKind::Worksheet) => XlsxSheetKind::Worksheet,
+            Some(SourceSheetKind::Chartsheet) => XlsxSheetKind::Chartsheet,
+            Some(SourceSheetKind::Dialogsheet) => XlsxSheetKind::Dialogsheet,
+            Some(SourceSheetKind::Macrosheet) => XlsxSheetKind::Macrosheet,
+            Some(SourceSheetKind::Other) => XlsxSheetKind::Other,
+        }
     }
 
     fn facts(&self, index: usize) -> Option<&SourceCellFacts> {
@@ -271,15 +284,32 @@ pub(super) fn export(
     options: &XlsxExportOptions,
     anchor_scope: XlsxAnchorScope,
 ) -> std::result::Result<XlsxStructuredContent, XlsxExportFailure> {
-    export_within(source, options, anchor_scope, Budgets::default())
+    export_within(source, options, anchor_scope, Budgets::default(), None)
+        .map(|(content, _)| content)
 }
 
-pub(super) fn export_within(
+pub(super) fn export_markdown(
+    source: &ExportSource<'_>,
+    options: &XlsxExportOptions,
+    anchor_scope: XlsxAnchorScope,
+    limits: &MarkdownLimits,
+) -> std::result::Result<(XlsxStructuredContent, Vec<Window>), XlsxExportFailure> {
+    export_within(
+        source,
+        options,
+        anchor_scope,
+        Budgets::default(),
+        Some(limits),
+    )
+}
+
+fn export_within(
     source: &ExportSource<'_>,
     options: &XlsxExportOptions,
     anchor_scope: XlsxAnchorScope,
     budgets: Budgets,
-) -> std::result::Result<XlsxStructuredContent, XlsxExportFailure> {
+    markdown: Option<&MarkdownLimits>,
+) -> std::result::Result<(XlsxStructuredContent, Vec<Window>), XlsxExportFailure> {
     let limits = limits(options)?;
     let selections = selections(source, options)?;
     let included = XlsxExportIncluded {
@@ -303,6 +333,48 @@ pub(super) fn export_within(
         diagnostics: Vec::new(),
         truncated: false,
     };
+    let floor = minimum_bytes(source, &content);
+    if limits.max_bytes < floor {
+        return Err(refused(
+            XlsxExportFailureCode::LimitExceeded,
+            None,
+            format!("maxBytes must be at least {floor} for this workbook"),
+        ));
+    }
+    let mut walk = Walk {
+        source,
+        json_left: markdown.is_none().then_some(limits.max_bytes - floor),
+        cells: 0,
+        max_cells: limits.max_cells,
+        metadata: 0,
+        visited: 0,
+        max_visited: budgets.visited,
+        inspection: budgets.inspection,
+        content,
+        failures: failure_cells(source.calculation),
+        names: DefinedFunctionNames::new(&source.model.defined_names),
+    };
+    let mut windows = Vec::new();
+    let finished = walk
+        .defined_names()
+        .and_then(|()| walk.sheets(selections, markdown, &mut windows));
+    if let Err(stopped) = finished {
+        walk.content.truncated = true;
+        if let Some(sheet) = walk.content.sheets.last_mut()
+            && stopped.sheet == Some(sheet.anchor.clone())
+        {
+            sheet.truncated = true;
+        }
+        walk.content
+            .diagnostics
+            .push(truncation(stopped.sheet, stopped.limit, stopped.after));
+        windows.truncate(walk.content.sheets.len());
+    }
+    debug_assert!(markdown.is_some() || measure(&walk.content) <= limits.max_bytes);
+    Ok((walk.content, windows))
+}
+
+fn minimum_bytes(source: &ExportSource<'_>, content: &XlsxStructuredContent) -> usize {
     let reserve = (0..source.model.sheets.len())
         .map(|index| {
             Some(XlsxAnchor::Sheet {
@@ -324,46 +396,7 @@ pub(super) fn export_within(
         })
         .max()
         .unwrap_or(0);
-    let floor = measure(&content) + reserve;
-    if limits.max_bytes < floor {
-        return Err(refused(
-            XlsxExportFailureCode::LimitExceeded,
-            None,
-            format!("maxBytes must be at least {floor} for this workbook"),
-        ));
-    }
-    let mut walk = Walk {
-        source,
-        used: floor - reserve,
-        max_bytes: limits.max_bytes - reserve,
-        cells: 0,
-        max_cells: limits.max_cells,
-        metadata: 0,
-        visited: 0,
-        max_visited: budgets.visited,
-        inspection: budgets.inspection,
-        content,
-        failures: failure_cells(source.calculation),
-        names: DefinedFunctionNames::new(&source.model.defined_names),
-    };
-    let finished = walk.defined_names().and_then(|()| {
-        selections
-            .into_iter()
-            .try_for_each(|(index, range)| walk.sheet(index, range))
-    });
-    if let Err(stopped) = finished {
-        walk.content.truncated = true;
-        if let Some(sheet) = walk.content.sheets.last_mut()
-            && stopped.sheet == Some(sheet.anchor.clone())
-        {
-            sheet.truncated = true;
-        }
-        walk.content
-            .diagnostics
-            .push(truncation(stopped.sheet, stopped.limit, stopped.after));
-    }
-    debug_assert!(measure(&walk.content) <= limits.max_bytes);
-    Ok(walk.content)
+    measure(content) + reserve
 }
 
 #[derive(Clone, Copy)]
@@ -439,8 +472,7 @@ fn failure_cells(calculation: &CalculationResult) -> [HashSet<(u32, u32, u32)>; 
 struct Walk<'a> {
     source: &'a ExportSource<'a>,
     content: XlsxStructuredContent,
-    used: usize,
-    max_bytes: usize,
+    json_left: Option<usize>,
     cells: u32,
     max_cells: u32,
     metadata: usize,
@@ -526,11 +558,14 @@ impl Walk<'_> {
 
     /// Charges `record` plus its separator, or reports that it does not fit.
     fn charge(&mut self, record: &impl Serialize) -> bool {
+        let Some(left) = &mut self.json_left else {
+            return true;
+        };
         let cost = measure(record) + 1;
-        if self.used + cost > self.max_bytes {
+        if cost > *left {
             return false;
         }
-        self.used += cost;
+        *left -= cost;
         true
     }
 
@@ -686,10 +721,55 @@ impl Walk<'_> {
             || self.source.visibility(index) == XlsxSheetVisibility::Visible
     }
 
+    fn sheets(
+        &mut self,
+        selections: Vec<(usize, Option<CellRange>)>,
+        markdown: Option<&MarkdownLimits>,
+        windows: &mut Vec<Window>,
+    ) -> std::result::Result<(), Stopped> {
+        let Some(limits) = markdown else {
+            return selections
+                .into_iter()
+                .try_for_each(|(index, requested)| self.sheet(index, requested, None));
+        };
+        let mut used_ranges = Vec::new();
+        for &(index, requested) in &selections {
+            if !self.sheet_visible_enough(index) {
+                continue;
+            }
+            let sheet = &self.source.model.sheets[index];
+            let used = sheet.used_range();
+            let window = match requested.or(used) {
+                Some(range) if self.source.kind(index) == XlsxSheetKind::Worksheet => Window::new(
+                    range,
+                    sheet.hidden_row_spans(range.start.row..=range.end.row),
+                    sheet.hidden_col_spans(range.start.col..=range.end.col),
+                    self.content.included,
+                    limits,
+                ),
+                _ => Window::default(),
+            };
+            used_ranges.push(used);
+            windows.push(window);
+        }
+        markdown::share_positions(windows, limits);
+        let mut plans = used_ranges.into_iter().zip(windows.iter());
+        for (index, requested) in selections {
+            let plan = if self.sheet_visible_enough(index) {
+                plans.next()
+            } else {
+                None
+            };
+            self.sheet(index, requested, plan)?;
+        }
+        Ok(())
+    }
+
     fn sheet(
         &mut self,
         index: usize,
         requested: Option<CellRange>,
+        plan: Option<(Option<CellRange>, &Window)>,
     ) -> std::result::Result<(), Stopped> {
         let source = self.source;
         let sheet = &source.model.sheets[index];
@@ -712,14 +792,8 @@ impl Walk<'_> {
             };
         }
         let origin = source.origin(index);
-        let kind = match origin.and_then(|(origin, package)| package.source_sheet_kind(origin)) {
-            None | Some(SourceSheetKind::Worksheet) => XlsxSheetKind::Worksheet,
-            Some(SourceSheetKind::Chartsheet) => XlsxSheetKind::Chartsheet,
-            Some(SourceSheetKind::Dialogsheet) => XlsxSheetKind::Dialogsheet,
-            Some(SourceSheetKind::Macrosheet) => XlsxSheetKind::Macrosheet,
-            Some(SourceSheetKind::Other) => XlsxSheetKind::Other,
-        };
-        let used = sheet.used_range();
+        let kind = source.kind(index);
+        let used = plan.map_or_else(|| sheet.used_range(), |(used, _)| used);
         let selected = requested.or(used);
         let record = XlsxExportSheet {
             id: format!("s{index}"),
@@ -866,7 +940,7 @@ impl Walk<'_> {
         if kind == XlsxSheetKind::Worksheet
             && let Some(range) = selected
         {
-            self.cells(index, sheet, range, merges, &anchor)?;
+            self.cells(index, sheet, range, merges, &anchor, plan.map(|p| p.1))?;
         }
         Ok(())
     }
@@ -1192,6 +1266,7 @@ impl Walk<'_> {
         range: CellRange,
         mut merges: Vec<CellRange>,
         anchor: &XlsxAnchor,
+        window: Option<&Window>,
     ) -> std::result::Result<(), Stopped> {
         let identity = self.source.identity(index);
         let include_rows = self.content.included.hidden_rows;
@@ -1201,19 +1276,39 @@ impl Walk<'_> {
         let mut raised = Raised::default();
         let mut last = None;
         let mut cursor = sheet.cells_in_range(range);
-        let mut previous_seeks = 0;
-        while let Some((at, cell)) = cursor.next() {
-            self.visited += 1 + cursor.seeks() - previous_seeks;
-            previous_seeks = cursor.seeks();
+        let mut positions = window.map(Window::positions);
+        loop {
+            let (at, cell) = if let Some(positions) = &mut positions {
+                let Some(at) = positions.next() else {
+                    break;
+                };
+                let cell = sheet.cell(at);
+                self.visited += 1 + u64::from(cell.is_some());
+                (at, cell)
+            } else {
+                let before = cursor.seeks();
+                let next = cursor.next();
+                self.visited += cursor.seeks() - before;
+                let Some((at, cell)) = next else {
+                    break;
+                };
+                self.visited += 1;
+                (at, Some(cell))
+            };
             if self.visited > self.max_visited {
                 return Err(self.stop(Some(anchor), Stop::Visited, last));
             }
-            if !include_rows && sheet.row_hidden(at.row) {
-                cursor.skip_row(at.row);
+            let Some(cell) = cell else {
                 continue;
-            }
-            if !include_columns && sheet.col_hidden(at.col) {
-                continue;
+            };
+            if window.is_none() {
+                if !include_rows && sheet.row_hidden(at.row) {
+                    cursor.skip_row(at.row);
+                    continue;
+                }
+                if !include_columns && sheet.col_hidden(at.col) {
+                    continue;
+                }
             }
             if self.cells == self.max_cells {
                 return Err(self.stop(Some(anchor), Stop::Cells, last));
@@ -1231,23 +1326,15 @@ impl Walk<'_> {
             if self.content.diagnostics.len() + pending.len() > MAX_DIAGNOSTICS {
                 return Err(self.stop(Some(anchor), Stop::Diagnostics, last));
             }
-            let cost = pending
-                .iter()
-                .map(|diagnostic| measure(diagnostic) + 1)
-                .sum::<usize>()
-                + measure(&record)
-                + 1;
-            if self.used + cost > self.max_bytes {
+            if !self.charge(&record) || !pending.iter().all(|note| self.charge(note)) {
                 return Err(self.stop(Some(anchor), Stop::Bytes, last));
             }
-            self.used += cost;
             self.content.diagnostics.extend(pending);
             raised = updated;
             self.cells += 1;
             last = Some(at);
             self.current().cells.push(record);
         }
-        self.visited += cursor.seeks() - previous_seeks;
         Ok(())
     }
 
@@ -1598,8 +1685,63 @@ mod tests {
             &XlsxExportOptions::default(),
             XlsxAnchorScope::Snapshot,
             budgets,
+            None,
         )
         .unwrap()
+        .0
+    }
+
+    #[test]
+    fn markdown_does_not_visit_cells_outside_the_window() {
+        let mut model = WorkbookModel::default();
+        for name in ["First", "Second"] {
+            let mut sheet = Sheet::new(name);
+            for row in 0..4 {
+                for col in 0..4 {
+                    sheet.set_cell(
+                        CellRef::new(row, col),
+                        Cell {
+                            value: CellValue::Number { value: 1.0 },
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            sheet.row_heights.insert(1, 0.0);
+            sheet.col_widths.insert(1, 0.0);
+            model.sheets.push(sheet);
+        }
+        let workbook = Workbook::from_model(model).unwrap();
+        let limits = markdown::limits(
+            &XlsxMarkdownOptions {
+                max_rows: Some(2),
+                max_columns: Some(2),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        let (content, _) = export_within(
+            &workbook.export_source(),
+            &XlsxExportOptions {
+                include_hidden_sheets: Some(true),
+                ..Default::default()
+            },
+            XlsxAnchorScope::Session,
+            Budgets {
+                visited: 16,
+                ..Default::default()
+            },
+            Some(&limits),
+        )
+        .unwrap();
+        assert!(!content.truncated);
+        assert_eq!(content.sheets.len(), 2);
+        for sheet in content.sheets {
+            assert_eq!(sheet.cells.len(), 4);
+            assert!(sheet.cells[3].id.ends_with("!C3"));
+            assert_eq!(sheet.selected_range.as_deref(), Some("A1:D4"));
+        }
     }
 
     #[test]

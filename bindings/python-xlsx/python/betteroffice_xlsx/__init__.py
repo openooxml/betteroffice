@@ -818,6 +818,7 @@ class Workbook:
     ) -> StructuredResult:
         """Export sparse cells, sheet metadata and diagnostics with the version read at.
 
+        ``max_bytes`` limits the compact UTF-8 JSON including diagnostics.
         Nothing is recalculated: formula results are the stored values. Options it cannot
         honor come back as ``{"ok": False, "version", "failure"}``; malformed ones raise
         ``ValueError``.
@@ -844,10 +845,14 @@ class Workbook:
         include_defined_names: bool = True,
         include_hidden_names: bool = False,
         max_cells: int = 100_000,
-        max_bytes: int = 8_388_608,
+        max_bytes: int | None = None,
         markdown_options: "MarkdownOptions | None" = None,
     ) -> MarkdownResult:
-        """:meth:`export_structured` rendered as Markdown from the same read."""
+        """Render the committed workbook as Markdown.
+
+        The smaller of ``max_bytes`` and ``markdown_options["maxBytes"]`` limits the
+        UTF-8 Markdown. If neither is set, the limit is 8 MiB.
+        """
         options = _export_options(
             scope,
             include_hidden_sheets,
@@ -965,7 +970,7 @@ def export_xlsx_markdown(
     options: "ExportOptions | None" = None,
     markdown_options: "MarkdownOptions | None" = None,
 ) -> MarkdownContent:
-    """:func:`export_xlsx_structured` rendered as Markdown."""
+    """Render stored cells as Markdown. The smaller supplied ``maxBytes`` limits UTF-8 output."""
     return json.loads(
         _export_xlsx_markdown_json(
             _as_bytes(data), json.dumps(options or {}), json.dumps(markdown_options or {})
@@ -981,7 +986,7 @@ def render_xlsx_markdown(
     max_cells: int = 10_000,
     max_bytes: int = 8_388_608,
 ) -> MarkdownContent:
-    """Render structured content as Markdown; content that does not validate raises ``ValueError``."""
+    """Render structured content within ``max_bytes`` UTF-8 bytes. Invalid content raises ``ValueError``."""
     options = {
         "maxRows": max_rows,
         "maxColumns": max_columns,
@@ -1003,7 +1008,7 @@ def _export_options(
     include_defined_names: bool,
     include_hidden_names: bool,
     max_cells: int,
-    max_bytes: int,
+    max_bytes: int | None,
 ) -> str:
     options: dict = {
         "includeHiddenSheets": include_hidden_sheets,
@@ -1012,8 +1017,9 @@ def _export_options(
         "includeDefinedNames": include_defined_names,
         "includeHiddenNames": include_hidden_names,
         "maxCells": max_cells,
-        "maxBytes": max_bytes,
     }
+    if max_bytes is not None:
+        options["maxBytes"] = max_bytes
     if scope is not None:
         options["scope"] = list(scope)
     return json.dumps(options)

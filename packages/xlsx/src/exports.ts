@@ -40,7 +40,10 @@ export interface XlsxExportOptions {
   includeHiddenNames?: boolean;
   /** Stored cells, 1 to 1,000,000; defaults to 100,000. */
   maxCells?: number;
-  /** Compact UTF-8 JSON bytes of the content, at most 16 MiB; defaults to 8 MiB. */
+  /**
+   * UTF-8 bytes of compact JSON including diagnostics, or of the returned Markdown.
+   * Markdown uses the smaller supplied limit. Default 8 MiB, maximum 16 MiB.
+   */
   maxBytes?: number;
 }
 
@@ -52,7 +55,10 @@ export interface XlsxMarkdownOptions {
   maxColumns?: number;
   /** Grid positions across all sheets; defaults to 10,000. */
   maxCells?: number;
-  /** UTF-8 bytes of Markdown; defaults to 8 MiB. */
+  /**
+   * UTF-8 bytes of Markdown shared across sheets. The smaller supplied `maxBytes` applies,
+   * defaulting to 8 MiB if neither is set.
+   */
   maxBytes?: number;
 }
 

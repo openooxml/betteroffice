@@ -87,8 +87,8 @@ pub struct XlsxExportOptions {
     /// Stored cells to export, 1 to 1,000,000; defaults to 100,000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cells: Option<u32>,
-    /// Compact UTF-8 JSON bytes of the content, diagnostics included; at most 16 MiB,
-    /// defaults to 8 MiB.
+    /// UTF-8 bytes of compact JSON including diagnostics, or of the returned Markdown.
+    /// Markdown uses the smaller supplied limit. Default 8 MiB, maximum 16 MiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<u32>,
 }
@@ -106,7 +106,8 @@ pub struct XlsxMarkdownOptions {
     /// Grid positions across all sheets; defaults to 10,000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cells: Option<u32>,
-    /// UTF-8 bytes of Markdown; defaults to 8 MiB.
+    /// UTF-8 bytes of Markdown shared across sheets. The smaller supplied `max_bytes`
+    /// applies on export, with an 8 MiB default when neither is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<u32>,
 }
@@ -564,15 +565,18 @@ impl Workbook {
         markdown_options: &XlsxMarkdownOptions,
     ) -> Result<XlsxExportResult<XlsxMarkdownContent>> {
         let version = self.version();
-        if let Err(failure) = markdown::limits(markdown_options) {
-            return Ok(Err(XlsxExportRefusal { version, failure }));
-        }
-        Ok(match self.export_structured(options)? {
-            Ok(export) => Ok(XlsxExport {
-                version: export.version,
-                content: render_xlsx_markdown(&export.content, markdown_options)?,
+        let limits = match markdown::limits(markdown_options, options.max_bytes) {
+            Ok(limits) => limits,
+            Err(failure) => return Ok(Err(XlsxExportRefusal { version, failure })),
+        };
+        let source = self.try_export_source()?;
+        let result = walk::export_markdown(&source, options, XlsxAnchorScope::Session, &limits);
+        Ok(match result {
+            Ok((content, windows)) => Ok(XlsxExport {
+                version,
+                content: markdown::render(&content, &limits, Some(windows))?,
             }),
-            Err(refusal) => Err(refusal),
+            Err(failure) => Err(XlsxExportRefusal { version, failure }),
         })
     }
 
@@ -647,8 +651,14 @@ pub fn export_xlsx_markdown(
     options: &XlsxExportOptions,
     markdown_options: &XlsxMarkdownOptions,
 ) -> Result<XlsxMarkdownContent> {
-    markdown::limits(markdown_options).map_err(|failure| Error::InvalidRequest(failure.message))?;
-    render_xlsx_markdown(&export_xlsx_structured(bytes, options)?, markdown_options)
+    let invalid = |failure: XlsxExportFailure| Error::InvalidRequest(failure.message);
+    let limits = markdown::limits(markdown_options, options.max_bytes).map_err(invalid)?;
+    let workbook = Workbook::open_for_read(bytes)?;
+    let source = workbook.try_export_source()?;
+    let (content, windows) =
+        walk::export_markdown(&source, options, XlsxAnchorScope::Snapshot, &limits)
+            .map_err(invalid)?;
+    markdown::render(&content, &limits, Some(windows))
 }
 
 /// [`export_xlsx_structured`] over JSON.
