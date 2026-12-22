@@ -105,6 +105,9 @@ fn a_single_rounded_corner_only_moves_the_right_edge_of_the_text() {
     assert_close(x, 0.0, "left");
     assert_close(y, 0.0, "top");
     assert_close(x + width, WIDTH - inset, "right-aligned line end");
+
+    let low = shape(&geometry("round1Rect", Some(25000)), "horz", "", "b");
+    assert_close(text_bounds(&open_xml(&low, ""))[3], HEIGHT, "bottom");
 }
 
 #[test]
@@ -144,6 +147,19 @@ fn flipping_a_box_or_its_group_keeps_text_clear_of_the_rounded_corner() {
 }
 
 #[test]
+fn flipped_vertical_text_ends_at_the_rounded_corner() {
+    let offset = (WIDTH - HEIGHT) / 2.0;
+    let corner = geometry("round1Rect", Some(25000));
+    for (anchor, line, edge) in [
+        ("t", 1, -offset),
+        ("b", 3, WIDTH - offset - HEIGHT * 0.25 * 0.29289),
+    ] {
+        let xml = shape(&corner, "vert", r#"flipH="1""#, anchor);
+        assert_close(text_bounds(&open_xml(&xml, ""))[line], edge, anchor);
+    }
+}
+
+#[test]
 fn bottom_aligned_text_stops_at_the_rounded_edge() {
     let offset = (WIDTH - HEIGHT) / 2.0;
     for (preset, vert, edge) in [
@@ -157,7 +173,7 @@ fn bottom_aligned_text_stops_at_the_rounded_edge() {
 }
 
 #[test]
-fn a_placeholder_uses_the_corner_size_from_its_layout() {
+fn a_placeholder_uses_the_corner_size_it_inherits() {
     let parent = support::placeholder(3, "body", "<a:p/>", false).replace(
         "<p:spPr/>",
         &format!("<p:spPr>{}</p:spPr>", geometry("roundRect", Some(25000))),
@@ -168,7 +184,7 @@ fn a_placeholder_uses_the_corner_size_from_its_layout() {
 }
 
 #[test]
-fn moving_the_corner_handle_places_text_where_it_will_be_after_reopening() {
+fn changing_the_corner_size_places_text_where_it_will_be_after_reopening() {
     let session = open("roundRect", None, "horz");
     let snapshot = session.snapshot().unwrap();
     let slide = &snapshot.slides[0];
