@@ -10,6 +10,8 @@
 //! tree order, a group's descendants at the group's position, and table cells row by row. It is
 //! the authored order, not a visual or accessibility reading order inferred from geometry.
 
+#[cfg(test)]
+mod equation_tests;
 mod markdown;
 mod walk;
 
@@ -169,6 +171,7 @@ pub enum ExportShapeKind {
     GraphicFrame,
     Group,
     /// A shape-tree element only the source holds, anchored by its source location.
+    /// Text around equations can appear here with read-only `sourcePart` anchors.
     Unknown,
 }
 

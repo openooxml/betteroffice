@@ -248,25 +248,23 @@ impl Validator {
                 "shapes nest deeper than {MAX_RENDER_DEPTH} levels"
             )));
         }
-        let shape_id = match (&shape.anchor, shape.kind) {
+        match (&shape.anchor, shape.kind) {
             (PptxAnchor::SourcePart { path, .. }, ExportShapeKind::Unknown) => {
                 self.charge(path.len())?;
-                None
             }
             (
                 PptxAnchor::Shape {
-                    slide_id: owner,
-                    shape_id,
+                    slide_id: owner, ..
                 },
                 kind,
-            ) if owner == slide_id && kind != ExportShapeKind::Unknown => Some(shape_id.as_str()),
+            ) if owner == slide_id && kind != ExportShapeKind::Unknown => {}
             _ => {
                 return Err(invalid(format!(
                     "shape {} is not anchored to itself on its slide",
                     shape.id
                 )));
             }
-        };
+        }
         if let Some(object) = &shape.object {
             self.record(&object.id)?;
             self.charge(
@@ -274,10 +272,10 @@ impl Validator {
             )?;
         }
         for story in &shape.stories {
-            self.story(story, slide_id, shape_id)?;
+            self.story(story, &shape.anchor)?;
         }
         if let Some(table) = &shape.table {
-            self.table(table, slide_id, shape_id, &shape.anchor)?;
+            self.table(table, &shape.anchor)?;
         }
         for child in &shape.children {
             self.shape(child, slide_id, depth + 1)?;
@@ -288,8 +286,6 @@ impl Validator {
     fn table(
         &mut self,
         table: &ExportTable,
-        slide_id: &str,
-        shape_id: Option<&str>,
         shape_anchor: &PptxAnchor,
     ) -> Result<(), ExportFailure> {
         let rows = table.rows.len() as u64;
@@ -341,7 +337,7 @@ impl Validator {
                                 cell.id
                             )));
                         }
-                        self.story(story, slide_id, shape_id)?;
+                        self.story(story, shape_anchor)?;
                     }
                     None if cell.anchor != *shape_anchor => {
                         return Err(invalid(format!(
@@ -356,16 +352,53 @@ impl Validator {
         Ok(())
     }
 
+    fn source_child(
+        &mut self,
+        parent: &PptxAnchor,
+        child: &PptxAnchor,
+    ) -> Result<(), ExportFailure> {
+        if let PptxAnchor::SourcePart {
+            part,
+            part_sha256,
+            path,
+        } = child
+            && let PptxAnchor::SourcePart {
+                part: owner,
+                part_sha256: hash,
+                path: prefix,
+            } = parent
+            && part == owner
+            && part_sha256 == hash
+            && path.len() > prefix.len()
+            && path.starts_with(prefix)
+        {
+            return self.charge(path.len());
+        }
+        Err(invalid("source text is not anchored within its parent"))
+    }
+
     fn story(
         &mut self,
         story: &ExportStory,
-        slide_id: &str,
-        shape_id: Option<&str>,
+        shape_anchor: &PptxAnchor,
     ) -> Result<(), ExportFailure> {
         self.record(&story.id)?;
+        let PptxAnchor::Shape { slide_id, shape_id } = shape_anchor else {
+            self.source_child(shape_anchor, &story.anchor)?;
+            for paragraph in &story.paragraphs {
+                self.record(&paragraph.id)?;
+                self.source_child(&story.anchor, &paragraph.anchor)?;
+                self.charge(paragraph.runs.len())?;
+                for run in &paragraph.runs {
+                    self.source_child(&paragraph.anchor, &run.anchor)?;
+                    validate_marks(run, paragraph)?;
+                }
+            }
+            return Ok(());
+        };
         let text_of = |anchor: &PptxAnchor| match anchor {
             PptxAnchor::Range(range)
-                if range.slide_id == slide_id && Some(range.shape_id.as_str()) == shape_id =>
+                if &range.slide_id == slide_id && &range.shape_id == shape_id =>
             {
                 Some((
                     range.story_id.clone(),
@@ -410,12 +443,7 @@ impl Validator {
             let mut at = range.start;
             self.charge(paragraph.runs.len())?;
             for run in &paragraph.runs {
-                if run.marks.as_deref().is_some_and(repeats_a_mark) {
-                    return Err(invalid(format!(
-                        "a run of paragraph {} carries a formatting mark more than once",
-                        paragraph.id
-                    )));
-                }
+                validate_marks(run, paragraph)?;
                 let run_range = match text_of(&run.anchor) {
                     Some((id, run_range)) if id == story_id => run_range,
                     _ => {
@@ -456,6 +484,16 @@ impl Validator {
         }
         Ok(())
     }
+}
+
+fn validate_marks(run: &ExportRun, paragraph: &ExportParagraph) -> Result<(), ExportFailure> {
+    if run.marks.as_deref().is_some_and(repeats_a_mark) {
+        return Err(invalid(format!(
+            "a run of paragraph {} carries a formatting mark more than once",
+            paragraph.id
+        )));
+    }
+    Ok(())
 }
 
 /// Whether `marks` holds a kind of mark more than once.

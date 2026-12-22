@@ -2,9 +2,14 @@
 //! out, found while parsing by walking the part's XML the way the parser does and retained on
 //! the package.
 
-use crate::model::ShapeElements;
+use std::collections::BTreeMap;
+
+use crate::model::{ParagraphProperties, PptxPackage, ShapeElements, TextRun};
 use crate::relationships::Relationship;
-use crate::xml::{XmlElement, alternate_content_branch};
+use crate::xml::{
+    DRAWINGML_NS, PRESENTATIONML_NS, ParseBudget, ParseLimits, XmlElement, alternate_content_branch,
+    parse_xml,
+};
 
 /// A slide part's shapes, in the order and nesting of [`crate::Slide::shapes`], and the
 /// shape-tree children the model does not represent.
@@ -311,6 +316,199 @@ fn branch_with_index(alternate: &XmlElement) -> Option<(usize, &XmlElement)> {
         .child_elements()
         .enumerate()
         .find(|(_, child)| std::ptr::eq(*child, branch))
+}
+
+const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+const A14: &str = "http://schemas.microsoft.com/office/drawing/2010/main";
+
+type ChoiceParagraph = (Vec<u32>, ParagraphProperties, Vec<(u32, Option<TextRun>)>);
+type EquationChoices = BTreeMap<Vec<u32>, (Vec<u32>, String, Vec<ChoiceParagraph>)>;
+
+impl PptxPackage {
+    #[doc(hidden)]
+    pub fn equation_choices(&self, part: &str) -> EquationChoices {
+        let mut choices = BTreeMap::new();
+        let Some(bytes) = self.part_bytes(part) else {
+            return choices;
+        };
+        let limits = ParseLimits::default();
+        let mut budget = ParseBudget::new(&limits);
+        let Ok(root) = parse_xml(bytes, part, &mut budget) else {
+            return choices;
+        };
+        let slide = Scoped {
+            xml: &root,
+            parent: None,
+            ordinal: 0,
+        };
+        if let Some(common) = slide.children().find(|e| e.is(PRESENTATIONML_NS, "cSld"))
+            && let Some(tree) = common.children().find(|e| e.is(PRESENTATIONML_NS, "spTree"))
+        {
+            tree.choices(&mut choices, &mut budget, limits.max_xml_depth);
+        }
+        choices
+    }
+}
+
+struct Scoped<'a> {
+    xml: &'a XmlElement,
+    parent: Option<&'a Scoped<'a>>,
+    ordinal: u32,
+}
+
+impl Scoped<'_> {
+    fn children(&self) -> impl Iterator<Item = Scoped<'_>> {
+        self.xml
+            .child_elements()
+            .enumerate()
+            .map(move |(index, xml)| Scoped {
+                xml,
+                parent: Some(self),
+                ordinal: index as u32,
+            })
+    }
+
+    fn path(&self) -> Vec<u32> {
+        let mut path = Vec::new();
+        let mut current = self;
+        while let Some(parent) = current.parent {
+            path.push(current.ordinal);
+            current = parent;
+        }
+        path.reverse();
+        path
+    }
+
+    fn namespace(&self, prefix: &str) -> Option<&str> {
+        let declaration = if prefix.is_empty() {
+            "xmlns".to_owned()
+        } else {
+            format!("xmlns:{prefix}")
+        };
+        std::iter::successors(Some(self), |node| node.parent)
+            .find_map(|node| node.xml.attribute(&declaration))
+    }
+
+    fn is(&self, uri: &str, local: &str) -> bool {
+        let name = self.xml.name.as_str();
+        let (prefix, name) = name.split_once(':').unwrap_or(("", name));
+        name == local && self.namespace(prefix) == Some(uri)
+    }
+
+    fn choices(&self, out: &mut EquationChoices, budget: &mut ParseBudget<'_>, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        for child in self.children() {
+            if child.is(PRESENTATIONML_NS, "grpSp") {
+                child.choices(out, budget, depth - 1);
+                continue;
+            }
+            if !child.is(MC, "AlternateContent") {
+                continue;
+            }
+            let Some((index, xml)) = branch_with_index(child.xml) else {
+                continue;
+            };
+            let branch = Scoped {
+                xml,
+                parent: Some(&child),
+                ordinal: index as u32,
+            };
+            branch.choices(out, budget, depth - 1);
+            if !branch.is(MC, "Fallback") {
+                continue;
+            }
+            let choice = child.children().find(|e| {
+                e.is(MC, "Choice")
+                    && e.xml.attribute("Requires").is_some_and(|prefix| {
+                        let prefix = prefix.trim();
+                        !prefix.is_empty() && e.namespace(prefix) == Some(A14)
+                    })
+            });
+            let Some(choice) = choice else {
+                continue;
+            };
+            let shape = |e: &Scoped<'_>| ShapeElements::WithConnectors.contains(e.xml.local_name());
+            let candidates = choice.children().filter(shape);
+            for (fallback, candidate) in branch.children().filter(shape).zip(candidates) {
+                if !matches!(fallback.xml.local_name(), "sp" | "pic" | "graphicFrame")
+                    || !fallback.is(PRESENTATIONML_NS, fallback.xml.local_name())
+                {
+                    continue;
+                }
+                let mut paragraphs = Vec::new();
+                if candidate.is(PRESENTATIONML_NS, "sp") {
+                    candidate.paragraphs(&["txBody"], &mut paragraphs, budget);
+                } else if candidate.is(PRESENTATIONML_NS, "graphicFrame") {
+                    candidate.paragraphs(
+                        &["graphic", "graphicData", "tbl", "tr", "tc", "txBody"],
+                        &mut paragraphs,
+                        budget,
+                    );
+                }
+                if paragraphs
+                    .iter()
+                    .any(|(_, _, runs)| runs.iter().any(|(_, run)| run.is_none()))
+                {
+                    let name = candidate
+                        .children()
+                        .find(|nv| {
+                            nv.is(PRESENTATIONML_NS, "nvSpPr")
+                                || nv.is(PRESENTATIONML_NS, "nvGraphicFramePr")
+                        })
+                        .and_then(|nv| {
+                            nv.children()
+                                .find(|e| e.is(PRESENTATIONML_NS, "cNvPr"))
+                                .and_then(|e| e.xml.attribute("name").map(str::to_owned))
+                        })
+                        .unwrap_or_default();
+                    out.insert(fallback.path(), (candidate.path(), name, paragraphs));
+                }
+            }
+        }
+    }
+
+    fn paragraphs(
+        &self,
+        path: &[&str],
+        out: &mut Vec<ChoiceParagraph>,
+        budget: &mut ParseBudget<'_>,
+    ) {
+        if let Some((name, rest)) = path.split_first() {
+            let uri = if self.xml.local_name() == "sp" {
+                PRESENTATIONML_NS
+            } else {
+                DRAWINGML_NS
+            };
+            for child in self.children().filter(|e| e.is(uri, name)) {
+                child.paragraphs(rest, out, budget);
+            }
+            return;
+        }
+        let Ok(body) = crate::drawing::parse_text_body(self.xml, "mc:Choice", budget) else {
+            return;
+        };
+        let paragraphs = self.children().filter(|e| e.xml.local_name() == "p");
+        for (paragraph, parsed) in paragraphs.zip(body.paragraphs) {
+            if !paragraph.is(DRAWINGML_NS, "p") {
+                continue;
+            }
+            let mut runs = Vec::new();
+            let mut modeled = parsed.runs.into_iter();
+            for child in paragraph.children() {
+                if child.is(A14, "m") {
+                    runs.push((child.ordinal, None));
+                } else if matches!(child.xml.local_name(), "r" | "br" | "fld")
+                    && let Some(run) = modeled.next()
+                    && child.is(DRAWINGML_NS, child.xml.local_name())
+                {
+                    runs.push((child.ordinal, Some(run)));
+                }
+            }
+            out.push((paragraph.path(), parsed.properties, runs));
+        }
+    }
 }
 
 /// An element's name, or for `mc:AlternateContent` the name of its first choice's content.
