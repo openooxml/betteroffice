@@ -679,12 +679,11 @@ impl EditingDoc {
                         .collect()
                 };
                 let original = revision_id.parse::<u32>().ok().and_then(|id| {
-                    self.saved_revision_ids
-                        .lock()
-                        .unwrap()
-                        .as_ref()
-                        .filter(|(version, _)| *version == self.version())
-                        .and_then(|(_, ids)| ids.get(&id).cloned())
+                    let saved = self.saved_revision_ids.lock().unwrap();
+                    if saved.held_version.as_ref()? != &self.version() {
+                        return None;
+                    }
+                    saved.ledger.get(&id).cloned()
                 });
                 if original.is_some()
                     && stories

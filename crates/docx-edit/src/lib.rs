@@ -1018,6 +1018,42 @@ struct WorkCounts {
     provenance_story_scans: AtomicU64,
 }
 
+#[derive(Default)]
+struct SavedRevisionIds {
+    ledger: BTreeMap<u32, String>,
+    superseded: HashSet<u32>,
+    held_version: Option<DocumentVersion>,
+    pending: Vec<BTreeMap<u32, String>>,
+}
+
+impl SavedRevisionIds {
+    fn record(&mut self, assigned: BTreeMap<u32, String>) {
+        if self.ledger.is_empty() {
+            self.ledger = assigned;
+            return;
+        }
+        let changed: HashSet<_> = assigned
+            .iter()
+            .filter(|(id, revision)| {
+                self.ledger.get(*id) != Some(*revision) || self.superseded.contains(*id)
+            })
+            .map(|(_, revision)| revision)
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        for (&id, revision) in &self.ledger {
+            if changed.contains(revision) && !assigned.contains_key(&id) {
+                self.superseded.insert(id);
+            }
+        }
+        for (id, revision) in assigned {
+            self.superseded.remove(&id);
+            self.ledger.insert(id, revision);
+        }
+    }
+}
+
 /// A single yrs replica of the DOCX editing model.
 pub struct EditingDoc {
     doc: Doc,
@@ -1026,7 +1062,7 @@ pub struct EditingDoc {
     joined_seed_clients: OnceCell<BTreeSet<u64>>,
     ids: session_ids::SessionIds,
     checkpoint_ids: Mutex<std::collections::BTreeMap<u64, Arc<session_ids::SessionIds>>>,
-    saved_revision_ids: Mutex<Option<(DocumentVersion, BTreeMap<u32, String>)>>,
+    saved_revision_ids: Mutex<SavedRevisionIds>,
     direct_batches: AtomicBool,
     direct_batches_applied: AtomicU64,
     host_edit_depth: Arc<AtomicU32>,

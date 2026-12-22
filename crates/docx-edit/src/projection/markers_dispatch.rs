@@ -190,6 +190,12 @@ pub(super) fn tracked_info(
         _ => None,
     };
     let id = match (mapped, revision_id(value)) {
+        (Some(id), Some(Any::String(revision))) => {
+            if let Some(save_ids) = save_ids {
+                save_ids.explicit.insert(id as u32, revision.to_string());
+            }
+            id
+        }
         (Some(id), _) => id,
         (None, Some(Any::Number(id))) if id.is_finite() => *id,
         (None, Some(Any::BigInt(id))) => *id as f64,
