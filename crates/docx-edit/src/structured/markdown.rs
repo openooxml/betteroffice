@@ -1289,39 +1289,41 @@ impl<'a> Renderer<'a> {
         inlines: &[Inline],
         render: impl Fn(&mut Self, &Inline) -> String,
     ) -> String {
-        let write = |writer: &mut Self, inline: &Inline| {
-            if writer.quoting
-                && matches!(
-                    inline.content,
-                    InlineKind::Unsupported { .. }
-                        | InlineKind::Image { alt_text: None, .. }
-                        | InlineKind::Break {
-                            break_type: BreakType::Page | BreakType::Column
-                        }
-                )
-            {
-                return String::new();
-            }
-            render(writer, inline)
-        };
         let mut output = String::new();
-        if !self.omit_hidden
-            || !inlines
+        let hidden = self.omit_hidden
+            && inlines
                 .iter()
-                .any(|inline| inline_visible(inline) == Some(false))
-        {
+                .any(|inline| inline_visible(inline) == Some(false));
+        if hidden {
+            self.lossy(HIDDEN);
+        }
+        let quoting = self.quoting;
+        if !hidden && !quoting {
             for inline in inlines {
                 if self.over() {
                     break;
                 }
-                output.push_str(&write(self, inline));
+                output.push_str(&render(self, inline));
             }
             return output;
         }
-        self.lossy(HIDDEN);
         let mut runs = inlines
             .iter()
-            .filter(|inline| inline_visible(inline) == Some(true))
+            .filter(|inline| {
+                if quoting
+                    && matches!(
+                        inline.content,
+                        InlineKind::Unsupported { .. }
+                            | InlineKind::Image { alt_text: None, .. }
+                            | InlineKind::Break {
+                                break_type: BreakType::Page | BreakType::Column
+                            }
+                    )
+                {
+                    return false;
+                }
+                inline_visible(inline).is_some_and(|visible| visible || !hidden)
+            })
             .peekable();
         while let Some(inline) = runs.next() {
             if self.over() {
@@ -1336,7 +1338,7 @@ impl<'a> Renderer<'a> {
                     runs.next();
                 }
             }
-            output.push_str(&write(self, &run));
+            output.push_str(&render(self, &run));
         }
         output
     }

@@ -2022,6 +2022,39 @@ fn only_direct_markdown_quotes_a_box_once_instead_of_its_fallback() {
 }
 
 #[test]
+fn markdown_joins_bold_text_across_a_quoted_box() {
+    let bold = |text| format!("<w:r><w:rPr><w:b/></w:rPr><w:t>{text}</w:t></w:r>");
+    let runs = format!("{}{}{}", bold("A"), box_text(2, "Inner"), bold("B"));
+    let paragraph = format!("<w:p>{runs}</w:p>");
+    let heading = format!(r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>{runs}</w:p>"#);
+    let link = format!(r#"<w:p><w:hyperlink w:anchor="target">{runs}</w:hyperlink></w:p>"#);
+    let table = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+        <w:tr><w:tc>{paragraph}</w:tc></w:tr></w:tbl>"#
+    );
+    let cell = "<strong>AB</strong></p><blockquote><p>Inner</p>";
+    for (xml, expected, nested) in [
+        (&paragraph, "\n**AB**\n\n> Inner", "> **AB**\n>\n> > Inner"),
+        (&heading, "# **AB**\n\n> Inner", "> # **AB**\n>\n> > Inner"),
+        (
+            &link,
+            "[**AB**](#target)\n\n> Inner",
+            "> [**AB**](#target)\n>\n> > Inner",
+        ),
+        (&table, cell, cell),
+    ] {
+        let result = box_markdown(xml);
+        assert!(result.markdown.contains(expected), "{}", result.markdown);
+        let result = box_markdown(&para("0E820009", &box_run(1, xml)));
+        assert!(result.markdown.contains(nested), "{}", result.markdown);
+    }
+
+    let blocks = format!("<w:p>{}{}{}</w:p>", bold("C"), page_break(), bold("D"));
+    let result = box_markdown(&para("0E82000A", &box_run(1, &blocks)));
+    assert!(result.markdown.ends_with("> **CD**\n"));
+}
+
+#[test]
 fn vml_and_drawingml_boxes_follow_the_same_heading_in_order() {
     let vml = vml_box(&format!("<w:p>{}</w:p>", run("Legacy")));
     let shape = box_text(2, "Modern").replace(r#" txBox="1""#, "");
@@ -2170,6 +2203,33 @@ fn box_paragraphs_follow_visibility_and_revision_view() {
         );
         assert_note(&result, OMITTED_NOTE);
     }
+}
+
+#[test]
+fn quoted_text_inherits_box_revisions_once_in_markup() {
+    let blocks = format!(
+        r#"<w:p>{}<w:del w:id="3" w:author="Eve"><w:r><w:delText>Old</w:delText></w:r></w:del>
+        </w:p><w:p><w:ins w:id="1" w:author="Ann">{}</w:ins></w:p>"#,
+        run("New"),
+        run("Same")
+    );
+    let xml = format!(
+        r#"<w:p>{}<w:ins w:id="1" w:author="Ann">{}</w:ins>
+        <w:del w:id="2" w:author="Bob">{}</w:del></w:p>"#,
+        run("Body"),
+        box_run(1, &blocks),
+        box_text(2, "Removed")
+    );
+    let bytes = Package::new(&xml).bytes();
+    let render = |view| export_docx_markdown(&bytes, &options(view)).unwrap().markdown;
+    assert!(render(RevisionView::Accepted).ends_with("Body\n\n> New\n>\n> Same\n"));
+    assert!(render(RevisionView::Original).ends_with("Body\n\n> Removed\n"));
+    assert!(render(RevisionView::Markup).ends_with(concat!(
+        "Body\n\n> <ins data-author=\"Ann\">New</ins>",
+        "<ins data-author=\"Ann\"><del data-author=\"Eve\">Old</del></ins>\n>\n",
+        "> <ins data-author=\"Ann\">Same</ins>\n\n",
+        "> <del data-author=\"Bob\">Removed</del>\n"
+    )));
 }
 
 #[test]

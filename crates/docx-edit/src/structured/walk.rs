@@ -258,18 +258,23 @@ fn count_inline_blocks(inlines: &[Inline]) -> usize {
 }
 
 /// Gives every node below `blocks` its export-tree id.
-fn number_blocks(blocks: &mut [Block], prefix: &str, boxes: &mut boxes::Boxes) {
+fn number_blocks(
+    blocks: &mut [Block],
+    prefix: &str,
+    boxes: &mut boxes::Boxes,
+    revisions: &[Revision],
+) {
     for (index, block) in blocks.iter_mut().enumerate() {
-        number_block(block, format!("{prefix}.b{index}"), boxes);
+        number_block(block, format!("{prefix}.b{index}"), boxes, revisions);
     }
 }
 
-fn number_block(block: &mut Block, id: String, boxes: &mut boxes::Boxes) {
+fn number_block(block: &mut Block, id: String, boxes: &mut boxes::Boxes, revisions: &[Revision]) {
     match &mut block.content {
         BlockKind::Paragraph { paragraph }
         | BlockKind::Heading { paragraph, .. }
         | BlockKind::ListItem { paragraph, .. } => {
-            number_inlines(&mut paragraph.inlines, &id, &id, boxes)
+            number_inlines(&mut paragraph.inlines, &id, &id, boxes, revisions)
         }
         BlockKind::Table { table } => {
             for (row_index, row) in table.rows.iter_mut().enumerate() {
@@ -278,35 +283,49 @@ fn number_block(block: &mut Block, id: String, boxes: &mut boxes::Boxes) {
                         &mut cell.blocks,
                         &format!("{id}.r{row_index}.c{cell_index}"),
                         boxes,
+                        revisions,
                     );
                 }
             }
         }
-        BlockKind::ContentControl { blocks, .. } => number_blocks(blocks, &id, boxes),
+        BlockKind::ContentControl { blocks, .. } => number_blocks(blocks, &id, boxes, revisions),
         _ => {}
     }
     block.id = id;
 }
 
-fn number_inlines(inlines: &mut Vec<Inline>, prefix: &str, owner: &str, boxes: &mut boxes::Boxes) {
+fn number_inlines(
+    inlines: &mut Vec<Inline>,
+    prefix: &str,
+    owner: &str,
+    boxes: &mut boxes::Boxes,
+    revisions: &[Revision],
+) {
     let mut index = 0;
     inlines.retain_mut(|inline| {
-        if !inline.id.is_empty() && boxes.attach(&inline.id, owner) {
-            return false;
-        }
         let id = format!("{prefix}.i{index}");
-        index += 1;
         match &mut inline.content {
-            InlineKind::ContentControl { inlines, .. } => {
-                number_inlines(inlines, &id, owner, boxes)
+            InlineKind::ContentControl { inlines, .. }
+            | InlineKind::Field {
+                cached_result: CachedResult::Inline { inlines },
+                ..
+            } => number_inlines(inlines, &id, owner, boxes, revisions),
+            InlineKind::Field {
+                cached_result: CachedResult::Blocks { blocks },
+                ..
+            } => number_blocks(blocks, &id, boxes, revisions),
+            _ => {
+                for revision in revisions {
+                    if !inline.revisions.contains(revision) {
+                        inline.revisions.push(revision.clone());
+                    }
+                }
+                if !inline.id.is_empty() && boxes.attach(inline, owner) {
+                    return false;
+                }
             }
-            InlineKind::Field { cached_result, .. } => match cached_result {
-                CachedResult::Inline { inlines } => number_inlines(inlines, &id, owner, boxes),
-                CachedResult::Blocks { blocks } => number_blocks(blocks, &id, boxes),
-                CachedResult::Missing => {}
-            },
-            _ => {}
         }
+        index += 1;
         inline.id = id;
         true
     });
@@ -845,12 +864,18 @@ impl<'a> Exporter<'a> {
         })
     }
 
-    /// Joins adjacent text of one attribution whose ranges continue each other.
+    /// Joins adjacent text of one attribution, looking past drawings replaced by quotes.
     fn canonicalize(&mut self, inlines: Vec<Inline>) -> Vec<Inline> {
         let mut output: Vec<Inline> = Vec::with_capacity(inlines.len());
+        let mut visible_end = 0;
         for inline in inlines {
-            if let Some(previous) = output.last_mut()
-                && adjacent(&previous.anchor, &inline.anchor)
+            if self.boxes.replaces(&inline.id) {
+                output.push(inline);
+                continue;
+            }
+            let across_box = visible_end < output.len();
+            if let Some(previous) = output[..visible_end].last_mut()
+                && (across_box || adjacent(&previous.anchor, &inline.anchor))
                 && let Some(extra) = previous.join_text(&inline)
             {
                 if extra > 0 && !self.grow(0, extra) {
@@ -863,6 +888,7 @@ impl<'a> Exporter<'a> {
                 }
             } else {
                 output.push(inline);
+                visible_end = output.len();
             }
         }
         output
@@ -955,6 +981,7 @@ impl<'a> Exporter<'a> {
             &mut built.block,
             format!("s{story_index}.b{block_index}"),
             &mut self.boxes,
+            &[],
         );
         let (box_blocks, box_bytes) = std::mem::take(&mut self.boxes.cost);
         let blocks = count_block(&built.block) + box_blocks;

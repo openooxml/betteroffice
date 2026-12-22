@@ -20,12 +20,13 @@ impl Boxes {
     }
 
     /// Moves a drawing's stories to the numbered paragraph and reports whether to drop the drawing.
-    pub(super) fn attach(&mut self, key: &str, owner: &str) -> bool {
+    pub(super) fn attach(&mut self, inline: &Inline, owner: &str) -> bool {
+        let key = &inline.id;
         let Some(mut text) = self.pending.remove(key) else {
             return false;
         };
         for (index, blocks) in text.stories.iter_mut().enumerate() {
-            number_blocks(blocks, &format!("{key}.{index}"), self);
+            number_blocks(blocks, &format!("{key}.{index}"), self, &inline.revisions);
             self.cost.0 += count_blocks(blocks);
             self.cost.1 += json_len(blocks);
         }
