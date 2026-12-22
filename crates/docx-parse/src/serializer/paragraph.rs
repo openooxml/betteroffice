@@ -65,12 +65,10 @@ pub fn serialize_paragraph(
     context.direction = enclosing;
     context.in_spanning_result = spanning;
     context.leave_paragraph();
-    result.map(
-        |xml| match context.record_paragraph(paragraph.source_ordinal, &xml) {
-            Some(token) => token + &xml,
-            None => xml,
-        },
-    )
+    result.map(|xml| match context.record_paragraph(paragraph, &xml) {
+        Some(token) => token + &xml,
+        None => xml,
+    })
 }
 
 /// The prefix a paragraph's Word 2010 attributes take: `w14`, unless the

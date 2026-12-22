@@ -1698,6 +1698,10 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     refreshTrackedChanges: (session) => refreshTrackedChanges(session),
   }, showTableGridlines);
   const commandController = commands.controller;
+  useLayoutEffect(() => {
+    commandController.pasteEditor = () => pagedEditorRef.current;
+    return () => { delete commandController.pasteEditor; };
+  }, [commandController]);
   const runBridgeCommand = useCallback(
     (command: Parameters<PagedEditorCommandBridge['command']>[0]) =>
       commandOutcome(commandBridgeRef.current?.command(command) ?? false),
