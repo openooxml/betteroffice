@@ -72,6 +72,8 @@ interface ClosingSocket {
   code: number;
   reason: string;
   timer: ReturnType<typeof setTimeout>;
+  /** The least that was queued since the close; only less than that is progress. */
+  queued: number;
   pinged: boolean;
 }
 
@@ -281,6 +283,7 @@ export class CollabRelay {
         code,
         reason: safeReason(reason),
         timer: setTimeout(() => this.#terminate(ws), CLOSING_STALL_MS).unref(),
+        queued: queuedBytes(ws),
         pinged: false,
       });
       this.detach(ws);
@@ -309,8 +312,11 @@ export class CollabRelay {
   drained(ws: RelaySocket): void {
     const closing = this.#closing.get(ws);
     if (!closing || closing.pinged) return;
+    const queued = queuedBytes(ws);
+    if (queued >= closing.queued) return;
+    closing.queued = queued;
     clearTimeout(closing.timer);
-    if (queuedBytes(ws) > 0) {
+    if (queued > 0) {
       closing.timer = setTimeout(() => this.#terminate(ws), CLOSING_PAUSE_MS).unref();
       return;
     }

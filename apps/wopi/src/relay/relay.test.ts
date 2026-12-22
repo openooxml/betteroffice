@@ -589,6 +589,17 @@ describe("collab relay", () => {
       expect(log).toHaveLength(3);
     });
 
+    test("gets more time only when the queue is shorter than ever before", async () => {
+      const { log, drain, expire, attach } = await closing();
+      expect(drain(3)).toBe(104_000);
+      expect(drain(4)).toBeUndefined();
+      expect(drain(3)).toBeUndefined();
+      expect(drain(2)).toBe(104_000);
+      expire();
+      expect(log).toEqual(["send", "terminate"]);
+      expect(attach()).toBe(true);
+    });
+
     test("closes in time when the client does not say that it has read everything", async () => {
       const { log, drain, expire, attach } = await closing();
       drain(0);
