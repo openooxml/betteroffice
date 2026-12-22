@@ -149,7 +149,7 @@ interface PageConfig {
   viewOnlyReason: string | null;
   postMessageOrigin: string;
   closeUrl: string;
-  closePostMessage: boolean;
+  closePostMessage?: boolean;
   locale: string | null;
   userFriendlyName: string;
   tokenExpiresAt: number | null;
@@ -207,6 +207,7 @@ describe("wopi edit and view routes", () => {
     expect(config.viewOnlyReason).toBeNull();
     expect(config.postMessageOrigin).toBe("https://cloud.example.com");
     expect(config.closeUrl).toBe("");
+    expect(config.closePostMessage).toBeUndefined();
     expect(config.locale).toBe("en-US");
     expect(config.userFriendlyName).toBe("Alice A");
     expect(config.tokenExpiresAt).toBeNull();
