@@ -2264,7 +2264,7 @@ for (const reopen of [false, true]) {
     const prefill = deferred<Awaited<ReturnType<typeof host.cellInputs>>>();
     host.cellInputs.mockReturnValueOnce(focused.promise);
     fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'ArrowRight' });
-    await waitFor(() => expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1'));
+    await waitFor(() => expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1', { decimal: '.', group: ',' }));
     await act(async () => {
       for (const command of host.sent) host.ack(command);
     });
@@ -2311,7 +2311,7 @@ it('updates the focused formula input across a proposal refresh without a paint'
   const focused = deferred<Awaited<ReturnType<typeof host.cellInputs>>>();
   host.cellInputs.mockReturnValueOnce(focused.promise);
   fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'ArrowRight' });
-  await waitFor(() => expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1'));
+  await waitFor(() => expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1', { decimal: '.', group: ',' }));
   let ticket!: ReturnType<typeof coordinator.command>;
   act(() => {
     ticket = coordinator.command(
@@ -4319,7 +4319,7 @@ describe('peerless workbook worker editor', () => {
     await act(async () => host.ack(host.sent[0], { paint: true, selection }));
     await advance();
     expect(name.value).toBe('B1');
-    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1');
+    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1', { decimal: '.', group: ',' });
     fireEvent.keyDown(scroll, { key: 'x' });
     fireEvent.keyDown(view.getByTestId('xlsx-cell-editor'), { key: 'Escape' });
     await act(async () => reply.resolve(result));
@@ -4338,7 +4338,7 @@ describe('peerless workbook worker editor', () => {
     expect(host.frame.mock.calls.length).toBeGreaterThan(frames);
     expect(canvas.dataset.commandCoverage).toBe(coverage);
     expect(host.cellInputs.mock.calls.length).toBeGreaterThan(reads);
-    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1');
+    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1', { decimal: '.', group: ',' });
     expect(name.value).toBe('B1');
     expect(input.value).toBe('second');
     expect(host.sent).toHaveLength(1);
@@ -4357,7 +4357,7 @@ describe('peerless workbook worker editor', () => {
     const scroll = view.getByTestId('xlsx-scroll');
     await act(async () => fireEvent.keyDown(scroll, { key: 'ArrowRight', shiftKey: true }));
     expect(host.cellInputs.mock.calls.length).toBe(reads + 1);
-    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'A1');
+    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'A1', { decimal: '.', group: ',' });
     await act(async () => host.ack(host.sent[0], { paint: true }));
     expect(host.cellInputs.mock.calls.length).toBe(reads + 2);
     expect(input.value).toBe('initial');
@@ -4365,7 +4365,7 @@ describe('peerless workbook worker editor', () => {
     fireEvent.scroll(scroll);
     await advance();
     expect(host.cellInputs.mock.calls.length).toBe(reads + 3);
-    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'A1');
+    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'A1', { decimal: '.', group: ',' });
     const beforeVersionChange = host.cellInputs.mock.calls.length;
     const nextFrame = host.frame.getMockImplementation()!;
     host.frame.mockImplementationOnce(async (...args) => ({ ...await nextFrame(...args), version: 'v2' }));
@@ -4374,11 +4374,11 @@ describe('peerless workbook worker editor', () => {
     fireEvent.scroll(scroll);
     await advance();
     expect(host.cellInputs.mock.calls.length).toBe(beforeVersionChange + 1);
-    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'A1');
+    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'A1', { decimal: '.', group: ',' });
     expect(input.value).toBe('changed');
     await act(async () => fireEvent.keyDown(scroll, { key: 'ArrowRight' }));
     expect(host.cellInputs.mock.calls.length).toBe(beforeVersionChange + 2);
-    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1');
+    expect(host.cellInputs).toHaveBeenLastCalledWith(0, 'B1', { decimal: '.', group: ',' });
   });
 
   for (const route of ['blur', 'composition'] as const) {
@@ -10158,7 +10158,7 @@ describe('peerless keyboard navigation and proposal freshness', () => {
         const formula = view.getByTestId('xlsx-formula-input') as HTMLInputElement;
         expect(name.value).toBe(reverse ? 'C4' : 'B2');
         await waitFor(() => expect(formula.value).toBe('anchor input'));
-        expect(host.cellInputs).toHaveBeenLastCalledWith(0, reverse ? 'C4' : 'B2');
+        expect(host.cellInputs).toHaveBeenLastCalledWith(0, reverse ? 'C4' : 'B2', { decimal: '.', group: ',' });
         expect(view.getByTestId('xlsx-selection').style.width).toBe('192px');
         expect(view.getByTestId('xlsx-selection').style.height).toBe('72px');
         const outline = view.getByTestId('xlsx-focus') as HTMLElement;
