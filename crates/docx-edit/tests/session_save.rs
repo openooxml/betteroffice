@@ -899,6 +899,8 @@ fn accepts_a_negative_revision_by_its_listed_id() {
     let tracked = concat!(
         r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r>"#,
         r#"<w:ins w:id="-3" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins>"#,
+        r#"<w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#,
+        r#"<w:p w14:paraId="1A000031"><w:r><w:t xml:space="preserve">Eta </w:t></w:r>"#,
         r#"<w:del w:id="-7" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:delText>removed</w:delText></w:r></w:del>"#,
         r#"<w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#
     );
