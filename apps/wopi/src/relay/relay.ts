@@ -61,6 +61,9 @@ interface SocketState {
   connectionId: string | null;
   appliedSeq: number;
   sequenceFailed: boolean;
+  /** Requests that came while bytes were queued: the newest state vector, and whether awareness was asked for. */
+  owedSync: Uint8Array | null;
+  owesAwareness: boolean;
 }
 
 /** A socket out of its room that closes once its queue is delivered. */
@@ -181,6 +184,8 @@ export class CollabRelay {
       connectionId: null,
       appliedSeq: 0,
       sequenceFailed: false,
+      owedSync: null,
+      owesAwareness: false,
     };
     this.#byUser.set(resolved.user.id, state);
     this.#bySocket.set(ws, state);
@@ -304,12 +309,16 @@ export class CollabRelay {
     } catch {}
   }
 
-  /** Closes a closing socket once its queue is empty. */
+  /** Answers what a socket is owed, or closes a closing one, once its queue is empty. */
   drained(ws: RelaySocket): void {
     const closing = this.#closing.get(ws);
-    if (!closing) return;
     if (queuedBytes(ws) > 0) {
-      closing.stall.refresh();
+      closing?.stall.refresh();
+      return;
+    }
+    if (!closing) {
+      const state = this.#bySocket.get(ws);
+      if (state && this.#authorize(state)) this.#answer(state);
       return;
     }
     this.#forgetClosing(ws);
@@ -321,7 +330,7 @@ export class CollabRelay {
   #send(state: SocketState, frame: Uint8Array): boolean {
     if (!this.#authorize(state)) return false;
     try {
-      const queued = state.ws.getBufferedAmount?.() ?? 0;
+      const queued = queuedBytes(state.ws);
       if (queued === 0 || queued + frame.byteLength + MAX_FRAME_HEADER_BYTES <= BACKPRESSURE_LIMIT_BYTES) {
         const sent = state.ws.send(frame.slice());
         if (sent !== 0) return true;
@@ -366,6 +375,41 @@ export class CollabRelay {
     if (state.bucketTokens < 1) return false;
     state.bucketTokens -= 1;
     return true;
+  }
+
+  /** Sends the state and the awareness a socket asked for, each once its queue is empty. */
+  #answer(state: SocketState): void {
+    const { ws, session, owedSync } = state;
+    if (owedSync && queuedBytes(ws) === 0) {
+      state.owedSync = null;
+      const { replica } = session;
+      if (!replica) {
+        this.#close(state, 1011, "session is not open");
+        return;
+      }
+      try {
+        if (!this.#send(state, encodeSyncStep2(replica.encodeStateAsUpdate(owedSync)))) return;
+        if (this.#canWrite(state)) this.#send(state, encodeSyncStep1(replica.encodeStateVector()));
+      } catch {
+        this.#close(state, 1011, "sync failed");
+        return;
+      }
+    }
+    if (!state.owesAwareness || queuedBytes(ws) > 0) return;
+    state.owesAwareness = false;
+    const sent = new Set<number>();
+    for (const peer of this.#rooms.get(session.fileKey) ?? []) {
+      if (peer === state) continue;
+      for (const [clientId, payload] of peer.awarenessFrames) {
+        if (sent.has(clientId)) continue;
+        sent.add(clientId);
+        if (!this.#send(state, bytesForAwareness(payload))) return;
+      }
+    }
+  }
+
+  #canWrite({ user, session }: SocketState): boolean {
+    return user.canWrite && !session.viewOnly && session.isUserTokenValid(user.id);
   }
 
   /** Handles one incoming frame. */
@@ -424,22 +468,17 @@ export class CollabRelay {
       return;
     }
     const replica = state.session.replica;
-    const canWrite =
-      state.user.canWrite && !state.session.viewOnly && state.session.isUserTokenValid(state.user.id);
+    const canWrite = this.#canWrite(state);
     for (const message of classified.messages) {
       if (!this.#bySocket.has(ws)) return;
       if (message.type === "sync-step-1") {
-        if (!replica) {
-          this.#close(state, 1011, "session is not open");
+        const vector = stripReservedSyncEntries(message.stateVector);
+        if (queuedBytes(ws) + vector.byteLength > BACKPRESSURE_LIMIT_BYTES) {
+          this.#close(state, 1013, "delivery dropped, reconnect");
           return;
         }
-        try {
-          if (!this.#send(state, encodeSyncStep2(replica.encodeStateAsUpdate(stripReservedSyncEntries(message.stateVector))))) return;
-          if (canWrite) this.#send(state, encodeSyncStep1(replica.encodeStateVector()));
-        } catch {
-          this.#close(state, 1011, "sync failed");
-          return;
-        }
+        state.owedSync = vector.slice();
+        this.#answer(state);
       } else if (message.type === "sync-step-2" || message.type === "update") {
         if (isEmptyUpdate(message.update)) continue;
         if (!canWrite) {
@@ -505,18 +544,8 @@ export class CollabRelay {
         }
         if (accepted.length > 0) this.#broadcast(state, encodeAwarenessFrameRaw(accepted));
       } else if (message.type === "query-awareness") {
-        const room = this.#rooms.get(state.session.fileKey);
-        if (room) {
-          const sent = new Set<number>();
-          for (const peer of room) {
-            if (peer === state) continue;
-            for (const [clientId, payload] of peer.awarenessFrames) {
-              if (sent.has(clientId)) continue;
-              sent.add(clientId);
-              if (!this.#send(state, bytesForAwareness(payload))) return;
-            }
-          }
-        }
+        state.owesAwareness = true;
+        this.#answer(state);
       }
     }
     if (sequence && !state.sequenceFailed) {
