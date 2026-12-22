@@ -279,7 +279,10 @@ fn builtin_table_ids() {
     assert_eq!(builtin_format_code(40), Some("#,##0.00;[Red](#,##0.00)"));
     assert_eq!(builtin_format_code(45), Some("mm:ss"));
     assert_eq!(builtin_format_code(46), Some("[h]:mm:ss"));
-    assert_eq!(builtin_format_code(47), Some("mmss.0"));
+    let elapsed = builtin_format_code(47).unwrap();
+    assert_eq!(elapsed, "mm:ss.0");
+    let shown = format_value(&num(1812.5 / 86400.0), elapsed, DateSystem::V1900);
+    assert_eq!(shown.text, "30:12.5");
     assert_eq!(builtin_format_code(48), Some("##0.0E+0"));
     assert_eq!(builtin_format_code(49), Some("@"));
     assert_eq!(builtin_format_code(5), Some(r##""$"#,##0_);("$"#,##0)"##));
