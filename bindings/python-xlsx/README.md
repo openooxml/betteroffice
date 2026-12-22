@@ -199,7 +199,7 @@ Sheet arguments accept a name or index, and reads never recalculate.
 the version they were read at; `export_markdown` renders the same read as
 bounded Markdown grids with `<!-- xlsx-export:N -->` markers. Neither
 recalculates: formula results are the stored values.
-A formula saved without a result appears as inline code in the Markdown grid.
+A formula with no stored or calculated result appears as inline code in the Markdown grid.
 
 ```python
 result = wb.export_structured(scope=[{"sheet": 0, "range": "A1:D20"}])
