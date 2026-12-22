@@ -56,7 +56,10 @@ fn text_bounds(session: &DeckSession) -> [f32; 3] {
 
 #[track_caller]
 fn assert_close(actual: f32, expected: f32, side: &str) {
-    assert!((actual - expected).abs() < 0.001, "{side}: {actual} vs {expected}");
+    assert!(
+        (actual - expected).abs() < 0.001,
+        "{side}: {actual} vs {expected}"
+    );
 }
 
 #[track_caller]
