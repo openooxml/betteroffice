@@ -192,6 +192,16 @@ pub struct ParagraphPatchSource {
 }
 
 impl ParagraphPatchSource {
+    /// Each splice's `changed` must include every paragraph edited in text or comment marks.
+    #[doc(hidden)]
+    pub fn write_with_complete_changes(
+        request: super::S13SaveRequest,
+        original_parts: &[(String, Vec<u8>)],
+        source: Option<&[u8]>,
+    ) -> Result<(Vec<u8>, super::S13SaveReport), crate::xml::ParseError> {
+        super::s13::write_parts_with_report(request, original_parts, source, true)
+    }
+
     pub fn new(xml: String) -> Self {
         Self {
             xml,

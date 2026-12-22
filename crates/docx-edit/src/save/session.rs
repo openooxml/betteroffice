@@ -14,9 +14,10 @@ use docx_parse::s9::{S9DocumentBodyWire, S9PackageWire, S9SectionWire};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::s13::{element_span, update_core_properties};
 use docx_parse::serializer::{
-    DroppedStructure, KeptParagraph, S13ParagraphId, S13ParagraphIds, S13PatchedPart,
-    S13SaveOptions, S13SaveReport, S13SaveRequest, S13SelectiveSave, S13SourceParagraphs,
-    S13SpliceAnchor, S13SplicedPart, SerializerDeterminism, write_docx_s13_parts_with_report,
+    DroppedStructure, KeptParagraph, ParagraphPatchSource, S13ParagraphId, S13ParagraphIds,
+    S13PatchedPart, S13SaveOptions, S13SaveReport, S13SaveRequest, S13SelectiveSave,
+    S13SourceParagraphs, S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
+    write_docx_s13_parts_with_report,
 };
 use docx_parse::xml::{ParseBudget, ParseLimits, XmlDocument, XmlElement, XmlNode, parse_xml};
 use docx_parse::{BlockContent, S9DocumentWire, story_block_elements};
@@ -370,7 +371,12 @@ impl EditingDoc {
             let original_parts =
                 ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
             prepared.assign_revision_ids(&original_parts, None)?;
-            write_docx_s13_parts_with_report(prepared.request, &original_parts, Some(&source))
+            let write = if prepared.request.selective.is_some() {
+                write_docx_s13_parts_with_report
+            } else {
+                ParagraphPatchSource::write_with_complete_changes
+            };
+            write(prepared.request, &original_parts, Some(&source))
                 .map_err(|error| SessionSaveError::Write(error.to_string()))?
         };
         let mut saved_parts: BTreeMap<_, _> = ooxml_opc::unzip_parts(&bytes)

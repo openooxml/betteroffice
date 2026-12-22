@@ -1,6 +1,7 @@
 //! Story parts written as their source XML with only the paragraphs a save changed re-serialized.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
@@ -385,14 +386,23 @@ fn written_neighbours(order: &[Option<u32>]) -> BTreeSet<u32> {
 /// and the source's without the comment markers `unloaded` holds.
 fn paragraph_marks<'x>(
     paragraphs: impl IntoIterator<Item = (u32, &'x str, &'x str)>,
-    neighbours: &BTreeSet<u32>,
+    order: &[Option<u32>],
     breaks: bool,
     unloaded: &CommentKeys,
+    complete_changes: bool,
 ) -> Option<BTreeMap<u32, (Marks, Marks)>> {
     let mut all = BTreeMap::new();
     for (ordinal, source, written) in paragraphs {
         all.insert(ordinal, (marks(source)?.without(unloaded), marks(written)?));
     }
+    if complete_changes {
+        for (source, written) in all.values_mut() {
+            source.comments.clear();
+            written.comments.clear();
+        }
+        return Some(all);
+    }
+    let neighbours = written_neighbours(order);
     let same = |a: &(String, String, usize), b: &(String, String, usize)| a.0 == b.0 && a.1 == b.1;
     let mut moves = BTreeMap::new();
     for (&ordinal, (source, written)) in &all {
@@ -2127,6 +2137,14 @@ pub(crate) struct SavedComments<'a> {
     pub deleted: &'a HashSet<String>,
     /// The comment markers the saved model holds anywhere in the document.
     pub held: &'a CommentKeys,
+    /// Set when a splice relying on a complete change list rewrites another paragraph.
+    pub rewritten_outside_changes: Option<&'a Cell<bool>>,
+}
+
+impl SavedComments<'_> {
+    pub(super) fn complete_changes(self) -> bool {
+        self.rewritten_outside_changes.is_some()
+    }
 }
 
 /// The comment markers of `xml` that carry an ID, by element name and canonical ID.
@@ -2157,7 +2175,7 @@ fn unloaded_comment_markers<'w>(
     written: impl IntoIterator<Item = &'w str>,
     comments: SavedComments<'_>,
 ) -> CommentKeys {
-    if !source.contains("<w:comment") {
+    if comments.complete_changes() || !source.contains("<w:comment") {
         return CommentKeys::new();
     }
     let written: CommentKeys = written.into_iter().flat_map(comment_keys).collect();
@@ -2954,6 +2972,7 @@ fn splice_story_part_inner(
         return None;
     }
     let mut replaced = BTreeSet::new();
+    let mut expanded = false;
     let mut ranged = BTreeSet::new();
     let unloaded = unloaded_comment_markers(
         source,
@@ -2965,9 +2984,10 @@ fn splice_story_part_inner(
             .iter()
             .filter(|(ordinal, _)| !changed.contains(*ordinal))
             .map(|(&ordinal, xml)| (ordinal, &source[spans[&ordinal].clone()], xml.as_str())),
-        &written_neighbours(&recorded.order),
+        &recorded.order,
         breaks,
         &unloaded,
+        options.comments.complete_changes(),
     )?;
     for (&ordinal, xml) in written {
         ooxml_opc::progress::tick();
@@ -2980,12 +3000,14 @@ fn splice_story_part_inner(
         if retained.admit(wanted, breaks) {
             continue;
         }
-        let rangeable = changed_comment_ranges(paragraph, xml, &unloaded).is_some_and(|patched| {
-            marks(&patched).is_some_and(|marks| marks.without(&unloaded).admit(wanted, breaks))
-        });
+        let rangeable = !options.comments.complete_changes()
+            && changed_comment_ranges(paragraph, xml, &unloaded).is_some_and(|patched| {
+                marks(&patched).is_some_and(|marks| marks.without(&unloaded).admit(wanted, breaks))
+            });
         if rangeable {
             ranged.insert(ordinal);
         } else {
+            expanded = true;
             replaced.insert(ordinal);
         }
     }
@@ -3263,6 +3285,12 @@ fn splice_story_part_inner(
         return None;
     }
     options.replace_reasons.extend(tables.reasons);
+    if expanded
+        && let Some(extra) = options.comments.rewritten_outside_changes
+        && !replaced.is_subset(&changed)
+    {
+        extra.set(true);
+    }
     Some(output)
 }
 
@@ -3533,10 +3561,12 @@ pub(crate) fn replace_story_part(
     );
     let kept_marks = paragraph_marks(
         unchanged,
-        &written_neighbours(&recorded.order),
+        &recorded.order,
         breaks,
         &unloaded,
+        comments.complete_changes(),
     )?;
+    let mut rewritten_outside_changes = false;
     for (&ordinal, xml) in &recorded.written {
         if rows.removed.contains(&ordinal) {
             continue;
@@ -3546,7 +3576,8 @@ pub(crate) fn replace_story_part(
         let kept = kept_marks
             .get(&ordinal)
             .is_some_and(|(retained, wanted)| retained.admit(wanted, breaks));
-        if changed.contains(&ordinal) || !kept {
+        let edited_content = changed.contains(&ordinal);
+        if edited_content || !kept {
             let mut xml = if let Some(patched) = patched.get(&ordinal) {
                 let id = assignments
                     .get(&ordinal)
@@ -3566,7 +3597,7 @@ pub(crate) fn replace_story_part(
                 replacement_xml(&scopes, range.start, serialized, xml)?
             };
             let edited = format_only.contains(&ordinal);
-            if edited || (formatting_alone && !changed.contains(&ordinal)) {
+            if edited || (formatting_alone && !edited_content) {
                 let restored = match format_edit(paragraph, &xml) {
                     Ok(Cow::Borrowed(_)) => None,
                     Ok(Cow::Owned(restored)) if edited => Some(restored),
@@ -3587,6 +3618,7 @@ pub(crate) fn replace_story_part(
             {
                 xml = carried;
             }
+            rewritten_outside_changes |= !edited_content;
             edits.push((range, 2, xml));
         }
     }
@@ -3630,6 +3662,11 @@ pub(crate) fn replace_story_part(
         .map(|(range, rank, xml)| (range.clone(), *rank, xml.as_str()))
         .collect();
     let fragments = splice_fragments(&source, edits)?;
+    if let Some(extra) = comments.rewritten_outside_changes
+        && rewritten_outside_changes
+    {
+        extra.set(true);
+    }
     Some(fragments.concat())
 }
 
@@ -3989,6 +4026,7 @@ mod tests {
         SavedComments {
             deleted: &DELETED,
             held: &HELD,
+            rewritten_outside_changes: None,
         }
     }
 
@@ -4075,6 +4113,7 @@ mod tests {
         let comments = SavedComments {
             deleted: &deleted,
             held: &held,
+            rewritten_outside_changes: None,
         };
         let unloaded = unloaded_comment_markers(source, [written], comments);
         assert_eq!(
@@ -4119,6 +4158,20 @@ mod tests {
         deleted: &[&str],
         held: &CommentKeys,
     ) -> [Option<String>; 2] {
+        let deleted = deleted.iter().map(|id| (*id).to_owned()).collect();
+        let comments = SavedComments {
+            deleted: &deleted,
+            held,
+            rewritten_outside_changes: None,
+        };
+        splice_neighbours(first, written, comments)
+    }
+
+    fn splice_neighbours(
+        first: &str,
+        written: &str,
+        comments: SavedComments<'_>,
+    ) -> [Option<String>; 2] {
         let source = body(&format!("{first}{NEIGHBOUR}"));
         let mut recorded = RecordedParagraphs::default();
         for (ordinal, xml) in [written, NEIGHBOUR_EDITED].into_iter().enumerate() {
@@ -4138,11 +4191,6 @@ mod tests {
             paragraph_patches: Vec::new(),
             legacy_paragraphs: Vec::new(),
             table_patches: Vec::new(),
-        };
-        let deleted: HashSet<String> = deleted.iter().map(|id| (*id).to_owned()).collect();
-        let comments = SavedComments {
-            deleted: &deleted,
-            held,
         };
         let none = BTreeMap::new();
         [
@@ -4167,6 +4215,38 @@ mod tests {
                 comments,
             ),
         ]
+    }
+
+    #[test]
+    fn both_splices_keep_repeated_references_outside_a_complete_change_list() {
+        let first = sourced(&format!("{NOTED}{REFERENCE}{REFERENCE}"));
+        let written = rewritten(&format!("{NOTED}{REFERENCE}"));
+        let extra = Cell::new(false);
+        let comments = SavedComments {
+            rewritten_outside_changes: Some(&extra),
+            ..no_comments()
+        };
+        for saved in splice_neighbours(&first, &written, comments) {
+            assert_eq!(saved, Some(body(&format!("{first}{NEIGHBOUR_EDITED}"))));
+        }
+        assert!(!extra.get());
+    }
+
+    #[test]
+    fn a_new_note_reference_forces_a_rewrite_outside_the_change_list() {
+        let first = sourced(NOTED_SECOND);
+        let written = rewritten(&format!(
+            r#"{NOTED_SECOND}<w:r><w:footnoteReference w:id="3"/></w:r>"#
+        ));
+        let extra = Cell::new(false);
+        let comments = SavedComments {
+            rewritten_outside_changes: Some(&extra),
+            ..no_comments()
+        };
+        for saved in splice_neighbours(&first, &written, comments) {
+            assert!(saved.unwrap().contains("w:footnoteReference"));
+        }
+        assert!(extra.get());
     }
 
     #[test]

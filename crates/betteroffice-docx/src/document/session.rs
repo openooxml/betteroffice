@@ -27,8 +27,7 @@ use docx_parse::relationships::{
 use docx_parse::s9::{S9ParseOptions, parse_docx_s9_wire_with_limits};
 use docx_parse::serializer::s13::element_span;
 use docx_parse::serializer::{
-    S13ParagraphId, S13ParagraphIds, S13SaveRequest, S13SpliceAnchor,
-    write_docx_s13_parts_with_report,
+    ParagraphPatchSource, S13ParagraphId, S13ParagraphIds, S13SaveRequest, S13SpliceAnchor,
 };
 use docx_parse::xml::{ParseBudget, XmlElement, namespaces, parse_xml};
 use sha2::{Digest, Sha256};
@@ -895,7 +894,7 @@ impl Document {
         if FAIL_NEXT_SESSION_PACKAGE_WRITE.replace(false) {
             write_request.determinism.now = "invalid clock".to_owned();
         }
-        let (bytes, report) = write_docx_s13_parts_with_report(
+        let (bytes, report) = ParagraphPatchSource::write_with_complete_changes(
             write_request,
             &self.original_parts,
             Some(&self.source),
