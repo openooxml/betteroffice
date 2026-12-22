@@ -70,14 +70,21 @@ test('a slide link moves the read-only view to its slide and keeps slide keys wo
   expect(opened).not.toHaveBeenCalled();
 });
 
-test('dragging, double, shift and secondary clicks do not follow a link', async () => {
+test('dragging, shift and secondary clicks do not follow a link', async () => {
   const { at, click } = await openLinks();
   const link = at(1, 'there');
   click(link, { ...link, clientX: link.clientX + 6 });
-  click(link, link, { detail: 2 });
   click(link, link, { shiftKey: true });
   click(link, link, { button: 2 });
   expect(opened).not.toHaveBeenCalled();
+});
+
+test('a double click follows a link once', async () => {
+  const { at, click } = await openLinks();
+  const link = at(1, 'there');
+  click(link, link, { detail: 1 });
+  click(link, link, { detail: 2 });
+  expect(opened).toHaveBeenCalledTimes(1);
 });
 
 test('a second touch cancels a link press', async () => {
