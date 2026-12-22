@@ -10,8 +10,8 @@ export function paintTextChunks(
   spacing: number
 ): void {
   const { chunks, fitted } = positionedTextChunks(run);
-  for (const chunk of chunks) {
-    const { scale, shift } = chunkFit(chunk, spacing, (text) => ctx.measureText(text)?.width, fitted ? PIECE_FIT : WORD_FIT);
+  for (const [index, chunk] of chunks.entries()) {
+    const { scale, shift } = chunkFit(chunk, spacing, (text) => ctx.measureText(text)?.width, fitted ? PIECE_FIT : WORD_FIT, index === chunks.length - 1);
     if (scale === 1) {
       ctx.fillText(chunk.text, chunk.x + shift, runBaseline);
     } else {
@@ -25,32 +25,24 @@ export function paintTextChunks(
 }
 
 /** The least and most a word fitted to its caret stops is scaled. */
-const WORD_FIT = { min: 0.75, max: 1.33, centerStems: false };
+const WORD_FIT = { min: 0.75, lastMin: 0.75, max: 1.33, centered: false };
 /** The same for a piece laid out on another family's stored widths; the native engine uses the same. */
-const PIECE_FIT = { min: 0.5, max: 1.45, centerStems: true };
-/** Characters drawn as one stem or dot, which stretching turns bold: a wider slot centers them instead. */
-const STEMS = /^[1Iijl.,:;!|'"\u2018\u2019\u201c\u201d]+$/;
-/**
- * A 1 narrower than the stand-in's 0 takes the 0's scale, a little less since a straight stem looks heavier than a
- * bowl, and keeps most of the spare width on the side of its flag.
- */
-const ONE = { weight: 0.93, left: 0.65 };
+const PIECE_FIT = { min: 0.5, lastMin: 0.75, max: 1.45, centered: true };
+/** A `1` and punctuation drawn as one stem or dot, which stretching turns bold: a wider slot centers them instead. Letters stretch. */
+const CENTERED = /^[1.,:;!|'"\u2018\u2019\u201c\u201d]+$/;
 
 function chunkFit(
-  chunk: TextChunk, spacing: number, measure: (text: string) => number | undefined, limit: typeof WORD_FIT,
+  chunk: TextChunk, spacing: number, measure: (text: string) => number | undefined, limit: typeof WORD_FIT, last: boolean,
 ): { scale: number; shift: number } {
   const cjk = Array.from(chunk.text).some((character) => isCjkCharacter(character.codePointAt(0)));
   const measured = cjk || chunk.width === undefined || spacing !== 0 ? 0 : measure(chunk.fitText ?? chunk.text);
   let scale = measured && measured > 0 ? (chunk.width ?? 0) / measured : 1;
-  if (Math.abs(scale - 1) < 0.001 || scale < limit.min || scale > limit.max) scale = 1;
-  if (limit.centerStems && scale > 1 && STEMS.test(chunk.text)) {
+  const min = last ? limit.lastMin : limit.min;
+  if (Math.abs(scale - 1) < 0.001 || scale < min || scale > limit.max) scale = 1;
+  if (limit.centered && scale > 1 && CENTERED.test(chunk.text)) {
     const width = chunk.width ?? 0;
     const own = measured ?? 0;
-    const zero = chunk.text === '1' ? measure('0') ?? 0 : 0;
-    const one = zero > own * 1.001;
-    scale = zero > 0 ? (width / zero) * (one ? ONE.weight : 1) : 1;
-    if (scale < limit.min || scale > limit.max) scale = 1;
-    return { scale, shift: (width - own * scale) * (one ? ONE.left : 0.5) };
+    return { scale: 1, shift: (width - own) * 0.5 };
   }
   return { scale, shift: 0 };
 }
@@ -65,7 +57,7 @@ export function fittedPieceDecisions(
 ): Array<{ start: number; scale: number; shift: number }> | null {
   const { chunks, fitted } = positionedTextChunks(run);
   if (!fitted) return null;
-  return chunks.map((chunk) => ({ start: chunk.start, ...chunkFit(chunk, run.letterSpacingPx ?? 0, measure, PIECE_FIT) }));
+  return chunks.map((chunk, index) => ({ start: chunk.start, ...chunkFit(chunk, run.letterSpacingPx ?? 0, measure, PIECE_FIT, index === chunks.length - 1) }));
 }
 
 /** The run in the single precision the engine laid it out in, so every decision reads the values it has. */

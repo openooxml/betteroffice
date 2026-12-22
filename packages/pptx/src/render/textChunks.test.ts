@@ -72,14 +72,43 @@ test('a piece wider than its stored width narrows to half before it is left to o
   expect(fittedPieceDecisions(run(7), measure)![0]!.scale).toBe(1);
 });
 
-test('a stem or dot is centered in a wider slot, a 1 follows the 0, and a letter is stretched', () => {
+test('letters are stretched, and a 1 and a full stop are centered in a wider slot', () => {
   const glyph = (cluster: number, x: number, advance: number) => ({ glyphId: cluster + 1, cluster, x, advance, xOffset: 0, yOffset: 0 });
   const run = {
-    text: 'i1a', start: 0, end: 3, x: 40, width: 30, fontId: 1, fontFamily: 'Franklin Gothic Book', fontSizePx: 20,
-    bold: false, italic: false, underline: false, color: '#000000', glyphs: [glyph(0, 40, 8), glyph(1, 50, 8), glyph(2, 60, 8)],
+    text: 'il1.a', start: 0, end: 5, x: 40, width: 50, fontId: 1, fontFamily: 'Franklin Gothic Book', fontSizePx: 20,
+    bold: false, italic: false, underline: false, color: '#000000',
+    glyphs: [glyph(0, 40, 8), glyph(1, 50, 8), glyph(2, 60, 8), glyph(3, 70, 8), glyph(4, 80, 8)],
   } as PositionedTextRun;
-  const pieces = fittedPieceDecisions(run, (text) => text === '0' ? 12.5 : text.length * 8)!;
+  const pieces = fittedPieceDecisions(run, (text) => text.length * 8)!;
   expect(pieces.map(({ start, scale, shift }) => ({ start, scale: Number(scale.toFixed(6)), shift: Number(shift.toFixed(6)) }))).toEqual([
-    { start: 0, scale: 1, shift: 1 }, { start: 1, scale: 0.744, shift: 2.6312 }, { start: 2, scale: 1.25, shift: 0 },
+    { start: 0, scale: 1.25, shift: 0 }, { start: 1, scale: 1.25, shift: 0 }, { start: 2, scale: 1, shift: 1 },
+    { start: 3, scale: 1, shift: 1 }, { start: 4, scale: 1.25, shift: 0 },
+  ]);
+});
+
+test('the last piece keeps its width where a middle piece narrows to 0.6', () => {
+  const glyph = (cluster: number, x: number, advance: number) => ({ glyphId: cluster + 1, cluster, x, advance, xOffset: 0, yOffset: 0 });
+  const run = {
+    text: 'aa', start: 0, end: 2, x: 40, width: 12, fontId: 1, fontFamily: 'Franklin Gothic Book', fontSizePx: 20,
+    bold: false, italic: false, underline: false, color: '#000000', glyphs: [glyph(0, 40, 8), glyph(1, 46, 8)],
+  } as PositionedTextRun;
+  expect(fittedPieceDecisions(run, (text) => text.length * 10)).toEqual([
+    { start: 0, scale: 0.6, shift: 0 }, { start: 1, scale: 1, shift: 0 },
+  ]);
+});
+
+test('a 1 keeps its own width in a wider slot', () => {
+  const glyph = (cluster: number, x: number, advance: number) => ({ glyphId: cluster + 1, cluster, x, advance, xOffset: 0, yOffset: 0 });
+  const run = (next: number, width: number) => ({
+    text: '1a', start: 0, end: 2, x: 40, width, fontId: 1, fontFamily: 'Franklin Gothic Book', fontSizePx: 20,
+    bold: false, italic: false, underline: false, color: '#000000', glyphs: [glyph(0, 40, 8), glyph(1, next, 8)],
+  } as PositionedTextRun);
+  const wide = fittedPieceDecisions(run(52, 20), (text) => text === '1' ? 10 : text === '0' ? 9 : text.length * 8)!;
+  expect(wide.map(({ start, scale, shift }) => ({ start, scale, shift }))).toEqual([
+    { start: 0, scale: 1, shift: 1 }, { start: 1, scale: 1, shift: 0 },
+  ]);
+  const narrow = fittedPieceDecisions(run(46, 14), (text) => text === '1' ? 5 : text === '0' ? 10 : text.length * 8)!;
+  expect(narrow.map(({ start, scale, shift }) => ({ start, scale, shift }))).toEqual([
+    { start: 0, scale: 1, shift: 0.5 }, { start: 1, scale: 1, shift: 0 },
   ]);
 });

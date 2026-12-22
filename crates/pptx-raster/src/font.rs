@@ -129,11 +129,8 @@ const UNKERNED: ShapeFeature = ShapeFeature {
     value: 0,
 };
 const FIT_MIN: f64 = 0.5;
+const FIT_LAST_MIN: f64 = 0.75;
 const FIT_MAX: f64 = 1.45;
-/// A 1 narrower than the stand-in's 0 takes the 0's scale times this, since a straight stem looks heavier than a bowl.
-const ONE_WEIGHT: f64 = 0.93;
-/// The share of that 1's spare width kept on the side of its flag.
-const ONE_LEFT: f64 = 0.65;
 
 /// Whitespace as the canvas backend's `\s` reads it: ECMAScript white space and line terminators.
 fn is_space(ch: char) -> bool {
@@ -146,15 +143,11 @@ fn departure_tolerance(expected: f32) -> f32 {
     0.0001_f32.max(expected.abs() * 2f32.powi(-21))
 }
 
-/// Whether a character is drawn as one stem or dot, which stretching turns bold: a wider slot centers it instead.
-fn is_stem(ch: char) -> bool {
+/// A `1` or punctuation drawn as one stem or dot, which stretching turns bold: a wider slot centers it instead. Letters stretch.
+fn is_centered(ch: char) -> bool {
     matches!(
         ch,
-        '1' | 'I'
-            | 'i'
-            | 'j'
-            | 'l'
-            | '.'
+        '1' | '.'
             | ','
             | ':'
             | ';'
@@ -312,10 +305,9 @@ fn pieces(run: &PositionedTextRun) -> Option<(Vec<u16>, Vec<Piece>)> {
 }
 
 /// The stretch and shift of a piece measured `own` wide, as the canvas backend scales its pieces: the span to the next piece
-/// over the measured width, left at 1 for CJK, tab or degenerate pieces and outside 0.5 to 1.45.
-/// A piece of stems is centered in a wider span instead of stretched, a 1 at the scale
-/// of the stand-in's `zero`.
-fn piece_fit(piece: &Piece, text: &[u16], own: f64, zero: impl Fn() -> f64) -> (f64, f64) {
+/// over the measured width, left at 1 for CJK, tab or degenerate pieces and outside 0.5 to 1.45, or 0.75 to 1.45 for the
+/// last piece, whose span ends at the run's stored width. A piece of a `1` or punctuation is centered in a wider span.
+fn piece_fit(piece: &Piece, text: &[u16], own: f64, last: bool) -> (f64, f64) {
     let cjk = char::decode_utf16(text.iter().copied())
         .filter_map(Result::ok)
         .any(is_cjk);
@@ -326,30 +318,13 @@ fn piece_fit(piece: &Piece, text: &[u16], own: f64, zero: impl Fn() -> f64) -> (
     } else {
         width / own
     };
-    if (fit - 1.0).abs() < 0.001 || !(FIT_MIN..=FIT_MAX).contains(&fit) {
+    let min = if last { FIT_LAST_MIN } else { FIT_MIN };
+    if (fit - 1.0).abs() < 0.001 || !(min..=FIT_MAX).contains(&fit) {
         (1.0, 0.0)
-    } else if fit > 1.0 && char::decode_utf16(text.iter().copied()).all(|ch| ch.is_ok_and(is_stem))
+    } else if fit > 1.0
+        && char::decode_utf16(text.iter().copied()).all(|ch| ch.is_ok_and(is_centered))
     {
-        let zero = if text == [u16::from(b'1')] {
-            zero()
-        } else {
-            0.0
-        };
-        let one = zero > own * 1.001;
-        let scale = if zero > 0.0 {
-            width / zero * if one { ONE_WEIGHT } else { 1.0 }
-        } else {
-            1.0
-        };
-        let scale = if (FIT_MIN..=FIT_MAX).contains(&scale) {
-            scale
-        } else {
-            1.0
-        };
-        (
-            scale,
-            (width - own * scale) * if one { ONE_LEFT } else { 0.5 },
-        )
+        (1.0, (width - own) * 0.5)
     } else {
         (fit, 0.0)
     }
@@ -366,7 +341,7 @@ fn fitted_pieces(
     let (units, pieces) = pieces(run)?;
     let glyphs = &run.glyphs;
     let mut placed = Vec::with_capacity(glyphs.len());
-    for piece in &pieces {
+    for (index, piece) in pieces.iter().enumerate() {
         let text = &units[piece.text_start.min(units.len())..piece.text_end.min(units.len())];
         let laid_out = &glyphs[piece.glyph_start..piece.glyph_end];
         if text.contains(&u16::from(b'\t')) {
@@ -383,11 +358,7 @@ fn fitted_pieces(
             Some(shaped) => shaped.iter().map(|glyph| glyph.x_advance).sum(),
             None => laid_out.iter().map(|glyph| glyph.advance).sum(),
         };
-        let (stretch, shift) = piece_fit(piece, text, f64::from(own), || {
-            shape_piece("0").map_or(0.0, |zero| {
-                f64::from(zero.iter().map(|glyph| glyph.x_advance).sum::<f32>())
-            })
-        });
+        let (stretch, shift) = piece_fit(piece, text, f64::from(own), index + 1 == pieces.len());
         let stretch = stretch as f32;
         let mut pen = piece.x + shift as f32;
         match shaped {
@@ -626,22 +597,84 @@ mod tests {
     }
 
     #[test]
-    fn a_stem_is_centered_in_a_wider_span_and_a_letter_is_stretched() {
+    fn letters_are_stretched_and_a_one_and_a_dot_are_centered_in_a_wider_span() {
         let placed = fitted_pieces(
             &run(
-                "i1a",
-                &[(0, 40.0, 8.0), (1, 50.0, 8.0), (2, 60.0, 8.0)],
-                30.0,
+                "il1.a",
+                &[
+                    (0, 40.0, 8.0),
+                    (1, 50.0, 8.0),
+                    (2, 60.0, 8.0),
+                    (3, 70.0, 8.0),
+                    (4, 80.0, 8.0),
+                ],
+                50.0,
             ),
             0.0,
-            |text| per_unit(if text == "0" { 12.5 } else { 8.0 })(text),
+            per_unit(8.0),
         )
         .unwrap();
         let drawn: Vec<_> = placed
             .iter()
             .map(|glyph| (glyph.x, glyph.stretch))
             .collect();
-        assert_eq!(drawn, [(41.0, 1.0), (52.6312, 0.744), (60.0, 1.25)]);
+        assert_eq!(
+            drawn,
+            [
+                (40.0, 1.25),
+                (50.0, 1.25),
+                (61.0, 1.0),
+                (71.0, 1.0),
+                (80.0, 1.25)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_last_piece_keeps_its_width_where_a_middle_piece_narrows() {
+        let placed = fitted_pieces(
+            &run("aa", &[(0, 40.0, 8.0), (1, 46.0, 8.0)], 12.0),
+            0.0,
+            per_unit(10.0),
+        )
+        .unwrap();
+        let drawn: Vec<_> = placed
+            .iter()
+            .map(|glyph| (glyph.x, glyph.stretch))
+            .collect();
+        assert_eq!(drawn, [(40.0, 0.6), (46.0, 1.0)]);
+    }
+
+    #[test]
+    fn a_one_keeps_its_own_width_in_a_wider_span() {
+        let wide = fitted_pieces(
+            &run("1a", &[(0, 40.0, 8.0), (1, 52.0, 8.0)], 20.0),
+            0.0,
+            |text| {
+                per_unit(match text {
+                    "1" => 10.0,
+                    "0" => 9.0,
+                    _ => 8.0,
+                })(text)
+            },
+        )
+        .unwrap();
+        let drawn: Vec<_> = wide.iter().map(|glyph| (glyph.x, glyph.stretch)).collect();
+        assert_eq!(drawn, [(41.0, 1.0), (52.0, 1.0)]);
+        let narrow = fitted_pieces(
+            &run("1a", &[(0, 40.0, 8.0), (1, 46.0, 8.0)], 14.0),
+            0.0,
+            |text| {
+                per_unit(match text {
+                    "1" => 5.0,
+                    "0" => 10.0,
+                    _ => 8.0,
+                })(text)
+            },
+        )
+        .unwrap();
+        let drawn: Vec<_> = narrow.iter().map(|glyph| (glyph.x, glyph.stretch)).collect();
+        assert_eq!(drawn, [(40.5, 1.0), (46.0, 1.0)]);
     }
 
     #[test]
@@ -835,75 +868,85 @@ mod tests {
         let alphabet = [
             'a', 'T', 'o', 'V', 'W', '.', ' ', '\t', '\u{301}', '\u{6f22}', '\u{85}', '\u{a0}',
         ];
+        let extra = ['a', 'o', 'T', '1', 'i', 'I', 'l', '|', '.', ' ', '\u{2019}'];
         let mut cases = Vec::new();
-        for _ in 0..400 {
-            let length = 2 + (next() * 11.0) as usize;
-            let text: String = (0..length)
-                .map(|_| alphabet[(next() * alphabet.len() as f64) as usize % alphabet.len()])
-                .collect();
-            let start = (next() * 4.0) as u32;
-            let x = (next() * 6000.0) as f32 + (next() as f32);
-            let mut pen = x;
-            let mut glyph_list = Vec::new();
-            for (index, ch) in text.chars().enumerate() {
-                let roll = next();
-                let shift = if roll < 0.55 {
-                    0.0
-                } else if roll < 0.75 {
-                    (next() * 3.0) as f32
-                } else if roll < 0.9 {
-                    (next() * 0.0004) as f32
-                } else {
-                    -(next() * 1.5) as f32
-                };
-                let advance = if ch == '\u{301}' {
-                    0.0
-                } else {
-                    3.0 + (next() * 12.0) as f32 + next() as f32 / 7.0
-                };
-                let glyph_x = pen + shift;
-                glyph_list.push((start + index as u32, glyph_x, advance));
-                pen = glyph_x + advance;
-                if ch != '\u{301}' && next() < 0.15 {
-                    let inner = (next() * 4.0) as f32;
-                    let inner_x = pen + (next() * 0.0003) as f32;
-                    glyph_list.push((start + index as u32, inner_x, inner));
-                    pen = inner_x + inner;
+        for (alphabet, count) in [(alphabet.as_slice(), 400), (extra.as_slice(), 60)] {
+            for _ in 0..count {
+                let length = 2 + (next() * 11.0) as usize;
+                let text: String = (0..length)
+                    .map(|_| alphabet[(next() * alphabet.len() as f64) as usize % alphabet.len()])
+                    .collect();
+                let start = (next() * 4.0) as u32;
+                let x = (next() * 6000.0) as f32 + (next() as f32);
+                let mut pen = x;
+                let mut glyph_list = Vec::new();
+                for (index, ch) in text.chars().enumerate() {
+                    let roll = next();
+                    let shift = if roll < 0.55 {
+                        0.0
+                    } else if roll < 0.75 {
+                        (next() * 3.0) as f32
+                    } else if roll < 0.9 {
+                        (next() * 0.0004) as f32
+                    } else {
+                        -(next() * 1.5) as f32
+                    };
+                    let advance = if ch == '\u{301}' {
+                        0.0
+                    } else {
+                        3.0 + (next() * 12.0) as f32 + next() as f32 / 7.0
+                    };
+                    let glyph_x = pen + shift;
+                    glyph_list.push((start + index as u32, glyph_x, advance));
+                    pen = glyph_x + advance;
+                    if ch != '\u{301}' && next() < 0.15 {
+                        let inner = (next() * 4.0) as f32;
+                        let inner_x = pen + (next() * 0.0003) as f32;
+                        glyph_list.push((start + index as u32, inner_x, inner));
+                        pen = inner_x + inner;
+                    }
                 }
+                let order = next();
+                if order < 0.08 {
+                    let clusters: Vec<u32> =
+                        glyph_list.iter().rev().map(|glyph| glyph.0).collect();
+                    for (glyph, cluster) in glyph_list.iter_mut().zip(clusters) {
+                        glyph.0 = cluster;
+                    }
+                } else if order < 0.14 {
+                    let positions: Vec<f32> =
+                        glyph_list.iter().rev().map(|glyph| glyph.1).collect();
+                    for (glyph, x) in glyph_list.iter_mut().zip(positions) {
+                        glyph.1 = x;
+                    }
+                } else if order < 0.2 && glyph_list.len() > 2 {
+                    let at = 1 + (next() * (glyph_list.len() - 2) as f64) as usize;
+                    let (left, right) = (glyph_list[at].0, glyph_list[at + 1].0);
+                    glyph_list[at].0 = right;
+                    glyph_list[at + 1].0 = left;
+                }
+                let mut case = run(&text, &glyph_list, pen - x + (next() * 5.0) as f32);
+                case.start = start;
+                case.end = start + text.encode_utf16().count() as u32;
+                case.x = x;
+                let decisions = pieces(&case).map(|(units, pieces)| {
+                    pieces
+                        .iter()
+                        .enumerate()
+                        .map(|(index, piece)| {
+                            let text = &units[piece.text_start..piece.text_end];
+                            let (scale, shift) = piece_fit(
+                                piece,
+                                text,
+                                text.len() as f64 * 8.0,
+                                index + 1 == pieces.len(),
+                            );
+                            (piece.text_start, scale, shift)
+                        })
+                        .collect::<Vec<_>>()
+                });
+                cases.push(serde_json::json!({ "run": case, "decisions": decisions }));
             }
-            let order = next();
-            if order < 0.08 {
-                let clusters: Vec<u32> = glyph_list.iter().rev().map(|glyph| glyph.0).collect();
-                for (glyph, cluster) in glyph_list.iter_mut().zip(clusters) {
-                    glyph.0 = cluster;
-                }
-            } else if order < 0.14 {
-                let positions: Vec<f32> = glyph_list.iter().rev().map(|glyph| glyph.1).collect();
-                for (glyph, x) in glyph_list.iter_mut().zip(positions) {
-                    glyph.1 = x;
-                }
-            } else if order < 0.2 && glyph_list.len() > 2 {
-                let at = 1 + (next() * (glyph_list.len() - 2) as f64) as usize;
-                let (left, right) = (glyph_list[at].0, glyph_list[at + 1].0);
-                glyph_list[at].0 = right;
-                glyph_list[at + 1].0 = left;
-            }
-            let mut case = run(&text, &glyph_list, pen - x + (next() * 5.0) as f32);
-            case.start = start;
-            case.end = start + text.encode_utf16().count() as u32;
-            case.x = x;
-            let decisions = pieces(&case).map(|(units, pieces)| {
-                pieces
-                    .iter()
-                    .map(|piece| {
-                        let text = &units[piece.text_start..piece.text_end];
-                        let (scale, shift) =
-                            piece_fit(piece, text, text.len() as f64 * 8.0, || 8.0);
-                        (piece.text_start, scale, shift)
-                    })
-                    .collect::<Vec<_>>()
-            });
-            cases.push(serde_json::json!({ "run": case, "decisions": decisions }));
         }
         let fixture = serde_json::to_string_pretty(
             &serde_json::json!({ "measure": "8 px per UTF-16 unit", "cases": cases }),
@@ -926,7 +969,7 @@ mod tests {
             .filter(|case| !case["decisions"].is_null())
             .count();
         assert!(
-            fitted > 50 && fitted < 380,
+            fitted > 50 && fitted < cases.len(),
             "the fixture mixes fitted and plain runs: {fitted}"
         );
         let out_of_order = cases

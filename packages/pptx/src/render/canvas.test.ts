@@ -680,9 +680,9 @@ describe('PPTX canvas replay', () => {
     run.fontFamily = 'Corbel';
     run.width = text.length * 9;
     const { calls, scales } = await fittedPositionedRun(run);
-    const stem = (character: string) => character === 'i' || character === ':';
-    expect(calls).toEqual(Array.from(text, (text, index) => ({ text, x: 40 + index * 9 + (stem(text) ? 0.5 : 0) })));
-    expect(scales).toEqual(Array.from(text, (text) => (stem(text) ? 1 : 9 / 8)));
+    const centered = (character: string) => character === ':';
+    expect(calls).toEqual(Array.from(text, (text, index) => ({ text, x: 40 + index * 9 + (centered(text) ? 0.5 : 0) })));
+    expect(scales).toEqual(Array.from(text, (text) => (centered(text) ? 1 : 9 / 8)));
   });
 
   test('splits named width runs only at pen departures and fits each piece within the stretch limits', async () => {
