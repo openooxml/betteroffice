@@ -458,6 +458,9 @@ struct SourcePart {
     kind: SourceStoryKind,
     #[serde(with = "crate::peer_bootstrap::occurrences")]
     occurrences: Vec<ParagraphOccurrence>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[serde(skip)]
+    body_tables: Vec<std::ops::Range<u32>>,
     /// Occurrence ordinal to the session keys seeded from it: one per root
     /// story sharing the part, each a view of the same paragraph, first seeded first.
     #[serde(with = "crate::peer_bootstrap::sorted_map")]
@@ -835,21 +838,31 @@ impl SourceIndex {
         inputs: Vec<SourcePartInput>,
         comment_references: BTreeSet<u32>,
         lowered: Vec<SeededParagraph>,
+        local_defaults: bool,
     ) -> Self {
         let mut parts = Vec::new();
         let mut roots = HashMap::new();
         let mut part_of_root = HashMap::new();
         for input in inputs {
+            use docx_parse::paragraph_identity as ids;
+            let as_written = docx_parse::xml::reads_as_written(input.xml.as_bytes());
+            let collect = local_defaults && as_written && input.kind == SourceStoryKind::Body;
+            let (occurrences, body_tables) = if collect {
+                ids::paragraph_occurrences_with_body_tables(&input.xml)
+            } else {
+                ids::paragraph_occurrences(&input.xml).map(|items| (items, Vec::new()))
+            }
+            .unwrap_or_default();
             let part = SourcePart {
                 uri: format!("/{}", input.path),
                 sha256: {
                     use sha2::{Digest, Sha256};
                     format!("{:x}", Sha256::digest(input.xml.as_bytes()))
                 },
-                as_written: docx_parse::xml::reads_as_written(input.xml.as_bytes()),
+                as_written,
                 kind: input.kind,
-                occurrences: docx_parse::paragraph_identity::paragraph_occurrences(&input.xml)
-                    .unwrap_or_default(),
+                occurrences,
+                body_tables,
                 backed: HashMap::new(),
                 roots: input.roots.iter().map(|(root, _)| root.clone()).collect(),
                 simple_tables: OnceLock::new(),
@@ -6004,6 +6017,67 @@ mod tests {
             ),
         ])
         .unwrap()
+    }
+
+    fn body_tables(doc: &EditingDoc) -> Vec<(u32, u32)> {
+        let index = doc.source_index().unwrap();
+        let body = index.part("/word/document.xml").unwrap();
+        body.body_tables.iter().map(|r| (r.start, r.end)).collect()
+    }
+
+    const TABLE_BODY: &str = "<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/><w:p/>";
+
+    #[test]
+    fn body_tables_require_local_default_limits_and_plain_xml() {
+        let bytes = save_seed_package(TABLE_BODY);
+        let doc = EditingDoc::new(1);
+        crate::seed_from_docx(&doc, &bytes).unwrap();
+        assert_eq!(body_tables(&doc), [(0, 1)]);
+
+        let default = docx_parse::ParseLimits::default().max_paragraphs;
+        for max_paragraphs in [default - 1, default, default + 1] {
+            let limits = docx_parse::ParseLimits {
+                max_paragraphs,
+                ..Default::default()
+            };
+            let doc = EditingDoc::new(1);
+            crate::seed_from_docx_with_generation_and_limits(&doc, &bytes, "local", &limits)
+                .unwrap();
+            assert_eq!(
+                body_tables(&doc).len(),
+                usize::from(max_paragraphs == default)
+            );
+        }
+
+        let commented = save_seed_package(&format!("<!--before-->{TABLE_BODY}"));
+        assert!(body_tables(bytes_session(&commented).engine.doc()).is_empty());
+        let supplied = EditingDoc::new(1);
+        let digest = crate::seed::package_digest(&bytes);
+        let (envelope, parts, _, depth) =
+            crate::seed::parse_docx_package_with_media(bytes.as_slice().into(), digest).unwrap();
+        crate::seed_from_parsed_docx(&supplied, envelope, parts, &bytes, depth).unwrap();
+        assert!(body_tables(&supplied).is_empty());
+    }
+
+    #[test]
+    fn body_tables_stay_local_across_replica_open_and_peer_bootstrap() {
+        let bytes = save_seed_package(TABLE_BODY);
+        let session = bytes_session(&bytes);
+        let host = session.engine.doc();
+        assert_eq!(body_tables(host), [(0, 1)]);
+        let replica =
+            crate::session::EditSessionCore::new(42, crate::session::Host::deterministic());
+        replica.open_docx(&bytes, false, None, None).unwrap();
+        assert!(body_tables(replica.engine.doc()).is_empty());
+
+        let peer = EditingDoc::new(43);
+        let state = host.encode_state_as_update_v1();
+        let metadata = host.encode_peer_metadata().unwrap();
+        let prepared = peer
+            .prepare_peer_bootstrap(&state, &metadata, Some(bytes.into()))
+            .unwrap();
+        peer.install_peer_bootstrap(prepared, 17).unwrap();
+        assert!(body_tables(&peer).is_empty());
     }
 
     fn save_seed_session() -> crate::session::EditSessionCore {

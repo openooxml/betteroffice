@@ -2302,6 +2302,7 @@ mod tests {
             },
             depth,
             &docx_parse::ParseLimits::default(),
+            true,
         )?;
         document.install_media(media);
         document.begin_opening(Some("peer-bootstrap-test"));
