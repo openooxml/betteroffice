@@ -7,7 +7,7 @@ const WORDS: &str = r#"<a:p><a:pPr algn="ctr"><a:buChar char="*"/></a:pPr>
     <a:r><a:rPr b="1"/><a:t>xt</a:t></a:r><a:br/>
     <a:fld id="f" type="slidenum"><a:t>7</a:t></a:fld></a:p>"#;
 
-fn deck(shapes: &str) -> Vec<u8> {
+pub(super) fn deck(shapes: &str) -> Vec<u8> {
     package(shapes, false)
 }
 
@@ -61,7 +61,7 @@ fn package(shapes: &str, strict: bool) -> Vec<u8> {
     ooxml_opc::rezip_parts(&parts.map(|(path, xml)| (path.to_owned(), xml.into_bytes()))).unwrap()
 }
 
-fn shape(id: u32, paragraphs: &str) -> String {
+pub(super) fn shape(id: u32, paragraphs: &str) -> String {
     format!(
         r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="Box"/></p:nvSpPr><p:spPr/>
         <p:txBody><a:bodyPr/><a:lstStyle/>{paragraphs}</p:txBody></p:sp>"#
@@ -284,6 +284,26 @@ fn each_equation_cell_uses_its_own_fallback() {
     assert_eq!(md.matches("Filled").count(), 1);
     assert!(!md.contains("Skip"));
     assert_eq!(md.matches(MARKER).count(), 2);
+}
+
+#[test]
+fn a_table_cut_omits_the_source_diagnostic_of_an_unrendered_equation() {
+    let fallback = walk::tests::table_shape(20, false);
+    let choice = fallback.replace("<a:r><a:t>right 19</a:t></a:r>", "<eq:m/>");
+    let bytes = deck(&alternate(&choice, &fallback));
+    let full = export_pptx_structured(&bytes, &Default::default()).unwrap();
+    let equation = |d: &ExportDiagnostic| {
+        d.code == ExportDiagnosticCode::UnsupportedContent
+            && matches!(d.anchor, Some(PptxAnchor::SourcePart { .. }))
+    };
+    assert!(full.diagnostics.iter().any(equation));
+    let options = PptxExportOptions {
+        max_bytes: Some(1_024),
+        ..Default::default()
+    };
+    let cut = export_pptx_markdown(&bytes, &options).unwrap();
+    assert!(cut.truncated && !cut.markdown.contains("right 19"));
+    assert!(!cut.diagnostics.iter().any(equation));
 }
 
 #[test]

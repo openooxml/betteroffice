@@ -200,7 +200,8 @@ session.
 
 `export_structured` and `export_markdown` read the committed deck with its
 version. `max_bytes` counts UTF-8 bytes of compact JSON for structured exports
-and of Markdown text for Markdown exports.
+and of Markdown text for Markdown exports. In Markdown, a table that does
+not fit ends after its last complete row.
 
 ```python
 read = deck.export_structured(include_notes=True)

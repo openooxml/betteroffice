@@ -1178,8 +1178,9 @@ path. Hidden slides and shapes, notes and comments are explicit options, layout
 and master content is not exported, and every omission is a diagnostic.
 `maxBytes` counts UTF-8 bytes of compact JSON for structured exports and of
 Markdown text for Markdown exports. When `maxBlocks` or `maxBytes` cuts an
-export short, `truncated` is true. Markdown keeps complete rows and marks each block with
-`<!-- pptx-export:N -->`, mapped back to its source in `anchors`.
+export short, `truncated` is true. In Markdown, a table that does not fit ends
+after its last complete row. Each `<!-- pptx-export:N -->` marker maps a block
+back to its source in `anchors`.
 
 ## Edit XLSX in version-checked batches
 

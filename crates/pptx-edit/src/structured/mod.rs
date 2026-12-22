@@ -594,7 +594,7 @@ pub(crate) struct Resolved {
     pub included: IncludedContent,
     pub max_blocks: usize,
     max_json_bytes: usize,
-    max_text_bytes: usize,
+    max_text_bytes: Option<usize>,
 }
 
 impl Resolved {
@@ -618,13 +618,13 @@ impl Resolved {
             },
             max_blocks: max_blocks as usize,
             max_json_bytes: byte_limit(options.max_bytes)?,
-            max_text_bytes: usize::MAX,
+            max_text_bytes: None,
         })
     }
 
     fn markdown(options: &PptxExportOptions) -> Result<Self, ExportFailure> {
         let mut resolved = Self::new(options)?;
-        resolved.max_text_bytes = resolved.max_json_bytes;
+        resolved.max_text_bytes = Some(resolved.max_json_bytes);
         resolved.max_json_bytes = MAX_BYTES_LIMIT as usize;
         Ok(resolved)
     }
