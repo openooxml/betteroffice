@@ -513,7 +513,7 @@ interface TableGridAccum {
   contentMaxY: number;
   cells: Map<string, CellGridAccum>;
   verticalLines: number[];
-  horizontalLines: number[];
+  horizontalLines: { y: number; halfStroke: number }[];
 }
 
 function cellKey(row: number, col: number): string {
@@ -609,7 +609,7 @@ function deriveTableGridsForPrimitives(
     const owned = ownedLineAccum(p, identities, accums);
     if (owned) {
       if (vertical) owned.verticalLines.push(lineMinX);
-      else owned.horizontalLines.push(lineMinY);
+      else owned.horizontalLines.push({ y: lineMinY, halfStroke: p.strokeWidth / 2 });
       continue;
     }
 
@@ -629,7 +629,7 @@ function deriveTableGridsForPrimitives(
         if (!xOverlaps) continue;
         const y = lineMinY;
         const dy = Math.max(0, a.contentMinY - y, y - a.contentMaxY);
-        if (dy <= GRID_LINE_ASSOC_MAX_DIST_PX) a.horizontalLines.push(y);
+        if (dy <= GRID_LINE_ASSOC_MAX_DIST_PX) a.horizontalLines.push({ y, halfStroke: p.strokeWidth / 2 });
       }
     }
   }
@@ -645,9 +645,24 @@ function sortedUnique(values: number[]): number[] {
   return out;
 }
 
+/**
+ * One y per row boundary. The top border of a table is painted inside it, half its
+ * width down, so its cells give one y for each width: all with the same upper edge.
+ */
+function rowBoundaries(lines: TableGridAccum['horizontalLines']): number[] {
+  const sorted = [...lines].sort((a, b) => a.y - b.y);
+  const top = sorted.length > 0 ? sorted[0].y - sorted[0].halfStroke : 0;
+  const out: number[] = [];
+  for (const { y, halfStroke } of sorted) {
+    if (out.length === 1 && Math.abs(y - halfStroke - top) <= 0.5) continue;
+    if (out.length === 0 || y - out[out.length - 1] > 0.5) out.push(y);
+  }
+  return out;
+}
+
 function rowBoundaryMap(table: TableGridAccum): Map<number, number> {
   const rows = sortedUnique([...table.cells.values()].map((c) => c.row));
-  const ys = sortedUnique(table.horizontalLines);
+  const ys = rowBoundaries(table.horizontalLines);
   const map = new Map<number, number>();
   if (rows.length > 0 && ys.length >= rows.length + 1) {
     for (let i = 0; i < rows.length; i++) {
