@@ -958,7 +958,7 @@ fn mark_inheritance(context: &PatchContext<'_>, snapshot: &Snapshot) -> Attrs {
     run_inheritance(context, &snapshot.properties, &mark_attrs(snapshot))
 }
 
-fn unsupported(snapshot: &Snapshot, depth: usize) -> Option<String> {
+fn unsupported(snapshot: &Snapshot, depth: usize, control_fill: bool) -> Option<String> {
     for unit in &snapshot.units {
         let attributes = match unit {
             UnitV1::Text { attrs, .. } => attrs,
@@ -988,7 +988,7 @@ fn unsupported(snapshot: &Snapshot, depth: usize) -> Option<String> {
                             })
                         });
                 let exempt = comment
-                    || control
+                    || (control && control_fill)
                     || (atom_kind == "field" && closed_complex_field(payload, depth));
                 if !matches!(
                     atom_kind.as_str(),
@@ -1732,8 +1732,9 @@ fn plan_paragraph(
             return Err(context.restyle("source style or numbering"));
         }
     }
-    if let Some(detail) = unsupported(&before, context.package_depth)
-        .or_else(|| unsupported(&after, context.package_depth))
+    let control_fill = single_control_fill(&before.units, &after.units);
+    if let Some(detail) = unsupported(&before, context.package_depth, control_fill.is_some())
+        .or_else(|| unsupported(&after, context.package_depth, control_fill.is_some()))
     {
         return Err(context.legacy(PatchErrorCode::UnsupportedStructure, detail));
     }
@@ -1765,7 +1766,7 @@ fn plan_paragraph(
         ));
     }
     let old = tokens(&before.units);
-    let control_text = single_control_fill(&before.units, &after.units);
+    let control_text = control_fill;
     let new = if control_text.is_some() {
         tokens(&before.units)
     } else {

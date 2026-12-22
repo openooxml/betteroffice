@@ -3894,19 +3894,82 @@ fn concrete_paragraph_property_change_still_patches() {
     );
 }
 
+fn plain_text_control(id: &str, content: &str) -> String {
+    format!(
+        r#"<w:sdt><w:sdtPr><w:id w:val="{id}"/><w:text/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"#
+    )
+}
+
+fn fill_control(doc: &EditingDoc, id: &str, value: &str) {
+    let request: EditRequest = serde_json::from_value(json!({"expectVersion": doc.version().as_str(), "steps": [{"op":"setContentControlText","target":{"kind":"ooxmlId","ooxmlId":id},"text":value}]})).unwrap();
+    doc.apply_edits(&request, &UndoSession::new())
+        .unwrap()
+        .unwrap();
+}
+
 #[test]
-fn replacing_text_beside_a_plain_control_keeps_the_control_bytes() {
-    let control = r#"<w:sdt><w:sdtPr><w:id w:val="1"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>"#;
-    let content = format!("{}{control}", text("abc"));
+fn text_before_an_untouched_plain_control_is_legacy() {
+    let content = format!("{}{}", text("abc"), plain_text_control("1", &text("x")));
     let doc = open(&content);
     replace(&doc, 1, 2, "X");
+    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+}
+
+#[test]
+fn text_after_an_untouched_plain_control_is_legacy() {
+    let content = format!("{}{}", plain_text_control("1", &text("old")), text("abc"));
+    let doc = open(&content);
+    replace(&doc, 2, 3, "X");
+    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+}
+
+#[test]
+fn filling_one_of_two_controls_with_text_outside_changed_is_legacy() {
+    let content = format!(
+        "{}{}{}",
+        text("abc"),
+        plain_text_control("1", &text("one")),
+        plain_text_control("2", &text("two"))
+    );
+    let doc = open(&content);
+    fill_control(&doc, "1", "new");
+    replace(&doc, 1, 2, "X");
+    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+}
+
+#[test]
+fn text_outside_a_plain_control_with_two_runs_is_legacy() {
+    let runs = format!("{}{}", text("x"), text("y"));
+    let content = format!("{}{}", text("abc"), plain_text_control("1", &runs));
+    let doc = open(&content);
+    replace(&doc, 1, 2, "X");
+    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+}
+
+#[test]
+fn a_run_property_change_outside_an_untouched_plain_control_is_legacy() {
+    let content = format!("{}{}", text("abc"), plain_text_control("1", &text("x")));
+    let doc = open(&content);
+    format(
+        &doc,
+        1,
+        2,
+        InlineFormatDelta {
+            bold: Patch::Set(true),
+            ..Default::default()
+        },
+    );
+    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+}
+
+#[test]
+fn a_pure_plain_control_fill_is_planned_with_the_control_text() {
+    let content = format!("{}{}", text("abc"), plain_text_control("1", &text("old")));
+    let doc = open(&content);
+    fill_control(&doc, "1", "new");
     let plan = patch(&doc);
-    assert!(plan.control_text.is_none());
-    let (xml, warnings) = save_paragraph(&doc, &content, |paragraph| {
-        paragraph["content"][0]["content"][0]["text"] = json!("aXc");
-    });
-    assert!(warnings.is_empty(), "{warnings:?}");
-    assert_eq!(xml, document_xml(&content).replace("abc", "aXc"));
+    assert_eq!(plan.control_text.as_deref(), Some("new"));
+    assert!(plan.text_edits.is_empty());
 }
 
 #[test]
