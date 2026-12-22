@@ -1432,7 +1432,7 @@ export class FileSession {
       if (this.#state !== "open") return;
       if (this.#connectedEditors().length > 0) return;
       if (this.dirty) {
-        if (this.#holdPending) return;
+        if (this.#holdPending && !departing.some((user) => user.canWrite)) return;
         const tokenUser = this.#pickToken(departing);
         if (!tokenUser) {
           this.#enterHold();

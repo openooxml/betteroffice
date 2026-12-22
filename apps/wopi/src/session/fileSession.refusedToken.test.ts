@@ -127,7 +127,7 @@ describe("a token the host refuses", () => {
       const h = refusingHost({});
       const tokens = ["tok-a", "tok-b", "tok-c", "tok-d", "tok-e"];
       for (const token of tokens) addToken(h, token, `user-${token.at(-1)}`);
-      const joined = [];
+      const joined: Array<Awaited<ReturnType<typeof joinEditor>>> = [];
       for (const token of tokens) joined.push(await joinEditor(h, token));
       const { session } = joined[0]!;
       refuse(h, (request) => overrideOf(request) === "PUT" && 403);
@@ -149,7 +149,7 @@ describe("a token the host refuses", () => {
     const h = refusingHost({});
     const tokens = ["tok-a", "tok-b", "tok-c", "tok-d", "tok-e", "tok-f", "tok-g", "tok-h"];
     for (const token of tokens) addToken(h, token, `user-${token.at(-1)}`);
-    const joined = [];
+    const joined: Array<Awaited<ReturnType<typeof joinEditor>>> = [];
     for (const token of tokens) joined.push(await joinEditor(h, token));
     const { session } = joined[0]!;
     let writable = true;
@@ -316,7 +316,7 @@ describe("the token of a user who left", () => {
     const h = refusingHost({});
     const tokens = ["tok-a", "tok-b", "tok-c", "tok-d"];
     for (const token of tokens) addToken(h, token, `user-${token.at(-1)}`);
-    const joined = [];
+    const joined: Array<Awaited<ReturnType<typeof joinEditor>>> = [];
     for (const token of tokens) joined.push(await joinEditor(h, token));
     const { session } = joined[0]!;
     let down = true;
