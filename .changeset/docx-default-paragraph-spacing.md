@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-DOCX files whose Transitional `w:styles` part defines no paragraph defaults now use Word's default spacing of 8 pt after each paragraph and 1.16 line spacing.
+When a Transitional DOCX `w:styles` part omits `w:pPrDefault`, paragraphs can now inherit Word's defaults of 8 pt after each paragraph and approximately 1.16 line spacing. An empty `w:pPrDefault` still leaves spacing unchanged.

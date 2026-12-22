@@ -1136,6 +1136,28 @@ fn suggest_in_beta(session: &EditSessionCore) -> String {
     receipt["revisionId"].as_str().unwrap().to_owned()
 }
 
+fn paragraph_mark_id(bytes: &[u8], tag: &str) -> u32 {
+    let xml = document_xml(bytes);
+    let limits = docx_parse::ParseLimits::default();
+    let saved = docx_parse::xml::parse_xml(
+        xml.as_bytes(),
+        "word/document.xml",
+        &mut docx_parse::xml::ParseBudget::new(&limits),
+    )
+    .unwrap();
+    saved
+        .root()
+        .and_then(|root| root.child_by_full_name("w:body"))
+        .and_then(|body| body.child_by_full_name("w:p"))
+        .and_then(|paragraph| paragraph.child_by_full_name("w:pPr"))
+        .and_then(|properties| properties.child_by_full_name("w:rPr"))
+        .and_then(|run| run.child_by_full_name(tag))
+        .and_then(|mark| mark.attribute(Some("w"), "id"))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
 fn revision_mapping(revision: &str, insertion: u32) -> BTreeMap<String, RevisionNumbers> {
     BTreeMap::from([(
         revision.to_owned(),
@@ -1361,6 +1383,148 @@ fn default_save_after_explicit_ids_rebuilds_saved_revision_ids() {
             .unwrap();
         assert_eq!(accepted.revision_ids, [[a, b][index].clone()]);
     }
+}
+
+#[test]
+fn explicit_id_for_a_tracked_split_is_written_on_the_paragraph_mark() {
+    let source = package(SELECTIVE_BODY);
+    let session = open(&source);
+    let alpha = key(&session, "body", "Alpha");
+    let (author, date) = suggesting();
+    let receipt = session
+        .split_paragraph("body", &alpha, 2, author, date)
+        .unwrap();
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
+    let revision = receipt["revisionId"].as_str().unwrap();
+    let saved = session
+        .save_docx(&SessionSaveOptions {
+            revision_ids: revision_mapping(revision, 41),
+            ..SessionSaveOptions::default()
+        })
+        .unwrap();
+
+    assert_eq!(paragraph_mark_id(&saved.bytes, "w:ins"), 41);
+    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 41)]);
+}
+
+#[test]
+fn explicit_id_for_a_tracked_join_is_written_on_the_paragraph_mark() {
+    let source = package(SELECTIVE_BODY);
+    let session = open(&source);
+    let alpha = key(&session, "body", "Alpha");
+    let (author, date) = suggesting();
+    let receipt = session
+        .merge_paragraphs("body", &alpha, author, date)
+        .unwrap();
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
+    let revision = receipt["revisionId"].as_str().unwrap();
+    let saved = session
+        .save_docx(&SessionSaveOptions {
+            revision_ids: BTreeMap::from([(
+                revision.to_owned(),
+                RevisionNumbers {
+                    insertion: None,
+                    deletion: Some(42),
+                },
+            )]),
+            ..SessionSaveOptions::default()
+        })
+        .unwrap();
+
+    assert_eq!(paragraph_mark_id(&saved.bytes, "w:del"), 42);
+    assert_eq!(revision_ids(&saved.bytes), [("<w:del ", 42)]);
+}
+
+#[test]
+fn mismatched_revision_kind_for_a_tracked_split_or_join_keeps_the_default_mark_id() {
+    let source = package(SELECTIVE_BODY);
+    let session = open(&source);
+    let alpha = key(&session, "body", "Alpha");
+    let (author, date) = suggesting();
+    let receipt = session
+        .split_paragraph("body", &alpha, 2, author, date)
+        .unwrap();
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
+    let revision = receipt["revisionId"].as_str().unwrap();
+    let saved = session
+        .save_docx(&SessionSaveOptions {
+            revision_ids: BTreeMap::from([(
+                revision.to_owned(),
+                RevisionNumbers {
+                    insertion: None,
+                    deletion: Some(41),
+                },
+            )]),
+            ..SessionSaveOptions::default()
+        })
+        .unwrap();
+
+    assert_eq!(paragraph_mark_id(&saved.bytes, "w:ins"), 1);
+    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 1)]);
+
+    let session = open(&source);
+    let alpha = key(&session, "body", "Alpha");
+    let (author, date) = suggesting();
+    let receipt = session
+        .merge_paragraphs("body", &alpha, author, date)
+        .unwrap();
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
+    let revision = receipt["revisionId"].as_str().unwrap();
+    let saved = session
+        .save_docx(&SessionSaveOptions {
+            revision_ids: BTreeMap::from([(
+                revision.to_owned(),
+                RevisionNumbers {
+                    insertion: Some(42),
+                    deletion: None,
+                },
+            )]),
+            ..SessionSaveOptions::default()
+        })
+        .unwrap();
+
+    assert_eq!(paragraph_mark_id(&saved.bytes, "w:del"), 1);
+    assert_eq!(revision_ids(&saved.bytes), [("<w:del ", 1)]);
+}
+
+#[test]
+fn explicit_split_id_taken_from_a_text_insertion_moves_the_insertion() {
+    let source = package(&format!(
+        concat!(
+            r#"<w:p w14:paraId="1A000031"><w:r><w:t>First</w:t></w:r></w:p>"#,
+            r#"<w:p w14:paraId="1A000032"><w:r><w:t>Second</w:t></w:r></w:p>{}"#,
+        ),
+        TRACKED
+    ));
+    let session = open(&source);
+    let first = key(&session, "body", "First");
+    let (author, date) = suggesting();
+    let receipt = session
+        .split_paragraph("body", &first, 2, author.clone(), date.clone())
+        .unwrap();
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
+    let split = receipt["revisionId"].as_str().unwrap().to_owned();
+    let first = receipt["firstParaId"].as_str().unwrap().to_owned();
+    session
+        .insert_text("body", &first, 1, "x", author, date)
+        .unwrap();
+    let saved = session
+        .save_docx(&SessionSaveOptions {
+            revision_ids: revision_mapping(&split, 13),
+            ..SessionSaveOptions::default()
+        })
+        .unwrap();
+
+    assert_eq!(paragraph_mark_id(&saved.bytes, "w:ins"), 13);
+    assert_eq!(
+        revision_ids(&saved.bytes),
+        [
+            ("<w:ins ", 13),
+            ("<w:ins ", 14),
+            ("<w:ins ", 11),
+            ("<w:del ", 12)
+        ]
+    );
 }
 
 #[test]
