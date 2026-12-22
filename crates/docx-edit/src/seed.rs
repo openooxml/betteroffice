@@ -1407,6 +1407,10 @@ impl SourceMetadata {
         self.styles.style(style_id).is_some()
     }
 
+    pub(crate) fn run_style_shows_text(&self, style_id: Option<&str>) -> bool {
+        boolean(field(self.styles.run_style_own(style_id), "hidden")) == Some(false)
+    }
+
     pub(crate) fn table_style_hides_text(&self, style_id: Option<&str>) -> bool {
         let hides = |style: &Value| boolean(field(style.get("rPr"), "hidden")) == Some(true);
         let mut current = style_id
@@ -1457,9 +1461,8 @@ impl SourceMetadata {
         if !cached_run_texts(run).flat_map(str::bytes).eq(text.bytes()) {
             return None;
         }
-        let formatting = self
-            .styles
-            .effective_run_formatting(style, run.get("formatting"));
+        let direct = run.get("formatting");
+        let formatting = self.styles.effective_run_formatting(style, direct);
         let mut attrs = Attrs::new();
         for (key, attr) in [
             ("fontFamily", "fontFamily"),
@@ -1470,6 +1473,9 @@ impl SourceMetadata {
             if let Some(value) = field(formatting.as_ref(), key) {
                 attrs.insert(attr.into(), any_from_value(value.clone()).ok()?);
             }
+        }
+        if self.run_style_shows_text(string(field(direct, "styleId"))) {
+            attrs.remove("hidden");
         }
         Some(attrs)
     }

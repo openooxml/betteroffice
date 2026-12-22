@@ -714,16 +714,26 @@ impl<'a> Exporter<'a> {
 
     fn marks(&mut self, attr: impl Fn(&str) -> Option<Any>) -> Option<Vec<FormattingMark>> {
         let marks = if self.options.include_formatting {
-            marks_of(attr)
+            marks_of(&attr)
         } else if self.options.markdown && any_flag(attr("hidden").as_ref()) {
             vec![FormattingMark::Hidden]
         } else {
             return None;
         };
-        if !self.show_hidden || !marks.contains(&FormattingMark::Hidden) {
+        if !self.options.markdown || !marks.contains(&FormattingMark::Hidden) {
             return Some(marks);
         }
-        self.without_hidden(marks)
+        if self.show_hidden
+            || self.source.is_some_and(|source| {
+                let style = attr("runStyle");
+                let id = any_map(style.as_ref()).and_then(|map| any_str(map.get("styleId")));
+                source.run_style_shows_text(id)
+            })
+        {
+            self.without_hidden(marks)
+        } else {
+            Some(marks)
+        }
     }
 
     fn without_hidden(&mut self, mut marks: Vec<FormattingMark>) -> Option<Vec<FormattingMark>> {
