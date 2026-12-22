@@ -1681,11 +1681,7 @@ impl Stylesheet {
         }
         let xf = Xf {
             font: saved_default(&mut self.fonts, &mut self.saved_plain.font, &[]),
-            fill: saved_default(
-                &mut self.fills,
-                &mut self.saved_plain.fill,
-                &RESERVED_FILLS,
-            ),
+            fill: saved_default(&mut self.fills, &mut self.saved_plain.fill, &RESERVED_FILLS),
             border: saved_default(&mut self.borders, &mut self.saved_plain.border, &[]),
             num_fmt_id: None,
             alignment: None,

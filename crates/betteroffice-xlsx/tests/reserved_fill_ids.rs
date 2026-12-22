@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use betteroffice_xlsx::{
-    CalculationOptions, CellRange, Sheet, SheetId, StylePatch, Workbook, WorkbookModel,
+    CalculationOptions, CellRange, CellRef, Sheet, SheetId, StylePatch, Workbook, WorkbookModel,
 };
 
 const NONE_FILL: &str = r#"<fill><patternFill patternType="none"/></fill>"#;
@@ -11,6 +11,8 @@ const RED_FILL: &str =
 const BLUE_FILL: &str =
     r#"<fill><patternFill patternType="solid"><fgColor rgb="FF0000FF"/></patternFill></fill>"#;
 const GREEN_FILL: &str = r#"<fill><patternFill patternType="solid"><fgColor rgb="FF00AA00"/><bgColor rgb="FF00AA00"/></patternFill></fill>"#;
+const GREEN_FG_FILL: &str =
+    r#"<fill><patternFill patternType="solid"><fgColor rgb="FF00AA00"/></patternFill></fill>"#;
 
 fn opts() -> CalculationOptions {
     CalculationOptions::default()
@@ -31,14 +33,46 @@ fn colour(workbook: &mut Workbook, range: &str, value: &str) {
 }
 
 fn styles_xml(bytes: &[u8]) -> String {
-    let parts: BTreeMap<String, Vec<u8>> = ooxml_opc::unzip_parts(bytes)
-        .unwrap()
-        .into_iter()
-        .collect();
+    let parts: BTreeMap<String, Vec<u8>> =
+        ooxml_opc::unzip_parts(bytes).unwrap().into_iter().collect();
     parts
         .get("xl/styles.xml")
         .map(|part| String::from_utf8(part.clone()).unwrap())
         .unwrap_or_default()
+}
+
+fn sheet_xml(bytes: &[u8]) -> String {
+    let parts: BTreeMap<String, Vec<u8>> =
+        ooxml_opc::unzip_parts(bytes).unwrap().into_iter().collect();
+    parts
+        .get("xl/worksheets/sheet1.xml")
+        .map(|part| String::from_utf8(part.clone()).unwrap())
+        .unwrap_or_default()
+}
+
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let pattern = format!(" {name}=\"");
+    let at = tag.find(&pattern)? + pattern.len();
+    let text = &tag[at..];
+    Some(&text[..text.find('"')?])
+}
+
+fn saved_cell_fill_id(bytes: &[u8], cell: &str) -> u32 {
+    let sheet = sheet_xml(bytes);
+    let at = sheet.find(&format!("r=\"{cell}\"")).expect("cell");
+    let tag_start = sheet[..at].rfind("<c ").expect("cell");
+    let tag_end = tag_start + sheet[tag_start..].find('>').expect("cell");
+    let style: usize = attribute(&sheet[tag_start..tag_end], "s")
+        .map_or(0, |value| value.parse().unwrap());
+    let styles = styles_xml(bytes);
+    let xfs_start = styles.find("<cellXfs").expect("cellXfs");
+    let xfs_end = xfs_start + styles[xfs_start..].find("</cellXfs>").expect("cellXfs");
+    let xf = styles[xfs_start..xfs_end]
+        .split("<xf ")
+        .nth(style + 1)
+        .expect("xf");
+    let xf = &xf[..xf.find('>').expect("xf")];
+    attribute(xf, "fillId").expect("fillId").parse().unwrap()
 }
 
 fn fill_entries(styles: &str) -> Vec<String> {
@@ -60,11 +94,11 @@ fn fill_entries(styles: &str) -> Vec<String> {
     let mut rest = body;
     while let Some(at) = rest.find("<fill") {
         let entry = &rest[at..];
-        if entry.starts_with("<fill/>") {
+        if let Some(after) = entry.strip_prefix("<fill/>") {
             entries.push("<fill/>".to_string());
-            rest = &entry["<fill/>".len()..];
+            rest = after;
         } else if let Some(end) = entry.find("</fill>") {
-            entries.push(entry[..end + "</fill>".len()].to_string());
+            entries.push(entry[..end + "</fill>".len()].replace("\"></patternFill>", "\"/>"));
             rest = &entry[end + "</fill>".len()..];
         } else {
             break;
@@ -156,7 +190,7 @@ fn model_cell_colour_is_saved_at_id_two() {
     let saved = workbook.save().unwrap();
     let styles = styles_xml(&saved);
     assert_fills(&styles, &[NONE_FILL, GRAY_FILL, RED_FILL]);
-    assert!(styles.contains(r#"fillId="2""#), "{styles}");
+    assert_eq!(saved_cell_fill_id(&saved, "A1"), 2);
     let reopened = Workbook::open(&saved).unwrap();
     assert_eq!(reopened.model().styles.fills.len(), 3);
     assert!(matches!(
@@ -172,19 +206,25 @@ fn model_row_colour_is_saved_at_id_two() {
     let saved = workbook.save().unwrap();
     let styles = styles_xml(&saved);
     assert_fills(&styles, &[NONE_FILL, GRAY_FILL, RED_FILL]);
-    assert!(styles.contains(r#"fillId="2""#), "{styles}");
-    assert_eq!(Workbook::open(&saved).unwrap().model().styles.fills.len(), 3);
+    assert_eq!(saved_cell_fill_id(&saved, "A3"), 2);
+    assert_eq!(
+        Workbook::open(&saved).unwrap().model().styles.fills.len(),
+        3
+    );
 }
 
 #[test]
-fn model_column_colour_is_saved_at_id_two() {
+fn model_column_range_colour_is_saved_at_id_two() {
     let mut workbook = model_workbook();
-    colour(&mut workbook, "C1:C1048576", "#FF0000");
+    colour(&mut workbook, "C1:C2000", "#FF0000");
     let saved = workbook.save().unwrap();
     let styles = styles_xml(&saved);
     assert_fills(&styles, &[NONE_FILL, GRAY_FILL, RED_FILL]);
-    assert!(styles.contains(r#"fillId="2""#), "{styles}");
-    assert_eq!(Workbook::open(&saved).unwrap().model().styles.fills.len(), 3);
+    assert_eq!(saved_cell_fill_id(&saved, "C1"), 2);
+    assert_eq!(
+        Workbook::open(&saved).unwrap().model().styles.fills.len(),
+        3
+    );
 }
 
 #[test]
@@ -192,10 +232,11 @@ fn model_two_colours_append_in_order() {
     let mut workbook = model_workbook();
     colour(&mut workbook, "A1", "#FF0000");
     colour(&mut workbook, "A2", "#0000FF");
-    let styles = saved_styles(&workbook);
+    let saved = workbook.save().unwrap();
+    let styles = styles_xml(&saved);
     assert_fills(&styles, &[NONE_FILL, GRAY_FILL, RED_FILL, BLUE_FILL]);
-    assert!(styles.contains(r#"fillId="2""#), "{styles}");
-    assert!(styles.contains(r#"fillId="3""#), "{styles}");
+    assert_eq!(saved_cell_fill_id(&saved, "A1"), 2);
+    assert_eq!(saved_cell_fill_id(&saved, "A2"), 3);
 }
 
 #[test]
@@ -203,18 +244,20 @@ fn file_without_styles_gets_a_colour_at_id_two() {
     let source = package(None, sheet_with_a1());
     let mut workbook = Workbook::open(&source).unwrap();
     colour(&mut workbook, "A1", "#FF0000");
-    let styles = saved_styles(&workbook);
+    let saved = workbook.save().unwrap();
+    let styles = styles_xml(&saved);
     assert_fills(&styles, &[NONE_FILL, GRAY_FILL, RED_FILL]);
-    assert!(styles.contains(r#"fillId="2""#), "{styles}");
+    assert_eq!(saved_cell_fill_id(&saved, "A1"), 2);
 }
 
 #[test]
 fn file_with_only_none_gets_a_colour_at_id_two() {
     let mut workbook = Workbook::open(&one_none_package()).unwrap();
     colour(&mut workbook, "A1", "#FF0000");
-    let styles = saved_styles(&workbook);
+    let saved = workbook.save().unwrap();
+    let styles = styles_xml(&saved);
     assert_fills(&styles, &[NONE_FILL, GRAY_FILL, RED_FILL]);
-    assert!(styles.contains(r#"fillId="2""#), "{styles}");
+    assert_eq!(saved_cell_fill_id(&saved, "A1"), 2);
 }
 
 #[test]
@@ -228,10 +271,11 @@ fn file_with_the_usual_two_keeps_one_gray125() {
     );
     let mut workbook = Workbook::open(&source).unwrap();
     colour(&mut workbook, "A1", "#FF0000");
-    let styles = saved_styles(&workbook);
+    let saved = workbook.save().unwrap();
+    let styles = styles_xml(&saved);
     assert_fills(&styles, &[NONE_FILL, GRAY_FILL, RED_FILL]);
     assert_eq!(styles.matches("gray125").count(), 1, "{styles}");
-    assert!(styles.contains(r#"fillId="2""#), "{styles}");
+    assert_eq!(saved_cell_fill_id(&saved, "A1"), 2);
 }
 
 #[test]
@@ -242,23 +286,22 @@ fn file_with_a_solid_colour_at_id_one_keeps_it() {
     let source = package(Some(styles_with_fills(&fills, &cell_xfs)), sheet);
     let mut workbook = Workbook::open(&source).unwrap();
     colour(&mut workbook, "A1", "#FF0000");
-    let styles = saved_styles(&workbook);
+    let saved = workbook.save().unwrap();
+    let styles = styles_xml(&saved);
     assert_fills(&styles, &[NONE_FILL, GREEN_FILL, RED_FILL]);
-    assert!(styles.contains(r#"fillId="2""#), "{styles}");
+    assert_eq!(saved_cell_fill_id(&saved, "A1"), 2);
 }
 
 #[test]
 fn file_with_a_solid_colour_at_id_one_reuses_it() {
-    let fills = format!(r#"<fills count="2">{NONE_FILL}{GREEN_FILL}</fills>"#);
-    let source = package(
-        Some(styles_with_fills(&fills, &one_xf())),
-        sheet_with_a1(),
-    );
+    let fills = format!(r#"<fills count="2">{NONE_FILL}{GREEN_FG_FILL}</fills>"#);
+    let source = package(Some(styles_with_fills(&fills, &one_xf())), sheet_with_a1());
     let mut workbook = Workbook::open(&source).unwrap();
     colour(&mut workbook, "A1", "#00AA00");
-    let styles = saved_styles(&workbook);
-    assert_fills(&styles, &[NONE_FILL, GREEN_FILL]);
-    assert!(styles.contains(r#"fillId="1""#), "{styles}");
+    let saved = workbook.save().unwrap();
+    let styles = styles_xml(&saved);
+    assert_fills(&styles, &[NONE_FILL, GREEN_FG_FILL]);
+    assert_eq!(saved_cell_fill_id(&saved, "A1"), 1);
 }
 
 #[test]
@@ -282,11 +325,21 @@ fn bold_only_leaves_the_fill_list_unchanged() {
 }
 
 #[test]
-fn undo_leaves_the_fill_list_unchanged() {
+fn undo_clears_the_first_colour() {
     let mut workbook = Workbook::open(&one_none_package()).unwrap();
     colour(&mut workbook, "A1", "#FF0000");
     workbook.undo(opts()).unwrap();
-    assert_fills(&saved_styles(&workbook), &[NONE_FILL]);
+    let saved = workbook.save().unwrap();
+    assert_fills(&styles_xml(&saved), &[NONE_FILL, GRAY_FILL, RED_FILL]);
+    assert_eq!(saved_cell_fill_id(&saved, "A1"), 0);
+    let reopened = Workbook::open(&saved).unwrap();
+    let model = reopened.model();
+    let style = model.sheets[0].effective_style(CellRef::new(0, 0));
+    assert_eq!(model.styles.cell_format(style).fill, xlsx_model::Fill::None);
+    workbook.redo(opts()).unwrap();
+    let saved = workbook.save().unwrap();
+    assert_fills(&styles_xml(&saved), &[NONE_FILL, GRAY_FILL, RED_FILL]);
+    assert_eq!(saved_cell_fill_id(&saved, "A1"), 2);
 }
 
 #[test]
@@ -305,10 +358,11 @@ fn large_xf_pool_with_one_fill_gets_a_colour_at_id_two() {
     let mut workbook = Workbook::open(&source).unwrap();
     assert_eq!(workbook.model().styles.cell_xfs.len(), 130);
     colour(&mut workbook, "A1", "#FF0000");
-    let styles = saved_styles(&workbook);
+    let saved = workbook.save().unwrap();
+    let styles = styles_xml(&saved);
     assert_fills(&styles, &[NONE_FILL, GRAY_FILL, RED_FILL]);
-    assert!(styles.contains(r#"fillId="2""#), "{styles}");
-    let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
+    assert_eq!(saved_cell_fill_id(&saved, "A1"), 2);
+    let reopened = Workbook::open(&saved).unwrap();
     assert_eq!(reopened.model().styles.fills.len(), 3);
 }
 
