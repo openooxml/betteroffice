@@ -1,0 +1,85 @@
+import { readImageHeader } from './imageHeader';
+
+export const MAX_PICTURE_BYTES = 8 * 1024 * 1024;
+export const MAX_PICTURE_PIXELS = 16_777_216;
+export const MAX_CLIPBOARD_PICTURES = 8;
+
+const imageTypes: Readonly<Record<string, string>> = Object.freeze({
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
+  bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff', webp: 'image/webp', svg: 'image/svg+xml',
+});
+export const PICTURE_FILE_ACCEPT = Object.values(imageTypes).join(',');
+
+export type ClipboardPicture = {
+  bytes: ArrayBuffer;
+  type: 'image/png' | 'image/jpeg';
+  width: number;
+  height: number;
+  name: string;
+};
+export type PictureRefusal = 'too-large' | 'unsupported' | 'too-many';
+
+export function pictureFileType(file: Pick<File, 'name' | 'type'>): string | undefined {
+  const type = file.type === 'image/jpg' ? 'image/jpeg'
+    : file.type || imageTypes[file.name.split('.').pop()?.toLowerCase() ?? ''];
+  return Object.values(imageTypes).includes(type) ? type : undefined;
+}
+
+function basename(path: string): string {
+  return path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+}
+
+export function clipboardPictureFiles(data: DataTransfer | null): File[] {
+  if (!data) return [];
+  const files = Array.from(data.files);
+  const pictures = files.filter(({ type }) => type === 'image/png' || type === 'image/jpeg' || type === 'image/jpg');
+  if (!pictures.length) return [];
+
+  const text = data.getData('text/plain').trim();
+  if (text) {
+    const names = new Set(files.map((file) => basename(file.name)));
+    for (const line of text.split(/[\r\n]/)) {
+      const path = line.trim();
+      if (path && !names.has(basename(path))) return [];
+    }
+  }
+  const html = data.getData('text/html').trim();
+  if (html) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    if (doc.querySelector('table')) return [];
+    doc.querySelectorAll('style, script, template, noscript, title').forEach((node) => node.remove());
+    if (doc.body.textContent?.trim()) return [];
+  }
+  return pictures;
+}
+
+export async function readClipboardPictures(files: readonly File[]): Promise<{
+  pictures: ClipboardPicture[];
+  refused: PictureRefusal[];
+}> {
+  const pictures: ClipboardPicture[] = [];
+  const refused: PictureRefusal[] = [];
+  for (const file of files.slice(0, MAX_CLIPBOARD_PICTURES)) {
+    if (file.size > MAX_PICTURE_BYTES) {
+      refused.push('too-large');
+      continue;
+    }
+    let bytes: ArrayBuffer;
+    try {
+      bytes = await file.arrayBuffer();
+    } catch {
+      refused.push('unsupported');
+      continue;
+    }
+    const header = readImageHeader(bytes);
+    if (!header || (header.type !== 'image/png' && header.type !== 'image/jpeg')) {
+      refused.push('unsupported');
+    } else if (header.width * header.height > MAX_PICTURE_PIXELS) {
+      refused.push('too-large');
+    } else {
+      pictures.push({ bytes, type: header.type, width: header.width, height: header.height, name: file.name });
+    }
+  }
+  if (files.length > MAX_CLIPBOARD_PICTURES) refused.push('too-many');
+  return { pictures, refused };
+}
