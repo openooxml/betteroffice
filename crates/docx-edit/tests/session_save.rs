@@ -1370,6 +1370,22 @@ fn native_saves_keep_numbers_across_an_earlier_insertion() {
 }
 
 #[test]
+fn opening_a_second_document_restarts_revision_numbering() {
+    let session = revision_session(&package(SELECTIVE_BODY));
+    suggest_at(&session, 0, "A");
+    let first = session.save_docx().unwrap();
+    assert_eq!(revision_ids(&first.bytes), [("<w:ins ", 1)]);
+
+    session.delete_story("body").unwrap();
+    session.delete_story("hf:rIdHeader").unwrap();
+    let source = package(r#"<w:p w14:paraId="1A000003"><w:r><w:t>Second</w:t></w:r></w:p>"#);
+    seed_from_docx(&session, &source).unwrap();
+    suggest_at(&session, 0, "B");
+    let second = session.save_docx().unwrap();
+    assert_eq!(revision_ids(&second.bytes), [("<w:ins ", 1)]);
+}
+
+#[test]
 fn save_request_skips_a_previous_id_reserved_by_text() {
     let source = package(SELECTIVE_BODY);
     let session = revision_session(&source);
@@ -1449,6 +1465,29 @@ fn default_save_numbers_both_sides_of_a_replacement_together_after_explicit_ids(
     );
     let saved = session.save_docx().unwrap();
     assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 1), ("<w:del ", 1)]);
+}
+
+#[test]
+fn replacement_keeps_its_first_id_after_mapping_only_the_insertion() {
+    let session = revision_session(&package(SELECTIVE_BODY));
+    let context = EditCtx::local(REVIEWER, DATE).suggesting();
+    let replacement = session
+        .replace_range(&context, docx_edit::StoryRange::new("body", 0, 5), "Omega")
+        .unwrap();
+    let first = session.save_docx().unwrap();
+    assert_eq!(revision_ids(&first.bytes), [("<w:ins ", 1), ("<w:del ", 1)]);
+    let explicit = session
+        .save_docx_with_options(&SessionSaveOptions {
+            revision_ids: revision_mapping(&replacement.revision_ids[0], 1),
+            ..SessionSaveOptions::default()
+        })
+        .unwrap();
+    assert_eq!(
+        revision_ids(&explicit.bytes),
+        [("<w:ins ", 1), ("<w:del ", 2)]
+    );
+    let saved = session.save_docx().unwrap();
+    assert_eq!(revision_ids(&saved.bytes), revision_ids(&first.bytes));
 }
 
 #[test]

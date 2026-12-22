@@ -450,7 +450,13 @@ impl EditingDoc {
         if options.revision_ids.is_empty() {
             return Ok(());
         }
-        if self.saved_revision_ids.lock().unwrap().held_version.is_some() {
+        if self
+            .saved_revision_ids
+            .lock()
+            .unwrap()
+            .held_version
+            .is_some()
+        {
             return Err(SessionSaveError::Write(
                 "explicit revision ids need a session that holds no saved revision ids".to_owned(),
             ));

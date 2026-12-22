@@ -230,7 +230,9 @@ fn assign(
             continue;
         }
         max = max.max(id);
-        if let Some(count) = found.sites.get_mut(&placeholder) {
+        if let Some(count) = found.sites.get_mut(&placeholder)
+            && count.assigned == 0
+        {
             count.assigned = id;
         }
     }
@@ -284,7 +286,10 @@ pub(crate) struct SaveRevisionIds {
 impl SaveRevisionIds {
     pub(crate) fn placeholder(&mut self, revision_id: &str) -> (u64, f64) {
         let next = self.placeholders.len() as u64 + 1;
-        let id = *self.placeholders.entry(revision_id.to_owned()).or_insert(next);
+        let id = *self
+            .placeholders
+            .entry(revision_id.to_owned())
+            .or_insert(next);
         // A NaN payload keeps the handle outside the space of numeric source IDs.
         (id, f64::from_bits(SAVE_PLACEHOLDER_TAG | id))
     }
