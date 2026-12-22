@@ -323,6 +323,9 @@ test("close respects ClosePostMessage and otherwise prefers CloseUrl", () => {
   expect(calls).toEqual(["UI_Close", "closed"]);
   finishClose(parseWopiConfig({ ...host, closePostMessage: false }), bridge, win, closed);
   expect(calls).toEqual(["UI_Close", "closed", "closed"]);
+  finishClose(parseWopiConfig({ ...host, closePostMessage: null }), bridge, win, closed);
+  finishClose(parseWopiConfig({ ...host, closePostMessage: "true" }), bridge, win, closed);
+  expect(calls).toEqual(["UI_Close", "closed", "closed", "closed", "closed"]);
 });
 
 test("a failed close request leaves the host open", async () => {
