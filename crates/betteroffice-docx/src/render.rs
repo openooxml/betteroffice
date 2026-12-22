@@ -103,7 +103,7 @@ fn page_pixels(number: &Number, scale: f32) -> Option<u32> {
     Some(value.ceil().min(f64::from(u32::MAX)) as u32)
 }
 
-fn validate_scale(options: &RenderOptions) -> Result<()> {
+pub(crate) fn validate_scale(options: &RenderOptions) -> Result<()> {
     if !options.scale.is_finite() || options.scale <= 0.0 {
         return Err(Error::Render("scale must be finite and positive".into()));
     }

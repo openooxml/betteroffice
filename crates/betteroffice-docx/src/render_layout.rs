@@ -81,7 +81,7 @@ impl Document {
     }
 
     /// Lays the document out and lends `probe` the layout: the model's first, and a saved copy's
-    /// when that one fails or `probe` returns `None`. `finish` then paints pages of the display
+    /// when the document was changed or `probe` returns `None`. `finish` then paints pages of the display
     /// list `probe` kept. `probe` runs under the font lock and must not render.
     ///
     /// For betteroffice-agents, no promise.
@@ -101,6 +101,7 @@ impl Document {
                     scale,
                     ..RenderOptions::default()
                 };
+                crate::render::validate_scale(&options)?;
                 self.render_display_list_scaled(
                     list,
                     page,
@@ -118,12 +119,9 @@ impl Document {
                     &package,
                     FontPolicy::default(),
                     |request, chains| {
-                        if engine
+                        engine
                             .layout_document_with_regions_retained(request)
-                            .is_err()
-                        {
-                            return Ok(Ok(None));
-                        }
+                            .map_err(render_error)?;
                         Ok(probe(&RenderLayout {
                             engine: &engine,
                             request,
