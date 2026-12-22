@@ -56,7 +56,7 @@
     "build:wasm": "bun run build:xlsx-wasm && bun run build:docx-wasm && bun run build:pptx-wasm && bun run build:vsdx-wasm",
     "pretest:e2e": "bun run build:wasm && bun run build:fonts",
     "test:coverage": "bun scripts/coverage-domain-packages.ts",
-    "pretest:coverage": "bun run build:wasm && bun run build:fonts && bun run build:fonts-decoder",
+    "pretest:coverage": "bun run build:wasm && bun run build:fonts",
     "test:e2e": "bun e2e/run.ts",
     "pretest:e2e:record": "bun run build:wasm && bun run build:fonts",
     "test:e2e:record": "bun e2e/run.ts record",

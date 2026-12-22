@@ -1,6 +1,6 @@
 // Runs bun test --coverage over the xlsx, pptx and vsdx packages and prints one
 // line-coverage row per package. Report-only: no floor is enforced. packages/docx is
-// left out because bun does not finish a coverage run over its tests.
+// left out: bun's coverage run over its tests ended without an exit code or a report.
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -104,18 +104,23 @@ if (import.meta.main) {
     );
     let files: FileCoverage[] = [];
     try {
-      files = parseLcov(await readFile(join(dir, 'lcov.info'), 'utf8')).filter((file) => file.path.startsWith(prefix));
+      files = parseLcov(await readFile(join(dir, 'lcov.info'), 'utf8')).filter(
+        (file) => file.path.startsWith(prefix) && !file.path.includes('/generated/')
+      );
       if (files.length === 0) failures.push(`${pkg}: no lcov.info records under ${prefix}`);
     } catch {
       failures.push(`${pkg}: no lcov.info written`);
     }
     await rm(dir, { recursive: true, force: true });
-    if (run.status !== 0) failures.push(`${pkg}: bun test exited ${run.status}\n${run.stdout}\n${run.stderr}`);
+    if (run.status !== 0) {
+      const reason = run.status ?? run.error?.message ?? run.signal;
+      failures.push(`${pkg}: bun test exited ${reason}\n${run.stdout}\n${run.stderr}`);
+    }
     rows.push({ name: `packages/${pkg}/src`, summary: summarize(files) });
   }
   console.log(formatTable([...rows, { name: 'total', summary: combine(rows.map((row) => row.summary)) }]));
   console.log('\nreport-only: no coverage floor is enforced.');
-  console.log('packages/docx is not measured: bun does not finish a coverage run over its tests.');
+  console.log('Files that no test loads are not counted. packages/docx is not measured.');
   if (failures.length > 0) {
     for (const failure of failures) console.error(failure);
     process.exit(1);
