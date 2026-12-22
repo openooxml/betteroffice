@@ -706,16 +706,8 @@ fn tracked_mark(
     let Some(Any::Map(value)) = stamp else {
         return None;
     };
-    let mapped = match markers_dispatch::revision_id(value) {
-        Some(Any::String(id)) => context.input.revision_ids.get(id.as_ref()).and_then(|ids| {
-            if key == "ins" {
-                ids.insertion
-            } else {
-                ids.deletion
-            }
-        }),
-        _ => None,
-    };
+    let mapped =
+        markers_dispatch::mapped_revision_id(&context.input.revision_ids, stamp, key == "ins");
     let info = markers_dispatch::tracked_info(
         stamp,
         mapped,
