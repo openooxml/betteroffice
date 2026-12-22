@@ -183,6 +183,7 @@ async function closeWhileQueued() {
   } finally {
     encode.mockRestore();
   }
+  expect(slow.socket.getBufferedAmount()).toBeGreaterThan(0);
   relay.closeUser(a.user.id, 1013, "delivery dropped, reconnect");
   expect(relay.hasSocket(a.session, a.user.id)).toBe(false);
   return { relay, a, connect, slow, reply };
@@ -504,7 +505,7 @@ describe("collab relay", () => {
     expect(relay.hasSocket(session, joins[2]!.user.id)).toBe(true);
     expect(relay.hasSocket(session, joins[1]!.user.id)).toBe(false);
     blocked.empty();
-    relay.websocket.drain(blocked.socket);
+    relay.drained(blocked.socket);
     expect(blocked.frames).toEqual([]);
     expect(blocked.closed).toEqual([1013]);
 
@@ -539,7 +540,7 @@ describe("collab relay", () => {
       close: (code) => { closed.push(code!); },
       getBufferedAmount: () => queued,
     };
-    const drain = (bytes: number) => { queued = bytes; relay.websocket.drain(slow); };
+    const drain = (bytes: number) => { queued = bytes; relay.drained(slow); };
     relay.attach(slow, relay.resolve(b.user.id)!, b.session.baselineGeneration);
     const replica = a.session.replica!;
     const newest = replica.encodeStateVector();
@@ -710,7 +711,7 @@ describe("collab relay", () => {
     }
   });
 
-  test("a slow reader gets its whole queue and then the close, and connects again once", async () => {
+  test("a slow reader gets its whole queue and then the close, and can connect again", async () => {
     const { relay, a, connect, slow, reply } = await closeWhileQueued();
     const header = Buffer.alloc(10);
     header.set([0x82, 127]);
@@ -720,8 +721,9 @@ describe("collab relay", () => {
     slow.raw.resume();
     await waitFor(() => {
       if (slow.failure) throw slow.failure;
-      return slow.ended;
-    }, "end of the slow connection", 30_000);
+      return slow.received >= expected.length;
+    }, "whole queue and close", 30_000);
+    await waitFor(() => slow.ended, "end of the slow connection", 5_000);
     expect(Buffer.concat(slow.chunks).equals(expected)).toBe(true);
 
     const again = await connect();
@@ -763,36 +765,40 @@ describe("collab relay", () => {
       relay.attach(ws, relay.resolve(a.user.id)!, a.session.baselineGeneration);
       expect(attach(b.user)).toBe(true);
       const setTimer = globalThis.setTimeout;
-      let timer!: ReturnType<typeof setTimeout>;
       let expire!: () => void;
-      const timers = spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms: number) => {
-        expire = run;
-        timer = setTimer(() => {}, ms);
-        return timer;
-      }) as never);
-      try {
-        relay.handleMessage(ws, encodeSyncStep1(Uint8Array.of(0)));
-      } finally {
-        timers.mockRestore();
-      }
+      const timerOf = (run: () => void): number | undefined => {
+        let delay: number | undefined;
+        const timers = spyOn(globalThis, "setTimeout").mockImplementation(((expired: () => void, ms: number) => {
+          expire = expired;
+          delay = ms;
+          return setTimer(() => {}, ms);
+        }) as never);
+        try {
+          run();
+        } finally {
+          timers.mockRestore();
+        }
+        return delay;
+      };
+      expect(timerOf(() => relay.handleMessage(ws, encodeSyncStep1(Uint8Array.of(0))))).toBe(16_000);
       await h.clock.drain();
       const c = await join(2);
       expect(log).toEqual(["send"]);
       expect(attach(c.user)).toBe(false);
-      return { relay, ws, log, timer, expire, setQueued: (bytes: number) => { queued = bytes; }, attach: () => attach(c.user) };
+      const drain = (bytes: number) => timerOf(() => {
+        queued = bytes;
+        relay.drained(ws);
+      });
+      return { relay, ws, log, drain, expire: () => expire(), attach: () => attach(c.user) };
     }
 
     test("counts for the file and closes once the queue is empty", async () => {
-      const { relay, ws, log, timer, setQueued, attach } = await closing();
+      const { relay, ws, log, drain, attach } = await closing();
       relay.handleMessage(ws, encodeSyncStep1(Uint8Array.of(0)));
-      const refresh = spyOn(timer, "refresh");
-      setQueued(2);
-      relay.websocket.drain(ws);
-      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(drain(2)).toBe(104_000);
       expect(log).toEqual(["send"]);
       expect(attach()).toBe(false);
-      setQueued(0);
-      relay.websocket.drain(ws);
+      expect(drain(0)).toBeUndefined();
       expect(log).toEqual(["send", "close 1013"]);
       expect(attach()).toBe(true);
     });
@@ -804,12 +810,34 @@ describe("collab relay", () => {
       expect(attach()).toBe(true);
     });
 
+    test("is ended when the queue stands still later on", async () => {
+      const { log, drain, expire, attach } = await closing();
+      drain(2);
+      expire();
+      expect(log).toEqual(["send", "terminate"]);
+      expect(attach()).toBe(true);
+    });
+
     test("no longer counts when the client goes away", async () => {
       const { relay, ws, log, attach } = await closing();
       relay.websocket.close(ws);
       expect(log).toEqual(["send"]);
       expect(attach()).toBe(true);
     });
+  });
+
+  test("a user whose socket is replaced counts once while the old one has a queue", async () => {
+    const h = makeHarness({ maxEditorsPerFile: 2 });
+    TOKENS.slice(0, 2).forEach((token, i) => addToken(h, token, `user-${i}`, { canWrite: false }));
+    const join = (i: number) => h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[i]!, accessTokenTtl: 0, mode: "view" });
+    const a = await join(0);
+    const b = await join(1);
+    cleanups.push(() => a.session.abandon());
+    const relay = new CollabRelay(h.registry);
+    const attach = (user: { id: string }, queued = 0) => relay.attach({
+      send: (frame) => frame.length, close: () => {}, getBufferedAmount: () => queued,
+    }, relay.resolve(user.id)!, a.session.baselineGeneration) !== null;
+    expect([attach(a.user, 5), attach(b.user), attach(a.user), attach(b.user)]).toEqual([true, true, true, true]);
   });
 
   test("reconnecting saved handles cannot open more sockets than the editor limit", async () => {
