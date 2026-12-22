@@ -117,7 +117,7 @@ export interface XlsxEditorCollaborationOptions {
 export interface XlsxDocumentChange { version: string }
 
 interface XlsxHostProps {
-  /** BCP-47 tag for how values are shown and typed. Numbers today; dates follow. Defaults to en-US. */
+  /** BCP-47 tag for how values are shown and typed. Covers number separators only so far. Defaults to en-US. */
   formatLocale?: string;
   /** Receives the version after a committed edit changes the workbook. */
   onDocumentChange?: (change: XlsxDocumentChange) => void;
