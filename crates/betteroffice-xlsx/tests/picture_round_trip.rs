@@ -167,6 +167,7 @@ fn picture(layout: Layout, id: u8) -> String {
         Hidden => (r#" hidden="1""#, "", "", ""),
         Hyperlink => ("", r#"<a:hlinkClick r:id="url"/>"#, "", ""),
         Crop => ("", "", r#"<a:srcRect l="15000" b="5000"/>"#, ""),
+        // Rotation and flip are kept in the file but not drawn.
         Transform => ("", "", "", r#"<a:xfrm rot="5400000" flipH="1"/>"#),
         _ => ("", "", "", ""),
     };
@@ -304,6 +305,7 @@ fn operations() -> Vec<(&'static str, Option<Op>)> {
     let insert = |at, count| Some(Op::InsertRows { sheet, at, count });
     let delete = |at, count| Some(Op::DeleteRows { sheet, at, count });
     let columns = |at, count| Some(Op::InsertCols { sheet, at, count });
+    let delete_columns = |at, count| Some(Op::DeleteCols { sheet, at, count });
     let cell = Op::SetCell {
         sheet,
         at: CellRef::new(0, 0),
@@ -329,10 +331,16 @@ fn operations() -> Vec<(&'static str, Option<Op>)> {
         ("delete-inside", delete(6, 1)),
         ("delete-below", delete(12, 1)),
         ("delete-covering", delete(3, 7)),
+        ("delete-last-corner", delete(7, 3)),
+        ("known-defect-delete-to-last-corner", delete(4, 4)),
         ("columns-left", columns(0, 2)),
         ("columns-inside", columns(2, 2)),
         ("columns-at-last-column", columns(4, 2)),
         ("columns-after-last-column", columns(5, 2)),
+        ("delete-columns-left", delete_columns(0, 1)),
+        ("delete-columns-first-corner", delete_columns(1, 1)),
+        ("delete-columns-last-corner", delete_columns(4, 1)),
+        ("known-defect-delete-to-last-column", delete_columns(1, 3)),
         ("rename", rename("Renamed".into())),
         ("hide-row", hide(6, true)),
         ("height", height(6, Some(33.0))),
@@ -344,21 +352,32 @@ fn operations() -> Vec<(&'static str, Option<Op>)> {
 fn refuses(case: Case, op: &Op) -> bool {
     let reaches = match op {
         Op::InsertRows { at, .. } | Op::DeleteRows { at, .. } => *at <= 8,
-        Op::InsertCols { at, .. } => *at <= 4,
+        Op::InsertCols { at, .. } | Op::DeleteCols { at, .. } => *at <= 4,
         _ => return false,
     };
+    // Shared drawings and absolute pictures refuse these edits: a limit of today, not a goal.
     if case.layout == SharedDrawing || (case.anchor == TwoAsAbsolute && reaches) {
         return true;
     }
-    let Op::DeleteRows { at, count, .. } = op else {
-        return false;
+    let (deleted, from, to) = match op {
+        Op::DeleteRows { at, count, .. } => (*at..at.saturating_add(*count), 4, 8),
+        Op::DeleteCols { at, count, .. } => (*at..at.saturating_add(*count), 1, 4),
+        _ => return false,
     };
-    let deleted = *at..at.saturating_add(*count);
     match case.anchor {
         Absolute => false,
-        OneCell => deleted.contains(&4),
-        _ => deleted.contains(&4) && deleted.contains(&8),
+        OneCell => deleted.contains(&from),
+        _ => deleted.contains(&from) && deleted.contains(&to),
     }
+}
+
+fn deleted(op: Option<&Op>, point: [u32; 2]) -> bool {
+    let (axis, at, count) = match op {
+        Some(Op::DeleteRows { at, count, .. }) => (1, at, count),
+        Some(Op::DeleteCols { at, count, .. }) => (0, at, count),
+        _ => return false,
+    };
+    (*at..at.saturating_add(*count)).contains(&point[axis])
 }
 
 fn shift(op: Option<&Op>, point: &mut [u32]) {
@@ -366,6 +385,7 @@ fn shift(op: Option<&Op>, point: &mut [u32]) {
         Some(Op::InsertRows { at, count, .. }) => (1, *at, *count, false),
         Some(Op::DeleteRows { at, count, .. }) => (1, *at, *count, true),
         Some(Op::InsertCols { at, count, .. }) => (0, *at, *count, false),
+        Some(Op::DeleteCols { at, count, .. }) => (0, *at, *count, true),
         _ => return,
     };
     let n = point[axis];
@@ -376,6 +396,26 @@ fn shift(op: Option<&Op>, point: &mut [u32]) {
             n + count
         };
     }
+}
+
+// Known defect: losing all height or width must refuse; when fixed, this moves to refuses().
+fn known_defect_picture_vanishes(case: Case, op: Option<&Op>) -> bool {
+    let collapses = matches!(
+        op,
+        Some(Op::DeleteRows {
+            at: 4,
+            count: 4,
+            ..
+        })
+    ) || matches!(
+        op,
+        Some(Op::DeleteCols {
+            at: 1,
+            count: 3,
+            ..
+        })
+    );
+    collapses && matches!(case.anchor, TwoImplicit | TwoAsTwo)
 }
 
 fn expected_markers(kind: Anchor, op: Option<&Op>, source: &[u32]) -> Vec<u32> {
@@ -389,6 +429,7 @@ fn expected_markers(kind: Anchor, op: Option<&Op>, source: &[u32]) -> Vec<u32> {
         let from = [pair[0], pair[1]];
         shift(op, pair);
         if kind == TwoAsOne {
+            // An editAs="oneCell" picture keeps its span, so its size follows unequal rows.
             for (axis, start) in from.into_iter().enumerate() {
                 pair[axis + 2] = pair[axis] + (pair[axis + 2] - start);
             }
@@ -441,6 +482,7 @@ fn check_drawing(case: Case, op: Option<&Op>, source: &[u8], saved: &[u8]) -> Ch
         return identical(DRAWING, source, saved);
     }
     let (after, actual) = masked(saved, case.prefix)?;
+    // A deleted first corner keeps its old offset, which the masked text still compares.
     identical(DRAWING, before.as_bytes(), after.as_bytes())?;
     if expected != actual {
         return Err(format!("markers expected {expected:?}, got {actual:?}").into());
@@ -473,6 +515,33 @@ fn expected_sheets(op: Option<&Op>) -> Vec<(&str, &'static str)> {
         _ => {}
     }
     sheets
+}
+
+type Relationships = BTreeMap<(String, String), (String, String, Option<String>)>;
+
+fn relationships(parts: &Parts) -> Check<Relationships> {
+    let mut found = BTreeMap::new();
+    for (path, bytes) in parts.iter().filter(|(path, _)| path.ends_with(".rels")) {
+        let root = parse_part(bytes, path, &Default::default())?;
+        for rel in root.element_children() {
+            let id = rel.attribute("", "Id").ok_or("missing relationship id")?;
+            let kind = rel
+                .attribute("", "Type")
+                .ok_or("missing relationship Type")?;
+            let target = rel.attribute("", "Target").ok_or("missing Target")?;
+            let mode = rel.attribute("", "TargetMode").map(str::to_owned);
+            let target = if mode.as_deref() == Some("External") {
+                target.to_owned()
+            } else {
+                resolve(path, target)?
+            };
+            found.insert(
+                (path.clone(), id.to_owned()),
+                (kind.to_owned(), target, mode),
+            );
+        }
+    }
+    Ok(found)
 }
 
 fn structure(parts: &Parts, source: &Parts, case: Case, op: Option<&Op>) -> Check {
@@ -575,6 +644,22 @@ fn structure(parts: &Parts, source: &Parts, case: Case, op: Option<&Op>) -> Chec
     if actual != expected {
         return Err(format!("sheet targets expected {expected:?}, got {actual:?}").into());
     }
+    let saved_rels = relationships(parts)?;
+    let office = format!("{REL}/officeDocument");
+    if !saved_rels
+        .iter()
+        .any(|((path, _), (kind, _, _))| path == "_rels/.rels" && kind == &office)
+    {
+        return Err("missing officeDocument relationship in _rels/.rels".into());
+    }
+    for ((path, id), want) in relationships(source)? {
+        if let Some(actual) = saved_rels.get(&(path.clone(), id.clone()))
+            && actual != &want
+        {
+            let error = format!("{path} relationship {id} expected {want:?}, got {actual:?}");
+            return Err(error.into());
+        }
+    }
     Ok(())
 }
 
@@ -592,6 +677,15 @@ fn visible(case: Case, book: &Workbook, source: &Parts, op: Option<&Op>) -> Chec
     let assets: Vec<_> = (1..=count)
         .map(|id| case.media_path(if case.layout == SharedMedia { 1 } else { id }))
         .collect();
+    let assets = if known_defect_picture_vanishes(case, op) {
+        match (case.layout, op) {
+            (Three, Some(Op::DeleteCols { .. })) => vec![case.media_path(2), case.media_path(3)],
+            (SharedMedia, Some(Op::DeleteCols { .. })) => vec![case.media_path(1)],
+            _ => Vec::new(),
+        }
+    } else {
+        assets
+    };
     let viewport = Viewport {
         x: 0.0,
         y: 0.0,
@@ -625,11 +719,13 @@ fn visible(case: Case, book: &Workbook, source: &Parts, op: Option<&Op>) -> Chec
             };
             let j16 = CellValue::Number { value: 2.0 };
             for (mut point, value) in [([0, 0], a1), ([9, 15], j16)] {
+                let gone = deleted(edit, point);
                 shift(edit, &mut point);
                 let at = CellRef::new(point[1], point[0]);
                 let got = sheet.cell(at).map(|cell| &cell.value);
-                if got != Some(&value) {
-                    return Err(format!("{name} {at:?} expected {value:?}, got {got:?}").into());
+                let want = if gone { None } else { Some(&value) };
+                if got != want {
+                    return Err(format!("{name} {at:?} expected {want:?}, got {got:?}").into());
                 }
             }
         }
@@ -666,6 +762,15 @@ fn visible(case: Case, book: &Workbook, source: &Parts, op: Option<&Op>) -> Chec
             return Err(format!("{name} expected {expected:?}, drew {images:?}").into());
         }
         pictures.push(images);
+    }
+    if op.is_none() && matches!(case.anchor, Absolute | OneCell) {
+        let drawn: Vec<_> = pictures.iter().flatten().collect();
+        let (w, h) = (914_400.0 / 9525.0, 457_200.0 / 9525.0);
+        let bad =
+            drawn.len() != 1 || (drawn[0].1.w - w).abs() > 0.01 || (drawn[0].1.h - h).abs() > 0.01;
+        if bad {
+            return Err(format!("ext size {w}x{h}, drew {drawn:?}").into());
+        }
     }
     for (path, bytes) in source {
         if assets.contains(path) {
@@ -742,9 +847,9 @@ fn check_package(
             .ok_or_else(|| format!("missing {path}"))?;
         match path {
             TYPES | "_rels/.rels" | BOOK_RELS => {}
-            FIRST | SECOND | BOOK if op.is_some() => {}
+            FIRST | BOOK if op.is_some() => {}
             DRAWING => check_drawing(case, op, bytes, actual)?,
-            BOOK | SECOND if undo_remove => {
+            BOOK | SECOND if undo_remove || (path == SECOND && removed) => {
                 undo_remove_keeps_other_sheet_active(path, bytes, actual)?
             }
             _ => identical(path, bytes, actual)?,
@@ -756,9 +861,10 @@ fn check_package(
     let book = Workbook::open(saved)?;
     let reopened = visible(case, &book, source, op)?;
     // Only the reopened book must not serve undrawn media; the live book keeps it for undo.
+    let exempt = known_defect_picture_vanishes(case, op);
     for (path, _) in source {
         let drawn = reopened.iter().flatten().any(|image| &image.0 == path);
-        if path.starts_with("xl/media/") && !drawn && book.media_bytes(path).is_ok() {
+        if path.starts_with("xl/media/") && !drawn && !exempt && book.media_bytes(path).is_ok() {
             return Err(format!("unexpectedly serves {path}").into());
         }
     }
@@ -869,6 +975,12 @@ fn detects_damaged_packages() {
             "<xdr:row>7</xdr:row>",
             "markers expected",
         ),
+        (
+            "_rels/.rels",
+            "officeDocument",
+            "worksheet",
+            "officeDocument",
+        ),
     ] {
         let mut parts = unzip_parts(&saved).unwrap();
         let (_, data) = parts.iter_mut().find(|(path, _)| path == part).unwrap();
@@ -888,4 +1000,8 @@ fn detects_damaged_packages() {
         let error = check(&rezip_parts(&parts).unwrap()).unwrap_err();
         assert!(error.to_string().contains(reason), "{part} {error}");
     }
+    let mut moved = live.clone();
+    moved[0][0].1.x += 1.0;
+    let error = check_package(BASE, &source, &saved, Some(&op), false, &moved).unwrap_err();
+    assert!(error.to_string().contains("live"), "{error}");
 }
