@@ -1,0 +1,54 @@
+{
+  "_lang": "da",
+  "titleBar": {
+    "edited": "Redigeret",
+    "collaborate": "Samarbejd",
+    "connecting": "Forbinder…",
+    "home": "Hjem",
+    "open": "Åbn…",
+    "save": "Gem"
+  },
+  "notice": {
+    "dismissError": "Luk fejlmeddelelsen"
+  },
+  "room": {
+    "roomId": "Rum-id",
+    "yourName": "Dit navn",
+    "joinRoom": "Deltag i rum",
+    "leaveRoom": "Forlad rum",
+    "hint": "Åbn den samme fil, og indtast det samme rum-id for at redigere sammen.",
+    "saveBeforeJoining": "Gem dine ændringer, før du deltager i et rum. Alle skal åbne den samme fil."
+  },
+  "editor": {
+    "opening": "Åbner editoren…",
+    "viewing": "Læsning",
+    "editing": "Redigering",
+    "connected": "Forbundet",
+    "workbookDisposed": "Editoren til projektmappen blev lukket.",
+    "presentationDisposed": "Editoren til præsentationen blev lukket.",
+    "documentDisposed": "Editoren til dokumentet blev lukket.",
+    "stillOpening": "Editoren er stadig ved at åbne filen. Prøv igen om et øjeblik.",
+    "disconnected": "Afbrudt"
+  },
+  "start": {
+    "dropFileHere": "Slip filen her",
+    "openDocument": "Åbn et dokument",
+    "openSpreadsheet": "Åbn et regneark",
+    "openPresentation": "Åbn en præsentation",
+    "intro": "Fortsæt, hvor du sluttede.",
+    "openFile": "Åbn fil…",
+    "opening": "Åbner…",
+    "dropHint": "eller slip en fil her",
+    "recentFiles": "Seneste filer",
+    "recent": "Seneste"
+  },
+  "dialogs": {
+    "discardUnsavedChanges": "Vil du kassere de ændringer, der ikke er gemt?"
+  },
+  "errors": {
+    "openInApp": "Åbn .{ext}-filer i BetterOffice {app}.",
+    "couldNotRead": "Filen {name} kunne ikke læses.",
+    "chooseFile": "Vælg en .{ext}-fil.",
+    "unsupportedFile": "Vælg et Word-dokument, et Excel-regneark eller en PowerPoint-præsentation."
+  }
+}

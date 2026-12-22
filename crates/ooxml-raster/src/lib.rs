@@ -2,6 +2,7 @@
 
 mod crop;
 mod dash;
+mod far_path;
 mod glyph;
 #[cfg(all(feature = "svg", not(target_arch = "wasm32")))]
 pub mod svg;
@@ -15,6 +16,8 @@ compile_error!("the reduced raster decoder is native only");
 pub use crop::{CropPlan, plan_crop};
 #[doc(hidden)]
 pub use dash::{clip_dashed_polyline, clipped_dash_outline, stroke_path_length};
+#[doc(hidden)]
+pub use far_path::{fill_geometry, fill_path, stroke_path};
 pub use glyph::{CachedGlyph, GlyphCache, fill_glyph};
 
 use ooxml_drawingml::GeometryPathCommand;

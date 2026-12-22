@@ -2,7 +2,6 @@ import { readWasmSync } from './readWasmAsset';
 
 export type PreflightWasmInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
-/** @experimental */
 export interface FontPreflightFace {
   family: string;
   bold: boolean;
@@ -10,7 +9,6 @@ export interface FontPreflightFace {
   scripts: string[];
 }
 
-/** @experimental */
 export interface FontPreflight {
   faces: FontPreflightFace[];
   /** False when some font rules could not be resolved. */

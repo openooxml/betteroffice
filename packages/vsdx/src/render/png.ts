@@ -1,7 +1,9 @@
+import type { GlyphOutline } from '../../../../shared/glyphCache';
 import { PngExportError } from '../../../../shared/office-session/pngExportError';
 import { installPngFaces, pngFontKey } from '../../../../shared/office-session/pngFonts';
-import type { PageDisplayList, PagePrimitive, TextRun, VsdxFontFace } from '../types';
+import type { PageDisplayList, PagePrimitive, PositionedLine, TextRun, VsdxFontFace } from '../types';
 import { canvasFontFor, effectiveDprForSurface, paintPage, type TextFace } from './canvas';
+import { glyphSources, resolveGlyphs, visitTextFragments } from './text';
 
 export interface PageToPngOptions {
   scale?: number;
@@ -12,6 +14,7 @@ export interface PageToPngOptions {
 
 type ExportCanvas = HTMLCanvasElement | OffscreenCanvas;
 interface RunFont { family: string; bold: boolean; italic: boolean; }
+type ExportOutlines = Map<NonNullable<PositionedLine['glyphRuns']>[number], GlyphOutline[]>;
 
 export async function pageToPng(list: PageDisplayList, options: PageToPngOptions = {}): Promise<Uint8Array> {
   const scale = options.scale ?? 1;
@@ -23,8 +26,12 @@ export async function pageToPng(list: PageDisplayList, options: PageToPngOptions
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | null;
   if (!ctx) throw new PngExportError('canvas-unavailable', 'PNG export needs a 2d canvas context.');
-  const installed = await installFaces(list, options.fonts ?? []);
+  const fonts = new Map<string, RunFont>();
+  const outlines: ExportOutlines = new Map();
+  collectRunFonts(list.primitives, fonts, outlines);
+  const installed = await installFaces(fonts.values(), options.fonts ?? []);
   const bitmaps: ImageBitmap[] = [];
+  glyphSources.exports.set(ctx, outlines);
   try {
     await paintPage(ctx, list, 1, scale, { signal: options.signal, outlineMissingImages: true, textFace: installed.face, resolveImage: options.media && (assetId => decodeImage(assetId, options.media!, bitmaps)) });
     options.signal?.throwIfAborted();
@@ -36,6 +43,7 @@ export async function pageToPng(list: PageDisplayList, options: PageToPngOptions
     ctx.restore();
     return new Uint8Array(await (await encode(canvas)).arrayBuffer());
   } finally {
+    glyphSources.exports.delete(ctx);
     for (const bitmap of bitmaps) bitmap.close();
     installed.release();
   }
@@ -65,13 +73,22 @@ async function decodeImage(assetId: string, media: (assetId: string) => Uint8Arr
   } catch { return null; }
 }
 
-function collectRunFonts(primitives: PagePrimitive[], fonts: Map<string, RunFont>): void {
+function collectRunFonts(primitives: PagePrimitive[], fonts: Map<string, RunFont>, outlines: ExportOutlines): void {
+  const add = ({ family, bold, italic }: TextRun) => fonts.set(pngFontKey({ family, bold, italic }), { family, bold, italic });
   for (const primitive of primitives) {
-    if (primitive.kind === 'group') collectRunFonts(primitive.primitives, fonts);
+    if (primitive.kind === 'group') collectRunFonts(primitive.primitives, fonts, outlines);
     if (primitive.kind !== 'textBox') continue;
-    for (const paragraph of primitive.paragraphs) {
-      for (const { family, bold, italic } of paragraph.runs) fonts.set(pngFontKey({ family, bold, italic }), { family, bold, italic });
-    }
+    visitTextFragments(primitive, (run, line, _start, value, glyphs) => {
+      const cache = glyphSources.lines.get(line)?.cache;
+      if (glyphs && cache) {
+        const resolved = resolveGlyphs(cache, glyphs);
+        if (resolved) {
+          outlines.set(glyphs, resolved);
+          return;
+        }
+      }
+      if (value()) add(run);
+    });
   }
 }
 
@@ -110,11 +127,9 @@ export function underlineMetrics(bytes: Uint8Array): { position: number; thickne
 
 interface InstalledFaces { face(run: TextRun): TextFace | undefined; release(): void; }
 
-async function installFaces(list: PageDisplayList, faces: ReadonlyArray<VsdxFontFace>): Promise<InstalledFaces> {
-  const fonts = new Map<string, RunFont>();
-  collectRunFonts(list.primitives, fonts);
+async function installFaces(fonts: Iterable<RunFont>, faces: ReadonlyArray<VsdxFontFace>): Promise<InstalledFaces> {
   const installed = await installPngFaces({
-    prefix: 'bo-vsdx-png', fonts: fonts.values(), faces, choose: layoutFace, subject: 'page',
+    prefix: 'bo-vsdx-png', fonts, faces, choose: layoutFace, subject: 'page',
     canvasFont: (font, family) => canvasFontFor({ ...font, family }, 16),
   });
   const metrics = new Map<VsdxFontFace, TextFace>();

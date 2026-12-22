@@ -1,5 +1,5 @@
 import os
-from typing import TypedDict, Any, Mapping, final
+from typing import TypedDict, Any, Literal, Mapping, final
 
 class PngTarget(TypedDict):
     page: int
@@ -214,6 +214,39 @@ class Png:
     def __len__(self) -> int: ...
 
 @final
+class PdfWarning:
+    @property
+    def page(self) -> int | None: ...
+    @property
+    def kind(self) -> Literal[
+        "text_shadow_dropped",
+        "effect_dropped",
+        "picture_rasterized",
+        "image_undecodable",
+        "font_substituted",
+        "font_collection_index_ignored",
+        "font_variation_ignored",
+        "font_embedded_whole",
+        "link_scheme_rejected",
+        "destination_missing",
+        "vertical_text_unsupported",
+        "op_unsupported",
+        "text_unmapped",
+        "other",
+    ]: ...
+    @property
+    def name(self) -> str | None: ...
+
+@final
+class PdfExport:
+    @property
+    def bytes(self) -> bytes: ...
+    @property
+    def warnings(self) -> list[PdfWarning]: ...
+    def write(self, path: str | os.PathLike[str]) -> None: ...
+    def __len__(self) -> int: ...
+
+@final
 class KeptParagraph:
     @property
     def part(self) -> str: ...
@@ -342,6 +375,14 @@ class Document:
         self, rel_id: str, data: bytes, *, scope: str = ..., part: str | None = ...
     ) -> None: ...
     def render_png(self, target: PngTarget, *, scale: float = ...) -> Png: ...
+    def export_pdf(
+        self,
+        *,
+        pages: list[int] | None = ...,
+        title: str | None = ...,
+        author: str | None = ...,
+        max_bytes: int | None = ...,
+    ) -> PdfExport: ...
     def render_display_list_png(self, display_list: DisplayList, page: int = ...) -> Png: ...
     def save(
         self,

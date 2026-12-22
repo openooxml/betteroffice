@@ -1718,7 +1718,14 @@ pub(crate) fn is_collapsible_section_mark(
     }
     !matches!(previous, Some(LayoutBlock::ColumnBreak(_)))
         && ending.break_type.unwrap_or(SectionBreakType::NextPage) == SectionBreakType::NextPage
-        && incoming_type.unwrap_or(SectionBreakType::NextPage) == SectionBreakType::NextPage
+        && match incoming_type.unwrap_or(SectionBreakType::NextPage) {
+            SectionBreakType::NextPage => true,
+            SectionBreakType::OddPage => paragraph
+                .attrs
+                .as_ref()
+                .is_none_or(|attrs| attrs.borders.is_none()),
+            _ => false,
+        }
 }
 
 pub(crate) fn measured_section_break_mark(
@@ -2467,8 +2474,20 @@ fn measure_paragraph_with_context(
                 _ => false,
             })
         {
+            // A blank run in the mark's own format keeps the empty-line floor.
+            let mark_runs = if attrs.suppress_empty_paragraph_height == Some(true) {
+                Vec::new()
+            } else {
+                vec![Run::Text(crate::types::TextRun {
+                    fmt: crate::types::RunFormatting::default(),
+                    text: " ".to_owned(),
+                    pm_start: None,
+                    pm_end: None,
+                    inline_sdt_widget: None,
+                })]
+            };
             let mark_extent = measure(&ParagraphBlock {
-                runs: Vec::new(),
+                runs: mark_runs,
                 ..paragraph.clone()
             });
             let line = &mut extent.lines[0];
@@ -4537,7 +4556,10 @@ fn starts_a_line_inside_a_word(paragraph: &ParagraphBlock, extent: &ParagraphExt
                 .next_back()
                 .is_some_and(|last| !ooxml_text::break_allowed_between(last, character)));
         };
-        if breaking_space(before) || breaking_space(character) {
+        if breaking_space(before)
+            || breaking_space(character)
+            || word_hyphen_break(&current[..byte], character)
+        {
             return false;
         }
         if opportunities.0 != line.head_run {
@@ -4551,6 +4573,14 @@ fn starts_a_line_inside_a_word(paragraph: &ParagraphBlock, extent: &ParagraphExt
         }
         opportunities.1.binary_search(&byte).is_err()
     })
+}
+
+fn word_hyphen_break(prefix: &str, next: char) -> bool {
+    next.is_ascii_digit()
+        && prefix
+            .strip_suffix('-')
+            .and_then(|text| text.chars().next_back())
+            .is_some_and(|c| !c.is_whitespace())
 }
 
 /// Whitespace a line may break at; no-break spaces keep their word together.
@@ -5360,6 +5390,31 @@ mod tests {
         let actual = measure_paragraph(&paragraph, 300.0, &config).unwrap();
         assert_eq!(actual.total_height, mark.total_height);
         assert_eq!(actual.lines[0].line_height, mark.lines[0].line_height);
+    }
+
+    #[test]
+    fn a_vijaya_spacer_keeps_the_empty_line_floor() {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let mut config = cache_measurement_config();
+        let base = config.font_chains["liberation sans|0|0"][0];
+        let vijaya = crate::register_substitute_measure_font_id(base, "Vijaya").unwrap();
+        config
+            .font_chains
+            .insert("vijaya|0|0".to_owned(), vec![vijaya]);
+        let height = |runs: &Value, suppressed: bool| {
+            let paragraph: ParagraphBlock = serde_json::from_value(json!({
+                "id": "vijaya", "runs": runs,
+                "attrs": {"defaultFontSize": 18, "defaultFontFamily": "Vijaya",
+                    "suppressEmptyParagraphHeight": suppressed}
+            }))
+            .unwrap();
+            measure_paragraph(&paragraph, 300.0, &config).unwrap().lines[0].line_height
+        };
+        let blank = json!([{"kind": "text", "text": " ", "fontSize": 30, "fontFamily": "Vijaya"}]);
+        assert!((height(&blank, false) - 1.15 * 24.0).abs() < 1e-3);
+        assert_eq!(height(&blank, true), 0.0);
+        assert!((height(&json!([]), false) - 2062.0 / 2048.0 * 24.0).abs() < 1e-3);
     }
 
     fn cache_paragraph(fonts: &crate::MeasureFonts) {
@@ -10337,6 +10392,19 @@ mod tests {
         let (extent, paragraph) = word_table(Some("fixed"));
         assert_eq!(extent.column_widths, vec![60.0, 100.0, 100.0]);
         assert_eq!(paragraph.lines.len(), 2);
+    }
+
+    #[test]
+    fn a_table_line_after_a_date_hyphen_starts_at_a_word_break() {
+        let cell = word_cell("1998-09-26", 1);
+        let (extent, paragraph) = word_table_rows(
+            Some("fixed"),
+            vec![vec![cell.clone(), word_cell("a", 1), word_cell("b", 1)]],
+        );
+        assert_eq!(paragraph.lines.len(), 2);
+        assert_eq!(paragraph.lines[1].head_char, "1998-".len());
+        let cell = serde_json::from_value(cell).unwrap();
+        assert!(!cell_breaks_inside_a_word(&cell, &extent.rows[0].cells[0]));
     }
 
     #[test]

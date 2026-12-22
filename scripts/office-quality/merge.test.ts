@@ -387,7 +387,7 @@ test('writes a public aggregate beside the section that names no sample', async 
   }
 });
 
-test('writes the private section with a link to the run attempt', async () => {
+test('records the private run and attempt in the section and aggregate', async () => {
   const root = await mkdtemp(join(tmpdir(), 'fidelity-merge-'));
   try {
     const paths = await writeFixture(root);
@@ -403,6 +403,10 @@ test('writes the private section with a link to the run attempt', async () => {
     expect(result.status).toBe(0);
     const section = await readFile(join(paths.output, 'section.md'), 'utf8');
     expect(section).toContain('by [run 123](https://github.com/openooxml/betteroffice/actions/runs/123/attempts/2) on 2026-11-17; documents are not public');
+    const aggregate = JSON.parse(await readFile(join(paths.output, 'aggregate.json'), 'utf8'));
+    expect(aggregate).toMatchObject({
+      commit, run_kind: 'private', run_url: 'https://github.com/openooxml/betteroffice/actions/runs/123', run_attempt: '2',
+    });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

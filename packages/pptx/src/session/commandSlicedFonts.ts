@@ -66,6 +66,7 @@ export function createSlicedFontFaces(quietMs = FILL_QUIET_MS) {
   const entries = new Map<string, Entry>();
   const retired = new Map<string, { entry: Entry; hostFaces: number[] }>();
   const plain = new Map<string, Set<string>>();
+  const replacedExportFaces = new Set<number>();
   let disposed = false;
   let lastPaint = -Infinity;
   let fillTimer: ReturnType<typeof setTimeout> | undefined;
@@ -194,7 +195,8 @@ export function createSlicedFontFaces(quietMs = FILL_QUIET_MS) {
 
   /** Whether an export keeps this face of `family`: a host's, or a style that loaded whole. */
   function keepsExportFace(family: string, face: { id: number; bold?: boolean; italic?: boolean }): boolean {
-    return retired.get(keyOf(family))?.hostFaces.includes(face.id) === true ||
+    return replacedExportFaces.has(face.id) ||
+      retired.get(keyOf(family))?.hostFaces.includes(face.id) === true ||
       plain.get(keyOf(family))?.has(styleOf(face.bold === true, face.italic === true)) === true;
   }
 
@@ -225,6 +227,12 @@ export function createSlicedFontFaces(quietMs = FILL_QUIET_MS) {
           if (text !== undefined) void fill(text).catch(() => {});
         } catch {}
       }, FILL_DELAY_MS);
+    },
+    replaceExportFace(handle: ExportFaceHandle, family: string, bytes: Uint8Array): void {
+      handle.replaceExportFace(family, bytes, (face) => {
+        replacedExportFaces.add(face.id);
+        return false;
+      });
     },
     /** Upgrades a face that registered after its family's whole bytes loaded, whatever the ordering. */
     upgradeRegistered(handle: ExportFaceHandle, family: string): void {
@@ -315,6 +323,7 @@ export function createSlicedFontFaces(quietMs = FILL_QUIET_MS) {
       entries.clear();
       retired.clear();
       plain.clear();
+      replacedExportFaces.clear();
     },
   };
 }

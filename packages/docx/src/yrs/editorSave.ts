@@ -13,6 +13,7 @@ import { checkedSaveModel, type SaveModel } from './commentRangeCheck';
 import { crossingWrittenWhole, withCrossingFallback } from './crossStoryComments';
 import { captureSessionSave, writeSessionSave, type DocxSavedDocument, type DocxSessionSave } from './saveYrsDocx';
 import { sessionSourcePackage } from './sessionInternals';
+import { reportRowDeletions } from './rowDeletionReport';
 import { carryGate, refuseUnavailableTables } from './tableUnavailable';
 import { ownProjectedParagraphs, yrsToDocument } from './yrsToDocument';
 
@@ -145,18 +146,21 @@ export function hostSaveMetadata(host: Document): Document {
 /** Writes the editor's document, through the session save when it has one. */
 async function writeEditorDocument(
   document: Document,
-  session: YrsSession | null,
+  session: YrsSession,
   capture: DocxSessionSave | null,
   comments: Comment[],
   injectedMarkers: boolean,
-  record?: EditorSaveRecord,
+  saves: EditorSaveRecord,
   yieldSave?: () => Promise<void>
 ): Promise<ArrayBuffer> {
-  if (session) refuseUnavailableTables(session, document);
+  refuseUnavailableTables(session, document);
   const original = document.originalBuffer;
-  if (!original) return createDocx(document);
-  if (!session || !capture) return (await writeDocumentWithRust(document, original)).buffer;
-  const saves = record ?? sessionRecord(session);
+  if (!original || !capture) {
+    const bytes = original ? (await writeDocumentWithRust(document, original)).buffer : await createDocx(document);
+    saves.keptUnchanged = undefined;
+    saves.structureDropped = reportRowDeletions(document);
+    return bytes;
+  }
   const source = sessionSourcePackage(session);
   const keys = editorSaveKeys(document, comments);
   engineProgress();
@@ -312,7 +316,7 @@ export async function saveEditorDocument(
     capture,
     comments,
     injected,
-    record,
+    record ?? sessionRecord(session),
     yieldSave
   );
 }

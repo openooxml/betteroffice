@@ -37,6 +37,7 @@ export function useWorkerComments(options: {
     };
     return {
       onCommentReply: (id, text) => { void run({ kind: 'reply', id, text }); },
+      onTrackedChangeReply: (id, text) => { void run({ kind: 'changeReply', id, text }); },
       onCommentResolve: (id) => { void run({ kind: 'resolve', id }); setExpanded(item => item === `comment-${id}` ? null : item); },
       onCommentUnresolve: (id) => { void run({ kind: 'reopen', id }); },
       onCommentDelete: (id) => { void run({ kind: 'delete', id }); },

@@ -82,6 +82,7 @@ function setup(realPainter = false, makeCanvas?: (item: typeof page) => HTMLCanv
       },
       transform() {}, beginPath() {}, rect() {}, clip() {}, fillRect() {},
       translate() {}, scale() {},
+      getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
       fill(path: unknown) {
         const last = events.at(-1);
         if (last?.startsWith('echo:')) events[events.length - 1] = last + glyphChar(path);

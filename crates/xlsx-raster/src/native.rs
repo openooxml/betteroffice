@@ -286,9 +286,18 @@ pub fn render_png_with_fonts_and_images(
                 };
                 let paint_path =
                     |target: &mut Pixmap, transform: Transform, mask: Option<&Mask>| {
-                        target.fill_path(&path, &paint, FillRule::Winding, transform, mask);
+                        let mut target = target.as_mut();
+                        ooxml_raster::fill_path(
+                            &mut target,
+                            &path,
+                            &paint,
+                            FillRule::Winding,
+                            transform,
+                            mask,
+                        );
                         if let Some((stroke_paint, width)) = &stroke {
-                            target.stroke_path(
+                            ooxml_raster::stroke_path(
+                                &mut target,
                                 &path,
                                 stroke_paint,
                                 &Stroke {
@@ -313,7 +322,9 @@ pub fn render_png_with_fonts_and_images(
                     );
                     clip_surface.paint(&mut pixmap, *clip, bounds, paint_path)?;
                 } else {
-                    pixmap.fill_path(
+                    let mut target = pixmap.as_mut();
+                    ooxml_raster::fill_path(
+                        &mut target,
                         &path,
                         &paint,
                         FillRule::Winding,
@@ -321,7 +332,8 @@ pub fn render_png_with_fonts_and_images(
                         None,
                     );
                     if let Some((stroke_paint, width)) = &stroke {
-                        pixmap.stroke_path(
+                        ooxml_raster::stroke_path(
+                            &mut target,
                             &path,
                             stroke_paint,
                             &Stroke {

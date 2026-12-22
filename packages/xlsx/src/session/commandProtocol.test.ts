@@ -10,6 +10,11 @@ function batch(steps: unknown): WorkbookCommand {
 const target = { sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1' } };
 const step = (inputs: unknown) => ({ op: 'setCellInputs', target, inputs });
 
+test('rejects a range target on recalculate', () => {
+  const command = { ...batch([]), kind: 'recalculate', payload: { args: [], target } } as unknown as WorkbookCommand;
+  expect(() => validateWorkbookCommandPayload(command)).toThrow(new WorkbookCommandRefusal('invalid-command'));
+});
+
 describe('bounded workbook batches', () => {
   for (const field of ['steps', 'rows', 'columns', 'guards', 'args'] as const) {
     for (const length of [3, 0xffff_ffff]) {

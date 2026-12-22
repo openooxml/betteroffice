@@ -720,7 +720,7 @@ fn assert_warm_edit_bounds(workbook: &Workbook, expected: Option<CellRange>) {
     );
     assert_eq!(workbook.sheet(SheetId(0)).unwrap().used_range(), expected);
     let geometry = workbook.sheet_geometry(SheetId(0)).unwrap();
-    let content = sheet_content(expected, None, &geometry);
+    let content = sheet_content(expected, None, None, &geometry);
     let info = workbook.sheet_info().unwrap();
     assert_eq!(info.content_width, content.width);
     assert_eq!(info.content_height, content.height);

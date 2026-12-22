@@ -35,6 +35,7 @@ export declare class EditSession {
   reset_frame_base(): void
   build_display_list_json(input: string): string
   renderPngTarget(displayListJson: string, targetJson: string, optionsJson: string): Uint8Array
+  exportPdf(displayListJson: string, optionsJson: string): PdfExportReport
   renderPngTargetReport(displayListJson: string, targetJson: string, optionsJson: string): PngTargetReport
   build_display_list_frame(input: string, expectedFrameEpoch: number): Uint8Array
   set_display_window(start: number, end: number): void
@@ -132,6 +133,8 @@ export declare class EditSession {
   format_range(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, deltaJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   format_text_target_json(targetJson: string, deltaJson: string): string
   geometry_position_outline_json(root: string): string
+  /** @internal */
+  has_live_comment_anchor(commentId: string): boolean
   has_pending_update(): boolean
   has_story(story: string): boolean
   header_footer_aliases_json(): string
@@ -367,6 +370,17 @@ export declare function parse_docx_s8(data: Uint8Array): string
 export declare function parse_docx_s9(data: Uint8Array, optionsJson: string): string
 
 export declare function parse_relationships_xml(xml: Uint8Array, partPath: string): string
+
+export interface PdfExportReport {
+  bytes: Buffer
+  warnings: Array<PdfWarningReport>
+}
+
+export interface PdfWarningReport {
+  page: number | null
+  kind: string
+  name: string | null
+}
 
 export interface PngPictureReport {
   id: string

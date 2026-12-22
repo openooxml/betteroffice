@@ -232,6 +232,9 @@ pub fn edited_chart_space(
 ) -> Option<ChartSpace> {
     let references = chart_references(part).ok()?;
     let plan = ChartRefreshPlan::new(part);
+    if plan.sites.iter().any(|site| site.display_cache.is_some()) {
+        return plan.chart_space(&plan.refresh(workbook, owner), part, theme);
+    }
     let refreshed = plan
         .save_refresh(workbook, workbook)
         .edited(true)
@@ -265,7 +268,7 @@ impl ChartRefreshPlan {
             if !root.is(NS_CHART, "chartSpace") || unsupported_reference_form(&root, 0) {
                 return None;
             }
-            let sites = ref_sites(&root).ok()?;
+            let sites = collect_ref_sites(&root, !has_authored_cache(&root)).ok()?;
             if sites.len() > MAX_PROJECTED_REFERENCES {
                 return None;
             }
@@ -283,12 +286,23 @@ impl ChartRefreshPlan {
         }
     }
 
+    #[doc(hidden)]
+    pub fn references_moved(&self, refs: &[ChartRef]) -> bool {
+        self.sites.len() == refs.len()
+            && self
+                .sites
+                .iter()
+                .zip(refs)
+                .any(|(site, reference)| site.formula != reference.formula)
+    }
+
     pub fn refresh(&self, workbook: &xlsx_model::Workbook, owner: &str) -> ChartRefresh {
         let mut rebuild = CacheRebuild::displayed();
         let mut declined = std::collections::HashSet::new();
         let mut edits = Vec::new();
+        let mut projected_bytes = self.source.as_ref().map_or(0, |source| source.text().len());
         for site in &self.sites {
-            let Some(cache) = &site.cache else {
+            let Some(cache) = site.cache.as_ref().or(site.display_cache.as_deref()) else {
                 continue;
             };
             let refreshed = cache
@@ -297,6 +311,16 @@ impl ChartRefreshPlan {
                 .zip(regenerated_cache(cache, &site.formula, workbook, owner, &mut rebuild).ok());
             match refreshed {
                 Some((span, markup)) => {
+                    let markup = if site.display_cache.is_some() {
+                        let tag = format!("{}{}", cache.prefix, cache.local);
+                        projected_bytes += markup.len() + 2 * tag.len() + 5;
+                        if projected_bytes > crate::MAX_TREE_BYTES {
+                            return ChartRefresh(Vec::new());
+                        }
+                        format!("<{tag}>{markup}</{tag}>")
+                    } else {
+                        markup
+                    };
                     edits.push((site.series, (span, markup)));
                 }
                 None => {
@@ -943,6 +967,8 @@ fn attribute_number(element: &Element, name: &str) -> Result<i64, ParseError> {
 struct CacheSite {
     /// `numCache`, `strCache` or `multiLvlStrCache`.
     local: String,
+    /// Whether to discard non-numeric points. Formula-only categories may hold text.
+    numeric: bool,
     /// the authored prefix, so regenerated markup keeps the part's binding.
     prefix: String,
     span: Option<Range<usize>>,
@@ -966,6 +992,9 @@ struct RefSite {
     formula: String,
     span: Option<Range<usize>>,
     cache: Option<CacheSite>,
+    /// A formula without saved points can still be drawn from local cells.
+    /// Keep the insertion site separate so no writer sees an authored cache.
+    display_cache: Option<Box<CacheSite>>,
     /// the `c:ser` this reference sits in, by document order. a series is the
     /// unit a renderer pairs values and categories within, so it is the unit a
     /// projection has to accept or decline whole.
@@ -1001,12 +1030,30 @@ pub(crate) fn extension_formula_reference(
 }
 
 fn ref_sites(root: &Element) -> Result<Vec<RefSite>, ParseError> {
+    collect_ref_sites(root, false)
+}
+
+fn has_authored_cache(element: &Element) -> bool {
+    let local = element.local_name();
+    local.ends_with("Cache")
+        || local.ends_with("Lit")
+        || element.child_elements().any(has_authored_cache)
+}
+
+fn collect_ref_sites(root: &Element, generate: bool) -> Result<Vec<RefSite>, ParseError> {
     let mut sites = Vec::new();
     let mut series = Series {
         current: None,
         next: 0,
     };
-    walk_refs(root, ChartRefKind::Other, &mut series, 0, &mut sites)?;
+    walk_refs(
+        root,
+        ChartRefKind::Other,
+        &mut series,
+        generate,
+        0,
+        &mut sites,
+    )?;
     Ok(sites)
 }
 
@@ -1020,6 +1067,7 @@ fn walk_refs(
     element: &Element,
     inherited: ChartRefKind,
     series: &mut Series,
+    generate: bool,
     depth: usize,
     out: &mut Vec<RefSite>,
 ) -> Result<(), ParseError> {
@@ -1036,6 +1084,7 @@ fn walk_refs(
             formula: element.text_content().trim().to_owned(),
             span: element.splice_target(),
             cache: None,
+            display_cache: None,
             series: series.current,
         });
         return Ok(());
@@ -1045,9 +1094,28 @@ fn walk_refs(
         series.current = Some(series.next);
         series.next += 1;
     }
+    let series_path = generate
+        && element.namespace() == Some(NS_CHART)
+        && match (depth, element.local_name()) {
+            (0, "chartSpace") | (1, "chart") | (2, "plotArea") | (4, "ser") => true,
+            (3, plot) => plot.ends_with("Chart"),
+            _ => false,
+        };
+    let slot = generate
+        && depth == 5
+        && matches!(
+            element.local_name(),
+            "tx" | "cat" | "val" | "xVal" | "yVal" | "bubbleSize"
+        )
+        && element.namespace() == Some(NS_CHART);
     let before = out.len();
     for child in element.child_elements() {
-        walk_refs(child, kind, series, depth + 1, out)?;
+        let start = out.len();
+        walk_refs(child, kind, series, series_path, depth + 1, out)?;
+        if slot && out.len() == start + 1 {
+            out[start].display_cache =
+                display_cache(child, element.is(NS_CHART, "cat")).map(Box::new);
+        }
     }
     series.current = enclosing;
     if out.len() == before + 1
@@ -1063,6 +1131,37 @@ fn walk_refs(
 
 const FORMULA_LOCAL: &str = "f";
 
+/// Insert points only into a plain series reference containing just a formula.
+/// Some producers use numRef for category labels even when the cells hold text.
+fn display_cache(reference: &Element, category: bool) -> Option<CacheSite> {
+    let mut children = reference.child_elements();
+    if !children.next()?.is(NS_CHART, FORMULA_LOCAL) || children.next().is_some() {
+        return None;
+    }
+    let local = if reference.is(NS_CHART, "numRef") {
+        "numCache"
+    } else if reference.is(NS_CHART, "strRef") {
+        "strCache"
+    } else {
+        return None;
+    };
+    let end = reference.splice_target()?.end;
+    Some(CacheSite {
+        local: local.to_owned(),
+        numeric: local == "numCache" && !category,
+        prefix: reference
+            .name
+            .rsplit_once(':')
+            .map(|(prefix, _)| format!("{prefix}:"))
+            .unwrap_or_default(),
+        span: Some(end..end),
+        format_code: None,
+        unmodelled_content: false,
+        point_formats: false,
+        authored_points: 0,
+    })
+}
+
 fn cache_site(reference: &Element) -> Option<CacheSite> {
     let cache = reference.child_elements().find(|child| {
         child.namespace() == Some(NS_CHART)
@@ -1073,6 +1172,7 @@ fn cache_site(reference: &Element) -> Option<CacheSite> {
     })?;
     Some(CacheSite {
         local: cache.local_name().to_owned(),
+        numeric: cache.local_name() == "numCache",
         prefix: cache
             .name
             .rsplit_once(':')
@@ -1353,7 +1453,7 @@ fn regenerated_cache_inputs(
             "chart cache content cannot be regenerated".into(),
         ));
     }
-    let numeric = cache.local == "numCache";
+    let numeric = cache.numeric;
     // A populated cache over cells the grid reads as empty — including a
     // reference that names none at all, such as `#REF!` — is the file speaking
     // for data the workbook does not hold; emptying the chart would be a worse

@@ -668,7 +668,7 @@ export interface DisplayList {
  */
 import type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess } from '../../../shared/host-contracts/edits';
 import type { XlsxSheetVisibility } from './exports';
-import type { NumberFormatMutation, RangeStylePatch } from './wasm/loader';
+import type { ConditionalFormatRuleInput, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
 export type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess, } from '../../../shared/host-contracts/edits';
 /** Provenance only: it neither grants permission nor selects history. */
 export type XlsxEditSource = 'host' | 'agent';
@@ -738,6 +738,8 @@ export type XlsxEditOperation = {
     op: 'setCellInputs';
     target: XlsxRangeTarget;
     inputs: string[][];
+    /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+    copyFrom?: XlsxCellAddress;
 } | {
     op: 'setCellValues';
     target: XlsxRangeTarget;
@@ -747,6 +749,8 @@ export type XlsxEditOperation = {
     op: 'setFormulas';
     target: XlsxRangeTarget;
     formulas: string[][];
+    /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+    copyFrom?: XlsxCellAddress;
 } | {
     /** Relative mutations resolve against each cell's current format. */
     op: 'setNumberFormat';
@@ -756,6 +760,71 @@ export type XlsxEditOperation = {
     op: 'patchStyle';
     target: XlsxRangeTarget;
     patch: RangeStylePatch;
+} | {
+    op: 'applyFormat';
+    target: XlsxRangeTarget;
+    source: XlsxRangeTarget;
+} | {
+    op: 'fillRange';
+    source: XlsxRangeTarget;
+    target: XlsxRangeTarget;
+} | {
+    op: 'moveRange';
+    source: XlsxRangeTarget;
+    target: XlsxRangeTarget;
+} | {
+    op: 'setColumnWidth';
+    target: XlsxRangeTarget;
+    width: number | null;
+} | {
+    op: 'setRowHeight';
+    target: XlsxRangeTarget;
+    height: number | null;
+} | {
+    op: 'setColumnsHidden';
+    target: XlsxRangeTarget;
+    hidden: boolean;
+} | {
+    op: 'setRowsHidden';
+    target: XlsxRangeTarget;
+    hidden: boolean;
+} | {
+    /** Uses the target's sheet; the range does not position the pane. */
+    op: 'setFreezePanes';
+    target: XlsxRangeTarget;
+    rows: number;
+    columns: number;
+} | {
+    op: 'mergeCells';
+    target: XlsxRangeTarget;
+    across?: boolean;
+} | {
+    op: 'unmergeCells';
+    target: XlsxRangeTarget;
+} | {
+    op: 'setAutoFilter';
+    target: XlsxRangeTarget;
+    enabled: boolean;
+} | {
+    op: 'addConditionalFormat';
+    target: XlsxRangeTarget;
+    rule: ConditionalFormatRuleInput & {
+        format: DifferentialFormatInput;
+    };
+} | {
+    op: 'removeConditionalFormat';
+    sheetId: string;
+    ruleId: string;
+} | {
+    op: 'setDefinedName';
+    name: string;
+    refersTo: string;
+    scope?: string | null;
+    hidden?: boolean;
+} | {
+    op: 'deleteDefinedName';
+    name: string;
+    scope?: string | null;
 } | {
     /**
      * Literal replacement in each cell's entered text inside `target`, case-insensitive
@@ -778,6 +847,35 @@ export type XlsxEditOperation = {
     matchCase?: boolean;
     /** Defaults to `sheet`. `workbook` skips a hidden, very hidden or non-worksheet target. */
     within?: 'sheet' | 'workbook';
+} | {
+    op: 'insertRows';
+    target: XlsxRangeTarget;
+    position: 'above' | 'below';
+} | {
+    op: 'insertColumns';
+    target: XlsxRangeTarget;
+    position: 'left' | 'right';
+} | {
+    op: 'deleteRows';
+    target: XlsxRangeTarget;
+} | {
+    op: 'deleteColumns';
+    target: XlsxRangeTarget;
+} | {
+    op: 'addSheet';
+    name?: string;
+    index?: number;
+} | {
+    op: 'removeSheet';
+    sheetId: string;
+} | {
+    op: 'moveSheet';
+    sheetId: string;
+    index: number;
+} | {
+    op: 'renameSheet';
+    sheetId: string;
+    name: string;
 };
 export type XlsxEditStep = XlsxEditOperation & {
     expect?: {
@@ -836,6 +934,9 @@ export interface XlsxEditReceipt {
     /** Row-major. */
     changedCells: XlsxCellAddress[];
     replace?: XlsxReplaceStats;
+    sheetId?: string;
+    /** The committed rule ID from `addConditionalFormat`. */
+    ruleId?: string;
 }
 /** What one step would do; it cannot be committed later. */
 export interface XlsxEditPreview {
@@ -863,6 +964,7 @@ export type XlsxValidationResult = ValidationSuccess<XlsxEditPreview> | XlsxEdit
 export interface XlsxReadRequest {
     /** Empty reads only the sheet catalog. */
     ranges: readonly XlsxRangeTarget[];
+    include?: 'input'[];
 }
 /** Stored text with xstring escapes decoded; printable sections use dialog field tokens and normalized line breaks. */
 export interface XlsxHeaderFooterText {
@@ -889,6 +991,11 @@ export interface XlsxSheetHeaderFooter {
 export interface XlsxSheetEntry {
     /** Null means known absent or empty; omitted means source facts are unknown. */
     headerFooter?: XlsxSheetHeaderFooter | null;
+    frozen?: {
+        rows: number;
+        columns: number;
+    };
+    autoFilter?: string | null;
     visibility?: XlsxSheetVisibility;
     /** The source part's sheet type; `worksheet` for sheets without a source. */
     kind?: 'worksheet' | 'chartsheet' | 'dialogsheet' | 'macrosheet' | 'other';
@@ -905,6 +1012,7 @@ export interface XlsxCellRead {
     value: XlsxCellValue;
     formula: string | null;
     displayText: string;
+    input?: string;
 }
 export interface XlsxRangeRead {
     target: XlsxRangeTarget;
@@ -1283,6 +1391,7 @@ export type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess
 export type { ExportCompletion, ExportDiagnostic, ExportSeverity, MarkdownAnchor, XlsxAnchor, XlsxExportCell, XlsxExportDefinedName, XlsxExportDiagnostic, XlsxExportDiagnosticCode, XlsxExportFailure, XlsxExportFailureCode, XlsxExportHyperlink, XlsxExportMerge, XlsxExportObject, XlsxExportOptions, XlsxExportResult, XlsxExportScope, XlsxExportSheet, XlsxExportTable, XlsxExportValue, XlsxFormulaResult, XlsxMarkdownContent, XlsxMarkdownOptions, XlsxObjectKind, XlsxSheetIdentity, XlsxSheetVisibility, XlsxSourcePart, XlsxStructuredContent, } from './exports';
 export type { XlsxDefinedNameOp, XlsxDefinedName, XlsxDefinedNamesRequest, XlsxDefinedNamesResult } from './definedNames';
 export type { ChartInfo, ChartSeriesInfo, ChartEdit, ChartMutation, ChartSeriesName, ChartResizeEdges } from './charts';
+export type { FontSource, FontLoading, FontDefinition, FontProvider, FontOptions, FontPack } from '@betteroffice/fonts/options';
 export { fontPackDiagnostics } from './fontPackDiagnostics';
 export type { FontPackDiagnostic } from './fontPackDiagnostics';
 export { fontPreflight, preloadPreflightWasm } from './wasm/preflight';
@@ -1599,6 +1708,7 @@ export declare const workbookRecoveryBackend: {
 export declare function createWorkbookRecoverySession(bytes: Uint8Array, options: OpenWorkbookSessionOptions, transport: SessionTransport, checkpoint?: Checkpoint, version?: string): Promise<RecoverySession>;
 export declare function createWorkbookSessionRecovery(bytes: Uint8Array, options: OpenWorkbookSessionOptions, checkpoint: (allowed: () => boolean) => Promise<WorkbookCheckpoint | undefined>, epoch: number, liveCalculation?: boolean, version?: string, fail?: (error: unknown) => void): {
     recovery: WorkbookSessionRecovery;
+    stampCalculationClear: (payload: WorkbookCommand["payload"]) => WorkbookCommand["payload"];
     normalizePayload: (payload: WorkbookCommand["payload"]) => WorkbookCommand["payload"];
     admit(input: WorkbookSharedCommand): void;
     acknowledge(ack: WorkbookAck): void;
@@ -1611,7 +1721,7 @@ import { type PipeCommandPayload } from '../../../../shared/collaboration-pipe/p
 import type { AwarenessCursor } from '../collaboration/types';
 import type { XlsxRangeTarget } from '../edits';
 import type { CommandAck as SharedCommandAck, CommandConnection, CommandEnvelope as SharedCommandEnvelope, CommandOutcome, CommandTicket, EchoHooks, FrameEnvelope, SubmitOptions, TicketOutcome } from '../../../../shared/office-session/commands/types';
-import type { CalculationStatus, CellPoint, MergedRange, SelectionFormatting, Viewport, WorkbookHandle } from '../wasm/loader';
+import type { CalculationStatus, CellPoint, MergedRange, SelectionFormatting, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookFrame, WorkbookSheetSummary, WorkbookWireFrame } from './methods';
 import { type WorkbookReplayMethod, type WorkbookReplayOp } from './replay';
 export interface CommandIdentity {
@@ -1670,7 +1780,7 @@ type ReplayPayload<K extends WorkbookReplayMethod> = Extract<WorkbookReplayOp, {
 } & (K extends 'setActiveSheet' ? {
     expectVersion?: string;
 } : {}) : never : never;
-export type WorkbookCommandKind = WorkbookReplayMethod | 'select' | 'setReadOnly' | 'applyUpdate' | 'collabPipe';
+export type WorkbookCommandKind = WorkbookReplayMethod | 'recalculate' | 'select' | 'setReadOnly' | 'applyUpdate' | 'collabPipe';
 export type WorkbookToolbarPayload = {
     id: 'bold' | 'italic' | 'strikethrough' | 'paintFormat' | 'clear' | 'fontFamily' | 'fontSize' | 'fontSizeStep' | 'decimalPlaces' | 'textColor' | 'fillColor' | 'borderColor' | 'numberFormat' | 'borderPreset' | 'borderStyle' | 'merge' | 'horizontalAlignment' | 'verticalAlignment' | 'textWrapping';
     args: unknown;
@@ -1691,7 +1801,11 @@ export type WorkbookCommandPayload<K extends WorkbookCommandKind> = K extends Wo
 } | WorkbookIntent & {
     target: XlsxRangeTarget;
     capturedFrom: XlsxRangeTarget;
-} : never) : K extends 'collabPipe' ? PipeCommandPayload<AwarenessCursor> : K extends 'select' ? {
+} : never) : K extends 'recalculate' ? WorkbookIntent & {
+    args: [];
+    calculation?: WorkbookCalculationContext;
+    target?: never;
+} : K extends 'collabPipe' ? PipeCommandPayload<AwarenessCursor> : K extends 'select' ? {
     selection: WorkbookCommandSelection;
 } : K extends 'applyUpdate' ? {
     update: Uint8Array;
@@ -1772,6 +1886,8 @@ export type WorkbookCommandTicket = Omit<CommandTicket, 'ack'> & {
 };
 export type WorkbookSubmitOptions<X = unknown> = SubmitOptions<X>;
 export type WorkbookEchoHooks<X = unknown> = EchoHooks<X, WorkbookCommandFrame>;
+export declare function isConditionalFormatOrNameEdit(step: unknown): boolean;
+export declare function hasConditionalFormatOrNameEdit(steps: unknown): boolean;
 export declare function isWorkbookCommandFrameRequest(value: unknown): value is WorkbookCommandFrameRequest;
 export declare function validateWorkbookCommandEnvelope(value: unknown): asserts value is WorkbookCommand;
 export declare function validateWorkbookCommandPayload(command: WorkbookCommand, pipeFrameBytes?: ReadonlyMap<number, number>): void;
@@ -1858,7 +1974,7 @@ import type { XlsxExportOptions, XlsxExportResult, XlsxMarkdownContent, XlsxMark
 import type { WorkbookCommand, WorkbookCommandContext, WorkbookCommandFrame, WorkbookCommandSelection, WorkbookCommandWireFrame, WorkbookEditState, WorkbookWireAck, WorkbookSharedCommand, WorkbookSharedWireAck, WorkbookCommandFrameRequest } from './commandProtocol';
 import type { Checkpoint, FrameEnvelope } from '../../../../shared/office-session/commands/types';
 import type { XlsxEditRequest, XlsxEditResult, XlsxFindRequest, XlsxFindResult, XlsxReadRequest, XlsxReadResult, XlsxValidationResult } from '../edits';
-import type { CalculationStatus, CapturedFormat, CellEdit, CellPoint, CellPosition, MergedRange, OpenWorkbookOptions, PrintMetrics, SheetInfo, Viewport } from '../wasm/loader';
+import type { CalculationStatus, CapturedFormat, CellEdit, CellPoint, CellPosition, ConditionalFormatInfo, MergedRange, OpenWorkbookOptions, PrintMetrics, SheetInfo, Viewport } from '../wasm/loader';
 /** @internal */
 export interface WorkbookCollaborationPipeReply {
     collabPipe?: PipeOutputBatch<AwarenessPeer>[];
@@ -1980,6 +2096,8 @@ export interface WorkbookSessionEvents {
     changed: {
         version: number;
         dirty: boolean;
+        sheets?: WorkbookSheetSummary[];
+        activeSheet?: number;
     };
     collaborationUpdate: {
         update: Uint8Array;
@@ -1998,6 +2116,32 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
     collaborationStateVector(): Uint8Array;
     collaborationStateAsUpdate(remoteStateVector?: Uint8Array): Uint8Array;
     listDefinedNames(request?: XlsxDefinedNamesRequest): XlsxDefinedNamesResult;
+    readConditionalFormats(request: {
+        sheetId: string;
+    }): {
+        ok: boolean;
+        version: string;
+        rules: ConditionalFormatInfo[];
+    };
+    /** @internal */
+    readSheetLayout(request: {
+        sheetId: string;
+        columns?: string;
+        rows?: string;
+    }): {
+        ok: boolean;
+        version: string;
+        columns: {
+            index: number;
+            width: number;
+            hidden: boolean;
+        }[];
+        rows: {
+            index: number;
+            height: number;
+            hidden: boolean;
+        }[];
+    };
     readCells(request: XlsxReadRequest): XlsxReadResult;
     findText(request: XlsxFindRequest): XlsxFindResult;
     validateEdits(request: XlsxEditRequest): XlsxValidationResult;
@@ -2053,6 +2197,8 @@ export declare const WORKBOOK_SESSION_METHODS: {
     collaborationStateVector: true;
     collaborationStateAsUpdate: true;
     listDefinedNames: true;
+    readConditionalFormats: true;
+    readSheetLayout: true;
     readCells: true;
     findText: true;
     validateEdits: true;
@@ -2094,7 +2240,8 @@ export declare class WorkbookPeerHydrationError extends Error {
 
 // ---- session/replay.d.ts ----
 import type { MethodPolicies } from '../../../../shared/office-session';
-import type { StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
+import type { XlsxEditRequest, XlsxEditStep } from '../edits';
+import type { Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';
 import type { WorkbookFrame, WorkbookWireFrame } from './methods';
 export declare const WORKBOOK_REPLAY_MUTATORS: {
@@ -2155,6 +2302,13 @@ export type WorkbookInternalSessionMethods = {
     detachPeer(): void;
     replay(envelope: WorkbookReplayEnvelope): WorkbookReplayReply;
     preview(viewport: Viewport, sheet: number, ops: readonly WorkbookReplayOp[]): WorkbookWireFrame;
+    readProposals(): {
+        ok: true;
+        version: string;
+        proposals: (Proposal & {
+            stale: boolean;
+        })[];
+    };
 };
 export declare const WORKBOOK_INTERNAL_SESSION_METHODS: {
     readonly beginPeerSnapshot: true;
@@ -2164,6 +2318,7 @@ export declare const WORKBOOK_INTERNAL_SESSION_METHODS: {
     readonly detachPeer: true;
     readonly replay: true;
     readonly preview: true;
+    readonly readProposals: true;
 };
 export declare const WORKBOOK_INTERNAL_SESSION_POLICIES: MethodPolicies<WorkbookInternalSessionMethods>;
 export declare const workbookSessionInternals: WeakMap<WorkbookSession, {
@@ -2175,7 +2330,10 @@ export declare const workbookSessionInternals: WeakMap<WorkbookSession, {
     cellInput?(sheet: number, row: number, col: number): Promise<string>;
     initialCalculation?: WorkbookCalculationContext | null;
     preview?(viewport: Viewport, sheet: number, ops: readonly WorkbookReplayOp[]): Promise<WorkbookFrame>;
+    readProposals?(): Promise<ReturnType<WorkbookInternalSessionMethods["readProposals"]>>;
 }>;
+export declare function findStructureEdit(request: XlsxEditRequest): XlsxEditStep | undefined;
+export declare function hasLayoutEdit(request: XlsxEditRequest): boolean;
 export declare function validateWorkbookReplayEnvelope(value: unknown): asserts value is WorkbookReplayEnvelope;
 export declare function workbookReplayRefused(result: unknown): boolean;
 export declare function applyWorkbookReplayOp(handle: WorkbookHandle, op: WorkbookReplayOp): WorkbookReplayReply['result'];
@@ -3136,14 +3294,12 @@ export declare function copyDecodedFace(face: {
 
 // ---- shared/office-session/fontPreflight.d.ts ----
 export type PreflightWasmInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
-/** @experimental */
 export interface FontPreflightFace {
     family: string;
     bold: boolean;
     italic: boolean;
     scripts: string[];
 }
-/** @experimental */
 export interface FontPreflight {
     faces: FontPreflightFace[];
     /** False when some font rules could not be resolved. */
@@ -3729,6 +3885,7 @@ export class XlsxDocument {
     rangeCellsJson(args: string): string;
     rangePngDisplayListJson(args: string): string;
     readCellsJson(request: string): string;
+    readSheetLayoutJson(sheet: number, request: string): string;
     /**
      * Recalculate every formula; the next save writes the recalculated values.
      */
@@ -3911,6 +4068,7 @@ export interface InitOutput {
     readonly xlsxdocument_rangeCellsJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_rangePngDisplayListJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_readCellsJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly xlsxdocument_readSheetLayoutJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly xlsxdocument_recalculateJson: (a: number) => [number, number, number, number];
     readonly xlsxdocument_recoveryCheckpoint: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_redoJson: (a: number) => [number, number, number, number];
@@ -4468,6 +4626,28 @@ export interface WorkbookHandle extends CollaborationReplica {
     charts(sheet: number): ChartInfo[];
     editCharts(edits: ChartMutation[]): EditResult;
     conditionalFormats(sheet: number): ConditionalFormatInfo[];
+    /**
+     * Every column and row of the inclusive A1 spans in index order, in the units `<col width>` and
+     * `<row ht>` take; a hidden track reports the size unhiding restores. An unknown sheet, an
+     * unparsable span or more than 100,000 tracks reads `ok: false` with none.
+     * @internal
+     */
+    sheetLayout?(sheet: number, request: {
+        columns?: string;
+        rows?: string;
+    }): {
+        ok: boolean;
+        columns: {
+            index: number;
+            width: number;
+            hidden: boolean;
+        }[];
+        rows: {
+            index: number;
+            height: number;
+            hidden: boolean;
+        }[];
+    };
     /** raw op-list escape hatch for structural ops (insert/delete rows, merges…). */
     applyOps(ops: unknown[]): EditResult;
     /** `applyOps` with the facade's stage timings attached. */
@@ -4735,9 +4915,9 @@ export declare const preflightWasmState: {
     memory(): WebAssembly.Memory | undefined;
     preload(input?: PreflightWasmInput): Promise<void>;
 };
-/** @experimental Load the font preflight wasm on demand. Idempotent. */
+/** Load the font preflight wasm on demand. Idempotent. */
 export declare function preloadPreflightWasm(input?: PreflightWasmInput): Promise<void>;
-/** @experimental Font faces for the active sheet's A1:T50 region, without opening the engine. */
+/** Font faces for the active sheet's A1:T50 region, without opening the engine. */
 export declare function fontPreflight(bytes: Uint8Array): Promise<FontPreflight>;
 
 // ---- workerSession.d.ts ----

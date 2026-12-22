@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::sync::Arc;
-#[cfg(any(feature = "fonts", feature = "raster"))]
+#[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
 use std::sync::Mutex;
 #[cfg(feature = "fonts")]
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicU32;
 
 #[cfg(feature = "fonts")]
 use betteroffice_fonts::FontManager;
@@ -81,17 +82,29 @@ pub struct Document {
     session_checkpoint: Option<(SessionCheckpoint, Vec<u8>)>,
     /// The paragraph save plan of the session state the model holds.
     session_plan: Option<S13ParagraphIds>,
+    /// The writer's input when reading back a splice changed the model.
+    session_write_body: Option<DocumentBody>,
+    empty_insertions: BTreeMap<u32, EmptyInsertion>,
+    /// The Yrs client this replica edits as when it collaborates.
+    client_id: Option<u64>,
+    emitted_client_clock: AtomicU32,
     version_nonce: u64,
     generation: u64,
     dirty: Dirty,
     pub(crate) parse_limits: ParseLimits,
     default_limits: bool,
-    #[cfg(any(feature = "fonts", feature = "raster"))]
+    #[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
     pub(crate) fonts: Mutex<crate::font::FontRegistry>,
     #[cfg(feature = "fonts")]
     pub(crate) font_manager: FontManager,
     #[cfg(feature = "raster")]
     pub(crate) images: crate::render::ImageRegistry,
+}
+
+#[derive(Clone)]
+struct EmptyInsertion {
+    xml: Arc<str>,
+    paragraph: Arc<Paragraph>,
 }
 
 struct ModelSlot(Option<DocumentModel>);
@@ -114,8 +127,10 @@ impl Drop for Document {
     fn drop(&mut self) {
         let (model, baseline) = (self.model.0.take(), self.session_baseline.take());
         let source_body = self.source_body.take();
+        let write_body = self.session_write_body.take();
+        let insertions = std::mem::take(&mut self.empty_insertions);
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            drop((model, baseline, source_body))
+            drop((model, baseline, source_body, write_body, insertions))
         });
     }
 }
@@ -145,6 +160,25 @@ impl Document {
     /// exceeds any limit is rejected rather than truncated.
     pub fn open_with_limits(bytes: &[u8], limits: &ParseLimits) -> Result<Self> {
         Self::open_with_limits_and_options(bytes, limits, &OpenOptions::default())
+    }
+
+    /// Opens a replica that edits as Yrs client `client_id`. Never reuse an ID across opens.
+    /// Replicas opened from the same bytes share one base state.
+    pub fn open_collaborative(bytes: &[u8], client_id: u64) -> Result<Self> {
+        Self::open_collaborative_with_limits(bytes, client_id, &ParseLimits::default())
+    }
+
+    /// [`Document::open_collaborative`] under a caller-supplied parse budget.
+    pub fn open_collaborative_with_limits(
+        bytes: &[u8],
+        client_id: u64,
+        limits: &ParseLimits,
+    ) -> Result<Self> {
+        session::validate_client_id(client_id)?;
+        let mut document = Self::open_with_limits(bytes, limits)?;
+        document.client_id = Some(client_id);
+        document.check_collaborative_source()?;
+        Ok(document)
     }
 
     fn open_with_limits_and_options(
@@ -185,6 +219,10 @@ impl Document {
                 session_edits: Vec::new(),
                 session_checkpoint: None,
                 session_plan: None,
+                session_write_body: None,
+                empty_insertions: BTreeMap::new(),
+                client_id: None,
+                emitted_client_clock: AtomicU32::new(0),
                 version_nonce: 0,
                 generation: 0,
                 dirty: Dirty::Clean,
@@ -195,7 +233,7 @@ impl Document {
                 source_depth: nesting_depth,
                 opened_ids: authored_ids.clone(),
                 authored_ids,
-                #[cfg(any(feature = "fonts", feature = "raster"))]
+                #[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
                 fonts: Mutex::new(crate::font::FontRegistry::default()),
                 #[cfg(feature = "fonts")]
                 font_manager,
@@ -220,9 +258,16 @@ impl Document {
 
     /// The model, for any change. Paragraphs that repeat an earlier
     /// paragraph's ID then save with the fresh IDs they read with, and the
-    /// session edits ([`Document::apply_edits`]) are refused from then on.
+    /// session edits ([`Document::apply_edits`]) are refused from then on. This ends collaboration.
     pub fn model_mut(&mut self) -> &mut DocumentModel {
+        if self.dirty == Dirty::Session {
+            docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+                self.session_write_body = None;
+                self.empty_insertions.clear();
+            });
+        }
         self.dirty = Dirty::ModelChanged;
+        self.client_id = None;
         self.generation += 1;
         self.nesting_depth = self
             .nesting_depth
@@ -316,7 +361,7 @@ impl Document {
 
     pub fn replace_paragraph_text(&mut self, para_id: &str, text: &str) -> Result<Receipt> {
         let context = EditCtx::local("betteroffice-docx", DEFAULT_SERIALIZATION_TIME);
-        self.replace_paragraph_text_with(para_id, text, 1, &context)
+        self.replace_paragraph_text_with(para_id, text, self.client_id(), &context)
     }
 
     /// [`Self::replace_paragraph_text`] with an explicit client ID and edit context. A
@@ -334,7 +379,7 @@ impl Document {
     /// Replaces paragraph `index`'s text in [`Self::paragraphs`]; an ID-less one's key is no ID.
     pub fn replace_paragraph_text_at(&mut self, index: usize, text: &str) -> Result<Receipt> {
         let context = EditCtx::local("betteroffice-docx", DEFAULT_SERIALIZATION_TIME);
-        self.replace_paragraph_text_at_with(index, text, 1, &context)
+        self.replace_paragraph_text_at_with(index, text, self.client_id(), &context)
     }
 
     /// [`Self::replace_paragraph_text_at`] with an explicit client ID and edit context; see
@@ -346,6 +391,7 @@ impl Document {
         client_id: u64,
         context: &EditCtx,
     ) -> Result<Receipt> {
+        self.check_replacement_client(client_id)?;
         let paragraphs = self.paragraphs();
         let len = paragraphs.len();
         let paragraph = paragraphs
@@ -360,7 +406,7 @@ impl Document {
                 client_id,
                 context,
             ),
-            (None, Some(para_id)) if self.dirty == Dirty::Session => {
+            (None, Some(para_id)) if self.dirty == Dirty::Session || self.client_id.is_some() => {
                 self.replace_located_text(Locator::Id(&para_id), &label, text, client_id, context)
             }
             (None, _) => Err(Error::UnsupportedParagraphEdit(label)),
@@ -375,14 +421,26 @@ impl Document {
         client_id: u64,
         context: &EditCtx,
     ) -> Result<Receipt> {
-        let session = context.suggesting.is_some() || self.dirty == Dirty::Session;
+        self.check_replacement_client(client_id)?;
+        let collaborative = self.client_id.is_some();
+        let session = context.suggesting.is_some() || self.dirty == Dirty::Session || collaborative;
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             match (self.unique_located(locator, label), locator) {
                 (Err(Error::ParagraphNotFound(_)), Locator::Id(id)) => {
-                    if let Some(receipt) =
-                        self.replace_text_box_paragraph(id, text, client_id, context)?
-                    {
-                        return Ok(receipt);
+                    let refusal_context = (collaborative && context.suggesting.is_none())
+                        .then(|| context.clone().suggesting());
+                    match self.replace_text_box_paragraph(
+                        id,
+                        text,
+                        client_id,
+                        refusal_context.as_ref().unwrap_or(context),
+                    ) {
+                        Ok(Some(receipt)) => return Ok(receipt),
+                        Err(Error::SuggestingEditUnsupported) if collaborative => {
+                            return Err(Error::UnsupportedParagraphEdit(label.to_owned()));
+                        }
+                        Err(error) => return Err(error),
+                        Ok(None) => {}
                     }
                     if session {
                         return self.replace_in_session(locator, label, text, client_id, context);
@@ -721,9 +779,13 @@ impl Document {
         modified_by: Option<String>,
         paragraph_ids: Option<S13ParagraphIds>,
     ) -> S13SaveRequest {
+        let body = match self.dirty {
+            Dirty::Session => self.session_write_body.as_ref().unwrap_or(&self.model.body),
+            _ => &self.model.body,
+        };
         S13SaveRequest {
             determinism,
-            document: Self::with_authored_ids(self.model.body.clone(), &self.authored_ids),
+            document: Self::with_authored_ids(body.clone(), &self.authored_ids),
             header_entries: self.model.headers.clone(),
             footer_entries: self.model.footers.clone(),
             footnotes: self.model.footnotes.clone(),
@@ -952,7 +1014,7 @@ impl SavedFields {
         let Some(paragraph) = find_paragraph_mut(&mut self.body.content, locator) else {
             return false;
         };
-        let Some(template) = plain_run_template(paragraph) else {
+        let Some(template) = plain_run_template(&paragraph.content) else {
             return false;
         };
         replace_plain_run(paragraph, text.to_owned(), template);
@@ -1328,11 +1390,11 @@ type RunTemplate = Option<(
     Vec<docx_parse::DirectionScope>,
 )>;
 
-fn plain_run_template(paragraph: &Paragraph) -> Option<RunTemplate> {
-    if paragraph.content.is_empty() {
+fn plain_run_template(content: &[ParagraphContent]) -> Option<RunTemplate> {
+    if content.is_empty() {
         return Some(None);
     }
-    let [ParagraphContent::Inline(InlineNode::Run(run))] = paragraph.content.as_slice() else {
+    let [ParagraphContent::Inline(InlineNode::Run(run))] = content else {
         return None;
     };
     if !run
@@ -1356,7 +1418,7 @@ fn edit_plain_paragraph(
     client_id: u64,
     context: &EditCtx,
 ) -> Result<(Receipt, String)> {
-    let template = plain_run_template(paragraph)
+    let template = plain_run_template(&paragraph.content)
         .ok_or_else(|| Error::UnsupportedParagraphEdit(label.to_owned()))?;
     let current = get_paragraph_text(paragraph);
     let style = paragraph
@@ -2129,6 +2191,31 @@ mod session_save_tests {
             .and_then(|formatting| formatting.tabs.as_deref())
             .unwrap_or_default();
         assert!(tabs.iter().any(|tab| tab.alignment == "center"), "{tabs:?}");
+    }
+
+    #[test]
+    fn empty_insertion_is_reused_until_its_written_paragraph_changes() {
+        use std::sync::Arc;
+
+        let body = concat!(
+            r#"<w:p w14:paraId="0000000A"><w:pPr><w:rPr><w:lang w:val="fr-FR"/></w:rPr></w:pPr></w:p>"#,
+            r#"<w:p w14:paraId="0000000B"><w:r><w:t>Other</w:t></w:r></w:p>"#,
+        );
+        let source = package(&document_xml(body));
+        let mut document = Document::open_collaborative(&source, 2).unwrap();
+        document.replace_paragraph_text("0000000A", "A").unwrap();
+        let first = Arc::clone(&document.empty_insertions[&0].paragraph);
+        document.replace_paragraph_text("0000000B", "B").unwrap();
+        assert!(Arc::ptr_eq(
+            &first,
+            &document.empty_insertions[&0].paragraph
+        ));
+        document.replace_paragraph_text("0000000A", "C").unwrap();
+        let refreshed = &document.empty_insertions[&0].paragraph;
+        assert_eq!(get_paragraph_text(refreshed), "C");
+        document.model_mut();
+        assert!(document.empty_insertions.is_empty());
+        assert!(document.session_write_body.is_none());
     }
 
     #[test]

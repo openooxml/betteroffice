@@ -117,6 +117,21 @@ impl ColumnScale {
             |width| self.pixels(width),
         )
     }
+
+    /// the stored width [`Self::pixels`] truncates to `pixels`, on excel's
+    /// 1/256-character grid (ecma-376 §18.3.1.13).
+    fn width(self, pixels: f32) -> f64 {
+        (f64::from(pixels) * self.dpi / 96.0 / self.digit * 256.0).trunc() / 256.0
+    }
+}
+
+/// the stored width of a column no `<col>` sizes: `defaultColWidth`, else the
+/// width of the screen default [`GridGeometry::new`] lays out.
+pub fn default_col_width(sheet: &Sheet, styles: &Stylesheet) -> f64 {
+    sheet.format.default_col_width.unwrap_or_else(|| {
+        let scale = ColumnScale::screen(NormalFace::from_styles(styles));
+        scale.width(scale.default_pixels(&sheet.format))
+    })
 }
 
 /// row height in points -> pixels at 96dpi.
@@ -222,6 +237,21 @@ pub(crate) fn line_pitch_pt(size_pt: f64, print_dpi: Option<f64>) -> f64 {
 /// the font `cellXfs[0]` resolves to: what a cell inheriting the normal style renders in.
 pub(crate) fn normal_font(styles: &Stylesheet) -> Option<&Font> {
     styles.font_for(0).or_else(|| styles.fonts.first())
+}
+
+pub(crate) fn normal_font_family(styles: &Stylesheet) -> &str {
+    normal_font(styles)
+        .and_then(|font| font.name.as_deref())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or("Calibri")
+}
+
+/// the height in points of a row no `ht` sizes, before autofit.
+pub fn declared_row_height(sheet: &Sheet) -> f64 {
+    sheet
+        .format
+        .default_row_height_pt
+        .unwrap_or(DEFAULT_ROW_HEIGHT_PT)
 }
 
 /// the normal font the row grid measures with; on the print path it is the
@@ -627,6 +657,33 @@ pub struct PrintMetrics {
     pub font_descent: f32,
 }
 
+pub fn print_metrics_for_sheet<E>(
+    sheet: &Sheet,
+    styles: &Stylesheet,
+    dpi: f32,
+    measure: impl FnOnce(&str, f32, bool, bool) -> Result<(f32, f32, f32), E>,
+) -> Result<PrintMetrics, E> {
+    let family = normal_font_family(styles);
+    let size = NormalFace::from_styles(styles).size_pt.clamp(1.0, 409.0) as f32;
+    let font = normal_font(styles);
+    let (digit_width, ascent, descent) = measure(
+        family,
+        size * dpi / 72.0,
+        font.is_some_and(|font| font.bold),
+        font.is_some_and(|font| font.italic),
+    )?;
+    Ok(PrintMetrics {
+        dpi,
+        max_digit_width: digit_width.round().clamp(1.0, 256.0),
+        default_row_height_pt: declared_row_height(sheet).clamp(0.0, 409.0) as f32,
+        default_column_width: sheet.format.default_col_width,
+        font_size_pt: size,
+        font_family: family.into(),
+        font_ascent: ascent,
+        font_descent: descent,
+    })
+}
+
 impl PrintMetrics {
     /// a zero default row height is how a sheet declares `zeroHeight="1"`:
     /// every row without an explicit `ht` collapses, exactly as a zero default
@@ -994,10 +1051,7 @@ impl GridGeometry {
             sheet,
             styles,
             scale.default_pixels(&sheet.format),
-            sheet
-                .format
-                .default_row_height_pt
-                .unwrap_or(DEFAULT_ROW_HEIGHT_PT),
+            declared_row_height(sheet),
             normal,
             scale,
             RowFit::Screen,
@@ -1346,6 +1400,24 @@ mod tests {
 
     fn styles() -> Stylesheet {
         Stylesheet::default()
+    }
+
+    #[test]
+    fn default_col_width_is_the_stored_width_of_the_laid_out_default() {
+        let mut sheet = Sheet::new("s");
+        assert_eq!(
+            default_col_width(&sheet, &styles()),
+            DEFAULT_COL_WIDTH_CHARS
+        );
+        assert_eq!(col_chars_to_px(default_col_width(&sheet, &styles())), 64.0);
+        sheet.format.base_col_width = Some(10);
+        let geometry = GridGeometry::new(&sheet, &styles());
+        assert_eq!(
+            col_chars_to_px(default_col_width(&sheet, &styles())),
+            geometry.col_x(1)
+        );
+        sheet.format.default_col_width = Some(12.5);
+        assert_eq!(default_col_width(&sheet, &styles()), 12.5);
     }
 
     #[test]

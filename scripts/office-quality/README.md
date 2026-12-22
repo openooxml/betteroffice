@@ -56,7 +56,7 @@ Keep `--ref main`; set `branch` to the repository branch to measure. The optiona
 
 The final job requires every selected format and sample and combines the original comparisons. Public runs publish their generated section in the run summary and artifact. Runs are manual only. Score JSON, generated Markdown and `aggregate.json` are retained for 30 days; per-format reports and optional commit PNGs are transferred as seven-day artifacts.
 
-`private_corpus` uploads `section.md` and `aggregate.json` in `visual-fidelity`. It also publishes numbered commit results for each format in the Actions step summaries and in the `visual-fidelity-numbered` artifact for 30 days. The run summary links to the run attempt. Public results never include document names, paths, IDs, text, or images. A reader with a named public benchmark document can match its values at the same commit to identify it in the private set, revealing nothing about any other private document, and setting `DETAIL` to `'coarse'` in `numbered.mjs` reduces the chance of a match. Private runs refuse `samples` lists and render publishing, skip the asset cache, and use `private-step.mjs` to keep detailed script output in private logs.
+`private_corpus` uploads `section.md` and `aggregate.json` in `visual-fidelity`. It also publishes numbered commit results for each format in the Actions step summaries and in the `visual-fidelity-numbered` artifact for 30 days. The run summary links to the run attempt. Numbered results omit document names, paths, and sample IDs. A reader with a named public benchmark document can match its values at the same commit to identify it in the private set, revealing nothing about any other private document, and setting `DETAIL` to `'coarse'` in `numbered.mjs` reduces the chance of a match. Private runs refuse `samples` lists and the public `publish_renders` mode, skip the asset cache, and use `private-step.mjs` to keep detailed script output in private logs.
 
 The numbering key needs no setup. By default it is derived from the private-store read credential. To use a dedicated key, run `openssl rand -hex 32 | gh secret set BENCHMARK_NUMBERING_KEY -R openooxml/betteroffice`. A blank dedicated key uses the default. A dedicated key with fewer than 32 characters after trimming whitespace skips numbered results. Changing the credential when it supplies the key, or changing the dedicated secret, reshuffles the numbers. Numbers are stable only while the key and the document set stay the same. Adding a document can shift later ranks in its format. Without either key, the run publishes aggregates only.
 
@@ -68,7 +68,20 @@ gh workflow run visual-fidelity.yml --ref main -f private_corpus=true -f publish
 
 The README chart uses the benchmark table from the last [**Deploy**](../../.github/workflows/deploy.yml). Deploy after the README update lands to refresh the chart.
 
-With `publish_readme=true`, the run commits the refreshed README benchmark section and `scripts/office-quality/large-set.json` as `openooxml-bot[bot]`. Set `readme_pr=true` to open a pull request instead. Confirm that the bot app has `Pull requests: write` before using this option. If README publishing fails, use `aggregate.json` from the run's `visual-fidelity` artifact, the UTC date from the `prepare` job's "Record the run date" step, and the base Actions run URL and attempt number from the run page. Re-render with `QUALITY_LARGE_SET_SUMMARY=scripts/office-quality/large-set.json node scripts/office-quality/readme.mjs --as large aggregate.json --date YYYY-MM-DD --run-url RUN_URL --run-attempt ATTEMPT README.md`, then commit both files. Unchanged results create no commit. Rerun if branch changes conflict with the update.
+With `publish_readme=true`, the run commits the refreshed README benchmark section and `scripts/office-quality/large-set.json` and `scripts/office-quality/large-set-numbered.json` as `openooxml-bot[bot]`. Set `readme_pr=true` to open a pull request instead. Confirm that the bot app has `Pull requests: write` before using this option. Unchanged results create no commit. Rerun if branch changes conflict with the update.
+
+If README publishing fails, download `aggregate.json` from the run's `visual-fidelity` artifact and `large-set-numbered.json` from the same attempt's `visual-fidelity-numbered` artifact. Use the UTC date from the `prepare` job's "Record the run date" step and the base Actions run URL and attempt number from the run page. From the repository root, render and validate the pair before copying the compact file into place.
+
+```sh
+QUALITY_LARGE_SET_SUMMARY=scripts/office-quality/large-set.json \
+QUALITY_LARGE_SET_NUMBERED=large-set-numbered.json \
+node scripts/office-quality/readme.mjs --as large aggregate.json --date YYYY-MM-DD --run-url RUN_URL --run-attempt ATTEMPT README.md &&
+cp large-set-numbered.json scripts/office-quality/large-set-numbered.json
+```
+
+Commit `README.md` together with both refreshed JSON files in `scripts/office-quality`.
+
+To regenerate the numbered export for the run recorded in `scripts/office-quality/large-set.json`, dispatch Benchmarks on main with `private_corpus=true` and `renumber_run` set to that run ID, then download `large-set-numbered.json` from the new run's `visual-fidelity-numbered` artifact into the repository root. Run `node scripts/office-quality/readme.mjs --as numbered scripts/office-quality/large-set.json large-set-numbered.json`, then copy the validated file to `scripts/office-quality/large-set-numbered.json` and commit it.
 
 A private run also takes `max_parallel` (default 12): the most benchmark jobs it holds at once, so pull request CI keeps the rest of the plan's concurrent jobs (20 on GitHub's free plan). Planning gives each matrix the run uses one slot, then hands out the rest one at a time to the matrix with the most planned runner-minutes per slot, never more slots than it has jobs, so the longest matrix finishes as early as the cap allows. The step summary prints each matrix's slots, runner-minutes and projected wall time, and the run's projected wall. For the full private collection (419 benchmark-matrix jobs) the projection is about 9.1 hours at 12, 8.1 at 13, 7.5 at 14 and 6.9 at 16; the default of 12 leaves 8 of the free plan's 20 concurrent jobs to pull request CI, and a run dispatched in a quiet window can take more; a value below the number of matrices the plan runs stops the run in planning. Public runs are not bounded.
 
@@ -93,6 +106,8 @@ Private corpus runs measure time in a separate `timing` job instead, because the
 The current source's bundled fonts are frozen once and shared by both native builds and LibreOffice. Linux workers use a Fontconfig configuration restricted to that bundle, including its Word-family aliases. Build metadata records source/binary/host hashes, Rust version and optimization settings; reports record fonts, LibreOffice build, runner image, architecture, and comparison-library versions. Local macOS LibreOffice uses system font discovery and reports that distinction.
 
 LibreOffice fidelity separately exports the entire document to PDF, rasterizes every page with the pinned pypdfium2 (PDFium) version at 150 DPI on white, and uses the same Word references, grayscale SSIM, page penalties, and at-most-one-pixel edge adjustment as the existing DOCX comparison. It does not replace the Office references. Sources and references are hash-verified. Scoring omits redundant HTML-gallery PNGs and logs page progress; individual LibreOffice renders remain in artifacts. All selected documents are attempted on every run. Failures stay visible in coverage and diagnostics.
+
+After timing, DOCX benchmarks with the commit probe built using `--lines` align text bands from 150 DPI native renders with the Word reference. The numbered artifact records the first page with evidence that body text moved across a page boundary, along with category, script, and offset buckets. The workflow summary shows document counts, and the probe's temporary pages and line positions are deleted after comparison.
 
 Browser captures load fonts per channel: the published channel uses the font package of the published release. The plan records, per format, the `@betteroffice/fonts` release published from the same release commit (npm `gitHead`) as the published format package, and the `@betteroffice/fonts-cjk` release from the commit of that fonts release (else the one published most recently before it), which is the CJK package its CDN provider points at; the plan records both choices and their basis. The measure job unpacks both, checks each unpacked tarball, and the format packages, against the registry's `dist.integrity`, and serves their assets from the capture server; the published channel takes the provider and manifest of that fonts release, passes it the local asset roots, and fetches no font remotely. The commit channel uses this checkout's font packages. Planning prints the fonts release in the step summary and fails if a published font package cannot be resolved. DOCX captures record, until the last page is drawn, each face their provider offers and loads, base Latin included where the release ships it. Only completed captures are measured: a capture that timed out or errored is never scored, so its fonts are counted as not measured, by timed out and errored, in the arm line and the aggregate. In a completed capture, a face in the provider's advertised set that does not load (an error, an HTTP status or a refused request) fails the measure job after the report is written, as does a completed capture that recorded no font loads, or an arm with no completed capture (nothing was measured); a family the pack does not carry falls back without a failure, and a load that cannot be named from the advertised set is counted as unattributed. The generated section names each channel's font source only. The measure job's log line and `aggregate.json` carry each channel's count of failed faces among those the documents requested, by reason. Face loads are counted for DOCX captures only. The reconciler fails the run when any channel that ran for a format (published, commit or LibreOffice) scored none of that format's documents, naming the format, channel and failed stages, so an empty column never publishes. The step summary starts with the scored and total counts per format and channel, written even when the run fails, so a partial loss is visible before the tables. The reconciler requires every planned shard and document, matching plan hashes, builds, font bundles, versions, and measurement settings before updating the README or R2. Download `docx-benchmark-diagnostics-*` for per-trial durations, commands, logs, first-page native PNGs, and full LibreOffice renders. These artifacts expire after seven days. `docx-native-*` contains the executable builds and font bundle. Artifacts are never committed.
 
@@ -131,10 +146,24 @@ Bucket-scoped Object Read & Write access to `betteroffice-fidelity` is sufficien
 written last, so it never points at an incomplete upload. Every published SHA is kept.
 
 Missing format reports or incomplete render artifacts prevent publication. An R2 upload failure
-also stops the final job before the README update. [`apps/fidelity`](../../apps/fidelity)
-serves the benchmarks site: an overview that charts
-`report.json` with the README's aggregation rules, and a viewer that shows those renders next to
-the public Office references, so a page can be compared by swiping or by a difference blend.
+also stops the final job before the README update. The [public render viewer](https://benchmarks.betteroffice.dev/compare)
+shows those renders next to the public Office references using a swipe divider or a difference blend.
+
+### Large-set page images
+
+Private runs can publish paired BetterOffice and Office PNGs when `publish_large_images=true`
+and the repository variable `BENCHMARK_LARGE_IMAGES` is `true`. The checked-in
+`large-images-scope.json` defaults to `none`. Use `all` or `allow-list` to opt in,
+and list stable tokens by format for an allow-list. Set `max_width_px` to a positive integer
+to cap image width or leave it `null` for the original width. A redeploy applies scope
+withdrawals to the current manifest. The benchmarks site serves images for the commit,
+run ID, and attempt in the deployed manifest. Each upload uses keys under
+`large/<sha>/<run-id>-<attempt>/`. Reruns must complete all measurement shards in the
+same attempt before attaching their images to the manifest.
+
+Set an object lifecycle rule in the `betteroffice-fidelity` R2 bucket to expire objects
+under `large/` after N days. Allow enough time for the next private run and site deploy
+(for example, 30 days). The action never deletes objects. Each full attempt can add about 15 GB.
 
 ## Office references
 
@@ -148,6 +177,9 @@ Requires macOS and desktop Word, PowerPoint, or Excel. Office exports a PDF, whi
 The extension selects the app. Output includes `reference.pdf`, numbered PNGs at 150 DPI, and `result.json` with source hashes, Office/macOS versions, font names, UTC timestamps, and export status. The timeout defaults to 120 seconds; override it with `--timeout`.
 
 For XLSX comparisons, add `--xlsx-profile /path/to/profile.json`. The profile specifies `scale_percent`, `margin_pt`, and `pages` with zero-based `sheet` indices and A1 `range` values. Each range must fit one page. The demo's nine-page profile is stored in its metadata under `reference.capture_profile`. This measures worksheet range rendering, not automatic print pagination. The print API ignores frozen panes; the screen-range fallback rejects them. Print settings apply only to the temporary workbook, leaving source bytes unchanged.
+
+Set `BO_XLSX_PAGINATE=1` for `run.mjs` to capture physical pages from each XLSX sample's first visible sheet.
+The native companion writes 150 DPI `page_####.png` files and `result.json` in each sample's `commit-paginated` directory.
 
 ## macOS permissions
 

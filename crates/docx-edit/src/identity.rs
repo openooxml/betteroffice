@@ -531,6 +531,8 @@ pub(crate) struct SourceIndex {
     #[serde(skip)]
     render_theme: OnceLock<docx_parse::Theme>,
     #[serde(skip)]
+    mirror_margins: OnceLock<bool>,
+    #[serde(skip)]
     run_size_sources: Mutex<BTreeMap<String, Option<Arc<ParagraphSizes>>>>,
     #[serde(skip)]
     run_size_paragraphs: Mutex<BTreeMap<usize, BTreeMap<u32, docx_parse::xml::XmlElement>>>,
@@ -610,6 +612,7 @@ impl SourceIndex {
         }
         self.bytes = bytes;
         self.render_theme = OnceLock::new();
+        self.mirror_margins = OnceLock::new();
         Ok(())
     }
 
@@ -634,6 +637,63 @@ impl SourceIndex {
                 .as_ref()
                 .and_then(crate::bridge::package_font_theme)
                 .unwrap_or_default()
+        })
+    }
+
+    pub(crate) fn mirror_margins(&self) -> bool {
+        *self.mirror_margins.get_or_init(|| {
+            use docx_parse::relationships::relationship_types::SETTINGS;
+            use docx_parse::relationships::{
+                RelationshipTarget, parse_relationships, resolve_relationship_target,
+            };
+
+            let limits = docx_parse::ParseLimits::default();
+            let Ok(package) = ooxml_opc::RetainedPackage::from_bytes(self.bytes()) else {
+                return false;
+            };
+            let read = |path: &str| {
+                let position = package.parts().position(|(name, size)| {
+                    name.eq_ignore_ascii_case(path) && size <= limits.max_xml_bytes as u64
+                })?;
+                package.read(position).ok()
+            };
+            let main = self.roots.get("body").map_or("word/document.xml", |body| {
+                body.part_uri.trim_start_matches('/')
+            });
+            let rels = main.rsplit_once('/').map_or_else(
+                || format!("_rels/{main}.rels"),
+                |(directory, name)| format!("{directory}/_rels/{name}.rels"),
+            );
+            let mut budget = docx_parse::ParseBudget::new(&limits);
+            let target = read(&rels)
+                .and_then(|bytes| parse_relationships(&bytes, &rels, &mut budget).ok())
+                .and_then(|relationships| {
+                    relationships.values().find_map(|relationship| {
+                        if !matches!(
+                            relationship.relationship_type.as_str(),
+                            SETTINGS
+                                | "http://purl.oclc.org/ooxml/officeDocument/relationships/settings"
+                        ) {
+                            return None;
+                        }
+                        match resolve_relationship_target(&rels, relationship).ok()? {
+                            RelationshipTarget::Internal(path) => Some(path),
+                            RelationshipTarget::External(_) => None,
+                        }
+                    })
+                });
+            target
+                .as_deref()
+                .and_then(|path| read(path).map(|bytes| (path, bytes)))
+                .or_else(|| read("word/settings.xml").map(|bytes| ("word/settings.xml", bytes)))
+                .is_some_and(|(path, bytes)| {
+                    docx_parse::xml::parse_xml(&bytes, path, &mut budget).is_ok_and(|settings| {
+                        settings
+                            .root()
+                            .and_then(|root| root.child("w", "mirrorMargins"))
+                            .is_some_and(|element| element.parse_boolean("w"))
+                    })
+                })
         })
     }
 
@@ -841,6 +901,7 @@ impl SourceIndex {
             own_digest: OnceLock::new(),
             group_pictures: OnceLock::new(),
             render_theme: OnceLock::new(),
+            mirror_margins: OnceLock::new(),
             run_size_sources: Mutex::new(BTreeMap::new()),
             run_size_paragraphs: Mutex::new(BTreeMap::new()),
             run_size_seeded: OnceLock::new(),

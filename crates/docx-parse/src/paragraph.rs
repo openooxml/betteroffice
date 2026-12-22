@@ -606,10 +606,29 @@ fn parse_paragraph_contents(
         {
             normalized = normalize_deletion_element(child);
             &normalized
+        } else if tracked_context == TrackedContext::Deletion
+            && child.local_name() == "hyperlink"
+            && !holds_field(child)
+        {
+            let mut link = child.clone();
+            normalize_deleted_link(&mut link);
+            normalized = link;
+            &normalized
         } else {
             child
         };
         check_container_beyond_field_nesting(beyond_nesting, child, part)?;
+        if element.name == "w:p"
+            && fields.is_empty()
+            && scopes.is_empty()
+            && let Some(raw) = crate::inline::raw_text_inline(child, budget)
+        {
+            if child.name == "w:r" {
+                runs.push(None);
+            }
+            output.push(ParagraphContent::Inline(InlineNode::RawXml(Box::new(raw))));
+            continue;
+        }
         match child.local_name() {
             "r" => {
                 let source = if element.matches_name("w", "p")
@@ -1172,6 +1191,30 @@ fn filter_field_inline(content: Vec<ParagraphContent>, control: bool) -> Vec<Inl
             _ => None,
         })
         .collect()
+}
+
+fn holds_field(element: &XmlElement) -> bool {
+    matches!(
+        element.local_name(),
+        "fldSimple" | "fldChar" | "instrText" | "delInstrText"
+    ) || element
+        .children
+        .iter()
+        .any(|node| matches!(node, XmlNode::Element(child) if holds_field(child)))
+}
+
+/// Normalizes the runs and controls of a deleted link; children the model keeps as raw XML,
+/// such as a nested revision or link, stay as they are.
+fn normalize_deleted_link(link: &mut XmlElement) {
+    for node in &mut link.children {
+        if let XmlNode::Element(child) = node {
+            match child.local_name() {
+                "r" | "sdt" => *child = normalize_deletion_element(child),
+                "smartTag" | "customXml" | "dir" | "bdo" => normalize_deleted_link(child),
+                _ => {}
+            }
+        }
+    }
 }
 
 pub(crate) fn normalize_deletion_element(element: &XmlElement) -> XmlElement {

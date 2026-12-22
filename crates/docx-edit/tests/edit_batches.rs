@@ -3,6 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use docx_edit::save::session::{SessionSaveError, Unsupported};
 use docx_edit::{
     AtomKind, ChangeTarget, DocumentVersion, EditApplication, EditCtx, EditFailureCode, EditGuard,
     EditHistory, EditOperation, EditRefusal, EditRequest, EditSource, EditStep, EditSuggestion,
@@ -96,6 +97,7 @@ fn r(text: &str) -> String {
 }
 
 const BREAK: &str = "<w:r><w:br/></w:r>";
+const PAGE_BREAK: &str = r#"<w:br w:type="page"/>"#;
 const IMAGE: &str = r#"<w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="457200"/><wp:docPr id="1" name="one"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rIdImage"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#;
 const INLINE_CONTROL: &str = r#"<w:sdt><w:sdtPr><w:tag w:val="inline"/></w:sdtPr><w:sdtContent><w:r><w:t>ctl</w:t></w:r></w:sdtContent></w:sdt>"#;
 const NOTE_REFERENCE: &str = r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#;
@@ -457,6 +459,10 @@ fn set_style(id: &str, style: &str) -> EditStep {
         target: body(id),
         style_id: style.to_owned(),
     })
+}
+
+fn page_break_after(target: ParagraphTarget) -> EditStep {
+    step(EditOperation::InsertPageBreakAfter { target })
 }
 
 fn suggested(mut step: EditStep, author: &str) -> EditStep {
@@ -3155,6 +3161,214 @@ fn insert_refuses_numbered_styles_in_footer_endnote_and_comment_stories() {
 }
 
 #[test]
+fn direct_num_id_zero_restyles_keep_only_direct_left_and_first_line_indents() {
+    let styles = r#"
+        <w:style w:type="paragraph" w:styleId="Block"><w:pPr><w:ind w:start="720" w:right="240" w:hanging="360"/></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Child"><w:basedOn w:val="Block"/></w:style>
+        <w:style w:type="paragraph" w:styleId="First"><w:pPr><w:ind w:left="720" w:right="240" w:firstLine="360"/></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Off"><w:basedOn w:val="Block"/><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr></w:style>"#;
+    let first = r#"<w:ind w:firstLine="180"/>"#;
+    let hanging = r#"<w:ind w:hanging="180"/>"#;
+    for (style, direct, expected) in [
+        ("Block", "", [0.0, 240.0, 0.0]),
+        ("Child", "", [0.0, 240.0, 0.0]),
+        ("First", "", [0.0, 240.0, 0.0]),
+        ("Off", "", [0.0, 240.0, 0.0]),
+        ("Block", r#"<w:ind w:left="180"/>"#, [180.0, 240.0, 0.0]),
+        ("Block", r#"<w:ind w:start="180"/>"#, [180.0, 240.0, 0.0]),
+        ("Block", r#"<w:ind w:right="180"/>"#, [0.0, 180.0, 0.0]),
+        ("Block", first, [0.0, 240.0, 180.0]),
+        ("First", hanging, [0.0, 240.0, -180.0]),
+    ] {
+        let body = p(
+            "00000001",
+            &format!(
+                r#"<w:pPr><w:numPr><w:numId w:val="0"/></w:numPr>{direct}</w:pPr>{}"#,
+                r("Text")
+            ),
+        );
+        let bytes = numbered_style_package(&body, styles);
+        let doc = open_package(&bytes);
+        let before = properties(&doc, "00000001");
+        let undo = UndoSession::new();
+        apply(&doc, &undo, vec![set_style("00000001", style)]);
+        let live = properties(&doc, "00000001");
+        assert_eq!(live.get("numPr"), before.get("numPr"));
+        let keys = ["indentLeft", "indentRight", "indentFirstLine"];
+        assert_eq!(keys.map(|key| number(live.get(key))), expected.map(Some));
+        let is_hanging = expected[2] < 0.0;
+        assert_eq!(live.get("hangingIndent"), Some(&Any::Bool(is_hanging)));
+        let plan = doc.paragraph_save_plan();
+        let part = plan
+            .spliced_parts
+            .iter()
+            .find(|part| part.part == "word/document.xml")
+            .unwrap();
+        assert!(part.legacy_paragraphs.is_empty());
+        assert_eq!(part.paragraph_patches.len(), 1);
+        for (writer, saved) in save_numbered_insertion(&doc, &bytes, 0) {
+            let reopened = open_package(&saved).paragraphs("body").unwrap();
+            for key in keys.into_iter().chain(["pStyle", "hangingIndent"]) {
+                assert_eq!(
+                    live.get(key),
+                    reopened[0].properties.get(key),
+                    "{writer} {style} {direct} {key}"
+                );
+            }
+        }
+        assert!(undo.undo());
+        assert_eq!(properties(&doc, "00000001"), before);
+        assert!(undo.redo());
+        assert_eq!(properties(&doc, "00000001"), live);
+    }
+}
+
+#[test]
+fn direct_num_id_zero_removal_restores_style_indents_after_restyle() {
+    let id = "00000001";
+    let bytes = docx(&p(
+        id,
+        r#"<w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr><w:r><w:t>Text</w:t></w:r>"#,
+    ));
+    let doc = open_package(&bytes);
+    apply(&doc, &UndoSession::new(), vec![set_style(id, "QuoteChild")]);
+    let live = properties(&doc, id);
+    assert_eq!(number(live.get("indentLeft")), Some(0.0));
+    let mut delta = ParaAttrDelta::default();
+    delta.other.insert("numPr".to_owned(), None);
+    doc.set_paragraph_attrs(
+        &EditCtx::local("", ""),
+        &ParaSelector::One(id.to_owned()),
+        &delta,
+    )
+    .unwrap();
+    let cleared = properties(&doc, id);
+    assert!(!cleared.contains_key("numPr"));
+    assert_eq!(number(cleared.get("indentLeft")), Some(720.0));
+    for (_, saved) in save_numbered_insertion(&doc, &bytes, 0) {
+        let reopened = open_package(&saved).paragraphs("body").unwrap();
+        let properties = &reopened[0].properties;
+        assert!(!properties.contains_key("numPr"));
+        assert_eq!(number(properties.get("indentLeft")), Some(720.0));
+    }
+}
+
+#[test]
+fn clearing_numbering_off_preserves_a_prior_first_line_edit() {
+    let first = ParaAttrDelta {
+        indent_first_line: docx_edit::Patch::Set(180.0),
+        ..Default::default()
+    };
+    let mut clear = ParaAttrDelta::default();
+    clear.other.insert("numPr".to_owned(), None);
+    check_first_line_after_clear(&[first, clear]);
+}
+
+#[test]
+fn clearing_numbering_off_preserves_a_simultaneous_first_line_edit() {
+    let mut delta = ParaAttrDelta {
+        indent_first_line: docx_edit::Patch::Set(180.0),
+        ..Default::default()
+    };
+    delta.other.insert("numPr".to_owned(), None);
+    check_first_line_after_clear(&[delta]);
+}
+
+fn block_with_numbering_off(retain_original: bool) -> (Vec<u8>, EditingDoc) {
+    let id = "00000001";
+    let body = p(
+        id,
+        r#"<w:pPr><w:pStyle w:val="Block"/><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr><w:r><w:t>Text</w:t></w:r>"#,
+    );
+    let bytes = numbered_style_package(
+        &body,
+        r#"<w:style w:type="paragraph" w:styleId="Block"><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:style>
+           <w:style w:type="paragraph" w:styleId="Plain"/>"#,
+    );
+    let doc = open_package(&bytes);
+    if !retain_original {
+        doc.set_paragraph_attr(id, "_originalFormatting", Any::Null)
+            .unwrap();
+    }
+    (bytes, doc)
+}
+
+fn check_first_line_after_clear(deltas: &[ParaAttrDelta]) {
+    let id = "00000001";
+    for retain_original in [true, false] {
+        let (bytes, doc) = block_with_numbering_off(retain_original);
+        for delta in deltas {
+            doc.set_paragraph_attrs(
+                &EditCtx::local("", ""),
+                &ParaSelector::One(id.to_owned()),
+                delta,
+            )
+            .unwrap();
+        }
+        let live = properties(&doc, id);
+        assert!(!live.contains_key("numPr"));
+        assert_eq!(number(live.get("indentFirstLine")), Some(180.0));
+        assert_eq!(live.get("hangingIndent"), Some(&Any::Bool(false)));
+        for (writer, saved) in save_numbered_insertion(&doc, &bytes, 0) {
+            let (_, xml) = ooxml_opc::unzip_parts(&saved)
+                .unwrap()
+                .into_iter()
+                .find(|(part, _)| part == "word/document.xml")
+                .unwrap();
+            let xml = String::from_utf8(xml).unwrap();
+            assert!(!xml.contains("w:hanging="), "{writer} {xml}");
+            let reopened = open_package(&saved).paragraphs("body").unwrap();
+            let attrs = &reopened[0].properties;
+            assert!(!attrs.contains_key("numPr"));
+            assert_eq!(number(attrs.get("indentLeft")), Some(720.0));
+            if retain_original {
+                assert!(!xml.contains("<w:ind "), "{writer} {xml}");
+                assert_eq!(number(attrs.get("indentFirstLine")), Some(-360.0));
+                assert_eq!(attrs.get("hangingIndent"), Some(&Any::Bool(true)));
+            } else {
+                assert!(xml.contains(r#"w:firstLine="180""#), "{writer} {xml}");
+                assert_eq!(number(attrs.get("indentFirstLine")), Some(180.0));
+                assert_eq!(attrs.get("hangingIndent"), Some(&Any::Bool(false)));
+            }
+        }
+    }
+}
+
+#[test]
+fn clearing_numbering_off_with_a_style_change_skips_old_indents() {
+    let id = "00000001";
+    let mut delta = ParaAttrDelta::default();
+    delta.other.insert("numPr".to_owned(), None);
+    delta
+        .other
+        .insert("pStyle".to_owned(), Some(Any::from("Plain")));
+    for retain_original in [true, false] {
+        let (bytes, doc) = block_with_numbering_off(retain_original);
+        doc.set_paragraph_attrs(
+            &EditCtx::local("", ""),
+            &ParaSelector::One(id.to_owned()),
+            &delta,
+        )
+        .unwrap();
+        let live = properties(&doc, id);
+        assert!(!live.contains_key("numPr"));
+        assert_eq!(live.get("pStyle"), Some(&Any::from("Plain")));
+        assert_eq!(number(live.get("indentLeft")), Some(0.0));
+        assert_eq!(number(live.get("indentFirstLine")), Some(0.0));
+        assert_eq!(live.get("hangingIndent"), Some(&Any::Bool(false)));
+        for (_, saved) in save_numbered_insertion(&doc, &bytes, 0) {
+            let reopened = open_package(&saved).paragraphs("body").unwrap();
+            let attrs = &reopened[0].properties;
+            assert!(!attrs.contains_key("numPr"));
+            assert_eq!(attrs.get("pStyle"), live.get("pStyle"));
+            assert!(!attrs.contains_key("indentLeft"));
+            assert!(!attrs.contains_key("indentFirstLine"));
+            assert_eq!(attrs.get("hangingIndent"), Some(&Any::Bool(false)));
+        }
+    }
+}
+
+#[test]
 fn restyle_to_a_numbered_style_is_refused_regardless_of_direct_numbering() {
     for direct in [
         "",
@@ -4511,6 +4725,280 @@ fn suggested_text_steps_author_revisions_that_resolve() {
 }
 
 #[test]
+fn page_break_after_preserves_the_body_and_section_boundaries() {
+    let closing = p(
+        "00000002",
+        &format!(
+            r#"<w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr>{}"#,
+            r("Closing")
+        ),
+    );
+    let fixture = format!(
+        "{}{closing}{}{}",
+        p("00000001", &r("First")),
+        p("00000003", ""),
+        p("00000004", &r("Last")),
+    );
+    for (id, expected, new_count) in [
+        ("00000001", &["First", "", "Closing", "", "Last"][..], 1),
+        ("00000002", &["First", "Closing", "", "", "Last"], 1),
+        ("00000003", &["First", "Closing", "", "Last"], 0),
+        ("00000004", &["First", "Closing", "", "Last", "", ""], 2),
+    ] {
+        let doc = open(&fixture);
+        let section = properties(&doc, "00000002");
+        let undo = UndoSession::new();
+        let request = request(&doc, vec![page_break_after(body(id))]);
+        let before = doc.encode_state_as_update_v1();
+        let validation = doc.validate_edits(&request).unwrap().unwrap();
+        let preview = &validation.previews[0];
+        assert_eq!(preview.target, EditTarget::Paragraph(body(id)));
+        assert_eq!(preview.new_paragraph_count, new_count);
+        assert!(!preview.would_create_revisions);
+        assert_eq!(doc.encode_state_as_update_v1(), before);
+
+        let applied = apply_request(&doc, &undo, &request);
+        assert_eq!(validation.would_apply, applied.applied);
+        assert_eq!(preview.would_change, applied.receipts[0].changed);
+        assert_eq!(
+            applied.receipts[0].new_paragraphs.len(),
+            preview.new_paragraph_count as usize
+        );
+        assert_eq!(applied.changed_stories, ["body"]);
+        assert_eq!(accepted(&doc), expected.to_vec());
+        assert_eq!(properties(&doc, "00000002"), section);
+        let break_id = applied.receipts[0]
+            .new_paragraphs
+            .first()
+            .map_or(id, |paragraph| paragraph.para_id.as_str());
+        let ids = para_ids(&doc);
+        let slot = ids.iter().position(|para_id| para_id == id).unwrap();
+        assert_eq!(ids[slot + usize::from(new_count != 0)], break_id);
+        let segments = doc.paragraph_segments("body", break_id).unwrap().unwrap();
+        assert!(matches!(
+            &segments[..],
+            [embed, mark] if matches!(&embed.content, SegmentContent::OtherEmbed { kind, .. } if kind == "pageBreak")
+                && !active(&embed.attributes, "ins")
+                && matches!(&mark.content, SegmentContent::Pilcrow(_))
+        ));
+    }
+}
+
+#[test]
+fn page_break_stays_in_an_empty_paragraph_with_existing_markup() {
+    let existing_break = format!("<w:r>{PAGE_BREAK}</w:r>");
+    let last = p("00000002", &r("Last"));
+    for content in [
+        r#"<w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr>"#,
+        existing_break.as_str(),
+        r#"<w:bookmarkStart w:id="7" w:name="Mark"/><w:bookmarkEnd w:id="7"/>"#,
+        r#"<w:proofErr w:type="spellStart"/>"#,
+    ] {
+        let target = p("00000001", content);
+        let doc = open(&format!("{target}{last}"));
+        assert_eq!(accepted(&doc), ["", "Last"]);
+        let target_properties = properties(&doc, "00000001");
+        let before = doc.story_segments("body").unwrap();
+        let request = request(&doc, vec![page_break_after(body("00000001"))]);
+        let preview = doc.validate_edits(&request).unwrap().unwrap();
+        assert_eq!(preview.previews[0].new_paragraph_count, 0);
+        let result = apply_request(&doc, &UndoSession::new(), &request);
+        assert!(result.receipts[0].new_paragraphs.is_empty());
+        assert_eq!(para_ids(&doc), ["00000001", "00000002"]);
+        assert_eq!(accepted(&doc), ["", "Last"]);
+        assert_eq!(properties(&doc, "00000001"), target_properties);
+
+        let mut segments = doc.story_segments("body").unwrap();
+        assert!(matches!(
+            segments.remove(0).content,
+            SegmentContent::OtherEmbed { kind, .. } if kind == "pageBreak"
+        ));
+        assert_eq!(segments, before);
+    }
+}
+
+#[test]
+fn page_break_stays_in_the_empty_paragraph_after_a_table() {
+    let table = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>"#,
+        p("0000C001", &r("Cell")),
+    );
+    let last = p("00000002", &r("Last"));
+    let doc = open(&format!("{table}{}{last}", p("00000001", "")));
+    let request = request(&doc, vec![page_break_after(body("00000001"))]);
+    let preview = doc.validate_edits(&request).unwrap().unwrap();
+    assert_eq!(preview.previews[0].new_paragraph_count, 0);
+    let result = apply_request(&doc, &UndoSession::new(), &request);
+    assert!(result.receipts[0].new_paragraphs.is_empty());
+    assert_eq!(para_ids(&doc), ["00000001", "00000002"]);
+
+    let segments = doc.paragraph_segments("body", "00000001").unwrap().unwrap();
+    let [table, page_break, mark] = segments.as_slice() else {
+        panic!("expected a table, a page break and a paragraph mark: {segments:?}");
+    };
+    assert!(matches!(
+        &table.content,
+        SegmentContent::OtherEmbed { kind, .. } if kind == "table"
+    ));
+    assert!(matches!(
+        &page_break.content,
+        SegmentContent::OtherEmbed { kind, .. } if kind == "pageBreak"
+    ));
+    assert!(matches!(&mark.content, SegmentContent::Pilcrow(_)));
+}
+
+#[test]
+fn page_break_refuses_without_a_final_mark_or_on_a_tracked_change_or_field_result() {
+    let trailing_break = format!("{}<w:r>{PAGE_BREAK}</w:r>", r("Last"));
+    let tracked = r#"<w:ins w:id="7" w:author="Ann"><w:r><w:t>Last</w:t></w:r></w:ins>"#;
+    let field = concat!(
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+        r#"<w:r><w:instrText xml:space="preserve"> 0 </w:instrText></w:r>"#,
+        r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+    );
+    let field_result = format!(
+        "{}{}{}",
+        p("00000002", field),
+        p("00000001", &r("Cached")),
+        p("00000003", r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#),
+    );
+    for (fixture, code, message) in [
+        (
+            p("00000001", &trailing_break),
+            EditFailureCode::Unsupported,
+            "the body story does not end in a paragraph mark",
+        ),
+        (
+            p("00000001", tracked),
+            EditFailureCode::TrackedRevisionConflict,
+            "the paragraph carries a tracked change",
+        ),
+        (
+            field_result,
+            EditFailureCode::Unsupported,
+            "the paragraph holds a field's cached result",
+        ),
+    ] {
+        let doc = open(&fixture);
+        let undo = UndoSession::new();
+        let before = doc.encode_state_as_update_v1();
+        let request = request(&doc, vec![page_break_after(body("00000001"))]);
+        let preview = doc.validate_edits(&request).unwrap().unwrap_err();
+        assert_eq!(preview.failure.code, code);
+        assert_eq!(preview.failure.message, message);
+        assert_eq!(preview.failure.step_index, Some(0));
+        assert_eq!(
+            doc.apply_edits(&request, &undo).unwrap().unwrap_err(),
+            preview
+        );
+        assert_eq!(doc.encode_state_as_update_v1(), before);
+        assert_eq!(doc.version(), request.expect_version);
+        assert!(!undo.can_undo());
+    }
+}
+
+#[test]
+fn native_save_refuses_a_session_inserted_page_break() {
+    let doc = open(&format!(
+        "{}{}",
+        p("00000001", &r("First")),
+        p("00000002", &r("Last")),
+    ));
+    apply(
+        &doc,
+        &UndoSession::new(),
+        vec![page_break_after(body("00000001"))],
+    );
+    let saved = doc.save_docx();
+    assert!(
+        matches!(
+            &saved,
+            Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, paragraph: 1, .. }))
+                if kind == "pageBreak"
+        ),
+        "{saved:?}"
+    );
+}
+
+#[test]
+fn page_break_undoes_with_the_rest_of_the_batch() {
+    let doc = open(&p("00000001", &r("First")));
+    let undo = UndoSession::new();
+    let before = doc.paragraphs("body").unwrap();
+    let segments_before = doc.story_segments("body").unwrap();
+    let request = request(
+        &doc,
+        vec![
+            page_break_after(body("00000001")),
+            insert_paragraphs(
+                "00000001",
+                TargetEdge::End,
+                vec![new_paragraph("Last", None)],
+            ),
+        ],
+    );
+    let validation = doc.validate_edits(&request).unwrap().unwrap();
+    assert_eq!(validation.previews[0].new_paragraph_count, 1);
+    let applied = apply_request(&doc, &undo, &request);
+    assert_eq!(applied.receipts[0].new_paragraphs.len(), 1);
+    assert_eq!(accepted(&doc), ["First", "", "Last"]);
+    let break_id = &applied.receipts[0].new_paragraphs[0].para_id;
+    assert_eq!(&para_ids(&doc)[1], break_id);
+    assert!(!active(&embed_marks(&doc, "pageBreak"), "ins"));
+    assert!(undo.undo());
+    assert!(!undo.can_undo());
+    assert_eq!(doc.paragraphs("body").unwrap(), before);
+    assert_eq!(doc.story_segments("body").unwrap(), segments_before);
+}
+
+#[test]
+fn page_break_refusals_leave_the_batch_unchanged() {
+    let doc = open(&format!(
+        r#"{}<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>"#,
+        p("00000001", &r("Body")),
+        p("0000C001", &r("Cell")),
+    ));
+    let undo = UndoSession::new();
+    let valid = page_break_after(body("00000001"));
+    let mut stale = request(&doc, vec![valid.clone()]);
+    stale.expect_version = DocumentVersion::from("stale");
+    let before = doc.encode_state_as_update_v1();
+    let version = doc.version();
+    for (request, code) in [
+        (stale, EditFailureCode::StaleVersion),
+        (
+            request(&doc, vec![valid.clone(), page_break_after(body("missing"))]),
+            EditFailureCode::MissingTarget,
+        ),
+        (
+            request(
+                &doc,
+                vec![page_break_after(para("body:t0:r0c0", "0000C001"))],
+            ),
+            EditFailureCode::Unsupported,
+        ),
+        (
+            request(&doc, vec![suggested(valid.clone(), "Ann")]),
+            EditFailureCode::Unsupported,
+        ),
+        (
+            request(&doc, vec![guarded(valid, "Body")]),
+            EditFailureCode::InvalidStep,
+        ),
+    ] {
+        let preview = doc.validate_edits(&request).unwrap().unwrap_err();
+        assert_eq!(preview.failure.code, code);
+        assert_eq!(
+            doc.apply_edits(&request, &undo).unwrap().unwrap_err(),
+            preview
+        );
+        assert_eq!(doc.encode_state_as_update_v1(), before);
+        assert_eq!(doc.version(), version);
+        assert!(!undo.can_undo());
+    }
+}
+
+#[test]
 fn validation_previews_the_resolved_plan_without_reserving() {
     let doc = basic();
     let steps = vec![
@@ -4758,6 +5246,7 @@ fn requests_decode_from_json_and_malformed_input_is_an_error() {
     for malformed in [
         r#"{"steps":[]}"#,
         r#"{"expectVersion":"v","steps":[{"op":"moveText"}]}"#,
+        r#"{"expectVersion":"v","steps":[{"op":"insertPageBreakAfter","target":{"story":"body","paraId":"p"},"offset":0}]}"#,
         r#"{"expectVersion":"v","steps":[],"extra":1}"#,
         r#"{"expectVersion":"v","steps":[{"op":"deleteText","target":{"kind":"range","story":"body","start":{"paraId":"p","offset":-1},"end":{"paraId":"p","offset":1},"view":"accepted"}}]}"#,
         r#"{"expectVersion":"v","steps":[{"op":"deleteText","target":{"kind":"paragraph","story":"body","paraId":"p"},"expect":{"txt":"x"}}]}"#,

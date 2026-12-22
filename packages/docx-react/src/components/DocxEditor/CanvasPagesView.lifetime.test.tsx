@@ -4,7 +4,8 @@ import { afterAll, afterEach, expect, mock, spyOn, test } from 'bun:test';
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
 
-import type { DisplayList, GlyphOutlineProvider } from '@betteroffice/docx/layout/render';
+import type { DisplayList } from '@betteroffice/docx/layout/render';
+import type { GlyphOutlineProvider } from '../../../../../shared/glyphCache';
 import { CanvasPagesView } from './CanvasPagesView';
 
 const { act, cleanup, render } = await import('@testing-library/react');

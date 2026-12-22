@@ -1,10 +1,11 @@
 import { PRESENTATION_COMMAND_MUTATIONS, hitGeometry, indexGeometry, PptxWorkerUnsupportedError } from '@betteroffice/pptx/worker';
-import type { PptxEditRefusal, PptxFontFace } from '@betteroffice/pptx';
+import { prepareDirectMutation } from '../../../../shared/pptxCommandArguments';
+import { StaleProposalError, type PptxEditRefusal, type PptxFontFace, type PresentationHandle, type SavePresentationOptions } from '@betteroffice/pptx';
 import type {
   PresentationCommandAccessMethods, PresentationCommandMutationMethods, PresentationCommandMutation,
   PresentationCommandAccessMethod,
 } from '@betteroffice/pptx/worker';
-import { invokePeerless } from './peerlessObjectCommands';
+import { copyExportFaceBytes, invokePeerless } from './peerlessObjectCommands';
 import { peerlessGestureActive } from './peerlessViewStore';
 import { PptxCommandAdmissionError } from '../commands/createPptxCommandStore';
 import type { PptxCommandStore } from '../commands/types';
@@ -20,6 +21,7 @@ export type PptxAsyncEditorAccess = {
   [K in PresentationCommandAccessMethod]: (...args: Parameters<PresentationCommandAccessMethods[K]>) => Promise<ReturnType<PresentationCommandAccessMethods[K]>>;
 } & { [K in keyof PresentationCommandMutationMethods]: (...args: Parameters<PresentationCommandMutationMethods[K]>) => Promise<ReturnType<PresentationCommandMutationMethods[K]>>
 } & Pick<PptxWorkerEditorApi, 'version' | 'readContent' | 'findText' | 'validateEdits' | 'applyEdits'> & {
+  renderPng: PresentationHandle['renderPng'];
   registerFont(face: PptxFontFace): Promise<number>;
   registerFallbackFont(face: PptxFontFace): Promise<number>;
 };
@@ -30,7 +32,7 @@ export type PptxAsyncEditorApi = Omit<PptxWorkerEditorApi,
 } & Pick<PptxAsyncEditorAccess, 'exportStructured' | 'exportMarkdown'> & {
   handleAsync(): Promise<PptxAsyncEditorAccess>;
   /** Flushes pending input, serializes the presentation to .pptx bytes and hands them to onSave. Does not download. */
-  save(): Promise<Uint8Array>;
+  save(options?: SavePresentationOptions): Promise<Uint8Array>;
   /** @deprecated Use {@link save}, which is async on the default editor. */
   saveAsync(): Promise<Uint8Array>;
   /** `unrecoveredIntents` lists edits made just before the failure that recovery left out because their outcome is unknown. */
@@ -59,12 +61,12 @@ export function peerlessPositionAtPoint(run: PeerlessPresentation, canvas: HTMLC
 }
 
 export function notifyingSaveApi(api: PptxAsyncEditorApi, saved: (bytes: Uint8Array) => void): PptxAsyncEditorApi {
-  const save = async () => { const bytes = await api.save(); saved(bytes); return bytes; };
+  const save = async (options?: SavePresentationOptions) => { const bytes = await api.save(options); saved(bytes); return bytes; };
   const descriptors = Object.getOwnPropertyDescriptors(api);
   return Object.defineProperties({}, {
     ...descriptors,
     save: { ...descriptors.save, value: save },
-    saveAsync: { ...descriptors.saveAsync, value: save },
+    saveAsync: { ...descriptors.saveAsync, value: () => save() },
   }) as PptxAsyncEditorApi;
 }
 
@@ -73,6 +75,10 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
   function admit(): void {
     run.require();
     if (peerlessGestureActive(run.store)) throw new PptxCommandAdmissionError('gesture-active');
+  }
+  function admitMutation(): void {
+    admit();
+    if (run.store.getSnapshot().editState.readOnly) throw new PptxCommandAdmissionError('read-only');
   }
   async function fenced<T>(operation: () => Promise<T>): Promise<T> {
     admit();
@@ -86,13 +92,19 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
   const read = <K extends PresentationCommandAccessMethod>(method: K, ...args: Parameters<PresentationCommandAccessMethods[K]>) =>
     fenced(() => run.client.access?.(method, ...args) ?? Promise.reject(new PptxWorkerUnsupportedError(method)));
   const register = async (face: PptxFontFace, fallback: boolean): Promise<number> => {
-    admit();
+    admitMutation();
     const operation = run.store.dispatch({ kind: 'registerFont', payload: { font: { ...face, bytes: face.bytes.slice().buffer },
       fallback, inputTime: performance.now(), undoGroup: 'font' } }, caller);
     await run.installFont(face);
     const ack = await operation;
     run.require();
-    if (ack.fontId === undefined) throw new Error(ack.outcomes[0]?.reason ?? 'Font registration refused');
+    if (ack.fontId === undefined) {
+      const reason = ack.outcomes[0]?.reason;
+      if (reason === 'invalid-payload' || reason === 'read-only') {
+        throw new PptxCommandAdmissionError(reason === 'invalid-payload' ? 'invalid-arguments' : reason);
+      }
+      throw new Error(reason ?? 'Font registration refused');
+    }
     await run.client.flush();
     await installed();
     return ack.fontId;
@@ -110,7 +122,10 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     get commands() { run.require(); return commands ?? unsupported('commands'); },
     get hydrated() { run.require(); return run.hydrated; },
     get failure() { return run.failure; },
-    save: () => fenced(() => run.client.save()),
+    save: async (options) => {
+      const snapshot = options ? structuredClone(options) : undefined;
+      return fenced(() => run.client.save(snapshot));
+    },
     saveAsync: () => api.save(),
     recoverySave: () => run.recover(),
     whenHydrated: installed,
@@ -162,11 +177,21 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     }),
   };
   const mutations = Object.fromEntries(PRESENTATION_COMMAND_MUTATIONS.map((method) => [method, async (...args: unknown[]) => {
-    admit();
-    const ack = await invokePeerless(run, { method, args } as PresentationCommandMutation, caller);
+    admitMutation();
+    const mutation = { method, args } as PresentationCommandMutation;
+    const direct = prepareDirectMutation(mutation);
+    const ack = await invokePeerless(run, direct ?? mutation, caller);
     run.require();
     const refused = ack.outcomes.find((outcome) => outcome.status === 'refused' || outcome.status === 'cancelled');
     if (refused) {
+      if (refused.staleProposalTargets) throw new StaleProposalError(refused.staleProposalTargets);
+      const result = ack.mutationResult as { seq: number; error: { name: string; message: string;
+        type?: 'type' | 'range' | 'syntax'; cause?: string } } | undefined;
+      if (direct && refused.reason === 'invalid-payload' && result?.seq === refused.seq && result.error) {
+        const { type, name, message, cause } = result.error;
+        const Constructor = type === 'type' ? TypeError : type === 'range' ? RangeError : type === 'syntax' ? SyntaxError : Error;
+        throw Object.assign(new Constructor(message), { name }, cause === undefined ? undefined : { cause });
+      }
       throw new PptxCommandAdmissionError(refused.reason === 'invalid-payload' ? 'invalid-arguments'
         : refused.reason === 'read-only' ? 'read-only' : 'target-changed');
     }
@@ -174,17 +199,35 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     return ack.mutationResult;
   }])) as Pick<PptxAsyncEditorAccess, keyof PresentationCommandMutationMethods>;
   const access: PptxAsyncEditorAccess = Object.freeze({
-    ...mutations,
+    snapshot: () => read('snapshot'),
+    story: (id) => read('story', id),
+    findText: api.findText,
+    validateEdits: api.validateEdits,
+    exportStructured: api.exportStructured,
+    exportMarkdown: api.exportMarkdown,
+    searchText: (query, options) => read('searchText', query, options),
+    listProposals: () => read('listProposals'),
+    comments: () => read('comments'),
+    previewProposal: (id) => read('previewProposal', id),
+    layoutProposalSlide: (id, index) => read('layoutProposalSlide', id, index),
+    layoutProposalDiffSlide: (id, index) => read('layoutProposalDiffSlide', id, index),
+    layoutProposalDiffSlideById: (id, slideId) => read('layoutProposalDiffSlideById', id, slideId),
+    proposalSlideStrip: (id) => read('proposalSlideStrip', id),
+    layoutSlide: (index) => read('layoutSlide', index),
     encodeStateVector: () => read('encodeStateVector'),
     encodeStateAsUpdate: (vector) => read('encodeStateAsUpdate', vector),
-    proposalSlideStrip: (id) => read('proposalSlideStrip', id),
-    layoutProposalDiffSlideById: (id, slideId) => read('layoutProposalDiffSlideById', id, slideId),
-    previewProposal: (id) => read('previewProposal', id), layoutSlide: (index) => read('layoutSlide', index),
-    layoutProposalSlide: (id, index) => read('layoutProposalSlide', id, index), layoutProposalDiffSlide: (id, index) => read('layoutProposalDiffSlide', id, index),
-    comments: () => read('comments'), snapshot: () => read('snapshot'), story: (id) => read('story', id), findText: api.findText,
-    searchText: (query, options) => read('searchText', query, options), listProposals: () => read('listProposals'),
-    exportStructured: api.exportStructured, exportMarkdown: api.exportMarkdown,
-    version: api.version, readContent: api.readContent, validateEdits: api.validateEdits, applyEdits: api.applyEdits,
+    isProposalsAvailable: () => read('isProposalsAvailable'),
+    anchorCaret: (id, index) => read('anchorCaret', id, index),
+    resolveCaretAnchor: (anchor) => read('resolveCaretAnchor', anchor),
+    mediaBytes: (path) => read('mediaBytes', path),
+    readCommandContent: (request) => read('readCommandContent', request),
+    layouts: () => read('layouts'),
+    metafileSvg: (path) => read('metafileSvg', path),
+    replaceExportFace: async (family, bytes) => read('replaceExportFace', family, copyExportFaceBytes(bytes)),
+    renderPng: (target, options) => fenced(() => run.client.renderPng?.(target, options) ??
+      Promise.reject(new PptxWorkerUnsupportedError('renderPng'))),
+    ...mutations,
+    version: api.version, readContent: api.readContent, applyEdits: api.applyEdits,
     registerFont: (face) => register(face, false), registerFallbackFont: (face) => register(face, true),
   });
   return Object.defineProperties(api, {

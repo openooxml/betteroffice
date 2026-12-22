@@ -10,12 +10,12 @@ export const preflightWasmState = createPreflightState({
   initAsync: wasmInit,
 });
 
-/** @experimental Load the font preflight wasm on demand. Idempotent. */
+/** Load the font preflight wasm on demand. Idempotent. */
 export function preloadPreflightWasm(input?: PreflightWasmInput): Promise<void> {
   return preflightWasmState.preload(input);
 }
 
-/** @experimental Font faces for the active sheet's A1:T50 region, without opening the engine. */
+/** Font faces for the active sheet's A1:T50 region, without opening the engine. */
 export async function fontPreflight(bytes: Uint8Array): Promise<FontPreflight> {
   await preflightWasmState.preload();
   return JSON.parse(font_preflight(bytes)) as FontPreflight;

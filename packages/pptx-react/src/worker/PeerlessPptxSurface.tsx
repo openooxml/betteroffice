@@ -1,4 +1,5 @@
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
+import { useAutosave } from '../../../../shared/autosave/useAutosave';
 import { initialPptxZoom } from '../initialPptxZoom';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, PointerEvent, RefObject } from 'react';
@@ -561,7 +562,46 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     {plugins.managed && <PluginDock host={plugins.host} placement="bottom" activations={plugins.activations.filter((entry) => entry.plugin.panel?.placement === 'bottom')} available={available} />}
     {presentation && <PeerlessNotes run={presentation} onError={(error) => callbacks.current.onError?.(error)} />}
     {contextMenu.element}
+    {props.autosave !== undefined && !props.collaboration && presentation && <AutosaveBridge props={props} presentation={presentation} api={api} />}
   </div></PptxCommandContext.Provider>;
+}
+
+function AutosaveBridge({ props, presentation, api }: {
+  props: PptxAsyncEditorInternalProps; presentation: PeerlessPresentation; api: RefObject<PptxAsyncEditorApi | null>;
+}) {
+  const postponed = useRef(false);
+  useAutosave({
+    autosave: props.autosave,
+    blocked: props.readOnly || !props.onSave,
+    onSaveState: props.onSaveState,
+    save: async () => {
+      const value = api.current;
+      if (!value || !presentation.current) return null;
+      postponed.current = !presentation.hydrated;
+      if (postponed.current || presentation.store.getSnapshot().editState.readOnly) return null;
+      const bytes = await value.save();
+      if (api.current !== value) return null;
+      props.onSave?.(bytes);
+      return bytes.byteLength;
+    },
+    subscribe: (changed) => {
+      let version = presentation.client.state.version;
+      const unsubscribe = presentation.client.subscribe((ack) => {
+        if (ack.version === version || !ack.outcomes.some((outcome) => outcome.committed)) return;
+        version = ack.version;
+        changed(version);
+      });
+      const stopVisual = presentation.subscribeVisual(() => {
+        if (!postponed.current || !presentation.hydrated) return;
+        postponed.current = false;
+        changed(version);
+      });
+      return () => { unsubscribe(); stopVisual(); postponed.current = false; };
+    },
+    version: () => presentation.client.state.version,
+    opened: presentation.openedVersion,
+  }, presentation);
+  return null;
 }
 
 const noProposals: Proposal[] = [];

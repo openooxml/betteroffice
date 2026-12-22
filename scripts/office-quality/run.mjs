@@ -344,6 +344,35 @@ for (const format of selectedFormats) {
     }
     await recordFonts(samples.filter((sample) => sample.format === format), format, channel);
   }
+  if (format === 'xlsx' && process.env.BO_XLSX_PAGINATE === '1') {
+    const native = resolve(output, 'xlsx-print-native');
+    await command(process.execPath, [
+      'scripts/office-quality/build-format.mjs',
+      'xlsx-print',
+      '.',
+      native,
+    ]);
+    for (const sample of samples.filter((sample) => sample.format === 'xlsx')) {
+      const directory = resolve(sample.directory, 'commit-paginated');
+      try {
+        await command(resolve(native, 'xlsx-print-bench'), [sample.source, directory]);
+      } catch (error) {
+        await mkdir(directory, { recursive: true });
+        await writeFile(
+          resolve(directory, 'result.json'),
+          JSON.stringify(
+            {
+              status: 'error',
+              sample_id: sample.id,
+              message: error.stderr?.trim() || error.message,
+            },
+            null,
+            2,
+          ) + '\n',
+        );
+      }
+    }
+  }
 }
 const docxSamples = samples.filter((sample) => sample.format === 'docx');
 const fontProblems = docxSamples.length ? fontFailures(docxSamples) : [];

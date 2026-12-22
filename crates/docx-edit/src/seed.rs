@@ -23,15 +23,16 @@ use crate::list_marker::{LEVELS, numbering_level};
 use crate::ops::{paragraph::ParagraphRecord, text::OverlayRun};
 use crate::script_fonts::ScriptFontUse;
 use crate::structured::source::{
-    CellLayout, CommentWrites, InlineRecord, InlineSource, Pin, Provenance, RawSource, ReadSource,
-    Relocated, Represented, RowLayout, SourceMerge, SourceParts, Step, TableLayout, Witness,
-    story_root,
+    CellLayout, CommentWrites, DOCUMENT_PART, InlineRecord, InlineSource, Pin, Provenance,
+    RawSource, ReadSource, RelationshipTarget, Relocated, Represented, RowLayout, SourceMerge,
+    SourceParts, Step, TableLayout, Witness, story_root,
 };
 use crate::structured::{BreakType, Revision, RevisionKind, StoryKind};
 use crate::{EditCtx, EditingDoc, RawOp};
 
 type JsonObject = BTreeMap<String, Value>;
 pub(crate) type PatchTableStyles = BTreeMap<String, (Option<Value>, Option<Value>)>;
+pub(crate) const CELL_EDGE_CONTEXTUAL_SPACING: &str = "cellEdgeContextualSpacing";
 
 /// Marks state seeded with sequence metadata. State written before sequence numbering
 /// lacks this key and keeps cached SEQ results.
@@ -44,6 +45,15 @@ pub(crate) const RAW_INLINE_KIND: &str = "rawInline";
 /// Writes the first marker, so a seed keeps the operation ids an earlier seed of the same
 /// document gave its stories and session: replicas that seeded it before still converge.
 const SEQUENCE_METADATA_CLIENT: u64 = 0x1_0000_05e9;
+
+fn cell_spacing_client(style_id: &str, inherited: bool) -> u64 {
+    let hash = style_id
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    (1 << 51) | ((hash & ((1 << 50) - 1)) << 1) | u64::from(inherited)
+}
 
 pub(crate) fn seed_opaque_sequences(document: &EditingDoc, names: &[String], seeded: Option<bool>) {
     let mut txn = document.transact_for(&EditCtx::system(""));
@@ -82,15 +92,50 @@ pub(crate) fn seed_opaque_sequences(document: &EditingDoc, names: &[String], see
         return;
     }
     drop(txn);
-    let marker = yrs::Doc::with_client_id(SEQUENCE_METADATA_CLIENT);
-    let root = marker.get_or_insert_map(crate::identity::SESSION);
-    let mut marker_txn = marker.transact_mut();
-    root.insert(&mut marker_txn, OPAQUE_SEQUENCES, names);
-    let update = marker_txn.encode_update_v1();
-    drop(marker_txn);
+    let update = seed_marker(SEQUENCE_METADATA_CLIENT, OPAQUE_SEQUENCES, names);
     document
         .apply_verbatim_v1(&update)
         .expect("a one-entry session update applies");
+}
+
+pub(crate) fn seed_cell_edge_spacing(document: &EditingDoc, spacing: Option<(&str, bool)>) {
+    use yrs::updates::decoder::Decode;
+
+    let mut txn = document.transact_for(&EditCtx::system(""));
+    let session = txn
+        .get_map(crate::identity::SESSION)
+        .expect("session root is declared by EditingDoc::new");
+    let key = CELL_EDGE_CONTEXTUAL_SPACING;
+    let previous = session.get(&txn, key);
+    let Some((style_id, inherited)) = spacing else {
+        if previous.is_some() {
+            session.remove(&mut txn, key);
+        }
+        return;
+    };
+    let value = HashMap::from([
+        ("styleId".to_owned(), Any::String(style_id.into())),
+        ("inherited".to_owned(), Any::Bool(inherited)),
+    ]);
+    let value = Any::Map(value.into());
+    let client = cell_spacing_client(style_id, inherited);
+    if previous.is_some() || txn.before_state().get(&yrs::ClientID::new(client)) != 0 {
+        if previous != Some(Out::Any(value.clone())) {
+            session.insert(&mut txn, key, value);
+        }
+        return;
+    }
+    let update = seed_marker(client, key, value);
+    txn.apply_update(yrs::Update::decode_v1(&update).unwrap())
+        .expect("a one-entry session update applies");
+}
+
+fn seed_marker(client: u64, key: &'static str, value: Any) -> Vec<u8> {
+    let marker = yrs::Doc::with_client_id(client);
+    let root = marker.get_or_insert_map(crate::identity::SESSION);
+    let mut marker_txn = marker.transact_mut();
+    root.insert(&mut marker_txn, key, value);
+    marker_txn.encode_update_v1()
 }
 
 /// Whether a story embeds anything that names a SEQ field (a field instruction, nested
@@ -588,7 +633,184 @@ pub(crate) fn cell_margin_sides(margins: Option<&Value>, bidi: bool) -> [Option<
     ]
 }
 
+/// A table's style resolved for cells the seed never projected.
+pub(crate) struct UnseededTableStyle<'a> {
+    styles: &'a StyleResolver,
+    table: Value,
+    theme: Option<Value>,
+    columns: usize,
+    edge_columns: usize,
+}
+
+impl UnseededTableStyle<'_> {
+    /// The borders and background color the table's style gives the cell in grid columns
+    /// `start_column..end_column` of row `row_index`, as seeding projects them.
+    pub(crate) fn cell(
+        &self,
+        row_index: usize,
+        start_column: usize,
+        end_column: usize,
+        rowspan: usize,
+    ) -> (Option<Value>, Option<String>) {
+        let table = &self.table;
+        let formatting = field(Some(table), "formatting");
+        let (style, borders) = table_style_borders(formatting, self.styles);
+        let rows = array(field(Some(table), "rows")).len();
+        let outer = cell_outer_edges(rows, row_index, start_column, end_column, self.edge_columns);
+        let style_cell = table_cell_style_properties(
+            table,
+            style,
+            row_index,
+            start_column,
+            end_column,
+            self.columns,
+            rowspan,
+            outer,
+        );
+        let mut attrs = project_cell(
+            &json!({}),
+            CellOptions {
+                is_header: false,
+                rowspan,
+                grid_width: None,
+                first_row: outer[0],
+                last_row: outer[1],
+                first_column: outer[2],
+                last_column: outer[3],
+                table_borders: borders,
+                style_cell: style_cell.as_ref(),
+                default_margins: None,
+                theme: self.theme.as_ref(),
+                table_bidi: truthy(field(formatting, "bidi")),
+            },
+        )
+        .attrs;
+        let background = attrs
+            .remove("backgroundColor")
+            .and_then(|value| value.as_str().map(str::to_owned));
+        (attrs.remove("borders"), background)
+    }
+
+    /// Whether the table has a style: its own, else the default table style.
+    pub(crate) fn styled(&self) -> bool {
+        table_style_borders(field(Some(&self.table), "formatting"), self.styles)
+            .0
+            .is_some()
+    }
+
+    /// The paragraph and run properties the table's style gives the text of the cell in grid
+    /// columns `start_column..end_column` of row `row_index`, as seeding projects them.
+    pub(crate) fn cell_text(
+        &self,
+        row_index: usize,
+        start_column: usize,
+        end_column: usize,
+    ) -> (Option<Value>, Option<Value>) {
+        let (style, _) = table_style_borders(field(Some(&self.table), "formatting"), self.styles);
+        let formatting = |property: &str| {
+            table_cell_style_formatting(
+                &self.table,
+                style,
+                row_index,
+                start_column,
+                end_column,
+                self.columns,
+                property,
+            )
+        };
+        (formatting("pPr"), formatting("rPr"))
+    }
+}
+
+/// Style resolution for the text of a cell of a table the seed never projected: what an export
+/// writes for it is compared against the styles alone, and what reopening that export seeds
+/// resolves through the cell's table style properties as well.
+pub(crate) struct CellTextStyle {
+    source: Arc<SourceMetadata>,
+    styles: StyleResolver,
+}
+
+impl std::fmt::Debug for CellTextStyle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CellTextStyle").finish_non_exhaustive()
+    }
+}
+
+impl CellTextStyle {
+    pub(crate) fn new(source: Arc<SourceMetadata>) -> Self {
+        let styles = source.styles.clone();
+        Self { source, styles }
+    }
+
+    /// Resolves through the table style paragraph and run properties of one cell.
+    pub(crate) fn set_cell(&mut self, (paragraph, run): (Option<Value>, Option<Value>)) {
+        self.styles.set_table_paragraph_formatting(paragraph);
+        self.styles.set_table_run_formatting(run);
+    }
+
+    /// What an export compares a run of `run_style` in a paragraph of `paragraph_style` against.
+    pub(crate) fn exported_run_inheritance(
+        &self,
+        paragraph_style: Option<&str>,
+        run_style: Option<&str>,
+    ) -> JsonObject {
+        self.source.styles.run_attrs(paragraph_style, run_style)
+    }
+
+    /// What an export compares the properties of a paragraph of `paragraph_style` against.
+    pub(crate) fn exported_paragraph_inheritance(
+        &self,
+        paragraph_style: Option<&str>,
+    ) -> Option<Value> {
+        self.source
+            .styles
+            .resolve_paragraph_style(paragraph_style)
+            .paragraph
+            .clone()
+    }
+
+    /// The attributes seeding gives a run saved with `formatting` in a paragraph of
+    /// `paragraph_style` in the cell.
+    pub(crate) fn run_attrs(
+        &self,
+        paragraph_style: Option<&str>,
+        formatting: Value,
+    ) -> Result<Vec<(String, Any)>, String> {
+        payload(seed_run_attrs(&self.styles, paragraph_style, formatting))
+    }
+
+    /// The pilcrow properties seeding gives a paragraph saved with `formatting` in the cell.
+    pub(crate) fn paragraph_values(&self, formatting: Value) -> Result<Vec<(String, Any)>, String> {
+        let paragraph = json!({ "type": "paragraph", "formatting": formatting, "content": [] });
+        payload(para_attrs_to_ppr(paragraph_attrs(
+            &paragraph,
+            &self.styles,
+            &[],
+            &[],
+            None,
+        )))
+    }
+}
+
 impl SourceMetadata {
+    /// Style resolution for the cells of `table`, a table the seed never projected, in the parsed
+    /// model shape: `formatting`, `columnWidths` and `rows` with their `formatting` and `cells`.
+    pub(crate) fn unseeded_table_style(
+        &self,
+        table: Value,
+        theme: Option<Value>,
+    ) -> UnseededTableStyle<'_> {
+        let columns = table_column_count(&table);
+        let edge_columns = row_total_columns(&table);
+        UnseededTableStyle {
+            styles: &self.styles,
+            table,
+            theme,
+            columns,
+            edge_columns,
+        }
+    }
+
     pub(crate) fn table_cell_margins(
         &self,
         style_id: Option<&str>,
@@ -820,30 +1042,30 @@ impl SourceMetadata {
         }
     }
 
+    pub(crate) fn story_styles(&self, story: &str) -> Cow<'_, StyleResolver> {
+        let table_context = self.structure.patch_table_styles.get(story).or_else(|| {
+            self.peer_patch_table_styles
+                .get()
+                .and_then(|styles| styles.get(story))
+        });
+        let Some((paragraph, run)) = table_context else {
+            return Cow::Borrowed(&self.styles);
+        };
+        let mut styles = self.styles.clone();
+        styles.set_table_paragraph_formatting(paragraph.clone());
+        styles.set_table_run_formatting(run.clone());
+        Cow::Owned(styles)
+    }
+
     pub(crate) fn patch_inheritance(
         &self,
         story: &str,
         paragraph_style: Option<&str>,
         run_style: Option<&str>,
     ) -> (JsonObject, JsonObject) {
-        let table_context = self.structure.patch_table_styles.get(story).or_else(|| {
-            self.peer_patch_table_styles
-                .get()
-                .and_then(|styles| styles.get(story))
-        });
-        let mut table_styles;
-        let styles = if let Some((paragraph, run)) = table_context {
-            table_styles = self.styles.clone();
-            table_styles.set_table_paragraph_formatting(paragraph.clone());
-            table_styles.set_table_run_formatting(run.clone());
-            &table_styles
-        } else {
-            &self.styles
-        };
-        let formatting = paragraph_style.map_or_else(|| json!({}), |id| json!({ "styleId": id }));
-        let paragraph = json!({ "type": "paragraph", "formatting": formatting, "content": [] });
-        let properties = para_attrs_to_ppr(paragraph_attrs(&paragraph, styles, &[], &[], None));
-        let mut run = inherited_run_attrs(styles, paragraph_style, run_style);
+        let styles = self.story_styles(story);
+        let properties = styles.paragraph_defaults(paragraph_style, None);
+        let mut run = inherited_run_attrs(&styles, paragraph_style, run_style);
         let direct = run_style.map(|id| json!({ "styleId": id }));
         let effective = styles.effective_run_formatting(paragraph_style, direct.as_ref());
         for key in ["boldCs", "italicCs"] {
@@ -866,30 +1088,16 @@ impl SourceMetadata {
         paragraph_style: Option<&str>,
         formatting: Option<&Any>,
     ) -> Result<Vec<(String, Any)>, String> {
-        let table_context = self.structure.patch_table_styles.get(story).or_else(|| {
-            self.peer_patch_table_styles
-                .get()
-                .and_then(|styles| styles.get(story))
-        });
-        let mut table_styles;
-        let styles = if let Some((paragraph, run)) = table_context {
-            table_styles = self.styles.clone();
-            table_styles.set_table_paragraph_formatting(paragraph.clone());
-            table_styles.set_table_run_formatting(run.clone());
-            &table_styles
-        } else {
-            &self.styles
-        };
-        let paragraph =
-            json!({ "type": "paragraph", "formatting": { "styleId": paragraph_style } });
         let formatting = formatting
             .map(serde_json::to_value)
             .transpose()
             .map_err(|error| error.to_string())?
             .unwrap_or_else(|| json!({}));
-        let run = json!({ "type": "run", "formatting": formatting });
-        let style = paragraph_style_formatting(&paragraph, styles, None);
-        payload(marks_to_attrs(&run_marks(&run, style.as_deref(), styles)))
+        payload(seed_run_attrs(
+            &self.story_styles(story),
+            paragraph_style,
+            formatting,
+        ))
     }
 
     pub(crate) fn rebuild_peer_metadata(&mut self) -> Result<(), String> {
@@ -907,11 +1115,8 @@ impl SourceMetadata {
         &self,
         style_id: Option<&str>,
     ) -> Result<StyledParagraph, String> {
-        let formatting = style_id.map_or_else(|| json!({}), |id| json!({ "styleId": id }));
-        let paragraph = json!({ "type": "paragraph", "formatting": formatting, "content": [] });
-        let attrs = paragraph_attrs(&paragraph, &self.styles, &[], &[], None);
         Ok(StyledParagraph {
-            properties: payload(para_attrs_to_ppr(attrs))?,
+            properties: payload(self.styles.paragraph_defaults(style_id, None))?,
             run: payload(inherited_run_attrs(&self.styles, style_id, None))?,
         })
     }
@@ -2388,6 +2593,19 @@ impl StyleResolver {
         previous
     }
 
+    pub(crate) fn paragraph_defaults(
+        &self,
+        style_id: Option<&str>,
+        direct_num_pr: Option<&Value>,
+    ) -> JsonObject {
+        let mut formatting = style_id.map_or_else(|| json!({}), |id| json!({ "styleId": id }));
+        if let Some(num_pr) = direct_num_pr {
+            formatting["numPr"] = num_pr.clone();
+        }
+        let paragraph = json!({ "type": "paragraph", "formatting": formatting, "content": [] });
+        para_attrs_to_ppr(paragraph_attrs(&paragraph, self, &[], &[], None))
+    }
+
     fn resolve_paragraph_style(&self, style_id: Option<&str>) -> Arc<ResolvedParagraphStyle> {
         let defined_id = style_id.filter(|id| self.style(id).is_some());
         let mut memo = self
@@ -3030,6 +3248,18 @@ fn run_marks_from_formatting(
         ));
     }
     marks
+}
+
+/// The attributes seeding gives a run of `formatting` in a paragraph of `paragraph_style`.
+fn seed_run_attrs(
+    styles: &StyleResolver,
+    paragraph_style: Option<&str>,
+    formatting: Value,
+) -> JsonObject {
+    let paragraph = json!({ "type": "paragraph", "formatting": { "styleId": paragraph_style } });
+    let run = json!({ "type": "run", "formatting": formatting });
+    let style = paragraph_style_formatting(&paragraph, styles, None);
+    marks_to_attrs(&run_marks(&run, style.as_deref(), styles))
 }
 
 /// What seeding gives an unformatted run carrying only `run_style` in a paragraph of
@@ -4700,13 +4930,21 @@ fn paragraph_attrs(
     let formatting = field(Some(paragraph), "formatting");
     let style_id = string(field(formatting, "styleId"));
     let list = field(Some(paragraph), "listRendering");
+    let num_id = number(field(field(formatting, "numPr"), "numId"));
+    let cancels_style_indents = num_id == Some(0.0)
+        && field(formatting, "numPrFromStyle").is_none_or(Value::is_null)
+        && style_id
+            .filter(|id| !id.is_empty())
+            .and_then(|id| styles.style(id))
+            .is_some_and(|style| string(field(Some(style), "type")) == Some("paragraph"));
+    let list_indent = if cancels_style_indents { None } else { list };
     let direct_value = field(formatting, "indentFirstLine");
     let direct_nonzero = direct_value.filter(|value| number(Some(value)) != Some(0.0));
-    let list_value = field(list, "indentFirstLine");
+    let list_value = field(list_indent, "indentFirstLine");
     let (selected_first, selected_hanging) = if let Some(value) = direct_nonzero {
         (Some(value), field(formatting, "hangingIndent"))
     } else if let Some(value) = list_value {
-        (Some(value), field(list, "hangingIndent"))
+        (Some(value), field(list_indent, "hangingIndent"))
     } else if let Some(value) = direct_value {
         (Some(value), field(formatting, "hangingIndent"))
     } else {
@@ -4747,37 +4985,53 @@ fn paragraph_attrs(
                 .flatten()
                 .unwrap_or(Value::Null),
         );
-        let numbering_removed = number(field(field(formatting, "numPr"), "numId")) == Some(0.0)
+        let numbering_removed = num_id == Some(0.0)
             && field(style_ppr_ref, "numPr").is_some()
             && number(field(field(style_ppr_ref, "numPr"), "numId")) != Some(0.0);
+        let paragraph_style = if cancels_style_indents {
+            style_id.and_then(|id| styles.style(id))
+        } else {
+            None
+        };
+        let style_indents = field(paragraph_style, "pPr");
+        let zero = Value::from(0);
+        let inherited_left = if number(field(style_indents, "indentLeft")).is_some() {
+            Some(&zero)
+        } else {
+            field(style_ppr_ref, "indentLeft")
+        };
+        let cancels_first = number(field(style_indents, "indentFirstLine")).is_some();
+        let (inherited_first, inherited_hanging) = if cancels_first {
+            (Some(&zero), None)
+        } else if numbering_removed {
+            (None, None)
+        } else {
+            (
+                field(style_ppr_ref, "indentFirstLine"),
+                field(style_ppr_ref, "hangingIndent"),
+            )
+        };
         attrs.insert(
             "indentLeft".to_owned(),
             field(formatting, "indentLeft")
-                .or_else(|| field(list, "indentLeft"))
-                .or_else(|| field(style_ppr_ref, "indentLeft"))
+                .or_else(|| field(list_indent, "indentLeft"))
+                .or(inherited_left)
                 .cloned()
                 .unwrap_or(Value::Null),
         );
         attrs.insert(
             "indentFirstLine".to_owned(),
-            if selected_first.is_some() {
-                selected_first
-            } else if numbering_removed {
-                None
-            } else {
-                field(style_ppr_ref, "indentFirstLine")
-            }
-            .cloned()
-            .unwrap_or(Value::Null),
+            selected_first
+                .or(inherited_first)
+                .cloned()
+                .unwrap_or(Value::Null),
         );
         attrs.insert(
             "hangingIndent".to_owned(),
             if selected_first.is_some() {
                 selected_hanging
-            } else if numbering_removed {
-                None
             } else {
-                field(style_ppr_ref, "hangingIndent")
+                inherited_hanging
             }
             .cloned()
             .unwrap_or(Value::Bool(false)),
@@ -4837,7 +5091,7 @@ fn paragraph_attrs(
         attrs.insert(
             "indentLeft".to_owned(),
             field(formatting, "indentLeft")
-                .or_else(|| field(list, "indentLeft"))
+                .or_else(|| field(list_indent, "indentLeft"))
                 .cloned()
                 .unwrap_or(Value::Null),
         );
@@ -5342,10 +5596,10 @@ struct RawMark {
     xml: String,
 }
 
-/// Whether `xml` is a kept `w:` inline element. Foreign markup takes no story unit: the save
-/// restores it from the base paragraph.
-fn kept_word_inline(xml: &str) -> bool {
-    xml.trim_start().starts_with("<w:")
+pub(crate) fn kept_word_inline(xml: &str) -> bool {
+    let xml = xml.trim_start();
+    xml.starts_with("<w:")
+        || xml.split([' ', '\n', '\r', '\t', '/', '>']).next() == Some("<mc:AlternateContent")
 }
 
 /// The side a kept inline element's anchor sticks to when it is written without content: the
@@ -6336,6 +6590,27 @@ fn table_style_regions(
     regions
 }
 
+/// The grid columns a row's cells measure their outer edges against.
+fn row_total_columns(table: &Value) -> usize {
+    let widths = array(field(Some(table), "columnWidths")).len();
+    if widths > 0 {
+        return widths;
+    }
+    array(field(Some(table), "rows"))
+        .iter()
+        .map(|row| {
+            array(field(Some(row), "cells"))
+                .iter()
+                .map(|cell| {
+                    number(field(field(Some(cell), "formatting"), "gridSpan")).unwrap_or(1.0)
+                        as usize
+                })
+                .sum()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 fn project_row<'a>(
     row: &'a Value,
     table: &Value,
@@ -6377,22 +6652,7 @@ fn project_row<'a>(
         .collect();
     let total_width: f64 = widths.iter().flatten().sum();
     let rows = array(field(Some(table), "rows"));
-    let total_columns = if !widths.is_empty() {
-        widths.len()
-    } else {
-        rows.iter()
-            .map(|row| {
-                array(field(Some(row), "cells"))
-                    .iter()
-                    .map(|cell| {
-                        number(field(field(Some(cell), "formatting"), "gridSpan")).unwrap_or(1.0)
-                            as usize
-                    })
-                    .sum()
-            })
-            .max()
-            .unwrap_or(0)
-    };
+    let total_columns = row_total_columns(table);
     let grid_before = row_grid_before(row);
     let cells_source = array(field(Some(row), "cells"));
     let mut column = 0usize;
@@ -6533,6 +6793,22 @@ fn project_row<'a>(
     }
 }
 
+/// A table's effective style, its own else the default table style, and its borders: its own,
+/// else its style's, else the default table style's.
+fn table_style_borders<'a>(
+    formatting: Option<&'a Value>,
+    styles: &'a StyleResolver,
+) -> (Option<&'a Value>, Option<&'a Value>) {
+    let default_style = styles.default_style("table");
+    let table_style = string(field(formatting, "styleId"))
+        .or_else(|| default_style.and_then(|style| string(field(Some(style), "styleId"))))
+        .and_then(|id| styles.style(id));
+    let borders = field(formatting, "borders")
+        .or_else(|| field(field(table_style, "tblPr"), "borders"))
+        .or_else(|| field(field(default_style, "tblPr"), "borders"));
+    (table_style.or(default_style), borders)
+}
+
 fn project_table<'a>(
     table: &'a Value,
     styles: &StyleResolver,
@@ -6545,9 +6821,7 @@ fn project_table<'a>(
     let effective_style_id =
         style_id.or_else(|| default_style.and_then(|style| string(field(Some(style), "styleId"))));
     let table_style = effective_style_id.and_then(|id| styles.style(id));
-    let borders = field(formatting, "borders")
-        .or_else(|| field(field(table_style, "tblPr"), "borders"))
-        .or_else(|| field(field(default_style, "tblPr"), "borders"));
+    let (style, borders) = table_style_borders(formatting, styles);
     let margin_layers: Vec<&Value> = [
         field(formatting, "cellMargins"),
         field(field(table_style, "tblPr"), "cellMargins")
@@ -6636,7 +6910,7 @@ fn project_table<'a>(
                 &row_spans,
                 &TableStyleContext {
                     column_count,
-                    style: table_style.or(default_style),
+                    style,
                     borders,
                     margins: default_margins.as_ref(),
                     theme,
@@ -8061,6 +8335,7 @@ type SourceRoot = (String, SourceStoryKind, Option<String>);
 /// need.
 struct LoweredDocx {
     context: LoweringContext,
+    has_document_path: bool,
     shape_styles: Option<StyleResolver>,
     referenced_fonts: BTreeSet<String>,
     /// `None` for a seed whose caller does not report unused script fonts.
@@ -8078,7 +8353,7 @@ fn lower_docx(
     parts: Option<&SourceParts>,
     depth: usize,
 ) -> Result<LoweredDocx, String> {
-    lower_docx_with(envelope, parts, true, depth)
+    lower_docx_with(envelope, parts, None, true, depth)
 }
 
 /// [`lower_docx`], without the retained source JSON that only seeded payloads carry when
@@ -8208,6 +8483,7 @@ fn resolve_seed_ordered_fonts(value: &mut OrderedValue, theme: &docx_parse::Them
 fn lower_docx_with(
     mut envelope: docx_parse::S9WireEnvelope,
     parts: Option<&SourceParts>,
+    preview_path: Option<&str>,
     payloads: bool,
     depth: usize,
 ) -> Result<LoweredDocx, String> {
@@ -8239,7 +8515,12 @@ fn lower_docx_with(
     drop(envelope);
     let package =
         field(Some(&parsed), "package").ok_or_else(|| "parsed DOCX has no package".to_owned())?;
-    let mut read = read_source(package, &parsed, parts);
+    let document_path = parts.map(|parts| parts.document.as_str()).or(preview_path);
+    let mut read = ReadSource::from_package(
+        package,
+        document_path.unwrap_or(DOCUMENT_PART),
+        warnings(&parsed),
+    );
     let (mut context, roots) = lower_package(package, source_json, depth);
     let shape_styles = crate::shape_styles::for_package(package, &context.styles);
     drop(parsed);
@@ -8252,6 +8533,7 @@ fn lower_docx_with(
     }
     Ok(LoweredDocx {
         context,
+        has_document_path: document_path.is_some(),
         shape_styles,
         referenced_fonts,
         script_fonts: Some(script_fonts),
@@ -8379,6 +8661,11 @@ fn seed_lowered(
         .map_err(|error| error.to_string())?;
     document.package_depth.set(context.package_depth);
     seed_opaque_sequences(document, &context.opaque_sequences, seeded);
+    let spacing = lowered
+        .has_document_path
+        .then(|| cell_edge_contextual_spacing(&read, &context.styles))
+        .flatten();
+    seed_cell_edge_spacing(document, spacing);
     document.set_media_sources(sources);
     read.pin(document, &ranges);
     let mut structure = context.source;
@@ -8522,13 +8809,6 @@ fn represented_controls(plans: &[StoryPlan], read: &ReadSource) -> Represented {
     represented
 }
 
-fn read_source(package: &Value, parsed: &Value, parts: Option<&SourceParts>) -> ReadSource {
-    let document = parts.map_or(crate::structured::source::DOCUMENT_PART, |parts| {
-        parts.document.as_str()
-    });
-    ReadSource::from_package(package, document, warnings(parsed))
-}
-
 fn seeded_comments(plans: &[StoryPlan]) -> HashSet<String> {
     plans
         .iter()
@@ -8600,7 +8880,7 @@ pub(crate) fn replica_source(
         relationships,
         read,
         ..
-    } = lower_docx_with(envelope, Some(&parts), false, depth)?;
+    } = lower_docx_with(envelope, Some(&parts), None, false, depth)?;
     let index = build_source_index(
         bytes,
         digest,
@@ -8622,6 +8902,46 @@ pub(crate) fn replica_source(
         index,
         referenced_fonts.into_iter().collect(),
     ))
+}
+
+fn cell_edge_contextual_spacing<'a>(
+    read: &ReadSource,
+    styles: &'a StyleResolver,
+) -> Option<(&'a str, bool)> {
+    let flags = read.settings.as_ref()?.get("compatibilityFlags")?;
+    if flags.get("compatibilityMode")?.as_f64()? == 12.0
+        || !read.document_part.eq_ignore_ascii_case(DOCUMENT_PART)
+        || flags.get("allowSpaceOfSameStyleInTable")?.as_bool()?
+    {
+        return None;
+    }
+    let relationships = read.relationships.get(&read.document_part)?;
+    let names = |part: &str| {
+        relationships.values().any(|target| {
+            matches!(target, RelationshipTarget::Part(path) if path.eq_ignore_ascii_case(part))
+        })
+    };
+    if !names("word/settings.xml") || !names("word/styles.xml") {
+        return None;
+    }
+    let mut defaults = styles.styles.iter().filter(|(_, style)| {
+        style.get("type").and_then(Value::as_str) == Some("paragraph")
+            && style.get("default").and_then(Value::as_bool) == Some(true)
+    });
+    let (id, style) = defaults.next()?;
+    if id.is_empty() || defaults.next().is_some() || style.get("name")?.as_str()? != "Normal" {
+        return None;
+    }
+    let normal = styles.resolve_paragraph_style(Some(id));
+    let supplies_spacing =
+        |style: &Value| boolean(field(style.get("pPr"), "contextualSpacing")) == Some(true);
+    let inherited = boolean(field(normal.paragraph.as_ref(), "contextualSpacing")) == Some(true)
+        || styles.styles.values().any(|style| {
+            string(style.get("type")) == Some("table")
+                && (supplies_spacing(style)
+                    || array(style.get("tblStylePr")).iter().any(supplies_spacing))
+        });
+    Some((id, inherited))
 }
 
 fn lower_package(
@@ -9065,7 +9385,7 @@ pub(crate) fn seed_preview_envelope(
     connectors: docx_parse::s9::PreviewConnectorSources,
     depth: usize,
 ) -> Result<SeededFonts, String> {
-    let mut lowered = lower_docx(envelope, None, depth)?;
+    let mut lowered = lower_docx_with(envelope, None, Some(document_path), true, depth)?;
     retain_referenced_body_stories(&mut lowered.context.plans);
     if !connectors.is_empty() {
         let roots = source_story_roots(
@@ -9305,6 +9625,55 @@ mod header_footer_alias_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preview_checks_the_main_part_before_seeding_cell_spacing() {
+        let styles = format!(
+            r#"<w:styles {}><w:style w:type="paragraph" w:default="1" w:styleId="N"><w:name w:val="Normal"/></w:style></w:styles>"#,
+            fixture::NS
+        );
+        let settings = format!(
+            r#"<w:settings {}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>"#,
+            fixture::NS
+        );
+        let mut parts = fixture::Package::new(&"<w:p/>".repeat(5))
+            .part("styles.xml", "", "", "styles", &styles)
+            .part("settings.xml", "", "", "settings", &settings)
+            .rel("rIdStyles", "styles", "/word/styles.xml")
+            .rel("rIdSettings", "settings", "/word/settings.xml")
+            .parts();
+        let preview_style = |parts: &[(String, Vec<u8>)]| {
+            let bytes = ooxml_opc::rezip_parts(parts).unwrap();
+            let doc = EditingDoc::new(7);
+            assert!(seed_docx_preview(&doc, &bytes, 2).unwrap());
+            let txn = doc.yrs_doc().transact();
+            txn.get_map(crate::identity::SESSION)
+                .unwrap()
+                .get(&txn, CELL_EDGE_CONTEXTUAL_SPACING)
+        };
+        assert_eq!(
+            preview_style(&parts),
+            Some(Out::Any(
+                Any::from_json(r#"{"styleId":"N","inherited":false}"#).unwrap()
+            ))
+        );
+        for (name, bytes) in &mut parts {
+            match name.as_str() {
+                "word/document.xml" => *name = "word2/document.xml".to_owned(),
+                "word/_rels/document.xml.rels" => {
+                    *name = "word2/_rels/document.xml.rels".to_owned()
+                }
+                "[Content_Types].xml" | "_rels/.rels" => {
+                    *bytes = std::str::from_utf8(bytes)
+                        .unwrap()
+                        .replace("word/document.xml", "word2/document.xml")
+                        .into_bytes();
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(preview_style(&parts), None);
+    }
+
     fn assert_pins_match_story(doc: &EditingDoc, provenance: &Provenance) {
         let txn = doc.yrs_doc().transact();
         let pins = provenance
@@ -9537,6 +9906,130 @@ mod tests {
         assert_eq!(
             split.encode_state_as_update_v1(),
             original.encode_state_as_update_v1()
+        );
+    }
+
+    fn cell_spacing_entry(doc: &yrs::Doc) -> Option<Out> {
+        let txn = doc.transact();
+        txn.get_map(crate::identity::SESSION)
+            .unwrap()
+            .get(&txn, CELL_EDGE_CONTEXTUAL_SPACING)
+    }
+
+    #[test]
+    fn different_cell_spacing_markers_converge() {
+        for spacing in [("N", true), ("Other", false)] {
+            let left = EditingDoc::new(2);
+            let right = EditingDoc::new(3);
+            seed_cell_edge_spacing(&left, Some(("N", false)));
+            seed_cell_edge_spacing(&right, Some(spacing));
+            let a = cell_spacing_entry(left.yrs_doc());
+            let b = cell_spacing_entry(right.yrs_doc());
+            assert_ne!(a, b);
+            let state = left.encode_state_as_update_v1();
+            left.apply_update_v1(&right.encode_state_as_update_v1())
+                .unwrap();
+            right.apply_update_v1(&state).unwrap();
+            let merged = cell_spacing_entry(left.yrs_doc());
+            assert!(merged == a || merged == b);
+            assert_eq!(merged, cell_spacing_entry(right.yrs_doc()));
+        }
+    }
+
+    #[test]
+    fn cell_spacing_is_one_independent_marker_across_seed_and_sync() {
+        use yrs::updates::decoder::Decode;
+        use yrs::{StateVector, Update};
+
+        let package = |flag: &str| {
+            let styles = format!(
+                r#"<w:styles {}><w:style w:type="paragraph" w:default="1" w:styleId="N"><w:name w:val="Normal"/></w:style></w:styles>"#,
+                fixture::NS
+            );
+            let settings = format!(
+                r#"<w:settings {}><w:compat>{flag}<w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>"#,
+                fixture::NS
+            );
+            fixture::Package::new(&fixture::para("00000001", &fixture::run("X")))
+                .styles(&styles)
+                .part("settings.xml", "rIdSet", "settings", "settings", &settings)
+                .bytes()
+        };
+        let seed = |client, bytes: &[u8]| {
+            let doc = EditingDoc::new(client);
+            seed_from_docx_with_generation_and_limits(
+                &doc,
+                bytes,
+                "fixed",
+                &docx_parse::ParseLimits::default(),
+            )
+            .unwrap();
+            doc
+        };
+        let bytes = package("");
+        let left = seed(2, &bytes);
+        let right = seed(3, &bytes);
+        let state = left.encode_state_as_update_v1();
+        assert_eq!(right.encode_state_as_update_v1(), state);
+        left.apply_update_v1(&right.encode_state_as_update_v1())
+            .unwrap();
+        right.apply_update_v1(&state).unwrap();
+        assert_eq!(left.encode_state_as_update_v1(), state);
+        assert_eq!(right.encode_state_as_update_v1(), state);
+
+        let marker = EditingDoc::new(4);
+        seed_cell_edge_spacing(&marker, Some(("N", false)));
+        let clocks = marker.yrs_doc().transact().state_vector();
+        let client = cell_spacing_client("N", false);
+        assert!(client > 1 << 32 && client < crate::SEED_CLIENT_START);
+        assert_ne!(client, SEQUENCE_METADATA_CLIENT);
+        assert_eq!(clocks.get(&yrs::ClientID::new(client)), 1);
+        for i in 0..64 {
+            let style_id = format!("Style{i}Normal");
+            for inherited in [false, true] {
+                let client = cell_spacing_client(&style_id, inherited);
+                assert!((1 << 51..1 << 52).contains(&client));
+                assert!(client < crate::SEED_CLIENT_START);
+                let doc = EditingDoc::new(4);
+                seed_cell_edge_spacing(&doc, Some((&style_id, inherited)));
+                let state = doc.encode_state_as_update_v1();
+                crate::update_chunks::validate_peer_update(&state, &BTreeSet::new(), 5, 0).unwrap();
+            }
+        }
+
+        let without = seed(5, &package("<w:allowSpaceOfSameStyleInTable/>"));
+        assert_eq!(
+            crate::deterministic::encode_state_as_update_v1(&left.yrs_doc().transact(), &clocks),
+            without.encode_state_as_update_v1()
+        );
+
+        let plain = yrs::Doc::with_client_id(6);
+        plain.get_or_insert_map(crate::STORIES);
+        plain.get_or_insert_map(crate::identity::SESSION);
+        let original = cell_spacing_entry(left.yrs_doc());
+        assert!(original.is_some());
+        assert_eq!(cell_spacing_entry(without.yrs_doc()), None);
+        plain
+            .transact_mut()
+            .apply_update(Update::decode_v1(&state).unwrap())
+            .unwrap();
+        let update = {
+            let mut txn = plain.transact_mut();
+            let body = crate::story_ref(&txn, "body").unwrap();
+            yrs::Text::insert(&body, &mut txn, 0, "new ");
+            txn.encode_update_v1()
+        };
+        left.apply_update_v1(&update).unwrap();
+        let synced = left.encode_state_as_update_v1();
+        assert_ne!(synced, state);
+        assert_eq!(cell_spacing_entry(&plain), original);
+        assert_eq!(cell_spacing_entry(left.yrs_doc()), original);
+        assert_eq!(
+            crate::deterministic::encode_state_as_update_v1(
+                &plain.transact(),
+                &StateVector::default()
+            ),
+            synced
         );
     }
 
@@ -12426,6 +12919,200 @@ mod tests {
         assert_eq!(properties["indentLeft"], json!(2160.0));
         assert_eq!(properties["indentFirstLine"], json!(720.0));
         assert_eq!(properties["hangingIndent"], json!(false));
+    }
+
+    #[test]
+    fn direct_num_id_zero_cancels_paragraph_style_indents() {
+        let num_zero = r#"<w:numPr><w:numId w:val="0"/></w:numPr>"#;
+        let num_one = r#"<w:numPr><w:numId w:val="1"/></w:numPr>"#;
+        let hanging = r#"<w:ind w:left="720" w:hanging="360"/>"#;
+        let styles = format!(
+            r#"<w:styles {}>
+                <w:style w:type="paragraph" w:styleId="Plain"><w:pPr><w:ind w:left="720"/></w:pPr></w:style>
+                <w:style w:type="paragraph" w:styleId="List"><w:pPr>{num_one}<w:ind w:left="720" w:firstLine="360"/></w:pPr></w:style>
+                <w:style w:type="paragraph" w:styleId="Hanging"><w:pPr>{hanging}</w:pPr></w:style>
+                <w:style w:type="paragraph" w:styleId="Right"><w:pPr><w:ind w:left="720" w:right="360"/></w:pPr></w:style>
+                <w:style w:type="paragraph" w:styleId="Start"><w:pPr><w:ind w:start="720"/></w:pPr></w:style>
+                <w:style w:type="paragraph" w:styleId="Derived"><w:basedOn w:val="Start"/></w:style>
+                <w:style w:type="paragraph" w:styleId="StyleZero"><w:pPr>{num_zero}{hanging}</w:pPr></w:style>
+                <w:style w:type="table" w:styleId="Cells"><w:pPr><w:ind w:left="540" w:hanging="180"/></w:pPr></w:style>
+            </w:styles>"#,
+            fixture::namespaces()
+        );
+        let numbering = format!(
+            r#"<w:numbering {}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:pPr><w:ind w:left="900" w:hanging="180"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#,
+            fixture::namespaces()
+        );
+        let revision = format!(
+            r#"<w:pPrChange w:id="1" w:author="Author"><w:pPr>{num_zero}</w:pPr></w:pPrChange>"#
+        );
+        let cases = [
+            ("Plain", num_zero, "", [0.0, 0.0, 0.0, 0.0]),
+            ("List", num_zero, "", [0.0, 0.0, 0.0, 0.0]),
+            ("Hanging", num_zero, "", [0.0, 0.0, 0.0, 0.0]),
+            ("Right", num_zero, "", [0.0, 24.0, 0.0, 0.0]),
+            (
+                "Plain",
+                num_zero,
+                r#"<w:ind w:firstLine="180"/>"#,
+                [0.0, 0.0, 12.0, 0.0],
+            ),
+            (
+                "Derived",
+                num_zero,
+                "<w:mirrorIndents/>",
+                [0.0, 0.0, 0.0, 0.0],
+            ),
+            ("StyleZero", "", "", [48.0, 0.0, 0.0, 24.0]),
+            ("StyleZero", num_zero, "", [0.0, 0.0, 0.0, 0.0]),
+            ("Plain", "", "", [48.0, 0.0, 0.0, 0.0]),
+            (
+                "Plain",
+                num_zero,
+                r#"<w:ind w:left="360"/>"#,
+                [24.0, 0.0, 0.0, 0.0],
+            ),
+            (
+                "Hanging",
+                num_zero,
+                r#"<w:ind w:hanging="180"/>"#,
+                [0.0, 0.0, 0.0, 12.0],
+            ),
+            (
+                "Plain",
+                num_zero,
+                r#"<w:ind w:start="360"/>"#,
+                [24.0, 0.0, 0.0, 0.0],
+            ),
+            ("Plain", num_one, "", [60.0, 0.0, 0.0, 12.0]),
+            ("Hanging", "", revision.as_str(), [48.0, 0.0, 0.0, 24.0]),
+        ];
+        let body: String = cases
+            .iter()
+            .enumerate()
+            .map(|(index, (style, numbering, direct, _))| {
+                fixture::para(
+                    &format!("{:08X}", index + 1),
+                    &format!(
+                        r#"<w:pPr><w:pStyle w:val="{style}"/>{numbering}{direct}</w:pPr>{}"#,
+                        fixture::run("Text")
+                    ),
+                )
+            })
+            .collect();
+        let cell = fixture::para(
+            "10000001",
+            &format!(
+                r#"<w:pPr><w:pStyle w:val="Plain"/>{num_zero}</w:pPr>{}"#,
+                fixture::run("Cell")
+            ),
+        );
+        let table_only = fixture::para(
+            "10000002",
+            &format!("<w:pPr>{num_zero}</w:pPr>{}", fixture::run("Table only")),
+        );
+        let body = format!(
+            r#"{body}<w:tbl><w:tblPr><w:tblStyle w:val="Cells"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>{cell}{table_only}</w:tc></w:tr></w:tbl>"#
+        );
+        let bytes = fixture::Package::new(&body)
+            .styles(&styles)
+            .numbering(&numbering)
+            .bytes();
+        let doc = EditingDoc::new(1);
+        seed_from_docx(&doc, &bytes).unwrap();
+        let indents = |block: &docx_layout::types::LayoutBlock| {
+            let docx_layout::types::LayoutBlock::Paragraph(paragraph) = block else {
+                panic!("expected paragraph");
+            };
+            paragraph
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.indent.as_ref())
+                .map_or([0.0; 4], |indent| {
+                    [indent.left, indent.right, indent.first_line, indent.hanging]
+                        .map(|value| value.unwrap_or_default())
+                })
+        };
+        let blocks =
+            crate::bridge::yrs_doc_to_layout_blocks(&doc, "body", &Default::default()).unwrap();
+        for (index, (style, numbering, direct, expected)) in cases.into_iter().enumerate() {
+            assert_eq!(
+                indents(&blocks[index]),
+                expected,
+                "{style} {numbering} {direct}"
+            );
+        }
+        let blocks =
+            crate::bridge::yrs_doc_to_layout_blocks(&doc, "body:t0:r0c0", &Default::default())
+                .unwrap();
+        assert_eq!(indents(&blocks[0]), [0.0, 0.0, 0.0, 12.0]);
+        assert_eq!(indents(&blocks[1]), [36.0, 0.0, 0.0, 12.0]);
+    }
+
+    #[test]
+    fn direct_num_id_zero_ignores_a_table_style_named_as_paragraph_style() {
+        let styles = StyleResolver::new(Some(&json!({
+            "styles": [
+                {"styleId": "Normal", "type": "paragraph", "default": true},
+                {"styleId": "Cells", "type": "table", "pPr": {"indentLeft": 540}}
+            ]
+        })));
+        let named = |style: &str, num_zero: bool| {
+            let formatting = if num_zero {
+                json!({"styleId": style, "numPr": {"numId": 0}})
+            } else {
+                json!({"styleId": style})
+            };
+            paragraph_attrs(
+                &json!({"formatting": formatting, "content": []}),
+                &styles,
+                &[],
+                &[],
+                None,
+            )
+        };
+        assert_eq!(
+            named("Cells", true)["indentLeft"],
+            named("Cells", false)["indentLeft"]
+        );
+    }
+
+    #[test]
+    fn direct_num_id_zero_preserves_explicit_style_zero_over_doc_defaults() {
+        let styles = StyleResolver::new(Some(&json!({
+            "docDefaults": {"pPr": {"indentLeft": 720, "indentFirstLine": -180, "hangingIndent": true}},
+            "styles": [{"styleId": "Normal", "type": "paragraph", "default": true, "pPr": {"indentLeft": 0}}]
+        })));
+        let attrs = paragraph_attrs(
+            &json!({"formatting": {"styleId": "Normal", "numPr": {"numId": 0}}, "content": []}),
+            &styles,
+            &[],
+            &[],
+            None,
+        );
+        assert_eq!(attrs["indentLeft"], json!(0));
+        assert_eq!(attrs["indentFirstLine"], json!(-180));
+        assert_eq!(attrs["hangingIndent"], json!(true));
+    }
+
+    #[test]
+    fn direct_num_id_zero_clears_style_first_line_pair_over_table_and_defaults() {
+        let mut styles = StyleResolver::new(Some(&json!({
+            "docDefaults": {"pPr": {"indentFirstLine": -360, "hangingIndent": true}},
+            "styles": [{"styleId": "Normal", "type": "paragraph", "default": true,
+                "pPr": {"indentLeft": 720, "indentFirstLine": 360, "hangingIndent": false}}]
+        })));
+        styles.set_table_paragraph_formatting(Some(json!({"indentFirstLine": 240})));
+        let attrs = paragraph_attrs(
+            &json!({"formatting": {"styleId": "Normal", "numPr": {"numId": 0}}, "content": []}),
+            &styles,
+            &[],
+            &[],
+            None,
+        );
+        assert_eq!(attrs["indentLeft"], json!(0));
+        assert_eq!(attrs["indentFirstLine"], json!(0));
+        assert_eq!(attrs["hangingIndent"], json!(false));
     }
 
     #[test]

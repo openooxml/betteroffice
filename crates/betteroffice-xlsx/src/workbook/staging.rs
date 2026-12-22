@@ -1,12 +1,14 @@
 //! The prepared commit every staged mutation shares: the model change and the authority change
 //! are both staged off the live state, and only then is either adopted.
 
+use std::collections::{BTreeSet, HashSet};
+
 use xlsx_model::{CellRef, SheetId, Workbook as WorkbookModel};
 use xlsx_ops::{Op, OpError};
 
 use super::{
     DeferredChange, PreservedStateHistory, StagedApply, Workbook, WorkbookMode, authority_error,
-    retain_array_formulas, retain_formula_caches, validate_collaboration_size,
+    reached_sheets, retain_array_formulas, retain_formula_caches, validate_collaboration_size,
     validate_collaboration_state,
 };
 use crate::Result;
@@ -63,6 +65,30 @@ impl PreparedCommit {
             })
             .flatten()
             .map(|(sheet, at, _)| (*sheet, *at))
+    }
+
+    pub(super) fn sheets_changed_by_rename(&self) -> BTreeSet<SheetId> {
+        let mut sheets = reached_sheets(&self.inverse);
+        for op in &self.inverse {
+            let Op::SetDefinedNames { defined_names } = op else {
+                continue;
+            };
+            let current: HashSet<_> = self
+                .model
+                .defined_names
+                .iter()
+                .map(|name| (name.local_sheet, name.name.as_str(), name.formula.as_str()))
+                .collect();
+            sheets.extend(defined_names.iter().filter_map(|name| {
+                let key = (name.local_sheet, name.name.as_str(), name.formula.as_str());
+                if current.contains(&key) {
+                    None
+                } else {
+                    name.local_sheet
+                }
+            }));
+        }
+        sheets
     }
 
     pub(super) fn update(&self) -> Option<&[u8]> {
@@ -286,6 +312,7 @@ impl Workbook {
                 after: self.preserved.clone(),
                 proposals_before,
                 proposals_after: None,
+                active_sheet: None,
             });
             self.preserved_redo.clear();
         }

@@ -947,10 +947,12 @@ pub(crate) fn replay(
     };
     let env = &with_sources;
     let mut replays = Vec::new();
+    let mut stories = StoryWalk::default();
     for (index, record) in units.records.iter().enumerate() {
         if record.ids.is_disjoint(changed) {
             continue;
         }
+        stories.active = BTreeSet::from(["body".to_owned()]);
         if local.enabled
             && (record.local_stateful != Some(false)
                 || record
@@ -965,7 +967,6 @@ pub(crate) fn replay(
         let mut opaque_sequences = seed.opaque_sequences.clone();
         let mut output = LoweringOutput::at(seed.position);
         let mut revealed = Some(Vec::new());
-        let mut active_stories = BTreeSet::from(["body".to_owned()]);
         let mut replay_local = local::LocalLowering::new(local.enabled && !local.blocked);
         replay_local.source.clone_from(&local.source);
         replay_local.shape_styles.clone_from(&local.shape_styles);
@@ -977,9 +978,12 @@ pub(crate) fn replay(
             &txn,
             "body",
             env,
-            &mut active_stories,
+            &mut stories,
             &mut list_state,
-            CellEdges::default(),
+            CellEdges {
+                spacing: local.cell_spacing.as_ref(),
+                ..CellEdges::default()
+            },
             &mut output,
             &mut opaque_sequences,
             &mut revealed,
@@ -1109,7 +1113,8 @@ pub(crate) fn relower_body_table(
     };
     let mut output = LoweringOutput::at(position);
     let mut revealed = Some(Vec::new());
-    let mut active_stories = BTreeSet::from(["body".to_owned()]);
+    let mut walk = StoryWalk::default();
+    walk.active.insert("body".to_owned());
     let mut scratch = local::LocalLowering::new(false);
     scratch.source.clone_from(&local.source);
     scratch.shape_styles.clone_from(&local.shape_styles);
@@ -1125,9 +1130,12 @@ pub(crate) fn relower_body_table(
         &txn,
         "body",
         env,
-        &mut active_stories,
+        &mut walk,
         &mut list_state,
-        CellEdges::default(),
+        CellEdges {
+            spacing: local.cell_spacing.as_ref(),
+            ..CellEdges::default()
+        },
         &mut output,
         &mut opaque_sequences,
         &mut revealed,
