@@ -1,0 +1,6 @@
+---
+'@betteroffice/docx-react': patch
+'@betteroffice/docx-i18n': patch
+---
+
+`<ToolbarCommand id="paste" />` now renders a split button with Paste and Paste text only. A `className` given to it now lands on the wrapper around both buttons, so CSS aimed at the button must target the inner button.
