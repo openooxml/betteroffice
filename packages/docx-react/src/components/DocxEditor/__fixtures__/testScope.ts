@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect } from 'bun:test';
+import { pollUntil } from '../../../../../../shared/office-session/testing/loadBudget';
 
 type Act = (callback: () => Promise<void>) => Promise<unknown>;
 type Scope = {
@@ -11,7 +12,7 @@ type Scope = {
 // Bun keeps running a timed-out body; once its test ends, act/settle/until reject instead of acting.
 // Call before the file's afterEach hooks: Bun runs them in registration order, so the scope ends and
 // its polls drain before cleanup, and the next beforeEach waits for its acts that cleanup unblocks.
-export function testScope(realAct: Act) {
+export function testScope(realAct: Act, waitBudgetMs?: number) {
   let started = 0;
   let current: Scope | null = null;
 
@@ -73,8 +74,12 @@ export function testScope(realAct: Act) {
     },
     async until(done: () => boolean) {
       const scope = live(current, 'until');
-      for (let attempt = 0; attempt < 300 && !done(); attempt += 1) {
-        await run(scope, scope.polls, sleep(10), 'until');
+      if (waitBudgetMs !== undefined) {
+        await pollUntil(done, (ms) => run(scope, scope.polls, sleep(ms), 'until'), waitBudgetMs);
+      } else {
+        for (let attempt = 0; attempt < 300 && !done(); attempt += 1) {
+          await run(scope, scope.polls, sleep(10), 'until');
+        }
       }
       expect(done()).toBe(true);
     },
