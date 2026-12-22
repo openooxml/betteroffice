@@ -12,6 +12,16 @@ const COMPOSITION_ACTIVE_MESSAGE = "Finish typing before saving or closing the d
 const LOCKED_ELSEWHERE_MESSAGE = "This file is being edited elsewhere. You are viewing a live read-only copy.";
 const MAX_TIMER_MS = 2_147_483_647;
 
+function sessionEndedMessage(tokenExpiresAt: number | null, withDownload = false, tokenExpiring = false): string {
+  if (tokenExpiring || (tokenExpiresAt !== null && tokenExpiresAt <= Date.now())) {
+    const download = withDownload ? " Download your recovered document first." : "";
+    return `This session has ended.${download} Reopen the document from the host to continue editing.`;
+  }
+  return withDownload
+    ? "This session has ended. Download your recovered document before reloading the page to continue editing."
+    : "This session has ended. Reload the page to continue editing.";
+}
+
 /** Records page progress for diagnostics. */
 export function wopiDebug(patch: Record<string, unknown>): void {
   const holder = window as unknown as { __wopiDebug?: Record<string, unknown> };
@@ -120,6 +130,7 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
   const finalSaved = useRef(false);
   const closeCompleted = useRef(false);
   const sessionEnded = useRef(false);
+  const tokenExpiring = useRef(false);
   const rejoining = useRef(false);
   const recoveryController = useRef<AbortController | null>(null);
   const handleClosed = useMemo(() => {
@@ -225,8 +236,8 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
     setLocalRecovery({ bytes, name });
     setBanner(beforeClose
       ? "Download your recovered document to preserve your unsaved edits and finish closing."
-      : "This session has ended. Download your recovered document before reloading the page to continue editing.");
-  }, [config.fileName, config.format]);
+      : sessionEndedMessage(config.tokenExpiresAt, true, tokenExpiring.current));
+  }, [config.fileName, config.format, config.tokenExpiresAt]);
 
   const recover = useCallback((kind: "baseline" | "local") => {
     if (recoveryController.current) return;
@@ -257,7 +268,7 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
       } else if (result) {
         offerLocalRecovery(result.bytes);
       } else {
-        setBanner("This session has ended. Reload the page to continue editing.");
+        setBanner(sessionEndedMessage(config.tokenExpiresAt, false, tokenExpiring.current));
       }
     }).catch((failure: unknown) => {
       if (!mounted.current || controller.signal.aborted) return;
@@ -274,7 +285,7 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
     }).finally(() => {
       if (recoveryController.current === controller) recoveryController.current = null;
     });
-  }, [api, handleClosed, offerLocalRecovery, onRejoin]);
+  }, [api, config.tokenExpiresAt, handleClosed, offerLocalRecovery, onRejoin]);
 
   const endSession = useCallback(() => {
     if (lifetime.signal.aborted || sessionEnded.current) return;
@@ -470,6 +481,7 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
         setConflictName(event.copyName || "a copy");
         setBanner(`The file changed on the host. Your edits were saved as ${event.copyName || "a copy"}.`);
       } else if (event.type === "tokenExpiring") {
+        tokenExpiring.current = true;
         setBanner("Your access is about to expire. Save your work and reopen the document from the host.");
       } else if (event.type === "viewOnly") {
         setWritable(false);
