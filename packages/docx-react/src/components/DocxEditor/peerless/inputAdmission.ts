@@ -1,3 +1,4 @@
+import { docxInputText } from '../../../../../../shared/docxText';
 import type { CommandTicket, PresentationStatus, SubmitOptions, TicketOutcome } from '../../../../../../shared/office-session/commands/types';
 import type {
   DocxCommandSelection,
@@ -589,7 +590,9 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     composeText(slot, text, inputTime) {
       if (disposed) throw disposedError();
       if (slot !== compositionSlot || !composed) throw new Error('Composition slot is not active');
-      return compose(composed, text, inputTime);
+      const clean = docxInputText(text);
+      if (text && !clean) return undefined;
+      return compose(composed, clean, inputTime);
     },
     settleComposition(slot, commit, inputTime) {
       if (disposed) throw disposedError();
@@ -601,7 +604,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       let failure: unknown;
       let result: PeerlessAdmissionResult = { status: 'ignored', reason: 'empty-composition' };
       try {
-        const text = commit?.text ?? '';
+        const text = docxInputText(commit?.text ?? '');
         const sent = compose(current, text, inputTime);
         if (text) result = sent ?? { status: 'submitted', ticket: current.failed ?? current.ticket!, echoEnabled: false };
         else {
@@ -713,6 +716,11 @@ export function admitInputIntents(
       (next?.kind === 'deleteBackward' || next?.kind === 'deleteForward');
     const snapshot = admission.getSnapshot();
     const waiting = snapshot.tail !== undefined || snapshot.compositionSlot !== null;
+    if (!waiting && intents.length === 1 && (intent.kind === 'insertText' || intent.kind === 'replaceSelection') &&
+      !intent.payload.selection && !('replaceBefore' in intent.payload) && !docxInputText(intent.payload.text)) {
+      const selection = latestSelection(admission.session, admission.viewStore);
+      if (!selection || isCollapsed(selection)) continue;
+    }
     const readOnly = admission.getSnapshot().readOnly;
     if (deletionExtension && readOnly) continue;
     if (deletionExtension && !waiting && (!isCollapsed(latestSelection(admission.session, admission.viewStore)) ||
