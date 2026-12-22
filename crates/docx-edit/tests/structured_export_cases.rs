@@ -2368,7 +2368,11 @@ fn quoted_text_inherits_box_revisions_once_in_markup() {
         group_run(2, &box_shape(4, &format!("<w:p>{}</w:p>", run("Removed"))))
     );
     let bytes = Package::new(&xml).bytes();
-    let render = |view| export_docx_markdown(&bytes, &options(view)).unwrap().markdown;
+    let render = |view| {
+        export_docx_markdown(&bytes, &options(view))
+            .unwrap()
+            .markdown
+    };
     assert!(render(RevisionView::Accepted).ends_with("\n\n> New\n>\n> Same\n"));
     assert!(render(RevisionView::Original).ends_with("\n\n> Removed\n"));
     assert!(render(RevisionView::Markup).ends_with(concat!(
@@ -2564,7 +2568,10 @@ fn empty_headings_only_write_their_marker_in_both_markdown_calls() {
         let xml = format!(r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>{runs}</w:p>"#);
         let bytes = Package::new(&xml).bytes();
         let content = export(&bytes, &options);
-        assert!(matches!(body(&content)[0].content, BlockKind::Heading { .. }));
+        assert!(matches!(
+            body(&content)[0].content,
+            BlockKind::Heading { .. }
+        ));
         for result in [
             export_docx_markdown(&bytes, &options).unwrap(),
             render_docx_markdown(&content, &MarkdownOptions::default()).unwrap(),
