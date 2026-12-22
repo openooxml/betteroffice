@@ -16,6 +16,7 @@ const {
   DocxCommandProvider,
   EditorToolbar,
   ToolbarButton,
+  ToolbarCommand,
   ToolbarCommandButton,
   ToolbarCommandSelect,
   ToolbarGroup,
@@ -77,6 +78,97 @@ function reasonOf(element: Element): string | null {
   const id = element.getAttribute('aria-describedby');
   return id ? (document.getElementById(id)?.textContent ?? null) : null;
 }
+
+describe('Paste split button', () => {
+  const restore: Array<() => void> = [];
+  afterEach(() => {
+    for (const reset of restore.splice(0)) reset();
+  });
+
+  function browser(key: 'clipboard' | 'permissions', value: unknown) {
+    const previous = Object.getOwnPropertyDescriptor(navigator, key);
+    Object.defineProperty(navigator, key, { configurable: true, value });
+    restore.push(() => {
+      if (previous) Object.defineProperty(navigator, key, previous);
+      else Reflect.deleteProperty(navigator, key);
+    });
+  }
+
+  function mount(overrides = {}) {
+    const { controller, harness } = editor(overrides);
+    render(
+      <DocxCommandProvider commands={controller.store}>
+        <ToolbarCommand id="paste" />
+      </DocxCommandProvider>
+    );
+    const main = screen().getByRole('button', { name: 'Paste' });
+    const arrow = screen().queryByRole('button', { name: 'Paste options' });
+    expect(arrow).not.toBeNull();
+    return { main, arrow: arrow!, controller, harness };
+  }
+
+  test('closes Paste options when editing is disabled', () => {
+    browser('clipboard', { readText: async () => '' });
+    browser('permissions', undefined);
+    const { arrow, controller, harness } = mount();
+    fireEvent.click(arrow);
+    expect(arrow.getAttribute('aria-expanded')).toBe('true');
+    for (const readOnly of [true, false]) {
+      harness.update({ readOnly });
+      act(() => controller.refresh());
+      expect(arrow.getAttribute('aria-expanded')).toBe('false');
+      expect(screen().queryByRole('menu')).toBeNull();
+    }
+  });
+
+  test('exposes live Paste shortcuts on menu items', () => {
+    browser('clipboard', { readText: async () => '' });
+    browser('permissions', undefined);
+    const { arrow, controller } = mount();
+    fireEvent.click(arrow);
+    const shortcuts = () => screen().getAllByRole('menuitem').map(item => item.getAttribute('aria-keyshortcuts'));
+    const mod = isMacPlatform() ? 'Meta' : 'Control';
+    expect(shortcuts()).toEqual([`${mod}+V`, `${mod}+Shift+V`]);
+    act(() => { controller.setShortcuts({ paste: null, pasteAsPlainText: 'Mod+Alt+V' }); });
+    expect(shortcuts()).toEqual([null, `${mod}+Alt+V`]);
+  });
+
+  test('shows exactly two choices with live shortcuts', () => {
+    browser('clipboard', { readText: async () => '' });
+    browser('permissions', undefined);
+    const { arrow, controller } = mount();
+    fireEvent.click(arrow);
+    const labels = () => within(screen().getByRole('menu')).getAllByRole('menuitem').map(item => item.textContent);
+    expect(labels()).toEqual([
+      'Paste' + (isMacPlatform() ? '⌘V' : 'Ctrl+V'),
+      'Paste text only' + (isMacPlatform() ? '⇧⌘V' : 'Ctrl+Shift+V'),
+    ]);
+    act(() => { controller.setShortcuts({ paste: null, pasteAsPlainText: 'Mod+Alt+V' }); });
+    expect(labels()).toEqual(['Paste', 'Paste text only' + (isMacPlatform() ? '⌥⌘V' : 'Ctrl+Alt+V')]);
+  });
+
+  test.each([
+    ['unsupported', 'This browser cannot read the clipboard.'],
+    ['denied', 'Clipboard read permission was denied.'],
+    ['read-only', 'commands.reasons.readOnly'],
+    ['viewing', 'commands.reasons.viewingMode'],
+  ])('explains why both buttons are disabled when %s', async (cause, reason) => {
+    browser('clipboard', cause === 'unsupported' ? undefined : { readText: async () => '' });
+    browser('permissions', { query: async () => ({ state: cause === 'denied' ? 'denied' : 'prompt' }) });
+    const { main, arrow, harness } = mount({
+      readOnly: cause === 'read-only',
+      mode: cause === 'viewing' ? 'viewing' : 'editing',
+    });
+    await act(async () => {});
+    for (const button of [main, arrow]) {
+      expect(button.getAttribute('aria-disabled')).toBe('true');
+      expect(reasonOf(button)).toBe(reason);
+      fireEvent.click(button);
+    }
+    expect(screen().queryByRole('menu')).toBeNull();
+    expect(harness.calls).toEqual([]);
+  });
+});
 
 describe('host-composed toolbar', () => {
   test('renders built-in controls in the host order next to a host action', async () => {

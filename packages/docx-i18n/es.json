@@ -543,6 +543,10 @@
     "tableDeleted": "Tabla eliminada"
   },
   "pasteOptions": {
+    "menu": "Opciones de pegado",
+    "pasteTextOnly": "Pegar solo texto",
+    "clipboardUnsupported": "Este navegador no puede leer el portapapeles.",
+    "clipboardDenied": "Se denegó el permiso para leer el portapapeles.",
     "button": "Opciones de pegado (Ctrl)",
     "keepSource": "Mantener formato de origen",
     "merge": "Combinar formato",
