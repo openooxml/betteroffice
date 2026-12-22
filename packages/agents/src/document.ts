@@ -592,7 +592,7 @@ export class DocxAgentDocument {
       }
       const p = this.get(edit.ref);
       if (p.revision !== edit.revision) this.stale([p.ref]);
-      if (typeof edit.oldText !== 'string' || typeof edit.newText !== 'string' || /[\r\n\ufffc\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(edit.newText)) {
+      if (typeof edit.oldText !== 'string' || typeof edit.newText !== 'string' || /[\r\n\ufffc\ufffe\uffff\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(edit.newText)) {
         throw new DocumentToolError('INVALID_ARGUMENT', 'Edits replace plain text inside one paragraph; paragraph breaks, embeds, and control characters are unsupported.');
       }
       if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(edit.newText)) {
