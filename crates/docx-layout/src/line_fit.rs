@@ -17,13 +17,10 @@ pub(crate) fn page_break_paragraph(
     let [line] = measure.lines.as_slice() else {
         return None;
     };
-    let LayoutBlock::PageBreak(page_break) = &measured.get(index + 1)?.block else {
-        return None;
-    };
     if !block.runs.is_empty()
         || line.float_skip_before.is_some()
         || block.attrs.as_ref().and_then(|a| a.has_source_content) == Some(true)
-        || page_break.pm_start != block.pm_end
+        || !matches!(measured.get(index + 1)?.block, LayoutBlock::PageBreak(_))
     {
         return None;
     }

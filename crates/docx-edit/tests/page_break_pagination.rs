@@ -1107,14 +1107,25 @@ fn two_page_breaks_in_one_paragraph_preserve_the_blank_page() {
 }
 
 #[test]
-fn a_hidden_paragraph_mark_does_not_transfer_its_break_to_the_previous_line() {
+fn two_terminal_page_breaks_leave_one_blank_page() {
     let prefix = bottom_lines(single_line_twips() + 8, 0, "", "");
+    let breaks = break_line(360, "auto", 0, "", &PAGE_BREAK.repeat(2));
+    let output = render_body(&format!("{prefix}{breaks}{}", section("")));
+    assert_eq!(layout_page_texts(&output), ["FILLLAST", ""]);
+}
+
+#[test]
+fn a_break_with_a_hidden_mark_needs_one_line() {
+    let single = single_line_twips();
     let empty = break_line(360, "auto", 0, "", "");
     let hidden = format!("<w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr>{PAGE_BREAK}</w:p>");
-    let output = render_body(&format!("{prefix}{empty}{hidden}{NEXT}{}", section("")));
-    assert_eq!(output["measured"][3]["block"]["kind"], "pageBreak");
-    assert_eq!(text_page(&output, "LAST"), 1);
-    assert_eq!(text_page(&output, "NEXT"), 3);
+    for (delta, page) in [(-8, 3), (8, 2)] {
+        let prefix = bottom_lines(single + delta, 0, "", "");
+        let output = render_body(&format!("{prefix}{empty}{hidden}{NEXT}{}", section("")));
+        assert_eq!(output["measured"][3]["block"]["kind"], "pageBreak");
+        assert_eq!(text_page(&output, "LAST"), 1);
+        assert_eq!(text_page(&output, "NEXT"), page);
+    }
 }
 
 const NOTE: &str = r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#;
