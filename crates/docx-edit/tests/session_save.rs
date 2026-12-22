@@ -166,6 +166,42 @@ fn typing_splices_only_the_edited_paragraph() {
 }
 
 #[test]
+fn deleting_between_brackets_and_greater_than_keeps_saved_text_well_formed() {
+    let source = package(
+        r#"<w:p w14:paraId="1A000001"><w:r><w:t>]]X>a > b ]] > &gt; &#93;&#93;></w:t></w:r></w:p>"#,
+    );
+    let session = open(&source);
+    let id = key(&session, "body", "]]X");
+    session
+        .delete_range("body", &id, 2, &id, 3, None, None)
+        .unwrap();
+    let check = |bytes: &[u8]| {
+        let xml = document_xml(bytes);
+        assert!(
+            xml.contains("<w:t>]]&gt;a > b ]] > &gt; &#93;&#93;></w:t>"),
+            "{xml}"
+        );
+    };
+    check(&save(&session).bytes);
+
+    let doc = EditingDoc::new(7);
+    seed_from_docx(&doc, &source).unwrap();
+    doc.prime_save_seed_states(4096, 16 * 1024 * 1024);
+    doc.delete_range(
+        &EditCtx::local(REVIEWER, DATE),
+        docx_edit::StoryRange::new("body", 2, 3),
+    )
+    .unwrap();
+    for seed in [None, Some("0".repeat(64))] {
+        let options = SessionSaveOptions {
+            seed,
+            ..SessionSaveOptions::default()
+        };
+        check(&save_request_bytes(&doc, &source, &options));
+    }
+}
+
+#[test]
 fn structural_and_formatting_edits_keep_unknown_markup() {
     let source = package(&body());
     let session = open(&source);
