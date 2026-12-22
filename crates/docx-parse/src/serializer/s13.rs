@@ -4493,10 +4493,9 @@ pub fn update_core_properties(
         });
     }
     if let Some(modified_by) = modified_by.filter(|value| !value.is_empty()) {
-        let value = format!(
-            "<cp:lastModifiedBy>{}</cp:lastModifiedBy>",
-            escape_xml(modified_by)
-        );
+        let mut modifier = escape_xml(modified_by);
+        modifier.retain(crate::xml::is_legal_xml_character);
+        let value = format!("<cp:lastModifiedBy>{modifier}</cp:lastModifiedBy>");
         updated =
             replace_text_element(&updated, "cp:lastModifiedBy", &value).unwrap_or_else(|| {
                 insert_before_closing(&updated, "cp:coreProperties", &value)
