@@ -119,7 +119,6 @@ const UNSUPPORTED_PARAGRAPH = 'This paragraph may hold or touch content without 
 
 function plainSourceParagraphs(session: YrsSession) {
   const source = session.materializeDocx()?.package;
-  if (!source) return () => true;
   const plain = new Map<string, boolean>();
   const visit = (story: string, blocks: BlockContent[]) => {
     let paragraph = 0, table = 0, sdt = 0;
@@ -147,12 +146,12 @@ function plainSourceParagraphs(session: YrsSession) {
       }
     }
   };
-  visit('body', source.document.content);
-  for (const parts of [source.headers, source.footers]) {
+  if (source) visit('body', source.document.content);
+  for (const parts of [source?.headers, source?.footers]) {
     for (const [id, part] of parts ?? []) visit(`hf:${id}`, part.content);
   }
-  for (const note of source.footnotes ?? []) visit(`fn:${note.id}`, note.content);
-  for (const note of source.endnotes ?? []) visit(`en:${note.id}`, note.content);
+  for (const note of source?.footnotes ?? []) visit(`fn:${note.id}`, note.content);
+  for (const note of source?.endnotes ?? []) visit(`en:${note.id}`, note.content);
   let authored: Set<string> | undefined;
   return ({ story, paraId }: DocxParagraphTarget) => {
     const key = JSON.stringify([story, paraId]);
@@ -592,7 +591,7 @@ export class DocxAgentDocument {
       }
       const p = this.get(edit.ref);
       if (p.revision !== edit.revision) this.stale([p.ref]);
-      if (typeof edit.oldText !== 'string' || typeof edit.newText !== 'string' || /[\r\n\ufffc\ufffe\uffff\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(edit.newText)) {
+      if (typeof edit.oldText !== 'string' || typeof edit.newText !== 'string' || /[\r\n\ufffc\ufffe\uffff\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(edit.newText) || emptyParagraph && /[\u2028\u2029]/u.test(edit.newText)) {
         throw new DocumentToolError('INVALID_ARGUMENT', 'Edits replace plain text inside one paragraph; paragraph breaks, embeds, and control characters are unsupported.');
       }
       if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(edit.newText)) {

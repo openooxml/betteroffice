@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import JSZip from 'jszip';
+import { createYrsSession } from '@betteroffice/docx/yrs';
 import { attachDocx, openDocx, type DocxAgentDocument } from '../src';
 import { fixture, tableCell, tableFixture } from './fixture';
 
@@ -130,6 +131,10 @@ test('malformed edits keep UNKNOWN_MATCH and empty newText is NO_CHANGE', async 
   }
   await expect(Promise.resolve().then(() => doc.propose({ author: 'Form filler', edits: [{ paragraph: cell.ref, revision: cell.revision, newText: '' }] })))
     .rejects.toMatchObject({ code: 'NO_CHANGE' });
+  for (const newText of ['Line 1\u2028Line 2', 'Line 1\u2029Line 2']) {
+    await expect(Promise.resolve().then(() => doc.propose({ author: 'Form filler', edits: [{ paragraph: cell.ref, revision: cell.revision, newText }] })))
+      .rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  }
   expect(doc.listProposals()).toHaveLength(0);
 });
 
@@ -152,6 +157,20 @@ test('hidden hyperlink changes and tracked breaks refuse fills in the body, a ce
   const blank = doc.list({ story: 'hf:header' }).items.at(-1)!;
   await doc.accept((await fill(doc, blank)).id);
   expect(doc.read(blank.ref).text).toBe('Acme');
+});
+
+test('a session without its source file fills only paragraphs made in it', async () => {
+  const owner = await sample(`<w:p><w:hyperlink w:anchor="x"><w:ins ${change}><w:r><w:t>Pending</w:t></w:r></w:ins></w:hyperlink></w:p><w:p/>`);
+  const replica = await createYrsSession();
+  replica.loadState(owner.session.encodeState());
+  const doc = attachDocx(replica);
+  try {
+    for (const item of doc.list({ story: 'body' }).items) await expect(fill(doc, item)).rejects.toMatchObject({ code: 'UNSUPPORTED_TARGET' });
+    replica.splitParagraph({ story: 'body', paraId: replica.paragraphSpans('body')[1]!.paraId, offset: 0 });
+    const made = doc.list({ story: 'body' }).items[2]!;
+    await doc.accept((await fill(doc, made)).id);
+    expect(doc.read(made.ref).text).toBe('Acme');
+  } finally { doc.close(); replica.destroy(); }
 });
 
 test('a repeated paragraph ID does not hide a deletion, an empty run or empty text', async () => {
