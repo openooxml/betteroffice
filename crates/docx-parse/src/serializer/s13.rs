@@ -1900,6 +1900,18 @@ impl StoryParts<'_> {
             .filter(|source| super::permissions::has_markers(source))
             .map(super::permissions::token_prefix);
         context.begin_splice(part.paragraphs.iter().copied(), token_prefix);
+        if !self.strict
+            && part.part == "word/document.xml"
+            && self.spliced.contains_key("word/document.xml")
+            && source.is_some()
+        {
+            context.record_sections(
+                part.changed
+                    .iter()
+                    .copied()
+                    .filter(|ordinal| model_only || !patched.contains_key(ordinal)),
+            );
+        }
         let serialized = serialize(context);
         let written = context.end_splice();
         let mut serialized = serialized?;
