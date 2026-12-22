@@ -31,6 +31,14 @@ export function jumpPeerlessSlide(run: PeerlessPresentation, jump: SlideJump, fr
   return target;
 }
 
+/** The index a jump from the active slide lands on, which is the active slide itself at either end. */
+export function peerlessJumpIndex(run: PeerlessPresentation, jump: SlideJump): number | null {
+  const slides = run.client.state.slides;
+  const active = targets.get(run)?.slideId ?? run.store.getSnapshot().confirmed?.frame.slideId;
+  const index = slides.findIndex((slide) => slide.id === active);
+  return index < 0 ? null : jumpIndex(index, slides.length, jump);
+}
+
 function jumpIndex(index: number, length: number, jump: SlideJump): number {
   return jump === 'previous' ? Math.max(0, index - 1)
     : jump === 'next' ? Math.min(length - 1, index + 1)
