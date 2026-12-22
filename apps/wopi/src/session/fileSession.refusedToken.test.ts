@@ -115,6 +115,31 @@ describe("a token the host refuses", () => {
     }
   });
 
+  for (const [info, uploads] of [["read only", 1], ["writable", 3]] as const) {
+    test(`uploads a refused save ${uploads} times per try while the host calls the file ${info}`, async () => {
+      const h = refusingHost({});
+      const tokens = ["tok-a", "tok-b", "tok-c", "tok-d", "tok-e"];
+      for (const token of tokens) addToken(h, token, `user-${token.at(-1)}`);
+      const joined = [];
+      for (const token of tokens) joined.push(await joinEditor(h, token));
+      const { session } = joined[0]!;
+      const answer = h.host.fetch.bind(h.host);
+      h.host.fetch = async (request: Request) =>
+        request.headers.get("X-WOPI-Override") === "PUT" ? new Response(null, { status: 403 }) : answer(request);
+      if (info === "read only") for (const token of tokens) addToken(h, token, `user-${token.at(-1)}`, { canWrite: false });
+      const typing = await typist(session, joined[0]!);
+      try {
+        typing.type("kept ");
+        expect((await session.requestSave(joined[0]!.user.id)).saved).toBe(false);
+        expect(putTokens(h)).toEqual(tokens.slice(0, uploads));
+        expect(joined.every(({ user }) => session.isUserTokenValid(user.id))).toBe(true);
+      } finally {
+        typing.destroy();
+        session.abandon();
+      }
+    });
+  }
+
   test("on a lock refresh hands the lock to the next writer", async () => {
     const statuses: Record<string, number> = {};
     const h = refusingHost(statuses);

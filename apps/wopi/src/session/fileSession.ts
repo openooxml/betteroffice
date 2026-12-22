@@ -14,6 +14,7 @@ export const LOCK_REFRESH_MS = 10 * 60 * 1000;
 export const LOCK_LEASE_MS = 30 * 60 * 1000;
 export const AUTOSAVE_DEBOUNCE_MS = 30 * 1000;
 export const AUTOSAVE_MAX_MS = 5 * 60 * 1000;
+const MAX_UPLOADS_PER_SAVE = 3;
 export const HEARTBEAT_TIMEOUT_MS = 60 * 1000;
 export const HOLD_FLUSH_MS = 30 * 60 * 1000;
 export const TOKEN_EXPIRY_WARNING_MS = 5 * 60 * 1000;
@@ -119,6 +120,10 @@ function formatFromName(name: string): Format {
   const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
   if (ext === "docx" || ext === "xlsx" || ext === "pptx") return ext;
   throw new SessionError("unsupportedFormat", `unsupported file extension: ${ext}`);
+}
+
+function mayWrite(info: CheckFileInfo): boolean {
+  return info.UserCanWrite === true && info.ReadOnly !== true;
 }
 
 /** Whether the host turned down this user's token, not the document. */
@@ -368,7 +373,7 @@ export class FileSession {
       throw new SessionError("tooManyEditors", "max editors per file reached");
     }
     const info = await this.#host.checkFileInfo({ wopiSrc: this.wopiSrc, accessToken: input.accessToken });
-    const wantsWrite = input.mode === "edit" && info.UserCanWrite === true && info.ReadOnly !== true;
+    const wantsWrite = input.mode === "edit" && mayWrite(info);
     const first = this.#replica === null;
     if (first) {
       try {
@@ -964,14 +969,14 @@ export class FileSession {
     else refused.push(user);
   }
 
-  /** The next writer who can still open the file, so that a refused save is not uploaded once per writer. */
+  /** The next writer who may still write to the file, so that a refused save is not uploaded once per writer. */
   async #nextWriter(tried: Set<string>, refused: UserSession[]): Promise<UserSession | null> {
     for (;;) {
       const user = this.#pickToken([], tried);
       if (!user) return null;
       try {
-        await this.#host.checkFileInfo({ wopiSrc: this.wopiSrc, accessToken: user.accessToken });
-        return user;
+        if (mayWrite(await this.#host.checkFileInfo({ wopiSrc: this.wopiSrc, accessToken: user.accessToken }))) return user;
+        tried.add(user.id);
       } catch (err) {
         if (!refusesUser(err)) return user;
         this.#refuse(user, err, tried, refused);
@@ -1237,6 +1242,7 @@ export class FileSession {
     if (this.#lastModifiedTime) headers["X-COOL-WOPI-Timestamp"] = this.#lastModifiedTime;
     const tried = new Set<string>();
     const refused: UserSession[] = [];
+    let uploads = 0;
     let tokenUser: UserSession | null = options.tokenUser ?? this.#leader ?? this.#pickToken([]);
     if (tokenUser && !tokenUser.isTokenValidAt(this.#now())) {
       tried.add(tokenUser.id);
@@ -1287,7 +1293,7 @@ export class FileSession {
         const kind = err instanceof WopiHostError ? err.kind : "unknown";
         if (refusesUser(err)) {
           this.#refuse(current, err, tried, refused);
-          tokenUser = await this.#nextWriter(tried, refused);
+          tokenUser = ++uploads < MAX_UPLOADS_PER_SAVE ? await this.#nextWriter(tried, refused) : null;
           if (tokenUser) continue;
           this.#emit("saveFailed", { kind: refused.length > 0 ? "refused" : kind });
           this.#log("error", `save failed (${kind})`);

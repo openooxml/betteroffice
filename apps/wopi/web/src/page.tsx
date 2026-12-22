@@ -490,8 +490,9 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
         if (localVersion.current <= savedLocalVersion.current) setSaveState("saved");
       } else if (event.type === "saveFailed") {
         setSaveState("failed");
-        setSaveRefused(event.kind === "refused" && writable.current);
+        if (event.kind === "refused" && (writable.current || localVersion.current > savedLocalVersion.current)) setSaveRefused(true);
       } else if (event.type === "conflict") {
+        setSaveRefused(false);
         setConflictName(event.copyName || "a copy");
         setBanner(`The file changed on the host. Your edits were saved as ${event.copyName || "a copy"}.`);
       } else if (event.type === "tokenExpiring") {

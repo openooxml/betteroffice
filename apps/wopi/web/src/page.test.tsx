@@ -211,6 +211,7 @@ async function mount(replaceBeforeAttach = false, format: PreparedFile["format"]
     closedEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode("event: closed\ndata: {}\n\n")); },
     savedEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode('event: saved\ndata: {"itemVersion":"2"}\n\n')); },
     saveFailedEvent(kind = "network") { streams.at(-1)!.enqueue(new TextEncoder().encode(`event: saveFailed\ndata: ${JSON.stringify({ kind })}\n\n`)); },
+    conflictEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode('event: conflict\ndata: {"copyName":"copy.docx"}\n\n')); },
     tokenExpiringEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode("event: tokenExpiring\ndata: {}\n\n")); },
     viewOnlyEvent() {
       canWrite = false;
@@ -1058,7 +1059,7 @@ test("a failed server autosave shows Save failed", async () => {
   expect(h.view.getByRole("status").textContent).toBe("Save failed");
 });
 
-test("a save the host refuses offers a copy until a save works again", async () => {
+test.each(["saved", "conflict"] as const)("a save the host refuses offers a copy until the edits are stored (%s)", async (stored) => {
   const h = await mount();
   let blob: Blob | undefined;
   const createUrl = spyOn(URL, "createObjectURL").mockImplementation((value) => { blob = value as Blob; return "blob:copy"; });
@@ -1071,8 +1072,10 @@ test("a save the host refuses offers a copy until a save works again", async () 
     expect(h.view.getByRole("alert").textContent).toMatch(/host refused to save/i);
     await act(async () => h.view.getByRole("button", { name: "Download a copy" }).click());
     expect(new Uint8Array(await blob!.arrayBuffer())).toEqual(Uint8Array.of(7, 8));
-    await act(async () => h.savedEvent());
-    expect(h.view.queryByRole("alert")).toBeNull();
+    await act(async () => h.saveFailedEvent());
+    expect(h.view.queryByRole("button", { name: "Download a copy" })).not.toBeNull();
+    await act(async () => h[`${stored}Event`]());
+    expect(h.view.queryByRole("button", { name: "Download a copy" })).toBeNull();
   } finally {
     createUrl.mockRestore();
     click.mockRestore();
