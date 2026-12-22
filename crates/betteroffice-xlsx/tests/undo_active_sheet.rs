@@ -122,6 +122,8 @@ enum Step {
     Redo,
 }
 
+type Steps = &'static [(Step, &'static str)];
+
 fn remove_active(book: &mut Workbook, edits: bool) {
     if edits {
         let read = book.read_cells(&ReadRequest::default()).unwrap().unwrap();
@@ -142,7 +144,7 @@ fn remove_active(book: &mut Workbook, edits: bool) {
 #[test]
 fn active_sheet_removal_sequences_agree_between_apply_ops_and_apply_edits() {
     use Step::*;
-    let rows: &[(&str, bool, &[(Step, &str)])] = &[
+    let rows: &[(&str, bool, Steps)] = &[
         (
             "a",
             false,
