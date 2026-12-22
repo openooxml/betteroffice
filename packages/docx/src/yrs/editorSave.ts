@@ -13,6 +13,7 @@ import { checkedSaveModel, type SaveModel } from './commentRangeCheck';
 import { crossingWrittenWhole, withCrossingFallback } from './crossStoryComments';
 import { captureSessionSave, writeSessionSave, type DocxSavedDocument, type DocxSessionSave } from './saveYrsDocx';
 import { sessionSourcePackage } from './sessionInternals';
+import { reportRowDeletions } from './rowDeletionReport';
 import { carryGate, refuseUnavailableTables } from './tableUnavailable';
 import { ownProjectedParagraphs, yrsToDocument } from './yrsToDocument';
 
@@ -157,7 +158,7 @@ async function writeEditorDocument(
   if (!original || !capture) {
     const bytes = original ? (await writeDocumentWithRust(document, original)).buffer : await createDocx(document);
     saves.keptUnchanged = undefined;
-    saves.structureDropped = undefined;
+    saves.structureDropped = reportRowDeletions(document);
     return bytes;
   }
   const source = sessionSourcePackage(session);

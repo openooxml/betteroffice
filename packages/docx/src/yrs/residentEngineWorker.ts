@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 
+import { docxInputText } from '@betteroffice/shared/docxText';
 import { isEngineTrap, nativeBudgetFailure } from '@betteroffice/shared/office-session/trap';
 import { isCellHasNoStoryRefusal } from './cellRefusal';
 import { resolveReservations, validReservationsPayload, type DocxResolvedReservations } from './reservations';
@@ -2986,7 +2987,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
     if (request.type === 'applyInput') {
       const sent = request.selection.head;
       const head = session.selection()?.head;
-      const expected = sent.offset + request.text.length;
+      const expected = sent.offset + docxInputText(request.text).length;
       if (head && (head.paraId !== sent.paraId || head.offset !== expected)) {
         settled = session.encodeSelection();
       }

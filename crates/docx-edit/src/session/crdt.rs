@@ -149,10 +149,45 @@ impl EditSessionCore {
         serde_json::to_string(&aliases).expect("header/footer aliases serialize")
     }
 
-    /// Unions seeded opaque sequence names into document state.
+    /// Seeds document-wide layout metadata.
     pub fn seed_opaque_sequences(&self, names_json: &str) -> EngineResult<()> {
-        let names: Vec<String> = serde_json::from_str(names_json).map_err(EngineError::message)?;
-        self.on_stack(|| crate::seed::seed_opaque_sequences(self.engine.doc(), &names, None));
+        let invalid = || EngineError::message("invalid document seed metadata");
+        let mut input: Value = serde_json::from_str(names_json).map_err(EngineError::message)?;
+        let document_metadata = input.is_object();
+        let (names, spacing) = if let Some(fields) = input.as_object_mut() {
+            let names = fields
+                .remove(crate::seed::OPAQUE_SEQUENCES)
+                .ok_or_else(invalid)?;
+            let spacing = fields.remove(crate::seed::CELL_EDGE_CONTEXTUAL_SPACING);
+            if !fields.is_empty() {
+                return Err(invalid());
+            }
+            (names, spacing)
+        } else {
+            (input, None)
+        };
+        let names: Vec<String> = serde_json::from_value(names).map_err(EngineError::message)?;
+        let spacing = if let Some(value) = &spacing {
+            let (Some(id), Some(inherited)) = (
+                value.get("styleId").and_then(Value::as_str),
+                value.get("inherited").and_then(Value::as_bool),
+            ) else {
+                return Err(invalid());
+            };
+            if id.is_empty() || value.as_object().is_none_or(|map| map.len() != 2) {
+                return Err(invalid());
+            }
+            Some((id, inherited))
+        } else {
+            None
+        };
+        self.on_stack(|| {
+            let doc = self.engine.doc();
+            crate::seed::seed_opaque_sequences(doc, &names, None);
+            if document_metadata {
+                crate::seed::seed_cell_edge_spacing(doc, spacing);
+            }
+        });
         Ok(())
     }
 

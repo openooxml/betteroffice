@@ -286,3 +286,80 @@ impl Read<'_> {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::RunStyles;
+    use crate::layout_request::{measurement, region_layout_request};
+    use crate::seed::fixture;
+    use crate::session::{EditSessionCore, Host};
+    use serde_json::{Value, json};
+
+    const FONT: &[u8] = include_bytes!("../../../docx-raster/tests/assets/Carlito-Regular.ttf");
+
+    #[test]
+    fn paragraph_defaults_agree_across_parse_seed_and_style_resolution() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!(
+            "../../tests/fixtures/paragraph-defaults/cases.json"
+        ))
+        .unwrap();
+        let body: String = (1..=64)
+            .map(|id| fixture::para(&format!("{id:08X}"), &fixture::run("Body")))
+            .collect();
+        for case in cases {
+            let source = fixture::Package::new(&body).styles(&format!(
+                r#"<w:styles {} xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">{}</w:styles>"#,
+                fixture::NS,
+                case["xml"].as_str().unwrap()
+            ));
+            let bytes = source.bytes();
+            let s3 = docx_parse::parse_docx_s3_projection(&bytes).unwrap();
+            let s9 = docx_parse::parse_docx_s9_wire(&bytes, Default::default()).unwrap();
+            assert_eq!(s3.styles, s9.document.package.styles);
+            let package = json!(s9.document.package);
+            assert!(package["styles"]["docDefaults"].is_object(), "{case}");
+            let session = EditSessionCore::new(7, Host::deterministic());
+            session.seed_from_docx(&bytes, None).unwrap();
+            let paragraphs: Value =
+                serde_json::from_str(&session.paragraphs("body").unwrap()).unwrap();
+            let compare = RunStyles::read(&source.parts()).unwrap();
+            let styles = session.paragraph_style_resolver().unwrap();
+            let resolved = styles.as_ref().unwrap().paragraph_defaults(None, None);
+            drop(styles);
+            let after = case["after"].as_f64();
+            let line = case["line"].as_f64();
+            for props in [
+                &package["styles"]["docDefaults"]["pPr"],
+                &paragraphs[0]["properties"],
+                &json!(resolved),
+                &json!(compare.resolver.paragraph_defaults(None, None)),
+            ] {
+                assert_eq!(props["spaceAfter"].as_f64(), after, "{case}");
+                assert_eq!(props["lineSpacing"].as_f64(), line, "{case}");
+                assert_eq!(props["lineSpacingRule"].as_str(), line.map(|_| "auto"));
+            }
+
+            let fresh = EditSessionCore::new(8, Host::deterministic());
+            let font = session.register_measure_font(FONT).unwrap();
+            assert_eq!(fresh.register_measure_font(FONT).unwrap(), font);
+            let mut request = region_layout_request(&package, 0.0);
+            request["measurement"] = measurement(&package);
+            request["measurement"]["fontChains"] = json!({"calibri|0|0": [font]});
+            let request = request.to_string();
+            let layout = |core: &EditSessionCore| {
+                core.layout_document_with_regions_retained_json(&request)
+                    .unwrap()
+            };
+            layout(&session);
+            session
+                .insert_text("body", "00000001", 2, "edited ", None, None)
+                .unwrap();
+            let calls = || session.engine.stats().incremental_pagination_calls;
+            let before = calls();
+            let incremental = layout(&session);
+            assert_eq!(calls(), before + 1);
+            fresh.apply_update(&session.encode_state()).unwrap();
+            assert_eq!(incremental, layout(&fresh), "{case}");
+        }
+    }
+}

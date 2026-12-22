@@ -626,6 +626,53 @@ fn paragraph_patch_splits_run_and_inserts_bold_in_schema_order() {
 }
 
 #[test]
+fn paragraph_patch_escapes_only_a_literal_cdata_end_in_text() {
+    let paragraph = |raw: &str| format!("<w:p><w:r><w:t>{raw}</w:t></w:r></w:p>");
+    for (before, from, to, insert, after, expected) in [
+        ("]]X>", 2, 3, "", "]]>", "]]&gt;"),
+        (">", 0, 0, "]]", "]]>", "]]&gt;"),
+        ("]]a", 2, 2, ">", "]]>a", "]]&gt;a"),
+    ] {
+        let mut plan = patch(vec![text(before, json!({}))], vec![text(after, json!({}))]);
+        replace(&mut plan, from, to, insert, json!({}));
+        assert_eq!(
+            write(&paragraph(before), &plan).unwrap(),
+            paragraph(expected)
+        );
+    }
+
+    let markup = "<![CDATA[x]]><!-- ]]> --><?keep ]]> ?>";
+    let raw = format!("{markup}a > b ]] > ]]&gt; ]]&#62; &#93;&#93;>");
+    let decoded = format!("{markup}a > b ]] > ]]> ]]> ]]>");
+    let mut plan = patch(
+        vec![text(&format!("]]X>{decoded}"), json!({}))],
+        vec![text(&format!("]]>{decoded}"), json!({}))],
+    );
+    replace(&mut plan, 2, 3, "", json!({}));
+    assert_eq!(
+        write(&paragraph(&format!("]]X>{raw}")), &plan).unwrap(),
+        paragraph(&format!("]]&gt;{raw}"))
+    );
+
+    let unchanged = patch(vec![text("]]>", json!({}))], vec![text("]]>", json!({}))]);
+    assert_eq!(
+        write(&paragraph("]]>"), &unchanged).unwrap(),
+        paragraph("]]>")
+    );
+}
+
+#[test]
+fn paragraph_patch_keeps_text_boundaries_when_merging_runs() {
+    let source = "<w:p><w:r><w:t>]]X</w:t></w:r><w:r><w:t>Y></w:t></w:r></w:p>";
+    let mut plan = patch(vec![text("]]XY>", json!({}))], vec![text("]]>", json!({}))]);
+    replace(&mut plan, 2, 4, "", json!({}));
+    assert_eq!(
+        write(source, &plan).unwrap(),
+        "<w:p><w:r><w:t>]]</w:t><w:t>></w:t></w:r></w:p>"
+    );
+}
+
+#[test]
 fn paragraph_patch_drops_only_emptied_text_runs() {
     for (tail, kept) in [
         ("<w:t>]</w:t>", ""),
@@ -1067,15 +1114,49 @@ fn paragraph_patch_empty_donor_resets_inherited_bold() {
 }
 
 #[test]
-fn paragraph_patch_empty_donor_resets_a_complex_script_twin_only_when_the_text_sets_it() {
-    for (attrs_json, expected) in [
+fn paragraph_patch_empty_donor_respects_explicit_complex_script_bold() {
+    let empty = "<w:p/>";
+    let direct = "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t/></w:r></w:p>";
+    let disabled = r#"<w:p><w:r><w:rPr><w:b w:val="0"/></w:rPr><w:t/></w:r></w:p>"#;
+    let unordered = "<w:p><w:r><w:rPr><w:noProof/><w:b/></w:rPr><w:t/></w:r></w:p>";
+    let bold_off = r#"<w:p><w:r><w:rPr><w:b w:val="0"/></w:rPr><w:t>x</w:t></w:r></w:p>"#;
+    let both_off =
+        r#"<w:p><w:r><w:rPr><w:b w:val="0"/><w:bCs w:val="0"/></w:rPr><w:t>x</w:t></w:r></w:p>"#;
+    for (source, attrs_json, expected) in [
         (
+            empty,
+            json!({"bold": true}),
+            "<w:p><w:r><w:t>x</w:t></w:r></w:p>",
+        ),
+        (empty, json!({}), both_off),
+        (empty, json!({"boldCs": false}), both_off),
+        (empty, json!({"boldCs": true}), bold_off),
+        (direct, json!({}), both_off),
+        (direct, json!({"boldCs": false}), both_off),
+        (disabled, json!({}), bold_off),
+        (disabled, json!({"boldCs": false}), both_off),
+        (
+            unordered,
             json!({}),
-            "<w:p><w:r><w:rPr><w:b w:val=\"0\"/></w:rPr><w:t>x</w:t></w:r></w:p>",
+            r#"<w:p><w:r><w:rPr><w:noProof/><w:b w:val="0"/></w:rPr><w:t>x</w:t></w:r></w:p>"#,
         ),
         (
-            json!({"boldCs": false}),
-            "<w:p><w:r><w:rPr><w:b w:val=\"0\"/><w:bCs w:val=\"0\"/></w:rPr><w:t>x</w:t></w:r></w:p>",
+            "<w:p><w:r><w:rPr><w:b/><w:bCs/><w:bCs/></w:rPr><w:t/></w:r></w:p>",
+            json!({}),
+            r#"<w:p><w:r><w:rPr><w:b w:val="0"/><w:bCs/><w:bCs/></w:rPr><w:t>x</w:t></w:r></w:p>"#,
+        ),
+        (
+            r#"<w:p><w:r><w:rPr><w:b/><w:bCs w:extra="1"/></w:rPr><w:t/></w:r></w:p>"#,
+            json!({}),
+            concat!(
+                r#"<w:p><w:r><w:rPr><w:b w:val="0"/><w:bCs w:extra="1"/>"#,
+                "</w:rPr><w:t>x</w:t></w:r></w:p>",
+            ),
+        ),
+        (
+            empty,
+            json!({"bold": true, "boldCs": false}),
+            r#"<w:p><w:r><w:rPr><w:bCs w:val="0"/></w:rPr><w:t>x</w:t></w:r></w:p>"#,
         ),
     ] {
         let mut plan = patch(Vec::new(), vec![text("x", attrs_json.clone())]);
@@ -1084,7 +1165,7 @@ fn paragraph_patch_empty_donor_resets_a_complex_script_twin_only_when_the_text_s
         plan.text_edits[0].insert[0].inherit = attrs(json!({"bold": true, "boldCs": true}));
         plan.mark_inherit = plan.text_edits[0].insert[0].inherit.clone();
         plan.seed.inherit.paragraph_mark = plan.mark_inherit.clone();
-        assert_eq!(write("<w:p/>", &plan).unwrap(), expected, "{attrs_json}");
+        assert_eq!(write(source, &plan).unwrap(), expected, "{attrs_json}");
     }
 }
 

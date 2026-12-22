@@ -1,4 +1,4 @@
-use docx_layout::display_list::{DisplayList, build_display_list_value_with_fonts};
+use docx_layout::display_list::{DisplayList, build_display_list_value_from_resident_with_fonts};
 use ooxml_text::FontStore;
 use serde_json::{Value, json};
 
@@ -36,15 +36,20 @@ fn measured_block(fonts: &FontStore, block: Value, chains: Value, width: u32) ->
         &ooxml_text::measure::measure_paragraph_json(fonts, &request.to_string()).unwrap(),
     )
     .unwrap();
-    let mut input = json!({
+    let mut input = serde_json::from_value(json!({
         "measured": [{"block": block, "measure": extent}],
         "options": {
             "pageSize": {"w": width + 20, "h": 200},
             "margins": {"top": 10, "right": 10, "bottom": 10, "left": 10}, "pageGap": 0
         },
-        "fontChains": chains
-    });
-    input["layout"] =
-        serde_json::from_str(&docx_layout::layout_to_json(&input.to_string()).unwrap()).unwrap();
-    build_display_list_value_with_fonts(&input.to_string(), fonts).unwrap()
+    }))
+    .unwrap();
+    let layout = docx_layout::compute_layout_input(&mut input).unwrap();
+    build_display_list_value_from_resident_with_fonts(
+        &input,
+        &layout,
+        &json!({"fontChains": chains}).to_string(),
+        fonts,
+    )
+    .unwrap()
 }
