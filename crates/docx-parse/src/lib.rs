@@ -27,6 +27,8 @@
 
 //! Safe DOCX parsing and serialization.
 
+pub(crate) const MIN_TRACKED_CHANGE_ID: f64 = -2_147_483_648.0;
+
 #[doc(hidden)]
 pub mod json;
 #[doc(hidden)]
