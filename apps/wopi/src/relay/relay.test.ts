@@ -307,7 +307,8 @@ describe("collab relay", () => {
       send: (frame) => { frames.push(frame); return -1; },
       close: (code) => { closed.push(code!); },
     };
-    const peer: RelaySocket = { send: (frame) => frame.length, close: () => {} };
+    const peerFrames: Uint8Array[] = [];
+    const peer: RelaySocket = { send: (frame) => { peerFrames.push(frame); return frame.length; }, close: () => {} };
     relay.attach(queued, relay.resolve(a.user.id)!, a.session.baselineGeneration);
     relay.attach(peer, relay.resolve(b.user.id)!, b.session.baselineGeneration);
     const client = await openTestClient(b.joinPayload, b.session.sourceBytes!, 909201);
@@ -327,9 +328,16 @@ describe("collab relay", () => {
       expect(closed).toEqual([]);
       expect(relay.hasSocket(a.session, a.user.id)).toBe(true);
       expect(relay.appliedSequence(a.session, a.user.id, connectionId)).toBe(2);
-      expect(frames).toEqual([
-        reply, request, encodeSequenceAck({ connectionId, seq: 1 }), update, encodeSequenceAck({ connectionId, seq: 2 }),
+      expect(frames.slice(0, 4)).toEqual([
+        reply, request, encodeSequenceAck({ connectionId, seq: 1 }), update,
       ]);
+      expect(frames.at(-1)).toEqual(encodeSequenceAck({ connectionId, seq: 2 }));
+      const followUps = frames.slice(4, -1);
+      expect(followUps).toEqual(peerFrames);
+      expect(followUps.every((frame) => {
+        const messages = decodeMessages(frame);
+        return messages.length === 1 && messages[0]!.type === "update";
+      })).toBe(true);
     } finally {
       client.destroy();
       a.session.abandon();
