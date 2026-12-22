@@ -600,6 +600,7 @@ export function useDocxPluginHost(options: UseDocxPluginHostOptions): DocxPlugin
         domRef.current?.queries === dom.queries &&
         domRef.current?.context.zoom === dom.context.zoom &&
         domRef.current?.context.pagesContainer === dom.context.pagesContainer &&
+        layer.isConnected &&
         dom.context.pagesContainer.isConnected,
       (hit) =>
         resolvePointPosition(
