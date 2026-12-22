@@ -256,7 +256,7 @@ impl<'a> RowBreaks<'a> {
                                         cell.text_direction.as_deref(),
                                         None | Some("lrTb")
                                     )
-                                    || !crate::footnotes::collect_note_refs(&cell.blocks).is_empty()
+                                    || cell.blocks.iter().any(crate::footnotes::has_note_ref)
                                     || cell_has_drawing(&cell.blocks)
                             })
                         {
@@ -314,6 +314,49 @@ impl<'a> RowBreaks<'a> {
             })
             .get(row)?
             .as_deref()
+    }
+
+    pub(crate) fn split_minimum(&self, row: usize) -> Option<f64> {
+        let source = self.block.rows.get(row)?;
+        let minimum = source.height.filter(|h| *h > 0.0)?;
+        let measured = self.measure.rows.get(row)?;
+        if self.block.floating.is_some()
+            || source
+                .height_rule
+                .as_deref()
+                .is_some_and(|rule| rule != "atLeast")
+            || source.cells.len() != measured.cells.len()
+            || self.cells(row)?.is_empty()
+            || source.source_row.is_some()
+            || source
+                .cells
+                .iter()
+                .any(|cell| cell.merge_continuation == Some(true))
+            || measured
+                .cells
+                .iter()
+                .any(|cell| cell.row_span.is_some_and(|span| span != 1.0))
+            || self.block.rows.get(row + 1).is_some_and(|next| {
+                next.cells
+                    .iter()
+                    .any(|cell| cell.merge_continuation == Some(true))
+            })
+        {
+            return None;
+        }
+        let content = measured
+            .cells
+            .iter()
+            .map(|cell| cell.height)
+            .fold(0.0, f64::max);
+        let padding = source
+            .cells
+            .iter()
+            .filter_map(|cell| cell.padding.as_ref())
+            .map(|p| p.top + p.bottom)
+            .fold(0.0, f64::max);
+        let borders = (measured.height - content).max(0.0);
+        Some(minimum + padding + borders)
     }
 
     pub(crate) fn cell_remaining(&self, row: usize, tops: &[f64]) -> f64 {
