@@ -3299,12 +3299,10 @@ fn shape_body_properties(
     }) else {
         return (None, None, None);
     };
-    let text_anchor = body.anchor.as_deref().and_then(|anchor| match anchor {
-        "t" => Some(TextVerticalAnchor::Top),
-        "ctr" => Some(TextVerticalAnchor::Center),
-        "b" => Some(TextVerticalAnchor::Bottom),
-        _ => None,
-    });
+    let text_anchor = body
+        .anchor
+        .as_deref()
+        .and_then(|anchor| parse_text_anchor(anchor).ok());
     let autofit = match body.autofit {
         Some(TextAutofit::Normal { .. }) => Some(TextAutofitMode::Normal),
         Some(TextAutofit::None) => Some(TextAutofitMode::None),

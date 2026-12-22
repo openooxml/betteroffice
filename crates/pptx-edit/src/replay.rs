@@ -1635,5 +1635,6 @@ mod tests {
         assert_eq!(shape.text_anchor, Some(crate::TextVerticalAnchor::Center));
         assert_eq!(shape.text_stories.len(), 1);
         assert_eq!(shape.text_stories[0].plain_text(), "Service Node");
+        assert_eq!(peer.snapshot().unwrap(), worker.snapshot().unwrap());
     }
 }
