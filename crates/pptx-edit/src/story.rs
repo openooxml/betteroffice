@@ -1968,7 +1968,9 @@ pub fn style_from_run_properties(properties: &RunProperties, theme: Option<&Them
         bold: properties.bold,
         italic: properties.italic,
         font_size_pt: properties.font_size_pt,
-        color: resolve_color_value_to_hex_with_theme(properties.color.as_ref(), theme),
+        color: (!properties.uses_theme_link_color())
+            .then(|| resolve_color_value_to_hex_with_theme(properties.color.as_ref(), theme))
+            .flatten(),
         font_family: properties.font_family.clone(),
         underline: properties.underline.clone(),
         strike: properties.strike.clone(),

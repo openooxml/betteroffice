@@ -706,12 +706,14 @@ fn links_take_the_theme_color_and_an_underline_as_in_powerpoint() {
 }
 
 #[test]
-fn drawing_a_link_leaves_the_stored_formatting_alone() {
-    let session = open_linked(&format!("<a:p>{}</a:p>", styled("Link", "", RED, "")));
-    let snapshot = session.snapshot().unwrap();
-    let style = &snapshot.slides[0].shapes[0].text_stories[0].paragraphs[0].runs[0].style;
-    assert_eq!(style.color.as_deref(), Some("#FF0000"));
-    assert_eq!(style.underline, None);
+fn a_link_stores_only_the_formatting_powerpoint_uses() {
+    for (choice, color) in [(String::new(), None), (color_choice("tx"), Some("#FF0000"))] {
+        let session = open_linked(&format!("<a:p>{}</a:p>", styled("Link", "", RED, &choice)));
+        let snapshot = session.snapshot().unwrap();
+        let style = &snapshot.slides[0].shapes[0].text_stories[0].paragraphs[0].runs[0].style;
+        assert_eq!(style.color.as_deref(), color);
+        assert_eq!(style.underline, None);
+    }
 }
 
 #[test]
@@ -751,8 +753,14 @@ fn edited_paragraphs_keep_their_links_styled() {
 
 #[test]
 fn recoloring_a_link_is_drawn_and_survives_saving() {
-    for choice in [String::new(), color_choice("hlink")] {
-        let session = open_linked(&format!("<a:p>{}</a:p>", styled("Link", "", "", &choice)));
+    let own = r#"<a:solidFill><a:srgbClr val="00AA00"/></a:solidFill>"#;
+    for (fill, choice) in [
+        ("", String::new()),
+        ("", color_choice("hlink")),
+        (own, String::new()),
+        (own, color_choice("hlink")),
+    ] {
+        let session = open_linked(&format!("<a:p>{}</a:p>", styled("Link", "", fill, &choice)));
         session
             .format_text(
                 &EditCtx::local("test"),
@@ -805,4 +813,47 @@ fn a_bullet_keeps_the_text_color_of_its_link() {
     let (plain, _) = plain_and_link_colors();
     assert_eq!(paragraph(""), (plain, false));
     assert_eq!(paragraph(RED), ("#FF0000".to_owned(), false));
+}
+
+#[test]
+fn replaced_link_text_looks_the_same_before_and_after_saving() {
+    let paragraph = format!(
+        "<a:p>{}{}{}</a:p>",
+        run("See ", ""),
+        styled("docs", "", RED, ""),
+        run(" now", "")
+    );
+    let ctx = EditCtx::local("test");
+    for (start, end, text) in [(4, 8, "help"), (0, 12, "My link here"), (2, 6, "x")] {
+        let session = open_linked(&paragraph);
+        let story = story_id(&session);
+        session.delete_text(&ctx, &story, start, end).unwrap();
+        session
+            .insert_text(&ctx, &story, start, text, &TextStyle::default())
+            .unwrap();
+        let live = looks(&session);
+        let saved = session.save().unwrap();
+        assert_eq!(looks(&DeckSession::open(&saved, 847).unwrap()), live);
+        if text == "help" {
+            assert!(live.contains(&look("help", &plain_and_link_colors().1, true)));
+        }
+    }
+}
+
+#[test]
+fn editing_beside_a_link_keeps_its_ignored_fill_in_the_file() {
+    let session = open_linked(&format!("<a:p>{}</a:p>", styled("Link", "", RED, "")));
+    session
+        .insert_text(
+            &EditCtx::local("test"),
+            &story_id(&session),
+            4,
+            "s",
+            &TextStyle::default(),
+        )
+        .unwrap();
+    let saved = DeckSession::open(&session.save().unwrap(), 847).unwrap();
+    let source = serde_json::to_string(saved.package()).unwrap();
+    assert!(source.contains("FF0000"));
+    assert!(!source.contains("hyperlinkTextColor"));
 }

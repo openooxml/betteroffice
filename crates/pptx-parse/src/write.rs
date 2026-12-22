@@ -3210,8 +3210,12 @@ fn segment_matches(element: &XmlElement, segment: &RunSegment<'_>, theme: Option
             .east_asian_font_family
             .as_ref()
             .is_none_or(|ea| source.east_asian_font_family.as_ref() == Some(ea))
-        && resolve_color_value_to_hex_with_theme(source.color.as_ref(), theme)
-            == resolve_color_value_to_hex_with_theme(target.color.as_ref(), theme)
+        && if source.uses_theme_link_color() {
+            target.color.is_none()
+        } else {
+            resolve_color_value_to_hex_with_theme(source.color.as_ref(), theme)
+                == resolve_color_value_to_hex_with_theme(target.color.as_ref(), theme)
+        }
 }
 
 fn build_paragraph(
@@ -3440,21 +3444,16 @@ fn push_range(ranges: &mut Vec<TargetRange>, end: usize, source: usize, verbatim
     }
 }
 
-fn align_span(
-    segments: &[RunSegment<'_>],
-    source_runs: &[XmlElement],
-    span: Range<usize>,
+/// Assigns each stretch of `target` to the source run it keeps or replaces; `first` is the index
+/// of the first run in `source_ends`.
+fn align_text(
+    source_text: &str,
+    source_ends: &[usize],
+    target_text: &str,
+    first: usize,
 ) -> Vec<TargetRange> {
-    let runs = &source_runs[span.clone()];
-    let mut source_text = String::new();
-    let mut source_ends = Vec::with_capacity(runs.len());
-    for run in runs {
-        source_text.push_str(&run_text(run));
-        source_ends.push(source_text.len());
-    }
-    let target_text: String = segments.iter().map(segment_text).collect();
     let run_at = |offset: usize| {
-        span.start
+        first
             + source_ends
                 .iter()
                 .position(|&end| end > offset)
@@ -3478,9 +3477,9 @@ fn align_span(
 
     let mut ranges: Vec<TargetRange> = Vec::new();
     for (index, &end) in source_ends.iter().enumerate() {
-        push_range(&mut ranges, end.min(prefix), span.start + index, true);
+        push_range(&mut ranges, end.min(prefix), first + index, true);
     }
-    let seed = span.start.saturating_sub(1);
+    let seed = first.saturating_sub(1);
     let (mut source_offset, mut target_offset) = (prefix, prefix);
     let mut replaced: Option<usize> = None;
     for op in char_diff(
@@ -3493,7 +3492,7 @@ fn align_span(
                 while done < length {
                     let run = run_at(source_offset + done);
                     let piece =
-                        (source_ends[run - span.start] - (source_offset + done)).min(length - done);
+                        (source_ends[run - first] - (source_offset + done)).min(length - done);
                     push_range(&mut ranges, target_offset + done + piece, run, true);
                     done += piece;
                 }
@@ -3522,11 +3521,49 @@ fn align_span(
             push_range(
                 &mut ranges,
                 target_end + end - source_end,
-                span.start + index,
+                first + index,
                 true,
             );
         }
     }
+    ranges
+}
+
+/// The source run each stretch of an edited paragraph's text is saved on.
+pub fn edited_text_sources(source: &[String], target: &str) -> Vec<(Range<usize>, usize)> {
+    let mut source_ends = Vec::with_capacity(source.len());
+    let mut end = 0;
+    for run in source {
+        end += run.len();
+        source_ends.push(end);
+    }
+    let mut spans: Vec<(Range<usize>, usize)> = Vec::new();
+    for range in align_text(&source.concat(), &source_ends, target, 0) {
+        match spans.last_mut() {
+            Some((span, index)) if *index == range.source => span.end = range.end,
+            last => {
+                let start = last.map_or(0, |(span, _)| span.end);
+                spans.push((start..range.end, range.source));
+            }
+        }
+    }
+    spans
+}
+
+fn align_span(
+    segments: &[RunSegment<'_>],
+    source_runs: &[XmlElement],
+    span: Range<usize>,
+) -> Vec<TargetRange> {
+    let runs = &source_runs[span.clone()];
+    let mut source_text = String::new();
+    let mut source_ends = Vec::with_capacity(runs.len());
+    for run in runs {
+        source_text.push_str(&run_text(run));
+        source_ends.push(source_text.len());
+    }
+    let target_text: String = segments.iter().map(segment_text).collect();
+    let mut ranges = align_text(&source_text, &source_ends, &target_text, span.start);
     let mut kept = vec![false; runs.len()];
     for range in &ranges {
         if range.verbatim {
@@ -3819,9 +3856,13 @@ fn apply_run_properties(
             base.attributes.remove("strike");
         }
     }
-    let authored = parse_run_properties(Some(base)).color;
-    let keeps_fill = authored == properties.color
-        || is_flattened_colour_snapshot(authored.as_ref(), properties.color.as_ref(), theme);
+    let source = parse_run_properties(Some(base));
+    let keeps_fill = if source.uses_theme_link_color() {
+        properties.color.is_none()
+    } else {
+        source.color == properties.color
+            || is_flattened_colour_snapshot(source.color.as_ref(), properties.color.as_ref(), theme)
+    };
     // A colour write replaces the whole fill choice; clearing the colour only
     // drops an explicit solidFill so an unmodeled noFill/gradFill survives.
     let removed_fills: &[&str] = if keeps_fill {
