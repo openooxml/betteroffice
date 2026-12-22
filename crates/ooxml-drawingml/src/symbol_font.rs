@@ -487,7 +487,11 @@ mod tests {
             (SymbolFont::Wingdings, "(*\u{a4}HNm\u{a6}w", "☎✉◉☟☠○○◆"),
             (SymbolFont::Wingdings2, "RSTPO\u{9a}\u{f0a0}", "☑☒☒✓✗○▪"),
             (SymbolFont::Wingdings3, "pfghijklmno", "▲←→↑↓↖↗↙↘↔↕"),
-            (SymbolFont::Wingdings3, "\u{a5}\u{a6}\u{b3}\u{b4}Z[", "←→←→⇦⇨"),
+            (
+                SymbolFont::Wingdings3,
+                "\u{a5}\u{a6}\u{b3}\u{b4}Z[",
+                "←→←→⇦⇨",
+            ),
             (SymbolFont::Webdings, "ar", "✔✕"),
             (SymbolFont::Symbol, "am\u{f0b3}", "α\u{3bc}≥"),
             (
