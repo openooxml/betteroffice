@@ -32,6 +32,7 @@ use crate::{EditCtx, EditingDoc, RawOp};
 
 type JsonObject = BTreeMap<String, Value>;
 pub(crate) type PatchTableStyles = BTreeMap<String, (Option<Value>, Option<Value>)>;
+pub(crate) const CELL_EDGE_CONTEXTUAL_SPACING: &str = "cellEdgeContextualSpacing";
 
 /// Marks state seeded with sequence metadata. State written before sequence numbering
 /// lacks this key and keeps cached SEQ results.
@@ -44,6 +45,15 @@ pub(crate) const RAW_INLINE_KIND: &str = "rawInline";
 /// Writes the first marker, so a seed keeps the operation ids an earlier seed of the same
 /// document gave its stories and session: replicas that seeded it before still converge.
 const SEQUENCE_METADATA_CLIENT: u64 = 0x1_0000_05e9;
+
+fn cell_spacing_client(style_id: &str, inherited: bool) -> u64 {
+    let hash = style_id
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    (1 << 51) | ((hash & ((1 << 50) - 1)) << 1) | u64::from(inherited)
+}
 
 pub(crate) fn seed_opaque_sequences(document: &EditingDoc, names: &[String], seeded: Option<bool>) {
     let mut txn = document.transact_for(&EditCtx::system(""));
@@ -82,15 +92,50 @@ pub(crate) fn seed_opaque_sequences(document: &EditingDoc, names: &[String], see
         return;
     }
     drop(txn);
-    let marker = yrs::Doc::with_client_id(SEQUENCE_METADATA_CLIENT);
-    let root = marker.get_or_insert_map(crate::identity::SESSION);
-    let mut marker_txn = marker.transact_mut();
-    root.insert(&mut marker_txn, OPAQUE_SEQUENCES, names);
-    let update = marker_txn.encode_update_v1();
-    drop(marker_txn);
+    let update = seed_marker(SEQUENCE_METADATA_CLIENT, OPAQUE_SEQUENCES, names);
     document
         .apply_verbatim_v1(&update)
         .expect("a one-entry session update applies");
+}
+
+pub(crate) fn seed_cell_edge_spacing(document: &EditingDoc, spacing: Option<(&str, bool)>) {
+    use yrs::updates::decoder::Decode;
+
+    let mut txn = document.transact_for(&EditCtx::system(""));
+    let session = txn
+        .get_map(crate::identity::SESSION)
+        .expect("session root is declared by EditingDoc::new");
+    let key = CELL_EDGE_CONTEXTUAL_SPACING;
+    let previous = session.get(&txn, key);
+    let Some((style_id, inherited)) = spacing else {
+        if previous.is_some() {
+            session.remove(&mut txn, key);
+        }
+        return;
+    };
+    let value = HashMap::from([
+        ("styleId".to_owned(), Any::String(style_id.into())),
+        ("inherited".to_owned(), Any::Bool(inherited)),
+    ]);
+    let value = Any::Map(value.into());
+    let client = cell_spacing_client(style_id, inherited);
+    if previous.is_some() || txn.before_state().get(&yrs::ClientID::new(client)) != 0 {
+        if previous != Some(Out::Any(value.clone())) {
+            session.insert(&mut txn, key, value);
+        }
+        return;
+    }
+    let update = seed_marker(client, key, value);
+    txn.apply_update(yrs::Update::decode_v1(&update).unwrap())
+        .expect("a one-entry session update applies");
+}
+
+fn seed_marker(client: u64, key: &'static str, value: Any) -> Vec<u8> {
+    let marker = yrs::Doc::with_client_id(client);
+    let root = marker.get_or_insert_map(crate::identity::SESSION);
+    let mut marker_txn = marker.transact_mut();
+    root.insert(&mut marker_txn, key, value);
+    marker_txn.encode_update_v1()
 }
 
 /// Whether a story embeds anything that names a SEQ field (a field instruction, nested
@@ -1367,74 +1412,6 @@ impl SourceMetadata {
         self.styles.default_paragraph.as_deref()
     }
 
-    fn settings_suppress_cell_spacing(&self) -> bool {
-        let read = &self.read;
-        let document = self
-            .styles
-            .memo
-            .preview_document_path
-            .as_deref()
-            .unwrap_or(&read.document_part);
-        if !document.eq_ignore_ascii_case(DOCUMENT_PART) {
-            return false;
-        }
-        let Some(flags) = read
-            .settings
-            .as_ref()
-            .and_then(|settings| settings.get("compatibilityFlags"))
-        else {
-            return false;
-        };
-        if flags
-            .get("allowSpaceOfSameStyleInTable")
-            .and_then(Value::as_bool)
-            != Some(false)
-            || flags
-                .get("compatibilityMode")
-                .and_then(Value::as_f64)
-                .is_none_or(|mode| mode == 12.0)
-        {
-            return false;
-        }
-        let Some(relationships) = read.relationships.get(&read.document_part) else {
-            return false;
-        };
-        let mut has_settings = false;
-        let mut has_styles = false;
-        for target in relationships.values() {
-            let RelationshipTarget::Part(path) = target else {
-                continue;
-            };
-            has_settings |= path.eq_ignore_ascii_case("word/settings.xml");
-            has_styles |= path.eq_ignore_ascii_case("word/styles.xml");
-            if has_settings && has_styles {
-                return true;
-            }
-        }
-        false
-    }
-
-    pub(crate) fn cell_spacing_normal_style_id(&self) -> Option<&str> {
-        let memo = &self.styles.memo;
-        if !*memo
-            .suppress_cell_spacing
-            .get_or_init(|| self.settings_suppress_cell_spacing())
-        {
-            return None;
-        }
-        let id = self.default_paragraph_style()?;
-        let normal = memo.default_normal.get_or_init(|| {
-            let mut defaults = self.styles.styles.iter().filter(|(_, style)| {
-                style.get("type").and_then(Value::as_str) == Some("paragraph")
-                    && style.get("default").and_then(Value::as_bool) == Some(true)
-            });
-            defaults.next().is_some_and(|(key, style)| {
-                key == id && style.get("name").and_then(Value::as_str) == Some("Normal")
-            }) && defaults.next().is_none()
-        });
-        normal.then_some(id)
-    }
-
     /// Numbering inherited from the paragraph style.
     pub(crate) fn style_numbering(&self, style_id: Option<&str>) -> Option<Any> {
         let style = style_id
@@ -1668,17 +1645,11 @@ struct MemoState {
 #[derive(Default)]
 struct StyleMemo {
     state: Mutex<MemoState>,
-    default_normal: OnceLock<bool>,
-    suppress_cell_spacing: OnceLock<bool>,
-    preview_document_path: Option<String>,
 }
 
 impl Clone for StyleMemo {
     fn clone(&self) -> Self {
-        Self {
-            preview_document_path: self.preview_document_path.clone(),
-            ..Self::default()
-        }
+        Self::default()
     }
 }
 
@@ -8364,6 +8335,7 @@ type SourceRoot = (String, SourceStoryKind, Option<String>);
 /// need.
 struct LoweredDocx {
     context: LoweringContext,
+    has_document_path: bool,
     shape_styles: Option<StyleResolver>,
     referenced_fonts: BTreeSet<String>,
     /// `None` for a seed whose caller does not report unused script fonts.
@@ -8381,7 +8353,7 @@ fn lower_docx(
     parts: Option<&SourceParts>,
     depth: usize,
 ) -> Result<LoweredDocx, String> {
-    lower_docx_with(envelope, parts, true, depth)
+    lower_docx_with(envelope, parts, None, true, depth)
 }
 
 /// [`lower_docx`], without the retained source JSON that only seeded payloads carry when
@@ -8511,6 +8483,7 @@ fn resolve_seed_ordered_fonts(value: &mut OrderedValue, theme: &docx_parse::Them
 fn lower_docx_with(
     mut envelope: docx_parse::S9WireEnvelope,
     parts: Option<&SourceParts>,
+    preview_path: Option<&str>,
     payloads: bool,
     depth: usize,
 ) -> Result<LoweredDocx, String> {
@@ -8542,7 +8515,12 @@ fn lower_docx_with(
     drop(envelope);
     let package =
         field(Some(&parsed), "package").ok_or_else(|| "parsed DOCX has no package".to_owned())?;
-    let mut read = read_source(package, &parsed, parts);
+    let document_path = parts.map(|parts| parts.document.as_str()).or(preview_path);
+    let mut read = ReadSource::from_package(
+        package,
+        document_path.unwrap_or(DOCUMENT_PART),
+        warnings(&parsed),
+    );
     let (mut context, roots) = lower_package(package, source_json, depth);
     let shape_styles = crate::shape_styles::for_package(package, &context.styles);
     drop(parsed);
@@ -8555,6 +8533,7 @@ fn lower_docx_with(
     }
     Ok(LoweredDocx {
         context,
+        has_document_path: document_path.is_some(),
         shape_styles,
         referenced_fonts,
         script_fonts: Some(script_fonts),
@@ -8682,6 +8661,11 @@ fn seed_lowered(
         .map_err(|error| error.to_string())?;
     document.package_depth.set(context.package_depth);
     seed_opaque_sequences(document, &context.opaque_sequences, seeded);
+    let spacing = lowered
+        .has_document_path
+        .then(|| cell_edge_contextual_spacing(&read, &context.styles))
+        .flatten();
+    seed_cell_edge_spacing(document, spacing);
     document.set_media_sources(sources);
     read.pin(document, &ranges);
     let mut structure = context.source;
@@ -8825,13 +8809,6 @@ fn represented_controls(plans: &[StoryPlan], read: &ReadSource) -> Represented {
     represented
 }
 
-fn read_source(package: &Value, parsed: &Value, parts: Option<&SourceParts>) -> ReadSource {
-    let document = parts.map_or(crate::structured::source::DOCUMENT_PART, |parts| {
-        parts.document.as_str()
-    });
-    ReadSource::from_package(package, document, warnings(parsed))
-}
-
 fn seeded_comments(plans: &[StoryPlan]) -> HashSet<String> {
     plans
         .iter()
@@ -8903,7 +8880,7 @@ pub(crate) fn replica_source(
         relationships,
         read,
         ..
-    } = lower_docx_with(envelope, Some(&parts), false, depth)?;
+    } = lower_docx_with(envelope, Some(&parts), None, false, depth)?;
     let index = build_source_index(
         bytes,
         digest,
@@ -8925,6 +8902,46 @@ pub(crate) fn replica_source(
         index,
         referenced_fonts.into_iter().collect(),
     ))
+}
+
+fn cell_edge_contextual_spacing<'a>(
+    read: &ReadSource,
+    styles: &'a StyleResolver,
+) -> Option<(&'a str, bool)> {
+    let flags = read.settings.as_ref()?.get("compatibilityFlags")?;
+    if flags.get("compatibilityMode")?.as_f64()? == 12.0
+        || !read.document_part.eq_ignore_ascii_case(DOCUMENT_PART)
+        || flags.get("allowSpaceOfSameStyleInTable")?.as_bool()?
+    {
+        return None;
+    }
+    let relationships = read.relationships.get(&read.document_part)?;
+    let names = |part: &str| {
+        relationships.values().any(|target| {
+            matches!(target, RelationshipTarget::Part(path) if path.eq_ignore_ascii_case(part))
+        })
+    };
+    if !names("word/settings.xml") || !names("word/styles.xml") {
+        return None;
+    }
+    let mut defaults = styles.styles.iter().filter(|(_, style)| {
+        style.get("type").and_then(Value::as_str) == Some("paragraph")
+            && style.get("default").and_then(Value::as_bool) == Some(true)
+    });
+    let (id, style) = defaults.next()?;
+    if id.is_empty() || defaults.next().is_some() || style.get("name")?.as_str()? != "Normal" {
+        return None;
+    }
+    let normal = styles.resolve_paragraph_style(Some(id));
+    let supplies_spacing =
+        |style: &Value| boolean(field(style.get("pPr"), "contextualSpacing")) == Some(true);
+    let inherited = boolean(field(normal.paragraph.as_ref(), "contextualSpacing")) == Some(true)
+        || styles.styles.values().any(|style| {
+            string(style.get("type")) == Some("table")
+                && (supplies_spacing(style)
+                    || array(style.get("tblStylePr")).iter().any(supplies_spacing))
+        });
+    Some((id, inherited))
 }
 
 fn lower_package(
@@ -9368,8 +9385,7 @@ pub(crate) fn seed_preview_envelope(
     connectors: docx_parse::s9::PreviewConnectorSources,
     depth: usize,
 ) -> Result<SeededFonts, String> {
-    let mut lowered = lower_docx(envelope, None, depth)?;
-    lowered.context.styles.memo.preview_document_path = Some(document_path.to_owned());
+    let mut lowered = lower_docx_with(envelope, None, Some(document_path), true, depth)?;
     retain_referenced_body_stories(&mut lowered.context.plans);
     if !connectors.is_empty() {
         let roots = source_story_roots(
@@ -9610,7 +9626,7 @@ mod header_footer_alias_tests {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn cloned_preview_styles_keep_the_relocated_main_part() {
+    fn preview_checks_the_main_part_before_seeding_cell_spacing() {
         let styles = format!(
             r#"<w:styles {}><w:style w:type="paragraph" w:default="1" w:styleId="N"><w:name w:val="Normal"/></w:style></w:styles>"#,
             fixture::NS
@@ -9625,6 +9641,21 @@ mod tests {
             .rel("rIdStyles", "styles", "/word/styles.xml")
             .rel("rIdSettings", "settings", "/word/settings.xml")
             .parts();
+        let preview_style = |parts: &[(String, Vec<u8>)]| {
+            let bytes = ooxml_opc::rezip_parts(parts).unwrap();
+            let doc = EditingDoc::new(7);
+            assert!(seed_docx_preview(&doc, &bytes, 2).unwrap());
+            let txn = doc.yrs_doc().transact();
+            txn.get_map(crate::identity::SESSION)
+                .unwrap()
+                .get(&txn, CELL_EDGE_CONTEXTUAL_SPACING)
+        };
+        assert_eq!(
+            preview_style(&parts),
+            Some(Out::Any(
+                Any::from_json(r#"{"styleId":"N","inherited":false}"#).unwrap()
+            ))
+        );
         for (name, bytes) in &mut parts {
             match name.as_str() {
                 "word/document.xml" => *name = "word2/document.xml".to_owned(),
@@ -9640,17 +9671,7 @@ mod tests {
                 _ => {}
             }
         }
-        let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
-        let doc = EditingDoc::new(7);
-        assert!(seed_docx_preview(&doc, &bytes, 2).unwrap());
-        let source = doc.source_metadata().unwrap();
-        assert_eq!(source.cell_spacing_normal_style_id(), None);
-        let mut cloned: SourceMetadata =
-            serde_json::from_value(serde_json::to_value(source.as_ref()).unwrap()).unwrap();
-        assert_eq!(cloned.cell_spacing_normal_style_id(), Some("N"));
-        cloned.styles = source.styles.clone();
-        assert!(cloned.styles.memo.suppress_cell_spacing.get().is_none());
-        assert_eq!(cloned.cell_spacing_normal_style_id(), None);
+        assert_eq!(preview_style(&parts), None);
     }
 
     fn assert_pins_match_story(doc: &EditingDoc, provenance: &Provenance) {
@@ -9885,6 +9906,130 @@ mod tests {
         assert_eq!(
             split.encode_state_as_update_v1(),
             original.encode_state_as_update_v1()
+        );
+    }
+
+    fn cell_spacing_entry(doc: &yrs::Doc) -> Option<Out> {
+        let txn = doc.transact();
+        txn.get_map(crate::identity::SESSION)
+            .unwrap()
+            .get(&txn, CELL_EDGE_CONTEXTUAL_SPACING)
+    }
+
+    #[test]
+    fn different_cell_spacing_markers_converge() {
+        for spacing in [("N", true), ("Other", false)] {
+            let left = EditingDoc::new(2);
+            let right = EditingDoc::new(3);
+            seed_cell_edge_spacing(&left, Some(("N", false)));
+            seed_cell_edge_spacing(&right, Some(spacing));
+            let a = cell_spacing_entry(left.yrs_doc());
+            let b = cell_spacing_entry(right.yrs_doc());
+            assert_ne!(a, b);
+            let state = left.encode_state_as_update_v1();
+            left.apply_update_v1(&right.encode_state_as_update_v1())
+                .unwrap();
+            right.apply_update_v1(&state).unwrap();
+            let merged = cell_spacing_entry(left.yrs_doc());
+            assert!(merged == a || merged == b);
+            assert_eq!(merged, cell_spacing_entry(right.yrs_doc()));
+        }
+    }
+
+    #[test]
+    fn cell_spacing_is_one_independent_marker_across_seed_and_sync() {
+        use yrs::updates::decoder::Decode;
+        use yrs::{StateVector, Update};
+
+        let package = |flag: &str| {
+            let styles = format!(
+                r#"<w:styles {}><w:style w:type="paragraph" w:default="1" w:styleId="N"><w:name w:val="Normal"/></w:style></w:styles>"#,
+                fixture::NS
+            );
+            let settings = format!(
+                r#"<w:settings {}><w:compat>{flag}<w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>"#,
+                fixture::NS
+            );
+            fixture::Package::new(&fixture::para("00000001", &fixture::run("X")))
+                .styles(&styles)
+                .part("settings.xml", "rIdSet", "settings", "settings", &settings)
+                .bytes()
+        };
+        let seed = |client, bytes: &[u8]| {
+            let doc = EditingDoc::new(client);
+            seed_from_docx_with_generation_and_limits(
+                &doc,
+                bytes,
+                "fixed",
+                &docx_parse::ParseLimits::default(),
+            )
+            .unwrap();
+            doc
+        };
+        let bytes = package("");
+        let left = seed(2, &bytes);
+        let right = seed(3, &bytes);
+        let state = left.encode_state_as_update_v1();
+        assert_eq!(right.encode_state_as_update_v1(), state);
+        left.apply_update_v1(&right.encode_state_as_update_v1())
+            .unwrap();
+        right.apply_update_v1(&state).unwrap();
+        assert_eq!(left.encode_state_as_update_v1(), state);
+        assert_eq!(right.encode_state_as_update_v1(), state);
+
+        let marker = EditingDoc::new(4);
+        seed_cell_edge_spacing(&marker, Some(("N", false)));
+        let clocks = marker.yrs_doc().transact().state_vector();
+        let client = cell_spacing_client("N", false);
+        assert!(client > 1 << 32 && client < crate::SEED_CLIENT_START);
+        assert_ne!(client, SEQUENCE_METADATA_CLIENT);
+        assert_eq!(clocks.get(&yrs::ClientID::new(client)), 1);
+        for i in 0..64 {
+            let style_id = format!("Style{i}Normal");
+            for inherited in [false, true] {
+                let client = cell_spacing_client(&style_id, inherited);
+                assert!((1 << 51..1 << 52).contains(&client));
+                assert!(client < crate::SEED_CLIENT_START);
+                let doc = EditingDoc::new(4);
+                seed_cell_edge_spacing(&doc, Some((&style_id, inherited)));
+                let state = doc.encode_state_as_update_v1();
+                crate::update_chunks::validate_peer_update(&state, &BTreeSet::new(), 5, 0).unwrap();
+            }
+        }
+
+        let without = seed(5, &package("<w:allowSpaceOfSameStyleInTable/>"));
+        assert_eq!(
+            crate::deterministic::encode_state_as_update_v1(&left.yrs_doc().transact(), &clocks),
+            without.encode_state_as_update_v1()
+        );
+
+        let plain = yrs::Doc::with_client_id(6);
+        plain.get_or_insert_map(crate::STORIES);
+        plain.get_or_insert_map(crate::identity::SESSION);
+        let original = cell_spacing_entry(left.yrs_doc());
+        assert!(original.is_some());
+        assert_eq!(cell_spacing_entry(without.yrs_doc()), None);
+        plain
+            .transact_mut()
+            .apply_update(Update::decode_v1(&state).unwrap())
+            .unwrap();
+        let update = {
+            let mut txn = plain.transact_mut();
+            let body = crate::story_ref(&txn, "body").unwrap();
+            yrs::Text::insert(&body, &mut txn, 0, "new ");
+            txn.encode_update_v1()
+        };
+        left.apply_update_v1(&update).unwrap();
+        let synced = left.encode_state_as_update_v1();
+        assert_ne!(synced, state);
+        assert_eq!(cell_spacing_entry(&plain), original);
+        assert_eq!(cell_spacing_entry(left.yrs_doc()), original);
+        assert_eq!(
+            crate::deterministic::encode_state_as_update_v1(
+                &plain.transact(),
+                &StateVector::default()
+            ),
+            synced
         );
     }
 
