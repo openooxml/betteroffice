@@ -1,8 +1,8 @@
 ---
-'@betteroffice/docx': patch
-'@betteroffice/docx-react': patch
-'@betteroffice/docx-native': patch
-'@betteroffice/python-docx': patch
+'@betteroffice/docx': minor
+'@betteroffice/docx-react': minor
+'@betteroffice/docx-native': minor
+'@betteroffice/python-docx': minor
 '@betteroffice/rust-crates': minor
 ---
 
