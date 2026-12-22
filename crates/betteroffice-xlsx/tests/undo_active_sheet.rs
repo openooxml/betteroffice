@@ -59,14 +59,20 @@ fn sheet_transactions_restore_the_active_sheet_on_undo_and_redo() {
                 let case = format!("{count} sheets, hidden={hidden}, active={before}, {ops:?}");
                 book.apply_ops(ops, OPTIONS).unwrap();
                 let after = active_name(&book).to_owned();
+                let removed = book.model().sheets.iter().all(|s| s.name != before);
+                let expected = if hidden && active == 1 && removed {
+                    after.as_str()
+                } else {
+                    before.as_str()
+                };
 
                 book.undo(OPTIONS).unwrap();
-                assert_eq!(active_name(&book), before, "{case}");
+                assert_eq!(active_name(&book), expected, "{case}");
                 assert_eq!(book.model(), &original, "{case}");
                 book.redo(OPTIONS).unwrap();
                 assert_eq!(active_name(&book), after, "{case}");
                 book.undo(OPTIONS).unwrap();
-                assert_eq!(active_name(&book), before, "{case}");
+                assert_eq!(active_name(&book), expected, "{case}");
                 assert_eq!(book.model(), &original, "{case}");
             }
         }
@@ -183,6 +189,30 @@ enum Step {
 
 type Steps = &'static [(Step, &'static str)];
 
+impl Step {
+    fn apply(self, book: &mut Workbook, edits: bool) {
+        use Step::*;
+        match self {
+            Remove => remove_active(book, edits),
+            Switch(name) => {
+                let index = book
+                    .model()
+                    .sheets
+                    .iter()
+                    .position(|sheet| sheet.name == name)
+                    .unwrap();
+                book.set_active_sheet(SheetId(index as u32)).unwrap();
+            }
+            Undo => {
+                book.undo(OPTIONS).unwrap();
+            }
+            Redo => {
+                book.redo(OPTIONS).unwrap();
+            }
+        }
+    }
+}
+
 fn remove_active(book: &mut Workbook, edits: bool) {
     if edits {
         let read = book.read_cells(&ReadRequest::default()).unwrap().unwrap();
@@ -249,27 +279,52 @@ fn active_sheet_removal_sequences_agree_between_apply_ops_and_apply_edits() {
             let mut book = Workbook::open(&source(4, *hidden)).unwrap();
             book.set_active_sheet(SheetId(0)).unwrap();
             for (step, expected) in *steps {
-                match step {
-                    Remove => remove_active(&mut book, edits),
-                    Switch(name) => {
-                        let index = book
-                            .model()
-                            .sheets
-                            .iter()
-                            .position(|sheet| sheet.name == *name)
-                            .unwrap();
-                        book.set_active_sheet(SheetId(index as u32)).unwrap();
-                    }
-                    Undo => {
-                        book.undo(OPTIONS).unwrap();
-                    }
-                    Redo => {
-                        book.redo(OPTIONS).unwrap();
-                    }
-                }
+                step.apply(&mut book, edits);
                 assert_eq!(
                     active_name(&book),
                     *expected,
+                    "row {row}, edits={edits}, {step:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn host_activated_hidden_sheet_follows_each_removal_route_on_undo_and_redo() {
+    use Step::*;
+    let rows: &[&[(Step, &str, &str)]] = &[
+        &[
+            (Remove, "Tab2", "Tab2"),
+            (Undo, "Tab0", "Tab0"),
+            (Switch("Tab1"), "Tab1", "Tab1"),
+            (Redo, "Tab2", "Tab1"),
+            (Switch("Tab2"), "Tab2", "Tab2"),
+            (Undo, "Tab0", "Tab2"),
+        ],
+        &[
+            (Remove, "Tab2", "Tab2"),
+            (Switch("Tab1"), "Tab1", "Tab1"),
+            (Undo, "Tab0", "Tab0"),
+            (Redo, "Tab2", "Tab2"),
+        ],
+        &[
+            (Switch("Tab1"), "Tab1", "Tab1"),
+            (Remove, "Tab2", "Tab2"),
+            (Undo, "Tab1", "Tab2"),
+        ],
+    ];
+    let bytes = source(3, true);
+    for (row, steps) in rows.iter().enumerate() {
+        for edits in [true, false] {
+            let mut book = Workbook::open(&bytes).unwrap();
+            book.set_active_sheet(SheetId(0)).unwrap();
+            for &(step, batch, plain) in *steps {
+                step.apply(&mut book, edits);
+                let expected = if edits { batch } else { plain };
+                assert_eq!(
+                    active_name(&book),
+                    expected,
                     "row {row}, edits={edits}, {step:?}"
                 );
             }

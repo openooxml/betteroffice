@@ -365,6 +365,7 @@ struct PreservedStateHistory {
 struct ActiveSheetHistory {
     before: SheetId,
     after: SheetId,
+    recorded: Option<(SheetId, SheetId)>,
 }
 
 struct SheetInfoCache {
@@ -3154,7 +3155,7 @@ impl Workbook {
             options,
             moved_answers,
         )?;
-        self.commit_ops(prepared, options, moved_answers, mark)
+        self.commit_ops(prepared, options, moved_answers, false, mark)
     }
 
     fn check_ops_available(&self, ops: &[Op]) -> Result<()> {
@@ -3377,6 +3378,7 @@ impl Workbook {
         prepared: PreparedOps,
         options: CalculationOptions,
         moved_answers: &[MovedAnswer],
+        record_pair: bool,
         mark: &mut dyn FnMut(EditStage),
     ) -> Result<MutationResult> {
         let PreparedOps {
@@ -3395,6 +3397,7 @@ impl Workbook {
             history.active_sheet = Some(ActiveSheetHistory {
                 before,
                 after: self.active_sheet,
+                recorded: record_pair.then_some((before, self.active_sheet)),
             });
         }
         mark(EditStage::Applied);
@@ -3507,12 +3510,7 @@ impl Workbook {
             &ops,
             self.preserved_undo.last().map(|entry| &entry.before),
         )?;
-        let active_sheet = self
-            .preserved_undo
-            .last()
-            .and_then(|history| history.active_sheet)
-            .map(|active| active.before)
-            .or_else(|| self.active_sheet_after_ops(&ops, self.active_sheet));
+        let mut active_sheet = self.active_sheet_after_ops(&ops, self.active_sheet);
         let scope = CalculationScope::of(&self.model, &ops);
         let reached = reached_sheets(&ops);
         let before = (scope != CalculationScope::Full)
@@ -3580,10 +3578,12 @@ impl Workbook {
             if history.proposals_after.is_some() {
                 history.proposals_before = Some(self.proposals.list().to_vec());
             }
+            self.preserved = history.before.clone();
             if let Some(active) = &mut history.active_sheet {
                 active.after = self.active_sheet;
+                let fallback = active.recorded.map(|pair| pair.0).or(active_sheet);
+                active_sheet = self.history_sheet(active.before, fallback);
             }
-            self.preserved = history.before.clone();
             self.preserved_redo.push(history);
         } else {
             self.adopt_rebased_proposals(rebased);
@@ -3623,14 +3623,7 @@ impl Workbook {
             &ops,
             self.preserved_redo.last().map(|entry| &entry.after),
         )?;
-        let active_sheet = self
-            .active_sheet_after_ops(&ops, self.active_sheet)
-            .or_else(|| {
-                self.preserved_redo
-                    .last()
-                    .and_then(|history| history.active_sheet)
-                    .map(|active| active.after)
-            });
+        let mut active_sheet = self.active_sheet_after_ops(&ops, self.active_sheet);
         let scope = CalculationScope::of(&self.model, &ops);
         let reached = reached_sheets(&ops);
         let before = (scope != CalculationScope::Full)
@@ -3698,10 +3691,13 @@ impl Workbook {
             if history.proposals_before.is_some() {
                 history.proposals_after = Some(self.proposals.list().to_vec());
             }
+            self.preserved = history.after.clone();
             if let Some(active) = &mut history.active_sheet {
                 active.before = self.active_sheet;
+                let choice = active_sheet.unwrap_or(active.after);
+                let fallback = active.recorded.map(|pair| pair.1).or(active_sheet);
+                active_sheet = self.history_sheet(choice, fallback);
             }
-            self.preserved = history.after.clone();
             self.preserved_undo.push(history);
         } else {
             self.adopt_rebased_proposals(rebased);
@@ -6089,6 +6085,12 @@ impl Workbook {
     fn clamped_sheet(sheet: SheetId, model: &WorkbookModel) -> SheetId {
         let last = model.sheets.len().saturating_sub(1) as u32;
         SheetId(sheet.0.min(last))
+    }
+
+    fn history_sheet(&self, choice: SheetId, fallback: Option<SheetId>) -> Option<SheetId> {
+        let index = Self::clamped_sheet(choice, &self.model).0 as usize;
+        let keep = self.sheet_is_visible(index) || self.visible_sheet_neighbor(index).is_none();
+        keep.then_some(choice).or(fallback)
     }
 
     fn restore_active_sheet(&mut self, previous: Option<SheetId>) {

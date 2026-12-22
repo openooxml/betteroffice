@@ -113,9 +113,11 @@ impl Codec for RecoveryPreservedHistory {
             proposals_before: if tag >= 1 { Codec::read(r)? } else { None },
             proposals_after: if tag >= 1 { Codec::read(r)? } else { None },
             active_sheet: if tag == 2 {
+                let (before, after) = Codec::read(r)?;
                 Some(ActiveSheetHistory {
-                    before: Codec::read(r)?,
-                    after: Codec::read(r)?,
+                    before,
+                    after,
+                    recorded: Some((before, after)),
                 })
             } else {
                 None

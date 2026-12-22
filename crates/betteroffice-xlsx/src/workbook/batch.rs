@@ -2769,7 +2769,7 @@ impl Workbook {
             let options = CalculationOptions {
                 now_serial: request.calculation.now_serial,
             };
-            let result = self.commit_ops(prepared, options, &[], &mut |_| {})?;
+            let result = self.commit_ops(prepared, options, &[], true, &mut |_| {})?;
             let keys = self.sheet_keys();
             let edited = match op {
                 Op::AddSheet { index, .. } => Some(SheetId(index as u32)),
