@@ -1490,6 +1490,62 @@ test('Shift+Delete keeps later typing behind a pending range cut', async () => {
   } finally { finishCopy(); input.unmount(); input.admission.dispose(); }
 });
 
+test('Shift+Delete copies highlighted table cells without deleting them', () => {
+  for (const readOnly of [false, true]) {
+    const cuts: boolean[] = [];
+    const input = mount(readOnly, { onClipboard: async (cut) => { cuts.push(cut); } });
+    try {
+      const point = { story: 'body', paraId: 'cell', offset: 1 };
+      input.snapshot.workerSelection = input.session.state.selection = { anchor: point, focus: point };
+      input.snapshot.editState!.tableContext = {
+        story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 2,
+        hasMultiCellSelection: true, canSplitCell: false,
+      };
+      expect(fireEvent.keyDown(input.textarea, { key: 'Delete', shiftKey: true })).toBe(false);
+      expect(cuts).toEqual([true]);
+      expect(input.submitted).toEqual([]);
+    } finally { input.unmount(); input.admission.dispose(); }
+  }
+});
+
+test('Shift+Delete at a single caret in a cell deletes forward', () => {
+  const cuts: boolean[] = [];
+  const input = mount(false, { onClipboard: async (cut) => { cuts.push(cut); } });
+  try {
+    const point = { story: 'body', paraId: 'cell', offset: 1 };
+    input.snapshot.workerSelection = input.session.state.selection = { anchor: point, focus: point };
+    input.snapshot.editState!.tableContext = {
+      story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 2,
+      hasMultiCellSelection: false, canSplitCell: false,
+    };
+    expect(fireEvent.keyDown(input.textarea, { key: 'Delete', shiftKey: true })).toBe(false);
+    expect(cuts).toEqual([]);
+    expect(input.submitted).toEqual(['deleteForward']);
+  } finally { input.unmount(); input.admission.dispose(); }
+});
+
+test('Shift+Delete over highlighted cells while typing is pending submits no delete', async () => {
+  const cuts: boolean[] = [];
+  const input = mount(false, { onClipboard: async (cut) => { cuts.push(cut); } });
+  try {
+    const point = { story: 'body', paraId: 'cell', offset: 1 };
+    const selection = { anchor: point, focus: point };
+    input.snapshot.workerSelection = input.session.state.selection = selection;
+    input.snapshot.editState!.tableContext = {
+      story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 2,
+      hasMultiCellSelection: true, canSplitCell: false,
+    };
+    beforeinput(input.textarea, 'insertText', 'x');
+    expect(fireEvent.keyDown(input.textarea, { key: 'Delete', shiftKey: true })).toBe(false);
+    expect(input.submitted).toEqual(['insertText']);
+    await act(async () => {
+      input.entries[0]!.settle({ status: 'applied', seq: 1 }, selection);
+    });
+    expect(cuts).toEqual([true]);
+    expect(input.submitted).toEqual(['insertText']);
+  } finally { input.unmount(); input.admission.dispose(); }
+});
+
 test('worker input enables spelling and follows acknowledged caret geometry', () => {
   const input = mount();
   expect(input.textarea.getAttribute('spellcheck')).toBe('true');
