@@ -131,9 +131,7 @@ fn negative_tracked_change_ids_survive_parse_and_serialize() {
         r#"<w:p><w:pPr><w:pPrChange w:id="-6" {author}><w:pPr><w:jc w:val="center"/></w:pPr></w:pPrChange></w:pPr><w:r><w:t>ParaChanged</w:t></w:r></w:p>"#
     ) + &format!(
         r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:trPr><w:ins w:id="-8" {author}/></w:trPr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#
-    ) + &format!(
-        r#"<w:p><w:ins w:id="-0" w:author="Zero"><w:r><w:t>Zero</w:t></w:r></w:ins></w:p><w:p><w:ins w:author="Missing"><w:r><w:t>Missing</w:t></w:r></w:ins></w:p>"#
-    ) + &format!(
+    ) + r#"<w:p><w:ins w:id="-0" w:author="Zero"><w:r><w:t>Zero</w:t></w:r></w:ins></w:p><w:p><w:ins w:author="Missing"><w:r><w:t>Missing</w:t></w:r></w:ins></w:p>"# + &format!(
         r#"<w:p><w:del w:id="bad" {author}><w:r><w:delText>Bad</w:delText></w:r></w:del></w:p>"#
     ) + &format!(
         r#"<w:p><w:ins w:id="-2147483648" {author}><w:r><w:t>Minimum</w:t></w:r></w:ins></w:p>"#
