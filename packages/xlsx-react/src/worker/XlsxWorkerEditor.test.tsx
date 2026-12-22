@@ -5,6 +5,7 @@ import { Profiler, startTransition, StrictMode, Suspense } from 'react';
 import { flushSync } from 'react-dom';
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import * as xlsx from '@betteroffice/xlsx';
+import { de, en } from '@betteroffice/xlsx-i18n';
 import * as xlsxWorker from '@betteroffice/xlsx/worker';
 import * as fontCore from '@betteroffice/fonts';
 import { configureFonts, FontOptionsError, type FontProvider } from '@betteroffice/fonts/options';
@@ -4994,6 +4995,20 @@ describe('peerless workbook worker editor', () => {
     expect(host.sent[0]).toMatchObject({ payload: { args: [0, [{ input: 'текст' }]] } });
   });
 
+  for (const [language, i18n] of [['English', en], ['German', de]] as const) {
+    it(`shows only the ${language} clipboard notice when paste values only is denied`, async () => {
+      const host = peerlessHarness();
+      const readText = mock(async () => { throw new DOMException('Paste denied', 'NotAllowedError'); });
+      replaceClipboard('readText', readText);
+      const view = await host.mount(undefined, false, { i18n });
+      const scroll = view.getByTestId('xlsx-scroll');
+      act(() => scroll.focus());
+      await act(async () => fireEvent.keyDown(scroll, { ...pasteKey, shiftKey: true }));
+      expect(readText).toHaveBeenCalledTimes(1);
+      expect(view.getByTestId('xlsx-input-refusal').textContent).toBe(i18n.commands?.reasons?.clipboardDenied);
+    });
+  }
+
   for (const route of ['plain', 'moved plain', 'moved paste', 'alt', 'Mac Ctrl+V', 'menu'] as const) {
     it(`keeps asynchronous clipboard access for ${route}`, async () => {
       if (route === 'Mac Ctrl+V') {
@@ -5950,6 +5965,7 @@ describe('peerless workbook worker editor', () => {
       else {
         expect(host.sent).toEqual([]);
         expect(host.cells.get('0:0:0')).toBe('initial');
+        expect(view.getByTestId('xlsx-input-refusal').textContent).toBe(`${en.commands.reasons.inputFailed}: Clipboard denied`);
       }
     });
   }
@@ -6000,7 +6016,7 @@ describe('peerless workbook worker editor', () => {
         expect(clears).toEqual([]);
         expect(host.sent.map((command) => command.kind)).toEqual(['editCell', 'select']);
         expect(host.cells.get('0:0:0')).toBe('initial');
-        expect(view.getByTestId('xlsx-input-refusal').textContent).toMatch(/clipboard denied/i);
+        expect(view.getByTestId('xlsx-input-refusal').textContent).toBe(en.commands.reasons.clipboardDenied);
         expect(view.queryByTestId('xlsx-error')).toBeNull();
       }
       expect(host.sent[host.sent.length - 1]).toMatchObject({ kind: 'select', payload: { selection: { activeCell: { row: 1, col: 1 } } } });
@@ -6117,7 +6133,7 @@ describe('peerless workbook worker editor', () => {
           else await expect(clipboard.writes[0]).rejects.toMatchObject({ name: 'NotAllowedError' });
           expect(clipboard.copied).toEqual(['"line\nbreak"']);
         }
-        if (outcome === 'refusal') expect(view.getByTestId('xlsx-input-refusal').textContent).toMatch(/clipboard denied/i);
+        if (outcome === 'refusal') expect(view.getByTestId('xlsx-input-refusal').textContent).toBe(en.commands.reasons.clipboardDenied);
         expect(view.queryByTestId('xlsx-error')).toBeNull();
         expect(host.sent).toHaveLength(1);
         fireEvent.change(formula, { target: { value: 'next' } });
@@ -6128,6 +6144,7 @@ describe('peerless workbook worker editor', () => {
         expect(next.seq).toBeGreaterThan(edit.seq);
         await act(async () => host.ack(next));
         expect(host.cells.get('0:1:0')).toBe('next');
+        expect(view.queryByTestId('xlsx-input-refusal')).toBeNull();
         expect(clipboardReads(host)).toEqual([[0, 'A1:A1']]);
         expect(host.hydrate).not.toHaveBeenCalled();
         expect(host.attach).not.toHaveBeenCalled();
