@@ -6,9 +6,10 @@
 mod fixture;
 
 use docx_edit::structured::{
-    Anchor, Block, BlockKind, CachedResult, DiagnosticCode, DocxStructuredContent, ExportOptions,
-    FormattingMark, Inline, InlineKind, MarkdownOptions, RevisionKind, RevisionView, StoryKind,
-    StorySelection, UnlocatedReason, VerticalMerge, export_docx_markdown, export_docx_structured,
+    Anchor, Block, BlockKind, CachedResult, Diagnostic, DiagnosticCode, DocxStructuredContent,
+    ExportError, ExportFailureCode, ExportOptions, FormattingMark, Inline, InlineKind,
+    MAX_BYTES_LIMIT, MarkdownOptions, RevisionKind, RevisionView, StoryKind, StorySelection,
+    UnlocatedReason, VerticalMerge, export_docx_markdown, export_docx_structured,
     export_package_structured, render_docx_markdown,
 };
 use docx_edit::{EditCtx, EditingDoc, RawOp, StoryRange, seed_from_docx};
@@ -372,6 +373,87 @@ fn markdown_that_fits_its_limit_exactly_is_whole() {
         assert_eq!(limited(full.markdown.len()), full);
         let cut = limited(full.markdown.len() - 1);
         assert!(cut.truncated && cut.markdown.len() < full.markdown.len());
+    }
+}
+
+#[test]
+fn markdown_keeps_a_table_whose_json_exceeds_the_byte_limit() {
+    let bytes = around_table(&table_xml(200, 10, false));
+    let base = options(RevisionView::Accepted);
+    let limited = ExportOptions {
+        max_bytes: Some(1_048_576),
+        ..base.clone()
+    };
+    let full = export_docx_markdown(&bytes, &base).unwrap();
+    assert!(!full.truncated && full.markdown.ends_with("After\n"));
+    assert_eq!(export_docx_markdown(&bytes, &limited).unwrap(), full);
+    let json = docx_edit::session::free::export_docx_markdown_json(
+        &bytes,
+        &serde_json::to_string(&limited).unwrap(),
+    )
+    .unwrap();
+    let result: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(result["content"], serde_json::to_value(&full).unwrap());
+
+    let doc = open(&bytes);
+    let full = doc.export_markdown(&base).unwrap();
+    assert!(!full.content.truncated && full.content.markdown.ends_with("After\n"));
+    assert_eq!(doc.export_markdown(&limited).unwrap(), full);
+}
+
+#[test]
+fn markdown_limits_match_rendering_the_whole_export() {
+    let mut xml = numbered("32000000", 1, 0, "Item");
+    xml.push_str(&numbered("32000001", 1, 0, &"\u{2003}".repeat(8_000)));
+    xml.push_str(&table_xml(40, 2, true));
+    for index in 0..100 {
+        xml.push_str(&para(&format!("33{index:06X}"), &run(&"é*".repeat(80))));
+    }
+    let bytes = around_table(&xml);
+    let base = options(RevisionView::Accepted);
+    let full = export(&bytes, &base);
+    assert!(!full.truncated);
+    assert_eq!(markers(&full).len(), 2);
+    for limit in [1_024, 4_096, 20_000] {
+        let max_bytes = Some(limit);
+        let expected = render_docx_markdown(&full, &MarkdownOptions { max_bytes }).unwrap();
+        let actual = export_docx_markdown(
+            &bytes,
+            &ExportOptions {
+                max_bytes,
+                ..base.clone()
+            },
+        )
+        .unwrap();
+        assert_eq!(actual.markdown, expected.markdown);
+        assert_eq!(actual.anchors, expected.anchors);
+        assert_eq!(actual.truncated, expected.truncated);
+        let notes = |diagnostics: &[Diagnostic]| -> Vec<Diagnostic> {
+            let cut = |note: &&Diagnostic| note.code == DiagnosticCode::Truncated;
+            diagnostics.iter().filter(cut).cloned().collect()
+        };
+        assert_eq!(notes(&actual.diagnostics), notes(&expected.diagnostics));
+    }
+}
+
+#[test]
+fn markdown_refuses_out_of_range_byte_limits() {
+    let bytes = around_table(&table_xml(1, 1, false));
+    let doc = open(&bytes);
+    for (limit, code) in [
+        (16, ExportFailureCode::InvalidOptions),
+        (MAX_BYTES_LIMIT + 1, ExportFailureCode::LimitExceeded),
+    ] {
+        let options = ExportOptions {
+            max_bytes: Some(limit),
+            ..options(RevisionView::Accepted)
+        };
+        let failure = doc.export_markdown(&options).unwrap_err().failure;
+        assert_eq!(failure.code, code);
+        assert_eq!(
+            export_docx_markdown(&bytes, &options),
+            Err(ExportError::Refused(failure))
+        );
     }
 }
 

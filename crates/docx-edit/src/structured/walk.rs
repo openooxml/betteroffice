@@ -256,6 +256,51 @@ fn count_inline_blocks(inlines: &[Inline]) -> usize {
         .sum()
 }
 
+fn markdown_text_bytes(block: &Block) -> usize {
+    fn inline_bytes(inline: &Inline) -> usize {
+        if inline
+            .marks
+            .as_ref()
+            .is_some_and(|marks| marks.contains(&FormattingMark::Hidden))
+        {
+            return 0;
+        }
+        match &inline.content {
+            InlineKind::Text { text } => text
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .map(char::len_utf8)
+                .sum(),
+            InlineKind::ContentControl { inlines, .. }
+            | InlineKind::Field {
+                cached_result: CachedResult::Inline { inlines },
+                ..
+            } => inlines.iter().map(inline_bytes).sum(),
+            InlineKind::Field {
+                cached_result: CachedResult::Blocks { blocks },
+                ..
+            } => blocks.iter().map(markdown_text_bytes).sum(),
+            _ => 0,
+        }
+    }
+
+    match &block.content {
+        BlockKind::Paragraph { paragraph }
+        | BlockKind::Heading { paragraph, .. }
+        | BlockKind::ListItem { paragraph, .. } => paragraph.inlines.iter().map(inline_bytes).sum(),
+        BlockKind::ContentControl { blocks, .. } => blocks.iter().map(markdown_text_bytes).sum(),
+        BlockKind::Table { table } => table
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .filter(|cell| cell.row_span > 0)
+            .flat_map(|cell| &cell.blocks)
+            .map(markdown_text_bytes)
+            .sum(),
+        _ => 0,
+    }
+}
+
 /// Gives every node below `blocks` its export-tree id.
 fn number_blocks(blocks: &mut [Block], prefix: &str) {
     for (index, block) in blocks.iter_mut().enumerate() {
@@ -583,6 +628,7 @@ struct Budget {
     max_blocks: usize,
     max_visited: usize,
     bytes: usize,
+    text_bytes: usize,
     blocks: usize,
     visited: usize,
 }
@@ -631,7 +677,7 @@ pub(super) fn export(
     scope: AnchorScope,
 ) -> DocxStructuredContent {
     let content = walk(doc, options, scope, false);
-    if content.truncated {
+    if content.truncated && options.text_limit.is_none() {
         walk(doc, options, scope, true)
     } else {
         content
@@ -720,6 +766,7 @@ impl<'a> Exporter<'a> {
                 max_blocks: options.max_blocks,
                 max_visited: MAX_VISITED,
                 bytes: json_len(&content) + reserve,
+                text_bytes: 0,
                 blocks: 0,
                 visited: 0,
             },
@@ -932,6 +979,12 @@ impl<'a> Exporter<'a> {
                 self.budget.bytes += cost;
                 self.counts = counts;
                 self.content.diagnostics.extend(admitted);
+                if let Some(limit) = self.options.text_limit {
+                    self.budget.text_bytes += markdown_text_bytes(&built.block);
+                    if self.budget.text_bytes > limit {
+                        self.stop();
+                    }
+                }
                 self.content.stories[story_index].blocks.push(built.block);
                 return;
             }
@@ -1020,7 +1073,10 @@ impl<'a> Exporter<'a> {
     }
 
     fn capacity(&self) -> usize {
-        let remaining = self.budget.max_bytes.saturating_sub(self.budget.bytes);
+        let mut remaining = self.budget.max_bytes.saturating_sub(self.budget.bytes);
+        if let Some(limit) = self.options.text_limit {
+            remaining = remaining.min(limit.saturating_sub(self.budget.text_bytes));
+        }
         remaining.saturating_mul(PROJECTION_RATIO) + PROJECTION_SLACK
     }
 
@@ -4729,6 +4785,25 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    fn markdown_stops_walking_after_the_text_alone_exceeds_the_limit() {
+        let doc = EditingDoc::new(2);
+        let paragraph = SeedParagraph {
+            text: "é ".repeat(128),
+            p_style: "Normal".to_owned(),
+            alignment: "left".to_owned(),
+        };
+        doc.seed_story("body", &vec![paragraph; 100]).unwrap();
+        let options = Resolved::for_markdown(&ExportOptions {
+            max_bytes: Some(1_024),
+            ..ExportOptions::new(RevisionView::Accepted)
+        })
+        .unwrap();
+        let content = export(&doc, &options, AnchorScope::Session);
+        assert!(content.truncated);
+        assert_eq!(content.stories[0].blocks.len(), 5);
     }
 
     #[test]

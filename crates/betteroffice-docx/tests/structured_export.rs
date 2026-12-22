@@ -81,6 +81,32 @@ fn native_exports_match_the_bytes_export_and_golden_files() {
 }
 
 #[test]
+fn native_markdown_keeps_a_table_larger_than_the_json_budget() {
+    let mut parts = ooxml_opc::unzip_parts(&principal()).unwrap();
+    let (_, xml) = parts
+        .iter_mut()
+        .find(|(name, _)| name == "word/document.xml")
+        .unwrap();
+    let grid = r#"<w:gridCol w:w="900"/>"#.repeat(10);
+    let cells = "<w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc>".repeat(10);
+    let rows = format!("<w:tr>{cells}</w:tr>").repeat(200);
+    *xml = format!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl></w:body></w:document>"#
+    )
+    .into_bytes();
+    let document = Document::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+    let options = ExportOptions::new(RevisionView::Accepted);
+    let full = document.export_markdown(&options).unwrap();
+    assert!(!full.truncated);
+    assert_eq!(full.markdown.matches("Cell").count(), 2_000);
+    let limited = ExportOptions {
+        max_bytes: Some(1_048_576),
+        ..options
+    };
+    assert_eq!(document.export_markdown(&limited).unwrap(), full);
+}
+
+#[test]
 fn native_exports_read_the_current_model() {
     let mut document = Document::open(&principal()).unwrap();
     document

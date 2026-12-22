@@ -4,7 +4,7 @@ use serde_json::json;
 use super::{EngineError, EngineResult};
 use crate::batch::outcome_json;
 use crate::content_controls::{ContentControlQuery, ContentControlsOptions};
-use crate::structured::ExportOptions;
+use crate::structured::{ExportOptions, Resolved};
 
 pub fn snapshot_json<T: Serialize>(
     outcome: Result<T, crate::structured::ExportError>,
@@ -21,14 +21,12 @@ pub fn snapshot_json<T: Serialize>(
 
 pub fn export_docx_structured_json(bytes: &[u8], options: &str) -> EngineResult<String> {
     let options: ExportOptions = serde_json::from_str(options).map_err(EngineError::message)?;
-    crate::structured::with_exported_docx(bytes, &options, snapshot_json)
+    crate::structured::with_exported_docx(bytes, Resolved::new(&options), snapshot_json)
 }
 
 pub fn export_docx_markdown_json(bytes: &[u8], options: &str) -> EngineResult<String> {
     let options: ExportOptions = serde_json::from_str(options).map_err(EngineError::message)?;
-    crate::structured::with_exported_docx(bytes, &options, |content| {
-        snapshot_json(crate::structured::markdown_snapshot(content, &options))
-    })
+    snapshot_json(crate::structured::export_docx_markdown(bytes, &options))
 }
 
 pub fn list_docx_content_controls_json(bytes: &[u8], options: &str) -> EngineResult<String> {

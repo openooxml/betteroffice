@@ -1337,8 +1337,9 @@ text and relationship metadata, not image data. On a live session,
 the content with the version its anchors belong to, without committing or
 publishing anything, and `session.headings(story)` lists a story's headings
 classified the same way. Exports stop at whole blocks, or at whole rows of a table,
-when they reach `maxBlocks` or `maxBytes` and report `truncated`. Markdown does not
-preserve Word pagination or layout.
+when they reach `maxBlocks` or `maxBytes` and report `truncated`; `maxBytes` counts
+the compact JSON of a structured export and the text of a Markdown export. Markdown
+does not preserve Word pagination or layout.
 
 ### Page fragments
 

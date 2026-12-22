@@ -16,7 +16,7 @@ use docx_edit::content_controls::{
 use docx_edit::save::session::{SessionSaveError, Unsupported};
 use docx_edit::structured::{
     DocxStructuredContent, ExportOptions, MarkdownContent, MarkdownOptions,
-    export_package_structured,
+    export_package_markdown, export_package_structured,
 };
 use docx_edit::{
     EditCtx, EditingDoc, ParagraphIdentities, ParagraphRef, ParagraphSavePlan, Receipt,
@@ -515,13 +515,11 @@ impl Document {
     /// [`Document::export_structured`] rendered as Markdown.
     pub fn export_markdown(&self, options: &ExportOptions) -> Result<MarkdownContent> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            let content = self.export_structured(options)?;
-            render_docx_markdown(
-                &content,
-                &MarkdownOptions {
-                    max_bytes: options.max_bytes,
-                },
-            )
+            Ok(export_package_markdown(
+                self.envelope(),
+                &self.original_parts,
+                options,
+            )?)
         })
     }
 
