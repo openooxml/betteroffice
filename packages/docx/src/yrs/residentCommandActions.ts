@@ -138,11 +138,20 @@ function storyInsideLockedBlockControl(engine: DocxWorkerCommandEngine, story: s
   });
 }
 
-function selectedTableHasGridBefore(engine: DocxWorkerCommandEngine): boolean {
-  const active = readCellSelection(engine);
-  const payload = active ? engine.tablePayload(active.anchor.story, active.anchor.tableIndex) : null;
-  return !!payload && Array.isArray(payload.rows) &&
-    payload.rows.some((row: unknown) => object(row) && tableRowGrid(object(row.trPr) ? row.trPr : undefined).before > 0);
+function selectedTableHasGridBefore(engine: DocxWorkerCommandEngine, story: string): boolean {
+  const selected = readCellSelection(engine)?.anchor.story;
+  if (!selected) return false;
+  let cell = resolveLiveCell(engine, story);
+  while (cell) {
+    const payload = engine.tablePayload(cell.story, cell.tableIndex);
+    if (payload && Array.isArray(payload.rows) &&
+      payload.rows.some((row: unknown) => object(row) && tableRowGrid(object(row.trPr) ? row.trPr : undefined).before > 0)) {
+      return true;
+    }
+    if (cell.story === selected) return false;
+    cell = resolveLiveCell(engine, cell.story);
+  }
+  return false;
 }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -588,6 +597,7 @@ const typedCharacters = new WeakMap<DocxTypedText, {
   replacedSelection: DocxCommandSelection | undefined;
 }>();
 const trailingTypedRanges = new WeakMap<PreparedDocxCommand, readonly YrsStoryRange[]>();
+const cellStepTimes = new WeakMap<DocxWorkerCommandState, number>();
 
 function typedTextOf(
   engine: DocxWorkerCommandEngine, range: YrsStoryRange, text: string, caret: Uint8Array | undefined,
@@ -1000,9 +1010,10 @@ export function preflightDocxCommand(
   if (breakRefusedWhileSuggesting(command.kind, 'suggesting' in command.payload && command.payload.suggesting !== undefined)) return refuse('unsupported-suggesting');
   const cellDelete = command.kind === 'deleteBackward' || command.kind === 'deleteForward';
   let cellRanges = (INLINE_FORMATTING.has(command.kind) ||
-    (cellDelete && rootOf(resolved.selection.focus.story) === 'body')) && collapsed(resolved.range)
+    (cellDelete && rootOf(resolved.selection.focus.story) === 'body' &&
+      !(command.inputTime !== undefined && cellStepTimes.get(state) === command.inputTime))) && collapsed(resolved.range)
     ? selectedCellRanges(engine, resolved.selection.focus) : null;
-  if (cellDelete && cellRanges !== null && selectedTableHasGridBefore(engine)) cellRanges = null;
+  if (cellDelete && cellRanges !== null && selectedTableHasGridBefore(engine, resolved.selection.focus.story)) cellRanges = null;
   if (cellDelete && cellRanges !== null) {
     const insideLocked = cellRanges.length > 0 && storyInsideLockedBlockControl(engine, cellRanges[0]!.story);
     return { status: 'ready', prepared: {
@@ -1522,6 +1533,8 @@ function applyPreparedDocxCommand(
     command.kind === 'extendSelection' || command.kind === 'selectTableCells') {
     if (!sameSelection(priorSelection, selection)) state.storedMarks = null;
     if (prepared.cells !== undefined) writeCellSelection(engine, prepared.cells);
+    if (command.kind === 'navigate' && prepared.cells !== undefined && command.inputTime !== undefined) cellStepTimes.set(state, command.inputTime);
+    else cellStepTimes.delete(state);
     publish(selection, true);
     return result('noop');
   }

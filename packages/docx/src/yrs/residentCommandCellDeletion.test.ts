@@ -447,6 +447,11 @@ test('delete_after_a_click_in_a_table_with_a_late_row_removes_one_character', as
     [textCell('A1'), textCell('B1'), textCell('C1')],
     ['<w:trPr><w:gridBefore w:val="1"/></w:trPr>', textCell('D1'), textCell('E1')],
   ], 3);
+  const nested = tableOf([
+    [textCell('N1'), textCell('N2'), textCell('N3')],
+    ['<w:trPr><w:gridBefore w:val="1"/></w:trPr>', textCell('N4'), textCell('N5')],
+  ], 3);
+  const nestedBodyXml = bodyOf([[cell(nested + paragraph('Tail')), textCell('Peer')]], 2);
   for (const kind of ['deleteBackward', 'deleteForward'] as const) {
     const arm = await openCommandEngine([], { bodyXml });
     selectRect(arm, [0, 0], [1, 2]);
@@ -455,5 +460,43 @@ test('delete_after_a_click_in_a_table_with_a_late_row_removes_one_character', as
     const result = execute(arm, command(arm, kind, {}));
     expect(result.status).toBe('applied');
     expect(cellTexts(arm)).toEqual(['A1', 'B1', 'C1', kind === 'deleteBackward' ? 'D' : '1', 'E1']);
+
+    const nestedArm = await openCommandEngine([], { bodyXml: nestedBodyXml });
+    const hostStory = anchors(nestedArm)[0]!.story;
+    caretStory(nestedArm, 0, 1);
+    selectRect(nestedArm, [0, 0], [0, 1]);
+    caretStory(nestedArm, 3, kind === 'deleteBackward' ? 2 : 0, hostStory);
+    expect(nestedArm.engine.cellSelection()).toMatchObject({
+      anchor: { story: 'body', row: 0, column: 0 },
+      head: { story: 'body', row: 0, column: 1 },
+    });
+    const nestedResult = execute(nestedArm, command(nestedArm, kind, {}));
+    expect(nestedResult.status).toBe('applied');
+    expect(cellTexts(nestedArm, hostStory)).toEqual(['N1', 'N2', 'N3', kind === 'deleteBackward' ? 'N' : '4', 'N5']);
+    expect(cellTexts(nestedArm)).toEqual(['Tail', 'Peer']);
   }
+}, TIMEOUT);
+
+test('a_word_delete_at_a_cell_edge_leaves_the_neighbouring_cell', async () => {
+  const arm = await openCommandEngine([], { bodyXml: bodyOf([[textCell('A1'), textCell('B1')]], 2) });
+  caretStory(arm, 0, 2);
+  for (const inputTime of [100, 200, 300]) {
+    expect(execute(arm, command(arm, 'navigate', { unit: 'word', direction: 'forward', extend: true }, { inputTime })).status).toBe('noop');
+    const deleted = execute(arm, command(arm, 'deleteForward', {}, { inputTime }));
+    expect(deleted.status).toBe('noop');
+    expect(cellTexts(arm)).toEqual(['A1', 'B1']);
+    expect(deleted.editState?.tableContext?.hasMultiCellSelection).toBe(false);
+  }
+  caretStory(arm, 1, 0);
+  for (const inputTime of [100, 200, 300]) {
+    expect(execute(arm, command(arm, 'navigate', { unit: 'word', direction: 'backward', extend: true }, { inputTime })).status).toBe('noop');
+    const deleted = execute(arm, command(arm, 'deleteBackward', {}, { inputTime }));
+    expect(deleted.status).toBe('noop');
+    expect(cellTexts(arm)).toEqual(['A1', 'B1']);
+    expect(deleted.editState?.tableContext?.hasMultiCellSelection).toBe(false);
+  }
+  caretStory(arm, 0, 2);
+  expect(execute(arm, command(arm, 'navigate', { unit: 'character', direction: 'forward', extend: true }, { inputTime: 100 })).status).toBe('noop');
+  expect(execute(arm, command(arm, 'deleteForward', {}, { inputTime: 200 })).status).toBe('applied');
+  expect(cellTexts(arm)).toEqual(['', '']);
 }, TIMEOUT);
