@@ -2830,6 +2830,7 @@ fn lower_table<T: ReadTxn>(
                     crate::seed::CellTextStyle::new(Arc::clone(source)),
                     env.font_theme.as_ref(),
                     resolved.styled(),
+                    original.is_some(),
                 ));
                 style = Some(resolved);
             }

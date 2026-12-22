@@ -1,7 +1,7 @@
 use docx_edit::bridge::{RenderEnv, yrs_doc_to_layout_blocks};
 use docx_edit::{
-    CellLoc, EditCtx, EngineSession, FormatPolicy, Position, RawOp, SegmentContent, StoryInfoKind,
-    seed_from_docx,
+    CellLoc, EditCtx, EngineSession, FormatPolicy, InlineFormatDelta, Patch, Position, RawOp,
+    SegmentContent, StoryInfoKind, StoryRange, seed_from_docx,
 };
 use docx_layout::types::{
     LayoutBlock, ParagraphBlock, Run, RunFormatting, TableBlock, UnderlineSpec,
@@ -541,12 +541,19 @@ fn inserted_cells_without_a_table_style_match_reopened_document_defaults() {
     }
 }
 
-fn check_row_insertion(bytes: impl Fn(&str) -> Vec<u8>, index: usize) {
+fn check_row_insertion(bytes: impl Fn(&str) -> Vec<u8>, index: usize, regional: bool) {
     let original = r#"<w:tr><w:tc><w:p><w:pPr><w:spacing w:after="60"/></w:pPr><w:r><w:t>Original</w:t></w:r></w:p></w:tc>
         <w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr>"#;
-    let added = "<w:tr><w:tc><w:p><w:r><w:t>X</w:t></w:r></w:p></w:tc><w:tc><w:p/></w:tc>
-        <w:tc><w:p><w:r><w:t>Y</w:t></w:r></w:p><w:p><w:r><w:t>Z</w:t></w:r></w:p></w:tc></w:tr>";
-    let mut rows = vec![original, original];
+    let reset = if regional && index == 0 {
+        r#"<w:rPr><w:b w:val="0"/></w:rPr>"#
+    } else {
+        ""
+    };
+    let added = format!(
+        "<w:tr><w:tc><w:p><w:r>{reset}<w:t>X</w:t></w:r></w:p></w:tc><w:tc><w:p/></w:tc>
+        <w:tc><w:p><w:r>{reset}<w:t>Y</w:t></w:r></w:p><w:p><w:r>{reset}<w:t>Z</w:t></w:r></w:p></w:tc></w:tr>"
+    );
+    let mut rows = vec![original.to_owned(), original.to_owned()];
     let live = open(&bytes(&rows.concat()), 31728);
     let before = rendered_table(&live);
     let ctx = EditCtx::local("Owner", "2026-12-10T12:00:00Z");
@@ -614,7 +621,7 @@ fn inserted_rows_resolve_document_defaults_and_current_table_regions() {
             }
         };
         for index in 0..3 {
-            check_row_insertion(bytes, index);
+            check_row_insertion(bytes, index, style == "Regional");
         }
     }
 }
@@ -707,4 +714,153 @@ fn a_live_field_result_in_a_styled_cell_renders_its_own_marks() {
         })
         .unwrap();
     assert_eq!(text.fmt.bold, Some(true));
+}
+
+fn opened_styled_engine(run_properties: &str, client: u64) -> EngineSession {
+    let styles = format!(
+        r#"<w:styles xmlns:w="{W}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="table" w:styleId="Styled"><w:name w:val="Styled"/><w:rPr>{run_properties}</w:rPr></w:style></w:styles>"#
+    );
+    let body = r#"<w:tbl><w:tblPr><w:tblStyle w:val="Styled"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Original</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    open(&package_with_styles(styles, body), client)
+}
+
+fn first_run_format(engine: &EngineSession, row: usize, column: usize) -> RunFormatting {
+    let paragraph = cell_paragraph(engine, row, column);
+    let Run::Text(run) = &paragraph.runs[0] else {
+        panic!("expected cell text");
+    };
+    run.fmt.clone()
+}
+
+#[test]
+fn new_cells_in_an_opened_table_show_only_the_run_properties_they_carry() {
+    let properties = r#"<w:b/><w:i/><w:caps/><w:strike/><w:u w:val="single"/><w:sz w:val="40"/>"#;
+    let engine = opened_styled_engine(properties, 31730);
+    let ctx = EditCtx::local("Owner", "2026-12-10T12:00:00Z");
+    let doc = engine.doc();
+    let inserted = doc
+        .insert_row(&ctx, &CellLoc::new("body", 0, 0, 0), true)
+        .unwrap();
+    let story = inserted.created_story_ids[0].clone();
+    doc.insert_text(&ctx, Position::new(&story, 0), "X", FormatPolicy::Inherit)
+        .unwrap();
+    let format = first_run_format(&engine, 1, 0);
+    assert_eq!(format.bold, None);
+    assert_eq!(format.italic, None);
+    assert_eq!(format.all_caps, None);
+    assert_eq!(format.strike, None);
+    assert_eq!(format.underline, None);
+    assert_eq!(format.font_size, Some(20.0));
+    let original = first_run_format(&engine, 0, 0);
+    assert_eq!(original.bold, Some(true));
+    assert_eq!(original.italic, Some(true));
+    assert_eq!(original.font_size, Some(20.0));
+    let bold = InlineFormatDelta {
+        bold: Patch::Set(true),
+        ..Default::default()
+    };
+    doc.format_range(&ctx, StoryRange::new(&story, 0, 1), &bold)
+        .unwrap();
+    assert_eq!(first_run_format(&engine, 1, 0).bold, Some(true));
+    let plain = InlineFormatDelta {
+        bold: Patch::Set(false),
+        ..Default::default()
+    };
+    doc.format_range(&ctx, StoryRange::new(&story, 0, 1), &plain)
+        .unwrap();
+    assert_eq!(first_run_format(&engine, 1, 0).bold, None);
+
+    let styles = format!(
+        r#"<w:styles xmlns:w="{W}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="table" w:styleId="Styled"><w:name w:val="Styled"/><w:rPr>{properties}</w:rPr></w:style></w:styles>"#
+    );
+    let inserted_engine = open(&package_with_styles(styles, ""), 31731);
+    let look: Map<String, Value> = look(&[])
+        .into_iter()
+        .map(|(flag, on)| (flag.to_owned(), json!(on)))
+        .collect();
+    inserted_engine
+        .doc()
+        .insert_table_fragment(
+            &ctx,
+            Position::new("body", 0),
+            &json!({
+                "tblPr": {"width": 3000, "widthType": "dxa", "styleId": "Styled", "look": look},
+                "grid": [3000],
+                "rows": [{"trPr": {}, "cells": [{"tcPr": {"rowspan": 1, "colspan": 1}, "content": [
+                    {"kind": "text", "text": "Cell 0,0", "attributes": {}},
+                    {"kind": "pilcrow", "properties": {}, "attributes": {}},
+                ]}]}],
+            }),
+        )
+        .unwrap();
+    let format = first_run_format(&inserted_engine, 0, 0);
+    assert_eq!(format.bold, Some(true));
+    assert_eq!(format.italic, Some(true));
+    assert_eq!(format.all_caps, Some(true));
+    assert_eq!(format.strike, Some(true));
+    assert!(format.underline.is_some());
+    assert_eq!(format.font_size, Some(20.0));
+}
+
+#[test]
+fn values_set_in_a_new_cell_of_an_opened_table_show_live() {
+    let styles = format!(
+        r#"<w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="200" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="table" w:styleId="Styled"><w:name w:val="Styled"/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="40"/></w:rPr></w:style></w:styles>"#
+    );
+    let body = r#"<w:tbl><w:tblPr><w:tblStyle w:val="Styled"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Original</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let engine = open(&package_with_styles(styles, body), 31732);
+    let ctx = EditCtx::local("Owner", "2026-12-10T12:00:00Z");
+    let doc = engine.doc();
+    let inserted = doc
+        .insert_row(&ctx, &CellLoc::new("body", 0, 0, 0), true)
+        .unwrap();
+    let story = inserted.created_story_ids[0].clone();
+    doc.insert_text(&ctx, Position::new(&story, 0), "X", FormatPolicy::Inherit)
+        .unwrap();
+    let para_id = &inserted.new_para_ids[0];
+    doc.set_paragraph_attr(para_id, "spaceAfter", Any::Number(200.0))
+        .unwrap();
+    doc.set_paragraph_attr(para_id, "lineSpacing", Any::Number(276.0))
+        .unwrap();
+    doc.set_paragraph_attr(para_id, "keepNext", Any::Bool(true))
+        .unwrap();
+    let paragraph = cell_paragraph(&engine, 1, 0);
+    let attrs = paragraph.attrs.unwrap();
+    let spacing = attrs.spacing.unwrap();
+    assert_eq!(spacing.after, Some(200.0 / 15.0));
+    assert_eq!(spacing.line, Some(276.0 / 240.0));
+    assert_eq!(attrs.keep_next, Some(true));
+    let size = InlineFormatDelta {
+        font_size: Patch::Set(11.0),
+        ..Default::default()
+    };
+    doc.format_range(&ctx, StoryRange::new(&story, 0, 1), &size)
+        .unwrap();
+    assert_eq!(first_run_format(&engine, 1, 0).font_size, Some(11.0));
+}
+
+#[test]
+fn a_null_space_after_in_an_inserted_cell_shows_the_document_default_spacing() {
+    let styles = format!(
+        r#"<w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="28"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="278" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#
+    );
+    let engine = open(&package_with_styles(styles, ""), 31733);
+    let ctx = EditCtx::local("Owner", "2026-12-10T12:00:00Z");
+    let doc = engine.doc();
+    let inserted = doc
+        .insert_table(&ctx, Position::new("body", 0), 1, 1)
+        .unwrap();
+    doc.insert_text(
+        &ctx,
+        Position::new(&inserted.created_story_ids[0], 0),
+        "X",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    doc.set_paragraph_attr(&inserted.new_para_ids[0], "spaceAfter", Any::Null)
+        .unwrap();
+    let paragraph = cell_paragraph(&engine, 0, 0);
+    let spacing = paragraph.attrs.unwrap().spacing.unwrap();
+    assert_eq!(spacing.after, Some(160.0 / 15.0));
+    assert_eq!(spacing.line, Some(278.0 / 240.0));
 }

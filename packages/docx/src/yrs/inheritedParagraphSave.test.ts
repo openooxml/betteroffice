@@ -1173,3 +1173,36 @@ test('keeps a zero indent on a paragraph whose style selects a numbering level',
   const xml = await repackAfter(bytes, (session) => setFirst(session, { indentLeft: 0 }));
   expect(indentTags(paragraphs(xml)[0]!)).toEqual(['<w:ind w:left="0"/>']);
 });
+
+test('a run typed in a row inserted into an opened bold table is not bold live or after save and reopen', async () => {
+  const bytes = fixture('', '', '<w:style w:type="table" w:styleId="BoldTable"><w:name w:val="Bold Table"/><w:rPr><w:b/><w:sz w:val="40"/></w:rPr></w:style>', {
+    table: true,
+    tableStyle: 'BoldTable',
+  });
+  const session = await createYrsSession({ clientId: 66108 });
+  const reopened = await createYrsSession({ clientId: 66109 });
+  try {
+    session.openDocx(bytes, true);
+    const inserted = session.insertRow({ story: 'body', tableIndex: 0, row: 0, column: 0 }, 'below');
+    const story = inserted.createdStoryIds[0]!;
+    session.insertText({ story, paraId: session.paragraphs(story)[0]!.paraId, offset: 0 }, 'X');
+    type LoweredTable = {
+      kind: 'table';
+      rows: Array<{ cells: Array<{ blocks: Array<{ kind: string; runs?: Array<{ bold?: boolean }> }> }> }>;
+    };
+    const bold = (current: YrsSession) => {
+      const table = (current.yrsBlocksForStory('body', {}) as LoweredTable[])
+        .find(block => block.kind === 'table');
+      const paragraph = table?.rows[1]?.cells[0]?.blocks[0];
+      if (!paragraph || paragraph.kind !== 'paragraph') throw new Error('expected a cell paragraph');
+      return paragraph.runs?.[0]?.bold;
+    };
+    const live = bold(session);
+    reopened.openDocx((await saveYrsDocx(session)).bytes, true);
+    expect(bold(reopened)).toBe(live);
+    expect(live).not.toBe(true);
+  } finally {
+    reopened.destroy();
+    session.destroy();
+  }
+});

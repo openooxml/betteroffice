@@ -42,7 +42,26 @@ const EXPORTED_RUN_ATTRS: &[&str] = &[
     "snapToGrid",
 ];
 
+const RESET_RUN_ATTRS: &[&str] = &[
+    "bold",
+    "italic",
+    "allCaps",
+    "smallCaps",
+    "emboss",
+    "imprint",
+    "textShadow",
+    "textOutline",
+    "hidden",
+    "rtl",
+    "strike",
+    "underline",
+];
+
 const LIST_INDENTS: [&str; 3] = ["indentLeft", "indentFirstLine", "hangingIndent"];
+
+fn present(value: &Any) -> bool {
+    !matches!(value, Any::Null | Any::Undefined)
+}
 
 /// The style resolution of the cell story being lowered.
 #[derive(Debug)]
@@ -51,6 +70,7 @@ pub(crate) struct CellText {
     style: CellTextStyle,
     theme: docx_parse::Theme,
     table_styled: bool,
+    opened: bool,
 }
 
 impl CellText {
@@ -58,12 +78,14 @@ impl CellText {
         style: CellTextStyle,
         theme: Option<&docx_parse::Theme>,
         table_styled: bool,
+        opened: bool,
     ) -> Self {
         Self {
             story: String::new(),
             style,
             theme: theme.cloned().unwrap_or_default(),
             table_styled,
+            opened,
         }
     }
 
@@ -103,7 +125,7 @@ impl CellParagraph {
         let seeded = cell.style.paragraph_values(written).ok()?;
         let numbered = crate::list_definitions::resolve_list_identity(&live).is_some();
         let resolved = |key: &str| {
-            if !cell.table_styled && live.contains_key(key) {
+            if (cell.opened || !cell.table_styled) && live.get(key).is_some_and(present) {
                 return false;
             }
             (crate::seed::style_resolved_keys().any(|resolved| resolved == key)
@@ -154,6 +176,12 @@ impl CellParagraph {
         {
             underline.remove("inheritedHyperlink");
         }
+        let carried = |key: &str| {
+            attributes
+                .into_iter()
+                .flatten()
+                .any(|(name, value)| name.as_ref() == key && present(value))
+        };
         let written =
             crate::projection::written_run_formatting(&self.live, &live, &inherited, &cell.theme)
                 .ok()?
@@ -161,11 +189,20 @@ impl CellParagraph {
                 .transpose()
                 .ok()?
                 .unwrap_or_else(|| Value::Object(Map::new()));
-        let seeded = cell.style.run_attrs(self.style.as_deref(), written).ok()?;
+        let mut seeded = cell.style.run_attrs(self.style.as_deref(), written).ok()?;
+        if cell.opened {
+            seeded.retain(|(key, _)| {
+                !carried(key.as_str())
+                    && (!RESET_RUN_ATTRS.contains(&key.as_str())
+                        || inherited.contains_key(key.as_str()))
+            });
+        }
         let mut result: Attrs = attributes
             .into_iter()
             .flatten()
-            .filter(|(key, _)| !EXPORTED_RUN_ATTRS.contains(&key.as_ref()))
+            .filter(|(key, value)| {
+                !EXPORTED_RUN_ATTRS.contains(&key.as_ref()) || (cell.opened && present(value))
+            })
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         result.extend(
