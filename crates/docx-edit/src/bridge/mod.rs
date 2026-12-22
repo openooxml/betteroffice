@@ -1510,11 +1510,17 @@ fn walk_story_chunks<T: ReadTxn>(
                             pm_end,
                         });
                         // A section end's own break ends its page before the next section starts.
-                        if let [.., LayoutBlock::Paragraph(mark), LayoutBlock::SectionBreak(_)] =
-                            blocks.as_slice()
+                        if let [
+                            ..,
+                            LayoutBlock::Paragraph(mark),
+                            LayoutBlock::SectionBreak(_),
+                        ] = blocks.as_slice()
                             && mark.runs.is_empty()
                             && mark.pm_end == pm_start
-                            && mark.attrs.as_ref().and_then(|attrs| attrs.has_source_content)
+                            && mark
+                                .attrs
+                                .as_ref()
+                                .and_then(|attrs| attrs.has_source_content)
                                 != Some(true)
                         {
                             blocks.insert(blocks.len() - 1, page_break);
