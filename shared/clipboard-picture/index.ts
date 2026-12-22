@@ -13,8 +13,6 @@ export const PICTURE_FILE_ACCEPT = Object.values(imageTypes).join(',');
 export type ClipboardPicture = {
   bytes: ArrayBuffer;
   type: 'image/png' | 'image/jpeg';
-  width: number;
-  height: number;
   name: string;
 };
 export type PictureRefusal = 'too-large' | 'unsupported' | 'too-many';
@@ -25,8 +23,23 @@ export function pictureFileType(file: Pick<File, 'name' | 'type'>): string | und
   return Object.values(imageTypes).includes(type) ? type : undefined;
 }
 
-function basename(path: string): string {
-  return path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+function matchesFile(line: string, names: Set<string>, onlyLine: boolean): boolean {
+  if (!line || names.has(line)) return true;
+  let path: string;
+  if (/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(line)) {
+    path = line.split(/[?#]/, 1)[0];
+  } else {
+    if (/\s/.test(line)) return false;
+    let url: URL;
+    try { url = new URL(line); } catch { return false; }
+    if (!['http:', 'https:', 'file:'].includes(url.protocol)) return false;
+    path = url.pathname;
+    // Safari's Copy Image pairs the source URL with a file named image.png.
+    if (onlyLine && url.protocol !== 'file:' && /\.(png|jpe?g|gif|webp|bmp|tiff?|svg|avif)$/i.test(path)) return true;
+  }
+  const name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+  if (names.has(name)) return true;
+  try { return names.has(decodeURIComponent(name)); } catch { return false; }
 }
 
 export function clipboardPictureFiles(data: DataTransfer | null): File[] {
@@ -37,17 +50,16 @@ export function clipboardPictureFiles(data: DataTransfer | null): File[] {
 
   const text = data.getData('text/plain').trim();
   if (text) {
-    const names = new Set(files.map((file) => basename(file.name)));
+    const names = new Set(files.map((file) => file.name));
     for (const line of text.split(/[\r\n]/)) {
-      const path = line.trim();
-      if (path && !names.has(basename(path))) return [];
+      if (!matchesFile(line.trim(), names, line === text)) return [];
     }
   }
   const html = data.getData('text/html').trim();
   if (html) {
     const doc = new DOMParser().parseFromString(html, 'text/html');
-    if (doc.querySelector('table')) return [];
-    doc.querySelectorAll('style, script, template, noscript, title').forEach((node) => node.remove());
+    if (doc.querySelector('table') || !doc.querySelector('img')) return [];
+    doc.querySelectorAll('style, script, template').forEach((node) => node.remove());
     if (doc.body.textContent?.trim()) return [];
   }
   return pictures;
@@ -77,7 +89,7 @@ export async function readClipboardPictures(files: readonly File[]): Promise<{
     } else if (header.width * header.height > MAX_PICTURE_PIXELS) {
       refused.push('too-large');
     } else {
-      pictures.push({ bytes, type: header.type, width: header.width, height: header.height, name: file.name });
+      pictures.push({ bytes, type: header.type, name: file.name });
     }
   }
   if (files.length > MAX_CLIPBOARD_PICTURES) refused.push('too-many');

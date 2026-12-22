@@ -60,22 +60,62 @@ test('only declared PNG and JPEG clipboard files are kept in order', () => {
   expect(clipboardPictureFiles(null)).toEqual([]);
 });
 
-test('clipboard text may list filenames or paths but no other text', () => {
-  for (const text of ['a.png', 'https://example.com/a.png', 'C:\\Pictures\\a.png', ' \n\t']) {
+test('clipboard text may list file names, absolute paths and matching addresses', () => {
+  for (const text of ['a.png', ' \n\t', '/My Pictures/a.png', 'C:\\My Pictures\\a.png', 'C:/Pictures/a.png',
+    '\\\\server\\My Pictures\\a.png', '/home/a.png?x=1#y', 'file:///home/a.png', 'file:///home/%61.png']) {
     expect(clipboardPictureFiles(clipboard([png], text))).toEqual([png]);
   }
-  expect(clipboardPictureFiles(clipboard([png, gif], 'a.png\r\n \nc.gif'))).toEqual([png]);
-  expect(clipboardPictureFiles(clipboard([png], 'caption'))).toEqual([]);
-  expect(clipboardPictureFiles(clipboard([png], 'a.png\ncaption'))).toEqual([]);
+  const photo = new File(['x'], 'my photo.png', { type: 'image/png' });
+  for (const text of ['my photo.png', '/home/user/my photo.png', 'file:///home/user/my%20photo.png']) {
+    expect(clipboardPictureFiles(clipboard([photo], text))).toEqual([photo]);
+  }
+  const list = ' a.png \r\n \n http://example.com/c.gif?size=2#x \nhttps://example.com/a.png';
+  expect(clipboardPictureFiles(clipboard([png, gif], list))).toEqual([png]);
+  expect(clipboardPictureFiles(clipboard([png], list))).toEqual([]);
 });
 
-test('clipboard HTML with a table or visible text takes precedence over pictures', () => {
-  for (const html of ['<img>', '<style>img { color: red }</style><img>',
-    '<title>x</title><script>x</script><template>x</template><noscript>x</noscript><img>']) {
+const image = new File(['x'], 'image.png', { type: 'image/png' });
+
+test('a lone web image address may differ from the clipboard file name', () => {
+  for (const ext of ['png', 'jpg', 'JPEG', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'svg', 'avif']) {
+    expect(clipboardPictureFiles(clipboard([image], 'https://example.com/cat.' + ext + '?w=400'))).toEqual([image]);
+  }
+  expect(clipboardPictureFiles(clipboard([image], ' http://example.com/cat.jpg#top \n'))).toEqual([image]);
+});
+
+test('captions, relative paths and unrelated addresses take precedence over pictures', () => {
+  for (const text of ['caption', 'image.png\ncaption', 'See docs/image.png', 'docs/image.png',
+    'Revenue chart: https://app.example/charts/image.png', 'http://example.com/my folder/image.png',
+    'https://example.com/image.png caption', 'file:///my folder/image.png', 'ftp://example.com/image.png',
+    'file:///home/%zz.png', 'https://[bad/image.png', '/home/cat.jpg', 'file:///home/cat.jpg',
+    'https://example.com/cat.pdf?x=image.png', 'https://example.com/cat.jpg\nimage.png']) {
+    expect(clipboardPictureFiles(clipboard([image], text))).toEqual([]);
+  }
+});
+
+test('nonblank clipboard HTML must contain an image without tables or visible text', () => {
+  for (const html of [' \n', '<img>', '<img><style>img { color: red }</style><script>x</script><template>x</template>']) {
     expect(clipboardPictureFiles(clipboard([png], '', html))).toEqual([png]);
   }
-  expect(clipboardPictureFiles(clipboard([png], '', '<img><span>caption</span>'))).toEqual([]);
-  expect(clipboardPictureFiles(clipboard([png], '', '<table></table>'))).toEqual([]);
+  for (const html of ['<p><br></p>', '<tr><td></td></tr>', '<table></table>', '<table><tr><td><img></td></tr></table>',
+    '<img><span>caption</span>']) {
+    expect(clipboardPictureFiles(clipboard([png], '', html))).toEqual([]);
+  }
+  expect(clipboardPictureFiles(clipboard([png], 'a.png', '<img>'))).toEqual([png]);
+  expect(clipboardPictureFiles(clipboard([png], 'a.png', '<table></table>'))).toEqual([]);
+  expect(clipboardPictureFiles(clipboard([png], 'caption', '<img>'))).toEqual([]);
+});
+
+test('clipboard HTML leaves globals and the live document untouched', async () => {
+  const before = document.documentElement.outerHTML;
+  const scope = window as Window & { clipboardScriptRan?: boolean };
+  const html = '<img src=x onerror="window.clipboardScriptRan=true"><script>window.clipboardScriptRan=true</script>';
+  try {
+    expect(clipboardPictureFiles(clipboard([png], '', html))).toEqual([png]);
+    await Bun.sleep(0);
+    expect(scope.clipboardScriptRan).toBeUndefined();
+    expect(document.documentElement.outerHTML).toBe(before);
+  } finally { delete scope.clipboardScriptRan; }
 });
 
 const pngBytes = Uint8Array.from([
@@ -84,23 +124,23 @@ const pngBytes = Uint8Array.from([
   0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15, 0, 1, 5, 1, 1, 39, 24, 227, 102,
   0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
 ]);
-const jpegBytes = Uint8Array.from([
+const wideJpeg = Uint8Array.from([
   0xff, 0xd8,
   0xff, 0xdb, 0, 67, 0, ...Array(64).fill(1),
-  0xff, 0xc0, 0, 11, 8, 0, 2, 0, 3, 1, 1, 0x11, 0,
+  0xff, 0xc0, 0, 11, 8, 0x03, 0xe8, 0x20, 0, 1, 1, 0x11, 0,
   0xff, 0xc4, 0, 38, 0, 1, ...Array(16).fill(0), 0x10, 1, ...Array(16).fill(0),
-  0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 0x3f, 0xff, 0xd9,
+  0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, ...Array((8192 / 8) * (1000 / 8) / 4).fill(0), 0xff, 0xd9,
 ]);
 
-test('picture bytes determine type and dimensions, preserving order across a failed read', async () => {
+test('a mislabeled PNG and an 8192 x 1000 JPEG keep their types and order across a failed read', async () => {
   const bad = new File(['bad'], 'bad.png');
   spyOn(bad, 'arrayBuffer').mockRejectedValue(new Error('read failed'));
   expect(await readClipboardPictures([
-    new File([pngBytes], 'first.jpg', { type: 'image/jpeg' }), bad, new File([jpegBytes], 'last.jpg'),
+    new File([pngBytes], 'first.jpg', { type: 'image/jpeg' }), bad, new File([wideJpeg], 'last.jpg'),
   ])).toEqual({
     pictures: [
-      { bytes: pngBytes.buffer, type: 'image/png', width: 1, height: 1, name: 'first.jpg' },
-      { bytes: jpegBytes.buffer, type: 'image/jpeg', width: 3, height: 2, name: 'last.jpg' },
+      { bytes: pngBytes.buffer, type: 'image/png', name: 'first.jpg' },
+      { bytes: wideJpeg.buffer, type: 'image/jpeg', name: 'last.jpg' },
     ],
     refused: ['unsupported'],
   });
@@ -130,10 +170,10 @@ test('the pixel limit is inclusive and checked from the header alone', async () 
     view.setUint32(16, width);
     view.setUint32(20, height);
     view.setUint32(33, 0);
-    return new File([bytes], 'large.png');
+    return new File([bytes], width + 'x' + height + '.png');
   }
-  const result = await readClipboardPictures([header(4096, 4096), header(257, 65_281)]);
-  expect(result.pictures.map((picture) => picture.width)).toEqual([4096]);
+  const result = await readClipboardPictures([header(4096, 4096), header(8192, 2048), header(257, 65_281)]);
+  expect(result.pictures.map((picture) => picture.name)).toEqual(['4096x4096.png', '8192x2048.png']);
   expect(result.refused).toEqual(['too-large']);
 });
 
@@ -146,5 +186,8 @@ test('only the first eight files are read and excess files are refused once', as
     expect(result.pictures.map((picture) => picture.name)).toEqual(files.map((file) => file.name));
     expect(result.refused).toEqual(['too-many']);
   }
+  const mixed = await readClipboardPictures([new File([], 'empty.png'), ...files.slice(1), extra]);
+  expect(mixed.pictures.map((picture) => picture.name)).toEqual(files.slice(1).map((file) => file.name));
+  expect(mixed.refused).toEqual(['unsupported', 'too-many']);
   expect(read).not.toHaveBeenCalled();
 });
