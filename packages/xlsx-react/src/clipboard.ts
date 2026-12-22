@@ -11,6 +11,10 @@ type Token = { revision: number; cancellation: number; escapes: number; marker: 
 export type CellCapture = Capture & { text: string; marker: string };
 export type CellPaste = Capture & { edits: CellInputEdit[]; bottom: number; right: number };
 
+function normalizeClipboardText(text: string): string {
+  return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\u00A0/g, ' ').replace(/\p{Surrogate}/gu, '\uFFFD');
+}
+
 export class CellClipboard {
   pending: Promise<unknown> = Promise.resolve();
   private revision = 0;
@@ -63,7 +67,8 @@ export class CellClipboard {
     owner: object, text: string, target: CellRange, html?: string | null, sheet?: number, accepted?: CellCapture | null
   ): CellPaste | null {
     const matches = (capture: CellCapture | null | undefined): capture is CellCapture => Boolean(capture &&
-      capture.owner === owner && capture.text === text && capture.marker && html?.includes(capture.marker));
+      capture.owner === owner && capture.marker && html?.includes(capture.marker) &&
+      (capture.text === text || normalizeClipboardText(capture.text) === normalizeClipboardText(text)));
     const source = [accepted?.cut ? null : accepted, this.captured].find(matches);
     if (!source) {
       this.cancelCut();
@@ -81,7 +86,7 @@ export class CellClipboard {
     const height = source.cut ? rows : Math.max(rows, target.bottom - target.top + 1);
     const width = source.cut ? cols : Math.max(cols, target.right - target.left + 1);
     if (height * width > MAX_CLIPBOARD_CELLS) throw new WorkerInputRefusal('Paste exceeds the 100000-cell limit');
-    const inputs = parseCellClipboardText(text);
+    const inputs = parseCellClipboardText(source.text);
     const edits: CellInputEdit[] = [];
     for (let dr = 0; dr < height; dr++) {
       for (let dc = 0; dc < width; dc++) {

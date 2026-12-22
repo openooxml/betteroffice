@@ -46,6 +46,27 @@ describe('cell clipboard', () => {
   });
 
   for (const cut of [false, true]) {
+    for (const [change, input, received] of [
+      ['CRLF', 'a\r\nb', '"a\nb"'],
+      ['lone CR', 'a\rb', '"a\nb"'],
+      ['no-break space', 'a\u00A0b', 'a b'],
+      ['leading BOM', '\uFEFFabc', 'abc'],
+      ['lone surrogate', 'a\uD800b', 'a\uFFFDb'],
+    ]) {
+      test(`marked ${cut ? 'cut' : 'copy'} preserves inputs and formula coordinates after a browser changes ${change}`, () => {
+        const clipboard = new CellClipboard();
+        const token = clipboard.begin();
+        clipboard.capture(token, { owner, sheet: 0, cut, range: { ...range, left: 1 },
+          cells: [[{ input, isFormula: false }, cells[0][0]]] }, true);
+        const paste = clipboard.paste(owner, `${received}\t${text}`, { top: 4, left: 5, bottom: 4, right: 5 }, token.marker);
+        expect(paste?.cut).toBe(cut);
+        expect(paste?.edits).toEqual([
+          { row: 4, col: 5, input },
+          { row: 4, col: 6, input: text, copyFrom: { row: 0, col: 2 } },
+        ]);
+      });
+    }
+
     test(`event and async reads recognize the same ${cut ? 'cut' : 'copy'} marker`, async () => {
       const { clipboard, html } = captured(cut);
       const data = transfer({ 'text/plain': text, 'text/html': html });
@@ -104,7 +125,9 @@ describe('cell clipboard', () => {
 
   test('external text and replaced workbooks do not use internal copy metadata', () => {
     const { clipboard, html } = captured();
-    expect(clipboard.paste(owner, '=B1', range, html)).toBeNull();
+    for (const changed of ['=B1+$B$1', `${text} `, `${text}\r\nmore`]) {
+      expect(clipboard.paste(owner, changed, range, html)).toBeNull();
+    }
     expect(clipboard.paste({}, text, range, html)).toBeNull();
   });
 

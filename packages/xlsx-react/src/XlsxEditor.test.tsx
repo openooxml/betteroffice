@@ -2360,6 +2360,29 @@ describe('XlsxEditor host integration', () => {
     }
   });
 
+  it('rebases a two-row copy when the async clipboard returns LF', async () => {
+    const { api, workbook, surface } = await mountEditor();
+    const clipboard = gatedClipboard();
+    try {
+      const anchor = { row: 40, col: 10 };
+      const focus = { row: 41, col: 10 };
+      await act(async () => {
+        workbook().editCells(0, [{ ...anchor, input: '3' }, { ...focus, input: '=K41*2' }]);
+        api().selectCells(0, { anchor, focus });
+      });
+      await act(async () => { fireEvent.keyDown(surface, { key: 'c', ctrlKey: true }); });
+      clipboard.release();
+      const text = await navigator.clipboard.readText();
+      expect(text).toBe('3\r\n=K41*2');
+      navigator.clipboard.readText = async () => text.replace(/\r\n/g, '\n');
+      await act(async () => { api().selectCells(0, selectionAt({ row: 44, col: 14 })); });
+      fireEvent.keyDown(surface, { key: 'v', ctrlKey: true });
+      await waitFor(() => expect(workbook().cell(0, 45, 14).input).toBe('=O45*2'));
+    } finally {
+      clipboard.restore();
+    }
+  });
+
   it('rebases a pending paste from the copy it read after a newer copy', async () => {
     let api: XlsxEditorApi | undefined;
     const mounted = readySignal<XlsxEditorApi>();

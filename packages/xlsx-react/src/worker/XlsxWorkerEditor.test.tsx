@@ -5051,6 +5051,30 @@ describe('peerless workbook worker editor', () => {
     });
   }
 
+  it('keeps formula coordinates when a marked two-row paste event uses LF', async () => {
+    const host = peerlessHarness(false, true);
+    const clipboard = promisedClipboard();
+    const view = await mountPeerlessClipboard(host);
+    const scroll = view.getByTestId('xlsx-scroll');
+    fireEvent.keyDown(scroll, { key: 'ArrowDown', shiftKey: true });
+    await act(async () => host.ack(await host.commandAt(0)));
+    host.cellInputs.mockResolvedValueOnce({ sheet: 0, version: 'v1', cells: [
+      [{ a1: 'A1', input: 'initial', isFormula: false }],
+      [{ a1: 'A2', input: '=A1*2', isFormula: true }],
+    ] });
+    fireEvent.keyDown(scroll, { ...mod, key: 'c' });
+    await act(async () => { await clipboard.writes[0]; });
+    expect(clipboard.copied[0]).toBe('initial\r\n=A1*2');
+    const html = await (await clipboard.itemsWritten[0].data['text/html']).text();
+    fireEvent.keyDown(scroll, { key: 'ArrowRight' });
+    await act(async () => host.ack(await host.commandAt(1)));
+    await act(async () => pasteCells(fireEvent, scroll, 'initial\n=A1*2', html));
+    expect(host.sent[2]).toMatchObject({ kind: 'editCells', payload: { args: [0, [
+      { row: 0, col: 1, input: 'initial' },
+      { row: 1, col: 1, input: '=A1*2', copyFrom: { row: 1, col: 0 } },
+    ]] } });
+  });
+
   it('queues consecutive pastes before immediate typing and Enter', async () => {
     const host = peerlessHarness();
     const view = await host.mount();
