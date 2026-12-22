@@ -448,7 +448,7 @@ fn scoped_capture<T: ReadTxn>(
                 &required_map(txn, crate::STORIES)?,
                 txn,
                 shape_id,
-                &mut HashSet::new(),
+                &mut Default::default(),
                 Some(&theme),
                 &context.source_nodes_by_id(),
             )?;

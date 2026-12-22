@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
+import * as Y from 'yjs';
 import { createSessionClient, type SessionClient } from '../../../../shared/office-session/client';
 import { createSessionHost } from '../../../../shared/office-session/host';
 import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
@@ -501,8 +502,272 @@ test('activateSlide orders edits and navigation with covering frames', async () 
   } finally { await host.dispose(); }
 });
 
+const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7N8AAAAASUVORK5CYII=';
+const otherPixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+function picture(slideId: string, data = pixel): PresentationCommandIntent {
+  return { kind: 'insertPicture', payload: { ...input, slideId, name: 'Pixel', contentType: 'image/png',
+    rect: { x: 200000, y: 200000, width: 1500000, height: 900000 },
+    bytes: Uint8Array.from(atob(data), (value) => value.charCodeAt(0)).buffer } };
+}
+
+function recordChanges(transport: SessionTransport, intercept?: (
+  change: NonNullable<PresentationCommandAck['change']>, deliver: () => void, ack: { epoch: number }
+) => void) {
+  const wire: string[] = [];
+  const recording: SessionTransport = { ...transport, listen(listener) {
+    return transport.listen((message) => {
+      if (isHostMessage(message) && message.kind === 'reply' && message.ok) {
+        const ack = message.value as (PresentationCommandAck & { pptx?: PresentationCommandAck }) | null;
+        const change = ack?.pptx?.change ?? ack?.change;
+        if (ack && change) {
+          wire.push(JSON.stringify(change));
+          if (intercept) return intercept(change, () => listener(message), ack);
+        }
+      }
+      listener(message);
+    });
+  } };
+  const transfers = (data: string) => wire.join('').split(data).length - 1;
+  return { transport: recording, wire, transfers };
+}
+
+test('raw command RPC returns complete changes without client negotiation', async () => {
+  const host = await engineHost();
+  const rpc: Rpc = createSessionClient<PresentationCommandMethods, PresentationCommandEvents>(
+    host.transport, { methods: PRESENTATION_COMMAND_METHODS }
+  );
+  try {
+    const state = await rpc.call.openCommandEditor((await deck()).slice().buffer, { ...host.options, observeChanges: true });
+    const ack = await rpc.call.command(envelope(state, 1, picture(state.activeSlideId!)));
+    expect(ack.change?.snapshot).toEqual(host.handle().snapshot());
+    expect(ack.change?.snapshot.slides[0]!.shapes[1]!.pendingMedia?.base64).toBe(pixel);
+  } finally { await rpc.dispose(); host.dispose(); }
+});
+
 for (const [mode, createClient] of [['command', createPresentationCommandClient],
   ['shared', createSharedPresentationCommandClient]] as const) {
+  test(`change snapshots preserve pictures and send each text once while typing (${mode})`, async () => {
+    const host = await engineHost();
+    const { wire, transfers, transport } = recordChanges(host.transport);
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createClient(await deck(), { ...host.options, observeChanges: true }, transport);
+      const story = content((await client.read()).result).stories[0]!;
+      let observed: PresentationCommandAck['change'];
+      client.subscribe((ack) => { observed = structuredClone(ack.change); });
+      const commit = async (intent: PresentationCommandIntent) => {
+        const ack = await client!.dispatch(intent);
+        expect(ack.outcomes[0]?.committed).toBe(true);
+        expect(observed).toEqual(ack.change);
+        expect(ack.change).toEqual({ ...identity, version: ack.version, throughSeq: ack.throughSeq,
+          snapshot: host.handle().snapshot() });
+        return ack;
+      };
+      const plain = await commit(insert(selection(story), 'a'));
+      expect(JSON.parse(wire[0]!)).toEqual(plain.change);
+      const first = await commit(picture(story.slideId));
+      for (const letter of 'bcd') {
+        const ack = await commit(insert(selection(story), letter));
+        const media = ack.change!.snapshot.slides[0]!.shapes[1]!.pendingMedia!;
+        expect(media.base64).toBe(pixel);
+        media.base64 = 'modified by listener';
+      }
+      expect(transfers(pixel)).toBe(1);
+      expect(first.change!.snapshot.slides[0]!.shapes[1]!.pendingMedia!.base64).toBe(pixel);
+      await commit(picture(story.slideId, otherPixel));
+      await commit(picture(story.slideId));
+      await commit(insert(selection(story), 'e'));
+      expect(transfers(pixel)).toBe(2);
+      expect(transfers(otherPixel)).toBe(1);
+      await commit({ kind: 'invoke', payload: { ...input, method: 'removeShape',
+        args: [story.slideId, first.creation!.shapeId] } });
+      await commit(picture(story.slideId, otherPixel));
+      for (const kind of ['undo', 'undo', 'redo', 'redo'] as const) await commit({ kind, payload: input });
+      expect(transfers(pixel)).toBe(3);
+      expect(transfers(otherPixel)).toBe(3);
+    } finally { await client?.dispose(); host.dispose(); }
+  });
+
+  test(`a grouped picture reaches observers intact after two letters (${mode})`, async () => {
+    const host = await engineHost();
+    const { transport, transfers } = recordChanges(host.transport, (change, deliver) => {
+      const shapes = change.snapshot.slides[0]!.shapes;
+      const child = shapes[1]!;
+      shapes[1] = { ...child, id: 'group', kind: 'group', geometry: 'group', pendingMedia: null, children: [child] };
+      deliver();
+    });
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createClient(await deck(), { ...host.options, observeChanges: true }, transport);
+      const story = content((await client.read()).result).stories[0]!;
+      const observed: string[] = [];
+      client.subscribe((ack) => {
+        const child = ack.change?.snapshot.slides[0]!.shapes[1]!.children[0];
+        if (child?.pendingMedia) observed.push(child.pendingMedia.base64);
+      });
+      await client.dispatch(picture(story.slideId));
+      for (const letter of 'ab') {
+        const ack = await client.dispatch(insert(selection(story), letter));
+        expect(ack.change?.snapshot.slides[0]!.shapes[1]!.children[0]).toEqual(host.handle().snapshot().slides[0]!.shapes[1]);
+      }
+      expect(observed).toEqual([pixel, pixel, pixel]);
+      expect(transfers(pixel)).toBe(1);
+    } finally { await client?.dispose(); host.dispose(); }
+  });
+
+  test(`resuming observation publishes a picture replaced while unobserved (${mode})`, async () => {
+    const host = await engineHost();
+    const { transport, wire, transfers } = recordChanges(host.transport);
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createClient(await deck(), { ...host.options, observeChanges: true }, transport);
+      const story = content((await client.read()).result).stories[0]!;
+      const first = await client.dispatch(picture(story.slideId));
+      expect(first.change?.snapshot).toEqual(host.handle().snapshot());
+      await client.dispatch({ kind: 'setChangeObserver', payload: { ...input, enabled: false } });
+      const removed = await client.dispatch({ kind: 'invoke', payload: { ...input, method: 'removeShape',
+        args: [story.slideId, first.creation!.shapeId] } });
+      expect(removed.outcomes[0]?.committed).toBe(true);
+      const replacement = await client.dispatch(picture(story.slideId, otherPixel));
+      expect(replacement.outcomes[0]?.committed).toBe(true);
+      expect(wire).toHaveLength(1);
+      await client.dispatch({ kind: 'setChangeObserver', payload: { ...input, enabled: true } });
+      const typed = await client.dispatch(insert(selection(story), 'a'));
+      expect(typed.change?.snapshot).toEqual(host.handle().snapshot());
+      expect(typed.change?.snapshot.slides[0]!.shapes[1]!.pendingMedia?.base64).toBe(otherPixel);
+      expect(transfers(pixel)).toBe(1);
+      expect(transfers(otherPixel)).toBe(1);
+    } finally { await client?.dispose(); host.dispose(); }
+  });
+
+  test(`a peer replaces picture data under the same shape id (${mode})`, async () => {
+    const host = await engineHost();
+    const { transport, transfers } = recordChanges(host.transport);
+    const peer = new Y.Doc();
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createClient(await deck(), { ...host.options, observeChanges: true }, transport);
+      const story = content((await client.read()).result).stories[0]!;
+      const first = await client.dispatch(picture(story.slideId));
+      const id = first.creation!.shapeId;
+      Y.applyUpdate(peer, host.handle().encodeStateAsUpdate());
+      const vector = Y.encodeStateVector(peer);
+      peer.getMap<Y.Map<unknown>>('pptx:shapes').get(id)!.set('pendingMediaBase64', otherPixel);
+      const bytes = Y.encodeStateAsUpdate(peer, vector).slice().buffer;
+      const remote = await client.dispatch({ kind: 'applyRemoteUpdate', payload: { ...input, bytes } });
+      expect(remote.change?.snapshot).toEqual(host.handle().snapshot());
+      expect(remote.change?.snapshot.slides[0]!.shapes[1]).toMatchObject({ id, pendingMedia: { base64: otherPixel } });
+      const typed = await client.dispatch(insert(selection(story), 'a'));
+      expect(typed.change?.snapshot).toEqual(host.handle().snapshot());
+      expect(typed.change?.snapshot.slides[0]!.shapes[1]).toMatchObject({ id, pendingMedia: { base64: otherPixel } });
+      expect(transfers(pixel)).toBe(1);
+      expect(transfers(otherPixel)).toBe(1);
+    } finally { peer.destroy(); await client?.dispose(); host.dispose(); }
+  });
+
+  const ignoredAcks = mode === 'command' ? ['old', 'another epoch'] : ['old'];
+  test.each(ignoredAcks)(`an ignored ack supplies the picture for the next change (${mode}, %s)`, async (reason) => {
+    const host = await engineHost();
+    let release!: () => void;
+    const recording = recordChanges(host.transport, (change, deliver, ack) => {
+      if (change.throughSeq === 1) {
+        if (reason === 'another epoch') ack.epoch++;
+        release = deliver;
+      } else deliver();
+    });
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createClient(await deck(), { ...host.options, observeChanges: true }, recording.transport);
+      const story = content((await client.read()).result).stories[0]!;
+      const observed: number[] = [];
+      client.subscribe((ack) => observed.push(ack.throughSeq));
+      const pending = client.dispatch(picture(story.slideId));
+      const next = await client.dispatch({ kind: 'setReadOnly', payload: { ...input, readOnly: false } });
+      expect(next.throughSeq).toBe(2);
+      release();
+      const ignored = await pending;
+      expect(ignored.epoch).toBe(next.epoch + (reason === 'another epoch' ? 1 : 0));
+      expect(ignored.change?.snapshot.slides[0]!.shapes[1]!.pendingMedia?.base64).toBe(pixel);
+      expect(client.state.throughSeq).toBe(2);
+      expect(observed).toEqual([2]);
+      const typed = await client.dispatch(insert(selection(story), 'z'));
+      expect(typed.change?.snapshot).toEqual(host.handle().snapshot());
+      expect(recording.wire[0]).toContain(pixel);
+      expect(recording.wire[1]).not.toContain(pixel);
+    } finally { await client?.dispose(); host.dispose(); }
+  });
+
+  test(`missing picture text reports a transport failure and settles the call (${mode})`, async () => {
+    const host = await engineHost();
+    const { transport } = recordChanges(host.transport, (change, deliver) => {
+      change.snapshot.slides[0]!.shapes[1]!.pendingMedia!.base64 = 'missing';
+      deliver();
+    });
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createClient(await deck(), { ...host.options, observeChanges: true }, transport);
+      const failures: PresentationCommandFailure[] = [];
+      client.subscribeFailure((error) => failures.push(error));
+      const result = await settle(client.dispatch(picture(client.state.activeSlideId!)));
+      expect(result).toEqual({ rejected: 'Missing presentation picture data' });
+      expect(failures).toMatchObject([{ code: 'message', message: 'Missing presentation picture data' }]);
+      expect(client.state.change).toBeUndefined();
+    } finally { await client?.dispose(); host.dispose(); }
+  });
+
+  test(`a picture based on the version before a peer edit is refused before subsequent typing (${mode})`, async () => {
+    const host = await engineHost();
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createClient(await deck(), { ...host.options, observeChanges: true }, host.transport);
+      const story = content((await client.read()).result).stories[0]!;
+      const before = await client.dispatch({ kind: 'setSelection', payload: { ...input, selection: selection(story) } });
+      const peer = host.Document.openCollaborativeFromUpdate(host.handle().encodeStateAsUpdate(), 9001);
+      let bytes: ArrayBuffer;
+      try {
+        const vector = peer.encodeStateVector();
+        peer.insertTextJson(JSON.stringify({ storyId: story.storyId, index: 1, text: 'peer', style: {} }));
+        bytes = peer.encodeDiff(vector).slice().buffer;
+      } finally { peer.free(); }
+      const remote = await client.dispatch({ kind: 'applyRemoteUpdate', payload: { ...input, bytes } });
+      expect(remote.outcomes[0]?.committed).toBe(true);
+      const order: number[] = [];
+      client.subscribe((ack) => order.push(ack.throughSeq));
+      const pending = client.dispatch(picture(story.slideId), { epoch: before.epoch, version: before.version });
+      const typing = client.dispatch(insert(selection(story), 'a'));
+      const refused = await pending;
+      expect(refused).toMatchObject({ epoch: remote.epoch, version: remote.version, throughSeq: 3,
+        selection: remote.selection, outcomes: [{ seq: 3, status: 'refused', reason: 'stale-basis', committed: false }] });
+      expect(refused.change).toBeUndefined();
+      expect((await typing).change?.snapshot).toEqual(host.handle().snapshot());
+      expect(order).toEqual([3, 4]);
+    } finally { await client?.dispose(); host.dispose(); }
+  });
+
+  test(`late observation and a recovered worker each start with complete pictures (${mode})`, async () => {
+    const bytes = await deck();
+    let initialUpdate: Uint8Array | undefined;
+    for (const incarnation of ['first', 'recovered']) {
+      const host = await engineHost();
+      const { wire, transport } = recordChanges(host.transport);
+      let client: PresentationCommandClient | undefined;
+      try {
+        client = await createClient(bytes, { ...host.options, incarnation, initialUpdate }, transport);
+        const story = content((await client.read()).result).stories[0]!;
+        if (!initialUpdate) expect((await client.dispatch(picture(story.slideId))).change).toBeUndefined();
+        await client.dispatch({ kind: 'setChangeObserver', payload: { ...input, enabled: true } });
+        for (const letter of 'xy') {
+          const typed = await client.dispatch(insert(selection(story), letter));
+          expect(typed.change?.snapshot).toEqual(host.handle().snapshot());
+        }
+        expect(wire[0]).toContain(pixel);
+        expect(wire[1]).not.toContain(pixel);
+        initialUpdate = host.handle().encodeStateAsUpdate();
+      } finally { await client?.dispose(); host.dispose(); }
+    }
+  });
+
   test(`stale_activation_ack_publishes_media_without_restoring_slide_${mode}`, async () => {
     const zip = await JSZip.loadAsync(await deck());
     const path = 'ppt/slides/slide2.xml';

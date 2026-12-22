@@ -141,6 +141,12 @@ impl PptxDocument {
         self.inner.snapshot_json().map_err(to_js)
     }
 
+    #[doc(hidden)]
+    #[wasm_bindgen(js_name = changeSnapshotJson, skip_typescript)]
+    pub fn change_snapshot_json(&self, publish: bool) -> Result<String, JsValue> {
+        self.inner.change_snapshot_json(publish).map_err(to_js)
+    }
+
     #[wasm_bindgen(js_name = sessionMetadataJson)]
     pub fn session_metadata_json(&self) -> Result<String, JsValue> {
         self.inner.session_metadata_json().map_err(to_js)

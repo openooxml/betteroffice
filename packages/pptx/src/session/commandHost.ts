@@ -252,6 +252,7 @@ export function registerPresentationCommandHandlers(
   let pointerRange: { group: string; selection: AnchoredSelection } | undefined;
   let readOnly = false;
   let observeChanges = false;
+  let referenceChangeMedia = false;
   let failedSeq: number | undefined;
   const storedMarks: TextStyle = {};
   const draftStyles = new Map<string, TextStyleSnapshot>();
@@ -589,7 +590,7 @@ export function registerPresentationCommandHandlers(
     object: PresentationCommandObjectSelection;
     allowZeroAxis: boolean;
   } | null {
-    const deck = presentation().snapshot();
+    const deck = changeSnapshot(false).snapshot;
     const slide = deck.slides.find((slide) => slide.id === slideId);
     const shape = slide && findShape(slide.shapes, shapeId);
     const geometry = authoritativeGeometry(slideId);
@@ -691,6 +692,20 @@ export function registerPresentationCommandHandlers(
     if (disposed) throw new Error('Presentation command session is disposed');
     if (!handle || !identity || !metadata) throw new Error('Presentation command session is not open');
     return handle;
+  }
+
+  function changeSnapshot(publish: boolean): {
+    snapshot: ReturnType<PresentationHandle['snapshot']>;
+    media?: { added: [string, string][] };
+  } {
+    const opened = presentation();
+    const context = presentationContexts.get(opened);
+    type ChangeSnapshotDocument = PptxDocument & { changeSnapshotJson(publish: boolean): string };
+    const doc = context?.doc as ChangeSnapshotDocument | undefined;
+    if (!referenceChangeMedia || !context || typeof doc?.changeSnapshotJson !== 'function') {
+      return { snapshot: opened.snapshot() };
+    }
+    return context.jsonWasmCall(() => doc.changeSnapshotJson(publish));
   }
 
   function matches(value: PresentationCommandIdentity): boolean {
@@ -878,7 +893,7 @@ export function registerPresentationCommandHandlers(
         && cached.text.paragraphs.some((paragraph) => paragraph.paragraphId === neighbour.paragraphId
           && paragraph.editable && paragraph.fields.length === 0)) echoRun = neighbour.neighbour;
     }
-    const slide = objectSelection ? opened.snapshot().slides.find((slide) => slide.id === objectSelection!.slideId) : null;
+    const slide = objectSelection ? changeSnapshot(false).snapshot.slides.find((slide) => slide.id === objectSelection!.slideId) : null;
     const shape = slide && slide.shapes.find((shape) => shape.id === objectSelection!.shapeId);
     const color = (value: string | null | undefined) => value && /^[#]?[0-9a-f]{6}$/i.test(value) ? `#${value.replace(/^#/, '')}` : null;
     lastEditState = { readOnly, ...(opened.isProposalsAvailable() ? { proposals: opened.listProposals() } : {}), notes: activeSlideId ? { slideId: activeSlideId, text: notes.get(activeSlideId) ?? '' } : null,
@@ -1026,7 +1041,8 @@ export function registerPresentationCommandHandlers(
     const updates = pendingUpdates.splice(0);
     const reply = transferable<PresentationCommandAck>({ ...identity!, epoch: documentEpoch, throughSeq, version,
       ...(updates.length ? { updates } : {}),
-      ...(observeChanges && commandOutcomes.some((outcome) => outcome.committed) ? { change: { ...identity!, throughSeq, version, snapshot: presentation().snapshot() } } : {}),
+      ...(observeChanges && commandOutcomes.some((outcome) => outcome.committed)
+        ? { change: { ...identity!, throughSeq, version, ...changeSnapshot(true) } } : {}),
       selection: objectSelection ?? (selection
         ? { ...selection, canResize: stories.get(storyKey(selection))?.canResize ?? false } : null),
       editState: edit, outcomes: commandOutcomes,
@@ -2105,6 +2121,7 @@ export function registerPresentationCommandHandlers(
         identity = { session: input.session, incarnation: input.incarnation };
         readOnly = input.readOnly ?? false;
         observeChanges = input.observeChanges ?? false;
+        referenceChangeMedia = 'referenceChangeMedia' in input && input.referenceChangeMedia === true;
         initialUpdate = input.initialUpdate !== undefined;
         activeSlideId = openedMetadata.slides[Math.max(0, Math.min(index, openedMetadata.slides.length - 1))]?.id ?? null;
         handle.setUndoCaptureMode('manual');
