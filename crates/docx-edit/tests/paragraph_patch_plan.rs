@@ -4097,11 +4097,17 @@ fn a_control_with_two_text_elements_saves_with_a_table_patch() {
     assert_eq!(part.table_patches.len(), 1);
     let (saved, _) = save_planned_bytes(&plan, Some(part), &bytes, |source| {
         save_document(source, |document| {
+            document["content"][0]["content"][0]["content"][0]["content"] =
+                json!([{"type": "text", "text": "new"}]);
             document["content"][1]["rows"][0]["cells"][0]["formatting"]["borders"] =
                 borders.clone();
         })
     });
-    assert!(saved_document_xml(&saved).contains(r#"<w:top w:val="double" w:sz="8"/>"#));
+    let xml = saved_document_xml(&saved);
+    assert!(xml.contains(r#"<w:top w:val="double" w:sz="8"/>"#), "{xml}");
+    assert!(xml.contains(">new<"), "{xml}");
+    assert!(!xml.contains(">o<"), "{xml}");
+    assert!(!xml.contains(">ld<"), "{xml}");
 }
 
 #[test]
