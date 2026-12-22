@@ -1713,7 +1713,10 @@ fn markdown_shares_utf8_bytes_in_either_sheet_order_and_option_object() {
         let count = text.matches(&format!("S{large}R")).count();
         assert!((40..60).contains(&count), "{count}");
         for row in 1..=count {
-            assert!(text.contains(&format!("| {row} | S{large}R{row} | {} |\n", "é".repeat(30))));
+            assert!(text.contains(&format!(
+                "| {row} | S{large}R{row} | {} |\n",
+                "é".repeat(30)
+            )));
         }
         assert!(matches!(
             &expected.anchors[large * 2 + 1].anchor,
@@ -1735,7 +1738,10 @@ fn markdown_shares_utf8_bytes_in_either_sheet_order_and_option_object() {
                 ..Default::default()
             };
             let snapshot = export_xlsx_markdown(&bytes, &options, &limits).unwrap();
-            let live = workbook.export_markdown(&options, &limits).unwrap().unwrap();
+            let live = workbook
+                .export_markdown(&options, &limits)
+                .unwrap()
+                .unwrap();
             for rendered in [snapshot, live.content] {
                 check_markdown(&rendered, 4096, true);
                 assert_eq!(rendered.markdown, *text);
@@ -1988,7 +1994,9 @@ fn markdown_closes_a_cut_html_grid_and_clips_its_rowspan() {
     let text = &rendered.markdown;
     let rows = text.matches("<tr><th>").count() - 1;
     assert!((1..100).contains(&rows));
-    assert!(text.contains(&format!("rowspan=\"{rows}\" colspan=\"1\" data-merge=\"A1:A100\"")));
+    assert!(text.contains(&format!(
+        "rowspan=\"{rows}\" colspan=\"1\" data-merge=\"A1:A100\""
+    )));
     assert!(text.contains("</td></tr>\n</tbody>\n</table>\n\n<!-- xlsx-export:2 -->\n## Grid1"));
     assert!(text.contains("| 2 | S1R2 | é |\n"));
 }

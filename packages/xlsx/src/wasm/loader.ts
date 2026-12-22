@@ -754,7 +754,7 @@ export interface WorkbookHandle extends CollaborationReplica {
    * flushed or published. Options it cannot honor refuse; malformed ones throw.
    */
   exportStructured(options?: XlsxExportOptions): XlsxExportResult<XlsxStructuredContent>;
-  /** {@link WorkbookHandle.exportStructured} rendered as Markdown from the same read. */
+  /** {@link WorkbookHandle.exportStructured} as Markdown; `maxBytes` then counts the Markdown. */
   exportMarkdown(
     options?: XlsxExportOptions,
     markdownOptions?: XlsxMarkdownOptions
@@ -1776,7 +1776,7 @@ export async function exportXlsxStructured(
   return exported(() => exportXlsxStructuredJson(bytes, JSON.stringify(options)));
 }
 
-/** {@link exportXlsxStructured} rendered as Markdown. */
+/** {@link exportXlsxStructured} as Markdown; `maxBytes` then counts the Markdown. */
 export async function exportXlsxMarkdown(
   bytes: Uint8Array,
   options: XlsxExportOptions = {},
