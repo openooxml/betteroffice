@@ -4,4 +4,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-The formula bar and in-cell editor now show dates and times by default when they can be edited without losing precision.
+The formula bar and in-cell editor show a date cell's date and time, not its serial number.
