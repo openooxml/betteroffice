@@ -575,7 +575,10 @@ fn text_merged_into_deleted_rows_is_read_in_its_column() {
 fn a_nested_table_in_a_merged_cell_says_that_it_goes_on() {
     let words = numbered(120);
     let nested = format!("{}<w:p/>", table(&row(&paragraphs(&words))));
-    let mut rows = format!("<w:tr>{}<w:tc><w:p/></w:tc></w:tr>", merge("restart", &nested));
+    let mut rows = format!(
+        "<w:tr>{}<w:tc><w:p/></w:tc></w:tr>",
+        merge("restart", &nested)
+    );
     let next = format!(
         "<w:tr>{}<w:tc><w:p/></w:tc></w:tr>",
         merge("continue", "<w:p/>")

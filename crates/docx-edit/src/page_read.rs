@@ -392,11 +392,7 @@ impl Reader<'_> {
                         whole.continued_on_next = next.continued_on_next;
                         items = rest;
                     }
-                    self.item(
-                        &PlacedItem::Paragraph(whole),
-                        Context::default(),
-                        &mut out,
-                    )?;
+                    self.item(&PlacedItem::Paragraph(whole), Context::default(), &mut out)?;
                 }
                 _ => self.item(item, Context::default(), &mut out)?,
             }
@@ -753,7 +749,9 @@ impl Reader<'_> {
             }
             // A deleted row stays when a merged cell from above has text in it.
             if row.tracked_del.is_some()
-                && cells.iter().all(|c| c.text.is_empty() && c.tables.is_empty())
+                && cells
+                    .iter()
+                    .all(|c| c.text.is_empty() && c.tables.is_empty())
             {
                 continue;
             }
