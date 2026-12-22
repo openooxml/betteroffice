@@ -631,7 +631,7 @@ fn inline_visible(inline: &Inline) -> Option<bool> {
     }
 }
 
-fn visibility(inlines: &[Inline]) -> Option<bool> {
+pub(super) fn visibility(inlines: &[Inline]) -> Option<bool> {
     let mut result = None;
     for visible in inlines.iter().filter_map(inline_visible) {
         if visible {

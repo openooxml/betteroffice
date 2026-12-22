@@ -2308,7 +2308,25 @@ impl<'a> Exporter<'a> {
                         "An authored value replaces this control's content when the document is saved; the export shows its current content.",
                     );
                 }
-                let blocks = self.nested(views, ctx, &child, depth, list, &anchor);
+                let mut blocks = self.nested(views, ctx, &child, depth, list, &anchor);
+                if self.options.form_state
+                    && let [block] = blocks.as_mut_slice()
+                    && let BlockKind::Paragraph { paragraph } = &mut block.content
+                    && paragraph.inlines.is_empty()
+                    && let Some(content) = forms::control(&payload)
+                {
+                    let inline = Inline {
+                        id: String::new(),
+                        anchor: anchor.clone(),
+                        marks: self.marks(|key| chunk.attrs.get(key).cloned()),
+                        link: link_of(chunk.attrs.get("hyperlink")),
+                        revisions: Vec::new(),
+                        content,
+                    };
+                    if self.grow_inline(&inline) {
+                        paragraph.inlines.push(inline);
+                    }
+                }
                 Some(Block {
                     id: String::new(),
                     anchor,
@@ -3606,6 +3624,13 @@ impl<'a> Exporter<'a> {
             }
         };
         self.show_hidden = outer;
+        if self.options.form_state
+            && let Some(data) = &data
+            && let Some(state) =
+                forms::field(&field_type, data, &cached_result, self.options.markdown)
+        {
+            return state;
+        }
         let named = if field_type.is_empty() {
             "A field"
         } else {
@@ -3912,6 +3937,12 @@ impl<'a> Exporter<'a> {
         }
         for record in positioned.chain(trailing) {
             inlines.extend(self.record_inline(&control_anchor, record));
+        }
+        if self.options.form_state
+            && let Some(content) = forms::control(payload)
+            && markdown::visibility(&inlines).is_none()
+        {
+            return base.inline(content);
         }
         Inline {
             id: String::new(),

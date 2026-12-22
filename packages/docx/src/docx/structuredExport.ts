@@ -61,7 +61,11 @@ export async function exportDocxStructured(
   return unwrap(wasm.exportDocxStructuredJson(bytes, JSON.stringify(options)));
 }
 
-/** {@link exportDocxStructured} rendered as Markdown with source anchors. */
+/**
+ * {@link exportDocxStructured} rendered as Markdown with source anchors.
+ * Direct export shows the state of empty form fields and checkbox controls, while rendering
+ * an already exported structure leaves them empty.
+ */
 export async function exportDocxMarkdown(
   bytes: Uint8Array,
   options: DocxExportOptions

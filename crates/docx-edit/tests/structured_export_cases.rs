@@ -367,6 +367,189 @@ fn complex_field(instruction: &str, result: &str) -> String {
     )
 }
 
+fn form_field(kind: &str, data: &str, result: &str) -> String {
+    complex_field(kind, result).replace(
+        r#"<w:fldChar w:fldCharType="begin"/>"#,
+        &format!(r#"<w:fldChar w:fldCharType="begin"><w:ffData>{data}</w:ffData></w:fldChar>"#),
+    )
+}
+
+fn checkbox(state: &str, result: &str) -> String {
+    form_field(
+        "FORMCHECKBOX",
+        &format!("<w:checkBox>{state}</w:checkBox>"),
+        result,
+    )
+}
+
+fn form_paragraph(content: &str) -> String {
+    para("0E810001", &format!("{}{content}{}", run("L"), run("R")))
+}
+
+fn form_markdown(xml: &str, expected: &str, notes: &[DiagnosticCode]) {
+    let bytes = Package::new(xml).bytes();
+    let result = export_docx_markdown(&bytes, &options(RevisionView::Accepted)).unwrap();
+    assert!(result.markdown.contains(expected), "{}", result.markdown);
+    let fields: Vec<_> = result
+        .diagnostics
+        .iter()
+        .map(|note| note.code)
+        .filter(|code| {
+            matches!(
+                code,
+                DiagnosticCode::FieldCachedResult | DiagnosticCode::MissingFieldResult
+            )
+        })
+        .collect();
+    assert_eq!(fields, notes);
+}
+
+#[test]
+fn markdown_shows_legacy_checkboxes_without_results() {
+    let checked = checkbox("<w:checked/>", "");
+    let unchecked = checkbox("", "");
+    let no_separator = checked.replace(r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#, "");
+    let grid = r#"<w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>"#;
+    let cell = form_paragraph(&checked);
+    let table = format!("<w:tbl>{grid}<w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>");
+    let default = r#"<w:default w:val="1"/>"#;
+    let off = format!(r#"{default}<w:checked w:val="0"/>"#);
+    let own = checkbox(default, &run("Yes"));
+    let cached: &[DiagnosticCode] = &[DiagnosticCode::FieldCachedResult];
+    for (xml, expected, notes) in [
+        (form_paragraph(&own), "LYesR", cached),
+        (form_paragraph(&checked), "L☒R", &[]),
+        (form_paragraph(&checkbox(default, "")), "L☒R", &[]),
+        (form_paragraph(&checkbox(&off, "")), "L☐R", &[]),
+        (form_paragraph(&unchecked), "L☐R", &[]),
+        (form_paragraph(&no_separator), "L☒R", &[]),
+        (table, "L☒R |", &[]),
+        (form_paragraph(&format!("{checked}{unchecked}")), "L☒☐R", &[]),
+    ] {
+        form_markdown(&xml, expected, notes);
+    }
+}
+
+#[test]
+fn markdown_shows_the_selected_form_list_entry() {
+    let entries = r#"<w:listEntry w:val="One"/><w:listEntry w:val="*Two*"/>"#;
+    let default = r#"<w:default w:val="1"/>"#;
+    let selected = r#"<w:result w:val="1"/><w:default w:val="0"/>"#;
+    let cached: &[DiagnosticCode] = &[DiagnosticCode::FieldCachedResult];
+    let missing = &[
+        DiagnosticCode::FieldCachedResult,
+        DiagnosticCode::MissingFieldResult,
+    ];
+    let own = run("Own");
+    for (state, list, result, expected, notes) in [
+        (default, entries, own.as_str(), "LOwnR", cached),
+        (selected, entries, "", r"L\*Two\*R", &[]),
+        (default, entries, "", r"L\*Two\*R", &[]),
+        ("", entries, "", "LOneR", &[]),
+        (r#"<w:result w:val="2"/>"#, entries, "", "LR", missing),
+        ("", "", "", "LR", missing),
+    ] {
+        let list = format!("<w:ddList>{state}{list}</w:ddList>");
+        let field = form_field("FORMDROPDOWN", &list, result).replacen(
+            "<w:r>",
+            r#"<w:r><w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr>"#,
+            1,
+        );
+        form_markdown(&form_paragraph(&field), expected, notes);
+    }
+}
+
+#[test]
+fn markdown_keeps_only_the_cached_result_of_a_form_text_field() {
+    let data = r#"<w:textInput><w:default w:val="Default"/></w:textInput>"#;
+    for (result, expected) in [(run("Own"), "LOwnR"), (String::new(), "LR")] {
+        let field = form_field("FORMTEXT", data, &result);
+        let bytes = Package::new(&form_paragraph(&field)).bytes();
+        let options = options(RevisionView::Accepted);
+        let content = export(&bytes, &options);
+        let rendered = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+        assert_eq!(export_docx_markdown(&bytes, &options).unwrap(), rendered);
+        assert!(rendered.markdown.contains(expected));
+    }
+}
+
+fn form_control(properties: &str, content: &str) -> String {
+    let props = format!(r#"<w:sdtPr><w:id w:val="1"/>{properties}</w:sdtPr>"#);
+    format!("<w:sdt>{props}<w:sdtContent>{content}</w:sdtContent></w:sdt>")
+}
+
+#[test]
+fn markdown_shows_only_empty_checkbox_controls() {
+    let checked = r#"<w14:checkbox><w14:checked w14:val="1"/></w14:checkbox>"#;
+    let unchecked = r#"<w14:checkbox><w14:checked w14:val="0"/></w14:checkbox>"#;
+    let inline = |kind, content| form_paragraph(&form_control(kind, content));
+    let empty = para("0E810002", "");
+    let filled = para("0E810003", &run("Yes"));
+    for (xml, expected) in [
+        (inline(checked, ""), "L☒R"),
+        (inline(unchecked, ""), "L☐R"),
+        (inline(checked, &run("✓")), "L✓R"),
+        (form_control(checked, &empty), "\n☒\n"),
+        (form_control(checked, &filled), "\nYes\n"),
+        (inline("<w:dropDownList/>", ""), "LR"),
+    ] {
+        form_markdown(&xml, expected, &[]);
+    }
+    let multiple = form_control(checked, &format!("{empty}{filled}"));
+    let bytes = Package::new(&multiple).bytes();
+    let result = export_docx_markdown(&bytes, &options(RevisionView::Accepted)).unwrap();
+    assert!(!result.markdown.contains('☒'));
+}
+
+#[test]
+fn structured_form_fields_and_controls_still_render_without_state() {
+    let snapshot = |state| {
+        let field = checkbox(&format!(r#"<w:checked w:val="{state}"/>"#), "");
+        let props = format!(r#"<w14:checkbox><w14:checked w14:val="{state}"/></w14:checkbox>"#);
+        let control = form_control(&props, "");
+        let bytes = Package::new(&form_paragraph(&format!("{field}{control}"))).bytes();
+        export(&bytes, &options(RevisionView::Accepted))
+    };
+    let content = snapshot(1);
+    let json = serde_json::to_string(&content).unwrap();
+    assert_eq!(json, serde_json::to_string(&snapshot(0)).unwrap());
+    assert!(!json.contains(['☒', '☐']));
+    assert_eq!(count(&content, DiagnosticCode::FieldCachedResult), 1);
+    assert_eq!(count(&content, DiagnosticCode::MissingFieldResult), 1);
+    let rendered = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+    assert!(rendered.markdown.contains("LR"));
+    assert!(!rendered.markdown.contains(['☒', '☐']));
+}
+
+#[test]
+fn edited_markdown_shows_form_fields_and_authored_checkbox_values() {
+    let control = form_control("<w14:checkbox/>", "");
+    let field = checkbox("<w:checked/>", "");
+    let bytes = Package::new(&para("0E810003", &format!("{control}{field}"))).bytes();
+    let doc = open(&bytes);
+    let value = yrs::Any::from_json(r#"{"kind":"checkbox","checked":true}"#).unwrap();
+    doc.set_embed_attrs(
+        &EditCtx::local("", ""),
+        docx_edit::Position::new("body", 0),
+        vec![("value".to_owned(), value)],
+    )
+    .unwrap();
+    let options = options(RevisionView::Accepted);
+    let result = doc.export_markdown(&options).unwrap().content;
+    assert!(result.markdown.contains("☒☒"), "{}", result.markdown);
+}
+
+#[test]
+fn markdown_leaves_out_a_hidden_checkbox() {
+    let hidden = "<w:r><w:rPr><w:vanish/></w:rPr>";
+    let field = checkbox("<w:checked/>", "").replacen("<w:r>", hidden, 1);
+    let bytes = Package::new(&form_paragraph(&field)).bytes();
+    for options in visibility_options() {
+        let result = export_docx_markdown(&bytes, &options).unwrap();
+        assert!(result.markdown.contains("LR"), "{}", result.markdown);
+    }
+}
+
 #[test]
 fn structured_field_results_keep_runs_tabs_and_images() {
     let xml = [

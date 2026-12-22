@@ -7,6 +7,7 @@
 //! native facade uses for its current model). Bytes and packages seed a private session, so all
 //! three read the same editing stream and retained package context.
 
+mod forms;
 mod markdown;
 pub(crate) mod pages;
 pub(crate) mod source;
@@ -666,6 +667,7 @@ pub(crate) fn validate_options(options: &ExportOptions) -> Result<(), ExportFail
 pub(crate) struct Resolved {
     pub view: RevisionView,
     pub markdown: bool,
+    pub form_state: bool,
     pub stories: Vec<StorySelection>,
     pub include_formatting: bool,
     pub max_blocks: usize,
@@ -695,6 +697,7 @@ impl Resolved {
         Ok(Self {
             view: options.revision_view,
             markdown: false,
+            form_state: false,
             stories,
             include_formatting: options.include_formatting.unwrap_or(true),
             max_blocks: max_blocks as usize,
@@ -719,7 +722,7 @@ impl EditingDoc {
         options: &ExportOptions,
         scope: AnchorScope,
     ) -> Result<ExportRead<DocxStructuredContent>, ExportRefusal> {
-        self.export_content(options, scope, false)
+        self.export_content(options, scope, false, false)
     }
 
     fn export_content(
@@ -727,6 +730,7 @@ impl EditingDoc {
         options: &ExportOptions,
         scope: AnchorScope,
         markdown: bool,
+        omit_hidden: bool,
     ) -> Result<ExportRead<DocxStructuredContent>, ExportRefusal> {
         let version = self.version();
         let refuse = |failure| ExportRefusal {
@@ -734,7 +738,8 @@ impl EditingDoc {
             failure,
         };
         let mut resolved = Resolved::new(options).map_err(refuse)?;
-        resolved.markdown = markdown;
+        resolved.markdown = omit_hidden;
+        resolved.form_state = markdown;
         if !walk::has_stories(self) {
             return Err(refuse(ExportFailure {
                 code: ExportFailureCode::Unsupported,
@@ -749,12 +754,14 @@ impl EditingDoc {
     /// [`EditingDoc::export_structured`] rendered as Markdown from that one read.
     /// Text hidden in Word is left out until the document is first changed; after that it is
     /// printed.
+    /// Direct export shows the state of empty form fields and checkbox controls, while rendering
+    /// an already exported structure leaves them empty.
     pub fn export_markdown(
         &self,
         options: &ExportOptions,
     ) -> Result<ExportRead<MarkdownContent>, ExportRefusal> {
         let omit_hidden = self.unchanged_since_seeded();
-        let read = self.export_content(options, AnchorScope::Session, omit_hidden)?;
+        let read = self.export_content(options, AnchorScope::Session, true, omit_hidden)?;
         let rendered = markdown::render(
             &read.content,
             options.max_bytes,
@@ -781,6 +788,8 @@ pub fn export_docx_structured(
 }
 
 /// [`export_docx_structured`] rendered as Markdown.
+/// Direct export shows the state of empty form fields and checkbox controls, while rendering
+/// an already exported structure leaves them empty.
 pub fn export_docx_markdown(
     bytes: &[u8],
     options: &ExportOptions,
@@ -813,6 +822,7 @@ pub(crate) fn with_exported_docx<T>(
         Err(error) => return finish(Err(error.into())),
     };
     resolved.markdown = markdown;
+    resolved.form_state = markdown;
     let (envelope, parts, depth) = match crate::seed::parse_docx_with_parts_scanned(bytes) {
         Ok(parsed) => parsed,
         Err(error) => return finish(Err(ExportError::parse(error))),
@@ -834,6 +844,8 @@ pub fn export_package_structured(
     snapshot(envelope, Some(&parts), &resolved)
 }
 
+/// Direct export shows the state of empty form fields and checkbox controls, while rendering
+/// an already exported structure leaves them empty.
 #[doc(hidden)]
 pub fn export_package_markdown(
     envelope: docx_parse::S9WireEnvelope,
@@ -842,6 +854,7 @@ pub fn export_package_markdown(
 ) -> Result<MarkdownContent, ExportError> {
     let mut resolved = Resolved::new(options)?;
     resolved.markdown = true;
+    resolved.form_state = true;
     let parts = source::SourceParts::new(parts.to_vec());
     markdown_snapshot(snapshot(envelope, Some(&parts), &resolved), options)
 }

@@ -252,6 +252,9 @@ class Document:
     ) -> "dict[str, Any]":
         """``export_structured`` rendered as Markdown with source anchors.
 
+        Direct export shows the state of empty form fields and checkbox controls, while
+        rendering an already exported structure leaves them empty.
+
         Returns ``{"markdown", "anchors", "diagnostics", "truncated"}``.
         """
         return self._inner.export_markdown(

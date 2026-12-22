@@ -24,6 +24,8 @@ pub fn export_docx_structured_json(bytes: &[u8], options: &str) -> EngineResult<
     crate::structured::with_exported_docx(bytes, &options, false, snapshot_json)
 }
 
+/// Direct export shows the state of empty form fields and checkbox controls, while rendering
+/// an already exported structure leaves them empty.
 pub fn export_docx_markdown_json(bytes: &[u8], options: &str) -> EngineResult<String> {
     let options: ExportOptions = serde_json::from_str(options).map_err(EngineError::message)?;
     crate::structured::with_exported_docx(bytes, &options, true, |content| {
