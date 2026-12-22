@@ -5223,10 +5223,13 @@ impl Workbook {
         ops: &[Op],
         target: Option<&PreservedSheetState>,
     ) -> Result<()> {
-        if !ops
-            .iter()
-            .any(|op| matches!(op, Op::RestoreTableColumn { .. }))
-        {
+        if !ops.iter().any(|op| match op {
+            Op::RestoreTableColumn { .. } => true,
+            Op::RestoreTable {
+                table: Some(table), ..
+            } => table.created.is_some(),
+            _ => false,
+        }) {
             return Ok(());
         }
         let mut restored_origins = Vec::new();

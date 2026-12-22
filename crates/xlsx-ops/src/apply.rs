@@ -11,7 +11,7 @@ use xlsx_model::{
     DefinedName, DifferentialFormat, Hyperlink, RowId, Sheet, SheetId, Workbook,
 };
 
-use crate::add_table::{NewTable, add_table};
+use crate::add_table::{NewTable, add_table, validate_restore};
 use crate::formatting::{mutate_number_format, patch_cell_format};
 use crate::op::{CellState, Op};
 use crate::remap::{
@@ -926,6 +926,7 @@ fn apply_in_place_with_cell_restoration(
         Op::RestoreTable { name, index, table } => {
             let undone = match table {
                 Some(table) => {
+                    validate_restore(wb, table)?;
                     let index = (*index).min(wb.tables.len());
                     wb.tables.insert(index, table.clone());
                     Op::RestoreTable {

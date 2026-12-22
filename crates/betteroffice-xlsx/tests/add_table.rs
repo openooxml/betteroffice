@@ -1,10 +1,11 @@
 use betteroffice_xlsx::{
-    CalculationOptions, Cell, CellRange, CellRef, CellValue, EditFailureCode, EditOutcome, Op,
-    Sheet, SheetId, Workbook, WorkbookModel,
+    CalculationOptions, Cell, CellRange, CellRef, CellValue, EditFailureCode, EditOutcome, Error,
+    Op, Sheet, SheetId, Workbook, WorkbookModel,
 };
 use serde_json::{Value, json};
 use xlsx_model::styles::Xf;
-use xlsx_model::{AutoFilter, CreatedTable, DefinedName, Table};
+use xlsx_model::{AutoFilter, ColStyle, CreatedTable, DefinedName, Table};
+use xlsx_ops::{OpError, UndoStack};
 
 fn put(sheet: &mut Sheet, address: &str, value: Value, formula: Option<&str>, style: Option<u32>) {
     let value = match value {
@@ -76,6 +77,13 @@ fn input(address: &str, input: &str) -> Value {
 
 fn apply(workbook: &mut Workbook, steps: Value) -> EditOutcome {
     let request = json!({ "expectVersion": workbook.version(), "steps": steps });
+    workbook
+        .apply_edits(&serde_json::from_value(request).unwrap())
+        .unwrap()
+}
+
+fn untracked(workbook: &mut Workbook, steps: Value) -> EditOutcome {
+    let request = json!({ "expectVersion": workbook.version(), "steps": steps, "history": "none" });
     workbook
         .apply_edits(&serde_json::from_value(request).unwrap())
         .unwrap()
@@ -249,6 +257,39 @@ fn headers_become_unique_text() {
 }
 
 #[test]
+fn missing_headers_inherit_column_and_row_styles_until_undo() {
+    let mut model = model();
+    let sheet = &mut model.sheets[0];
+    sheet.col_styles.push(ColStyle {
+        first: 2,
+        last: 2,
+        xf: 1,
+    });
+    sheet.row_styles.insert(5, 1);
+    let mut workbook = from_file(model);
+    apply(
+        &mut workbook,
+        json!([
+            step("A1:C3", "Sales", json!({})),
+            step("A6:B8", "Orders", json!({})),
+        ]),
+    )
+    .unwrap();
+    let reopened = Workbook::open(&assert_saves(&workbook)).unwrap();
+    let cells = [CellRef::new(0, 2), CellRef::new(5, 0)];
+    for book in [&workbook, &reopened] {
+        for at in cells {
+            assert_eq!(book.model().sheets[0].cell(at).unwrap().style, Some(1));
+        }
+    }
+    workbook.undo(CalculationOptions::default()).unwrap();
+    for at in cells {
+        assert!(workbook.model().sheets[0].cell(at).is_none());
+    }
+    assert_saves(&workbook);
+}
+
+#[test]
 fn undo_and_redo_take_the_headers_along() {
     let mut model = model();
     put(&mut model.sheets[0], "B1", json!(7), None, None);
@@ -264,6 +305,113 @@ fn undo_and_redo_take_the_headers_along() {
     workbook.redo(CalculationOptions::default()).unwrap();
     assert_eq!(workbook.model().tables, after.tables);
     assert_eq!(headers(&workbook), ["Region", "7", "Column1"]);
+    assert_saves(&workbook);
+}
+
+fn undone_sales(model: WorkbookModel) -> Workbook {
+    let mut workbook = from_file(model);
+    apply(
+        &mut workbook,
+        json!([input("Z9", "1"), step("A1:B3", "Sales", json!({}))]),
+    )
+    .unwrap();
+    workbook.undo(CalculationOptions::default()).unwrap();
+    workbook
+}
+
+fn assert_redo_refused(workbook: &mut Workbook, reason: &str) {
+    let version = workbook.version();
+    let history = workbook.history_state();
+    let before = workbook.model().clone();
+    let authored = workbook.encode_state_as_update_v1();
+    let error = workbook.redo(CalculationOptions::default()).unwrap_err();
+    assert!(matches!(
+        &error,
+        Error::Operation(OpError::TableHeaderUnsupported(_))
+    ));
+    assert!(error.to_string().contains(reason), "{error}");
+    assert_eq!(workbook.version(), version);
+    assert_eq!(workbook.history_state(), history);
+    assert_eq!(workbook.model(), &before);
+    assert_eq!(workbook.encode_state_as_update_v1(), authored);
+    assert_saves(workbook);
+}
+
+#[test]
+fn redo_refuses_a_changed_header() {
+    let mut workbook = undone_sales(model());
+    untracked(&mut workbook, json!([input("A1", "Area")])).unwrap();
+    assert_redo_refused(&mut workbook, "A1");
+}
+
+#[test]
+fn redo_refuses_a_range_or_name_taken_since_undo() {
+    let target = |a1| json!({ "sheetId": "sheet:0", "range": { "kind": "a1", "a1": a1 } });
+    let mut spill = model();
+    let sheet = &mut spill.sheets[0];
+    put(sheet, "D1", json!(1), None, None);
+    put(sheet, "B2", json!(1), Some("_xlfn.SEQUENCE(D1)"), None);
+    sheet.set_cell(CellRef::new(2, 1), Cell::default());
+    sheet.set_array_formula(CellRef::new(1, 1), CellRange::parse_a1("B2").unwrap());
+    for (model, change, reason) in [
+        (
+            model(),
+            json!({ "op": "mergeCells", "target": target("A2:B2") }),
+            "merged cells",
+        ),
+        (
+            model(),
+            json!({ "op": "setAutoFilter", "target": target("A1:B3"), "enabled": true }),
+            "auto filter",
+        ),
+        (spill, input("D1", "2"), "array formula"),
+    ] {
+        let mut workbook = undone_sales(model);
+        untracked(&mut workbook, json!([change])).unwrap();
+        assert_redo_refused(&mut workbook, reason);
+    }
+
+    let add = |range: &str, name: &str| Op::AddTable {
+        sheet: SheetId(0),
+        range: CellRange::parse_a1(range).unwrap(),
+        name: name.into(),
+        style: None,
+        header_row: true,
+        totals_row: false,
+    };
+    for change in [
+        add("A1:B3", "OtherSales"),
+        add("D1:E3", "sAlEs"),
+        Op::SetDefinedName {
+            name: "Sales".into(),
+            refers_to: "7".into(),
+            scope: None,
+            hidden: None,
+        },
+    ] {
+        let mut model = model();
+        let mut stack = UndoStack::new();
+        let inverse = xlsx_ops::apply(&mut model, &add("A1:B3", "Sales")).unwrap();
+        stack.record(inverse.0);
+        stack.undo(&mut model).unwrap();
+        xlsx_ops::apply(&mut model, &change).unwrap();
+        let before = model.clone();
+        let history = stack.clone();
+        let error = stack.redo(&mut model).unwrap_err();
+        assert!(matches!(error, OpError::TableHeaderUnsupported(_)));
+        assert_eq!(model, before);
+        assert_eq!(stack.recovery_stacks(), history.recovery_stacks());
+        assert_saves(&Workbook::from_model(model).unwrap());
+    }
+}
+
+#[test]
+fn redo_keeps_an_untracked_edit_elsewhere() {
+    let mut workbook = undone_sales(model());
+    untracked(&mut workbook, json!([input("F1", "42")])).unwrap();
+    workbook.redo(CalculationOptions::default()).unwrap();
+    assert_eq!(headers(&workbook), ["Region", "Amount"]);
+    assert_eq!(value(&workbook, "F1"), CellValue::Number { value: 42.0 });
     assert_saves(&workbook);
 }
 
@@ -388,13 +536,6 @@ fn undoing_a_table_keeps_untracked_edits_to_others() {
     )
     .unwrap();
     apply(&mut workbook, json!([step("A1:B3", "Sales", json!({}))])).unwrap();
-    let untracked = |workbook: &mut Workbook, steps: Value| {
-        let request =
-            json!({ "expectVersion": workbook.version(), "steps": steps, "history": "none" });
-        workbook
-            .apply_edits(&serde_json::from_value(request).unwrap())
-            .unwrap()
-    };
     let refusal = untracked(&mut workbook, json!([step("H1:H3", "Third", json!({}))])).unwrap_err();
     assert_eq!(refusal.failure.code, EditFailureCode::InvalidStep);
     untracked(&mut workbook, json!([input("F1", "Renamed")])).unwrap();

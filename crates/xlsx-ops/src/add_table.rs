@@ -42,14 +42,14 @@ pub(crate) fn add_table(
     if new.header_row {
         for (col, name) in (new.range.start.col..).zip(&columns) {
             let at = CellRef::new(new.range.start.row, col);
-            let cell = sheet.cell(at).cloned().unwrap_or_default();
-            if matches!(&cell.value, CellValue::Text { value } if value == name) {
+            let cell = sheet.cell(at);
+            if matches_header(cell, name) {
                 continue;
             }
             inverse.push(Op::SetCell {
                 sheet: new.sheet,
                 at,
-                cell: CellState::from(&cell),
+                cell: cell.map(CellState::from).unwrap_or_default(),
             });
             sheet.set_cell(
                 at,
@@ -57,7 +57,8 @@ pub(crate) fn add_table(
                     value: CellValue::Text {
                         value: name.clone(),
                     },
-                    ..cell
+                    style: sheet.effective_style(at),
+                    formula: None,
                 },
             );
         }
@@ -75,6 +76,41 @@ pub(crate) fn add_table(
         }),
     });
     Ok(InvertedOp(inverse))
+}
+
+fn matches_header(cell: Option<&Cell>, name: &str) -> bool {
+    cell.is_some_and(|cell| {
+        cell.formula.is_none() && matches!(&cell.value, CellValue::Text { value } if value == name)
+    })
+}
+
+pub(crate) fn validate_restore(workbook: &Workbook, table: &Table) -> Result<(), OpError> {
+    let Some(created) = &table.created else {
+        return Ok(());
+    };
+    let new = NewTable {
+        sheet: table.sheet,
+        range: table.range,
+        name: &table.name,
+        header_row: table.header_rows != 0,
+        totals_row: table.totals_rows != 0,
+        style: created.style.as_deref(),
+    };
+    validate(workbook, &new).map_err(|error| OpError::TableHeaderUnsupported(error.to_string()))?;
+    if new.header_row {
+        let sheet = &workbook.sheets[new.sheet.0 as usize];
+        for (col, name) in (new.range.start.col..).zip(&table.columns) {
+            let at = CellRef::new(new.range.start.row, col);
+            if !matches_header(sheet.cell(at), name) {
+                return Err(OpError::TableHeaderUnsupported(format!(
+                    "table {} needs header {name:?} at {}",
+                    table.name,
+                    at.to_a1()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate(workbook: &Workbook, new: &NewTable<'_>) -> Result<(), OpError> {
