@@ -136,7 +136,6 @@ pub(super) fn render(
         truncated: false,
         in_list: false,
         omit_hidden,
-        hidden_ancestors: Vec::new(),
         pages,
     };
     let hidden_notes = omit_hidden.then(|| hidden_notes(content));
@@ -228,7 +227,6 @@ struct Renderer {
     truncated: bool,
     in_list: bool,
     omit_hidden: bool,
-    hidden_ancestors: Vec<u8>,
     /// Page markers by block id.
     pages: HashMap<String, String>,
 }
@@ -730,9 +728,6 @@ impl Renderer {
     }
 
     fn end_list(&mut self) {
-        if self.omit_hidden {
-            self.hidden_ancestors.clear();
-        }
         if self.in_list {
             self.in_list = false;
             self.push("\n");
@@ -805,29 +800,13 @@ impl Renderer {
 
     fn render_block(&mut self, block: &Block, prefix: Option<&str>) -> String {
         let mut output = String::new();
-        let mut indent = String::new();
+        let list_item = matches!(block.content, BlockKind::ListItem { .. });
+        if self.in_list && !list_item {
+            self.in_list = false;
+            output.push('\n');
+        }
         if let BlockKind::ListItem { list, .. } = &block.content {
-            let mut level = usize::from(list.level);
-            if self.omit_hidden {
-                while self
-                    .hidden_ancestors
-                    .last()
-                    .is_some_and(|&level| level >= list.level)
-                {
-                    self.hidden_ancestors.pop();
-                }
-                level -= self.hidden_ancestors.len();
-            }
-            indent = "    ".repeat(level);
-            output.push_str(&indent);
-        } else {
-            if self.omit_hidden {
-                self.hidden_ancestors.clear();
-            }
-            if self.in_list {
-                self.in_list = false;
-                output.push('\n');
-            }
+            output.push_str(&"    ".repeat(usize::from(list.level)));
         }
         output.push_str(&self.marker(block));
         output.push('\n');
@@ -839,12 +818,9 @@ impl Renderer {
                 output.push_str(&lines(&text));
                 output.push_str("\n\n");
             }
-            BlockKind::Heading { paragraph, .. } | BlockKind::ListItem { paragraph, .. }
+            BlockKind::Heading { paragraph, .. }
                 if self.omit_hidden && visibility(&paragraph.inlines) == Some(false) =>
             {
-                if let BlockKind::ListItem { list, .. } = &block.content {
-                    self.hidden_ancestors.push(list.level);
-                }
                 if !prefix.is_empty() {
                     output.push_str(prefix);
                     output.push_str("\n\n");
@@ -872,7 +848,12 @@ impl Renderer {
                 let text = lines(&self.trimmed_inlines(&paragraph.inlines));
                 let marker = self.list_marker(list);
                 output.push_str(prefix);
-                let _ = writeln!(output, "{indent}{marker} {}", text.trim_start());
+                let _ = writeln!(
+                    output,
+                    "{}{marker} {}",
+                    "    ".repeat(usize::from(list.level)),
+                    text.trim_start()
+                );
                 self.in_list = true;
             }
             BlockKind::Table { table } => {
@@ -1047,7 +1028,7 @@ impl Renderer {
                 BlockKind::Paragraph { paragraph } => {
                     let _ = write!(output, "<p>{}</p>", self.html_inlines(&paragraph.inlines));
                 }
-                BlockKind::Heading { paragraph, .. } | BlockKind::ListItem { paragraph, .. }
+                BlockKind::Heading { paragraph, .. }
                     if self.omit_hidden && visibility(&paragraph.inlines) == Some(false) =>
                 {
                     self.lossy(HIDDEN);
@@ -1726,10 +1707,10 @@ mod tests {
     }
 
     fn item(inlines: Vec<Inline>) -> Block {
-        item_at(0, inlines)
+        item_at(0, "1.", inlines)
     }
 
-    fn item_at(level: u8, inlines: Vec<Inline>) -> Block {
+    fn item_at(level: u8, marker: &str, inlines: Vec<Inline>) -> Block {
         Block {
             content: BlockKind::ListItem {
                 paragraph: ParagraphData {
@@ -1741,7 +1722,7 @@ mod tests {
                     abstract_num_id: None,
                     level,
                     format: "decimal".to_owned(),
-                    marker: Some("1.".to_owned()),
+                    marker: Some(marker.to_owned()),
                     suffix: MarkerSuffix::Space,
                     marker_hidden: false,
                 },
@@ -1760,17 +1741,15 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_item_keeps_its_place_without_splitting_the_list() {
+    fn an_item_with_only_hidden_runs_keeps_its_label_and_child_indent() {
         let result = markdown(vec![
-            item(vec![text("first", None)]),
-            item(vec![hidden(text("secret", None))]),
-            item(vec![text("last", None)]),
+            item_at(0, "Appendix A", vec![hidden(text("secret", None))]),
+            item_at(1, "1.", vec![text("child", None)]),
         ]);
-        assert_eq!(result.anchors.len(), 3);
         assert!(
             result
                 .markdown
-                .contains("1. first\n<!-- docx-export:1 -->\n<!-- docx-export:2 -->\n1. last")
+                .contains("- Appendix A \n    <!-- docx-export:1 -->\n    1. child")
         );
     }
 
@@ -1787,7 +1766,7 @@ mod tests {
                 StoryKind::Endnote,
                 NoteKind::Endnote,
                 item(vec![hidden(text("secret", None))]),
-                "[^en-1]: ",
+                "[^en-1]: 1. ",
             ),
         ] {
             let mut doc = content(vec![paragraph(vec![reference(note_kind, "1")])]);
@@ -1805,26 +1784,7 @@ mod tests {
     }
 
     #[test]
-    fn descendants_move_up_one_level_per_hidden_list_ancestor() {
-        let omitted = |level| item_at(level, vec![hidden(text("secret", None))]);
-        let child = |level| item_at(level, vec![text("child", None)]);
-        let parent = || item(vec![text("parent", None)]);
-        for blocks in [
-            vec![parent(), omitted(0), child(1)],
-            vec![omitted(0), omitted(1), child(2)],
-        ] {
-            let output = markdown(blocks).markdown;
-            assert!(output.contains("\n<!-- docx-export:2 -->\n1. child"));
-        }
-
-        let output = markdown(vec![omitted(0), child(1), parent(), child(1)]).markdown;
-        assert!(output.contains("\n<!-- docx-export:1 -->\n1. child"));
-        let nested = "\n1. parent\n    <!-- docx-export:3 -->\n    1. child";
-        assert!(output.contains(nested));
-    }
-
-    #[test]
-    fn hidden_headings_and_items_in_html_keep_only_their_markers() {
+    fn hidden_runs_in_html_keep_the_list_number_but_skip_the_heading() {
         let inlines = vec![hidden(text("secret", None))];
         let blocks = vec![heading(inlines.clone()), item(inlines)];
         let result = markdown(vec![table(1, 2, blocks)]);
@@ -1832,7 +1792,7 @@ mod tests {
         assert!(
             result
                 .markdown
-                .contains("<!-- docx-export:1 --><!-- docx-export:2 --></td>")
+                .contains("<!-- docx-export:1 --><!-- docx-export:2 --><p>1. </p></td>")
         );
     }
 

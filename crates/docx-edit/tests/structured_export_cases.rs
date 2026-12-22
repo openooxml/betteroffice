@@ -1719,6 +1719,17 @@ fn hidden_styles() -> String {
             <w:style w:type="table" w:styleId="SecretTable">
                 <w:rPr><w:vanish/></w:rPr>
             </w:style>
+            <w:style w:type="table" w:styleId="SecretRow">
+                <w:tblStylePr w:type="firstRow">
+                    <w:rPr><w:vanish/></w:rPr>
+                </w:tblStylePr>
+            </w:style>
+            <w:style w:type="table" w:styleId="DerivedTable">
+                <w:basedOn w:val="SecretRow"/>
+                <w:tblStylePr w:type="firstRow">
+                    <w:rPr><w:vanish w:val="0"/></w:rPr>
+                </w:tblStylePr>
+            </w:style>
         </w:styles>"#,
         fixture::namespaces()
     )
@@ -1797,6 +1808,31 @@ fn markdown_omits_hidden_runs_only_on_export() {
 }
 
 #[test]
+fn markdown_keeps_cell_text_and_field_results_when_the_table_style_hides_text() {
+    for style in ["SecretTable", "SecretRow", "DerivedTable"] {
+        let xml = format!(
+            r#"<w:tbl><w:tblPr><w:tblStyle w:val="{style}"/><w:tblLook w:firstRow="1"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+                <w:tr><w:tc><w:p w14:paraId="0E680001">
+                    <w:r><w:t>Plain</w:t></w:r>
+                    <w:fldSimple w:instr=" REF x ">
+                        <w:r><w:rPr><w:vanish/></w:rPr><w:t>Result</w:t></w:r>
+                    </w:fldSimple>
+                    <w:r><w:rPr><w:rStyle w:val="SecretChar"/></w:rPr><w:t>Cancelled</w:t></w:r>
+                </w:p></w:tc></w:tr>
+            </w:tbl>"#
+        );
+        let bytes = Package::new(&xml).styles(&hidden_styles()).bytes();
+        for options in visibility_options() {
+            let exported = export_docx_markdown(&bytes, &options).unwrap();
+            for word in ["Plain", "Result", "Cancelled"] {
+                assert!(exported.markdown.contains(word), "{style} lost {word}");
+            }
+        }
+    }
+}
+
+#[test]
 fn pending_formatting_preserves_every_word_the_view_can_reconstruct() {
     let xml = r#"
         <w:p w14:paraId="0E670001">
@@ -1827,11 +1863,13 @@ fn pending_formatting_preserves_every_word_the_view_can_reconstruct() {
                 <w:rPrChange w:id="74" w:author="Ann"><w:rPr/></w:rPrChange>
             </w:rPr><w:t>Character</w:t></w:r>
         </w:p>
-        <w:tbl><w:tblPr><w:tblStyle w:val="SecretTable"/>
+        <w:tbl><w:tblPr>
             <w:tblPrChange w:id="75" w:author="Ann"><w:tblPr/></w:tblPrChange>
         </w:tblPr>
             <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
-            <w:tr><w:tc><w:p w14:paraId="0E670005"><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr>
+            <w:tr><w:tc><w:p w14:paraId="0E670005">
+                <w:r><w:rPr><w:vanish/></w:rPr><w:t>Cell</w:t></w:r>
+            </w:p></w:tc></w:tr>
         </w:tbl>"#;
     let bytes = Package::new(xml).styles(&hidden_styles()).bytes();
     for options in visibility_options() {
@@ -1843,7 +1881,13 @@ fn pending_formatting_preserves_every_word_the_view_can_reconstruct() {
             assert_eq!(
                 hidden,
                 [
-                    "Run", "Paragraph", "Nested", "Result", "Neighbour", "Character", "Cell"
+                    "Run",
+                    "Paragraph",
+                    "Nested",
+                    "Result",
+                    "Neighbour",
+                    "Character",
+                    "Cell"
                 ]
             );
         }

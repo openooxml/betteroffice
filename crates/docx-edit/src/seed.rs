@@ -1407,6 +1407,23 @@ impl SourceMetadata {
         self.styles.style(style_id).is_some()
     }
 
+    pub(crate) fn table_style_hides_text(&self, style_id: Option<&str>) -> bool {
+        let hides = |style: &Value| boolean(field(style.get("rPr"), "hidden")) == Some(true);
+        let mut current = style_id
+            .and_then(|id| self.styles.style(id))
+            .or_else(|| self.styles.default_style("table"));
+        let mut seen = HashSet::new();
+        while let Some(style) = current {
+            if hides(style) || array(style.get("tblStylePr")).iter().any(hides) {
+                return true;
+            }
+            current = string(style.get("basedOn"))
+                .filter(|id| seen.insert(*id))
+                .and_then(|id| self.styles.style(id));
+        }
+        false
+    }
+
     /// The paragraph style that applies when a paragraph names none or an undefined one.
     pub(crate) fn default_paragraph_style(&self) -> Option<&str> {
         self.styles.default_paragraph.as_deref()

@@ -104,7 +104,12 @@ fn native_markdown_omits_hidden_text_only_on_export() {
         (rendered, "Hidden text is rendered as visible text."),
         (exported, "Hidden text is left out."),
     ] {
-        assert!(result.diagnostics.iter().any(|note| note.message == message));
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|note| note.message == message)
+        );
     }
 }
 

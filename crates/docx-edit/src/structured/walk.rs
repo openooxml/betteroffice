@@ -2494,8 +2494,12 @@ impl<'a> Exporter<'a> {
         };
         let outer = self.show_hidden;
         self.show_hidden |= self.options.markdown
-            && any_map(payload.get("tblPr"))
-                .is_some_and(|props| present(props.get("tblPrChange")).is_some());
+            && any_map(payload.get("tblPr")).is_some_and(|props| {
+                present(props.get("tblPrChange")).is_some()
+                    || self.source.is_some_and(|source| {
+                        source.table_style_hides_text(any_str(props.get("styleId")))
+                    })
+            });
         let table = match layout {
             Some(layout) => {
                 let layout: &TableLayout = layout;
