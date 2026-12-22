@@ -4770,8 +4770,6 @@ fn resolved_languages(
 struct LinkPaint {
     color: Option<String>,
     underline: bool,
-    /// The source's own text colour, which the bullet takes.
-    own_color: Option<String>,
 }
 
 #[derive(Clone)]
@@ -5026,7 +5024,7 @@ fn style_links(
                 styled.push(run.slice(at - start..from - start));
             }
             let mut linked = run.slice(from - start..to - start);
-            linked.link = link_paint(linked.style.color.is_some(), properties, theme);
+            linked.link = link_paint(&linked.style, properties, theme);
             styled.push(linked);
             at = to;
         }
@@ -5039,13 +5037,21 @@ fn style_links(
 }
 
 /// PowerPoint underlines every link, even `u="none"`, unless the underline itself has no fill, and
-/// draws it in the theme's `hlink` colour unless the link asks for its own.
-fn link_paint(recolored: bool, source: &RunProperties, theme: &Theme) -> Option<LinkPaint> {
+/// draws it in the theme's `hlink` colour unless the link asks for its own. A colour that differs
+/// from the source was set in this session.
+fn link_paint(style: &TextStyle, source: &RunProperties, theme: &Theme) -> Option<LinkPaint> {
+    let recolored = || {
+        style.color.is_some()
+            && ![
+                resolve_color_value_to_hex_with_theme(source.color.as_ref(), Some(theme)),
+                resolve_paint_color(source.color.as_ref(), theme),
+            ]
+            .contains(&style.color)
+    };
     source.is_link().then(|| LinkPaint {
-        color: (source.uses_theme_link_color() && !recolored)
+        color: (!source.hyperlink_text_color && !recolored())
             .then(|| format!("#{}", get_theme_color(Some(theme), "hlink"))),
         underline: !source.underline_no_fill,
-        own_color: resolve_paint_color(source.color.as_ref(), theme),
     })
 }
 
@@ -5081,11 +5087,12 @@ fn content_from_body(
                     .iter()
                     .map(|run| {
                         let text = field_text(run, slide_number);
+                        let style = style_from_properties(&run.properties, theme);
                         ContentRun {
                             languages: vec![(0..text.len(), run.properties.language.clone())],
                             text,
-                            link: link_paint(false, &run.properties, theme),
-                            style: style_from_properties(&run.properties, theme),
+                            link: link_paint(&style, &run.properties, theme),
+                            style,
                         }
                     })
                     .collect(),
@@ -5262,13 +5269,7 @@ fn resolve_content(
                     )
                 })?;
             if runs.is_empty() {
-                let color = run
-                    .link
-                    .as_ref()
-                    .filter(|_| run.style.color.is_none())
-                    .and_then(|link| link.own_color.clone())
-                    .unwrap_or_else(|| style.color.clone());
-                own_look = Some((color, style.underline));
+                own_look = Some((style.color.clone(), style.underline));
             }
             if let Some(link) = &run.link {
                 if let Some(color) = &link.color {

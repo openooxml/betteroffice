@@ -706,14 +706,12 @@ fn links_take_the_theme_color_and_an_underline_as_in_powerpoint() {
 }
 
 #[test]
-fn a_link_stores_only_the_formatting_powerpoint_uses() {
-    for (choice, color) in [(String::new(), None), (color_choice("tx"), Some("#FF0000"))] {
-        let session = open_linked(&format!("<a:p>{}</a:p>", styled("Link", "", RED, &choice)));
-        let snapshot = session.snapshot().unwrap();
-        let style = &snapshot.slides[0].shapes[0].text_stories[0].paragraphs[0].runs[0].style;
-        assert_eq!(style.color.as_deref(), color);
-        assert_eq!(style.underline, None);
-    }
+fn drawing_a_link_leaves_the_stored_formatting_alone() {
+    let session = open_linked(&format!("<a:p>{}</a:p>", styled("Link", "", RED, "")));
+    let snapshot = session.snapshot().unwrap();
+    let style = &snapshot.slides[0].shapes[0].text_stories[0].paragraphs[0].runs[0].style;
+    assert_eq!(style.color.as_deref(), Some("#FF0000"));
+    assert_eq!(style.underline, None);
 }
 
 #[test]
@@ -753,14 +751,8 @@ fn edited_paragraphs_keep_their_links_styled() {
 
 #[test]
 fn recoloring_a_link_is_drawn_and_survives_saving() {
-    let own = r#"<a:solidFill><a:srgbClr val="00AA00"/></a:solidFill>"#;
-    for (fill, choice) in [
-        ("", String::new()),
-        ("", color_choice("hlink")),
-        (own, String::new()),
-        (own, color_choice("hlink")),
-    ] {
-        let session = open_linked(&format!("<a:p>{}</a:p>", styled("Link", "", fill, &choice)));
+    for choice in [String::new(), color_choice("hlink")] {
+        let session = open_linked(&format!("<a:p>{}</a:p>", styled("Link", "", "", &choice)));
         session
             .format_text(
                 &EditCtx::local("test"),

@@ -3210,12 +3210,8 @@ fn segment_matches(element: &XmlElement, segment: &RunSegment<'_>, theme: Option
             .east_asian_font_family
             .as_ref()
             .is_none_or(|ea| source.east_asian_font_family.as_ref() == Some(ea))
-        && if source.uses_theme_link_color() {
-            target.color.is_none()
-        } else {
-            resolve_color_value_to_hex_with_theme(source.color.as_ref(), theme)
-                == resolve_color_value_to_hex_with_theme(target.color.as_ref(), theme)
-        }
+        && resolve_color_value_to_hex_with_theme(source.color.as_ref(), theme)
+            == resolve_color_value_to_hex_with_theme(target.color.as_ref(), theme)
 }
 
 fn build_paragraph(
@@ -3856,13 +3852,9 @@ fn apply_run_properties(
             base.attributes.remove("strike");
         }
     }
-    let source = parse_run_properties(Some(base));
-    let keeps_fill = if source.uses_theme_link_color() {
-        properties.color.is_none()
-    } else {
-        source.color == properties.color
-            || is_flattened_colour_snapshot(source.color.as_ref(), properties.color.as_ref(), theme)
-    };
+    let authored = parse_run_properties(Some(base)).color;
+    let keeps_fill = authored == properties.color
+        || is_flattened_colour_snapshot(authored.as_ref(), properties.color.as_ref(), theme);
     // A colour write replaces the whole fill choice; clearing the colour only
     // drops an explicit solidFill so an unmodeled noFill/gradFill survives.
     let removed_fills: &[&str] = if keeps_fill {

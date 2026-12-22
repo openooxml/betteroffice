@@ -1101,11 +1101,6 @@ impl RunProperties {
     pub fn is_link(&self) -> bool {
         self.hyperlink_relationship_id.is_some() || self.hyperlink_action.is_some()
     }
-
-    /// Whether PowerPoint draws this run in the theme's link colour, ignoring its own.
-    pub fn uses_theme_link_color(&self) -> bool {
-        self.is_link() && !self.hyperlink_text_color
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
