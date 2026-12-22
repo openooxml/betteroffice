@@ -4,7 +4,7 @@
 //! and re-emit unchanged markup, so every byte outside an explicitly changed
 //! paragraph remains authored exactly as it appeared in the source package.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -47,6 +47,7 @@ use super::parts::{
 };
 use super::raw::{validate_math_subtree, validate_raw_subtree, validate_replayed_fragment};
 use super::s10::SerializerDeterminism;
+use super::splice::changes_comment_references;
 use super::xml_writer::escape_xml;
 
 const EMPTY_RELS_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>";
@@ -191,10 +192,40 @@ pub fn write_docx_s13_parts_with_report(
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
+    write_parts_with_report(request, original_parts, source, false)
+}
+
+/// Internal to this workspace's crates, with no stability promise.
+/// Each splice's `changed` must name every paragraph edited in text or comment marks.
+/// The model's paragraphs must carry their source ordinals.
+/// Unlisted paragraphs keep their source comment marks or the save takes the ordinary path.
+#[doc(hidden)]
+pub fn write_docx_s13_parts_with_complete_changes(
+    request: S13SaveRequest,
+    original_parts: &[(String, Vec<u8>)],
+    source: Option<&[u8]>,
+) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
+    write_parts_with_report(request, original_parts, source, true)
+}
+
+fn write_parts_with_report(
+    request: S13SaveRequest,
+    original_parts: &[(String, Vec<u8>)],
+    source: Option<&[u8]>,
+    complete_changes: bool,
+) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
     let limits = save_limits();
     let depth = crate::nesting::scan_package(original_parts, true);
     crate::nesting::with_nesting_stack(depth, move || {
-        write_parts(request, original_parts, source, limits, depth, None)
+        write_parts(
+            request,
+            original_parts,
+            source,
+            limits,
+            depth,
+            None,
+            complete_changes,
+        )
     })
 }
 
@@ -230,40 +261,98 @@ pub(crate) fn write_json_with_report(
             limits,
             depth,
             body_source_ordinals.as_ref(),
+            false,
         )
         .map_err(|error| error.to_string())
     })
 }
 
+enum WriteError {
+    Parse(ParseError),
+    RetryWithoutCompleteChanges,
+}
+
+impl From<ParseError> for WriteError {
+    fn from(error: ParseError) -> Self {
+        Self::Parse(error)
+    }
+}
+
 fn write_parts(
-    mut request: S13SaveRequest,
+    request: S13SaveRequest,
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
     limits: crate::ParseLimits,
     depth: usize,
     body_source_ordinals: Option<&BodySourceOrdinals>,
+    complete_changes: bool,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
     request.determinism.validate()?;
     let mut budget = crate::xml::ParseBudget::new(&limits);
     let document_path = crate::relationships::office_document_path(original_parts, &mut budget)?;
-    let mut package = Package::new(original_parts, document_path);
-    let mut removed_comments = match (
-        package.original_bytes(COMMENTS_PART),
-        request.document.comments.as_deref(),
+    let package = Package::new(original_parts, document_path);
+    let commented = |ids: &S13ParagraphIds| {
+        ids.spliced_parts.iter().any(|part| {
+            part.part != COMMENTS_PART
+                && package.has_comment_markers(&part.part)
+                && !ids
+                    .patched_parts
+                    .iter()
+                    .any(|patch| patch.part == part.part)
+        })
+    };
+    let retry = (complete_changes && request.paragraph_ids.as_ref().is_some_and(commented))
+        .then(|| Box::new(request.clone()));
+    match write_package(
+        request,
+        package,
+        source,
+        &limits,
+        depth,
+        body_source_ordinals,
+        complete_changes,
     ) {
-        (Some(source), Some(comments)) => {
-            super::comment_splice::removed_comment_ids(source, comments)?
+        Ok(saved) => Ok(saved),
+        Err(WriteError::Parse(error)) => Err(error),
+        Err(WriteError::RetryWithoutCompleteChanges) => write_parts(
+            *retry.expect("a commented splice kept the original request"),
+            original_parts,
+            source,
+            limits,
+            depth,
+            body_source_ordinals,
+            false,
+        ),
+    }
+}
+
+fn write_package(
+    mut request: S13SaveRequest,
+    mut package: Package<'_>,
+    source: Option<&[u8]>,
+    limits: &crate::ParseLimits,
+    depth: usize,
+    body_source_ordinals: Option<&BodySourceOrdinals>,
+    complete_changes: bool,
+) -> Result<(Vec<u8>, S13SaveReport), WriteError> {
+    let original_parts = package.original;
+    let comment_ids: HashSet<_> = request
+        .document
+        .comments
+        .iter()
+        .flatten()
+        .map(|comment| super::xml_writer::js_number(comment.id))
+        .collect();
+    let mut removed_comments = match package.original_bytes(COMMENTS_PART) {
+        Some(source) if request.document.comments.is_some() => {
+            super::comment_splice::removed_comment_ids(source, &comment_ids)?
         }
         _ => HashSet::new(),
     };
     if let Some(plan) = &request.paragraph_ids {
         for id in &plan.removed_comment_ids {
-            if request.document.comments.as_ref().is_some_and(|comments| {
-                comments
-                    .iter()
-                    .any(|comment| super::xml_writer::js_number(comment.id) == *id)
-            }) {
-                return Err(save_error("removed comment is still present"));
+            if comment_ids.contains(id) {
+                return Err(save_error("removed comment is still present").into());
             }
             removed_comments.insert(id.clone());
         }
@@ -293,7 +382,8 @@ fn write_parts(
                     Some(legacy.ordinal),
                     legacy.code,
                     &legacy.detail,
-                ));
+                )
+                .into());
             }
             if part.changed.is_empty()
                 && part.inserted.is_empty()
@@ -313,7 +403,8 @@ fn write_parts(
                 return Err(error(
                     PatchErrorCode::SourceDigestMismatch,
                     "source part digest differs",
-                ));
+                )
+                .into());
             }
             if ids
                 .patched_parts
@@ -325,7 +416,8 @@ fn write_parts(
                 return Err(error(
                     PatchErrorCode::InvalidPlan,
                     "paragraph patches conflict with save mode",
-                ));
+                )
+                .into());
             }
         }
     }
@@ -341,7 +433,8 @@ fn write_parts(
         {
             return Err(save_error(
                 "source paragraphs and changed paragraph ids cannot be combined",
-            ));
+            )
+            .into());
         }
         let replaced: HashSet<usize> = sources
             .paragraphs
@@ -381,7 +474,7 @@ fn write_parts(
             .original_bytes(&package.document_path)
             .ok_or_else(|| save_error("section source part unavailable"))?;
         if format!("{:x}", Sha256::digest(original)) != sections.sha256.to_ascii_lowercase() {
-            return Err(save_error("section source digest mismatch"));
+            return Err(save_error("section source digest mismatch").into());
         }
     }
     if let Some(sections) = &paragraph_ids.section_edits {
@@ -442,17 +535,14 @@ fn write_parts(
         .map(|part| (package.resolve_path(&part.part).to_owned(), part))
         .collect();
     let kept_as_source: HashSet<String> = patched_parts.keys().cloned().collect();
-    let commented = spliced.keys().any(|path| {
-        package
-            .original_bytes(path)
-            .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            .is_some_and(|xml| xml.contains("<w:comment"))
-    });
+    let commented =
+        !complete_changes && spliced.keys().any(|path| package.has_comment_markers(path));
     let held_comments = if commented {
         held_comment_markers(&request, &relationships)
     } else {
         super::splice::CommentKeys::new()
     };
+    let rewritten_outside_changes = Cell::new(false);
     let stories = StoryParts {
         spliced: &spliced,
         kept_as_source: &kept_as_source,
@@ -465,9 +555,11 @@ fn write_parts(
             .as_ref()
             .is_none_or(|sections| sections.edits.iter().all(|edit| edit.paragraph.is_none())),
         reports_dropped,
+        comment_ids: &comment_ids,
         comments: super::splice::SavedComments {
             deleted: &removed_comments,
             held: &held_comments,
+            rewritten_outside_changes: complete_changes.then_some(&rewritten_outside_changes),
         },
         processed: RefCell::new(HashSet::new()),
     };
@@ -478,6 +570,13 @@ fn write_parts(
         .as_ref()
         .map(|selective| selective.changed_para_ids.iter().cloned().collect());
     normalize_saved_comment_references(&mut request, |request, story| {
+        let written = |path: &str| {
+            if complete_changes && let Some(part) = spliced.get(package.resolve_path(path)) {
+                Written::Spliced(part.changed.iter().copied().collect())
+            } else {
+                Written::Everything
+            }
+        };
         let part = |entries: &[(String, HeaderFooter)], index: usize, kind: &str| {
             relationships
                 .get(&entries[index].0)
@@ -490,20 +589,20 @@ fn write_parts(
                     resolve_relative_path(&package.document_path, &relationship.target).ok()
                 })
                 .filter(|path| !preserved(path))
-                .map_or(Written::Nothing, |_| Written::Everything)
+                .map_or(Written::Nothing, |path| written(&path))
         };
         let note = |note: &Note, path: &str| {
             if changed.is_some() || preserved(path) || note.verbatim_xml.is_some() {
                 Written::Nothing
             } else {
-                Written::Everything
+                written(path)
             }
         };
         match story {
             SavedStory::Body if preserved("word/document.xml") => Written::Nothing,
             SavedStory::Body => changed
                 .clone()
-                .map_or(Written::Everything, Written::Paragraphs),
+                .map_or_else(|| written(&package.document_path), Written::Paragraphs),
             SavedStory::Header(index) => {
                 part(&request.header_entries, index, relationship_types::HEADER)
             }
@@ -601,7 +700,7 @@ fn write_parts(
                     &context.field_spans.paragraphs,
                     reports_dropped,
                     ordinals,
-                    || crate::s9::source_body_blocks(original_parts, source, &limits),
+                    || crate::s9::source_body_blocks(original_parts, source, limits),
                 );
             }
         }
@@ -789,7 +888,8 @@ fn write_parts(
                 None,
                 PatchErrorCode::InvalidPlan,
                 "paragraph patch part was not written",
-            ));
+            )
+            .into());
         }
     }
     if !removed_comments.is_empty() {
@@ -1224,6 +1324,12 @@ impl<'a> Package<'a> {
         self.original.get(index).map(|(_, bytes)| bytes.as_slice())
     }
 
+    fn has_comment_markers(&self, path: &str) -> bool {
+        self.original_bytes(path)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .is_some_and(|xml| xml.contains("<w:comment"))
+    }
+
     fn set(&mut self, path: impl Into<String>, bytes: Vec<u8>) {
         let path = path.into();
         let path = self.resolve_path(&path).to_owned();
@@ -1300,6 +1406,8 @@ enum SavedStory {
 enum Written {
     Nothing,
     Everything,
+    /// Insertions and paragraphs with these changed source ordinals.
+    Spliced(HashSet<u32>),
     /// The paragraphs with these Word paragraph IDs.
     Paragraphs(HashSet<String>),
     /// The top-level paragraphs at these blocks.
@@ -1311,6 +1419,9 @@ impl Written {
         match self {
             Self::Nothing => false,
             Self::Everything => true,
+            Self::Spliced(changed) => location
+                .source_ordinal
+                .is_none_or(|ordinal| changed.contains(&ordinal)),
             Self::Paragraphs(ids) => location.para_id.as_ref().is_some_and(|id| ids.contains(id)),
             Self::Blocks(blocks) => !location.nested && blocks.contains(&location.block),
         }
@@ -1442,6 +1553,7 @@ struct StoryParts<'r> {
     /// No section edit of this save moves a paragraph's section boundary.
     boundaries_stay: bool,
     reports_dropped: bool,
+    comment_ids: &'r HashSet<String>,
     /// The comments this save deletes, whose markers its splices take out, and the comment
     /// markers its model holds.
     comments: super::splice::SavedComments<'r>,
@@ -1670,7 +1782,7 @@ impl StoryParts<'_> {
         path: &str,
         context: &mut SerializerContext,
         serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
-    ) -> Result<String, ParseError> {
+    ) -> Result<String, WriteError> {
         self.write_keeping(package, path, context, |written| written, serialize)
     }
 
@@ -1683,12 +1795,12 @@ impl StoryParts<'_> {
         context: &mut SerializerContext,
         keep: impl Fn(String) -> String,
         serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
-    ) -> Result<String, ParseError> {
+    ) -> Result<String, WriteError> {
         let path = package.resolve_path(path);
         set_story_drawings(context, &package.text(path).unwrap_or_default());
         let Some(part) = self.spliced.get(path) else {
             if self.strict && path == package.document_path {
-                return Err(save_error("section save requires a safe paragraph splice"));
+                return Err(save_error("section save requires a safe paragraph splice").into());
             }
             let xml = keep(serialize(context)?);
             if let Some(whole) = self.whole.get(path)
@@ -1758,7 +1870,10 @@ impl StoryParts<'_> {
                 Ok(written.xml)
             }
             Err(error) if strict => Err(error),
-            Ok(_) if strict => Err(save_error("unsafe section paragraph splice")),
+            Ok(_) if strict => Err(save_error("unsafe section paragraph splice").into()),
+            _ if self.comments.complete_changes() && package.has_comment_markers(path) => {
+                Err(WriteError::RetryWithoutCompleteChanges)
+            }
             _ => {
                 let xml = keep(serialize(context)?);
                 let touched = self.edited(path, part);
@@ -1912,14 +2027,36 @@ impl StoryParts<'_> {
         keeps: bool,
         context: &mut SerializerContext,
         serialize: impl FnOnce(&mut SerializerContext) -> Result<String, ParseError>,
-    ) -> Result<StoryWrite, ParseError> {
+    ) -> Result<StoryWrite, WriteError> {
+        let needs_retry =
+            || source.filter(|xml| self.comments.complete_changes() && xml.contains("<w:comment"));
+        let carried = &context.field_spans.carried;
+        if !carried.is_empty()
+            && needs_retry().is_some()
+            && carried
+                .iter()
+                .any(|ordinal| !part.changed.contains(ordinal))
+        {
+            return Err(WriteError::RetryWithoutCompleteChanges);
+        }
         if let Some(source) = source {
             context.begin_form_data_tokens(source);
         }
         let written =
             self.splice_written(source, part, assignments, strict, keeps, context, serialize);
         let deferred = context.end_form_data_tokens();
+        let extra = self
+            .comments
+            .rewritten_outside_changes
+            .is_some_and(Cell::take);
         let written = written?;
+        if let Some(source) = needs_retry()
+            && (written.whole
+                || extra
+                || changes_comment_references(source, &written.xml, self.comment_ids))
+        {
+            return Err(WriteError::RetryWithoutCompleteChanges);
+        }
         super::paragraph::reject_form_data_tokens(&written.xml, &deferred)?;
         Ok(written)
     }
@@ -2259,7 +2396,7 @@ fn serialize_header_footer_parts(
     package: &mut Package,
     context: &mut SerializerContext,
     stories: &StoryParts,
-) -> Result<(), ParseError> {
+) -> Result<(), WriteError> {
     for (entries, relationship_type) in [
         (headers, relationship_types::HEADER),
         (footers, relationship_types::FOOTER),
@@ -5645,6 +5782,229 @@ mod tests {
 
     fn held_comment_searches() -> usize {
         HELD_COMMENT_SEARCHES.with(std::cell::Cell::get)
+    }
+
+    fn reference_after_range(changed: u32) -> (S13SaveRequest, Vec<u8>) {
+        let body = spliced_paragraphs(KEPT_COMMENT, ["0000000A", "0000000B"]).replace(
+            "<w:t>old</w:t>",
+            r#"<w:t>old</w:t><w:commentReference w:id="7"/>"#,
+        );
+        let document = format!("<w:document {SPLICED_ROOT}><w:body>{body}</w:body></w:document>");
+        let (first, second) = if changed == 0 {
+            ("edited", "old")
+        } else {
+            ("keep", "edited")
+        };
+        let request = serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": { "comments": [{"id": 7, "author": "Ada", "content": []}], "content": [
+                {"type": "paragraph", "paraId": "0000000A", "sourceOrdinal": 0, "content": [
+                    {"type": "commentRangeStart", "id": 7},
+                    {"type": "run", "content": [{"type": "text", "text": first}]},
+                    {"type": "commentRangeEnd", "id": 7}
+                ]},
+                {"type": "paragraph", "paraId": "0000000B", "sourceOrdinal": 1, "content": [
+                    {"type": "run", "content": [
+                        {"type": "text", "text": second}, {"type": "commentReference", "id": 7}
+                    ]}
+                ]}
+            ] },
+            "options": { "updateModifiedDate": false },
+            "paragraphIds": { "splicedParts": [{
+                "part": "word/document.xml",
+                "sha256": format!("{:x}", Sha256::digest(document.as_bytes())),
+                "paragraphs": [0, 1], "changed": [changed]
+            }] }
+        }))
+        .unwrap();
+        (request, base_package(&document))
+    }
+
+    #[test]
+    fn an_edited_paragraph_keeps_the_only_reference_after_an_untouched_range_end() {
+        let (request, original) = reference_after_range(1);
+        let parts = ooxml_opc::unzip_parts(&original).unwrap();
+        let (saved, _) =
+            write_docx_s13_parts_with_complete_changes(request, &parts, Some(&original)).unwrap();
+        let xml = String::from_utf8(part_map(&saved)["word/document.xml"].clone()).unwrap();
+        assert!(xml.contains(&format!("{KEPT_COMMENT}</w:p>")), "{xml}");
+        assert!(
+            xml.contains(r#"<w:t>edited</w:t><w:commentReference w:id="7""#),
+            "{xml}"
+        );
+        assert_eq!(xml.matches("<w:commentReference").count(), 1);
+    }
+
+    #[test]
+    fn a_public_splice_request_still_moves_the_reference_to_the_range_end() {
+        let (request, original) = reference_after_range(1);
+        let saved = write_docx_s13(request, &original).unwrap();
+        let xml = String::from_utf8(part_map(&saved)["word/document.xml"].clone()).unwrap();
+        let (first, second) = xml.split_once("</w:p>").unwrap();
+        assert!(first.contains(r#"<w:commentReference w:id="7""#), "{xml}");
+        assert!(second.contains("<w:t>edited</w:t>"), "{xml}");
+        assert!(!second.contains("<w:commentReference"), "{xml}");
+    }
+
+    fn assert_matches_public_save(request: S13SaveRequest, original: &[u8]) -> String {
+        let parts = ooxml_opc::unzip_parts(original).unwrap();
+        let (expected, report) =
+            write_docx_s13_parts_with_report(request.clone(), &parts, Some(original)).unwrap();
+        let (saved, actual) =
+            write_docx_s13_parts_with_complete_changes(request, &parts, Some(original)).unwrap();
+        assert_eq!(saved, expected);
+        assert_eq!(actual.warnings, report.warnings);
+        assert_eq!(actual.kept_unchanged, report.kept_unchanged);
+        assert_eq!(
+            serde_json::to_value(actual.kept_paragraphs).unwrap(),
+            serde_json::to_value(report.kept_paragraphs).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(actual.structure_dropped).unwrap(),
+            serde_json::to_value(report.structure_dropped).unwrap()
+        );
+        String::from_utf8(part_map(&saved)["word/document.xml"].clone()).unwrap()
+    }
+
+    #[test]
+    fn an_edited_range_does_not_duplicate_a_reference_in_an_untouched_paragraph() {
+        let (request, original) = reference_after_range(0);
+        let xml = assert_matches_public_save(request, &original);
+        let (first, second) = xml.split_once("</w:p>").unwrap();
+        assert!(first.contains("<w:t>edited</w:t>"), "{xml}");
+        assert!(first.contains(r#"<w:commentReference w:id="7""#), "{xml}");
+        assert!(!second.contains("<w:commentReference"), "{xml}");
+    }
+
+    #[test]
+    fn a_range_and_its_only_reference_split_between_body_and_header_match_the_public_save() {
+        let range = format!(r#"<w:p w14:paraId="0000000A">{KEPT_COMMENT}</w:p>"#);
+        let reference = r#"<w:p w14:paraId="0000000B"><w:r><w:t>old</w:t><w:commentReference w:id="7"/></w:r></w:p>"#;
+        for (body, header, range_in_body) in [
+            (range.as_str(), reference, true),
+            (reference, range.as_str(), false),
+        ] {
+            let document =
+                format!("<w:document {SPLICED_ROOT}><w:body>{body}</w:body></w:document>");
+            let header = format!("<w:hdr {SPLICED_ROOT}>{header}</w:hdr>");
+            let mut parts = ooxml_opc::unzip_parts(&base_package(&document)).unwrap();
+            parts.push(("word/header1.xml".to_owned(), header.as_bytes().to_vec()));
+            let original = ooxml_opc::rezip_parts(&parts).unwrap();
+            for edit_range in [true, false] {
+                let text = if edit_range { "edited" } else { "keep" };
+                let range = json!({
+                    "type": "paragraph", "paraId": "0000000A", "sourceOrdinal": 0,
+                    "content": [
+                        {"type": "commentRangeStart", "id": 7},
+                        {"type": "run", "content": [{"type": "text", "text": text}]},
+                        {"type": "commentRangeEnd", "id": 7}
+                    ]
+                });
+                let content = if edit_range {
+                    json!([{"type": "text", "text": "old"}, {"type": "commentReference", "id": 7}])
+                } else {
+                    json!([{"type": "text", "text": "edited"}])
+                };
+                let reference = json!({
+                    "type": "paragraph", "paraId": "0000000B", "sourceOrdinal": 0,
+                    "content": [{"type": "run", "content": content}]
+                });
+                let (body, hdr) = if range_in_body {
+                    (range, reference)
+                } else {
+                    (reference, range)
+                };
+                let edit_body = edit_range == range_in_body;
+                let splice = |part: &str, xml: &str, edited: bool| {
+                    let changed = if edited { vec![0] } else { vec![] };
+                    json!({
+                        "part": part, "sha256": format!("{:x}", Sha256::digest(xml.as_bytes())),
+                        "paragraphs": [0], "changed": changed
+                    })
+                };
+                let request = serde_json::from_value(json!({
+                    "determinism": determinism(),
+                    "document": {
+                        "comments": [{"id": 7, "author": "Ada", "content": []}],
+                        "content": [body]
+                    },
+                    "headerEntries": [["rIdHeader", {
+                        "type": "header", "hdrFtrType": "default",
+                        "content": [hdr]
+                    }]],
+                    "relationshipEntries": [["rIdHeader", {
+                        "id": "rIdHeader", "type": relationship_types::HEADER,
+                        "target": "header1.xml"
+                    }]],
+                    "options": { "updateModifiedDate": false },
+                    "paragraphIds": { "splicedParts": [
+                        splice("word/document.xml", &document, edit_body),
+                        splice("word/header1.xml", &header, !edit_body)
+                    ] }
+                }))
+                .unwrap();
+                assert_matches_public_save(request, &original);
+            }
+        }
+    }
+
+    #[test]
+    fn a_whole_part_after_a_failed_splice_normalizes_every_comment_reference() {
+        let (mut request, original) = reference_after_range(1);
+        let document = String::from_utf8(part_map(&original)["word/document.xml"].clone())
+            .unwrap()
+            .replace(
+                "<w:r><w:t>old</w:t>",
+                "<w:sdt><w:sdtContent><w:r><w:t>old</w:t></w:r></w:sdtContent></w:sdt><w:r>",
+            );
+        request.paragraph_ids.as_mut().unwrap().spliced_parts[0].sha256 =
+            format!("{:x}", Sha256::digest(document.as_bytes()));
+        let xml = assert_matches_public_save(request, &base_package(&document));
+        let (first, second) = xml.split_once("</w:p>").unwrap();
+        assert!(first.contains("<w:commentReference"), "{xml}");
+        assert!(!second.contains("<w:sdt"), "{xml}");
+        assert!(second.contains("<w:t>edited</w:t>"), "{xml}");
+        assert!(!second.contains("<w:commentReference"), "{xml}");
+    }
+
+    #[test]
+    fn a_paragraph_carrying_a_removed_field_end_normalizes_its_comment_references() {
+        let reference = r#"<w:r><w:commentReference w:id="7"/></w:r>"#;
+        let document = format!(
+            r#"<w:document {SPLICED_ROOT}><w:body>
+            <w:p w14:paraId="0000000A"><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>TOC</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r></w:p>
+            <w:p w14:paraId="0000000B">{KEPT_COMMENT}{reference}{reference}</w:p>
+            <w:p w14:paraId="0000000C"><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+            </w:body></w:document>"#
+        );
+        let request = serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": { "content": [
+                {"type": "paragraph", "paraId": "0000000A", "sourceOrdinal": 0, "content": [{
+                    "type": "complexField", "instruction": "TOC", "fieldType": "TOC",
+                    "fieldCode": [], "fieldResult": [], "structuredResult": {"blockCount": 1}
+                }]},
+                {"type": "paragraph", "paraId": "0000000B", "sourceOrdinal": 1, "content": [
+                    {"type": "commentRangeStart", "id": 7},
+                    {"type": "run", "content": [{"type": "text", "text": "keep"}]},
+                    {"type": "commentRangeEnd", "id": 7},
+                    {"type": "run", "content": [{"type": "commentReference", "id": 7}]},
+                    {"type": "run", "content": [{"type": "commentReference", "id": 7}]}
+                ]}
+            ] },
+            "options": { "updateModifiedDate": false },
+            "paragraphIds": { "splicedParts": [{
+                "part": "word/document.xml",
+                "sha256": format!("{:x}", Sha256::digest(document.as_bytes())),
+                "paragraphs": [0, 1], "removed": [2]
+            }] }
+        }))
+        .unwrap();
+        let xml = assert_matches_public_save(request, &base_package(&document));
+        let (_, second) = xml.split_once("</w:p>").unwrap();
+        assert_eq!(xml.matches("</w:p>").count(), 2, "{xml}");
+        assert!(second.contains(r#"w:fldCharType="end""#), "{xml}");
+        assert_eq!(xml.matches("<w:commentReference").count(), 1, "{xml}");
     }
 
     #[test]
