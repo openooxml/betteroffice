@@ -95,8 +95,10 @@ impl Codec for RecoveryPreservedHistory {
         self.proposals_before.write(w);
         self.proposals_after.write(w);
         if let Some(active) = self.active_sheet {
-            active.before.write(w);
-            active.after.write(w);
+            active
+                .recorded
+                .unwrap_or((active.before, active.after))
+                .write(w);
         }
     }
 
