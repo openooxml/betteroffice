@@ -409,15 +409,38 @@ test('editing clears the hand and places the caret', async () => {
   expect(opened).not.toHaveBeenCalled();
 });
 
-test('switching to read-only with an insert tool clears the hand on plain text', async () => {
-  const { at, canvas, view, ui, api } = await openLinks({ readOnly: false });
-  await act(async () => { expect(await api.commands!.execute('tool', { value: 'textBox' })).toMatchObject({ ok: true }); });
-  view.rerender(ui(true));
-  await act(async () => { await api.flushPendingInput(); });
-  fireEvent.pointerMove(canvas, { ...at(1, 'there'), buttons: 0 });
-  expect(canvas.style.cursor).toBe('pointer');
-  fireEvent.pointerMove(canvas, { ...at(0, 'plain'), buttons: 0 });
-  expect(canvas.style.cursor).not.toBe('pointer');
+test.each([
+  [false, true, 'text', 'text'],
+  [true, true, 'crosshair', 'crosshair'],
+  [false, false, 'text', 'default'],
+  [true, false, 'crosshair', 'default'],
+])('leaving a link restores the cursor: insert tool %p, readOnlySelection %p', async (armed, readOnlySelection, editing, reading) => {
+  const { at, canvas, stage, view, ui, api } = await openLinks({ readOnly: false, readOnlySelection });
+  if (armed) await act(async () => { expect(await api.commands!.execute('tool', { value: 'textBox' })).toMatchObject({ ok: true }); });
+  const mode = async (readOnly: boolean) => {
+    view.rerender(ui(readOnly));
+    await act(async () => { await api.flushPendingInput(); });
+  };
+  const hover = (text: string) => {
+    fireEvent.pointerMove(canvas, { ...at(1, text), buttons: 0 });
+    return canvas.style.cursor;
+  };
+  const resting = armed ? 'crosshair' : 'default';
+  expect([hover('there'), hover('now')]).toEqual([editing, editing]);
+  await mode(true);
+  expect([hover('there'), hover('now')]).toEqual(['pointer', reading]);
+  hover('there');
+  fireEvent.pointerLeave(stage);
+  expect(canvas.style.cursor).toBe(resting);
+  hover('there');
+  await mode(false);
+  expect(canvas.style.cursor).toBe(resting);
+  expect([hover('there'), hover('now')]).toEqual([editing, editing]);
+  await mode(true);
+  hover('there');
+  hover('now');
+  await mode(false);
+  expect(canvas.style.cursor).toBe(armed ? 'crosshair' : reading);
 });
 
 test('onLinkClick receives pointer and keyboard links and can cancel them', async () => {

@@ -318,9 +318,9 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const shapes = usePeerlessShapeGestures(selectable ? presentation?.store ?? null : null, { canvas, presentation });
   const linkPress = useRef<{ x: number; y: number; slideId: string; target: TextLinkTarget; released: boolean } | null>(null);
   const clearLinkCursor = useCallback((dragCursor?: string) => {
-    if (canvas.current?.style.cursor === 'pointer') canvas.current.style.cursor = dragCursor ?? 'default';
+    if (canvas.current?.style.cursor === 'pointer') canvas.current.style.cursor = dragCursor ?? (insertion.tool === 'select' ? 'default' : 'crosshair');
     if (stage.current?.style.cursor === 'pointer') stage.current.style.cursor = dragCursor ?? '';
-  }, []);
+  }, [insertion.tool]);
   useLayoutEffect(() => {
     clearLinkCursor();
     if (!props.readOnly || !presentation) return;
