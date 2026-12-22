@@ -8,8 +8,6 @@ pub use fonts::OpenOptions;
 #[cfg(not(feature = "fonts"))]
 pub use open_options::OpenOptions;
 
-#[cfg(feature = "raster")]
-mod around;
 mod document;
 mod error;
 #[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
@@ -23,8 +21,6 @@ mod render_layout;
 mod requirements;
 mod types;
 
-#[cfg(feature = "raster")]
-pub use around::{Margin, PageRect, Rect, RenderAround, RenderedArea};
 pub use document::{Document, render_docx_markdown};
 #[cfg(feature = "raster")]
 pub use docx_raster::{ImageScope, NoteKind, RenderedPage};

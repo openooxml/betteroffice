@@ -376,12 +376,10 @@ version = "0.7.1"
 dependencies = [
  "betteroffice-base-latin",
  "betteroffice-fonts",
- "betteroffice-ooxml-raster",
  "betteroffice-pptx-edit",
  "betteroffice-pptx-parse",
  "betteroffice-pptx-raster",
  "betteroffice-pptx-render",
- "serde",
 ]
 
 [[package]]
