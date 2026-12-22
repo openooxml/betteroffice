@@ -122,6 +122,7 @@ pub fn format_value(value: &CellValue, code: &str, date_system: DateSystem) -> F
 /// text or a non-empty layout (`_` padding and `*` fill). applies the same
 /// emptiness rule as `FormattedValue` consumers, but decides the sections that
 /// cannot come out empty without building the string.
+#[doc(hidden)]
 pub fn renders_output(value: &CellValue, code: &str, date_system: DateSystem) -> bool {
     match value {
         CellValue::Empty => false,
@@ -166,7 +167,7 @@ fn number_renders_output(n: f64, code: &str, ds: DateSystem) -> bool {
     }
     let sec = &parsed[index];
     // a date, general, scientific or fraction section always writes something:
-    // the date or `#######`, the general number, `E..`, or the fraction slash.
+    // a date or `#######`, a general number, `E..`, or a slash or its padding.
     if sec.has_date()
         || sec.fraction.is_some()
         || degrades_to_general(sec)
@@ -186,7 +187,7 @@ fn number_renders_output(n: f64, code: &str, ds: DateSystem) -> bool {
 fn decimal_renders_output(toks: &[Tok], mag: f64) -> Option<bool> {
     if toks.iter().any(|t| match t {
         Tok::Literal(s) => !s.is_empty(),
-        Tok::Width(_) | Tok::Fill(_) | Tok::Percent | Tok::At => true,
+        Tok::Width(_) | Tok::Fill(_) | Tok::At => true,
         _ => false,
     }) {
         return Some(true);
@@ -195,8 +196,8 @@ fn decimal_renders_output(toks: &[Tok], mag: f64) -> Option<bool> {
     if kinds.is_empty() {
         return Some(false);
     }
-    if kinds.iter().any(|kind| *kind != '#') {
-        // `0` writes a digit and `?` writes a space even for a zero value.
+    if kinds.iter().any(|kind| *kind != '#') || toks.iter().any(|t| matches!(t, Tok::Percent)) {
+        // With placeholders, `%` prints and `0` and `?` write a digit or space even for zero.
         return Some(true);
     }
     if mag == 0.0 {

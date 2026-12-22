@@ -891,6 +891,13 @@ fn renders_output_agrees_with_format_value_for_every_builtin_code() {
                 "#",
                 "0",
                 "#.##",
+                "%",
+                "[Red]%",
+                "%;%;%",
+                "0;%",
+                "%%",
+                "%@",
+                "%0",
                 "# ?/?",
                 "0.00E+00",
                 "\"x\"@",
@@ -920,6 +927,62 @@ fn renders_output_agrees_with_format_value_for_every_builtin_code() {
                 "code {code:?} value {value:?} -> {:?}",
                 formatted.text
             );
+        }
+    }
+}
+
+#[test]
+fn renders_output_agrees_with_format_value_for_every_token_class() {
+    let tokens = [
+        "0", "#", "?", ".", "#.##", "#,##0", "#,", ",", "%", "\"x\"", "\"\"", "\\x", "_x", "*x",
+        "@", "General", "E+", "E-", "?/?", "?/8", "# ?/?", "/", "yy", "mm", "dd", "hh", "h:mm",
+        "ss", "[h]", "AM/PM", "ss.000", "[Red]", "[>0]", "[$-409]", "[$$-409]", "\"x", "[", "\\",
+        "_", "*",
+    ];
+    let values = [
+        num(0.0),
+        num(-0.0),
+        num(0.004),
+        num(-0.004),
+        num(0.5),
+        num(1.0),
+        num(-1.0),
+        num(1234.5),
+        num(3e6),
+        num(1e20),
+        num(f64::NAN),
+        CellValue::Text {
+            value: String::new(),
+        },
+        CellValue::Text {
+            value: "abc".into(),
+        },
+        CellValue::Empty,
+        CellValue::Bool { value: true },
+        CellValue::Error {
+            value: ErrorValue::Div0,
+        },
+    ];
+    let check = |code: &str| {
+        for value in &values {
+            for ds in [DateSystem::V1900, DateSystem::V1904] {
+                let formatted = format_value(value, code, ds);
+                let expected = !(formatted.text.is_empty() && formatted.layout.is_empty());
+                assert_eq!(
+                    renders_output(value, code, ds),
+                    expected,
+                    "code {code:?} value {value:?} date system {ds:?} -> {:?}",
+                    formatted.text
+                );
+            }
+        }
+    };
+    for first in tokens {
+        check(first);
+        for second in tokens {
+            for prefix in ["", "0;", "0;0;", "0;0;0;"] {
+                check(&format!("{prefix}{first}{second}"));
+            }
         }
     }
 }

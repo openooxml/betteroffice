@@ -1,5 +1,8 @@
 ---
 "@betteroffice/rust-crates": patch
+"@betteroffice/xlsx": patch
+"@betteroffice/xlsx-native": patch
+"@betteroffice/python-xlsx": patch
 ---
 
-The xlsx text-spill check no longer runs the full number-format pipeline on every neighbouring cell just to ask whether it renders anything.
+Sheets with long labels next to formatted numbers draw and scroll faster.
