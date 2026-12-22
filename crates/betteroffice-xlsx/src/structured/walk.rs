@@ -1251,9 +1251,9 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// Outside array ranges, an empty value counts as missing if the cell can be traced
-    /// to the file and nothing has calculated or changed since it was read. An empty
-    /// string in a stored value element counts as a result.
+    /// Before edits or calculation, a traceable formula without a value element has a
+    /// missing result even if the parser supplied blank text or false. An empty model
+    /// value is also missing outside array ranges. A stored empty string is a result.
     fn formula_result(
         &mut self,
         index: usize,
