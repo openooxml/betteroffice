@@ -2,4 +2,4 @@
 '@betteroffice/pptx-react': minor
 ---
 
-Clicking a link in slide text now follows it in the `readOnly` view, on by default. Adds the optional `onLinkClick` prop, which receives the link and can cancel it.
+Slide text links now open by default when clicked in the `readOnly` view. The optional `onLinkClick` prop receives the destination and can cancel navigation with `event.preventDefault()`.

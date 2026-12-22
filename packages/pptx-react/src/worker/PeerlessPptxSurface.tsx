@@ -5,7 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import type { CSSProperties, MouseEvent, PointerEvent, RefObject } from 'react';
 import { indexGeometry, transformedRect } from '@betteroffice/pptx/worker';
 import { passedDragThreshold, slidePoint } from '../interactions';
-import type { Proposal, ShapeRect } from '@betteroffice/pptx';
+import type { Proposal, ShapeRect, SlideDisplayList, SlidePrimitive, TextLinkTarget } from '@betteroffice/pptx';
 import { usePeerlessCommandBinding } from '../commands/usePeerlessCommandBinding';
 import { PptxCommandContext } from '../commands/PptxCommandProvider';
 import type { PptxCommandStore } from '../commands/types';
@@ -43,7 +43,7 @@ import { PeerlessCaret } from './PeerlessCaret';
 import { PeerlessTextInput } from './PeerlessTextInput';
 import { PeerlessSlideAnnouncer, PeerlessSlideMirror } from './PeerlessSlideMirror';
 import { followSlideLink, resolveSlideLink, slideLinkAt, type LinkClickHandler } from './slideLinks';
-import { slideObjectName, slideTitle } from './slideMirror';
+import { sameSlideLink, slideObjectName, slideTitle } from './slideMirror';
 import { peerlessKnownState, type PeerlessConfirmedFrame } from './peerlessViewStore';
 import { usePeerlessPresentation, type PeerlessPresentation } from './usePeerlessPresentation';
 import { createPeerlessEditorApi, notifyingSaveApi, type PptxAsyncEditorApi } from './createPeerlessEditorApi';
@@ -55,6 +55,13 @@ import { usePeerlessContextMenu } from './usePeerlessContextMenu';
 import { PeerlessShapeResizePreview } from './PeerlessShapeResizePreview';
 import { usePptxPinchZoom } from '../usePptxPinchZoom';
 import { MAX_ZOOM, MIN_ZOOM } from '../commands/evaluate';
+
+const hasLinks = new WeakMap<SlideDisplayList, boolean>();
+
+function hasTextLink(primitive: SlidePrimitive): boolean {
+  if (primitive.kind === 'textBox') return primitive.paragraphs.some((paragraph) => paragraph.links?.length);
+  return (primitive.kind === 'table' || primitive.kind === 'chart') && primitive.primitives.some(hasTextLink);
+}
 
 function useStageFit(stage: RefObject<HTMLDivElement | null>, run: PeerlessPresentation | null,
   chrome: PeerlessPresentation | null,
@@ -120,7 +127,7 @@ function PeerlessPlaceholderGuides({ displayList, scale, preview, selectedShapeI
     hiddenShapeId={activePreview ? selectedShapeId : null} />;
 }
 
-function Overlays({ run, commands, inputRef, canvas, preview, insertion, editor, onError, onLinkClick }: { run: PeerlessPresentation; commands: PptxCommandStore; inputRef: RefObject<HTMLTextAreaElement | null>; canvas: RefObject<HTMLCanvasElement | null>; preview: PeerlessShapePreviewStore; insertion: ShapeRect | null; editor: RefObject<HTMLDivElement | null>; onError(error: Error): void; onLinkClick: LinkClickHandler }) {
+function Overlays({ run, commands, inputRef, canvas, preview, insertion, editor, onError, onLinkClick }: { run: PeerlessPresentation; commands: PptxCommandStore; inputRef: RefObject<HTMLTextAreaElement | null>; canvas: RefObject<HTMLCanvasElement | null>; preview: PeerlessShapePreviewStore; insertion: ShapeRect | null; editor: RefObject<HTMLDivElement | null>; onError(error: Error): void; onLinkClick?: LinkClickHandler }) {
   const { t } = useTranslation();
   const snapshot = useSyncExternalStore(run.subscribeVisual, run.getVisualSnapshot, run.getVisualSnapshot);
   const isComposing = () => Boolean(run.store.getSnapshot().composition);
@@ -309,14 +316,25 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     if (pictureOrigin.current) picker.current?.click();
   }, [presentation]);
   const shapes = usePeerlessShapeGestures(selectable ? presentation?.store ?? null : null, { canvas, presentation });
-  const linkPress = useRef<{ x: number; y: number } | null>(null);
+  const linkPress = useRef<{ x: number; y: number; slideId: string; target: TextLinkTarget; released: boolean } | null>(null);
   const onLinkClick = useCallback<LinkClickHandler>((link, event) => callbacks.current.onLinkClick?.(link, event), []);
+  const linkClick = props.onLinkClick ? onLinkClick : undefined;
   const linkAt = (event: MouseEvent<HTMLElement>) => {
-    const frame = presentation?.current ? presentation.getVisualSnapshot()?.view.confirmed : null;
-    if (!props.readOnly || review.diff || !frame || !canvas.current) return null;
-    const point = slidePoint(canvas.current.getBoundingClientRect(), frame.displayList, event.clientX, event.clientY);
-    const target = point && slideLinkAt(frame.displayList, point);
-    return target && resolveSlideLink(presentation!, target) ? target : null;
+    if (!props.readOnly || review.diff || !presentation?.current || !canvas.current) return null;
+    const confirmed = presentation.pluginVisual()?.view.confirmed;
+    if (!confirmed) return null;
+    const { displayList, frame } = confirmed;
+    if (!hasLinks.has(displayList)) hasLinks.set(displayList, displayList.primitives.some(hasTextLink));
+    if (!hasLinks.get(displayList)) return null;
+    const point = slidePoint(canvas.current.getBoundingClientRect(), displayList, event.clientX, event.clientY);
+    const target = point && slideLinkAt(displayList, point);
+    return target && resolveSlideLink(presentation, target) ? { target, slideId: frame.slideId } : null;
+  };
+  const pressedLinkAt = (event: MouseEvent<HTMLElement>) => {
+    const press = linkPress.current;
+    if (!press || event.shiftKey || event.altKey) return null;
+    const link = linkAt(event);
+    return link && press.slideId === link.slideId && sameSlideLink(press.target, link.target) ? link.target : null;
   };
   const clearPressCursor = (stage: HTMLDivElement, pointerId: number) => {
     if (pointerId !== capturedPointer.current?.pointerId) return;
@@ -494,8 +512,8 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
             }
             if (pinch.current) event.preventDefault();
           }
-          const link = !pinch.current && event.button === 0 && event.isPrimary && !event.shiftKey && linkAt(event);
-          if (link) linkPress.current = { x: event.clientX, y: event.clientY };
+          const link = !pinch.current && event.button === 0 && event.isPrimary && !event.shiftKey && !event.altKey && linkAt(event);
+          if (link) linkPress.current = { ...link, x: event.clientX, y: event.clientY, released: false };
           if (pinch.current || review.diff || !selectable) return;
           const geometryCursor = link ? 'pointer' : insertion.tool === 'select' ? shapes.geometryCursor(event) : null;
           const cursor = geometryCursor === null ? 'crosshair' : shapes.cursorAt(event, geometryCursor);
@@ -507,12 +525,11 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
           if (geometryCursor && !overHandle && canvas.current) canvas.current.style.cursor = geometryCursor;
         }}
         onClick={(event) => {
-          const press = linkPress.current;
+          const target = !event.defaultPrevented && event.detail <= 1 && pressedLinkAt(event);
           linkPress.current = null;
-          const target = press && event.detail <= 1 ? linkAt(event) : null;
           if (!target) return;
           if (target.kind !== 'url') event.currentTarget.focus();
-          followSlideLink(presentation!, target, event, onLinkClick);
+          followSlideLink(presentation!, target, event, linkClick);
         }}
         onPointerMove={(event) => {
           const press = linkPress.current;
@@ -544,8 +561,16 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
           if (cursor && canvas.current) canvas.current.style.cursor = cursor;
           if (!insertion.onPointerMove(event) && !shapes.onPointerMove(event)) selection.onPointerMove(event);
         }}
-        onPointerLeave={clearStalePressCursor}
+        onPointerLeave={(event) => {
+          // Touch can leave after pointerup and before click.
+          if (!linkPress.current?.released) linkPress.current = null;
+          clearStalePressCursor(event);
+        }}
         onPointerUp={(event) => {
+          if (linkPress.current) {
+            if (pressedLinkAt(event)) linkPress.current.released = true;
+            else linkPress.current = null;
+          }
           clearStalePressCursor(event);
           clearPressCursor(event.currentTarget, event.pointerId);
           if (endTouch(event.pointerId)) return;
@@ -578,7 +603,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
         {plugins.managed && <PluginOverlays host={plugins.host} activations={plugins.activations} layerRef={plugins.layerRef} claimPointerEvents />}
         {presentation && !failure && props.collaboration?.presence && <PeerlessPresence run={presentation} presence={props.collaboration.presence} />}
         {presentation && !review.diff && <Overlays run={presentation} commands={commands} inputRef={inputRef} canvas={canvas} preview={shapes.preview}
-          insertion={insertion.echo?.rect ?? null} editor={editor} onError={(error) => callbacks.current.onError?.(error)} onLinkClick={onLinkClick} />}
+          insertion={insertion.echo?.rect ?? null} editor={editor} onError={(error) => callbacks.current.onError?.(error)} onLinkClick={linkClick} />}
         </div>
       </div>
       {plugins.managed && <PluginDock host={plugins.host} placement="right" activations={plugins.activations.filter((entry) => entry.plugin.panel?.placement === 'right')} available={available} />}

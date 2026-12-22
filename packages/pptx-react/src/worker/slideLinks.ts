@@ -30,6 +30,7 @@ function boxLinkAt(box: TextBoxPrimitive, point: SlidePoint): TextLinkTarget | n
 
 /** The link whose text is drawn at a slide point, unless another shape covers it. */
 export function slideLinkAt(list: SlideDisplayList, point: SlidePoint): TextLinkTarget | null {
+  if (point.x < 0 || point.y < 0 || point.x > list.width || point.y > list.height) return null;
   const index = pluginGeometryIndex(list);
   const hit = hitGeometry(index, point);
   if (hit?.kind !== 'text') return null;
@@ -44,7 +45,8 @@ export function slideLinkAt(list: SlideDisplayList, point: SlidePoint): TextLink
 export function resolveSlideLink(run: PeerlessPresentation, target: TextLinkTarget): PptxLink | null {
   if (target.kind === 'url') {
     const href = sanitizeHref(target.href, slideLinkOptions);
-    return href ? { kind: 'url', href } : null;
+    if (!href) return null;
+    try { return { kind: 'url', href: new URL(href).href }; } catch { return null; }
   }
   const index = target.kind === 'slide' ? target.index : peerlessJumpIndex(run, target.jump);
   return index !== null && run.client.state.slides[index] ? { kind: 'slide', slide: index + 1 } : null;
@@ -53,13 +55,13 @@ export function resolveSlideLink(run: PeerlessPresentation, target: TextLinkTarg
 export function followSlideLink(run: PeerlessPresentation, target: TextLinkTarget,
   event: MouseEvent<HTMLElement>, onLinkClick?: LinkClickHandler): void {
   const link = resolveSlideLink(run, target);
-  if (!link) {
+  try {
+    if (!link || (onLinkClick && event.isDefaultPrevented())) return;
+    onLinkClick?.(link, event);
+    if (onLinkClick && event.isDefaultPrevented()) return;
+  } finally {
     event.preventDefault();
-    return;
   }
-  onLinkClick?.(link, event);
-  if (event.isDefaultPrevented()) return;
-  event.preventDefault();
   if (link.kind === 'url') window.open(link.href, '_blank', 'noopener,noreferrer');
   else if (target.kind === 'jump') jumpPeerlessSlide(run, target.jump);
   else void activatePeerlessSlide(run, run.client.state.slides[link.slide - 1]!.id).catch(() => {});
