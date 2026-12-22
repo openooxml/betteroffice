@@ -1694,6 +1694,34 @@ fn markdown_omits_hidden_runs_while_structured_content_marks_them() {
 }
 
 #[test]
+fn a_hidden_field_code_does_not_hide_the_result() {
+    let part = |properties: &str, content: &str| {
+        format!("<w:r><w:rPr>{properties}</w:rPr>{content}</w:r>")
+    };
+    let field = |result: &str| {
+        let code = "<w:vanish/>";
+        [
+            part(code, r#"<w:fldChar w:fldCharType="begin"/>"#),
+            part(code, "<w:instrText> REF x </w:instrText>"),
+            part(code, r#"<w:fldChar w:fldCharType="separate"/>"#),
+            result.to_owned(),
+            part(code, r#"<w:fldChar w:fldCharType="end"/>"#),
+        ]
+        .concat()
+    };
+    let xml = format!(
+        r#"<w:p w14:paraId="0E620001">{}</w:p><w:p w14:paraId="0E620002">{}</w:p>"#,
+        field("<w:r><w:t>Shown</w:t></w:r>"),
+        field(&part("<w:vanish/>", "<w:t>Secret</w:t>")),
+    );
+    let markdown = export_docx_markdown(&Package::new(&xml).bytes(), &options(RevisionView::Accepted))
+        .unwrap()
+        .markdown;
+    assert!(markdown.contains("Shown"), "{markdown}");
+    assert!(!markdown.contains("Secret"), "{markdown}");
+}
+
+#[test]
 fn field_results_inherit_the_paragraph_style() {
     let styles = format!(
         r#"<w:styles {}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Loud"><w:name w:val="Loud"/><w:rPr><w:b/></w:rPr></w:style></w:styles>"#,

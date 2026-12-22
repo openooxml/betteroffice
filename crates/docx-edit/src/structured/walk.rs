@@ -3503,7 +3503,7 @@ impl<'a> Exporter<'a> {
                     depth,
                 ),
             }
-        } else if simple_result(&nodes) {
+        } else if simple_result(&nodes) && !hidden_by_code(&nodes, base) {
             CachedResult::Inline {
                 inlines: if display.is_empty() || !self.grow(0, display.len() + INLINE_OVERHEAD) {
                     Vec::new()
@@ -4167,6 +4167,17 @@ fn simple_result(nodes: &[Value]) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether the hidden mark of a field with the single result run `nodes` may come from its code:
+/// the field takes the formatting of its code when that run has none of its own.
+fn hidden_by_code(nodes: &[Value], base: &Atom) -> bool {
+    base.marks
+        .as_ref()
+        .is_some_and(|marks| marks.contains(&FormattingMark::Hidden))
+        && nodes
+            .iter()
+            .any(|run| run.get("formatting").is_none_or(Value::is_null))
 }
 
 /// Adds `block` to the `ordinal`-th hidden-block field result of `owner`, or hands it back.
