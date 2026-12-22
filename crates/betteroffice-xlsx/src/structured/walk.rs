@@ -1251,9 +1251,10 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// Before edits or calculation, a traceable formula without a value element has a
-    /// missing result even if the parser supplied blank text or false. An empty model
-    /// value is also missing outside array ranges. A stored empty string is a result.
+    /// Before edits or calculation, the result of a traceable formula is missing when the
+    /// file stored no value element, even if the parser supplied blank text or false, or
+    /// when the model value is empty. An empty cell in an array range is uncertain, and a
+    /// stored empty string is a result.
     fn formula_result(
         &mut self,
         index: usize,

@@ -300,8 +300,8 @@ pub enum XlsxExportValue {
 pub enum XlsxFormulaResult {
     /// A result is stored; nothing verifies it is current.
     Unverified,
-    /// The file stored no result, or an empty numeric one, and nothing has calculated
-    /// or changed since it was read.
+    /// The file stored no result, or none that reads as a value, and nothing has
+    /// calculated or changed since it was read.
     Missing,
     /// Whether a result is stored cannot be established: something has calculated or
     /// changed since the file was read, the cell cannot be traced to it, or it is empty
