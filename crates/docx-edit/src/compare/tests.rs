@@ -781,6 +781,16 @@ fn parts_outside_the_body_are_diagnosed() {
 }
 
 #[test]
+fn comparison_keeps_revised_source_characters() {
+    let original = docx(&p("ab"));
+    let revised = docx(&p("a\u{1}b"));
+    let (doc, outcome) = compare(&original, &revised, &options(r#","granularity":"char""#));
+    let (changes, _) = applied(&outcome);
+    assert_eq!(changes[0].revised.text, "\u{1}");
+    assert_eq!(texts(&doc, EditTextView::Accepted), ["a\u{1}b"]);
+}
+
+#[test]
 fn unicode_text_keeps_exact_spelling_and_offsets() {
     let cases = [
         ("Hi \u{1F600} there", "Hi \u{1F601} there"),

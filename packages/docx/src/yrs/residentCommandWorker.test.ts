@@ -1740,6 +1740,69 @@ test('worker setHyperlink inserts and replaces display text', async () => {
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test.each([
+  ['source symbol', '<w:t>A</w:t><w:sym w:font="Wingdings" w:char="0001"/><w:t>B</w:t>', 'A\u0001B', 'A\u0001B'],
+  ['new label', '<w:t>Old</w:t>', 'x\fy', 'xy'],
+] as const)('setHyperlink retains the right text for a %s', async (_, runs, displayText, text) => {
+  const bodyXml = '<w:p w14:paraId="00000001"><w:hyperlink w:anchor="old"><w:r>' + runs + '</w:r></w:hyperlink></w:p>';
+  const { client, engine, initial, point } = await openWorker({ bodyXml });
+  try {
+    const at = { ...point, offset: 0 };
+    const inserted = await client.edit(intent(1, 0, 'setHyperlink', {
+      selection: { anchor: at, focus: { ...at, offset: 3 } }, hyperlink: { href: '#new' },
+      displayText, expectVersion: initial.frame.payload.documentVersion!,
+    }));
+    expect(inserted.outcomes[0]?.status).toBe('applied');
+    expect(engine.storySegments('body')[0]).toMatchObject({ text, attributes: { hyperlink: { href: '#new' } } });
+    const selection = { anchor: at, focus: { ...at, offset: text.length } };
+    const changed = await client.edit(intent(2, 1, 'setHyperlink', {
+      selection, hyperlink: { href: '#target' }, displayText: '\u0001', expectVersion: inserted.frame!.payload.documentVersion!,
+    }));
+    expect(changed.outcomes[0]?.status).toBe('applied');
+    expect(engine.storySegments('body')[0]).toMatchObject({ text, attributes: { hyperlink: { href: '#target' } } });
+    const removed = await client.edit(intent(3, 2, 'setHyperlink', {
+      selection, hyperlink: null, expectVersion: changed.frame!.payload.documentVersion!,
+    }));
+    expect(removed.outcomes[0]?.status).toBe('applied');
+    expect(engine.storySegments('body')[0]?.attributes.hyperlink).toBeUndefined();
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('known_limit setHyperlink ignores a new label of only U+0001', async () => {
+  const bodyXml = '<w:p w14:paraId="00000001"><w:hyperlink w:anchor="old"><w:r>' +
+    '<w:t>A</w:t><w:sym w:font="Wingdings" w:char="0001"/><w:t>B</w:t></w:r></w:hyperlink></w:p>';
+  const { client, engine, initial, point } = await openWorker({ bodyXml });
+  try {
+    const selection = { anchor: { ...point, offset: 0 }, focus: { ...point, offset: 3 } };
+    const changed = await client.edit(intent(1, 0, 'setHyperlink', {
+      selection, hyperlink: { href: '#new' }, displayText: '\u0001', expectVersion: initial.frame.payload.documentVersion!,
+    }));
+    expect(changed.outcomes[0]?.status).toBe('applied');
+    const segments = engine.storySegments('body').filter(segment => segment.kind === 'text');
+    expect(segments.map(segment => segment.text).join('')).toBe('A\u0001B');
+    for (const segment of segments) expect(segment.attributes.hyperlink).toMatchObject({ href: '#new' });
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('known_limit setHyperlink links two paragraphs when the label is a form feed', async () => {
+  const bodyXml = sectionParagraph(1, 'One') + sectionParagraph(2, 'Two');
+  const { client, engine, initial, point } = await openWorker({ bodyXml });
+  try {
+    const anchor = { ...point, offset: 0 };
+    const focus = { ...point, paraId: engine.paragraphs('body')[1]!.paraId, offset: 3 };
+    const hyperlink = { href: '#target' };
+    const changed = await client.edit(intent(1, 0, 'setHyperlink', {
+      selection: { anchor, focus }, hyperlink, displayText: '\f', expectVersion: initial.frame.payload.documentVersion!,
+    }));
+    expect(changed.outcomes[0]?.status).toBe('applied');
+    expect(engine.paragraphs('body').map(paragraph => paragraph.text)).toEqual(['One', 'Two']);
+    expect(engine.storySegments('body').filter(segment => segment.kind === 'text')).toMatchObject([
+      { text: 'One', attributes: { hyperlink } },
+      { text: 'Two', attributes: { hyperlink } },
+    ]);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('worker orders hyperlink note and watermark properties and refuses stale requests', async () => {
   const { client, engine, initial, point } = await openWorker();
   try {
