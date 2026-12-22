@@ -865,6 +865,54 @@ fn type_into_blank_paragraph_with(
 }
 
 #[test]
+fn backspacing_before_a_page_break_matches_fresh_placement() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let tail = lowering_pages::p("71000003", &lowering_pages::r("Next"));
+    let body = page_end_body(r#"<w:r><w:t>x</w:t><w:br w:type="page"/></w:r>"#, &tail);
+    let bytes = lowering_pages::without_notes(&small_page_xml(&body));
+    let engine = seeded_engine(9901, &bytes);
+    let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+    let mut host = CommandHost::open_with(&engine, request);
+    let end = story_paras(&engine, "body")[1].pilcrow;
+    host.delete(end - 1, end);
+    let cold = cold_session(&engine, 9911, Some((9901, &bytes)));
+    cold.layout_regions_for_trigger(&host.request, None, RelayoutTrigger::Open)
+        .unwrap();
+    assert_eq!(retained_pages(&engine), retained_pages(&cold));
+}
+
+#[test]
+fn accepting_deletion_of_the_first_of_two_breaks_keeps_one_break() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let tail = lowering_pages::p("71000003", &lowering_pages::r("Next"));
+    let body = page_end_body(
+        r#"<w:r><w:br w:type="page"/><w:br w:type="page"/></w:r>"#,
+        &tail,
+    );
+    let bytes = lowering_pages::without_notes(&small_page_xml(&body));
+    let engine = seeded_engine(9906, &bytes);
+    let mut request = lowering_pages::region_request(&engine, &bytes, font);
+    let start = story_paras(&engine, "body")[1].pilcrow + 1;
+    let receipt = engine
+        .doc()
+        .delete_range(
+            &crate::EditCtx::local("Ann", "2026-09-29T12:00:00Z").suggesting(),
+            crate::StoryRange::new("body", start, start + 1),
+        )
+        .unwrap();
+    request["renderEnv"]["revisionPreview"] = json!({});
+    request["renderEnv"]["revisionPreview"][&receipt.revision_ids[0]] = json!("accepted");
+    engine
+        .layout_document_with_regions_retained(&request.to_string())
+        .unwrap();
+    assert_eq!(engine.stats().retained_pages, 2);
+}
+
+#[test]
 fn typing_in_a_blank_paragraph_after_a_table_before_column_and_page_breaks_matches_fresh() {
     type_into_blank_paragraph(
         "table, column and page breaks",
