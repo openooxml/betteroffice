@@ -292,7 +292,7 @@ pub enum SectionBreakType {
 pub struct Inline {
     pub id: String,
     pub anchor: Anchor,
-    /// `None` when the export excludes formatting.
+    /// `None` when the export excludes formatting, except for the hidden mark of hidden content.
     pub marks: Option<Vec<FormattingMark>>,
     pub link: Option<Link>,
     /// Revision attribution; only the markup view carries any.
@@ -453,7 +453,8 @@ pub enum DiagnosticCode {
     MarkdownLossy,
 }
 
-/// What to export. `stories` defaults to the body alone, `include_formatting` to true.
+/// What to export. `stories` defaults to the body alone, `include_formatting` to true; without
+/// formatting, hidden content still keeps its hidden mark.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExportOptions {

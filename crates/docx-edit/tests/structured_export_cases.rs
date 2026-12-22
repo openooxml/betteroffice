@@ -1694,6 +1694,36 @@ fn markdown_omits_hidden_runs_while_structured_content_marks_them() {
 }
 
 #[test]
+fn exports_without_formatting_still_leave_hidden_text_out_of_markdown() {
+    let bytes = Package::new(
+        r#"<w:p w14:paraId="0E630001">
+            <w:r><w:rPr><w:b/></w:rPr><w:t>Bold</w:t></w:r>
+            <w:r><w:rPr><w:b/><w:vanish/></w:rPr><w:t>Secret</w:t></w:r>
+        </w:p>"#,
+    )
+    .bytes();
+    let options = ExportOptions {
+        include_formatting: Some(false),
+        ..options(RevisionView::Accepted)
+    };
+    let content = export(&bytes, &options);
+    let marks: Vec<_> = inlines(&body(&content)[0])
+        .iter()
+        .map(|inline| (label(inline), inline.marks.clone()))
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            ("Bold".to_owned(), None),
+            ("Secret".to_owned(), Some(vec![FormattingMark::Hidden])),
+        ]
+    );
+    let markdown = export_docx_markdown(&bytes, &options).unwrap().markdown;
+    assert!(markdown.contains("Bold"), "{markdown}");
+    assert!(!markdown.contains("Secret"), "{markdown}");
+}
+
+#[test]
 fn a_hidden_field_code_does_not_hide_the_result() {
     let part = |properties: &str, content: &str| {
         format!("<w:r><w:rPr>{properties}</w:rPr>{content}</w:r>")

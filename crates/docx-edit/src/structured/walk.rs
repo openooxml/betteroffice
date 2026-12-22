@@ -1077,6 +1077,15 @@ impl<'a> Exporter<'a> {
         }
     }
 
+    /// The marks of stream content: without formatting only the hidden mark, which says that a
+    /// reader does not see the content.
+    fn marks(&self, attr: impl Fn(&str) -> Option<Any>) -> Option<Vec<FormattingMark>> {
+        if self.options.include_formatting {
+            return Some(marks_of(attr));
+        }
+        any_flag(attr("hidden").as_ref()).then(|| vec![FormattingMark::Hidden])
+    }
+
     /// The stories to export in output order, plus the envelope diagnostics.
     fn plan<T: ReadTxn>(&mut self, views: &mut Views<'_, T>) -> Vec<Planned<'a>> {
         let selected: BTreeSet<StorySelection> = self.options.stories.iter().copied().collect();
@@ -3044,10 +3053,7 @@ impl<'a> Exporter<'a> {
             } else {
                 Vec::new()
             };
-            let marks = self
-                .options
-                .include_formatting
-                .then(|| marks_of(|key| chunk.attrs.get(key).cloned()));
+            let marks = self.marks(|key| chunk.attrs.get(key).cloned());
             let link = link_of(chunk.attrs.get("hyperlink"));
             let range = |start: u32, end: u32| -> Anchor {
                 match view {
@@ -3760,7 +3766,7 @@ impl<'a> Exporter<'a> {
             }
             let child = Atom {
                 anchor: control_anchor.clone(),
-                marks: self.options.include_formatting.then(|| marks_of(attr)),
+                marks: self.marks(attr),
                 link: link_of(attrs.and_then(|attrs| attrs.get("hyperlink"))),
                 revisions: match self.view() {
                     RevisionView::Markup => stamps,
