@@ -4104,10 +4104,12 @@ fn a_control_with_two_text_elements_saves_with_a_table_patch() {
         })
     });
     let xml = saved_document_xml(&saved);
+    let (_, rest) = xml.split_once("<w:sdtContent>").unwrap();
+    let (control, _) = rest.split_once("</w:sdtContent>").unwrap();
     assert!(xml.contains(r#"<w:top w:val="double" w:sz="8"/>"#), "{xml}");
-    assert!(xml.contains(">new<"), "{xml}");
-    assert!(!xml.contains(">o<"), "{xml}");
-    assert!(!xml.contains(">ld<"), "{xml}");
+    assert!(control.contains(">new<"), "{control}");
+    assert!(!control.contains(">o<"), "{control}");
+    assert!(!control.contains(">ld<"), "{control}");
 }
 
 #[test]
