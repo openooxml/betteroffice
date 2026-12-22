@@ -1339,12 +1339,14 @@ fn place<F: PartialEq>(
             } else {
                 (0.0, 0.0)
             };
+            let end = whole_group.follower.unwrap_or(whole_group.tail_index);
             // A splittable paragraph may end on a later page with note space,
             // so its keep must always reserve the full break line.
-            let (keep_run, measured) = if !can_split && allows_page_break_fit(paginator) {
+            let (keep_run, measured) = if page_break_paragraph(measured, end).is_none()
+                || (!can_split && allows_page_break_fit(paginator))
+            {
                 (&mut keep_run, measured)
             } else {
-                let end = whole_group.follower.unwrap_or(whole_group.tail_index);
                 (&mut restricted_keep_run, &measured[..=end])
             };
             if keep_run
