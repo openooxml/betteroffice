@@ -3238,22 +3238,6 @@ fn permission_markers_keep_picture_refusal_even_with_a_text_patch() {
 }
 
 #[test]
-fn invalid_xml_and_symbol_insertions_keep_control_refusal() {
-    let source = control_package(&format!("{INLINE_CONTROL}{ADJACENT_TEXT}"));
-    for text in ["\u{1}", "\u{c}", "\u{fffe}", "\u{ffff}", "\u{f041}"] {
-        let session = open(&source);
-        let id = key(&session, "body", "Oryx");
-        session
-            .insert_text("body", &id, 1, text, None, None)
-            .unwrap();
-        assert!(matches!(
-            refusal(&session),
-            Unsupported::Paragraph { kind, .. } if kind == "sdt"
-        ));
-    }
-}
-
-#[test]
 fn cdata_end_beside_an_inline_atom_never_corrupts_text() {
     for (kind, at) in [("sdt", 1), ("image", 2)] {
         for (text, escaped) in [("A>B", false), ("A&gt;B", true)] {

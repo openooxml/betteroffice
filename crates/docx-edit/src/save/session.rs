@@ -3223,6 +3223,27 @@ mod inline_tests {
     }
 
     #[test]
+    fn invalid_xml_and_symbol_insertions_keep_control_refusal() {
+        let bytes = fixture("sdt", false).0;
+        let unfiltered = |text: &str| {
+            let doc = seeded(&bytes);
+            doc.insert_text_observed(
+                &EditCtx::local("", ""),
+                Position::new("body", 1),
+                text,
+                FormatPolicy::Inherit,
+                |_| {},
+            )
+            .unwrap();
+            doc
+        };
+        assert!(unfiltered("X").save_docx().is_ok());
+        for text in ["\u{1}", "\u{c}", "\u{fffe}", "\u{ffff}", "\u{f041}"] {
+            assert_inline_refusal(&unfiltered(text), "sdt", &format!("{text:?}"));
+        }
+    }
+
+    #[test]
     fn lexical_child_spans() {
         let xml = concat!(
             r#"<w:p a=">"><!-- <x/> --><w:pPr/>"#,
