@@ -593,10 +593,21 @@ impl Document {
         }
     }
 
+    fn prepare_layout_input(&self, input: &mut LayoutInput) {
+        input.options.document_has_notes.get_or_insert_with(|| {
+            self.model
+                .footnotes
+                .iter()
+                .chain(&self.model.endnotes)
+                .any(|note| !note.is_separator())
+        });
+        input.clamp_column_counts();
+    }
+
     #[cfg(feature = "fonts")]
     pub fn layout(&self, mut input: LayoutInput) -> Result<LayoutResult> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            input.clamp_column_counts();
+            self.prepare_layout_input(&mut input);
             let requirements =
                 self.font_requirements(input.measured.iter().map(|measured| &measured.block));
             let mut fonts = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
@@ -693,7 +704,7 @@ impl Document {
     #[cfg(not(feature = "fonts"))]
     pub fn layout(&self, mut input: LayoutInput) -> Result<LayoutResult> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            input.clamp_column_counts();
+            self.prepare_layout_input(&mut input);
             let layout = docx_layout::compute_layout_input(&mut input)?;
             let display_list =
                 docx_layout::build_display_list(&input, &layout).map_err(Error::DisplayList)?;

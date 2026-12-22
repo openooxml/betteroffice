@@ -8666,8 +8666,6 @@ impl EngineSession {
             #[serde(default)]
             worker_owned: Option<RegionLayoutInput>,
             #[serde(default)]
-            notes: docx_layout::footnotes::NoteLayoutInput,
-            #[serde(default)]
             retain_only: bool,
             #[serde(default)]
             worker_headers_footers: Option<serde_json::Value>,
@@ -8678,6 +8676,7 @@ impl EngineSession {
         })?;
         self.pagination.borrow_mut().note_passes = None;
         let mut input = request.input;
+        input.options.document_has_notes = Some(self.has_note_stories());
         let mut headers_footers = None;
         let mut header_measurement = None;
         let mut header_regions = None;
@@ -8692,13 +8691,6 @@ impl EngineSession {
             };
             let story = worker.body_story.as_deref().unwrap_or("body");
             self.apply_tracked_change_options(&mut input.options, &env);
-            if !worker.render_env.is_null() {
-                input.options.document_has_notes = Some(
-                    self.doc.has_notes()
-                        || !request.notes.contents.is_empty()
-                        || !worker.notes.contents.is_empty(),
-                );
-            }
             let mut regions = request.regions;
             regions.normalize_authored();
             env.note_numbering =
@@ -8811,9 +8803,6 @@ impl EngineSession {
                 let mut full_request: serde_json::Value =
                     serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
                 full_request["bodyStory"] = serde_json::json!(story);
-                if request.notes.contents.is_empty() && !worker.notes.contents.is_empty() {
-                    full_request["notes"] = serde_json::json!(worker.notes);
-                }
                 full_request["renderEnv"] = if worker.render_env.is_null() {
                     serde_json::json!({})
                 } else {
@@ -9484,12 +9473,7 @@ impl EngineSession {
     }
 
     fn has_note_stories(&self) -> bool {
-        use yrs::ReadTxn;
-        let txn = self.doc.yrs_doc().transact();
-        txn.get_map(crate::STORIES).is_some_and(|stories| {
-            crate::live_stories(&stories, &txn)
-                .any(|(id, _)| id.starts_with("fn:") || id.starts_with("en:"))
-        })
+        self.doc.has_notes()
     }
 
     /// Whether nothing outside the body can make a prefix's pages differ from
@@ -9870,9 +9854,9 @@ impl EngineSession {
         };
         if let Some(env) = &parsed_render_env {
             self.apply_tracked_change_options(&mut input.options, env);
-            input.options.document_has_notes =
-                Some(self.doc.has_notes() || !notes.contents.is_empty());
         }
+        input.options.document_has_notes =
+            Some(self.has_note_stories() || !notes.contents.is_empty());
         let partial = self.partial_document.get();
         if partial && self.has_note_stories() {
             reserve_preview_notes(&mut input.options);
@@ -13040,11 +13024,8 @@ impl EngineSession {
             .input
             .as_mut()
             .ok_or_else(|| "resident pagination input is not built".to_owned())?;
-        if previous
-            .options
-            .document_has_notes
-            .is_some_and(|notes| notes != self.doc.has_notes())
-        {
+        let document_has_notes = Some(self.has_note_stories());
+        if region.is_some() && previous.options.document_has_notes != document_has_notes {
             return Err("resident document notes changed".to_owned());
         }
         let previous_fingerprints = &pagination.block_fingerprints;
@@ -13172,7 +13153,10 @@ impl EngineSession {
         Ok(ResidentLayoutInput {
             input: LayoutInput {
                 measured,
-                options: previous.options.clone(),
+                options: docx_layout::types::LayoutOptions {
+                    document_has_notes,
+                    ..previous.options.clone()
+                },
             },
             block_fingerprints,
             measured_spacing: (0..blocks.len())

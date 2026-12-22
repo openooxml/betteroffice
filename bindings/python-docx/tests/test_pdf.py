@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import re
 from contextlib import closing
@@ -8,7 +9,7 @@ from typing import Any
 import pytest
 
 from betteroffice_docx import Document, ExportError, PdfWarning, RenderError
-from conftest import PARTS, R, W, _package
+from conftest import PARTS, R, ROOT, W, _package
 
 
 @pytest.fixture
@@ -116,6 +117,16 @@ def _open(data: bytes, font_bytes: bytes) -> Document:
 def _page_count(pdfium: Any, data: bytes) -> int:
     with closing(pdfium.PdfDocument(data)) as pdf:
         return len(pdf)
+
+
+def test_final_empty_paragraph_in_layout_and_pdf(font_bytes: bytes, pdfium: Any) -> None:
+    fixture = json.loads((ROOT / "crates/docx-edit/tests/fixtures/page-end.json").read_text())
+    for case in fixture["cases"]:
+        parts = {**fixture["parts"], "word/footnotes.xml": case["footnotes"]}
+        document = _open(_package(parts), font_bytes)
+        document.register_font("Calibri", font_bytes)
+        assert document.layout(fixture["input"]).pages == case["pages"]
+        assert _page_count(pdfium, document.export_pdf().bytes) == case["pages"]
 
 
 def test_export_pdf_known_answer(

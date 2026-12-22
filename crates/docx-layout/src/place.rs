@@ -881,7 +881,9 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
             .footnote_reserved_heights
             .as_ref()
             .is_some_and(|map| !map.is_empty());
-        flow.has_note_refs != plan.has_note_refs || had_reservations != has_reservations
+        flow.has_note_refs != plan.has_note_refs
+            || had_reservations != has_reservations
+            || flow.document_has_notes != options.document_has_notes
     }) {
         &[]
     } else {
@@ -891,7 +893,6 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
     // afresh at the document's origin, still converging with the retained layout.
     let resume = previous_checkpoints.iter().rev().find(|checkpoint| {
         checkpoint.block_index < restart
-            && checkpoint.flow.document_has_notes == options.document_has_notes
             && resumable(checkpoint, &input.measured, &previous_layout.pages)
     });
     let resume_page = resume.map_or(0, |resume| resume.page_index);
@@ -1457,6 +1458,10 @@ fn place<F: PartialEq>(
                     && !section_mark
                     && block.runs.is_empty()
                     && paginator.document_has_notes == Some(false)
+                    && !measured.get(i + 1..i + 3).is_some_and(|pair| {
+                        pair.iter()
+                            .all(|mb| matches!(mb.block, LayoutBlock::PageBreak(_)))
+                    })
                     && let [line] = measure.lines.as_slice()
                     && line.synthetic_fallback != Some(true)
                     && line.float_skip_before.is_none()
@@ -3894,6 +3899,12 @@ mod pagination_rule_tests {
             };
             let sizes = [10.0, 12.0, 16.0, 20.0];
             let multiples = [1.0, 1.15, 1.5, 2.0];
+            let page_break = |id: &str| {
+                json!({
+                    "block": {"kind": "pageBreak", "id": id},
+                    "measure": {"kind": "pageBreak"}
+                })
+            };
             let mut blocks = Vec::new();
             for i in 0..6 + draw(15) {
                 let id = 100 + i as u32;
@@ -3901,10 +3912,7 @@ mod pagination_rule_tests {
                     0 => paragraph(id, 1, 76.0 + draw(10) as f64, json!({})),
                     1 => empty_mark(id, 12.0, multiples[1 + draw(3)]),
                     2 => table(id),
-                    3 => json!({
-                        "block": {"kind": "pageBreak", "id": "break"},
-                        "measure": {"kind": "pageBreak"}
-                    }),
+                    3 => page_break("break"),
                     4 if seed % 3 == 0 => section_break("section", None),
                     _ if draw(3) == 0 => {
                         let mut mark = empty_mark(id, sizes[draw(4)], multiples[draw(4)]);
@@ -3916,6 +3924,10 @@ mod pagination_rule_tests {
                     }
                     _ => paragraph(id, 1, 10.0 + draw(85) as f64, json!({})),
                 });
+            }
+            let edit_break = seed % 8 == 0 && blocks.len() < 20;
+            if edit_break {
+                blocks.swap(2, 3);
             }
             let mut notes = Some(false);
             let mut initial = make_input(blocks.clone(), notes);
@@ -3934,8 +3946,16 @@ mod pagination_rule_tests {
                     .collect();
                 let index = marks.get(draw(marks.len().max(1))).copied();
                 let id = 200 + step;
-                let edit = draw(9);
+                let edit = match step {
+                    0 if edit_break => 9,
+                    1 if edit_break => 10,
+                    _ => draw(9),
+                };
                 match (edit, index) {
+                    (9, _) => blocks.insert(3, page_break("second")),
+                    (10, _) => {
+                        blocks.remove(3);
+                    }
                     (1, Some(i)) if blocks.len() > 6 => {
                         blocks.remove(i);
                     }

@@ -4,6 +4,8 @@
 #[allow(dead_code)]
 #[path = "support/page_fixture.rs"]
 mod fixture;
+#[path = "support/page_end.rs"]
+mod page_end;
 
 use std::path::PathBuf;
 
@@ -152,6 +154,110 @@ fn assert_stepped_equals_whole(name: &str, bytes: &[u8], edit_after: bool) {
         "{name}: the pass after an edit"
     );
     assert_retained_matches_fresh(name, &engine, &request, bytes, font);
+}
+
+#[test]
+fn final_empty_paragraph_across_layout_routes() {
+    use docx_edit::structured::{PageExportOptions, RevisionView};
+    use serde_json::{Value, json};
+
+    #[track_caller]
+    fn check_layout(reply: String, pages: usize) {
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        let layout = reply.get("layout").unwrap_or(&reply);
+        assert_eq!(layout["pages"].as_array().unwrap().len(), pages);
+        let first = layout["pages"][0]["fragments"].as_array().unwrap();
+        assert_eq!(first.len(), if pages == 1 { 2 } else { 1 });
+    }
+
+    docx_layout::clear_measure_fonts();
+    let font = docx_layout::register_measure_font(FONT).unwrap();
+    for (bytes, mut input, pages) in page_end::cases() {
+        let (engine, request) = seeded(&bytes, font);
+        let fresh = || seeded(&bytes, font).0;
+        engine
+            .layout_document_with_regions_retained(&request)
+            .unwrap();
+        assert_eq!(engine.stats().retained_pages, pages);
+        let meta = fresh()
+            .layout_document_with_regions_retained_meta(&request)
+            .unwrap();
+        assert_eq!(meta.page_count, pages);
+        let full = fresh().layout_document_with_regions_json(&request).unwrap();
+        check_layout(full, pages);
+        let retained = fresh()
+            .layout_document_with_regions_retained_json(&request)
+            .unwrap();
+        check_layout(retained, pages);
+        check_layout(stepped(&fresh(), &request, 1), pages);
+
+        let prefix = |session: &EngineSession| {
+            session
+                .layout_document_with_regions_prefix_retained_json(&request, 1)
+                .unwrap()
+        };
+        check_layout(prefix(&fresh()), pages);
+        let preview = EngineSession::new(72);
+        assert!(docx_edit::seed_docx_preview(preview.doc(), &bytes, 2).unwrap());
+        check_layout(prefix(&preview), pages);
+        let exact = fresh();
+        let result = exact
+            .layout_document_with_regions_exact_prefix_retained(&request, 1)
+            .unwrap();
+        assert_eq!(result.pages, pages);
+        check_layout(exact.retained_layout_json().unwrap(), pages);
+
+        input["options"]["documentHasNotes"] = json!(pages == 1);
+        let measured = input.to_string();
+        check_layout(fresh().layout_document_json(&measured).unwrap(), pages);
+        let regions = fresh().layout_document_with_regions_json(&measured).unwrap();
+        check_layout(regions, pages);
+
+        let mut worker: Value = serde_json::from_str(&request).unwrap();
+        worker["notes"]["contents"] = json!([{"id": 1, "noteKind": "footnote", "height": 0}]);
+        let plain = json!({"workerOwned": worker, "measured": [], "options": input["options"]});
+        let session = fresh();
+        let reply = session.layout_document_json(&plain.to_string()).unwrap();
+        check_layout(reply, pages);
+        if pages == 1 {
+            session.build_display_list_frame("{}", 0).unwrap();
+            session.doc().create_story("fn:1", "Note", "", "").unwrap();
+            session.apply_and_layout("body", 1).unwrap();
+            assert_eq!(session.stats().retained_pages, 2);
+
+            input["options"]["documentHasNotes"] = json!(false);
+            input["notes"] = worker["notes"].clone();
+            let output = fresh()
+                .layout_document_with_regions_json(&input.to_string())
+                .unwrap();
+            check_layout(output, 2);
+        }
+
+        let options = PageExportOptions::new(RevisionView::Markup);
+        let live = engine.export_structured_with_pages(&options).unwrap();
+        assert_eq!(live.content.layout.pages.len(), pages);
+        let snapshot = fresh()
+            .export_snapshot_with_private_fonts(&[FONT], &request, &options)
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.layout.pages.len(), pages);
+
+        let resident = fresh();
+        worker["regions"]["sections"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(1);
+        worker["notes"]["contents"] = json!([]);
+        resident
+            .layout_document_with_regions_retained(&worker.to_string())
+            .unwrap();
+        resident.build_display_list_frame("{}", 0).unwrap();
+        let before = resident.stats().resident_reused_blocks;
+        type_into(&resident);
+        resident.apply_and_layout("body", 1).unwrap();
+        assert!(resident.stats().resident_reused_blocks > before);
+        check_layout(resident.retained_layout_json().unwrap(), pages);
+    }
 }
 
 #[test]
