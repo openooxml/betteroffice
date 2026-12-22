@@ -95,23 +95,29 @@ fn fill_control(
     text: &str,
 ) -> Result<(String, Vec<UnitV1>), Failure> {
     let invalid = || Failure::structure("sdt: expected a single plain text run");
+    let plain = text_parts(text).is_ok_and(|parts| {
+        parts.len() == 1 && matches!(parts[0], TextPart::Text(_))
+    });
     if !patch.text_edits.is_empty()
         || !patch.run_edits.is_empty()
         || text.is_empty()
         || text.chars().any(char::is_control)
+        || !plain
+        || !super::valid_xml_text(text)
     {
         return Err(invalid());
     }
     let xml = &lowered.xml;
-    let control = xml.child(0, "sdt")?.ok_or_else(invalid)?;
-    let props = xml.child(control, "sdtPr")?.ok_or_else(invalid)?;
-    let content = xml.child(control, "sdtContent")?.ok_or_else(invalid)?;
+    let child = |parent: usize, name: &str| xml.child(parent, name).map_err(|_| invalid());
+    let control = child(0, "sdt")?.ok_or_else(invalid)?;
+    let props = child(control, "sdtPr")?.ok_or_else(invalid)?;
+    let content = child(control, "sdtContent")?.ok_or_else(invalid)?;
     let [run] = xml.nodes[content].children.as_slice() else {
         return Err(invalid());
     };
-    let at = xml.child(*run, "t")?.ok_or_else(invalid)?;
+    let at = child(*run, "t")?.ok_or_else(invalid)?;
     let node = &xml.nodes[at];
-    if node.empty || !node.children.is_empty() || xml.child(props, "showingPlcHdr")?.is_some() {
+    if node.empty || !node.children.is_empty() || child(props, "showingPlcHdr")?.is_some() {
         return Err(invalid());
     }
     let mut units = patch.seed.units.clone();
@@ -151,6 +157,13 @@ pub(super) fn write(
 ) -> Result<(String, Vec<UnitV1>), Failure> {
     if let Some(text) = &patch.control_text {
         return fill_control(source, lowered, patch, text);
+    }
+    if lowered
+        .cells
+        .iter()
+        .any(|cell| cell.retained && matches!(&cell.unit, UnitV1::Atom { atom_kind, .. } if atom_kind == "sdt"))
+    {
+        return Err(Failure::structure("sdt: unsupported element w:sdt"));
     }
     let current = patch.inheritance.is_current();
     let boundary = |offset| {

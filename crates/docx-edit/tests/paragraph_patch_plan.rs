@@ -3973,6 +3973,136 @@ fn a_pure_plain_control_fill_is_planned_with_the_control_text() {
 }
 
 #[test]
+fn a_plain_control_fill_with_an_alignment_change_is_legacy() {
+    let content = format!("{}{}", text("abc"), plain_text_control("1", &text("old")));
+    let doc = open(&content);
+    fill_control(&doc, "1", "new");
+    let key = doc.paragraphs("body").unwrap()[0].para_id.clone();
+    doc.set_paragraph_attrs(
+        &ctx(),
+        &ParaSelector::One(key),
+        &ParaAttrDelta {
+            alignment: Patch::Set("right".to_owned()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+}
+
+#[test]
+fn a_plain_control_fill_with_non_plain_text_is_legacy() {
+    for value in ["a\u{2011}b", "a\u{ad}b", "a\u{f0a7}b"] {
+        let content = format!("{}{}", text("abc"), plain_text_control("1", &text("old")));
+        let doc = open(&content);
+        fill_control(&doc, "1", value);
+        assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+    }
+}
+
+fn marked_control_doc(bookmark: bool) -> (EditingDoc, Vec<u8>, String) {
+    let second = r#"<w:p w14:paraId="00000002"><w:r w:rsidR="12345678"><w:rPr><w:b/></w:rPr><w:t>keep</w:t></w:r></w:p>"#
+        .to_owned();
+    let first = format!(
+        r#"<w:p w14:paraId="00000001">{}{}</w:p>"#,
+        text("abc"),
+        plain_text_control("1", &text("old"))
+    );
+    let bytes = package_body_with_styles(&format!("{first}{second}"), None);
+    let doc = EditingDoc::new(71);
+    seed_from_docx(&doc, &bytes).unwrap();
+    fill_control(&doc, "1", "new");
+    if bookmark {
+        let mark = Any::Map(Arc::new(std::collections::HashMap::from([
+            ("id".to_owned(), Any::Number(7.0)),
+            ("kind".to_owned(), Any::from("start")),
+            ("name".to_owned(), Any::from("Boundary")),
+            ("offset".to_owned(), Any::Number(0.0)),
+        ])));
+        doc.apply_raw_ops(
+            "body",
+            vec![RawOp::SetEmbedAttr {
+                index: 4,
+                key: "bookmarks".to_owned(),
+                value: Any::Array(vec![mark].into()),
+            }],
+            &ctx(),
+        )
+        .unwrap();
+    } else {
+        doc.add_comment(
+            &[StoryRange::new("body", 0, 3)],
+            "Ada",
+            "2026-10-21T00:00:00Z",
+            Any::from("note"),
+        )
+        .unwrap();
+    }
+    (doc, bytes, second)
+}
+
+fn assert_marked_fill_is_legacy_and_keeps_other_paragraphs(bookmark: bool) {
+    let (doc, bytes, second) = marked_control_doc(bookmark);
+    let plan = doc.paragraph_save_plan();
+    let part = body_plan(&plan);
+    assert_eq!(part.changed, vec![0]);
+    assert!(part.paragraph_patches.is_empty());
+    assert_eq!(part.legacy_paragraphs.len(), 1);
+    assert_eq!(
+        part.legacy_paragraphs[0].code,
+        PatchErrorCode::UnsupportedStructure
+    );
+    assert!(part.legacy_paragraphs[0].detail.starts_with("sdt:"));
+    let (saved, _) = save_planned_bytes(&plan, Some(part), &bytes, |source| {
+        save_document(source, |_| {})
+    });
+    assert!(saved_document_xml(&saved).contains(&second));
+}
+
+#[test]
+fn a_plain_control_fill_with_a_comment_added_is_legacy_and_keeps_other_paragraphs() {
+    assert_marked_fill_is_legacy_and_keeps_other_paragraphs(false);
+}
+
+#[test]
+fn a_plain_control_fill_with_a_bookmark_added_is_legacy_and_keeps_other_paragraphs() {
+    assert_marked_fill_is_legacy_and_keeps_other_paragraphs(true);
+}
+
+#[test]
+fn a_control_with_two_text_elements_saves_with_a_table_patch() {
+    let control = plain_text_control("1", "<w:r><w:t>o</w:t><w:t>ld</w:t></w:r>");
+    let first = format!(r#"<w:p w14:paraId="00000001">{control}</w:p>"#);
+    let table = concat!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>"#,
+        r#"<w:tr><w:tc><w:tcPr><w:tcBorders><w:top w:val="single" w:sz="4"/>"#,
+        r#"</w:tcBorders></w:tcPr><w:p w14:paraId="00000003"><w:r><w:t>Cell</w:t></w:r>"#,
+        "</w:p></w:tc></w:tr></w:tbl>",
+    );
+    let bytes = package_body_with_styles(&format!("{first}{table}"), None);
+    let doc = EditingDoc::new(71);
+    seed_from_docx(&doc, &bytes).unwrap();
+    fill_control(&doc, "1", "new");
+    let borders = json!({"top": {"style": "double", "size": 8}});
+    let sides = serde_json::from_value(borders.clone()).unwrap();
+    doc.set_cell_borders(&ctx(), &TableRange::cell(CellLoc::new("body", 0, 0, 0)), &sides)
+        .unwrap();
+    let plan = doc.paragraph_save_plan();
+    let part = body_plan(&plan);
+    assert_eq!(part.paragraph_patches.len(), 1);
+    assert_eq!(part.table_patches.len(), 1);
+    let (saved, _) = save_planned_bytes(&plan, Some(part), &bytes, |source| {
+        save_document(source, |document| {
+            document["content"][1]["rows"][0]["cells"][0]["formatting"]["borders"] =
+                borders.clone();
+        })
+    });
+    assert!(
+        saved_document_xml(&saved).contains(r#"<w:top w:val="double" w:sz="8"/>"#)
+    );
+}
+
+#[test]
 fn unsupported_source_structures_have_typed_reason_prefixes() {
     for (content, prefix) in [
         (

@@ -1549,6 +1549,16 @@ fn widens(changes: &[AttrDeltaV1]) -> bool {
     })
 }
 
+fn pure_control_fill(before: &Snapshot, after: &Snapshot) -> Option<String> {
+    if before.properties != after.properties
+        || before.carriers != after.carriers
+        || mark_attrs(before) != mark_attrs(after)
+    {
+        return None;
+    }
+    single_control_fill(&before.units, &after.units)
+}
+
 fn single_control_fill(before: &[UnitV1], after: &[UnitV1]) -> Option<String> {
     if before.len() != after.len() {
         return None;
@@ -1570,7 +1580,13 @@ fn single_control_fill(before: &[UnitV1], after: &[UnitV1]) -> Option<String> {
                 return None;
             };
             let text = updated.get("content")?[0]["text"].as_str()?;
-            if text.is_empty() || text.chars().any(char::is_control) {
+            if text.is_empty()
+                || text.chars().any(|value| {
+                    value.is_control()
+                        || matches!(value, '\u{ad}' | '\u{2011}' | '\u{f000}'..='\u{f8ff}')
+                        || !matches!(value, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')
+                })
+            {
                 return None;
             }
             let mut expected = old.clone();
@@ -1590,6 +1606,26 @@ fn single_control_fill(before: &[UnitV1], after: &[UnitV1]) -> Option<String> {
 }
 
 fn plan_paragraph(
+    seeded: &[StorySegment],
+    live: &[StorySegment],
+    context: PatchContext<'_>,
+    rules: RunRules,
+    widened: &Cell<bool>,
+    proof: Option<&Proof>,
+) -> Result<ParagraphPatchV1, LegacyParagraphV1> {
+    let planned = plan_paragraph_inner(seeded, live, context, rules, widened, proof);
+    if planned.is_err()
+        && let (Ok(before), Ok(after)) = (snapshot(seeded), snapshot(live))
+        && pure_control_fill(&before, &after).is_some()
+        && let Some(detail) = unsupported(&before, context.package_depth, false)
+            .or_else(|| unsupported(&after, context.package_depth, false))
+    {
+        return Err(context.legacy(PatchErrorCode::UnsupportedStructure, detail));
+    }
+    planned
+}
+
+fn plan_paragraph_inner(
     seeded: &[StorySegment],
     live: &[StorySegment],
     context: PatchContext<'_>,
@@ -1732,7 +1768,7 @@ fn plan_paragraph(
             return Err(context.restyle("source style or numbering"));
         }
     }
-    let control_fill = single_control_fill(&before.units, &after.units);
+    let control_fill = pure_control_fill(&before, &after);
     if let Some(detail) = unsupported(&before, context.package_depth, control_fill.is_some())
         .or_else(|| unsupported(&after, context.package_depth, control_fill.is_some()))
     {

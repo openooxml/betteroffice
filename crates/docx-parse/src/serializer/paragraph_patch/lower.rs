@@ -344,23 +344,41 @@ fn visit(
 fn retain_text_control(at: usize, units: &[UnitV1], result: &mut Lowered) -> Result<(), Failure> {
     let invalid = || Failure::structure("sdt: expected a retained inline text control");
     let xml = &result.xml;
-    let props = xml.child(at, "sdtPr")?.ok_or_else(invalid)?;
-    let content = xml.child(at, "sdtContent")?.ok_or_else(invalid)?;
+    let child = |parent: usize, name: &str| xml.child(parent, name).map_err(|_| invalid());
+    let props = child(at, "sdtPr")?.ok_or_else(invalid)?;
+    let content = child(at, "sdtContent")?.ok_or_else(invalid)?;
+    let end = xml.nodes[at]
+        .children
+        .get(1)
+        .copied()
+        .filter(|&at| xml.nodes[at].word("sdtEndPr"));
+    let children: &[usize] = match end {
+        Some(end) => &[props, end, content],
+        None => &[props, content],
+    };
+    child(props, "showingPlcHdr")?;
     if !result.fields.is_empty()
-        || xml.nodes[at].children != [props, content]
-        || xml.child(props, "text")?.is_none()
-        || xml.child(props, "dataBinding")?.is_some()
-        || xml.child(props, "lock")?.is_some()
-        || xml.nodes[content].children.iter().any(|&child| {
-            let run = &xml.nodes[child];
-            !run.word("r")
-                || run.children.iter().any(|&key| {
-                    let element = &xml.nodes[key];
-                    !element.word("t") && !element.word("rPr")
-                })
-        })
+        || xml.nodes[at].children.as_slice() != children
+        || child(props, "text")?.is_none()
+        || xml.nodes[props]
+            .children
+            .iter()
+            .any(|&at| xml.nodes[at].local == "dataBinding")
+        || child(props, "lock")?.is_some()
     {
         return Err(invalid());
+    }
+    for &run in &xml.nodes[content].children {
+        if !xml.nodes[run].word("r") {
+            return Err(invalid());
+        }
+        child(run, "t")?;
+        if xml.nodes[run].children.iter().any(|&key| {
+            let element = &xml.nodes[key];
+            !element.word("t") && !element.word("rPr")
+        }) {
+            return Err(invalid());
+        }
     }
     let unit = units
         .get(result.cells.len())
