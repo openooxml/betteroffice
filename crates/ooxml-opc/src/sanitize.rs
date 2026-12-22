@@ -270,6 +270,14 @@ pub struct ContentTypes {
 }
 
 impl ContentTypes {
+    #[doc(hidden)]
+    pub fn declares(&self, content_type: &str) -> bool {
+        self.overrides
+            .values()
+            .chain(self.defaults.values())
+            .any(|value| value.eq_ignore_ascii_case(content_type))
+    }
+
     pub fn content_type_for(&self, part_name: &str) -> Option<&str> {
         let part_name = normalize_part_name(part_name);
         if let Some(content_type) = self.overrides.get(part_name.as_ref()) {

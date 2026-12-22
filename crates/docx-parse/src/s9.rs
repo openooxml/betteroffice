@@ -27,7 +27,9 @@ use crate::s8::{find_part, parse_comment_part, parse_note_part, partition_notes}
 use crate::settings::{DocumentSettings, is_valid_utf8_xml_text, parse_settings};
 use crate::shape::Shape;
 use crate::smart_art::create_smart_art_context;
-use crate::styles::{StyleDefinitions, StyleMap, parse_style_definitions};
+use crate::styles::{
+    DocDefaults, StyleDefinitions, StyleMap, parse_style_definitions, word_paragraph_defaults,
+};
 use crate::theme::{Theme, apply_theme_font_lang, parse_theme};
 use crate::xml::{ParseBudget, ParseError, ParseLimits, parse_xml};
 
@@ -547,6 +549,59 @@ fn validate_main_root(name: &str, namespace: Option<&str>, path: &str) -> Result
     Ok(())
 }
 
+fn is_styles_relationship(kind: &str) -> bool {
+    matches!(
+        kind,
+        crate::relationships::relationship_types::STYLES
+            | "http://purl.oclc.org/ooxml/officeDocument/relationships/styles"
+    )
+}
+
+#[doc(hidden)]
+pub fn absent_styles_defaults(
+    parts: &[(String, Vec<u8>)],
+    document_path: Option<&str>,
+    limits: &ParseLimits,
+) -> Option<StyleDefinitions> {
+    if find_part(parts, "word/styles.xml").is_some() {
+        return None;
+    }
+    let types = ooxml_opc::parse_content_types(parts).ok()?;
+    if types.declares("application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml") {
+        return None;
+    }
+    let mut budget = ParseBudget::new(limits);
+    let resolved;
+    let document_path = match document_path {
+        Some(path) => path,
+        None => {
+            resolved = crate::relationships::office_document_target(parts, &mut budget).ok()?;
+            resolved.as_deref().unwrap_or("word/document.xml")
+        }
+    };
+    let rels = crate::relationships::relationship_part_path(document_path);
+    if let Some((path, xml)) = find_part(parts, &rels) {
+        let document = crate::xml::parse_xml_strict(xml, path, &mut budget).ok()?;
+        let root = document.root()?;
+        if document.roots.len() != 1
+            || root.local_name() != "Relationships"
+            || root
+                .children_by_local_name("Relationship")
+                .filter_map(|rel| rel.attribute(None, "Type"))
+                .any(is_styles_relationship)
+        {
+            return None;
+        }
+    }
+    Some(StyleDefinitions {
+        doc_defaults: Some(DocDefaults {
+            p_pr: Some(word_paragraph_defaults()),
+            r_pr: Some(Default::default()),
+        }),
+        ..Default::default()
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn parse_s9_package_impl(
     parts: &[(String, Vec<u8>)],
@@ -624,7 +679,8 @@ fn parse_s9_package_inner<'a>(
     let styles = find_part(parts, "word/styles.xml")
         .filter(|(_, xml)| !xml.is_empty())
         .map(|(path, xml)| parse_style_definitions(xml, Some(&theme), path, &mut budget))
-        .transpose()?;
+        .transpose()?
+        .or_else(|| absent_styles_defaults(parts, Some(&document_path), limits));
     let style_map: StyleMap = styles
         .as_ref()
         .map(|definitions| {
@@ -1264,6 +1320,116 @@ fn canonical_media(entries: &[(String, Arc<MediaFile>)]) -> Result<CanonicalValu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paragraph_defaults_require_an_absent_styles_part() {
+        use crate::relationships::relationship_types::{OFFICE_DOCUMENT, STYLES};
+        use crate::xml::namespaces::{CT, PR, W};
+
+        let strict = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+        let strict_rel = "http://purl.oclc.org/ooxml/officeDocument/relationships/styles";
+        let mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml";
+        let word = StyleDefinitions {
+            doc_defaults: Some(DocDefaults {
+                p_pr: Some(word_paragraph_defaults()),
+                r_pr: None,
+            }),
+            ..Default::default()
+        };
+        let mut absent = word.clone();
+        absent.doc_defaults.as_mut().unwrap().r_pr = Some(Default::default());
+        let empty = StyleDefinitions::default();
+        let inherited = Ok(Some(&absent));
+        let present = Ok(Some(&word));
+        let unchanged = Ok(Some(&empty));
+        let none = Ok(None);
+        let part = |name: &str, xml: &[u8]| (name.to_owned(), xml.to_vec());
+        let styles = |xml: &[u8]| part("word/styles.xml", xml);
+        let bare = format!("<w:styles xmlns:w='{W}'/>");
+        let strict_styles = format!("<w:styles xmlns:w='{strict}'/>");
+        let link =
+            |target: &str| format!("<Relationship Id='s' Type='{STYLES}' Target='{target}'/>");
+        let dangling = link("alt.xml");
+        let external = format!(
+            "<Relationship Id='s' Type='{strict_rel}' Target='elsewhere' TargetMode='External'/>"
+        );
+        let glossary = "word/glossary/styles.xml";
+        let override_only = format!("<Override PartName='/word/styles.xml' ContentType='{mime}'/>");
+        let default_only = format!("<Default Extension='other' ContentType='{mime}'/>");
+        let glossary_type = format!("<Override PartName='/{glossary}' ContentType='{mime}'/>");
+        let wrong = "<Override PartName='/word/styles.xml' ContentType='text/xml'/>";
+        let alt = Some(part("word/alt.xml", bare.as_bytes()));
+        let other_case = Some(part("WORD/Styles.XML", b"<styles/>"));
+        let glossary_part = Some(part(glossary, bare.as_bytes()));
+        let linked = Some(styles(bare.as_bytes()));
+        let strict_part = Some(styles(strict_styles.as_bytes()));
+        let malformed = Some(styles(b"<w:styles>"));
+        let plain = || Some(styles(b"<styles/>"));
+        for (case, rel, declaration, extra, expected) in [
+            ("absent", "", "", None, inherited),
+            ("no relationships", "", "", None, inherited),
+            ("strict document", "", "", None, inherited),
+            ("relocated document", "", "", None, inherited),
+            ("relocated dangling", &dangling, "", None, none),
+            ("dangling", &dangling, "", None, none),
+            ("strict dangling", &external, "", None, none),
+            ("empty target", &link(""), "", None, none),
+            ("override", "", &override_only, None, none),
+            ("default", "", &default_only, None, none),
+            ("other case", "", "", other_case, unchanged),
+            ("unlinked", "", "", plain(), unchanged),
+            ("other path", &dangling, "", alt, none),
+            ("wrong type", "", wrong, plain(), unchanged),
+            ("glossary", "", &glossary_type, glossary_part, none),
+            ("zero bytes", "", "", Some(styles(b"")), none),
+            ("empty styles", &link("styles.xml"), "", linked, present),
+            ("strict styles", "", "", strict_part, unchanged),
+            ("malformed styles", "", "", malformed, Err(())),
+            ("bad utf8", "", "", Some(styles(&[0xff])), unchanged),
+            ("malformed relationships", "<bad>", "", None, Err(())),
+            ("empty relationships", "", "", None, none),
+            ("malformed types", "", "<bad>", None, none),
+            ("missing types", "", "", None, none),
+        ] {
+            let main = if case.starts_with("relocated") {
+                "other/main.xml"
+            } else {
+                "word/document.xml"
+            };
+            let ns = if case == "strict document" { strict } else { W };
+            let document =
+                format!("<w:document xmlns:w='{ns}'><w:body><w:p/></w:body></w:document>");
+            let root = format!(
+                "<Relationships xmlns='{PR}'><Relationship Id='d' Type='{OFFICE_DOCUMENT}' Target='{main}'/></Relationships>"
+            );
+            let mut parts = vec![
+                part("_rels/.rels", root.as_bytes()),
+                part(main, document.as_bytes()),
+            ];
+            parts.extend(extra);
+            if case != "no relationships" {
+                let path = crate::relationships::relationship_part_path(main);
+                let mut xml = format!("<Relationships xmlns='{PR}'>{rel}</Relationships>");
+                if case == "empty relationships" {
+                    xml.clear();
+                }
+                parts.push((path, xml.into_bytes()));
+            }
+            if case != "missing types" {
+                let xml = format!(
+                    "<Types xmlns='{CT}'><Override PartName='/{main}' ContentType='application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'/>{declaration}</Types>"
+                );
+                parts.push(part("[Content_Types].xml", xml.as_bytes()));
+            }
+            let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+            let parsed = parse_docx_s9_wire(&bytes, S9ParseOptions::default());
+            let actual = parsed
+                .as_ref()
+                .map(|wire| wire.document.package.styles.as_ref())
+                .map_err(|_| ());
+            assert_eq!(actual, expected, "{case}");
+        }
+    }
 
     #[test]
     fn connector_canonical_output_keeps_the_released_path() {

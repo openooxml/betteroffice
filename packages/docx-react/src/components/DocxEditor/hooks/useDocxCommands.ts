@@ -48,6 +48,7 @@ import { getPrimaryFontFamily } from '../../ui/fontPickerValue';
 import { normalizeFontFamilies } from '../../ui/normalizeFontFamilies';
 import { DEFAULT_STYLES } from '../../ui/StylePicker';
 import type { EditorMode } from '../internals/editing-modes';
+import { editorStyles } from '../internals/editorStyles';
 import { readSessionVersion } from '../internals/layoutProvenance';
 import type { PagedEditorRef } from '../PagedEditor';
 import {
@@ -395,7 +396,7 @@ function selectionEnvironment(
       finiteNumber(size) ??
       (size && typeof size === 'object' ? finiteNumber((size as { size?: unknown }).size) : null);
   }
-  const styles = inputs.document?.package.styles;
+  const styles = editorStyles(inputs.document);
   if ((!fontFamily || halfPoints == null) && styles && context.styleId) {
     const resolved = inputs.getCachedStyleResolver(styles).resolveParagraphStyle(context.styleId);
     fontFamily ||=
