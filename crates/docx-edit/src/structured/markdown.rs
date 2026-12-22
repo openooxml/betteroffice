@@ -1296,9 +1296,11 @@ impl Renderer {
             return body;
         }
         let mut text = match &inline.content {
-            InlineKind::Text { .. } => {
-                self.marked(body, inline.marks.as_deref().unwrap_or_default())
-            }
+            InlineKind::Text { display_text, .. } => self.marked(
+                body,
+                inline.marks.as_deref().unwrap_or_default(),
+                display_text.as_deref(),
+            ),
             _ => body,
         };
         if let Some(link) = &inline.link {
@@ -1324,15 +1326,26 @@ impl Renderer {
     }
 
     /// Wraps `text` in its marks, keeping surrounding whitespace outside the delimiters.
-    fn marked(&mut self, text: String, marks: &[FormattingMark]) -> String {
+    fn marked(
+        &mut self,
+        text: String,
+        marks: &[FormattingMark],
+        display_text: Option<&str>,
+    ) -> String {
         if marks.is_empty() || text.trim().is_empty() {
             return text;
         }
+        let symbols_only = display_text.is_some_and(|s| !s.contains(char::is_alphanumeric));
         let leading = text.len() - text.trim_start().len();
         let trailing = text.len() - text.trim_end().len();
         let mut core = text[leading..text.len() - trailing].to_owned();
         for mark in marks {
             core = match mark {
+                FormattingMark::Bold | FormattingMark::Italic | FormattingMark::Strike
+                    if symbols_only =>
+                {
+                    core
+                }
                 FormattingMark::Bold => format!("**{core}**"),
                 FormattingMark::Italic => format!("*{core}*"),
                 FormattingMark::Strike => format!("~~{core}~~"),

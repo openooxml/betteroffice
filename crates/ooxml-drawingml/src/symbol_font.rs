@@ -104,29 +104,39 @@ impl SymbolFont {
     /// change; a slot without a character stays as stored and is counted.
     #[doc(hidden)]
     pub fn export_text(self, text: &str) -> Option<SymbolText> {
-        let face = match self {
-            Self::Symbol => return self.display_text(text),
-            Self::Webdings => 0,
-            Self::Wingdings => 1,
-            Self::Wingdings2 => 2,
-            Self::Wingdings3 => 3,
+        let export_slot = |character| match character {
+            '\u{a0}' | '\u{ad}' => None,
+            '\u{f020}' => Some(0x20),
+            _ => symbol_slot(character),
         };
         if !text
             .chars()
-            .any(|character| symbol_slot(character).is_some())
+            .any(|character| export_slot(character).is_some())
         {
             return None;
         }
-        let slots = &wingdings_webdings()[face];
         let mut unmapped = 0;
         let text = text
             .chars()
-            .map(|character| match symbol_slot(character) {
-                None => character,
-                Some(slot) => slots[usize::from(slot)].unwrap_or_else(|| {
+            .map(|character| {
+                let Some(slot) = export_slot(character) else {
+                    return character;
+                };
+                match (self, usize::from(slot)) {
+                    (_, 0x20) => Some(' '),
+                    (Self::Symbol, 0xD2 | 0xE2) => Some('®'),
+                    (Self::Symbol, 0xD3 | 0xE3) => Some('©'),
+                    (Self::Symbol, 0xD4 | 0xE4) => Some('™'),
+                    (Self::Symbol, _) => self.shape(character),
+                    (Self::Webdings, index) => wingdings_webdings()[0][index],
+                    (Self::Wingdings, index) => wingdings_webdings()[1][index],
+                    (Self::Wingdings2, index) => wingdings_webdings()[2][index],
+                    (Self::Wingdings3, index) => wingdings_webdings()[3][index],
+                }
+                .unwrap_or_else(|| {
                     unmapped += 1;
                     character
-                }),
+                })
             })
             .collect();
         Some(SymbolText { text, unmapped })
@@ -195,23 +205,27 @@ fn wingdings_webdings() -> &'static [[Option<char>; 256]; 4] {
     })
 }
 
-/// The check mark, cross, box, arrow or plain square or circle of the same
-/// meaning in ordinary fonts for a published character past U+1F000, which few
-/// fonts draw. Any other character is returned as published.
+/// A common equivalent of the published character, where one exists.
 fn common_character(published: char) -> char {
     const FOUR: [char; 4] = ['←', '↑', '→', '↓'];
     const EIGHT: [char; 8] = ['←', '↑', '→', '↓', '↖', '↗', '↘', '↙'];
     let code = published as usize;
     match code {
+        0x1F571 => '☠',
+        0x1F57F => '☎',
+        0x1F582 => '✉',
+        0x1F597 => '☟',
         0x1F5F8 => '✓',
         0x1F5F4 | 0x1F5F6 => '✗',
         0x1F5D9 => '✕',
         0x1F5F9 => '☑',
-        0x1F5F5 | 0x1F5F7 => '☒',
+        0x2BBD | 0x1F5F5 | 0x1F5F7 => '☒',
         0x1F78E..=0x1F793 => '☐',
         0x1F78C | 0x1F78D => '▪',
         0x1F784 => '●',
-        0x1F785..=0x1F789 => '○',
+        0x1F53E | 0x1F53F | 0x1F785..=0x1F789 => '○',
+        0x1F78A => '◉',
+        0x1F799 => '◆',
         0x1F800..=0x1F81F | 0x1F838..=0x1F847 | 0x1F898..=0x1F89B => FOUR[code % 4],
         0x1F820..=0x1F837 => FOUR[code % 4 / 2 * 2],
         0x1F850..=0x1F857 | 0x1F860..=0x1F887 => EIGHT[code % 8],
@@ -420,7 +434,7 @@ mod tests {
     }
 
     #[test]
-    fn every_published_index_exports_its_character_in_both_forms() {
+    fn every_published_index_exports_its_character() {
         let mut published = std::collections::BTreeMap::new();
         for line in WINGDINGS_WEBDINGS
             .lines()
@@ -448,6 +462,10 @@ mod tests {
                 let target = published.get(&(offset + slot)).copied();
                 for code in [slot, 0xF000 + slot] {
                     let character = char::from_u32(code).expect("slot char");
+                    if matches!(code, 0xA0 | 0xAD) {
+                        assert_eq!(face.export_text(&character.to_string()), None);
+                        continue;
+                    }
                     let exported = face.export_text(&character.to_string()).expect("slot");
                     let expected = target.unwrap_or(character).to_string();
                     assert_eq!(exported.text, expected, "{face:?} {code:#x}");
@@ -465,11 +483,22 @@ mod tests {
                 "\u{fc}\u{fb}\u{fe}\u{fd}\u{a8}o\u{e0}\u{e4}J!",
                 "✓✗☑☒☐☐→↗☺\u{1f589}",
             ),
-            (SymbolFont::Wingdings2, "RTPO\u{9a}\u{a0}", "☑☒✓✗○▪"),
+            (SymbolFont::Wingdings, "(*\u{a4}HNm\u{a6}w", "☎✉◉☟☠○○◆"),
+            (SymbolFont::Wingdings2, "RSTPO\u{9a}\u{f0a0}", "☑☒☒✓✗○▪"),
             (SymbolFont::Wingdings3, "pfghijklmno", "▲←→↑↓↖↗↙↘↔↕"),
             (SymbolFont::Wingdings3, "\u{a5}\u{a6}\u{b3}\u{b4}Z[", "←→←→⇦⇨"),
             (SymbolFont::Webdings, "ar", "✔✕"),
             (SymbolFont::Symbol, "a\u{f0b3}", "α≥"),
+            (
+                SymbolFont::Symbol,
+                "\u{d2}\u{d3}\u{d4}\u{f0e2}\u{f0e3}\u{f0e4}",
+                "®©™®©™",
+            ),
+            (
+                SymbolFont::Symbol,
+                "\u{a0}\u{ad}\u{f0a0}\u{f0ad}",
+                "\u{a0}\u{ad}€↑",
+            ),
         ] {
             let exported = face.export_text(text).expect("slots");
             assert_eq!(exported.text, expected, "{face:?}");
@@ -500,7 +529,10 @@ mod tests {
             SymbolFont::Webdings,
         ] {
             assert_eq!(face.export_text("日本 αβ"), None);
-            assert_eq!(face.export_text(" \u{f020}"), None);
+            assert_eq!(face.export_text(" \u{a0}\u{ad}"), None);
+            let space = face.export_text("\u{f020}").expect("space slot");
+            assert_eq!(space.text, " ");
+            assert_eq!(space.unmapped, 0);
             let exported = face.export_text(&slots).expect("slots");
             for character in exported.text.chars() {
                 assert!(

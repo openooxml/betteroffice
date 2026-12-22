@@ -1742,6 +1742,8 @@ fn symbol_runs_use_the_character_slot_and_keep_stored_offsets() {
         (r#"w:ascii="Symbol""#, "a+b", "α+β"),
         (r#"w:hAnsi="Symbol""#, "\u{f0b3}", "≥"),
         (r#"w:hAnsi="Wingdings""#, "ü", "✓"),
+        (r#"w:hAnsi="Symbol""#, "a", "a"),
+        (r#"w:ascii="Wingdings""#, "ü", "ü"),
         (r#"w:ascii="Symbol""#, "aé", "αé"),
         (r#"w:ascii="Symbol" w:hAnsi="Arial""#, "aü", "αü"),
         (r#"w:eastAsia="Symbol""#, "ab", "ab"),
@@ -1755,6 +1757,20 @@ fn symbol_runs_use_the_character_slot_and_keep_stored_offsets() {
         let bytes = Package::new(&para("0E700002", &xml)).bytes();
         let (content, result) = symbol_export(&bytes);
         assert_text(&body(&content)[0], stored, shown);
+        assert!(result.markdown.lines().any(|line| line == shown));
+    }
+}
+
+#[test]
+fn rtl_symbol_runs_use_only_the_complex_script_font() {
+    for (fonts, shown) in [
+        (r#"w:ascii="Arial" w:cs="Symbol""#, "α≥"),
+        (r#"w:ascii="Symbol" w:hAnsi="Symbol""#, "a³"),
+    ] {
+        let xml = format!(r#"<w:r><w:rPr><w:rFonts {fonts}/><w:rtl/></w:rPr><w:t>a³</w:t></w:r>"#);
+        let bytes = Package::new(&para("0E70000E", &xml)).bytes();
+        let (content, result) = symbol_export(&bytes);
+        assert_text(&body(&content)[0], "a³", shown);
         assert!(result.markdown.lines().any(|line| line == shown));
     }
 }
@@ -1786,13 +1802,15 @@ fn live_symbol_slots_honor_the_east_asian_hint_without_formatting_marks() {
     assert!(rendered.markdown.contains("α✓"));
 }
 
-#[test]
-fn symbol_fonts_from_styles_reach_paragraphs_and_both_table_formats() {
-    let styles = format!(
+fn symbol_styles() -> String {
+    format!(
         r#"<w:styles {}>
             <w:style w:type="paragraph" w:default="1" w:styleId="Normal"/>
             <w:style w:type="character" w:styleId="GreekChar">
                 <w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr>
+            </w:style>
+            <w:style w:type="character" w:styleId="Latin">
+                <w:rPr><w:rFonts w:ascii="Arial"/></w:rPr>
             </w:style>
             <w:style w:type="paragraph" w:styleId="GreekPara">
                 <w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr>
@@ -1802,7 +1820,11 @@ fn symbol_fonts_from_styles_reach_paragraphs_and_both_table_formats() {
             </w:style>
         </w:styles>"#,
         fixture::namespaces()
-    );
+    )
+}
+
+#[test]
+fn symbol_fonts_from_styles_reach_paragraphs_and_both_table_formats() {
     let xml = r#"
         <w:p w14:paraId="0E700003">
             <w:r><w:rPr><w:rStyle w:val="GreekChar"/></w:rPr><w:t>a+b</w:t></w:r>
@@ -1820,12 +1842,13 @@ fn symbol_fonts_from_styles_reach_paragraphs_and_both_table_formats() {
             <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>
                 <w:p w14:paraId="0E700007"><w:r><w:t>a+b</w:t></w:r></w:p>
                 <w:p w14:paraId="0E700008">
+                    <w:r><w:rPr><w:b/></w:rPr><w:sym w:font="Wingdings" w:char="F0FC"/></w:r>
                     <w:r><w:sym w:font="Unknown" w:char="F034"/></w:r>
                     <w:r><w:rPr><w:b/></w:rPr><w:sym w:font="Symbol" w:char="F0E6"/></w:r>
                 </w:p>
             </w:tc></w:tr>
         </w:tbl>"#;
-    let (content, result) = symbol_export(&Package::new(xml).styles(&styles).bytes());
+    let (content, result) = symbol_export(&Package::new(xml).styles(&symbol_styles()).bytes());
     for block in &body(&content)[..2] {
         assert_text(block, "a+b", "α+β");
     }
@@ -1835,7 +1858,45 @@ fn symbol_fonts_from_styles_reach_paragraphs_and_both_table_formats() {
     assert_eq!(result.markdown.matches("α+β").count(), 4);
     assert!(result.markdown.contains("α+β |"));
     assert!(result.markdown.contains("<p>α+β</p>"));
+    assert!(result.markdown.contains("<strong>✓</strong>"));
     assert_note(&result, SYMBOL_NOTE);
+}
+
+#[test]
+fn single_run_fields_use_the_font_of_the_stored_result() {
+    let xml = r#"
+        <w:p w14:paraId="0E70000F">
+            <w:fldSimple w:instr=" REF x ">
+                <w:r><w:rPr><w:rStyle w:val="GreekChar"/></w:rPr><w:t>a</w:t></w:r>
+            </w:fldSimple>
+        </w:p>
+        <w:p w14:paraId="0E700010"><w:pPr><w:pStyle w:val="GreekPara"/></w:pPr>
+            <w:fldSimple w:instr=" REF x ">
+                <w:r><w:rPr><w:rStyle w:val="Latin"/></w:rPr><w:t>a</w:t></w:r>
+            </w:fldSimple>
+        </w:p>
+        <w:p w14:paraId="0E700011">
+            <w:r><w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr>
+                <w:fldChar w:fldCharType="begin"/></w:r>
+            <w:r><w:instrText> REF x </w:instrText></w:r>
+            <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+            <w:r><w:t>a</w:t></w:r>
+            <w:r><w:fldChar w:fldCharType="end"/></w:r>
+        </w:p>"#;
+    let (content, result) = symbol_export(&Package::new(xml).styles(&symbol_styles()).bytes());
+    for (block, expected) in body(&content).iter().zip([Some("α"), None, None]) {
+        let fields = field_results(block);
+        let [(_, CachedResult::Inline { inlines })] = fields.as_slice() else {
+            panic!("one inline field result expected");
+        };
+        let InlineKind::Text { text, display_text } = &inlines[0].content else {
+            panic!("text expected");
+        };
+        assert_eq!(text, "a");
+        assert_eq!(display_text.as_deref(), expected);
+    }
+    assert_eq!(result.markdown.matches("\nα\n").count(), 1);
+    assert_eq!(result.markdown.matches("\na\n").count(), 2);
 }
 
 #[test]
@@ -1858,8 +1919,22 @@ fn symbol_text_survives_joins_formatting_and_inline_containers() {
     let (content, result) = symbol_export(&Package::new(&xml).bytes());
     assert_text(&body(&content)[0], "leftaright", "leftαright");
     assert!(result.markdown.contains("leftαright"));
-    assert!(result.markdown.contains("**✓**[α](#target)αα"));
+    assert!(result.markdown.contains("✓[α](#target)αα"));
     assert!(result.markdown.contains("# α"));
+}
+
+#[test]
+fn markdown_omits_emphasis_delimiters_around_symbols_only() {
+    let xml = r#"<w:p w14:paraId="0E700012">
+        <w:r><w:rPr><w:b/></w:rPr><w:sym w:font="Wingdings" w:char="F0FC"/></w:r>
+        <w:r><w:t>Yes</w:t></w:r>
+        <w:hyperlink w:anchor="target">
+            <w:r><w:rPr><w:i/><w:strike/></w:rPr><w:sym w:font="Wingdings" w:char="F0FE"/></w:r>
+        </w:hyperlink>
+        <w:r><w:rPr><w:rFonts w:ascii="Symbol"/><w:b/></w:rPr><w:t>a</w:t></w:r>
+    </w:p>"#;
+    let (_, result) = symbol_export(&Package::new(xml).bytes());
+    assert!(result.markdown.contains("\n✓Yes[☑](#target)**α**\n"));
 }
 
 #[test]

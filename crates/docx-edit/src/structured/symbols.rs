@@ -19,14 +19,15 @@ impl Symbols {
             Any::String(name) => [Some(SymbolFont::named(name)?); 4],
             Any::Map(fonts) => {
                 let slot = |key: &str, theme: &str| match payload_str(fonts.get(theme)) {
-                    Some(_) => Some(None),
-                    None => payload_str(fonts.get(key)).map(SymbolFont::named),
+                    Some(_) => None,
+                    None => payload_str(fonts.get(key)).and_then(SymbolFont::named),
                 };
-                let ascii = slot("ascii", "asciiTheme");
-                let ansi = slot("hAnsi", "hAnsiTheme");
-                let east_asia = slot("eastAsia", "eastAsiaTheme");
-                [ascii, ansi, east_asia, slot("cs", "csTheme")]
-                    .map(|face| face.or(ansi).or(ascii).flatten())
+                [
+                    slot("ascii", "asciiTheme"),
+                    slot("hAnsi", "hAnsiTheme"),
+                    slot("eastAsia", "eastAsiaTheme"),
+                    slot("cs", "csTheme"),
+                ]
             }
             _ => return None,
         };
@@ -36,7 +37,7 @@ impl Symbols {
         let (complex_script, hint) = run_font_slot_flags(attr("complexScript"), Some(family));
         Some(Self {
             faces,
-            complex_script,
+            complex_script: complex_script || run_font_slot_flags(attr("rtl"), None).0,
             hint,
         })
     }

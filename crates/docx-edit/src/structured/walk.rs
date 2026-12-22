@@ -3563,17 +3563,19 @@ impl<'a> Exporter<'a> {
                 ),
             }
         } else if simple_result(&nodes) {
+            let attrs = self.source.zip(nodes.first()).and_then(|(source, run)| {
+                source.result_run_attrs(ctx.paragraph_style.as_deref(), run, display)
+            });
+            let symbols = attrs.as_ref().map_or(base.symbols, |attrs| {
+                Symbols::from_attrs(|key| attrs.get(key))
+            });
             CachedResult::Inline {
                 inlines: if !display.is_empty()
                     && self.grow(0, display.len() + INLINE_OVERHEAD)
-                    && let Some(content) = self.text_inline(display, base.symbols)
+                    && let Some(content) = self.text_inline(display, symbols)
                 {
                     let mut marks = base.marks.clone();
-                    if hidden
-                        && !self.source.zip(nodes.first()).is_some_and(|(source, run)| {
-                            source.hidden_result_run(ctx.paragraph_style.as_deref(), run, display)
-                        })
-                    {
+                    if hidden && !any_flag(attrs.as_ref().and_then(|attrs| attrs.get("hidden"))) {
                         marks = self.without_hidden(marks.unwrap_or_default());
                     }
                     vec![Inline {

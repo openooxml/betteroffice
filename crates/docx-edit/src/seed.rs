@@ -1448,12 +1448,30 @@ impl SourceMetadata {
         ))
     }
 
-    pub(crate) fn hidden_result_run(&self, style: Option<&str>, run: &Value, text: &str) -> bool {
+    pub(crate) fn result_run_attrs(
+        &self,
+        style: Option<&str>,
+        run: &Value,
+        text: &str,
+    ) -> Option<Attrs> {
+        if !cached_run_texts(run).flat_map(str::bytes).eq(text.bytes()) {
+            return None;
+        }
         let formatting = self
             .styles
             .effective_run_formatting(style, run.get("formatting"));
-        boolean(field(formatting.as_ref(), "hidden")) == Some(true)
-            && cached_run_texts(run).flat_map(str::bytes).eq(text.bytes())
+        let mut attrs = Attrs::new();
+        for (key, attr) in [
+            ("fontFamily", "fontFamily"),
+            ("cs", "complexScript"),
+            ("rtl", "rtl"),
+            ("hidden", "hidden"),
+        ] {
+            if let Some(value) = field(formatting.as_ref(), key) {
+                attrs.insert(attr.into(), any_from_value(value.clone()).ok()?);
+            }
+        }
+        Some(attrs)
     }
 
     /// Whether paragraph styles `left` and `right` give runs the same bold, italic, underline,
