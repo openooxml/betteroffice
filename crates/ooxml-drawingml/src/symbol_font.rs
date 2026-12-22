@@ -14,6 +14,9 @@
 //! Unicode Consortium (`adobe-symbol.txt`, kept verbatim with its notice).
 //! Its Corporate Use targets (bracket pieces, serif and sans-serif ©®™) are
 //! private-use characters no face covers, so those slots count as unmapped.
+//!
+//! Exports use the full Wingdings and Webdings mappings of WG2 N4384, section
+//! 7, kept in `wingdings-webdings.txt`.
 
 use std::sync::OnceLock;
 
@@ -95,6 +98,38 @@ impl SymbolFont {
             .collect();
         Some(SymbolText { text, unmapped })
     }
+
+    /// Exports the published characters, which may lie outside the BMP and
+    /// change the UTF-16 length of the text.
+    #[doc(hidden)]
+    pub fn export_text(self, text: &str) -> Option<SymbolText> {
+        let face = match self {
+            Self::Symbol => return self.display_text(text),
+            Self::Webdings => 0,
+            Self::Wingdings => 1,
+            Self::Wingdings2 => 2,
+            Self::Wingdings3 => 3,
+        };
+        if !text
+            .chars()
+            .any(|character| symbol_slot(character).is_some())
+        {
+            return None;
+        }
+        let slots = &wingdings_webdings()[face];
+        let mut unmapped = 0;
+        let text = text
+            .chars()
+            .map(|character| match symbol_slot(character) {
+                None => character,
+                Some(slot) => slots[usize::from(slot)].unwrap_or_else(|| {
+                    unmapped += 1;
+                    character
+                }),
+            })
+            .collect();
+        Some(SymbolText { text, unmapped })
+    }
 }
 
 /// Text a symbol face draws, with the number of slots its table does not name.
@@ -132,6 +167,28 @@ fn adobe_symbol() -> &'static [(u8, char)] {
                 continue;
             }
             table.push((slot, character));
+        }
+        table
+    })
+}
+
+const WINGDINGS_WEBDINGS: &str = include_str!("wingdings-webdings.txt");
+
+fn wingdings_webdings() -> &'static [[Option<char>; 256]; 4] {
+    static TABLE: OnceLock<[[Option<char>; 256]; 4]> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = [[None; 256]; 4];
+        for line in WINGDINGS_WEBDINGS
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+        {
+            let (unicode, indexes) = line.split_once(';').expect("mapping");
+            let unicode = u32::from_str_radix(unicode, 16).expect("code point");
+            let character = char::from_u32(unicode).expect("Unicode character");
+            for index in indexes.split(';') {
+                let index = index.parse::<usize>().expect("font index");
+                table[index / 1000][index % 1000] = Some(character);
+            }
         }
         table
     })
@@ -332,6 +389,97 @@ mod tests {
             .expect("slots");
         assert_eq!(wingdings.text, "●\u{f0e0}\u{f0fc}");
         assert_eq!(wingdings.unmapped, 2);
+    }
+
+    #[test]
+    fn every_published_index_exports_its_character_in_both_forms() {
+        let mut published = std::collections::BTreeMap::new();
+        for line in WINGDINGS_WEBDINGS
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+        {
+            let mut fields = line.split(';');
+            let code = fields.next().expect("code point");
+            let unicode = u32::from_str_radix(code, 16).expect("hex code point");
+            let target = char::from_u32(unicode).expect("target");
+            for index in fields {
+                published.insert(index.parse::<u32>().expect("font index"), target);
+            }
+        }
+        assert_eq!(published.len(), 866);
+        for (face, offset) in [
+            (SymbolFont::Webdings, 0),
+            (SymbolFont::Wingdings, 1000),
+            (SymbolFont::Wingdings2, 2000),
+            (SymbolFont::Wingdings3, 3000),
+        ] {
+            for slot in 0x21..=0xFF {
+                let target = published.get(&(offset + slot)).copied();
+                for code in [slot, 0xF000 + slot] {
+                    let character = char::from_u32(code).expect("slot char");
+                    let exported = face.export_text(&character.to_string()).expect("slot");
+                    let expected = target.unwrap_or(character).to_string();
+                    assert_eq!(exported.text, expected, "{face:?} {code:#x}");
+                    assert_eq!(exported.unmapped, usize::from(target.is_none()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn export_text_uses_the_published_characters_even_outside_the_bmp() {
+        for (face, text, expected) in [
+            (
+                SymbolFont::Wingdings,
+                "\u{fc}\u{fb}\u{fe}\u{a8}\u{e0}J",
+                "✓\u{1f5f6}\u{1f5f9}\u{1f78e}\u{1f86a}☺",
+            ),
+            (SymbolFont::Wingdings2, "RTP", "☑☒\u{1f5f8}"),
+            (SymbolFont::Wingdings3, "p", "▲"),
+            (SymbolFont::Webdings, "a", "✔"),
+            (SymbolFont::Symbol, "a\u{f0b3}", "α≥"),
+        ] {
+            let exported = face.export_text(text).expect("slots");
+            assert_eq!(exported.text, expected, "{face:?}");
+            assert_eq!(exported.unmapped, 0, "{face:?}");
+        }
+    }
+
+    #[test]
+    fn export_text_keeps_non_slots_and_counts_only_unmapped_slots() {
+        for (face, text, expected) in [
+            (SymbolFont::Symbol, "a \u{f0e6}日", "α \u{f0e6}日"),
+            (SymbolFont::Wingdings, "\u{f0fc} \u{f0ff}日", "✓ \u{f0ff}日"),
+        ] {
+            let exported = face.export_text(text).expect("slots");
+            assert_eq!(exported.text, expected);
+            assert_eq!(exported.unmapped, 1);
+        }
+    }
+
+    #[test]
+    fn exports_leave_spaces_alone_and_have_no_private_use_targets() {
+        let slots: String = (0x21..=0xFFu8).map(char::from).collect();
+        for face in [
+            SymbolFont::Symbol,
+            SymbolFont::Wingdings,
+            SymbolFont::Wingdings2,
+            SymbolFont::Wingdings3,
+            SymbolFont::Webdings,
+        ] {
+            assert_eq!(face.export_text("日本 αβ"), None);
+            assert_eq!(face.export_text(" \u{f020}"), None);
+            let exported = face.export_text(&slots).expect("slots");
+            for character in exported.text.chars() {
+                assert!(
+                    !matches!(
+                        character as u32,
+                        0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD
+                    ),
+                    "{face:?} {character:?}"
+                );
+            }
+        }
     }
 
     #[test]
