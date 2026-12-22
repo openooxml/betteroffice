@@ -16,7 +16,7 @@
 //! private-use characters no face covers, so those slots count as unmapped.
 //!
 //! Exports use the full Wingdings and Webdings mappings of WG2 N4384, section
-//! 7, kept in `wingdings-webdings.txt`.
+//! 7, kept in `wingdings-webdings.txt`, with [`common_character`] on top.
 
 use std::sync::OnceLock;
 
@@ -99,8 +99,9 @@ impl SymbolFont {
         Some(SymbolText { text, unmapped })
     }
 
-    /// Exports the published characters, which may lie outside the BMP and
-    /// change the UTF-16 length of the text.
+    /// Run text for a reader without this face: every slot as its published
+    /// character, or the common one of the same meaning. The UTF-16 length may
+    /// change; a slot without a character stays as stored and is counted.
     #[doc(hidden)]
     pub fn export_text(self, text: &str) -> Option<SymbolText> {
         let face = match self {
@@ -187,11 +188,38 @@ fn wingdings_webdings() -> &'static [[Option<char>; 256]; 4] {
             let character = char::from_u32(unicode).expect("Unicode character");
             for index in indexes.split(';') {
                 let index = index.parse::<usize>().expect("font index");
-                table[index / 1000][index % 1000] = Some(character);
+                table[index / 1000][index % 1000] = Some(common_character(character));
             }
         }
         table
     })
+}
+
+/// The check mark, cross, box, arrow or plain square or circle of the same
+/// meaning in ordinary fonts for a published character past U+1F000, which few
+/// fonts draw. Any other character is returned as published.
+fn common_character(published: char) -> char {
+    const FOUR: [char; 4] = ['←', '↑', '→', '↓'];
+    const EIGHT: [char; 8] = ['←', '↑', '→', '↓', '↖', '↗', '↘', '↙'];
+    let code = published as usize;
+    match code {
+        0x1F5F8 => '✓',
+        0x1F5F4 | 0x1F5F6 => '✗',
+        0x1F5D9 => '✕',
+        0x1F5F9 => '☑',
+        0x1F5F5 | 0x1F5F7 => '☒',
+        0x1F78E..=0x1F793 => '☐',
+        0x1F78C | 0x1F78D => '▪',
+        0x1F784 => '●',
+        0x1F785..=0x1F789 => '○',
+        0x1F800..=0x1F81F | 0x1F838..=0x1F847 | 0x1F898..=0x1F89B => FOUR[code % 4],
+        0x1F820..=0x1F837 => FOUR[code % 4 / 2 * 2],
+        0x1F850..=0x1F857 | 0x1F860..=0x1F887 => EIGHT[code % 8],
+        0x1F858 => '↔',
+        0x1F859 => '↕',
+        0x1F8A0..=0x1F8AB => ['⇦', '⇨'][code % 2],
+        _ => published,
+    }
 }
 
 /// The font position `character` addresses. `0x20` is the faces' own space, so
@@ -403,7 +431,10 @@ mod tests {
             let unicode = u32::from_str_radix(code, 16).expect("hex code point");
             let target = char::from_u32(unicode).expect("target");
             for index in fields {
-                published.insert(index.parse::<u32>().expect("font index"), target);
+                published.insert(
+                    index.parse::<u32>().expect("font index"),
+                    common_character(target),
+                );
             }
         }
         assert_eq!(published.len(), 866);
@@ -427,16 +458,17 @@ mod tests {
     }
 
     #[test]
-    fn export_text_uses_the_published_characters_even_outside_the_bmp() {
+    fn export_text_uses_published_or_common_characters() {
         for (face, text, expected) in [
             (
                 SymbolFont::Wingdings,
-                "\u{fc}\u{fb}\u{fe}\u{a8}\u{e0}J",
-                "✓\u{1f5f6}\u{1f5f9}\u{1f78e}\u{1f86a}☺",
+                "\u{fc}\u{fb}\u{fe}\u{fd}\u{a8}o\u{e0}\u{e4}J!",
+                "✓✗☑☒☐☐→↗☺\u{1f589}",
             ),
-            (SymbolFont::Wingdings2, "RTP", "☑☒\u{1f5f8}"),
-            (SymbolFont::Wingdings3, "p", "▲"),
-            (SymbolFont::Webdings, "a", "✔"),
+            (SymbolFont::Wingdings2, "RTPO\u{9a}\u{a0}", "☑☒✓✗○▪"),
+            (SymbolFont::Wingdings3, "pfghijklmno", "▲←→↑↓↖↗↙↘↔↕"),
+            (SymbolFont::Wingdings3, "\u{a5}\u{a6}\u{b3}\u{b4}Z[", "←→←→⇦⇨"),
+            (SymbolFont::Webdings, "ar", "✔✕"),
             (SymbolFont::Symbol, "a\u{f0b3}", "α≥"),
         ] {
             let exported = face.export_text(text).expect("slots");
