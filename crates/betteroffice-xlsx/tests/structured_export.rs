@@ -314,10 +314,15 @@ fn hidden_links_fixture() -> Vec<u8> {
     )
 }
 
-/// Formulas the engine cannot parse: one stored without a result, one with an empty one.
+/// Unparseable formulas keep their values through recalculation.
 fn blank_results_fixture() -> Vec<u8> {
     one_sheet_package(
-        r#"<sheetData><row r="1"><c r="A1"><f>SUM(</f></c><c r="B1"><f>SUM(</f><v></v></c></row></sheetData>"#,
+        concat!(
+            r#"<sheetData><row r="1"><c r="A1"><f>SUM(</f></c>"#,
+            r#"<c r="B1"><f>SUM(</f><v></v></c><c r="C1" t="n"><f>SUM(</f><v/></c>"#,
+            r#"<c r="D1" t="str"><f>SUM(</f><v/></c><c r="E1" t="str"><f>SUM(</f></c>"#,
+            "</row></sheetData>",
+        ),
         &[],
         Vec::new(),
     )
@@ -1341,17 +1346,29 @@ fn a_recalculation_that_only_finds_a_cycle_moves_the_version() {
 }
 
 #[test]
-fn an_empty_formula_value_is_missing_only_where_the_file_stored_none() {
+fn empty_numeric_formula_results_are_missing_until_recalculation() {
     let bytes = blank_results_fixture();
     let stored = export(&bytes, json!({}));
+    for a1 in ["A1", "B1", "C1"] {
+        let exported = cell(&stored, 0, a1);
+        assert_eq!(exported.value, XlsxExportValue::Empty, "{a1}");
+        assert_eq!(
+            exported.formula_result,
+            Some(XlsxFormulaResult::Missing),
+            "{a1}"
+        );
+    }
+
+    let scoped = export(&bytes, json!({"scope": [{"sheet": 0, "range": "B1:C1"}]}));
+    let mut missing = scoped
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == XlsxExportDiagnosticCode::FormulaResultMissing);
     assert_eq!(
-        cell(&stored, 0, "A1").formula_result,
-        Some(XlsxFormulaResult::Missing)
+        missing.next().unwrap().anchor.as_ref(),
+        Some(&cell(&scoped, 0, "B1").anchor)
     );
-    assert_eq!(
-        cell(&stored, 0, "B1").formula_result,
-        Some(XlsxFormulaResult::Unverified)
-    );
+    assert!(missing.next().is_none());
 
     let mut workbook = Workbook::open(&bytes).unwrap();
     workbook.recalculate_all(CalculationOptions::default());
@@ -1360,7 +1377,7 @@ fn an_empty_formula_value_is_missing_only_where_the_file_stored_none() {
         .unwrap()
         .unwrap()
         .content;
-    for a1 in ["A1", "B1"] {
+    for a1 in ["A1", "B1", "C1"] {
         let exported = cell(&calculated, 0, a1);
         assert_eq!(exported.value, XlsxExportValue::Empty, "{a1}");
         assert_eq!(
@@ -1380,6 +1397,25 @@ fn an_empty_formula_value_is_missing_only_where_the_file_stored_none() {
             .unwrap();
         assert_eq!(to_json(&opened.content), to_json(&calculated));
         assert_eq!(workbook.save().unwrap(), bytes);
+    }
+}
+
+#[test]
+fn an_empty_formula_string_is_a_result_only_with_a_value_element() {
+    let stored = export(&blank_results_fixture(), json!({}));
+    for (a1, result) in [
+        ("D1", XlsxFormulaResult::Unverified),
+        ("E1", XlsxFormulaResult::Missing),
+    ] {
+        let exported = cell(&stored, 0, a1);
+        assert_eq!(
+            exported.value,
+            XlsxExportValue::Text {
+                value: String::new()
+            },
+            "{a1}"
+        );
+        assert_eq!(exported.formula_result, Some(result), "{a1}");
     }
 }
 

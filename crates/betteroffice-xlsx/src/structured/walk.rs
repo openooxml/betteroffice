@@ -1251,11 +1251,9 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// What is known about a formula cell's stored result. A result counts as missing only
-    /// while nothing has calculated since a package that stored none was read; once
-    /// something has, or the cell cannot be traced to its source, it is uncertain. An empty
-    /// value is a stored result only while nothing has calculated since a package that
-    /// stored it was read.
+    /// Outside array ranges, an empty value counts as missing if the cell can be traced
+    /// to the file and nothing has calculated or changed since it was read. An empty
+    /// string in a stored value element counts as a result.
     fn formula_result(
         &mut self,
         index: usize,
@@ -1297,8 +1295,8 @@ impl Walk<'_> {
             None => Some(false),
         };
         Ok(match uncached {
-            Some(true) if !source.edited => XlsxFormulaResult::Missing,
-            Some(false) if !empty || !source.edited => XlsxFormulaResult::Unverified,
+            Some(false) if !empty => XlsxFormulaResult::Unverified,
+            Some(_) if !source.edited => XlsxFormulaResult::Missing,
             _ => XlsxFormulaResult::Uncertain,
         })
     }
