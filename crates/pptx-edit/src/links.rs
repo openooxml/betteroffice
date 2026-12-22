@@ -52,6 +52,27 @@ impl Link {
         self.encoded().into()
     }
 
+    pub(crate) fn with_color(mark: &Any, color: Option<&str>, previous: Option<&str>) -> Any {
+        let Some(color) = color else {
+            return mark.clone();
+        };
+        if previous.is_some_and(|old| {
+            old.trim_start_matches('#')
+                .eq_ignore_ascii_case(color.trim_start_matches('#'))
+        }) {
+            return mark.clone();
+        }
+        let Some(mut link) = Self::decode(mark) else {
+            return mark.clone();
+        };
+        link.2 = true;
+        link.attribute()
+    }
+
+    pub(crate) fn keeps_color(&self) -> bool {
+        self.2
+    }
+
     pub(crate) fn decode(value: &Any) -> Option<Self> {
         let Any::String(json) = value else {
             return None;
@@ -67,7 +88,7 @@ impl Link {
     }
 
     pub fn appearance(&self) -> (bool, bool) {
-        (!self.2, !self.3)
+        (!self.keeps_color(), !self.3)
     }
 
     pub(crate) fn apply(&self, run: &mut RunProperties) {

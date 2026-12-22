@@ -885,11 +885,12 @@ impl DeckSession {
         &self,
         context: &crate::EditCtx,
         story_id: &str,
-        start: u32,
-        end: u32,
+        range: std::ops::Range<u32>,
         text: &str,
         style: &TextStyle,
+        color_chosen: bool,
     ) -> EditResult<TextReceipt> {
+        let (start, end) = (range.start, range.end);
         validate_insertion(text, style)?;
         let (link, joins) = {
             let txn = self.doc.transact();
@@ -899,7 +900,14 @@ impl DeckSession {
             let joins = markers_in(&diffs)
                 .iter()
                 .any(|(at, _)| (start..end).contains(at));
-            (link_in_range(&diffs, start, end), joins)
+            let link = link_in_range(&diffs, start, end).map(|mark| {
+                if color_chosen {
+                    Link::with_color(&mark, style.color.as_deref(), None)
+                } else {
+                    mark
+                }
+            });
+            (link, joins)
         };
         if joins {
             self.delete_text_joining_paragraphs(context, story_id, start, end)?;
@@ -944,7 +952,10 @@ impl DeckSession {
                 .filter(|(latin, _)| *latin == style.font_family.as_deref())
                 .and_then(|(_, east_asian)| east_asian)
                 .map(str::to_owned);
-            (family, link_in_range(&diffs, start, end))
+            let link = link_in_range(&diffs, start, end).map(|mark| {
+                Link::with_color(&mark, style.color.as_deref(), color_at(&diffs, start))
+            });
+            (family, link)
         } else {
             (None, None)
         };
@@ -1006,7 +1017,18 @@ impl DeckSession {
                 )
             };
             let (east_asian, inherit_strike, link) = match mode {
-                TextInsertion::Typing => (typing_font(), true, link_in_range(&diffs, index, index)),
+                TextInsertion::Typing => {
+                    let link = link_in_range(&diffs, index, index);
+                    if style.color.is_none()
+                        && link
+                            .as_ref()
+                            .and_then(Link::decode)
+                            .is_some_and(|mark| mark.keeps_color())
+                    {
+                        style.color = color_at(&diffs, index.saturating_sub(1)).map(str::to_owned);
+                    }
+                    (typing_font(), true, link)
+                }
                 #[cfg(feature = "engine")]
                 TextInsertion::Input(mark) => (typing_font(), true, mark),
                 TextInsertion::WithEastAsian {
@@ -1189,6 +1211,10 @@ impl DeckSession {
         let story = self.story_mut(&txn, story_id)?;
         check_text_bounds(&story, &txn, start, end)?;
         let text = text_in_range(&story, &txn, start, end);
+        if let Some(color) = patch.color.as_deref() {
+            let ranges = link_color_changes(&story, &txn, start, end, color);
+            links::apply_links(&story, &mut txn, ranges);
+        }
         for (paragraph_index, segment_start, segment_end) in
             paragraph_text_segments(&story, &txn, start, end)
         {
@@ -2033,22 +2059,28 @@ fn replacement_links(
     let suffix = old.len() - changed.end;
     let mut ranges: Vec<(u32, u32, Any)> = Vec::new();
     for i in inserted {
-        let link = if i < changed.start {
-            &links[i]
+        let (link, from) = if i < changed.start {
+            (&links[i], i)
         } else if i >= draft.len() - suffix {
-            &links[old.len() - (draft.len() - i)]
+            let from = old.len() - (draft.len() - i);
+            (&links[from], from)
         } else {
-            &replacement
+            (&replacement, changed.start)
         };
         let end = at + draft[i].0.len_utf16() as u32;
         if let Some(link) = link {
+            let link = Link::with_color(
+                link,
+                draft[i].1.color.as_deref(),
+                old[from].1.color.as_deref(),
+            );
             if let Some((_, last, value)) = ranges.last_mut()
                 && *last == at
-                && *value == *link
+                && *value == link
             {
                 *last = end;
             } else {
-                ranges.push((at, end, link.clone()));
+                ranges.push((at, end, link));
             }
         }
         at = end;
@@ -2066,6 +2098,48 @@ fn replacement_link(links: &[Option<Any>], start: usize, end: usize) -> Option<A
         .iter()
         .all(|link| link.as_ref() == Some(first))
         .then(|| first.clone())
+}
+
+fn color_at(diffs: &[Diff<YChange>], index: u32) -> Option<&str> {
+    let mut offset = 0;
+    for diff in diffs {
+        offset += out_len(&diff.insert);
+        if index < offset {
+            return match diff.attributes.as_ref()?.get("color")? {
+                Any::String(color) => Some(color),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+pub(crate) fn link_color_changes<T: ReadTxn>(
+    story: &TextRef,
+    txn: &T,
+    start: u32,
+    end: u32,
+    color: &str,
+) -> Vec<(u32, u32, Any)> {
+    let mut offset = 0;
+    let mut ranges = Vec::new();
+    for diff in story.diff(txn, YChange::identity) {
+        let next = offset + out_len(&diff.insert);
+        let (from, to) = (start.max(offset), end.min(next));
+        if from < to
+            && let Some(mark) = diff.attributes.as_ref().and_then(|attrs| attrs.get("link"))
+        {
+            let changed = Link::with_color(mark, Some(color), None);
+            if changed != *mark {
+                ranges.push((from, to, changed));
+            }
+        }
+        if next >= end {
+            break;
+        }
+        offset = next;
+    }
+    ranges
 }
 
 fn link_in_range(diffs: &[Diff<YChange>], start: u32, end: u32) -> Option<Any> {

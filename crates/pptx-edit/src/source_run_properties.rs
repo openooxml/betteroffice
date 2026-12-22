@@ -260,6 +260,7 @@ struct SourceToken {
     token: Token,
     value: Option<Any>,
     legacy: Option<Any>,
+    link_color: Option<Any>,
 }
 
 /// A story's live content, read once per attachment and shared by every pass.
@@ -573,7 +574,7 @@ fn recover_story(
                         && candidate.value != candidate.legacy
                         && value(unit) == candidate.legacy
                     {
-                        push_range(&mut ranges, unit, candidate);
+                        push_range(&mut ranges, unit, candidate, story);
                     }
                 }
                 None if foreign(unit) => gap.push(unit),
@@ -602,7 +603,7 @@ fn recover_story(
                 paragraphs.insert(index, position);
             }
             _ => {
-                let values = (&token.value, &token.legacy);
+                let values = (&token.value, &token.legacy, &token.link_color);
                 count += usize::from(previous.is_some_and(|previous| previous != values));
                 previous = Some(values);
             }
@@ -624,6 +625,7 @@ fn recover_story(
             let stretch: Vec<_> = stretch.iter().map(|unit| (*unit, value(unit))).collect();
             recover_stretch(
                 source,
+                story,
                 &changes,
                 window,
                 &stretch,
@@ -676,7 +678,7 @@ fn recover_gap(
         if candidate.value != candidate.legacy
             && property.value(&story.styles[unit.style]) == candidate.legacy
         {
-            push_range(ranges, unit, candidate);
+            push_range(ranges, unit, candidate, story);
         }
     }
 }
@@ -759,8 +761,21 @@ fn exact_positions(
         .collect()
 }
 
-fn push_range(ranges: &mut Vec<(u32, u32, Any)>, unit: &Unit, candidate: &SourceToken) {
-    let value = candidate.value.clone().unwrap_or(Any::Null);
+fn push_range(
+    ranges: &mut Vec<(u32, u32, Any)>,
+    unit: &Unit,
+    candidate: &SourceToken,
+    story: &Story,
+) {
+    let mut value = candidate.value.clone().unwrap_or(Any::Null);
+    if let Some(seed) = &candidate.link_color {
+        let previous = match seed {
+            Any::String(color) => Some(color.as_ref()),
+            _ => None,
+        };
+        let color = story.styles[unit.style].color.as_deref();
+        value = crate::links::Link::with_color(&value, color, previous);
+    }
     match ranges.last_mut() {
         Some((_, end, last)) if *end == unit.start && *last == value => *end = unit.end,
         _ => ranges.push((unit.start, unit.end, value)),
@@ -772,6 +787,7 @@ fn push_range(ranges: &mut Vec<(u32, u32, Any)>, unit: &Unit, candidate: &Source
 /// values and left unresolved when they do not.
 fn recover_stretch(
     source: &[SourceToken],
+    story: &Story,
     changes: &[usize],
     window: Range<usize>,
     stretch: &[(&Unit, Option<Any>)],
@@ -791,7 +807,7 @@ fn recover_stretch(
         if changes[earliest] != changes[latest] {
             unresolved.extend(unit.id);
         } else if candidate.value != candidate.legacy && *value == candidate.legacy {
-            push_range(ranges, unit, candidate);
+            push_range(ranges, unit, candidate, story);
         }
     }
 }
@@ -849,6 +865,7 @@ fn collect_links(
         let Some(body) = crate::target::slide_body(source, slide, shape, id) else {
             return Ok(());
         };
+        let mut colors = token_values(story, SourceProperty::Color).into_iter();
         let mut tokens = Vec::new();
         for (index, paragraph) in body.paragraphs.iter().enumerate() {
             let mut empty = Vec::new();
@@ -859,10 +876,14 @@ fn collect_links(
                     continue;
                 }
                 let value = mark.map(|link| link.attribute());
-                tokens.extend(run.text.chars().map(|ch| SourceToken {
-                    token: Token::Char(ch),
-                    value: value.clone(),
-                    legacy: None,
+                tokens.extend(run.text.chars().map(|ch| {
+                    let color = colors.next().flatten().unwrap_or(Any::Null);
+                    SourceToken {
+                        token: Token::Char(ch),
+                        value: value.clone(),
+                        legacy: None,
+                        link_color: value.is_some().then_some(color),
+                    }
                 }));
             }
             if empty.iter().any(Option::is_some) {
@@ -871,10 +892,12 @@ fn collect_links(
                     serde_json::to_string(&empty).unwrap(),
                 );
             }
+            let _ = colors.next();
             tokens.push(SourceToken {
                 token: Token::Paragraph(index),
                 value: None,
                 legacy: None,
+                link_color: None,
             });
         }
         if tokens.iter().any(|token| token.value.is_some()) {
@@ -917,6 +940,7 @@ fn collect_source_tokens(
                     token,
                     value,
                     legacy,
+                    link_color: None,
                 })
                 .collect();
             sources.push((story.id.clone(), tokens));

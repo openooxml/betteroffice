@@ -791,31 +791,269 @@ fn edited_paragraphs_keep_their_links_styled() {
 }
 
 #[test]
-fn recoloring_a_link_only_changes_its_appearance_with_text_color_enabled() {
-    let (_, hlink) = plain_and_link_colors();
-    for (choice, color) in [
-        (String::new(), hlink.as_str()),
-        (color_choice("hlink"), &hlink),
-        (color_choice("tx"), "#00AA00"),
-    ] {
-        let session = open_linked(&format!("<a:p>{}</a:p>", styled("Link", "", "", &choice)));
-        session
-            .format_text(
-                &EditCtx::local("test"),
-                &story_id(&session),
-                0,
-                4,
-                &TextStylePatch {
-                    color: Some("#00AA00".to_owned()),
-                    ..TextStylePatch::default()
-                },
-            )
-            .unwrap();
-        let expected = [look("Link", color, true)];
+fn recolor_whole_link() {
+    for choice in [String::new(), color_choice("hlink"), color_choice("tx")] {
+        let run = styled("Link", "", "", &choice)
+            .replace(r#"r:id="link""#, r#"r:id="link" tooltip="keep""#);
+        let session = open_linked(&format!("<a:p>{run}</a:p>"));
+        choose_green(&session, 0, 4);
+        let expected = [look("Link", GREEN, true)];
         assert_eq!(looks(&session), expected);
         let saved = session.save().unwrap();
         assert_eq!(looks(&DeckSession::open(&saved, 847).unwrap()), expected);
+        let parts = ooxml_opc::unzip_parts(&saved).unwrap();
+        let (_, slide) = parts
+            .iter()
+            .find(|(path, _)| path == "ppt/slides/slide1.xml")
+            .unwrap();
+        let xml = std::str::from_utf8(slide).unwrap();
+        assert!(xml.contains(r#"tooltip="keep""#));
+        assert_eq!(xml.matches("hlinkClr").count(), 1);
+        assert!(xml.contains(r#"val="tx""#));
     }
+}
+
+const GREEN: &str = "#00AA00";
+const THEME_LINK: &str = "#0563C1";
+
+fn red_link() -> DeckSession {
+    open_linked(&format!("<a:p>{}</a:p>", styled("Link", "", RED, "")))
+}
+
+fn choose_green(session: &DeckSession, start: u32, end: u32) {
+    session
+        .format_text(
+            &EditCtx::local("test"),
+            &story_id(session),
+            start,
+            end,
+            &TextStylePatch {
+                color: Some(GREEN.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+
+fn check_colors(session: &DeckSession, expected: &[(&str, &str, bool)]) {
+    let saved = DeckSession::open(&session.save().unwrap(), 943).unwrap();
+    let colors: Vec<_> = expected
+        .iter()
+        .flat_map(|&(text, color, line)| text.chars().map(move |ch| (ch, color, line)))
+        .collect();
+    for deck in [session, &saved] {
+        let paragraph = rendered(deck);
+        let actual: Vec<_> = paragraph
+            .runs
+            .iter()
+            .flat_map(|run| {
+                run.text
+                    .chars()
+                    .map(move |ch| (ch, run.color.as_str(), run.underline))
+            })
+            .collect();
+        assert_eq!(actual, colors);
+    }
+    let pptx_parse::ShapeNode::Shape(shape) = &saved.package().slides[0].shapes[0] else {
+        panic!()
+    };
+    let flags: Vec<_> = shape.text.as_ref().unwrap().paragraphs[0]
+        .runs
+        .iter()
+        .flat_map(|run| {
+            run.text
+                .chars()
+                .map(move |_| run.properties.hyperlink_text_color)
+        })
+        .collect();
+    let expected_flags: Vec<_> = colors
+        .iter()
+        .map(|&(_, color, line)| line.then_some(color != THEME_LINK))
+        .collect();
+    assert_eq!(flags, expected_flags);
+}
+
+#[test]
+fn recolor_part_undo_redo() {
+    let session = red_link();
+    choose_green(&session, 1, 3);
+    let chosen = [
+        ("L", THEME_LINK, true),
+        ("in", GREEN, true),
+        ("k", THEME_LINK, true),
+    ];
+    check_colors(&session, &chosen);
+    assert!(session.undo());
+    check_colors(&session, &[("Link", THEME_LINK, true)]);
+    assert!(session.redo());
+    check_colors(&session, &chosen);
+}
+
+#[test]
+fn recolor_link_and_plain_text() {
+    let session = open_linked(&format!(
+        "<a:p><a:r><a:t>See </a:t></a:r>{}</a:p>",
+        styled("Link", "", RED, "")
+    ));
+    choose_green(&session, 0, 8);
+    check_colors(&session, &[("See ", GREEN, false), ("Link", GREEN, true)]);
+}
+
+#[test]
+fn bold_keeps_theme_link() {
+    let session = red_link();
+    session
+        .format_text(
+            &EditCtx::local("test"),
+            &story_id(&session),
+            0,
+            4,
+            &TextStylePatch {
+                bold: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    check_colors(&session, &[("Link", THEME_LINK, true)]);
+    assert!(rendered(&session).runs[0].bold);
+}
+
+#[test]
+fn type_inside_recolored_link() {
+    let session = red_link();
+    choose_green(&session, 0, 4);
+    session
+        .insert_text(
+            &EditCtx::local("test"),
+            &story_id(&session),
+            2,
+            "X",
+            &TextStyle::default(),
+        )
+        .unwrap();
+    check_colors(&session, &[("LiXnk", GREEN, true)]);
+}
+
+#[test]
+fn rebuild_compares_link_colors() {
+    use pptx_edit::{TextParagraphDraft, TextRunDraft};
+    for (color, expected) in [
+        (Some(GREEN), GREEN),
+        (Some("#FF0000"), THEME_LINK),
+        (None, THEME_LINK),
+    ] {
+        let session = red_link();
+        let draft = TextParagraphDraft {
+            alignment: None,
+            bullet: None,
+            runs: vec![TextRunDraft {
+                text: "Link".into(),
+                style: TextStyle {
+                    bold: Some(true),
+                    color: color.map(str::to_owned),
+                    ..Default::default()
+                },
+            }],
+        };
+        session
+            .set_story_paragraphs(&EditCtx::local("test"), &story_id(&session), &[draft])
+            .unwrap();
+        check_colors(&session, &[("Link", expected, true)]);
+    }
+}
+
+#[test]
+fn replacement_compares_link_colors() {
+    use pptx_edit::{ProposalEdit, ProposalRequest};
+    for (color, expected) in [(GREEN, GREEN), ("#FF0000", THEME_LINK)] {
+        let session = red_link();
+        let proposal = session
+            .propose(ProposalRequest {
+                agent_id: "test".into(),
+                note: None,
+                edits: vec![ProposalEdit::ReplaceText {
+                    story_id: story_id(&session),
+                    start: 0,
+                    end: 4,
+                    text: "More".into(),
+                    style: Some(TextStyle {
+                        color: Some(color.into()),
+                        ..Default::default()
+                    }),
+                }],
+            })
+            .unwrap();
+        session.accept_proposal(&proposal.id, false).unwrap();
+        check_colors(&session, &[("More", expected, true)]);
+    }
+}
+
+#[test]
+fn batch_chooses_existing_text_color() {
+    use pptx_edit::{EditRequest, EditStep, StoryTarget, TextTarget};
+    let session = red_link();
+    let slide = session.slide_scope(0).unwrap().slide;
+    let within = StoryTarget {
+        slide_id: slide.id,
+        shape_id: slide.shapes[0].id.clone(),
+        story_id: story_id(&session),
+    };
+    let request = EditRequest {
+        expect_version: session.version(),
+        source: Default::default(),
+        history: Default::default(),
+        steps: vec![EditStep::FormatText {
+            target: TextTarget::Search {
+                within,
+                text: "Link".into(),
+            },
+            patch: TextStylePatch {
+                color: Some("#FF0000".into()),
+                ..Default::default()
+            },
+            expect: None,
+        }],
+    };
+    assert!(session.apply_edits(&request).unwrap().unwrap().applied);
+    check_colors(&session, &[("Link", "#FF0000", true)]);
+}
+
+#[test]
+fn proposal_chooses_existing_text_color() {
+    use pptx_edit::{ProposalEdit, ProposalRequest};
+    let session = red_link();
+    let proposal = session
+        .propose(ProposalRequest {
+            agent_id: "test".into(),
+            note: None,
+            edits: vec![ProposalEdit::FormatText {
+                story_id: story_id(&session),
+                start: 0,
+                end: 4,
+                patch: TextStylePatch {
+                    color: Some("#FF0000".into()),
+                    ..Default::default()
+                },
+            }],
+        })
+        .unwrap();
+    assert!(session.accept_proposal(&proposal.id, false).unwrap().applied);
+    check_colors(&session, &[("Link", "#FF0000", true)]);
+}
+
+#[test]
+fn legacy_recolored_link() {
+    let (source, update) = legacy_state(true);
+    let session = DeckSession::open_from_update_with_source(&update, &source, 944).unwrap();
+    assert!(!session.can_undo());
+    check_colors(
+        &session,
+        &[
+            ("a", "#000000", false),
+            ("a", GREEN, true),
+            ("😀", THEME_LINK, true),
+        ],
+    );
 }
 
 #[test]
@@ -965,6 +1203,10 @@ fn inserted_column_then_join() {
 }
 
 fn legacy() -> (Vec<u8>, Vec<u8>) {
+    legacy_state(false)
+}
+
+fn legacy_state(recolored: bool) -> (Vec<u8>, Vec<u8>) {
     let paragraph = format!("<a:p><a:r><a:t>a</a:t></a:r>{}</a:p>", run("a😀", JUMP));
     let bytes = bytes(&paragraph, "");
     let package = pptx_parse::parse_pptx(&bytes).unwrap();
@@ -973,6 +1215,9 @@ fn legacy() -> (Vec<u8>, Vec<u8>) {
     let pptx_parse::ShapeNode::Shape(shape) = &mut seed.slides[0].shapes[0] else { panic!() };
     shape.text.as_mut().unwrap().paragraphs[0].runs[1].properties = Default::default();
     let session = DeckSession::from_package_with_source(seed, &bytes, 923).unwrap();
+    if recolored {
+        choose_green(&session, 1, 2);
+    }
     {
         let mut txn = session.yrs_doc().transact_mut();
         let meta = txn.get_map("pptx:meta").unwrap();

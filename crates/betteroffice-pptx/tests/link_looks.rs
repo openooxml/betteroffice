@@ -232,8 +232,12 @@ fn link_looks_survive_save() {
                     .unwrap();
                 let xml = String::from_utf8(xml).unwrap();
                 let links = xml.matches("<a:hlinkClick").count();
-                let expected = if kind == "tx" { links } else { 0 };
-                assert_eq!(xml.matches("hlinkClr").count(), expected, "{row}");
+                let choices = xml.matches("hlinkClr").count();
+                if kind == "tx" {
+                    assert_eq!(choices, links, "{row}");
+                } else {
+                    assert_eq!(choices > 0, matches!(op, "recolour" | "part" | "then-type"), "{row}");
+                }
                 if op == "none" {
                     assert_eq!(saved, bytes, "{row}");
                 }
@@ -254,14 +258,21 @@ fn link_looks_survive_save() {
                     }
                     if linked {
                         assert_eq!(line, kind != "hidden", "{row} at {i}");
-                        if kind != "tx" {
+                        let chosen = match op {
+                            "recolour" => (start..end).contains(&i),
+                            "part" => (start + 1..start + 3).contains(&i),
+                            "then-type" => (start..end + 1).contains(&i),
+                            _ => false,
+                        };
+                        if chosen {
+                            let typed = op == "then-type" && i == start + 2;
+                            assert_eq!(color, if typed { "#334455" } else { RED }, "{row} at {i}");
+                        } else if kind != "tx" {
                             let theme = if op == "layout" { "#4472C4" } else { "#0563C1" };
                             assert_eq!(color, theme, "{row} at {i}");
                         }
                     }
-                    if (op == "plain" && i < start)
-                        || (op == "recolour" && kind == "tx" && (start..end).contains(&i))
-                    {
+                    if op == "plain" && i < start {
                         assert_eq!((color, b[i].1), (RED, RED), "{row} at {i}");
                     }
                 }

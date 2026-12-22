@@ -3838,7 +3838,16 @@ fn apply_run_properties(
     }
     let source = parse_run_properties(Some(base));
     if prefixes.live_links && !same_link(&source, properties) {
-        apply_link(base, properties, prefixes);
+        if properties.hyperlink_text_color == Some(true)
+            && source.hyperlink_relationship_id == properties.hyperlink_relationship_id
+            && source.hyperlink_action == properties.hyperlink_action
+            && source.underline_no_fill == properties.underline_no_fill
+            && let Some(link) = base.child_mut("hlinkClick")
+        {
+            keep_link_text_color(link, prefixes);
+        } else {
+            apply_link(base, properties, prefixes);
+        }
     }
     let authored = source.color;
     let keeps_fill = authored == properties.color
@@ -4081,6 +4090,32 @@ fn same_link(a: &RunProperties, b: &RunProperties) -> bool {
                 && a.underline_no_fill == b.underline_no_fill))
 }
 
+fn keep_link_text_color(link: &mut XmlElement, prefixes: &Prefixes) {
+    const NAMESPACE: &str = "http://schemas.microsoft.com/office/drawing/2018/hyperlinkcolor";
+    if link.child("extLst").is_none() {
+        let list = XmlElement::new(prefixes.drawing("extLst"));
+        link.children.push(XmlNode::Element(list));
+    }
+    let Some(list) = link.child_mut("extLst") else {
+        return;
+    };
+    for child in &mut list.children {
+        if let XmlNode::Element(extension) = child
+            && let Some(color) = extension.child_mut("hlinkClr")
+        {
+            color.set_attribute("val", "tx");
+            return;
+        }
+    }
+    let color = XmlElement::new("ahyp:hlinkClr")
+        .with_attribute("xmlns:ahyp", NAMESPACE)
+        .with_attribute("val", "tx");
+    let extension = XmlElement::new(prefixes.drawing("ext"))
+        .with_attribute("uri", "{A12FA001-AC4F-418D-AE19-62706E023703}")
+        .with_child(color);
+    list.children.push(XmlNode::Element(extension));
+}
+
 fn apply_link(base: &mut XmlElement, run: &RunProperties, prefixes: &Prefixes) {
     base.children.retain(|node| {
         !matches!(node, XmlNode::Element(element) if element.local_name() == "hlinkClick")
@@ -4096,13 +4131,7 @@ fn apply_link(base: &mut XmlElement, run: &RunProperties, prefixes: &Prefixes) {
         link.set_attribute("action", action.clone());
     }
     if run.hyperlink_text_color == Some(true) {
-        let color = XmlElement::new("ahyp:hlinkClr")
-            .with_attribute("xmlns:ahyp", "http://schemas.microsoft.com/office/drawing/2018/hyperlinkcolor")
-            .with_attribute("val", "tx");
-        let extension = XmlElement::new(prefixes.drawing("ext"))
-            .with_attribute("uri", "{A12FA001-AC4F-418D-AE19-62706E023703}")
-            .with_child(color);
-        link = link.with_child(XmlElement::new(prefixes.drawing("extLst")).with_child(extension));
+        keep_link_text_color(&mut link, prefixes);
     }
     if run.underline_no_fill
         || base

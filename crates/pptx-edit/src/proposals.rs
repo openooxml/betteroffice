@@ -528,7 +528,9 @@ impl DeckSession {
             resolved,
             ..
         } = self.preview_edits(&proposal.edits, force)?;
-        let applied = before != snapshot;
+        let applied = before != snapshot
+            || crate::save::collect_run_data(&preview, &snapshot)?
+                != crate::save::collect_run_data(self, &before)?;
         if applied {
             let (_, update) = preview.staged_update(&self.doc.transact().state_vector())?;
             let isolated = proposal.edits.iter().any(|edit| {

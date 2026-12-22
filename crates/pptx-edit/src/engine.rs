@@ -205,6 +205,8 @@ struct CaretAnchorJson {
 struct InsertTextArgs {
     story_id: String,
     replace_end: Option<u32>,
+    #[serde(default)]
+    color_chosen: bool,
     index: u32,
     text: String,
     #[serde(default)]
@@ -1419,10 +1421,10 @@ impl Document {
                 .replace_input(
                     &local_context(),
                     &args.story_id,
-                    args.index,
-                    end,
+                    args.index..end,
                     &args.text,
                     &args.style,
+                    args.color_chosen,
                 )
                 .map_err(message_error);
         }

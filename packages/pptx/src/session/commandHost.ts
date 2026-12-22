@@ -1807,11 +1807,13 @@ export function registerPresentationCommandHandlers(
       if (!grouped || !typing || typing.target !== storyKey(at) || typing.group !== group ||
         typing.kind !== command.kind || time < typing.time || time - typing.time >= 500 ||
         at.anchor !== typing.position || at.focus !== typing.position) opened.addUndoBoundary();
-      if (text && (end > start || text.includes('\n'))) {
+      const colorChosen = (command.kind === 'insertText' || command.kind === 'replaceText' ||
+        command.kind === 'compositionCommit') && (command.payload.style ?? storedMarks).color !== undefined;
+      if (text && (end > start || text.includes('\n') || colorChosen)) {
         const context = presentationContexts.get(opened);
         if (!context || context.peer) throw new Error('Presentation text replacement is unavailable');
         context.jsonWasmCall(() => context.doc.insertTextJson(JSON.stringify({
-          storyId: at.storyId, index: start, replaceEnd: end, text, style: style && insertionStyle(style),
+          storyId: at.storyId, index: start, replaceEnd: end, text, colorChosen, style: style && insertionStyle(style),
         })), true);
       } else if (end > start) {
         if (joinsParagraphs) presentationDeleteTextJoiningParagraphs(opened, at.storyId, start, end);
