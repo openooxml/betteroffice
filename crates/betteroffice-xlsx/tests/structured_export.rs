@@ -1679,7 +1679,12 @@ fn markdown_keeps_a_formula_without_a_result_after_a_format_edit() {
         )
         .unwrap()
         .unwrap();
-    assert!(rendered.content.markdown.contains("| 1 | `=1+1` | 50.00% |"));
+    assert!(
+        rendered
+            .content
+            .markdown
+            .contains("| 1 | `=1+1` | 50.00% |")
+    );
 }
 
 #[test]
@@ -1813,7 +1818,11 @@ fn markdown_formulas_cannot_add_anchor_markers() {
             &XlsxMarkdownOptions::default(),
         )
         .unwrap();
-        assert!(rendered.markdown.contains(expected), "{}", rendered.markdown);
+        assert!(
+            rendered.markdown.contains(expected),
+            "{}",
+            rendered.markdown
+        );
         assert_eq!(
             markers(&rendered.markdown),
             rendered
