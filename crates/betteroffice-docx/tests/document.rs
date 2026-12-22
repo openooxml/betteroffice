@@ -60,6 +60,48 @@ fn opens_edits_saves_and_reopens_typed_structure() {
     assert_eq!(reopened.headers().len(), 1);
 }
 
+#[test]
+fn negative_revision_ids_survive_an_unrelated_edit() {
+    let document = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body><w:p w14:paraId="11111111"><w:ins w:id="-3" w:author="Editor" w:date="2025-01-01T00:00:00Z"><w:r><w:t>Inserted</w:t></w:r></w:ins></w:p><w:p w14:paraId="22222222"><w:del w:id="-7" w:author="Editor" w:date="2025-01-01T00:00:00Z"><w:r><w:delText>Deleted</w:delText></w:r></w:del></w:p><w:p w14:paraId="33333333"><w:r><w:t>Third</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#;
+    let parts = vec![
+        (
+            "[Content_Types].xml".to_owned(),
+            br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_vec(),
+        ),
+        (
+            "_rels/.rels".to_owned(),
+            br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_vec(),
+        ),
+        ("word/document.xml".to_owned(), document.to_vec()),
+    ];
+    let source = ooxml_opc::rezip_parts(&parts).unwrap();
+    let mut document = Document::open(&source).unwrap();
+    document
+        .replace_paragraph_text("33333333", "Third edited")
+        .unwrap();
+    let saved = document.save().unwrap();
+    let xml = String::from_utf8(
+        ooxml_opc::unzip_parts(&saved)
+            .unwrap()
+            .into_iter()
+            .find(|(name, _)| name == "word/document.xml")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    assert!(xml.contains(r#"<w:ins w:id="-3""#), "{xml}");
+    assert!(xml.contains(r#"<w:del w:id="-7""#), "{xml}");
+    assert!(xml.contains("Third edited"), "{xml}");
+    let reopened = Document::open(&saved).unwrap();
+    for (para_id, expected) in [("11111111", -3.0), ("22222222", -7.0)] {
+        let paragraph = reopened.paragraph(para_id).unwrap();
+        let [ParagraphContent::Tracked(change)] = paragraph.content.as_slice() else {
+            panic!("expected a tracked change in {para_id}");
+        };
+        assert_eq!(change.info.id, expected, "{para_id}");
+    }
+}
+
 fn assert_send_sync<T: Send + Sync>() {}
 
 /// `Document` backs language bindings (`#[pyclass]` requires `Send`), so this
