@@ -5039,7 +5039,11 @@ describe('peerless workbook worker editor', () => {
       if (cut) await act(async () => host.ack(host.sent[0]));
       expect(host.cells.get('0:0:0')).toBe(cut ? '' : '=B1');
       fireEvent.keyDown(scroll, { key: 'ArrowDown' });
-      await act(async () => host.ack(host.sent[host.sent.length - 1]));
+      await act(async () => {
+        const select = await host.commandAt(cut ? 1 : 0);
+        expect(select.kind).toBe('select');
+        host.ack(select);
+      });
       await act(async () => pasteWritten(scroll, clipboard));
       const command = host.sent[host.sent.length - 1];
       if (command.kind !== 'editCells') throw new Error('Expected pasted cells');
@@ -5108,6 +5112,42 @@ describe('peerless workbook worker editor', () => {
       expect(host.cells.get('0:0:0')).toBe('initial');
     });
   }
+
+  it('disarms without reading or stopping a paste the host cancelled', async () => {
+    const host = peerlessHarness();
+    const cancel = (event: ClipboardEvent) => event.preventDefault();
+    document.defaultView!.addEventListener('paste', cancel, { capture: true, once: true });
+    restorers.push(() => document.defaultView!.removeEventListener('paste', cancel, true));
+    const scroll = (await host.mount()).getByTestId('xlsx-scroll');
+    const seen = mock(() => {});
+    scroll.addEventListener('paste', seen);
+    act(() => scroll.focus());
+    fireEvent.keyDown(scroll, pasteKey);
+    const getData = mock(() => 'cancelled');
+    expect(fireEvent.paste(scroll, { clipboardData: { types: ['text/plain'], getData } })).toBe(false);
+    expect(fireEvent.paste(scroll)).toBe(true);
+    await act(async () => {});
+    expect(seen).toHaveBeenCalledTimes(2);
+    expect(getData).not.toHaveBeenCalled();
+    expect(host.sent).toEqual([]);
+  });
+
+  it('leaves every paste target alone when the paste shortcut is disabled', async () => {
+    const host = peerlessHarness();
+    const read = forbidClipboardReads();
+    const view = await host.mount(undefined, false, { shortcuts: { paste: null } });
+    const scroll = view.getByTestId('xlsx-scroll');
+    const getData = mock(() => 'disabled');
+    act(() => scroll.focus());
+    for (const target of [scroll, document.body, view.getByTestId('xlsx-formula-input')]) {
+      expect(fireEvent.keyDown(scroll, pasteKey)).toBe(true);
+      expect(fireEvent.paste(target, { clipboardData: { types: ['text/plain'], getData } })).toBe(true);
+    }
+    await act(async () => {});
+    expect(getData).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    expect(host.sent).toEqual([]);
+  });
 
   it('isolates grid paste from host and textarea listeners', async () => {
     const host = peerlessHarness(false, true);

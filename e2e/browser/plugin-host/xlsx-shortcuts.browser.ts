@@ -4,6 +4,8 @@ type Probe = {
   issues: { code: string; id: string; chord?: string; other?: string }[];
   hostKeys: { key: string; prevented: boolean }[];
   pluginRuns: number;
+  changes: number;
+  version(): Promise<string>;
   load(shortcuts: unknown): Promise<void>;
   bold(): boolean | 'mixed' | null;
   italic(): boolean | 'mixed' | null;
@@ -13,16 +15,60 @@ const read = <T>(page: Page, pick: (probe: Probe) => T) =>
   page.evaluate((source) => new Function('probe', `return (${source})(probe)`)(
     (window as unknown as { __shortcuts: Probe }).__shortcuts), pick.toString()) as Promise<T>;
 
-async function open(page: Page, mode: string, shortcuts: unknown) {
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+async function load(page: Page, mode: string, shortcuts: unknown) {
   await page.goto(`/xlsx-shortcuts.html?mode=${mode}`);
   await page.evaluate((map) => (window as unknown as { __shortcuts: Probe }).__shortcuts.load(map), shortcuts);
   const grid = page.getByTestId('xlsx-scroll');
   await expect(grid.locator('canvas').first()).toBeVisible({ timeout: 120_000 });
   await expect(page.getByTestId('xlsx-name-box')).toHaveValue('A1', { timeout: 60_000 });
   await expect.poll(() => read(page, (probe) => probe.bold()), { timeout: 60_000 }).not.toBeNull();
+  return grid;
+}
+
+async function open(page: Page, mode: string, shortcuts: unknown) {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const grid = await load(page, mode, shortcuts);
   await grid.focus();
   return grid;
+}
+
+for (const scenario of ['default', 'disabled', 'cancelled', 'outside selection']) {
+  test(`xlsx keyboard paste after clicking a cell, ${scenario}`, async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-write']);
+    if (scenario === 'cancelled') await page.addInitScript(() => {
+      window.addEventListener('paste', (event) => event.preventDefault(), true);
+    });
+    const grid = await load(page, 'async', scenario === 'disabled' ? { paste: null } : {});
+    await page.evaluate(() => navigator.clipboard.writeText('outside text'));
+    await page.evaluate((select) => {
+      document.addEventListener('paste', (event) => { document.body.dataset.paste = String(event.defaultPrevented); });
+      if (!select) return;
+      const paragraph = document.createElement('p');
+      paragraph.style.cssText = 'position:fixed;top:0;right:0';
+      paragraph.textContent = 'page selection';
+      paragraph.addEventListener('paste', () => { paragraph.dataset.pasted = 'true'; });
+      document.body.append(paragraph);
+      document.getSelection()!.selectAllChildren(paragraph);
+    }, scenario === 'outside selection');
+    if (scenario === 'outside selection') expect(await page.evaluate(() => document.getSelection()?.toString())).toBe('page selection');
+    const a1 = (await page.getByTestId('xlsx-selection').boundingBox())!;
+    await page.mouse.click(a1.x + 8, a1.y + a1.height + 5);
+    await expect(grid).toBeFocused();
+    await expect(page.getByTestId('xlsx-name-box')).toHaveValue('A2');
+    const version = () => read(page, (probe) => probe.version());
+    const before = await version();
+    await page.keyboard.press('ControlOrMeta+v');
+    if (scenario === 'disabled' || scenario === 'cancelled') {
+      await expect(page.locator('body')).toHaveAttribute('data-paste', String(scenario === 'cancelled'));
+      expect(await version()).toBe(before);
+      expect(await read(page, (probe) => probe.changes)).toBe(0);
+    } else {
+      await expect(page.getByTestId('xlsx-formula-input')).toHaveValue('outside text');
+      expect(await version()).not.toBe(before);
+      expect(await read(page, (probe) => probe.changes)).toBe(1);
+      await expect(page.locator('p[data-pasted]')).toHaveCount(0);
+    }
+  });
 }
 
 const cellMenu = (page: Page) => page.getByRole('menu', { name: 'Cell menu', exact: true });

@@ -2241,7 +2241,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       const paste = armedPaste.current;
       armedPaste.current = null;
       const grid = scrollRef.current;
-      if (!paste || !grid) return;
+      if (!paste || event.defaultPrevented || !grid) return;
       const active = (grid.getRootNode() as Document | ShadowRoot).activeElement;
       if (!grid.contains(active) || isTextField(active) || inPluginChrome(active)) return;
       event.preventDefault();
