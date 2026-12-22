@@ -4997,6 +4997,8 @@ describe('peerless workbook worker editor', () => {
 
   for (const [language, i18n] of [['English', en], ['German', de]] as const) {
     it(`shows only the ${language} clipboard notice when paste values only is denied`, async () => {
+      const expected = i18n.commands?.reasons?.clipboardDenied;
+      if (!expected) throw new Error(`Missing ${language} clipboard denial message`);
       const host = peerlessHarness();
       const readText = mock(async () => { throw new DOMException('Paste denied', 'NotAllowedError'); });
       replaceClipboard('readText', readText);
@@ -5005,7 +5007,7 @@ describe('peerless workbook worker editor', () => {
       act(() => scroll.focus());
       await act(async () => fireEvent.keyDown(scroll, { ...pasteKey, shiftKey: true }));
       expect(readText).toHaveBeenCalledTimes(1);
-      expect(view.getByTestId('xlsx-input-refusal').textContent).toBe(i18n.commands?.reasons?.clipboardDenied);
+      expect(view.getByTestId('xlsx-input-refusal').textContent).toBe(expected);
     });
   }
 
