@@ -3415,6 +3415,13 @@ export declare function typingStyle<T extends {
 export declare function insertionStyle<T extends {
     strike?: string | null;
 }>(style: T): T;
+export type StoryFormatting = StorySnapshot & {
+    paragraphs: {
+        linked?: boolean;
+    }[];
+};
+/** Whether text typed at `position` near a link joins a run that has no colour of its own. */
+export declare function linkInheritsColorAt(story: StorySnapshot, formatting: StoryFormatting, position: number): boolean;
 export declare function insertionStyleFromSelection(story: StorySnapshot, anchor: number, focus: number, storedMarks: TextStyle): TextStyle;
 export declare function insertionEchoRun(story: StorySnapshot, anchor: number, focus: number, storedMarks: TextStyle): {
     neighbour: 'before' | 'after';
@@ -4972,7 +4979,7 @@ export interface PptxPngOptions {
 
 // ---- worker.d.ts ----
 /** @internal */
-export { DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection, selectionFormattingFromStory, storyFormattingFromStory, } from './textFormatting';
+export { DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection, linkInheritsColorAt, selectionFormattingFromStory, storyFormattingFromStory, } from './textFormatting';
 /** @internal */
 export type { EffectiveTextStyle, SelectionTextFormatting } from './textFormatting';
 /** @internal */

@@ -129,6 +129,18 @@ impl DeckSession {
                     style: TextStyle::default(),
                 });
             }
+            paragraph.linked = cascade.primary.is_some_and(|body| {
+                let sources = paragraph.source_paragraphs.iter().map(|source| &source.id);
+                let own = paragraph
+                    .source_paragraphs
+                    .is_empty()
+                    .then_some(&paragraph.id);
+                sources
+                    .chain(own)
+                    .filter_map(|id| source_paragraph(body, &story_id, id))
+                    .flat_map(|source| &source.runs)
+                    .any(|run| run.properties.is_link())
+            });
             for run in &mut paragraph.runs {
                 run.style =
                     inherited_text_style(&run.style, properties.default_run.as_ref(), &theme);

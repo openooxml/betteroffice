@@ -1086,9 +1086,21 @@ pub struct RunProperties {
     pub hyperlink_relationship_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hyperlink_action: Option<String>,
+    /// `ahyp:hlinkClr val="tx"`: the link keeps the text colour instead of the theme's `hlink`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hyperlink_text_color: bool,
+    /// `a:uFill/a:noFill`: the underline is not painted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub underline_no_fill: bool,
     /// `a:rPr/a:effectLst`: the shadow PowerPoint draws behind the glyphs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effects: Option<ShapeEffects>,
+}
+
+impl RunProperties {
+    pub fn is_link(&self) -> bool {
+        self.hyperlink_relationship_id.is_some() || self.hyperlink_action.is_some()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

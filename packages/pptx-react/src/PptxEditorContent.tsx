@@ -11,7 +11,7 @@ import type {
   PptxEditRefusal, PptxEditRequest, PptxEditResult, PptxPresencePeer, PresentationHandle, Proposal,
   ProposalDiffSlide, SlideDisplayList, StorySnapshot, TextBoxPrimitive, TextStylePatch,
 } from '@betteroffice/pptx';
-import { presentationMetadata, presentationStoryFormatting, type PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
+import { linkInheritsColorAt, presentationMetadata, presentationStoryFormatting, type PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
 import { guardedSaves } from './guardedSaves';
 import { useTranslation } from './i18n';
 import { defaultInsertLayoutPath, isEmptyEditablePlaceholder } from './slideLayouts';
@@ -526,6 +526,7 @@ export function PptxEditorContent({
   const [dragPreview, setDragPreview] = useState<ShapeDragPreview | null>(null);
   const [textBoxPreview, setTextBoxPreview] = useState<TextBoxPreview | null>(null);
   const [textStyle, setTextStyle, textStyleRef] = useSyncedState(initialStyle);
+  const caretRef = useRef<{ color: string; formatting: StorySnapshot } | null>(null);
   const [zoom, setZoom, zoomRef] = useSyncedState<PptxZoom>(initialPptxZoom(initialZoom));
   const [activeTool, setActiveTool, activeToolRef] = useSyncedState<PptxEditorTool>('select');
   const [hoverTarget, setHoverTarget] = useState<HoverTarget | null>(null);
@@ -1473,14 +1474,14 @@ export function PptxEditorContent({
       } catch {
         story = handle.story(selection.storyId);
       }
-      setTextStyle(
-        effectiveStyleFromSelection(
-          story,
-          selection.anchor,
-          selection.focus,
-          initialStyle
-        )
+      const style = effectiveStyleFromSelection(
+        story,
+        selection.anchor,
+        selection.focus,
+        initialStyle
       );
+      caretRef.current = { color: style.color, formatting: story };
+      setTextStyle(style);
     } catch (value) {
       reportError(value);
     }
@@ -2323,7 +2324,11 @@ export function PptxEditorContent({
       }
       if (isCharacter(input)) {
         if (start !== end) handle.deleteText(selection.storyId, start, end);
-        handle.insertText(selection.storyId, start, input.key, insertionStyle(textStyleRef.current));
+        const { color, ...inherited } = insertionStyle(textStyleRef.current);
+        const caret = caretRef.current;
+        const inheritsColor = color === caret?.color &&
+          linkInheritsColorAt(handle.story(selection.storyId), caret.formatting, start);
+        handle.insertText(selection.storyId, start, input.key, inheritsColor ? inherited : { ...inherited, color });
         const next = start + input.key.length;
         return edited({ ...selection, anchor: next, focus: next });
       }

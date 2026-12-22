@@ -3854,6 +3854,9 @@ fn apply_run_properties(
             position,
             XmlNode::Element(XmlElement::new(prefixes.drawing("solidFill")).with_child(color)),
         );
+        if let Some(link) = base.child_mut("hlinkClick") {
+            keep_link_text_color(link, prefixes);
+        }
     }
     if let Some(family) = &properties.font_family {
         set_typeface_child(base, "latin", family, &POST_LATIN_ELEMENTS, prefixes);
@@ -3868,6 +3871,33 @@ fn apply_run_properties(
     if let Some(family) = &properties.east_asian_font_family {
         set_typeface_child(base, "ea", family, &POST_LATIN_ELEMENTS[1..], prefixes);
     }
+}
+
+/// PowerPoint ignores a link's own fill unless this extension asks for it.
+fn keep_link_text_color(link: &mut XmlElement, prefixes: &Prefixes) {
+    const NAMESPACE: &str = "http://schemas.microsoft.com/office/drawing/2018/hyperlinkcolor";
+    if link.child("extLst").is_none() {
+        let list = XmlElement::new(prefixes.drawing("extLst"));
+        link.children.push(XmlNode::Element(list));
+    }
+    let Some(list) = link.child_mut("extLst") else {
+        return;
+    };
+    for child in &mut list.children {
+        if let XmlNode::Element(extension) = child
+            && let Some(color) = extension.child_mut("hlinkClr")
+        {
+            color.set_attribute("val", "tx");
+            return;
+        }
+    }
+    let color = XmlElement::new("ahyp:hlinkClr")
+        .with_attribute("xmlns:ahyp", NAMESPACE)
+        .with_attribute("val", "tx");
+    let extension = XmlElement::new(prefixes.drawing("ext"))
+        .with_attribute("uri", "{A12FA001-AC4F-418D-AE19-62706E023703}")
+        .with_child(color);
+    list.children.push(XmlNode::Element(extension));
 }
 
 fn set_typeface_child(

@@ -252,6 +252,7 @@ impl FloatBitsWalk for pptx_edit::ParagraphSnapshot {
             level,
             bullet_json,
             runs,
+            linked,
         } = self;
         id.float_bits(out);
         source_paragraphs.float_bits(out);
@@ -260,6 +261,7 @@ impl FloatBitsWalk for pptx_edit::ParagraphSnapshot {
         level.float_bits(out);
         bullet_json.float_bits(out);
         runs.float_bits(out);
+        linked.float_bits(out);
     }
 }
 
@@ -623,6 +625,8 @@ impl FloatBitsWalk for pptx_parse::RunProperties {
             language,
             hyperlink_relationship_id,
             hyperlink_action,
+            hyperlink_text_color,
+            underline_no_fill,
             effects,
         } = self;
         font_size_pt.float_bits(out);
@@ -640,6 +644,8 @@ impl FloatBitsWalk for pptx_parse::RunProperties {
         language.float_bits(out);
         hyperlink_relationship_id.float_bits(out);
         hyperlink_action.float_bits(out);
+        hyperlink_text_color.float_bits(out);
+        underline_no_fill.float_bits(out);
         effects.float_bits(out);
     }
 }

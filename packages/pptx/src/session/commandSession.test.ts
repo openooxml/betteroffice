@@ -1238,6 +1238,35 @@ for (const kind of ['insertText', 'replaceText', 'compositionCommit'] as const) 
   });
 }
 
+for (const [name, style, color] of [
+  ['joins the link', undefined, null],
+  ['keeps a chosen colour', { color: '#111827' }, '#111827'],
+] as const) {
+  test(`text typed inside a link ${name}`, async () => {
+    const zip = await JSZip.loadAsync(await deck(['alpha']));
+    const path = 'ppt/slides/slide1.xml';
+    zip.file(path, (await zip.file(path)!.async('string')).replace(/<a:rPr[^>]*>/,
+      '$&<a:hlinkClick xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="" action="ppaction://hlinkshowjump?jump=nextslide"/>'));
+    const session = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+    try {
+      const { storyId } = (await session.read()).stories[0]!;
+      let state: PresentationCommandAck = session.state;
+      for (const [index, text] of ['X', 'Y'].entries()) {
+        const current = (await session.read(index)).stories[0]!;
+        state = await session.rpc.call.command(envelope(state, index + 1, { kind: 'insertText', payload: {
+          ...input, at: { source: 'confirmed', selection: selection(current, 2 + index) }, text, ...(style ? { style } : {}),
+        } }));
+        expect(state.outcomes).toEqual([{ seq: index + 1, status: 'applied', committed: true }]);
+      }
+      const typed = session.handle().story(storyId).paragraphs[0]!.runs.find((run) => run.text.includes('XY'))!;
+      expect(typed.style.color ?? null).toBe(color);
+      const saved = await JSZip.loadAsync(session.handle().save());
+      const slide = await saved.file(path)!.async('string');
+      expect(slide.includes('hlinkClr')).toBe(color !== null);
+    } finally { await session.dispose(); }
+  });
+}
+
 test('p1_payload_typing_style_expires_on_the_insert_caret_move', async () => {
   const session = await open(undefined, false, await styledDeck());
   try {

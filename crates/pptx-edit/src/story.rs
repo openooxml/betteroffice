@@ -1367,6 +1367,7 @@ pub fn baseline_story(
             level: 0,
             bullet_json: None,
             runs: Vec::new(),
+            linked: false,
         });
     } else {
         length = 0;
@@ -1410,6 +1411,7 @@ pub fn baseline_story(
                 level: paragraph.properties.level,
                 bullet_json,
                 runs,
+                linked: false,
             });
         }
     }
@@ -1481,6 +1483,7 @@ pub(crate) fn snapshot_story<T: ReadTxn>(
                     level: map_number(map, txn, "level").unwrap_or_default() as u32,
                     bullet_json: map_string(map, txn, "bulletJson"),
                     runs: std::mem::take(&mut runs),
+                    linked: false,
                 });
             }
             _ => {}

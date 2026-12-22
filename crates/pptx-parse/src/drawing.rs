@@ -2291,6 +2291,17 @@ pub(crate) fn parse_run_properties(element: Option<&XmlElement>) -> RunPropertie
             .child("hlinkClick")
             .and_then(|value| value.attribute("action"))
             .map(str::to_owned),
+        hyperlink_text_color: element
+            .child("hlinkClick")
+            .and_then(|value| value.child("extLst"))
+            .is_some_and(|list| {
+                list.child_elements()
+                    .filter_map(|extension| extension.child("hlinkClr"))
+                    .any(|color| color.attribute("val") == Some("tx"))
+            }),
+        underline_no_fill: element
+            .child("uFill")
+            .is_some_and(|fill| fill.child("noFill").is_some()),
         effects: parse_effects(element),
     }
 }

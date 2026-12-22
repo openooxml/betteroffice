@@ -968,6 +968,8 @@ fn run_write(run: &TextRunSnapshot, east_asian_font_family: Option<String>) -> R
             language: None,
             hyperlink_relationship_id: None,
             hyperlink_action: None,
+            hyperlink_text_color: false,
+            underline_no_fill: false,
             effects: None,
         },
     }

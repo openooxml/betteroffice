@@ -23,9 +23,9 @@ use ooxml_text::{
     shape, single_line_box, uppercase_for_language,
 };
 use pptx_edit::paragraph::{
-    ListCounters, ParagraphCascade, SlideParents, find_placeholder, normalize_placeholder_type,
-    slide_number_insertions, slide_number_run_texts, source_paragraph, table_style_text_body,
-    table_text_levels,
+    ListCounters, ParagraphCascade, SlideParents, common_ends, find_placeholder,
+    normalize_placeholder_type, slide_number_insertions, slide_number_run_texts, source_paragraph,
+    table_style_text_body, table_text_levels,
 };
 use pptx_edit::{
     DeckSnapshot, ShapeKind, ShapeSnapshot, SlideScope, SlideSnapshot, StorySnapshot, TextStyle,
@@ -4765,13 +4765,32 @@ fn resolved_languages(
     languages
 }
 
+/// How a link is painted over its run's own style, which the bullet keeps.
+#[derive(Clone)]
+struct LinkPaint {
+    color: Option<String>,
+    underline: bool,
+}
+
 #[derive(Clone)]
 struct ContentRun {
     text: String,
     style: TextStyle,
+    link: Option<LinkPaint>,
     /// Byte ranges of `text` with the `a:rPr/@lang` of the source text they come from;
     /// ranges overlap when an edited paragraph can no longer be mapped to its source runs.
     languages: Vec<(std::ops::Range<usize>, Option<String>)>,
+}
+
+impl ContentRun {
+    fn slice(&self, range: std::ops::Range<usize>) -> Self {
+        Self {
+            text: self.text[range].to_owned(),
+            style: self.style.clone(),
+            link: None,
+            languages: Vec::new(),
+        }
+    }
 }
 
 /// For each story paragraph without a source paragraph (new or split off), the nearest
@@ -4897,6 +4916,7 @@ fn content_from_story(
                                     &source_run.properties,
                                     Some(theme),
                                 ),
+                                link: None,
                             });
                             insertion_index += 1;
                         }
@@ -4919,6 +4939,7 @@ fn content_from_story(
                             languages,
                             text: replaced.unwrap_or_else(|| run.text.clone()),
                             style: run.style.clone(),
+                            link: None,
                         });
                     }
                     while insertion_index < insertions.len() {
@@ -4932,8 +4953,12 @@ fn content_from_story(
                             },
                             text,
                             style: style_from_run_properties(&source_run.properties, Some(theme)),
+                            link: None,
                         });
                         insertion_index += 1;
+                    }
+                    if !with_languages {
+                        style_links(&mut runs, &sources, slide_number, theme);
                     }
                     ContentParagraph {
                         links: match sources.as_slice() {
@@ -4961,6 +4986,97 @@ fn content_from_story(
                 .collect()
         },
     }
+}
+
+/// Draws linked text as PowerPoint does. Edited text is matched to its source around the edit,
+/// where typed text joins the run before it, as it does when saved.
+fn style_links(
+    runs: &mut Vec<ContentRun>,
+    sources: &[&pptx_parse::TextParagraph],
+    slide_number: i64,
+    theme: &Theme,
+) {
+    let source_runs = || sources.iter().flat_map(|source| &source.runs);
+    if !source_runs().any(|run| run.properties.is_link()) {
+        return;
+    }
+    let source: String = source_runs()
+        .map(|run| field_text(run, slide_number))
+        .collect();
+    let live: String = runs.iter().map(|run| run.text.as_str()).collect();
+    let (prefix, suffix) = common_ends(&source, &live);
+    let (source_tail, live_tail) = (source.len() - suffix, live.len() - suffix);
+    let mut spans: Vec<(std::ops::Range<usize>, &RunProperties)> = Vec::new();
+    let (mut offset, mut searched) = (0, prefix);
+    for run in source_runs() {
+        let start = offset;
+        offset += field_text(run, slide_number).len();
+        if start == offset || !run.properties.is_link() {
+            continue;
+        }
+        let span = if start >= source_tail {
+            start - source_tail + live_tail..offset - source_tail + live_tail
+        } else if start < prefix {
+            let end = match offset {
+                end if end < prefix => end,
+                end if end > source_tail => end - source_tail + live_tail,
+                _ => live_tail,
+            };
+            start..end
+        } else if offset > source_tail {
+            live_tail..offset - source_tail + live_tail
+        } else if let Some(found) = live[searched..live_tail].find(&source[start..offset]) {
+            let start_live = searched + found;
+            searched = start_live + (offset - start);
+            start_live..searched
+        } else {
+            continue;
+        };
+        spans.push((span, &run.properties));
+    }
+    let mut styled = Vec::with_capacity(runs.len());
+    let mut start = 0;
+    for run in runs.drain(..) {
+        let end = start + run.text.len();
+        let mut at = start;
+        for (span, properties) in &spans {
+            let (from, to) = (span.start.max(at), span.end.min(end));
+            if from >= to {
+                continue;
+            }
+            if at < from {
+                styled.push(run.slice(at - start..from - start));
+            }
+            let mut linked = run.slice(from - start..to - start);
+            linked.link = link_paint(&linked.style, properties, theme);
+            styled.push(linked);
+            at = to;
+        }
+        if at < end || start == end {
+            styled.push(run.slice(at - start..end - start));
+        }
+        start = end;
+    }
+    *runs = styled;
+}
+
+/// PowerPoint underlines every link, even `u="none"`, unless the underline itself has no fill, and
+/// draws it in the theme's `hlink` colour unless the link asks for its own. A colour that differs
+/// from the source was set in this session.
+fn link_paint(style: &TextStyle, source: &RunProperties, theme: &Theme) -> Option<LinkPaint> {
+    let recolored = || {
+        style.color.is_some()
+            && ![
+                resolve_color_value_to_hex_with_theme(source.color.as_ref(), Some(theme)),
+                resolve_paint_color(source.color.as_ref(), theme),
+            ]
+            .contains(&style.color)
+    };
+    source.is_link().then(|| LinkPaint {
+        color: (!source.hyperlink_text_color && !recolored())
+            .then(|| format!("#{}", get_theme_color(Some(theme), "hlink"))),
+        underline: !source.underline_no_fill,
+    })
 }
 
 /// Resolves inherited slide-number fields.
@@ -4995,10 +5111,12 @@ fn content_from_body(
                     .iter()
                     .map(|run| {
                         let text = field_text(run, slide_number);
+                        let style = style_from_properties(&run.properties, theme);
                         ContentRun {
                             languages: vec![(0..text.len(), run.properties.language.clone())],
                             text,
-                            style: style_from_properties(&run.properties, theme),
+                            link: link_paint(&style, &run.properties, theme),
+                            style,
                         }
                     })
                     .collect(),
@@ -5162,16 +5280,27 @@ fn resolve_content(
             .and_then(|value| value.language.as_deref());
         let mut runs = Vec::with_capacity(paragraph.runs.len().max(1));
         let paragraph_start = story_offset;
+        let mut own_look = None;
         for run in &paragraph.runs {
-            let style = substitutions.with_metrics_only(run.text.is_empty(), |substitutions| {
-                resolve_style(
-                    renderer,
-                    theme,
-                    &run.style,
-                    properties.default_run.as_ref(),
-                    substitutions,
-                )
-            })?;
+            let mut style =
+                substitutions.with_metrics_only(run.text.is_empty(), |substitutions| {
+                    resolve_style(
+                        renderer,
+                        theme,
+                        &run.style,
+                        properties.default_run.as_ref(),
+                        substitutions,
+                    )
+                })?;
+            if runs.is_empty() {
+                own_look = Some((style.color.clone(), style.underline));
+            }
+            if let Some(link) = &run.link {
+                if let Some(color) = &link.color {
+                    style.color.clone_from(color);
+                }
+                style.underline = link.underline;
+            }
             let start = story_offset;
             story_offset = story_offset.saturating_add(utf16_len(&run.text));
             let requested =
@@ -5228,11 +5357,16 @@ fn resolve_content(
             .as_deref()
             .zip(marker.as_deref())
             .map(|(written, marker)| {
+                let mut text = runs[0].style.clone();
+                if let Some((color, underline)) = &own_look {
+                    text.color.clone_from(color);
+                    text.underline = *underline;
+                }
                 let mut style = resolve_bullet_style(
                     renderer,
                     theme,
                     &properties,
-                    &runs[0].style,
+                    &text,
                     written,
                     substitutions,
                 )?;
@@ -7909,21 +8043,14 @@ fn body_text_effects(body: &TextBody) -> Option<&ShapeEffects> {
         .filter(|effects| effects.outer_shadow.is_some())
 }
 
-/// A run that carries an `a:hlinkClick` is drawn in the theme's `hlink` colour
-/// and underlined, over whatever the placeholder would otherwise give it.
 fn style_from_properties(properties: &RunProperties, theme: &Theme) -> TextStyle {
-    let linked = properties.hyperlink_relationship_id.is_some();
     TextStyle {
         bold: properties.bold,
         italic: properties.italic,
         font_size_pt: properties.font_size_pt,
-        color: resolve_paint_color(properties.color.as_ref(), theme)
-            .or_else(|| linked.then(|| format!("#{}", get_theme_color(Some(theme), "hlink")))),
+        color: resolve_paint_color(properties.color.as_ref(), theme),
         font_family: properties.font_family.clone(),
-        underline: properties
-            .underline
-            .clone()
-            .or_else(|| linked.then(|| "sng".to_owned())),
+        underline: properties.underline.clone(),
         strike: properties.strike.clone(),
         spacing_pt: properties.spacing_pt,
         baseline_pct: properties.baseline_pct,

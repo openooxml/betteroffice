@@ -21,7 +21,7 @@ import { extendTextRange, graphemeBoundaries, textRangeAt } from '../../../../sh
 import { SessionFailure, type MethodHandlers, type MethodPolicies, type SessionScheduler } from '../../../../shared/office-session/types';
 import type { PptxEditRequest, PptxEditResult, PptxStoryTarget, PptxStoryText, PptxTextField } from '../edits';
 import { StaleProposalError, type ProposalDiffSlide } from '../proposals';
-import { DEFAULT_EDITOR_TEXT_STYLE, insertionEchoRun, insertionStyle, typingStyle } from '../textFormatting';
+import { DEFAULT_EDITOR_TEXT_STYLE, insertionEchoRun, insertionStyle, linkInheritsColorAt, typingStyle } from '../textFormatting';
 import type { ParagraphAlignment, PptxCaretAnchor, SlideDisplayList, SlidePrimitive, ShapeRect, ShapeDraft, PresetShapeDraft, PictureDraft, ShapeReceipt, ShapeSnapshot, StorySnapshot, TextStyle, TextStyleSnapshot } from '../types';
 import {
   canMoveShape, canResizeShape, effectiveShapeRect, findShape, findTopLevelShape, hasValidShapeSize,
@@ -1525,6 +1525,8 @@ export function registerPresentationCommandHandlers(
         ...Object.fromEntries(Object.entries(formattingAt(at).formatting)
           .filter(([key, value]) => key !== 'caps' && value !== null && value !== undefined)),
         ...marksAt(at) };
+      if (marksAt(at).color === undefined && linkInheritsColorAt(cached.snapshot,
+        cached.formatting ??= presentationStoryFormatting(presentation(), at), start)) delete style.color;
     }
     if (style) {
       style = typingStyle(style);

@@ -2,7 +2,7 @@
 #[path = "../../pptx-parse/tests/support/header_footer.rs"]
 mod support;
 
-use pptx_edit::{DeckSession, EditCtx, TextStyle};
+use pptx_edit::{DeckSession, EditCtx, TextStyle, TextStylePatch};
 use pptx_render::{Primitive, SlideRenderer, TextLink, TextLinkTarget, TextParagraph};
 
 const FONT: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
@@ -624,4 +624,185 @@ fn link_work_exhaustion_preserves_earlier_links_and_all_later_text() {
     assert!(paragraphs[1].links.is_empty());
     assert!(paragraphs[2].links.is_empty());
     assert_eq!(paragraph_text(&paragraphs), "EarlyTriggerLater");
+}
+
+fn styled(text: &str, attributes: &str, fill: &str, link: &str) -> String {
+    format!(
+        r#"<a:r><a:rPr {attributes}>{fill}<a:hlinkClick r:id="link">{link}</a:hlinkClick></a:rPr><a:t>{text}</a:t></a:r>"#
+    )
+}
+
+fn color_choice(value: &str) -> String {
+    format!(
+        r#"<a:extLst><a:ext uri="{{A12FA001-AC4F-418D-AE19-62706E023703}}"><ahyp:hlinkClr xmlns:ahyp="http://schemas.microsoft.com/office/drawing/2018/hyperlinkcolor" val="{value}"/></a:ext></a:extLst>"#
+    )
+}
+
+const RED: &str = r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#;
+
+fn open_linked(paragraphs: &str) -> DeckSession {
+    open(
+        paragraphs,
+        &relationship("link", "hyperlink", "https://example.test", true),
+    )
+}
+
+fn looks(session: &DeckSession) -> Vec<(String, String, bool)> {
+    rendered(session)
+        .runs
+        .into_iter()
+        .map(|run| (run.text, run.color, run.underline))
+        .collect()
+}
+
+fn look(text: &str, color: &str, underline: bool) -> (String, String, bool) {
+    (text.to_owned(), color.to_owned(), underline)
+}
+
+fn story_id(session: &DeckSession) -> String {
+    session.snapshot().unwrap().slides[0].shapes[0].text_stories[0]
+        .id
+        .clone()
+}
+
+fn plain_and_link_colors() -> (String, String) {
+    let session = open_linked(&format!(
+        "<a:p><a:r><a:t>Plain</a:t></a:r>{}</a:p>",
+        styled("Link", "", "", "")
+    ));
+    let looks = looks(&session);
+    assert_ne!(looks[0].1, looks[1].1);
+    (looks[0].1.clone(), looks[1].1.clone())
+}
+
+#[test]
+fn links_take_the_theme_color_and_an_underline_as_in_powerpoint() {
+    let (plain, hlink) = plain_and_link_colors();
+    let no_line = r#"<a:uFill><a:noFill/></a:uFill>"#;
+    for (attributes, fill, choice, color, underline) in [
+        ("", "", "", hlink.as_str(), true),
+        (r#"u="none""#, "", "", &hlink, true),
+        ("", RED, "", &hlink, true),
+        ("", RED, "hlink", &hlink, true),
+        ("", RED, "tx", "#FF0000", true),
+        (r#"u="none""#, "", "tx", &plain, true),
+        (r#"u="sng""#, no_line, "", &hlink, false),
+    ] {
+        let choice = if choice.is_empty() {
+            String::new()
+        } else {
+            color_choice(choice)
+        };
+        let session = open_linked(&format!(
+            "<a:p>{}</a:p>",
+            styled("Link", attributes, fill, &choice)
+        ));
+        assert_eq!(
+            looks(&session),
+            [look("Link", color, underline)],
+            "{attributes} {fill} {choice}"
+        );
+    }
+}
+
+#[test]
+fn drawing_a_link_leaves_the_stored_formatting_alone() {
+    let session = open_linked(&format!("<a:p>{}</a:p>", styled("Link", "", RED, "")));
+    let snapshot = session.snapshot().unwrap();
+    let style = &snapshot.slides[0].shapes[0].text_stories[0].paragraphs[0].runs[0].style;
+    assert_eq!(style.color.as_deref(), Some("#FF0000"));
+    assert_eq!(style.underline, None);
+}
+
+#[test]
+fn edited_paragraphs_keep_their_links_styled() {
+    let (plain, hlink) = plain_and_link_colors();
+    let paragraph = format!(
+        "<a:p><a:r><a:t>See </a:t></a:r>{}<a:r><a:t> now</a:t></a:r></a:p>",
+        styled("docs", "", "", "")
+    );
+    for (at, typed, expected) in [
+        (0, "Oh, ", ["Oh, See ", "docs", " now"]),
+        (6, "X", ["See ", "doXcs", " now"]),
+        (8, "X", ["See ", "docsX", " now"]),
+        (12, "!", ["See ", "docs", " now!"]),
+    ] {
+        let session = open_linked(&paragraph);
+        session
+            .insert_text(
+                &EditCtx::local("test"),
+                &story_id(&session),
+                at,
+                typed,
+                &TextStyle::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            looks(&session),
+            [
+                look(expected[0], &plain, false),
+                look(expected[1], &hlink, true),
+                look(expected[2], &plain, false),
+            ],
+            "typed at {at}"
+        );
+    }
+}
+
+#[test]
+fn recoloring_a_link_is_drawn_and_survives_saving() {
+    for choice in [String::new(), color_choice("hlink")] {
+        let session = open_linked(&format!("<a:p>{}</a:p>", styled("Link", "", "", &choice)));
+        session
+            .format_text(
+                &EditCtx::local("test"),
+                &story_id(&session),
+                0,
+                4,
+                &TextStylePatch {
+                    color: Some("#00AA00".to_owned()),
+                    ..TextStylePatch::default()
+                },
+            )
+            .unwrap();
+        let expected = [look("Link", "#00AA00", true)];
+        assert_eq!(looks(&session), expected);
+        let saved = session.save().unwrap();
+        assert_eq!(looks(&DeckSession::open(&saved, 847).unwrap()), expected);
+    }
+}
+
+#[test]
+fn a_bullet_keeps_the_text_color_of_its_link() {
+    let paragraph = |fill: &str| {
+        let session = open_linked(&format!(
+            r#"<a:p><a:pPr><a:buChar char="•"/></a:pPr>{}</a:p>"#,
+            styled("Link", "", fill, "")
+        ));
+        let mut renderer = SlideRenderer::new();
+        renderer.register_font("Arial", false, false, FONT).unwrap();
+        let slide = renderer
+            .layout_slide(session.package(), &session.snapshot().unwrap(), 0)
+            .unwrap();
+        let json = serde_json::to_value(slide.display_list).unwrap();
+        fn marker(value: &serde_json::Value) -> Option<(String, bool)> {
+            match value {
+                serde_json::Value::Object(map) => {
+                    if map.get("text").and_then(|text| text.as_str()) == Some("•") {
+                        return Some((
+                            map["color"].as_str().unwrap().to_owned(),
+                            map.get("underline").and_then(|line| line.as_bool()) == Some(true),
+                        ));
+                    }
+                    map.values().find_map(marker)
+                }
+                serde_json::Value::Array(items) => items.iter().find_map(marker),
+                _ => None,
+            }
+        }
+        marker(&json).unwrap()
+    };
+    let (plain, _) = plain_and_link_colors();
+    assert_eq!(paragraph(""), (plain, false));
+    assert_eq!(paragraph(RED), ("#FF0000".to_owned(), false));
 }
