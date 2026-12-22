@@ -1081,7 +1081,12 @@ mod tests {
             style: style.map(str::to_owned),
         };
         let mut source = Workbook::from_model(model()).unwrap();
-        for (at, input) in [("A1", "Region"), ("B1", "Amount"), ("B2", "10"), ("B3", "5")] {
+        for (at, input) in [
+            ("A1", "Region"),
+            ("B1", "Amount"),
+            ("B2", "10"),
+            ("B3", "5"),
+        ] {
             source
                 .edit_cell(sheet, CellRef::parse_a1(at).unwrap(), input, options)
                 .unwrap();

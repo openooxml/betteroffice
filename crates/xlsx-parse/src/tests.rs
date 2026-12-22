@@ -3619,10 +3619,7 @@ fn a_created_table_takes_the_namespaces_and_place_of_its_sheet() {
         );
         let reopened = parse_workbook_with_package(&saved).unwrap();
         assert_eq!(reopened.workbook.tables[0].columns, ["A & B"]);
-        assert_eq!(
-            reopened.workbook.tables[0].range,
-            workbook.tables[0].range
-        );
+        assert_eq!(reopened.workbook.tables[0].range, workbook.tables[0].range);
         let mut again = reopened.workbook.clone();
         again.tables.push(xlsx_model::Table {
             name: "More".into(),
