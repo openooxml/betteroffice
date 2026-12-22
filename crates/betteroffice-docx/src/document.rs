@@ -1961,10 +1961,10 @@ mod session_save_tests {
         assert_plan_keeps(&document, &unchanged, "Charlie edited");
     }
 
-    fn open_with_comment(xml: &str) -> Document {
+    fn open_with_comment(xml: &str, id: &str) -> Document {
         let mut parts = ooxml_opc::unzip_parts(&package(xml)).unwrap();
         let comments = format!(
-            r#"<w:comments {NAMESPACES}><w:comment w:id="7" w:author="Ada">{}</w:comment></w:comments>"#,
+            r#"<w:comments {NAMESPACES}><w:comment w:id="{id}" w:author="Ada">{}</w:comment></w:comments>"#,
             paragraph("0000000C", &run("Note"))
         );
         parts.push(("word/comments.xml".to_owned(), comments.into_bytes()));
@@ -1985,7 +1985,7 @@ mod session_save_tests {
             let xml = document_xml(&format!("{kept}{edited}"));
             for present in [true, false] {
                 let mut document = if present {
-                    open_with_comment(&xml)
+                    open_with_comment(&xml, "7")
                 } else {
                     open_with(&xml)
                 };
@@ -2002,24 +2002,35 @@ mod session_save_tests {
 
     #[test]
     fn replace_paragraph_text_restores_an_unloaded_reference_after_an_untouched_range() {
-        let range = paragraph(
-            "0000000A",
-            r#"<w:commentRangeStart w:id="7"/><w:r><w:t>Keep</w:t></w:r><w:commentRangeEnd w:id="7"/>"#,
-        );
-        let edited = paragraph(
-            "0000000B",
-            r#"<w:r><w:t>old</w:t><mc:AlternateContent><mc:Choice Requires="w14"><w:commentReference w:id="7"/></mc:Choice><mc:Fallback/></mc:AlternateContent></w:r>"#,
-        );
-        let mut document = open_with_comment(&document_xml(&format!("{range}{edited}")));
-        document
-            .replace_paragraph_text("0000000B", "After")
-            .unwrap();
+        for (id, expected) in [
+            ("7", "7"),
+            ("1e3", "1"),
+            ("9007199254740993", "9007199254740992"),
+        ] {
+            let range = paragraph(
+                "0000000A",
+                &format!(
+                    r#"<w:commentRangeStart w:id="{id}"/><w:r><w:t>Keep</w:t></w:r><w:commentRangeEnd w:id="{id}"/>"#
+                ),
+            );
+            let edited = paragraph(
+                "0000000B",
+                &format!(
+                    r#"<w:r><w:t>old</w:t><mc:AlternateContent><mc:Choice Requires="w14"><w:commentReference w:id="{id}"/></mc:Choice><mc:Fallback/></mc:AlternateContent></w:r>"#
+                ),
+            );
+            let mut document = open_with_comment(&document_xml(&format!("{range}{edited}")), id);
+            document
+                .replace_paragraph_text("0000000B", "After")
+                .unwrap();
 
-        let saved = main_part(&document);
-        let (first, second) = saved.split_once("</w:p>").unwrap();
-        assert!(second.contains("After"), "{saved}");
-        assert_eq!(saved.matches("<w:commentReference").count(), 1, "{saved}");
-        assert!(first.contains(r#"<w:commentReference w:id="7""#), "{saved}");
+            let saved = main_part(&document);
+            let (first, second) = saved.split_once("</w:p>").unwrap();
+            assert!(second.contains("After"), "{saved}");
+            assert_eq!(saved.matches("<w:commentReference").count(), 1, "{saved}");
+            let reference = format!(r#"<w:commentReference w:id="{expected}""#);
+            assert!(first.contains(&reference), "{id}: {saved}");
+        }
     }
 
     #[test]

@@ -2147,7 +2147,8 @@ impl SavedComments<'_> {
     }
 }
 
-fn comment_markers(xml: &str) -> impl Iterator<Item = (&str, String)> {
+/// The comment markers of `xml` that carry an ID, by element name and canonical ID.
+fn comment_keys(xml: &str) -> CommentKeys {
     tags(xml)
         .unwrap_or_default()
         .into_iter()
@@ -2158,22 +2159,14 @@ fn comment_markers(xml: &str) -> impl Iterator<Item = (&str, String)> {
                     "w:commentRangeStart" | "w:commentRangeEnd" | "w:commentReference"
                 )
         })
-        .filter_map(move |tag| {
+        .filter_map(|tag| {
             let id = unescaped(xml, attribute(&tag, "w:id")?)?;
-            Some((tag.name, canonical_id(id)))
+            Some((tag.name.to_owned(), canonical_id(id)))
         })
-}
-
-/// The comment markers of `xml` that carry an ID, by element name and canonical ID.
-fn comment_keys(xml: &str) -> CommentKeys {
-    comment_markers(xml)
-        .map(|(name, id)| (name.to_owned(), id))
         .collect()
 }
 
-/// Whether a saved comment lost its last reference while its range end remains,
-/// or has more references than in the source and more than one.
-pub(super) fn lost_or_duplicated_reference(
+pub(super) fn changes_comment_references(
     source: &str,
     written: &str,
     comment_ids: &HashSet<String>,
@@ -2181,32 +2174,24 @@ pub(super) fn lost_or_duplicated_reference(
     if comment_ids.is_empty() {
         return false;
     }
-    #[derive(Default)]
-    struct References {
-        before: usize,
-        after: usize,
-        range_end: bool,
-    }
-    let mut counts = HashMap::<String, References>::new();
-    for (name, id) in comment_markers(source) {
-        if name == "w:commentReference" && comment_ids.contains(&id) {
-            counts.entry(id).or_default().before += 1;
+    let counts = |xml: &str| {
+        let mut counts = HashMap::<String, usize>::new();
+        for tag in tags(xml).unwrap_or_default() {
+            if tag.end || tag.name != "w:commentReference" {
+                continue;
+            }
+            if let Some(id) = attribute(&tag, "w:id")
+                .and_then(|range| unescaped(xml, range))
+                .and_then(|id| parse_javascript_integer_prefix(&id))
+                .map(js_number)
+                && comment_ids.contains(&id)
+            {
+                *counts.entry(id).or_default() += 1;
+            }
         }
-    }
-    for (name, id) in comment_markers(written) {
-        if !comment_ids.contains(&id) {
-            continue;
-        }
-        match name {
-            "w:commentReference" => counts.entry(id).or_default().after += 1,
-            "w:commentRangeEnd" => counts.entry(id).or_default().range_end = true,
-            _ => {}
-        }
-    }
-    counts.values().any(|refs| {
-        (refs.range_end && refs.before > 0 && refs.after == 0)
-            || (refs.after > refs.before && refs.after > 1)
-    })
+        counts
+    };
+    counts(source) != counts(written)
 }
 
 /// The comment markers of `source`, a story part's source XML, whose comment is not one

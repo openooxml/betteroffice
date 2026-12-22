@@ -46,7 +46,7 @@ use super::parts::{
 };
 use super::raw::{validate_math_subtree, validate_raw_subtree, validate_replayed_fragment};
 use super::s10::SerializerDeterminism;
-use super::splice::lost_or_duplicated_reference;
+use super::splice::changes_comment_references;
 use super::xml_writer::escape_xml;
 
 const EMPTY_RELS_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>";
@@ -197,6 +197,7 @@ pub fn write_docx_s13_parts_with_report(
 /// Internal to this workspace's crates, with no stability promise.
 /// Each splice's `changed` must name every paragraph edited in text or comment marks.
 /// The model's paragraphs must carry their source ordinals.
+/// Unlisted paragraphs keep their source comment marks or the save takes the ordinary path.
 #[doc(hidden)]
 pub fn write_docx_s13_parts_with_complete_changes(
     request: S13SaveRequest,
@@ -1992,7 +1993,7 @@ impl StoryParts<'_> {
         if let Some(source) = needs_retry()
             && (written.whole
                 || extra
-                || lost_or_duplicated_reference(source, &written.xml, self.comment_ids))
+                || changes_comment_references(source, &written.xml, self.comment_ids))
         {
             return Err(WriteError::RetryWithoutCompleteChanges);
         }
@@ -5565,6 +5566,78 @@ mod tests {
         assert!(first.contains("<w:t>edited</w:t>"), "{xml}");
         assert!(first.contains(r#"<w:commentReference w:id="7""#), "{xml}");
         assert!(!second.contains("<w:commentReference"), "{xml}");
+    }
+
+    #[test]
+    fn a_range_and_its_only_reference_split_between_body_and_header_match_the_public_save() {
+        let range = format!(r#"<w:p w14:paraId="0000000A">{KEPT_COMMENT}</w:p>"#);
+        let reference = r#"<w:p w14:paraId="0000000B"><w:r><w:t>old</w:t><w:commentReference w:id="7"/></w:r></w:p>"#;
+        for (body, header, range_in_body) in [
+            (range.as_str(), reference, true),
+            (reference, range.as_str(), false),
+        ] {
+            let document =
+                format!("<w:document {SPLICED_ROOT}><w:body>{body}</w:body></w:document>");
+            let header = format!("<w:hdr {SPLICED_ROOT}>{header}</w:hdr>");
+            let mut parts = ooxml_opc::unzip_parts(&base_package(&document)).unwrap();
+            parts.push(("word/header1.xml".to_owned(), header.as_bytes().to_vec()));
+            let original = ooxml_opc::rezip_parts(&parts).unwrap();
+            for edit_range in [true, false] {
+                let text = if edit_range { "edited" } else { "keep" };
+                let range = json!({
+                    "type": "paragraph", "paraId": "0000000A", "sourceOrdinal": 0,
+                    "content": [
+                        {"type": "commentRangeStart", "id": 7},
+                        {"type": "run", "content": [{"type": "text", "text": text}]},
+                        {"type": "commentRangeEnd", "id": 7}
+                    ]
+                });
+                let content = if edit_range {
+                    json!([{"type": "text", "text": "old"}, {"type": "commentReference", "id": 7}])
+                } else {
+                    json!([{"type": "text", "text": "edited"}])
+                };
+                let reference = json!({
+                    "type": "paragraph", "paraId": "0000000B", "sourceOrdinal": 0,
+                    "content": [{"type": "run", "content": content}]
+                });
+                let (body, hdr) = if range_in_body {
+                    (range, reference)
+                } else {
+                    (reference, range)
+                };
+                let edit_body = edit_range == range_in_body;
+                let splice = |part: &str, xml: &str, edited: bool| {
+                    let changed = if edited { vec![0] } else { vec![] };
+                    json!({
+                        "part": part, "sha256": format!("{:x}", Sha256::digest(xml.as_bytes())),
+                        "paragraphs": [0], "changed": changed
+                    })
+                };
+                let request = serde_json::from_value(json!({
+                    "determinism": determinism(),
+                    "document": {
+                        "comments": [{"id": 7, "author": "Ada", "content": []}],
+                        "content": [body]
+                    },
+                    "headerEntries": [["rIdHeader", {
+                        "type": "header", "hdrFtrType": "default",
+                        "content": [hdr]
+                    }]],
+                    "relationshipEntries": [["rIdHeader", {
+                        "id": "rIdHeader", "type": relationship_types::HEADER,
+                        "target": "header1.xml"
+                    }]],
+                    "options": { "updateModifiedDate": false },
+                    "paragraphIds": { "splicedParts": [
+                        splice("word/document.xml", &document, edit_body),
+                        splice("word/header1.xml", &header, !edit_body)
+                    ] }
+                }))
+                .unwrap();
+                assert_matches_public_save(request, &original);
+            }
+        }
     }
 
     #[test]
