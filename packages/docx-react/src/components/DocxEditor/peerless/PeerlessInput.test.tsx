@@ -1222,6 +1222,83 @@ test('d2b_modifier_deletion_preserves_selected_ranges', async () => {
   }
 });
 
+test('multi-cell word and line deletion submits only the delete', async () => {
+  const inCell = (input: ReturnType<typeof mount>, hasMultiCellSelection: boolean) => {
+    const point = { story: 'body', paraId: 'cell', offset: 1 };
+    const selection = { anchor: point, focus: point };
+    input.snapshot.workerSelection = input.session.state.selection = selection;
+    input.snapshot.editState!.tableContext = {
+      story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 2,
+      hasMultiCellSelection, canSplitCell: false,
+    };
+    return selection;
+  };
+  const deletions: Array<{ inputType: string; key?: string; kind: string }> = [
+    { inputType: 'deleteWordBackward', key: 'Backspace', kind: 'deleteBackward' },
+    { inputType: 'deleteWordForward', key: 'Delete', kind: 'deleteForward' },
+    { inputType: 'deleteSoftLineBackward', kind: 'deleteBackward' },
+    { inputType: 'deleteSoftLineForward', kind: 'deleteForward' },
+  ];
+  for (const { inputType, kind } of deletions) {
+    const input = mount();
+    inCell(input, true);
+    beforeinput(input.textarea, inputType);
+    expect(input.submitted).toEqual([kind]);
+    input.unmount();
+  }
+  for (const { key, kind } of deletions.slice(0, 2)) {
+    const input = mount();
+    inCell(input, true);
+    fireEvent.keyDown(input.textarea, { key: key!, ctrlKey: true });
+    expect(input.submitted).toEqual([kind]);
+    input.unmount();
+  }
+  for (const deletion of deletions) {
+    for (const byKey of [false, true]) {
+      if (byKey && !deletion.key) continue;
+      const input = mount();
+      const selection = inCell(input, true);
+      admitIntent(input.admission, { kind: 'insertText', payload: { text: 'x' } });
+      if (byKey) fireEvent.keyDown(input.textarea, { key: deletion.key!, ctrlKey: true });
+      else beforeinput(input.textarea, deletion.inputType);
+      expect(input.submitted).toEqual(['insertText']);
+      await act(async () => {
+        input.entries[0]!.settle({ status: 'applied', seq: 1 }, selection);
+        await input.entries[0]!.ticket.ack;
+      });
+      await input.waitForSubmitted(2);
+      expect(input.submitted).toEqual(['insertText', deletion.kind]);
+      input.unmount();
+    }
+  }
+  for (const { inputType, kind } of deletions) {
+    const input = mount();
+    inCell(input, false);
+    beforeinput(input.textarea, inputType);
+    expect(input.submitted).toEqual(['navigate', kind]);
+    input.unmount();
+  }
+  for (const { key, kind } of deletions.slice(0, 2)) {
+    const input = mount();
+    inCell(input, false);
+    fireEvent.keyDown(input.textarea, { key: key!, ctrlKey: true });
+    expect(input.submitted).toEqual(['navigate', kind]);
+    input.unmount();
+  }
+  const waiting = mount();
+  const selection = inCell(waiting, false);
+  admitIntent(waiting.admission, { kind: 'insertText', payload: { text: 'x' } });
+  beforeinput(waiting.textarea, 'deleteWordBackward');
+  expect(waiting.submitted).toEqual(['insertText']);
+  await act(async () => {
+    waiting.entries[0]!.settle({ status: 'applied', seq: 1 }, selection);
+    await waiting.entries[0]!.ticket.ack;
+  });
+  await waiting.waitForSubmitted(3);
+  expect(waiting.submitted).toEqual(['insertText', 'navigate', 'deleteBackward']);
+  waiting.unmount();
+});
+
 test('d2b_multiline_paste_forms_one_ordered_chain', () => {
   for (const source of ['paste', 'beforeinput', 'input']) {
     const input = mount();
