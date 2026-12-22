@@ -9,8 +9,8 @@ use std::rc::Rc;
 use pptx_edit::structured::{
     AnchorScope, ExportDiagnosticCode, ExportFailureCode, ExportList, ExportObjectKind,
     ExportRunKind, ExportShape, ExportShapeKind, ExportSlide, PptxAnchor, PptxExportOptions,
-    PptxMarkdownOptions, PptxStructuredContent, export_pptx_markdown, export_pptx_structured,
-    render_pptx_markdown,
+    PptxMarkdownOptions, PptxStructuredContent, export_pptx_markdown,
+    export_pptx_markdown_with_options, export_pptx_structured, render_pptx_markdown,
 };
 use pptx_edit::{DeckSession, EditCtx, EditRequest, ReadRequest, ShapeDraft, ShapeRect, TextStyle};
 use serde_json::{Value, json};
@@ -1334,6 +1334,7 @@ fn markdown_renders_slides_lists_tables_and_markers_escaped() {
         &content,
         &PptxMarkdownOptions {
             max_bytes: Some(1_024),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -1343,6 +1344,61 @@ fn markdown_renders_slides_lists_tables_and_markers_escaped() {
         short.markdown.matches("<!-- pptx-export:").count(),
         short.anchors.len()
     );
+}
+
+#[test]
+fn omitting_block_markers_preserves_content_and_list_restarts() {
+    let one = numbered("romanUcPeriod", None, "One");
+    let child = numbered("arabicPeriod", None, "Child");
+    let child = child.replace("<a:pPr>", r#"<a:pPr lvl="1">"#);
+    let deck = fixture_with(&[
+        ("ppt/slides/slide1.xml", &one, &format!("{one}{child}")),
+        ("ppt/slides/slide1.xml", "romanUcPeriod", "arabicPeriod"),
+        ("ppt/slides/slide1.xml", "circleNumDbPlain", "arabicParenR"),
+        ("ppt/slides/slide3.xml", r#" rowSpan="3""#, ""),
+        ("ppt/slides/slide3.xml", r#" vMerge="1""#, ""),
+    ]);
+    let options = options(json!({"includeNotes": true, "includeComments": true}));
+    let mut markdown = PptxMarkdownOptions {
+        block_markers: Some(true),
+        ..Default::default()
+    };
+    let marked = export_pptx_markdown_with_options(&deck, &options, &markdown).unwrap();
+    assert_eq!(marked, export_pptx_markdown(&deck, &options).unwrap());
+    let mut expected = marked
+        .markdown
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("<!-- pptx-export:"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    for anchor in &marked.anchors {
+        expected = expected.replace(&format!("<!-- {} -->", anchor.marker), "");
+    }
+    expected = expected
+        .replace("1. One\n", "1) One\n")
+        .replace("2. Two\n1) Odd", "2) Two\n1. Odd");
+
+    markdown.block_markers = Some(false);
+    let plain = export_pptx_markdown_with_options(&deck, &options, &markdown).unwrap();
+    assert_eq!(plain.markdown, expected);
+    assert!(plain.anchors.is_empty());
+    assert_eq!(plain.diagnostics, marked.diagnostics);
+    assert_eq!(plain.truncated, marked.truncated);
+    for text in [
+        "### **Quarterly review**\n\n- First point\n    - Sub point",
+        "5. Five\n1) One\n    1. Child\n2) Two\n1. Odd\n",
+        "<!-- pptx-unsupported: a14:m -->",
+        "<table>\n<tr>",
+        "| Tall | a |\n| --- | --- |",
+        "![Company logo]()",
+        "**Notes**\n\n> Talk track",
+        "**Comments**\n\n- **Ada**",
+    ] {
+        assert!(plain.markdown.contains(text), "{text}");
+    }
+    let snapshot = export_pptx_structured(&deck, &options).unwrap();
+    assert_eq!(render_pptx_markdown(&snapshot, &markdown).unwrap(), plain);
 }
 
 #[test]
@@ -1371,7 +1427,8 @@ fn the_renderer_validates_what_it_is_given() {
         render_pptx_markdown(
             &content,
             &PptxMarkdownOptions {
-                max_bytes: Some(10)
+                max_bytes: Some(10),
+                ..Default::default()
             }
         )
         .unwrap_err()

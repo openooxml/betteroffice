@@ -1180,7 +1180,11 @@ and master content is not exported, and every omission is a diagnostic.
 Markdown text for Markdown exports. When `maxBlocks` or `maxBytes` cuts an
 export short, `truncated` is true. In Markdown, a table that does not fit ends
 after its last complete row. Each `<!-- pptx-export:N -->` marker maps a block
-back to its source in `anchors`.
+back to its source in `anchors`. Markers are on by default. Pass
+`{ blockMarkers: false }` as the last argument to `exportMarkdown(options, markdownOptions)`,
+`exportPptxMarkdown(bytes, options, markdownOptions)` or `renderPptxMarkdown(content, markdownOptions)`
+to omit numbered comments and return empty `anchors`. The smaller supplied
+`maxBytes` applies, defaulting to 8 MiB.
 
 ## Edit XLSX in version-checked batches
 
