@@ -344,6 +344,7 @@ impl EditingDoc {
             && options.revision_ids.is_empty()
             && !options.update_modified_date
             && options.modified_by.is_none()
+            && !self.holds_pending_update()
             && let Some(saved) = self.save_inline_insertion(*paragraph, kind)
         {
             return Ok(saved);
@@ -3566,7 +3567,7 @@ mod inline_tests {
         }
     }
 
-    /// Pins request routes whose code is identical to main.
+    /// Checks that the request route gives the result of the function it wraps.
     fn check_requests(doc: &EditingDoc, source: &[u8], case: &str) {
         let options = SessionSaveOptions::default();
         let expected = doc

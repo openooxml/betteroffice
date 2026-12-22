@@ -3505,6 +3505,103 @@ fn pending_header_id_keeps_the_control_refusal() {
     ));
 }
 
+#[test]
+fn pending_peer_text_excludes_an_inline_insertion_save() {
+    let other = r#"</w:p><w:p w14:paraId="1A000002"><w:r><w:t>Other</w:t></w:r>"#;
+    for (kind, source) in [
+        (
+            "image",
+            picture_package(&format!("{ADJACENT_TEXT}{INLINE_PICTURE}{other}")),
+        ),
+        (
+            "sdt",
+            control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}{other}")),
+        ),
+    ] {
+        let doc = EditingDoc::new(1);
+        seed_from_docx(&doc, &source).unwrap();
+        insert_in_text(&doc, &EditCtx::local(REVIEWER, DATE));
+        assert!(!doc.holds_pending_update());
+        doc.save_docx().unwrap();
+
+        let peer = EditingDoc::new(7005);
+        peer.apply_update_v1(&doc.encode_state_as_update_v1())
+            .unwrap();
+        let before = peer.encode_state_vector_v1();
+        let first = peer.paragraphs("body").unwrap()[0].para_id.clone();
+        let other_at = peer.paragraph_mark_position(&first).unwrap().index + 1;
+        let ctx = EditCtx::local(REVIEWER, DATE);
+        peer.insert_text(
+            &ctx,
+            Position::new("body", other_at),
+            "one ",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+        let first_diff = peer.encode_diff_v1(&before).unwrap();
+        let known = peer.encode_state_vector_v1();
+        peer.insert_text(
+            &ctx,
+            Position::new("body", other_at + 4),
+            "two ",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+        doc.apply_update_v1(&peer.encode_diff_v1(&known).unwrap())
+            .unwrap();
+        assert!(doc.holds_pending_update());
+        assert_eq!(doc.paragraphs("body").unwrap()[1].text, "Other");
+        let expected = Unsupported::Paragraph {
+            family: ProjectionFamily::Fields,
+            kind: kind.to_owned(),
+            paragraph: 0,
+        };
+        let error = doc.save_docx().unwrap_err();
+        assert!(
+            matches!(&error, SessionSaveError::Unsupported(actual) if *actual == expected),
+            "{error:?}"
+        );
+
+        doc.apply_update_v1(&first_diff).unwrap();
+        assert!(!doc.holds_pending_update());
+        assert_eq!(doc.paragraphs("body").unwrap()[1].text, "one two Other");
+        let error = doc.save_docx().unwrap_err();
+        assert!(
+            matches!(&error, SessionSaveError::Unsupported(actual) if *actual == expected),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_loaded_insertion_saves_the_authors_bytes() {
+    let other = r#"</w:p><w:p w14:paraId="1A000002"><w:r><w:t>Other</w:t></w:r>"#;
+    for source in [
+        picture_package(&format!("{ADJACENT_TEXT}{INLINE_PICTURE}{other}")),
+        control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}{other}")),
+    ] {
+        let author = open(&source);
+        let id = key(&author, "body", "Oryx");
+        author
+            .insert_text("body", &id, 1, "X", None, None)
+            .unwrap();
+        let saved = save(&author);
+        assert!(document_xml(&saved.bytes).contains("OXryx"));
+
+        let state = author.encode_state();
+        let metadata = author.encode_peer_metadata().unwrap();
+        let sidecar = author.encode_edit_provenance_for_transfer(&state, None);
+        let host = Host::new(Arc::new(|| 0), Arc::new(|| 7), Arc::new(|| 0.0));
+        let loaded = EditSessionCore::new(8, host);
+        loaded
+            .bootstrap_peer_with_provenance(&state, &metadata, Some(source.clone()), &sidecar)
+            .unwrap();
+        let loaded_saved = save(&loaded);
+        assert_eq!(loaded_saved.bytes, saved.bytes);
+        assert!(document_xml(&loaded_saved.bytes).contains("OXryx"));
+    }
+}
+
 fn with_footnote(source: &[u8]) -> Vec<u8> {
     let mut files = parts(source);
     for (path, closing, entry) in [
