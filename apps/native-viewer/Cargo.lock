@@ -405,7 +405,6 @@ version = "0.7.1"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
- "betteroffice-ooxml-raster",
  "betteroffice-opc",
  "libm",
  "quick-xml",

@@ -32,10 +32,6 @@ const SLIDE_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
 const IMAGE_RELATIONSHIP_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
-/// The DrawingML SVG main namespace a blip's vector twin lives in.
-const SVG_MAIN_NS: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
-/// The `a:ext` uri Office files that vector twin under.
-const SVG_BLIP_EXTENSION_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
 const MIN_SLIDE_ID: u32 = 256;
 const MAX_SLIDE_ID: u32 = 2_147_483_647;
 
@@ -4276,9 +4272,6 @@ fn add_shape_element(
 }
 
 fn image_content_type_extension(content_type: &str) -> Option<&'static str> {
-    if content_type.eq_ignore_ascii_case("image/svg+xml") {
-        return Some("svg");
-    }
     match content_type {
         "image/png" => Some("png"),
         "image/jpeg" | "image/jpg" => Some("jpeg"),
@@ -4286,6 +4279,7 @@ fn image_content_type_extension(content_type: &str) -> Option<&'static str> {
         "image/bmp" => Some("bmp"),
         "image/tiff" => Some("tiff"),
         "image/webp" => Some("webp"),
+        "image/svg+xml" => Some("svg"),
         _ => None,
     }
 }
@@ -4305,33 +4299,17 @@ fn next_media_part_path(
     new_parts: &[(String, Vec<u8>)],
     extension: &str,
 ) -> String {
-    let used_numbers: HashSet<u64> = package
+    let existing: HashSet<&str> = package
         .parts
         .iter()
         .map(|part| part.path.as_str())
         .chain(new_parts.iter().map(|(path, _)| path.as_str()))
-        .filter_map(media_part_number)
         .collect();
-    let max_number = used_numbers.iter().copied().max().unwrap_or(0);
-    let number = max_number
-        .checked_add(1)
-        .filter(|candidate| !used_numbers.contains(candidate))
-        .unwrap_or_else(|| {
-            let mut candidate = 1_u64;
-            while used_numbers.contains(&candidate) {
-                candidate += 1;
-            }
-            candidate
-        });
+    let mut number = 1_u64;
+    while existing.contains(format!("ppt/media/image{number}.{extension}").as_str()) {
+        number += 1;
+    }
     format!("ppt/media/image{number}.{extension}")
-}
-
-fn media_part_number(path: &str) -> Option<u64> {
-    path.strip_prefix("ppt/media/image")?
-        .split_once('.')?
-        .0
-        .parse()
-        .ok()
 }
 
 /// Registers the extension as a package-wide default, unless already declared.
@@ -4407,22 +4385,6 @@ fn add_relationship(
     Ok(id)
 }
 
-/// A PNG preview of an SVG picture, which Office stores beside the vector
-/// original. `None` without the feature or when the sandbox refuses the image,
-/// and the picture then keeps its single SVG part.
-#[cfg(feature = "svg-fallback")]
-fn svg_fallback_png(picture: &PictureAdd) -> Option<Vec<u8>> {
-    if !picture.content_type.eq_ignore_ascii_case("image/svg+xml") {
-        return None;
-    }
-    ooxml_raster::svg::render_png(&picture.media_bytes).ok()
-}
-
-#[cfg(not(feature = "svg-fallback"))]
-fn svg_fallback_png(_picture: &PictureAdd) -> Option<Vec<u8>> {
-    None
-}
-
 fn picture_shape_element(
     add: &ShapeAdd,
     picture: &PictureAdd,
@@ -4432,59 +4394,25 @@ fn picture_shape_element(
     sink: &mut PartSink<'_>,
     budget: &mut ParseBudget<'_>,
 ) -> Result<XmlElement, PptxError> {
-    let fallback_png = svg_fallback_png(picture);
+    let extension = image_extension(&picture.content_type)?;
+    let media_part_path = next_media_part_path(sink.package, sink.new_parts.as_slice(), extension);
+    sink.store(&media_part_path, picture.media_bytes.clone());
+    ensure_media_content_type(
+        sink,
+        extension,
+        &media_part_path,
+        &picture.content_type,
+        budget,
+    )?;
     let relationships_path = slide_relationships_path(slide_part_path);
-    let (relationship_id, svg_blip_relationship_id) = match fallback_png {
-        Some(png) => {
-            let png_part_path =
-                next_media_part_path(sink.package, sink.new_parts.as_slice(), "png");
-            sink.store(&png_part_path, png);
-            ensure_media_content_type(sink, "png", &png_part_path, "image/png", budget)?;
-            let png_target = relative_target(slide_part_path, &png_part_path);
-            let png_relationship_id = add_relationship(
-                sink,
-                &relationships_path,
-                IMAGE_RELATIONSHIP_TYPE,
-                &png_target,
-                budget,
-            )?;
-
-            let svg_part_path =
-                next_media_part_path(sink.package, sink.new_parts.as_slice(), "svg");
-            sink.store(&svg_part_path, picture.media_bytes.clone());
-            ensure_media_content_type(sink, "svg", &svg_part_path, "image/svg+xml", budget)?;
-            let svg_target = relative_target(slide_part_path, &svg_part_path);
-            let svg_relationship_id = add_relationship(
-                sink,
-                &relationships_path,
-                IMAGE_RELATIONSHIP_TYPE,
-                &svg_target,
-                budget,
-            )?;
-            (png_relationship_id, Some(svg_relationship_id))
-        }
-        None => {
-            let extension = image_extension(&picture.content_type)?;
-            let content_type = if extension == "svg" {
-                "image/svg+xml"
-            } else {
-                picture.content_type.as_str()
-            };
-            let media_part_path =
-                next_media_part_path(sink.package, sink.new_parts.as_slice(), extension);
-            sink.store(&media_part_path, picture.media_bytes.clone());
-            ensure_media_content_type(sink, extension, &media_part_path, content_type, budget)?;
-            let target = relative_target(slide_part_path, &media_part_path);
-            let relationship_id = add_relationship(
-                sink,
-                &relationships_path,
-                IMAGE_RELATIONSHIP_TYPE,
-                &target,
-                budget,
-            )?;
-            (relationship_id, None)
-        }
-    };
+    let target = relative_target(slide_part_path, &media_part_path);
+    let relationship_id = add_relationship(
+        sink,
+        &relationships_path,
+        IMAGE_RELATIONSHIP_TYPE,
+        &target,
+        budget,
+    )?;
 
     let shape_id = alloc_shape_id(next_shape_id, slide_part_path)?;
     let non_visual = XmlElement::new(prefixes.presentation("nvPicPr"))
@@ -4499,23 +4427,11 @@ fn picture_shape_element(
             ),
         )
         .with_child(XmlElement::new(prefixes.presentation("nvPr")));
-    let mut blip = XmlElement::new(prefixes.drawing("blip"))
-        .with_attribute(prefixes.relationship("embed"), relationship_id);
-    if let Some(svg_relationship_id) = svg_blip_relationship_id {
-        blip = blip.with_child(
-            XmlElement::new(prefixes.drawing("extLst")).with_child(
-                XmlElement::new(prefixes.drawing("ext"))
-                    .with_attribute("uri", SVG_BLIP_EXTENSION_URI)
-                    .with_child(
-                        XmlElement::new("asvg:svgBlip")
-                            .with_attribute("xmlns:asvg", SVG_MAIN_NS)
-                            .with_attribute(prefixes.relationship("embed"), svg_relationship_id),
-                    ),
-            ),
-        );
-    }
     let blip_fill = XmlElement::new(prefixes.presentation("blipFill"))
-        .with_child(blip)
+        .with_child(
+            XmlElement::new(prefixes.drawing("blip"))
+                .with_attribute(prefixes.relationship("embed"), relationship_id),
+        )
         .with_child(
             XmlElement::new(prefixes.drawing("stretch"))
                 .with_child(XmlElement::new(prefixes.drawing("fillRect"))),

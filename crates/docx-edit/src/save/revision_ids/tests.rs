@@ -582,7 +582,7 @@ fn drawing_string_path_examples() -> Vec<Value> {
     )
     .collect::<Vec<_>>();
     let image = json!({
-        "type": "image", "rId": "rId1", "svgRelationshipId": "rId2", "size": {"width": 1, "height": 1},
+        "type": "image", "rId": "rId1", "size": {"width": 1, "height": 1},
         "wrap": {"type": "square", "wrapText": "bothSides"},
         "position": {"horizontal": {"relativeTo": "page"}, "vertical": {"relativeTo": "line"}},
         "hyperlink": {"href": "https://example.com", "doc_location": "target"},

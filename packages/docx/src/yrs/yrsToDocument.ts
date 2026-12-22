@@ -92,7 +92,6 @@ interface YrsImageAttrs {
   height?: number;
   rId?: string;
   wrapType?: Image['wrap']['type'];
-  svgRelationshipId?: string;
   transform?: string;
   distTop?: number;
   distBottom?: number;
@@ -930,7 +929,6 @@ function imageFromPayload(payload: Attrs): Image {
   const image: Image = {
     type: 'image',
     rId: asString(attrs.rId) || '',
-    svgRelationshipId: asString(attrs.svgRelationshipId) || undefined,
     src: mediaSrc(asString(attrs.src) || ''),
     alt: asString(attrs.alt) || undefined,
     title: asString(attrs.title) || undefined,

@@ -26,14 +26,9 @@ use super::{
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
-/// Non-visual metadata elements whose content `usvg` never draws: written out
-/// of the document, though their elements are still held to the allowlist.
-const UNDRAWN_METADATA: [&str; 2] = ["title", "desc"];
-
-/// Visible content elements the sandbox cannot draw (empty font database,
-/// inert image resolver): written out for best-effort display by [`sanitize`],
-/// and refused by [`sanitize_for_png`] so a PNG fallback never omits them.
-const UNDRAWN_CONTENT: [&str; 3] = ["text", "tspan", "image"];
+/// Elements whose content `usvg` never draws: written out of the document,
+/// though their elements are still held to the allowlist.
+const UNDRAWN: [&str; 5] = ["title", "desc", "text", "tspan", "image"];
 
 /// How `usvg` reads a value, which decides how it is re-emitted.
 #[derive(Clone, Copy)]
@@ -126,7 +121,6 @@ struct Sanitizer<'a> {
     ids: Ids<'a>,
     /// Style work spent tokenizing CSS text here.
     work: u64,
-    reject_undrawn_content: bool,
 }
 
 /// The elements a reference from `property` may name. `usvg` walks whatever it
@@ -145,19 +139,6 @@ fn expected(property: &str) -> Option<&'static [&'static str]> {
 
 /// The document as `usvg` may read it, or a refusal.
 pub(super) fn sanitize(document: &Document<'_>) -> Result<String, SvgRefusal> {
-    sanitize_with_options(document, false)
-}
-
-/// Like [`sanitize`], but refuses documents containing visible elements the
-/// sandbox would silently omit (`text`, `tspan`, `image`).
-pub(super) fn sanitize_for_png(document: &Document<'_>) -> Result<String, SvgRefusal> {
-    sanitize_with_options(document, true)
-}
-
-fn sanitize_with_options(
-    document: &Document<'_>,
-    reject_undrawn_content: bool,
-) -> Result<String, SvgRefusal> {
     let root = document.root_element();
     if !matches!(root.tag_name().namespace(), None | Some(SVG_NS)) {
         return Err(SvgRefusal::NotSvg);
@@ -166,7 +147,6 @@ fn sanitize_with_options(
         out: String::with_capacity(document.input_text().len().min(MAX_SVG_SANITIZED_BYTES)),
         ids: Ids::default(),
         work: 0,
-        reject_undrawn_content,
     };
     sanitizer.collect_ids(root);
     sanitizer.write_tree(root, document)?;
@@ -186,11 +166,7 @@ enum Fate {
 /// An element's fate, from its parent's. A gradient keeps only its stops, and
 /// a stop nothing: `usvg` scans a gradient's children again for every shape it
 /// paints, and remembers nothing for one that fails.
-fn fate(
-    node: Node<'_, '_>,
-    parent: Fate,
-    reject_undrawn_content: bool,
-) -> Result<Fate, SvgRefusal> {
+fn fate(node: Node<'_, '_>, parent: Fate) -> Result<Fate, SvgRefusal> {
     if parent == Fate::Skipped || !matches!(node.tag_name().namespace(), None | Some(SVG_NS)) {
         return Ok(Fate::Skipped);
     }
@@ -207,15 +183,8 @@ fn fate(
         Some("stop") => true,
         _ => false,
     };
-    if parent == Fate::Undrawn || UNDRAWN_METADATA.contains(&name) || name == "style" || unpainted {
+    if parent == Fate::Undrawn || UNDRAWN.contains(&name) || name == "style" || unpainted {
         return Ok(Fate::Undrawn);
-    }
-    if UNDRAWN_CONTENT.contains(&name) {
-        return if reject_undrawn_content {
-            Err(SvgRefusal::UnsupportedElement)
-        } else {
-            Ok(Fate::Undrawn)
-        };
     }
     Ok(Fate::Written)
 }
@@ -224,7 +193,7 @@ impl<'a> Sanitizer<'a> {
     fn collect_ids(&mut self, root: Node<'a, 'a>) {
         let mut stack = vec![(root, Fate::Written)];
         while let Some((node, parent)) = stack.pop() {
-            let fate = fate(node, parent, self.reject_undrawn_content).unwrap_or(Fate::Skipped);
+            let fate = fate(node, parent).unwrap_or(Fate::Skipped);
             for attribute in node
                 .attributes()
                 .filter(|attribute| attribute.name() == "id")
@@ -263,7 +232,7 @@ impl<'a> Sanitizer<'a> {
                     continue;
                 }
             };
-            let fate = fate(node, parent, self.reject_undrawn_content)?;
+            let fate = fate(node, parent)?;
             let children: Vec<Node<'a, 'a>> =
                 node.children().filter(|child| child.is_element()).collect();
             if fate != Fate::Written {
@@ -956,49 +925,6 @@ mod tests {
                 sanitized(&source).err(),
                 Some(SvgRefusal::UnsupportedElement),
                 "{body}"
-            );
-        }
-    }
-
-    #[test]
-    fn sanitize_for_png_refuses_undrawn_content_but_allows_non_visual_metadata() {
-        let sanitized_for_png = |source: &str| {
-            let document = Document::parse(source).expect("xml");
-            sanitize_for_png(&document)
-        };
-        for body in [
-            r#"<text>Hello</text>"#,
-            r#"<rect width="10" height="10"/><text><tspan>Label</tspan></text>"#,
-            r#"<tspan>Direct</tspan>"#,
-            r#"<defs><g id="lbl"><text>hi</text></g></defs><rect width="10" height="10"/>"#,
-            r#"<image href="data:image/png;base64,iVBORw0KGgo=" width="4" height="4"/>"#,
-            r#"<image xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="data:image/png;base64,iVBORw0KGgo=" width="4" height="4"/>"#,
-        ] {
-            let source = format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{body}</svg>"#);
-            assert!(
-                sanitized(&source).is_ok(),
-                "best-effort sanitize keeps accepting {body}"
-            );
-            assert_eq!(
-                sanitized_for_png(&source).err(),
-                Some(SvgRefusal::UnsupportedElement),
-                "sanitize_for_png must refuse {body}"
-            );
-        }
-
-        for body in [
-            r#"<title>Icon</title><rect width="10" height="10"/>"#,
-            r#"<desc>Description</desc><rect width="10" height="10"/>"#,
-            r#"<title><text>not drawn</text></title><desc><text>not drawn</text></desc><rect width="10" height="10"/>"#,
-            r#"<metadata><text>not drawn</text><image href="data:image/png;base64,AA=="/></metadata><rect width="10" height="10"/>"#,
-            r#"<x:foo xmlns:x="urn:x"><text xmlns="http://www.w3.org/2000/svg">ignored</text></x:foo><rect width="10" height="10"/>"#,
-            r##"<linearGradient id="g"><text/><stop offset="0" stop-color="#f00"/></linearGradient><rect width="10" height="10" fill="url(#g)"/>"##,
-        ] {
-            let source = format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{body}</svg>"#);
-            assert_eq!(
-                sanitized_for_png(&source),
-                sanitized(&source),
-                "non-visual metadata stays allowed for {body}"
             );
         }
     }

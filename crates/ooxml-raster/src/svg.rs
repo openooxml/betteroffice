@@ -169,10 +169,6 @@ pub const MAX_SVG_RASTER_DIM: u32 = 8_191;
 /// How far above its intrinsic size an SVG rasterises, so a picture frame
 /// larger than the document still has pixels to stretch.
 const SVG_SUPERSAMPLE: u32 = 4;
-/// The longer edge [`render_png`] draws a small document up to: a viewBox is
-/// often 16 to 96 px, and a thumbnail at that size loses the detail the caller
-/// framed. Larger documents keep the raster [`parse`] priced.
-pub const PNG_MIN_EDGE: u32 = 512;
 
 const _: () = assert!(
     MAX_SVG_BYTES as u64
@@ -247,8 +243,7 @@ pub enum SvgRefusal {
     /// would outgrow the envelope's share for one path; or a stroke too wide
     /// for the rasteriser's fixed point.
     RenderTooCostly,
-    /// `usvg` or `resvg` panicked, or the PNG encoder refused a raster the
-    /// sandbox had already produced.
+    /// `usvg` or `resvg` panicked.
     Panicked,
 }
 
@@ -283,15 +278,6 @@ pub fn parse_within(bytes: &[u8], pixels: u64) -> Result<SvgImage, SvgRefusal> {
 
 /// [`parse_within`], rendering within `work` of the caller's budget too.
 pub fn parse_within_work(bytes: &[u8], pixels: u64, work: u64) -> Result<SvgImage, SvgRefusal> {
-    parse_within_work_inner(bytes, pixels, work, false)
-}
-
-fn parse_within_work_inner(
-    bytes: &[u8],
-    pixels: u64,
-    work: u64,
-    reject_undrawn_content: bool,
-) -> Result<SvgImage, SvgRefusal> {
     if bytes.len() > MAX_SVG_BYTES {
         return Err(SvgRefusal::DocumentTooLarge);
     }
@@ -312,11 +298,7 @@ fn parse_within_work_inner(
     if document.root_element().tag_name().name() != "svg" {
         return Err(SvgRefusal::NotSvg);
     }
-    let sanitized = if reject_undrawn_content {
-        sanitize::sanitize_for_png(&document)?
-    } else {
-        sanitize::sanitize(&document)?
-    };
+    let sanitized = sanitize::sanitize(&document)?;
     drop(document);
     markup::scan(sanitized.as_bytes())?;
     let document = usvg::roxmltree::Document::parse_with_options(
@@ -494,7 +476,14 @@ impl SvgImage {
 
     /// Straight-alpha RGBA, matching what the raster formats hand back.
     pub fn render(&self) -> Result<(Vec<u8>, IntSize), SvgRefusal> {
-        let mut data = self.pixmap(self.size)?.take();
+        let mut pixmap =
+            Pixmap::new(self.size.width(), self.size.height()).ok_or(SvgRefusal::RasterTooLarge)?;
+        let scale = Transform::from_scale(
+            self.size.width() as f32 / self.tree.size().width(),
+            self.size.height() as f32 / self.tree.size().height(),
+        );
+        guarded(|| resvg::render(&self.tree, scale, &mut pixmap.as_mut()))?;
+        let mut data = pixmap.take();
         let (pixels, _) = data.as_chunks_mut::<4>();
         for pixel in pixels {
             let straight = PremultipliedColorU8::from_rgba(pixel[0], pixel[1], pixel[2], pixel[3])
@@ -505,83 +494,6 @@ impl SvgImage {
         }
         Ok((data, self.size))
     }
-
-    /// The tree painted into `size`, aspect and all stretched with it, still
-    /// premultiplied: `take` or `take_demultiplied` is the caller's.
-    fn pixmap(&self, size: IntSize) -> Result<Pixmap, SvgRefusal> {
-        let mut pixmap =
-            Pixmap::new(size.width(), size.height()).ok_or(SvgRefusal::RasterTooLarge)?;
-        let scale = Transform::from_scale(
-            size.width() as f32 / self.tree.size().width(),
-            size.height() as f32 / self.tree.size().height(),
-        );
-        guarded(|| resvg::render(&self.tree, scale, &mut pixmap.as_mut()))?;
-        Ok(pixmap)
-    }
-
-    /// The size [`render_png`] paints at: the parsed raster when its longer
-    /// edge already reaches [`PNG_MIN_EDGE`], else the largest whole-pixel
-    /// raster of the tree's own aspect, no smaller than the parsed one, whose
-    /// painting fits [`MAX_IMAGE_PIXELS`] and [`MAX_SVG_RENDER_WORK`]. An
-    /// enlargement the cost model refuses, for its scale or by panicking, is
-    /// stepped over rather than failed: `parse` already priced and accepted
-    /// this tree at its own size. Neither edge passes [`MAX_SVG_RASTER_DIM`]:
-    /// the enlargement never exceeds [`PNG_MIN_EDGE`] on the longer side.
-    /// All halving steps share one `MAX_SVG_STROKE_VERBS / 2` stroke budget,
-    /// and each candidate is pre-checked without stroking first (matching
-    /// [`raster`]).
-    fn png_size(&self) -> Result<IntSize, SvgRefusal> {
-        let mut strokes = (MAX_SVG_STROKE_VERBS / 2) as f64;
-        self.png_size_within(&mut strokes)
-    }
-
-    fn png_size_within(&self, strokes: &mut f64) -> Result<IntSize, SvgRefusal> {
-        if self.size.width().max(self.size.height()) >= PNG_MIN_EDGE {
-            return Ok(self.size);
-        }
-        let (width, height) = self.intrinsic();
-        let parsed = u64::from(self.size.width()) * u64::from(self.size.height());
-        let fits =
-            |cost: &cost::Cost| cost.work <= MAX_SVG_RENDER_WORK && cost.pixels <= MAX_IMAGE_PIXELS;
-        let mut factor = f64::from(PNG_MIN_EDGE) / f64::from(width.max(height));
-        while factor > 1.0 {
-            let size = IntSize::from_wh(
-                (f64::from(width) * factor).round().max(1.0) as u32,
-                (f64::from(height) * factor).round().max(1.0) as u32,
-            )
-            .ok_or(SvgRefusal::Unparsable)?;
-            if u64::from(size.width()) * u64::from(size.height()) <= parsed {
-                break;
-            }
-            let cheap = guarded(|| cost::measure(&self.tree, size, None, false));
-            if let Ok(Ok(cost)) = cheap
-                && fits(&cost)
-            {
-                let cost = guarded(|| cost::measure(&self.tree, size, Some(&mut *strokes), false));
-                if let Ok(Ok(cost)) = cost
-                    && fits(&cost)
-                {
-                    return Ok(size);
-                }
-            }
-            factor /= 2.0;
-        }
-        Ok(self.size)
-    }
-}
-
-/// [`parse`] and [`SvgImage::render`] straight into a straight-alpha RGBA PNG,
-/// drawing a document smaller than [`PNG_MIN_EDGE`] on its longer edge up.
-/// Refuses everything the two refuse, plus documents whose visible `<text>`,
-/// `<tspan>`, or `<image>` elements the sandbox cannot draw (with
-/// [`SvgRefusal::UnsupportedElement`]), so a PNG fallback never silently omits
-/// content. A raster the parse priced but too costly to enlarge is drawn at the
-/// parsed size instead.
-pub fn render_png(bytes: &[u8]) -> Result<Vec<u8>, SvgRefusal> {
-    let image = parse_within_work_inner(bytes, MAX_IMAGE_PIXELS, MAX_SVG_RENDER_WORK, true)?;
-    let size = image.png_size()?;
-    let pixmap = image.pixmap(size)?;
-    crate::encode_png(pixmap, size.width(), size.height()).map_err(|_| SvgRefusal::Panicked)
 }
 
 /// Neither resolver may reach a file or a network, whatever the audit missed.
@@ -2295,224 +2207,6 @@ mod tests {
         let image = parse(source.as_bytes()).expect("parse");
         assert_eq!((image.size.width(), image.size.height()), (3840, 1920));
         assert!(image.pixels() <= MAX_IMAGE_PIXELS);
-    }
-
-    fn png_rgba(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
-        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
-            .read_info()
-            .expect("png header");
-        let mut pixels = vec![0; reader.output_buffer_size().expect("buffer")];
-        let info = reader.next_frame(&mut pixels).expect("png frame");
-        assert_eq!(info.color_type, png::ColorType::Rgba);
-        pixels.truncate(info.buffer_size());
-        (info.width, info.height, pixels)
-    }
-
-    fn png_document(view_box: &str, body: &str) -> String {
-        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view_box}">{body}</svg>"#)
-    }
-
-    #[test]
-    fn render_png_draws_a_small_viewbox_up_and_keeps_its_alpha() {
-        let source = png_document(
-            "0 0 96 96",
-            r##"<rect width="48" height="96" fill="#ff0000"/>"##,
-        );
-        let png = render_png(source.as_bytes()).expect("render");
-        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
-        let (width, height, pixels) = png_rgba(&png);
-        assert_eq!((width, height), (512, 512), "the longer edge reaches 512");
-        let at = |x: u32, y: u32| {
-            let offset = ((y * width + x) * 4) as usize;
-            [
-                pixels[offset],
-                pixels[offset + 1],
-                pixels[offset + 2],
-                pixels[offset + 3],
-            ]
-        };
-        assert_eq!(
-            at(32, 256),
-            [255, 0, 0, 255],
-            "the painted half is opaque red"
-        );
-        assert_eq!(at(480, 256)[3], 0, "the bare half stays transparent");
-    }
-
-    #[test]
-    fn render_png_keeps_the_tree_aspect_ratio() {
-        let source = png_document(
-            "0 0 96 54",
-            r##"<rect width="96" height="54" fill="#00f"/>"##,
-        );
-        let (width, height, _) = png_rgba(&render_png(source.as_bytes()).expect("render"));
-        assert_eq!((width, height), (512, 288));
-        assert_eq!(u64::from(width) * 54, u64::from(height) * 96);
-    }
-
-    #[test]
-    fn render_png_leaves_a_large_document_at_its_parsed_size() {
-        let source = concat!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="8191" height="1" viewBox="0 0 8191 1">"#,
-            r##"<rect width="8191" height="1" fill="#0f0"/></svg>"##
-        );
-        let (width, height, pixels) = png_rgba(&render_png(source.as_bytes()).expect("render"));
-        assert_eq!(
-            (width, height),
-            (8191, 1),
-            "no edge passes MAX_SVG_RASTER_DIM"
-        );
-        assert_eq!(&pixels[..4], &[0, 255, 0, 255]);
-    }
-
-    #[test]
-    fn render_png_steps_over_an_enlargement_the_cost_model_refuses() {
-        let source = png_document(
-            "0 0 96 96",
-            r##"<path d="M48 48L48 48" fill="none" stroke="#000" stroke-width="7000"/>"##,
-        );
-        let image = parse(source.as_bytes()).expect("parse");
-        assert_eq!((image.size.width(), image.size.height()), (384, 384));
-        let (width, height, _) = png_rgba(&render_png(source.as_bytes()).expect("render"));
-        assert_eq!(
-            (width, height),
-            (384, 384),
-            "a stroke too far past MAX_REACH at 512 falls back to the parsed size"
-        );
-    }
-
-    #[test]
-    fn render_png_halves_past_cheap_refusals_and_shares_one_stroke_budget() {
-        let stepped = png_document(
-            "0 0 4 4",
-            r##"<path d="M2 2L2 2" fill="none" stroke="#000" stroke-width="300"/>"##,
-        );
-        let stepped_image = parse(stepped.as_bytes()).expect("parse");
-        assert_eq!(
-            (stepped_image.size.width(), stepped_image.size.height()),
-            (16, 16)
-        );
-        let (width, height, _) = png_rgba(&render_png(stepped.as_bytes()).expect("render"));
-        assert_eq!(
-            (width, height),
-            (256, 256),
-            "512 exceeds MAX_REACH in the cheap pre-check and halves to 256"
-        );
-
-        let stroke_path =
-            r##"<path d="M1 1L1.5 1.5" fill="none" stroke="#000" stroke-width="0.5"/>"##;
-        let many_paths =
-            parse(png_document("0 0 8 8", &stroke_path.repeat(40)).as_bytes()).expect("parse");
-        let min_budget = |size: IntSize| {
-            let mut low = 0_u64;
-            let mut high = MAX_SVG_STROKE_VERBS / 2;
-            while low < high {
-                let mid = low + (high - low) / 2;
-                let mut probe = mid as f64;
-                let ok = cost::measure(&many_paths.tree, size, Some(&mut probe), false)
-                    .is_ok_and(|cost| cost.work <= MAX_SVG_RENDER_WORK);
-                if ok {
-                    high = mid;
-                } else {
-                    low = mid + 1;
-                }
-            }
-            low as f64
-        };
-        let needed_512 = min_budget(IntSize::from_wh(512, 512).unwrap());
-        let needed_256 = min_budget(IntSize::from_wh(256, 256).unwrap());
-        assert!(
-            needed_512 - 1.0 >= needed_256,
-            "a reset budget would have succeeded at 256: needed_512={needed_512}, needed_256={needed_256}"
-        );
-
-        // Start 1 verb shy of 512: 512 consumes most of the shared budget before
-        // failing on the last path, so 256 and smaller halving steps inherit the
-        // depleted budget and fall back to the parsed size instead of refilling.
-        let mut shared = needed_512 - 1.0;
-        let chosen = many_paths
-            .png_size_within(&mut shared)
-            .expect("png_size_within");
-        assert_eq!(chosen, many_paths.size);
-        assert!(
-            shared >= 0.0 && shared < needed_256,
-            "shared stroke budget never refilled across halving steps: remaining={shared}"
-        );
-    }
-
-    #[test]
-    fn render_png_refuses_what_parse_refuses() {
-        assert_eq!(
-            render_png(b"\xff\xfe<svg/>").err(),
-            Some(SvgRefusal::NotSvg)
-        );
-        assert_eq!(
-            render_png(b"<html><body/></html>").err(),
-            Some(SvgRefusal::NotSvg)
-        );
-        assert_eq!(
-            render_png(b"<!DOCTYPE svg><svg xmlns=\"http://www.w3.org/2000/svg\"/>").err(),
-            Some(SvgRefusal::DoctypeDeclared)
-        );
-        let oversized = png_document("0 0 9000 9000", r#"<rect width="9000" height="9000"/>"#);
-        assert_eq!(
-            render_png(oversized.as_bytes()).err(),
-            Some(SvgRefusal::RasterTooLarge)
-        );
-    }
-
-    #[test]
-    fn render_png_refuses_visible_text_and_images_that_parse_drops() {
-        const TINY_PNG_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
-        let cases = [
-            png_document("0 0 96 32", r#"<text x="4" y="20">Hello</text>"#),
-            png_document(
-                "0 0 96 32",
-                r##"<rect width="96" height="32" fill="#00f"/><text x="4" y="20"><tspan>Label</tspan></text>"##,
-            ),
-            png_document("0 0 96 32", r#"<tspan>Direct</tspan>"#),
-            png_document(
-                "0 0 96 32",
-                r##"<defs><g id="lbl"><text>hi</text></g></defs><rect width="96" height="32" fill="#0f0"/>"##,
-            ),
-            png_document(
-                "0 0 96 96",
-                &format!(r#"<image href="{TINY_PNG_DATA_URL}" width="4" height="4"/>"#),
-            ),
-            format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 96 96"><image xlink:href="{TINY_PNG_DATA_URL}" width="4" height="4"/></svg>"#
-            ),
-        ];
-
-        for source in cases {
-            assert!(
-                parse(source.as_bytes()).is_ok(),
-                "best-effort parse keeps accepting {source}"
-            );
-            assert_eq!(
-                render_png(source.as_bytes()).err(),
-                Some(SvgRefusal::UnsupportedElement),
-                "render_png must refuse {source}"
-            );
-        }
-    }
-
-    #[test]
-    fn render_png_still_allows_non_visual_metadata_and_foreign_markup() {
-        let source = png_document(
-            "0 0 96 96",
-            concat!(
-                r#"<title>Icon</title>"#,
-                r#"<desc>Description</desc>"#,
-                r#"<metadata><text>not drawn</text><image href="data:image/png;base64,AA=="/></metadata>"#,
-                r#"<x:foo xmlns:x="urn:x"/>"#,
-                r##"<linearGradient id="g"><text/><stop offset="0" stop-color="#ff0000"/></linearGradient>"##,
-                r##"<rect width="96" height="96" fill="url(#g)"/>"##,
-            ),
-        );
-        let (width, height, pixels) = png_rgba(&render_png(source.as_bytes()).expect("render"));
-        assert_eq!((width, height), (512, 512));
-        assert_eq!(&pixels[..4], &[255, 0, 0, 255]);
     }
 
     #[test]

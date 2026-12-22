@@ -22,9 +22,6 @@ wasm-layout = ["wasm", "dep:docx-layout"]
 tiff = ["ooxml-drawingml/tiff"]
 test-support = []
 metafile = ["dep:ooxml-metafile"]
-# Saves an inserted SVG picture with a PNG fallback beside it, as Office writes
-# it. Native only: the rasterizer refuses `wasm32`.
-svg-fallback = ["dep:ooxml-raster"]
 
 [dependencies]
 base64 = "0.22"
@@ -35,7 +32,6 @@ libm.workspace = true
 memchr = "2"
 ooxml-drawingml = { workspace = true, features = ["chart"] }
 ooxml-metafile = { workspace = true, features = ["svg"], optional = true }
-ooxml-raster = { workspace = true, features = ["svg"], optional = true }
 quick-xml = { version = "0.41", features = ["encoding"] }
 ryu-js = "1"
 serde = { version = "1", features = ["derive", "rc"] }

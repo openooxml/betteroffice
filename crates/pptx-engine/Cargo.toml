@@ -12,7 +12,7 @@ name = "pptx_engine"
 [features]
 default = ["metafile-svg"]
 metafile-svg = ["pptx-edit/metafile-svg"]
-raster = ["dep:pptx-raster", "pptx-parse/svg-fallback"]
+raster = ["dep:pptx-raster"]
 fonts = ["dep:betteroffice-fonts", "betteroffice-fonts/manager", "pptx-render/font-registration"]
 
 [dependencies]

@@ -622,7 +622,6 @@ function imagePayload(image: Image): Attrs {
     height: height ?? null,
     rId: image.rId ?? null,
     wrapType,
-    svgRelationshipId: image.svgRelationshipId ?? null,
     displayMode,
     cssFloat: cssFloat ?? null,
     transform: transforms.length > 0 ? transforms.join(' ') : null,

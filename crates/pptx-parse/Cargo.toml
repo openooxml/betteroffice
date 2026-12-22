@@ -16,14 +16,11 @@ name = "pptx_parse"
 
 [features]
 test-counters = []
-# Writes a PNG raster beside every added SVG picture, as Office does.
-svg-fallback = ["dep:ooxml-raster"]
 
 [dependencies]
 base64 = "0.22"
 ooxml-drawingml = { workspace = true, features = ["chart"] }
 ooxml-opc.workspace = true
-ooxml-raster = { workspace = true, optional = true, features = ["svg"] }
 quick-xml = { version = "0.41", features = ["encoding"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"

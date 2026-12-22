@@ -17,8 +17,7 @@ fonts = ["betteroffice-fonts/manager", "pptx-render/font-registration"]
 fonts-latin = ["fonts", "betteroffice-fonts/fonts-latin"]
 fonts-intl = ["fonts", "betteroffice-fonts/fonts-intl"]
 fonts-cjk = ["fonts", "betteroffice-fonts/fonts-cjk"]
-raster = ["dep:pptx-raster", "dep:base-latin", "svg-fallback"]
-svg-fallback = ["pptx-parse/svg-fallback"]
+raster = ["dep:pptx-raster", "dep:base-latin"]
 
 [dependencies]
 betteroffice-fonts = { workspace = true }
