@@ -1,6 +1,10 @@
 ---
+'@betteroffice/rust-crates': patch
+'@betteroffice/xlsx': patch
+'@betteroffice/xlsx-native': patch
+'@betteroffice/python-xlsx': patch
 '@betteroffice/xlsx-i18n': patch
 '@betteroffice/xlsx-react': patch
 ---
 
-The editor now lists charts, pictures and shapes as possible reasons a row or column edit was blocked.
+Deleting rows or columns that would leave a chart, picture or shape without height or width is now refused instead of making it disappear. The editor's alert names charts, pictures and shapes.

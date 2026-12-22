@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use betteroffice_xlsx::{CalculationOptions, Op, SheetId, Workbook};
+use betteroffice_xlsx::{CalculationOptions, DrawCmd, Op, SheetId, Viewport, Workbook};
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -289,6 +289,46 @@ fn edits_the_first_version_cannot_place_refuse_and_change_nothing() {
             drawing_xml(&source),
             "{label}"
         );
+    }
+}
+
+#[test]
+fn a_delete_cannot_flatten_a_picture_but_can_leave_a_strip() {
+    let anchors = two_cell(None, (1, 4), (3, 8), 2);
+    let source = package(&anchors);
+    let to = marker("to", 3, 8);
+    let extended = to.replace("6350", "25400").replace("12700", "31750");
+    let strip = package(&anchors.replace(&to, &extended));
+    let viewport = Viewport {
+        x: 0.0,
+        y: 0.0,
+        width: 640.0,
+        height: 400.0,
+    };
+    let delete_cols = Op::DeleteCols {
+        sheet: SheetId(0),
+        at: 1,
+        count: 2,
+    };
+    for (op, rows) in [(delete_rows(4, 4), true), (delete_cols, false)] {
+        let mut workbook = Workbook::open(&source).unwrap();
+        let before = workbook.model().clone();
+        let error = workbook.apply_ops(vec![op.clone()], options()).unwrap_err();
+        assert_eq!(error.to_string(), REFUSAL);
+        assert_eq!(workbook.model(), &before);
+        assert_eq!(drawing_xml(&workbook.save().unwrap()), drawing_xml(&source));
+
+        let mut workbook = Workbook::open(&strip).unwrap();
+        workbook.apply_ops(vec![op], options()).unwrap();
+        let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
+        for book in [&workbook, &reopened] {
+            let list = book.display_list_for(SheetId(0), &viewport).unwrap();
+            let span = list.commands.iter().find_map(|command| match command {
+                DrawCmd::Image { w, h, .. } => Some(if rows { *h } else { *w }),
+                _ => None,
+            });
+            assert_eq!(span, Some(2.0));
+        }
     }
 }
 

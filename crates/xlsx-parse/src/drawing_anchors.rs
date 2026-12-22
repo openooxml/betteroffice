@@ -316,10 +316,11 @@ fn shifted(anchor: &ChartAnchor, shift: GridShift) -> Option<ChartAnchor> {
 /// What `shift` does to `drawing` on a sheet whose source rows and columns sit where `axes` says.
 /// Refused: a part that cannot be read, or that another sheet shares; a sheet without axes; a
 /// cell anchor that does not move with cells, at or after the edit; an object wholly inside
-/// deleted rows or columns, or a one-cell anchor whose cell is deleted; a corner pushed off the
-/// grid; and an edit after which the save, mapping source corners through the composed axes,
-/// would place an anchor anywhere but where the op-by-op rules put it. That last check keeps
-/// every accepted sequence of edits saving exactly as the op-by-op rules move it.
+/// deleted rows or columns, or a one-cell anchor whose cell is deleted; a two-cell anchor losing
+/// its width or height; a corner pushed off the grid; and an edit after which the save, mapping
+/// source corners through the composed axes, would place an anchor anywhere but where the
+/// op-by-op rules put it. That last check keeps every accepted sequence of edits saving exactly
+/// as the op-by-op rules move it.
 pub(crate) fn verdict(
     drawing: &SheetDrawing,
     axes: Option<&SheetAxes>,
@@ -339,6 +340,16 @@ pub(crate) fn verdict(
     } else {
         map.delete(shift.at, shift.count);
     }
+    let has_span = |anchor: ChartAnchor| {
+        let ChartAnchor::TwoCell { from, to, .. } = anchor else {
+            return false;
+        };
+        if shift.rows {
+            (to.row, to.row_off) > (from.row, from.row_off)
+        } else {
+            (to.col, to.col_off) > (from.col, from.col_off)
+        }
+    };
     let mut verdict = Verdict::Still;
     for anchor in anchors {
         let Some(current) = followed(anchor, axes) else {
@@ -350,6 +361,9 @@ pub(crate) fn verdict(
         let Some(moved) = shifted(&current, shift) else {
             return Verdict::Refused;
         };
+        if has_span(current) && !has_span(moved) {
+            return Verdict::Refused;
+        }
         if followed(anchor, &after) != Some(moved) {
             return Verdict::Refused;
         }
@@ -479,6 +493,10 @@ mod tests {
         );
         assert_eq!(
             verdict(&moving, Some(&axes), rows(14, 2, false)),
+            Verdict::Refused
+        );
+        assert_eq!(
+            verdict(&moving, Some(&axes), rows(14, 1, false)),
             Verdict::Moves
         );
         assert_eq!(
@@ -506,6 +524,44 @@ mod tests {
             verdict(&shared, Some(&axes), rows(30, 1, true)),
             Verdict::Refused
         );
+    }
+
+    #[test]
+    fn a_delete_refuses_only_a_new_loss_of_span_on_the_edited_axis() {
+        use AnchorEditAs::{OneCell, TwoCell};
+        use Verdict::{Moves, Refused, Still};
+
+        let axes = SheetAxes::default();
+        for rows in [true, false] {
+            for (start, from_off, to_off, edit_as, at, expected) in [
+                (4, 7, 7, TwoCell, 4, Refused),
+                (4, 9, 7, TwoCell, 4, Refused),
+                (4, 7, 9, TwoCell, 4, Moves),
+                (4, 7, 7, OneCell, 4, Still),
+                (8, 7, 7, TwoCell, 4, Moves),
+                (4, 7, 7, TwoCell, 3, Refused),
+            ] {
+                let mut from = cell(start, start);
+                let mut to = cell(8, 8);
+                if rows {
+                    (from.row_off, to.row_off) = (from_off, to_off);
+                } else {
+                    (from.col_off, to.col_off) = (from_off, to_off);
+                }
+                let anchor = ChartAnchor::TwoCell { from, to, edit_as };
+                let shift = GridShift {
+                    rows,
+                    at,
+                    count: 8 - at,
+                    inserting: false,
+                };
+                assert_eq!(
+                    verdict(&drawing(vec![anchor]), Some(&axes), shift),
+                    expected,
+                    "{anchor:?} {shift:?}"
+                );
+            }
+        }
     }
 
     #[test]
