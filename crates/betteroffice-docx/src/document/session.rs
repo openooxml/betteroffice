@@ -424,6 +424,7 @@ fn tracked_marks_in_part(
     part: &str,
     xml: &[u8],
     budget: &mut ParseBudget<'_>,
+    exclude_fallback: bool,
 ) -> Result<BTreeSet<u32>> {
     let mut marks = BTreeSet::new();
     if !String::from_utf8_lossy(xml).contains("rPrChange") {
@@ -431,9 +432,15 @@ fn tracked_marks_in_part(
     }
     budget.record_source_ordinals();
     let document = parse_xml(xml, part, budget)?;
-    let mut pending = document.root().into_iter().collect::<Vec<_>>();
-    while let Some(node) = pending.pop() {
-        if let Some(id) = node.paragraph_ordinal
+    let mut pending = document
+        .root()
+        .into_iter()
+        .map(|node| (node, false))
+        .collect::<Vec<_>>();
+    while let Some((node, in_fallback)) = pending.pop() {
+        let in_fallback = in_fallback || node.matches_name("mc", "Fallback");
+        if !(exclude_fallback && in_fallback)
+            && let Some(id) = node.paragraph_ordinal
             && node
                 .child("w", "pPr")
                 .and_then(|properties| properties.child("w", "rPr"))
@@ -441,7 +448,7 @@ fn tracked_marks_in_part(
         {
             marks.insert(id);
         }
-        pending.extend(node.child_elements());
+        pending.extend(node.child_elements().map(|child| (child, in_fallback)));
     }
     Ok(marks)
 }
@@ -563,7 +570,7 @@ impl Document {
             .iter()
             .find(|(part, _)| part.eq_ignore_ascii_case(&path))
         {
-            Some((part, xml)) => tracked_marks_in_part(part, xml, &mut budget)?,
+            Some((part, xml)) => tracked_marks_in_part(part, xml, &mut budget, false)?,
             None => BTreeSet::new(),
         };
         Ok(self.tracked_marks.insert(marks))
@@ -591,7 +598,7 @@ impl Document {
         )
         .ok()?;
         match parts.first() {
-            Some((part, xml)) => tracked_marks_in_part(part, xml, &mut budget)
+            Some((part, xml)) => tracked_marks_in_part(part, xml, &mut budget, true)
                 .ok()
                 .map(|marks| marks.len()),
             None => Some(0),

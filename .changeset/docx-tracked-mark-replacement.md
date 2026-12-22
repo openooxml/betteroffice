@@ -2,4 +2,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Direct paragraph text replacement, including in text boxes, now refuses edits that would silently discard a tracked formatting change on the paragraph mark.
+Replacing the text of a paragraph whose mark carries a tracked formatting change is refused, and so is a first text box edit that would drop such a change from the document body.

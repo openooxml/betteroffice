@@ -672,22 +672,12 @@ fn text_box_replacement_refuses_tracked_mark_formatting_before_mutation() {
         document.replace_paragraph_text_at(1, "Other").unwrap();
         let before = document.save().unwrap();
         let version = document.version();
-        let mut candidate = Document::open(&source).unwrap();
-        candidate.model_mut().body = document.body().clone();
-        candidate
-            .replace_paragraph_text("1A000050", "Boxed")
-            .unwrap();
-        let after = candidate.save().unwrap();
-        let marks = |bytes: &[u8]| document_xml(bytes).matches("<w:rPrChange").count();
         let result = document.replace_paragraph_text("1A000050", "Boxed");
-        if marks(&after) < marks(&before) {
-            assert!(matches!(result, Err(Error::UnsupportedParagraphEdit(_))));
-            assert_eq!(document.version(), version);
-            assert_eq!(document.save().unwrap(), before);
-        } else {
-            result.unwrap();
-            assert_eq!(document.save().unwrap(), after);
-        }
+        assert!(matches!(result, Err(Error::UnsupportedParagraphEdit(_))));
+        assert_eq!(document.version(), version);
+        let after = document.save().unwrap();
+        assert_eq!(after, before);
+        assert_eq!(document_xml(&after).matches("<w:rPrChange").count(), 1);
     }
 }
 
@@ -723,6 +713,68 @@ fn text_box_replacement_keeps_tracked_marks_in_replayed_drawings() {
         assert!(xml.contains("<w:t>Edited</w:t>"), "{name}");
         assert!(xml.contains("<w:rPrChange"), "{name}");
     }
+}
+
+#[test]
+fn text_box_replacement_with_mark_repeated_in_fallback_keeps_the_choice_mark() {
+    let other = other_text_box(MARK);
+    let grouped = other
+        .replace("wordprocessingShape", "wordprocessingGroup")
+        .replace(
+            "<wps:wsp>",
+            r#"<wpg:wgp xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:cNvGrpSpPr/><wpg:grpSpPr/><wps:wsp><wps:cNvPr id="33" name="Child"/>"#,
+        )
+        .replace("</wps:wsp>", "</wps:wsp></wpg:wgp>");
+    let fallback = format!(
+        r#"<w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape id="Inner" style="width:72pt;height:36pt"><v:textbox><w:txbxContent><w:p w14:paraId="1A000051">{MARK}<w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict>"#
+    );
+    let alternate = grouped
+        .replace(
+            "<w:drawing>",
+            r#"<mc:AlternateContent xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><mc:Choice Requires="wpg"><w:drawing>"#,
+        )
+        .replace(
+            "</w:drawing>",
+            &format!("</w:drawing></mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"),
+        );
+    let source = text_box_package("", &alternate);
+
+    let mut document = Document::open(&source).unwrap();
+    document
+        .replace_paragraph_text("1A000050", "Edited")
+        .unwrap();
+    let saved = document.save().unwrap();
+    let xml = document_xml(&saved);
+    assert!(xml.contains("<w:t>Edited</w:t>"), "{xml}");
+    assert!(
+        xml.split("<mc:Fallback>")
+            .next()
+            .unwrap()
+            .contains("<w:rPrChange"),
+        "{xml}"
+    );
+    assert!(xml.matches("<w:rPrChange").count() >= 1, "{xml}");
+
+    let mut document = Document::open(&source).unwrap();
+    let result = document.replace_paragraph_text("1A000051", "Changed");
+    assert!(matches!(result, Err(Error::UnsupportedParagraphEdit(_))));
+    assert_eq!(document.save().unwrap(), source);
+}
+
+#[test]
+fn known_limit_a_second_text_box_edit_after_an_accepted_one_drops_the_tracked_mark() {
+    let source = text_box_package("", &marked_paragraph());
+    let mut document = Document::open(&source).unwrap();
+    document
+        .replace_paragraph_text("1A000050", "Boxed")
+        .unwrap();
+    assert_eq!(document.save().unwrap(), source);
+    document
+        .replace_paragraph_text("1A000050", "Edited")
+        .unwrap();
+    let xml = document_xml(&document.save().unwrap());
+    assert!(xml.contains("<w:t>Edited</w:t>"), "{xml}");
+    assert_eq!(xml.matches("<w:rPrChange").count(), 0, "{xml}");
 }
 
 #[test]
