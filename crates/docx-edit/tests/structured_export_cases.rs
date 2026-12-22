@@ -1935,7 +1935,9 @@ fn pending_formatting_preserves_every_word_the_view_can_reconstruct() {
             </w:rPr><w:t>Character</w:t></w:r>
         </w:p>
         <w:tbl><w:tblPr>
-            <w:tblPrChange w:id="75" w:author="Ann"><w:tblPr/></w:tblPrChange>
+            <w:tblPrChange w:id="75" w:author="Ann">
+                <w:tblPr><w:jc w:val="center"/></w:tblPr>
+            </w:tblPrChange>
         </w:tblPr>
             <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
             <w:tr><w:tc><w:p w14:paraId="0E670005">
