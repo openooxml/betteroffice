@@ -4,41 +4,35 @@ import type { PeerlessInputIntent } from './inputEvents';
 export type WorkerShellController = ReturnType<typeof createPeerlessShellController>;
 export type WorkerPropertyQuery = PeerlessWorkerQuery<'properties'>;
 
+function sectionAt(paragraphs: readonly { story: string; paraId: string }[], closings: ReadonlySet<string>,
+  end: { story: string; paraId: string }): string | null {
+  const at = paragraphs.findIndex(paragraph => paragraph.story === end.story && paragraph.paraId === end.paraId);
+  if (at < 0) return null;
+  for (let index = at; index < paragraphs.length; index += 1) {
+    const paragraph = paragraphs[index]!;
+    if (paragraph.story === 'body' && closings.has(paragraph.paraId)) return paragraph.paraId;
+  }
+  return 'final';
+}
+
 export async function readWorkerSection(controller: WorkerShellController, { atCaret = true }: { atCaret?: boolean } = {}): Promise<WorkerPropertyQuery> {
   const selection = atCaret ? controller.getSnapshot().view?.workerSelection : undefined;
   const inBody = (story: string) => story === 'body' || story.startsWith('body:');
   if (selection && inBody(selection.anchor.story) && inBody(selection.focus.story)) {
     const first = await controller.query({ kind: 'sectionProperties', paragraphs: [] });
     const keys = first.value.sections.map(({ section }) => section);
-    if (keys.length === 1) {
-      const result = await controller.query({ kind: 'properties', target: { kind: 'section', section: keys[0]! } });
+    const closings = new Set(keys.filter(section => section !== 'final'));
+    const second = await controller.query({ kind: 'sectionProperties', paragraphs: [
+      { story: selection.anchor.story, paraId: selection.anchor.paraId },
+      { story: selection.focus.story, paraId: selection.focus.paraId },
+      ...[...closings].map(section => ({ story: 'body', paraId: section })),
+    ] });
+    const fresh = second.value.sections.map(({ section }) => section);
+    const anchor = fresh.length === keys.length && fresh.every((section, index) => section === keys[index])
+      ? sectionAt(second.value.paragraphs, closings, selection.anchor) : null;
+    if (anchor !== null && anchor === sectionAt(second.value.paragraphs, closings, selection.focus)) {
+      const result = await controller.query({ kind: 'properties', target: { kind: 'section', section: anchor } });
       if (result.value?.kind === 'section') return result;
-    } else if (keys.length > 1) {
-      const closings = keys.filter(section => section !== 'final');
-      const second = await controller.query({ kind: 'sectionProperties', paragraphs: [
-        { story: selection.anchor.story, paraId: selection.anchor.paraId },
-        { story: selection.focus.story, paraId: selection.focus.paraId },
-        ...closings.map(section => ({ story: 'body', paraId: section })),
-      ] });
-      const fresh = second.value.sections.map(({ section }) => section);
-      if (fresh.length === keys.length && fresh.every((section, index) => section === keys[index])) {
-        const answer = second.value.paragraphs;
-        const closing = new Set(fresh.filter(section => section !== 'final'));
-        const sectionFor = (end: { story: string; paraId: string }) => {
-          const at = answer.findIndex(paragraph => paragraph.story === end.story && paragraph.paraId === end.paraId);
-          if (at < 0) return null;
-          for (let index = at; index < answer.length; index += 1) {
-            const paragraph = answer[index]!;
-            if (paragraph.story === 'body' && closing.has(paragraph.paraId)) return paragraph.paraId;
-          }
-          return 'final';
-        };
-        const anchor = sectionFor(selection.anchor);
-        if (anchor !== null && anchor === sectionFor(selection.focus)) {
-          const result = await controller.query({ kind: 'properties', target: { kind: 'section', section: anchor } });
-          if (result.value?.kind === 'section') return result;
-        }
-      }
     }
   }
   const sections = await controller.query({ kind: 'sectionProperties', paragraphs: [] });

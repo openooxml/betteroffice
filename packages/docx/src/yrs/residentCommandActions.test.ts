@@ -862,7 +862,6 @@ type ArmEngine = Awaited<ReturnType<typeof openCommandEngine>>['engine'];
 
 function caretSection(engine: ArmEngine, story: string, paraId: string): string | null {
   const first = engine.sectionProperties([]);
-  if (first.sections.length === 1) return first.sections[0]!.section;
   const closings = first.sections.filter(({ section }) => section !== 'final').map(({ section }) => section);
   const answer = engine.sectionProperties([{ story, paraId }, ...closings.map(section => ({ story: 'body', paraId: section }))]);
   const at = answer.paragraphs.findIndex(paragraph => paragraph.story === story && paragraph.paraId === paraId);
