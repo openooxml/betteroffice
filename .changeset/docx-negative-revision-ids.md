@@ -1,6 +1,7 @@
 ---
 '@betteroffice/docx': patch
 '@betteroffice/docx-native': patch
+'@betteroffice/docx-react': patch
 '@betteroffice/python-docx': patch
 '@betteroffice/rust-crates': patch
 ---

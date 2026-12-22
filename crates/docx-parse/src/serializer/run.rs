@@ -1515,7 +1515,7 @@ fn drawing_id(source: Option<&str>, context: &mut SerializerContext) -> String {
 }
 
 pub(crate) fn normalized_tracked_id(id: f64) -> String {
-    if id.is_finite() && id.fract() == 0.0 {
+    if id.is_finite() && id >= crate::MIN_TRACKED_CHANGE_ID && id.fract() == 0.0 {
         js_number(id)
     } else {
         "0".to_owned()

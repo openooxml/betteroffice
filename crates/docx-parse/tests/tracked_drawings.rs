@@ -135,6 +135,12 @@ fn negative_tracked_change_ids_survive_parse_and_serialize() {
         r#"<w:p><w:ins w:id="-0" w:author="Zero"><w:r><w:t>Zero</w:t></w:r></w:ins></w:p><w:p><w:ins w:author="Missing"><w:r><w:t>Missing</w:t></w:r></w:ins></w:p>"#
     ) + &format!(
         r#"<w:p><w:del w:id="bad" {author}><w:r><w:delText>Bad</w:delText></w:r></w:del></w:p>"#
+    ) + &format!(
+        r#"<w:p><w:ins w:id="-2147483648" {author}><w:r><w:t>Minimum</w:t></w:r></w:ins></w:p>"#
+    ) + &format!(
+        r#"<w:p><w:ins w:id="-2147483649" {author}><w:r><w:t>BelowMinimum</w:t></w:r></w:ins></w:p>"#
+    ) + &format!(
+        r#"<w:p><w:pPr><w:rPr><w:ins w:id="-2147483649" {author}/></w:rPr></w:pPr><w:r><w:t>MarkBelowMinimum</w:t></w:r></w:p>"#
     );
     let source = fixture(&body);
     let xml = saved(&source, true);
@@ -145,11 +151,13 @@ fn negative_tracked_change_ids_survive_parse_and_serialize() {
         r#"<w:rPrChange w:id="-5""#,
         r#"<w:pPrChange w:id="-6""#,
         r#"<w:ins w:id="-8""#,
+        r#"<w:ins w:id="-2147483648""#,
     ] {
         assert!(xml.contains(expected), "{expected}: {xml}");
     }
     assert!(!xml.contains(r#"w:id="-0""#), "{xml}");
-    assert_eq!(xml.matches(r#"<w:ins w:id="0""#).count(), 2, "{xml}");
+    assert!(!xml.contains(r#"w:id="-2147483649""#), "{xml}");
+    assert_eq!(xml.matches(r#"<w:ins w:id="0""#).count(), 4, "{xml}");
     assert_eq!(xml.matches(r#"<w:del w:id="0""#).count(), 1, "{xml}");
 }
 
