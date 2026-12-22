@@ -1487,6 +1487,9 @@ impl SourceMetadata {
     }
 
     pub(crate) fn run_revision(&self, story: &str, para_id: &str) -> bool {
+        if self.structure.run_revisions.is_empty() {
+            return false;
+        }
         self.structure
             .run_revisions
             .contains(&(story.to_owned(), para_id.to_owned()))

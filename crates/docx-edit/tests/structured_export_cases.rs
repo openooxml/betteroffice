@@ -738,9 +738,7 @@ fn content_without_a_location_says_why() {
     );
 }
 
-/// A package whose comment body holds a cross-reference with two differently formatted
-/// cached runs.
-fn field_comment_package() -> Package {
+fn field_comment_package(runs: &str) -> Package {
     let xml = para(
         "61000001",
         &format!(
@@ -749,7 +747,9 @@ fn field_comment_package() -> Package {
         ),
     );
     let comments = format!(
-        r#"<w:comments {}><w:comment w:id="1" w:author="Ann"><w:p w14:paraId="61000002"><w:fldSimple w:instr=" REF Summary "><w:r><w:rPr><w:b/></w:rPr><w:t>First</w:t></w:r><w:r><w:t>Second</w:t></w:r></w:fldSimple></w:p></w:comment></w:comments>"#,
+        r#"<w:comments {}><w:comment w:id="1" w:author="Ann"><w:p w14:paraId="61000002">
+            <w:fldSimple w:instr=" REF Summary ">{runs}</w:fldSimple>
+        </w:p></w:comment></w:comments>"#,
         fixture::namespaces()
     );
     Package::new(&xml).part("comments.xml", "rIdComments", COMMENTS, COMMENTS, &comments)
@@ -759,7 +759,9 @@ fn field_comment_package() -> Package {
 fn multi_run_fields_inside_comments_export() {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let bytes = field_comment_package().bytes();
+        let runs = r#"<w:r><w:rPr><w:b/></w:rPr><w:t>First</w:t></w:r>
+            <w:r><w:t>Second</w:t></w:r>"#;
+        let bytes = field_comment_package(runs).bytes();
         let options = with_stories(RevisionView::Accepted, &[StorySelection::Comments]);
         sender
             .send([
@@ -791,6 +793,23 @@ fn multi_run_fields_inside_comments_export() {
                 ("First".to_owned(), Some(vec![FormattingMark::Bold])),
                 ("Second".to_owned(), Some(vec![])),
             ]
+        );
+    }
+}
+
+#[test]
+fn markdown_keeps_comment_field_text_with_tracked_formatting() {
+    let runs = r#"<w:r><w:rPr><w:vanish/>
+        <w:rPrChange w:id="71" w:author="Ann"><w:rPr/></w:rPrChange>
+    </w:rPr><w:t>Result</w:t></w:r>"#;
+    let bytes = field_comment_package(runs).bytes();
+    for mut options in visibility_options() {
+        options.stories = Some(vec![StorySelection::Comments]);
+        let exported = export_docx_markdown(&bytes, &options).unwrap();
+        assert_eq!(
+            exported.markdown.contains("Result"),
+            options.revision_view != RevisionView::Accepted,
+            "{options:?}"
         );
     }
 }
@@ -1913,7 +1932,7 @@ fn set_hidden(doc: &EditingDoc, ctx: &EditCtx, id: &str, hidden: bool) {
 }
 
 #[test]
-fn session_markdown_keeps_text_hidden_by_a_suggestion() {
+fn session_markdown_keeps_text_hidden_by_an_edit_or_suggestion() {
     let bytes = Package::new(&para("0E630001", &run("Secret"))).bytes();
     for suggesting in [false, true] {
         let doc = open(&bytes);
@@ -1931,19 +1950,13 @@ fn session_markdown_keeps_text_hidden_by_a_suggestion() {
                 assert!(hidden_text(&content).is_empty());
             }
             let exported = doc.export_markdown(&options).unwrap().content;
-            assert_eq!(exported.markdown.contains("Secret"), suggesting);
-            let note = if suggesting {
-                VISIBLE_NOTE
-            } else {
-                OMITTED_NOTE
-            };
-            assert_note(&exported, note);
+            assert_eq!(exported, rendered);
         }
     }
 }
 
 #[test]
-fn field_results_need_both_live_and_stored_hidden_marks() {
+fn edited_field_results_render_like_the_live_structure() {
     let xml = r#"<w:p w14:paraId="0E660001">
         <w:fldSimple w:instr=" REF x ">
             <w:r><w:rPr><w:vanish/></w:rPr><w:t>Sin</w:t><w:t>gle</w:t></w:r>
@@ -1986,7 +1999,8 @@ fn field_results_need_both_live_and_stored_hidden_marks() {
             if stored_hidden {
                 assert_note(&exported, OMITTED_NOTE);
             }
-            assert_note(&edited, VISIBLE_NOTE);
+            let rendered = render_docx_markdown(&live, &MarkdownOptions::default()).unwrap();
+            assert_eq!(edited, rendered);
         }
     }
 }

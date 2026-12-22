@@ -24,6 +24,8 @@ impl EditSessionCore {
 
     /// [`EditSessionCore::export_structured_json`] rendered as Markdown from the same read:
     /// `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
+    /// Text hidden in Word is left out until the document is first changed; after that it is
+    /// printed.
     pub fn export_markdown_json(&self, options: &str) -> EngineResult<String> {
         self.on_stack(|| {
             let options: ExportOptions =

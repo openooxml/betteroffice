@@ -743,16 +743,24 @@ impl EditingDoc {
     }
 
     /// [`EditingDoc::export_structured`] rendered as Markdown from that one read.
+    /// Text hidden in Word is left out until the document is first changed; after that it is
+    /// printed.
     pub fn export_markdown(
         &self,
         options: &ExportOptions,
     ) -> Result<ExportRead<MarkdownContent>, ExportRefusal> {
-        let read = self.export_content(options, AnchorScope::Session, true)?;
-        let rendered = markdown::render(&read.content, options.max_bytes, Default::default(), true)
-            .map_err(|failure| ExportRefusal {
-                version: read.version.clone(),
-                failure,
-            })?;
+        let omit_hidden = self.unchanged_since_seeded();
+        let read = self.export_content(options, AnchorScope::Session, omit_hidden)?;
+        let rendered = markdown::render(
+            &read.content,
+            options.max_bytes,
+            Default::default(),
+            omit_hidden,
+        )
+        .map_err(|failure| ExportRefusal {
+            version: read.version.clone(),
+            failure,
+        })?;
         Ok(ExportRead {
             version: read.version,
             content: rendered,

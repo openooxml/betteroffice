@@ -19,7 +19,7 @@ use super::{
 };
 
 /// Renders `content` as Markdown within `options.max_bytes`, stopping at a block boundary.
-/// Rendering an already exported structure prints hidden text; `export_markdown` leaves it out.
+/// Rendering a structure prints hidden text; `export_docx_markdown` leaves it out.
 pub fn render_docx_markdown(
     content: &DocxStructuredContent,
     options: &MarkdownOptions,
@@ -59,7 +59,7 @@ impl<'a> From<&'a DocxSnapshotLayoutMap> for PageAnnotations<'a> {
 /// followed by `<!-- docx-pages: N=label ... -->`, the physical page indexes and displayed
 /// labels of every page showing the block, labels percent-encoded; no page break is inserted
 /// into the text. The map must belong to `content`.
-/// Rendering an already exported structure prints hidden text; `export_markdown` leaves it out.
+/// Rendering a structure prints hidden text; `export_docx_markdown` leaves it out.
 pub fn render_docx_markdown_with_pages(
     content: &DocxStructuredContent,
     pages: PageAnnotations<'_>,

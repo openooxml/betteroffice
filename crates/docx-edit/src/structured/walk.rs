@@ -1068,6 +1068,9 @@ impl<'a> Exporter<'a> {
                 {
                     let txn = doc.yrs_doc().transact();
                     let mut views = Views::new(&doc, &txn);
+                    let outer = self.show_hidden;
+                    self.show_hidden |=
+                        self.options.markdown && self.view() != RevisionView::Accepted;
                     self.root_story(
                         &mut views,
                         story,
@@ -1075,6 +1078,7 @@ impl<'a> Exporter<'a> {
                         Some(owner),
                         Some(COMMENTS_PART.to_owned()),
                     );
+                    self.show_hidden = outer;
                 }
                 self.reading -= 1;
             }

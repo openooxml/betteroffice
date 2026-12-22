@@ -24,7 +24,7 @@ export declare function exportDocxStructured(bytes: Uint8Array, options: DocxExp
 export declare function exportDocxMarkdown(bytes: Uint8Array, options: DocxExportOptions): Promise<DocxMarkdownContent>;
 /**
  * Renders structured content (schema version 1) as Markdown.
- * Rendering an already exported structure prints hidden text; `exportMarkdown` leaves it out.
+ * Rendering an already exported structure prints hidden text; `exportDocxMarkdown` leaves it out.
  */
 export declare function renderDocxMarkdown(content: DocxStructuredContent, options?: DocxMarkdownOptions): Promise<DocxMarkdownContent>;
 /**
@@ -47,6 +47,6 @@ export declare function exportDocxStructuredWithPages(bytes: Uint8Array, options
  * `<!-- docx-pages: N=label ... -->`: the physical page indexes and percent-encoded displayed
  * labels of every page showing the block. No page break is written into the text. Throws
  * {@link DocxExportError} when the page map was not captured with the content.
- * Rendering an already exported structure prints hidden text; `exportMarkdown` leaves it out.
+ * Rendering an already exported structure prints hidden text; `exportDocxMarkdown` leaves it out.
  */
 export declare function renderDocxMarkdownWithPages(content: DocxPagedStructuredContent<DocxLayoutMap | DocxSnapshotLayoutMap>, options?: DocxPageMarkdownOptions): Promise<DocxMarkdownContent>;
