@@ -2422,7 +2422,12 @@ mod tests {
         let red = Fill::Solid(Color::Rgb("#ff0000".into()));
         let green = Fill::Solid(Color::Rgb("#00aa00".into()));
         let cases: [(Vec<Fill>, Fill, u32, Vec<Fill>); 5] = [
-            (Vec::new(), red.clone(), 2, vec![Fill::None, gray125.clone(), red.clone()]),
+            (
+                Vec::new(),
+                red.clone(),
+                2,
+                vec![Fill::None, gray125.clone(), red.clone()],
+            ),
             (
                 vec![Fill::None],
                 Fill::None,

@@ -62,8 +62,8 @@ fn saved_cell_fill_id(bytes: &[u8], cell: &str) -> u32 {
     let at = sheet.find(&format!("r=\"{cell}\"")).expect("cell");
     let tag_start = sheet[..at].rfind("<c ").expect("cell");
     let tag_end = tag_start + sheet[tag_start..].find('>').expect("cell");
-    let style: usize = attribute(&sheet[tag_start..tag_end], "s")
-        .map_or(0, |value| value.parse().unwrap());
+    let style: usize =
+        attribute(&sheet[tag_start..tag_end], "s").map_or(0, |value| value.parse().unwrap());
     let styles = styles_xml(bytes);
     let xfs_start = styles.find("<cellXfs").expect("cellXfs");
     let xfs_end = xfs_start + styles[xfs_start..].find("</cellXfs>").expect("cellXfs");
