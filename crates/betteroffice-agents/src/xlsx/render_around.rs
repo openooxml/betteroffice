@@ -70,6 +70,7 @@ pub struct RenderedArea {
     pub scale: f32,
 }
 
+/// Sheet IDs by sheet name, as the TypeScript package keeps them: a renamed sheet gets a new ID.
 #[derive(Default)]
 pub(super) struct SheetCatalog {
     entries: Vec<(String, String)>,

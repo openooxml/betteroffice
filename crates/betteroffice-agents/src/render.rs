@@ -139,6 +139,7 @@ pub struct RenderedArea {
     pub height: u32,
     pub warnings: Vec<String>,
     pub bounds: Rect,
+    /// The whole anchor, which may reach past `bounds` where it hangs over the page edge.
     pub anchor_bounds: Vec<Rect>,
     pub scale: f32,
 }

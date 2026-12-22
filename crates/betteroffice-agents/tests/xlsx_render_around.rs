@@ -383,6 +383,10 @@ fn inserting_a_sheet_keeps_existing_sheet_ids() {
             .unwrap();
         assert_eq!(crop.png, cell.bytes);
     }
+    for (id, crop) in [("sheet:0", &area), ("sheet:1", &first)] {
+        request.anchor.sheet = id.into();
+        assert_eq!(&workbook.render_around(&request).unwrap(), crop);
+    }
 }
 
 #[test]
