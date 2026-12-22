@@ -1329,6 +1329,8 @@ const { markdown, anchors } = await exportDocxMarkdown(bytes, {
 selects headers, footers, footnotes, endnotes or comments; omitted stories,
 formatting and revision content are listed in `diagnostics`. Ranges use the edit
 batch offsets (UTF-16, one U+FFFC per inline atom) in the view they name.
+Text inlines keep the stored `text` for offsets. When a symbol font changes
+what a reader sees, Markdown uses the inline's `displayText`.
 A list number its format cannot write, such as a Roman numeral past 3,999, is
 drawn and exported without a marker, with an `unsupported-numbering` diagnostic.
 Fields export their cached result and are never evaluated; images export alt

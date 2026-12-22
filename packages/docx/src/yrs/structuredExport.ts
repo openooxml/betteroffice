@@ -145,7 +145,12 @@ export type DocxExportInline = {
   /** Revision attribution; only the markup view carries any. */
   revisions: DocxInlineRevision[];
 } & (
-  | { kind: 'text'; text: string }
+  | {
+      kind: 'text';
+      text: string;
+      /** The text as a reader sees it, present only where a symbol font changes it. */
+      displayText?: string;
+    }
   | { kind: 'tab' }
   | { kind: 'break'; breakType: 'line' | 'page' | 'column' }
   | { kind: 'noteReference'; noteKind: 'footnote' | 'endnote'; noteId: string; story: string | null }

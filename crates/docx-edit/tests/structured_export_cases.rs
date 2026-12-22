@@ -54,7 +54,7 @@ fn inlines(block: &Block) -> &[Inline] {
 
 fn label(inline: &Inline) -> String {
     match &inline.content {
-        InlineKind::Text { text } => text.clone(),
+        InlineKind::Text { text, .. } => text.clone(),
         InlineKind::Tab => "<tab>".to_owned(),
         InlineKind::Break { break_type } => format!("<{break_type:?}>"),
         InlineKind::Image { .. } => "<image>".to_owned(),
@@ -1675,6 +1675,209 @@ fn assert_note(result: &MarkdownContent, message: &str) {
     assert_eq!(notes.count(), 1, "{result:?}");
 }
 
+const SYMBOL_NOTE: &str =
+    "Symbol characters without a known Unicode character are written as stored.";
+
+fn symbol_export(bytes: &[u8]) -> (DocxStructuredContent, MarkdownContent) {
+    let options = options(RevisionView::Accepted);
+    let content = export(bytes, &options);
+    let json = serde_json::to_string(&content).unwrap();
+    let restored = serde_json::from_str(&json).unwrap();
+    let rendered = render_docx_markdown(&restored, &MarkdownOptions::default()).unwrap();
+    let exported = export_docx_markdown(bytes, &options).unwrap();
+    assert_eq!(rendered.markdown, exported.markdown);
+    (content, exported)
+}
+
+fn assert_text(block: &Block, stored: &str, shown: &str) {
+    let [inline] = inlines(block) else {
+        panic!("one text inline expected");
+    };
+    let json = serde_json::to_value(inline).unwrap();
+    assert_eq!(json["text"], stored);
+    if stored == shown {
+        assert!(json.get("displayText").is_none());
+    } else {
+        assert_eq!(json["displayText"], shown);
+    }
+    let Anchor::Range(range) = &inline.anchor else {
+        panic!("text range expected");
+    };
+    assert_eq!(range.start.offset, 0);
+    assert_eq!(range.end.offset, stored.encode_utf16().count() as u32);
+}
+
+#[test]
+fn symbol_elements_keep_their_slots_and_export_known_characters() {
+    for (font, code, shown) in [
+        ("Symbol", 0xf061, "α"),
+        ("Wingdings", 0xf0fc, "✓"),
+        ("Wingdings", 0xf0fb, "✗"),
+        ("Wingdings", 0xf0e0, "→"),
+        ("Wingdings", 0xf0fe, "☑"),
+        ("Wingdings", 0xf0a8, "☐"),
+        ("Wingdings", 0xf06f, "☐"),
+        ("Wingdings", 0xf0fd, "☒"),
+        ("Arial", 0x2713, "✓"),
+        ("Unknown", 0xf034, "\u{f034}"),
+        ("Symbol", 0xf0e6, "\u{f0e6}"),
+    ] {
+        let xml = format!(r#"<w:r><w:sym w:font="{font}" w:char="{code:04X}"/></w:r>"#);
+        let bytes = Package::new(&para("0E700001", &xml)).bytes();
+        let (content, result) = symbol_export(&bytes);
+        let stored = char::from_u32(code).unwrap().to_string();
+        assert_text(&body(&content)[0], &stored, shown);
+        assert!(result.markdown.lines().any(|line| line == shown));
+        if code >= 0xf000 && stored == shown {
+            assert_note(&result, SYMBOL_NOTE);
+        } else {
+            assert!(result.diagnostics.iter().all(|d| d.message != SYMBOL_NOTE));
+        }
+    }
+}
+
+#[test]
+fn symbol_runs_use_the_character_slot_and_keep_stored_offsets() {
+    for (fonts, stored, shown) in [
+        (r#"w:ascii="Symbol""#, "a+b", "α+β"),
+        (r#"w:hAnsi="Symbol""#, "\u{f0b3}", "≥"),
+        (r#"w:hAnsi="Wingdings""#, "ü", "✓"),
+        (r#"w:ascii="Symbol""#, "aé", "αé"),
+        (r#"w:ascii="Symbol" w:hAnsi="Arial""#, "aü", "αü"),
+        (r#"w:eastAsia="Symbol""#, "ab", "ab"),
+        (r#"w:ascii="Symbol" w:asciiTheme="minorHAnsi""#, "ab", "ab"),
+        (r#"w:ascii="Wingdings""#, "!", "\u{1f589}"),
+        (r#"w:ascii="Wingdings 2""#, "P", "✓"),
+        (r#"w:ascii="Wingdings 3""#, "g", "→"),
+        (r#"w:ascii="Webdings""#, "a", "✔"),
+    ] {
+        let xml = format!(r#"<w:r><w:rPr><w:rFonts {fonts}/></w:rPr><w:t>{stored}</w:t></w:r>"#);
+        let bytes = Package::new(&para("0E700002", &xml)).bytes();
+        let (content, result) = symbol_export(&bytes);
+        assert_text(&body(&content)[0], stored, shown);
+        assert!(result.markdown.lines().any(|line| line == shown));
+    }
+}
+
+#[test]
+fn live_symbol_slots_honor_the_east_asian_hint_without_formatting_marks() {
+    let doc = open(&Package::new(&para("0E70000D", &run("aü"))).bytes());
+    let fonts = yrs::Any::from_json(
+        r#"{"ascii":"Symbol","hAnsi":"Arial","eastAsia":"Wingdings","hint":"eastAsia"}"#,
+    )
+    .unwrap();
+    doc.format_range(
+        &EditCtx::local("", ""),
+        StoryRange::new("body", 0, 2),
+        &InlineFormatDelta {
+            other: [("fontFamily".to_owned(), Some(fonts))].into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let options = ExportOptions {
+        include_formatting: Some(false),
+        ..options(RevisionView::Accepted)
+    };
+    let content = doc.export_structured(&options).unwrap().content;
+    assert_text(&body(&content)[0], "aü", "α✓");
+    let rendered = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+    assert_eq!(doc.export_markdown(&options).unwrap().content, rendered);
+    assert!(rendered.markdown.contains("α✓"));
+}
+
+#[test]
+fn symbol_fonts_from_styles_reach_paragraphs_and_both_table_formats() {
+    let styles = format!(
+        r#"<w:styles {}>
+            <w:style w:type="paragraph" w:default="1" w:styleId="Normal"/>
+            <w:style w:type="character" w:styleId="GreekChar">
+                <w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr>
+            </w:style>
+            <w:style w:type="paragraph" w:styleId="GreekPara">
+                <w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr>
+            </w:style>
+            <w:style w:type="table" w:styleId="GreekTable">
+                <w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr>
+            </w:style>
+        </w:styles>"#,
+        fixture::namespaces()
+    );
+    let xml = r#"
+        <w:p w14:paraId="0E700003">
+            <w:r><w:rPr><w:rStyle w:val="GreekChar"/></w:rPr><w:t>a+b</w:t></w:r>
+        </w:p>
+        <w:p w14:paraId="0E700004"><w:pPr><w:pStyle w:val="GreekPara"/></w:pPr>
+            <w:r><w:t>a+b</w:t></w:r>
+        </w:p>
+        <w:tbl><w:tblPr><w:tblStyle w:val="GreekTable"/></w:tblPr>
+            <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>
+                <w:p w14:paraId="0E700005"><w:r><w:t>a+b</w:t></w:r></w:p>
+            </w:tc></w:tr>
+        </w:tbl>
+        <w:p w14:paraId="0E700006"/>
+        <w:tbl><w:tblPr><w:tblStyle w:val="GreekTable"/></w:tblPr>
+            <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>
+                <w:p w14:paraId="0E700007"><w:r><w:t>a+b</w:t></w:r></w:p>
+                <w:p w14:paraId="0E700008">
+                    <w:r><w:sym w:font="Unknown" w:char="F034"/></w:r>
+                    <w:r><w:rPr><w:b/></w:rPr><w:sym w:font="Symbol" w:char="F0E6"/></w:r>
+                </w:p>
+            </w:tc></w:tr>
+        </w:tbl>"#;
+    let (content, result) = symbol_export(&Package::new(xml).styles(&styles).bytes());
+    for block in &body(&content)[..2] {
+        assert_text(block, "a+b", "α+β");
+    }
+    for table in tables(&content) {
+        assert_text(&table.rows[0].cells[0].blocks[0], "a+b", "α+β");
+    }
+    assert_eq!(result.markdown.matches("α+β").count(), 4);
+    assert!(result.markdown.contains("α+β |"));
+    assert!(result.markdown.contains("<p>α+β</p>"));
+    assert_note(&result, SYMBOL_NOTE);
+}
+
+#[test]
+fn symbol_text_survives_joins_formatting_and_inline_containers() {
+    let greek = r#"<w:r><w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr><w:t>a</w:t></w:r>"#;
+    let xml = format!(
+        r#"<w:p w14:paraId="0E700009">
+            <w:r><w:t>left</w:t></w:r>{greek}<w:r><w:t>right</w:t></w:r>
+        </w:p>
+        <w:p w14:paraId="0E70000A">
+            <w:r><w:rPr><w:b/></w:rPr><w:sym w:font="Wingdings" w:char="F0FC"/></w:r>
+            <w:hyperlink w:anchor="target">{greek}</w:hyperlink>
+            <w:fldSimple w:instr=" REF x ">{greek}</w:fldSimple>
+            <w:sdt><w:sdtPr><w:id w:val="7"/></w:sdtPr>
+                <w:sdtContent>{greek}</w:sdtContent>
+            </w:sdt>
+        </w:p>
+        <w:p w14:paraId="0E70000B"><w:pPr><w:outlineLvl w:val="0"/></w:pPr>{greek}</w:p>"#
+    );
+    let (content, result) = symbol_export(&Package::new(&xml).bytes());
+    assert_text(&body(&content)[0], "leftaright", "leftαright");
+    assert!(result.markdown.contains("leftαright"));
+    assert!(result.markdown.contains("**✓**[α](#target)αα"));
+    assert!(result.markdown.contains("# α"));
+}
+
+#[test]
+fn omitting_a_hidden_run_joins_the_visible_symbol_text() {
+    let xml = r#"<w:p w14:paraId="0E70000C">
+        <w:r><w:rPr><w:rFonts w:ascii="Symbol"/><w:b/></w:rPr><w:t>a</w:t></w:r>
+        <w:r><w:rPr><w:vanish/></w:rPr><w:t>hidden</w:t></w:r>
+        <w:r><w:rPr><w:rFonts w:ascii="Symbol"/><w:b/></w:rPr><w:t>b</w:t></w:r>
+    </w:p>"#;
+    let bytes = Package::new(xml).bytes();
+    let options = options(RevisionView::Accepted);
+    let result = export_docx_markdown(&bytes, &options).unwrap();
+    assert!(result.markdown.contains("**αβ**"));
+    let content = export(&bytes, &options);
+    let rendered = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+    assert!(rendered.markdown.contains("**α**hidden**β**"));
+}
+
 fn visibility_options() -> impl Iterator<Item = ExportOptions> {
     [
         RevisionView::Accepted,
@@ -1712,7 +1915,7 @@ fn hidden_text(content: &DocxStructuredContent) -> Vec<String> {
         };
         for inline in std::iter::once(run).chain(children) {
             assert_eq!(inline.marks.is_some(), content.include_formatting);
-            if let InlineKind::Text { text } = &inline.content
+            if let InlineKind::Text { text, .. } = &inline.content
                 && inline
                     .marks
                     .as_ref()

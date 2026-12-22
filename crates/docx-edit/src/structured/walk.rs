@@ -14,6 +14,7 @@ use super::source::{
     RelationshipTarget, SourceComment, SourceMerge, TableLayout, Witness, cell_table, move_key,
     story_root,
 };
+use super::symbols::Symbols;
 use super::*;
 use crate::list_definitions::effective_list_state;
 use crate::list_marker::ListState;
@@ -298,38 +299,13 @@ fn number_inlines(inlines: &mut [Inline], prefix: &str) {
     }
 }
 
-/// Joins adjacent text of one attribution whose ranges continue each other, so the stream's
-/// chunking never shows.
-fn canonicalize(inlines: Vec<Inline>) -> Vec<Inline> {
-    let mut output: Vec<Inline> = Vec::with_capacity(inlines.len());
-    for inline in inlines {
-        if let Some(previous) = output.last_mut()
-            && let (InlineKind::Text { text: left }, InlineKind::Text { text: right }) =
-                (&mut previous.content, &inline.content)
-            && previous.marks == inline.marks
-            && previous.link == inline.link
-            && previous.revisions == inline.revisions
-        {
-            match (&mut previous.anchor, &inline.anchor) {
-                (Anchor::Range(before), Anchor::Range(after))
-                    if before.story == after.story
-                        && before.view == after.view
-                        && before.end == after.start =>
-                {
-                    before.end = after.end.clone();
-                }
-                (before, after) if !matches!(before, Anchor::Range(_)) && before == after => {}
-                _ => {
-                    output.push(inline);
-                    continue;
-                }
-            }
-            left.push_str(right);
-            continue;
+fn adjacent(before: &Anchor, after: &Anchor) -> bool {
+    match (before, after) {
+        (Anchor::Range(before), Anchor::Range(after)) => {
+            before.story == after.story && before.view == after.view && before.end == after.start
         }
-        output.push(inline);
+        _ => before == after,
     }
-    output
 }
 
 /// Splits `text` after `units` UTF-16 units, at the nearest character boundary.
@@ -823,6 +799,42 @@ impl<'a> Exporter<'a> {
             _ => json_len(inline),
         };
         self.grow(0, leaf)
+    }
+
+    fn text_inline(&mut self, text: &str, symbols: Option<Symbols>) -> Option<InlineKind> {
+        let display_text = symbols.and_then(|fonts| fonts.display_text(text));
+        if let Some(shown) = &display_text
+            && !self.grow(0, shown.len())
+        {
+            return None;
+        }
+        Some(InlineKind::Text {
+            text: text.to_owned(),
+            display_text,
+        })
+    }
+
+    /// Joins adjacent text of one attribution whose ranges continue each other.
+    fn canonicalize(&mut self, inlines: Vec<Inline>) -> Vec<Inline> {
+        let mut output: Vec<Inline> = Vec::with_capacity(inlines.len());
+        for inline in inlines {
+            if let Some(previous) = output.last_mut()
+                && adjacent(&previous.anchor, &inline.anchor)
+                && let Some(extra) = previous.join_text(&inline)
+            {
+                if extra > 0 && !self.grow(0, extra) {
+                    break;
+                }
+                if let (Anchor::Range(before), Anchor::Range(after)) =
+                    (&mut previous.anchor, &inline.anchor)
+                {
+                    before.end = after.end.clone();
+                }
+            } else {
+                output.push(inline);
+            }
+        }
+        output
     }
 
     /// `diagnostics` after the per-code and total caps, with the counts that would result.
@@ -3108,6 +3120,7 @@ impl<'a> Exporter<'a> {
             };
             match &chunk.kind {
                 ChunkKind::Text(text) => {
+                    let symbols = Symbols::from_attrs(|key| chunk.attrs.get(key));
                     let mut raw = chunk.start;
                     let mut rest = text.as_str();
                     loop {
@@ -3144,6 +3157,9 @@ impl<'a> Exporter<'a> {
                             if !self.grow(0, segment.len() + INLINE_OVERHEAD) {
                                 break;
                             }
+                            let Some(content) = self.text_inline(segment, symbols) else {
+                                break;
+                            };
                             let width = segment.encode_utf16().count() as u32;
                             inlines.push(Inline {
                                 id: String::new(),
@@ -3151,9 +3167,7 @@ impl<'a> Exporter<'a> {
                                 marks: marks.clone(),
                                 link: link.clone(),
                                 revisions: revisions.clone(),
-                                content: InlineKind::Text {
-                                    text: segment.to_owned(),
-                                },
+                                content,
                             });
                             raw += width;
                         }
@@ -3196,6 +3210,7 @@ impl<'a> Exporter<'a> {
                         &payload,
                         Atom {
                             anchor,
+                            symbols: Symbols::from_attrs(|key| chunk.attrs.get(key)),
                             marks: marks.clone(),
                             link: link.clone(),
                             revisions: revisions.clone(),
@@ -3219,7 +3234,7 @@ impl<'a> Exporter<'a> {
         for (_, record) in records {
             inlines.extend(self.record_inline(&paragraph_anchor, record));
         }
-        canonicalize(inlines)
+        self.canonicalize(inlines)
     }
 
     fn omitted_inline(&mut self, anchor: &Anchor, element: String) -> Inline {
@@ -3549,9 +3564,10 @@ impl<'a> Exporter<'a> {
             }
         } else if simple_result(&nodes) {
             CachedResult::Inline {
-                inlines: if display.is_empty() || !self.grow(0, display.len() + INLINE_OVERHEAD) {
-                    Vec::new()
-                } else {
+                inlines: if !display.is_empty()
+                    && self.grow(0, display.len() + INLINE_OVERHEAD)
+                    && let Some(content) = self.text_inline(display, base.symbols)
+                {
                     let mut marks = base.marks.clone();
                     if hidden
                         && !self.source.zip(nodes.first()).is_some_and(|(source, run)| {
@@ -3566,10 +3582,10 @@ impl<'a> Exporter<'a> {
                         marks,
                         link: base.link.clone(),
                         revisions: Vec::new(),
-                        content: InlineKind::Text {
-                            text: display.to_owned(),
-                        },
+                        content,
                     }]
+                } else {
+                    Vec::new()
                 },
             }
         } else {
@@ -3644,7 +3660,7 @@ impl<'a> Exporter<'a> {
         if !pending.is_empty() {
             output.extend(self.result_inlines(ctx, &pending, owner, depth));
         }
-        canonicalize(output)
+        self.canonicalize(output)
     }
 
     fn result_inlines(
@@ -3813,6 +3829,7 @@ impl<'a> Exporter<'a> {
             }
             let child = Atom {
                 anchor: control_anchor.clone(),
+                symbols: Symbols::from_attrs(|key| attrs.and_then(|attrs| attrs.get(key))),
                 marks: self.marks(attr),
                 link: link_of(attrs.and_then(|attrs| attrs.get("hyperlink"))),
                 revisions: match self.view() {
@@ -3841,9 +3858,10 @@ impl<'a> Exporter<'a> {
                                 inlines.push(child.inline(InlineKind::Tab));
                             }
                             if !segment.is_empty() {
-                                inlines.push(child.inline(InlineKind::Text {
-                                    text: segment.to_owned(),
-                                }));
+                                let Some(content) = self.text_inline(segment, child.symbols) else {
+                                    break;
+                                };
+                                inlines.push(child.inline(content));
                             }
                         }
                         let Some(cut) = cut else {
@@ -3891,7 +3909,7 @@ impl<'a> Exporter<'a> {
             revisions: base.revisions,
             content: InlineKind::ContentControl {
                 control,
-                inlines: canonicalize(inlines),
+                inlines: self.canonicalize(inlines),
             },
         }
     }
@@ -3901,6 +3919,7 @@ impl<'a> Exporter<'a> {
 #[derive(Clone)]
 struct Atom {
     anchor: Anchor,
+    symbols: Option<Symbols>,
     marks: Option<Vec<FormattingMark>>,
     link: Option<Link>,
     revisions: Vec<Revision>,
@@ -4657,10 +4676,12 @@ mod tests {
             }
             if stories.contains(&StorySelection::Body) {
                 let first = &content.stories[0].blocks[0];
+                let BlockKind::Paragraph { paragraph } = &first.content else {
+                    panic!("expected a paragraph");
+                };
                 assert!(matches!(
-                    &first.content,
-                    BlockKind::Paragraph { paragraph }
-                        if matches!(&paragraph.inlines[..], [Inline { content: InlineKind::Text { text }, .. }] if text == "Manual")
+                    &paragraph.inlines[..],
+                    [Inline { content: InlineKind::Text { text, .. }, .. }] if text == "Manual"
                 ));
             }
         }
@@ -4689,7 +4710,7 @@ mod tests {
                     .inlines
                     .iter()
                     .map(|inline| match &inline.content {
-                        InlineKind::Text { text } => text.as_str(),
+                        InlineKind::Text { text, .. } => text.as_str(),
                         _ => "",
                     })
                     .collect(),

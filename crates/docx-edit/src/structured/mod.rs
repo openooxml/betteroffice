@@ -10,6 +10,7 @@
 mod markdown;
 pub(crate) mod pages;
 pub(crate) mod source;
+mod symbols;
 mod walk;
 
 pub(crate) use walk::header_footer_index;
@@ -310,6 +311,9 @@ pub struct Inline {
 pub enum InlineKind {
     Text {
         text: String,
+        /// The text as a reader sees it, present only where a symbol font changes it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_text: Option<String>,
     },
     Tab,
     Break {

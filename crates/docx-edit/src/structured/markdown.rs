@@ -617,7 +617,11 @@ fn inline_visible(inline: &Inline) -> Option<bool> {
         }
         | InlineKind::ContentControl { inlines, .. } => visibility(inlines),
         InlineKind::Field { .. } | InlineKind::CommentReference { .. } => None,
-        InlineKind::Text { text } if text.is_empty() => None,
+        InlineKind::Text { text, display_text }
+            if display_text.as_deref().unwrap_or(text).is_empty() =>
+        {
+            None
+        }
         _ => Some(
             !inline
                 .marks
@@ -1094,13 +1098,22 @@ impl Renderer {
         self.write_inlines(inlines, Self::html_inline)
     }
 
+    fn inline_text(&mut self, text: &str, encode: fn(&str) -> String) -> String {
+        if !self.charge(text) {
+            return String::new();
+        }
+        if text.contains(|ch| matches!(ch, '\u{f000}'..='\u{f0ff}')) {
+            self.lossy(
+                "Symbol characters without a known Unicode character are written as stored.",
+            );
+        }
+        encode(text)
+    }
+
     fn html_inline(&mut self, inline: &Inline) -> String {
         let body = match &inline.content {
-            InlineKind::Text { text } => {
-                if !self.charge(text) {
-                    return String::new();
-                }
-                html_text(text)
+            InlineKind::Text { text, display_text } => {
+                self.inline_text(display_text.as_deref().unwrap_or(text), html_text)
             }
             InlineKind::Tab => "\t".to_owned(),
             InlineKind::Break {
@@ -1228,14 +1241,9 @@ impl Renderer {
             let mut run = Cow::Borrowed(inline);
             if matches!(inline.content, InlineKind::Text { .. }) {
                 while let Some(next) = runs.peek()
-                    && let InlineKind::Text { text } = &next.content
-                    && inline.marks == next.marks
-                    && inline.link == next.link
-                    && inline.revisions == next.revisions
+                    && matches!(next.content, InlineKind::Text { .. })
+                    && run.to_mut().join_text(next).is_some()
                 {
-                    if let InlineKind::Text { text: joined } = &mut run.to_mut().content {
-                        joined.push_str(text);
-                    }
                     runs.next();
                 }
             }
@@ -1246,11 +1254,8 @@ impl Renderer {
 
     fn inline(&mut self, inline: &Inline) -> String {
         let body = match &inline.content {
-            InlineKind::Text { text } => {
-                if !self.charge(text) {
-                    return String::new();
-                }
-                escape(text)
+            InlineKind::Text { text, display_text } => {
+                self.inline_text(display_text.as_deref().unwrap_or(text), escape)
             }
             InlineKind::Tab => "\t".to_owned(),
             InlineKind::Break {
@@ -1373,6 +1378,7 @@ mod tests {
             revisions: Vec::new(),
             content: InlineKind::Text {
                 text: text.to_owned(),
+                display_text: None,
             },
         }
     }
