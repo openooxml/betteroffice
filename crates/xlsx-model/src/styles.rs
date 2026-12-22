@@ -1852,6 +1852,8 @@ const RESERVED_FILLS: [Fill; 2] = [
     },
 ];
 
+/// fills a list shorter than the reserved entries up to them, and on through ids below 256 that
+/// a cell format of a damaged file names without a stored fill, so those cells stay unfilled.
 fn reserve_fills(fills: &mut Vec<Fill>, xfs: &[Xf]) {
     if fills.len() >= RESERVED_FILLS.len() {
         return;
