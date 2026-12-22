@@ -100,8 +100,9 @@ fn page_plan(
 }
 
 fn warnings(page: &RenderedPage) -> Vec<String> {
-    let mut warnings = image_warnings(page.skipped_images);
-    match page.skipped_pictures.len() {
+    let pictures = page.skipped_pictures.len();
+    let mut warnings = image_warnings(page.skipped_images.saturating_sub(pictures));
+    match pictures {
         0 => {}
         1 => warnings.push(
             "1 picture could not be drawn; the preview shows a placeholder in its place.".into(),
@@ -150,7 +151,14 @@ fn find(layout: &RenderLayout<'_>, anchor: &Anchor) -> Result<Option<Found>> {
         _ => None,
     };
     let mut pages = BTreeMap::<_, Vec<_>>::new();
-    for fragment in select(&map, anchor, selection.as_ref())? {
+    let selected = select(&map, anchor, selection.as_ref());
+    if let (Err(_), Anchor::Paragraph(target)) = (&selected, anchor) {
+        engine
+            .doc()
+            .story_segments(&target.story)
+            .map_err(Error::from)?;
+    }
+    for fragment in selected? {
         pages.entry(fragment.page_index).or_default().push(fragment);
     }
     let occurrences: HashMap<_, _> = map

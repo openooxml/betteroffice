@@ -30,7 +30,7 @@ fn crop_png(bytes: &[u8], x: u32, y: u32, width: u32, height: u32) -> Result<Vec
         png_size(bytes).ok_or_else(|| DocumentToolError::engine("invalid PNG header"))?;
     if !surface_fits(full_width, full_height) {
         return Err(DocumentToolError::new(
-            "PREVIEW_LIMIT",
+            "PAGE_TOO_LARGE",
             "source image exceeds the crop size limits",
         ));
     }
@@ -144,7 +144,7 @@ pub(crate) fn plan_crop(
         .min(f64::from(max_width) / (right - left))
         .min(f64::from(max_height) / (bottom - top))) as f32;
     if scale_limit == 0.0 {
-        return Err(DocumentToolError::new("PREVIEW_LIMIT", SIZE_ERROR));
+        return Err(DocumentToolError::new("PAGE_TOO_LARGE", SIZE_ERROR));
     }
     let mut scale = scale.min(scale_limit.next_up());
     let fits = |scale| {
@@ -163,14 +163,14 @@ pub(crate) fn plan_crop(
             }
         }
         if low == 0 {
-            return Err(DocumentToolError::new("PREVIEW_LIMIT", SIZE_ERROR));
+            return Err(DocumentToolError::new("PAGE_TOO_LARGE", SIZE_ERROR));
         }
         scale = f32::from_bits(low);
     }
     let (page_width, page_height) = loop {
         let (page_width, page_height) = page_pixels(scale);
         if page_width == 0 || page_height == 0 {
-            return Err(DocumentToolError::new("PREVIEW_LIMIT", SIZE_ERROR));
+            return Err(DocumentToolError::new("PAGE_TOO_LARGE", SIZE_ERROR));
         }
         let next = axis_scale_limit((left, right), page_width, max_width, scale).min(
             axis_scale_limit((top, bottom), page_height, max_height, scale),
@@ -179,7 +179,7 @@ pub(crate) fn plan_crop(
             break (page_width, page_height);
         }
         if next <= 0.0 {
-            return Err(DocumentToolError::new("PREVIEW_LIMIT", SIZE_ERROR));
+            return Err(DocumentToolError::new("PAGE_TOO_LARGE", SIZE_ERROR));
         }
         scale = next;
     };
@@ -336,7 +336,7 @@ mod tests {
         assert_eq!(
             crop_png(&oversized, 0, 0, 1, 1),
             Err(DocumentToolError::new(
-                "PREVIEW_LIMIT",
+                "PAGE_TOO_LARGE",
                 "source image exceeds the crop size limits",
             ))
         );
@@ -357,7 +357,7 @@ mod tests {
         assert_eq!(
             crop_png(&png, 0, 0, 1, 1),
             Err(DocumentToolError::new(
-                "PREVIEW_LIMIT",
+                "PAGE_TOO_LARGE",
                 "source image exceeds the crop size limits",
             ))
         );
@@ -369,7 +369,7 @@ mod tests {
         assert_eq!(
             crop_png(&oversized, 0, 0, 1, 1),
             Err(DocumentToolError::new(
-                "PREVIEW_LIMIT",
+                "PAGE_TOO_LARGE",
                 "source image exceeds the crop size limits",
             ))
         );
@@ -406,7 +406,7 @@ mod tests {
             ([0.0, 0.0, 10.0, 10.0], 1.0, Some(0), "INVALID_ARGUMENT"),
             ([0.0, 0.0, f64::INFINITY, 10.0], 1.0, Some(1), "ENGINE_ERROR"),
             ([f64::NAN, 0.0, 10.0, 10.0], 1.0, Some(1), "ENGINE_ERROR"),
-            ([0.0, 0.0, 1e46, 10.0], 1.0, Some(1), "PREVIEW_LIMIT"),
+            ([0.0, 0.0, 1e46, 10.0], 1.0, Some(1), "PAGE_TOO_LARGE"),
         ] {
             let error = plan_crop(target, 0.0, (1e46, 100.0), scale, cap, None, |_| {
                 panic!("invalid input reached the renderer's dimensions")

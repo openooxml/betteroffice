@@ -55,6 +55,8 @@ impl From<betteroffice_docx::Error> for DocumentToolError {
                 OpError::EmptyRange | OpError::InvalidRange { .. } | OpError::OutOfBounds { .. },
             ) => "INVALID_RANGE",
             Error::RenderTooLarge { .. } | Error::RenderAreaTooLarge { .. } => "PAGE_TOO_LARGE",
+            #[cfg(feature = "fonts")]
+            Error::FontSource(_) => "FONT_UNAVAILABLE",
             Error::ResourceLimit(_) | Error::Parse(ParseError::ResourceLimit { .. }) => {
                 "LIMIT_EXCEEDED"
             }
@@ -82,6 +84,9 @@ impl From<betteroffice_pptx::Error> for DocumentToolError {
 
         let code = match &error {
             Error::Edit(EditError::SlideNotFound(_)) => "UNKNOWN_SLIDE",
+            #[cfg(feature = "fonts")]
+            Error::FontSource(_) => "FONT_UNAVAILABLE",
+            Error::Render(RenderError::NoFont) => "FONT_UNAVAILABLE",
             Error::Render(RenderError::SlideNotFound(index)) => {
                 let page = index.saturating_add(1);
                 return Self::new("SLIDE_OUT_OF_RANGE", format!("slide {page} does not exist"));
@@ -113,6 +118,9 @@ impl From<betteroffice_xlsx::Error> for DocumentToolError {
             Error::SheetOutOfRange(_) => "UNKNOWN_SHEET",
             Error::CellOutOfRange(_) => "INVALID_RANGE",
             Error::InvalidScale(_) => "INVALID_SCALE",
+            #[cfg(feature = "fonts")]
+            Error::FontSource(_) => "FONT_UNAVAILABLE",
+            Error::FontUnavailable { .. } => "FONT_UNAVAILABLE",
             Error::InvalidViewport | Error::InvalidRequest(_) => "INVALID_ARGUMENT",
             Error::RenderTooLarge { .. } | Error::RenderAreaTooLarge { .. } => "PREVIEW_LIMIT",
             Error::RangeTooLarge { .. }
@@ -163,6 +171,9 @@ mod tests {
         let error = DocumentToolError::from(betteroffice_pptx::Error::Render(render));
         assert_eq!(error.code, "SLIDE_OUT_OF_RANGE");
         assert_eq!(error.message, "slide 10 does not exist");
+        let render = betteroffice_pptx::RenderError::NoFont;
+        let error = DocumentToolError::from(betteroffice_pptx::Error::Render(render));
+        assert_eq!(error.code, "FONT_UNAVAILABLE");
         let render = betteroffice_pptx::RenderError::ResourceLimit("too large".into());
         let error = DocumentToolError::from(betteroffice_pptx::Error::Render(render));
         assert_eq!(error.code, "LIMIT_EXCEEDED");

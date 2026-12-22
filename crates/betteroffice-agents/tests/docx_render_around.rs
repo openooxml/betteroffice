@@ -293,27 +293,46 @@ fn a_paragraph_split_by_a_page_break_returns_two_areas() {
 #[test]
 fn an_edited_document_locates_through_the_saved_bytes() {
     let mut document = open();
+    let request = RenderAround {
+        anchor: paragraph(2),
+        margin: Margin::Px(0.0),
+        scale: 1.0,
+        max_width: None,
+        max_height: None,
+    };
+    let before = document.render_around(&request).unwrap();
     document
         .document_mut()
         .replace_paragraph_text(&id(2), "Edited paragraph")
         .unwrap();
     let hits = document.locate(&paragraph(2)).unwrap();
     assert_eq!(hits.len(), 1);
-    let area = document
-        .render_around(&RenderAround {
-            anchor: paragraph(2),
-            margin: Margin::Px(0.0),
-            scale: 1.0,
-            max_width: None,
-            max_height: None,
-        })
-        .unwrap();
+    let area = document.render_around(&request).unwrap();
     assert_eq!(area.len(), 1);
+    let page = document
+        .document()
+        .render_png(
+            PngTarget {
+                page: hits[0].page as usize - 1,
+            },
+            &RenderOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        decode(&area[0].png),
+        cut(&page.bytes, &area[0].bounds, 1.0)
+    );
+    assert_ne!(decode(&area[0].png), decode(&before[0].png));
     let missing = Anchor::Paragraph(ParagraphTarget {
         story: "body".to_owned(),
         para_id: "missing".to_owned(),
     });
     assert_eq!(document.locate(&missing).unwrap_err().code, "UNKNOWN_REF");
+    let missing = Anchor::Paragraph(ParagraphTarget {
+        story: "missing".to_owned(),
+        para_id: id(2),
+    });
+    assert_eq!(document.locate(&missing).unwrap_err().code, "UNKNOWN_STORY");
 }
 
 fn range(from: (usize, u32), to: (usize, u32)) -> Anchor {

@@ -268,8 +268,10 @@ fn a_group_is_located_and_cropped_through_its_children() {
         shape_id: snapshot.slides[0].shapes[0].id.clone(),
     });
     let hit = presentation.locate(&anchor).unwrap();
-    assert!(hit.bounds.width > 100.0);
-    presentation
+    let emu = |value: f64| value / 9_525.0;
+    assert!((hit.bounds.x - emu(1_000_000.0)).abs() < 1.0);
+    assert!((hit.bounds.width - emu(3_000_000.0)).abs() < 1.0);
+    let area = presentation
         .render_around(&RenderAround {
             anchor,
             margin: Margin::Px(4.0),
@@ -278,6 +280,11 @@ fn a_group_is_located_and_cropped_through_its_children() {
             max_height: None,
         })
         .unwrap();
+    let slide = presentation
+        .presentation()
+        .render_png(PngTarget { slide: 0 }, &RenderOptions::default())
+        .unwrap();
+    assert_eq!(decode(&area.png), cut(&slide.bytes, &area.bounds, 1.0));
 }
 
 fn lines_of(presentation: &PptxAgentPresentation) -> Vec<(u32, u32, f32)> {
