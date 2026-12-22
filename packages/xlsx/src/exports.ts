@@ -251,7 +251,7 @@ export interface XlsxMarkdownContent extends ExportCompletion {
   markdown: string;
   /** One per `<!-- xlsx-export:N -->` marker, in order. */
   anchors: MarkdownAnchor<XlsxAnchor>[];
-  /** The structured export's diagnostics, then what Markdown lost. */
+  /** Diagnostics from the content used to make the Markdown, then what Markdown lost. */
   diagnostics: XlsxExportDiagnostic[];
 }
 

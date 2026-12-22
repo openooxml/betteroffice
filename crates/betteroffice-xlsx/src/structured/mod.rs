@@ -485,7 +485,7 @@ pub struct XlsxMarkdownAnchor {
 pub struct XlsxMarkdownContent {
     pub markdown: String,
     pub anchors: Vec<XlsxMarkdownAnchor>,
-    /// The structured export's diagnostics, then what Markdown itself lost.
+    /// Diagnostics from the content used to make the Markdown, then what Markdown lost.
     pub diagnostics: Vec<XlsxExportDiagnostic>,
     pub truncated: bool,
 }

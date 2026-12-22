@@ -4,6 +4,7 @@
 //! Document text is escaped; nothing is evaluated or fetched.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use xlsx_model::addr::col_to_letters;
 use xlsx_model::{CellRange, CellRef, MAX_COLS, MAX_ROWS};
@@ -14,18 +15,6 @@ const STOPPED: &str = "\n_Markdown stopped at its maxBytes limit._\n";
 const OMITTED: &str = "_Grid omitted: the Markdown cell limit was reached._\n\n";
 const OMITTED_BYTES: &str = "_Grid omitted: the Markdown byte limit was reached._\n\n";
 const OMITTED_SHORT: &str = "_Grid omitted._\n\n";
-
-fn share(needs: &[usize], mut total: usize) -> Vec<usize> {
-    let mut order = (0..needs.len()).collect::<Vec<_>>();
-    order.sort_unstable_by_key(|&index| (needs[index], index));
-    let mut parts = vec![0; needs.len()];
-    for (rank, index) in order.into_iter().enumerate() {
-        let part = needs[index].min(total / (needs.len() - rank));
-        parts[index] = part;
-        total -= part;
-    }
-    parts
-}
 
 pub(super) struct MarkdownLimits {
     rows: usize,
@@ -102,7 +91,8 @@ pub(super) fn limits(
 
 #[derive(Default)]
 pub(super) struct Window {
-    rows: Vec<u32>,
+    row_spans: Vec<Range<u32>>,
+    row_count: usize,
     columns: Vec<u32>,
     clipped: bool,
     omitted: bool,
@@ -116,27 +106,35 @@ impl Window {
         included: XlsxExportIncluded,
         limits: &MarkdownLimits,
     ) -> Self {
-        let (columns, columns_clipped) = axis(
+        let mut visible_columns = axis(
             range.start.col,
             range.end.col,
             (!included.hidden_columns).then_some(hidden_columns),
-            limits.columns,
-        );
+        )
+        .flatten();
+        let columns: Vec<_> = visible_columns.by_ref().take(limits.columns).collect();
         if columns.is_empty() {
             return Self::default();
         }
-        let (rows, rows_clipped) = axis(
+        let mut window = Self {
+            columns,
+            clipped: visible_columns.next().is_some(),
+            ..Self::default()
+        };
+        for span in axis(
             range.start.row,
             range.end.row,
             (!included.hidden_rows).then_some(hidden_rows),
-            limits.rows,
-        );
-        Self {
-            rows,
-            columns,
-            clipped: rows_clipped || columns_clipped,
-            omitted: false,
+        ) {
+            window.row_count += span.len();
+            window.row_spans.push(span);
+            if window.row_count > limits.rows {
+                window.row_count = limits.rows;
+                window.clipped = true;
+                break;
+            }
         }
+        window
     }
 
     fn from_sheet(
@@ -159,38 +157,50 @@ impl Window {
         )
     }
 
+    fn rows(&self) -> impl Iterator<Item = u32> + '_ {
+        self.row_spans.iter().cloned().flatten().take(self.row_count)
+    }
+
     pub(super) fn positions(&self) -> impl Iterator<Item = CellRef> + '_ {
-        self.rows
-            .iter()
-            .flat_map(move |&row| self.columns.iter().map(move |&col| CellRef::new(row, col)))
+        self.rows()
+            .flat_map(move |row| self.columns.iter().map(move |&col| CellRef::new(row, col)))
     }
 
     fn covered(&mut self, sheet: &XlsxExportSheet) {
         if !sheet.truncated {
             return;
         }
-        let last = sheet.cells.last().and_then(|cell| cell_ref(&cell.anchor));
-        let before = self.rows.len();
-        let full = last.is_some_and(|at| self.columns.last().is_some_and(|&c| c <= at.col));
-        self.rows
-            .retain(|&row| last.is_some_and(|at| row < at.row || (row == at.row && full)));
-        self.clipped |= self.rows.len() < before;
+        let end = sheet
+            .cells
+            .last()
+            .and_then(|cell| cell_ref(&cell.anchor))
+            .map_or(0, |at| {
+                at.row + u32::from(self.columns.last().is_some_and(|&c| c <= at.col))
+            });
+        let covered = self
+            .row_spans
+            .iter()
+            .map(|span| (span.start..span.end.min(end)).len())
+            .sum::<usize>()
+            .min(self.row_count);
+        self.clipped |= covered < self.row_count;
+        self.row_count = covered;
     }
 }
 
 pub(super) fn share_positions(windows: &mut [Window], limits: &MarkdownLimits) {
-    let needs = windows
-        .iter()
-        .map(|w| w.rows.len() * w.columns.len())
-        .collect::<Vec<_>>();
-    for (window, part) in windows.iter_mut().zip(share(&needs, limits.cells)) {
-        if let Some(rows) = part.checked_div(window.columns.len())
-            && rows < window.rows.len()
-        {
-            window.rows.truncate(rows);
-            window.clipped = true;
-            window.omitted = rows == 0;
-        }
+    let mut cells = limits.cells;
+    let mut order: Vec<_> = windows.iter_mut().filter(|w| w.row_count > 0).collect();
+    order.sort_by_key(|w| w.row_count * w.columns.len());
+    let count = order.len();
+    for (rank, window) in order.into_iter().enumerate() {
+        let width = window.columns.len();
+        let part = cells / (count - rank);
+        let rows = part.max(width).min(cells) / width;
+        window.clipped |= rows < window.row_count;
+        window.omitted = rows == 0;
+        window.row_count = window.row_count.min(rows);
+        cells -= window.row_count * width;
     }
 }
 
@@ -248,8 +258,8 @@ pub(super) fn render(
         writer.note_line_breaks();
     }
     let mut sheets = Vec::new();
-    let mut needs = Vec::new();
-    let mut minimum = Vec::new();
+    let mut order = Vec::new();
+    let mut reserved = 0usize;
     let mut first_marker = 0;
     let mut total = 0usize;
     for (sheet, window) in content.sheets.iter().zip(&windows) {
@@ -258,61 +268,55 @@ pub(super) fn render(
         render_sheet(&mut part, sheet, window).map_err(Error::InvalidRequest)?;
         first_marker += part.anchors.len();
         let need = if part.stopped {
+            part = Writer::new(0, part.first_marker);
             limits.bytes + 1
         } else {
             part.out.len()
         };
-        minimum.push(need.min(heading + OMITTED_SHORT.len()));
+        let minimum = need.min(heading + OMITTED_SHORT.len());
+        reserved = reserved.saturating_add(minimum);
         total = total.saturating_add(need);
-        needs.push(need);
-        sheets.push((!part.stopped).then_some(part));
+        order.push((need, sheets.len(), minimum));
+        sheets.push(part);
     }
+    let mut names = Writer::new(limits.bytes.saturating_sub(total), first_marker);
     if total <= limits.bytes {
-        let mut names = Writer::new(limits.bytes - total, first_marker);
         render_names(&mut names, content);
-        if !names.stopped {
-            for sheet in sheets.into_iter().flatten() {
-                writer.append(sheet);
-            }
-            writer.append(names);
-            return Ok(writer.finish());
-        }
     }
-
-    writer.max -= STOPPED.len();
-    let mut parts = share(&needs, writer.max);
-    if parts.iter().zip(&minimum).any(|(part, min)| part < min) {
-        let reserved = minimum.iter().copied().fold(0usize, usize::saturating_add);
+    let cut = total > limits.bytes || names.stopped;
+    if cut {
+        writer.max -= STOPPED.len();
         if reserved > writer.max {
             render_headings(&mut writer, content, &windows);
             writer.stopped = true;
             return Ok(writer.finish());
         }
-        let extra = needs
-            .iter()
-            .zip(&minimum)
-            .map(|(need, min)| need - min)
-            .collect::<Vec<_>>();
-        parts = share(&extra, writer.max - reserved);
-        for (part, min) in parts.iter_mut().zip(minimum) {
-            *part += min;
+        let mut spare = writer.max - reserved;
+        order.sort_unstable();
+        for (rank, (need, index, minimum)) in order.into_iter().enumerate() {
+            let budget = minimum + spare / (sheets.len() - rank);
+            let part = &mut sheets[index];
+            if need > budget {
+                *part = Writer::new(budget, part.first_marker);
+                render_sheet(part, &content.sheets[index], &windows[index])
+                    .map_err(Error::InvalidRequest)?;
+            }
+            spare = spare + minimum - part.out.len();
         }
     }
-    for (index, cached) in sheets.into_iter().enumerate() {
-        let sheet = &content.sheets[index];
-        let part = parts[index];
-        if let Some(full) = cached
-            && needs[index] <= part
-        {
-            writer.append(full);
-        } else {
-            let mut cut = Writer::new(part, writer.anchors.len());
-            render_sheet(&mut cut, sheet, &windows[index]).map_err(Error::InvalidRequest)?;
-            writer.append(cut);
+    for (index, part) in sheets.into_iter().enumerate() {
+        let window = &windows[index];
+        if part.stopped || (window.clipped && window.row_count > 0) {
+            writer.partial(&content.sheets[index]);
         }
+        writer.append(part);
     }
-    render_names(&mut writer, content);
-    writer.stopped = true;
+    if cut {
+        render_names(&mut writer, content);
+        writer.stopped = true;
+    } else {
+        writer.append(names);
+    }
     Ok(writer.finish())
 }
 
@@ -323,10 +327,14 @@ fn render_headings(writer: &mut Writer, content: &XlsxStructuredContent, windows
         spare = spare.saturating_sub(size);
     }
     for (sheet, window) in content.sheets.iter().zip(windows) {
-        if !writer.marked(sheet.anchor.clone(), &sheet_heading(sheet)) {
-            break;
+        let grid = window.omitted || window.row_count > 0;
+        if grid || has_items(sheet) {
+            writer.partial(sheet);
         }
-        if spare >= OMITTED_SHORT.len() && (window.omitted || !window.rows.is_empty()) {
+        if writer.stopped || !writer.marked(sheet.anchor.clone(), &sheet_heading(sheet)) {
+            continue;
+        }
+        if spare >= OMITTED_SHORT.len() && grid {
             writer.push(OMITTED_SHORT);
             spare -= OMITTED_SHORT.len();
         }
@@ -430,6 +438,14 @@ impl Writer {
         }
     }
 
+    fn partial(&mut self, sheet: &XlsxExportSheet) {
+        self.truncated = true;
+        self.lossy(
+            Some(sheet.anchor.clone()),
+            "Markdown shows only part of this sheet's selected range; the rest stays in the structured export.",
+        );
+    }
+
     fn note_line_breaks(&mut self) {
         self.notes.line_breaks = true;
         self.lossy(
@@ -493,7 +509,7 @@ impl Writer {
                 code: XlsxExportDiagnosticCode::Truncated,
                 severity: XlsxExportSeverity::Warning,
                 anchor: None,
-                message: "Markdown stopped at its maxBytes limit; later content is not rendered."
+                message: "Markdown reached its maxBytes limit; some content is not rendered."
                     .to_owned(),
             });
         }
@@ -524,6 +540,10 @@ fn sheet_heading(sheet: &XlsxExportSheet) -> String {
         XlsxSheetVisibility::Unknown => " (visibility unknown)",
     };
     format!("## {}{kind}{hidden}\n\n", inline(&identity.name))
+}
+
+fn has_items(sheet: &XlsxExportSheet) -> bool {
+    !sheet.tables.is_empty() || !sheet.hyperlinks.is_empty() || !sheet.objects.is_empty()
 }
 
 fn render_sheet(
@@ -639,7 +659,7 @@ fn render_sheet(
             return Ok(());
         }
     }
-    if !(sheet.tables.is_empty() && sheet.hyperlinks.is_empty() && sheet.objects.is_empty()) {
+    if has_items(sheet) {
         writer.push("\n");
     }
     Ok(())
@@ -655,7 +675,7 @@ fn render_grid(
         writer.push("_Export stopped before this sheet's cells._\n\n");
         return Ok(());
     }
-    let rows = window.rows.as_slice();
+    let rows = &window.rows().collect::<Vec<_>>();
     let columns = window.columns.as_slice();
     let (Some(&first_col), Some(&last_col)) = (columns.first(), columns.last()) else {
         writer.push("_Every column of the selected range is hidden and excluded._\n\n");
@@ -674,13 +694,6 @@ fn render_grid(
         writer.push("_No rows of this sheet are covered._\n\n");
         return Ok(());
     };
-    if window.clipped {
-        writer.truncated = true;
-        writer.lossy(
-            Some(sheet.anchor.clone()),
-            "Markdown shows only part of this sheet's selected range; the rest stays in the structured export.",
-        );
-    }
     let window = CellRange::new(
         CellRef::new(first_row, first_col),
         CellRef::new(last_row, last_col),
@@ -982,38 +995,23 @@ fn html_table(
     shown
 }
 
-/// Up to `limit` indices from `start` through `end`, skipping `hidden` spans, and whether
-/// any were left out by the limit.
+/// Visible runs between inclusive hidden spans.
 fn axis(
     start: u32,
     end: u32,
     hidden: Option<impl Iterator<Item = (u32, u32)>>,
-    limit: usize,
-) -> (Vec<u32>, bool) {
-    let mut out = Vec::new();
+) -> impl Iterator<Item = Range<u32>> {
+    let end = end.saturating_add(1);
     let mut next = start;
-    let mut spans = hidden.into_iter().flatten().peekable();
-    while next <= end {
-        while spans.next_if(|span| span.1 < next).is_some() {}
-        if let Some(&(first, last)) = spans.peek()
-            && first <= next
-        {
-            match last.checked_add(1) {
-                Some(after) => next = after,
-                None => break,
-            }
-            continue;
-        }
-        if out.len() == limit {
-            return (out, true);
-        }
-        out.push(next);
-        match next.checked_add(1) {
-            Some(after) => next = after,
-            None => break,
-        }
-    }
-    (out, false)
+    hidden
+        .into_iter()
+        .flatten()
+        .chain([(end, end)])
+        .filter_map(move |(first, last)| {
+            let run = next..first.min(end);
+            next = next.max(last.saturating_add(1));
+            (!run.is_empty()).then_some(run)
+        })
 }
 
 fn spans(text: &[String], parse: fn(&str) -> Option<(u32, u32)>) -> Vec<(u32, u32)> {
@@ -1349,32 +1347,66 @@ fn validate(content: &XlsxStructuredContent) -> std::result::Result<(), String> 
 
 #[cfg(test)]
 mod tests {
-    use super::share;
+    use super::*;
 
-    #[test]
-    fn all_fit() {
-        assert_eq!(share(&[4, 1, 3], 8), [4, 1, 3]);
-        assert_eq!(share(&[4, 1, 3], 10), [4, 1, 3]);
+    fn share(sizes: &[(usize, u32)], cells: usize) -> Vec<usize> {
+        let mut windows: Vec<_> = sizes
+            .iter()
+            .map(|&(row_count, width)| Window {
+                row_count,
+                columns: (0..width).collect(),
+                ..Window::default()
+            })
+            .collect();
+        let mut limits = limits(&Default::default(), None).unwrap();
+        limits.cells = cells;
+        share_positions(&mut windows, &limits);
+        windows.iter().map(|w| w.row_count).collect()
     }
 
     #[test]
-    fn one_large() {
-        assert_eq!(share(&[100, 1, 2], 12), [9, 1, 2]);
-    }
-
-    #[test]
-    fn two_large_and_one_small() {
-        assert_eq!(share(&[80, 2, 90], 13), [5, 2, 6]);
-    }
-
-    #[test]
-    fn more_sheets_than_room() {
-        assert_eq!(share(&[2, 2, 2, 2], 2), [0, 0, 1, 1]);
-    }
-
-    #[test]
-    fn zero_needs() {
-        assert_eq!(share(&[0, 8, 0, 4], 5), [0, 3, 0, 2]);
+    fn smallest_grids_first() {
+        let sizes = [(4, 1), (1, 1), (3, 1)];
+        assert_eq!(share(&sizes, 8), [4, 1, 3]);
+        assert_eq!(share(&sizes, 10), [4, 1, 3]);
+        assert_eq!(share(&[(100, 1), (1, 1), (2, 1)], 12), [9, 1, 2]);
+        assert_eq!(share(&[(80, 1), (2, 1), (90, 1)], 13), [5, 2, 6]);
+        assert_eq!(share(&[(0, 0), (8, 1), (0, 1), (4, 1)], 5), [0, 3, 0, 2]);
         assert!(share(&[], 3).is_empty());
+    }
+
+    #[test]
+    fn whole_rows_in_workbook_order_for_equal_needs() {
+        assert_eq!(share(&[(2, 1); 4], 2), [1, 1, 0, 0]);
+        assert_eq!(share(&[(5, 2); 2], 10), [2, 3]);
+        assert_eq!(share(&[(8, 1), (1, 5)], 6), [1, 1]);
+        assert_eq!(share(&[(1, 5), (8, 1)], 4), [0, 4]);
+    }
+
+    #[test]
+    fn row_count_matches_visible_rows() {
+        let included = XlsxExportIncluded {
+            hidden_sheets: false,
+            hidden_rows: false,
+            hidden_columns: false,
+            defined_names: true,
+            hidden_names: false,
+        };
+        let hidden = [(0, 2), (4, 5), (5, 7), (10, 10), (13, 20)];
+        let mut limits = limits(&Default::default(), None).unwrap();
+        for max in 1..=6 {
+            limits.rows = max;
+            let window = Window::new(
+                CellRange::parse_a1("A3:B15").unwrap(),
+                hidden.into_iter(),
+                std::iter::empty(),
+                included,
+                &limits,
+            );
+            let rows: Vec<_> = window.rows().collect();
+            assert_eq!(rows, [3, 8, 9, 11, 12][..max.min(5)]);
+            assert_eq!(window.row_count, rows.len());
+            assert_eq!(window.clipped, max < 5);
+        }
     }
 }
