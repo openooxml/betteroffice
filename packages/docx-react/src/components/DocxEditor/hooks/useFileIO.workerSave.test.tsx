@@ -73,7 +73,7 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-function zeroLengthBodyComment(header?: string): Uint8Array {
+function zeroLengthBodyComment(header?: string, table = ''): Uint8Array {
   const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
     'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"';
   const office = 'application/vnd.openxmlformats-officedocument';
@@ -94,7 +94,7 @@ function zeroLengthBodyComment(header?: string): Uint8Array {
   set('word/document.xml', `<w:document ${ns} xmlns:r="${rel}"><w:body>` +
     '<w:p w14:paraId="0000B001"><w:commentRangeStart w:id="1"/><w:commentRangeEnd w:id="1"/>' +
     '<w:r><w:commentReference w:id="1"/><w:t>Alpha beta gamma.</w:t></w:r></w:p>' +
-    paragraph('0000B002', 'Delta epsilon zeta.') + paragraph('0000B003', 'Eta theta iota.') +
+    paragraph('0000B002', 'Delta epsilon zeta.') + table + paragraph('0000B003', 'Eta theta iota.') +
     '<w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/></w:sectPr></w:body></w:document>');
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
 }
@@ -945,6 +945,31 @@ test('a viewer with a main-thread selection surface still refuses a missing work
   expect(opened.project).not.toHaveBeenCalled();
   expect(opened.flush).not.toHaveBeenCalled();
   expect(workerOpenReplicaStarted(opened.session)).toBe(false);
+});
+
+test('worker saves write a row deletion suggested on an inserted row beside the insertion', async () => {
+  const table = '<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid>' +
+    '<w:tr><w:trPr><w:ins w:id="32" w:author="Alice" w:date="2026-01-05T10:00:00Z"/></w:trPr>' +
+    '<w:tc><w:p w14:paraId="0000D001"><w:r><w:t>Inserted</w:t></w:r></w:p></w:tc></w:tr>' +
+    '<w:tr><w:tc><w:p w14:paraId="0000D002"><w:r><w:t>Existing</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+  const { hook, session, worker, onSave } = await workerOpened(false, false, zeroLengthBodyComment(undefined, table));
+  await act(async () => { await requestWorkerOpenReplica(session); });
+  const { core, io } = hook.result.current;
+  const at = { story: 'body', tableIndex: 0, row: 0, column: 0 };
+  const deletion = session.deleteRow({ anchor: at, head: at }, { name: 'Carol', date: '2026-01-07T10:00:00Z' });
+  const savedMarks = async () => {
+    core.publishDirectInput('body');
+    const buffer = await io.handleSave();
+    if (!buffer) throw new Error('Expected the worker to save');
+    expect(onSave.mock.calls.at(-1)).toStrictEqual([buffer]);
+    const xml = await (await JSZip.loadAsync(buffer)).file('word/document.xml')!.async('string');
+    const properties = xml.match(/<w:trPr>.*?<\/w:trPr>/s)?.[0] ?? '';
+    return [...properties.matchAll(/<w:(ins|del)\b[^>]*w:author="([^"]*)"/g)].map(([, tag, author]) => [tag, author]);
+  };
+  expect(await savedMarks()).toEqual([['ins', 'Alice'], ['del', 'Carol']]);
+  session.rejectChange({ revisionId: deletion.revisionIds[0]! });
+  expect(await savedMarks()).toEqual([['ins', 'Alice']]);
+  expect(worker.requests.filter(type => type === 'save')).toHaveLength(2);
 });
 
 test('worker saves pass only the buffer to onSave unless the header loses its smart tag', async () => {

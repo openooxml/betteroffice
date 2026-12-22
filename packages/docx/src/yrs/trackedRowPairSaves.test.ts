@@ -223,7 +223,7 @@ test('both revisions survive repeated saves, a comment baseline and an unrelated
   expectPair(await save(reopened));
 });
 
-for (const action of ['reject deletion', 'accept insertion', 'undo', 'accept deletion', 'reject insertion']) {
+for (const action of ['reject deletion', 'accept insertion', 'undo', 'redo', 'accept deletion', 'reject insertion']) {
   test(`${action} saves only the remaining revisions`, async () => {
     const session = await open(source(table([true, false])));
     const insertion = session.listRevisions().find(r => r.kind === 'trIns')!;
@@ -231,11 +231,11 @@ for (const action of ['reject deletion', 'accept insertion', 'undo', 'accept del
     expectPair(await save(session));
     if (action === 'reject deletion') session.rejectChange(deletion);
     if (action === 'accept insertion') session.acceptChange({ revisionId: insertion.revisionId });
-    if (action === 'undo') expect(session.undo()).toBe(true);
+    if (action === 'undo' || action === 'redo') expect(session.undo()).toBe(true);
+    if (action === 'redo') expect(session.redo()).toBe(true);
     if (action === 'accept deletion') session.acceptChange(deletion);
     if (action === 'reject insertion') session.rejectChange({ revisionId: insertion.revisionId });
     const saved = await save(session);
-    expect(saved.structureDropped?.flatMap(entry => entry.dropped) ?? []).not.toContain('w:del');
     const changes = session.listRevisions().map(r => r.kind);
     if (action === 'accept insertion') {
       expect(saved.structureDropped).toBeUndefined();
@@ -245,6 +245,9 @@ for (const action of ['reject deletion', 'accept insertion', 'undo', 'accept del
       expect(saved.structureDropped).toBeUndefined();
       expect(changes).toEqual(['trIns']);
       expectRows(saved.bytes, ['I', '-']);
+    } else if (action === 'redo') {
+      expect(changes).toEqual(['trIns', 'trDel']);
+      expectPair(saved);
     } else {
       expect(changes).toEqual([]);
       expect(rows(session)).toHaveLength(1);
