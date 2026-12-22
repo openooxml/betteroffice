@@ -1733,9 +1733,14 @@ mod tests {
             text("kept", None),
         ]);
         for block in [block.clone(), table(1, 2, vec![block])] {
-            let result =
-                super::render(&content(vec![block]), Some(1024), HashMap::new(), true, None)
-                    .unwrap();
+            let result = super::render(
+                &content(vec![block]),
+                Some(1024),
+                HashMap::new(),
+                true,
+                None,
+            )
+            .unwrap();
             assert!(!result.truncated);
             assert!(result.markdown.contains("kept"));
         }

@@ -644,11 +644,7 @@ struct Exporter<'a> {
 
 /// Exports `doc`. A walk that has to stop is repeated with room kept for the truncation
 /// diagnostic, so content that fits exactly is never truncated.
-pub(super) fn export(
-    doc: &EditingDoc,
-    options: &Resolved,
-    scope: AnchorScope,
-) -> Exported {
+pub(super) fn export(doc: &EditingDoc, options: &Resolved, scope: AnchorScope) -> Exported {
     let content = walk(doc, options, scope, false);
     if content.structure.truncated {
         walk(doc, options, scope, true)
@@ -664,12 +660,7 @@ pub(super) fn has_stories(doc: &EditingDoc) -> bool {
         .is_some_and(|stories| crate::live_stories(&stories, &txn).next().is_some())
 }
 
-fn walk(
-    doc: &EditingDoc,
-    options: &Resolved,
-    scope: AnchorScope,
-    reserve: bool,
-) -> Exported {
+fn walk(doc: &EditingDoc, options: &Resolved, scope: AnchorScope, reserve: bool) -> Exported {
     let source = doc.source_metadata();
     walk_with(
         doc,

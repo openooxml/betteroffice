@@ -2030,7 +2030,10 @@ fn only_direct_markdown_quotes_a_box_once_instead_of_its_fallback() {
     );
 
     let content = export(&bytes, &options);
-    assert_eq!(labels(&body(&content)[0]), ["Before", "<wps:txbx>", "After"]);
+    assert_eq!(
+        labels(&body(&content)[0]),
+        ["Before", "<wps:txbx>", "After"]
+    );
     assert_eq!(count(&content, DiagnosticCode::UnsupportedContent), 1);
     assert!(!serde_json::to_string(&content).unwrap().contains("First"));
     let rendered = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
