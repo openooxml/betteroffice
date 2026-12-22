@@ -1732,6 +1732,12 @@ fn hidden_styles() -> String {
             <w:style w:type="character" w:styleId="SecretChar">
                 <w:rPr><w:vanish/></w:rPr>
             </w:style>
+            <w:style w:type="character" w:styleId="ShowChar">
+                <w:rPr><w:vanish w:val="0"/></w:rPr>
+            </w:style>
+            <w:style w:type="character" w:styleId="DerivedShowChar">
+                <w:basedOn w:val="ShowChar"/>
+            </w:style>
             <w:style w:type="paragraph" w:styleId="SecretPara">
                 <w:rPr><w:vanish/></w:rPr>
             </w:style>
@@ -1822,6 +1828,38 @@ fn markdown_omits_hidden_runs_only_on_export() {
         }
         for word in ["Bold", "Override", "Web", "Mark"] {
             assert!(exported.markdown.contains(word), "{}", exported.markdown);
+        }
+    }
+}
+
+#[test]
+fn markdown_keeps_runs_and_field_results_when_the_character_style_turns_hidden_off() {
+    for (style, direct) in [("ShowChar", ""), ("DerivedShowChar", "<w:vanish/>")] {
+        let props = format!(r#"<w:rPr><w:rStyle w:val="{style}"/>{direct}</w:rPr>"#);
+        let xml = format!(
+            r#"<w:p w14:paraId="0E690001">
+                <w:pPr><w:pStyle w:val="SecretPara"/></w:pPr>
+                <w:r>{props}<w:t>Plain</w:t></w:r>
+                <w:fldSimple w:instr=" REF x ">
+                    <w:r>{props}<w:t>Result</w:t></w:r>
+                </w:fldSimple>
+                <w:r><w:t>Neighbour</w:t></w:r>
+            </w:p>"#
+        );
+        let bytes = Package::new(&xml).styles(&hidden_styles()).bytes();
+        for options in visibility_options() {
+            let content = export(&bytes, &options);
+            if content.include_formatting {
+                assert_eq!(hidden_text(&content), ["Plain", "Result", "Neighbour"]);
+            } else {
+                assert!(hidden_text(&content).is_empty());
+            }
+            let exported = export_docx_markdown(&bytes, &options).unwrap();
+            assert!(exported.markdown.contains("Plain"));
+            assert!(exported.markdown.contains("Result"));
+            assert!(!exported.markdown.contains("Neighbour"));
+            assert_note(&exported, VISIBLE_NOTE);
+            assert_note(&exported, OMITTED_NOTE);
         }
     }
 }
