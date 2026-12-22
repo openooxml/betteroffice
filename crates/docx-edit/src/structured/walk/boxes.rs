@@ -110,14 +110,12 @@ impl Exporter<'_> {
             self.boxes.outer_wrappers = wrappers;
             self.show_hidden = outer;
             if let Ok(built) = built {
-                let blocks: Vec<_> = built
+                let (blocks, notes): (Vec<_>, Vec<_>) = built
                     .into_iter()
-                    .map(|built| {
-                        self.pending.extend(built.diagnostics);
-                        built.block
-                    })
-                    .collect();
+                    .map(|built| (built.block, built.diagnostics))
+                    .unzip();
                 if has_text(&blocks, self.options.markdown) {
+                    self.pending.extend(notes.into_iter().flatten());
                     stories.push(blocks);
                 } else {
                     self.building = before;
@@ -198,13 +196,10 @@ fn has_inline_text(inlines: &[Inline], omit_hidden: bool) -> bool {
         InlineKind::Text { text, display_text } => {
             !display_text.as_deref().unwrap_or(text).trim().is_empty()
         }
-        InlineKind::NoteReference { .. }
-        | InlineKind::Unsupported {
-            alt_text: Some(_), ..
+        InlineKind::NoteReference { .. } => true,
+        InlineKind::Unsupported { .. } | InlineKind::Image { .. } => {
+            !inline.id.is_empty() || markdown::quotable(inline)
         }
-        | InlineKind::Image {
-            alt_text: Some(_), ..
-        } => true,
-        _ => !inline.id.is_empty(),
+        _ => false,
     })
 }

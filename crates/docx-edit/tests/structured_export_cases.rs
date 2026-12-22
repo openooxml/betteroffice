@@ -2238,7 +2238,7 @@ fn a_box_in_a_list_has_its_own_numbering_and_table() {
     let bytes = Package::new(&xml).numbering(&numbering).bytes();
     let result = export_docx_markdown(&bytes, &options(RevisionView::Accepted)).unwrap();
     assert!(result.markdown.ends_with(concat!(
-        "1. Outer\n\n    > 1. Inner\n    >\n    > | Grid |\n    > | --- |\n",
+        "1. Outer\n   > 1. Inner\n   >\n   > | Grid |\n   > | --- |\n",
         "<!-- docx-export:1 -->\n2. Next\n"
     )));
     assert_eq!(result.anchors.len(), 2);
@@ -2255,15 +2255,52 @@ fn list_items_keep_their_quotes_at_each_level_inside_and_outside_boxes() {
     let items = first + &child + &numbered("0E820012", 1, 0, "Next");
     let result = box_markdown(&items);
     assert!(result.markdown.contains(concat!(
-        "- Parent\n\n    > One\n\n    > Two\n",
-        "    <!-- docx-export:1 -->\n    - Child\n\n        > Three\n",
+        "- Parent\n  > One\n\n  > Two\n",
+        "    <!-- docx-export:1 -->\n    - Child\n      > Three\n",
         "<!-- docx-export:2 -->\n- Next"
     )));
     let nested = box_markdown(&para("0E820013", &box_run(4, &items)));
     assert!(nested.markdown.ends_with(concat!(
-        "> - Parent\n>\n>     > One\n>\n>     > Two\n",
-        ">     - Child\n>\n>         > Three\n> - Next\n"
+        "> - Parent\n>   > One\n>\n>   > Two\n",
+        ">     - Child\n>       > Three\n> - Next\n"
     )));
+}
+
+#[test]
+fn quotes_start_below_the_text_of_long_and_empty_numbered_items() {
+    let numbering = numbering_part(
+        r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="100"/>
+        <w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>"#,
+        r#"<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#,
+    );
+    let item = |id, text| {
+        numbered(id, 1, 0, text).replace("</w:p>", &format!("{}</w:p>", box_text(1, "Box")))
+    };
+    let xml = item("0E820017", "Item") + &item("0E820018", "");
+    let bytes = Package::new(&xml).numbering(&numbering).bytes();
+    let result = export_docx_markdown(&bytes, &options(RevisionView::Accepted)).unwrap();
+    assert!(result.markdown.ends_with(concat!(
+        "100. Item\n     > Box\n",
+        "<!-- docx-export:1 -->\n101. \n     > Box\n"
+    )));
+}
+
+#[test]
+fn quotes_leave_out_the_names_and_notes_of_shapes_without_text() {
+    let shape = box_run(2, "<w:p/>");
+    let blocks = format!("<w:p>{}{shape}</w:p>", run("Total"));
+    let result = box_markdown(&para("0E820019", &box_run(1, &blocks)));
+    assert!(result.markdown.ends_with("\n\n> Total\n"));
+
+    let empty = box_run(1, &format!("<w:p>{shape}</w:p>"));
+    let result = box_markdown(&para("0E82001A", &empty));
+    assert_box_marker(&result, "wps:txbx");
+    assert!(!result.markdown.contains("\n>"));
+    let unsupported = result
+        .diagnostics
+        .iter()
+        .filter(|note| note.code == DiagnosticCode::UnsupportedContent);
+    assert_eq!(unsupported.count(), 1);
 }
 
 #[test]
@@ -2492,17 +2529,25 @@ fn edited_markdown_still_quotes_boxes() {
 
 #[test]
 fn empty_headings_only_write_their_marker_in_both_markdown_calls() {
-    let xml = r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:p>"#;
-    let bytes = Package::new(xml).bytes();
     let options = options(RevisionView::Accepted);
-    let content = export(&bytes, &options);
-    assert!(matches!(body(&content)[0].content, BlockKind::Heading { .. }));
-    for result in [
-        export_docx_markdown(&bytes, &options).unwrap(),
-        render_docx_markdown(&content, &MarkdownOptions::default()).unwrap(),
+    for (runs, expected) in [
+        ("", "<!-- docx-export:0 -->\n"),
+        (
+            page_break(),
+            "<!-- docx-export:0 -->\n<!-- docx-break: page -->\n",
+        ),
     ] {
-        assert!(result.markdown.ends_with("<!-- docx-export:0 -->\n"));
-        assert_eq!(result.anchors.len(), 1);
+        let xml = format!(r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>{runs}</w:p>"#);
+        let bytes = Package::new(&xml).bytes();
+        let content = export(&bytes, &options);
+        assert!(matches!(body(&content)[0].content, BlockKind::Heading { .. }));
+        for result in [
+            export_docx_markdown(&bytes, &options).unwrap(),
+            render_docx_markdown(&content, &MarkdownOptions::default()).unwrap(),
+        ] {
+            assert!(result.markdown.ends_with(expected));
+            assert_eq!(result.anchors.len(), 1);
+        }
     }
 }
 

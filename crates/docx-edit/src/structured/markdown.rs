@@ -613,6 +613,25 @@ fn paragraph_of(block: &Block) -> Option<&[Inline]> {
     }
 }
 
+fn breaks_only(inlines: &[Inline]) -> bool {
+    !inlines.is_empty()
+        && inlines
+            .iter()
+            .all(|inline| matches!(inline.content, InlineKind::Break { .. }))
+}
+
+/// Whether a quote writes `inline`. The label of a shape is often its automatic name.
+pub(super) fn quotable(inline: &Inline) -> bool {
+    match &inline.content {
+        InlineKind::Unsupported {
+            element, alt_text, ..
+        } => alt_text.is_some() && !element.starts_with("wps:"),
+        InlineKind::Image { alt_text, .. } => alt_text.is_some(),
+        InlineKind::Break { break_type } => *break_type == BreakType::Line,
+        _ => true,
+    }
+}
+
 /// None for inlines that would produce no text even without a hidden mark.
 pub(super) fn inline_visible(inline: &Inline) -> Option<bool> {
     match &inline.content {
@@ -843,6 +862,7 @@ impl<'a> Renderer<'a> {
             output.push('\n');
         }
         let prefix = prefix.unwrap_or_default();
+        let mut indent = 0;
         match &block.content {
             BlockKind::Paragraph { paragraph } => {
                 let text = self.inlines(&paragraph.inlines);
@@ -853,6 +873,12 @@ impl<'a> Renderer<'a> {
                     output.push_str(prefix);
                     output.push_str(&lines(&text));
                     output.push_str("\n\n");
+                }
+            }
+            BlockKind::Heading { paragraph, .. } if breaks_only(&paragraph.inlines) => {
+                let text = self.inlines(&paragraph.inlines).replace("\\\n", "");
+                if !text.is_empty() || !prefix.is_empty() {
+                    let _ = write!(output, "{prefix}{text}\n\n");
                 }
             }
             BlockKind::Heading { paragraph, heading } => {
@@ -886,6 +912,8 @@ impl<'a> Renderer<'a> {
                     "    ".repeat(usize::from(list.level)),
                     text.trim_start()
                 );
+                let width = marker.find(' ').unwrap_or(marker.len()) + 1;
+                indent = usize::from(list.level) * 4 + width;
                 self.in_list = true;
             }
             BlockKind::Table { table } => {
@@ -925,7 +953,7 @@ impl<'a> Renderer<'a> {
             }
         }
         if let Some(inlines) = paragraph_of(block) {
-            self.quotes(block, &mut output, false);
+            self.quotes(block, &mut output, Some(indent));
             let results = result_blocks(inlines);
             if !results.is_empty() {
                 self.lossy("Field results that span blocks are rendered after their paragraph.");
@@ -948,17 +976,16 @@ impl<'a> Renderer<'a> {
             .unwrap_or_default()
     }
 
-    fn quotes(&mut self, block: &Block, output: &mut String, html: bool) {
-        for blocks in self.boxes(block) {
+    /// Quotes the boxes of `block` at column `indent`, or as HTML without one. The first quote of
+    /// a list item follows without a blank line, which would end an item that has no text.
+    fn quotes(&mut self, block: &Block, output: &mut String, indent: Option<usize>) {
+        for (index, blocks) in self.boxes(block).iter().enumerate() {
             if self.over() {
                 break;
             }
             let outer = self.quoting;
             self.quoting = true;
-            if html {
-                let inner = self.html_blocks(blocks);
-                let _ = write!(output, "<blockquote>{inner}</blockquote>");
-            } else {
+            if let Some(indent) = indent {
                 let in_list = std::mem::take(&mut self.in_list);
                 let mut inner = String::new();
                 for child in blocks {
@@ -968,16 +995,12 @@ impl<'a> Renderer<'a> {
                     inner.push_str(&self.render_block(child, None));
                 }
                 self.in_list = in_list;
-                if !output.is_empty() && !output.ends_with("\n\n") {
+                let joined = output.is_empty() || output.ends_with("\n\n");
+                if !joined && !(in_list && index == 0) {
                     output.push('\n');
                 }
-                let indent = match &block.content {
-                    BlockKind::ListItem { list, .. } => "    ".repeat(usize::from(list.level) + 1),
-                    _ => String::new(),
-                };
                 for line in inner.trim_end().lines() {
-                    output.push_str(&indent);
-                    output.push('>');
+                    let _ = write!(output, "{:indent$}>", "");
                     if !line.is_empty() {
                         output.push(' ');
                         output.push_str(line);
@@ -987,6 +1010,9 @@ impl<'a> Renderer<'a> {
                 if !in_list {
                     output.push('\n');
                 }
+            } else {
+                let inner = self.html_blocks(blocks);
+                let _ = write!(output, "<blockquote>{inner}</blockquote>");
             }
             self.quoting = outer;
         }
@@ -1117,6 +1143,10 @@ impl<'a> Renderer<'a> {
                         let _ = write!(output, "<p>{text}</p>");
                     }
                 }
+                BlockKind::Heading { paragraph, .. } if breaks_only(&paragraph.inlines) => {
+                    let text = self.html_inlines(&paragraph.inlines);
+                    output.push_str(&text.replace("<br>", ""));
+                }
                 BlockKind::Heading { paragraph, heading } => {
                     let text = self.html_inlines(&paragraph.inlines);
                     if !text.trim().is_empty() {
@@ -1161,7 +1191,7 @@ impl<'a> Renderer<'a> {
                 }
             }
             if let Some(inlines) = paragraph_of(block) {
-                self.quotes(block, &mut output, true);
+                self.quotes(block, &mut output, None);
                 let results = result_blocks(inlines);
                 if !results.is_empty() {
                     self.lossy(
@@ -1313,19 +1343,8 @@ impl<'a> Renderer<'a> {
         let mut runs = inlines
             .iter()
             .filter(|inline| {
-                if quoting
-                    && matches!(
-                        inline.content,
-                        InlineKind::Unsupported { alt_text: None, .. }
-                            | InlineKind::Image { alt_text: None, .. }
-                            | InlineKind::Break {
-                                break_type: BreakType::Page | BreakType::Column
-                            }
-                    )
-                {
-                    return false;
-                }
-                inline_visible(inline).is_some_and(|visible| visible || !hidden)
+                (!quoting || quotable(inline))
+                    && inline_visible(inline).is_some_and(|visible| visible || !hidden)
             })
             .peekable();
         while let Some(inline) = runs.next() {
