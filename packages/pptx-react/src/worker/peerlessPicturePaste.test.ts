@@ -83,4 +83,3 @@ test('run ending while a picture is read stays silent', async () => {
   await flush();
   expect(onError).not.toHaveBeenCalled();
 });
-

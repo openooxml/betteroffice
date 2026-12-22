@@ -1,5 +1,5 @@
 import { clipboardPictureFiles, readClipboardPictures, type PictureRefusal } from '../../../../shared/clipboard-picture';
-import type { PresentationCommandSelected } from '@betteroffice/pptx/worker';
+import type { PresentationCommandSelected, PresentationCommandSelection } from '@betteroffice/pptx/worker';
 import { PptxCommandAdmissionError } from '../commands/createPptxCommandStore';
 import { sameSelection } from './peerlessClipboard';
 import { peerlessKnownState } from './peerlessViewStore';
@@ -28,14 +28,22 @@ async function capturePictureTarget(run: PeerlessPresentation): Promise<Presenta
 }
 
 async function requirePictureTarget(run: PeerlessPresentation,
-  captured: PresentationCommandSelected | null): Promise<void> {
-  for (let attempt = 0; attempt < 3; attempt++) {
+  captured: PresentationCommandSelected | null): Promise<PresentationCommandSelection | null> {
+  const textTarget = captured !== null && captured.kind !== 'object' && captured.kind !== 'shape' ? captured : null;
+  for (let attempt = 0; attempt < 20; attempt++) {
     await run.store.fence();
     run.require();
     const view = run.store.getSnapshot();
-    if (view.composition || !run.inputEnabled || !samePictureSelection(captured, view.selection))
-      throw new PptxCommandAdmissionError('target-changed');
-    if (peerlessKnownState(run.store)) return;
+    if (view.composition || !run.inputEnabled) throw new PptxCommandAdmissionError('target-changed');
+    if (textTarget) {
+      const current = view.selection;
+      if (!current || current.kind === 'object' || current.kind === 'shape' || current.slideId !== textTarget.slideId)
+        throw new PptxCommandAdmissionError('target-changed');
+      if (peerlessKnownState(run.store)) return current;
+    } else {
+      if (!samePictureSelection(captured, view.selection)) throw new PptxCommandAdmissionError('target-changed');
+      if (peerlessKnownState(run.store)) return null;
+    }
   }
   throw new PptxCommandAdmissionError('target-changed');
 }
@@ -55,8 +63,7 @@ async function process(run: PeerlessPresentation, files: readonly File[], origin
     for (let index = 0; index < pictures.length; index++) {
       const picture = pictures[index]!;
       const file = new File([picture.bytes], picture.name || 'Picture', { type: picture.type });
-      const keepSelection = target && target.kind !== 'object' && target.kind !== 'shape' ? target : null;
-      await insertPeerlessPicture(origin, file, { offset: index, guard: () => requirePictureTarget(run, target), keepSelection });
+      await insertPeerlessPicture(origin, file, { offset: index, guard: () => requirePictureTarget(run, target) });
       if (!run.current) return;
       target = await capturePictureTarget(run);
       if (!run.current) return;

@@ -416,14 +416,49 @@ test('typing_while_picture_is_read_keeps_text_and_reports', async () => {
   const pending = deferredPrepare();
   paste(input, [pngFile()], 'picture.png');
   await waitFor(() => expect(pending.prepare).toHaveBeenCalledTimes(1));
-  await act(async () => {
-    input.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'x', bubbles: true, cancelable: true }));
-    await bounded(client.flush());
-  });
+  await act(async () => { typeText(input, 'xyz'); await bounded(client.flush()); });
+  await act(async () => { pending.resolve(); });
+  await waitFor(() => expect(pictureCommands()).toHaveLength(1));
+  await bounded(client.flush());
+  expect(onError).not.toHaveBeenCalled();
+  expect(await storyTexts()).toContain('xyz');
+  expect(imageCount()).toBe(1);
+  expect(client.state.selection?.kind).not.toBe('object');
+  expect(client.state.selection).toMatchObject({ anchor: 3, focus: 3 });
+});
+
+test('typing_before_during_and_after_picture_read_keeps_order_and_inserts', async () => {
+  const onError = mock((_error: Error) => {});
+  const { view, stage, canvas, point } = await open(false, false, onError);
+  const input = await editTextBox(view, stage, canvas, point);
+  await act(async () => { typeText(input, 'a'); await bounded(client.flush()); });
+  const pending = deferredPrepare();
+  paste(input, [pngFile()], 'picture.png');
+  await waitFor(() => expect(pending.prepare).toHaveBeenCalledTimes(1));
+  await act(async () => { typeText(input, 'b'); await bounded(client.flush()); });
+  await act(async () => { pending.resolve(); });
+  await waitFor(() => expect(pictureCommands()).toHaveLength(1));
+  await bounded(client.flush());
+  await act(async () => { typeText(input, 'c'); await bounded(client.flush()); });
+  expect(onError).not.toHaveBeenCalled();
+  expect(await storyTexts()).toContain('abc');
+  expect(imageCount()).toBe(1);
+  expect(client.state.selection?.kind).not.toBe('object');
+  expect(client.state.selection).toMatchObject({ anchor: 3, focus: 3 });
+});
+
+test('clicking_shape_while_picture_is_read_from_text_box_inserts_nothing', async () => {
+  const onError = mock((_error: Error) => {});
+  const { view, stage, canvas, point, select } = await open(false, false, onError);
+  const input = await editTextBox(view, stage, canvas, point);
+  const pending = deferredPrepare();
+  paste(input, [pngFile()], 'picture.png');
+  await waitFor(() => expect(pending.prepare).toHaveBeenCalledTimes(1));
+  await select();
   await act(async () => { pending.resolve(); });
   await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
   expect(pictureCommands()).toHaveLength(0);
-  expect(await storyTexts()).toContain('x');
+  expect(imageCount()).toBe(0);
 });
 
 test('typing_and_pasting_picture_in_the_same_turn_inserts_both', async () => {

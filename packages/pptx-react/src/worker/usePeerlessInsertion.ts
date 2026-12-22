@@ -60,10 +60,10 @@ function requireOrigin(origin: PeerlessInsertionOrigin): void {
 const PICTURE_STEP = 228600;
 
 export async function insertPeerlessPicture(origin: PeerlessInsertionOrigin, file: File,
-  options: { offset?: number; guard?: () => Promise<void>; keepSelection?: PresentationCommandSelection | null } = {}): Promise<PresentationCommandAck> {
+  options: { offset?: number; guard?: () => Promise<PresentationCommandSelection | null> } = {}): Promise<PresentationCommandAck> {
   requireOrigin(origin);
   const prepared = await peerlessImagePreparation.prepare(file, origin.run);
-  if (options.guard) await options.guard();
+  const keepSelection = options.guard ? await options.guard() : null;
   requireOrigin(origin);
   const run = origin.run;
   const size = run.client.state.size;
@@ -77,7 +77,7 @@ export async function insertPeerlessPicture(origin: PeerlessInsertionOrigin, fil
   const operation = run.store.dispatch({ kind: 'insertPicture', payload: { ...prepared,
     slideId: origin.slideId, name: file.name || 'Picture', rect, inputTime: performance.now(), undoGroup: 'picture' } });
   // Keep the caret behind the picture so later typing chains after it.
-  if (options.keepSelection) run.store.setSelection(options.keepSelection);
+  if (keepSelection) run.store.setSelection(keepSelection);
   const ack = await operation;
   run.require();
   return ack;
