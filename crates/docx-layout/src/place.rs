@@ -3480,7 +3480,10 @@ mod pagination_rule_tests {
         ] {
             let mut blocks = vec![paragraph(0, 1, 100.0 - room, json!({}))];
             blocks.extend((1..=3).map(|id| empty_mark(id, 12.0, multiple)));
-            assert_eq!(page_paragraphs(&layout_without_notes(blocks))[0], first_page);
+            assert_eq!(
+                page_paragraphs(&layout_without_notes(blocks))[0],
+                first_page
+            );
         }
     }
 

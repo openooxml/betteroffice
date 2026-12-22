@@ -64,7 +64,10 @@ fn final_empty_paragraph_across_layout_routes() {
         assert_eq!(result.layout.pages.len(), pages);
         input.options.document_has_notes = Some(pages == 1);
         let overridden = document.layout(input).unwrap();
-        assert_eq!(overridden.layout.pages.len(), if pages == 1 { 2 } else { 1 });
+        assert_eq!(
+            overridden.layout.pages.len(),
+            if pages == 1 { 2 } else { 1 }
+        );
         let rendered = assert_renders_as_saved(&document, "empty paragraph", true);
         assert_eq!(rendered, pages);
         #[cfg(feature = "pdf")]

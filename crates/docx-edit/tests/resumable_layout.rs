@@ -210,7 +210,9 @@ fn final_empty_paragraph_across_layout_routes() {
         input["options"]["documentHasNotes"] = json!(pages == 1);
         let measured = input.to_string();
         check_layout(fresh().layout_document_json(&measured).unwrap(), pages);
-        let regions = fresh().layout_document_with_regions_json(&measured).unwrap();
+        let regions = fresh()
+            .layout_document_with_regions_json(&measured)
+            .unwrap();
         check_layout(regions, pages);
 
         let mut worker: Value = serde_json::from_str(&request).unwrap();

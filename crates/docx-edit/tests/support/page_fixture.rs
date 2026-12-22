@@ -300,6 +300,7 @@ pub fn with_body(body: &str) -> Vec<u8> {
     ooxml_opc::rezip_parts(&parts).unwrap()
 }
 
+#[allow(dead_code)]
 pub fn without_notes(body: &str) -> Vec<u8> {
     let mut parts = ooxml_opc::unzip_parts(&with_body(body)).unwrap();
     for (name, bytes) in &mut parts {

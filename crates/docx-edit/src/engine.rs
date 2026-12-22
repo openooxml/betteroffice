@@ -8676,7 +8676,6 @@ impl EngineSession {
         })?;
         self.pagination.borrow_mut().note_passes = None;
         let mut input = request.input;
-        input.options.document_has_notes = Some(self.has_note_stories());
         let mut headers_footers = None;
         let mut header_measurement = None;
         let mut header_regions = None;
@@ -12391,9 +12390,10 @@ impl EngineSession {
 
     fn layout_document_value_with_spacing(
         &self,
-        input: LayoutInput,
+        mut input: LayoutInput,
         measured_spacing: Vec<BlockSpacing>,
     ) -> Result<(), String> {
+        input.options.document_has_notes = Some(self.has_note_stories());
         let trigger = self.relayout_trigger.get();
         self.consume_relayout_trigger();
         let block_fingerprints = measured_fingerprints(&input)?;
