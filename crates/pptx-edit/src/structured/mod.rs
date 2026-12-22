@@ -466,11 +466,13 @@ pub struct PptxMarkdownOptions {
 }
 
 impl PptxMarkdownOptions {
-    fn for_export(&self, options: &PptxExportOptions) -> Self {
-        Self {
+    fn for_export(&self, options: &PptxExportOptions) -> Result<Self, ExportFailure> {
+        byte_limit(options.max_bytes)?;
+        byte_limit(self.max_bytes)?;
+        Ok(Self {
             max_bytes: options.max_bytes.into_iter().chain(self.max_bytes).min(),
             block_markers: self.block_markers,
-        }
+        })
     }
 }
 
@@ -689,7 +691,15 @@ impl DeckSession {
         options: &PptxExportOptions,
         markdown_options: &PptxMarkdownOptions,
     ) -> EditResult<PptxExportResult<PptxMarkdownContent>> {
-        let markdown_options = markdown_options.for_export(options);
+        let markdown_options = match markdown_options.for_export(options) {
+            Ok(options) => options,
+            Err(failure) => {
+                return Ok(Err(ExportRefusal {
+                    version: self.version(),
+                    failure,
+                }));
+            }
+        };
         let read = match self.read_export(Resolved::markdown(options, &markdown_options))? {
             Ok(read) => read,
             Err(refusal) => return Ok(Err(refusal)),
@@ -775,7 +785,7 @@ pub fn export_pptx_markdown_with_options(
     options: &PptxExportOptions,
     markdown_options: &PptxMarkdownOptions,
 ) -> Result<PptxMarkdownContent, ExportError> {
-    let markdown_options = markdown_options.for_export(options);
+    let markdown_options = markdown_options.for_export(options)?;
     let content = export_snapshot(bytes, Resolved::markdown(options, &markdown_options)?)?;
     Ok(render_pptx_markdown(&content, &markdown_options)?)
 }

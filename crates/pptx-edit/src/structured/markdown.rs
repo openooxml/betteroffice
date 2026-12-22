@@ -31,7 +31,7 @@ fn render(
         max_bytes,
         block_markers: options.block_markers.unwrap_or(true),
         truncated: false,
-        in_list: false,
+        list_level: None,
         ordered: [None; 9],
         cut: false,
         built: 0,
@@ -565,7 +565,7 @@ struct Renderer {
     max_bytes: usize,
     block_markers: bool,
     truncated: bool,
-    in_list: bool,
+    list_level: Option<usize>,
     /// Last number, authored delimiter and rendered delimiter at each level.
     ordered: [Option<(u32, char, char)>; 9],
     /// Whether the block being built stopped early because it cannot fit.
@@ -578,7 +578,7 @@ struct Checkpoint {
     output: usize,
     anchors: usize,
     lossy: BTreeSet<&'static str>,
-    in_list: bool,
+    list_level: Option<usize>,
 }
 
 /// Whether `ch` ends a line in Markdown or in a browser's text layout.
@@ -1055,7 +1055,7 @@ impl Renderer {
             output: self.output.len(),
             anchors: self.anchors.len(),
             lossy: self.lossy.clone(),
-            in_list: self.in_list,
+            list_level: self.list_level,
         }
     }
 
@@ -1064,7 +1064,7 @@ impl Renderer {
         self.output.truncate(checkpoint.output);
         self.anchors.truncate(checkpoint.anchors);
         self.lossy = checkpoint.lossy;
-        self.in_list = checkpoint.in_list;
+        self.list_level = checkpoint.list_level;
     }
 
     /// Appends `text` if it fits; otherwise marks the rendering truncated.
@@ -1100,8 +1100,7 @@ impl Renderer {
     }
 
     fn end_list(&mut self) {
-        if self.in_list {
-            self.in_list = false;
+        if self.list_level.take().is_some() {
             self.push("\n");
         }
     }
@@ -1128,7 +1127,7 @@ impl Renderer {
 
     /// Output that leaves a list first separates itself from it.
     fn leave_list(&mut self) -> &'static str {
-        if std::mem::take(&mut self.in_list) {
+        if self.list_level.take().is_some() {
             "\n"
         } else {
             ""
@@ -1235,10 +1234,20 @@ impl Renderer {
                 let level = paragraph.level.min(8) as usize;
                 let indent = "    ".repeat(level);
                 let marker = self.list_marker(list, level);
+                let interrupts_paragraph = match marker.as_str() {
+                    "-" | "1." | "1)" => !text.is_empty(),
+                    _ => marker.starts_with("- "),
+                };
+                if !self.block_markers
+                    && self.list_level.is_some_and(|previous| level > previous)
+                    && !interrupts_paragraph
+                {
+                    output.push('\n');
+                }
                 let anchor = self.marker(&paragraph.anchor, Some(&indent));
                 let text = line_start(text.to_owned());
                 let _ = writeln!(output, "{anchor}{indent}{marker} {text}");
-                self.in_list = true;
+                self.list_level = Some(level);
             }
             _ => {
                 let anchor = self.marker(&paragraph.anchor, Some(""));
@@ -1260,7 +1269,7 @@ impl Renderer {
     }
 
     fn list_marker(&mut self, list: &ExportList, level: usize) -> String {
-        if !self.in_list {
+        if self.list_level.is_none() {
             self.ordered.fill(None);
         }
         self.ordered[level + 1..].fill(None);
@@ -1644,7 +1653,7 @@ impl Renderer {
             } else {
                 format!("{}: {text}", attribution.join(" "))
             };
-            renderer.in_list = true;
+            renderer.list_level = Some(usize::from(comment.parent_id.is_some()));
             format!("{heading}{marker}{indent}- {line}\n")
         })
     }
@@ -1749,6 +1758,61 @@ mod tests {
             export_pptx_markdown_with_options(&deck, &Default::default(), &markdown).unwrap();
         assert!(!plain.truncated);
         assert_eq!(plain.markdown, format!("## Slide 1\n\n![{alt}]()\n"));
+    }
+
+    #[test]
+    fn marker_free_nested_items_that_cannot_interrupt_a_paragraph_get_a_blank_line() {
+        let bullet = r#"<a:buChar char="•"/>"#;
+        let one = r#"<a:buAutoNum type="arabicPeriod"/>"#;
+        let three = r#"<a:buAutoNum type="arabicPeriod" startAt="3"/>"#;
+        let markdown = PptxMarkdownOptions {
+            block_markers: Some(false),
+            ..Default::default()
+        };
+        for (parent, prefix) in [(bullet, "-"), (one, "1.")] {
+            for (child, text, expected) in [
+                (three, "Child", "3. Child"),
+                (bullet, " ", "-"),
+                (one, " ", "1."),
+            ] {
+                let paragraphs = format!(
+                    r#"<a:p><a:pPr>{parent}</a:pPr><a:r><a:t>Parent</a:t></a:r></a:p>
+                    <a:p><a:pPr lvl="1">{child}</a:pPr><a:r><a:t>{text}</a:t></a:r></a:p>"#
+                );
+                let deck = deck_with_shapes(&shape(2, &paragraphs));
+                let plain = render_pptx_markdown(&exported(&deck), &markdown).unwrap();
+                assert_eq!(
+                    plain.markdown,
+                    format!("## Slide 1\n\n{prefix} Parent\n\n    {expected}\n")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn markdown_rejects_either_oversized_limit_before_taking_the_minimum() {
+        let deck = deck_with_shapes("");
+        let session = DeckSession::open(&deck, 7).unwrap();
+        for (export_limit, markdown_limit) in [(100_000_000, 4_096), (4_096, 100_000_000)] {
+            let options = PptxExportOptions {
+                max_bytes: Some(export_limit),
+                ..Default::default()
+            };
+            let markdown = PptxMarkdownOptions {
+                max_bytes: Some(markdown_limit),
+                ..Default::default()
+            };
+            let refusal = session
+                .export_markdown_with_options(&options, &markdown)
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(refusal.failure.code, ExportFailureCode::LimitExceeded);
+            assert_eq!(refusal.failure.message, "maxBytes may be at most 67108864");
+            assert_eq!(
+                export_pptx_markdown_with_options(&deck, &options, &markdown),
+                Err(ExportError::Refused(refusal.failure))
+            );
+        }
     }
 
     #[test]
