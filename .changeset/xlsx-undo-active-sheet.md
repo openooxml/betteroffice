@@ -5,4 +5,4 @@
 "@betteroffice/python-xlsx": patch
 ---
 
-Undoing the removal of the active sheet through `applyOps` now makes that sheet active again, so a save opens on it.
+Removing the active sheet through `applyOps` now activates the nearest visible sheet, as `applyEdits` does. Undo brings the removed sheet back as the active one, and redo returns to the sheet that was active before the undo.

@@ -507,9 +507,16 @@ impl Workbook {
     }
 
     pub(super) fn visible_sheet_neighbor(&self, index: usize) -> Option<usize> {
+        self.visible_sheet_candidates(index).next()
+    }
+
+    pub(super) fn visible_sheet_candidates(
+        &self,
+        index: usize,
+    ) -> impl Iterator<Item = usize> + '_ {
         (index + 1..self.model.sheets.len())
             .chain((0..index).rev())
-            .find(|&neighbor| self.sheet_is_visible(neighbor))
+            .filter(|&neighbor| self.sheet_is_visible(neighbor))
     }
 
     /// `at` when a protected sheet's cell style leaves it locked. `None` on an unprotected

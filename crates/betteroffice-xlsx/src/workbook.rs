@@ -3318,7 +3318,13 @@ impl Workbook {
             CalculationScope::of(&self.model, &ops)
         };
         let reached = reached_sheets(&ops);
-        let active_sheet = self.active_sheet_after_ops(&ops);
+        let mut active_sheet = self.active_sheet_after_ops(&ops, self.active_sheet);
+        let surviving_neighbor = if active_sheet.is_none() {
+            self.visible_sheet_candidates(self.active_sheet.0 as usize)
+                .find_map(|candidate| self.active_sheet_after_ops(&ops, SheetId(candidate as u32)))
+        } else {
+            None
+        };
         let rewritten = rewritten_formulas(&staged.inverse);
         let mut prepared =
             self.prepare_commit(ops, staged, SyncOrigin::User, CommitHistory::Separate, None)?;
@@ -3356,9 +3362,14 @@ impl Workbook {
             } else {
                 None
             };
-        let active_sheet_history = active_sheet.is_none().then(|| ActiveSheetHistory {
-            before: self.active_sheet,
-            after: Self::clamped_sheet(self.active_sheet, &prepared.model),
+        let active_sheet_history = active_sheet.is_none().then(|| {
+            let after = surviving_neighbor
+                .unwrap_or_else(|| Self::clamped_sheet(self.active_sheet, &prepared.model));
+            active_sheet = Some(after);
+            ActiveSheetHistory {
+                before: self.active_sheet,
+                after,
+            }
         });
         Ok(PreparedOps {
             commit: prepared,
@@ -3507,7 +3518,7 @@ impl Workbook {
             .last()
             .and_then(|history| history.active_sheet)
             .map(|active| active.before)
-            .or_else(|| self.active_sheet_after_ops(&ops));
+            .or_else(|| self.active_sheet_after_ops(&ops, self.active_sheet));
         let scope = CalculationScope::of(&self.model, &ops);
         let reached = reached_sheets(&ops);
         let before = (scope != CalculationScope::Full)
@@ -3575,6 +3586,9 @@ impl Workbook {
             if history.proposals_after.is_some() {
                 history.proposals_before = Some(self.proposals.list().to_vec());
             }
+            if let Some(active) = &mut history.active_sheet {
+                active.after = self.active_sheet;
+            }
             self.preserved = history.before.clone();
             self.preserved_redo.push(history);
         } else {
@@ -3615,12 +3629,14 @@ impl Workbook {
             &ops,
             self.preserved_redo.last().map(|entry| &entry.after),
         )?;
-        let active_sheet = self.active_sheet_after_ops(&ops).or_else(|| {
-            self.preserved_redo
-                .last()
-                .and_then(|history| history.active_sheet)
-                .map(|active| active.after)
-        });
+        let active_sheet = self
+            .active_sheet_after_ops(&ops, self.active_sheet)
+            .or_else(|| {
+                self.preserved_redo
+                    .last()
+                    .and_then(|history| history.active_sheet)
+                    .map(|active| active.after)
+            });
         let scope = CalculationScope::of(&self.model, &ops);
         let reached = reached_sheets(&ops);
         let before = (scope != CalculationScope::Full)
@@ -3687,6 +3703,9 @@ impl Workbook {
             );
             if history.proposals_before.is_some() {
                 history.proposals_after = Some(self.proposals.list().to_vec());
+            }
+            if let Some(active) = &mut history.active_sheet {
+                active.before = self.active_sheet;
             }
             self.preserved = history.after.clone();
             self.preserved_undo.push(history);
@@ -5990,8 +6009,8 @@ impl Workbook {
         }
     }
 
-    fn active_sheet_after_ops(&self, ops: &[Op]) -> Option<SheetId> {
-        let mut index = self.active_sheet.0 as usize;
+    fn active_sheet_after_ops(&self, ops: &[Op], active: SheetId) -> Option<SheetId> {
+        let mut index = active.0 as usize;
         for op in ops {
             match *op {
                 Op::AddSheet { index: added, .. } if index >= added => index += 1,

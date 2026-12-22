@@ -1,4 +1,7 @@
-use betteroffice_xlsx::{CalculationOptions, Op, Sheet, SheetId, Workbook, WorkbookModel};
+use betteroffice_xlsx::{
+    CalculationOptions, EditRequest, Op, ReadRequest, Sheet, SheetId, Workbook, WorkbookModel,
+};
+use serde_json::json;
 
 const OPTIONS: CalculationOptions = CalculationOptions { now_serial: None };
 const WORKBOOK: &str = "xl/workbook.xml";
@@ -70,29 +73,146 @@ fn sheet_transactions_restore_the_active_sheet_on_undo_and_redo() {
 }
 
 #[test]
-fn redo_keeps_a_sheet_switched_to_after_undoing_active_sheet_removal() {
-    for hidden in [false, true] {
-        let bytes = source(3, hidden);
-        let mut book = Workbook::open(&bytes).unwrap();
-        book.set_active_sheet(SheetId(0)).unwrap();
-        book.apply_ops(vec![Op::RemoveSheet { index: 0 }], OPTIONS)
-            .unwrap();
+fn batch_sheet_ops_activate_the_first_surviving_visible_neighbor() {
+    let remove = |index| Op::RemoveSheet { index };
+    let cases: Vec<(usize, bool, usize, Vec<Op>, &str)> = vec![
+        (3, false, 2, vec![remove(2), remove(0)], "Tab1"),
+        (3, false, 0, vec![remove(0), remove(0)], "Tab2"),
+        (4, true, 0, vec![remove(3), remove(0)], "Tab2"),
+        (
+            3,
+            false,
+            0,
+            vec![
+                Op::AddSheet {
+                    index: 0,
+                    name: "New".into(),
+                },
+                remove(1),
+            ],
+            "Tab1",
+        ),
+        (
+            3,
+            false,
+            0,
+            vec![remove(0), Op::MoveSheet { from: 0, to: 1 }],
+            "Tab1",
+        ),
+    ];
+    for (count, hidden, active, ops, expected) in cases {
+        let mut book = Workbook::open(&source(count, hidden)).unwrap();
+        book.set_active_sheet(SheetId(active as u32)).unwrap();
+        let before = active_name(&book).to_owned();
+        let case = format!("{count} sheets, hidden={hidden}, active={before}, {ops:?}");
+        book.apply_ops(ops, OPTIONS).unwrap();
+        assert_eq!(active_name(&book), expected, "{case} after");
         book.undo(OPTIONS).unwrap();
-        assert_eq!(active_name(&book), "Tab0", "hidden={hidden}");
-        book.set_active_sheet(SheetId(2)).unwrap();
+        assert_eq!(active_name(&book), before, "{case} undo");
         book.redo(OPTIONS).unwrap();
-        assert_eq!(active_name(&book), "Tab2", "hidden={hidden}");
-        book.undo(OPTIONS).unwrap();
-        assert_eq!(active_name(&book), "Tab0", "hidden={hidden}");
+        assert_eq!(active_name(&book), expected, "{case} redo");
+    }
+}
 
-        let mut book = Workbook::open(&bytes).unwrap();
-        book.set_active_sheet(SheetId(0)).unwrap();
-        book.apply_ops(vec![Op::RemoveSheet { index: 0 }], OPTIONS)
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Remove,
+    Switch(&'static str),
+    Undo,
+    Redo,
+}
+
+fn remove_active(book: &mut Workbook, edits: bool) {
+    if edits {
+        let read = book.read_cells(&ReadRequest::default()).unwrap().unwrap();
+        let sheet_id = read.sheets[book.active_sheet().0 as usize].sheet_id.clone();
+        let request: EditRequest = serde_json::from_value(json!({
+            "expectVersion": book.version(),
+            "steps": [{ "op": "removeSheet", "sheetId": sheet_id }],
+        }))
+        .unwrap();
+        book.apply_edits(&request).unwrap().unwrap();
+    } else {
+        let index = book.active_sheet().0 as usize;
+        book.apply_ops(vec![Op::RemoveSheet { index }], OPTIONS)
             .unwrap();
-        let after = active_name(&book).to_owned();
-        book.undo(OPTIONS).unwrap();
-        book.redo(OPTIONS).unwrap();
-        assert_eq!(active_name(&book), after, "hidden={hidden}");
+    }
+}
+
+#[test]
+fn active_sheet_removal_sequences_agree_between_apply_ops_and_apply_edits() {
+    use Step::*;
+    let rows: &[(&str, bool, &[(Step, &str)])] = &[
+        (
+            "a",
+            false,
+            &[
+                (Remove, "Tab1"),
+                (Switch("Tab2"), "Tab2"),
+                (Remove, "Tab3"),
+                (Undo, "Tab2"),
+                (Undo, "Tab0"),
+                (Redo, "Tab2"),
+                (Redo, "Tab3"),
+            ],
+        ),
+        (
+            "b",
+            true,
+            &[(Remove, "Tab2"), (Undo, "Tab0"), (Redo, "Tab2")],
+        ),
+        (
+            "c",
+            false,
+            &[
+                (Remove, "Tab1"),
+                (Undo, "Tab0"),
+                (Switch("Tab2"), "Tab2"),
+                (Redo, "Tab2"),
+                (Undo, "Tab2"),
+            ],
+        ),
+        (
+            "d",
+            false,
+            &[
+                (Remove, "Tab1"),
+                (Switch("Tab2"), "Tab2"),
+                (Undo, "Tab0"),
+                (Redo, "Tab2"),
+            ],
+        ),
+    ];
+    for (row, hidden, steps) in rows {
+        for edits in [false, true] {
+            let mut book = Workbook::open(&source(4, *hidden)).unwrap();
+            book.set_active_sheet(SheetId(0)).unwrap();
+            for (step, expected) in *steps {
+                match step {
+                    Remove => remove_active(&mut book, edits),
+                    Switch(name) => {
+                        let index = book
+                            .model()
+                            .sheets
+                            .iter()
+                            .position(|sheet| sheet.name == *name)
+                            .unwrap();
+                        book.set_active_sheet(SheetId(index as u32)).unwrap();
+                    }
+                    Undo => {
+                        book.undo(OPTIONS).unwrap();
+                    }
+                    Redo => {
+                        book.redo(OPTIONS).unwrap();
+                    }
+                }
+                assert_eq!(
+                    active_name(&book),
+                    *expected,
+                    "row {row}, edits={edits}, {step:?}"
+                );
+            }
+        }
     }
 }
 
