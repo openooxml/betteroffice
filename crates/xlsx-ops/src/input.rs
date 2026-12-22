@@ -171,8 +171,11 @@ fn parse_grouped_number(input: &str, separators: NumberSeparators) -> Option<f64
     {
         return None;
     }
+    let space_group = matches!(separators.group, ' ' | '\u{a0}' | '\u{202f}' | '\u{2009}');
     let is_group = |c: char| {
-        c == separators.group || (matches!(separators.group, '\'' | '’') && matches!(c, '\'' | '’'))
+        c == separators.group
+            || (matches!(separators.group, '\'' | '’') && matches!(c, '\'' | '’'))
+            || (space_group && matches!(c, ' ' | '\u{a0}' | '\u{202f}' | '\u{2009}'))
     };
     let mut groups = whole.split(is_group);
     let first = groups.next()?;
@@ -863,6 +866,105 @@ mod tests {
                 (ParsedInput::Text("(12,50 CHF)".into()), None)
             );
         }
+    }
+
+    #[test]
+    fn scaled_currency_suffixes_stay_text() {
+        let de = NumberSeparators {
+            decimal: ',',
+            group: '.',
+        };
+        for (input, code) in [
+            ("12 T€", "#,##0,\"T€\""),
+            ("2,5 Mio. €", "#,##0.0,,\"Mio. €\""),
+            ("12,50 €", "#,##0.00,[$€-407]"),
+        ] {
+            assert_eq!(
+                parse_input_with_separators(
+                    input,
+                    FormatCode::Custom(code),
+                    DateSystem::V1900,
+                    None,
+                    de
+                ),
+                (ParsedInput::Text(input.into()), None),
+                "{input}"
+            );
+        }
+        assert_eq!(
+            parse_input_with_separators(
+                "12,50 €",
+                FormatCode::Custom("#,##0.00 [$€-407]"),
+                DateSystem::V1900,
+                None,
+                de
+            ),
+            (ParsedInput::Number(12.5), None)
+        );
+    }
+
+    #[test]
+    fn percent_format_suffixes_read_as_percent() {
+        let de = NumberSeparators {
+            decimal: ',',
+            group: '.',
+        };
+        for separators in [de, NumberSeparators::default()] {
+            for code in ["0.0\"%\"", "0\\%"] {
+                let parse = |input: &str| {
+                    parse_input_with_separators(
+                        input,
+                        FormatCode::Custom(code),
+                        DateSystem::V1900,
+                        None,
+                        separators,
+                    )
+                };
+                assert_eq!(parse("12%").0, ParsedInput::Number(0.12), "{code}");
+                assert_eq!(parse("(12%)").0, ParsedInput::Number(-0.12), "{code}");
+            }
+        }
+        assert_eq!(parse_input("12%"), ParsedInput::Number(0.12));
+        assert_eq!(parse_input("(12%)"), ParsedInput::Number(-0.12));
+    }
+
+    #[test]
+    fn space_grouped_numbers_accept_any_space_separator() {
+        let fr = NumberSeparators {
+            decimal: ',',
+            group: '\u{202f}',
+        };
+        let sv = NumberSeparators {
+            decimal: ',',
+            group: '\u{a0}',
+        };
+        for separators in [fr, sv] {
+            for space in [' ', '\u{a0}', '\u{202f}', '\u{2009}'] {
+                let input = format!("1{space}234,56");
+                assert_eq!(
+                    parse_input_with_separators(
+                        &input,
+                        FormatCode::Builtin(0),
+                        DateSystem::V1900,
+                        None,
+                        separators
+                    )
+                    .0,
+                    ParsedInput::Number(1234.56),
+                    "{input}"
+                );
+            }
+        }
+        let parse = |input: &str| {
+            parse_input_with_separators(input, FormatCode::Builtin(0), DateSystem::V1900, None, fr)
+        };
+        for input in ["12 34,5", "1 2345", "0 1/2", "1 234/5"] {
+            assert_eq!(parse(input).0, ParsedInput::Text(input.into()), "{input}");
+        }
+        assert_eq!(parse("12:00").0, ParsedInput::Number(0.5));
+        assert_eq!(parse("1/15/2024").0, ParsedInput::Number(45306.0));
+        assert_eq!(parse_input("1 234"), ParsedInput::Text("1 234".into()));
+        assert_eq!(parse_input("0 1/2"), ParsedInput::Text("0 1/2".into()));
     }
 
     #[test]

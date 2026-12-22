@@ -707,8 +707,18 @@ fn select(parsed: &[Section], n: f64) -> (usize, bool) {
 }
 
 pub fn has_currency_suffix(code: &str, value: f64, symbol: &str) -> bool {
+    if symbol.trim_start().starts_with('%') {
+        return false;
+    }
     let sections = parsed_sections(code);
     let section = &sections[select(&sections, value).0];
+    if section.has_date()
+        || section.fraction.is_some()
+        || section.has(|t| matches!(t, Tok::Percent | Tok::Exp(_)))
+        || scan_commas(&section.toks).1 > 0
+    {
+        return false;
+    }
     let Some(last) = section
         .toks
         .iter()
