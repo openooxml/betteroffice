@@ -2798,11 +2798,12 @@ fn plan_checkbox<T: ReadTxn>(
     };
     let mut properties: Value =
         serde_json::from_str(json).map_err(|error| unreadable(error.to_string()))?;
-    let state = properties.get(if checked {
-        "checkedState"
+    let (target_state, other_state) = if checked {
+        ("checkedState", "uncheckedState")
     } else {
-        "uncheckedState"
-    });
+        ("uncheckedState", "checkedState")
+    };
+    let state = properties.get(target_state);
     let code = state
         .and_then(|state| state.get("value"))
         .and_then(Value::as_str)
@@ -2816,6 +2817,11 @@ fn plan_checkbox<T: ReadTxn>(
         .and_then(|state| state.get("font"))
         .and_then(Value::as_str)
         .filter(|font| !font.is_empty());
+    let other_has_font = properties
+        .get(other_state)
+        .and_then(|state| state.get("font"))
+        .and_then(Value::as_str)
+        .is_some_and(|font| !font.is_empty());
     let [yrs::Any::Map(run)] = content_items(payload) else {
         return Err(unsupported("the checkbox glyph is not one text run"));
     };
@@ -2833,6 +2839,9 @@ fn plan_checkbox<T: ReadTxn>(
     let effect = if unchanged {
         None
     } else {
+        if font.is_none() && other_has_font {
+            return Err(unreadable(format!("{target_state} names no font")));
+        }
         let mut run = (**run).clone();
         run.insert("text".to_owned(), yrs::Any::from(glyph.to_string()));
         if let Some(font) = font {

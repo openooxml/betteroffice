@@ -736,3 +736,63 @@ fn a_text_step_with_expect_on_a_box_is_refused_for_its_type() {
         )
     );
 }
+
+#[test]
+fn a_state_without_a_font_refuses_when_the_other_state_names_one() {
+    let asymmetric = checkbox(11, true, "")
+        .replace(
+            r#"<w14:checkedState w14:val="2612" w14:font="MS Gothic"/>"#,
+            r#"<w14:checkedState w14:val="0052" w14:font="Wingdings 2"/>"#,
+        )
+        .replace(
+            r#"<w14:uncheckedState w14:val="2610" w14:font="MS Gothic"/>"#,
+            r#"<w14:uncheckedState w14:val="2610"/>"#,
+        );
+    let doc = open(&labelled("1B000001", &asymmetric));
+    let state = doc.encode_state_as_update_v1();
+    let version = doc.version();
+    let clear = request(&doc, vec![tick("11", false)]);
+    let Err(refusal) = doc.apply_edits(&clear, &UndoSession::new()).unwrap() else {
+        panic!("clearing into a fontless state should be refused");
+    };
+    assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+    assert_eq!(
+        refusal.failure.reason,
+        Some(EditFailureReason::UnsupportedControlType)
+    );
+    assert!(
+        refusal.failure.message.contains("names no font"),
+        "{}",
+        refusal.failure.message
+    );
+    assert_eq!(doc.encode_state_as_update_v1(), state);
+
+    let noop = apply(&doc, vec![tick("11", true)]);
+    assert!(!noop.applied);
+    assert!(!noop.receipts[0].changed);
+    assert_eq!(doc.version(), version);
+
+    let cleared = asymmetric.replace(
+        r#"<w14:checked w14:val="1"/>"#,
+        r#"<w14:checked w14:val="0"/>"#,
+    );
+    let unchecked = open(&labelled("1B000001", &cleared));
+    let noop = apply(&unchecked, vec![tick("11", false)]);
+    assert!(!noop.applied);
+    assert!(!noop.receipts[0].changed);
+
+    let neither = checkbox(11, false, "")
+        .replace(
+            r#"<w14:checkedState w14:val="2612" w14:font="MS Gothic"/>"#,
+            r#"<w14:checkedState w14:val="2612"/>"#,
+        )
+        .replace(
+            r#"<w14:uncheckedState w14:val="2610" w14:font="MS Gothic"/>"#,
+            r#"<w14:uncheckedState w14:val="2610"/>"#,
+        );
+    let doc = open(&labelled("1B000001", &neither));
+    let (_, formatting) = glyph(&doc, "11");
+    apply(&doc, vec![tick("11", true)]);
+    assert_eq!(states(&doc), [("11".to_owned(), Some(true))]);
+    assert_eq!(glyph(&doc, "11"), (CHECKED.to_owned(), formatting));
+}

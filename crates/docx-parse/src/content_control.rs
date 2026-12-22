@@ -171,7 +171,6 @@ fn checked_element(source: &str, write: Option<bool>) -> Result<CheckedElement, 
             let mut tag = format!("<{name}");
             let mut carried = None;
             let mut seen: Vec<String> = Vec::new();
-            let mut stray_val = false;
             for attribute in start.attributes().with_checks(false) {
                 let attribute =
                     attribute.map_err(|error| ParseError::Canonical(error.to_string()))?;
@@ -185,7 +184,12 @@ fn checked_element(source: &str, write: Option<bool>) -> Result<CheckedElement, 
                 }
                 seen.push(key.clone());
                 let mut value = String::from_utf8_lossy(attribute.value.as_ref());
-                if w14(&attribute_namespace) && attribute_local.as_ref() == b"val" {
+                if attribute_local.as_ref() == b"val" && key != "xmlns:val" {
+                    if !w14(&attribute_namespace) {
+                        return Err(ParseError::Canonical(
+                            "w14:checked holds a val outside the w14 namespace".to_owned(),
+                        ));
+                    }
                     if carried.is_some() {
                         return Err(ParseError::Canonical(
                             "w14:checked holds more than one w14:val".to_owned(),
@@ -197,24 +201,11 @@ fn checked_element(source: &str, write: Option<bool>) -> Result<CheckedElement, 
                     if let Some(checked) = write {
                         value = std::borrow::Cow::Borrowed(state(checked));
                     }
-                } else if attribute_local.as_ref() == b"val"
-                    && match &attribute_namespace {
-                        ResolveResult::Unbound => true,
-                        ResolveResult::Bound(bound) => bound.as_ref() == W_NAMESPACE,
-                        ResolveResult::Unknown(_) => false,
-                    }
-                {
-                    stray_val = true;
                 }
                 if write.is_some() {
                     let quote = if value.contains('"') { '\'' } else { '"' };
                     tag.push_str(&format!(" {key}={quote}{value}{quote}"));
                 }
-            }
-            if carried.is_none() && stray_val {
-                return Err(ParseError::Canonical(
-                    "w14:checked holds a val outside the w14 namespace".to_owned(),
-                ));
             }
             if let (None, Some(checked)) = (carried, write) {
                 let prefix = prefix.ok_or_else(|| {
@@ -359,6 +350,28 @@ mod tests {
                 "{refused}"
             );
         }
+    }
+
+    #[test]
+    fn checkbox_state_refuses_unbound_and_second_val_attributes() {
+        for refused in [
+            "<w:sdtPr><w14:checkbox><w14:checked x:val=\"1\"/></w14:checkbox></w:sdtPr>",
+            "<w:sdtPr><w14:checkbox><w14:checked w14:val=\"0\" w:val=\"1\"/></w14:checkbox></w:sdtPr>",
+            "<w:sdtPr><w14:checkbox><w14:checked w14:val=\"0\" val=\"1\"/></w14:checkbox></w:sdtPr>",
+            "<w:sdtPr><w14:checkbox><w14:checked w14:val=\"0\" x:val=\"1\"/></w14:checkbox></w:sdtPr>",
+        ] {
+            assert!(checkbox_checked_xml(refused).is_err(), "{refused}");
+            assert!(
+                set_checkbox_checked_xml(refused, true).is_err(),
+                "{refused}"
+            );
+        }
+        let bare = "<w:sdtPr><w14:checkbox><w14:checked/></w14:checkbox></w:sdtPr>";
+        assert!(checkbox_checked_xml(bare).unwrap());
+        assert_eq!(
+            set_checkbox_checked_xml(bare, false).unwrap(),
+            "<w:sdtPr><w14:checkbox><w14:checked w14:val=\"0\"/></w14:checkbox></w:sdtPr>"
+        );
     }
 
     #[test]
