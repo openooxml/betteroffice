@@ -1,6 +1,6 @@
 ---
-'@betteroffice/xlsx-react': patch
-'@betteroffice/xlsx': patch
+'@betteroffice/xlsx-react': minor
+'@betteroffice/xlsx': minor
 '@betteroffice/rust-crates': patch
 ---
 
