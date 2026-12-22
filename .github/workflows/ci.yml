@@ -645,6 +645,7 @@ jobs:
           cargo clippy -p betteroffice-docx --all-targets --all-features -- -D warnings
           cargo clippy -p betteroffice-docx-layout --all-targets --features pdf,base-latin,test-support -- -D warnings
           cargo clippy -p betteroffice-pptx --all-targets --all-features -- -D warnings
+          cargo clippy -p betteroffice-agents --all-targets --no-default-features -- -D warnings
           cargo clippy -p betteroffice-xlsx-ops -p betteroffice-xlsx --all-targets --features unstable-track-moves,unstable-track-visibility -- -D warnings
           cargo clippy -p betteroffice-vsdx-edit --all-targets --all-features -- -D warnings
           cargo clippy -p betteroffice-fonts --all-targets --features build -- -D warnings
