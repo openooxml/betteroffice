@@ -83,7 +83,8 @@ fn new_fill_round_trips_as_background_and_survives_a_second_save() {
 #[test]
 fn foreground_fill_survives_adding_and_editing_another_rule() {
     let old = r#"<dxf><fill><patternFill patternType="solid"><fgColor rgb="FF00AA22"/></patternFill></fill></dxf>"#;
-    let rule = r#"<cfRule type="expression" dxfId="0" priority="1"><formula>A1&gt;0</formula></cfRule>"#;
+    let rule =
+        r#"<cfRule type="expression" dxfId="0" priority="1"><formula>A1&gt;0</formula></cfRule>"#;
     let source = bytes(Some(&format!(r#"<dxfs count="1">{old}</dxfs>"#)));
     let mut parts = ooxml_opc::unzip_parts(&source).unwrap();
     let (_, sheet) = parts
