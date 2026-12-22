@@ -46,6 +46,7 @@ use super::parts::{
 };
 use super::raw::{validate_math_subtree, validate_raw_subtree, validate_replayed_fragment};
 use super::s10::SerializerDeterminism;
+use super::splice::lost_or_duplicated_reference;
 use super::xml_writer::escape_xml;
 
 const EMPTY_RELS_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>";
@@ -193,7 +194,19 @@ pub fn write_docx_s13_parts_with_report(
     write_parts_with_report(request, original_parts, source, false)
 }
 
-pub(super) fn write_parts_with_report(
+/// Internal to this workspace's crates, with no stability promise.
+/// Each splice's `changed` must name every paragraph edited in text or comment marks.
+/// The model's paragraphs must carry their source ordinals.
+#[doc(hidden)]
+pub fn write_docx_s13_parts_with_complete_changes(
+    request: S13SaveRequest,
+    original_parts: &[(String, Vec<u8>)],
+    source: Option<&[u8]>,
+) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
+    write_parts_with_report(request, original_parts, source, true)
+}
+
+fn write_parts_with_report(
     request: S13SaveRequest,
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
@@ -321,22 +334,22 @@ fn write_package(
     complete_changes: bool,
 ) -> Result<(Vec<u8>, S13SaveReport), WriteError> {
     let original_parts = package.original;
-    let mut removed_comments = match (
-        package.original_bytes(COMMENTS_PART),
-        request.document.comments.as_deref(),
-    ) {
-        (Some(source), Some(comments)) => {
-            super::comment_splice::removed_comment_ids(source, comments)?
+    let comment_ids: HashSet<_> = request
+        .document
+        .comments
+        .iter()
+        .flatten()
+        .map(|comment| super::xml_writer::js_number(comment.id))
+        .collect();
+    let mut removed_comments = match package.original_bytes(COMMENTS_PART) {
+        Some(source) if request.document.comments.is_some() => {
+            super::comment_splice::removed_comment_ids(source, &comment_ids)?
         }
         _ => HashSet::new(),
     };
     if let Some(plan) = &request.paragraph_ids {
         for id in &plan.removed_comment_ids {
-            if request.document.comments.as_ref().is_some_and(|comments| {
-                comments
-                    .iter()
-                    .any(|comment| super::xml_writer::js_number(comment.id) == *id)
-            }) {
+            if comment_ids.contains(id) {
                 return Err(save_error("removed comment is still present").into());
             }
             removed_comments.insert(id.clone());
@@ -542,6 +555,7 @@ fn write_package(
             .as_ref()
             .is_none_or(|sections| sections.edits.iter().all(|edit| edit.paragraph.is_none())),
         reports_dropped,
+        comment_ids: &comment_ids,
         comments: super::splice::SavedComments {
             deleted: &removed_comments,
             held: &held_comments,
@@ -1473,6 +1487,7 @@ struct StoryParts<'r> {
     /// No section edit of this save moves a paragraph's section boundary.
     boundaries_stay: bool,
     reports_dropped: bool,
+    comment_ids: &'r HashSet<String>,
     /// The comments this save deletes, whose markers its splices take out, and the comment
     /// markers its model holds.
     comments: super::splice::SavedComments<'r>,
@@ -1952,12 +1967,11 @@ impl StoryParts<'_> {
         context: &mut SerializerContext,
         serialize: impl FnOnce(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<StoryWrite, WriteError> {
-        let needs_retry = || {
-            self.comments.complete_changes() && source.is_some_and(|xml| xml.contains("<w:comment"))
-        };
+        let needs_retry =
+            || source.filter(|xml| self.comments.complete_changes() && xml.contains("<w:comment"));
         let carried = &context.field_spans.carried;
         if !carried.is_empty()
-            && needs_retry()
+            && needs_retry().is_some()
             && carried
                 .iter()
                 .any(|ordinal| !part.changed.contains(ordinal))
@@ -1975,7 +1989,11 @@ impl StoryParts<'_> {
             .rewritten_outside_changes
             .is_some_and(Cell::take);
         let written = written?;
-        if (written.whole || extra) && needs_retry() {
+        if let Some(source) = needs_retry()
+            && (written.whole
+                || extra
+                || lost_or_duplicated_reference(source, &written.xml, self.comment_ids))
+        {
             return Err(WriteError::RetryWithoutCompleteChanges);
         }
         super::paragraph::reject_form_data_tokens(&written.xml, &deferred)?;
@@ -5457,23 +5475,28 @@ mod tests {
         HELD_COMMENT_SEARCHES.with(std::cell::Cell::get)
     }
 
-    fn reference_after_untouched_range() -> (S13SaveRequest, Vec<u8>) {
+    fn reference_after_range(changed: u32) -> (S13SaveRequest, Vec<u8>) {
         let body = spliced_paragraphs(KEPT_COMMENT, ["0000000A", "0000000B"]).replace(
             "<w:t>old</w:t>",
             r#"<w:t>old</w:t><w:commentReference w:id="7"/>"#,
         );
         let document = format!("<w:document {SPLICED_ROOT}><w:body>{body}</w:body></w:document>");
+        let (first, second) = if changed == 0 {
+            ("edited", "old")
+        } else {
+            ("keep", "edited")
+        };
         let request = serde_json::from_value(json!({
             "determinism": determinism(),
-            "document": { "content": [
+            "document": { "comments": [{"id": 7, "author": "Ada", "content": []}], "content": [
                 {"type": "paragraph", "paraId": "0000000A", "sourceOrdinal": 0, "content": [
                     {"type": "commentRangeStart", "id": 7},
-                    {"type": "run", "content": [{"type": "text", "text": "keep"}]},
+                    {"type": "run", "content": [{"type": "text", "text": first}]},
                     {"type": "commentRangeEnd", "id": 7}
                 ]},
                 {"type": "paragraph", "paraId": "0000000B", "sourceOrdinal": 1, "content": [
                     {"type": "run", "content": [
-                        {"type": "text", "text": "edited"}, {"type": "commentReference", "id": 7}
+                        {"type": "text", "text": second}, {"type": "commentReference", "id": 7}
                     ]}
                 ]}
             ] },
@@ -5481,7 +5504,7 @@ mod tests {
             "paragraphIds": { "splicedParts": [{
                 "part": "word/document.xml",
                 "sha256": format!("{:x}", Sha256::digest(document.as_bytes())),
-                "paragraphs": [0, 1], "changed": [1]
+                "paragraphs": [0, 1], "changed": [changed]
             }] }
         }))
         .unwrap();
@@ -5490,14 +5513,10 @@ mod tests {
 
     #[test]
     fn an_edited_paragraph_keeps_the_only_reference_after_an_untouched_range_end() {
-        let (request, original) = reference_after_untouched_range();
+        let (request, original) = reference_after_range(1);
         let parts = ooxml_opc::unzip_parts(&original).unwrap();
-        let (saved, _) = crate::serializer::ParagraphPatchSource::write_with_complete_changes(
-            request,
-            &parts,
-            Some(&original),
-        )
-        .unwrap();
+        let (saved, _) =
+            write_docx_s13_parts_with_complete_changes(request, &parts, Some(&original)).unwrap();
         let xml = String::from_utf8(part_map(&saved)["word/document.xml"].clone()).unwrap();
         assert!(xml.contains(&format!("{KEPT_COMMENT}</w:p>")), "{xml}");
         assert!(
@@ -5509,7 +5528,7 @@ mod tests {
 
     #[test]
     fn a_public_splice_request_still_moves_the_reference_to_the_range_end() {
-        let (request, original) = reference_after_untouched_range();
+        let (request, original) = reference_after_range(1);
         let saved = write_docx_s13(request, &original).unwrap();
         let xml = String::from_utf8(part_map(&saved)["word/document.xml"].clone()).unwrap();
         let (first, second) = xml.split_once("</w:p>").unwrap();
@@ -5522,12 +5541,8 @@ mod tests {
         let parts = ooxml_opc::unzip_parts(original).unwrap();
         let (expected, report) =
             write_docx_s13_parts_with_report(request.clone(), &parts, Some(original)).unwrap();
-        let (saved, actual) = crate::serializer::ParagraphPatchSource::write_with_complete_changes(
-            request,
-            &parts,
-            Some(original),
-        )
-        .unwrap();
+        let (saved, actual) =
+            write_docx_s13_parts_with_complete_changes(request, &parts, Some(original)).unwrap();
         assert_eq!(saved, expected);
         assert_eq!(actual.warnings, report.warnings);
         assert_eq!(actual.kept_unchanged, report.kept_unchanged);
@@ -5543,8 +5558,18 @@ mod tests {
     }
 
     #[test]
+    fn an_edited_range_does_not_duplicate_a_reference_in_an_untouched_paragraph() {
+        let (request, original) = reference_after_range(0);
+        let xml = assert_matches_public_save(request, &original);
+        let (first, second) = xml.split_once("</w:p>").unwrap();
+        assert!(first.contains("<w:t>edited</w:t>"), "{xml}");
+        assert!(first.contains(r#"<w:commentReference w:id="7""#), "{xml}");
+        assert!(!second.contains("<w:commentReference"), "{xml}");
+    }
+
+    #[test]
     fn a_whole_part_after_a_failed_splice_normalizes_every_comment_reference() {
-        let (mut request, original) = reference_after_untouched_range();
+        let (mut request, original) = reference_after_range(1);
         let document = String::from_utf8(part_map(&original)["word/document.xml"].clone())
             .unwrap()
             .replace(

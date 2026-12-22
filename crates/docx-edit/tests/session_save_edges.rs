@@ -499,12 +499,42 @@ fn refuses_fractional_footnote_id() {
     ));
 }
 
-#[test]
-fn refuses_removing_a_source_comment() {
-    let comments = format!(
+fn source_comments() -> String {
+    format!(
         r#"<w:comments {NS}><w:comment w:id="1" w:author="Reviewer">{}</w:comment></w:comments>"#,
         paragraph("10000011", &run("Source comment")),
+    )
+}
+
+#[test]
+fn refuses_deleting_the_only_reference_to_an_empty_range_in_an_untouched_cell() {
+    let first = paragraph(
+        "10000001",
+        r#"<w:r><w:t>Removed</w:t><w:commentReference w:id="1"/></w:r>"#,
     );
+    let kept = paragraph("10000002", &run("Keep"));
+    let cell = paragraph(
+        "10000003",
+        r#"<w:commentRangeStart w:id="1"/><w:commentRangeEnd w:id="1"/>"#,
+    );
+    let body = format!(
+        r#"{first}{kept}<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>"#
+    );
+    let doc = open(&package(
+        &body,
+        false,
+        &[("comments.xml", "comments", &source_comments())],
+    ));
+    remove_first_body_paragraph(&doc);
+
+    assert_eq!(
+        doc.save_docx().unwrap_err().to_string(),
+        "the native session save does not write a whole write of word/document.xml"
+    );
+}
+
+#[test]
+fn refuses_removing_a_source_comment() {
     let body = paragraph(
         "10000001",
         r#"<w:commentRangeStart w:id="1"/><w:r><w:t>Body</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>"#,
@@ -512,7 +542,7 @@ fn refuses_removing_a_source_comment() {
     let doc = open(&package(
         &body,
         false,
-        &[("comments.xml", "comments", &comments)],
+        &[("comments.xml", "comments", &source_comments())],
     ));
     doc.apply_raw_ops(
         "body",
@@ -783,10 +813,7 @@ fn stamps_modified_date_without_body_edits() {
 
 #[test]
 fn stamp_with_source_review_markup() {
-    let comments = format!(
-        r#"<w:comments {NS}><w:comment w:id="1" w:author="Reviewer">{}</w:comment></w:comments>"#,
-        paragraph("10000011", &run("Source comment")),
-    );
+    let comments = source_comments();
     let commented = paragraph(
         "10000001",
         r#"<w:commentRangeStart w:id="1"/><w:r><w:t>Commented text</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>"#,

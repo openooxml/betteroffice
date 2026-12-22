@@ -40,9 +40,9 @@ use docx_parse::s9::{
 };
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::{
-    ParagraphPatchSource, S13ParagraphId, S13ParagraphIds, S13PatchedPart, S13SaveOptions,
-    S13SaveReport, S13SaveRequest, S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
-    write_docx_s13_parts_with_report,
+    S13ParagraphId, S13ParagraphIds, S13PatchedPart, S13SaveOptions, S13SaveReport, S13SaveRequest,
+    S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
+    write_docx_s13_parts_with_complete_changes, write_docx_s13_parts_with_report,
 };
 use docx_parse::table::Table;
 use docx_parse::xml::ParseLimits;
@@ -738,7 +738,7 @@ impl Document {
                     options.modified_by,
                     self.session_plan.clone(),
                 );
-                let (bytes, report) = ParagraphPatchSource::write_with_complete_changes(
+                let (bytes, report) = write_docx_s13_parts_with_complete_changes(
                     request,
                     &self.original_parts,
                     Some(&self.source),
@@ -768,7 +768,7 @@ impl Document {
             #[cfg(test)]
             session_save_tests::count_package_write();
             let write = if self.dirty == Dirty::LoggedEdits && !whole_model_write {
-                ParagraphPatchSource::write_with_complete_changes
+                write_docx_s13_parts_with_complete_changes
             } else {
                 write_docx_s13_parts_with_report
             };
@@ -1961,6 +1961,16 @@ mod session_save_tests {
         assert_plan_keeps(&document, &unchanged, "Charlie edited");
     }
 
+    fn open_with_comment(xml: &str) -> Document {
+        let mut parts = ooxml_opc::unzip_parts(&package(xml)).unwrap();
+        let comments = format!(
+            r#"<w:comments {NAMESPACES}><w:comment w:id="7" w:author="Ada">{}</w:comment></w:comments>"#,
+            paragraph("0000000C", &run("Note"))
+        );
+        parts.push(("word/comments.xml".to_owned(), comments.into_bytes()));
+        Document::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+    }
+
     #[test]
     fn replace_paragraph_text_keeps_padded_comment_ids_in_untouched_paragraphs() {
         let untouched = paragraph(
@@ -1974,16 +1984,11 @@ mod session_save_tests {
         for kept in [&untouched, &table] {
             let xml = document_xml(&format!("{kept}{edited}"));
             for present in [true, false] {
-                let mut parts = ooxml_opc::unzip_parts(&package(&xml)).unwrap();
-                if present {
-                    let comments = format!(
-                        r#"<w:comments {NAMESPACES}><w:comment w:id="7" w:author="Ada">{}</w:comment></w:comments>"#,
-                        paragraph("0000000C", &run("Note"))
-                    );
-                    parts.push(("word/comments.xml".to_owned(), comments.into_bytes()));
-                }
-                let mut document =
-                    Document::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+                let mut document = if present {
+                    open_with_comment(&xml)
+                } else {
+                    open_with(&xml)
+                };
                 assert_eq!(document.model().body.comments.is_some(), present);
                 document
                     .replace_paragraph_text("0000000B", "After")
@@ -1993,6 +1998,28 @@ mod session_save_tests {
                 assert!(saved.contains(kept), "{saved}");
             }
         }
+    }
+
+    #[test]
+    fn replace_paragraph_text_restores_an_unloaded_reference_after_an_untouched_range() {
+        let range = paragraph(
+            "0000000A",
+            r#"<w:commentRangeStart w:id="7"/><w:r><w:t>Keep</w:t></w:r><w:commentRangeEnd w:id="7"/>"#,
+        );
+        let edited = paragraph(
+            "0000000B",
+            r#"<w:r><w:t>old</w:t><mc:AlternateContent><mc:Choice Requires="w14"><w:commentReference w:id="7"/></mc:Choice><mc:Fallback/></mc:AlternateContent></w:r>"#,
+        );
+        let mut document = open_with_comment(&document_xml(&format!("{range}{edited}")));
+        document
+            .replace_paragraph_text("0000000B", "After")
+            .unwrap();
+
+        let saved = main_part(&document);
+        let (first, second) = saved.split_once("</w:p>").unwrap();
+        assert!(second.contains("After"), "{saved}");
+        assert_eq!(saved.matches("<w:commentReference").count(), 1, "{saved}");
+        assert!(first.contains(r#"<w:commentReference w:id="7""#), "{saved}");
     }
 
     #[test]

@@ -2147,11 +2147,10 @@ impl SavedComments<'_> {
     }
 }
 
-/// The comment markers of `xml` that carry an ID, by element name and canonical ID.
-fn comment_keys(xml: &str) -> CommentKeys {
+fn comment_markers(xml: &str) -> impl Iterator<Item = (&str, String)> {
     tags(xml)
         .unwrap_or_default()
-        .iter()
+        .into_iter()
         .filter(|tag| {
             !tag.end
                 && matches!(
@@ -2159,11 +2158,55 @@ fn comment_keys(xml: &str) -> CommentKeys {
                     "w:commentRangeStart" | "w:commentRangeEnd" | "w:commentReference"
                 )
         })
-        .filter_map(|tag| {
-            let id = unescaped(xml, attribute(tag, "w:id")?)?;
-            Some((tag.name.to_owned(), canonical_id(id)))
+        .filter_map(move |tag| {
+            let id = unescaped(xml, attribute(&tag, "w:id")?)?;
+            Some((tag.name, canonical_id(id)))
         })
+}
+
+/// The comment markers of `xml` that carry an ID, by element name and canonical ID.
+fn comment_keys(xml: &str) -> CommentKeys {
+    comment_markers(xml)
+        .map(|(name, id)| (name.to_owned(), id))
         .collect()
+}
+
+/// Whether a saved comment lost its last reference while its range end remains,
+/// or has more references than in the source and more than one.
+pub(super) fn lost_or_duplicated_reference(
+    source: &str,
+    written: &str,
+    comment_ids: &HashSet<String>,
+) -> bool {
+    if comment_ids.is_empty() {
+        return false;
+    }
+    #[derive(Default)]
+    struct References {
+        before: usize,
+        after: usize,
+        range_end: bool,
+    }
+    let mut counts = HashMap::<String, References>::new();
+    for (name, id) in comment_markers(source) {
+        if name == "w:commentReference" && comment_ids.contains(&id) {
+            counts.entry(id).or_default().before += 1;
+        }
+    }
+    for (name, id) in comment_markers(written) {
+        if !comment_ids.contains(&id) {
+            continue;
+        }
+        match name {
+            "w:commentReference" => counts.entry(id).or_default().after += 1,
+            "w:commentRangeEnd" => counts.entry(id).or_default().range_end = true,
+            _ => {}
+        }
+    }
+    counts.values().any(|refs| {
+        (refs.range_end && refs.before > 0 && refs.after == 0)
+            || (refs.after > refs.before && refs.after > 1)
+    })
 }
 
 /// The comment markers of `source`, a story part's source XML, whose comment is not one
@@ -4164,14 +4207,14 @@ mod tests {
             held,
             rewritten_outside_changes: None,
         };
-        splice_neighbours(first, written, comments)
+        splice_neighbours(first, written, comments).map(|(saved, _)| saved)
     }
 
     fn splice_neighbours(
         first: &str,
         written: &str,
         comments: SavedComments<'_>,
-    ) -> [Option<String>; 2] {
+    ) -> [(Option<String>, bool); 2] {
         let source = body(&format!("{first}{NEIGHBOUR}"));
         let mut recorded = RecordedParagraphs::default();
         for (ordinal, xml) in [written, NEIGHBOUR_EDITED].into_iter().enumerate() {
@@ -4193,8 +4236,8 @@ mod tests {
             table_patches: Vec::new(),
         };
         let none = BTreeMap::new();
-        [
-            splice_story_part(
+        [splice_story_part, replace_story_part].map(|splice| {
+            let saved = splice(
                 &source,
                 &serialized,
                 &recorded,
@@ -4203,18 +4246,10 @@ mod tests {
                 &none,
                 &mut Vec::new(),
                 comments,
-            ),
-            replace_story_part(
-                &source,
-                &serialized,
-                &recorded,
-                &part,
-                &none,
-                &none,
-                &mut Vec::new(),
-                comments,
-            ),
-        ]
+            );
+            let extra = comments.rewritten_outside_changes.is_some_and(Cell::take);
+            (saved, extra)
+        })
     }
 
     #[test]
@@ -4226,10 +4261,10 @@ mod tests {
             rewritten_outside_changes: Some(&extra),
             ..no_comments()
         };
-        for saved in splice_neighbours(&first, &written, comments) {
+        for (saved, extra) in splice_neighbours(&first, &written, comments) {
             assert_eq!(saved, Some(body(&format!("{first}{NEIGHBOUR_EDITED}"))));
+            assert!(!extra);
         }
-        assert!(!extra.get());
     }
 
     #[test]
@@ -4243,10 +4278,10 @@ mod tests {
             rewritten_outside_changes: Some(&extra),
             ..no_comments()
         };
-        for saved in splice_neighbours(&first, &written, comments) {
+        for (saved, extra) in splice_neighbours(&first, &written, comments) {
             assert!(saved.unwrap().contains("w:footnoteReference"));
+            assert!(extra);
         }
-        assert!(extra.get());
     }
 
     #[test]
