@@ -585,7 +585,7 @@ export function useDocxPluginHost(options: UseDocxPluginHostOptions): DocxPlugin
   }, [host]);
 
   const geometry = useMemo(() => {
-    if (!currentLayout || !dom || dom.queries !== options.queries || !layer) return null;
+    if (!currentLayout || !dom || dom.queries !== options.queries || dom.context.zoom !== currentLayout.zoom || !layer) return null;
     const shownList = dom.queries.displayList;
     let proposalTarget = false;
     const created: DocxPluginGeometry = createPluginGeometry(
