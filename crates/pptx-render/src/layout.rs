@@ -1322,6 +1322,9 @@ impl RenderedSlide {
 
     /// The slide-pixel bounds `[x, y, width, height]` of the shape's painted frame, rotation
     /// applied and text overflowing the frame included; `None` for an id the slide does not show.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
     pub fn shape_bounds(&self, shape_id: &str) -> Option<[f32; 4]> {
         let index = self.hit_index();
         let mut pending = vec![shape_id];
@@ -1349,6 +1352,9 @@ impl RenderedSlide {
     }
 
     /// The slide-pixel rectangles of the range or caret, one per laid-out line.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
     pub fn story_bounds(&self, story_id: &str, start: u32, end: u32) -> Vec<[f32; 4]> {
         if start > end {
             return Vec::new();

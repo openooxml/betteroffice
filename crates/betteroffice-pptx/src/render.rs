@@ -37,7 +37,30 @@ impl Presentation {
         self.rasterize(&rendered, fallback.as_ref(), options)
     }
 
-    pub(crate) fn rasterize(
+    /// Lays the zero-based `slide` out once and lends the result with a painter for it.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn with_rendered_slide<T, E: From<Error>>(
+        &self,
+        slide: usize,
+        finish: impl FnOnce(
+            &pptx_render::RenderedSlide,
+            &dyn Fn(f32) -> Result<RenderedPng>,
+        ) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        let (rendered, fallback) =
+            self.render_slide_with_renderer(slide, RenderOptions::default().fonts)?;
+        finish(&rendered, &|scale| {
+            let options = RenderOptions {
+                scale,
+                ..RenderOptions::default()
+            };
+            self.rasterize(&rendered, fallback.as_ref(), &options)
+        })
+    }
+
+    fn rasterize(
         &self,
         rendered: &pptx_render::RenderedSlide,
         fallback: Option<&SlideRenderer>,

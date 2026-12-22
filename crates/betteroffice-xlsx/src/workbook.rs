@@ -4511,6 +4511,63 @@ impl Workbook {
         self.render_sheet_with_faces(sheet, options, None)
     }
 
+    /// Paints the region and scale that `plan` picks from the sheet's geometry, without pending
+    /// proposals.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[cfg(feature = "raster")]
+    #[doc(hidden)]
+    pub fn render_committed_viewport<E: From<Error>>(
+        &self,
+        sheet: SheetId,
+        plan: impl FnOnce(&GridGeometry) -> std::result::Result<(Viewport, f32), E>,
+    ) -> std::result::Result<RenderedPng, E> {
+        let geometry = self.sheet_geometry(sheet)?;
+        let (viewport, scale) = plan(&geometry)?;
+        self.paint_committed_viewport(sheet, &viewport, &geometry, scale)
+            .map_err(E::from)
+    }
+
+    #[cfg(feature = "raster")]
+    fn paint_committed_viewport(
+        &self,
+        sheet: SheetId,
+        viewport: &Viewport,
+        geometry: &GridGeometry,
+        scale: f32,
+    ) -> Result<RenderedPng> {
+        let sheet_ref = self.sheet(sheet)?;
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(Error::InvalidScale(scale));
+        }
+        validate_viewport(viewport)?;
+        let width = ((viewport.width * scale).ceil() as u32).max(1);
+        let height = ((viewport.height * scale).ceil() as u32).max(1);
+        validate_render_size(width, height)?;
+        validate_display_region(sheet_ref, geometry, viewport)?;
+        let display_list = build_display_list_with_geometry_and_formats(
+            &self.model,
+            sheet,
+            viewport,
+            &[],
+            geometry,
+            None,
+            &self.sheet_pictures(sheet),
+            self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
+            |chart| self.resolve_chart_space(&sheet_ref.name, chart),
+            |rows, cols| {
+                self.conditional_effects(sheet, rows, cols, Budget::Complete)
+                    .0
+            },
+        )?;
+        let display_list = if scale == 1.0 {
+            display_list
+        } else {
+            scaled(display_list, scale)
+        };
+        self.rasterize_display_list(&display_list, width, height, None, Default::default())
+    }
+
     /// [`Self::render_sheet`], with `faces` as in [`Self::render_png_with_faces`].
     #[cfg(feature = "raster")]
     pub fn render_sheet_with_faces(
