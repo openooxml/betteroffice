@@ -1,8 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
 
 use betteroffice_xlsx::{
-    CellRef, CellState, CellValue, DrawCmd, Error, Op, SheetId, Viewport, Workbook,
+    CellRef, CellState, CellValue, DrawCmd, Error, ImageCrop, Op, Rect, SheetId, Viewport, Workbook,
 };
 use ooxml_fidelity::parse_part;
 use ooxml_opc::{parse_content_types, rezip_parts, unzip_parts};
@@ -15,6 +14,8 @@ const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relatio
 const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const CHART: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
 const TYPES: &str = "[Content_Types].xml";
+const BOOK: &str = "xl/workbook.xml";
+const BOOK_RELS: &str = "xl/_rels/workbook.xml.rels";
 const DRAWING: &str = "xl/drawings/drawing1.xml";
 const DRAWING_RELS: &str = "xl/drawings/_rels/drawing1.xml.rels";
 const FIRST: &str = "xl/worksheets/sheet1.xml";
@@ -226,17 +227,17 @@ impl Case {
         let book = format!(
             r#"<workbook xmlns="{MAIN}" xmlns:r="{REL}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="Other" sheetId="2" r:id="rId2"/></sheets></workbook>"#
         );
-        let root = relationship("book", "officeDocument", "xl/workbook.xml");
+        let root = relationship("book", "officeDocument", BOOK);
         let sheets = relationship("rId1", "worksheet", "worksheets/sheet1.xml")
             + &relationship("rId2", "worksheet", "worksheets/sheet2.xml");
         let mut parts = vec![
             ("_rels/.rels".into(), rels(&root)),
-            ("xl/workbook.xml".into(), book.into_bytes()),
-            ("xl/_rels/workbook.xml.rels".into(), rels(&sheets)),
+            (BOOK.into(), book.into_bytes()),
+            (BOOK_RELS.into(), rels(&sheets)),
             (DRAWING.into(), self.drawing()),
         ];
         for (path, kind) in [
-            ("xl/workbook.xml", "spreadsheetml.sheet.main"),
+            (BOOK, "spreadsheetml.sheet.main"),
             (FIRST, "spreadsheetml.worksheet"),
             (SECOND, "spreadsheetml.worksheet"),
             (DRAWING, "drawing"),
@@ -324,6 +325,7 @@ fn operations() -> Vec<(&'static str, Option<Op>)> {
         ("insert-after-last-row", insert(9, 2)),
         ("insert-below", insert(12, 2)),
         ("delete-above", delete(2, 1)),
+        ("delete-first-corner", delete(3, 3)),
         ("delete-inside", delete(6, 1)),
         ("delete-below", delete(12, 1)),
         ("delete-covering", delete(3, 7)),
@@ -345,47 +347,53 @@ fn refuses(case: Case, op: &Op) -> bool {
         Op::InsertCols { at, .. } => *at <= 4,
         _ => return false,
     };
-    case.layout == SharedDrawing
-        || (case.anchor == TwoAsAbsolute && reaches)
-        || (case.anchor != Absolute
-            && matches!(
-                op,
-                Op::DeleteRows {
-                    at: 3,
-                    count: 7,
-                    ..
-                }
-            ))
+    if case.layout == SharedDrawing || (case.anchor == TwoAsAbsolute && reaches) {
+        return true;
+    }
+    let Op::DeleteRows { at, count, .. } = op else {
+        return false;
+    };
+    let deleted = *at..at.saturating_add(*count);
+    match case.anchor {
+        Absolute => false,
+        OneCell => deleted.contains(&4),
+        _ => deleted.contains(&4) && deleted.contains(&8),
+    }
 }
 
-fn expected_markers(kind: Anchor, op: Option<&Op>, source: &[u32]) -> Vec<u32> {
-    let mut result = source.to_vec();
+fn shift(op: Option<&Op>, point: &mut [u32]) {
     let (axis, at, count, delete) = match op {
         Some(Op::InsertRows { at, count, .. }) => (1, *at, *count, false),
         Some(Op::DeleteRows { at, count, .. }) => (1, *at, *count, true),
         Some(Op::InsertCols { at, count, .. }) => (0, *at, *count, false),
-        _ => return result,
+        _ => return,
     };
-    if matches!(kind, Absolute | TwoAsAbsolute) {
-        return result;
-    }
-    let shift = |n: u32| {
-        if n < at {
-            n
-        } else if delete {
+    let n = point[axis];
+    if n >= at {
+        point[axis] = if delete {
             at.max(n.saturating_sub(count))
         } else {
             n + count
-        }
-    };
+        };
+    }
+}
+
+fn expected_markers(kind: Anchor, op: Option<&Op>, source: &[u32]) -> Vec<u32> {
+    // Row height and visibility keep markers fixed, resizing pictures that should keep their size.
+    let mut result = source.to_vec();
+    if matches!(kind, Absolute | TwoAsAbsolute) {
+        return result;
+    }
     let width = if kind == OneCell { 2 } else { 4 };
     for pair in result.chunks_exact_mut(width) {
-        let from = pair[axis];
-        pair[axis] = shift(from);
+        let from = [pair[0], pair[1]];
+        shift(op, pair);
         if kind == TwoAsOne {
-            pair[axis + 2] = pair[axis] + (pair[axis + 2] - from);
+            for (axis, start) in from.into_iter().enumerate() {
+                pair[axis + 2] = pair[axis] + (pair[axis + 2] - start);
+            }
         } else if width == 4 {
-            pair[axis + 2] = shift(pair[axis + 2]);
+            shift(op, &mut pair[2..]);
         }
     }
     result
@@ -456,8 +464,21 @@ fn resolve(path: &str, target: &str) -> Check<String> {
     Ok(dirs.join("/"))
 }
 
-fn structure(parts: &Parts, case: Case) -> Check {
+fn expected_sheets(op: Option<&Op>) -> Vec<(&str, &'static str)> {
+    let mut sheets = vec![("Data", FIRST), ("Other", SECOND)];
+    match op {
+        Some(Op::RemoveSheet { .. }) => return vec![("Other", SECOND)],
+        Some(Op::RenameSheet { name, .. }) => sheets[0].0 = name,
+        Some(Op::AddSheet { name, .. }) => sheets.push((name, THIRD)),
+        _ => {}
+    }
+    sheets
+}
+
+fn structure(parts: &Parts, source: &Parts, case: Case, op: Option<&Op>) -> Check {
     let types = parse_content_types(parts)?;
+    let original = parse_content_types(source)?;
+    let mut targets = BTreeMap::new();
     for (path, bytes) in parts {
         if path == TYPES {
             let root = parse_part(bytes, path, &Default::default())?;
@@ -471,7 +492,18 @@ fn structure(parts: &Parts, case: Case) -> Check {
                     return Err(format!("{TYPES} override for missing part {target}").into());
                 }
             }
-        } else if path.ends_with(".rels") {
+            continue;
+        }
+        let expected = original
+            .content_type_for(if path == THIRD { FIRST } else { path })
+            .ok_or_else(|| format!("no source content type for {path}"))?;
+        let actual = types
+            .content_type_for(path)
+            .ok_or_else(|| format!("missing content type for {path}"))?;
+        if actual != expected {
+            return Err(format!("{path} content type expected {expected}, got {actual}").into());
+        }
+        if path.ends_with(".rels") {
             let root = parse_part(bytes, path, &Default::default())?;
             let mut ids = BTreeSet::new();
             for rel in root.element_children() {
@@ -485,10 +517,11 @@ fn structure(parts: &Parts, case: Case) -> Check {
                     if !parts.iter().any(|(name, _)| *name == target) {
                         return Err(format!("{path} missing target {target}").into());
                     }
+                    if path == BOOK_RELS && rel.is(RELS, "Relationship") {
+                        targets.insert(id.to_owned(), target);
+                    }
                 }
             }
-        } else if types.content_type_for(path).is_none_or(str::is_empty) {
-            return Err(format!("missing content type for {path}").into());
         }
         if path.starts_with("xl/worksheets/") && path.ends_with(".xml") {
             let root = parse_part(bytes, path, &Default::default())?;
@@ -523,10 +556,32 @@ fn structure(parts: &Parts, case: Case) -> Check {
             }
         }
     }
+    let (_, bytes) = parts
+        .iter()
+        .find(|(path, _)| path == BOOK)
+        .ok_or("missing workbook")?;
+    let root = parse_part(bytes, BOOK, &Default::default())?;
+    let sheets = root.child(MAIN, "sheets").ok_or("missing sheets")?;
+    let mut actual = Vec::new();
+    for sheet in sheets.element_children().filter(|s| s.is(MAIN, "sheet")) {
+        let name = sheet.attribute("", "name").ok_or("missing sheet name")?;
+        let id = sheet.attribute(REL, "id").ok_or("missing sheet r:id")?;
+        let target = targets
+            .get(id)
+            .ok_or_else(|| format!("{name} undeclared sheet relationship {id}"))?;
+        actual.push((name, target.as_str()));
+    }
+    let expected = expected_sheets(op);
+    if actual != expected {
+        return Err(format!("sheet targets expected {expected:?}, got {actual:?}").into());
+    }
     Ok(())
 }
 
-fn visible(case: Case, book: &Workbook, source: &Parts, removed: bool) -> Check {
+type Image = (String, Rect, ImageCrop, Option<Rect>);
+
+fn visible(case: Case, book: &Workbook, source: &Parts, op: Option<&Op>) -> Check<Vec<Vec<Image>>> {
+    let removed = matches!(op, Some(Op::RemoveSheet { .. }));
     let count = match case.layout {
         _ if removed && case.layout != SharedDrawing => 0,
         Hidden | Linked | Group | Alternate => 0,
@@ -543,47 +598,111 @@ fn visible(case: Case, book: &Workbook, source: &Parts, removed: bool) -> Check 
         width: if count > 1 { 1100.0 } else { 400.0 },
         height: 240.0,
     };
-    for (i, sheet) in book.model().sheets.iter().enumerate() {
-        let expected = if i == 0 || (i == 1 && !removed && case.layout == SharedDrawing) {
+    let crop = if case.layout == Crop {
+        ImageCrop {
+            left: 0.15,
+            bottom: 0.05,
+            ..ImageCrop::default()
+        }
+    } else {
+        ImageCrop::default()
+    };
+    let sheets = expected_sheets(op);
+    let actual = &book.model().sheets;
+    if actual.len() != sheets.len() {
+        return Err(format!("expected {} sheets, got {}", sheets.len(), actual.len()).into());
+    }
+    let mut pictures = Vec::new();
+    for (i, (sheet, (name, path))) in actual.iter().zip(sheets).enumerate() {
+        if sheet.name != name {
+            return Err(format!("expected sheet {name}, got {}", sheet.name).into());
+        }
+        if path != THIRD {
+            let edit = if path == FIRST { op } else { None };
+            let a1 = match edit {
+                Some(Op::SetCell { cell, .. }) => cell.value.clone(),
+                _ => CellValue::Number { value: 1.0 },
+            };
+            let j16 = CellValue::Number { value: 2.0 };
+            for (mut point, value) in [([0, 0], a1), ([9, 15], j16)] {
+                shift(edit, &mut point);
+                let at = CellRef::new(point[1], point[0]);
+                let got = sheet.cell(at).map(|cell| &cell.value);
+                if got != Some(&value) {
+                    return Err(format!("{name} {at:?} expected {value:?}, got {got:?}").into());
+                }
+            }
+        }
+        let expected = if path == FIRST || (path == SECOND && case.layout == SharedDrawing) {
             assets.as_slice()
         } else {
             &[]
         };
         let list = book.display_list_for(SheetId(i as u32), &viewport)?;
-        let actual: Vec<_> = list
-            .commands
-            .iter()
-            .filter_map(|cmd| match cmd {
-                DrawCmd::Image { asset_id, .. } => Some(asset_id.to_string()),
-                _ => None,
-            })
-            .collect();
-        if expected != actual.as_slice() {
-            return Err(format!("{} expected {expected:?}, drew {actual:?}", sheet.name).into());
+        let mut images: Vec<Image> = Vec::new();
+        for cmd in list.commands {
+            let DrawCmd::Image {
+                asset_id,
+                x,
+                y,
+                w,
+                h,
+                crop: drawn,
+                clip,
+            } = cmd
+            else {
+                continue;
+            };
+            let rect = Rect { x, y, w, h };
+            if images.iter().any(|image| image.1 == rect) {
+                return Err(format!("{name} duplicate picture rect {rect:?}").into());
+            }
+            if drawn != crop {
+                return Err(format!("{name} expected crop {crop:?}, got {drawn:?}").into());
+            }
+            images.push((asset_id.to_string(), rect, drawn, clip));
         }
+        if expected.iter().ne(images.iter().map(|image| &image.0)) {
+            return Err(format!("{name} expected {expected:?}, drew {images:?}").into());
+        }
+        pictures.push(images);
     }
     for (path, bytes) in source {
         if assets.contains(path) {
             identical(path, bytes, &book.media_bytes(path)?)?;
-        } else if path.starts_with("xl/media/") && book.media_bytes(path).is_ok() {
-            return Err(format!("unexpectedly serves {path}").into());
         }
     }
-    Ok(())
+    Ok(pictures)
 }
 
-/// Undoing a sheet removal keeps the other sheet active.
+fn same_image(a: &Image, b: &Image) -> bool {
+    let close = |a: Rect, b: Rect| {
+        (a.x - b.x).abs() <= 0.01
+            && (a.y - b.y).abs() <= 0.01
+            && (a.w - b.w).abs() <= 0.01
+            && (a.h - b.h).abs() <= 0.01
+    };
+    a.0 == b.0
+        && close(a.1, b.1)
+        && a.2 == b.2
+        && match (a.3, b.3) {
+            (Some(a), Some(b)) => close(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+}
+
 fn undo_remove_keeps_other_sheet_active(path: &str, source: &[u8], actual: &[u8]) -> Check {
-    let (tag, view) = match path {
-        "xl/workbook.xml" => (
+    let (tag, view) = if path == BOOK {
+        (
             "<sheets>",
             r#"<bookViews><workbookView activeTab="1"/></bookViews>"#,
-        ),
-        SECOND => (
+        )
+    } else {
+        (
             "<sheetData>",
             r#"<sheetViews><sheetView workbookViewId="0" tabSelected="1"/></sheetViews>"#,
-        ),
-        _ => return identical(path, source, actual),
+        )
     };
     let mut expected = std::str::from_utf8(source)?.to_owned();
     let at = expected
@@ -599,9 +718,10 @@ fn check_package(
     saved: &[u8],
     op: Option<&Op>,
     undo_remove: bool,
+    live: &[Vec<Image>],
 ) -> Check {
     let parts = unzip_parts(saved)?;
-    structure(&parts, case)?;
+    structure(&parts, source, case, op)?;
     let removed = matches!(op, Some(Op::RemoveSheet { .. }));
     let added = matches!(op, Some(Op::AddSheet { .. }));
     let mut remaining: BTreeMap<_, _> = parts.iter().map(|(p, b)| (p.as_str(), b)).collect();
@@ -621,10 +741,10 @@ fn check_package(
             .remove(path)
             .ok_or_else(|| format!("missing {path}"))?;
         match path {
-            TYPES | "_rels/.rels" | "xl/_rels/workbook.xml.rels" => {}
-            FIRST | SECOND | "xl/workbook.xml" if op.is_some() => {}
+            TYPES | "_rels/.rels" | BOOK_RELS => {}
+            FIRST | SECOND | BOOK if op.is_some() => {}
             DRAWING => check_drawing(case, op, bytes, actual)?,
-            "xl/workbook.xml" | SECOND if undo_remove => {
+            BOOK | SECOND if undo_remove => {
                 undo_remove_keeps_other_sheet_active(path, bytes, actual)?
             }
             _ => identical(path, bytes, actual)?,
@@ -634,40 +754,34 @@ fn check_package(
         return Err(format!("unexpected part {path}").into());
     }
     let book = Workbook::open(saved)?;
-    let expected = 2 + usize::from(added) - usize::from(removed);
-    let actual = book.model().sheets.len();
-    if actual != expected {
-        return Err(format!("expected {expected} sheets, got {actual}").into());
-    }
-    visible(case, &book, source, removed)
-}
-
-struct Output {
-    dir: Option<PathBuf>,
-    seen: HashSet<Vec<u8>>,
-}
-
-fn run(
-    case: Case,
-    source: &Parts,
-    bytes: &[u8],
-    name: &str,
-    op: Option<&Op>,
-    out: &mut Output,
-) -> Check {
-    let mut book = Workbook::open(bytes)?;
-    let mut save = |book: &Workbook, suffix: &str, applied: Option<&Op>| -> Check {
-        let saved = book.save()?;
-        if let Some(dir) = &out.dir
-            && out.seen.insert(saved.clone())
-        {
-            std::fs::write(dir.join(format!("{name}{suffix}.xlsx")), &saved)?;
+    let reopened = visible(case, &book, source, op)?;
+    // Only the reopened book must not serve undrawn media; the live book keeps it for undo.
+    for (path, _) in source {
+        let drawn = reopened.iter().flatten().any(|image| &image.0 == path);
+        if path.starts_with("xl/media/") && !drawn && book.media_bytes(path).is_ok() {
+            return Err(format!("unexpectedly serves {path}").into());
         }
+    }
+    for (i, (before, after)) in live.iter().zip(reopened).enumerate() {
+        let same = before.iter().zip(&after).all(|(a, b)| same_image(a, b));
+        if before.len() != after.len() || !same {
+            return Err(format!("sheet {i} live {before:?}, reopened {after:?}").into());
+        }
+    }
+    Ok(())
+}
+
+fn run(case: Case, source: &Parts, bytes: &[u8], op: Option<&Op>) -> Check {
+    let mut book = Workbook::open(bytes)?;
+    let save = |book: &Workbook, suffix: &str, applied: Option<&Op>| -> Check {
+        let live = visible(case, book, source, applied)
+            .map_err(|error| format!("{suffix} live {error}"))?;
+        let saved = book.save()?;
         if applied.is_none() && suffix.is_empty() {
             identical("package", bytes, &saved)?;
         }
         let undo_remove = suffix == "-undo" && matches!(op, Some(Op::RemoveSheet { .. }));
-        check_package(case, source, &saved, applied, undo_remove)
+        check_package(case, source, &saved, applied, undo_remove, &live)
             .map_err(|error| format!("{suffix} save {error}").into())
     };
     let Some(edit) = op else {
@@ -704,15 +818,6 @@ fn run(
 
 #[test]
 fn existing_pictures_round_trip() {
-    let mut out = Output {
-        dir: std::env::var_os("PICTURE_ROUND_TRIP_OUT")
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from),
-        seen: HashSet::new(),
-    };
-    if let Some(dir) = &out.dir {
-        std::fs::create_dir_all(dir).unwrap();
-    }
     let mut failures = Vec::new();
     for case in fixtures() {
         let source = case.package();
@@ -725,7 +830,7 @@ fn existing_pictures_round_trip() {
                 "{:?}-{:?}-{xml}-{}-{via}-{action}",
                 case.anchor, case.layout, case.ext
             );
-            if let Err(error) = run(case, &source, &bytes, &name, op.as_ref(), &mut out) {
+            if let Err(error) = run(case, &source, &bytes, op.as_ref()) {
                 failures.push(format!("{name} {error}"));
             }
         }
@@ -746,12 +851,16 @@ fn detects_damaged_packages() {
     let mut book = Workbook::open(&rezip_parts(&source).unwrap()).unwrap();
     book.apply_ops(vec![op.clone()], Default::default())
         .unwrap();
+    let live = visible(BASE, &book, &source, Some(&op)).unwrap();
     let saved = book.save().unwrap();
-    let check = |bytes: &[u8]| check_package(BASE, &source, bytes, Some(&op), false);
+    let check = |bytes: &[u8]| check_package(BASE, &source, bytes, Some(&op), false, &live);
     check(&saved).unwrap();
     for (part, from, to, reason) in [
         (DRAWING_RELS, "image1.png", "gone.png", "missing target"),
         (TYPES, r#""png""#, r#""gif""#, "missing content type"),
+        (TYPES, "image/png", "text/plain", "content type expected"),
+        (BOOK, "rId1", "gone", "undeclared sheet relationship gone"),
+        (BOOK_RELS, "sheet1.xml", "sheet2.xml", "sheet targets"),
         ("xl/media/image1.png", "", "", "image1.png byte"),
         (DRAWING, "Picture 1", "Picture 2", "drawing1.xml byte"),
         (
@@ -765,6 +874,13 @@ fn detects_damaged_packages() {
         let (_, data) = parts.iter_mut().find(|(path, _)| path == part).unwrap();
         if from.is_empty() {
             data[0] ^= 1;
+        } else if part == BOOK_RELS {
+            let xml = std::str::from_utf8(data).unwrap();
+            *data = xml
+                .replace(from, "swap.xml")
+                .replace(to, from)
+                .replace("swap.xml", to)
+                .into_bytes();
         } else {
             let xml = std::str::from_utf8(data).unwrap();
             *data = xml.replace(from, to).into_bytes();
