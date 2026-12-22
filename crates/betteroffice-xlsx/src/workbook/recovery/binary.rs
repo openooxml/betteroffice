@@ -89,16 +89,14 @@ record_codec!(RecoveryAxes = 0 { rows, cols });
 record_codec!(RecoveryHistory = 0 { undo, sheet_order, preserved_undo, preserved_redo });
 impl Codec for RecoveryPreservedHistory {
     fn write(&self, w: &mut Writer) {
-        w.u8(if self.active_sheet.is_some() { 2 } else { 1 });
+        let recorded = self.active_sheet.and_then(|active| active.recorded);
+        w.u8(if recorded.is_some() { 2 } else { 1 });
         self.before.write(w);
         self.after.write(w);
         self.proposals_before.write(w);
         self.proposals_after.write(w);
-        if let Some(active) = self.active_sheet {
-            active
-                .recorded
-                .unwrap_or((active.before, active.after))
-                .write(w);
+        if let Some(pair) = recorded {
+            pair.write(w);
         }
     }
 

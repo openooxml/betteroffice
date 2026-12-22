@@ -333,23 +333,24 @@ fn host_activated_hidden_sheet_follows_each_removal_route_on_undo_and_redo() {
 }
 
 #[test]
-fn recovery_preserves_recorded_active_sheets_across_undo_and_redo() {
+fn recovery_preserves_active_sheet_behavior_across_undo_and_redo() {
     use Step::*;
     let bytes = source(3, true);
-    for (steps, next, expected) in [
-        (vec![Remove, Switch("Tab1"), Undo], Redo, "Tab2"),
-        (vec![Remove, Undo, Switch("Tab1"), Redo], Undo, "Tab0"),
+    for (edits, steps, next, expected) in [
+        (true, vec![Remove, Switch("Tab1"), Undo], Redo, "Tab2"),
+        (true, vec![Remove, Undo, Switch("Tab1"), Redo], Undo, "Tab0"),
+        (false, vec![Switch("Tab1"), Remove], Undo, "Tab2"),
     ] {
         let mut book = Workbook::open(&bytes).unwrap();
         book.set_active_sheet(SheetId(0)).unwrap();
         for step in steps {
-            step.apply(&mut book, true);
+            step.apply(&mut book, edits);
         }
         let checkpoint = book
             .recovery_checkpoint_with_history(1, None, true)
             .unwrap();
         let (mut restored, ..) = Workbook::restore_recovery_checkpoint(&checkpoint).unwrap();
-        next.apply(&mut restored, true);
+        next.apply(&mut restored, edits);
         assert_eq!(active_name(&restored), expected);
     }
 }
