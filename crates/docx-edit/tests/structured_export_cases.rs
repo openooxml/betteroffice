@@ -1645,6 +1645,55 @@ fn field_result_wrappers_do_not_count_as_blocks() {
 }
 
 #[test]
+fn markdown_omits_hidden_runs_while_structured_content_marks_them() {
+    let styles = format!(
+        r#"<w:styles {}>
+            <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+            <w:style w:type="character" w:styleId="SecretChar"><w:name w:val="SecretChar"/><w:rPr><w:vanish/></w:rPr></w:style>
+            <w:style w:type="paragraph" w:styleId="SecretPara"><w:name w:val="SecretPara"/><w:rPr><w:vanish/></w:rPr></w:style>
+        </w:styles>"#,
+        fixture::namespaces()
+    );
+    let xml = r#"
+        <w:p w14:paraId="0E610001"><w:r><w:rPr><w:vanish/></w:rPr><w:t>Direct</w:t></w:r></w:p>
+        <w:p w14:paraId="0E610002">
+            <w:r><w:rPr><w:rStyle w:val="SecretChar"/></w:rPr><w:t>Character</w:t></w:r>
+        </w:p>
+        <w:p w14:paraId="0E610003">
+            <w:pPr><w:pStyle w:val="SecretPara"/></w:pPr>
+            <w:r><w:t>Inherited</w:t></w:r>
+            <w:r><w:rPr><w:vanish w:val="0"/></w:rPr><w:t>Override</w:t></w:r>
+        </w:p>
+        <w:p w14:paraId="0E610004"><w:r><w:rPr><w:webHidden/></w:rPr><w:t>Web</w:t></w:r></w:p>
+        <w:p w14:paraId="0E610005">
+            <w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr>
+            <w:r><w:t>Mark</w:t></w:r>
+        </w:p>"#;
+    let bytes = Package::new(xml).styles(&styles).bytes();
+    let options = options(RevisionView::Accepted);
+    let content = export(&bytes, &options);
+    let hidden: Vec<_> = body(&content)
+        .iter()
+        .flat_map(inlines)
+        .filter(|inline| {
+            inline
+                .marks
+                .as_ref()
+                .is_some_and(|marks| marks.contains(&FormattingMark::Hidden))
+        })
+        .map(label)
+        .collect();
+    assert_eq!(hidden, ["Direct", "Character", "Inherited"]);
+    let markdown = export_docx_markdown(&bytes, &options).unwrap().markdown;
+    for word in hidden {
+        assert!(!markdown.contains(&word), "{markdown}");
+    }
+    for word in ["Override", "Web", "Mark"] {
+        assert!(markdown.contains(word), "{markdown}");
+    }
+}
+
+#[test]
 fn field_results_inherit_the_paragraph_style() {
     let styles = format!(
         r#"<w:styles {}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Loud"><w:name w:val="Loud"/><w:rPr><w:b/></w:rPr></w:style></w:styles>"#,
