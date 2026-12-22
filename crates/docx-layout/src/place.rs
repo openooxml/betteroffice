@@ -4391,7 +4391,7 @@ mod pagination_rule_tests {
     }
 
     #[test]
-    fn known_limit_row_minimum_that_fills_the_page_exactly_moves() {
+    fn row_splits_when_its_minimum_height_fills_the_page_exactly() {
         let above = 1206.0 / 15.0;
         let minimum = 294.0 / 15.0;
         let place = |height: f64| {
@@ -4412,24 +4412,28 @@ mod pagination_rule_tests {
             rows[1]["height"] = json!(height);
             layout(vec![table])
         };
-        let moved = place(minimum);
-        assert_eq!(moved.pages.len(), 3);
-        assert_eq!(
-            table_fragment_rows(&moved),
-            vec![(0, 0, 1), (1, 1, 2), (2, 2, 3)]
-        );
-        let middle = table_parts(&moved)[1];
-        assert_eq!(
-            (middle.height, middle.clip_top, middle.clip_bottom),
-            (60.0, None, None)
-        );
+        for delta in [-0.01, 0.0, 1e-9, 5e-7] {
+            let split = place(minimum + delta);
+            assert_eq!(split.pages.len(), 2, "delta = {delta}");
+            assert_eq!(table_fragment_rows(&split), vec![(0, 0, 2), (1, 1, 3)]);
+            let parts = table_parts(&split);
+            assert_eq!(parts[0].clip_bottom, Some(15.0));
+            assert_eq!((parts[1].clip_top, parts[1].height), (Some(15.0), 95.0));
+        }
 
-        let split = place(minimum - 0.01);
-        assert_eq!(split.pages.len(), 2);
-        assert_eq!(table_fragment_rows(&split), vec![(0, 0, 2), (1, 1, 3)]);
-        let parts = table_parts(&split);
-        assert_eq!(parts[0].clip_bottom, Some(15.0));
-        assert_eq!((parts[1].clip_top, parts[1].height), (Some(15.0), 95.0));
+        for delta in [1e-5, 1e-3, 0.01, 1.0] {
+            let moved = place(minimum + delta);
+            assert_eq!(moved.pages.len(), 3, "delta = {delta}");
+            assert_eq!(
+                table_fragment_rows(&moved),
+                vec![(0, 0, 1), (1, 1, 2), (2, 2, 3)]
+            );
+            let middle = table_parts(&moved)[1];
+            assert_eq!(
+                (middle.height, middle.clip_top, middle.clip_bottom),
+                (60.0, None, None)
+            );
+        }
     }
 
     #[test]
