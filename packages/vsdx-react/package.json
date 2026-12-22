@@ -47,8 +47,5 @@
     "type": "git",
     "url": "https://github.com/openooxml/betteroffice.git",
     "directory": "packages/vsdx-react"
-  },
-  "publishConfig": {
-    "access": "public"
   }
 }

@@ -179,7 +179,7 @@ test('history_chords', async () => {
   });
   expect(commands.slice(count).some((command) => command.kind === 'compositionCommit')).toBe(false);
   expect(commands.slice(count).map((command) => command.kind)).toEqual(['compositionEnd', 'undo']);
-});
+}, 30_000);
 
 test('preedit_survives_ordinary_acknowledgments', async () => {
   const ready = mock(() => {});

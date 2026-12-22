@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use betteroffice_docx::{
-    ChangeTarget, Document, EditCtx, EditFailureCode, EditRequest, Error, SessionSaveError,
-    StoryRange, Unsupported, get_paragraph_text,
+    ChangeTarget, Document, EditCtx, EditFailureCode, EditRequest, Error, ParseLimits,
+    SessionSaveError, StoryRange, Unsupported, get_paragraph_text,
 };
 use ooxml_fidelity::{element_census, losses};
 use serde_json::{Value, json};
@@ -234,6 +234,47 @@ fn validating_changes_nothing() {
 
     assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
     assert_ne!(document.version(), version);
+}
+
+#[test]
+fn edit_batches_refuse_live_bookmarks_before_adoption() {
+    let start = r#"<w:bookmarkStart w:id="9" w:name="mark"/>"#;
+    let end = r#"<w:bookmarkEnd w:id="9"/>"#;
+    let run = r#"<w:r w:rsidR="00001234"><w:t>Beta</w:t></w:r>"#;
+    for content in [format!("{start}{run}{end}"), format!("{start}{end}{run}")] {
+        let source = package_with(&format!(r#"<w:p w14:paraId="1A000070">{content}</w:p>"#));
+        let mut document = Document::open(&source).unwrap();
+        let version = document.version();
+        let mut prepend = insert_text("1A000070", "X");
+        prepend["at"] = json!("start");
+        let delete = json!({
+            "op": "deleteText",
+            "target": {"kind": "paragraph", "story": "body", "paraId": "1A000070"}
+        });
+        for step in [prepend, delete] {
+            let batch = request(&document, json!([step]));
+            for result in [
+                document.validate_edits(&batch).map(|_| ()),
+                document.apply_edits(&batch).map(|_| ()),
+            ] {
+                assert!(
+                    matches!(
+                        &result,
+                        Err(Error::SessionSave(SessionSaveError::Unsupported(
+                            Unsupported::Paragraph {
+                                family: docx_edit::projection::ProjectionFamily::Markers,
+                                kind,
+                                paragraph: 0,
+                            }
+                        ))) if kind == "bookmarks"
+                    ),
+                    "{result:?}"
+                );
+            }
+            assert_eq!(document.version(), version);
+            assert_eq!(document.save().unwrap(), source);
+        }
+    }
 }
 
 #[test]
@@ -826,6 +867,149 @@ fn text_typed_into_an_empty_paragraph_saves_without_the_formatting_it_inherits()
 }
 
 #[test]
+fn text_typed_into_an_empty_paragraph_can_turn_off_inherited_complex_script_formatting() {
+    fn rpr(flags: &str) -> String {
+        if flags.is_empty() {
+            String::new()
+        } else {
+            format!("<w:rPr>{flags}</w:rPr>")
+        }
+    }
+
+    let bold = "<w:b/><w:bCs/>";
+    let italic = "<w:i/><w:iCs/>";
+    let b_off = r#"<w:b w:val="0"/>"#;
+    let i_off = r#"<w:i w:val="0"/>"#;
+    let b_off_cs_on = r#"<w:b w:val="0"/><w:bCs/>"#;
+    let i_off_cs_on = r#"<w:i w:val="0"/><w:iCs/>"#;
+    let both_b_off = r#"<w:b w:val="0"/><w:bCs w:val="0"/>"#;
+    let both_i_off = r#"<w:i w:val="0"/><w:iCs w:val="0"/>"#;
+    let light = r#"<w:rStyle w:val="Light"/>"#;
+    let light_off = r#"<w:rStyle w:val="Light"/><w:b w:val="0"/>"#;
+    let light_style = concat!(
+        r#"<w:style w:type="character" w:styleId="Light">"#,
+        r#"<w:rPr><w:b w:val="0"/></w:rPr></w:style>"#,
+    );
+    let tint = r#"<w:rStyle w:val="Tint"/>"#;
+    let tint_off = r#"<w:rStyle w:val="Tint"/><w:b w:val="0"/>"#;
+    let tint_style = concat!(
+        r#"<w:style w:type="character" w:styleId="Tint">"#,
+        r#"<w:rPr><w:color w:val="336699"/></w:rPr></w:style>"#,
+    );
+    let strong = r#"<w:rStyle w:val="Strong"/>"#;
+    let strong_off = r#"<w:rStyle w:val="Strong"/><w:b w:val="0"/><w:bCs w:val="0"/>"#;
+    let strong_style = concat!(
+        r#"<w:style w:type="character" w:styleId="Strong">"#,
+        "<w:rPr><w:b/><w:bCs/></w:rPr></w:style>",
+    );
+    let emphasis = r#"<w:rStyle w:val="Emphasis"/>"#;
+    let emphasis_off = r#"<w:rStyle w:val="Emphasis"/><w:i w:val="0"/><w:iCs w:val="0"/>"#;
+    let emphasis_style = concat!(
+        r#"<w:style w:type="character" w:styleId="Emphasis">"#,
+        "<w:rPr><w:i/><w:iCs/></w:rPr></w:style>",
+    );
+    let default_style = concat!(
+        r#"<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont">"#,
+        "<w:rPr><w:b/></w:rPr></w:style>",
+    );
+    for (style, mark, character, clear, expected) in [
+        ("<w:b/>", "", "", None, ""),
+        ("<w:b/>", "", "", Some("bold"), b_off),
+        (bold, "", "", None, ""),
+        (bold, "", "", Some("bold"), both_b_off),
+        (italic, "", "", None, ""),
+        (italic, "", "", Some("italic"), both_i_off),
+        ("", bold, "", None, bold),
+        ("", bold, "", Some("bold"), "<w:bCs/>"),
+        (bold, b_off, "", None, b_off),
+        (italic, i_off, "", None, i_off),
+        (bold, b_off_cs_on, "", None, b_off_cs_on),
+        (italic, i_off_cs_on, "", None, i_off_cs_on),
+        (bold, light, light_style, None, light_off),
+        (bold, light, light_style, Some("bold"), light_off),
+        (bold, "<w:bCs/>", "", None, "<w:bCs/>"),
+        (bold, "<w:bCs/>", "", Some("bold"), both_b_off),
+        (bold, "<w:b/>", "", None, "<w:b/>"),
+        (bold, "<w:b/>", "", Some("bold"), both_b_off),
+        (bold, bold, "", None, bold),
+        (bold, bold, "", Some("bold"), both_b_off),
+        ("<w:b/>", "<w:bCs/>", "", Some("bold"), both_b_off),
+        (bold, tint, tint_style, None, tint),
+        (bold, tint, tint_style, Some("bold"), tint_off),
+        ("", strong, strong_style, None, strong),
+        ("", strong, strong_style, Some("bold"), strong_off),
+        ("", emphasis, emphasis_style, None, emphasis),
+        ("", emphasis, emphasis_style, Some("italic"), emphasis_off),
+        (bold, "", default_style, None, b_off),
+    ] {
+        let (p_style, styles) = if style.is_empty() && character.is_empty() {
+            ("", None)
+        } else {
+            let styles = format!(
+                "<w:style w:type=\"paragraph\" w:styleId=\"Answer\"><w:name w:val=\"Answer\"/>\
+                 <w:rPr>{style}</w:rPr></w:style>{character}"
+            );
+            (r#"<w:pStyle w:val="Answer"/>"#, Some(styles))
+        };
+        let body = format!(
+            r#"<w:p w14:paraId="1A000070"><w:pPr>{p_style}{}</w:pPr></w:p>"#,
+            rpr(mark)
+        );
+        let source = package_with_styles(&body, styles.as_deref());
+        let mut document = Document::open(&source).unwrap();
+        let mut step = insert_text("1A000070", "שלום");
+        if let Some(key) = clear {
+            let text = step.as_object_mut().unwrap().remove("text").unwrap();
+            step["runs"] = json!([{ "text": text, "marks": { (key): false } }]);
+        }
+        let batch = request(&document, json!([step]));
+        document.apply_edits(&batch).unwrap().unwrap();
+        let xml = document_xml(&document.save().unwrap());
+        assert!(
+            xml.contains(&format!("<w:r>{}<w:t>שלום</w:t></w:r>", rpr(expected))),
+            "{style}, {mark}, {character}, clear={clear:?}: {xml}"
+        );
+    }
+}
+
+#[test]
+fn turning_off_bold_keeps_out_of_order_and_duplicate_paragraph_mark_properties() {
+    let styles = concat!(
+        r#"<w:style w:type="paragraph" w:styleId="Answer"><w:name w:val="Answer"/>"#,
+        "<w:rPr><w:b/><w:bCs/></w:rPr></w:style>",
+    );
+    for (mark, run) in [
+        ("<w:noProof/><w:b/>", r#"<w:noProof/><w:b w:val="0"/>"#),
+        (
+            "<w:b/><w:noProof/><w:noProof/>",
+            r#"<w:b w:val="0"/><w:noProof/><w:noProof/>"#,
+        ),
+    ] {
+        let properties =
+            format!(r#"<w:pPr><w:pStyle w:val="Answer"/><w:rPr>{mark}</w:rPr></w:pPr>"#);
+        let body = format!(r#"<w:p w14:paraId="1A000070">{properties}</w:p>"#);
+        let source = package_with_styles(&body, Some(styles));
+        let mut document = Document::open(&source).unwrap();
+        let batch = request(
+            &document,
+            json!([{
+                "op": "insertText",
+                "target": { "kind": "paragraph", "story": "body", "paraId": "1A000070" },
+                "at": "end",
+                "runs": [{ "text": "שלום", "marks": { "bold": false } }],
+            }]),
+        );
+        document.apply_edits(&batch).unwrap().unwrap();
+        let typed = format!("<w:r><w:rPr>{run}</w:rPr><w:t>שלום</w:t></w:r>");
+        assert_eq!(
+            document_xml(&document.save().unwrap()),
+            document_xml(&source).replace("</w:p>", &format!("{typed}</w:p>")),
+            "{mark}"
+        );
+    }
+}
+
+#[test]
 fn text_typed_into_a_header_row_cell_of_a_bold_table_style_saves_as_a_plain_run() {
     let styles = concat!(
         r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults>"#,
@@ -1162,4 +1346,524 @@ fn a_no_op_after_an_edit_keeps_the_version() {
     assert!(document.apply_edits(&revert).unwrap().unwrap().applied);
     assert_ne!(document.version(), version);
     assert!(texts(&document).contains(&"Epsilon plain".to_owned()));
+}
+
+#[test]
+fn empty_paragraph_typing_matches_the_saved_run() {
+    let style = r#"<w:style w:type="paragraph" w:styleId="Strong"><w:name w:val="Strong"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>"#;
+    for content in [
+        r#"<w:pPr><w:rPr><w:lang w:val="fr-FR"/></w:rPr></w:pPr>"#,
+        "<w:pPr><w:rPr><w:bCs/></w:rPr></w:pPr>",
+        "<w:pPr><w:rPr><w:cs/></w:rPr></w:pPr>",
+        r#"<w:pPr><w:rPr><w:bCs w:val="0"/></w:rPr></w:pPr>"#,
+        r#"<w:pPr><w:pStyle w:val="Strong"/><w:rPr><w:bCs w:val="0"/></w:rPr></w:pPr>"#,
+        "<w:r><w:rPr><w:b/></w:rPr><w:t></w:t></w:r>",
+        "<w:r><w:rPr><w:i/></w:rPr><w:t/></w:r>",
+        r#"<w:hyperlink w:anchor="x"><w:r><w:t></w:t></w:r></w:hyperlink>"#,
+    ] {
+        for cell in [true, false] {
+            if cell && content.contains("pStyle") {
+                continue;
+            }
+            let body = if cell {
+                CELL.replace("<w:r><w:t>Cell text</w:t></w:r>", content)
+            } else {
+                format!(r#"<w:p w14:paraId="1A000040">{content}</w:p>"#)
+            };
+            let source = package_with_styles(
+                &[UNTOUCHED, &body].concat(),
+                content.contains("pStyle").then_some(style),
+            );
+            let mut document = Document::open(&source).unwrap();
+            let mut step = insert_text("1A000040", "Answer");
+            if cell {
+                step["target"]["story"] = json!("body:t0:r0c0");
+            }
+            let batch = request(&document, json!([step]));
+            if cell && content.starts_with("<w:hyperlink") {
+                assert!(matches!(
+                    document.apply_edits(&batch),
+                    Err(Error::SessionSave(SessionSaveError::Unsupported(
+                        Unsupported::NestedParagraph
+                    )))
+                ));
+                assert_eq!(document.save().unwrap(), source);
+                continue;
+            }
+            document.apply_edits(&batch).unwrap().unwrap();
+            let saved = document.save_report().unwrap();
+            assert!(!saved.whole_model_write);
+            let xml = document_xml(&saved.bytes);
+            assert!(xml.contains(UNTOUCHED));
+            if cell && content.starts_with("<w:r>") {
+                assert!(xml.contains("<w:r><w:t>Answer</w:t></w:r>"), "{xml}");
+            }
+            let reopened = Document::open(&saved.bytes).unwrap();
+            let before = document.paragraph("1A000040").unwrap();
+            let after = reopened.paragraph("1A000040").unwrap();
+            assert_eq!(get_paragraph_text(after), "Answer");
+            assert_eq!(before.content, after.content, "cell={cell} {content}");
+        }
+    }
+}
+
+#[test]
+fn typing_into_an_empty_paragraph_keeps_its_disambiguated_id() {
+    let second = r#"<w:p w14:paraId="1A000004" w14:textId="2B000005"><w:pPr><w:rPr><w:lang w:val="fr-FR"/></w:rPr></w:pPr></w:p>"#;
+    let source = package_with(&[UNTOUCHED, second].concat());
+    let mut document = Document::open(&source).unwrap();
+    let id = document.paragraphs()[1].para_id.clone().unwrap();
+    assert_ne!(id, "1A000004");
+    let batch = request(&document, json!([insert_text(&id, "Answer")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+
+    let reopened = Document::open(&document.save().unwrap()).unwrap();
+    let edited = document.paragraph(&id).unwrap();
+    assert_eq!(get_paragraph_text(edited), "Answer");
+    assert_eq!(edited, document.paragraphs()[1]);
+    assert_eq!(edited, reopened.paragraph(&id).unwrap());
+    assert_eq!(texts(&reopened), ["Delta untouched", "Answer"]);
+}
+
+#[test]
+fn typing_into_an_empty_paragraph_can_exceed_the_open_depth_limit() {
+    let source = package_with(r#"<w:p w14:paraId="1A000040"/>"#);
+    let limits = ParseLimits {
+        max_xml_depth: 4,
+        ..ParseLimits::default()
+    };
+    let mut document = Document::open_with_limits(&source, &limits).unwrap();
+    let batch = request(&document, json!([insert_text("1A000040", "Answer")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    assert_eq!(texts(&document), ["Answer"]);
+    let saved = document.save().unwrap();
+    assert!(Document::open_with_limits(&saved, &limits).is_err());
+    assert_eq!(texts(&Document::open(&saved).unwrap()), ["Answer"]);
+}
+
+#[test]
+fn empty_paragraph_mark_applies_to_each_inserted_run() {
+    let source = package_with_styles(
+        r#"<w:p w14:paraId="1A000040"><w:pPr><w:rPr><w:lang w:val="fr-FR"/></w:rPr></w:pPr></w:p>"#,
+        None,
+    );
+    let mut document = Document::open(&source).unwrap();
+    let mut step = insert_text("1A000040", "");
+    step.as_object_mut().unwrap().remove("text");
+    step["runs"] = json!([
+        {"text":"A","marks":{"bold":true}},
+        {"text":"B","marks":{"italic":true}}
+    ]);
+    let batch = request(&document, json!([step]));
+    document.apply_edits(&batch).unwrap().unwrap();
+    let saved = document.save_report().unwrap();
+    assert!(!saved.whole_model_write);
+    let reopened = Document::open(&saved.bytes).unwrap();
+    let before = document.paragraph("1A000040").unwrap();
+    let after = reopened.paragraph("1A000040").unwrap();
+    assert_eq!(get_paragraph_text(after), "AB");
+    assert_eq!(before.content, after.content);
+}
+
+const EMPTY_BOLD: &str = "<w:r><w:rPr><w:b/></w:rPr><w:t></w:t></w:r>";
+
+fn empty_source(content: &str, cell: bool) -> Vec<u8> {
+    let body = if cell {
+        CELL.replace("<w:r><w:t>Cell text</w:t></w:r>", content)
+    } else {
+        format!(r#"<w:p w14:paraId="1A000040">{content}</w:p>"#)
+    };
+    package_with(&[UNTOUCHED, &body].concat())
+}
+
+fn empty_insert(text: &str, bold: Option<bool>, cell: bool) -> Value {
+    let mut step = insert_text("1A000040", text);
+    if cell {
+        step["target"]["story"] = json!("body:t0:r0c0");
+    }
+    if let Some(bold) = bold {
+        step.as_object_mut().unwrap().remove("text");
+        step["runs"] = json!([{ "text": text, "marks": { "bold": bold } }]);
+    }
+    step
+}
+
+fn check_empty_insert(document: &Document, text: &str) -> String {
+    let saved = document.save_report().unwrap();
+    assert!(!saved.whole_model_write);
+    let reopened = Document::open(&saved.bytes).unwrap();
+    let before = document.paragraph("1A000040").unwrap();
+    let after = reopened.paragraph("1A000040").unwrap();
+    assert_eq!(get_paragraph_text(after), text);
+    assert_eq!(before.content, after.content);
+    assert_eq!(document.sections()[0].content, document.body().content);
+    document_xml(&saved.bytes)
+}
+
+#[test]
+fn explicit_bold_off_overrides_an_empty_bold_cell_run() {
+    let mut document = Document::open(&empty_source(EMPTY_BOLD, true)).unwrap();
+    let step = empty_insert("Answer", Some(false), true);
+    let batch = request(&document, json!([step]));
+    document.apply_edits(&batch).unwrap().unwrap();
+    let xml = check_empty_insert(&document, "Answer");
+    assert!(xml.contains("<w:r><w:t>Answer</w:t></w:r>"), "{xml}");
+}
+
+#[test]
+fn empty_hyperlink_matches_the_whole_paragraph_fallback() {
+    let link = r#"<w:hyperlink w:anchor="x"><w:r><w:rPr><w:highlight w:val="none"/></w:rPr><w:t/></w:r></w:hyperlink>"#;
+    let mut document = Document::open(&empty_source(link, false)).unwrap();
+    let batch = request(&document, json!([insert_text("1A000040", "\u{f000}")]));
+    document.apply_edits(&batch).unwrap().unwrap();
+    check_empty_insert(&document, "\u{f000}");
+}
+
+#[test]
+fn empty_cell_insertion_matches_the_replica_across_batches() {
+    use docx_edit::{CanonicalItem, EditingDoc, project_story};
+
+    let mut document = Document::open(&empty_source(EMPTY_BOLD, true)).unwrap();
+    let first = request(&document, json!([empty_insert("Answer", None, true)]));
+    document.apply_edits(&first).unwrap().unwrap();
+    let first_xml = check_empty_insert(&document, "Answer");
+    let second = request(
+        &document,
+        json!([{
+            "op": "insertParagraphs",
+            "target": { "story": "body", "paraId": "1A000004" },
+            "at": "start",
+            "paragraphs": [{ "text": "Before the table" }],
+        }]),
+    );
+    document.apply_edits(&second).unwrap().unwrap();
+    let second_xml = check_empty_insert(&document, "Answer");
+    assert!(second_xml.contains("Before the table"));
+    let (_, cell) = first_xml.split_once("<w:tc>").unwrap();
+    let (cell, _) = cell.split_once("</w:tc>").unwrap();
+    assert!(second_xml.contains(&format!("<w:tc>{cell}</w:tc>")));
+
+    let replica = EditingDoc::new(2);
+    replica
+        .apply_update_v1(&document.encode_state_as_update_v1().unwrap())
+        .unwrap();
+    let story = project_story(&replica, "body:t0:r0c0").unwrap();
+    let bold: Vec<_> = story
+        .iter()
+        .filter_map(|item| match item {
+            CanonicalItem::CharItem { marks, .. } => {
+                Some(marks.get("bold").and_then(Value::as_bool) == Some(true))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bold, vec![false; "Answer".len()]);
+}
+
+#[test]
+fn textless_bold_run_with_a_language_mark_matches_the_saved_run() {
+    let content = concat!(
+        r#"<w:pPr><w:rPr><w:lang w:val="fr-FR"/></w:rPr></w:pPr>"#,
+        "<w:r><w:rPr><w:b/></w:rPr></w:r>",
+    );
+    for cell in [false, true] {
+        let mut document = Document::open(&empty_source(content, cell)).unwrap();
+        let batch = request(&document, json!([empty_insert("Answer", None, cell)]));
+        document.apply_edits(&batch).unwrap().unwrap();
+        let xml = check_empty_insert(&document, "Answer");
+        assert!(xml.contains(r#"<w:lang w:val="fr-FR"/>"#), "{xml}");
+        assert!(xml.contains("<w:r><w:t>Answer</w:t></w:r>"), "{xml}");
+    }
+}
+
+#[test]
+fn empty_paragraph_insertion_matrix() {
+    use docx_edit::projection::ProjectionFamily;
+
+    let mut shapes = vec![
+        ("bare", ""),
+        ("run", "<w:r><w:t/></w:r>"),
+        ("bold run", EMPTY_BOLD),
+        (
+            "small caps run",
+            "<w:r><w:rPr><w:smallCaps/></w:rPr><w:t/></w:r>",
+        ),
+        ("two runs", "<w:r><w:t/></w:r><w:r><w:t/></w:r>"),
+        (
+            "hyperlink",
+            r#"<w:hyperlink w:anchor="x"><w:r><w:t/></w:r></w:hyperlink>"#,
+        ),
+        (
+            "bookmark",
+            r#"<w:bookmarkStart w:id="1" w:name="x"/><w:bookmarkEnd w:id="1"/>"#,
+        ),
+    ];
+    let marks = [
+        ("lang", r#"<w:lang w:val="fr-FR"/>"#),
+        ("cs", "<w:cs/>"),
+        ("bCs", "<w:bCs/>"),
+        ("b", "<w:b/>"),
+        ("i", "<w:i/>"),
+        ("sz", r#"<w:sz w:val="24"/>"#),
+        ("color", r#"<w:color w:val="AA1133"/>"#),
+        ("rStyle-free", ""),
+    ]
+    .map(|(name, mark)| (name, format!("<w:pPr><w:rPr>{mark}</w:rPr></w:pPr>")));
+    shapes.extend(marks.iter().map(|(name, xml)| (*name, xml.as_str())));
+    let mut unequal = Vec::new();
+    let mut errors = Vec::new();
+    let mut outcomes = Vec::new();
+    for (name, content) in shapes {
+        for cell in [false, true] {
+            let source = empty_source(content, cell);
+            for (kind, text, bold) in [
+                ("plain", "Answer", None),
+                ("tab", "A\tB", None),
+                ("bold", "Answer", Some(true)),
+                ("complex", "\u{05e9}\u{05dc}\u{05d5}\u{05dd}", None),
+                ("empty", "", None),
+            ] {
+                let case = (name, cell, kind);
+                let expected_refusal = match case {
+                    (_, _, "empty") => None,
+                    (_, false, "tab") => Some(Unsupported::Paragraph {
+                        family: ProjectionFamily::Fields,
+                        kind: "unsourcedTab".to_owned(),
+                        paragraph: 1,
+                    }),
+                    ("bookmark", false, _) => Some(Unsupported::Paragraph {
+                        family: ProjectionFamily::Markers,
+                        kind: "bookmarks".to_owned(),
+                        paragraph: 1,
+                    }),
+                    (_, true, "bold")
+                    | ("two runs" | "hyperlink" | "bookmark", true, _)
+                    | ("b" | "i" | "sz" | "color", true, _) => Some(Unsupported::NestedParagraph),
+                    _ => None,
+                };
+                let mut document = match Document::open(&source) {
+                    Ok(document) => document,
+                    Err(error) => {
+                        errors.push(format!("{case:?}: open failed: {error:?}"));
+                        continue;
+                    }
+                };
+                let Some(original) = document.paragraph("1A000040").cloned() else {
+                    errors.push(format!("{case:?}: missing source paragraph"));
+                    continue;
+                };
+                let batch = request(&document, json!([empty_insert(text, bold, cell)]));
+                match document.apply_edits(&batch) {
+                    Ok(Ok(applied)) => {
+                        outcomes.push(format!("{case:?}: applied"));
+                        if let Some(reason) = expected_refusal {
+                            errors.push(format!("{case:?}: expected refusal {reason:?}"));
+                        }
+                        if applied.applied == text.is_empty() {
+                            errors.push(format!("{case:?}: unexpected applied flag"));
+                        }
+                    }
+                    Err(Error::SessionSave(SessionSaveError::Unsupported(reason))) => {
+                        outcomes.push(format!("{case:?}: refused {reason:?}"));
+                        if expected_refusal.as_ref() != Some(&reason) {
+                            errors.push(format!(
+                                "{case:?}: expected {expected_refusal:?}, refused {reason:?}"
+                            ));
+                        }
+                        if document.paragraph("1A000040") != Some(&original) {
+                            errors.push(format!("{case:?}: refusal changed the paragraph"));
+                        }
+                        match document.save() {
+                            Ok(bytes) if bytes == source => {}
+                            Ok(_) => errors.push(format!("{case:?}: refusal changed the bytes")),
+                            Err(error) => errors.push(format!("{case:?}: save failed: {error:?}")),
+                        }
+                        continue;
+                    }
+                    other => {
+                        errors.push(format!("{case:?}: {other:?}"));
+                        continue;
+                    }
+                }
+                let reopened = match document
+                    .save_report()
+                    .and_then(|report| Document::open(&report.bytes))
+                {
+                    Ok(reopened) => reopened,
+                    Err(error) => {
+                        errors.push(format!("{case:?}: save or reopen failed: {error:?}"));
+                        continue;
+                    }
+                };
+                let (Some(before), Some(after)) = (
+                    document.paragraph("1A000040"),
+                    reopened.paragraph("1A000040"),
+                ) else {
+                    errors.push(format!("{case:?}: missing paragraph after edit or reopen"));
+                    continue;
+                };
+                let actual = get_paragraph_text(after);
+                if actual != text {
+                    errors.push(format!("{case:?}: expected {text:?}, reopened {actual:?}"));
+                }
+                if before.content != after.content {
+                    unequal.push(case);
+                }
+            }
+        }
+    }
+    let expected_unequal: &[(&str, bool, &str)] = &[];
+    assert_eq!(
+        (unequal.as_slice(), errors),
+        (expected_unequal, Vec::<String>::new()),
+        "Expected the pinned model/reopen differences and no errors. Outcomes:\n{}",
+        outcomes.join("\n")
+    );
+}
+
+#[test]
+fn replaces_paragraph_text_after_typing_into_an_empty_hyperlink() {
+    let link = r#"<w:hyperlink w:anchor="x" w:tooltip="A&amp;B"><w:r><w:t/></w:r></w:hyperlink>"#;
+    let source = package_with(&format!(r#"<w:p w14:paraId="1A000040">{link}</w:p>"#));
+    let mut document = Document::open(&source).unwrap();
+    let batch = request(&document, json!([insert_text("1A000040", "Typed")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    assert_eq!(texts(&document), ["Typed"]);
+
+    document
+        .replace_paragraph_text("1A000040", "Replacement")
+        .unwrap();
+    let saved = document.save().unwrap();
+    let xml = document_xml(&saved);
+    assert!(xml.contains("Replacement"), "{xml}");
+    assert_eq!(texts(&Document::open(&saved).unwrap()), ["Replacement"]);
+    assert_eq!(texts(&document), ["Replacement"]);
+    assert!(xml.contains(link), "{xml}");
+
+    document
+        .replace_paragraph_text("1A000040", "Third edit")
+        .unwrap();
+    let xml = check_empty_insert(&document, "Third edit");
+    assert!(xml.contains(link), "{xml}");
+}
+
+#[test]
+fn clearing_text_beside_an_empty_hyperlink_allows_typing_again() {
+    let link = r#"<w:hyperlink w:anchor="x"><w:r><w:t/></w:r></w:hyperlink>"#;
+    let source = package_with(&format!(r#"<w:p w14:paraId="1A000040">{link}</w:p>"#));
+    let mut document = Document::open(&source).unwrap();
+    let batch = request(&document, json!([insert_text("1A000040", "Typed")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    assert_eq!(texts(&document), ["Typed"]);
+
+    document.replace_paragraph_text("1A000040", "").unwrap();
+    assert_eq!(texts(&document), [""]);
+    let xml = document_xml(&document.save().unwrap());
+    assert_eq!(xml, document_xml(&source));
+    assert_eq!(xml.matches("<w:hyperlink").count(), 1);
+
+    let batch = request(&document, json!([insert_text("1A000040", "Again")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    assert_eq!(texts(&document), ["Again"]);
+    document
+        .replace_paragraph_text("1A000040", "Replacement")
+        .unwrap();
+    let xml = check_empty_insert(&document, "Replacement");
+    assert!(xml.contains(link), "{xml}");
+    assert_eq!(xml.matches("<w:hyperlink").count(), 1);
+}
+
+fn assert_link_replacement_refused(
+    document: &mut Document,
+    link: &str,
+    text: &str,
+    replacement: &str,
+    context: Option<&EditCtx>,
+) {
+    let version = document.version();
+    let state = document.encode_state_as_update_v1().unwrap();
+    let model = document.model().clone();
+    let saved = document.save().unwrap();
+    let result = match context {
+        Some(context) => document.replace_paragraph_text_with("1A000040", replacement, 1, context),
+        None => document.replace_paragraph_text("1A000040", replacement),
+    };
+    assert!(matches!(
+        result,
+        Err(Error::UnsupportedParagraphEdit(id)) if id == "1A000040"
+    ));
+    assert_eq!(document.version(), version);
+    assert_eq!(document.encode_state_as_update_v1().unwrap(), state);
+    assert_eq!(document.model(), &model);
+    assert_eq!(texts(document), [text]);
+    let after = document.save().unwrap();
+    assert_eq!(after, saved);
+    let xml = document_xml(&after);
+    assert!(xml.contains(link), "{xml}");
+    assert_eq!(texts(&Document::open(&after).unwrap()), [text]);
+}
+
+#[test]
+fn replacement_refuses_to_drop_the_empty_hyperlink_after_typing() {
+    let link = r#"<w:hyperlink w:anchor="x"><w:r><w:t/></w:r></w:hyperlink>"#;
+    let source = package_with(&format!(r#"<w:p w14:paraId="1A000040">{link}</w:p>"#));
+    let mut document = Document::open(&source).unwrap();
+    let batch = request(&document, json!([insert_text("1A000040", "Typed")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+
+    let context = EditCtx::local(REVIEWER, DATE).suggesting();
+    assert_link_replacement_refused(&mut document, link, "Typed", "Suggested", Some(&context));
+    assert_link_replacement_refused(&mut document, link, "Typed", "\u{f000}", None);
+    document
+        .replace_paragraph_text("1A000040", "Replacement")
+        .unwrap();
+    check_empty_insert(&document, "Replacement");
+}
+
+#[test]
+fn restyling_an_empty_hyperlink_does_not_enable_replacement() {
+    let link = concat!(
+        r#"<w:hyperlink w:anchor="x"><w:commentRangeStart w:id="7"/>"#,
+        r#"<w:r><w:t/></w:r><w:commentRangeEnd w:id="7"/></w:hyperlink>"#,
+    );
+    let body = format!(r#"<w:p w14:paraId="1A000040">{link}<w:r><w:t/></w:r></w:p>"#);
+    let style = r#"<w:style w:type="paragraph" w:styleId="H1"><w:name w:val="H1"/></w:style>"#;
+    let source = package_with_styles(&body, Some(style));
+    let mut document = Document::open(&source).unwrap();
+    let batch = request(
+        &document,
+        json!([{
+            "op": "setParagraphStyle",
+            "target": { "story": "body", "paraId": "1A000040" },
+            "styleId": "H1",
+        }]),
+    );
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    assert_link_replacement_refused(&mut document, link, "", "X", None);
+}
+
+#[test]
+fn session_replacement_refuses_mixed_paragraphs() {
+    for content in [
+        "<w:r><w:t>First</w:t></w:r>",
+        r#"<w:hyperlink w:anchor="x"><w:r><w:t>Link</w:t></w:r></w:hyperlink>"#,
+        r#"<w:hyperlink w:anchor="x"><w:r><w:t/></w:r></w:hyperlink>"#,
+        r#"<w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple>"#,
+        concat!(
+            "<w:r><w:drawing><wp:inline xmlns:wp=",
+            r#""http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"/>"#,
+            "</w:drawing></w:r>",
+        ),
+    ] {
+        let body = format!("{content}<w:r><w:t>Text</w:t></w:r>");
+        let mut document = Document::open(&empty_source(&body, false)).unwrap();
+        let batch = request(&document, json!([insert_text("1A000004", "Typed")]));
+        assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+        let version = document.version();
+        assert!(matches!(
+            document.replace_paragraph_text("1A000040", "Replacement"),
+            Err(Error::UnsupportedParagraphEdit(id)) if id == "1A000040"
+        ));
+        assert_eq!(document.version(), version);
+    }
 }
