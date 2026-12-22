@@ -176,7 +176,7 @@ fn export_pptx_structured_json(
     envelope(snapshot_outcome_json(refusal_as_data(outcome)?))
 }
 
-/// `export_pptx_structured_json` rendered as Markdown.
+/// Exports PPTX bytes as Markdown with snapshot anchors.
 #[pyfunction]
 fn export_pptx_markdown_json(
     py: Python<'_>,
@@ -3024,7 +3024,7 @@ impl PyPresentation {
         export_outcome_json(&outcome).map_err(|error| PptxError::new_err(error.to_string()))
     }
 
-    /// `export_structured_json` rendered as Markdown from the same read.
+    /// Exports the committed deck as Markdown with versioned anchors.
     fn export_markdown_json(&self, options: &str) -> PyResult<String> {
         let options = export_options(options)?;
         let outcome = self

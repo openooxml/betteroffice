@@ -195,7 +195,7 @@ impl PptxDocument {
         self.inner.export_structured_json(options).map_err(to_js)
     }
 
-    /// `exportStructuredJson` rendered as Markdown from the same read:
+    /// Markdown export of the committed deck with `maxBytes` applied to the Markdown text.
     /// `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
     #[wasm_bindgen(js_name = exportMarkdownJson)]
     pub fn export_markdown_json(&self, options: &str) -> Result<String, JsValue> {

@@ -3,12 +3,12 @@
 //! and comments when exported. Tables Markdown cannot express are rendered as HTML, whose text is
 //! entity-escaped rather than Markdown-escaped. Nothing is evaluated or fetched.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use super::*;
 
-/// Renders `content` as Markdown within `options.max_bytes`, stopping at a block boundary.
+/// Renders Markdown within `options.max_bytes`, stopping between blocks or table rows.
 pub fn render_pptx_markdown(
     content: &PptxStructuredContent,
     options: &PptxMarkdownOptions,
@@ -27,15 +27,19 @@ fn render(
         output: String::new(),
         anchors: Vec::new(),
         lossy: BTreeSet::new(),
-        omitted: Vec::new(),
+        diagnostics: content.diagnostics.clone(),
         max_bytes,
         truncated: false,
         in_list: false,
         cut: false,
         built: 0,
     };
-    'slides: for slide in &content.slides {
-        if !renderer.slide(slide) || !renderer.shapes(&slide.shapes) {
+    'slides: for (index, slide) in content.slides.iter().enumerate() {
+        let cut_in_shapes = content.truncated
+            && index + 1 == content.slides.len()
+            && slide.notes.is_none()
+            && slide.comments.is_empty();
+        if !renderer.slide(slide) || !renderer.shapes(&slide.shapes, cut_in_shapes) {
             break;
         }
         if let Some(notes) = &slide.notes
@@ -50,8 +54,7 @@ fn render(
         }
         renderer.end_list();
     }
-    let mut diagnostics = content.diagnostics.clone();
-    diagnostics.extend(renderer.omitted);
+    let mut diagnostics = renderer.diagnostics;
     for message in &renderer.lossy {
         diagnostics.push(ExportDiagnostic {
             code: ExportDiagnosticCode::MarkdownLossy,
@@ -526,7 +529,7 @@ struct Renderer {
     output: String,
     anchors: Vec<MarkdownAnchor>,
     lossy: BTreeSet<&'static str>,
-    omitted: Vec<ExportDiagnostic>,
+    diagnostics: Vec<ExportDiagnostic>,
     max_bytes: usize,
     truncated: bool,
     in_list: bool,
@@ -534,6 +537,13 @@ struct Renderer {
     cut: bool,
     /// Bytes of block text built, kept or not.
     built: usize,
+}
+
+struct Checkpoint {
+    output: usize,
+    anchors: usize,
+    lossy: BTreeSet<&'static str>,
+    in_list: bool,
 }
 
 /// Whether `ch` ends a line in Markdown or in a browser's text layout.
@@ -886,12 +896,9 @@ fn least_runs(runs: &[ExportRun]) -> usize {
     total
 }
 
-/// The fewest bytes a table renders to: its shown cells' runs and a delimiter per cell.
-fn least_table(table: &ExportTable) -> usize {
-    table
-        .rows
+fn least_row(row: &ExportTableRow) -> usize {
+    row.cells
         .iter()
-        .flat_map(|row| &row.cells)
         .filter(|cell| !cell.merged)
         .map(|cell| {
             cell.story
@@ -902,6 +909,102 @@ fn least_table(table: &ExportTable) -> usize {
                 })
         })
         .fold(0, usize::saturating_add)
+}
+
+fn table_rows(table: &ExportTable, truncated: bool) -> &[ExportTableRow] {
+    let rows = table.rows.as_slice();
+    if !truncated || rows.len() < 2 {
+        return rows;
+    }
+    let (last, previous) = rows.split_last().unwrap();
+    if last.cells.iter().any(|cell| {
+        cell.story.as_ref().is_some_and(|story| {
+            let end = story.paragraphs.last().and_then(|p| range_of(&p.anchor));
+            range_of(&story.anchor).is_some_and(|span| end.map_or(0, |p| p.end) < span.end)
+        })
+    }) {
+        return previous;
+    }
+    if last.cells.len() < table.columns as usize {
+        let mut spans: Vec<_> = rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .filter(|cell| cell.row as usize + cell.row_span as usize == rows.len())
+            .map(|cell| (cell.column, cell.column + cell.grid_span))
+            .collect();
+        spans.sort_unstable();
+        let mut covered = 0;
+        for (start, end) in spans {
+            if start > covered {
+                return previous;
+            }
+            covered = covered.max(end);
+        }
+        if covered < table.columns {
+            return previous;
+        }
+    }
+    rows
+}
+
+fn pipe_cell(cell: &ExportTableCell) -> bool {
+    !cell.merged
+        && cell.grid_span == 1
+        && cell.row_span == 1
+        && cell.story.as_ref().is_none_or(|story| {
+            story.paragraphs.iter().filter(|p| has_text(p)).count() <= 1
+                && story.paragraphs.iter().all(|paragraph| {
+                    paragraph.list.is_none()
+                        && paragraph
+                            .runs
+                            .iter()
+                            .all(|run| run.content != ExportRunKind::LineBreak)
+                })
+        })
+}
+
+/// Defer rowspan attributes until the last kept row is known. Reserve their bytes when
+/// the span first reaches two rows and whenever it gains a digit.
+#[derive(Default)]
+struct RowSpans<'a> {
+    positions: Vec<(usize, &'a ExportTableCell)>,
+    growth: HashMap<usize, usize>,
+}
+
+impl<'a> RowSpans<'a> {
+    fn record(&mut self, offset: usize, cell: &'a ExportTableCell) {
+        self.positions.push((offset, cell));
+        let row = cell.row as usize;
+        *self.growth.entry(row + 1).or_default() += r#" rowspan="2""#.len();
+        let mut height = 10_u64;
+        while height <= u64::from(cell.row_span) {
+            *self.growth.entry(row + height as usize - 1).or_default() += 1;
+            height *= 10;
+        }
+    }
+
+    fn finish(self, output: &mut String, rows: usize) {
+        let Some(&(start, first)) = self.positions.first() else {
+            return;
+        };
+        if first.row as usize >= rows {
+            return;
+        }
+        let tail = output.split_off(start);
+        let mut previous = 0;
+        for (offset, cell) in self.positions {
+            if cell.row as usize >= rows {
+                break;
+            }
+            output.push_str(&tail[previous..offset - start]);
+            let span = walk::clipped_row_span(cell, rows);
+            if span > 1 {
+                let _ = write!(output, " rowspan=\"{span}\"");
+            }
+            previous = offset - start;
+        }
+        output.push_str(&tail[previous..]);
+    }
 }
 
 fn object_label(kind: ExportObjectKind) -> &'static str {
@@ -924,6 +1027,23 @@ fn alternative_text(shape: &ExportShape) -> Option<&str> {
 }
 
 impl Renderer {
+    fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            output: self.output.len(),
+            anchors: self.anchors.len(),
+            lossy: self.lossy.clone(),
+            in_list: self.in_list,
+        }
+    }
+
+    fn rollback(&mut self, checkpoint: Checkpoint) {
+        self.truncated = true;
+        self.output.truncate(checkpoint.output);
+        self.anchors.truncate(checkpoint.anchors);
+        self.lossy = checkpoint.lossy;
+        self.in_list = checkpoint.in_list;
+    }
+
     /// Appends `text` if it fits; otherwise marks the rendering truncated.
     fn push(&mut self, text: &str) -> bool {
         if self.truncated || self.output.len() + text.len() > self.max_bytes {
@@ -946,18 +1066,13 @@ impl Renderer {
             self.truncated = true;
             return false;
         }
-        let anchors = self.anchors.len();
-        let omitted = self.omitted.len();
-        let in_list = self.in_list;
+        let checkpoint = self.checkpoint();
         let rendered = render(self);
         self.built += rendered.len();
         if !std::mem::take(&mut self.cut) && self.push(&rendered) {
             return true;
         }
-        self.truncated = true;
-        self.anchors.truncate(anchors);
-        self.omitted.truncate(omitted);
-        self.in_list = in_list;
+        self.rollback(checkpoint);
         false
     }
 
@@ -1007,14 +1122,14 @@ impl Renderer {
         })
     }
 
-    fn shapes(&mut self, shapes: &[ExportShape]) -> bool {
-        shapes
-            .iter()
-            .enumerate()
-            .all(|(i, shape)| self.shape(shape, shapes.get(i + 1)))
+    fn shapes(&mut self, shapes: &[ExportShape], truncated: bool) -> bool {
+        shapes.iter().enumerate().all(|(i, shape)| {
+            let next = shapes.get(i + 1);
+            self.shape(shape, next, truncated && next.is_none())
+        })
     }
 
-    fn shape(&mut self, shape: &ExportShape, next: Option<&ExportShape>) -> bool {
+    fn shape(&mut self, shape: &ExportShape, next: Option<&ExportShape>, truncated: bool) -> bool {
         let paragraphs = shape.stories.iter().flat_map(|story| &story.paragraphs);
         let paired = shape.kind == ExportShapeKind::Shape
             && next.is_some_and(|choice| {
@@ -1031,15 +1146,11 @@ impl Renderer {
                 }
             }
         }
-        if let Some(table) = &shape.table
-            && !self.block(least_table(table), |renderer| {
-                let leave = renderer.leave_list();
-                let marker = renderer.marker(&shape.anchor);
-                let table = renderer.table(table);
-                format!("{leave}{marker}\n{table}\n")
-            })
-        {
-            return false;
+        if let Some(table) = &shape.table {
+            let cut_here = truncated && shape.object.is_none() && shape.children.is_empty();
+            if !self.table(&shape.anchor, table, cut_here) {
+                return false;
+            }
         }
         if let Some(object) = &shape.object
             && !self.block(alternative_text(shape).map_or(0, least), |renderer| {
@@ -1048,7 +1159,7 @@ impl Renderer {
         {
             return false;
         }
-        self.shapes(&shape.children)
+        self.shapes(&shape.children, truncated)
     }
 
     fn object(&mut self, shape: &ExportShape, object: &ExportObject) -> String {
@@ -1252,36 +1363,78 @@ impl Renderer {
 
     /// A pipe table when every shown cell is at most one line of text on an unmerged grid, and
     /// HTML otherwise.
-    fn table(&mut self, table: &ExportTable) -> String {
-        let cells = || table.rows.iter().flat_map(|row| &row.cells);
-        let simple = !table.rows.is_empty()
-            && table
-                .rows
-                .iter()
-                .all(|row| row.cells.len() == table.columns as usize)
-            && cells().all(|cell| {
-                !cell.merged
-                    && cell.grid_span == 1
-                    && cell.row_span == 1
-                    && cell.story.as_ref().is_none_or(|story| {
-                        story
-                            .paragraphs
-                            .iter()
-                            .filter(|paragraph| has_text(paragraph))
-                            .count()
-                            <= 1
-                            && story.paragraphs.iter().all(|paragraph| {
-                                paragraph.list.is_none()
-                                    && paragraph
-                                        .runs
-                                        .iter()
-                                        .all(|run| run.content != ExportRunKind::LineBreak)
-                            })
-                    })
+    fn table(&mut self, anchor: &PptxAnchor, table: &ExportTable, truncated: bool) -> bool {
+        let rows = table_rows(table, truncated);
+        let simple = !rows.is_empty()
+            && rows.iter().all(|row| {
+                row.cells.len() == table.columns as usize && row.cells.iter().all(pipe_cell)
             });
-        for cell in cells().filter(|cell| cell.merged) {
+        let start = self.checkpoint();
+        let limit = self.max_bytes;
+        let closing = if simple { "" } else { "</table>\n" };
+        self.max_bytes = limit.saturating_sub(closing.len());
+        let mut spans = RowSpans::default();
+        let mut kept = 0;
+        if self.block(0, |renderer| {
+            let leave = renderer.leave_list();
+            let marker = renderer.marker(anchor);
+            let opening = if simple { "" } else { "<table>\n" };
+            format!("{leave}{marker}\n{opening}")
+        }) {
+            for (index, row) in rows.iter().enumerate() {
+                if let Some(extra) = spans.growth.remove(&index) {
+                    self.max_bytes = self.max_bytes.saturating_sub(extra);
+                }
+                if !self.block(least_row(row), |renderer| {
+                    if simple {
+                        renderer.pipe_row(row, index == 0)
+                    } else {
+                        renderer.html_row(row, &mut spans)
+                    }
+                }) {
+                    break;
+                }
+                kept += 1;
+            }
+        }
+        self.max_bytes = limit;
+        if self.truncated && kept < 2 {
+            self.rollback(start);
+            kept = 0;
+        } else {
+            let before = self.output.len();
+            spans.finish(&mut self.output, kept);
+            self.output.push_str(closing);
+            if self.output.len() < limit {
+                self.output.push('\n');
+            }
+            self.built += self.output.len() - before;
+        }
+        self.table_diagnostics(anchor, table, kept);
+        !self.truncated
+    }
+
+    fn table_diagnostics(&mut self, anchor: &PptxAnchor, table: &ExportTable, kept: usize) {
+        let shown = table.rows[..kept].iter().flat_map(|row| &row.cells);
+        if kept < table.rows.len()
+            && let PptxAnchor::Shape { slide_id, shape_id } = anchor
+        {
+            let stories: HashSet<_> = shown
+                .clone()
+                .filter_map(|cell| match &cell.anchor {
+                    PptxAnchor::Range(range) => Some(range.story_id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            self.diagnostics.retain(|diagnostic| {
+                !matches!(&diagnostic.anchor, Some(PptxAnchor::Range(range))
+                    if &range.slide_id == slide_id && &range.shape_id == shape_id
+                        && !stories.contains(range.story_id.as_str()))
+            });
+        }
+        for cell in shown.filter(|cell| cell.merged) {
             if cell.story.as_ref().is_some_and(story_text) {
-                self.omitted.push(ExportDiagnostic {
+                self.diagnostics.push(ExportDiagnostic {
                     code: ExportDiagnosticCode::MergeContinuationContentOmitted,
                     severity: ExportSeverity::Warning,
                     anchor: Some(cell.anchor.clone()),
@@ -1291,94 +1444,90 @@ impl Renderer {
                 });
             }
         }
-        if !simple {
-            return self.html_table(table);
+    }
+
+    fn pipe_row(&mut self, row: &ExportTableRow, header: bool) -> String {
+        let mut output = String::from("|");
+        for cell in &row.cells {
+            let mut text = String::new();
+            for paragraph in cell
+                .story
+                .iter()
+                .flat_map(|story| &story.paragraphs)
+                .filter(|paragraph| has_text(paragraph))
+            {
+                text.push_str(&self.marker(&paragraph.anchor));
+                text.push_str(&self.runs(&paragraph.runs, true));
+            }
+            let _ = write!(output, " {} |", escape_pipes(&text));
+            if self.over(output.len()) {
+                self.cut = true;
+                return output;
+            }
         }
-        let mut output = String::new();
-        for (index, row) in table.rows.iter().enumerate() {
+        output.push('\n');
+        if header {
+            if self.over(output.len() + 2 + row.cells.len() * " --- |".len()) {
+                self.cut = true;
+                return output;
+            }
             output.push('|');
-            for cell in &row.cells {
-                let mut text = String::new();
-                for paragraph in cell
-                    .story
-                    .iter()
-                    .flat_map(|story| &story.paragraphs)
-                    .filter(|paragraph| has_text(paragraph))
-                {
-                    text.push_str(&self.marker(&paragraph.anchor));
-                    text.push_str(&self.runs(&paragraph.runs, true));
-                }
-                let _ = write!(output, " {} |", escape_pipes(&text));
-                if self.over(output.len()) {
-                    self.cut = true;
-                    return output;
-                }
+            for _ in &row.cells {
+                output.push_str(" --- |");
             }
             output.push('\n');
-            if index == 0 {
-                output.push('|');
-                for _ in &row.cells {
-                    output.push_str(" --- |");
-                }
-                output.push('\n');
-            }
         }
         output
     }
 
-    fn html_table(&mut self, table: &ExportTable) -> String {
-        let mut output = String::from("<table>\n");
-        for row in &table.rows {
-            output.push_str("<tr>");
-            for cell in row.cells.iter().filter(|cell| !cell.merged) {
-                let mut attributes = String::new();
-                if cell.grid_span > 1 {
-                    let _ = write!(attributes, " colspan=\"{}\"", cell.grid_span);
-                }
-                if cell.row_span > 1 {
-                    let _ = write!(attributes, " rowspan=\"{}\"", cell.row_span);
-                }
-                let mut content = String::new();
-                for paragraph in cell
-                    .story
-                    .iter()
-                    .flat_map(|story| &story.paragraphs)
-                    .filter(|paragraph| has_text(paragraph))
-                {
-                    content.push_str(&self.marker(&paragraph.anchor));
-                    let marker = match &paragraph.list {
-                        Some(ExportList::Bullet { character, .. }) => {
-                            format!("{} ", html_text(character))
-                        }
-                        Some(ExportList::Number {
-                            marker: Some(marker),
-                            ..
-                        }) => format!("{} ", html_text(marker)),
-                        Some(ExportList::Number { marker: None, .. }) => {
-                            self.lossy("Unresolved list numbers are left out of HTML tables.");
-                            String::new()
-                        }
-                        None => String::new(),
-                    };
-                    let mut runs = String::new();
-                    for run in &paragraph.runs {
-                        runs.push_str(&self.run(run, true));
-                        if self.over(output.len() + runs.len()) {
-                            self.cut = true;
-                            return output;
-                        }
-                    }
-                    let _ = write!(content, "<p>{marker}{runs}</p>");
-                }
-                let _ = write!(output, "<td{attributes}>{content}</td>");
-                if self.over(output.len()) {
-                    self.cut = true;
-                    return output;
-                }
+    fn html_row<'a>(&mut self, row: &'a ExportTableRow, spans: &mut RowSpans<'a>) -> String {
+        let mut output = String::from("<tr>");
+        for cell in row.cells.iter().filter(|cell| !cell.merged) {
+            output.push_str("<td");
+            if cell.grid_span > 1 {
+                let _ = write!(output, " colspan=\"{}\"", cell.grid_span);
             }
-            output.push_str("</tr>\n");
+            if cell.row_span > 1 {
+                spans.record(self.output.len() + output.len(), cell);
+            }
+            output.push('>');
+            for paragraph in cell
+                .story
+                .iter()
+                .flat_map(|story| &story.paragraphs)
+                .filter(|paragraph| has_text(paragraph))
+            {
+                output.push_str(&self.marker(&paragraph.anchor));
+                output.push_str("<p>");
+                match &paragraph.list {
+                    Some(ExportList::Bullet { character, .. })
+                    | Some(ExportList::Number {
+                        marker: Some(character),
+                        ..
+                    }) => {
+                        let _ = write!(output, "{} ", html_text(character));
+                    }
+                    Some(ExportList::Number { marker: None, .. }) => {
+                        self.lossy("Unresolved list numbers are left out of HTML tables.");
+                    }
+                    None => {}
+                }
+                for run in &paragraph.runs {
+                    output.push_str(&self.run(run, true));
+                    if self.over(output.len()) {
+                        self.cut = true;
+                        return output;
+                    }
+                }
+                output.push_str("</p>");
+            }
+            output.push_str("</td>");
+            if self.over(output.len()) {
+                self.cut = true;
+                return output;
+            }
         }
-        output.push_str("</table>\n");
+        output.push_str("</tr>\n");
         output
     }
 
@@ -1453,7 +1602,7 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::structured::walk::tests::{deck_with_shapes, deck_with_table};
+    use crate::structured::walk::tests::{deck_with_shapes, deck_with_table, table_shape};
 
     fn exported(bytes: &[u8]) -> PptxStructuredContent {
         export_pptx_structured(bytes, &PptxExportOptions::default()).unwrap()
@@ -1474,6 +1623,173 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    fn check_markers(content: &PptxMarkdownContent, limit: u32) {
+        assert!(content.markdown.len() <= limit as usize);
+        let mut markers = content.markdown.split("<!-- pptx-export:").skip(1);
+        for (index, anchor) in content.anchors.iter().enumerate() {
+            assert_eq!(anchor.marker, format!("pptx-export:{index}"));
+            assert!(markers.next().unwrap().starts_with(&format!("{index} -->")));
+        }
+        assert_eq!(markers.next(), None);
+    }
+
+    fn check_cut(content: &PptxMarkdownContent, limit: u32) {
+        check_markers(content, limit);
+        assert!(content.truncated);
+        assert!(
+            content
+                .diagnostics
+                .iter()
+                .any(|d| d.code == ExportDiagnosticCode::Truncated)
+        );
+    }
+
+    #[test]
+    fn markdown_keeps_more_whole_pipe_rows_than_the_same_json_limit() {
+        let deck = deck_with_table(1_280);
+        let limit = 16_384;
+        let options = PptxExportOptions {
+            max_bytes: Some(limit),
+            ..Default::default()
+        };
+        let structured = export_pptx_structured(&deck, &options).unwrap();
+        assert!(structured.truncated);
+        assert!(serde_json::to_vec(&structured).unwrap().len() <= limit as usize);
+        let table = structured.slides[0].shapes[0].table.as_ref().unwrap();
+        let content = export_pptx_markdown(&deck, &options).unwrap();
+        check_cut(&content, limit);
+        let text = &content.markdown;
+        assert!(text.contains("| --- | --- |\n") && !text.contains("<table>"));
+        let count = text.matches("right ").count();
+        assert!(count > table.rows.len() * 5);
+        assert_eq!(text.matches("left ").count(), count);
+        assert!(text.ends_with(&format!("right {} |\n", count - 1)));
+        assert_eq!(content.anchors.len(), 2 + 2 * count);
+        let large = export_pptx_markdown(
+            &deck,
+            &PptxExportOptions {
+                max_bytes: Some(1 << 20),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        check_markers(&large, 1 << 20);
+        assert!(large.markdown.contains("right 1279 |\n"));
+    }
+
+    #[test]
+    fn markdown_closes_a_partial_html_table_and_clips_the_crossing_merge() {
+        let deck = deck_with_shapes(&table_shape(300, true));
+        let limit = 2_048;
+        let options = PptxExportOptions {
+            max_bytes: Some(limit),
+            ..Default::default()
+        };
+        let content = export_pptx_markdown(&deck, &options).unwrap();
+        check_cut(&content, limit);
+        let text = &content.markdown;
+        let kept = text.matches("<tr>").count();
+        assert!((10..100).contains(&kept));
+        assert_eq!(text.matches("</tr>").count(), kept);
+        assert!(text.contains(&format!(r#"rowspan="{kept}""#)));
+        assert!(text.ends_with(&format!("right {}</p></td></tr>\n</table>\n", kept - 1)));
+        assert_eq!(content.anchors.len(), kept + 3);
+        let omitted = ExportDiagnosticCode::MergeContinuationContentOmitted;
+        let hidden = content.diagnostics.iter().filter(|d| d.code == omitted);
+        assert_eq!(hidden.count(), kept - 1);
+
+        let mut full = exported(&deck);
+        let table = full.slides[0].shapes[0].table.as_mut().unwrap();
+        let dropped = table.rows[kept].cells[1].story.as_mut().unwrap();
+        dropped.paragraphs[0].runs[0].marks = Some(vec![ExportMark::AllCaps]);
+        full.diagnostics.push(ExportDiagnostic {
+            code: ExportDiagnosticCode::UnsupportedContent,
+            severity: ExportSeverity::Warning,
+            anchor: Some(dropped.anchor.clone()),
+            message: "Dropped row".to_owned(),
+        });
+        let exact = text.len() as u32;
+        for bytes in [exact, exact + 32] {
+            let (render, built) = rendered(&full, bytes);
+            check_cut(&render, bytes);
+            assert_eq!(render.markdown, *text);
+            assert!(built < bytes as usize + 1_024);
+            assert!(render.diagnostics.iter().all(|d| {
+                d.message != "Dropped row" && d.code != ExportDiagnosticCode::MarkdownLossy
+            }));
+        }
+        let (shorter, _) = rendered(&full, exact - 1);
+        check_cut(&shorter, exact - 1);
+        assert_eq!(shorter.markdown.matches("<tr>").count(), kept - 1);
+    }
+
+    #[test]
+    fn a_block_cut_inside_a_cell_leaves_only_complete_pipe_rows() {
+        let deck = deck_with_table(5);
+        for max_blocks in [6, 7] {
+            let options = PptxExportOptions {
+                max_blocks: Some(max_blocks),
+                ..Default::default()
+            };
+            let content = export_pptx_markdown(&deck, &options).unwrap();
+            check_cut(&content, DEFAULT_MAX_BYTES);
+            assert_eq!(content.anchors.len(), 6);
+            assert!(content.markdown.contains("| --- | --- |"));
+            assert!(content.markdown.ends_with("right 1 |\n"));
+            let mut structured = export_pptx_structured(&deck, &options).unwrap();
+            assert_eq!(content, rendered(&structured, DEFAULT_MAX_BYTES).0);
+            if max_blocks == 7 {
+                let table = structured.slides[0].shapes[0].table.as_mut().unwrap();
+                table.rows[2].cells.truncate(1);
+                assert_eq!(content, rendered(&structured, DEFAULT_MAX_BYTES).0);
+                let table = structured.slides[0].shapes[0].table.as_mut().unwrap();
+                table.rows[2].cells[0].grid_span = 2;
+                let (merged, _) = rendered(&structured, DEFAULT_MAX_BYTES);
+                check_cut(&merged, DEFAULT_MAX_BYTES);
+                assert!(merged.markdown.contains(r#"<td colspan="2">"#));
+                assert!(merged.markdown.contains("left 2"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_lone_header_fits_only_when_it_is_the_whole_table() {
+        let options = PptxExportOptions {
+            max_bytes: Some(1_024),
+            ..Default::default()
+        };
+        let one = export_pptx_markdown(&deck_with_table(1), &options).unwrap();
+        check_markers(&one, 1_024);
+        assert!(one.markdown.contains("right 0 |"));
+        let wide = table_shape(3, false).replace("right 1", &"x".repeat(950));
+        let cut = export_pptx_markdown(&deck_with_shapes(&wide), &options).unwrap();
+        check_cut(&cut, 1_024);
+        assert!(!cut.markdown.contains("left 0"));
+        assert_eq!(cut.anchors.len(), 1);
+    }
+
+    #[test]
+    fn a_following_paragraph_that_does_not_fit_keeps_the_whole_table() {
+        let deck = deck_with_shapes(&format!(
+            r#"{}<p:sp><p:nvSpPr><p:cNvPr id="3" name="After"/></p:nvSpPr><p:spPr/>
+            <p:txBody><a:bodyPr/><a:p><a:r><a:t>{}</a:t></a:r></a:p></p:txBody></p:sp>"#,
+            table_shape(10, false),
+            "after".repeat(100)
+        ));
+        let session = DeckSession::open(&deck, 7).unwrap();
+        let read = session
+            .export_markdown(&PptxExportOptions {
+                max_bytes: Some(1_024),
+                ..Default::default()
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.version, session.version());
+        check_cut(&read.content, 1_024);
+        assert!(read.content.markdown.ends_with("right 9 |\n"));
+        assert_eq!(read.content.anchors.len(), 22);
     }
 
     #[test]
@@ -1524,7 +1840,9 @@ mod tests {
         assert!(built < 16_384 + 1_024, "{built} bytes built");
         let content = exported(&deck_with_table(2_000));
         let (markdown, built) = rendered(&content, 65_536);
-        assert!(markdown.truncated && !markdown.markdown.contains("left 0"));
+        check_cut(&markdown, 65_536);
+        assert!(markdown.markdown.contains("left 0"));
+        assert!(!markdown.markdown.contains("left 1999"));
         assert!(built < 65_536 + 1_024, "{built} bytes built");
     }
 }

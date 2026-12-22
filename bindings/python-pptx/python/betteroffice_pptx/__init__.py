@@ -910,7 +910,7 @@ class Presentation:
         max_blocks: int = 10_000,
         max_bytes: int = 8_388_608,
     ) -> PptxStructuredResult:
-        """Structured slide content with the version it was read at; nothing changes.
+        """Structured slide content and its version. ``max_bytes`` counts compact JSON bytes.
 
         Returns ``{"ok": True, "version", "content"}``, or ``{"ok": False, "version",
         "failure"}`` when the limits are unusable. Anchors belong to that version.
@@ -938,9 +938,12 @@ class Presentation:
         include_comments: bool = False,
         include_formatting: bool = True,
         max_blocks: int = 10_000,
-        max_bytes: int = 8_388_608,
+        max_bytes: int | None = None,
     ) -> PptxMarkdownResult:
-        """``export_structured`` rendered as Markdown with anchor markers, from the same read."""
+        """Export the committed deck as Markdown with versioned anchors.
+
+        ``max_bytes`` counts UTF-8 bytes of Markdown text, including markers. The default is 8 MiB.
+        """
         return json.loads(
             self._inner.export_markdown_json(
                 _export_options(
@@ -1083,14 +1086,14 @@ def export_pptx_markdown(
     *,
     options: "PptxExportOptions | None" = None,
 ) -> PptxMarkdownContent:
-    """``export_pptx_structured`` rendered as Markdown with anchor markers."""
+    """Export PPTX bytes as Markdown. ``maxBytes`` counts UTF-8 bytes of Markdown text."""
     return _content(_export_pptx_markdown_json(_as_bytes(data), _request_json(options or {})))
 
 
 def render_pptx_markdown(
     content: "PptxStructuredContent | Mapping[str, Any]", *, max_bytes: int = 8_388_608
 ) -> PptxMarkdownContent:
-    """Render structured content (schema version 1) as Markdown.
+    """Render structured content as Markdown. ``max_bytes`` counts UTF-8 bytes of Markdown text.
 
     Raises ``ExportError`` for a refused limit or content that contradicts itself, and
     ``ValueError`` for content that is not schema version 1.
@@ -1119,7 +1122,7 @@ def _export_options(
     include_comments: bool,
     include_formatting: bool,
     max_blocks: int,
-    max_bytes: int,
+    max_bytes: int | None,
 ) -> str:
     return _request_json(
         {
@@ -1129,7 +1132,7 @@ def _export_options(
             "includeComments": include_comments,
             "includeFormatting": include_formatting,
             "maxBlocks": max_blocks,
-            "maxBytes": max_bytes,
+            **({"maxBytes": max_bytes} if max_bytes is not None else {}),
         }
     )
 

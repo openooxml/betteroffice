@@ -495,7 +495,7 @@ impl Presentation {
         Ok(self.session.export_structured(options)?)
     }
 
-    /// [`Presentation::export_structured`] rendered as Markdown from the same read.
+    /// Exports the committed deck as Markdown with versioned anchors.
     pub fn export_markdown(
         &self,
         options: &PptxExportOptions,
@@ -1344,7 +1344,7 @@ pub fn export_pptx_structured(
     )?)
 }
 
-/// [`export_pptx_structured`] rendered as Markdown.
+/// Exports PPTX bytes as Markdown with snapshot anchors.
 pub fn export_pptx_markdown(
     bytes: &[u8],
     options: &PptxExportOptions,

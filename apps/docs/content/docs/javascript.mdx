@@ -1150,9 +1150,9 @@ most 64 MiB, searches marking the cut with `truncated`.
 
 ### PPTX structured export
 
-`exportStructured()` returns the committed deck as JSON with the version it was
-read at, and `exportMarkdown()` renders that same read as Markdown; neither
-flushes input or changes anything. The `PptxEditor` editor API has both too, run after pending input.
+`exportStructured()` and `exportMarkdown()` return the committed deck as JSON
+or Markdown with the version read. Neither flushes input or changes anything.
+The `PptxEditor` API flushes pending input before calling either method.
 `exportPptxStructured(bytes)`,
 `exportPptxMarkdown(bytes)` and `renderPptxMarkdown(content)` do the same
 headless, anchored to the returned snapshot.
@@ -1176,9 +1176,10 @@ carries an anchor (`range` anchors are batch text targets in `readContent()`
 offsets) and, when read from the file, its source part, SHA-256 and element
 path. Hidden slides and shapes, notes and comments are explicit options, layout
 and master content is not exported, and every omission is a diagnostic.
-`maxBlocks` and `maxBytes` stop the export at a whole record and set
-`truncated`. Markdown marks each
-block with `<!-- pptx-export:N -->`, mapped back to its source in `anchors`.
+`maxBytes` counts UTF-8 bytes of compact JSON for structured exports and of
+Markdown text for Markdown exports. When `maxBlocks` or `maxBytes` cuts an
+export short, `truncated` is true. Markdown keeps complete rows and marks each block with
+`<!-- pptx-export:N -->`, mapped back to its source in `anchors`.
 
 ## Edit XLSX in version-checked batches
 

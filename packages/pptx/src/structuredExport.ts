@@ -249,7 +249,8 @@ export type PptxExportDiagnostic = ExportDiagnostic<PptxExportDiagnosticCode, Pp
  * What to export. Hidden slides and shapes, notes and comments are excluded unless requested, and
  * formatting is included unless turned off. `maxBlocks` defaults to 10,000 (at most 1,000,000;
  * every slide, shape, paragraph, notes story and comment counts) and `maxBytes` to 8,388,608
- * (1,024 to 67,108,864, measured on the compact JSON).
+ * (1,024 to 67,108,864). `maxBytes` counts UTF-8 bytes of compact JSON for structured exports
+ * and of the Markdown text, including anchor markers, for Markdown exports.
  */
 export interface PptxExportOptions {
   includeHiddenSlides?: boolean;
@@ -261,7 +262,7 @@ export interface PptxExportOptions {
   maxBytes?: number;
 }
 
-/** `maxBytes` bounds the Markdown text; the default and range are the export's. */
+/** `maxBytes` counts UTF-8 bytes of Markdown text and uses the export's default and range. */
 export interface PptxMarkdownOptions {
   maxBytes?: number;
 }

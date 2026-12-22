@@ -1264,6 +1264,29 @@ fn limits_stop_at_whole_records_and_bad_options_refuse() {
 }
 
 #[test]
+fn markdown_includes_notes_and_comments_when_only_the_json_exceeds_the_limit() {
+    let deck = fixture();
+    let mut options = options(json!({"includeNotes": true, "includeComments": true}));
+    let full = export_pptx_markdown(&deck, &options).unwrap();
+    options.max_bytes = Some(full.markdown.len() as u32);
+    let structured = export_pptx_structured(&deck, &options).unwrap();
+    assert!(structured.truncated);
+    assert!(serde_json::to_vec(&structured).unwrap().len() <= full.markdown.len());
+
+    let session = DeckSession::open(&deck, 7).unwrap();
+    let live = session.export_markdown(&options).unwrap().unwrap().content;
+    assert!(!live.truncated);
+    assert!(live.markdown.contains("> Talk track"));
+    assert!(live.markdown.contains("Check numbers"));
+    assert_eq!(
+        live.markdown.matches("<!-- pptx-export:").count(),
+        live.anchors.len()
+    );
+    assert_eq!(live, full);
+    assert_eq!(export_pptx_markdown(&deck, &options).unwrap(), full);
+}
+
+#[test]
 fn markdown_renders_slides_lists_tables_and_markers_escaped() {
     let deck = fixture();
     let markdown = export_pptx_markdown(

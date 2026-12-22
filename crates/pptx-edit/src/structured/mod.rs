@@ -30,7 +30,7 @@ pub use markdown::render_pptx_markdown;
 pub const SCHEMA_VERSION: u8 = 1;
 /// Blocks an export returns when the options name no limit.
 pub const DEFAULT_MAX_BLOCKS: u32 = 10_000;
-/// Serialized bytes an export or rendering returns when the options name no limit.
+/// Default byte limit for compact JSON or Markdown text.
 pub const DEFAULT_MAX_BYTES: u32 = 8_388_608;
 /// The largest block limit an export accepts.
 pub const MAX_BLOCKS_LIMIT: u32 = 1_000_000;
@@ -449,6 +449,7 @@ pub struct PptxExportOptions {
     pub include_formatting: Option<bool>,
     #[serde(default)]
     pub max_blocks: Option<u32>,
+    /// UTF-8 bytes of compact JSON for structured export or of Markdown text for Markdown export.
     #[serde(default)]
     pub max_bytes: Option<u32>,
 }
@@ -456,6 +457,7 @@ pub struct PptxExportOptions {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PptxMarkdownOptions {
+    /// UTF-8 bytes of Markdown text, including anchor markers.
     #[serde(default)]
     pub max_bytes: Option<u32>,
 }
@@ -591,7 +593,8 @@ fn byte_limit(requested: Option<u32>) -> Result<usize, ExportFailure> {
 pub(crate) struct Resolved {
     pub included: IncludedContent,
     pub max_blocks: usize,
-    pub max_bytes: usize,
+    max_json_bytes: usize,
+    max_text_bytes: usize,
 }
 
 impl Resolved {
@@ -614,8 +617,16 @@ impl Resolved {
                 formatting: options.include_formatting.unwrap_or(true),
             },
             max_blocks: max_blocks as usize,
-            max_bytes: byte_limit(options.max_bytes)?,
+            max_json_bytes: byte_limit(options.max_bytes)?,
+            max_text_bytes: usize::MAX,
         })
+    }
+
+    fn markdown(options: &PptxExportOptions) -> Result<Self, ExportFailure> {
+        let mut resolved = Self::new(options)?;
+        resolved.max_text_bytes = resolved.max_json_bytes;
+        resolved.max_json_bytes = MAX_BYTES_LIMIT as usize;
+        Ok(resolved)
     }
 }
 
@@ -627,8 +638,15 @@ impl DeckSession {
         &self,
         options: &PptxExportOptions,
     ) -> EditResult<PptxExportResult<PptxStructuredContent>> {
+        self.read_export(Resolved::new(options))
+    }
+
+    fn read_export(
+        &self,
+        resolved: Result<Resolved, ExportFailure>,
+    ) -> EditResult<PptxExportResult<PptxStructuredContent>> {
         let version = self.version();
-        let resolved = match Resolved::new(options) {
+        let resolved = match resolved {
             Ok(resolved) => resolved,
             Err(failure) => return Ok(Err(ExportRefusal { version, failure })),
         };
@@ -636,12 +654,12 @@ impl DeckSession {
         Ok(Ok(ExportRead { version, content }))
     }
 
-    /// [`DeckSession::export_structured`] rendered as Markdown from that one read.
+    /// Exports the committed deck as Markdown with anchors scoped to the version read.
     pub fn export_markdown(
         &self,
         options: &PptxExportOptions,
     ) -> EditResult<PptxExportResult<PptxMarkdownContent>> {
-        let read = match self.export_structured(options)? {
+        let read = match self.read_export(Resolved::markdown(options))? {
             Ok(read) => read,
             Err(refusal) => return Ok(Err(refusal)),
         };
@@ -671,7 +689,10 @@ pub fn export_pptx_structured(
     bytes: &[u8],
     options: &PptxExportOptions,
 ) -> Result<PptxStructuredContent, ExportError> {
-    let resolved = Resolved::new(options)?;
+    export_snapshot(bytes, Resolved::new(options)?)
+}
+
+fn export_snapshot(bytes: &[u8], resolved: Resolved) -> Result<PptxStructuredContent, ExportError> {
     let session = DeckSession::open(bytes, SNAPSHOT_CLIENT_ID)
         .map_err(|error| ExportError::Parse(error.to_string()))?;
     walk::export(&session, &resolved, AnchorScope::Snapshot)
@@ -712,12 +733,12 @@ fn tagged(ok: bool, mut value: serde_json::Value) -> Result<String, serde_json::
     serde_json::to_string(&value)
 }
 
-/// [`export_pptx_structured`] rendered as Markdown.
+/// Exports PPTX bytes as Markdown with snapshot anchors.
 pub fn export_pptx_markdown(
     bytes: &[u8],
     options: &PptxExportOptions,
 ) -> Result<PptxMarkdownContent, ExportError> {
-    let content = export_pptx_structured(bytes, options)?;
+    let content = export_snapshot(bytes, Resolved::markdown(options)?)?;
     Ok(render_pptx_markdown(
         &content,
         &PptxMarkdownOptions {

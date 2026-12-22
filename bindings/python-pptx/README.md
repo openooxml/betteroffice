@@ -198,9 +198,9 @@ session.
 
 ## Export structured content
 
-`export_structured` returns the committed deck as structured content with the
-version it was read at, and `export_markdown` renders that same read as
-Markdown; neither changes anything:
+`export_structured` and `export_markdown` read the committed deck with its
+version. `max_bytes` counts UTF-8 bytes of compact JSON for structured exports
+and of Markdown text for Markdown exports.
 
 ```python
 read = deck.export_structured(include_notes=True)

@@ -193,6 +193,7 @@ fn truncation_diagnostic() -> ExportDiagnostic {
 struct Budget {
     max_bytes: usize,
     bytes: usize,
+    remaining_text: usize,
     max_blocks: usize,
     blocks: usize,
     visited: usize,
@@ -200,6 +201,21 @@ struct Budget {
 }
 
 impl Budget {
+    fn admit_text(&mut self, bytes: usize) -> bool {
+        if self.stopped || bytes > self.remaining_text || self.bytes + bytes > self.max_bytes {
+            self.stopped = true;
+            return false;
+        }
+        self.remaining_text -= bytes;
+        true
+    }
+
+    fn admit_shape(&mut self, index: usize, shape: &ExportShape) -> bool {
+        self.admit_text(shape.title.as_ref().map_or(0, String::len))
+            && self.admit_text(shape.description.as_ref().map_or(0, String::len))
+            && self.admit(push_cost(index, json_len(shape)), 1)
+    }
+
     fn admit(&mut self, bytes: usize, blocks: usize) -> bool {
         if self.stopped
             || self.bytes + bytes > self.max_bytes
@@ -386,8 +402,9 @@ fn walk(
         package,
         options,
         budget: Budget {
-            max_bytes: options.max_bytes.saturating_sub(reserve),
+            max_bytes: options.max_json_bytes.saturating_sub(reserve),
             bytes: json_len(&content),
+            remaining_text: options.max_text_bytes,
             max_blocks: options.max_blocks,
             blocks: 0,
             visited: 0,
@@ -831,10 +848,7 @@ impl<T: ReadTxn> Walker<'_, T> {
                 object: None,
                 children: Vec::new(),
             };
-            if !self
-                .budget
-                .admit(push_cost(out.len(), json_len(&record)), 1)
-            {
+            if !self.budget.admit_shape(out.len(), &record) {
                 return Ok(());
             }
             out.push(record);
@@ -1177,9 +1191,8 @@ impl<T: ReadTxn> Walker<'_, T> {
                 }
                 let run = index.map(|i| &source.runs[i]);
                 if let Some(run) = run
-                    && self.budget.bytes + run.text.len() > self.budget.max_bytes
+                    && !self.budget.admit_text(run.text.len())
                 {
-                    self.budget.stopped = true;
                     return;
                 }
                 let at = anchor([path.as_slice(), &[*paragraph_ordinal, *ordinal]].concat());
@@ -1307,10 +1320,7 @@ impl<T: ReadTxn> Walker<'_, T> {
             element.relationship_ids.clone(),
             context,
         ));
-        if !self
-            .budget
-            .admit(push_cost(out.len(), json_len(&record)), 1)
-        {
+        if !self.budget.admit_shape(out.len(), &record) {
             return;
         }
         out.push(record);
@@ -1616,8 +1626,12 @@ impl<T: ReadTxn> Walker<'_, T> {
             if !self.budget.visit() {
                 return;
             }
-            let text_bytes: usize = snapshot.runs.iter().map(|run| escaped_len(&run.text)).sum();
-            if self.budget.bytes + text_bytes > self.budget.max_bytes {
+            let text_bytes = snapshot.runs.iter().map(|run| run.text.len()).sum();
+            if !self.budget.admit_text(text_bytes) {
+                return;
+            }
+            let escaped: usize = snapshot.runs.iter().map(|run| escaped_len(&run.text)).sum();
+            if self.budget.bytes + escaped > self.budget.max_bytes {
                 self.budget.stopped = true;
                 return;
             }
@@ -1991,8 +2005,7 @@ impl<T: ReadTxn> Walker<'_, T> {
             Some(Out::Any(Any::String(notes))) => notes.len(),
             _ => context.parents.slide.map_or(0, |source| source.notes.len()),
         };
-        if self.budget.bytes + length > self.budget.max_bytes {
-            self.budget.stopped = true;
+        if !self.budget.admit_text(length) {
             return;
         }
         let text = &slide_notes(&slide, self.txn, self.package);
@@ -2053,7 +2066,7 @@ impl<T: ReadTxn> Walker<'_, T> {
     }
 
     fn comment(&mut self, record: &mut ExportSlide, comment: &CommentSnapshot) {
-        if !self.budget.visit() {
+        if !self.budget.visit() || !self.budget.admit_text(comment.text.len()) {
             return;
         }
         let exported = ExportComment {
@@ -2244,10 +2257,14 @@ fn read_table_rows(json: &str, read: &mut usize, on_row: &mut RowHandler<'_>) ->
 
 /// Clips row spans past the last row a truncated table kept.
 fn clip_row_spans(table: &mut ExportTable) {
-    let rows = table.rows.len() as u32;
+    let rows = table.rows.len();
     for cell in table.rows.iter_mut().flat_map(|row| &mut row.cells) {
-        cell.row_span = cell.row_span.min(rows - cell.row);
+        cell.row_span = clipped_row_span(cell, rows);
     }
+}
+
+pub(super) fn clipped_row_span(cell: &ExportTableCell, rows: usize) -> u32 {
+    cell.row_span.min(rows as u32 - cell.row)
 }
 
 fn text_anchor(view: &StoryView<'_>, start: u32, end: u32) -> PptxAnchor {
@@ -2377,23 +2394,33 @@ pub(super) mod tests {
 
     /// The demo deck with its first slide holding only a two-column table of `rows` rows.
     pub(in crate::structured) fn deck_with_table(rows: usize) -> Vec<u8> {
-        let cell = |text: String| {
+        deck_with_shapes(&table_shape(rows, false))
+    }
+
+    pub(in crate::structured) fn table_shape(rows: usize, merged: bool) -> String {
+        let cell = |text: String, attributes: &str| {
             format!(
-                r#"<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>{text}</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>"#
+                r#"<a:tc{attributes}><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>{text}</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>"#
             )
         };
+        let span = format!(r#" rowSpan="{rows}""#);
         let rows: String = (0..rows)
             .map(|row| {
+                let attributes = match (merged, row) {
+                    (false, _) => "",
+                    (true, 0) => &span,
+                    (true, _) => r#" vMerge="1""#,
+                };
                 format!(
                     r#"<a:tr h="300000">{}{}</a:tr>"#,
-                    cell(format!("left {row}")),
-                    cell(format!("right {row}"))
+                    cell(format!("left {row}"), attributes),
+                    cell(format!("right {row}"), "")
                 )
             })
             .collect();
-        deck_with_shapes(&format!(
+        format!(
             r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="Long table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="4000000" cy="600000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="2000000"/><a:gridCol w="2000000"/></a:tblGrid>{rows}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#
-        ))
+        )
     }
 
     fn rows_read(
@@ -2402,6 +2429,23 @@ pub(super) mod tests {
     ) -> (PptxStructuredContent, usize) {
         let resolved = Resolved::new(&options).unwrap();
         walk(session, &resolved, AnchorScope::Session).unwrap()
+    }
+
+    #[test]
+    fn markdown_stops_reading_rows_when_cell_text_exceeds_the_limit() {
+        let session = DeckSession::open(&deck_with_table(300), 7).unwrap();
+        let resolved = Resolved::markdown(&PptxExportOptions {
+            max_bytes: Some(1_024),
+            ..Default::default()
+        })
+        .unwrap();
+        let (content, read) = walk(&session, &resolved, AnchorScope::Session).unwrap();
+        assert!(content.truncated);
+        assert_eq!(read, 70);
+        let table = content.slides[0].shapes[0].table.as_ref().unwrap();
+        let last = &table.rows[69].cells;
+        assert_eq!(last[0].story.as_ref().unwrap().paragraphs.len(), 1);
+        assert!(last[1].story.as_ref().unwrap().paragraphs.is_empty());
     }
 
     #[test]

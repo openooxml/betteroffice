@@ -189,7 +189,7 @@ export interface PresentationHandle extends CollaborationReplica {
    * options throw.
    */
   exportStructured(options?: PptxExportOptions): PptxExportResult<PptxStructuredContent>;
-  /** `exportStructured` rendered as Markdown from the same read. */
+  /** Exports the committed deck as Markdown with versioned anchors. */
   exportMarkdown(options?: PptxExportOptions): PptxExportResult<PptxMarkdownContent>;
   /** Runs every check of `applyEdits`, staging included, without changing anything. */
   validateEdits(request: PptxEditRequest): PptxValidationResult;
@@ -617,7 +617,7 @@ export async function exportPptxStructured(
   return exported(() => exportPptxStructuredJson(bytes, json));
 }
 
-/** `exportPptxStructured` rendered as Markdown with anchor markers. */
+/** Exports PPTX bytes as Markdown with snapshot anchors. */
 export async function exportPptxMarkdown(
   bytes: Uint8Array,
   options: PptxExportOptions = {}

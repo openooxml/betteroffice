@@ -313,7 +313,7 @@ pub fn export_pptx_structured_json(data: &[u8], options: &str) -> Result<String,
     pptx_engine::export_pptx_structured_json(data, options).map_err(js_error)
 }
 
-/// `exportPptxStructuredJson` rendered as Markdown.
+/// Exports PPTX bytes as Markdown with snapshot anchors.
 #[wasm_bindgen(js_name = exportPptxMarkdownJson)]
 pub fn export_pptx_markdown_json(data: &[u8], options: &str) -> Result<String, JsValue> {
     pptx_engine::export_pptx_markdown_json(data, options).map_err(js_error)
