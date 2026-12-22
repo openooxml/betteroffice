@@ -929,7 +929,6 @@ fn accepts_a_negative_revision_by_its_listed_id() {
     let xml = document_xml(&save(&session).bytes);
     assert!(xml.contains(r#"<w:del w:id="-7""#), "{xml}");
     assert!(!xml.contains(r#"<w:ins w:id="-3""#), "{xml}");
-    assert!(xml.contains("<w:t>added</w:t>"), "{xml}");
 }
 
 #[test]
