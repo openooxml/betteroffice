@@ -455,7 +455,9 @@ fn parse_run_property_changes(
 fn parse_property_change_info(element: &XmlElement) -> PropertyChangeInfo {
     let id = element
         .parse_numeric_attribute(Some("w"), "id", 1.0)
-        .filter(|value| value.is_finite() && value.fract() == 0.0 && *value >= 0.0)
+        .filter(|value| {
+            value.is_finite() && value.fract() == 0.0 && *value >= crate::MIN_TRACKED_CHANGE_ID
+        })
         .unwrap_or(0.0);
     let author = trimmed_nonempty(element.attribute(Some("w"), "author"))
         .unwrap_or_else(|| "Unknown".to_owned());
