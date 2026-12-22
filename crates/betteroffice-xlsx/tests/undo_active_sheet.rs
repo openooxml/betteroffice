@@ -1,6 +1,6 @@
 use betteroffice_xlsx::{
-    CalculationOptions, CellRef, CellState, CellValue, EditRequest, Op, ReadRequest, Sheet, SheetId,
-    Workbook, WorkbookModel,
+    CalculationOptions, CellRef, CellState, CellValue, EditRequest, Op, ReadRequest, Sheet,
+    SheetId, Workbook, WorkbookModel,
 };
 use serde_json::json;
 

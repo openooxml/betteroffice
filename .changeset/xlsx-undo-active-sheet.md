@@ -5,4 +5,4 @@
 "@betteroffice/python-xlsx": patch
 ---
 
-Removing the active sheet through `applyOps` now activates the nearest visible sheet, as `applyEdits` does. Undo brings the removed sheet back as the active one, and redo returns to the sheet that was active before the undo.
+Removing the active sheet through `applyOps` now activates the next visible sheet, as `applyEdits` does, and undo makes the removed sheet active again. Removing a sheet, or redoing the removal, no longer activates a hidden sheet while a visible one exists.

@@ -2901,9 +2901,9 @@ describe('async XLSX structure commands', () => {
 
   it.each([
     ['insertSheet', null, 'Sheet5', 'Other', 'Review'],
-    ['deleteSheet', null, 'Other', 'Other', 'Hidden'],
+    ['deleteSheet', null, 'Other', 'Other', 'Other'],
     ['moveSheet', { direction: 'right' }, 'Review', 'Other', 'Review'],
-    ['deleteSheet', null, 'Other', null, 'Hidden'],
+    ['deleteSheet', null, 'Other', null, 'Other'],
   ] as const)('redoes %s (%j), with %s active initially and %s selected after undo', async (id, args, active, switched, restored) => {
     const file = await hostProposalWorkbook(sheets);
     for (const worker of [true, false]) {
