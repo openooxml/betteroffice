@@ -199,6 +199,7 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
   frame(viewport: Viewport, options?: WorkbookFrameOptions): WorkbookWireFrame;
   sheetView(sheet: number): WorkbookSheetView;
   cellGeometry(sheet: number, row: number, col: number): WorkbookCellGeometry;
+  /** With `formatConventions`, each input is the text to edit: a date as a date, not its serial number. */
   cellInputs(sheet: number, range: string, formatConventions?: FormatConventions): WorkbookCellInputs;
   /** @internal Formulas, without their `=`, moved between cells as a paste moves them. */
   translateFormulas(

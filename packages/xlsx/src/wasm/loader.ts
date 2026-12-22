@@ -681,7 +681,7 @@ export interface WorkbookHandle extends CollaborationReplica {
   /** Absolute sheet rectangle in unzoomed pixels. */
   cellRect(sheet: number, row: number, col: number): Rect;
   selectionData(sheet: number, row: number, col: number, direction?: Direction | 'usedRange' | 'rowEnd' | 'merge'): SelectionData;
-  /** row-major editable views for a range, e.g. "A1:C3" (clipboard copy). */
+  /** row-major editable views for a range, e.g. "A1:C3" (clipboard copy). With `formatConventions`, each input is the text to edit: a date as a date, not its serial number. */
   rangeCells(sheet: number, range: string, formatConventions?: FormatConventions): CellEdit[][];
   patchRangeStyle(sheet: number, range: string, patch: RangeStylePatch, options?: XlsxWriteOptions): EditResult;
   setNumberFormat(sheet: number, range: string, format: NumberFormatMutation, options?: XlsxWriteOptions): EditResult;
