@@ -38,3 +38,15 @@ fn assert_linear(count: usize, text: impl Fn(usize) -> String) {
 fn stray_ampersands_open_in_linear_time() {
     assert_linear(5_000, |count| "&".repeat(count));
 }
+
+#[test]
+fn open_braces_open_in_linear_time() {
+    assert_linear(5_000, |count| "{".repeat(count) + "}");
+}
+
+#[test]
+fn distinct_template_names_open_in_linear_time() {
+    assert_linear(2_000, |count| {
+        (0..count).map(|index| format!("{{n{index}}}")).collect()
+    });
+}
