@@ -2233,7 +2233,10 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     if (!cell || !start || !frame || cell.row !== start.row || cell.col !== start.col) return;
     followLink(cell.row, cell.col);
   };
-  const armedPaste = useRef<((access: ReturnType<typeof clipboardAccess>) => void) | null>(null);
+  const armedPaste = useRef<{
+    key: KeyboardEvent['nativeEvent'];
+    apply(access: ReturnType<typeof clipboardAccess>): void;
+  } | null>(null);
   useLayoutEffect(() => {
     const win = scrollRef.current?.ownerDocument.defaultView;
     if (!win) return;
@@ -2241,14 +2244,14 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       const paste = armedPaste.current;
       armedPaste.current = null;
       const grid = scrollRef.current;
-      if (!paste || event.defaultPrevented || !grid) return;
+      if (!paste || paste.key.defaultPrevented || event.defaultPrevented || !grid) return;
       const active = (grid.getRootNode() as Document | ShadowRoot).activeElement;
       if (!grid.contains(active) || isTextField(active) || inPluginChrome(active)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       const read = readCellPaste(event.clipboardData);
       void read.catch(() => {});
-      paste({ read });
+      paste.apply({ read });
     };
     win.addEventListener('paste', onPaste, true);
     return () => {
@@ -2306,7 +2309,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
           afterNavigation(() => draftController.getSnapshot().cell ? refuse() : clipboard(kind, access), refuse);
         };
         if (pressed === 'paste' && matchesChord('Mod+v', event, isMacPlatform())) {
-          armedPaste.current = apply;
+          armedPaste.current = { key: event.nativeEvent, apply };
           return;
         }
         apply(pressed === 'pastePlainText' ? plainClipboardAccess() : clipboardAccess(kind));
@@ -2419,6 +2422,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
             role="group" aria-roledescription={t('a11y.gridRoleDescription')}
             aria-label={sheets.find((sheet) => sheet.index === active)?.name || t('a11y.gridLabel')}
             onFocus={(event) => { if (event.target === event.currentTarget) announceRef.current?.(); }}
+            onKeyUp={() => { armedPaste.current = null; }}
             onBlur={() => { armedPaste.current = null; }}
             onMouseDown={onMouseDown} onMouseMove={onMouseMove} onClick={onClick}
             onDoubleClick={(event) => {

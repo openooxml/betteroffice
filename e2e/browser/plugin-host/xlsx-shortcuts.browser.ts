@@ -32,7 +32,7 @@ async function open(page: Page, mode: string, shortcuts: unknown) {
   return grid;
 }
 
-for (const scenario of ['default', 'disabled', 'cancelled', 'outside selection']) {
+for (const scenario of ['default', 'disabled', 'cancelled', 'key cancelled', 'outside selection']) {
   test(`xlsx keyboard paste after clicking a cell, ${scenario}`, async ({ page, context }) => {
     await context.grantPermissions(['clipboard-write']);
     if (scenario === 'cancelled') await page.addInitScript(() => {
@@ -40,16 +40,18 @@ for (const scenario of ['default', 'disabled', 'cancelled', 'outside selection']
     });
     const grid = await load(page, 'async', scenario === 'disabled' ? { paste: null } : {});
     await page.evaluate(() => navigator.clipboard.writeText('outside text'));
-    await page.evaluate((select) => {
+    await page.evaluate((mode) => {
       document.addEventListener('paste', (event) => { document.body.dataset.paste = String(event.defaultPrevented); });
-      if (!select) return;
+      if (mode === 'key cancelled') document.addEventListener('keydown', (event) =>
+        (event.ctrlKey || event.metaKey) && event.key === 'v' && event.preventDefault());
+      if (mode !== 'outside selection' && mode !== 'key cancelled') return;
       const paragraph = document.createElement('p');
       paragraph.style.cssText = 'position:fixed;top:0;right:0';
       paragraph.textContent = 'page selection';
       paragraph.addEventListener('paste', () => { paragraph.dataset.pasted = 'true'; });
       document.body.append(paragraph);
-      document.getSelection()!.selectAllChildren(paragraph);
-    }, scenario === 'outside selection');
+      if (mode === 'outside selection') document.getSelection()!.selectAllChildren(paragraph);
+    }, scenario);
     if (scenario === 'outside selection') expect(await page.evaluate(() => document.getSelection()?.toString())).toBe('page selection');
     const a1 = (await page.getByTestId('xlsx-selection').boundingBox())!;
     await page.mouse.click(a1.x + 8, a1.y + a1.height + 5);
@@ -58,7 +60,17 @@ for (const scenario of ['default', 'disabled', 'cancelled', 'outside selection']
     const version = () => read(page, (probe) => probe.version());
     const before = await version();
     await page.keyboard.press('ControlOrMeta+v');
-    if (scenario === 'disabled' || scenario === 'cancelled') {
+    if (scenario === 'key cancelled') {
+      expect(await version()).toBe(before);
+      await expect(grid).toBeFocused();
+      await page.getByText('page selection').evaluate((p) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', 'unrelated');
+        p.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
+      });
+      await expect(page.locator('p[data-pasted]')).toHaveCount(1);
+    }
+    if (scenario === 'disabled' || scenario === 'cancelled' || scenario === 'key cancelled') {
       await expect(page.locator('body')).toHaveAttribute('data-paste', String(scenario === 'cancelled'));
       expect(await version()).toBe(before);
       expect(await read(page, (probe) => probe.changes)).toBe(0);

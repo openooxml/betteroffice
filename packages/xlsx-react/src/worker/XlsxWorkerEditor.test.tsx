@@ -5066,7 +5066,7 @@ describe('peerless workbook worker editor', () => {
     expect(host.sent[2]).toMatchObject({ kind: 'editCell', payload: { args: [0, 0, 0, 'x'] } });
   });
 
-  it('leaves no input pending without a paste event and disarms on the next key', async () => {
+  it('leaves no input pending without a paste event and disarms on keyup or the next key', async () => {
     const host = peerlessHarness();
     const read = forbidClipboardReads();
     const view = await host.mount();
@@ -5076,6 +5076,9 @@ describe('peerless workbook worker editor', () => {
     await advance();
     expect(read).not.toHaveBeenCalled();
     expect(host.sent).toEqual([]);
+    fireEvent.keyUp(scroll, pasteKey);
+    expect(fireEvent.paste(scroll)).toBe(true);
+    fireEvent.keyDown(scroll, pasteKey);
     fireEvent.keyDown(scroll, { key: 'ArrowRight' });
     expect(host.sent[0].kind).toBe('select');
     expect(fireEvent.paste(scroll)).toBe(true);
@@ -5112,6 +5115,26 @@ describe('peerless workbook worker editor', () => {
       expect(host.cells.get('0:0:0')).toBe('initial');
     });
   }
+
+  it('leaves a later paste alone when the host cancels the keydown', async () => {
+    const host = peerlessHarness();
+    const scroll = (await host.mount()).getByTestId('xlsx-scroll');
+    act(() => scroll.focus());
+    const cancel = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'v') event.preventDefault();
+    };
+    document.addEventListener('keydown', cancel);
+    restorers.push(() => document.removeEventListener('keydown', cancel));
+    const seen = mock(() => {});
+    scroll.addEventListener('paste', seen);
+    expect(fireEvent.keyDown(scroll, pasteKey)).toBe(false);
+    const getData = mock(() => 'unrelated');
+    expect(fireEvent.paste(scroll, { clipboardData: { types: ['text/plain'], getData } })).toBe(true);
+    await act(async () => {});
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(getData).not.toHaveBeenCalled();
+    expect(host.sent).toEqual([]);
+  });
 
   it('disarms without reading or stopping a paste the host cancelled', async () => {
     const host = peerlessHarness();
@@ -5211,11 +5234,18 @@ describe('peerless workbook worker editor', () => {
 
   it('releases the paste listener on unmount between key and event', async () => {
     const host = peerlessHarness();
+    const add = spyOn(document.defaultView!, 'addEventListener');
+    restorers.push(() => add.mockRestore());
     const view = await host.mount();
+    const listener = add.mock.calls.find(([type, , capture]) => type === 'paste' && capture === true)?.[1];
+    expect(listener).toBeDefined();
     const scroll = view.getByTestId('xlsx-scroll');
     act(() => scroll.focus());
     fireEvent.keyDown(scroll, pasteKey);
+    const remove = spyOn(document.defaultView!, 'removeEventListener');
+    restorers.push(() => remove.mockRestore());
     view.unmount();
+    expect(remove).toHaveBeenCalledWith('paste', listener, true);
     expect(fireEvent.paste(document.body)).toBe(true);
     expect(host.sent).toEqual([]);
   });
