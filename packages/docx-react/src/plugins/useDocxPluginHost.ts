@@ -536,13 +536,14 @@ export function useDocxPluginHost(options: UseDocxPluginHostOptions): DocxPlugin
     host.previewVersion
   );
   const previewKey = currentPreviewKey(options.session);
+  const publishedZoom = dom && dom.queries === options.queries ? dom.context.zoom : options.zoom;
   const layout = useMemo(
     () =>
-      pluginLayout(options.queries, managed ? version : null, options.zoom, {
+      pluginLayout(options.queries, managed ? version : null, publishedZoom, {
         key: previewKey,
         previewVersion,
       }),
-    [managed, options.queries, options.zoom, version, previewKey, previewVersion]
+    [managed, options.queries, publishedZoom, version, previewKey, previewVersion]
   );
   const layoutStable = useRef<DocxPluginLayout | null>(null);
   if (
@@ -585,7 +586,7 @@ export function useDocxPluginHost(options: UseDocxPluginHostOptions): DocxPlugin
   }, [host]);
 
   const geometry = useMemo(() => {
-    if (!currentLayout || !dom || dom.queries !== options.queries || dom.context.zoom !== currentLayout.zoom || !layer) return null;
+    if (!currentLayout || !dom || dom.queries !== options.queries || !layer) return null;
     const shownList = dom.queries.displayList;
     let proposalTarget = false;
     const created: DocxPluginGeometry = createPluginGeometry(
@@ -596,7 +597,9 @@ export function useDocxPluginHost(options: UseDocxPluginHostOptions): DocxPlugin
         host.layoutId() === currentLayout.id &&
         host.previewVersion() === currentLayout.previewVersion &&
         latest.current.zoom === currentLayout.zoom &&
-        domRef.current === dom &&
+        domRef.current?.queries === dom.queries &&
+        domRef.current?.context.zoom === dom.context.zoom &&
+        domRef.current?.context.pagesContainer === dom.context.pagesContainer &&
         dom.context.pagesContainer.isConnected,
       (hit) =>
         resolvePointPosition(
