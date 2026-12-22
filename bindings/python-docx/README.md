@@ -140,25 +140,32 @@ paints them.
 
 ## Read by page
 
-`page_guide_json(start, limit)` uses the fonts and page breaks of `render_png`
-without rasterizing. Open the document with default limits. After editing,
-save and reopen it before reading the guide.
+`read_pages(start=0, limit=None)` tells what stands on each page, with the page
+breaks of `render_png`, and draws nothing:
 
 ```python
-import json
-
-guide = json.loads(document.page_guide_json(0, 10))
-print(guide["pageCount"], guide["unreadable"])
-for page in guide["pages"]:
-    print(page["pageIndex"], page["paragraphs"], page["values"])
+pages = document.read_pages()
+print(pages.page_count)
+for page in pages:
+    print(page.index, page.text)
+    for table in page.tables:
+        print([[cell.text for cell in row.cells] for row in table.rows])
+    for chart in page.charts:
+        print(chart.title, chart.categories, [(s.name, s.values) for s in chart.series])
 ```
 
-The zero-based window holds up to 64 pages. Each reports body paragraphs
-(with heading `level` or `inTable` where applicable), table and chart blocks,
-and nondecorative pictures. `values` gives the cached categories and series
-of up to eight charts per page. `valuesTruncated` flags further chart data.
-`unreadable` counts display inputs the renderer could not read. Headers,
-footers, notes and text boxes are outside the body text.
+`start` is zero-based; `limit=None` reads to the end. Every call lays the whole
+document out once, so read the pages you need in one call. The layout releases
+the GIL.
+
+A paragraph or table row that runs over a page break is read on each page with
+the lines that stand there. Text deleted with tracked changes is left out and
+inserted text is in. `page.header`, `page.footer` and `page.notes` are separate
+from `page.text`. Edits are read without saving first.
+
+Chart values are the numbers cached in the file, with `number_format` beside
+them. `omitted_series` and `omitted_points` count what a chart past the reader's
+limits (1,024 series, 100,000 points a series, 200,000 a chart) leaves out.
 
 ## Rasterize
 
@@ -232,7 +239,7 @@ is the gap this fills.
 | `render_docx_markdown(content)` | render exported content as Markdown |
 | `document.author` / `origin` / `timestamp` | how an edit is attributed and stamped |
 | `document.layout(input)` | paginate a measured envelope |
-| `document.page_guide_json(start, limit)` | inspect a range of laid-out pages |
+| `document.read_pages(start=0, limit=None)` | read text, tables, pictures and chart values by page |
 | `document.register_font` / `register_image` | raster resources |
 | `document.render_png(target, *, scale=1.0)` | lay out and rasterize a zero-based page |
 | `document.render_display_list_png(display_list, page=0)` | rasterize an existing layout |

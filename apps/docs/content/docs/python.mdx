@@ -140,6 +140,23 @@ DOCX files while preserving unsupported package content.
 fonts and any registered with `register_font`; `render_display_list_png` renders a
 page from an existing layout.
 
+`read_pages` tells what stands on each page without drawing it: text, tables,
+pictures and chart values, with header, footer and notes in their own fields.
+
+```python
+from betteroffice_docx import Document
+
+document = Document.open_path("report.docx")
+pages = document.read_pages(start=0, limit=10)
+print(pages.page_count)
+for page in pages:
+    print(page.index, page.text)
+    for chart in page.charts:
+        print(chart.title, chart.categories, [series.values for series in chart.series])
+```
+
+Every call lays the whole document out once, so read the pages you need in one call.
+
 `export_structured` returns anchored content in the shared camelCase schema;
 `export_markdown` renders Markdown:
 

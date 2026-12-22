@@ -1,5 +1,7 @@
 //! PyO3 bindings over the `betteroffice-docx` facade.
 
+mod pages;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -1723,17 +1725,27 @@ impl PyDocument {
             .map_err(map_error)
     }
 
-    fn page_guide_json(
+    #[pyo3(signature = (start, limit))]
+    fn read_pages(
         &self,
         py: Python<'_>,
         start: &Bound<'_, PyAny>,
-        limit: &Bound<'_, PyAny>,
-    ) -> PyResult<String> {
-        let invalid = || PyValueError::new_err("start and limit must be nonnegative integers");
-        let start = page_index(start, invalid)?;
-        let limit = page_index(limit, invalid)?;
-        py.detach(|| self.inner.page_guide_json(start, limit))
-            .map_err(map_error)
+        limit: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<pages::PyPages> {
+        let start = page_index(start, || {
+            PyValueError::new_err("start must be a nonnegative integer")
+        })?;
+        let limit = limit
+            .map(|limit| {
+                page_index(limit, || {
+                    PyValueError::new_err("limit must be None or a nonnegative integer")
+                })
+            })
+            .transpose()?;
+        let read = py
+            .detach(|| self.inner.read_pages(start, limit))
+            .map_err(map_error)?;
+        pages::PyPages::from_core(py, read)
     }
 
     #[pyo3(signature = (target, *, scale = 1.0))]
@@ -1933,6 +1945,7 @@ fn _betteroffice_docx(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyKeptParagraph>()?;
     module.add_class::<PyDroppedStructure>()?;
     module.add_class::<PyDroppedParagraph>()?;
+    pages::register(module)?;
     module.add("DocxError", py.get_type::<DocxError>())?;
     module.add("ParseError", py.get_type::<ParseError>())?;
     module.add("EditError", py.get_type::<EditError>())?;
