@@ -857,8 +857,7 @@ fn svg_blips_in_part(xml: &str) -> HashMap<String, (String, bool)> {
         if !tag.end {
             let name = crate::xml::local_name(tag.name);
             if name == "svgBlip"
-                && let [.., ("blip", _, ids), ("extLst", ..), ("ext", ext, _)] =
-                    path.as_mut_slice()
+                && let [.., ("blip", _, ids), ("extLst", ..), ("ext", ext, _)] = path.as_mut_slice()
                 && attribute(ext, "uri")
                     .and_then(|range| unescaped(xml, range))
                     .is_some_and(|uri| uri.eq_ignore_ascii_case(SVG_BLIP_EXTENSION_URI))
@@ -4891,7 +4890,11 @@ mod tests {
     fn picture_package(container: &str, body: &[&str]) -> Vec<u8> {
         let bindings = format!(
             r#"xmlns:w="{}" xmlns:wp="{}" xmlns:a="{}" xmlns:pic="{}" xmlns:r="{}""#,
-            namespaces::W, namespaces::WP, namespaces::A, namespaces::PIC, namespaces::R
+            namespaces::W,
+            namespaces::WP,
+            namespaces::A,
+            namespaces::PIC,
+            namespaces::R
         );
         let picture = |blip: &str| {
             format!(
@@ -4994,7 +4997,10 @@ mod tests {
                         assert_eq!(saved[&path], source[&path], "{path}");
                     }
                 }
-                assert_eq!(saved["word/media/other.svg"], source["word/media/other.svg"]);
+                assert_eq!(
+                    saved["word/media/other.svg"],
+                    source["word/media/other.svg"]
+                );
             }
         }
     }
@@ -5013,7 +5019,8 @@ mod tests {
               <a:blip r:embed="" r:link="linked"><a:extLst>{ext}</a:extLst></a:blip>
               <a:blip r:embed="svg"><a:extLst>{ext}</a:extLst></a:blip>
             </root>"#,
-            namespaces::A, namespaces::R
+            namespaces::A,
+            namespaces::R
         );
         assert_eq!(
             svg_blips_in_part(&xml),
