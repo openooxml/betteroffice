@@ -2308,6 +2308,7 @@ fn plan_control<T: ReadTxn>(
         ));
     }
     if let Some(expected) = &step.expect
+        && !(matches!(edit, ControlEdit::Text(_)) && control.metadata.control_type == "checkbox")
         && current != Some(expected.text.as_str())
     {
         return Err(failure(
@@ -2825,7 +2826,10 @@ fn plan_checkbox<T: ReadTxn>(
     {
         return Err(unsupported("the checkbox glyph is not one text run"));
     }
-    let unchanged = checkbox_state(payload) == Some(checked);
+    let has_value = payload
+        .get("value")
+        .is_some_and(|value| !matches!(value, yrs::Any::Null | yrs::Any::Undefined));
+    let unchanged = checkbox_state(payload) == Some(checked) && !has_value;
     let effect = if unchanged {
         None
     } else {

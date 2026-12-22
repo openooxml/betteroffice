@@ -171,4 +171,76 @@ describe('setCheckbox', () => {
       session.destroy();
     }
   });
+
+  it('applies a tag fill in the body after the editor ticks one copy of a header box', async () => {
+    const header =
+      `<w:hdr xmlns:w="${W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">` +
+      `<w:p w14:paraId="0D000001">${checkbox(21, false)}</w:p></w:hdr>`;
+    const body =
+      `<w:p w14:paraId="0D000002"><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdA"/></w:sectPr></w:pPr><w:r><w:t>One</w:t></w:r></w:p>` +
+      `<w:p w14:paraId="0D000003"><w:sdt><w:sdtPr><w:tag w:val="name"/><w:id w:val="31"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Name</w:t></w:r></w:sdtContent></w:sdt></w:p>` +
+      `<w:p w14:paraId="0D000004"><w:r><w:t>Two</w:t></w:r></w:p>`;
+    const parts: PartsMap = new Map();
+    parts.set(
+      '[Content_Types].xml',
+      toBytes(
+        `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>`
+      )
+    );
+    parts.set(
+      '_rels/.rels',
+      toBytes(
+        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`
+      )
+    );
+    parts.set(
+      'word/_rels/document.xml.rels',
+      toBytes(
+        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdA" Type="${REL}/header" Target="header1.xml"/><Relationship Id="rIdB" Type="${REL}/header" Target="header1.xml"/></Relationships>`
+      )
+    );
+    parts.set(
+      'word/document.xml',
+      toBytes(
+        `<w:document xmlns:w="${W}" xmlns:r="${REL}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>${body}<w:sectPr><w:headerReference w:type="default" r:id="rIdB"/></w:sectPr></w:body></w:document>`
+      )
+    );
+    parts.set('word/header1.xml', toBytes(header));
+    const session = await open(new Uint8Array(rezipPartsToArrayBuffer(parts)));
+    try {
+      session.setContentControlValue('21', { kind: 'checkbox', checked: true });
+      applied(
+        session.applyEdits({
+          expectVersion: session.version(),
+          steps: [{ op: 'setContentControlText', target: { kind: 'tag', tag: 'name' }, text: 'Final' }],
+        })
+      );
+      const result = session.listContentControls();
+      if (!result.ok) throw new Error(result.failure.message);
+      expect(result.content.controls.find((control) => control.tag === 'name')?.value).toEqual({
+        kind: 'text',
+        text: 'Final',
+      });
+    } finally {
+      session.destroy();
+    }
+  });
+
+  it('saves a bare box as unchecked when a clear arrives only as a typed value', async () => {
+    const bare = checkbox(11, true).replace('<w14:checked w14:val="1"/>', '<w14:checked/>');
+    const session = await open(bodyPackage(`<w:p w14:paraId="1B000001">${bare}${yes}</w:p>`));
+    try {
+      session.setContentControlValue('11', { kind: 'checkbox', checked: false });
+      const result = applied(
+        session.applyEdits({ expectVersion: session.version(), steps: [tick('11', false)] })
+      );
+      expect(result.applied).toBe(true);
+      const saved = await savedDocument(session);
+      expect(saved).toContain('<w14:checked w14:val="0"/>');
+      expect(saved).toContain('<w:t>☐</w:t>');
+      expect(saved).not.toContain('☒');
+    } finally {
+      session.destroy();
+    }
+  });
 });

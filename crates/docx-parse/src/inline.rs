@@ -2323,13 +2323,24 @@ fn parse_sdt_list(element: &XmlElement, properties: &mut SdtProperties) {
     });
 }
 
+fn checkbox_attribute<'a>(element: &'a XmlElement, name: &str) -> Option<&'a str> {
+    element
+        .attribute(Some("w14"), name)
+        .or_else(|| element.attribute(Some("w"), name))
+        .or_else(|| {
+            element.attributes.iter().find_map(|(key, value)| {
+                key.rsplit_once(':')
+                    .filter(|(_, local)| *local == name)
+                    .map(|_| value.as_str())
+            })
+        })
+}
+
 fn parse_sdt_checkbox(element: &XmlElement, properties: &mut SdtProperties) {
     let checked = element
         .child_by_local_name("checked")
         .is_some_and(|checked| {
-            checked
-                .attribute(Some("w14"), "val")
-                .or_else(|| checked.attribute(Some("w"), "val"))
+            checkbox_attribute(checked, "val")
                 .is_none_or(|value| crate::xml::parse_on_off(value) == Some(true))
         });
     properties.checked = Some(checked);
@@ -2345,14 +2356,8 @@ fn parse_sdt_checkbox(element: &XmlElement, properties: &mut SdtProperties) {
 fn parse_checkbox_state(element: &XmlElement, name: &str) -> Option<SdtCheckboxGlyph> {
     let state = element.child_by_local_name(name)?;
     Some(SdtCheckboxGlyph {
-        value: state
-            .attribute(Some("w14"), "val")
-            .or_else(|| state.attribute(Some("w"), "val"))
-            .map(str::to_owned),
-        font: state
-            .attribute(Some("w14"), "font")
-            .or_else(|| state.attribute(Some("w"), "font"))
-            .map(str::to_owned),
+        value: checkbox_attribute(state, "val").map(str::to_owned),
+        font: checkbox_attribute(state, "font").map(str::to_owned),
     })
 }
 

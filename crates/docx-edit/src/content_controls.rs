@@ -999,8 +999,13 @@ fn same_control(copy: &ControlRecord, control: &ControlRecord) -> bool {
         control_id: original.metadata.control_id.clone(),
         ..copy_control.metadata.clone()
     };
+    let values_match = copy_control.value == original.value
+        || matches!(
+            (&copy_control.value, &original.value),
+            (ControlValue::Checkbox { .. }, ControlValue::Checkbox { .. })
+        );
     metadata == original.metadata
-        && copy_control.value == original.value
+        && values_match
         && copy_control.placement == original.placement
         && copy_control.multi_line == original.multi_line
         && copy_control.effective_lock == original.effective_lock

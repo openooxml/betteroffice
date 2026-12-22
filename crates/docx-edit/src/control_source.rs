@@ -114,12 +114,15 @@ fn policy_agrees<'a>(sdt: &'a XmlElement, scope: &mut Scope<'a>) -> bool {
     let parsed = docx_parse::parse_sdt_properties(sdt.child_by_local_name("sdtPr"), None, None);
     let mut lock = None;
     let mut bound = false;
+    let mut grouped = false;
     for properties in sdt.child_elements() {
         let mark = declare(properties, scope);
         if is_w(properties, scope, "sdtPr") {
             for child in properties.child_elements() {
                 let inner = declare(child, scope);
-                if is_w(child, scope, "lock") {
+                if is_w(child, scope, "group") {
+                    grouped = true;
+                } else if is_w(child, scope, "lock") {
                     lock = Some(
                         w_attribute(child, scope, "val")
                             .unwrap_or("unlocked")
@@ -133,7 +136,14 @@ fn policy_agrees<'a>(sdt: &'a XmlElement, scope: &mut Scope<'a>) -> bool {
         }
         scope.truncate(mark);
     }
-    parsed.lock == lock && parsed.data_binding.is_some() == bound
+    parsed.lock == lock
+        && parsed.data_binding.is_some() == bound
+        && (parsed.sdt_type != "group"
+            || grouped
+            || !matches!(
+                parsed.lock.as_deref(),
+                Some("contentLocked" | "sdtContentLocked")
+            ))
 }
 
 /// A WordprocessingML `w:sdt` of a part.

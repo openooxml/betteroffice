@@ -466,16 +466,6 @@ fn a_lock_outside_the_group_or_one_that_cannot_be_read_refuses() {
 
 #[test]
 fn a_box_whose_state_or_glyph_cannot_be_trusted_is_refused() {
-    let aliased = checkbox(11, false, "")
-        .replace(
-            "<w14:checkbox>",
-            r#"<x:checkbox xmlns:x="http://schemas.microsoft.com/office/word/2010/wordml">"#,
-        )
-        .replace("</w14:checkbox>", "</x:checkbox>")
-        .replace("<w14:checked w14:val", "<x:checked x:val")
-        .replace("<w14:checkedState w14:val", "<x:checkedState x:val")
-        .replace("<w14:uncheckedState w14:val", "<x:uncheckedState x:val")
-        .replace("w14:font", "x:font");
     let glyph_code = |code: &str| {
         checkbox(11, false, "").replace(
             r#"<w14:checkedState w14:val="2612""#,
@@ -487,7 +477,6 @@ fn a_box_whose_state_or_glyph_cannot_be_trusted_is_refused() {
         r#"<w:rPr><w:rPrChange w:id="5" w:author="A" w:date="2026-12-17T00:00:00Z"><w:rPr/></w:rPrChange>"#,
     );
     for box_xml in [
-        aliased,
         glyph_code("0000"),
         glyph_code("0009"),
         glyph_code("000A"),
@@ -586,4 +575,164 @@ fn steps_that_do_not_fit_a_box_are_refused() {
         }
     }
     assert_eq!(doc.encode_state_as_update_v1(), state);
+}
+
+fn typed_checkbox(doc: &EditingDoc, story: &str, checked: bool) {
+    let value = Any::from(std::collections::HashMap::from([
+        ("kind".to_owned(), Any::from("checkbox")),
+        ("checked".to_owned(), Any::Bool(checked)),
+    ]));
+    doc.set_embed_attrs(
+        &docx_edit::EditCtx::local("", ""),
+        docx_edit::Position::new(story, 0),
+        vec![("value".to_owned(), value)],
+    )
+    .unwrap();
+}
+
+fn header_payload(doc: &EditingDoc, story: &str) -> BTreeMap<String, Any> {
+    doc.story_segments(story)
+        .unwrap()
+        .into_iter()
+        .find_map(|segment| match segment.content {
+            SegmentContent::OtherEmbed { payload, .. } if payload.contains_key("checked") => {
+                Some(payload)
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_typed_tick_on_one_header_copy_keeps_the_copies_together() {
+    let header = format!(
+        r#"<w:hdr {}>{}</w:hdr>"#,
+        fixture::namespaces(),
+        para(
+            "0D000001",
+            &checkbox(21, false, r#"<w:tag w:val="agree"/>"#)
+        )
+    );
+    let body = format!(
+        r#"<w:p w14:paraId="0D000002"><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdA"/></w:sectPr></w:pPr>{}</w:p>{}{}<w:sectPr><w:headerReference w:type="default" r:id="rIdB"/></w:sectPr>"#,
+        run("One"),
+        para(
+            "0D000003",
+            r#"<w:sdt><w:sdtPr><w:tag w:val="name"/><w:id w:val="31"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Name</w:t></w:r></w:sdtContent></w:sdt>"#
+        ),
+        para("0D000004", &run("Two"))
+    );
+    let doc = EditingDoc::new(4242);
+    seed_from_docx(
+        &doc,
+        &Package::new(&body)
+            .part("header1.xml", "rIdA", "header", "header", &header)
+            .rel("rIdB", "header", "header1.xml")
+            .bytes(),
+    )
+    .unwrap();
+    typed_checkbox(&doc, "hf:rIdB", true);
+    apply(
+        &doc,
+        vec![
+            json!({"op": "setContentControlText", "target": {"kind": "tag", "tag": "name"}, "text": "Final"}),
+        ],
+    );
+    apply(&doc, vec![tick("21", true)]);
+    for story in ["hf:rIdA", "hf:rIdB"] {
+        let copy = header_payload(&doc, story);
+        assert_eq!(copy.get("checked"), Some(&Any::Bool(true)), "{story}");
+        assert!(
+            matches!(copy.get("value"), None | Some(Any::Null | Any::Undefined)),
+            "{story}"
+        );
+    }
+    assert_eq!(states(&doc), [("21".to_owned(), Some(true))]);
+}
+
+#[test]
+fn a_typed_clear_of_a_bare_box_is_written_not_left_as_a_no_op() {
+    let bare = checkbox(11, true, "").replace(r#"<w14:checked w14:val="1"/>"#, "<w14:checked/>");
+    let doc = open(&labelled("1B000001", &bare));
+    typed_checkbox(&doc, "body", false);
+    let applied = apply(&doc, vec![tick("11", false)]);
+    assert!(applied.applied && applied.receipts[0].changed);
+    assert_eq!(states(&doc), [("11".to_owned(), Some(false))]);
+    assert_eq!(glyph(&doc, "11").0, UNCHECKED);
+    assert!(raw_properties(&doc, "11").contains(r#"<w14:checked w14:val="0"/>"#));
+    assert!(matches!(
+        payload(&doc, "11").get("value"),
+        None | Some(Any::Null | Any::Undefined)
+    ));
+}
+
+#[test]
+fn a_box_spelled_with_another_prefix_for_its_state_reads_that_state() {
+    let aliased = checkbox(11, false, "")
+        .replace(
+            "<w14:checkbox>",
+            r#"<x:checkbox xmlns:x="http://schemas.microsoft.com/office/word/2010/wordml">"#,
+        )
+        .replace("</w14:checkbox>", "</x:checkbox>")
+        .replace("<w14:checked w14:val", "<x:checked x:val")
+        .replace("<w14:checkedState w14:val", "<x:checkedState x:val")
+        .replace("<w14:uncheckedState w14:val", "<x:uncheckedState x:val")
+        .replace("w14:font", "x:font")
+        .replace(
+            r#"<x:checkedState x:val="2612""#,
+            r#"<x:checkedState x:val="2611""#,
+        )
+        .replace(
+            r#"<x:uncheckedState x:val="2610""#,
+            r#"<x:uncheckedState x:val="25A1""#,
+        );
+    let doc = open(&labelled("1B000001", &aliased));
+    assert_eq!(states(&doc), [("11".to_owned(), Some(false))]);
+    apply(&doc, vec![tick("11", true)]);
+    assert_eq!(states(&doc), [("11".to_owned(), Some(true))]);
+    assert_eq!(glyph(&doc, "11").0, "\u{2611}");
+    assert!(raw_properties(&doc, "11").contains(r#"<x:checked x:val="1"/>"#));
+    apply(&doc, vec![tick("11", false)]);
+    assert_eq!(states(&doc), [("11".to_owned(), Some(false))]);
+    assert_eq!(glyph(&doc, "11").0, "\u{25A1}");
+    assert!(raw_properties(&doc, "11").contains(r#"<x:checked x:val="0"/>"#));
+}
+
+#[test]
+fn a_foreign_group_beside_a_content_lock_keeps_the_lock() {
+    let doc = open(&block(
+        r#"<w:id w:val="30"/><w:lock w:val="contentLocked"/><x:group xmlns:x="urn:other"/>"#,
+        &labelled("1B000001", &checkbox(11, false, "")),
+    ));
+    assert_eq!(
+        reason(&doc, vec![tick("11", true)]),
+        (
+            EditFailureCode::Unsupported,
+            Some(EditFailureReason::UnknownLock)
+        )
+    );
+    assert_eq!(states(&doc), [("11".to_owned(), Some(false))]);
+    let unlocked = open(&block(
+        r#"<w:id w:val="30"/><x:group xmlns:x="urn:other"/>"#,
+        &labelled("1B000001", &checkbox(11, false, "")),
+    ));
+    apply(&unlocked, vec![tick("11", true)]);
+    assert_eq!(states(&unlocked), [("11".to_owned(), Some(true))]);
+}
+
+#[test]
+fn a_text_step_with_expect_on_a_box_is_refused_for_its_type() {
+    let doc = open(&form(false, false));
+    assert_eq!(
+        reason(
+            &doc,
+            vec![
+                json!({"op": "setContentControlText", "target": {"kind": "ooxmlId", "ooxmlId": "11"}, "text": "x", "expect": {"text": UNCHECKED}}),
+            ]
+        ),
+        (
+            EditFailureCode::Unsupported,
+            Some(EditFailureReason::UnsupportedControlType)
+        )
+    );
 }
