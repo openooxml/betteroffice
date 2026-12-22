@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import JSZip from 'jszip';
-import { openDocx, type DocxAgentDocument } from '../src';
-import { tableCell, tableFixture } from './fixture';
+import { attachDocx, openDocx, type DocxAgentDocument } from '../src';
+import { fixture, tableCell, tableFixture } from './fixture';
 
 const opened: DocxAgentDocument[] = [];
 async function open(bytes: Uint8Array) {
@@ -25,6 +25,20 @@ function paragraphs(doc: DocxAgentDocument) {
   const items = doc.list({ limit: 100 }).items;
   return { items, cell: items.find(item => item.table && item.length === 0)!, label: items.find(item => item.text === 'Supplier name')! };
 }
+
+async function sample(body: string, header = '<w:p/>') {
+  const zip = await JSZip.loadAsync(await fixture());
+  const xml = await zip.file('word/document.xml')!.async('string');
+  zip.file('word/document.xml', xml.replace(/<w:body>[\s\S]*?<w:sectPr>/, `<w:body>${body}<w:sectPr>`));
+  zip.file('word/header1.xml', `<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${header}</w:hdr>`);
+  return open(await zip.generateAsync({ type: 'uint8array' }));
+}
+
+const fill = (doc: DocxAgentDocument, { ref, revision }: { ref: string; revision: number }) =>
+  doc.proposeAsync({ author: 'Form filler', edits: [{ paragraph: ref, revision, newText: 'Acme' }] });
+const change = 'w:id="11" w:author="Writer" w:date="2026-10-01T00:00:00Z"';
+const table = (content: string) => `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>${content}</w:tc></w:tr></w:tbl>`;
+const control = '<w:sdt><w:sdtPr><w:id w:val="7"/></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>';
 
 test('text proposed into an empty table-cell paragraph is accepted as a tracked insertion in that paragraph and changes nothing else', async () => {
   const source = await form();
@@ -125,3 +139,91 @@ test('a grep hit spread into an edit still proposes by its match', async () => {
   const proposal = doc.propose({ author: 'Form filler', edits: [{ ...hit!, newText: 'Vendor' }] });
   expect(proposal.changes).toMatchObject([{ oldText: 'Supplier', newText: 'Vendor' }]);
 });
+
+test('hidden hyperlink changes and tracked breaks refuse fills in the body, a cell and a header', async () => {
+  const hidden = `<w:p><w:hyperlink w:anchor="x"><w:ins ${change}><w:r><w:t>Pending</w:t></w:r></w:ins></w:hyperlink></w:p>`;
+  const page = `<w:p><w:ins ${change}><w:r><w:br w:type="page"/></w:r></w:ins></w:p>`;
+  const doc = await sample(hidden + table(hidden + page) + '<w:p/>', hidden + page + '<w:p/>');
+  for (const [story, count] of [['body', 1], ['body:t0:r0c0', 2], ['hf:header', 2]] as const) {
+    const items = doc.list({ story }).items;
+    for (let i = 0; i < count; i++) await expect(fill(doc, items[i]!)).rejects.toMatchObject({ code: 'UNSUPPORTED_TARGET' });
+  }
+  expect(doc.listProposals()).toHaveLength(0);
+  const blank = doc.list({ story: 'hf:header' }).items.at(-1)!;
+  await doc.accept((await fill(doc, blank)).id);
+  expect(doc.read(blank.ref).text).toBe('Acme');
+});
+
+test('a repeated paragraph ID does not hide a deletion, an empty run or empty text', async () => {
+  const p = '<w:p xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" w14:paraId="12345678">';
+  const deleted = `<w:hyperlink w:anchor="x"><w:del ${change}><w:r><w:delText>Pending</w:delText></w:r></w:del></w:hyperlink>`;
+  const doc = await sample(['', deleted, '<w:r/>', '<w:r><w:t/></w:r>'].map(content => p + content + '</w:p>').join(''));
+  const items = doc.list({ story: 'body' }).items;
+  for (const item of items.slice(1)) await expect(fill(doc, item)).rejects.toMatchObject({ code: 'UNSUPPORTED_TARGET' });
+  expect((await fill(doc, items[0]!)).status).toBe('pending');
+});
+
+test('a live page break on the paragraph mark and a neighbouring column break prevent filling', async () => {
+  const doc = await sample('<w:p/><w:p/><w:p><w:r><w:br w:type="column"/><w:t>Next</w:t></w:r></w:p>');
+  doc.session.applyRawOps('body', [{ op: 'setEmbedAttr', index: 0, key: 'pageBreakBeforeRun', value: true }]);
+  for (const item of doc.list({ story: 'body' }).items.slice(0, 2)) {
+    await expect(fill(doc, item)).rejects.toMatchObject({ code: 'UNSUPPORTED_TARGET' });
+  }
+});
+
+test('a tracked row or paragraph mark prevents filling, while a match in the row still proposes', async () => {
+  const row = `<w:trPr><w:del ${change}/></w:trPr>${tableCell('Supplier name')}<w:tc><w:p/></w:tc>`;
+  const doc = await open(await tableFixture([row]));
+  await expect(fill(doc, paragraphs(doc).cell)).rejects.toMatchObject({ code: 'PROTECTED_CONTENT' });
+  const [hit] = doc.grep({ query: 'Supplier' }).matches;
+  expect(doc.propose({ author: 'Form filler', edits: [{ match: hit!.match, newText: 'Vendor' }] }).status).toBe('pending');
+  const marked = await sample(`<w:p><w:pPr><w:rPr><w:ins ${change}/></w:rPr></w:pPr></w:p><w:p/>`);
+  await expect(fill(marked, marked.list().items[0]!)).rejects.toMatchObject({ code: 'PROTECTED_CONTENT' });
+});
+
+const begin = '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r></w:p>';
+const end = '<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>';
+
+test('a field protects table cells, nested cells and block controls within its span', async () => {
+  const doc = await sample(begin + table('<w:p/>' + table('<w:p/>') + '<w:p/>') + control + end);
+  for (const story of ['body:t0:r0c0', 'body:t0:r0c0:t0:r0c0', 'body:sdt0']) {
+    for (const item of doc.list({ story }).items) await expect(fill(doc, item)).rejects.toMatchObject({ code: 'PROTECTED_CONTENT' });
+  }
+});
+
+test('new paragraphs inside a field are protected and ones outside can be filled', async () => {
+  const doc = await sample('<w:p/>' + begin + '<w:p/>' + end + '<w:p/>');
+  const spans = doc.session.paragraphSpans('body');
+  doc.session.splitParagraph({ story: 'body', paraId: spans[2]!.paraId, offset: 0 });
+  doc.session.splitParagraph({ story: 'body', paraId: spans[4]!.paraId, offset: 0 });
+  const items = doc.list({ story: 'body' }).items;
+  await expect(fill(doc, items[3]!)).rejects.toMatchObject({ code: 'PROTECTED_CONTENT' });
+  for (const blank of [items[0]!, items[6]!]) {
+    await doc.accept((await fill(doc, blank)).id);
+    expect(doc.read(blank.ref).text).toBe('Acme');
+  }
+});
+
+for (const mode of ['headless', 'attached', 'peer']) {
+  test(`a control locked after proposing leaves the fill pending in ${mode} mode`, async () => {
+    const owner = await sample(control + '<w:p/>');
+    const doc = mode === 'headless' ? owner : attachDocx(owner.session, mode === 'peer' ? { editPeer: {
+      async proposeChanges(request) { return owner.session.proposeChanges(request); },
+      async setProposalStates(request) { return owner.session.setProposalStates(request); },
+      async withdrawProposals(request) { return owner.session.withdrawProposals(request); },
+    } } : {});
+    if (doc !== owner) opened.unshift(doc);
+    const blank = doc.list({ story: 'body:sdt0' }).items[0]!;
+    const proposal = await fill(doc, blank);
+    const lock = (value: string) => doc.session.applyRawOps('body', [{ op: 'setEmbedAttr', index: 0, key: 'lock', value }]);
+    lock('contentLocked');
+    const version = doc.session.version();
+    await expect(doc.accept(proposal.id)).rejects.toMatchObject({ code: 'PROTECTED_CONTENT' });
+    expect(doc.session.version()).toBe(version);
+    expect(doc.review(proposal.id)).toEqual(proposal);
+    expect(doc.read(blank.ref).text).toBe('');
+    lock('unlocked');
+    await doc.accept(proposal.id);
+    expect(doc.read(blank.ref).text).toBe('Acme');
+  });
+}
