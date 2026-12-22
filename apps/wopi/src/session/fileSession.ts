@@ -449,7 +449,7 @@ export class FileSession {
       joinedAt: now,
       postMessageOrigin: info.PostMessageOrigin ?? "",
       closeUrl: info.CloseUrl ?? "",
-      closePostMessage: info.ClosePostMessage === true,
+      closePostMessage: info.ClosePostMessage,
     });
     this.#users.set(user.id, user);
     this.#history.push(user);

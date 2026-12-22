@@ -897,6 +897,43 @@ fn accepts_and_rejects_source_revisions() {
 }
 
 #[test]
+fn accepts_a_negative_revision_by_its_listed_id() {
+    let tracked = concat!(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r>"#,
+        r#"<w:ins w:id="-3" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins>"#,
+        r#"<w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#,
+        r#"<w:p w14:paraId="1A000031"><w:r><w:t xml:space="preserve">Eta </w:t></w:r>"#,
+        r#"<w:del w:id="-7" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:delText>removed</w:delText></w:r></w:del>"#,
+        r#"<w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#
+    );
+    let source = package(&format!("{}{tracked}", body()));
+    let session = open(&source);
+    let listed: Value = serde_json::from_str(&session.list_revisions().unwrap()).unwrap();
+    let insertion = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|revision| revision["kind"] == "insertion")
+        .unwrap();
+    assert_eq!(insertion["revisionId"], "-3");
+    let target = serde_json::json!({ "revisionId": insertion["revisionId"] }).to_string();
+    let receipt: Value = serde_json::from_str(&session.accept_change(&target).unwrap()).unwrap();
+    assert_eq!(receipt["revisionIds"], serde_json::json!(["-3"]));
+
+    let remaining: Value = serde_json::from_str(&session.list_revisions().unwrap()).unwrap();
+    let remaining: Vec<&str> = remaining
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|revision| revision["revisionId"].as_str().unwrap())
+        .collect();
+    assert_eq!(remaining, ["-7"]);
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains(r#"<w:del w:id="-7""#), "{xml}");
+    assert!(!xml.contains(r#"<w:ins w:id="-3""#), "{xml}");
+}
+
+#[test]
 fn pinned_empty_source_deletion_native_save() {
     let tracked = concat!(
         r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r>"#,
