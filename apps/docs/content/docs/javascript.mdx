@@ -1179,12 +1179,13 @@ and master content is not exported, and every omission is a diagnostic.
 `maxBytes` counts UTF-8 bytes of compact JSON for structured exports and of
 Markdown text for Markdown exports. When `maxBlocks` or `maxBytes` cuts an
 export short, `truncated` is true. In Markdown, a table that does not fit ends
-after its last complete row. Each `<!-- pptx-export:N -->` marker maps a block
-back to its source in `anchors`. Markers are on by default. Pass
-`{ blockMarkers: false }` as the optional last argument to `exportMarkdown`,
-`exportPptxMarkdown` or `renderPptxMarkdown(content, markdownOptions)`
-to omit numbered comments and return empty `anchors`. The smaller supplied
-`maxBytes` applies, defaulting to 8 MiB.
+after its last complete row. If fewer than two rows fit, the table is left out.
+Each `<!-- pptx-export:N -->` marker maps a block back to its source in `anchors`.
+Markers are on by default. Pass `{ blockMarkers: false }` as the optional last
+argument to `exportMarkdown`, `exportPptxMarkdown` or
+`renderPptxMarkdown(content, markdownOptions)` to omit numbered comments and
+return empty `anchors`. The smaller supplied `maxBytes` applies, defaulting to
+8 MiB.
 
 ## Edit XLSX in version-checked batches
 

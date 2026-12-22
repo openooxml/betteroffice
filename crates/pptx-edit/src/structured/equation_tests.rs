@@ -286,24 +286,64 @@ fn each_equation_cell_uses_its_own_fallback() {
     assert_eq!(md.matches(MARKER).count(), 2);
 }
 
-#[test]
-fn a_table_cut_omits_the_source_diagnostic_of_an_unrendered_equation() {
+fn long_equation_table() -> String {
     let fallback = walk::tests::table_shape(20, false);
     let choice = fallback.replace("<a:r><a:t>right 19</a:t></a:r>", "<eq:m/>");
-    let bytes = deck(&alternate(&choice, &fallback));
-    let full = export_pptx_structured(&bytes, &Default::default()).unwrap();
-    let equation = |d: &ExportDiagnostic| {
-        d.code == ExportDiagnosticCode::UnsupportedContent
-            && matches!(d.anchor, Some(PptxAnchor::SourcePart { .. }))
+    alternate(&choice, &fallback)
+}
+
+fn equation_diagnostic(d: &ExportDiagnostic) -> bool {
+    d.code == ExportDiagnosticCode::UnsupportedContent
+        && matches!(d.anchor, Some(PptxAnchor::SourcePart { .. }))
+}
+
+#[test]
+fn cutting_a_duplicate_table_keeps_the_original_equation_diagnostic() {
+    let session = DeckSession::open(&deck(&long_equation_table()), 1).unwrap();
+    let first = read(&session);
+    let note = first
+        .diagnostics
+        .iter()
+        .find(|d| equation_diagnostic(d))
+        .unwrap();
+    let slide = &session.snapshot().unwrap().slides[0];
+    let ctx = crate::EditCtx::local("test");
+    session.duplicate_slide(&ctx, &slide.id, 1).unwrap();
+    let options = PptxMarkdownOptions {
+        max_bytes: Some(markdown(&first).len() as u32 + 1_024),
     };
-    assert!(full.diagnostics.iter().any(equation));
+    let cut = render_pptx_markdown(&read(&session), &options).unwrap();
+    assert!(cut.truncated);
+    assert_eq!(cut.markdown.matches("right 0").count(), 2);
+    assert_eq!(cut.markdown.matches(MARKER).count(), 1);
+    assert!(cut.diagnostics.contains(note));
+}
+
+#[test]
+fn a_table_cut_omits_diagnostics_for_its_equation_and_later_shapes() {
+    let table = long_equation_table();
+    let later = alternate(&shape(4, "<a:p><eq:m/></a:p>"), &shape(4, "<a:p/>"));
+    let bytes = deck(&format!(
+        r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="5" name="Group"/></p:nvGrpSpPr>
+        <p:grpSpPr/>{table}
+        <p:pic><p:nvPicPr><p:cNvPr id="3" name="Pic" descr="Logo"/></p:nvPicPr></p:pic>
+        {later}</p:grpSp>"#
+    ));
+    let full = export_pptx_markdown(&bytes, &Default::default()).unwrap();
+    assert!(full.markdown.contains("![Logo]()"));
+    let equations = full.diagnostics.iter().filter(|d| equation_diagnostic(d));
+    assert_eq!(equations.count(), 2);
+    let image = ExportDiagnosticCode::ImageDataOmitted;
+    assert!(full.diagnostics.iter().any(|d| d.code == image));
     let options = PptxExportOptions {
         max_bytes: Some(1_024),
         ..Default::default()
     };
     let cut = export_pptx_markdown(&bytes, &options).unwrap();
     assert!(cut.truncated && !cut.markdown.contains("right 19"));
-    assert!(!cut.diagnostics.iter().any(equation));
+    assert!(!cut.markdown.contains("Logo") && !cut.markdown.contains(MARKER));
+    assert!(!cut.diagnostics.iter().any(|d| d.code == image));
+    assert!(!cut.diagnostics.iter().any(equation_diagnostic));
 }
 
 #[test]
