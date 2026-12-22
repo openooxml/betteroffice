@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use crate::block::BlockContent;
 use crate::document::DocumentBody;
 use crate::header_footer::HeaderFooter;
-use crate::image::{Image, SVG_BLIP_EXTENSION_URI};
+use crate::image::Image;
 use crate::inline::{Hyperlink, InlineNode, Run, RunContent};
 use crate::notes::Note;
 use crate::numbering::NumberingDefinitions;
@@ -46,6 +46,7 @@ use super::parts::{
     serialize_footnotes_part, serialize_header_footer_part,
 };
 use super::raw::{validate_math_subtree, validate_raw_subtree, validate_replayed_fragment};
+use super::run::SVG_BLIP_EXTENSION_URI;
 use super::s10::SerializerDeterminism;
 use super::splice::changes_comment_references;
 use super::xml_writer::escape_xml;
@@ -935,8 +936,8 @@ fn set_story_drawings(context: &mut SerializerContext, xml: &str) {
     context.svg_blips = svg_blips_in_part(xml);
 }
 
-/// Unambiguous SVG relationships and whether the source blip had its own embed.
-fn svg_blips_in_part(xml: &str) -> HashMap<String, (String, bool)> {
+/// The SVG relationship of each PNG relationship whose every use in the part carries that SVG.
+fn svg_blips_in_part(xml: &str) -> HashMap<String, String> {
     use crate::paragraph_identity::{Tag, attribute, tags, unescaped};
 
     let mut blips = HashMap::new();
@@ -956,6 +957,9 @@ fn svg_blips_in_part(xml: &str) -> HashMap<String, (String, bool)> {
     for tag in &tags {
         if !tag.end {
             let name = crate::xml::local_name(tag.name);
+            if name == "imagedata" {
+                excluded.extend(relationship(tag, "r:id"));
+            }
             if name == "svgBlip"
                 && let [.., ("blip", _, ids), ("extLst", ..), ("ext", ext, _)] = path.as_mut_slice()
                 && attribute(ext, "uri")
@@ -971,29 +975,22 @@ fn svg_blips_in_part(xml: &str) -> HashMap<String, (String, bool)> {
         if (tag.end || tag.empty)
             && let Some(("blip", blip, mut ids)) = path.pop()
         {
-            let own = relationship(blip, "r:embed");
-            let has_embed = own.as_ref().is_some_and(|id| !id.is_empty());
-            let primary = own
-                .or_else(|| relationship(blip, "r:link"))
-                .filter(|id| !id.is_empty());
-            let linked_only = !has_embed && primary.is_some();
-            let Some(key) = primary.or_else(|| ids.first().cloned()) else {
-                continue;
-            };
             ids.dedup();
-            let [svg] = ids.as_slice() else {
-                excluded.insert(key);
+            let Some(png) = relationship(blip, "r:embed") else {
+                excluded.extend(relationship(blip, "r:link"));
                 continue;
             };
-            let pair = (svg.clone(), has_embed);
-            if linked_only || blips.get(&key).is_some_and(|previous| previous != &pair) {
-                excluded.insert(key);
-            } else {
-                blips.insert(key, pair);
+            match ids.as_slice() {
+                [svg] if blips.get(&png).is_none_or(|previous| previous == svg) => {
+                    blips.insert(png, svg.clone());
+                }
+                _ => {
+                    excluded.insert(png);
+                }
             }
         }
     }
-    blips.retain(|id, _| !excluded.contains(id));
+    blips.retain(|id, _| !id.is_empty() && !excluded.contains(id));
     blips
 }
 
@@ -2573,12 +2570,6 @@ fn serialize_comment_parts(
     } else {
         comments
     };
-    context.svg_blips = svg_blips_in_part(
-        package
-            .original_bytes(COMMENTS_PART)
-            .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            .unwrap_or_default(),
-    );
     let source_context = allow_source_splice
         .then(|| package.original_bytes(COMMENTS_PART))
         .flatten()
@@ -5018,9 +5009,9 @@ mod tests {
             .collect()
     }
 
-    fn picture_blip(own: &str, svg: &str) -> String {
+    fn picture_blip(png: &str, svg: &str) -> String {
         format!(
-            r#"<a:blip{own}><a:alphaModFix amt="50000"/><a:extLst><a:ext uri="{SVG_BLIP_EXTENSION_URI}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="{svg}"/></a:ext></a:extLst></a:blip>"#
+            r#"<a:blip r:embed="{png}"><a:alphaModFix amt="50000"/><a:extLst><a:ext uri="{SVG_BLIP_EXTENSION_URI}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="{svg}"/></a:ext></a:extLst></a:blip>"#
         )
     }
 
@@ -5043,8 +5034,8 @@ mod tests {
         let mut parts = part_map(&base_package(&format!(
             r#"<w:document {bindings}><w:body>{body}<w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr></w:body></w:document>"#
         )));
-        let header = picture(&picture_blip(r#" r:embed="png""#, "headerSvg"));
-        let note = picture(&picture_blip(r#" r:embed="png""#, "noteSvg"));
+        let header = picture(&picture_blip("png", "headerSvg"));
+        let note = picture(&picture_blip("png", "noteSvg"));
         parts.insert(
             "word/header1.xml".into(),
             format!("<w:hdr {bindings}>{header}</w:hdr>").into_bytes(),
@@ -5104,11 +5095,9 @@ mod tests {
     }
 
     #[test]
-    fn two_saves_keep_svg_pictures_in_the_body_header_and_footnotes() {
+    fn two_saves_keep_the_svg_beside_a_png_in_the_body_header_and_footnotes() {
         for container in ["inline", "anchor"] {
-            let pair = picture_blip(r#" r:embed="png""#, "bodySvg");
-            let only = picture_blip("", "other");
-            let original = picture_package(container, &[&pair, &only]);
+            let original = picture_package(container, &[&picture_blip("png", "bodySvg")]);
             let source = part_map(&original);
             let mut current = original;
             for _ in 0..2 {
@@ -5121,11 +5110,8 @@ mod tests {
                 ] {
                     let xml = String::from_utf8_lossy(&saved[&format!("word/{part}.xml")]);
                     assert!(xml.contains(&format!("</wp:{container}>")), "{xml}");
-                    let expected = picture_blip(r#" r:embed="png""#, svg);
+                    let expected = picture_blip("png", svg);
                     assert!(xml.contains(&expected), "{xml}");
-                    if part == "document" {
-                        assert!(xml.contains(&only), "{xml}");
-                    }
                     for path in [
                         format!("word/_rels/{part}.xml.rels"),
                         format!("word/media/{part}.png"),
@@ -5134,10 +5120,6 @@ mod tests {
                         assert_eq!(saved[&path], source[&path], "{path}");
                     }
                 }
-                assert_eq!(
-                    saved["word/media/other.svg"],
-                    source["word/media/other.svg"]
-                );
             }
         }
     }
@@ -5147,29 +5129,32 @@ mod tests {
         let uri = SVG_BLIP_EXTENSION_URI.to_ascii_lowercase();
         let ext = format!(r#"<a:ext uri="{uri}"><asvg:svgBlip r:embed="s&#118;g"/></a:ext>"#);
         let xml = format!(
-            r#"<root xmlns:a="{}" xmlns:r="{}" xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main">
+            r#"<root xmlns:a="{}" xmlns:r="{}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main">
               <a:blip r:embed="p&amp;g"><a:extLst>{ext}</a:extLst></a:blip>
               <a:blip r:embed="noList">{ext}</a:blip>
               <a:blip r:embed="wrong"><a:extLst><a:ext uri="{uri}"/><a:ext uri="other"><asvg:svgBlip r:embed="bad"/></a:ext></a:extLst></a:blip>
               <a:blip r:embed="nested"><a:other><a:extLst>{ext}</a:extLst></a:other></a:blip>
               <a:blip r:link="linked"><a:extLst>{ext}</a:extLst></a:blip>
               <a:blip r:embed="" r:link="linked"><a:extLst>{ext}</a:extLst></a:blip>
-              <a:blip r:embed="svg"><a:extLst>{ext}</a:extLst></a:blip>
+              <a:blip><a:extLst>{ext}</a:extLst></a:blip>
+              <a:blip r:embed=""><a:extLst>{ext}</a:extLst></a:blip>
+              <a:blip r:embed="shared"><a:extLst>{ext}</a:extLst></a:blip>
+              <v:imagedata r:id="shared"/>
             </root>"#,
             namespaces::A,
             namespaces::R
         );
         assert_eq!(
             svg_blips_in_part(&xml),
-            HashMap::from([("p&g".to_owned(), ("svg".to_owned(), true))])
+            HashMap::from([("p&g".to_owned(), "svg".to_owned())])
         );
     }
 
     #[test]
     fn pictures_sharing_a_png_need_the_same_svg() {
-        let pair = picture_blip(r#" r:embed="png""#, "bodySvg");
+        let pair = picture_blip("png", "bodySvg");
         for second in [
-            picture_blip(r#" r:embed="png""#, "other"),
+            picture_blip("png", "other"),
             r#"<a:blip r:embed="png"/>"#.to_owned(),
         ] {
             let original = picture_package("inline", &[&pair, &second]);
@@ -5182,7 +5167,7 @@ mod tests {
 
     #[test]
     fn a_replacement_png_does_not_inherit_the_svg() {
-        let pair = picture_blip(r#" r:embed="png""#, "bodySvg");
+        let pair = picture_blip("png", "bodySvg");
         let original = picture_package("inline", &[&pair]);
         let mut request = picture_request(&original);
         visit_new_images(&mut request.document.content, &mut |image| {

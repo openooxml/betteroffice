@@ -21,14 +21,13 @@ const EXTENSION =
   '<a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}">' +
   '<asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rIdSvg"/></a:ext></a:extLst>';
 const PAIR = `<a:blip r:embed="rIdPng">${EXTENSION}</a:blip>`;
-const SVG_ONLY = `<a:blip>${EXTENSION}</a:blip>`;
 
-function pictureDocx(blip: string): Uint8Array<ArrayBuffer> {
+function pictureDocx(): Uint8Array<ArrayBuffer> {
   const picture =
     '<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="457200"/>' +
     `<wp:docPr id="1" name="Picture 1"/><a:graphic><a:graphicData uri="${DRAWING}/picture">` +
     '<pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="Picture 1"/><pic:cNvPicPr/></pic:nvPicPr>' +
-    `<pic:blipFill>${blip}<a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
+    `<pic:blipFill>${PAIR}<a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
     '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="457200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>' +
     '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>';
   const parts = new Map<string, Uint8Array>([
@@ -45,17 +44,14 @@ function pictureDocx(blip: string): Uint8Array<ArrayBuffer> {
 describe('pictures stored with an SVG', () => {
   beforeAll(() => preloadEditWasm(new Uint8Array(readFileSync(WASM))), 30_000);
 
-  it.each([
-    ['beside a PNG copy', PAIR, 'rIdPng'],
-    ['without a PNG copy', SVG_ONLY, 'rIdSvg'],
-  ])('a resized picture keeps its SVG %s', async (_name, blip, rId) => {
+  it('a resized picture keeps the SVG beside its PNG copy', async () => {
     const session = await createYrsSession({ clientId: 47201 });
     try {
-      session.openDocx(pictureDocx(blip), true);
+      session.openDocx(pictureDocx(), true);
       const [picture] = session
         .storySegments('body')
         .flatMap((segment) => (segment.kind === 'embed' && segment.embedKind === 'image' ? [segment.payload] : []));
-      expect(picture).toMatchObject({ rId, src: expect.stringMatching(/^(media:\d+$|data:image\/)/) });
+      expect(picture).toMatchObject({ rId: 'rIdPng', src: expect.stringMatching(/^(media:\d+$|data:image\/)/) });
       const paraId = session.paragraphs('body')[0].paraId;
       session.setImageGeometryAt(
         { story: 'body', paraId, offset: 0 },
@@ -64,7 +60,7 @@ describe('pictures stored with an SVG', () => {
       const parts = unzipContainer((await saveYrsDocx(session)).bytes);
       const xml = new TextDecoder().decode(parts['word/document.xml']);
       expect(xml).toContain('<wp:extent cx="1828800" cy="914400"/>');
-      expect(xml).toContain(blip);
+      expect(xml).toContain(PAIR);
       const relationships = new TextDecoder().decode(parts['word/_rels/document.xml.rels']);
       expect(relationships).toMatch(/Id="rIdPng"[^>]*Target="media\/image1\.png"/);
       expect(relationships).toMatch(/Id="rIdSvg"[^>]*Target="media\/image2\.svg"/);

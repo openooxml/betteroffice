@@ -175,7 +175,7 @@ pub struct SerializerContext {
     rendered_page_breaks: Vec<bool>,
     chart_drawings: HashMap<String, String>,
     group_drawings: HashMap<String, String>,
-    pub(crate) svg_blips: HashMap<String, (String, bool)>,
+    pub(crate) svg_blips: HashMap<String, String>,
     warnings: Vec<String>,
     paragraph_replace_counts: BTreeMap<String, u32>,
     kept_unchanged: BTreeMap<String, u32>,

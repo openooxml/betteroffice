@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Word pictures stored as an SVG with a PNG copy keep the SVG when they are saved, and pictures stored only as an SVG are shown.
+Word pictures stored as an SVG with a PNG copy keep the SVG when they are saved.

@@ -3,7 +3,7 @@
 use crate::block::BlockContent;
 use crate::drawingml::{ShapeFill, ShapeOutline};
 use crate::formatting::TextFormatting;
-use crate::image::{Image, ImagePosition, ImageWrap, SVG_BLIP_EXTENSION_URI};
+use crate::image::{Image, ImagePosition, ImageWrap};
 use crate::inline::{Run, RunContent, RunPropertyChange};
 use crate::scalars::{ColorValue, ShadingProperties};
 use crate::shape::Shape;
@@ -1046,8 +1046,10 @@ fn write_auto_fit(writer: &mut XmlWriter, shape: &Shape) {
     }
 }
 
+/// The `a:ext` uri Office writes a blip's SVG relationship under.
+pub(crate) const SVG_BLIP_EXTENSION_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
+
 fn serialize_picture_graphic(image: &Image, id: &str, context: &SerializerContext) -> String {
-    let svg = context.svg_blips.get(&image.relationship_id);
     let relationship_id = if image.relationship_id.is_empty() {
         "rId1"
     } else {
@@ -1086,10 +1088,8 @@ fn serialize_picture_graphic(image: &Image, id: &str, context: &SerializerContex
         .end_element()
         .end_element()
         .start_element("pic:blipFill")
-        .start_element("a:blip");
-    if !matches!(svg, Some((_, false))) {
-        writer.attribute("r:embed", relationship_id);
-    }
+        .start_element("a:blip")
+        .attribute("r:embed", relationship_id);
     if image.opacity.is_some_and(|opacity| opacity < 1.0) {
         let amount = image.opacity.unwrap_or_default().clamp(0.0, 1.0) * 100_000.0;
         writer
@@ -1097,7 +1097,7 @@ fn serialize_picture_graphic(image: &Image, id: &str, context: &SerializerContex
             .attribute("amt", &int_attr(Some(amount)))
             .end_element();
     }
-    if let Some((svg_id, _)) = svg {
+    if let Some(svg_id) = context.svg_blips.get(&image.relationship_id) {
         writer
             .start_element("a:extLst")
             .start_element("a:ext")
