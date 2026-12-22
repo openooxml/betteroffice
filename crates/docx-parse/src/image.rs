@@ -193,7 +193,7 @@ fn parse_inline(
     let padding = parse_effect_extent(container.child_by_full_name("wp:effectExtent"));
     let properties = parse_doc_properties(container.child_by_full_name("wp:docPr"));
     let (blip_fill, blip) = find_blip_chain(container);
-    let relationship_id = extract_blip_id(blip);
+    let relationship_id = blip_relationship_id(blip);
     let resolved = resolve_image_data(&relationship_id, relationships, media);
     let transform = parse_picture_transform(container);
     let mut wrap = ImageWrap::named("inline");
@@ -285,7 +285,7 @@ fn parse_anchor(
         position.locked = locked.then_some(true);
     }
     let (blip_fill, blip) = find_blip_chain(container);
-    let relationship_id = extract_blip_id(blip);
+    let relationship_id = blip_relationship_id(blip);
     let resolved = resolve_image_data(&relationship_id, relationships, media);
     let transform = parse_picture_transform(container);
     let mut image = image_base(relationship_id, size, wrap);
@@ -661,6 +661,32 @@ fn extract_blip_id(blip: Option<&XmlElement>) -> String {
     })
     .unwrap_or_default()
     .to_owned()
+}
+
+/// The `a:ext` uri Office writes a blip's SVG relationship under.
+pub(crate) const SVG_BLIP_EXTENSION_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
+
+/// The image one `a:blip` embeds, falling back to its SVG extension.
+fn blip_relationship_id(blip: Option<&XmlElement>) -> String {
+    let own = extract_blip_id(blip);
+    if own.is_empty()
+        && let Some(svg) = blip.and_then(svg_blip)
+        && let Some(id) = svg.attribute(Some("r"), "embed")
+    {
+        return id.to_owned();
+    }
+    own
+}
+
+fn svg_blip(blip: &XmlElement) -> Option<&XmlElement> {
+    blip.child("a", "extLst")?
+        .children_named("a", "ext")
+        .filter(|extension| {
+            extension
+                .attribute(None, "uri")
+                .is_some_and(|uri| uri.eq_ignore_ascii_case(SVG_BLIP_EXTENSION_URI))
+        })
+        .find_map(|extension| extension.child_by_local_name("svgBlip"))
 }
 
 fn picture_properties(container: &XmlElement) -> Option<&XmlElement> {
@@ -1076,6 +1102,49 @@ mod tests {
                 assert_eq!(value["shapeType"].as_str(), expected);
                 assert_eq!(value["crop"]["left"], 0.1);
                 assert_eq!(value["size"]["width"], 1_000_000.0);
+            }
+        }
+    }
+
+    #[test]
+    fn pictures_use_their_own_relationship_before_the_svg() {
+        let relationships = RelationshipMap::from(
+            [("png", "media/a.png"), ("svg", "media/b.svg")].map(|(id, target)| {
+                (
+                    id.into(),
+                    Relationship {
+                        id: id.into(),
+                        relationship_type: "image".into(),
+                        target: target.into(),
+                        target_mode: Some(TargetMode::Internal),
+                    },
+                )
+            }),
+        );
+        let media = build_media_map(&[
+            ("word/media/a.png".into(), vec![1, 2, 3]),
+            ("word/media/b.svg".into(), b"<svg/>".to_vec()),
+        ]);
+        let png = Some("data:image/png;base64,AQID");
+        let svg = Some("data:image/svg+xml;base64,PHN2Zy8+");
+        let uri = SVG_BLIP_EXTENSION_URI;
+        for container in ["inline", "anchor"] {
+            for (own, uri, id, src) in [
+                (r#" r:embed="png""#, uri, "png", png),
+                (r#" r:link="png""#, uri, "png", png),
+                ("", uri, "svg", svg),
+                (r#" r:embed="""#, uri, "svg", svg),
+                (r#" r:embed="" r:link="png""#, uri, "svg", svg),
+                (r#" r:link="""#, uri, "svg", svg),
+                ("", "other", "", None),
+                (r#" r:embed="" r:link="png""#, "other", "", None),
+            ] {
+                let drawing = root(&format!(
+                    r#"<w:drawing><wp:{container}><wp:extent cx="1000000" cy="500000"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip{own}><a:extLst><a:ext uri="{uri}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="svg"/></a:ext></a:extLst></a:blip></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:{container}></w:drawing>"#
+                ));
+                let image = parse_drawing(&drawing, Some(&relationships), Some(&media)).unwrap();
+                assert_eq!(image.relationship_id, id, "{container} {own} {uri}");
+                assert_eq!(image.src.as_deref(), src, "{container} {own} {uri}");
             }
         }
     }

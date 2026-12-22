@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use crate::block::BlockContent;
 use crate::document::DocumentBody;
 use crate::header_footer::HeaderFooter;
-use crate::image::Image;
+use crate::image::{Image, SVG_BLIP_EXTENSION_URI};
 use crate::inline::{Hyperlink, InlineNode, Run, RunContent};
 use crate::notes::Note;
 use crate::numbering::NumberingDefinitions;
@@ -361,12 +361,10 @@ fn write_parts(
             .bytes("word/document.xml")
             .ok_or_else(|| save_error("selective save has no word/document.xml"))?;
         let mut context = SerializerContext::new(&request.determinism)?;
-        context.set_chart_drawings(chart_drawings_in_part(
+        set_story_drawings(
+            &mut context,
             &package.text("word/document.xml").unwrap_or_default(),
-        ));
-        context.set_group_drawings(group_drawings_in_part(
-            &package.text("word/document.xml").unwrap_or_default(),
-        ));
+        );
         let patched =
             build_source_patched_document_xml(&request.document, original, sources, &mut context)?;
         package.set_text("word/document.xml", patched);
@@ -538,12 +536,10 @@ fn write_parts(
             .original_bytes(&package.document_path)
             .and_then(|bytes| std::str::from_utf8(bytes).ok()),
     );
-    context.set_chart_drawings(chart_drawings_in_part(
+    set_story_drawings(
+        &mut context,
         &package.text(&package.document_path).unwrap_or_default(),
-    ));
-    context.set_group_drawings(group_drawings_in_part(
-        &package.text(&package.document_path).unwrap_or_default(),
-    ));
+    );
     let document_xml = if let Some(patched) = patched_parts.remove(&package.document_path) {
         String::from_utf8(patched).map_err(|error| save_error(error.to_string()))?
     } else if let Some(selective) = request.selective.as_ref() {
@@ -833,7 +829,75 @@ fn write_parts(
     Ok((bytes, context.take_report()))
 }
 
-/// Authored chart placements in one story part, keyed by relationship id.
+fn set_story_drawings(context: &mut SerializerContext, xml: &str) {
+    context.set_chart_drawings(chart_drawings_in_part(xml));
+    context.set_group_drawings(group_drawings_in_part(xml));
+    context.svg_blips = svg_blips_in_part(xml);
+}
+
+/// Unambiguous SVG relationships and whether the source blip had its own embed.
+fn svg_blips_in_part(xml: &str) -> HashMap<String, (String, bool)> {
+    use crate::paragraph_identity::{Tag, attribute, tags, unescaped};
+
+    let mut blips = HashMap::new();
+    if !xml.contains("svgBlip") {
+        return blips;
+    }
+    let Some(tags) = tags(xml) else {
+        return blips;
+    };
+    let relationship = |tag: &Tag<'_>, name: &str| {
+        attribute(tag, name)
+            .or_else(|| attribute(tag, crate::xml::local_name(name)))
+            .and_then(|range| unescaped(xml, range))
+    };
+    let mut excluded = HashSet::new();
+    let mut path: Vec<(&str, &Tag<'_>, Vec<String>)> = Vec::new();
+    for tag in &tags {
+        if !tag.end {
+            let name = crate::xml::local_name(tag.name);
+            if name == "svgBlip"
+                && let [.., ("blip", _, ids), ("extLst", ..), ("ext", ext, _)] =
+                    path.as_mut_slice()
+                && attribute(ext, "uri")
+                    .and_then(|range| unescaped(xml, range))
+                    .is_some_and(|uri| uri.eq_ignore_ascii_case(SVG_BLIP_EXTENSION_URI))
+                && let Some(id) = relationship(tag, "r:embed")
+                && !id.is_empty()
+            {
+                ids.push(id);
+            }
+            path.push((name, tag, Vec::new()));
+        }
+        if (tag.end || tag.empty)
+            && let Some(("blip", blip, mut ids)) = path.pop()
+        {
+            let own = relationship(blip, "r:embed");
+            let has_embed = own.as_ref().is_some_and(|id| !id.is_empty());
+            let primary = own
+                .or_else(|| relationship(blip, "r:link"))
+                .filter(|id| !id.is_empty());
+            let linked_only = !has_embed && primary.is_some();
+            let Some(key) = primary.or_else(|| ids.first().cloned()) else {
+                continue;
+            };
+            ids.dedup();
+            let [svg] = ids.as_slice() else {
+                excluded.insert(key);
+                continue;
+            };
+            let pair = (svg.clone(), has_embed);
+            if linked_only || blips.get(&key).is_some_and(|previous| previous != &pair) {
+                excluded.insert(key);
+            } else {
+                blips.insert(key, pair);
+            }
+        }
+    }
+    blips.retain(|id, _| !excluded.contains(id));
+    blips
+}
+
 /// The part's `w:drawing` elements whose graphic is a group or canvas, keyed by `wp:docPr` id.
 fn group_drawings_in_part(xml: &str) -> HashMap<String, String> {
     let mut drawings = HashMap::new();
@@ -939,6 +1003,7 @@ fn group_drawings_in_part(xml: &str) -> HashMap<String, String> {
     drawings
 }
 
+/// Authored chart placements in one story part, keyed by relationship id.
 fn chart_drawings_in_part(xml: &str) -> HashMap<String, String> {
     let drawing_prefix = declared_prefix(xml, &WORDPROCESSINGML_URIS, "w");
     let chart_prefix = declared_prefix(xml, &CHART_URIS, "c");
@@ -1621,12 +1686,7 @@ impl StoryParts<'_> {
         serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<String, ParseError> {
         let path = package.resolve_path(path);
-        context.set_chart_drawings(chart_drawings_in_part(
-            &package.text(path).unwrap_or_default(),
-        ));
-        context.set_group_drawings(group_drawings_in_part(
-            &package.text(path).unwrap_or_default(),
-        ));
+        set_story_drawings(context, &package.text(path).unwrap_or_default());
         let Some(part) = self.spliced.get(path) else {
             if self.strict && path == package.document_path {
                 return Err(save_error("section save requires a safe paragraph splice"));
@@ -2377,6 +2437,12 @@ fn serialize_comment_parts(
     } else {
         comments
     };
+    context.svg_blips = svg_blips_in_part(
+        package
+            .original_bytes(COMMENTS_PART)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .unwrap_or_default(),
+    );
     let source_context = allow_source_splice
         .then(|| package.original_bytes(COMMENTS_PART))
         .flatten()
@@ -4814,6 +4880,178 @@ mod tests {
             .expect("unzip")
             .into_iter()
             .collect()
+    }
+
+    fn picture_blip(own: &str, svg: &str) -> String {
+        format!(
+            r#"<a:blip{own}><a:alphaModFix amt="50000"/><a:extLst><a:ext uri="{SVG_BLIP_EXTENSION_URI}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="{svg}"/></a:ext></a:extLst></a:blip>"#
+        )
+    }
+
+    fn picture_package(container: &str, body: &[&str]) -> Vec<u8> {
+        let bindings = format!(
+            r#"xmlns:w="{}" xmlns:wp="{}" xmlns:a="{}" xmlns:pic="{}" xmlns:r="{}""#,
+            namespaces::W, namespaces::WP, namespaces::A, namespaces::PIC, namespaces::R
+        );
+        let picture = |blip: &str| {
+            format!(
+                r#"<w:p><w:r><w:drawing><wp:{container}><wp:extent cx="1000000" cy="500000"/><a:graphic><a:graphicData uri="{}"><pic:pic><pic:blipFill>{blip}</pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:{container}></w:drawing></w:r></w:p>"#,
+                namespaces::PIC
+            )
+        };
+        let body: String = body.iter().map(|blip| picture(blip)).collect();
+        let mut parts = part_map(&base_package(&format!(
+            r#"<w:document {bindings}><w:body>{body}<w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr></w:body></w:document>"#
+        )));
+        let header = picture(&picture_blip(r#" r:embed="png""#, "headerSvg"));
+        let note = picture(&picture_blip(r#" r:embed="png""#, "noteSvg"));
+        parts.insert(
+            "word/header1.xml".into(),
+            format!("<w:hdr {bindings}>{header}</w:hdr>").into_bytes(),
+        );
+        parts.insert(
+            "word/footnotes.xml".into(),
+            format!(
+                r#"<w:footnotes {bindings}><w:footnote w:id="1">{note}</w:footnote></w:footnotes>"#
+            )
+            .into_bytes(),
+        );
+        for (part, svg) in [
+            ("document", "bodySvg"),
+            ("header1", "headerSvg"),
+            ("footnotes", "noteSvg"),
+        ] {
+            let image = relationship_types::IMAGE;
+            let mut rels = format!(
+                r#"<Relationships xmlns="{}"><Relationship Id="png" Type="{image}" Target="media/{part}.png"/><Relationship Id="{svg}" Type="{image}" Target="media/{part}.svg"/>"#,
+                namespaces::PR
+            );
+            if part == "document" {
+                rels.push_str(&format!(
+                    r#"<Relationship Id="header" Type="{}" Target="header1.xml"/><Relationship Id="notes" Type="{}" Target="footnotes.xml"/><Relationship Id="other" Type="{image}" Target="media/other.svg"/>"#,
+                    relationship_types::HEADER, relationship_types::FOOTNOTES
+                ));
+            }
+            rels.push_str("</Relationships>");
+            parts.insert(format!("word/_rels/{part}.xml.rels"), rels.into_bytes());
+            parts.insert(format!("word/media/{part}.png"), part.as_bytes().to_vec());
+            parts.insert(
+                format!("word/media/{part}.svg"),
+                format!(r#"<svg id="{svg}"/>"#).into_bytes(),
+            );
+        }
+        parts.insert("word/media/other.svg".into(), b"<svg/>".to_vec());
+        ooxml_opc::rezip_parts(&parts.into_iter().collect::<Vec<_>>()).unwrap()
+    }
+
+    fn picture_request(original: &[u8]) -> S13SaveRequest {
+        let package = crate::parse_docx_s9_wire(original, Default::default())
+            .unwrap()
+            .document
+            .package;
+        serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": {
+                "content": package.document.content,
+                "finalSectionProperties": package.document.final_section_properties
+            },
+            "headerEntries": package.header_entries.unwrap_or_default(),
+            "footnotes": package.footnotes.unwrap_or_default(),
+            "relationshipEntries": package.relationship_entries,
+            "options": { "updateModifiedDate": false }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn two_saves_keep_svg_pictures_in_the_body_header_and_footnotes() {
+        for container in ["inline", "anchor"] {
+            let pair = picture_blip(r#" r:embed="png""#, "bodySvg");
+            let only = picture_blip("", "other");
+            let original = picture_package(container, &[&pair, &only]);
+            let source = part_map(&original);
+            let mut current = original;
+            for _ in 0..2 {
+                current = write_docx_s13(picture_request(&current), &current).unwrap();
+                let saved = part_map(&current);
+                for (part, svg) in [
+                    ("document", "bodySvg"),
+                    ("header1", "headerSvg"),
+                    ("footnotes", "noteSvg"),
+                ] {
+                    let xml = String::from_utf8_lossy(&saved[&format!("word/{part}.xml")]);
+                    assert!(xml.contains(&format!("</wp:{container}>")), "{xml}");
+                    let expected = picture_blip(r#" r:embed="png""#, svg);
+                    assert!(xml.contains(&expected), "{xml}");
+                    if part == "document" {
+                        assert!(xml.contains(&only), "{xml}");
+                    }
+                    for path in [
+                        format!("word/_rels/{part}.xml.rels"),
+                        format!("word/media/{part}.png"),
+                        format!("word/media/{part}.svg"),
+                    ] {
+                        assert_eq!(saved[&path], source[&path], "{path}");
+                    }
+                }
+                assert_eq!(saved["word/media/other.svg"], source["word/media/other.svg"]);
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_blips_own_svg_extension_counts() {
+        let uri = SVG_BLIP_EXTENSION_URI.to_ascii_lowercase();
+        let ext = format!(r#"<a:ext uri="{uri}"><asvg:svgBlip r:embed="s&#118;g"/></a:ext>"#);
+        let xml = format!(
+            r#"<root xmlns:a="{}" xmlns:r="{}" xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main">
+              <a:blip r:embed="p&amp;g"><a:extLst>{ext}</a:extLst></a:blip>
+              <a:blip r:embed="noList">{ext}</a:blip>
+              <a:blip r:embed="wrong"><a:extLst><a:ext uri="{uri}"/><a:ext uri="other"><asvg:svgBlip r:embed="bad"/></a:ext></a:extLst></a:blip>
+              <a:blip r:embed="nested"><a:other><a:extLst>{ext}</a:extLst></a:other></a:blip>
+              <a:blip r:link="linked"><a:extLst>{ext}</a:extLst></a:blip>
+              <a:blip r:embed="" r:link="linked"><a:extLst>{ext}</a:extLst></a:blip>
+              <a:blip r:embed="svg"><a:extLst>{ext}</a:extLst></a:blip>
+            </root>"#,
+            namespaces::A, namespaces::R
+        );
+        assert_eq!(
+            svg_blips_in_part(&xml),
+            HashMap::from([("p&g".to_owned(), ("svg".to_owned(), true))])
+        );
+    }
+
+    #[test]
+    fn pictures_sharing_a_png_need_the_same_svg() {
+        let pair = picture_blip(r#" r:embed="png""#, "bodySvg");
+        for second in [
+            picture_blip(r#" r:embed="png""#, "other"),
+            r#"<a:blip r:embed="png"/>"#.to_owned(),
+        ] {
+            let original = picture_package("inline", &[&pair, &second]);
+            let saved = part_map(&write_docx_s13(picture_request(&original), &original).unwrap());
+            let xml = String::from_utf8_lossy(&saved["word/document.xml"]);
+            assert_eq!(xml.matches(r#"<a:blip r:embed="png""#).count(), 2);
+            assert!(!xml.contains("svgBlip"), "{xml}");
+        }
+    }
+
+    #[test]
+    fn a_replacement_png_does_not_inherit_the_svg() {
+        let pair = picture_blip(r#" r:embed="png""#, "bodySvg");
+        let original = picture_package("inline", &[&pair]);
+        let mut request = picture_request(&original);
+        visit_new_images(&mut request.document.content, &mut |image| {
+            image.relationship_id.clear();
+            image.src = Some("data:image/png;base64,AQID".into());
+            Ok(())
+        })
+        .unwrap();
+        let saved = part_map(&write_docx_s13(request, &original).unwrap());
+        let xml = String::from_utf8_lossy(&saved["word/document.xml"]);
+        assert_eq!(saved["word/media/image1.png"], [1, 2, 3]);
+        assert!(xml.contains(r#"<a:blip r:embed="rId1""#), "{xml}");
+        assert!(!xml.contains("svgBlip"), "{xml}");
     }
 
     #[test]
