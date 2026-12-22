@@ -3582,9 +3582,7 @@ fn a_loaded_insertion_saves_the_authors_bytes() {
     ] {
         let author = open(&source);
         let id = key(&author, "body", "Oryx");
-        author
-            .insert_text("body", &id, 1, "X", None, None)
-            .unwrap();
+        author.insert_text("body", &id, 1, "X", None, None).unwrap();
         let saved = save(&author);
         assert!(document_xml(&saved.bytes).contains("OXryx"));
 
