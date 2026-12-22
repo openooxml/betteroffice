@@ -19,11 +19,12 @@ use super::{
 };
 
 /// Renders `content` as Markdown within `options.max_bytes`, stopping at a block boundary.
+/// Rendering an already exported structure prints hidden text; `export_markdown` leaves it out.
 pub fn render_docx_markdown(
     content: &DocxStructuredContent,
     options: &MarkdownOptions,
 ) -> Result<MarkdownContent, ExportFailure> {
-    render(content, options.max_bytes, HashMap::new())
+    render(content, options.max_bytes, HashMap::new(), false)
 }
 
 /// The page map of a paged export, as Markdown page markers read it.
@@ -58,6 +59,7 @@ impl<'a> From<&'a DocxSnapshotLayoutMap> for PageAnnotations<'a> {
 /// followed by `<!-- docx-pages: N=label ... -->`, the physical page indexes and displayed
 /// labels of every page showing the block, labels percent-encoded; no page break is inserted
 /// into the text. The map must belong to `content`.
+/// Rendering an already exported structure prints hidden text; `export_markdown` leaves it out.
 pub fn render_docx_markdown_with_pages(
     content: &DocxStructuredContent,
     pages: PageAnnotations<'_>,
@@ -100,7 +102,7 @@ pub fn render_docx_markdown_with_pages(
             annotations.insert(node.to_owned(), marker);
         }
     }
-    render(content, options.max_bytes, annotations)
+    render(content, options.max_bytes, annotations, false)
 }
 
 /// A displayed page label with everything but ASCII letters and digits percent-encoded.
@@ -116,10 +118,11 @@ fn page_label(label: &str) -> String {
     output
 }
 
-fn render(
+pub(super) fn render(
     content: &DocxStructuredContent,
     max_bytes: Option<u32>,
     pages: HashMap<String, String>,
+    omit_hidden: bool,
 ) -> Result<MarkdownContent, ExportFailure> {
     let max_bytes = byte_limit(max_bytes)?;
     let mut renderer = Renderer {
@@ -132,17 +135,20 @@ fn render(
         max_bytes,
         truncated: false,
         in_list: false,
+        omit_hidden,
         hidden_ancestors: Vec::new(),
         pages,
     };
-    let hidden_notes = hidden_notes(content);
+    let hidden_notes = omit_hidden.then(|| hidden_notes(content));
     'stories: for story in &content.stories {
         let note = match (story.kind, story.note_id.as_deref()) {
             (StoryKind::Footnote, Some(id)) => Some(("fn", id)),
             (StoryKind::Endnote, Some(id)) => Some(("en", id)),
             _ => None,
         };
-        if note.is_some_and(|key| hidden_notes.contains(&key)) {
+        if let Some(hidden) = &hidden_notes
+            && note.is_some_and(|key| hidden.contains(&key))
+        {
             renderer.lossy(HIDDEN);
             continue;
         }
@@ -205,6 +211,7 @@ fn render(
 const UNLINKED: &str =
     "Link targets other than http, https, mailto and internal anchors are not linked.";
 const HIDDEN: &str = "Hidden text is left out.";
+pub(super) const HIDDEN_VISIBLE: &str = "Hidden text is rendered as visible text.";
 
 #[derive(Default)]
 struct Renderer {
@@ -220,6 +227,7 @@ struct Renderer {
     max_bytes: usize,
     truncated: bool,
     in_list: bool,
+    omit_hidden: bool,
     hidden_ancestors: Vec<u8>,
     /// Page markers by block id.
     pages: HashMap<String, String>,
@@ -722,7 +730,9 @@ impl Renderer {
     }
 
     fn end_list(&mut self) {
-        self.hidden_ancestors.clear();
+        if self.omit_hidden {
+            self.hidden_ancestors.clear();
+        }
         if self.in_list {
             self.in_list = false;
             self.push("\n");
@@ -797,17 +807,23 @@ impl Renderer {
         let mut output = String::new();
         let mut indent = String::new();
         if let BlockKind::ListItem { list, .. } = &block.content {
-            while self
-                .hidden_ancestors
-                .last()
-                .is_some_and(|&level| level >= list.level)
-            {
-                self.hidden_ancestors.pop();
+            let mut level = usize::from(list.level);
+            if self.omit_hidden {
+                while self
+                    .hidden_ancestors
+                    .last()
+                    .is_some_and(|&level| level >= list.level)
+                {
+                    self.hidden_ancestors.pop();
+                }
+                level -= self.hidden_ancestors.len();
             }
-            indent = "    ".repeat(usize::from(list.level) - self.hidden_ancestors.len());
+            indent = "    ".repeat(level);
             output.push_str(&indent);
         } else {
-            self.hidden_ancestors.clear();
+            if self.omit_hidden {
+                self.hidden_ancestors.clear();
+            }
             if self.in_list {
                 self.in_list = false;
                 output.push('\n');
@@ -824,7 +840,7 @@ impl Renderer {
                 output.push_str("\n\n");
             }
             BlockKind::Heading { paragraph, .. } | BlockKind::ListItem { paragraph, .. }
-                if visibility(&paragraph.inlines) == Some(false) =>
+                if self.omit_hidden && visibility(&paragraph.inlines) == Some(false) =>
             {
                 if let BlockKind::ListItem { list, .. } = &block.content {
                     self.hidden_ancestors.push(list.level);
@@ -1032,7 +1048,7 @@ impl Renderer {
                     let _ = write!(output, "<p>{}</p>", self.html_inlines(&paragraph.inlines));
                 }
                 BlockKind::Heading { paragraph, .. } | BlockKind::ListItem { paragraph, .. }
-                    if visibility(&paragraph.inlines) == Some(false) =>
+                    if self.omit_hidden && visibility(&paragraph.inlines) == Some(false) =>
                 {
                     self.lossy(HIDDEN);
                 }
@@ -1166,7 +1182,10 @@ impl Renderer {
                 FormattingMark::Underline { .. } => format!("<u>{text}</u>"),
                 FormattingMark::Subscript => format!("<sub>{text}</sub>"),
                 FormattingMark::Superscript => format!("<sup>{text}</sup>"),
-                FormattingMark::Hidden => return String::new(),
+                FormattingMark::Hidden => {
+                    self.lossy(HIDDEN_VISIBLE);
+                    text
+                }
             };
         }
         text
@@ -1203,9 +1222,10 @@ impl Renderer {
         write: impl Fn(&mut Self, &Inline) -> String,
     ) -> String {
         let mut output = String::new();
-        if !inlines
-            .iter()
-            .any(|inline| inline_visible(inline) == Some(false))
+        if !self.omit_hidden
+            || !inlines
+                .iter()
+                .any(|inline| inline_visible(inline) == Some(false))
         {
             for inline in inlines {
                 if self.over() {
@@ -1333,7 +1353,10 @@ impl Renderer {
                 FormattingMark::Underline { .. } => format!("<u>{core}</u>"),
                 FormattingMark::Subscript => format!("<sub>{core}</sub>"),
                 FormattingMark::Superscript => format!("<sup>{core}</sup>"),
-                FormattingMark::Hidden => return String::new(),
+                FormattingMark::Hidden => {
+                    self.lossy(HIDDEN_VISIBLE);
+                    core
+                }
             };
         }
         format!(
@@ -1444,10 +1467,9 @@ mod tests {
     fn render(inlines: Vec<Inline>) -> (String, String) {
         let table = table(1, 2, vec![paragraph(inlines.clone())]);
         let markdown = |block: Block| {
-            let mut markdown =
-                render_docx_markdown(&content(vec![block]), &MarkdownOptions::default())
-                    .unwrap()
-                    .markdown;
+            let mut markdown = super::render(&content(vec![block]), None, HashMap::new(), true)
+                .unwrap()
+                .markdown;
             for marker in [
                 "<!-- docx-story: body body -->",
                 "<!-- docx-export:0 -->",
@@ -1528,7 +1550,36 @@ mod tests {
     }
 
     fn markdown(blocks: Vec<Block>) -> MarkdownContent {
-        render_docx_markdown(&content(blocks), &MarkdownOptions::default()).unwrap()
+        super::render(&content(blocks), None, HashMap::new(), true).unwrap()
+    }
+
+    #[test]
+    fn public_renderers_print_hidden_text_in_markdown_and_html() {
+        let mut blocks = vec![
+            heading(vec![hidden(text("Title", None))]),
+            item(vec![hidden(text("Entry", None))]),
+        ];
+        blocks.push(table(1, 2, blocks.clone()));
+        let doc = content(blocks);
+        let result = render_docx_markdown(&doc, &MarkdownOptions::default()).unwrap();
+        for text in ["# Title", "1. Entry", "<h1>Title</h1>", "<p>1. Entry</p>"] {
+            assert!(result.markdown.contains(text), "{}", result.markdown);
+        }
+        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(result.diagnostics[0].code, DiagnosticCode::MarkdownLossy);
+        assert_eq!(
+            result.diagnostics[0].message,
+            "Hidden text is rendered as visible text."
+        );
+        let pages = PageAnnotations {
+            export_fingerprint: &export_fingerprint(&doc),
+            pages: &[],
+            fragments: &[],
+        };
+        assert_eq!(
+            render_docx_markdown_with_pages(&doc, pages, &PageMarkdownOptions::default()).unwrap(),
+            result
+        );
     }
 
     #[test]
@@ -1568,13 +1619,8 @@ mod tests {
             text("kept", None),
         ]);
         for block in [block.clone(), table(1, 2, vec![block])] {
-            let result = render_docx_markdown(
-                &content(vec![block]),
-                &MarkdownOptions {
-                    max_bytes: Some(1024),
-                },
-            )
-            .unwrap();
+            let result =
+                super::render(&content(vec![block]), Some(1024), HashMap::new(), true).unwrap();
             assert!(!result.truncated);
             assert!(result.markdown.contains("kept"));
         }
@@ -1752,7 +1798,7 @@ mod tests {
                 blocks: vec![first, paragraph(vec![text("next", None)])],
                 ..doc.stories[0].clone()
             });
-            let result = render_docx_markdown(&doc, &MarkdownOptions::default()).unwrap();
+            let result = super::render(&doc, None, HashMap::new(), true).unwrap();
             let expected = format!("<!-- docx-export:1 -->\n{label}\n\n<!-- docx-export:2 -->");
             assert!(result.markdown.contains(&expected));
         }
@@ -1835,7 +1881,7 @@ mod tests {
                 };
                 doc.stories.insert(0, story);
             }
-            let result = render_docx_markdown(&doc, &MarkdownOptions::default()).unwrap();
+            let result = super::render(&doc, None, HashMap::new(), true).unwrap();
             assert!(!result.markdown.contains("secret"));
             assert!(!result.markdown.contains("note:1"));
             assert!(result.markdown.contains("shared"));
@@ -1857,7 +1903,7 @@ mod tests {
             inlines.push(inline);
         }
         doc.stories[0].blocks.push(paragraph(inlines));
-        let result = render_docx_markdown(&doc, &MarkdownOptions::default()).unwrap();
+        let result = super::render(&doc, None, HashMap::new(), true).unwrap();
         assert_eq!(result.markdown, markdown(vec![paragraph(vec![])]).markdown);
     }
 

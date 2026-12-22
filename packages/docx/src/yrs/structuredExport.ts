@@ -139,7 +139,7 @@ export interface DocxExportCell {
 export type DocxExportInline = {
   id: string;
   anchor: DocxAnchor;
-  /** `null` when the export excludes formatting, except for the hidden mark of hidden content. */
+  /** `null` when the export excludes formatting. */
   marks: DocxFormattingMark[] | null;
   link: { href: string; title: string | null } | null;
   /** Revision attribution; only the markup view carries any. */
@@ -214,7 +214,6 @@ export type DocxExportDiagnostic = ExportDiagnostic<DocxExportDiagnosticCode, Do
  * What to export. `revisionView` is required; `stories` defaults to `['body']`,
  * `includeFormatting` to `true`, `maxBlocks` to 10,000 (at most 1,000,000; every nested block
  * counts) and `maxBytes` to 8,388,608 (1,024 to 67,108,864, measured on the compact JSON).
- * Without formatting, hidden content still keeps its hidden mark.
  */
 export interface DocxExportOptions {
   revisionView: DocxRevisionView;

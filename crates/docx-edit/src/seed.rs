@@ -1431,24 +1431,17 @@ impl SourceMetadata {
         ))
     }
 
-    pub(crate) fn run_style_toggles_hidden(&self, style_id: &str) -> bool {
-        boolean(field(self.styles.run_style_own(Some(style_id)), "hidden")) == Some(true)
+    pub(crate) fn hidden_result_run(&self, style: Option<&str>, run: &Value, text: &str) -> bool {
+        let formatting = self
+            .styles
+            .effective_run_formatting(style, run.get("formatting"));
+        boolean(field(formatting.as_ref(), "hidden")) == Some(true)
+            && cached_run_texts(run).flat_map(str::bytes).eq(text.bytes())
     }
 
-    /// Whether both paragraph styles give runs the same exported marks.
-    pub(crate) fn same_run_marks(
-        &self,
-        left: Option<&str>,
-        right: Option<&str>,
-        include_formatting: bool,
-    ) -> bool {
-        if !include_formatting {
-            let hidden = |style_id: Option<&str>| {
-                let style = self.styles.resolve_paragraph_style(style_id);
-                boolean(field(style.run.as_deref(), "hidden")) == Some(true)
-            };
-            return hidden(left) == hidden(right);
-        }
+    /// Whether paragraph styles `left` and `right` give runs the same bold, italic, underline,
+    /// strike, vertical alignment and hidden state.
+    pub(crate) fn same_run_marks(&self, left: Option<&str>, right: Option<&str>) -> bool {
         let marks = |style_id: Option<&str>| {
             let style = self.styles.resolve_paragraph_style(style_id);
             [

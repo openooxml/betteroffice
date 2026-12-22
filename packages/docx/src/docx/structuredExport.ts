@@ -70,7 +70,10 @@ export async function exportDocxMarkdown(
   return unwrap(wasm.exportDocxMarkdownJson(bytes, JSON.stringify(options)));
 }
 
-/** Renders structured content (schema version 1) as Markdown. */
+/**
+ * Renders structured content (schema version 1) as Markdown.
+ * Rendering an already exported structure prints hidden text; `exportMarkdown` leaves it out.
+ */
 export async function renderDocxMarkdown(
   content: DocxStructuredContent,
   options: DocxMarkdownOptions = {}
@@ -201,6 +204,7 @@ export async function exportDocxStructuredWithPages(
  * `<!-- docx-pages: N=label ... -->`: the physical page indexes and percent-encoded displayed
  * labels of every page showing the block. No page break is written into the text. Throws
  * {@link DocxExportError} when the page map was not captured with the content.
+ * Rendering an already exported structure prints hidden text; `exportMarkdown` leaves it out.
  */
 export async function renderDocxMarkdownWithPages(
   content: DocxPagedStructuredContent<DocxLayoutMap | DocxSnapshotLayoutMap>,

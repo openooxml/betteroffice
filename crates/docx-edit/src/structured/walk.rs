@@ -591,7 +591,7 @@ struct Exporter<'a> {
     counts: BTreeMap<DiagnosticCode, usize>,
     stopped: bool,
     excluded_revision: bool,
-    omit_hidden_mark: bool,
+    show_hidden: bool,
     sections: Vec<Section>,
     /// The index in `sections` of the section each paragraph ends.
     section_ends: HashMap<String, usize>,
@@ -718,7 +718,7 @@ impl<'a> Exporter<'a> {
             counts: BTreeMap::new(),
             stopped: false,
             excluded_revision: false,
-            omit_hidden_mark: false,
+            show_hidden: false,
             sections: Vec::new(),
             section_ends: HashMap::new(),
             story_ids: BTreeSet::new(),
@@ -734,6 +734,29 @@ impl<'a> Exporter<'a> {
 
     fn view(&self) -> RevisionView {
         self.options.view
+    }
+
+    fn marks(&mut self, attr: impl Fn(&str) -> Option<Any>) -> Option<Vec<FormattingMark>> {
+        let marks = if self.options.include_formatting {
+            marks_of(attr)
+        } else if self.options.markdown && any_flag(attr("hidden").as_ref()) {
+            vec![FormattingMark::Hidden]
+        } else {
+            return None;
+        };
+        if !self.show_hidden || !marks.contains(&FormattingMark::Hidden) {
+            return Some(marks);
+        }
+        self.without_hidden(marks)
+    }
+
+    fn without_hidden(&mut self, mut marks: Vec<FormattingMark>) -> Option<Vec<FormattingMark>> {
+        let code = DiagnosticCode::MarkdownLossy;
+        if !self.counts.contains_key(&code) && !self.pending_counts.contains_key(&code) {
+            self.note(code, Severity::Info, None, markdown::HIDDEN_VISIBLE);
+        }
+        marks.retain(|mark| *mark != FormattingMark::Hidden);
+        self.options.include_formatting.then_some(marks)
     }
 
     fn read(&self) -> Option<&'a ReadSource> {
@@ -1077,15 +1100,6 @@ impl<'a> Exporter<'a> {
                 self.section_ends.entry(end.clone()).or_insert(index);
             }
         }
-    }
-
-    /// Without formatting only the hidden mark is kept, and only where this view knows it.
-    fn marks(&self, attr: impl Fn(&str) -> Option<Any>) -> Option<Vec<FormattingMark>> {
-        if self.options.include_formatting {
-            return Some(marks_of(attr));
-        }
-        (!self.omit_hidden_mark && any_flag(attr("hidden").as_ref()))
-            .then(|| vec![FormattingMark::Hidden])
     }
 
     /// The stories to export in output order, plus the envelope diagnostics.
@@ -2478,6 +2492,10 @@ impl<'a> Exporter<'a> {
             Some(Any::Array(grid)) => grid.len() as u32,
             _ => 0,
         };
+        let outer = self.show_hidden;
+        self.show_hidden |= self.options.markdown
+            && any_map(payload.get("tblPr"))
+                .is_some_and(|props| present(props.get("tblPrChange")).is_some());
         let table = match layout {
             Some(layout) => {
                 let layout: &TableLayout = layout;
@@ -2514,6 +2532,7 @@ impl<'a> Exporter<'a> {
                 )
             }
         };
+        self.show_hidden = outer;
         Block {
             id: String::new(),
             anchor,
@@ -2827,8 +2846,6 @@ impl<'a> Exporter<'a> {
         };
         let previous = change.and_then(|change| any_map(change.get("previousFormatting")));
         let empty = HashMap::new();
-        let include_formatting = self.options.include_formatting;
-        let mut style_visibility_changed = false;
         if view != RevisionView::Accepted
             && let Some(change) = change
         {
@@ -2852,14 +2869,10 @@ impl<'a> Exporter<'a> {
                 );
             }
             let marks_differ = style_differs
+                && self.options.include_formatting
                 && self.source.is_none_or(|source| {
-                    !source.same_run_marks(
-                        paragraph.style_id.as_deref(),
-                        original_style,
-                        include_formatting,
-                    )
+                    !source.same_run_marks(paragraph.style_id.as_deref(), original_style)
                 });
-            style_visibility_changed = marks_differ && !include_formatting;
             let reason = if differs("numPr") {
                 Some(
                     "A tracked paragraph formatting change alters this paragraph's numbering, which this view cannot reconstruct.",
@@ -2868,7 +2881,7 @@ impl<'a> Exporter<'a> {
                 Some(
                     "A tracked paragraph formatting change alters this paragraph's style or outline level, which the markup view cannot attribute.",
                 )
-            } else if marks_differ && include_formatting {
+            } else if marks_differ {
                 Some(
                     "A tracked paragraph style change alters the style's run formatting, which this view cannot reconstruct in the paragraph's marks.",
                 )
@@ -2879,13 +2892,13 @@ impl<'a> Exporter<'a> {
                 return self.unreconstructed(anchor, "w:p", reason);
             }
         }
-        let run_marks_differ = view != RevisionView::Accepted
+        let check_marks = view != RevisionView::Accepted && self.options.include_formatting;
+        let run_changes = (check_marks || self.options.markdown)
             && (paragraph.run_revisions
                 || self
                     .source
-                    .is_some_and(|source| source.run_revision(&ctx.story, &paragraph.para_id)))
-            && run_marks_changed(properties, include_formatting);
-        if run_marks_differ && include_formatting {
+                    .is_some_and(|source| source.run_revision(&ctx.story, &paragraph.para_id)));
+        if check_marks && run_changes && run_marks_changed(properties) {
             return self.unreconstructed(
                 anchor,
                 "w:p",
@@ -2924,10 +2937,13 @@ impl<'a> Exporter<'a> {
             );
         });
         ctx.paragraph_style = style_id.clone();
-        let outer_omit_hidden = self.omit_hidden_mark;
-        self.omit_hidden_mark |= style_visibility_changed || run_marks_differ;
+        let outer = self.show_hidden;
+        self.show_hidden |= self.options.markdown
+            && (run_changes
+                || paragraph.mark.property_change()
+                || paragraph.has_suggested_formatting());
         let inlines = self.inlines(views, ctx, index, chunks, depth);
-        self.omit_hidden_mark = outer_omit_hidden;
+        self.show_hidden = outer;
         let paragraph = ParagraphData { style_id, inlines };
         let content = match (list_info, heading) {
             (Some(list), heading) => BlockKind::ListItem {
@@ -3490,6 +3506,10 @@ impl<'a> Exporter<'a> {
         let projected = self.projected_result.take();
         let hides_blocks = numeric_field_instruction(&instruction)
             && matches!(payload.get("fieldResultBlocks"), Some(Any::Array(ids)) if !ids.is_empty());
+        let outer = self.show_hidden;
+        let hidden = self.options.markdown
+            && matches!(&base.marks, Some(marks) if marks.contains(&FormattingMark::Hidden));
+        self.show_hidden |= self.options.markdown && !hidden;
         let cached_result = if hides_blocks {
             let mut blocks = Vec::new();
             if !nodes.is_empty()
@@ -3519,17 +3539,23 @@ impl<'a> Exporter<'a> {
                     depth,
                 ),
             }
-        } else if simple_result(&nodes)
-            && !needs_run_visibility(&nodes, data.as_ref(), base, self.source)
-        {
+        } else if simple_result(&nodes) {
             CachedResult::Inline {
                 inlines: if display.is_empty() || !self.grow(0, display.len() + INLINE_OVERHEAD) {
                     Vec::new()
                 } else {
+                    let mut marks = base.marks.clone();
+                    if hidden
+                        && !self.source.zip(nodes.first()).is_some_and(|(source, run)| {
+                            source.hidden_result_run(ctx.paragraph_style.as_deref(), run, display)
+                        })
+                    {
+                        marks = self.without_hidden(marks.unwrap_or_default());
+                    }
                     vec![Inline {
                         id: String::new(),
                         anchor: ctx.anchor(base.anchor.clone()),
-                        marks: base.marks.clone(),
+                        marks,
                         link: base.link.clone(),
                         revisions: Vec::new(),
                         content: InlineKind::Text {
@@ -3543,6 +3569,7 @@ impl<'a> Exporter<'a> {
                 inlines: self.result_inlines(ctx, &nodes, &base.anchor, depth),
             }
         };
+        self.show_hidden = outer;
         let named = if field_type.is_empty() {
             "A field"
         } else {
@@ -4055,16 +4082,13 @@ fn unreconstructed_table(
 
 /// Whether tracked run formatting changes of the paragraph alter the marks the export reports:
 /// unknown unless every changed run's previous formatting can be compared.
-fn run_marks_changed(properties: &BTreeMap<String, Any>, include_formatting: bool) -> bool {
+fn run_marks_changed(properties: &BTreeMap<String, Any>) -> bool {
     let Some(Any::Array(runs)) = properties.get("_originalRunBoundaries") else {
         return true;
     };
     let exported = |formatting: Option<&HashMap<String, Any>>| {
         marks_of(|key| {
             let formatting = formatting?;
-            if !include_formatting && key != "hidden" {
-                return None;
-            }
             match key {
                 "subscript" => (any_text(formatting.get("vertAlign")).as_deref()
                     == Some("subscript"))
@@ -4187,35 +4211,6 @@ fn simple_result(nodes: &[Value]) -> bool {
                     })
         }
         _ => false,
-    }
-}
-
-/// Resolve visibility from the run when the field still carries the code's hidden value
-/// or the result's character style toggles it.
-fn needs_run_visibility(
-    nodes: &[Value],
-    data: Option<&Value>,
-    base: &Atom,
-    source: Option<&SourceMetadata>,
-) -> bool {
-    let [run] = nodes else {
-        return false;
-    };
-    match run.get("formatting") {
-        None | Some(Value::Null) => {
-            let hidden = base
-                .marks
-                .as_ref()
-                .is_some_and(|marks| marks.contains(&FormattingMark::Hidden));
-            data.is_some_and(|data| {
-                data["type"] == "complexField"
-                    && data["formatting"]["hidden"].as_bool() == Some(hidden)
-            })
-        }
-        Some(formatting) => formatting
-            .get("styleId")
-            .and_then(Value::as_str)
-            .is_some_and(|id| source.is_some_and(|source| source.run_style_toggles_hidden(id))),
     }
 }
 
