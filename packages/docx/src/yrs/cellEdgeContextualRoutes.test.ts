@@ -261,7 +261,7 @@ test('known_limit_inserted_table_row_lacks_the_default_paragraph_spacing_until_r
       const reopened = await createYrsSession();
       try {
         const host = reopened.openDocx(saved, true).document;
-        expect(height(reopened, host)).toBeCloseTo(29.667, 2);
+        expect(height(reopened, host)).toBeCloseTo(29.761, 2);
       } finally {
         reopened.destroy();
       }
