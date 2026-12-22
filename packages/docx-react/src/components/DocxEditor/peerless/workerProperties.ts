@@ -13,18 +13,24 @@ function sectionAt(paragraphs: readonly { story: string; paraId: string }[], clo
 export async function readWorkerSection(controller: WorkerShellController, { atCaret = true }: { atCaret?: boolean } = {}): Promise<WorkerPropertyQuery> {
   const inBody = ({ story }: { story: string }) => story === 'body' || story.startsWith('body:');
   for (let attempt = 0; atCaret && attempt < 3 && controller.getSnapshot().view?.workerSelection; attempt += 1) {
-    const { version, value: { sections }, selection } = await controller.query({ kind: 'sectionProperties', paragraphs: [] });
-    const closings = sections.map(({ section }) => section).filter(section => section !== 'final');
-    if (closings.length === 0 || !selection || !inBody(selection.anchor) || !inBody(selection.focus)) break;
-    const ends = [selection.anchor, selection.focus].map(({ story, paraId }) => ({ story, paraId }));
-    const ordered = await controller.query({ kind: 'sectionProperties',
-      paragraphs: [...ends, ...closings.map(paraId => ({ story: 'body', paraId }))] });
-    if (ordered.version !== version) continue;
-    const { paragraphs } = ordered.value;
-    const [section, other] = ends.map(end => sectionAt(paragraphs, closings, end));
-    if (paragraphs.length !== ends.length + closings.length || section !== other) break;
-    const result = await controller.query({ kind: 'properties', target: { kind: 'section', section: section! } });
-    if (result.value && result.version === version) return result;
+    try {
+      const { version, value: { sections }, selection } = await controller.query({ kind: 'sectionProperties', paragraphs: [] });
+      const closings = sections.map(({ section }) => section).filter(section => section !== 'final');
+      if (!selection || !inBody(selection.anchor) || !inBody(selection.focus)) break;
+      let target = 'final';
+      if (closings.length > 0) {
+        const ends = [selection.anchor, selection.focus].map(({ story, paraId }) => ({ story, paraId }));
+        const ordered = await controller.query({ kind: 'sectionProperties',
+          paragraphs: [...ends, ...closings.map(paraId => ({ story: 'body', paraId }))] });
+        if (ordered.version !== version) continue;
+        const { paragraphs } = ordered.value;
+        const [section, other] = ends.map(end => sectionAt(paragraphs, closings, end));
+        if (paragraphs.length !== ends.length + closings.length || section !== other) break;
+        target = section!;
+      }
+      const result = await controller.query({ kind: 'properties', target: { kind: 'section', section: target } });
+      if (result.value && result.version === version) return result;
+    } catch { /* A read overtaken by a change is asked again. */ }
   }
   const parts = await controller.query({ kind: 'partSnapshot' });
   const pageIndex = controller.ref.getCurrentPage() - 1;

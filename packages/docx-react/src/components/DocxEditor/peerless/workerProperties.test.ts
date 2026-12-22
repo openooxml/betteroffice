@@ -113,6 +113,35 @@ for (const [name, versions, reads] of [
   });
 }
 
+for (const overtaken of [1, 2, 3]) {
+  test(`page setup looks again when a change overtakes read ${overtaken}`, async () => {
+    const { controller, query, getCurrentPage } = controllerOf(at('a'));
+    const answer = query.getMockImplementation()!;
+    let reads = 0;
+    query.mockImplementation(async request => {
+      reads += 1;
+      if (reads === overtaken) throw new Error('Worker read was superseded');
+      return answer(request);
+    });
+    const result = await readWorkerSection(controller);
+    expect(result.value).toMatchObject({ kind: 'section', section: 's0' });
+    expect(query).toHaveBeenCalledTimes(overtaken + 3);
+    expect(getCurrentPage).not.toHaveBeenCalled();
+  });
+}
+
+test('page setup keeps the page in view when every caret read is overtaken', async () => {
+  const { controller, query } = controllerOf(at('a'));
+  const answer = query.getMockImplementation()!;
+  query.mockImplementation(async request => {
+    if (request.kind === 'sectionProperties') throw new Error('Worker read was superseded');
+    return answer(request);
+  });
+  const result = await readWorkerSection(controller);
+  expect(result.value).toMatchObject({ kind: 'section', section: 's1' });
+  expect(query.mock.calls.map(([request]) => request.kind)).toEqual([...Array(3).fill('sectionProperties'), 'partSnapshot', 'properties']);
+});
+
 test('page setup keeps the page in view when the document never stands still', async () => {
   const { controller, getCurrentPage } = controllerOf(at('a'), { versions: ['v1', 'v2', 'v3', 'v4', 'v5', 'v6'] });
   const result = await readWorkerSection(controller);
@@ -127,10 +156,12 @@ test('page setup keeps the page in view when the caret section has no properties
   expect(getCurrentPage).toHaveBeenCalledTimes(1);
 });
 
-test('page setup asks for no order in a document with one section', async () => {
-  const { controller, query } = controllerOf(at('a'), { sections: SECTIONS.slice(2) });
-  await readWorkerSection(controller);
-  expect(query.mock.calls.map(([request]) => request.kind)).toEqual(['sectionProperties', 'partSnapshot', 'properties']);
+test('page setup reads the last section once the only section break is gone', async () => {
+  const { controller, query, getCurrentPage } = controllerOf(at('a'), { sections: SECTIONS.slice(2) });
+  const result = await readWorkerSection(controller);
+  expect(result.value).toMatchObject({ kind: 'section', section: 'final' });
+  expect(query.mock.calls.map(([request]) => request.kind)).toEqual(['sectionProperties', 'properties']);
+  expect(getCurrentPage).not.toHaveBeenCalled();
 });
 
 test('note properties keep the page in view even with the caret in another section', async () => {
