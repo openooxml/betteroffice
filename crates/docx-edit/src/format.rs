@@ -21,7 +21,14 @@ pub(crate) const RPR_CHANGE: &str = "rPrChange";
 /// The `w:dir` and `w:bdo` elements around a run, outermost first, as the parsed run holds them.
 pub(crate) const DIRECTION_SCOPES: &str = "directionScopes";
 
-pub(crate) const PROTECTED_ATTRS: [&str; 5] = [INS, DEL, HYPERLINK, RPR_CHANGE, DIRECTION_SCOPES];
+pub(crate) const PROTECTED_ATTRS: [&str; 6] = [
+    INS,
+    DEL,
+    HYPERLINK,
+    RPR_CHANGE,
+    DIRECTION_SCOPES,
+    crate::page_numbers::MARK,
+];
 
 const STRUCTURAL_ATTRS: [&str; 1] = ["fieldResult"];
 

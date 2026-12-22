@@ -296,6 +296,7 @@ pub(crate) fn chunk_at<T: ReadTxn>(
     let attrs = attrs
         .into_iter()
         .flat_map(|attrs| attrs.iter())
+        .filter(|(key, _)| key.as_ref() != crate::page_numbers::MARK)
         .map(|(key, value)| (key.to_string(), value.clone()))
         .collect();
     Chunk {
@@ -308,8 +309,7 @@ pub(crate) fn chunk_at<T: ReadTxn>(
 
 pub(crate) fn snapshot<T: ReadTxn>(story: &TextRef, txn: &T) -> Vec<Chunk> {
     let mut offset = 0;
-    story
-        .diff(txn, YChange::identity)
+    crate::page_numbers::visible(story, txn)
         .into_iter()
         .map(|diff| {
             let chunk = chunk_at(&diff.insert, diff.attributes.as_deref(), offset, txn);

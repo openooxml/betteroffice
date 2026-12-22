@@ -1390,7 +1390,8 @@ impl EditingDoc {
             decode_update_sidecar(&txn, update, sidecar)
         };
         let mut watch = self.watch_provenance(WatchKind::All);
-        let result = self.integrate_updates_inner(vec![decoded], UpdateOrigin::Local);
+        let marked = self.page_numbers.observe_v1(update);
+        let result = self.integrate_updates_inner(vec![decoded], UpdateOrigin::Local, marked);
         if result.is_ok()
             && !self.holds_pending_update()
             && let Some((mut incoming, base)) = incoming

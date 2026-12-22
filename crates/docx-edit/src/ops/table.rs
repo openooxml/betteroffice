@@ -656,7 +656,7 @@ fn sanitize_fragment_attrs(value: Option<&Value>, detail: &str) -> OpResult<Attr
         .ok_or_else(|| invalid(format!("{detail} attributes must be an object")))?;
     let mut attrs = Attrs::new();
     for (key, entry) in map {
-        if key == INS || key == DEL {
+        if key == INS || key == DEL || key == crate::page_numbers::MARK {
             continue;
         }
         if key == HYPERLINK {
@@ -1440,8 +1440,7 @@ fn remove_story_tree(txn: &mut TransactionMut<'_>, story_id: &str, deleted: &mut
 }
 
 fn snapshot_story<T: ReadTxn>(story: &TextRef, txn: &T) -> OpResult<Vec<StoryChunk>> {
-    story
-        .diff(txn, YChange::identity)
+    crate::page_numbers::visible(story, txn)
         .into_iter()
         .map(|diff| {
             let attrs = diff.attributes.as_deref().cloned().unwrap_or_default();

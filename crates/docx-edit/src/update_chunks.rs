@@ -478,6 +478,10 @@ struct Scanner<'a> {
     peer_validation: bool,
 }
 
+pub(crate) fn v1_string(bytes: &[u8]) -> Option<&str> {
+    Scanner::new(bytes).string().ok()
+}
+
 impl<'a> Scanner<'a> {
     fn new(bytes: &'a [u8]) -> Self {
         Self {

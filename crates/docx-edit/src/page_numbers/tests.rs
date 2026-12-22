@@ -1,0 +1,994 @@
+use yrs::Update;
+use yrs::updates::decoder::Decode;
+use yrs::updates::encoder::Encode;
+
+use super::*;
+use crate::seed::fixture::{Package, para};
+use crate::{DocUndoManager, FormatPolicy, Position, SegmentContent, UndoCaptureMode};
+
+const BODY: &str = "body";
+
+fn package(values: &[&str]) -> Vec<u8> {
+    let mut body = String::new();
+    for (i, value) in values.iter().enumerate() {
+        body.push_str(&para(
+            &format!("{:08X}", i + 1),
+            &format!("<w:r><w:t>Intro</w:t><w:tab/><w:t>{value}</w:t></w:r>"),
+        ));
+    }
+    Package::new(&body).bytes()
+}
+
+fn seed(bytes: &[u8]) -> EditingDoc {
+    let doc = EditingDoc::new(100);
+    crate::seed_from_docx(&doc, bytes).unwrap();
+    doc
+}
+
+struct Peer {
+    doc: EditingDoc,
+    undo: DocUndoManager,
+}
+
+impl Peer {
+    fn new(id: u64, base: &[u8]) -> Self {
+        let doc = EditingDoc::build(id, true);
+        doc.load_state_v1(base).unwrap();
+        let mut undo = doc.undo_manager();
+        undo.set_capture_mode(UndoCaptureMode::Manual);
+        Self { doc, undo }
+    }
+
+    fn read(&self, other: &Self) {
+        self.doc.apply_update_v1(&other.state()).unwrap();
+    }
+
+    fn state(&self) -> Vec<u8> {
+        self.doc.encode_state_as_update_v1()
+    }
+}
+
+fn peers<const N: usize>(values: &[&str]) -> [Peer; N] {
+    let base = seed(&package(values)).encode_state_as_update_v1();
+    std::array::from_fn(|i| Peer::new(101 + i as u64, &base))
+}
+
+fn text(doc: &EditingDoc) -> String {
+    doc.paragraphs(BODY).unwrap()[0].text.clone()
+}
+
+fn ranges(doc: &EditingDoc) -> Vec<(StoryRange, String)> {
+    let mut at = 0;
+    doc.paragraphs(BODY)
+        .unwrap()
+        .into_iter()
+        .map(|para| {
+            let end = at + crate::ops::utf16_len(&para.text);
+            let value = para.text.rsplit_once('\t').unwrap().1;
+            at = end + 1;
+            let start = end - crate::ops::utf16_len(value);
+            (StoryRange::new(BODY, start, end), value.to_owned())
+        })
+        .collect()
+}
+
+fn write(doc: &EditingDoc, values: &[&str]) -> usize {
+    let changes: Vec<_> = ranges(doc)
+        .into_iter()
+        .zip(values)
+        .map(|((range, _), value)| (range, value.to_string()))
+        .collect();
+    doc.write_page_numbers(&changes).unwrap()
+}
+
+fn type_at(doc: &EditingDoc, at: u32, value: &str) {
+    doc.insert_text(
+        &EditCtx::local("", ""),
+        Position::new(BODY, at),
+        value,
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+}
+
+fn marks(doc: &EditingDoc) -> Vec<(String, Stamp)> {
+    let txn = doc.doc.transact();
+    crate::story_ref(&txn, BODY)
+        .unwrap()
+        .diff(&txn, YChange::identity)
+        .iter()
+        .filter_map(|diff| {
+            let (_, stamp) = number(diff)?;
+            let Out::Any(Any::String(value)) = &diff.insert else {
+                unreachable!()
+            };
+            Some((value.to_string(), stamp))
+        })
+        .collect()
+}
+
+fn exchange(peers: &[Peer], order: &[usize]) {
+    let snapshots: Vec<_> = peers.iter().map(Peer::state).collect();
+    for &source in order {
+        for (i, peer) in peers.iter().enumerate() {
+            if source != i {
+                peer.doc.apply_update_v1(&snapshots[source]).unwrap();
+            }
+        }
+    }
+}
+
+fn settle(peers: &[Peer]) {
+    for _ in 0..4 {
+        let state = peers[0].state();
+        let others: Vec<_> = peers[1..].iter().map(Peer::state).collect();
+        if others.iter().all(|other| *other == state) {
+            for other in &peers[1..] {
+                assert_eq!(text(&other.doc), text(&peers[0].doc));
+            }
+            return;
+        }
+        let merged = merge(std::iter::once(state).chain(others));
+        for peer in peers {
+            peer.doc.apply_update_v1(&merged).unwrap();
+        }
+    }
+    for peer in &peers[1..] {
+        assert_eq!(peer.state(), peers[0].state());
+        assert_eq!(text(&peer.doc), text(&peers[0].doc));
+    }
+}
+
+#[test]
+fn undo_of_a_superseded_refresh() {
+    let [mut a, b] = peers(&["3"]);
+    write(&a.doc, &["12"]);
+    write(&b.doc, &["34"]);
+    a.read(&b);
+    assert_eq!(text(&a.doc), "Intro\t34");
+    let before = marks(&a.doc);
+    assert!(a.undo.undo());
+    assert_eq!(text(&a.doc), "Intro\t34");
+    assert_eq!(marks(&a.doc), before);
+    a.undo.redo();
+    assert_eq!(text(&a.doc), "Intro\t34");
+    assert_eq!(marks(&a.doc), before);
+    settle(&[a, b]);
+}
+
+#[test]
+fn both_undo() {
+    let [mut a, mut b] = peers(&["3"]);
+    for peer in [&mut a, &mut b] {
+        write(&peer.doc, &["12"]);
+        assert!(peer.undo.undo());
+    }
+    let group = [a, b];
+    settle(&group);
+    assert_eq!(text(&group[0].doc), "Intro\t3");
+}
+
+#[test]
+fn refresh_against_undo() {
+    let [mut a, b] = peers(&["3"]);
+    write(&a.doc, &["12"]);
+    b.read(&a);
+    write(&b.doc, &["34"]);
+    assert!(a.undo.undo());
+    let winner = if marks(&a.doc)[0].1 > marks(&b.doc)[0].1 {
+        "Intro\t3"
+    } else {
+        "Intro\t34"
+    };
+    let group = [a, b];
+    settle(&group);
+    assert_eq!(text(&group[0].doc), winner);
+}
+
+#[test]
+fn redo_uses_a_fresh_stamp() {
+    let [mut a] = peers(&["3"]);
+    write(&a.doc, &["12"]);
+    write(&a.doc, &["34"]);
+    let mut clock = marks(&a.doc)[0].1.0;
+    for (undo, expected) in [(true, "12"), (true, "3"), (false, "12"), (false, "34")] {
+        assert!(if undo { a.undo.undo() } else { a.undo.redo() });
+        assert_eq!(text(&a.doc), format!("Intro\t{expected}"));
+        let stamp = marks(&a.doc)[0].1;
+        assert!(stamp.0 > clock);
+        clock = stamp.0;
+    }
+}
+
+#[test]
+fn two_entries_choose_the_same_writer() {
+    let group = peers::<2>(&["3", "4"]);
+    assert_eq!(write(&group[0].doc, &["1234", "5"]), 2);
+    assert_eq!(write(&group[1].doc, &["6", "789"]), 2);
+    settle(&group);
+    let values: Vec<_> = ranges(&group[0].doc).into_iter().map(|(_, v)| v).collect();
+    assert_eq!(values, ["6", "789"]);
+}
+
+#[test]
+fn undo_and_redo_preserve_a_superseded_entry() {
+    let [mut a, b] = peers(&["3", "4"]);
+    write(&a.doc, &["12", "13"]);
+    b.read(&a);
+    assert_eq!(write(&b.doc, &["34", "13"]), 1);
+    a.read(&b);
+    assert!(a.undo.undo());
+    let values = |doc: &EditingDoc| {
+        ranges(doc)
+            .into_iter()
+            .map(|(_, value)| value)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values(&a.doc), ["34", "4"]);
+    assert!(a.undo.redo());
+    assert_eq!(values(&a.doc), ["34", "13"]);
+    settle(&[a, b]);
+}
+
+#[test]
+fn copying_an_entry_leaves_the_mark_behind() {
+    let [a] = peers(&["3"]);
+    write(&a.doc, &["12"]);
+    a.doc.create_story("copy", "", "Normal", "left").unwrap();
+    for segment in a.doc.story_segments(BODY).unwrap() {
+        assert!(!segment.attributes.contains_key(MARK));
+        if let SegmentContent::Text(value) = segment.content {
+            let end = a.doc.story_len("copy").unwrap() - 1;
+            a.doc
+                .insert_text(
+                    &EditCtx::local("", ""),
+                    Position::new("copy", end),
+                    &value,
+                    FormatPolicy::Explicit(segment.attributes),
+                )
+                .unwrap();
+        }
+    }
+    assert_eq!(a.doc.paragraphs("copy").unwrap()[0].text, "Intro\t12");
+    let txn = a.doc.doc.transact();
+    let copy = crate::story_ref(&txn, "copy").unwrap();
+    assert!(
+        copy.diff(&txn, YChange::identity)
+            .iter()
+            .all(|d| number(d).is_none())
+    );
+}
+
+#[test]
+fn typing_inside_and_after_a_number() {
+    for (at, typed) in [(7, "x"), (7, "!"), (8, "7"), (6, "x")] {
+        let [a, b] = peers(&["3"]);
+        write(&a.doc, &["12"]);
+        write(&b.doc, &["34"]);
+        type_at(&a.doc, at, typed);
+        let marked: String = marks(&a.doc).into_iter().map(|(s, _)| s).collect();
+        assert_eq!(marked, "12");
+        a.read(&b);
+        let value = text(&a.doc);
+        assert!(value.contains(typed) && value.contains("34"));
+        assert!(value.contains('1') && value.contains('2'));
+        let group = [a, b];
+        settle(&group);
+        assert!(text(&group[0].doc).contains(typed));
+    }
+}
+
+#[test]
+fn refresh_is_an_isolated_step() {
+    for mode in [UndoCaptureMode::Auto, UndoCaptureMode::Manual] {
+        let [mut a] = peers(&["3"]);
+        a.undo.set_capture_mode(mode);
+        type_at(&a.doc, 0, "a");
+        assert_eq!(write(&a.doc, &["12"]), 1);
+        assert_eq!(write(&a.doc, &["12"]), 0);
+        type_at(&a.doc, 0, "b");
+        assert_eq!(a.undo.undo_depth(), 3);
+        for expected in ["aIntro\t12", "aIntro\t3", "Intro\t3"] {
+            assert!(a.undo.undo());
+            assert_eq!(text(&a.doc), expected);
+        }
+    }
+}
+
+#[test]
+fn saved_bytes_after_undo_match_the_original() {
+    let bytes = package(&["3"]);
+    let doc = seed(&bytes);
+    let before = doc.story_segments(BODY).unwrap();
+    let canonical = crate::project_story(&doc, BODY).unwrap();
+    let mut undo = doc.undo_manager();
+    assert_eq!(write(&doc, &["12"]), 1);
+    assert!(undo.undo());
+    assert_eq!(doc.story_segments(BODY).unwrap(), before);
+    assert_eq!(crate::project_story(&doc, BODY).unwrap(), canonical);
+    assert_eq!(doc.save_docx().unwrap().bytes, bytes);
+}
+
+#[test]
+fn the_saved_file_contains_no_mark() {
+    let doc = seed(&package(&["3"]));
+    assert_eq!(write(&doc, &["12"]), 1);
+    let saved = doc.save_docx().unwrap().bytes;
+    for (_, bytes) in ooxml_opc::unzip_parts(&saved).unwrap() {
+        assert!(memchr::memmem::find(&bytes, MARK.as_bytes()).is_none());
+    }
+    assert_eq!(text(&seed(&saved)), "Intro\t12");
+}
+
+#[test]
+fn opening_and_typing_without_marks_skip_the_scan() {
+    SCANS.with(|count| count.set(0));
+    let [mut a, b] = peers(&["3"]);
+    type_at(&a.doc, 0, "h");
+    b.read(&a);
+    assert!(a.undo.undo());
+    assert!(a.undo.redo());
+    SCANS.with(|count| assert_eq!(count.get(), 0));
+    write(&a.doc, &["12"]);
+    b.read(&a);
+    SCANS.with(|count| assert_eq!(count.get(), 1));
+}
+
+#[test]
+fn each_integration_path_repairs_and_publishes_only_deletes() {
+    let [a, b, c, local, d] = peers(&["3"]);
+    for peer in [&a, &b, &c, &local] {
+        write(&peer.doc, &["12"]);
+    }
+    let vector = d.doc.encode_state_vector_v1();
+    write(&d.doc, &["34"]);
+    let update = d.doc.encode_diff_v1(&vector).unwrap();
+    let chunks = d.doc.encode_diff_chunks_v1(&vector, 32).unwrap();
+    let published = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&published);
+    let _subscription = a
+        .doc
+        .observe_update_v1(move |bytes, remote| {
+            if !remote {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }
+        })
+        .unwrap();
+    a.doc.apply_update_chunks_v1(&chunks).unwrap();
+    b.doc.apply_local_update_v1(&update).unwrap();
+    c.doc.apply_host_update_v1(&update).unwrap();
+    local
+        .doc
+        .apply_local_update_with_provenance(&update, &[])
+        .unwrap();
+    for peer in [&a, &b, &c, &local] {
+        assert_eq!(text(&peer.doc), "Intro\t34");
+    }
+    let updates = published.lock().unwrap();
+    assert!(!updates.is_empty());
+    assert!(updates.iter().all(|bytes| bytes[0] == 0));
+}
+
+#[test]
+fn undo_restores_each_run_and_clear_formatting_preserves_the_mark() {
+    let doc = seed(&package(&["10"]));
+    let ctx = EditCtx::local("", "");
+    for (index, key) in [(6, "bold"), (7, "italic")] {
+        doc.apply_raw_ops(
+            BODY,
+            vec![crate::RawOp::Format {
+                index,
+                len: 1,
+                attrs: Attrs::from([(Arc::from(key), Any::Bool(true))]),
+            }],
+            &ctx,
+        )
+        .unwrap();
+    }
+    let before = doc.story_segments(BODY).unwrap();
+    let mut undo = doc.undo_manager();
+    write(&doc, &["123"]);
+    assert!(doc.story_segments(BODY).unwrap().iter().any(|segment| {
+        segment.content == SegmentContent::Text("123".into())
+            && segment.attributes.get("bold") == Some(&Any::Bool(true))
+    }));
+    assert!(undo.undo());
+    assert_eq!(doc.story_segments(BODY).unwrap(), before);
+    let stamp = marks(&doc)[0].1;
+    doc.clear_formatting(&ctx, StoryRange::new(BODY, 6, 8))
+        .unwrap();
+    assert!(marks(&doc).iter().all(|(_, next)| *next == stamp));
+    let marked: String = marks(&doc).into_iter().map(|(value, _)| value).collect();
+    assert_eq!(marked, "10");
+}
+
+#[test]
+fn skips_fields_and_unchanged_entries() {
+    let [a] = peers(&["3", "4"]);
+    let before = a.state();
+    assert_eq!(write(&a.doc, &["3", "4"]), 0);
+    assert_eq!(a.state(), before);
+    assert!(!a.undo.can_undo());
+    let doc = EditingDoc::new(789);
+    doc.create_story(BODY, "Intro\t", "Normal", "left").unwrap();
+    doc.apply_raw_ops(
+        BODY,
+        vec![crate::RawOp::InsertEmbed {
+            index: 6,
+            kind: "field".into(),
+            payload: vec![("modelKind".into(), Any::from("complexField"))],
+            attrs: Attrs::new(),
+        }],
+        &EditCtx::local("", ""),
+    )
+    .unwrap();
+    let before = doc.encode_state_as_update_v1();
+    let request = [(StoryRange::new(BODY, 6, 7), "12".to_owned())];
+    assert_eq!(doc.write_page_numbers(&request).unwrap(), 0);
+    assert_eq!(doc.encode_state_as_update_v1(), before);
+}
+
+#[test]
+fn a_partial_vector_cannot_lower_the_next_stamp() {
+    let [a, b, c] = peers(&["3"]);
+    c.doc
+        .create_story("header", &"h".repeat(500), "Normal", "left")
+        .unwrap();
+    a.read(&c);
+    let after = a.doc.encode_state_vector_v1();
+    write(&a.doc, &["12"]);
+    let update = a.doc.encode_diff_v1(&after).unwrap();
+    let old = marks(&a.doc)[0].1;
+    b.doc.apply_update_v1(&update).unwrap();
+    assert_eq!(text(&b.doc), "Intro\t12");
+    write(&b.doc, &["34"]);
+    assert!(marks(&b.doc)[0].1 > old);
+}
+
+#[test]
+fn an_edit_before_a_refresh_still_undoes_and_redoes() {
+    let bytes = package(&["3"]);
+    let doc = seed(&bytes);
+    let mut undo = doc.undo_manager();
+    undo.set_capture_mode(UndoCaptureMode::Manual);
+    let mut peer = Peer { doc, undo };
+    let end = ranges(&peer.doc)[0].0.end;
+    type_at(&peer.doc, end, "9");
+    write(&peer.doc, &["5"]);
+    assert_eq!(text(&peer.doc), "Intro\t5");
+    assert!(peer.undo.undo());
+    assert_eq!(text(&peer.doc), "Intro\t39");
+    assert!(peer.undo.undo());
+    assert_eq!(text(&peer.doc), "Intro\t3");
+    assert_eq!(peer.doc.save_docx().unwrap().bytes, bytes);
+    assert!(peer.undo.redo());
+    assert_eq!(text(&peer.doc), "Intro\t39");
+    assert!(peer.undo.redo());
+    assert_eq!(text(&peer.doc), "Intro\t5");
+}
+
+#[test]
+fn two_refreshes_undo_to_the_source_and_redo_in_order() {
+    let bytes = package(&["3"]);
+    let doc = seed(&bytes);
+    let mut undo = doc.undo_manager();
+    for next in ["5", "7"] {
+        assert_eq!(write(&doc, &[next]), 1);
+        assert_eq!(text(&doc), format!("Intro\t{next}"));
+    }
+    for old in ["5", "3"] {
+        assert!(undo.undo());
+        assert_eq!(text(&doc), format!("Intro\t{old}"));
+        assert_eq!(marks(&doc)[0].0, old);
+    }
+    assert!(!undo.can_undo());
+    assert_eq!(doc.save_docx().unwrap().bytes, bytes);
+    for next in ["5", "7"] {
+        assert!(undo.redo());
+        assert_eq!(text(&doc), format!("Intro\t{next}"));
+        assert_eq!(marks(&doc)[0].0, next);
+    }
+}
+
+#[test]
+fn undoing_a_pasted_entry_removes_its_refreshed_number() {
+    let bytes = package(&["3"]);
+    let doc = seed(&bytes);
+    let mut undo = doc.undo_manager();
+    let entry = crate::ops::paragraph::ParagraphRecord {
+        text: "Intro\t9".to_owned(),
+        runs: Vec::new(),
+        properties: Vec::new(),
+        run: Vec::new(),
+    };
+    doc.insert_paragraph_records(BODY, 0, &[entry]).unwrap();
+    assert_eq!(write(&doc, &["5", "3"]), 1);
+    assert!(undo.undo());
+    assert_eq!(text(&doc), "Intro\t9");
+    assert!(undo.undo());
+    assert_eq!(doc.paragraphs(BODY).unwrap().len(), 1);
+    assert_eq!(text(&doc), "Intro\t3");
+    assert_eq!(doc.story_len(BODY).unwrap(), 8);
+    assert!(marks(&doc).is_empty());
+    assert_eq!(doc.save_docx().unwrap().bytes, bytes);
+}
+
+struct Published {
+    updates: Rc<RefCell<Vec<Vec<u8>>>>,
+    _subscription: Subscription,
+}
+
+impl Published {
+    fn observe(doc: &EditingDoc, require_closed: bool) -> Self {
+        let updates = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&updates);
+        let source = doc.doc.clone();
+        let subscription = doc
+            .observe_update_v1(move |update, remote| {
+                assert!(!remote);
+                if require_closed {
+                    assert!(source.try_transact().is_ok());
+                }
+                sink.borrow_mut().push(update.to_vec());
+            })
+            .unwrap();
+        Self {
+            updates,
+            _subscription: subscription,
+        }
+    }
+
+    fn take(&self) -> Vec<Vec<u8>> {
+        self.updates.take()
+    }
+}
+
+#[test]
+fn undo_and_redo_each_publish_one_complete_update() {
+    let [mut a, b, c] = peers(&["3"]);
+    write(&a.doc, &["5"]);
+    write(&a.doc, &["7"]);
+    b.read(&a);
+    c.read(&a);
+    let first = Published::observe(&a.doc, true);
+    let second = Published::observe(&a.doc, true);
+    for redo in [false, true] {
+        let before = a.doc.encode_state_vector_v1();
+        assert!(if redo { a.undo.redo() } else { a.undo.undo() });
+        let updates = first.take();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates, second.take());
+        b.doc.apply_update_v1(&updates[0]).unwrap();
+        let diff = a.doc.encode_diff_v1(&before).unwrap();
+        c.doc.apply_update_v1(&diff).unwrap();
+        assert_eq!(b.state(), c.state());
+        assert_eq!(b.state(), a.state());
+    }
+}
+
+#[test]
+fn an_edit_from_a_subscriber_reaches_both_subscribers_after_the_pop() {
+    let [mut a, b] = peers(&["3"]);
+    write(&a.doc, &["5"]);
+    b.read(&a);
+    let doc = Rc::new(a.doc);
+    let observer = Published::observe(&doc, true);
+    let source = Rc::clone(&doc);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&seen);
+    let _subscription = doc
+        .observe_update_v1(move |update, remote| {
+            assert!(!remote);
+            sink.borrow_mut().push(update.to_vec());
+            if sink.borrow().len() == 1 {
+                type_at(&source, 0, "x");
+            }
+        })
+        .unwrap();
+    assert!(a.undo.undo());
+    let updates = observer.take();
+    assert_eq!(updates.len(), 2);
+    assert_eq!(updates, seen.take());
+    b.doc.apply_update_v1(&updates[0]).unwrap();
+    assert_eq!(text(&b.doc), "Intro\t3");
+    b.doc.apply_update_v1(&updates[1]).unwrap();
+    assert_eq!(text(&b.doc), "xIntro\t3");
+}
+
+#[test]
+fn redo_of_a_superseded_refresh_changes_no_text_and_holds_nothing_back() {
+    let [mut a, b] = peers(&["3"]);
+    write(&a.doc, &["12"]);
+    write(&b.doc, &["34"]);
+    a.read(&b);
+    assert!(a.undo.undo());
+    let observer = Published::observe(&a.doc, false);
+    a.undo.redo();
+    assert_eq!(text(&a.doc), "Intro\t34");
+    assert!(observer.take().len() <= 1);
+    type_at(&a.doc, 0, "x");
+    assert_eq!(observer.take().len(), 1);
+}
+
+#[test]
+fn an_ordinary_pop_above_a_refresh_publishes_immediately_after_close() {
+    let [mut a] = peers(&["3"]);
+    write(&a.doc, &["12"]);
+    type_at(&a.doc, 0, "x");
+    let observer = Published::observe(&a.doc, true);
+    assert!(a.undo.undo());
+    assert_eq!(observer.take().len(), 1);
+    assert_eq!(text(&a.doc), "Intro\t12");
+}
+
+#[test]
+fn undo_does_not_claim_a_winner_restored_by_the_same_client() {
+    let [mut b, a] = peers(&["3"]);
+    write(&b.doc, &["12"]);
+    write(&a.doc, &["34"]);
+    b.read(&a);
+    assert_eq!(text(&b.doc), "Intro\t34");
+    write(&b.doc, &["56"]);
+    assert!(b.undo.undo());
+    assert_eq!(text(&b.doc), "Intro\t34");
+    let winner = marks(&b.doc);
+    let (_, client) = winner[0].1;
+    assert_eq!(client, b.doc.client_id());
+    assert!(b.undo.undo());
+    assert_eq!(text(&b.doc), "Intro\t34");
+    assert_eq!(marks(&b.doc), winner);
+    settle(&[a, b]);
+}
+
+fn remove_initial(doc: &EditingDoc) {
+    doc.delete_range(&EditCtx::local("", ""), StoryRange::new(BODY, 0, 1))
+        .unwrap();
+}
+
+#[test]
+fn undo_skips_a_deleted_edit_above_a_refresh() {
+    let [mut a, b] = peers(&["3"]);
+    write(&a.doc, &["5"]);
+    type_at(&a.doc, 0, "x");
+    b.read(&a);
+    remove_initial(&b.doc);
+    a.read(&b);
+    assert_eq!(a.undo.undo_depth(), 2);
+    assert!(a.undo.undo());
+    assert_eq!(text(&a.doc), "Intro\t3");
+    assert_eq!(marks(&a.doc)[0].0, "3");
+    assert!(a.undo.redo());
+    assert_eq!(text(&a.doc), "Intro\t5");
+    settle(&[a, b]);
+}
+
+#[test]
+fn redo_skips_a_superseded_refresh_between_live_refreshes() {
+    let [mut a, b] = peers(&["1", "2", "3"]);
+    write(&a.doc, &["11", "2", "3"]);
+    write(&a.doc, &["11", "22", "3"]);
+    write(&a.doc, &["11", "22", "33"]);
+    b.read(&a);
+    write(&b.doc, &["11", "44", "33"]);
+    a.read(&b);
+    for _ in 0..3 {
+        assert!(a.undo.undo());
+    }
+    let values = || {
+        ranges(&a.doc)
+            .into_iter()
+            .map(|(_, v)| v)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values(), ["1", "44", "3"]);
+    assert_eq!(a.undo.redo_depth(), 3);
+    assert!(a.undo.redo());
+    assert_eq!(values(), ["11", "44", "3"]);
+    assert!(a.undo.redo());
+    assert_eq!(values(), ["11", "44", "33"]);
+    assert_eq!(a.undo.redo_depth(), 0);
+    settle(&[a, b]);
+}
+
+#[test]
+fn redo_skips_an_ordinary_deletion_and_a_superseded_refresh() {
+    let [mut a, b] = peers(&["1", "2"]);
+    remove_initial(&a.doc);
+    write(&a.doc, &["11", "2"]);
+    write(&a.doc, &["11", "22"]);
+    b.read(&a);
+    write(&b.doc, &["33", "22"]);
+    a.read(&b);
+    for _ in 0..3 {
+        assert!(a.undo.undo());
+    }
+    b.read(&a);
+    remove_initial(&b.doc);
+    a.read(&b);
+    assert_eq!(a.undo.redo_depth(), 3);
+    assert!(a.undo.redo());
+    assert_eq!(text(&a.doc), "ntro\t33");
+    assert_eq!(ranges(&a.doc)[1].1, "22");
+    assert_eq!(a.undo.redo_depth(), 0);
+    settle(&[a, b]);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    X,
+    Y,
+    Same,
+    Undo,
+    Redo,
+    Inside,
+    After,
+    Delete,
+    Heading,
+}
+
+use Action::*;
+
+const ACTIONS: [Action; 9] = [X, Y, Same, Undo, Redo, Inside, After, Delete, Heading];
+const TWO: [[usize; 2]; 2] = [[0, 1], [1, 0]];
+const THREE: [[usize; 3]; 6] = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+];
+
+fn act(peer: &mut Peer, action: Action, typed: &str) {
+    let doc = &peer.doc;
+    let (range, value) = ranges(doc).pop().unwrap();
+    let digits = !value.is_empty() && value.chars().all(|c| c.is_ascii_digit());
+    match action {
+        X | Y | Same if digits => {
+            let next = match action {
+                X => "12",
+                Y => "34",
+                _ => &value,
+            };
+            assert_eq!(write(doc, &[next]), usize::from(next != value));
+        }
+        Undo => {
+            peer.undo.undo();
+        }
+        Redo => {
+            peer.undo.redo();
+        }
+        Inside if range.end - range.start >= 2 => type_at(doc, range.start + 1, typed),
+        After => type_at(doc, range.end, typed),
+        Heading => type_at(doc, 0, "H"),
+        Delete if digits => {
+            doc.delete_range(&EditCtx::local("", ""), range).unwrap();
+        }
+        _ => {}
+    }
+}
+
+fn merge(states: impl Iterator<Item = Vec<u8>>) -> Vec<u8> {
+    let updates: Vec<_> = states
+        .map(|bytes| Update::decode_v1(&bytes).unwrap())
+        .collect();
+    Update::merge_updates(updates).encode_v1()
+}
+
+fn check(doc: &EditingDoc, typed: &[usize], single: bool) {
+    let value = text(doc);
+    for (i, &count) in typed.iter().enumerate() {
+        assert_eq!(value.matches(["x", "y", "z"][i]).count(), count, "{value}");
+    }
+    if single {
+        let (_, digits) = value.split_once('\t').unwrap();
+        assert!(matches!(digits, "10" | "12" | "34"), "{value}");
+    }
+}
+
+fn case(base: &[u8], paths: &[&[Action]], order: &[usize]) {
+    let mut group = Vec::new();
+    let mut published = Vec::new();
+    let observe = order[0] == 1 && paths.iter().any(|path| path.contains(&Undo));
+    let mut typed = Vec::new();
+    let mut headings = 0;
+    for (i, path) in paths.iter().enumerate() {
+        let mut peer = Peer::new(101 + i as u64, base);
+        let observer = observe.then(|| Published::observe(&peer.doc, false));
+        let token = ["x", "y", "z"][i];
+        for &action in *path {
+            act(&mut peer, action, token);
+        }
+        if let Some(observer) = observer {
+            published.push(observer.take());
+        }
+        let current = text(&peer.doc);
+        headings += current.matches('H').count();
+        typed.push(current.matches(token).count());
+        group.push(peer);
+    }
+    let single =
+        typed.iter().all(|&count| count == 0) && !paths.iter().any(|path| path.contains(&Delete));
+    let merged = merge(order.iter().map(|&i| group[i].state()));
+    let loaded = Peer::new(701, &merged);
+    check(&loaded.doc, &typed, single);
+    assert_eq!(text(&loaded.doc).matches('H').count(), headings);
+    if observe {
+        for &source in order {
+            for (i, peer) in group.iter().enumerate() {
+                if i != source {
+                    for update in &published[source] {
+                        peer.doc.apply_update_v1(update).unwrap();
+                    }
+                }
+            }
+        }
+    } else {
+        exchange(&group, order);
+    }
+    settle(&group);
+    check(&group[0].doc, &typed, single);
+    group.push(loaded);
+    settle(&group);
+    let doc = &group[0].doc;
+    check(doc, &typed, single);
+    assert_eq!(text(doc).matches('H').count(), headings);
+    let (_, value) = ranges(doc).pop().unwrap();
+    if !value.is_empty() && value.chars().all(|c| c.is_ascii_digit()) {
+        let vector = doc.encode_state_vector_v1();
+        write(doc, &["56"]);
+        let update = doc.encode_diff_v1(&vector).unwrap();
+        for peer in &group[1..] {
+            peer.doc.apply_update_v1(&update).unwrap();
+        }
+        settle(&group);
+        assert!(text(doc).ends_with("\t56"), "{paths:?} {order:?}");
+    }
+}
+
+fn paths() -> Vec<Vec<Action>> {
+    let mut paths = vec![vec![]];
+    for first in ACTIONS {
+        paths.push(vec![first]);
+        paths.extend(ACTIONS.map(|second| vec![first, second]));
+    }
+    assert_eq!(paths.len(), 1 + 9 + 9 * 9);
+    paths
+}
+
+fn distinct<'a>(base: &[u8], paths: &'a [Vec<Action>], i: usize) -> Vec<(&'a [Action], usize)> {
+    let mut states = BTreeMap::new();
+    for path in paths {
+        let mut peer = Peer::new(101 + i as u64, base);
+        for &action in path {
+            act(&mut peer, action, ["x", "y", "z"][i]);
+        }
+        let key = (peer.state(), path.contains(&Delete));
+        let (_, count) = states.entry(key).or_insert((path.as_slice(), 0));
+        *count += 1;
+    }
+    states.into_values().collect()
+}
+
+#[test]
+fn interleavings() {
+    let base = seed(&package(&["10"])).encode_state_as_update_v1();
+    let mut count = 0;
+    let paths = paths();
+    let left = distinct(&base, &paths, 0);
+    let right = distinct(&base, &paths, 1);
+    let mut runs = 0;
+    for &(a, n) in &left {
+        for &(b, m) in &right {
+            for order in TWO {
+                case(&base, &[a, b], &order);
+                count += n * m;
+                runs += 1;
+            }
+        }
+    }
+    for path in &paths {
+        for order in THREE {
+            case(&base, &[&[X], &[Y], path], &order);
+            case(&base, &[path, &[X, Undo], &[Y, X]], &order);
+            count += 2;
+            runs += 2;
+        }
+    }
+    for order in THREE {
+        let [a, b, c] = peers(&["3"]);
+        write(&a.doc, &["12"]);
+        write(&b.doc, &["34"]);
+        c.read(&a);
+        type_at(&c.doc, 8, "x");
+        b.read(&a);
+        assert_eq!(text(&b.doc), "Intro\t34");
+        let group = [a, b, c];
+        exchange(&group, &order);
+        settle(&group);
+        let result = text(&group[0].doc);
+        assert_eq!(result.matches('x').count(), 1);
+        assert_eq!(result.replace('x', ""), "Intro\t34");
+        count += 1;
+        runs += 1;
+    }
+    println!("{runs} runs covering {count} interleavings");
+    assert_eq!(runs, left.len() * right.len() * 2 + 91 * 12 + 6);
+    assert_eq!(count, 91 * 91 * 2 + 91 * 12 + 6);
+}
+
+#[test]
+fn two_rounds() {
+    let base = seed(&package(&["10"])).encode_state_as_update_v1();
+    let mut count = 0;
+    for initial in [X, Y, Same] {
+        for next in ACTIONS {
+            for order in THREE {
+                let mut group: [Peer; 3] =
+                    std::array::from_fn(|i| Peer::new(101 + i as u64, &base));
+                act(&mut group[0], initial, "x");
+                act(&mut group[1], Y, "y");
+                act(&mut group[2], X, "z");
+                group[0].read(&group[1]);
+                act(&mut group[0], next, "x");
+                let typed = [text(&group[0].doc).matches('x').count()];
+                exchange(&group, &order);
+                settle(&group);
+                let doc = &group[0].doc;
+                check(doc, &typed, typed[0] == 0 && next != Delete);
+                if typed[0] == 0 && !text(doc).ends_with('\t') {
+                    write(doc, &["56"]);
+                    settle(&group);
+                    assert!(text(doc).ends_with("\t56"));
+                }
+                count += 1;
+            }
+        }
+    }
+    println!("{count} two-round interleavings");
+    assert_eq!(count, 3 * 9 * 6);
+}
+
+#[test]
+#[ignore = "exhaustive three-way Cartesian product"]
+fn all_three_way_histories() {
+    let base = seed(&package(&["10"])).encode_state_as_update_v1();
+    let paths = paths();
+    let left = distinct(&base, &paths, 0);
+    let middle = distinct(&base, &paths, 1);
+    let right = distinct(&base, &paths, 2);
+    let threads = std::thread::available_parallelism().map_or(4, usize::from);
+    let part = |left: &[(&[Action], usize)]| {
+        let (mut runs, mut count) = (0, 0);
+        for &(a, n) in left {
+            for &(b, m) in &middle {
+                for &(c, k) in &right {
+                    for order in THREE {
+                        case(&base, &[a, b, c], &order);
+                        count += n * m * k;
+                        runs += 1;
+                    }
+                }
+            }
+        }
+        (runs, count)
+    };
+    let (runs, count) = std::thread::scope(|scope| {
+        let parts: Vec<_> = left
+            .chunks(left.len().div_ceil(threads))
+            .map(|left| {
+                scope.spawn({
+                    let part = &part;
+                    move || part(left)
+                })
+            })
+            .collect();
+        parts.into_iter().fold((0, 0), |(runs, count), part| {
+            let done = part.join().unwrap();
+            (runs + done.0, count + done.1)
+        })
+    });
+    println!("{runs} runs covering {count} independent interleavings");
+    assert_eq!(runs, left.len() * middle.len() * right.len() * 6);
+    assert_eq!(count, 91 * 91 * 91 * 6);
+}
