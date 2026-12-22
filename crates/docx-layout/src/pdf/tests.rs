@@ -587,6 +587,84 @@ fn adjacent_glyph_runs_merge_into_one_run() {
 }
 
 #[cfg(feature = "base-latin")]
+fn slanted(mut run: serde_json::Value) -> serde_json::Value {
+    run["syntheticItalic"] = json!(true);
+    run
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn adjacent_slanted_runs_merge_under_one_balanced_transform() {
+    fn positions(page: &ooxml_pdf::Page) -> Vec<(f32, f32)> {
+        let [Op::FillPath { .. }, Op::PushState, body @ .., Op::PopState] = &page.ops[..] else {
+            panic!("expected one primitive");
+        };
+        let [Op::PushState, Op::Transform(matrix), Op::GlyphRun(run), Op::PopState] = body else {
+            panic!("expected one isolated slant");
+        };
+        let [a, b, c, d, e, f] = matrix.0;
+        run.glyphs
+            .iter()
+            .map(|glyph| {
+                let x = run.origin.x + glyph.x;
+                let y = run.origin.y + glyph.y;
+                (a * x + c * y + e, b * x + d * y + f)
+            })
+            .collect()
+    }
+
+    let first = slanted(glyph_word("ab", 0, 1.0));
+    let mut second = slanted(glyph_word("cd", 2, 7.0));
+    second["glyphs"][1]["y"] = json!(7);
+    let mut expected = positions(&painted(vec![first.clone()]));
+    expected.extend(positions(&painted(vec![second.clone()])));
+    let (page, _) = written_page(&display_page(vec![first, second]));
+    let actual = positions(&page);
+    assert_eq!(runs(&page.ops).next().unwrap().text, "abcd");
+    assert_eq!(actual.len(), expected.len());
+    for ((x, y), (px, py)) in actual.into_iter().zip(expected) {
+        assert!((x - px).abs() < 1e-4 && (y - py).abs() < 1e-4);
+    }
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn merge_refused_between_slanted_and_upright_runs() {
+    let page = painted(vec![slanted(glyph_word("ab", 0, 1.0)), glyph_word("cd", 2, 7.0)]);
+    assert_eq!(runs(&page.ops).count(), 2);
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn merge_refused_for_matching_outer_transforms_around_a_slant() {
+    for (key, value) in [("rotationDeg", 45), ("horizontalScale", 80)] {
+        let mut first = slanted(glyph_word("a", 0, 1.0));
+        let mut second = slanted(glyph_word("b", 1, 1.0));
+        first[key] = json!(value);
+        second[key] = json!(value);
+        assert_eq!(runs(&painted(vec![first, second]).ops).count(), 2);
+    }
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn slanted_rtl_runs_merge_in_reading_order() {
+    let mut left = slanted(rtl_word("ב", 1, 1.0));
+    let mut right = slanted(rtl_word("א", 0, 4.0));
+    left["docEnd"] = json!(2);
+    right["docEnd"] = json!(1);
+    let (page, _) = written_page(&display_page(vec![left, right]));
+    let placed: Vec<_> = runs(&page.ops).collect();
+    assert_eq!(placed.len(), 1);
+    let run = placed[0];
+    assert_eq!(run.text, "אב");
+    assert_eq!(run.level, 1);
+    assert_eq!(run.reading_index, 0);
+    assert_eq!(run.clusters[0].text, 2..4);
+    assert_eq!(run.clusters[1].text, 0..2);
+}
+
+#[cfg(feature = "base-latin")]
 #[test]
 fn merge_refused_for_different_font() {
     let mut second = glyph_word("cd", 2, 7.0);

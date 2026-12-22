@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use ooxml_pdf::{Artifact, ArtifactKind, GlyphRun, LinkTarget, Op, Page};
-use ooxml_text::{FontId, FontStore};
+use ooxml_text::{FontId, FontStore, SYNTHETIC_ITALIC_SHEAR};
 
 use super::budget::MAX_IMAGE_CACHE_BYTES;
 use super::geometry::{BoxPx, PT, clip, fill, line, number, optional, paint, stroke};
@@ -443,27 +443,31 @@ impl<'a, 'r> Painter<'a, 'r> {
             });
             return;
         }
-        let cores: Vec<usize> = (start..self.ops.len())
-            .filter(|&index| matches!(self.ops[index], Op::GlyphRun(_)))
-            .collect();
-        if cores.len() != 1 {
+        let mut cores = (start..self.ops.len()).filter_map(|index| match &self.ops[index] {
+            Op::GlyphRun(emitted) => Some((index, emitted)),
+            _ => None,
+        });
+        let (Some((op, emitted)), None) = (cores.next(), cores.next()) else {
             self.merge_events.push(MergeEvent::Barrier);
             return;
-        }
-        let op = cores[0];
+        };
         let context: Vec<Op> = self.ops[start..op]
             .iter()
             .filter(|op| matches!(op, Op::Clip { .. } | Op::Transform(_)))
             .cloned()
             .collect();
-        let empty_text = match &self.ops[op] {
-            Op::GlyphRun(emitted) => emitted.text.is_empty(),
-            _ => true,
-        };
+        let transforms = context.iter().filter_map(|op| match op {
+            Op::Transform(matrix) => Some(matrix.0),
+            _ => None,
+        });
+        let shear = SYNTHETIC_ITALIC_SHEAR;
+        let slant = run
+            .synthetic_italic
+            .then_some([1.0, 0.0, -shear, 1.0, shear * emitted.origin.y, 0.0]);
         let blocked = effects
             || linked_or_field
-            || empty_text
-            || context.iter().any(|op| matches!(op, Op::Transform(_)))
+            || emitted.text.is_empty()
+            || !transforms.eq(slant)
             || run.glyphs.iter().any(|glyph| glyph.id == 0);
         let index = self.glyph_candidates.len();
         self.glyph_candidates.push(GlyphCandidate {
