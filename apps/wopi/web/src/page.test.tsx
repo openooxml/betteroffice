@@ -211,6 +211,7 @@ async function mount(replaceBeforeAttach = false, format: PreparedFile["format"]
     closedEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode("event: closed\ndata: {}\n\n")); },
     savedEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode('event: saved\ndata: {"itemVersion":"2"}\n\n')); },
     saveFailedEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode('event: saveFailed\ndata: {"kind":"network"}\n\n')); },
+    tokenExpiringEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode("event: tokenExpiring\ndata: {}\n\n")); },
     viewOnlyEvent() {
       canWrite = false;
       readOnlyRelay = true;
@@ -1074,6 +1075,15 @@ test.each([false, true])("token expiry directs the user back to the host with pe
   } finally {
     clock.mockRestore();
   }
+});
+
+test("token expiring then a session end before the page clock reaches expiry directs the user back to the host", async () => {
+  const h = await mount(false, "docx", { tokenExpiresAt: Date.now() + 60000 });
+  await act(async () => h.tokenExpiringEvent());
+  await act(async () => h.closedEvent());
+  const message = h.view.getByRole("alert").textContent;
+  expect(message).toMatch(/session.*ended.*open the document.*from the host/i);
+  expect(message).not.toMatch(/reload/i);
 });
 
 test.each(["unauthorized", "rejected upgrade", "closed event"])("an ended session blocks input and stops retries after %s", async (reason) => {

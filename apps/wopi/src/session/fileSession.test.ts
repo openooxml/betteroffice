@@ -372,7 +372,7 @@ describe("autosave before token expiry", () => {
     }
   });
 
-  test("a failed warning save reports the failure and retries the pending edits after thirty seconds", async () => {
+  test("a failed warning save reports the failure and retries the pending edits at the normal autosave time", async () => {
     let fail = true;
     const h = makeHarness({ beforePut: async () => {
       if (fail) throw new Error("offline");
@@ -388,13 +388,43 @@ describe("autosave before token expiry", () => {
       expect(session.dirty).toBe(true);
       expect(await savedContains(h, "retry-warning")).toBe(false);
       fail = false;
-      await h.clock.advance(29999);
+      await h.clock.advance(28999);
       expect(h.putCount()).toBe(1);
       await h.clock.advance(1);
       expect(h.putCount()).toBe(2);
       expect(await savedContains(h, "retry-warning")).toBe(true);
       expect(session.dirty).toBe(false);
     } finally {
+      client.destroy();
+      await session.close();
+    }
+  });
+
+  test("a failed save fifteen seconds before expiry leaves the autosave due five seconds before expiry", async () => {
+    let fail = true;
+    const h = makeHarness({ beforePut: async () => {
+      if (fail) throw new Error("offline");
+    } });
+    const { session, user, joinPayload } = await joinExpiring(h);
+    const client = await clientFor(session, joinPayload);
+    const heartbeat = h.scheduler.setInterval(() => session.heartbeat(user.id), 30000);
+    try {
+      await h.clock.advance(266000);
+      edit(session, user.id, client, "last-edit ");
+      await h.clock.advance(20000);
+      expect(h.putCount()).toBe(1);
+      expect(session.dirty).toBe(true);
+      await h.clock.advance(5000);
+      fail = false;
+      await h.clock.advance(4999);
+      expect(h.putCount()).toBe(1);
+      await h.clock.advance(1);
+      expect(h.clock.t).toBe(user.expiresAt! - 5000);
+      expect(h.putCount()).toBe(2);
+      expect(await savedContains(h, "last-edit")).toBe(true);
+      expect(session.dirty).toBe(false);
+    } finally {
+      h.scheduler.clearInterval(heartbeat);
       client.destroy();
       await session.close();
     }

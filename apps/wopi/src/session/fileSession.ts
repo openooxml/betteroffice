@@ -757,9 +757,9 @@ export class FileSession {
     this.#userTimers.set(user.id, handles);
     const saveBeforeExpiry = () => {
       this.#enqueueTask(() => {
-        if (this.#deps.autosave === false || this.viewOnly || !this.#isConnectedEditor(user)) return;
+        if (this.#deps.autosave === false || this.#state !== "open" || !this.dirty || this.viewOnly || !this.#isConnectedEditor(user)) return;
         if (this.#connectedEditors().some((editor) => editor.expiresAt === null || editor.expiresAt > expiresAt)) return;
-        return this.#runAutosave();
+        return this.#saveInternal({ tokenUser: user, isAutosave: true, isExitSave: false, by: user.id });
       });
     };
     this.#setTimerAt(expiresAt - TOKEN_EXPIRY_WARNING_MS, () => {
