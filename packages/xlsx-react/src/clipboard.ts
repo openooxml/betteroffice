@@ -11,8 +11,10 @@ type Token = { revision: number; cancellation: number; escapes: number; marker: 
 export type CellCapture = Capture & { text: string; marker: string };
 export type CellPaste = Capture & { edits: CellInputEdit[]; bottom: number; right: number };
 
+// Firefox returns CRLF and CR as LF, WebKit returns no-break spaces as spaces,
+// and all browsers drop a leading byte order mark.
 function normalizeClipboardText(text: string): string {
-  return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\u00A0/g, ' ').replace(/\p{Surrogate}/gu, '\uFFFD');
+  return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\u00A0/g, ' ');
 }
 
 export class CellClipboard {

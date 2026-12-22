@@ -51,7 +51,6 @@ describe('cell clipboard', () => {
       ['lone CR', 'a\rb', '"a\nb"'],
       ['no-break space', 'a\u00A0b', 'a b'],
       ['leading BOM', '\uFEFFabc', 'abc'],
-      ['lone surrogate', 'a\uD800b', 'a\uFFFDb'],
     ]) {
       test(`marked ${cut ? 'cut' : 'copy'} preserves inputs and formula coordinates after a browser changes ${change}`, () => {
         const clipboard = new CellClipboard();
@@ -129,6 +128,14 @@ describe('cell clipboard', () => {
       expect(clipboard.paste(owner, changed, range, html)).toBeNull();
     }
     expect(clipboard.paste({}, text, range, html)).toBeNull();
+  });
+
+  test('a marked paste stays external when a space replaces a tab', () => {
+    const clipboard = new CellClipboard();
+    const token = clipboard.begin();
+    clipboard.capture(token, { owner, sheet: 0, cut: false, range: { ...range, right: 3 },
+      cells: [[cells[0][0], { input: 'value', isFormula: false }]] }, true);
+    expect(clipboard.paste(owner, text + ' value', range, token.marker)).toBeNull();
   });
 
   test('an edit cancels a captured cut and a cut whose clipboard write is pending', () => {
