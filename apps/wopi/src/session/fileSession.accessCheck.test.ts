@@ -192,6 +192,47 @@ describe("access is checked again while a document is open", () => {
     }
   });
 
+  test("the last editor's edits are saved and the file is unlocked while another user may only read", async () => {
+    const s = await openShared();
+    try {
+      s.answers["tok-a"] = "readOnly";
+      await s.pass(ACCESS_CHECK_MS);
+      expect(s.a.user.canWrite).toBe(false);
+      expect(s.type(s.b.user.id, "leaving ").accepted).toBe(true);
+      s.answers["tok-b"] = 403;
+      await s.session.leave(s.b.user.id);
+      expect(s.session.awaitingFlushToken).toBe(true);
+      delete s.answers["tok-b"];
+      await s.pass(2 * 60_000);
+      expect(await s.saved("leaving")).toBe(true);
+      expect(s.h.callsFor("PUT").map((call) => call.token)).toEqual(["tok-b", "tok-b"]);
+      expect(s.h.callsFor("UNLOCK").map((call) => call.token)).toEqual(["tok-b"]);
+      expect(s.h.host.files.get("file1")!.lock).toBeNull();
+    } finally {
+      s.end();
+    }
+  });
+
+  test("a refusal before a long absence does not count when the user is back", async () => {
+    const s = await openShared();
+    try {
+      s.answers["tok-b"] = 403;
+      await s.asked("tok-b", 2);
+      await s.session.disconnect(s.b.user.id);
+      s.only(s.a.user.id);
+      await s.pass(2 * ACCESS_CHECK_MS);
+      s.session.connect(s.b.user.id);
+      s.only(s.a.user.id, s.b.user.id);
+      await s.asked("tok-b", 4);
+      expect(s.out).toEqual([]);
+      delete s.answers["tok-b"];
+      await s.asked("tok-b", 5);
+      expect(s.b.user.connected).toBe(true);
+    } finally {
+      s.end();
+    }
+  });
+
   test("the edits of the only editor who is out are saved when the host takes them again", async () => {
     const s = await openShared("view");
     try {
@@ -212,14 +253,14 @@ describe("access is checked again while a document is open", () => {
     const s = await openShared();
     try {
       s.session.connect(s.b.user.id);
-      for (let i = 0; i < 15; i += 1) {
+      for (let i = 0; i < 40; i += 1) {
         s.session.connect(s.b.user.id);
         await s.pass(2_000);
       }
       expect(s.checks("tok-b")).toBeGreaterThanOrEqual(2);
-      expect(s.checks("tok-b")).toBeLessThanOrEqual(4);
+      expect(s.checks("tok-b")).toBeLessThanOrEqual(9);
       s.answers["tok-b"] = 403;
-      for (let i = 0; i < 90 && s.out.length === 0; i += 1) {
+      for (let i = 0; i < 150 && s.out.length === 0; i += 1) {
         s.session.connect(s.b.user.id);
         await s.pass(2_000);
       }
@@ -239,7 +280,7 @@ describe("access is checked again while a document is open", () => {
       expect(s.checks("tok-a")).toBeGreaterThanOrEqual(3);
       s.session.connect(s.b.user.id);
       s.only(s.a.user.id, s.b.user.id);
-      await s.pass(30_000);
+      await s.pass(70_000);
       expect(s.checks("tok-b")).toBe(2);
     } finally {
       s.end();

@@ -26,7 +26,8 @@ const ACCESS_CHECK_MS = 5 * 60 * 1000;
 const ACCESS_CHECK_JITTER_MS = 30 * 1000;
 const ACCESS_RECHECK_MS = 30 * 1000;
 const ACCESS_REFUSED_MS = 2 * 60 * 1000;
-const ACCESS_RECONNECT_MS = 10 * 1000;
+const ACCESS_RECONNECT_GAP_MS = 10 * 1000;
+const ACCESS_RECONNECT_SPREAD_MS = 60 * 1000;
 export const OUR_LOCK_PREFIX = "bo1:";
 export const MAX_TIMER_MS = 2147483647;
 
@@ -791,7 +792,7 @@ export class FileSession {
     this.#userTimers.set(user.id, handles);
     const saveBeforeExpiry = () => {
       this.#enqueueTask(() => {
-        if (this.#deps.autosave === false || this.#state !== "open" || !this.dirty || this.viewOnly || !this.#isConnectedEditor(user)) return;
+        if (this.#deps.autosave === false || this.#state !== "open" || !this.dirty || this.viewOnly || !user.connected || !user.isEditor || !this.#canUseSaveCredentials()) return;
         if (this.#connectedEditors().some((editor) => editor.expiresAt === null || editor.expiresAt > expiresAt)) return;
         return this.#saveInternal({ tokenUser: user, isAutosave: true, isExitSave: false, by: user.id });
       });
@@ -831,9 +832,9 @@ export class FileSession {
     }, delay));
   }
 
-  /** Brings the next check forward after a reconnect, spread over some seconds. */
+  /** Brings the next check forward after a reconnect, spread over a minute. */
   #checkAccessSoon(user: UserSession): void {
-    const at = Math.max(this.#now(), user.accessCheckedAt + ACCESS_RECONNECT_MS) + randomInt(ACCESS_RECONNECT_MS);
+    const at = Math.max(this.#now(), user.accessCheckedAt + ACCESS_RECONNECT_GAP_MS) + randomInt(ACCESS_RECONNECT_SPREAD_MS);
     if (this.#accessTimers.has(user.id) && user.accessCheckAt <= at) return;
     this.#scheduleAccessCheck(user, at - this.#now());
   }
@@ -846,6 +847,7 @@ export class FileSession {
   async #checkAccess(user: UserSession): Promise<void> {
     if (!this.#isPresent(user) || user.accessChecking) return;
     user.accessChecking = true;
+    if (this.#now() - user.accessCheckedAt > ACCESS_REFUSED_MS) user.accessRefusedSince = null;
     user.accessCheckedAt = this.#now();
     let next: number | undefined;
     try {
@@ -869,12 +871,16 @@ export class FileSession {
     user.canWrite = writable;
     user.writePaused = !writable;
     this.#emit("writable", {});
+    const resumed = writable && this.#holdPending;
+    if (resumed) this.#endHold();
     await this.#refreshLeader();
+    if (resumed && this.dirty) this.#scheduleAutosave();
   }
 
   /** The host accepted another writer: a refused user who may still read becomes a viewer, the others are out. */
   async #endRefused(refused: UserSession[]): Promise<void> {
     for (const user of refused) {
+      if (!user.connected) continue;
       let info: CheckFileInfo | null = null;
       if (this.#isPresent(user)) {
         try {
@@ -1081,15 +1087,23 @@ export class FileSession {
 
   #markLeft(user: UserSession): void {
     user.connected = false;
-    if (this.dirty && user.canWrite) this.#unsavedLeavers.add(user);
+    if (this.dirty && user.isEditor) this.#unsavedLeavers.add(user);
   }
 
   #isConnectedEditor(user: UserSession): boolean {
-    return user.connected && user.isEditor && this.#canUseSaveCredentials() && user.isTokenValidAt(this.#now());
+    return user.connected && user.canWrite && this.#canUseSaveCredentials() && user.isTokenValidAt(this.#now());
   }
 
   #connectedEditors(): UserSession[] {
     return [...this.#users.values()].filter((user) => this.#isConnectedEditor(user));
+  }
+
+  /** Whether an editor is there, or one who may only read for now while no other access could finish the work. */
+  #hasEditor(departing: UserSession[]): boolean {
+    if (this.#connectedEditors().length > 0) return true;
+    const now = this.#now();
+    return [...this.#users.values()].some((user) => user.connected && user.writePaused && user.isTokenValidAt(now))
+      && ![...departing, ...this.#unsavedLeavers].some((user) => user.canWrite && user.isTokenValidAt(now));
   }
 
   #markTokenDead(user: UserSession): void {
@@ -1226,7 +1240,7 @@ export class FileSession {
     this.#checkAccessSoon(user);
     this.#enqueueTask(async () => {
       if (this.#state !== "open" || !this.#users.has(user.id) || !user.connected) return;
-      if (this.#holdPending && this.#isConnectedEditor(user)) {
+      if (this.#holdPending && this.#hasEditor([])) {
         this.#endHold();
       }
       await this.#refreshLeader();
@@ -1504,7 +1518,7 @@ export class FileSession {
 
   async #maybeCloseAfterDeparture(departing: UserSession[]): Promise<void> {
     if (this.#state !== "open") return;
-    if (this.#connectedEditors().length > 0) return;
+    if (this.#hasEditor(departing)) return;
     if (!this.#everHadEditor) {
       const connected = [...this.#users.values()].filter((user) => user.connected);
       if (connected.length === 0) await this.#closeFinal(true);
@@ -1512,7 +1526,7 @@ export class FileSession {
     }
     for (;;) {
       if (this.#state !== "open") return;
-      if (this.#connectedEditors().length > 0) return;
+      if (this.#hasEditor(departing)) return;
       if (this.dirty) {
         if (this.#holdPending && !departing.some((user) => user.canWrite)) return;
         const tokenUser = this.#pickToken(departing);
@@ -1522,7 +1536,7 @@ export class FileSession {
         }
         const result = await this.#saveInternal({ tokenUser, isAutosave: false, isExitSave: true, by: tokenUser.id });
         if (result.saved) departing = [...this.#history.filter((user) => user.id === result.by), ...departing];
-        if (this.#connectedEditors().length > 0) return;
+        if (this.#hasEditor(departing)) return;
         if (this.dirty) {
           if (result.saved) continue;
           this.#enterHold();
@@ -1534,24 +1548,22 @@ export class FileSession {
       this.#clearTimer("hold");
       if (this.#lockHeld) {
         const unlocked = await this.#unlockWith(this.#lastSaver ? [...departing, this.#lastSaver] : departing);
-        if (this.#connectedEditors().length > 0) {
-          if (unlocked) {
-            const editor = this.#connectedEditors()[0];
-            if (editor) {
-              try {
-                await this.#attemptLock(editor.accessToken);
-                if (this.#lockHeld) {
-                  await this.#refreshSourceUnderLock(editor.accessToken);
-                  this.#lockNeedsRecovery = false;
-                } else if (this.dirty) {
-                  this.#loseLock();
-                  this.#scheduleRefresh();
-                }
-              } catch {
+        if (this.#hasEditor(departing)) {
+          const editor = this.#connectedEditors()[0];
+          if (unlocked && editor) {
+            try {
+              await this.#attemptLock(editor.accessToken);
+              if (this.#lockHeld) {
+                await this.#refreshSourceUnderLock(editor.accessToken);
+                this.#lockNeedsRecovery = false;
+              } else if (this.dirty) {
                 this.#loseLock();
                 this.#scheduleRefresh();
-                this.#log("warn", "relock after reconnect failed");
               }
+            } catch {
+              this.#loseLock();
+              this.#scheduleRefresh();
+              this.#log("warn", "relock after reconnect failed");
             }
           } else {
             this.#loseLock();
@@ -1561,7 +1573,7 @@ export class FileSession {
         }
         if (this.dirty) continue;
       }
-      if (this.#connectedEditors().length > 0) return;
+      if (this.#hasEditor(departing)) return;
       if (this.dirty) continue;
       await this.#closeFinal(true);
       return;

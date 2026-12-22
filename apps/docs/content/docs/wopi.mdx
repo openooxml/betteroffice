@@ -307,8 +307,8 @@ Known limitations versus a Collabora server:
   (unverified, based on the design notes for this integration).
 - New-file and template flows go through the host's own flow and then open
   with `editnew`; check your templates after setup (unverified).
-- A change to read-only in Nextcloud takes effect the next time the user
-  opens the file.
+- When a share is changed to read-only in Nextcloud, that takes effect the
+  next time the user opens the file.
 
 The compose file in `apps/wopi/deploy/nextcloud.compose.yml` wires a
 throwaway Nextcloud plus this app for a smoke test. After first start,
