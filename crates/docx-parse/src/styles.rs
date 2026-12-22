@@ -132,7 +132,16 @@ pub fn parse_style_definitions(
     let Some(root) = document.root() else {
         return Ok(StyleDefinitions::default());
     };
-    let doc_defaults = parse_doc_defaults(root.child("w", "docDefaults"), theme);
+    let defaults = root.child("w", "docDefaults");
+    let mut doc_defaults = parse_doc_defaults(defaults, theme);
+    if omits_paragraph_defaults(root, defaults) {
+        doc_defaults.get_or_insert_default().p_pr = Some(ParagraphFormatting {
+            space_after: Some(160.0),
+            line_spacing: Some(278.0),
+            line_spacing_rule: Some("auto".to_owned()),
+            ..ParagraphFormatting::default()
+        });
+    }
     let latent_styles = root.child("w", "latentStyles").map(|element| LatentStyles {
         def_locked_state: element.parse_boolean_attribute(Some("w"), "defLockedState")
             == Some(true),
@@ -241,6 +250,34 @@ fn parse_style(
         style.tbl_style_pr = Some(conditionals);
     }
     Ok(style)
+}
+
+fn omits_paragraph_defaults(root: &XmlElement, defaults: Option<&XmlElement>) -> bool {
+    fn has_alternate_content(element: &XmlElement) -> bool {
+        element.local_name() == "AlternateContent"
+            || element.child_elements().any(has_alternate_content)
+    }
+
+    fn has_other_defaults(element: &XmlElement, known: Option<&XmlElement>) -> bool {
+        element.child_elements().any(|child| {
+            child.local_name() == "pPrDefault"
+                || (child.local_name() == "docDefaults"
+                    && known.is_none_or(|d| !std::ptr::eq(d, child)))
+                || has_other_defaults(child, known)
+        })
+    }
+
+    root.name == "w:styles"
+        && root.attribute(None, "xmlns:w") == Some(crate::xml::namespaces::W)
+        && defaults.is_none_or(|d| {
+            d.name == "w:docDefaults"
+                && !d
+                    .attributes
+                    .keys()
+                    .any(|key| key == "xmlns" || key.starts_with("xmlns:"))
+                && !has_alternate_content(d)
+        })
+        && !has_other_defaults(root, defaults)
 }
 
 fn parse_doc_defaults(element: Option<&XmlElement>, theme: Option<&Theme>) -> Option<DocDefaults> {
@@ -392,7 +429,7 @@ fn boolean_child(parent: &XmlElement, child: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xml::ParseLimits;
+    use crate::xml::{ParseLimits, namespaces::W};
 
     fn parse(xml: &str) -> StyleDefinitions {
         let limits = ParseLimits::default();
@@ -405,15 +442,316 @@ mod tests {
         .unwrap()
     }
 
+    fn word_spacing() -> Option<ParagraphFormatting> {
+        Some(ParagraphFormatting {
+            space_after: Some(160.0),
+            line_spacing: Some(278.0),
+            line_spacing_rule: Some("auto".to_owned()),
+            ..Default::default()
+        })
+    }
+
     #[test]
-    fn an_empty_doc_defaults_element_is_present_but_a_missing_one_is_not() {
-        let empty = parse(
-            r#"<w:styles><w:docDefaults><w:rPrDefault/><w:pPrDefault/></w:docDefaults></w:styles>"#,
+    fn only_omitted_paragraph_defaults_inherit_word_spacing() {
+        let spacing = word_spacing();
+        let run = Some(TextFormatting {
+            font_size: Some(22.0),
+            ..Default::default()
+        });
+        let word = Some(DocDefaults {
+            p_pr: spacing.clone(),
+            r_pr: None,
+        });
+        let empty = Some(DocDefaults::default());
+        let bare = format!("<w:styles xmlns:w='{W}'/>");
+        assert_eq!(parse(&bare).doc_defaults, word);
+        let strict = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+        let style = format!("<w:style xmlns:w='{strict}' w:type='paragraph' w:styleId='T'/>");
+        for xml in [
+            format!("<w:styles xmlns:w='{W}'>{style}</w:styles>"),
+            format!("<w:styles xmlns:w='{W}'><w:style xmlns:w='{W}' w:styleId='T'/></w:styles>"),
+            format!("<w:styles xmlns:w='{W}'><w:style xmlns:w='urn:other'/></w:styles>"),
+            format!("<w:styles xmlns:w='{W}'><w:style xmlns:r='urn:other'/></w:styles>"),
+            format!(
+                "<w:styles xmlns:w='{W}'><w:docDefaults><w:rPrDefault xmlns:w='{strict}'/></w:docDefaults></w:styles>"
+            ),
+            format!("<w:styles xmlns:w='{W}'><w:docDefaults/>{style}</w:styles>"),
+        ] {
+            assert_eq!(parse(&xml).doc_defaults, word, "{xml}");
+        }
+        for (contents, expected) in [
+            ("<w:docDefaults/>", &word),
+            (
+                "<w:style w:type='paragraph' w:styleId='Title'><mc:AlternateContent/></w:style>",
+                &word,
+            ),
+            ("<a:docDefaults/>", &None),
+            ("<w:wrap><w:docDefaults/></w:wrap>", &None),
+            ("<w:x><w:y><a:pPrDefault/></w:y></w:x>", &None),
+            (
+                "<mc:AlternateContent><mc:Fallback><w:docDefaults/></mc:Fallback></mc:AlternateContent>",
+                &None,
+            ),
+            ("<w:docDefaults/><w:docDefaults/>", &empty),
+            (
+                "<w:docDefaults><w:rPrDefault/><w:pPrDefault/></w:docDefaults>",
+                &empty,
+            ),
+        ] {
+            let xml = format!("<w:styles xmlns:w='{W}'>{contents}</w:styles>");
+            assert_eq!(&parse(&xml).doc_defaults, expected, "{xml}");
+        }
+
+        let explicit = Some(ParagraphFormatting {
+            space_after: Some(0.0),
+            ..Default::default()
+        });
+        for (contents, p_pr) in [
+            ("", spacing),
+            ("<w:pPrDefault/>", None),
+            ("<w:pPrDefault><w:pPr/></w:pPrDefault>", None),
+            (
+                "<w:pPrDefault><w:pPr><w:spacing w:after='0'/></w:pPr></w:pPrDefault>",
+                explicit,
+            ),
+            ("<a:pPrDefault/>", None),
+            ("<w:wrap><w:pPrDefault/></w:wrap>", None),
+            ("<mc:AlternateContent/>", None),
+            ("<w:AlternateContent/>", None),
+            ("<a:AlternateContent/>", None),
+        ] {
+            let xml = format!(
+                "<w:styles xmlns:w='{W}'><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val='22'/></w:rPr></w:rPrDefault>{contents}</w:docDefaults></w:styles>"
+            );
+            let expected = DocDefaults {
+                r_pr: run.clone(),
+                p_pr,
+            };
+            assert_eq!(parse(&xml).doc_defaults, Some(expected), "{xml}");
+        }
+        for content in [
+            "<mc:AlternateContent/><w:rPr><w:sz w:val='22'/></w:rPr>",
+            "<w:rPr><w:sz w:val='22'/><mc:AlternateContent/></w:rPr>",
+        ] {
+            let xml = format!(
+                "<w:styles xmlns:w='{W}'><w:docDefaults><w:rPrDefault>{content}</w:rPrDefault></w:docDefaults></w:styles>"
+            );
+            let expected = DocDefaults {
+                r_pr: run.clone(),
+                p_pr: None,
+            };
+            assert_eq!(parse(&xml).doc_defaults, Some(expected), "{xml}");
+        }
+    }
+
+    #[test]
+    fn other_style_namespaces_preserve_parsed_defaults() {
+        let strict = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+        for xml in [
+            "<w:styles/>".to_owned(),
+            "<a:styles/>".to_owned(),
+            "<styles xmlns='urn:other'/>".to_owned(),
+            "<w:styles xmlns:w='urn:other'/>".to_owned(),
+            format!("<w:settings xmlns:w='{W}'/>"),
+            format!("<w:styles xmlns:w='{strict}'/>"),
+            format!("<styles xmlns='{W}'/>"),
+            format!("<s:styles xmlns:s='{W}'/>"),
+        ] {
+            assert_eq!(parse(&xml).doc_defaults, None, "{xml}");
+        }
+        let empty = Some(DocDefaults::default());
+        for xml in [
+            "<w:styles><w:docDefaults/></w:styles>".to_owned(),
+            format!("<w:settings xmlns:w='{W}'><w:docDefaults/></w:settings>"),
+            format!("<w:styles xmlns:w='{strict}'><w:docDefaults/></w:styles>"),
+            format!("<styles xmlns='{W}'><docDefaults/></styles>"),
+            format!("<s:styles xmlns:s='{W}'><s:docDefaults/></s:styles>"),
+            format!("<w:styles xmlns:w='{W}' xmlns:s='{strict}'><s:docDefaults/></w:styles>"),
+            format!("<w:styles xmlns:w='{W}' xmlns:s='{W}'><s:docDefaults/></w:styles>"),
+            format!("<w:styles xmlns:w='{W}'><docDefaults/></w:styles>"),
+            format!("<w:styles xmlns:w='{W}'><w:docDefaults xmlns:w='{W}'/></w:styles>"),
+            format!("<w:styles xmlns:w='{W}'><w:docDefaults xmlns:w='{strict}'/></w:styles>"),
+            format!("<w:styles xmlns:w='{W}'><w:docDefaults xmlns='urn:other'/></w:styles>"),
+            format!("<w:styles xmlns:w='{W}'><w:docDefaults xmlns:s='urn:other'/></w:styles>"),
+        ] {
+            assert_eq!(parse(&xml).doc_defaults, empty, "{xml}");
+        }
+    }
+
+    #[test]
+    fn prefixed_paragraph_defaults_are_never_overridden() {
+        let strict = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+        let empty = Some(DocDefaults::default());
+        let stated = Some(DocDefaults {
+            p_pr: Some(ParagraphFormatting {
+                space_after: Some(0.0),
+                ..Default::default()
+            }),
+            r_pr: None,
+        });
+        let props = "<w:pPr><w:spacing w:after='0'/></w:pPr>";
+        for (prefix, binding) in [
+            ("w:", format!("xmlns:w='{strict}'")),
+            ("x:", format!("xmlns:x='{W}'")),
+            ("", format!("xmlns='{W}'")),
+        ] {
+            let name = format!("{prefix}pPrDefault");
+            let p = format!("<{name} {binding}>{props}</{name}>");
+            let inherited = format!("<{name}>{props}</{name}>");
+            let parent = format!("<w:docDefaults {binding}>{inherited}</w:docDefaults>");
+            let sibling = format!("<w:rPrDefault {binding}/><w:pPrDefault>{props}</w:pPrDefault>");
+            let wrapped = format!("<w:wrap {binding}><{name}/></w:wrap>");
+            let second = format!("<{prefix}docDefaults {binding}/>");
+            let defaults = |inner: &str| format!("<w:docDefaults>{inner}</w:docDefaults>");
+            let nested = format!("<w:style>{second}</w:style>");
+            for (inner, expected) in [
+                (defaults(&p), &stated),
+                (defaults(&format!("<w:rPrDefault/>{p}")), &stated),
+                (defaults(&sibling), &stated),
+                (parent, &stated),
+                (defaults(&wrapped), &empty),
+                (format!("<w:style>{p}</w:style>"), &None),
+                (wrapped, &None),
+                (format!("<w:docDefaults/>{second}"), &empty),
+                (format!("<w:docDefaults/>{nested}"), &empty),
+            ] {
+                let xml = format!("<w:styles xmlns:w='{W}'>{inner}</w:styles>");
+                assert_eq!(&parse(&xml).doc_defaults, expected, "{xml}");
+            }
+        }
+    }
+
+    #[test]
+    fn language_edits_never_change_the_paragraph_default_answer() {
+        use crate::serializer::patch_style_languages;
+
+        let strict = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+        let w = " w:val='en-US'";
+        let x = " x:val='en-US'";
+        let stated = "<w:pPrDefault><w:pPr><w:spacing w:after='0'/></w:pPr></w:pPrDefault>";
+        let plain = "<w:rPr><w:lang w:val='en-US'/></w:rPr>";
+        let mut docs = std::collections::BTreeSet::new();
+        let strict_x = format!(" xmlns:x='{W}' xmlns:w='{strict}'");
+        let other_x = format!(" xmlns:x='{W}' xmlns:w='urn:other'");
+        for (binding, name, value) in [
+            (String::new(), "w:lang", w),
+            (format!(" xmlns:w='{W}'"), "w:lang", w),
+            (format!(" xmlns:w='{strict}'"), "w:lang", w),
+            (format!(" xmlns:w='{strict}'"), "w:lang", ""),
+            (" xmlns:w='urn:other'".to_owned(), "w:lang", w),
+            (format!(" xmlns='{W}'"), "w:lang", w),
+            (format!(" xmlns='{W}'"), "lang", w),
+            (" xmlns='urn:other'".to_owned(), "w:lang", w),
+            (" xmlns:r='urn:other'".to_owned(), "w:lang", w),
+            (format!(" xmlns='{W}'{strict_x}"), "lang", x),
+            (strict_x.clone(), "w:lang", w),
+            (other_x.clone(), "w:lang", w),
+            (strict_x, "x:lang", x),
+            (other_x, "x:lang", x),
+        ] {
+            let rebinds_w = binding.contains(strict) || binding.contains("xmlns:w='urn:other'");
+            for site in ["lang", "rPr", "rPrDefault", "docDefaults", "style"] {
+                if site == "style" && rebinds_w {
+                    continue;
+                }
+                let at = |tag: &str| if tag == site { binding.as_str() } else { "" };
+                let lang = format!("<{name}{}{value}/>", at("lang"));
+                let run = format!("<w:rPr{}>{lang}</w:rPr>", at("rPr"));
+                let base = if site == "style" { plain } else { &run };
+                let rpr = format!("<w:rPrDefault{}>{base}</w:rPrDefault>", at("rPrDefault"));
+                let attrs = format!("{} w:type='paragraph' w:styleId='T'", at("style"));
+                let run = if matches!(site, "rPrDefault" | "docDefaults") {
+                    plain
+                } else {
+                    &run
+                };
+                let style = format!("<w:style{attrs}>{run}</w:style>");
+                let dd = at("docDefaults");
+                docs.insert(style.clone());
+                docs.insert(format!("<w:docDefaults{dd}/>{style}"));
+                docs.insert(format!("<a:docDefaults/>{style}"));
+                for p in [
+                    "",
+                    "<w:pPrDefault/>",
+                    stated,
+                    "<mc:AlternateContent/>",
+                    "<w:AlternateContent/>",
+                    "<a:AlternateContent/>",
+                    "<a:docDefaults/>",
+                    "<a:pPrDefault/>",
+                ] {
+                    let defaults = |r: &str| format!("<w:docDefaults{dd}>{r}{p}</w:docDefaults>");
+                    docs.insert(defaults(&rpr));
+                    docs.insert(defaults("<w:rPrDefault/>") + &style);
+                    docs.insert(defaults(&rpr) + &style);
+                }
+            }
+        }
+        let paragraph = |xml: &str| parse(xml).doc_defaults.and_then(|d| d.p_pr);
+        let langs = |xml: &str| xml.matches("lang").count();
+        let clear = r#""lang":null"#;
+        let mut eligible = [0; 3];
+        let mut ineligible = [0; 3];
+        let mut refused = 0;
+        for inner in &docs {
+            let xml = format!("<w:styles xmlns:w='{W}'>{inner}</w:styles>");
+            let before = paragraph(&xml);
+            let mut cleared = false;
+            let mut updated = false;
+            let style = inner.contains("w:styleId").then_some("T");
+            for id in std::iter::once("").chain(style) {
+                for edit in [clear, r#""lang":"de-DE""#, r#""bidi":"he-IL""#] {
+                    let patch = format!(r#"{{"{id}":{{{edit}}}}}"#);
+                    let Ok(after) = patch_style_languages(&xml, &patch) else {
+                        refused += 1;
+                        continue;
+                    };
+                    if edit == clear {
+                        cleared |= langs(&after) < langs(&xml);
+                    } else {
+                        updated |= after != xml;
+                    }
+                    assert_eq!(paragraph(&after), before, "{xml} {patch}");
+                }
+            }
+            let [total, removed, changed] = if before == word_spacing() {
+                &mut eligible
+            } else {
+                &mut ineligible
+            };
+            *total += 1;
+            *removed += usize::from(cleared);
+            *changed += usize::from(updated);
+        }
+        let [total, removed, changed] = eligible;
+        assert!(
+            total >= 180 && removed >= 105 && changed >= 180,
+            "eligible: {total} documents, {removed} clears, {changed} changes"
         );
-        assert_eq!(empty.doc_defaults, Some(DocDefaults::default()));
-        let missing =
-            parse(r#"<w:styles><w:style w:type="paragraph" w:styleId="Title"/></w:styles>"#);
-        assert_eq!(missing.doc_defaults, None);
+        let [total, removed, changed] = ineligible;
+        assert!(
+            total >= 1100 && removed >= 730 && changed >= 1100,
+            "ineligible: {total} documents, {removed} clears, {changed} changes"
+        );
+        assert_eq!(refused, 0, "{refused} refused edits");
+    }
+
+    #[test]
+    fn unreadable_or_rootless_styles_have_no_defaults() {
+        let xml = "\u{feff}<w:styles><w:docDefaults><w:pPrDefault/></w:docDefaults></w:styles>";
+        let utf16: Vec<u8> = xml.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(StyleDefinitions::default().doc_defaults, None);
+        for xml in [utf16.as_slice(), b"", b"<!-- empty -->", b"\xff"] {
+            let limits = ParseLimits::default();
+            let parsed = parse_style_definitions(
+                xml,
+                None,
+                "word/styles.xml",
+                &mut ParseBudget::new(&limits),
+            )
+            .unwrap();
+            assert_eq!(parsed, StyleDefinitions::default());
+        }
     }
 
     #[test]
