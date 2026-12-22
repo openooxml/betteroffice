@@ -213,10 +213,10 @@ async function mount(replaceBeforeAttach = false, format: PreparedFile["format"]
     saveFailedEvent(kind = "network") { streams.at(-1)!.enqueue(new TextEncoder().encode(`event: saveFailed\ndata: ${JSON.stringify({ kind })}\n\n`)); },
     conflictEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode('event: conflict\ndata: {"copyName":"copy.docx"}\n\n')); },
     tokenExpiringEvent() { streams.at(-1)!.enqueue(new TextEncoder().encode("event: tokenExpiring\ndata: {}\n\n")); },
-    viewOnlyEvent() {
+    viewOnlyEvent(reason = "lockLost") {
       canWrite = false;
       readOnlyRelay = true;
-      streams.at(-1)!.enqueue(new TextEncoder().encode('event: viewOnly\ndata: {"reason":"lockLost"}\n\n'));
+      streams.at(-1)!.enqueue(new TextEncoder().encode(`event: viewOnly\ndata: ${JSON.stringify({ reason })}\n\n`));
     },
     writableEvent(writable = true) {
       canWrite = writable;
@@ -1072,8 +1072,9 @@ test.each(["saved", "conflict"] as const)("a save the host refuses offers a copy
     expect(h.view.getByRole("alert").textContent).toMatch(/host refused to save/i);
     await act(async () => h.view.getByRole("button", { name: "Download a copy" }).click());
     expect(new Uint8Array(await blob!.arrayBuffer())).toEqual(Uint8Array.of(7, 8));
-    await act(async () => h.saveFailedEvent());
+    await act(async () => { h.saveFailedEvent(); h.conflictEvent(); });
     expect(h.view.queryByRole("button", { name: "Download a copy" })).not.toBeNull();
+    if (stored === "conflict") await act(async () => h.viewOnlyEvent("externalChange"));
     await act(async () => h[`${stored}Event`]());
     expect(h.view.queryByRole("button", { name: "Download a copy" })).toBeNull();
   } finally {

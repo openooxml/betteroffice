@@ -126,6 +126,7 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
   const downloadedVersion = useRef(0);
   const [recoveryFailed, setRecoveryFailed] = useState(false);
   const [saveRefused, setSaveRefused] = useState(false);
+  const changedOutside = useRef(false);
   const editorApi = useRef<EditorApi | null>(null);
   const transportRef = useRef<WopiTransport | null>(null);
   const editorContainer = useRef<HTMLElement | null>(null);
@@ -492,7 +493,7 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
         setSaveState("failed");
         if (event.kind === "refused" && (writable.current || localVersion.current > savedLocalVersion.current)) setSaveRefused(true);
       } else if (event.type === "conflict") {
-        setSaveRefused(false);
+        if (changedOutside.current) setSaveRefused(false);
         setConflictName(event.copyName || "a copy");
         setBanner(`The file changed on the host. Your edits were saved as ${event.copyName || "a copy"}.`);
       } else if (event.type === "tokenExpiring") {
@@ -500,11 +501,13 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
         setBanner("Your access is about to expire. Save your work and reopen the document from the host.");
       } else if (event.type === "viewOnly") {
         setWritable(false);
+        if (event.reason === "externalChange") changedOutside.current = true;
         if (event.reason === "lockedElsewhere") {
           setBanner(LOCKED_ELSEWHERE_MESSAGE);
         }
       } else if (event.type === "snapshot") {
         setWritable(event.canWrite);
+        if (event.viewOnlyReason === "externalChange") changedOutside.current = true;
         setBanner((message) => event.viewOnlyReason === "lockedElsewhere"
           ? LOCKED_ELSEWHERE_MESSAGE
           : message === LOCKED_ELSEWHERE_MESSAGE ? null : message);

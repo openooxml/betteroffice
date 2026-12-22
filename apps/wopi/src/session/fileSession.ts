@@ -157,6 +157,8 @@ export class FileSession {
   #history: UserSession[] = [];
   /** Users who left before their edits were saved. */
   #unsavedLeavers = new Set<UserSession>();
+  /** Saved last after having left, and may still have to unlock. */
+  #lastSaver: UserSession | null = null;
   #replica: ServerReplica | null = null;
   #leader: UserSession | null = null;
   #listeners = new Map<string, Set<Listener<never>>>();
@@ -470,11 +472,12 @@ export class FileSession {
     this.#history.push(user);
     if (user.canWrite) this.#everHadEditor = true;
     this.#scheduleUserTimers(user);
+    const resumed = this.#holdPending && this.#isConnectedEditor(user);
+    if (resumed) this.#endHold();
     await this.#refreshLeader(lockJustAcquired);
     canWrite = user.canWrite && this.#viewOnlyReason === null;
     if (this.#isConnectedEditor(user) && this.dirty && !this.#holdPending && this.#autosaveTimer === null) this.#scheduleAutosave();
-    if (this.#holdPending && this.#isConnectedEditor(user)) {
-      this.#endHold();
+    if (resumed) {
       if (this.dirty) {
         await this.#saveInternal({ tokenUser: user, isAutosave: false, isExitSave: false, by: user.id });
       }
@@ -1076,7 +1079,8 @@ export class FileSession {
     if (this.#deps.autosave === false || !this.dirty || this.#state !== "open") return;
     let delay = AUTOSAVE_DEBOUNCE_MS;
     if (this.#holdPending) {
-      const left = this.#holdUntil - HOLD_LAST_TRY_MS - this.#now();
+      const expiry = Math.max(0, ...[...this.#unsavedLeavers].map((user) => user.expiresAt ?? Infinity));
+      const left = Math.min(this.#holdUntil - HOLD_LAST_TRY_MS, expiry - TOKEN_EXPIRY_SAVE_MS) - this.#now();
       if (left <= 0) return;
       delay = Math.min(delay * 2 ** this.#holdTries, left);
       this.#holdTries += 1;
@@ -1088,7 +1092,13 @@ export class FileSession {
 
   async #runAutosave(): Promise<void> {
     if (this.#state !== "open" || !this.dirty) return;
-    if (this.#holdPending && !this.#lockHeld) await this.#refreshLockNow();
+    if (this.#holdPending && this.#lockNeedsRecovery) {
+      await this.#refreshLockNow();
+      if (this.#lockNeedsRecovery && this.#viewOnlyReason !== "externalChange") {
+        this.#scheduleAutosaveRetry();
+        return;
+      }
+    }
     const versionBefore = this.#replica?.version ?? 0;
     const tokenUser = this.#leader ?? (await this.#refreshLeader()) ?? this.#pickToken([]);
     if (!tokenUser) {
@@ -1292,6 +1302,7 @@ export class FileSession {
         this.#itemVersion = written ?? this.#itemVersion;
         if (info?.LastModifiedTime && info.Version === written) this.#lastModifiedTime = info.LastModifiedTime;
         this.#savedVersion = Math.max(this.#savedVersion, versionAtStart);
+        this.#lastSaver = current.connected ? null : current;
         if (!this.dirty) this.#firstDirtyAt = null;
         for (const user of this.dirty ? leavers : this.#unsavedLeavers) this.#unsavedLeavers.delete(user);
         for (const user of refused) this.#markTokenDead(user);
@@ -1411,6 +1422,7 @@ export class FileSession {
       if (this.#state !== "open") return;
       if (this.#connectedEditors().length > 0) return;
       if (this.dirty) {
+        if (this.#holdPending) return;
         const tokenUser = this.#pickToken(departing);
         if (!tokenUser) {
           this.#enterHold();
@@ -1429,7 +1441,7 @@ export class FileSession {
       this.#holdPending = false;
       this.#clearTimer("hold");
       if (this.#lockHeld) {
-        const unlocked = await this.#unlockWith(departing);
+        const unlocked = await this.#unlockWith(this.#lastSaver ? [...departing, this.#lastSaver] : departing);
         if (this.#connectedEditors().length > 0) {
           if (unlocked) {
             const editor = this.#connectedEditors()[0];
@@ -1491,12 +1503,12 @@ export class FileSession {
   #enterHold(): void {
     if (!this.#holdPending) {
       this.#holdPending = true;
-      this.#holdTries = 0;
+      this.#holdTries = this.#autosaveTimer === null ? 0 : 1;
       this.#holdUntil = (this.#lastLockRefreshAt || this.#now()) + HOLD_FLUSH_MS;
     }
     const delay = Math.max(0, this.#holdUntil - this.#now());
     this.#scheduleRefresh();
-    this.#scheduleAutosaveRetry();
+    if (this.#autosaveTimer === null) this.#scheduleAutosaveRetry();
     this.#clearTimer("hold");
     this.#holdTimer = this.#scheduler.setTimeout(() => {
       this.#enqueueTask(async () => {
