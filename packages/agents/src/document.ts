@@ -46,6 +46,7 @@ interface Paragraph extends ParagraphRef {
   fingerprint: string;
   /** Whether the source paragraph holds runs, including ones without text such as a page break. */
   holdsRuns: boolean;
+  inFieldSpan: boolean;
   table?: TableCellPosition;
   list?: { level: number };
 }
@@ -451,20 +452,29 @@ export class DocxAgentDocument {
     let size = 0;
     for (const inputEdit of input.edits) {
       let edit: ExactTextEdit;
+      let emptyParagraph = false;
       if ('oldText' in inputEdit) edit = inputEdit;
-      else if (!('match' in inputEdit)) {
+      else if (!('match' in inputEdit) && typeof inputEdit.paragraph === 'string') {
+        emptyParagraph = true;
         const target = this.get(inputEdit.paragraph);
         if (target.revision === inputEdit.revision && target.text) {
+          if (target.runs.length > 0 && target.runs.every(run => run.protected)) {
+            throw new DocumentToolError('UNSUPPORTED_TARGET', 'This paragraph holds only protected content, such as a picture, field, control or tracked change; typing into it is not supported.', { ref: target.ref });
+          }
           throw new DocumentToolError('TEXT_MISMATCH', 'This paragraph holds text. Grep the text to change and propose with its match ID.', { ref: target.ref });
+        }
+        if (target.revision === inputEdit.revision && target.inFieldSpan) {
+          throw new DocumentToolError('PROTECTED_CONTENT', 'This paragraph is in a field that spans several paragraphs; typing into it is not supported.', { ref: target.ref });
         }
         if (target.revision === inputEdit.revision && target.holdsRuns) {
           throw new DocumentToolError('UNSUPPORTED_TARGET', 'This paragraph holds runs without text, such as a page break; typing into it is not supported.', { ref: target.ref });
         }
         edit = { ref: target.ref, revision: inputEdit.revision, start: 0, oldText: '', newText: inputEdit.newText };
       } else {
-        const target = this.matches.get(inputEdit.match);
-        if (!target) throw unknownMatchError(inputEdit.match, 'm1', /^m\d+$/u, 'Match expired or belongs to another document. Run grep again and copy its match ID.');
-        edit = { ...target, newText: inputEdit.newText };
+        const match = (inputEdit as { match?: unknown }).match;
+        const target = typeof match === 'string' ? this.matches.get(match) : undefined;
+        if (!target) throw unknownMatchError(match as string, 'm1', /^m\d+$/u, 'Match expired or belongs to another document. Run grep again and copy its match ID.');
+        edit = { ...target, newText: (inputEdit as { newText: string }).newText };
       }
       const p = this.get(edit.ref);
       if (p.revision !== edit.revision) this.stale([p.ref]);
@@ -489,7 +499,7 @@ export class DocxAgentDocument {
       }
       const end = start + edit.oldText.length;
       if (!boundary(p.text, start) || !boundary(p.text, end)) throw new DocumentToolError('INVALID_RANGE', 'Text ranges must not split a Unicode character.');
-      if (edit.oldText === edit.newText) throw new DocumentToolError('NO_CHANGE', 'oldText and newText are identical.');
+      if (edit.oldText === edit.newText) throw new DocumentToolError('NO_CHANGE', emptyParagraph ? 'newText is empty, so there is no change to propose.' : 'oldText and newText are identical.');
       if (p.runs.some(run => run.protected && (run.start < end && run.end > start || start === end && run.start <= start && start < run.end))) {
         if (this.attached) {
           const conflicts = this.revisionConflicts([{ ...this.reference(p), start, oldText: edit.oldText, newText: edit.newText }]);
@@ -499,6 +509,12 @@ export class DocxAgentDocument {
       }
       if (changes.some(change => change.ref === p.ref && start <= change.start + change.oldText.length && end >= change.start)) {
         throw new DocumentToolError('OVERLAPPING_EDITS', 'Edits within one proposal must have separate, non-touching ranges.');
+      }
+      if (emptyParagraph) {
+        const validation = this.session.validateEdits({ expectVersion: this.session.version(), steps: [{ op: 'insertText', target: { kind: 'paragraph', story: p.story, paraId: p.paraId }, at: 'start', text: edit.newText }] });
+        if (!validation.ok && validation.failure.code === 'locked-target') {
+          throw new DocumentToolError('PROTECTED_CONTENT', 'This paragraph is in a content control whose content is locked.', { ref: p.ref });
+        }
       }
       changes.push({ ...this.reference(p), start, oldText: edit.oldText, newText: edit.newText });
       targets.set(p.ref, { story: p.story, paraId: p.paraId, fingerprint: p.fingerprint });
@@ -945,8 +961,13 @@ export class DocxAgentDocument {
       let segments: YrsStorySegment[] = [];
       let ordinal = 0;
       const storySegments = segmentsByStory.get(story)!;
-      for (const segment of storySegments) {
+      const fieldSpanBlocks = new Set<string>();
+      for (let segmentIndex = 0; segmentIndex < storySegments.length; segmentIndex++) {
+        const segment = storySegments[segmentIndex]!;
         segments.push(segment);
+        if (segment.kind === 'embed' && segment.embedKind === 'field' && Array.isArray(segment.payload.fieldSpanBlocks)) {
+          for (const id of segment.payload.fieldSpanBlocks) if (typeof id === 'string') fieldSpanBlocks.add(id);
+        }
         if (segment.kind === 'pilcrow') {
           const key = JSON.stringify([story, segment.paraId]);
           active.add(key);
@@ -958,7 +979,12 @@ export class DocxAgentDocument {
             ref: previous?.ref ?? `p${this.nextRef++}`,
             revision: previous ? previous.revision + Number(previous.fingerprint !== fingerprint) : 1,
             story, paraId: segment.paraId, paragraph: ++ordinal, text, runs, fingerprint,
-            holdsRuns: Array.isArray(segment.properties._originalRunBoundaries) && segment.properties._originalRunBoundaries.length > 0,
+            holdsRuns: (Array.isArray(segment.properties._originalRunBoundaries) && segment.properties._originalRunBoundaries.some(entry => {
+              if (!entry || typeof entry !== 'object') return false;
+              const boundaryEntry = entry as { text?: unknown; breaks?: unknown; noteMarks?: unknown };
+              return boundaryEntry.text === '' || !!boundaryEntry.breaks || !!boundaryEntry.noteMarks;
+            })) || (() => { const next = storySegments[segmentIndex + 1]; return next?.kind === 'embed' && (next.embedKind === 'pageBreak' || next.embedKind === 'columnBreak'); })(),
+            inFieldSpan: fieldSpanBlocks.has(segment.paraId),
             style: typeof segment.properties.pStyle === 'string' ? segment.properties.pStyle : null,
             headingLevel: headings.get(segment.paraId) ?? null,
             ...(level !== undefined && { list: { level } }),
