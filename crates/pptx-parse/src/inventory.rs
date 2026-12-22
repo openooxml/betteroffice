@@ -4,11 +4,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::model::{ParagraphProperties, PptxPackage, ShapeElements, TextRun};
+use crate::model::{PptxPackage, ShapeElements, TextBody};
 use crate::relationships::Relationship;
 use crate::xml::{
-    DRAWINGML_NS, PRESENTATIONML_NS, ParseBudget, ParseLimits, XmlElement, alternate_content_branch,
-    parse_xml,
+    DRAWINGML_NS, PRESENTATIONML_NS, ParseBudget, ParseLimits, STRICT_DRAWINGML_NS,
+    STRICT_PRESENTATIONML_NS, XmlElement, alternate_content_branch, parse_xml,
 };
 
 /// A slide part's shapes, in the order and nesting of [`crate::Slide::shapes`], and the
@@ -321,8 +321,9 @@ fn branch_with_index(alternate: &XmlElement) -> Option<(usize, &XmlElement)> {
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const A14: &str = "http://schemas.microsoft.com/office/drawing/2010/main";
 
-type ChoiceParagraph = (Vec<u32>, ParagraphProperties, Vec<(u32, Option<TextRun>)>);
-type EquationChoices = BTreeMap<Vec<u32>, (Vec<u32>, String, Vec<ChoiceParagraph>)>;
+type ChoiceParagraph = (usize, Vec<u32>, Vec<(u32, Option<usize>)>);
+type ChoiceStory = (Option<(usize, usize)>, TextBody, Vec<ChoiceParagraph>);
+type EquationChoices = BTreeMap<Vec<u32>, (Vec<u32>, String, Vec<ChoiceStory>)>;
 
 impl PptxPackage {
     #[doc(hidden)]
@@ -341,8 +342,8 @@ impl PptxPackage {
             parent: None,
             ordinal: 0,
         };
-        if let Some(common) = slide.children().find(|e| e.is(PRESENTATIONML_NS, "cSld"))
-            && let Some(tree) = common.children().find(|e| e.is(PRESENTATIONML_NS, "spTree"))
+        if let Some(common) = slide.child(PRESENTATIONML_NS, "cSld")
+            && let Some(tree) = common.child(PRESENTATIONML_NS, "spTree")
         {
             tree.choices(&mut choices, &mut budget, limits.max_xml_depth);
         }
@@ -392,7 +393,19 @@ impl Scoped<'_> {
     fn is(&self, uri: &str, local: &str) -> bool {
         let name = self.xml.name.as_str();
         let (prefix, name) = name.split_once(':').unwrap_or(("", name));
-        name == local && self.namespace(prefix) == Some(uri)
+        name == local
+            && self.namespace(prefix).is_some_and(|resolved| {
+                resolved == uri
+                    || matches!(
+                        (uri, resolved),
+                        (PRESENTATIONML_NS, STRICT_PRESENTATIONML_NS)
+                            | (DRAWINGML_NS, STRICT_DRAWINGML_NS)
+                    )
+            })
+    }
+
+    fn child(&self, uri: &str, local: &str) -> Option<Scoped<'_>> {
+        self.children().find(|e| e.is(uri, local))
     }
 
     fn choices(&self, out: &mut EquationChoices, budget: &mut ParseBudget<'_>, depth: usize) {
@@ -430,6 +443,9 @@ impl Scoped<'_> {
                 continue;
             };
             let shape = |e: &Scoped<'_>| ShapeElements::WithConnectors.contains(e.xml.local_name());
+            if choice.children().filter(shape).count() != branch.children().filter(shape).count() {
+                continue;
+            }
             let candidates = choice.children().filter(shape);
             for (fallback, candidate) in branch.children().filter(shape).zip(candidates) {
                 if !matches!(fallback.xml.local_name(), "sp" | "pic" | "graphicFrame")
@@ -437,20 +453,8 @@ impl Scoped<'_> {
                 {
                     continue;
                 }
-                let mut paragraphs = Vec::new();
-                if candidate.is(PRESENTATIONML_NS, "sp") {
-                    candidate.paragraphs(&["txBody"], &mut paragraphs, budget);
-                } else if candidate.is(PRESENTATIONML_NS, "graphicFrame") {
-                    candidate.paragraphs(
-                        &["graphic", "graphicData", "tbl", "tr", "tc", "txBody"],
-                        &mut paragraphs,
-                        budget,
-                    );
-                }
-                if paragraphs
-                    .iter()
-                    .any(|(_, _, runs)| runs.iter().any(|(_, run)| run.is_none()))
-                {
+                let stories = candidate.stories(budget);
+                if !stories.is_empty() {
                     let name = candidate
                         .children()
                         .find(|nv| {
@@ -458,46 +462,63 @@ impl Scoped<'_> {
                                 || nv.is(PRESENTATIONML_NS, "nvGraphicFramePr")
                         })
                         .and_then(|nv| {
-                            nv.children()
-                                .find(|e| e.is(PRESENTATIONML_NS, "cNvPr"))
+                            nv.child(PRESENTATIONML_NS, "cNvPr")
                                 .and_then(|e| e.xml.attribute("name").map(str::to_owned))
                         })
                         .unwrap_or_default();
-                    out.insert(fallback.path(), (candidate.path(), name, paragraphs));
+                    out.insert(fallback.path(), (candidate.path(), name, stories));
                 }
             }
         }
     }
 
-    fn paragraphs(
-        &self,
-        path: &[&str],
-        out: &mut Vec<ChoiceParagraph>,
-        budget: &mut ParseBudget<'_>,
-    ) {
-        if let Some((name, rest)) = path.split_first() {
-            let uri = if self.xml.local_name() == "sp" {
-                PRESENTATIONML_NS
-            } else {
-                DRAWINGML_NS
-            };
-            for child in self.children().filter(|e| e.is(uri, name)) {
-                child.paragraphs(rest, out, budget);
+    fn stories(&self, budget: &mut ParseBudget<'_>) -> Vec<ChoiceStory> {
+        let mut stories = Vec::new();
+        if self.is(PRESENTATIONML_NS, "sp") {
+            if let Some(body) = self.child(PRESENTATIONML_NS, "txBody")
+                && let Some(story) = body.story(None, budget)
+            {
+                stories.push(story);
             }
-            return;
+        } else if self.is(PRESENTATIONML_NS, "graphicFrame")
+            && let Some(graphic) = self.child(DRAWINGML_NS, "graphic")
+            && let Some(data) = graphic.child(DRAWINGML_NS, "graphicData")
+            && let Some(table) = data.child(DRAWINGML_NS, "tbl")
+        {
+            let rows = table.children().filter(|e| e.is(DRAWINGML_NS, "tr"));
+            for (row, tr) in rows.enumerate() {
+                let cells = tr.children().filter(|e| e.is(DRAWINGML_NS, "tc"));
+                for (column, cell) in cells.enumerate() {
+                    if let Some(body) = cell.child(DRAWINGML_NS, "txBody")
+                        && let Some(story) = body.story(Some((row, column)), budget)
+                    {
+                        stories.push(story);
+                    }
+                }
+            }
         }
-        let Ok(body) = crate::drawing::parse_text_body(self.xml, "mc:Choice", budget) else {
-            return;
-        };
-        let paragraphs = self.children().filter(|e| e.xml.local_name() == "p");
-        for (paragraph, parsed) in paragraphs.zip(body.paragraphs) {
+        stories
+    }
+
+    fn story(
+        &self,
+        cell: Option<(usize, usize)>,
+        budget: &mut ParseBudget<'_>,
+    ) -> Option<ChoiceStory> {
+        let body = crate::drawing::parse_text_body(self.xml, "mc:Choice", budget).ok()?;
+        let mut paragraphs = Vec::new();
+        let mut has_equation = false;
+        let elements = self.children().filter(|e| e.xml.local_name() == "p");
+        for (index, (paragraph, parsed)) in elements.zip(&body.paragraphs).enumerate() {
             if !paragraph.is(DRAWINGML_NS, "p") {
                 continue;
             }
             let mut runs = Vec::new();
-            let mut modeled = parsed.runs.into_iter();
+            let mut modeled = 0..parsed.runs.len();
             for child in paragraph.children() {
                 if child.is(A14, "m") {
+                    budget.charge_run("mc:Choice").ok()?;
+                    has_equation = true;
                     runs.push((child.ordinal, None));
                 } else if matches!(child.xml.local_name(), "r" | "br" | "fld")
                     && let Some(run) = modeled.next()
@@ -506,8 +527,9 @@ impl Scoped<'_> {
                     runs.push((child.ordinal, Some(run)));
                 }
             }
-            out.push((paragraph.path(), parsed.properties, runs));
+            paragraphs.push((index, paragraph.path(), runs));
         }
+        has_equation.then_some((cell, body, paragraphs))
     }
 }
 

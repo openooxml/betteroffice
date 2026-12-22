@@ -7,33 +7,70 @@ const WORDS: &str = r#"<a:p><a:pPr algn="ctr"><a:buChar char="*"/></a:pPr>
     <a:fld id="f" type="slidenum"><a:t>7</a:t></a:fld></a:p>"#;
 
 fn deck(shapes: &str) -> Vec<u8> {
+    package(shapes, false)
+}
+
+fn package(shapes: &str, strict: bool) -> Vec<u8> {
+    let (p, a, r) = if strict {
+        (
+            "http://purl.oclc.org/ooxml/presentationml/main",
+            "http://purl.oclc.org/ooxml/drawingml/main",
+            "http://purl.oclc.org/ooxml/officeDocument/relationships",
+        )
+    } else {
+        (
+            "http://schemas.openxmlformats.org/presentationml/2006/main",
+            "http://schemas.openxmlformats.org/drawingml/2006/main",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        )
+    };
     let slide = format!(
-        r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
-        xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+        r#"<p:sld xmlns:p="{p}" xmlns:a="{a}"
         xmlns:compat="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:eq="http://schemas.microsoft.com/office/drawing/2010/main">
         <p:cSld><p:spTree><p:nvGrpSpPr/><p:grpSpPr/>{shapes}</p:spTree></p:cSld></p:sld>"#
     );
+    let master = format!(
+        r#"<p:sldMaster xmlns:p="{p}" xmlns:a="{a}"><p:cSld><p:spTree/></p:cSld>
+        <p:txStyles><p:bodyStyle>
+        <a:lvl1pPr algn="r"><a:buChar char="•"/><a:defRPr b="1"/></a:lvl1pPr>
+        <a:lvl2pPr><a:buAutoNum type="arabicPeriod" startAt="4"/></a:lvl2pPr>
+        <a:lvl3pPr><a:buAutoNum type="circleNumDbPlain"/></a:lvl3pPr>
+        </p:bodyStyle></p:txStyles></p:sldMaster>"#
+    );
     let parts = [
-        ("[Content_Types].xml", "<Types/>"),
+        ("[Content_Types].xml", "<Types/>".to_owned()),
         (
             "ppt/presentation.xml",
-            r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>"#,
+            format!(
+                r#"<p:presentation xmlns:p="{p}" xmlns:r="{r}">
+                <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>"#
+            ),
         ),
         (
             "ppt/_rels/presentation.xml.rels",
-            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>"#,
+            format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="rId1" Type="{r}/slide" Target="slides/slide1.xml"/></Relationships>"#
+            ),
         ),
-        ("ppt/slides/slide1.xml", slide.as_str()),
+        ("ppt/slides/slide1.xml", slide),
+        ("ppt/slideMasters/slideMaster1.xml", master),
     ];
-    ooxml_opc::rezip_parts(&parts.map(|(path, xml)| (path.to_owned(), xml.as_bytes().to_vec())))
-        .unwrap()
+    ooxml_opc::rezip_parts(&parts.map(|(path, xml)| (path.to_owned(), xml.into_bytes()))).unwrap()
 }
 
 fn shape(id: u32, paragraphs: &str) -> String {
     format!(
         r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="Box"/></p:nvSpPr><p:spPr/>
         <p:txBody><a:bodyPr/><a:lstStyle/>{paragraphs}</p:txBody></p:sp>"#
+    )
+}
+
+fn placeholder(kind: &str, paragraphs: &str) -> String {
+    shape(2, paragraphs).replace(
+        "</p:nvSpPr>",
+        &format!(r#"<p:nvPr><p:ph type="{kind}" idx="1"/></p:nvPr></p:nvSpPr>"#),
     )
 }
 
@@ -81,7 +118,10 @@ fn choice_words_and_equations_keep_their_order_and_source_paths() {
     let first = &story.paragraphs[0];
     assert_eq!(first.anchor, at(&[0, 0, 2, 0, 0, 2, 2]));
     assert_eq!(first.alignment.as_deref(), Some("ctr"));
-    assert!(first.list.is_none());
+    assert!(matches!(&first.list, Some(ExportList::Bullet { character, .. }) if character == "*"));
+    let plain = export(&shape(2, &WORDS.replace("<eq:m/>", "")));
+    let original = &plain.slides[0].shapes[0].stories[0].paragraphs[0];
+    assert_eq!(first.bullet_json, original.bullet_json);
     let equation = &first.runs[1];
     assert_eq!(equation.anchor, at(&[0, 0, 2, 0, 0, 2, 2, 2]));
     assert!(
@@ -96,8 +136,40 @@ fn choice_words_and_equations_keep_their_order_and_source_paths() {
     assert!(matches!(&second[2].content, ExportRunKind::Field { text, .. } if text == "7"));
     let md = markdown(&content);
     assert_eq!(md.matches("pptx-unsupported:").count(), 1);
-    assert!(md.contains(&format!("First {MARKER} last")));
+    assert!(md.contains(&format!("- First {MARKER} last")));
     assert!(md.contains("**Next**\\\n7"));
+}
+
+#[test]
+fn body_inherits_lists_alignment_and_marks_like_a_plain_shape() {
+    let lines = r#"<a:p><a:r><a:t>Item</a:t></a:r><eq:m/></a:p>
+        <a:p><a:pPr lvl="1"/><a:r><a:t>Four</a:t></a:r></a:p>
+        <a:p><a:pPr lvl="1"/><a:r><a:t>Five</a:t></a:r></a:p>
+        <a:p><a:pPr lvl="2"/><a:r><a:t>Other</a:t></a:r></a:p>"#;
+    let plain = export(&placeholder("body", &lines.replace("<eq:m/>", "")));
+    let content = export(&alternate(&shape(2, lines), &placeholder("body", "<a:p/>")));
+    let paragraphs = &content.slides[0].shapes[1].stories[0].paragraphs;
+    assert_eq!(paragraphs[0].alignment.as_deref(), Some("r"));
+    assert!(paragraphs.iter().all(|p| p.bullet_json.is_none()));
+    assert!(content.diagnostics.iter().any(|d| {
+        d.code == ExportDiagnosticCode::UnsupportedNumbering
+            && d.anchor.as_ref() == Some(&paragraphs[3].anchor)
+    }));
+    let md = markdown(&content);
+    assert!(md.contains(&format!("- **Item**{MARKER}")));
+    assert!(md.contains("4. Four") && md.contains("5. Five"));
+    assert_eq!(md.replace(MARKER, ""), markdown(&plain));
+}
+
+#[test]
+fn title_choice_uses_the_fallback_placeholder() {
+    let title = shape(2, "<a:p><a:r><a:t>Title</a:t></a:r><eq:m/></a:p>");
+    let content = export(&alternate(&title, &placeholder("title", "<a:p/>")));
+    let shapes = &content.slides[0].shapes;
+    assert_eq!(shapes[1].placeholder, shapes[0].placeholder);
+    let md = markdown(&content);
+    assert_eq!(md.matches("### ").count(), 1);
+    assert!(md.contains(&format!("### Title{MARKER}")));
 }
 
 #[test]
@@ -136,31 +208,62 @@ fn group_visibility_and_other_shape_addresses_follow_the_fallback() {
 }
 
 #[test]
-fn a_table_fallback_supplies_the_only_copy_of_its_text() {
-    let table = |math: &str| {
+fn each_equation_cell_uses_its_own_fallback() {
+    let table = |rows: [[&str; 2]; 2]| {
+        let mut cells = String::new();
+        for row in rows {
+            cells.push_str(r#"<a:tr h="300000">"#);
+            for runs in row {
+                cells.push_str(&format!(
+                    r#"<a:tc><a:txBody><a:bodyPr/><a:lstStyle><a:lvl1pPr algn="ctr"/></a:lstStyle>
+                    <a:p>{runs}</a:p></a:txBody></a:tc>"#
+                ));
+            }
+            cells.push_str("</a:tr>");
+        }
         format!(
             r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="Table"/></p:nvGraphicFramePr>
             <p:xfrm/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">
-            <a:tbl><a:tblGrid><a:gridCol w="2000000"/></a:tblGrid><a:tr h="300000">
-            <a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>Cell text</a:t></a:r>{math}</a:p></a:txBody>
-            </a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#
+            <a:tbl><a:tblGrid><a:gridCol w="2000000"/><a:gridCol w="2000000"/></a:tblGrid>
+            {cells}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#
         )
     };
-    let content = export(&alternate(&table("<eq:m/>"), &table("")));
+    let neighbor = "<a:r><a:t>Neighbor</a:t></a:r>";
+    let filled = "<a:r><a:t>Filled</a:t></a:r>";
+    let choice = table([
+        [neighbor, "<a:r><a:t>Kept</a:t></a:r><eq:m/>"],
+        ["<a:r><a:t>Skip</a:t></a:r>", &format!("{filled}<eq:m/>")],
+    ]);
+    let fallback = table([[neighbor, ""], ["", filled]]);
+    let content = export(&alternate(&choice, &fallback));
     assert!(content.slides[0].shapes[0].table.is_some());
+    let stories = &content.slides[0].shapes[1].stories;
+    assert_eq!(stories.len(), 2);
+    assert_eq!(stories[0].paragraphs[0].alignment.as_deref(), Some("ctr"));
+    assert_eq!(stories[1].paragraphs[0].runs.len(), 1);
     let md = markdown(&content);
-    assert_eq!(md.matches("Cell text").count(), 1);
-    assert_eq!(md.matches(MARKER).count(), 1);
-    assert!(
-        content
-            .diagnostics
-            .iter()
-            .any(|d| d.code == ExportDiagnosticCode::UnsupportedContent)
-    );
+    assert!(md.contains(&format!("Kept{MARKER}")));
+    assert_eq!(md.matches("Neighbor").count(), 1);
+    assert_eq!(md.matches("Filled").count(), 1);
+    assert!(!md.contains("Skip"));
+    assert_eq!(md.matches(MARKER).count(), 2);
 }
 
 #[test]
-fn a_source_story_rejects_foreign_or_editable_anchors() {
+fn a_filled_title_only_adds_the_equation_marker() {
+    let fallback = placeholder("title", "<a:p><a:r><a:t>Live</a:t></a:r></a:p>");
+    let content = export(&alternate(&shape(2, WORDS), &fallback));
+    let paragraphs = &content.slides[0].shapes[1].stories[0].paragraphs;
+    assert_eq!(paragraphs.len(), 1);
+    assert_eq!(paragraphs[0].runs.len(), 1);
+    assert!(paragraphs[0].list.is_none());
+    let md = markdown(&content);
+    assert_eq!(md.matches("### ").count(), 1);
+    assert!(md.contains("### Live") && md.contains(MARKER));
+}
+
+#[test]
+fn source_anchors_must_belong_to_their_parent_and_increase_in_order() {
     let content = export(&equation());
     let fallback = &content.slides[0].shapes[0].stories[0];
     let mut broken = content.clone();
@@ -184,29 +287,76 @@ fn a_source_story_rejects_foreign_or_editable_anchors() {
     let story = broken.slides[0].shapes[1].stories.remove(0);
     broken.slides[0].shapes[0].stories[0] = story;
     rejected(&broken);
+    let mut broken = content.clone();
+    broken.slides[0].shapes[1].stories[0].paragraphs.swap(0, 1);
+    rejected(&broken);
+    let mut broken = content;
+    let runs = &mut broken.slides[0].shapes[1].stories[0].paragraphs[0].runs;
+    runs.swap(0, 1);
+    rejected(&broken);
+    let runs = &mut broken.slides[0].shapes[1].stories[0].paragraphs[0].runs;
+    runs[1].anchor = runs[0].anchor.clone();
+    rejected(&broken);
 }
 
 #[test]
-fn a_choice_requires_matching_namespaces_a_live_shape_and_source_bytes() {
+fn choices_accept_strict_and_reject_unrelated_namespaces() {
+    let strict = export_pptx_structured(&package(&equation(), true), &Default::default()).unwrap();
+    assert_eq!(markdown(&strict), markdown(&export(&equation())));
     for other in [
         equation().replace("<eq:m/>", r#"<eq:m xmlns:eq="urn:other"/>"#),
         equation().replace(r#"Requires="eq""#, r#"Requires="a""#),
     ] {
         assert_eq!(export(&other).slides[0].shapes.len(), 1);
     }
+}
+
+#[test]
+fn unequal_shape_counts_do_not_pair_a_prefix() {
+    let choice = shape(2, WORDS);
+    let fallback = shape(2, "<a:p/>");
+    let extra = shape(3, "<a:p/>");
+    for shapes in [
+        alternate(&format!("{choice}{extra}"), &fallback),
+        alternate(&choice, &format!("{fallback}{extra}")),
+    ] {
+        let content = export(&shapes);
+        assert!(
+            content.slides[0]
+                .shapes
+                .iter()
+                .all(|s| s.kind == ExportShapeKind::Shape)
+        );
+        assert!(!markdown(&content).contains(MARKER));
+    }
+}
+
+#[test]
+fn live_and_duplicated_slides_need_a_matching_shape_and_source_bytes() {
     let session = DeckSession::open(&deck(&equation()), 1).unwrap();
     let joined = DeckSession::open_from_update(&session.encode_state_as_update_v1(), 2).unwrap();
     let options = PptxExportOptions::default();
-    let joined = joined.export_structured(&options).unwrap().unwrap().content;
+    let read = |s: &DeckSession| s.export_structured(&options).unwrap().unwrap().content;
+    let joined = read(&joined);
     assert_eq!(joined.slides[0].shapes.len(), 1);
     assert!(!markdown(&joined).contains(MARKER));
+    let live = read(&session);
+    assert!(markdown(&live).contains(&format!("First {MARKER} last")));
     let snapshot = session.snapshot().unwrap();
     let slide = &snapshot.slides[0];
+    let ctx = crate::EditCtx::local("test");
+    session.duplicate_slide(&ctx, &slide.id, 1).unwrap();
+    let duplicated = read(&session);
+    let copy = &duplicated.slides[1].shapes[1];
+    assert_eq!(copy.id, "s1.h0.c");
+    assert_eq!(copy.anchor, live.slides[0].shapes[1].anchor);
+    assert_eq!(markdown(&duplicated).matches(MARKER).count(), 2);
     session
-        .remove_shape(&crate::EditCtx::local("test"), &slide.id, &slide.shapes[0].id)
+        .remove_shape(&ctx, &slide.id, &slide.shapes[0].id)
         .unwrap();
-    let deleted = session.export_structured(&options).unwrap().unwrap().content;
+    let deleted = read(&session);
     assert!(deleted.slides[0].shapes.is_empty());
+    assert_eq!(markdown(&deleted).matches(MARKER).count(), 1);
 }
 
 #[test]

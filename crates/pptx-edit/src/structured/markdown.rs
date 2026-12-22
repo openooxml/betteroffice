@@ -103,10 +103,10 @@ fn invalid(message: impl Into<String>) -> ExportFailure {
 const MAX_RENDER_DEPTH: usize = 128;
 /// Records and metadata entries one rendering validates before it refuses the content.
 const MAX_RENDER_RECORDS: usize = 16 * MAX_BLOCKS_LIMIT as usize;
-/// Checks the content contract rendering relies on: the schema version, anchor kinds and owners,
-/// UTF-16 ranges that match the text they carry, paragraphs that tile their story (a truncated
-/// export may stop short), at most one formatting mark of each kind per run, unique ids, cells in
-/// column order, resolvable merge origins and a bounded count of records and metadata entries.
+/// Checks the schema, anchor ownership, unique ids and marks, cell order, merges and record limits.
+/// Editable paragraphs tile their story in UTF-16 units unless truncated. In `sourcePart` stories,
+/// anchors share the shape's part and hash and descend from their parent paths. Paragraph paths
+/// and the run paths within each paragraph strictly increase.
 fn validate(content: &PptxStructuredContent) -> Result<(), ExportFailure> {
     if content.schema_version != SCHEMA_VERSION {
         return Err(invalid(format!(
@@ -352,11 +352,12 @@ impl Validator {
         Ok(())
     }
 
-    fn source_child(
+    fn source_child<'a>(
         &mut self,
         parent: &PptxAnchor,
-        child: &PptxAnchor,
-    ) -> Result<(), ExportFailure> {
+        child: &'a PptxAnchor,
+        previous: &[u32],
+    ) -> Result<&'a [u32], ExportFailure> {
         if let PptxAnchor::SourcePart {
             part,
             part_sha256,
@@ -372,7 +373,11 @@ impl Validator {
             && path.len() > prefix.len()
             && path.starts_with(prefix)
         {
-            return self.charge(path.len());
+            self.charge(path.len())?;
+            if path.as_slice() <= previous {
+                return Err(invalid("source text paths are out of order"));
+            }
+            return Ok(path);
         }
         Err(invalid("source text is not anchored within its parent"))
     }
@@ -384,13 +389,16 @@ impl Validator {
     ) -> Result<(), ExportFailure> {
         self.record(&story.id)?;
         let PptxAnchor::Shape { slide_id, shape_id } = shape_anchor else {
-            self.source_child(shape_anchor, &story.anchor)?;
+            self.source_child(shape_anchor, &story.anchor, &[])?;
+            let mut previous_paragraph: &[u32] = &[];
             for paragraph in &story.paragraphs {
                 self.record(&paragraph.id)?;
-                self.source_child(&story.anchor, &paragraph.anchor)?;
+                previous_paragraph =
+                    self.source_child(&story.anchor, &paragraph.anchor, previous_paragraph)?;
                 self.charge(paragraph.runs.len())?;
+                let mut previous_run: &[u32] = &[];
                 for run in &paragraph.runs {
-                    self.source_child(&paragraph.anchor, &run.anchor)?;
+                    previous_run = self.source_child(&paragraph.anchor, &run.anchor, previous_run)?;
                     validate_marks(run, paragraph)?;
                 }
             }
@@ -1052,6 +1060,12 @@ impl Renderer {
     }
 
     fn paragraph(&mut self, paragraph: &ExportParagraph, title: bool) -> String {
+        let title = title
+            && (!matches!(paragraph.anchor, PptxAnchor::SourcePart { .. })
+                || paragraph
+                    .runs
+                    .iter()
+                    .any(|run| !matches!(run.content, ExportRunKind::Unsupported { .. })));
         let text = self.runs(&paragraph.runs, title);
         let mut output = String::new();
         match &paragraph.list {

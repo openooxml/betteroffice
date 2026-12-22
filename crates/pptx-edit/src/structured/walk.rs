@@ -3,14 +3,14 @@
 //! story view, maps seeded shapes to the retained source parts, and admits records one at a time
 //! within the budget.
 
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use ooxml_drawingml::Theme;
 use pptx_parse::{
     Bullet, GraphicFrameData, MediaKind, OmittedElement, OmittedInline, ParagraphProperties,
-    PptxPackage, Presentation, RunProperties, ShapeNode, SourceShape, TableCell, TableRow,
-    TargetMode, TextBody, TextParagraph, TextRun,
+    Placeholder, PptxPackage, Presentation, RunProperties, ShapeNode, SourceShape, TableCell,
+    TableRow, TargetMode, TextBody, TextParagraph, TextRun,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -26,7 +26,7 @@ use crate::paragraph::{
     ListCounters, ParagraphCascade, SlideParents, common_ends, effective_list, shape_cascade,
     slide_hidden, source_paragraph,
 };
-use crate::story::{snapshot_story, story_ref};
+use crate::story::{snapshot_story, story_ref, style_from_run_properties};
 use crate::target::{ParagraphView, StoryView};
 use crate::{
     COMMENTS, CommentSnapshot, DeckSession, EditError, META, SHAPES, SLIDES, ShapeKind,
@@ -122,18 +122,10 @@ fn cached_field(anchor: PptxAnchor) -> ExportDiagnostic {
     }
 }
 
-fn fallback_has_text(shape: &ExportShape) -> bool {
-    let cells = shape
-        .table
+fn fallback_has_text(story: &ExportStory) -> bool {
+    story
+        .paragraphs
         .iter()
-        .flat_map(|table| &table.rows)
-        .flat_map(|row| &row.cells)
-        .filter_map(|cell| cell.story.as_ref());
-    shape
-        .stories
-        .iter()
-        .chain(cells)
-        .flat_map(|story| &story.paragraphs)
         .flat_map(|paragraph| &paragraph.runs)
         .any(|run| match &run.content {
             ExportRunKind::Text { text } | ExportRunKind::Field { text, .. } => {
@@ -141,6 +133,40 @@ fn fallback_has_text(shape: &ExportShape) -> bool {
             }
             _ => false,
         })
+}
+
+fn cell_cascade(body: &TextBody) -> ParagraphCascade<'_> {
+    ParagraphCascade {
+        primary: Some(body),
+        ..ParagraphCascade::default()
+    }
+}
+
+fn paragraph_list(
+    counters: &mut ListCounters,
+    properties: &ParagraphProperties,
+    level: u32,
+    has_text: bool,
+    anchor: &PptxAnchor,
+    pending: &mut Vec<ExportDiagnostic>,
+) -> Option<ExportList> {
+    let list = effective_list(counters, properties, level, has_text);
+    if let Some(ExportList::Number {
+        scheme,
+        marker: None,
+        ..
+    }) = &list
+    {
+        pending.push(warning(
+            ExportDiagnosticCode::UnsupportedNumbering,
+            anchor,
+            format!(
+                "The numbering scheme {scheme:?} cannot be formatted; the list \
+                 marker is left unresolved."
+            ),
+        ));
+    }
+    list
 }
 
 fn truncation_diagnostic() -> ExportDiagnostic {
@@ -194,8 +220,10 @@ struct SlideEntry {
     hidden: Option<bool>,
 }
 
-type ChoiceParagraph = (Vec<u32>, ParagraphProperties, Vec<(u32, Option<TextRun>)>);
-type EquationChoices = BTreeMap<Vec<u32>, (Vec<u32>, String, Vec<ChoiceParagraph>)>;
+type ChoiceParagraph = (usize, Vec<u32>, Vec<(u32, Option<usize>)>);
+type ChoiceStory = (Option<(usize, usize)>, TextBody, Vec<ChoiceParagraph>);
+type ChoiceShape = (Vec<u32>, String, Vec<ChoiceStory>);
+type EquationChoices = BTreeMap<Vec<u32>, ChoiceShape>;
 
 /// What a slide's shapes are read against.
 struct SlideContext<'a> {
@@ -204,7 +232,6 @@ struct SlideContext<'a> {
     presentation: &'a Presentation,
     parents: SlideParents<'a>,
     part: Option<(String, String)>,
-    choices: OnceCell<EquationChoices>,
     sld_id: Option<u32>,
 }
 
@@ -258,6 +285,7 @@ struct Walker<'a, T: ReadTxn> {
     diagnostics: Vec<ExportDiagnostic>,
     per_code: HashMap<ExportDiagnosticCode, usize>,
     hashes: HashMap<String, Option<String>>,
+    choices: HashMap<String, Rc<EquationChoices>>,
     inherited_parts: HashSet<String>,
     noted: HashSet<ExportDiagnosticCode>,
     hidden_shapes: usize,
@@ -351,6 +379,7 @@ fn walk(
         diagnostics: Vec::new(),
         per_code: HashMap::new(),
         hashes: HashMap::new(),
+        choices: HashMap::new(),
         inherited_parts: HashSet::new(),
         noted: HashSet::new(),
         hidden_shapes: 0,
@@ -605,7 +634,6 @@ impl<T: ReadTxn> Walker<'_, T> {
                 snapshot.layout_part_path.as_deref(),
             ),
             part,
-            choices: OnceCell::new(),
             sld_id,
         };
         self.inherited_content(&context);
@@ -946,12 +974,15 @@ impl<T: ReadTxn> Walker<'_, T> {
                 && let Some(source) = inventory
                 && source.path.len() >= depth + 5
                 && let Some((part, _)) = &context.part
-                && let Some((path, name, paragraphs)) = context
-                    .choices
-                    .get_or_init(|| self.package.equation_choices(part))
-                    .get(&source.path)
             {
-                self.equation_choice(out, context, path, name, paragraphs);
+                let choices = self
+                    .choices
+                    .entry(part.clone())
+                    .or_insert_with(|| Rc::new(self.package.equation_choices(part)))
+                    .clone();
+                if let Some(choice) = choices.get(&source.path) {
+                    self.equation_choice(out, context, shape.placeholder.as_ref(), choice);
+                }
             }
         }
         for (ordinal, element) in omitted {
@@ -967,29 +998,27 @@ impl<T: ReadTxn> Walker<'_, T> {
         &mut self,
         out: &mut Vec<ExportShape>,
         context: &SlideContext<'_>,
-        path: &[u32],
-        name: &str,
-        paragraphs: &[ChoiceParagraph],
+        placeholder: Option<&Placeholder>,
+        (path, name, stories): &ChoiceShape,
     ) {
         let Some((part, part_sha256)) = &context.part else {
             return;
         };
-        let anchor = |path: &[u32]| PptxAnchor::SourcePart {
+        let anchor = |path| PptxAnchor::SourcePart {
             part: part.clone(),
             part_sha256: part_sha256.clone(),
-            path: path.to_vec(),
+            path,
         };
         let fallback = out.last().expect("just pushed");
-        let equations_only = fallback_has_text(fallback);
         let mut record = ExportShape {
             id: format!("{}.c", fallback.id),
-            anchor: anchor(path),
+            anchor: anchor(path.clone()),
             kind: ExportShapeKind::Unknown,
-            name: name.to_owned(),
+            name: name.clone(),
             title: None,
             description: None,
             hidden: fallback.hidden,
-            placeholder: None,
+            placeholder: fallback.placeholder.clone(),
             provenance: context.provenance(path, None),
             stories: Vec::new(),
             table: None,
@@ -1000,77 +1029,133 @@ impl<T: ReadTxn> Walker<'_, T> {
         if !self.budget.visit() || !self.budget.admit(cost, 1) {
             return;
         }
-        for (index, (path, properties, runs)) in paragraphs.iter().enumerate() {
+        for choice in stories {
             if !self.budget.visit() {
                 break;
+            }
+            let (cell, body, paragraphs) = choice;
+            let (fallback_story, cascade) = match *cell {
+                Some((row, column)) => (
+                    fallback
+                        .table
+                        .as_ref()
+                        .and_then(|table| table.rows.get(row))
+                        .and_then(|row| row.cells.get(column))
+                        .and_then(|cell| cell.story.as_ref()),
+                    cell_cascade(body),
+                ),
+                None => (
+                    fallback.stories.first(),
+                    shape_cascade(
+                        &context.parents,
+                        context.presentation,
+                        placeholder,
+                        Some(body),
+                    ),
+                ),
+            };
+            let equations_only = fallback_story.is_some_and(fallback_has_text);
+            let (_, path, _) = &paragraphs[0];
+            let story = ExportStory {
+                id: format!("{}.t{}", record.id, record.stories.len()),
+                anchor: anchor(path[..path.len() - 1].to_vec()),
+                paragraphs: Vec::new(),
+            };
+            let cost = push_cost(record.stories.len(), json_len(&story));
+            if !self.budget.admit(cost, 0) {
+                break;
+            }
+            record.stories.push(story);
+            let story = record.stories.last_mut().expect("just pushed");
+            self.choice_paragraphs(story, choice, cascade, equations_only, context, anchor);
+        }
+        out.push(record);
+    }
+
+    fn choice_paragraphs(
+        &mut self,
+        story: &mut ExportStory,
+        (_, body, paragraphs): &ChoiceStory,
+        cascade: ParagraphCascade<'_>,
+        equations_only: bool,
+        context: &SlideContext<'_>,
+        anchor: impl Fn(Vec<u32>) -> PptxAnchor,
+    ) {
+        let mut counters = ListCounters::default();
+        for (index, path, runs) in paragraphs {
+            if !self.budget.visit() {
+                return;
             }
             if equations_only && runs.iter().all(|(_, run)| run.is_some()) {
                 continue;
             }
-            let story_anchor = anchor(&path[..path.len() - 1]);
-            if record
-                .stories
-                .last()
-                .is_none_or(|story| story.anchor != story_anchor)
-            {
-                let story = ExportStory {
-                    id: format!("{}.t{}", record.id, record.stories.len()),
-                    anchor: story_anchor,
-                    paragraphs: Vec::new(),
-                };
-                let cost = push_cost(record.stories.len(), json_len(&story));
-                if !self.budget.visit() || !self.budget.admit(cost, 0) {
-                    break;
-                }
-                record.stories.push(story);
-            }
-            let story = record.stories.last_mut().expect("just pushed");
+            let source = &body.paragraphs[*index];
+            let level = source.properties.level;
+            let authored = source.properties.bullet.as_ref();
+            let properties = cascade.properties(*index, level, authored);
+            let mut pending = Vec::new();
+            let at = anchor(path.clone());
+            let has_text = !equations_only
+                && runs
+                    .iter()
+                    .any(|(_, run)| run.is_some_and(|i| !source.runs[i].text.is_empty()));
+            let list = paragraph_list(
+                &mut counters,
+                &properties,
+                level,
+                has_text,
+                &at,
+                &mut pending,
+            );
             let id = format!("{}.p{index}", story.id);
             let mut paragraph = ExportParagraph {
                 id: id.clone(),
-                anchor: anchor(path),
+                anchor: at,
                 paragraph_id: id,
-                level: properties.level,
-                alignment: properties.alignment.clone(),
-                bullet_json: None,
-                list: None,
+                level,
+                alignment: properties.alignment,
+                bullet_json: authored.and_then(|bullet| serde_json::to_string(bullet).ok()),
+                list,
                 runs: Vec::new(),
             };
-            let mut pending = Vec::new();
             let cost = push_cost(story.paragraphs.len(), json_len(&paragraph));
             if !self.budget.admit(cost, 1) {
-                break;
+                return;
             }
-            for (ordinal, run) in runs {
-                if equations_only && run.is_some() {
+            for (ordinal, index) in runs {
+                if equations_only && index.is_some() {
                     continue;
                 }
+                let run = index.map(|i| &source.runs[i]);
                 if let Some(run) = run
                     && self.budget.bytes + run.text.len() > self.budget.max_bytes
                 {
                     self.budget.stopped = true;
-                    break;
+                    return;
                 }
-                let at = anchor(&[path.as_slice(), &[*ordinal]].concat());
-                let run = self.choice_run(run.as_ref(), at, context, &mut pending);
+                let at = anchor([path.as_slice(), &[*ordinal]].concat());
+                let run = self.choice_run(
+                    run,
+                    properties.default_run.as_ref(),
+                    at,
+                    context,
+                    &mut pending,
+                );
                 let cost = push_cost(paragraph.runs.len(), json_len(&run));
                 if !self.budget.admit(cost, 0) {
-                    break;
+                    return;
                 }
                 paragraph.runs.push(run);
-            }
-            if self.budget.stopped {
-                break;
             }
             story.paragraphs.push(paragraph);
             self.paragraph_diagnostics(pending);
         }
-        out.push(record);
     }
 
     fn choice_run(
         &self,
         run: Option<&TextRun>,
+        inherited: Option<&RunProperties>,
         anchor: PptxAnchor,
         context: &SlideContext<'_>,
         pending: &mut Vec<ExportDiagnostic>,
@@ -1100,11 +1185,12 @@ impl<T: ReadTxn> Walker<'_, T> {
             .and_then(|id| self.link(context, id, &anchor, pending));
         ExportRun {
             anchor,
-            marks: self
-                .options
-                .included
-                .formatting
-                .then(|| marks(&TextStyle::default(), properties)),
+            marks: self.options.included.formatting.then(|| {
+                properties.map_or_else(Vec::new, |direct| {
+                    let style = style_from_run_properties(direct, Some(context.theme));
+                    marks(&style, inherited)
+                })
+            }),
             link,
             content,
         }
@@ -1360,10 +1446,7 @@ impl<T: ReadTxn> Walker<'_, T> {
                     shape,
                     story,
                     id: format!("{id}.t0"),
-                    cascade: ParagraphCascade {
-                        primary: Some(&cell.text),
-                        ..ParagraphCascade::default()
-                    },
+                    cascade: cell_cascade(&cell.text),
                     source: Some(&cell.text),
                     inlines: inventory
                         .map(|source| {
@@ -1498,22 +1581,14 @@ impl<T: ReadTxn> Walker<'_, T> {
                 .cascade
                 .properties(index, snapshot.level, authored.as_ref());
             let has_text = snapshot.runs.iter().any(|run| !run.text.is_empty());
-            let list = effective_list(&mut counters, &properties, snapshot.level, has_text);
-            if let Some(ExportList::Number {
-                scheme,
-                marker: None,
-                ..
-            }) = &list
-            {
-                pending.push(warning(
-                    ExportDiagnosticCode::UnsupportedNumbering,
-                    &anchor,
-                    format!(
-                        "The numbering scheme {scheme:?} cannot be formatted; the list \
-                         marker is left unresolved."
-                    ),
-                ));
-            }
+            let list = paragraph_list(
+                &mut counters,
+                &properties,
+                snapshot.level,
+                has_text,
+                &anchor,
+                &mut pending,
+            );
             let runs = self.runs(
                 view,
                 paragraph,
