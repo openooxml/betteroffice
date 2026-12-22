@@ -4,36 +4,27 @@ import type { PeerlessInputIntent } from './inputEvents';
 export type WorkerShellController = ReturnType<typeof createPeerlessShellController>;
 export type WorkerPropertyQuery = PeerlessWorkerQuery<'properties'>;
 
-function sectionAt(paragraphs: readonly { story: string; paraId: string }[], closings: ReadonlySet<string>,
-  end: { story: string; paraId: string }): string | null {
-  const at = paragraphs.findIndex(paragraph => paragraph.story === end.story && paragraph.paraId === end.paraId);
-  if (at < 0) return null;
-  for (let index = at; index < paragraphs.length; index += 1) {
-    const paragraph = paragraphs[index]!;
-    if (paragraph.story === 'body' && closings.has(paragraph.paraId)) return paragraph.paraId;
-  }
-  return 'final';
+function sectionAt(paragraphs: readonly { story: string; paraId: string }[], closings: readonly string[],
+  end: { story: string; paraId: string }): string {
+  const at = paragraphs.findIndex(({ story, paraId }) => story === end.story && paraId === end.paraId);
+  return paragraphs.slice(at).find(({ story, paraId }) => story === 'body' && closings.includes(paraId))?.paraId ?? 'final';
 }
 
 export async function readWorkerSection(controller: WorkerShellController, { atCaret = true }: { atCaret?: boolean } = {}): Promise<WorkerPropertyQuery> {
-  const selection = atCaret ? controller.getSnapshot().view?.workerSelection : undefined;
-  const inBody = (story: string) => story === 'body' || story.startsWith('body:');
-  if (selection && inBody(selection.anchor.story) && inBody(selection.focus.story)) {
-    const first = await controller.query({ kind: 'sectionProperties', paragraphs: [] });
-    const keys = first.value.sections.map(({ section }) => section);
-    const closings = new Set(keys.filter(section => section !== 'final'));
-    const second = await controller.query({ kind: 'sectionProperties', paragraphs: [
-      { story: selection.anchor.story, paraId: selection.anchor.paraId },
-      { story: selection.focus.story, paraId: selection.focus.paraId },
-      ...[...closings].map(section => ({ story: 'body', paraId: section })),
-    ] });
-    const fresh = second.value.sections.map(({ section }) => section);
-    const anchor = fresh.length === keys.length && fresh.every((section, index) => section === keys[index])
-      ? sectionAt(second.value.paragraphs, closings, selection.anchor) : null;
-    if (anchor !== null && anchor === sectionAt(second.value.paragraphs, closings, selection.focus)) {
-      const result = await controller.query({ kind: 'properties', target: { kind: 'section', section: anchor } });
-      if (result.value?.kind === 'section') return result;
-    }
+  const inBody = ({ story }: { story: string }) => story === 'body' || story.startsWith('body:');
+  for (let attempt = 0; atCaret && attempt < 3 && controller.getSnapshot().view?.workerSelection; attempt += 1) {
+    const { version, value: { sections }, selection } = await controller.query({ kind: 'sectionProperties', paragraphs: [] });
+    const closings = sections.map(({ section }) => section).filter(section => section !== 'final');
+    if (closings.length === 0 || !selection || !inBody(selection.anchor) || !inBody(selection.focus)) break;
+    const ends = [selection.anchor, selection.focus].map(({ story, paraId }) => ({ story, paraId }));
+    const ordered = await controller.query({ kind: 'sectionProperties',
+      paragraphs: [...ends, ...closings.map(paraId => ({ story: 'body', paraId }))] });
+    if (ordered.version !== version) continue;
+    const { paragraphs } = ordered.value;
+    const [section, other] = ends.map(end => sectionAt(paragraphs, closings, end));
+    if (paragraphs.length !== ends.length + closings.length || section !== other) break;
+    const result = await controller.query({ kind: 'properties', target: { kind: 'section', section: section! } });
+    if (result.value && result.version === version) return result;
   }
   const parts = await controller.query({ kind: 'partSnapshot' });
   const pageIndex = controller.ref.getCurrentPage() - 1;

@@ -922,12 +922,32 @@ test('the caret section returns exactly what the section target returns, before 
     '<w:p w14:paraId="00000001"><w:pPr><w:sectPr><w:type w:val="continuous"/><w:pgMar w:left="1111"/></w:sectPr></w:pPr><w:r><w:t>First</w:t></w:r></w:p>' +
     '<w:p w14:paraId="00000002"><w:r><w:t>Tail</w:t></w:r></w:p>' });
   const first = arm.engine.paragraphs('body')[0]!.paraId;
+  const tail = arm.engine.paragraphs('body')[1]!.paraId;
   const readAt = () => readResidentProperties(arm.engine, { kind: 'section', section: caretSection(arm.engine, 'body', first)! });
   expect(readAt()).toMatchObject({ kind: 'section', section: first, properties: { marginLeft: 1111 } });
+  expect(caretSection(arm.engine, 'body', tail)).toBe('final');
   expect(execute(arm, command(arm, 'setSectionProperties', {
     section: first, patch: { marginLeft: 2880 }, expectVersion: arm.engine.proposalEngine.version(),
   })).status).toBe('applied');
   expect(readAt()).toMatchObject({ kind: 'section', section: first, properties: { marginLeft: 2880 } });
+  expect(caretSection(arm.engine, 'body', tail)).toBe('final');
+}, TIMEOUT);
+
+test('ordered section properties place nested content whose cell was merged into another', async () => {
+  const cell = (text: string, inner = '') => `<w:tc><w:p><w:r><w:t>${text}</w:t></w:r></w:p>${inner}<w:p/></w:tc>`;
+  const arm = await openCommandEngine(undefined, { bodyXml:
+    `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>${cell('First')}${cell('Second', tableXml('Inner'))}</w:tr></w:tbl>` +
+    closingXml('00000007', 1111, 'Close') + '<w:p><w:r><w:t>Tail</w:t></w:r></w:p>' });
+  const closing = arm.engine.paragraphs('body').find(paragraph => paragraph.text === 'Close')!.paraId;
+  const before = storyWithText(arm.engine, 'Inner');
+  expect(caretSection(arm.engine, before.story, before.paraId)).toBe(closing);
+  const at = storyWithText(arm.engine, 'First');
+  arm.state.selection = selection(at.paraId, 0, 0, at.story);
+  execute(arm, command(arm, 'selectTableCells', { target: 'row' }));
+  expect(execute(arm, command(arm, 'mergeTableCells', {})).status).toBe('applied');
+  const after = storyWithText(arm.engine, 'Inner');
+  expect(after.story).toBe(before.story);
+  expect(caretSection(arm.engine, after.story, after.paraId)).toBe(closing);
 }, TIMEOUT);
 
 test('ordered section properties place a table directly before and directly after a break', async () => {

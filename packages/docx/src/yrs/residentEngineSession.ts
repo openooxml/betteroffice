@@ -43,7 +43,7 @@ import type { ProposalGeometryReader, ProposalGeometryRevision } from './proposa
 import type { DocxProposalSession } from './proposals';
 import type { DocxPageExportOptions } from './pagedExport';
 import type { DocxContentControlsResult } from './contentControls';
-import { createYrsPositionProjection, type YrsPositionOutline } from './yrsPositionProjection';
+import type { YrsPositionOutline } from './yrsPositionProjection';
 import type { ResidentSaveRecord } from './residentSave';
 import type { Comment } from '../types/content';
 import type { Document, SectionProperties } from '../types/document';
@@ -59,6 +59,7 @@ import { decodeDocxHostJson, forgetMaterializedSource, seedDocxCommentMetadata, 
 import { documentToYrs } from './documentToYrs';
 import { residentSvgSources, tokenizeResidentDocument } from './residentSource';
 import { partMetadata, withPartMetadata, readPartGeometry, type ResidentPartMetadata, type ResidentPartGeometry } from './residentParts';
+import { residentBodyPositions } from './residentSearch';
 import type { RetainedFrame } from '../layout/render/frameDelta';
 import type { DisplayListHitRegion, DisplayListRect } from '../layout/render/displayListQueries';
 import type { ResidentControlTarget, ResidentControlPosition } from './residentControls';
@@ -341,24 +342,13 @@ export function createResidentSaveWarmupSession(): ResidentEngineSession {
   return residentEngineSession(randomClientId());
 }
 
-/** Body paragraphs by place, `body:` entries at their outermost table or control, other stories last. */
-function inDocumentOrder(engine: ResidentEngineSession, paragraphs: ResidentSectionParagraphs): ResidentSectionParagraphs {
-  const projection = createYrsPositionProjection(engine.geometryReader, 'body');
-  if (!projection) return paragraphs;
-  const blocks: { place: number; stories: string[] }[] = paragraphs.some(({ story }) => story.startsWith('body:')) ? [
-    ...projection.allTables().filter(table => table.story === 'body')
-      .map(table => ({ place: table.start, stories: table.cells.map(cell => cell.story) })),
-    ...engine.storyGeometry('body', [[0, projection.size]]).controls.filter(control => control.story === 'body')
-      .map(control => ({ place: control.from, stories: [control.contentStory] })),
-  ] : [];
-  const placeOf = ({ story, paraId }: ResidentSectionParagraphs[number]): number =>
-    story === 'body' ? projection.positionForLoc({ story: 'body', paraId, offset: 0 }) ?? Number.POSITIVE_INFINITY
-      : story.startsWith('body:')
-        ? blocks.find(({ stories }) => stories.some(prefix => story === prefix || story.startsWith(`${prefix}:`)))?.place ?? Number.POSITIVE_INFINITY
-        : Number.POSITIVE_INFINITY;
-  return paragraphs.map((paragraph, index) => ({ paragraph, index, place: placeOf(paragraph) }))
-    .sort((left, right) => (left.place < right.place ? -1 : left.place > right.place ? 1 : left.index - right.index))
-    .map(({ paragraph }) => paragraph);
+/** Body paragraphs by place, one without a place left out; other stories last. */
+function inDocumentOrder(reader: ResidentEngineSession['geometryReader'], paragraphs: ResidentSectionParagraphs): ResidentSectionParagraphs {
+  const placeOf = residentBodyPositions(reader);
+  return paragraphs.map(paragraph => ({ paragraph, place: paragraph.story === 'body' || paragraph.story.startsWith('body:')
+    ? placeOf({ ...paragraph, offset: 0 }) : Number.MAX_SAFE_INTEGER }))
+    .filter((entry): entry is typeof entry & { place: number } => entry.place !== null)
+    .sort((left, right) => left.place - right.place).map(({ paragraph }) => paragraph);
 }
 
 function residentEngineSession(clientId: number): ResidentEngineSession {
@@ -480,7 +470,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       sections: readSectionSnapshot(resident, document, margins, seededSectionMarks, sectionsTouched, []).sections };
     const live = new Set(paragraphs.length > 0 ? geometryReader.storyIds() : []);
     return { version: resident.proposalEngine.version(), sections: sectionSnapshot.sections,
-      paragraphs: (paragraphs.length > 1 ? inDocumentOrder(resident, paragraphs) : paragraphs).flatMap(({ story, paraId }) => {
+      paragraphs: (paragraphs.length > 1 ? inDocumentOrder(geometryReader, paragraphs) : paragraphs).flatMap(({ story, paraId }) => {
         if (!live.has(story)) return [];
         let context: YrsSelectionContext;
         try { context = JSON.parse(session.selection_context(story, paraId, 0, paraId, 0)); } catch { return []; }

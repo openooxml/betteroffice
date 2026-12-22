@@ -88,7 +88,8 @@ function pageSetupFixture(caretSection?: string) {
     if (request.kind === 'sectionProperties') {
       const paragraphs = (request.paragraphs ?? []).map((paragraph, index) => ({ ...paragraph, index, place: place[`body:${paragraph.paraId}`] ?? 3 }));
       paragraphs.sort((left, right) => left.place - right.place || left.index - right.index);
-      return { value: { sections: Object.keys(current.sections).map(section => ({ section, properties: current.sections[section]! })),
+      return { version: current.version, selection: caretSection ? { anchor: caret, focus: caret } : null,
+        value: { sections: Object.keys(current.sections).map(section => ({ section, properties: current.sections[section]! })),
         paragraphs: paragraphs.map(({ story, paraId }) => ({ story, paraId, tabs: [] })) } };
     }
     const section = request.target?.section ?? 'final';

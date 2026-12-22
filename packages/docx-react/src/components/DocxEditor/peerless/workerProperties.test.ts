@@ -25,7 +25,8 @@ const at = (paraId: string, offset = 0, story = 'body'): Selection =>
 
 const PLACE: Record<string, number> = { 'body:a': 0, 'body:s0': 1, 'body:b': 2, 'body:s1': 3, 'body:c': 4 };
 
-function controllerOf(selection: Selection | null) {
+function controllerOf(selection: Selection | null, { flushed = selection, sections = SECTIONS, versions = [], unknown }:
+  { flushed?: Selection | null; sections?: typeof SECTIONS; versions?: string[]; unknown?: string } = {}) {
   const getCurrentPage = mock(() => 2);
   const query = mock(async (request: { kind: string; paragraphs?: { story: string; paraId: string }[]; target?: { kind: string; section?: string } }) => {
     if (request.kind === 'partSnapshot') {
@@ -36,9 +37,10 @@ function controllerOf(selection: Selection | null) {
         .map((paragraph, index) => ({ ...paragraph, index,
           place: paragraph.story === 'body' ? PLACE[`body:${paragraph.paraId}`]! : paragraph.story.startsWith('body:') ? 0 : 6 }));
       paragraphs.sort((left, right) => left.place - right.place || left.index - right.index);
-      return { value: { sections: SECTIONS, paragraphs: paragraphs.map(({ story, paraId }) => ({ story, paraId, tabs: [] })) } };
+      return { version: versions.shift() ?? 'v9', selection: flushed,
+        value: { sections, paragraphs: paragraphs.map(({ story, paraId }) => ({ story, paraId, tabs: [] })) } };
     }
-    return { value: { kind: 'section', section: request.target?.section, properties: { marginLeft: 720 } } };
+    return { version: versions.shift() ?? 'v9', value: request.target?.section === unknown ? null : { kind: 'section', section: request.target?.section, properties: { marginLeft: 720 } } };
   });
   const snapshot = { view: { workerSelection: selection,
     geometry: { pages: [{ page: { pageIndex: 0 }, displayPage: { sectionIndex: 0 } }, { page: { pageIndex: 1 }, displayPage: { sectionIndex: 1 } }] } } };
@@ -89,6 +91,46 @@ test('page setup keeps the page in view when the caret end is missing from the o
   expect(result.value).toMatchObject({ kind: 'section', section: 's1' });
   expect(getCurrentPage).toHaveBeenCalledTimes(1);
   expect(query).toHaveBeenLastCalledWith({ kind: 'properties', target: { kind: 'section', section: 's1' } });
+});
+
+test('page setup reads the caret that stands once waiting input is through', async () => {
+  const { controller, query } = controllerOf(at('a'), { flushed: at('c') });
+  const result = await readWorkerSection(controller);
+  expect(result.value).toMatchObject({ kind: 'section', section: 'final' });
+  expect(query).toHaveBeenLastCalledWith({ kind: 'properties', target: { kind: 'section', section: 'final' } });
+});
+
+for (const [name, versions, reads] of [
+  ['before the ordered read', ['v1', 'v2'], 5],
+  ['before the section itself is read', ['v1', 'v1', 'v2'], 6],
+] as const) {
+  test(`page setup looks again when the document changes ${name}`, async () => {
+    const { controller, query, getCurrentPage } = controllerOf(at('a'), { versions: [...versions] });
+    const result = await readWorkerSection(controller);
+    expect(result.value).toMatchObject({ kind: 'section', section: 's0' });
+    expect(query).toHaveBeenCalledTimes(reads);
+    expect(getCurrentPage).not.toHaveBeenCalled();
+  });
+}
+
+test('page setup keeps the page in view when the document never stands still', async () => {
+  const { controller, getCurrentPage } = controllerOf(at('a'), { versions: ['v1', 'v2', 'v3', 'v4', 'v5', 'v6'] });
+  const result = await readWorkerSection(controller);
+  expect(result.value).toMatchObject({ kind: 'section', section: 's1' });
+  expect(getCurrentPage).toHaveBeenCalledTimes(1);
+});
+
+test('page setup keeps the page in view when the caret section has no properties to read', async () => {
+  const { controller, getCurrentPage } = controllerOf(at('a'), { unknown: 's0' });
+  const result = await readWorkerSection(controller);
+  expect(result.value).toMatchObject({ kind: 'section', section: 's1' });
+  expect(getCurrentPage).toHaveBeenCalledTimes(1);
+});
+
+test('page setup asks for no order in a document with one section', async () => {
+  const { controller, query } = controllerOf(at('a'), { sections: SECTIONS.slice(2) });
+  await readWorkerSection(controller);
+  expect(query.mock.calls.map(([request]) => request.kind)).toEqual(['sectionProperties', 'partSnapshot', 'properties']);
 });
 
 test('note properties keep the page in view even with the caret in another section', async () => {
