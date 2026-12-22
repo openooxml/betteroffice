@@ -11,8 +11,8 @@ afterEach(cleanup);
 afterAll(async () => { await new Promise(resolve => setTimeout(resolve, 10)); if (ownsDom) GlobalRegistrator.unregister(); });
 
 function fixture() {
-  const query = mock(async (request: { kind: string; target?: { kind: string } }) => ({ version: 'opened-native', value: request.kind === 'sectionProperties' ?
-    { sections: [{ section: 'final', properties: { marginLeft: 1440 } }], paragraphs: [] } : request.target?.kind === 'watermark' ?
+  const query = mock(async (request: { kind: string; target?: { kind: string } }) => ({ version: 'opened-native', value: request.kind === 'partSnapshot' ?
+    { metadata: { body: { sections: [] } } } : request.target?.kind === 'watermark' ?
       { kind: 'watermark', watermark: { kind: 'text', text: 'Draft' } } : { kind: 'section', section: 'final', properties: { marginLeft: 1440 } } }));
   const applyQuery = mock(async (_query: unknown, _intent: unknown) => ({ ok: true, status: 'executed' }));
   const onError = mock(() => {});

@@ -343,31 +343,19 @@ export function createResidentSaveWarmupSession(): ResidentEngineSession {
 
 /** Body paragraphs by place, `body:` entries at their outermost table or control, other stories last. */
 function inDocumentOrder(engine: ResidentEngineSession, paragraphs: ResidentSectionParagraphs): ResidentSectionParagraphs {
-  let placeOf: (paragraph: ResidentSectionParagraphs[number]) => number;
-  if (!paragraphs.some(({ story }) => story.startsWith('body:'))) {
-    const order = new Map<string, number>();
-    if (engine.geometryReader.hasStory('body')) {
-      for (const [index, { paraId }] of engine.geometryReader.paragraphSpans('body').entries()) if (!order.has(paraId)) order.set(paraId, index);
-    }
-    placeOf = ({ story, paraId }) => story === 'body' ? order.get(paraId) ?? Number.POSITIVE_INFINITY : Number.POSITIVE_INFINITY;
-  } else {
-    const projection = createYrsPositionProjection(engine.geometryReader, 'body');
-    if (!projection) return paragraphs;
-    const blocks = [
-      ...projection.allTables().filter(table => table.story === 'body')
-        .map(table => ({ place: table.start, stories: table.cells.map(cell => cell.story) })),
-      ...engine.storyGeometry('body', [[0, projection.size]]).controls.filter(control => control.story === 'body')
-        .map(control => ({ place: control.from, stories: [control.contentStory] })),
-    ];
-    placeOf = paragraph => {
-      if (paragraph.story === 'body') return projection.positionForLoc({ story: 'body', paraId: paragraph.paraId, offset: 0 }) ?? Number.POSITIVE_INFINITY;
-      if (paragraph.story.startsWith('body:')) {
-        const block = blocks.find(({ stories }) => stories.some(story => paragraph.story === story || paragraph.story.startsWith(`${story}:`)));
-        if (block) return block.place;
-      }
-      return Number.POSITIVE_INFINITY;
-    };
-  }
+  const projection = createYrsPositionProjection(engine.geometryReader, 'body');
+  if (!projection) return paragraphs;
+  const blocks: { place: number; stories: string[] }[] = paragraphs.some(({ story }) => story.startsWith('body:')) ? [
+    ...projection.allTables().filter(table => table.story === 'body')
+      .map(table => ({ place: table.start, stories: table.cells.map(cell => cell.story) })),
+    ...engine.storyGeometry('body', [[0, projection.size]]).controls.filter(control => control.story === 'body')
+      .map(control => ({ place: control.from, stories: [control.contentStory] })),
+  ] : [];
+  const placeOf = ({ story, paraId }: ResidentSectionParagraphs[number]): number =>
+    story === 'body' ? projection.positionForLoc({ story: 'body', paraId, offset: 0 }) ?? Number.POSITIVE_INFINITY
+      : story.startsWith('body:')
+        ? blocks.find(({ stories }) => stories.some(prefix => story === prefix || story.startsWith(`${prefix}:`)))?.place ?? Number.POSITIVE_INFINITY
+        : Number.POSITIVE_INFINITY;
   return paragraphs.map((paragraph, index) => ({ paragraph, index, place: placeOf(paragraph) }))
     .sort((left, right) => (left.place < right.place ? -1 : left.place > right.place ? 1 : left.index - right.index))
     .map(({ paragraph }) => paragraph);
@@ -491,14 +479,13 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     if (sectionSnapshot?.revision !== revision) sectionSnapshot = { revision,
       sections: readSectionSnapshot(resident, document, margins, seededSectionMarks, sectionsTouched, []).sections };
     const live = new Set(paragraphs.length > 0 ? geometryReader.storyIds() : []);
-    const fetched = (paragraphs.length > 1 ? inDocumentOrder(resident, paragraphs) : paragraphs).flatMap(({ story, paraId }, index) => {
-      if (!live.has(story)) return [];
-      let context: YrsSelectionContext;
-      try { context = JSON.parse(session.selection_context(story, paraId, 0, paraId, 0)); } catch { return []; }
-      return context.paraId === paraId ? [{ story, paraId, tabs: nativeTabStops(context.paragraphProperties.tabs), index }] : [];
-    });
     return { version: resident.proposalEngine.version(), sections: sectionSnapshot.sections,
-      paragraphs: fetched.map(({ story, paraId, tabs }) => ({ story, paraId, tabs })) };
+      paragraphs: (paragraphs.length > 1 ? inDocumentOrder(resident, paragraphs) : paragraphs).flatMap(({ story, paraId }) => {
+        if (!live.has(story)) return [];
+        let context: YrsSelectionContext;
+        try { context = JSON.parse(session.selection_context(story, paraId, 0, paraId, 0)); } catch { return []; }
+        return context.paraId === paraId ? [{ story, paraId, tabs: nativeTabStops(context.paragraphProperties.tabs) }] : [];
+      }) };
   };
   session.set_local_lowering(true);
   const listeners = new Set<

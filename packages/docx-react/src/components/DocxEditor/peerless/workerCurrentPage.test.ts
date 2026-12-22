@@ -21,7 +21,8 @@ function controllerOf(workerSelection: Caret = null) {
   const pages = Array.from({ length: 40 }, (_, pageIndex) => ({ page: { pageIndex }, displayPage: { sectionIndex: pageIndex < 20 ? 0 : 1 } }));
   const snapshot = { status: 'ready', view: { identity: { session: 's', incarnation: 0, epoch: 0 }, workerSelection, geometry: { pages } } };
   const value = {
-    query: async (request: { kind: string }) => request.kind === 'sectionProperties' ? { version: 'v1', selection: null, value: { sections: SECTIONS, paragraphs: [] } } : { value: request },
+    query: async (request: { kind: string }) => request.kind === 'partSnapshot' ? { value: { metadata: { body: { sections: [{}, {}, {}] } } } }
+      : request.kind === 'sectionProperties' ? { version: 'v1', selection: null, value: { sections: SECTIONS, paragraphs: [] } } : { value: request },
     ref: { getCurrentPage }, getSnapshot: () => snapshot, subscribe: () => () => {},
     getShellSnapshot: () => snapshot, subscribeShell: () => () => {},
     environment: () => ({ readOnly: true, mode: 'viewing' }),
@@ -31,7 +32,7 @@ function controllerOf(workerSelection: Caret = null) {
 
 test('reading the current section measures the current page once', async () => {
   const { value, getCurrentPage } = controllerOf();
-  expect(await readWorkerSection(value)).toMatchObject({ value: { target: { kind: 'section', section: 's1' } } });
+  expect(await readWorkerSection(value)).toMatchObject({ value: { target: { kind: 'section', section: '1' } } });
   expect(getCurrentPage).toHaveBeenCalledTimes(1);
 });
 
@@ -47,8 +48,8 @@ test('a ruler render with its section properties measures the current page once 
 test('page setup reads its current section only when Layout requests it', async () => {
   const { value } = controllerOf();
   const query = mock(async (request: { kind: string; target?: { section: string } }) =>
-    request.kind === 'sectionProperties'
-      ? { value: { sections: SECTIONS, paragraphs: [] } }
+    request.kind === 'partSnapshot'
+      ? { value: { metadata: { body: { sections: [{}, {}, {}] } } } }
       : { value: { kind: 'section', section: request.target?.section, properties: { marginLeft: 720 } } });
   const controller = { ...value, query } as unknown as WorkerShellController;
   const { result, rerender, unmount } = renderHook(() => useWorkerPageSetupControls(controller));
@@ -57,7 +58,7 @@ test('page setup reads its current section only when Layout requests it', async 
   expect(query).not.toHaveBeenCalled();
   await act(async () => { await result.current.readCurrent(); });
   expect(query).toHaveBeenCalledTimes(2);
-  expect(query).toHaveBeenLastCalledWith({ kind: 'properties', target: { kind: 'section', section: 's1' } });
+  expect(query).toHaveBeenLastCalledWith({ kind: 'properties', target: { kind: 'section', section: '1' } });
   expect(result.current.currentProps).toEqual({ marginLeft: 720 });
   expect(result.current.showPageSetup).toBe(false);
   rerender();
@@ -81,6 +82,9 @@ function pageSetupFixture(caretSection?: string) {
   const reads: WorkerPropertyQuery[] = [];
   const place: Record<string, number> = { 'body:a': 0, 'body:s0': 1, 'body:s1': 2 };
   const query = mock(async (request: { kind: string; paragraphs?: { story: string; paraId: string }[]; target?: { kind: string; section: string } }) => {
+    if (request.kind === 'partSnapshot') {
+      return { value: { metadata: { body: { sections: [{ id: 's0' }, { id: 's1' }, {}] } } } };
+    }
     if (request.kind === 'sectionProperties') {
       const paragraphs = (request.paragraphs ?? []).map((paragraph, index) => ({ ...paragraph, index, place: place[`body:${paragraph.paraId}`] ?? 3 }));
       paragraphs.sort((left, right) => left.place - right.place || left.index - right.index);

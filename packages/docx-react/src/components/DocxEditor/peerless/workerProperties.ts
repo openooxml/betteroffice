@@ -35,12 +35,12 @@ export async function readWorkerSection(controller: WorkerShellController, { atC
       if (result.value?.kind === 'section') return result;
     }
   }
-  const sections = await controller.query({ kind: 'sectionProperties', paragraphs: [] });
+  const parts = await controller.query({ kind: 'partSnapshot' });
   const pageIndex = controller.ref.getCurrentPage() - 1;
   const page = controller.getSnapshot().view?.geometry?.pages.find(page => page.page.pageIndex === pageIndex);
-  const source = sections.value.sections;
+  const source = parts.value.metadata.body.sections ?? [];
   const index = page?.displayPage?.sectionIndex;
-  const section = index !== undefined && index >= 0 && index < source.length - 1 ? source[index]!.section : 'final';
+  const section = index !== undefined && index >= 0 && index < source.length - 1 ? source[index]?.id ?? String(index) : 'final';
   return controller.query({ kind: 'properties', target: { kind: 'section', section } });
 }
 

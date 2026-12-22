@@ -1,6 +1,18 @@
 import { expect, mock, test } from 'bun:test';
 import { readWorkerSection, type WorkerShellController } from './workerProperties';
 
+for (const [index, id, section] of [[0, undefined, '0'], [0, 'first', 'first'], [1, undefined, 'final']] as const) {
+  test(`page setup selects section ${section} on page ${index + 1}`, async () => {
+    const query = mock(async (request: { kind: string }) => request.kind === 'partSnapshot'
+      ? { value: { metadata: { body: { sections: [{ id }, {}] } } } } : { value: request });
+    const controller = { query, ref: { getCurrentPage: () => index + 1 }, getSnapshot: () => ({
+      view: { geometry: { pages: [{ page: { pageIndex: index }, displayPage: { sectionIndex: index } }] } },
+    }) } as unknown as WorkerShellController;
+    await readWorkerSection(controller);
+    expect(query).toHaveBeenLastCalledWith({ kind: 'properties', target: { kind: 'section', section } });
+  });
+}
+
 const SECTIONS = [
   { section: 's0', properties: { marginLeft: 1 } },
   { section: 's1', properties: { marginLeft: 2 } },
@@ -16,6 +28,9 @@ const PLACE: Record<string, number> = { 'body:a': 0, 'body:s0': 1, 'body:b': 2, 
 function controllerOf(selection: Selection | null) {
   const getCurrentPage = mock(() => 2);
   const query = mock(async (request: { kind: string; paragraphs?: { story: string; paraId: string }[]; target?: { kind: string; section?: string } }) => {
+    if (request.kind === 'partSnapshot') {
+      return { value: { metadata: { body: { sections: [{ id: 's0' }, { id: 's1' }, {}] } } } };
+    }
     if (request.kind === 'sectionProperties') {
       const paragraphs = (request.paragraphs ?? []).filter(paragraph => paragraph.story !== 'body' || `body:${paragraph.paraId}` in PLACE)
         .map((paragraph, index) => ({ ...paragraph, index,
@@ -80,6 +95,6 @@ test('note properties keep the page in view even with the caret in another secti
   const { controller, query } = controllerOf(at('a'));
   const result = await readWorkerSection(controller, { atCaret: false });
   expect(result.value).toMatchObject({ kind: 'section', section: 's1' });
-  expect(query.mock.calls.map(([request]) => request.kind)).toEqual(['sectionProperties', 'properties']);
+  expect(query.mock.calls.map(([request]) => request.kind)).toEqual(['partSnapshot', 'properties']);
   expect(query).toHaveBeenLastCalledWith({ kind: 'properties', target: { kind: 'section', section: 's1' } });
 });
