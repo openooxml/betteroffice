@@ -79,31 +79,6 @@ fn saved_chart(workbook: &Workbook) -> String {
 }
 
 #[test]
-fn deleting_the_width_of_a_shifted_chart_refuses_the_batch() {
-    let mut workbook = charted_workbook();
-    let before = workbook.model().clone();
-    let sheet = SheetId(0);
-    let ops = vec![
-        Op::InsertCols {
-            sheet,
-            at: 3,
-            count: 2,
-        },
-        Op::DeleteCols {
-            sheet,
-            at: 5,
-            count: 5,
-        },
-    ];
-    let error = workbook.apply_ops(ops, options()).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "xl/drawings/drawing1.xml references cells this edit would move, and it cannot be rewritten"
-    );
-    assert_eq!(workbook.model(), &before);
-}
-
-#[test]
 fn shifting_a_multi_level_chart_cache_keeps_it_verbatim_and_moves_its_reference() {
     let chart = multi_level_chart();
     let mut workbook = charted_workbook_with_chart(&chart);

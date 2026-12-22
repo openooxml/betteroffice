@@ -3197,7 +3197,7 @@ impl Workbook {
                 self.ensure_structure_allowed(staged, &origins, op)?;
             }
             self.ensure_references_stay_valid(&names, op)?;
-            drawings_move |= self.ensure_drawings_follow(staged, &origins, &axes, op)?;
+            drawings_move |= self.ensure_drawings_follow(&origins, &axes, op)?;
 
             self.ensure_move_keeps_inline_text(&origins, op)?;
             self.ensure_table_header_write(staged, &origins, op)?;
@@ -4694,13 +4694,12 @@ impl Workbook {
         }
     }
 
-    /// Refuses a row or column edit that would flatten a chart or leave a picture or shape
-    /// where a save cannot place it, with the sheet's rows and columns where `axes` puts them
-    /// at this op of the batch. Returns whether a source picture or shape moves. A drawing two
-    /// current sheets share, through a copied sheet, cannot move for one of them alone.
+    /// Refuses a row or column edit that would leave a picture or shape of the sheet's source
+    /// drawing where a save cannot place it, with the sheet's rows and columns where `axes` puts
+    /// them at this op of the batch, and says whether one moves. A drawing two current sheets
+    /// share, through a copied sheet, cannot move for one of them alone.
     fn ensure_drawings_follow(
         &self,
-        staged: &WorkbookModel,
         origins: &[Option<usize>],
         axes: &[Option<xlsx_parse::SheetAxes>],
         op: &Op,
@@ -4712,30 +4711,6 @@ impl Workbook {
             Op::DeleteCols { sheet, at, count } => (sheet, false, at, count, false),
             _ => return Ok(false),
         };
-        let refused = |part: &str| {
-            Error::InvalidOperation(format!(
-                "{part} references cells this edit would move, and it cannot be rewritten"
-            ))
-        };
-        if !inserting && let Some(target) = staged.sheet(sheet) {
-            let limit = at.saturating_add(count);
-            for chart in &target.charts {
-                let ChartAnchor::TwoCell { from, to, edit_as } = chart.anchor else {
-                    continue;
-                };
-                if edit_as != xlsx_model::AnchorEditAs::TwoCell {
-                    continue;
-                }
-                let (start, end, from_off, to_off) = if rows {
-                    (from.row, to.row, from.row_off, to.row_off)
-                } else {
-                    (from.col, to.col, from.col_off, to.col_off)
-                };
-                if at <= start && start < end && end <= limit && to_off <= from_off {
-                    return Err(refused(&chart.drawing));
-                }
-            }
-        }
         let (Some(Some(origin)), Some(slot)) =
             (origins.get(sheet.0 as usize), self.source_package.as_ref())
         else {
@@ -4757,6 +4732,11 @@ impl Workbook {
             .filter(|other| **other == Some(*origin))
             .count()
             > 1;
+        let refused = |part: &str| {
+            Error::InvalidOperation(format!(
+                "{part} references cells this edit would move, and it cannot be rewritten"
+            ))
+        };
         match package.drawings_after_shift(*origin, sheet_axes, shift) {
             Err(part) => Err(refused(part)),
             Ok(true) if copied => Err(refused(package.drawing_part(*origin).unwrap_or_default())),

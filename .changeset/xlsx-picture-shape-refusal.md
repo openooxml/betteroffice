@@ -7,4 +7,4 @@
 '@betteroffice/xlsx-react': patch
 ---
 
-Deleting rows or columns that would leave a chart, picture or shape without height or width is now refused instead of making it disappear. The editor's alert names charts, pictures and shapes.
+Deleting rows or columns that would leave a picture or shape without height or width is now refused instead of making it disappear. The editor's alert now names charts, pictures and shapes as what can be in the way.
