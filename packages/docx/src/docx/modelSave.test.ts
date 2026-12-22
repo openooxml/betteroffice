@@ -556,6 +556,33 @@ test('the dropped permission ranges warning reads the copy of a text box that Wo
   expect(permissionRangesDroppedWarning(box(pair + pair, ''), box(pair, ''))).toBe(warning);
 });
 
+test('the dropped permission ranges warning does not read parts that stayed the same', () => {
+  const pair = (id: number) => `<w:permStart w:id="${id}" w:edGrp="everyone"/>Text<w:permEnd w:id="${id}"/>`;
+  const save = (body: string) => rezipPartsToArrayBuffer(new Map([
+    ['word/document.xml', toBytes(`<d>${body}</d>`)], ['word/header1.xml', toBytes(`<h>${pair(2)}</h>`)],
+  ]));
+  const original = save(pair(1));
+  const written = save('Text');
+  const decoded: string[] = [];
+  const Decoder = globalThis.TextDecoder;
+  try {
+    globalThis.TextDecoder = class extends Decoder {
+      override decode(...args: Parameters<TextDecoder['decode']>): string {
+        const text = super.decode(...args);
+        decoded.push(text);
+        return text;
+      }
+    };
+    expect(permissionRangesDroppedWarning(original, written)).toBe(
+      'DOCX_PERMISSION_RANGES_DROPPED [{"part":"word/document.xml","ids":["1"]}]'
+    );
+  } finally {
+    globalThis.TextDecoder = Decoder;
+  }
+  expect(decoded).toContain(`<d>${pair(1)}</d>`);
+  expect(decoded.filter((text) => text.startsWith('<h>'))).toEqual([]);
+});
+
 function toZip64(bytes: Uint8Array): Uint8Array {
   const source = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const footer = bytes.byteLength - 22;

@@ -460,11 +460,17 @@ function permissionMarkers(part: Uint8Array | undefined): Map<string, { id: stri
   return markers;
 }
 
-function xmlPartReader(buffer: ArrayBuffer): { paths: string[]; read: (path: string) => Uint8Array | undefined } {
+interface PartReader {
+  paths: string[];
+  read: (path: string) => Uint8Array | undefined;
+  checksum: (path: string) => string | undefined;
+}
+
+function partReader(buffer: ArrayBuffer): PartReader {
   const directory = readModelSaveDirectory(buffer);
   if (!directory) {
     const parts = new Map(Object.entries(unzipContainer(new Uint8Array(buffer))));
-    return { paths: [...parts.keys()], read: (path) => parts.get(path) };
+    return { paths: [...parts.keys()], read: (path) => parts.get(path), checksum: () => undefined };
   }
   const view = new DataView(buffer);
   return {
@@ -472,6 +478,10 @@ function xmlPartReader(buffer: ArrayBuffer): { paths: string[]; read: (path: str
     read: (path) => {
       const member = directory.get(path);
       return member && readModelSaveMember(view, member);
+    },
+    checksum: (path) => {
+      const member = directory.get(path);
+      return member && !member.duplicate ? `${member.crc32} ${member.uncompressedSize}` : undefined;
     },
   };
 }
@@ -482,13 +492,14 @@ export function permissionRangesDroppedWarning(
   written: ArrayBuffer
 ): string | undefined {
   try {
-    const before = xmlPartReader(original);
-    let after: ReturnType<typeof xmlPartReader> | undefined;
+    const before = partReader(original);
+    const after = partReader(written);
     const dropped: Array<{ part: string; ids: string[] }> = [];
     for (const part of before.paths.filter((path) => /\.xml$/i.test(path)).sort()) {
+      const checksum = before.checksum(part);
+      if (checksum && checksum === after.checksum(part)) continue;
       const source = permissionMarkers(before.read(part));
       if (!source.size) continue;
-      after ??= xmlPartReader(written);
       const kept = permissionMarkers(after.read(part));
       const ids = [...source]
         .filter(([marker, { count }]) => (kept.get(marker)?.count ?? 0) < count)
