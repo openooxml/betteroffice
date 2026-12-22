@@ -370,46 +370,90 @@ test('delete_in_header_footer_and_footnote_tables_deletes_one_character_in_the_c
   }
 }, TIMEOUT);
 
-test('single_cell_delete_reads_cell_selection_once_and_matches_engine_table_context', async () => {
+test('single_cell_delete_asks_the_engine_for_the_cell_selection_once', async () => {
   const host = cell(paragraph('Host') + tableOf([[textCell('Inner'), textCell('Peer')]], 2) + paragraph(''));
   const bodyXml = bodyOf([
-    [textCell('Plain'), textCell('Merged', '<w:gridSpan w:val="2"/>')],
-    [host, textCell('B2'), textCell('B3')],
-  ], 3);
+    [textCell('Plain'), textCell('Merged', '<w:gridSpan w:val="2"/>'), textCell('R0C3')],
+    [host, textCell('B2'), textCell('B3'), textCell('B4')],
+    ['<w:trPr><w:gridBefore w:val="1"/></w:trPr>', textCell('Lead', '<w:gridSpan w:val="2"/>'), textCell('Shift')],
+  ], 4);
   const arm = await openCommandEngine([], { bodyXml });
-  const hostStory = anchors(arm)[2]!.story;
+  const hostStory = anchors(arm)[3]!.story;
   const cases = [
-    { tableStory: 'body', index: 0, columnSpan: 1 },
-    { tableStory: 'body', index: 1, columnSpan: 2 },
-    { tableStory: hostStory, index: 0, columnSpan: 1 },
+    { tableStory: 'body', index: 0, columnIndex: 0 },
+    { tableStory: 'body', index: 1, columnIndex: 1 },
+    { tableStory: hostStory, index: 0, columnIndex: 0 },
+    { tableStory: 'body', index: 8, columnIndex: 1 },
   ] as const;
 
-  for (const { tableStory, index, columnSpan } of cases) {
+  for (const { tableStory, index, columnIndex } of cases) {
     const story = anchors(arm, tableStory)[index]!.story;
     const length = arm.engine.paragraphs(story)[0]!.text.length;
-    const runDelete = (kind: 'deleteBackward' | 'deleteForward') => {
-      const read = arm.engine.cellSelection;
+    const runDelete = (kind: 'deleteBackward' | 'deleteForward', countCall: boolean) => {
+      const read = arm.native.cell_selection;
       let calls = 0;
-      arm.engine.cellSelection = () => {
+      arm.native.cell_selection = () => {
         calls += 1;
-        return read.call(arm.engine);
+        return read.call(arm.native);
       };
       let result: ReturnType<typeof execute>;
       try {
         result = execute(arm, command(arm, kind, {}));
       } finally {
-        arm.engine.cellSelection = read;
+        arm.native.cell_selection = read;
       }
       expect(result.status).toBe('applied');
-      expect(calls).toBe(1);
+      if (countCall) expect(calls).toBe(1);
+      arm.engine.setCellSelection(arm.engine.cellSelection()!);
       const expected = projectDocxEditState(arm.engine, arm.state).tableContext;
-      expect(expected).toMatchObject({ story: tableStory, columnSpan });
+      expect(expected).toMatchObject({ story: tableStory, columnIndex });
       expect(result.editState?.tableContext).toEqual(expected);
     };
 
-    caretStory(arm, index, length, tableStory);
-    for (let step = 0; step < 3; step += 1) runDelete('deleteBackward');
-    caretStory(arm, index, 0, tableStory);
-    runDelete('deleteForward');
+    caretStory(arm, index, length - 1, tableStory);
+    runDelete('deleteBackward', false);
+    runDelete('deleteBackward', true);
+    runDelete('deleteBackward', true);
+    runDelete('deleteForward', true);
+  }
+}, TIMEOUT);
+
+test('cell_selection_follows_a_collaborators_row_between_two_deletes', async () => {
+  const a = await openCommandEngine([], { bodyXml: body3 });
+  const b = await openCommandEngine([], { bodyXml: body3, clientId: 8102, checkpoint: a.engine.encodeState() });
+  const story = caretStory(a, 3, 2);
+  expect(execute(a, command(a, 'deleteBackward', {})).status).toBe('applied');
+  expect(a.engine.paragraphs(story)[0]!.text).toBe('B');
+  expect(a.engine.cellSelection()).toMatchObject({ anchor: { row: 1, column: 0 }, head: { row: 1, column: 0 } });
+
+  caretStory(b, 3, 0);
+  expect(execute(b, command(b, 'insertTableRow', { side: 'above' })).status).toBe('applied');
+  a.engine.applyUpdate(b.engine.encodeStateAsUpdate(a.engine.encodeStateVector()));
+
+  expect(a.engine.cellSelection()).toMatchObject({ anchor: { row: 2, column: 0 }, head: { row: 2, column: 0 } });
+  const second = execute(a, command(a, 'deleteBackward', {}));
+  expect(second.status).toBe('applied');
+  expect(a.engine.paragraphs(story)[0]!.text).toBe('');
+  expect(second.editState?.tableContext).toMatchObject({ rowIndex: 2, columnIndex: 0 });
+
+  expect(execute(a, command(a, 'insertTableRow', { side: 'above' })).status).toBe('applied');
+  expect(a.engine.cellSelection()).toMatchObject({ anchor: { row: 3, column: 0 }, head: { row: 3, column: 0 } });
+  expect(a.engine.undo()).toBe(true);
+  expect(a.engine.cellSelection()).toMatchObject({ anchor: { row: 2, column: 0 }, head: { row: 2, column: 0 } });
+}, TIMEOUT);
+
+test('delete_after_a_click_in_a_table_with_a_late_row_removes_one_character', async () => {
+  const bodyXml = bodyOf([
+    [textCell('A1'), textCell('B1'), textCell('C1')],
+    ['<w:trPr><w:gridBefore w:val="1"/></w:trPr>', textCell('D1'), textCell('E1')],
+  ], 3);
+  for (const kind of ['deleteBackward', 'deleteForward'] as const) {
+    const arm = await openCommandEngine([], { bodyXml });
+    selectRect(arm, [0, 0], [1, 2]);
+    caretStory(arm, 3, kind === 'deleteBackward' ? 2 : 0);
+    expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 1, column: 2 } });
+    const result = execute(arm, command(arm, kind, {}));
+    expect(result.status).toBe('applied');
+    expect(cellTexts(arm)).toEqual(['A1', 'B1', 'C1', kind === 'deleteBackward' ? 'D' : '1', 'E1']);
   }
 }, TIMEOUT);

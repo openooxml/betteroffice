@@ -1546,6 +1546,49 @@ test('Shift+Delete over highlighted cells while typing is pending submits no del
   } finally { input.unmount(); input.admission.dispose(); }
 });
 
+test('multi-cell selection in a header table keeps single-caret Shift+Delete and word deletion', async () => {
+  const inHeaderCell = (input: ReturnType<typeof mount>) => {
+    const point = { story: 'hf:rIdHeader:t0:r0c0', paraId: 'cell', offset: 1 };
+    const selection = { anchor: point, focus: point };
+    input.snapshot.workerSelection = input.session.state.selection = selection;
+    input.snapshot.editState!.tableContext = {
+      story: 'hf:rIdHeader', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 2,
+      hasMultiCellSelection: true, canSplitCell: false,
+    };
+    return selection;
+  };
+  for (const readOnly of [false, true]) {
+    const cuts: boolean[] = [];
+    const input = mount(readOnly, { onClipboard: async (cut) => { cuts.push(cut); } });
+    try {
+      inHeaderCell(input);
+      expect(fireEvent.keyDown(input.textarea, { key: 'Delete', shiftKey: true })).toBe(false);
+      expect(cuts).toEqual([]);
+      expect(input.submitted).toEqual(readOnly ? [] : ['deleteForward']);
+    } finally { input.unmount(); input.admission.dispose(); }
+  }
+  const idle = mount();
+  try {
+    inHeaderCell(idle);
+    fireEvent.keyDown(idle.textarea, { key: 'Backspace', ctrlKey: true });
+    expect(idle.submitted).toEqual(['navigate', 'deleteBackward']);
+  } finally { idle.unmount(); idle.admission.dispose(); }
+
+  const waiting = mount();
+  try {
+    const selection = inHeaderCell(waiting);
+    admitIntent(waiting.admission, { kind: 'insertText', payload: { text: 'x' } });
+    beforeinput(waiting.textarea, 'deleteWordBackward');
+    expect(waiting.submitted).toEqual(['insertText']);
+    await act(async () => {
+      waiting.entries[0]!.settle({ status: 'applied', seq: 1 }, selection);
+      await waiting.entries[0]!.ticket.ack;
+    });
+    await waiting.waitForSubmitted(3);
+    expect(waiting.submitted).toEqual(['insertText', 'navigate', 'deleteBackward']);
+  } finally { waiting.unmount(); waiting.admission.dispose(); }
+});
+
 test('worker input enables spelling and follows acknowledged caret geometry', () => {
   const input = mount();
   expect(input.textarea.getAttribute('spellcheck')).toBe('true');
