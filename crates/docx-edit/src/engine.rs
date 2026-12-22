@@ -665,6 +665,12 @@ fn reservation_options(reserved: &OrderedMap<u32, f64>) -> Option<BTreeMap<Strin
     })
 }
 
+fn reserve_preview_notes(options: &mut docx_layout::types::LayoutOptions) {
+    // Page zero disables minimum-row moves without taking space.
+    let heights = options.footnote_reserved_heights.get_or_insert_default();
+    heights.entry("0".to_owned()).or_insert(0.0);
+}
+
 fn layout_error_message(error: docx_layout::LayoutError) -> String {
     match error {
         docx_layout::LayoutError::Unsupported(_) => "UNSUPPORTED".to_owned(),
@@ -7232,7 +7238,11 @@ impl EngineSession {
     /// first blocks: such a document's layouts count only its own pages, so
     /// they render NUMPAGES empty.
     pub fn set_partial_document(&self, partial: bool) {
-        self.partial_document.set(partial);
+        if self.partial_document.replace(partial) && !partial {
+            let mut pagination = self.pagination.borrow_mut();
+            pagination.invalidate_checkpoints();
+            pagination.region_placements.clear();
+        }
     }
 
     /// Stories with header and footer visibility from the current complete layout.
@@ -9461,6 +9471,15 @@ impl EngineSession {
         })
     }
 
+    fn has_note_stories(&self) -> bool {
+        use yrs::ReadTxn;
+        let txn = self.doc.yrs_doc().transact();
+        txn.get_map(crate::STORIES).is_some_and(|stories| {
+            crate::live_stories(&stories, &txn)
+                .any(|(id, _)| id.starts_with("fn:") || id.starts_with("en:"))
+        })
+    }
+
     /// Whether nothing outside the body can make a prefix's pages differ from
     /// the whole document's: no notes, columns or continuous sections, and
     /// headers and footers whose blocks all pass [`exact_prefix_block`].
@@ -9471,7 +9490,6 @@ impl EngineSession {
         notes: &docx_layout::footnotes::NoteLayoutInput,
         env: &RenderEnv,
     ) -> bool {
-        use yrs::ReadTxn;
         let single_column =
             |columns: Option<&ColumnLayout>| columns.is_none_or(|columns| columns.count == 1.0);
         if !notes.contents.is_empty()
@@ -9482,17 +9500,8 @@ impl EngineSession {
                 section.section_start == Some(SectionBreakType::Continuous)
                     || !single_column(section.columns.as_ref())
             })
+            || self.has_note_stories()
         {
-            return false;
-        }
-        let notes_present = {
-            let txn = self.doc.yrs_doc().transact();
-            txn.get_map(crate::STORIES).is_some_and(|stories| {
-                crate::live_stories(&stories, &txn)
-                    .any(|(id, _)| id.starts_with("fn:") || id.starts_with("en:"))
-            })
-        };
-        if notes_present {
             return false;
         }
         let mut stories = BTreeSet::new();
@@ -9850,6 +9859,10 @@ impl EngineSession {
         if let Some(env) = &parsed_render_env {
             self.apply_tracked_change_options(&mut input.options, env);
         }
+        let partial = self.partial_document.get();
+        if partial && self.has_note_stories() {
+            reserve_preview_notes(&mut input.options);
+        }
         let request_options = input.options.clone();
         let revision_preview_key = parsed_render_env
             .as_ref()
@@ -10065,12 +10078,20 @@ impl EngineSession {
                                 .map(|_| BodySections::new(&blocks, &input.options));
                             let sections =
                                 exact.then(|| BodySections::new(&blocks, &input.options));
-                            let through = |last: usize| match &sections {
+                            let section_options = |last: usize| match &sections {
                                 Some(sections) => sections.through(last),
                                 None => wrapped_sections.as_ref().map_or_else(
                                     || options_through_section(&request_options, &regions, last),
                                     |sections| sections.through(last),
                                 ),
+                            };
+                            let has_notes = !partial && !exact && self.has_note_stories();
+                            let through = |last| {
+                                let mut options = section_options(last);
+                                if has_notes {
+                                    reserve_preview_notes(&mut options);
+                                }
+                                options
                             };
                             let (mut measures, mut dependencies) = measure_page_prefix(
                                 &mut blocks,
