@@ -18,6 +18,8 @@ mod fixture;
 
 use fixture::{NS, Package, para, run};
 
+include!("support/bookmark_insert.rs");
+
 const START: &str = r#"<w:bookmarkStart w:id="9" w:name="mark"/>"#;
 const END: &str = r#"<w:bookmarkEnd w:id="9"/>"#;
 const SECOND: &str = r#"<w:bookmarkStart w:id="10" w:name="other"/>"#;
@@ -530,7 +532,15 @@ fn a_second_disjoint_insert_is_refused_after_saving_an_enclosing_bookmark() -> T
 
 fn prepend(fixture: Package, text: &str) -> TestResult<EditSessionCore> {
     let session = open(&fixture.bytes())?;
-    session.insert_text("body", "1A000002", 0, text, None, None)?;
+    if has_forbidden_xml_char(text) {
+        let peer = EditingDoc::new(8);
+        peer.apply_update_v1(&session.encode_state())?;
+        let at = peer.locate(&docx_edit::Loc::new("body", "1A000002", 0))?;
+        insert(&peer, at.index, text);
+        session.apply_update(&peer.encode_diff_v1(&session.encode_state_vector())?)?;
+    } else {
+        session.insert_text("body", "1A000002", 0, text, None, None)?;
+    }
     Ok(session)
 }
 

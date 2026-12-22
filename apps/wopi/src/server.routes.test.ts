@@ -181,6 +181,27 @@ function expectNoToken(s: Setup, extra: string[] = []): void {
 }
 
 describe("wopi edit and view routes", () => {
+  test("Nextcloud opens the editor using the first MIME action from served discovery", async () => {
+    const s = setup();
+    const xml = await tracked(s, await fetch(`${s.base}/hosting/discovery`));
+    const mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    const app = xml.split(`<app name="${mime}"`)[1]!;
+    const action = app.match(/^[^>]*>\s*<action\s[^>]*urlsrc="([^"]+)"/);
+    expect(action).not.toBeNull();
+    const urlsrc = action![1]!.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+    const url = new URL(`${urlsrc}WOPISrc=${encodeURIComponent(SRC)}&lang=en&closebutton=1`);
+    const response = await fetch(`${s.base}${url.pathname}${url.search}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: form(TOKEN),
+    });
+    expect(response.status).toBe(200);
+    const config = pageConfig(await tracked(s, response));
+    expect(config.fileName).toBe("book.xlsx");
+    expect(config.canWrite).toBe(true);
+    expectNoToken(s);
+  });
+
   test("edit POST returns bootstrap page with CSP and no token", async () => {
     const s = setup();
     const response = await postPage(s, "edit", TOKEN, SRC, "&ui=en-US&rs=en&dchat=1");
