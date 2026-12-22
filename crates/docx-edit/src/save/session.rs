@@ -281,15 +281,20 @@ impl PreparedSave {
         original_parts: &[(String, Vec<u8>)],
     ) -> Result<(), SessionSaveError> {
         let mut saved = doc.saved_revision_ids.lock().unwrap();
-        let assigned = assign_projected_revision_ids(
+        assign_projected_revision_ids(
             &mut self.request,
             &self.session_revision_placeholders,
             original_parts,
             &self.save_revision_ids,
-            &saved,
+            &mut saved.ledger,
         )
         .map_err(SessionSaveError::RevisionIds)?;
-        saved.record(assigned);
+        for (&id, revision) in &self.save_revision_ids.explicit {
+            let owner = saved.ledger.entry(id).or_default();
+            if owner.as_ref() != Some(revision) {
+                *owner = None;
+            }
+        }
         Ok(())
     }
 }
@@ -335,7 +340,6 @@ impl EditingDoc {
         options: &SessionSaveOptions,
     ) -> Result<SessionSave, SessionSaveError> {
         self.refuse_explicit_ids_beside_saved_ids(options)?;
-        let version = self.version();
         let index = self.source_index().ok_or(SessionSaveError::NoSource)?;
         let source = index.bytes();
         let unchanged = self.unchanged_since_seeded();
@@ -364,8 +368,12 @@ impl EditingDoc {
                     report: SessionSaveReport::default(),
                 }
             };
+            if !options.revision_ids.is_empty() {
+                self.saved_revision_ids.lock().unwrap().held_version = None;
+            }
             return Ok(saved);
         };
+        let version = self.version();
         let (bytes, report) = {
             let original_parts =
                 ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
@@ -408,8 +416,9 @@ impl EditingDoc {
             body.verify(None, &report)?;
         }
         changed_parts.extend(saved_parts.into_keys());
-        if self.version() == version {
-            self.saved_revision_ids.lock().unwrap().held_version = None;
+        let mut saved_revision_ids = self.saved_revision_ids.lock().unwrap();
+        if !options.revision_ids.is_empty() || self.version() == version {
+            saved_revision_ids.held_version = None;
         }
         Ok(SessionSave {
             bytes,
@@ -470,26 +479,28 @@ impl EditingDoc {
             return Ok(None);
         }
         let version = self.version();
-        let Some(mut prepared) = self.prepare_save(
+        let mut prepared = self.prepare_save(
             options,
             &source,
             unchanged,
             determinism,
             SaveTarget::Request(retain_plain_text_edits),
-        )?
-        else {
-            return Ok(None);
-        };
-        let parts = if prepared.session_revision_placeholders.is_empty() {
-            Vec::new()
-        } else {
-            ooxml_opc::unzip_parts(&source.bytes()).map_err(SessionSaveError::Write)?
-        };
-        prepared.assign_revision_ids(self, &parts)?;
-        if options.revision_ids.is_empty() && self.version() == version {
-            self.saved_revision_ids.lock().unwrap().held_version = Some(version);
+        )?;
+        if let Some(prepared) = &mut prepared {
+            let parts = if prepared.session_revision_placeholders.is_empty() {
+                Vec::new()
+            } else {
+                ooxml_opc::unzip_parts(&source.bytes()).map_err(SessionSaveError::Write)?
+            };
+            prepared.assign_revision_ids(self, &parts)?;
         }
-        Ok(Some(prepared))
+        let mut saved = self.saved_revision_ids.lock().unwrap();
+        if !options.revision_ids.is_empty() {
+            saved.held_version = None;
+        } else if prepared.is_some() && self.version() == version {
+            saved.held_version = Some(version);
+        }
+        Ok(prepared)
     }
 
     fn prepare_save(

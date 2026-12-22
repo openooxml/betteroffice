@@ -105,8 +105,12 @@ impl EditingDoc {
         self.restore_provenance(checkpoint.provenance.clone());
         let mut saved = self.saved_revision_ids.lock().unwrap();
         let previous = &checkpoint.saved_revision_ids;
-        saved.record(previous.ledger.clone());
-        saved.superseded.extend(&previous.superseded);
+        for (&id, revision) in &previous.ledger {
+            let owner = saved.ledger.entry(id).or_insert_with(|| revision.clone());
+            if owner != revision {
+                *owner = None;
+            }
+        }
         saved.held_version = previous.held_version.as_ref().map(|_| self.version());
         Ok(())
     }

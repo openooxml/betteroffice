@@ -683,7 +683,7 @@ impl EditingDoc {
                     if saved.held_version.as_ref()? != &self.version() {
                         return None;
                     }
-                    saved.ledger.get(&id).cloned()
+                    saved.ledger.get(&id)?.clone()
                 });
                 if original.is_some()
                     && stories

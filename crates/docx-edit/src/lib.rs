@@ -1020,28 +1020,8 @@ struct WorkCounts {
 
 #[derive(Clone, Default)]
 struct SavedRevisionIds {
-    ledger: BTreeMap<u32, String>,
-    superseded: HashSet<u32>,
+    ledger: BTreeMap<u32, Option<String>>,
     held_version: Option<DocumentVersion>,
-}
-
-impl SavedRevisionIds {
-    fn record(&mut self, mut assigned: BTreeMap<u32, String>) {
-        if self.ledger.is_empty() || assigned.is_empty() {
-            self.ledger.append(&mut assigned);
-            return;
-        }
-        let revisions: HashSet<_> = assigned.values().collect();
-        for (&id, revision) in &self.ledger {
-            if revisions.contains(revision) && !assigned.contains_key(&id) {
-                self.superseded.insert(id);
-            }
-        }
-        for (id, revision) in assigned {
-            self.superseded.remove(&id);
-            self.ledger.insert(id, revision);
-        }
-    }
 }
 
 /// A single yrs replica of the DOCX editing model.

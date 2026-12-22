@@ -2,4 +2,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-betteroffice-docx-edit: tracked changes keep their Word IDs across saves and checkpoints unless you explicitly reassign them.
+betteroffice-docx-edit: a save no longer gives the Word ID of one tracked change to another. A change keeps its number across the saves and checkpoints of a session; IDs you ask for still apply to that save only.

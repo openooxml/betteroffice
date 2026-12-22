@@ -84,7 +84,15 @@ pub fn assign_session_revision_ids(
     request: &mut S13SaveRequest,
     session: &BTreeSet<u64>,
 ) -> Result<BTreeMap<u64, u32>, RevisionIdsError> {
-    assign(request, session, None, &NO_VIEWS, [], None, || {})
+    assign(
+        request,
+        session,
+        None,
+        &NO_VIEWS,
+        &BTreeMap::new(),
+        None,
+        || {},
+    )
 }
 
 pub(super) fn assign_projected_revision_ids(
@@ -92,39 +100,41 @@ pub(super) fn assign_projected_revision_ids(
     session: &BTreeSet<u64>,
     original_parts: &[(String, Vec<u8>)],
     handles: &SaveRevisionIds,
-    saved: &crate::SavedRevisionIds,
-) -> Result<BTreeMap<u32, String>, RevisionIdsError> {
+    ledger: &mut BTreeMap<u32, Option<String>>,
+) -> Result<(), RevisionIdsError> {
     if session.is_empty() {
-        return Ok(handles.explicit.clone());
+        return Ok(());
     }
     let mut source = Collected::default();
     source.reserve_source_ids(original_parts);
-    let previous = saved.ledger.iter().filter_map(|(&id, revision)| {
-        if handles.explicit.contains_key(&id) {
-            return None;
-        }
-        let handle = handles
-            .placeholders
-            .get(revision)
-            .filter(|_| !saved.superseded.contains(&id));
-        Some((id, handle.copied().unwrap_or(0)))
-    });
+    let previous = ledger
+        .iter()
+        .filter_map(|(&id, revision)| {
+            if handles.explicit.contains_key(&id) {
+                return None;
+            }
+            let Some(revision) = revision else {
+                source.used.insert(id);
+                return None;
+            };
+            Some((id, handles.placeholders.get(revision).copied().unwrap_or(0)))
+        })
+        .collect();
     let assigned = assign(
         request,
         session,
         None,
         &NO_VIEWS,
-        previous,
+        &previous,
         Some(source),
         || {},
     )?;
-    let assigned = handles
-        .placeholders
-        .iter()
-        .filter_map(|(revision, handle)| assigned.get(handle).map(|&id| (id, revision.clone())))
-        .chain(handles.explicit.iter().map(|(&id, rev)| (id, rev.clone())))
-        .collect();
-    Ok(assigned)
+    for (revision, handle) in &handles.placeholders {
+        if let Some(&id) = assigned.get(handle) {
+            ledger.entry(id).or_insert_with(|| Some(revision.clone()));
+        }
+    }
+    Ok(())
 }
 
 #[doc(hidden)]
@@ -144,7 +154,15 @@ pub fn assign_session_revision_ids_with_paths_skipping_views(
     skipped_views: &BTreeSet<String>,
 ) -> Result<BTreeMap<u64, u32>, RevisionIdsError> {
     paths.clear();
-    assign(request, session, Some(paths), skipped_views, [], None, || {})
+    assign(
+        request,
+        session,
+        Some(paths),
+        skipped_views,
+        &BTreeMap::new(),
+        None,
+        || {},
+    )
 }
 
 #[doc(hidden)]
@@ -156,11 +174,19 @@ pub fn assign_session_revision_ids_with_timings(
     let mut passes = [Duration::ZERO; 3];
     let mut timings = passes.iter_mut();
     let mut started = Instant::now();
-    let ids = assign(request, session, None, &NO_VIEWS, [], None, || {
-        let finished = Instant::now();
-        *timings.next().unwrap() = finished.duration_since(started);
-        started = finished;
-    })?;
+    let ids = assign(
+        request,
+        session,
+        None,
+        &NO_VIEWS,
+        &BTreeMap::new(),
+        None,
+        || {
+            let finished = Instant::now();
+            *timings.next().unwrap() = finished.duration_since(started);
+            started = finished;
+        },
+    )?;
     Ok((ids, passes))
 }
 
@@ -169,7 +195,7 @@ fn assign(
     session: &BTreeSet<u64>,
     paths: Option<&mut Vec<(String, u64)>>,
     skipped_views: &BTreeSet<String>,
-    previous: impl IntoIterator<Item = (u32, u64)>,
+    previous: &BTreeMap<u32, u64>,
     source: Option<Collected>,
     mut pass_complete: impl FnMut(),
 ) -> Result<BTreeMap<u64, u32>, RevisionIdsError> {
@@ -199,13 +225,13 @@ fn assign(
     walker.order_paths();
 
     let mut max = found.max;
-    for (id, placeholder) in previous {
+    for (&id, &placeholder) in previous {
         if !found.used.insert(id) {
             continue;
         }
         max = max.max(id);
         if let Some(count) = found.sites.get_mut(&placeholder) {
-            count.assigned = Some(id);
+            count.assigned = id;
         }
     }
     let mut next = max;
@@ -218,12 +244,12 @@ fn assign(
             .remaining
             .checked_sub(1)
             .ok_or(RevisionIdsError::Unassigned(site.placeholder))?;
-        site.assigned = match count.assigned {
-            Some(id) => id,
-            None => *count.assigned.insert(next_id(&mut next, max, &found.used)?),
-        };
+        if count.assigned == 0 {
+            count.assigned = next_id(&mut next, max, &found.used)?;
+        }
         #[cfg(test)]
         count_work(|work| work.verified += 1);
+        site.assigned = count.assigned;
         index = site.next;
     }
     if let Some(id) = found
@@ -238,7 +264,7 @@ fn assign(
     assigned.extend(
         session
             .iter()
-            .filter_map(|id| Some((*id, found.sites.get(id)?.assigned?))),
+            .filter_map(|id| found.sites.get(id).map(|count| (*id, count.assigned))),
     );
     let ids = assigned.into_iter().collect();
     pass_complete();
@@ -365,7 +391,7 @@ pub(crate) fn js_space(character: char) -> bool {
 #[derive(Default)]
 struct SiteCount {
     remaining: usize,
-    assigned: Option<u32>,
+    assigned: u32,
 }
 
 #[derive(Default)]
