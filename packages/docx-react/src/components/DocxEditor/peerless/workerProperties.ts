@@ -4,13 +4,18 @@ import type { PeerlessInputIntent } from './inputEvents';
 export type WorkerShellController = ReturnType<typeof createPeerlessShellController>;
 export type WorkerPropertyQuery = PeerlessWorkerQuery<'properties'>;
 
-export async function readWorkerSection(controller: WorkerShellController): Promise<WorkerPropertyQuery> {
-  const parts = await controller.query({ kind: 'partSnapshot' });
+export async function readWorkerSection(controller: WorkerShellController, { atCaret = true }: { atCaret?: boolean } = {}): Promise<WorkerPropertyQuery> {
+  const selection = atCaret ? controller.getSnapshot().view?.workerSelection : undefined;
+  if (selection) {
+    const result = await controller.query({ kind: 'properties', target: { kind: 'sectionAt', selection } });
+    if (result.value?.kind === 'section') return result;
+  }
+  const sections = await controller.query({ kind: 'sectionProperties', paragraphs: [] });
   const pageIndex = controller.ref.getCurrentPage() - 1;
   const page = controller.getSnapshot().view?.geometry?.pages.find(page => page.page.pageIndex === pageIndex);
-  const source = parts.value.metadata.body.sections ?? [];
+  const source = sections.value.sections;
   const index = page?.displayPage?.sectionIndex;
-  const section = index !== undefined && index >= 0 && index < source.length - 1 ? source[index]?.id ?? String(index) : 'final';
+  const section = index !== undefined && index >= 0 && index < source.length - 1 ? source[index]!.section : 'final';
   return controller.query({ kind: 'properties', target: { kind: 'section', section } });
 }
 

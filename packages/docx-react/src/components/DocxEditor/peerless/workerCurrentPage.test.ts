@@ -13,14 +13,15 @@ afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
 const SECTIONS = [{ section: 's0', properties: { marginLeft: 1 } }, { section: 's1', properties: { marginLeft: 2 } }, { section: 'final', properties: { marginLeft: 3 } }];
 
+type Caret = { anchor: { story: string; paraId: string; offset: number }; focus: { story: string; paraId: string; offset: number } } | null;
+
 /** Forty pages, the last twenty in section 1, with the reader on page 30. */
-function controllerOf() {
+function controllerOf(workerSelection: Caret = null) {
   const getCurrentPage = mock(() => 30);
   const pages = Array.from({ length: 40 }, (_, pageIndex) => ({ page: { pageIndex }, displayPage: { sectionIndex: pageIndex < 20 ? 0 : 1 } }));
-  const snapshot = { status: 'ready', view: { identity: { session: 's', incarnation: 0, epoch: 0 }, geometry: { pages } } };
+  const snapshot = { status: 'ready', view: { identity: { session: 's', incarnation: 0, epoch: 0 }, workerSelection, geometry: { pages } } };
   const value = {
-    query: async (request: { kind: string }) => request.kind === 'partSnapshot' ? { value: { metadata: { body: { sections: [{}, {}, {}] } } } }
-      : request.kind === 'sectionProperties' ? { version: 'v1', selection: null, value: { sections: SECTIONS, paragraphs: [] } } : { value: request },
+    query: async (request: { kind: string }) => request.kind === 'sectionProperties' ? { version: 'v1', selection: null, value: { sections: SECTIONS, paragraphs: [] } } : { value: request },
     ref: { getCurrentPage }, getSnapshot: () => snapshot, subscribe: () => () => {},
     getShellSnapshot: () => snapshot, subscribeShell: () => () => {},
     environment: () => ({ readOnly: true, mode: 'viewing' }),
@@ -30,7 +31,7 @@ function controllerOf() {
 
 test('reading the current section measures the current page once', async () => {
   const { value, getCurrentPage } = controllerOf();
-  expect(await readWorkerSection(value)).toMatchObject({ value: { target: { kind: 'section', section: '1' } } });
+  expect(await readWorkerSection(value)).toMatchObject({ value: { target: { kind: 'section', section: 's1' } } });
   expect(getCurrentPage).toHaveBeenCalledTimes(1);
 });
 
@@ -46,8 +47,8 @@ test('a ruler render with its section properties measures the current page once 
 test('page setup reads its current section only when Layout requests it', async () => {
   const { value } = controllerOf();
   const query = mock(async (request: { kind: string; target?: { section: string } }) =>
-    request.kind === 'partSnapshot'
-      ? { value: { metadata: { body: { sections: [{}, {}, {}] } } } }
+    request.kind === 'sectionProperties'
+      ? { value: { sections: SECTIONS, paragraphs: [] } }
       : { value: { kind: 'section', section: request.target?.section, properties: { marginLeft: 720 } } });
   const controller = { ...value, query } as unknown as WorkerShellController;
   const { result, rerender, unmount } = renderHook(() => useWorkerPageSetupControls(controller));
@@ -56,7 +57,7 @@ test('page setup reads its current section only when Layout requests it', async 
   expect(query).not.toHaveBeenCalled();
   await act(async () => { await result.current.readCurrent(); });
   expect(query).toHaveBeenCalledTimes(2);
-  expect(query).toHaveBeenLastCalledWith({ kind: 'properties', target: { kind: 'section', section: '1' } });
+  expect(query).toHaveBeenLastCalledWith({ kind: 'properties', target: { kind: 'section', section: 's1' } });
   expect(result.current.currentProps).toEqual({ marginLeft: 720 });
   expect(result.current.showPageSetup).toBe(false);
   rerender();
@@ -66,8 +67,9 @@ test('page setup reads its current section only when Layout requests it', async 
   unmount();
 });
 
-function pageSetupFixture() {
-  const { value, getCurrentPage } = controllerOf();
+function pageSetupFixture(caretSection?: string) {
+  const caret = { story: 'body', paraId: 'a', offset: 0 };
+  const { value, getCurrentPage } = controllerOf(caretSection ? { anchor: caret, focus: caret } : null);
   const current = {
     version: 'v1',
     sections: {
@@ -77,11 +79,11 @@ function pageSetupFixture() {
     } as Record<string, SectionProperties>,
   };
   const reads: WorkerPropertyQuery[] = [];
-  const query = mock(async (request: { kind: string; target?: { section: string } }) => {
-    if (request.kind === 'partSnapshot') {
-      return { value: { metadata: { body: { sections: [{ id: 's0' }, { id: 's1' }, {}] } } } };
+  const query = mock(async (request: { kind: string; target?: { kind: string; section: string } }) => {
+    if (request.kind === 'sectionProperties') {
+      return { value: { sections: Object.keys(current.sections).map(section => ({ section, properties: current.sections[section]! })), paragraphs: [] } };
     }
-    const section = request.target?.section ?? 'final';
+    const section = request.target?.kind === 'sectionAt' ? caretSection! : request.target?.section ?? 'final';
     const result: WorkerPropertyQuery = { version: current.version, selection: null,
       value: { kind: 'section', section, properties: { ...current.sections[section] } } };
     reads.push(result);
@@ -121,6 +123,23 @@ test('Layout applies to the section captured on open after the viewport scrolls'
     payload: { section: 's1', patch, expectVersion: 'v1' } });
   expect(view.current.sections.s1).toMatchObject(patch);
   expect(view.current.sections.s0).toEqual({ pageWidth: 12240, pageHeight: 20160 });
+  expect(view.onError).not.toHaveBeenCalled();
+  view.unmount();
+});
+
+test('Layout reads and writes the caret section while another page is in view', async () => {
+  const view = pageSetupFixture('s0');
+  await act(async () => { await view.result.current.readCurrent(); });
+  const opened = view.reads[0]!;
+  expect(opened.value).toMatchObject({ kind: 'section', section: 's0' });
+  expect(view.query).toHaveBeenCalledTimes(1);
+  const patch = { marginTop: 720, marginBottom: 720, marginLeft: 720, marginRight: 720 };
+  await act(async () => { await view.result.current.handlePageSetupApply(patch); });
+  expect(view.applyQuery.mock.calls[0]![0]).toBe(opened);
+  expect(view.applyQuery.mock.calls[0]![1]).toEqual({ kind: 'setSectionProperties',
+    payload: { section: 's0', patch, expectVersion: 'v1' } });
+  expect(view.current.sections.s0).toMatchObject(patch);
+  expect(view.current.sections.s1).toEqual({ pageWidth: 12240, pageHeight: 15840 });
   expect(view.onError).not.toHaveBeenCalled();
   view.unmount();
 });

@@ -14,6 +14,9 @@ export type ResidentPropertyTarget = {
     kind: 'section';
     section: string;
 } | {
+    kind: 'sectionAt';
+    selection: DocxCommandSelection;
+} | {
     kind: 'watermark';
 } | {
     kind: 'hyperlink';

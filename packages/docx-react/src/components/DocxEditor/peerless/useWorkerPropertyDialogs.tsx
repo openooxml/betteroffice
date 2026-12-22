@@ -130,7 +130,7 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
   };
   const openNotes = async () => {
     try {
-      const query = await readWorkerSection(controller);
+      const query = await readWorkerSection(controller, { atCaret: false });
       if (query.value?.kind !== 'section') throw new Error('Note properties are unavailable');
       setNotes(query);
     } catch (error) { report(error); }
