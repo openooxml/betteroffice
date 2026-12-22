@@ -1,4 +1,5 @@
-//! The one walker behind live and bytes exports.
+//! The one walker behind live and bytes exports. Every record is charged against the
+//! budgets before it joins the content, so a stop leaves a complete prefix.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
@@ -29,6 +30,8 @@ const MAX_METADATA_RECORDS: usize = 100_000;
 const MAX_DIAGNOSTICS: usize = 10_000;
 /// Stored cells, map seeks and records one export may visit, exported or not.
 const MAX_VISITED: u64 = 20_000_000;
+/// Bound the intermediate JSON because each Markdown cell can copy a long shared string twice.
+const MAX_MARKDOWN_JSON_BYTES: usize = 64 * 1024 * 1024;
 /// XML nodes and part bytes one export may read from the retained package.
 const MAX_INSPECTED_NODES: u64 = 20_000_000;
 const MAX_INSPECTED_BYTES: u64 = 256 * 1024 * 1024;
@@ -263,6 +266,7 @@ fn selections(
 #[derive(Clone, Copy)]
 pub(super) struct Budgets {
     pub(super) visited: u64,
+    pub(super) markdown_json_bytes: usize,
     pub(super) inspection: InspectionBudget,
 }
 
@@ -270,6 +274,7 @@ impl Default for Budgets {
     fn default() -> Self {
         Self {
             visited: MAX_VISITED,
+            markdown_json_bytes: MAX_MARKDOWN_JSON_BYTES,
             inspection: InspectionBudget {
                 nodes: MAX_INSPECTED_NODES,
                 bytes: MAX_INSPECTED_BYTES,
@@ -333,8 +338,34 @@ fn export_within(
         diagnostics: Vec::new(),
         truncated: false,
     };
-    let floor = minimum_bytes(source, &content);
-    if limits.max_bytes < floor {
+    let max_bytes = if markdown.is_some() {
+        budgets.markdown_json_bytes
+    } else {
+        limits.max_bytes
+    };
+    let reserve = (0..source.model.sheets.len())
+        .map(|index| {
+            Some(XlsxAnchor::Sheet {
+                sheet: source.identity(index),
+            })
+        })
+        .chain([None])
+        .flat_map(|anchor| {
+            Stop::ALL.map(|stop| {
+                measure(&truncation(
+                    anchor.clone(),
+                    stop,
+                    Some(CellRef::new(
+                        xlsx_model::MAX_ROWS - 1,
+                        xlsx_model::MAX_COLS - 1,
+                    )),
+                )) + 1
+            })
+        })
+        .max()
+        .unwrap_or(0);
+    let floor = measure(&content) + reserve;
+    if limits.max_bytes < floor || max_bytes < floor {
         return Err(refused(
             XlsxExportFailureCode::LimitExceeded,
             None,
@@ -343,7 +374,8 @@ fn export_within(
     }
     let mut walk = Walk {
         source,
-        json_left: markdown.is_none().then_some(limits.max_bytes - floor),
+        used: floor - reserve,
+        max_bytes: max_bytes - reserve,
         cells: 0,
         max_cells: limits.max_cells,
         metadata: 0,
@@ -370,33 +402,8 @@ fn export_within(
             .push(truncation(stopped.sheet, stopped.limit, stopped.after));
         windows.truncate(walk.content.sheets.len());
     }
-    debug_assert!(markdown.is_some() || measure(&walk.content) <= limits.max_bytes);
+    debug_assert!(measure(&walk.content) <= max_bytes);
     Ok((walk.content, windows))
-}
-
-fn minimum_bytes(source: &ExportSource<'_>, content: &XlsxStructuredContent) -> usize {
-    let reserve = (0..source.model.sheets.len())
-        .map(|index| {
-            Some(XlsxAnchor::Sheet {
-                sheet: source.identity(index),
-            })
-        })
-        .chain([None])
-        .flat_map(|anchor| {
-            Stop::ALL.map(|stop| {
-                measure(&truncation(
-                    anchor.clone(),
-                    stop,
-                    Some(CellRef::new(
-                        xlsx_model::MAX_ROWS - 1,
-                        xlsx_model::MAX_COLS - 1,
-                    )),
-                )) + 1
-            })
-        })
-        .max()
-        .unwrap_or(0);
-    measure(content) + reserve
 }
 
 #[derive(Clone, Copy)]
@@ -472,7 +479,8 @@ fn failure_cells(calculation: &CalculationResult) -> [HashSet<(u32, u32, u32)>; 
 struct Walk<'a> {
     source: &'a ExportSource<'a>,
     content: XlsxStructuredContent,
-    json_left: Option<usize>,
+    used: usize,
+    max_bytes: usize,
     cells: u32,
     max_cells: u32,
     metadata: usize,
@@ -558,14 +566,11 @@ impl Walk<'_> {
 
     /// Charges `record` plus its separator, or reports that it does not fit.
     fn charge(&mut self, record: &impl Serialize) -> bool {
-        let Some(left) = &mut self.json_left else {
-            return true;
-        };
         let cost = measure(record) + 1;
-        if cost > *left {
+        if self.used + cost > self.max_bytes {
             return false;
         }
-        *left -= cost;
+        self.used += cost;
         true
     }
 
@@ -1326,9 +1331,16 @@ impl Walk<'_> {
             if self.content.diagnostics.len() + pending.len() > MAX_DIAGNOSTICS {
                 return Err(self.stop(Some(anchor), Stop::Diagnostics, last));
             }
-            if !self.charge(&record) || !pending.iter().all(|note| self.charge(note)) {
+            let cost = pending
+                .iter()
+                .map(|diagnostic| measure(diagnostic) + 1)
+                .sum::<usize>()
+                + measure(&record)
+                + 1;
+            if self.used + cost > self.max_bytes {
                 return Err(self.stop(Some(anchor), Stop::Bytes, last));
             }
+            self.used += cost;
             self.content.diagnostics.extend(pending);
             raised = updated;
             self.cells += 1;
@@ -1689,6 +1701,59 @@ mod tests {
         )
         .unwrap()
         .0
+    }
+
+    #[test]
+    fn markdown_bounds_intermediate_json_separately_from_output() {
+        let mut model = WorkbookModel::default();
+        let mut sheet = Sheet::new("Text");
+        for row in 0..2 {
+            sheet.set_cell(
+                CellRef::new(row, 0),
+                Cell {
+                    value: CellValue::Text {
+                        value: "x".repeat(1_500),
+                    },
+                    ..Default::default()
+                },
+            );
+        }
+        model.sheets.push(sheet);
+        let workbook = Workbook::from_model(model).unwrap();
+        let options = XlsxExportOptions {
+            max_bytes: Some(MIN_MARKDOWN_BYTES),
+            ..Default::default()
+        };
+        let limits = markdown::limits(&XlsxMarkdownOptions::default(), options.max_bytes).unwrap();
+        let walk = |budgets| {
+            export_within(
+                &workbook.export_source(),
+                &options,
+                XlsxAnchorScope::Session,
+                budgets,
+                Some(&limits),
+            )
+            .unwrap()
+        };
+        let (full, windows) = walk(Budgets::default());
+        assert!(!full.truncated);
+        assert_eq!(full.sheets[0].cells.len(), 2);
+        assert!(measure(&full) > MIN_MARKDOWN_BYTES as usize);
+        let rendered = markdown::render(&full, &limits, Some(windows)).unwrap();
+        assert!(!rendered.truncated);
+        assert!(rendered.markdown.len() <= MIN_MARKDOWN_BYTES as usize);
+
+        let small = Budgets {
+            markdown_json_bytes: 5 * 1024,
+            ..Default::default()
+        };
+        let (content, _) = walk(small);
+        assert!(content.truncated && content.sheets[0].truncated);
+        assert!(measure(&content) <= small.markdown_json_bytes);
+        assert_eq!(content.sheets[0].cells, full.sheets[0].cells[..1]);
+        let last = content.diagnostics.last().unwrap();
+        assert_eq!(last.code, XlsxExportDiagnosticCode::Truncated);
+        assert!(last.message.contains("maxBytes limit after cell A1"));
     }
 
     #[test]
