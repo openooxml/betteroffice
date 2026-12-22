@@ -3615,12 +3615,12 @@ impl Workbook {
             &ops,
             self.preserved_redo.last().map(|entry| &entry.after),
         )?;
-        let active_sheet = self
-            .preserved_redo
-            .last()
-            .and_then(|history| history.active_sheet)
-            .map(|active| active.after)
-            .or_else(|| self.active_sheet_after_ops(&ops));
+        let active_sheet = self.active_sheet_after_ops(&ops).or_else(|| {
+            self.preserved_redo
+                .last()
+                .and_then(|history| history.active_sheet)
+                .map(|active| active.after)
+        });
         let scope = CalculationScope::of(&self.model, &ops);
         let reached = reached_sheets(&ops);
         let before = (scope != CalculationScope::Full)

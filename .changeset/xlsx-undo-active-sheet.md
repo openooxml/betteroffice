@@ -1,5 +1,8 @@
 ---
-'@betteroffice/rust-crates': patch
+"@betteroffice/rust-crates": patch
+"@betteroffice/xlsx": patch
+"@betteroffice/xlsx-native": patch
+"@betteroffice/python-xlsx": patch
 ---
 
-Undoing deletion of the active worksheet now selects it again so the saved workbook reopens on the original sheet.
+Undoing the removal of the active sheet through `applyOps` now makes that sheet active again, so a save opens on it.

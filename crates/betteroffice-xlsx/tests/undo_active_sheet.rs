@@ -70,6 +70,33 @@ fn sheet_transactions_restore_the_active_sheet_on_undo_and_redo() {
 }
 
 #[test]
+fn redo_keeps_a_sheet_switched_to_after_undoing_active_sheet_removal() {
+    for hidden in [false, true] {
+        let bytes = source(3, hidden);
+        let mut book = Workbook::open(&bytes).unwrap();
+        book.set_active_sheet(SheetId(0)).unwrap();
+        book.apply_ops(vec![Op::RemoveSheet { index: 0 }], OPTIONS)
+            .unwrap();
+        book.undo(OPTIONS).unwrap();
+        assert_eq!(active_name(&book), "Tab0", "hidden={hidden}");
+        book.set_active_sheet(SheetId(2)).unwrap();
+        book.redo(OPTIONS).unwrap();
+        assert_eq!(active_name(&book), "Tab2", "hidden={hidden}");
+        book.undo(OPTIONS).unwrap();
+        assert_eq!(active_name(&book), "Tab0", "hidden={hidden}");
+
+        let mut book = Workbook::open(&bytes).unwrap();
+        book.set_active_sheet(SheetId(0)).unwrap();
+        book.apply_ops(vec![Op::RemoveSheet { index: 0 }], OPTIONS)
+            .unwrap();
+        let after = active_name(&book).to_owned();
+        book.undo(OPTIONS).unwrap();
+        book.redo(OPTIONS).unwrap();
+        assert_eq!(active_name(&book), after, "hidden={hidden}");
+    }
+}
+
+#[test]
 fn undoing_first_sheet_removal_preserves_workbook_and_worksheet_bytes() {
     let bytes = source(2, false);
     let mut book = Workbook::open(&bytes).unwrap();
