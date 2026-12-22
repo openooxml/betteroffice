@@ -1924,6 +1924,7 @@ function projectRow(
       attrs.trDel = revisionAttrs(row.structuralChange.info);
     }
   }
+  if (row.structuralDeletion && !attrs.trDel) attrs.trDel = revisionAttrs(row.structuralDeletion);
   if (row.propertyChanges?.length) attrs.trPrChange = row.propertyChanges;
   if (row.extraAttributes) attrs._extraAttributes = row.extraAttributes;
 

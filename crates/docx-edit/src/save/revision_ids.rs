@@ -733,6 +733,9 @@ impl<'a, 's, 'p> SiteWalker<'a, 's, 'p> {
                     walker.info(&mut change.info.id)
                 });
             }
+            if let Some(info) = &mut row.structural_deletion {
+                walker.at("structuralDeletion", |walker| walker.id(&mut info.id));
+            }
             walker.field_entries(
                 "propertyChanges",
                 row.property_changes.iter_mut().flatten(),
@@ -1055,7 +1058,12 @@ impl ModelKind {
         match self {
             Self::Paragraph => &["content", "pPrIns", "pPrDel", "propertyChanges"],
             Self::Table => &["rows", "propertyChanges"],
-            Self::Row => &["cells", "structuralChange", "propertyChanges"],
+            Self::Row => &[
+                "cells",
+                "structuralChange",
+                "structuralDeletion",
+                "propertyChanges",
+            ],
             Self::Cell => &["content", "structuralChange", "propertyChanges"],
             Self::Tracked => &["info", "content"],
             Self::Run => {

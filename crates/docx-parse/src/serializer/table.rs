@@ -268,10 +268,11 @@ fn write_row(
     covered: &[bool],
     context: &mut SerializerContext,
 ) -> Result<String, ParseError> {
-    let properties = serialize_table_row_formatting(
+    let properties = row_formatting(
         row.formatting.as_ref(),
         row.property_changes.as_deref(),
         row.structural_change.as_ref(),
+        row.structural_deletion.as_ref(),
     );
     let mut content = properties;
     for (index, cell) in row.cells.iter().enumerate() {
@@ -298,6 +299,15 @@ pub fn serialize_table_row_formatting(
     formatting: Option<&TableRowFormatting>,
     changes: Option<&[TableRowPropertyChange]>,
     structural: Option<&TableStructuralChangeInfo>,
+) -> String {
+    row_formatting(formatting, changes, structural, None)
+}
+
+fn row_formatting(
+    formatting: Option<&TableRowFormatting>,
+    changes: Option<&[TableRowPropertyChange]>,
+    structural: Option<&TableStructuralChangeInfo>,
+    deletion: Option<&TrackedChangeInfo>,
 ) -> String {
     let mut body = XmlWriter::with_capacity(320);
     if let Some(formatting) = formatting {
@@ -331,15 +341,15 @@ pub fn serialize_table_row_formatting(
             body.start_element("w:hidden").end_element();
         }
     }
-    if let Some(structural) = structural {
-        let element = match structural.node_type.as_str() {
-            "tableRowInsertion" => Some("w:ins"),
-            "tableRowDeletion" => Some("w:del"),
-            _ => None,
-        };
-        if let Some(element) = element {
-            write_tracked_empty(&mut body, element, &structural.info);
-        }
+    if let Some(change) = structural.filter(|change| change.node_type == "tableRowInsertion") {
+        write_tracked_empty(&mut body, "w:ins", &change.info);
+    }
+    if let Some(info) = structural
+        .filter(|change| change.node_type == "tableRowDeletion")
+        .map(|change| &change.info)
+        .or(deletion)
+    {
+        write_tracked_empty(&mut body, "w:del", info);
     }
     if let Some(change) = changes.and_then(|changes| changes.first()) {
         append_generated(&mut body, &serialize_table_row_property_change(change));
@@ -731,6 +741,7 @@ mod tests {
                 formatting: None,
                 property_changes: None,
                 structural_change: None,
+                structural_deletion: None,
                 cells: vec![TableCell {
                     node_type: "tableCell".to_owned(),
                     formatting: Some(TableCellFormatting {

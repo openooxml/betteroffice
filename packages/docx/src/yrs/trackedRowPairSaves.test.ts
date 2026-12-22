@@ -1,13 +1,13 @@
 import { afterEach, beforeAll, expect, test } from 'bun:test';
-import { markHeaderFooterAlias } from '../docx/headerFooterAliasProjection';
 import { toBytes } from '../docx/rezip/parts';
 import { createEditSession } from '../wasm/edit';
 import { rezipContainer, unzipContainer } from '../wasm/opc';
+import { documentToYrs } from './documentToYrs';
 import { DirtyProjectionStories, editorSaveStructureDropped, mergeDocxHostMetadata, saveEditorDocument } from './editorSave';
 import { createYrsSession, ownProjectedParagraphs, saveYrsDocx, yrsToDocument, type YrsSession } from './index';
 import { preloadEngines } from './renderPngTestSupport';
 import { saveResidentDocument, type ResidentSaveRecord } from './residentSave';
-import { captureSessionSave, writeSessionSave } from './saveYrsDocx';
+import { captureSessionSave, writeSessionSave, type DocxSavedDocument } from './saveYrsDocx';
 import { wrapOpenedEditSession } from './yrsSessionFacade';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -16,7 +16,6 @@ const namespaces = `xmlns:w="${W}" xmlns:r="${R}" xmlns:w14="http://schemas.micr
 const main = 'word/document.xml';
 const carol = { name: 'Carol', date: '2026-01-07T10:00:00Z' };
 const alice = 'w:author="Alice" w:date="2026-01-05T10:00:00Z"';
-const expected = (part = main) => [{ part, dropped: ['w:del'], paragraphs: [] }];
 const paragraph = (id: number) => `<w:p w14:paraId="${String(id).padStart(8, '0')}"><w:r><w:t>Text ${id}</w:t></w:r></w:p>`;
 const grid = '<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid>';
 function table(inserted = [true], property = false) {
@@ -93,21 +92,33 @@ const xml = (bytes: Uint8Array, part = main) => new TextDecoder().decode(unzipCo
 const first = (session: YrsSession, story = 'body') => ({ story, paraId: session.paragraphs(story)[0]!.paraId, offset: 0 });
 const save = (session: YrsSession) => saveYrsDocx(session, { updateModifiedDate: false });
 
-test('before any projected pair the report does not read the body', async () => {
-  const session = await open();
-  const projected = yrsToDocument(session, session.materializeDocx()!);
-  const record = session.recordSavedParagraphIds;
-  let reads = 0;
-  session.recordSavedParagraphIds = ids => {
-    const result = record(ids);
-    const body = projected.package.document;
-    const content = body.content;
-    Object.defineProperty(body, 'content', { get() { reads++; return content; } });
-    return result;
-  };
-  const saved = await writeSessionSave(session, projected, captureSessionSave(session), projected.originalBuffer!);
+function expectRows(bytes: Uint8Array, states: string[], part = main) {
+  const saved = [...xml(bytes, part).matchAll(/<w:tr\b[^>]*>\s*(?:<w:trPr>([\s\S]*?)<\/w:trPr>)?/g)];
+  expect(saved.map(([, properties = '']) =>
+    [...properties.matchAll(/<w:(ins|del)\b[^>]*w:author="([^"]*)"/g)].map(([, tag, author]) => [tag, author])
+  )).toEqual(states.map(state => [
+    ...(state.includes('I') ? [['ins', 'Alice']] : []),
+    ...(state.includes('D') ? [['del', 'Carol']] : []),
+  ]));
+}
+
+function expectPair(saved: DocxSavedDocument) {
   expect(saved.structureDropped).toBeUndefined();
-  expect(reads).toBe(0);
+  expectRows(saved.bytes, ['ID', '-']);
+}
+
+test('a host row seeds both marks and gives a deletion in structuralChange precedence', async () => {
+  const base = (await open(source(table([true, false, false])))).materializeDocx()!;
+  const block = base.package.document.content.find(item => item.type === 'table')!;
+  for (const row of block.rows) row.structuralDeletion = { id: 33, author: 'Carol' };
+  block.rows[1]!.structuralChange = { type: 'tableRowDeletion', info: { id: 34, author: 'Bob' } };
+  const session = await createYrsSession();
+  sessions.push(session);
+  documentToYrs(session, base);
+  const seeded = rows(session);
+  expect(seeded[0]!.trPr).toMatchObject({ trIns: { author: 'Alice' }, trDel: { author: 'Carol' } });
+  expect(seeded[1]!.trPr.trDel).toMatchObject({ author: 'Bob' });
+  expect(seeded[2]!.trPr.trDel).toMatchObject({ author: 'Carol' });
 });
 
 for (const [name, body, story, part, extra] of [
@@ -120,64 +131,31 @@ for (const [name, body, story, part, extra] of [
   ['footnote', '', 'fn:2', 'word/footnotes.xml', 'footnote'],
   ['endnote', '', 'en:2', 'word/endnotes.xml', 'endnote'],
 ] as const) {
-  test(`${name} reports the lost deletion exactly once in its own part`, async () => {
+  test(`${name} saves and reopens both revisions on the same row`, async () => {
     const session = await open(source(body, extra, extra ? main : part));
     remove(session, story);
     expect(paired(session, story)).toBe(true);
     const saved = await save(session);
-    expect(saved.structureDropped).toEqual(expected(part));
-    expect(xml(saved.bytes, part)).toContain('w:author="Alice"');
-    expect(xml(saved.bytes, part)).not.toContain('<w:del ');
+    expect(saved.structureDropped).toBeUndefined();
+    expectRows(saved.bytes, name === 'nested table' ? ['-', 'ID'] : ['ID'], part);
+    expect(rows(await open(saved.bytes), story)[0]!.trPr).toMatchObject({
+      trIns: { author: 'Alice' }, trDel: { author: 'Carol' },
+    });
   });
 }
 
-test('only the canonical header reports when an alias and an external target share its projected table', async () => {
-  const session = await open(source('', 'header'));
-  remove(session, 'hf:rId7');
-  const projected = yrsToDocument(session, session.materializeDocx()!);
-  const { headers, relationships } = projected.package;
-  const header = headers!.get('rId7')!;
-  const alias = { ...header };
-  markHeaderFooterAlias(alias, 'rId7');
-  headers!.set('rId8', alias);
-  relationships!.set('rId8', { ...relationships!.get('rId7')!, id: 'rId8', target: 'alias.xml' });
-  headers!.set('outside', { ...header });
-  expect(relationships!.get('outside')?.targetMode).toBe('External');
-  await saveEditorDocument(session, { ...projected, originalBuffer: undefined }, []);
-  expect(editorSaveStructureDropped(session)).toEqual(expected('word/header7.xml'));
-});
-
-test('a spread copy of the projected package reports the pair', async () => {
-  const session = await open();
-  remove(session);
-  const projected = yrsToDocument(session, session.materializeDocx()!);
-  const copy = { ...projected, package: { ...projected.package } };
-  const saved = await writeSessionSave(session, copy, captureSessionSave(session), copy.originalBuffer!);
-  expect(saved.structureDropped).toEqual(expected());
-});
-
-test('a paired header supplied only by the host reports through the metadata merge', async () => {
+test('a paired header supplied only by the host survives the metadata merge', async () => {
   const session = await open(source('', 'header'));
   remove(session, 'hf:rId7');
   const base = session.materializeDocx()!;
   const host = yrsToDocument(session, base);
   const merged = mergeDocxHostMetadata({ ...base, package: { ...base.package, headers: undefined } }, host);
   const bytes = await saveEditorDocument(session, { ...merged, originalBuffer: undefined }, []);
-  expect(xml(new Uint8Array(bytes), 'word/header7.xml')).toContain('w:author="Alice"');
-  expect(editorSaveStructureDropped(session)).toEqual(expected('word/header7.xml'));
-});
-
-test('a paired header with no relationship is neither written nor reported on creation', async () => {
-  const session = await open(source('', 'header'));
-  remove(session, 'hf:rId7');
-  const projected = yrsToDocument(session, session.materializeDocx()!);
-  expect(projected.package.relationships!.delete('rId7')).toBe(true);
-  const bytes = await saveEditorDocument(session, { ...projected, originalBuffer: undefined }, []);
-  expect(unzipContainer(new Uint8Array(bytes))['word/header7.xml']).toBeUndefined();
+  expectRows(new Uint8Array(bytes), ['ID'], 'word/header7.xml');
   expect(editorSaveStructureDropped(session)).toBeUndefined();
 });
 
-test('a replacement body with only new paragraphs reports the persisted main part', async () => {
+test('a replacement body with only new paragraphs saves both marks in the main part', async () => {
   const part = 'word/main.xml';
   const session = await open(source('', undefined, part));
   session.deleteStory('body');
@@ -189,14 +167,15 @@ test('a replacement body with only new paragraphs reports the persisted main par
   expect(live.some(p => p.persisted?.story.kind === 'body' && p.persisted.story.partUri === '/' + part)).toBe(true);
   const saved = await save(session);
   expect(xml(saved.bytes, part)).toContain('Replacement');
-  expect(saved.structureDropped).toEqual(expected(part));
+  expect(saved.structureDropped).toBeUndefined();
+  expectRows(saved.bytes, ['ID'], part);
 });
 
 for (const states of ['-', 'I', 'D', 'ID', 'I,D,-', 'ID,ID', 'D,ID,I', '-,ID,-']) {
   for (const property of [false, true]) {
     for (const edit of ['none', 'text', 'language', 'tracked', 'list']) {
       const name = `${states}/${property ? 'property' : 'plain'}/${edit}`;
-      test(`row revisions ${name} report exactly the paired rows' part`, async () => {
+      test(`row revisions ${name} survive saving and reopening`, async () => {
         const flags = states.split(',');
         const session = await open(source(table(flags.map(flag => flag.includes('I')), property)));
         const deleted = flags.map(flag => flag.includes('D'));
@@ -208,44 +187,48 @@ for (const states of ['-', 'I', 'D', 'ID', 'I,D,-', 'ID,ID', 'D,ID,I', '-,ID,-']
           const attrs = session.ensureListDefinition('body', start.paraId, 'bullet');
           session.setParagraphAttrs({ story: 'body', start, end: start }, attrs);
         }
-        const held = rows(session);
-        expect(held.map(({ trPr }) => (trPr.trIns ? 'I' : '') + (trPr.trDel ? 'D' : '') || '-')).toEqual(flags);
-        if (property) expect(held.every(({ trPr }) => trPr.trPrChange?.length === 1)).toBe(true);
-        const hasPair = paired(session);
+        const checkRows = (current: YrsSession) => {
+          const held = rows(current);
+          expect(held.map(({ trPr }) => (trPr.trIns ? 'I' : '') + (trPr.trDel ? 'D' : '') || '-')).toEqual(flags);
+          if (property) expect(held.every(({ trPr }) => trPr.trPrChange?.length === 1)).toBe(true);
+        };
+        checkRows(session);
         const saved = await save(session);
         if (edit === 'text' || edit === 'tracked') expect(xml(saved.bytes)).toContain('Extra');
         if (edit === 'tracked') expect(xml(saved.bytes)).toMatch(/<w:ins\b[^>]*w:author="Carol"/);
         if (edit === 'language') expect(xml(saved.bytes, 'word/styles.xml')).toContain('fr-FR');
         if (edit === 'list') expect(xml(saved.bytes, 'word/numbering.xml')).toContain('<w:num ');
-        expect(saved.structureDropped).toEqual(hasPair ? expected() : undefined);
+        expect(saved.structureDropped).toBeUndefined();
+        expectRows(saved.bytes, flags);
+        checkRows(await open(saved.bytes));
       });
     }
   }
 }
 
-test('saves repeat the report through a comment baseline and unrelated edit, reopening keeps only the insertion', async () => {
+test('both revisions survive repeated saves, a comment baseline and an unrelated edit', async () => {
   const session = await open(source(table([true, false])));
   remove(session);
   const initial = await save(session);
-  expect(initial.structureDropped).toEqual(expected());
-  expect((await save(session)).structureDropped).toEqual(expected());
+  expectPair(initial);
+  expectPair(await save(session));
   const baseline = await saveYrsDocx(session, { commentDeletion: true, commentBaseline: { bytes: initial.bytes, comments: [] } });
-  expect(baseline.structureDropped).toEqual(expected());
+  expectPair(baseline);
   session.insertText(first(session), 'Edited ');
   const edited = await save(session);
   expect(xml(edited.bytes)).toContain('Edited');
-  expect(edited.structureDropped).toEqual(expected());
+  expectPair(edited);
   const reopened = await open(edited.bytes);
-  expect(reopened.listRevisions().map(r => [r.kind, r.author])).toEqual([['trIns', 'Alice']]);
-  expect((await save(reopened)).structureDropped).toBeUndefined();
+  expect(reopened.listRevisions().map(r => [r.kind, r.author])).toEqual([['trIns', 'Alice'], ['trDel', 'Carol']]);
+  expectPair(await save(reopened));
 });
 
 for (const action of ['reject deletion', 'accept insertion', 'undo', 'accept deletion', 'reject insertion']) {
-  test(`${action} clears the report on the next save`, async () => {
+  test(`${action} saves only the remaining revisions`, async () => {
     const session = await open(source(table([true, false])));
     const insertion = session.listRevisions().find(r => r.kind === 'trIns')!;
     const deletion = remove(session);
-    expect((await save(session)).structureDropped).toEqual(expected());
+    expectPair(await save(session));
     if (action === 'reject deletion') session.rejectChange(deletion);
     if (action === 'accept insertion') session.acceptChange({ revisionId: insertion.revisionId });
     if (action === 'undo') expect(session.undo()).toBe(true);
@@ -257,49 +240,50 @@ for (const action of ['reject deletion', 'accept insertion', 'undo', 'accept del
     if (action === 'accept insertion') {
       expect(saved.structureDropped).toBeUndefined();
       expect(changes).toEqual(['trDel']);
-      expect(xml(saved.bytes)).toMatch(/<w:trPr>\s*<w:del\b[^>]*w:author="Carol"/);
-      expect(xml(saved.bytes)).not.toContain('<w:ins ');
+      expectRows(saved.bytes, ['D', '-']);
     } else if (action === 'reject deletion' || action === 'undo') {
       expect(saved.structureDropped).toBeUndefined();
       expect(changes).toEqual(['trIns']);
-      expect(xml(saved.bytes)).toContain('w:author="Alice"');
-      expect(xml(saved.bytes)).not.toContain('<w:del ');
+      expectRows(saved.bytes, ['I', '-']);
     } else {
       expect(changes).toEqual([]);
       expect(rows(session)).toHaveLength(1);
+      expectRows(saved.bytes, ['-']);
     }
   });
 }
 
-test('a pair in the source opens as an insertion and causes no report until a new deletion', async () => {
-  const original = table([true, false]).replace('</w:trPr>', '<w:del w:author="Bob" w:id="33"/></w:trPr>');
+test('a pair already in the source opens and saves with both authors', async () => {
+  const original = table([true, false]).replace('</w:trPr>', '<w:del w:author="Carol" w:id="33"/></w:trPr>');
   const session = await open(source(original));
-  expect(session.listRevisions().map(r => r.kind)).toEqual(['trIns']);
-  expect((await save(session)).structureDropped).toBeUndefined();
+  expect(session.listRevisions().map(r => [r.kind, r.author])).toEqual([['trIns', 'Alice'], ['trDel', 'Carol']]);
+  expectPair(await save(session));
   session.insertText(first(session), 'Edited ');
   const edited = await save(session);
   expect(xml(edited.bytes)).toContain('Edited');
-  expect(edited.structureDropped).toBeUndefined();
-  remove(session);
-  expect((await save(session)).structureDropped).toEqual(expected());
+  expectPair(edited);
+  expect(paired(await open(edited.bytes))).toBe(true);
 });
 
-test('the editor reports the captured pair after a rejection, including when creating a package', async () => {
+test('the editor writes the captured pair after a rejection, including when creating a package', async () => {
   const session = await open();
   const deletion = remove(session);
   const projected = yrsToDocument(session, session.materializeDocx()!);
-  await saveEditorDocument(session, projected, []);
-  expect(editorSaveStructureDropped(session)).toEqual(expected());
+  const initial = await saveEditorDocument(session, projected, []);
+  expectRows(new Uint8Array(initial), ['ID']);
+  expect(editorSaveStructureDropped(session)).toBeUndefined();
   session.rejectChange(deletion);
   expect(paired(session)).toBe(false);
   projected.package.document.content = ownProjectedParagraphs(projected.package.document.content);
-  await saveEditorDocument(session, { ...projected, originalBuffer: undefined }, []);
-  expect(editorSaveStructureDropped(session)).toEqual(expected());
-  await saveEditorDocument(session, yrsToDocument(session, session.materializeDocx()!), []);
+  const created = await saveEditorDocument(session, { ...projected, originalBuffer: undefined }, []);
+  expectRows(new Uint8Array(created), ['ID']);
+  expect(editorSaveStructureDropped(session)).toBeUndefined();
+  const current = await saveEditorDocument(session, yrsToDocument(session, session.materializeDocx()!), []);
+  expectRows(new Uint8Array(current), ['I']);
   expect(editorSaveStructureDropped(session)).toBeUndefined();
 });
 
-test('a resident header-only save reports the pair in the reused body', async () => {
+test('a resident header-only save preserves the pair in the reused body', async () => {
   const bytes = source(table(), 'header', main, paragraph(8));
   const raw = createEditSession(411);
   const hostJson = raw.open_docx(bytes, true);
@@ -310,33 +294,20 @@ test('a resident header-only save reports the pair in the reused body', async ()
   const write = () => saveResidentDocument(raw, 411, bytes, hostJson, host.document, [], record, dirty);
   remove(session);
   dirty.add('body');
-  await write();
-  expect(record.structureDropped).toEqual(expected());
+  expectRows(new Uint8Array(await write()), ['ID']);
+  expect(record.structureDropped).toBeUndefined();
   const previous = record.base!.package.document.content;
   session.insertText(first(session, 'hf:rId7'), 'Edited ');
   dirty.add('hf:rId7');
   const next = await write();
   expect(record.base!.package.document.content).toBe(previous);
   expect(xml(new Uint8Array(next), 'word/header7.xml')).toContain('Edited');
-  expect(record.structureDropped).toEqual(expected());
+  expectRows(new Uint8Array(next), ['ID']);
+  expect(record.structureDropped).toBeUndefined();
 });
 
-for (const already of [false, true]) {
-  test(`merges into a writer warning ${already ? 'with' : 'without'} w:del and retains its paragraphs`, async () => {
-    const session = await open();
-    remove(session);
-    const projected = yrsToDocument(session, session.materializeDocx()!);
-    const paragraphs = [{ ordinal: 0, paraId: '00000001', text: 'Text 1', dropped: ['w:smartTag'] }];
-    const dropped = already ? ['w:smartTag', 'w:del'] : ['w:smartTag'];
-    const other = { part: 'word/footer1.xml', dropped: ['w:customXml'], paragraphs: [] };
-    projected.warnings = ['DOCX_STRUCTURE_DROPPED ' + JSON.stringify([other, { part: main, dropped, paragraphs }])];
-    const saved = await writeSessionSave(session, projected, captureSessionSave(session), projected.originalBuffer!);
-    expect(saved.structureDropped).toEqual([other, { part: main, dropped: ['w:smartTag', 'w:del'], paragraphs }]);
-  });
-}
-
 for (const initiallyPaired of [true, false]) {
-  test(`a save that yields reports the projection even when a deletion is ${initiallyPaired ? 'rejected' : 'added'}`, async () => {
+  test(`a save that yields writes the projection even when a deletion is ${initiallyPaired ? 'rejected' : 'added'}`, async () => {
     const session = await open();
     const deletion = initiallyPaired ? remove(session) : undefined;
     const projected = yrsToDocument(session, session.materializeDocx()!);
@@ -349,19 +320,10 @@ for (const initiallyPaired of [true, false]) {
         else remove(session);
       });
     expect(paired(session)).toBe(!initiallyPaired);
-    expect(saved.structureDropped).toEqual(initiallyPaired ? expected() : undefined);
+    expect(saved.structureDropped).toBeUndefined();
+    expectRows(saved.bytes, [initiallyPaired ? 'ID' : 'I']);
   });
 }
-
-test('a deletion already reported in the second entry for a part leaves both entries intact', async () => {
-  const session = await open();
-  remove(session);
-  const projected = yrsToDocument(session, session.materializeDocx()!);
-  const entries = [{ part: main, dropped: ['w:smartTag'], paragraphs: [] }, ...expected()];
-  projected.warnings = ['DOCX_STRUCTURE_DROPPED ' + JSON.stringify(entries)];
-  const saved = await writeSessionSave(session, projected, captureSessionSave(session), projected.originalBuffer!);
-  expect(saved.structureDropped).toEqual(entries);
-});
 
 test('a failed save of a pair preserves the original error', async () => {
   const session = await open();
