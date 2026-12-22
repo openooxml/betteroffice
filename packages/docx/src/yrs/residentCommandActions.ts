@@ -597,7 +597,7 @@ const typedCharacters = new WeakMap<DocxTypedText, {
   replacedSelection: DocxCommandSelection | undefined;
 }>();
 const trailingTypedRanges = new WeakMap<PreparedDocxCommand, readonly YrsStoryRange[]>();
-const cellStepTimes = new WeakMap<DocxWorkerCommandState, number>();
+const extensionTimes = new WeakMap<DocxWorkerCommandState, number>();
 
 function typedTextOf(
   engine: DocxWorkerCommandEngine, range: YrsStoryRange, text: string, caret: Uint8Array | undefined,
@@ -1011,7 +1011,7 @@ export function preflightDocxCommand(
   const cellDelete = command.kind === 'deleteBackward' || command.kind === 'deleteForward';
   let cellRanges = (INLINE_FORMATTING.has(command.kind) ||
     (cellDelete && rootOf(resolved.selection.focus.story) === 'body' &&
-      !(command.inputTime !== undefined && cellStepTimes.get(state) === command.inputTime))) && collapsed(resolved.range)
+      !(command.inputTime !== undefined && extensionTimes.get(state) === command.inputTime))) && collapsed(resolved.range)
     ? selectedCellRanges(engine, resolved.selection.focus) : null;
   if (cellDelete && cellRanges !== null && selectedTableHasGridBefore(engine, resolved.selection.focus.story)) cellRanges = null;
   if (cellDelete && cellRanges !== null) {
@@ -1533,8 +1533,8 @@ function applyPreparedDocxCommand(
     command.kind === 'extendSelection' || command.kind === 'selectTableCells') {
     if (!sameSelection(priorSelection, selection)) state.storedMarks = null;
     if (prepared.cells !== undefined) writeCellSelection(engine, prepared.cells);
-    if (command.kind === 'navigate' && prepared.cells !== undefined && command.inputTime !== undefined) cellStepTimes.set(state, command.inputTime);
-    else cellStepTimes.delete(state);
+    if (command.kind === 'navigate' && command.payload.extend && command.inputTime !== undefined) extensionTimes.set(state, command.inputTime);
+    else extensionTimes.delete(state);
     publish(selection, true);
     return result('noop');
   }

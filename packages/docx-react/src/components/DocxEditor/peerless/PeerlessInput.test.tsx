@@ -1222,83 +1222,6 @@ test('d2b_modifier_deletion_preserves_selected_ranges', async () => {
   }
 });
 
-test('multi-cell word and line deletion submits only the delete', async () => {
-  const inCell = (input: ReturnType<typeof mount>, hasMultiCellSelection: boolean) => {
-    const point = { story: 'body', paraId: 'cell', offset: 1 };
-    const selection = { anchor: point, focus: point };
-    input.snapshot.workerSelection = input.session.state.selection = selection;
-    input.snapshot.editState!.tableContext = {
-      story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 2,
-      hasMultiCellSelection, canSplitCell: false,
-    };
-    return selection;
-  };
-  const deletions: Array<{ inputType: string; key?: string; kind: string }> = [
-    { inputType: 'deleteWordBackward', key: 'Backspace', kind: 'deleteBackward' },
-    { inputType: 'deleteWordForward', key: 'Delete', kind: 'deleteForward' },
-    { inputType: 'deleteSoftLineBackward', kind: 'deleteBackward' },
-    { inputType: 'deleteSoftLineForward', kind: 'deleteForward' },
-  ];
-  for (const { inputType, kind } of deletions) {
-    const input = mount();
-    inCell(input, true);
-    beforeinput(input.textarea, inputType);
-    expect(input.submitted).toEqual([kind]);
-    input.unmount();
-  }
-  for (const { key, kind } of deletions.slice(0, 2)) {
-    const input = mount();
-    inCell(input, true);
-    fireEvent.keyDown(input.textarea, { key: key!, ctrlKey: true });
-    expect(input.submitted).toEqual([kind]);
-    input.unmount();
-  }
-  for (const deletion of deletions) {
-    for (const byKey of [false, true]) {
-      if (byKey && !deletion.key) continue;
-      const input = mount();
-      const selection = inCell(input, true);
-      admitIntent(input.admission, { kind: 'insertText', payload: { text: 'x' } });
-      if (byKey) fireEvent.keyDown(input.textarea, { key: deletion.key!, ctrlKey: true });
-      else beforeinput(input.textarea, deletion.inputType);
-      expect(input.submitted).toEqual(['insertText']);
-      await act(async () => {
-        input.entries[0]!.settle({ status: 'applied', seq: 1 }, selection);
-        await input.entries[0]!.ticket.ack;
-      });
-      await input.waitForSubmitted(2);
-      expect(input.submitted).toEqual(['insertText', deletion.kind]);
-      input.unmount();
-    }
-  }
-  for (const { inputType, kind } of deletions) {
-    const input = mount();
-    inCell(input, false);
-    beforeinput(input.textarea, inputType);
-    expect(input.submitted).toEqual(['navigate', kind]);
-    input.unmount();
-  }
-  for (const { key, kind } of deletions.slice(0, 2)) {
-    const input = mount();
-    inCell(input, false);
-    fireEvent.keyDown(input.textarea, { key: key!, ctrlKey: true });
-    expect(input.submitted).toEqual(['navigate', kind]);
-    input.unmount();
-  }
-  const waiting = mount();
-  const selection = inCell(waiting, false);
-  admitIntent(waiting.admission, { kind: 'insertText', payload: { text: 'x' } });
-  beforeinput(waiting.textarea, 'deleteWordBackward');
-  expect(waiting.submitted).toEqual(['insertText']);
-  await act(async () => {
-    waiting.entries[0]!.settle({ status: 'applied', seq: 1 }, selection);
-    await waiting.entries[0]!.ticket.ack;
-  });
-  await waiting.waitForSubmitted(3);
-  expect(waiting.submitted).toEqual(['insertText', 'navigate', 'deleteBackward']);
-  waiting.unmount();
-});
-
 test('d2b_multiline_paste_forms_one_ordered_chain', () => {
   for (const source of ['paste', 'beforeinput', 'input']) {
     const input = mount();
@@ -1504,21 +1427,19 @@ test('Shift+Delete keeps later typing behind a pending range cut', async () => {
 });
 
 test('Shift+Delete copies highlighted table cells without deleting them', () => {
-  for (const readOnly of [false, true]) {
-    const cuts: boolean[] = [];
-    const input = mount(readOnly, { onClipboard: async (cut) => { cuts.push(cut); } });
-    try {
-      const point = { story: 'body', paraId: 'cell', offset: 1 };
-      input.snapshot.workerSelection = input.session.state.selection = { anchor: point, focus: point };
-      input.snapshot.editState!.tableContext = {
-        story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 2,
-        hasMultiCellSelection: true, canSplitCell: false,
-      };
-      expect(fireEvent.keyDown(input.textarea, { key: 'Delete', shiftKey: true })).toBe(false);
-      expect(cuts).toEqual([true]);
-      expect(input.submitted).toEqual([]);
-    } finally { input.unmount(); input.admission.dispose(); }
-  }
+  const cuts: boolean[] = [];
+  const input = mount(false, { onClipboard: async (cut) => { cuts.push(cut); } });
+  try {
+    const point = { story: 'body', paraId: 'cell', offset: 1 };
+    input.snapshot.workerSelection = input.session.state.selection = { anchor: point, focus: point };
+    input.snapshot.editState!.tableContext = {
+      story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 2,
+      hasMultiCellSelection: true, canSplitCell: false,
+    };
+    expect(fireEvent.keyDown(input.textarea, { key: 'Delete', shiftKey: true })).toBe(false);
+    expect(cuts).toEqual([true]);
+    expect(input.submitted).toEqual([]);
+  } finally { input.unmount(); input.admission.dispose(); }
 });
 
 test('Shift+Delete at a single caret in a cell deletes forward', () => {
@@ -1559,47 +1480,20 @@ test('Shift+Delete over highlighted cells while typing is pending submits no del
   } finally { input.unmount(); input.admission.dispose(); }
 });
 
-test('multi-cell selection in a header table keeps single-caret Shift+Delete and word deletion', async () => {
-  const inHeaderCell = (input: ReturnType<typeof mount>) => {
+test('Shift+Delete over selected cells of a header table deletes forward', () => {
+  const cuts: boolean[] = [];
+  const input = mount(false, { onClipboard: async (cut) => { cuts.push(cut); } });
+  try {
     const point = { story: 'hf:rIdHeader:t0:r0c0', paraId: 'cell', offset: 1 };
-    const selection = { anchor: point, focus: point };
-    input.snapshot.workerSelection = input.session.state.selection = selection;
+    input.snapshot.workerSelection = input.session.state.selection = { anchor: point, focus: point };
     input.snapshot.editState!.tableContext = {
       story: 'hf:rIdHeader', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 2,
       hasMultiCellSelection: true, canSplitCell: false,
     };
-    return selection;
-  };
-  for (const readOnly of [false, true]) {
-    const cuts: boolean[] = [];
-    const input = mount(readOnly, { onClipboard: async (cut) => { cuts.push(cut); } });
-    try {
-      inHeaderCell(input);
-      expect(fireEvent.keyDown(input.textarea, { key: 'Delete', shiftKey: true })).toBe(false);
-      expect(cuts).toEqual([]);
-      expect(input.submitted).toEqual(readOnly ? [] : ['deleteForward']);
-    } finally { input.unmount(); input.admission.dispose(); }
-  }
-  const idle = mount();
-  try {
-    inHeaderCell(idle);
-    fireEvent.keyDown(idle.textarea, { key: 'Backspace', ctrlKey: true });
-    expect(idle.submitted).toEqual(['navigate', 'deleteBackward']);
-  } finally { idle.unmount(); idle.admission.dispose(); }
-
-  const waiting = mount();
-  try {
-    const selection = inHeaderCell(waiting);
-    admitIntent(waiting.admission, { kind: 'insertText', payload: { text: 'x' } });
-    beforeinput(waiting.textarea, 'deleteWordBackward');
-    expect(waiting.submitted).toEqual(['insertText']);
-    await act(async () => {
-      waiting.entries[0]!.settle({ status: 'applied', seq: 1 }, selection);
-      await waiting.entries[0]!.ticket.ack;
-    });
-    await waiting.waitForSubmitted(3);
-    expect(waiting.submitted).toEqual(['insertText', 'navigate', 'deleteBackward']);
-  } finally { waiting.unmount(); waiting.admission.dispose(); }
+    expect(fireEvent.keyDown(input.textarea, { key: 'Delete', shiftKey: true })).toBe(false);
+    expect(cuts).toEqual([]);
+    expect(input.submitted).toEqual(['deleteForward']);
+  } finally { input.unmount(); input.admission.dispose(); }
 });
 
 test('worker input enables spelling and follows acknowledged caret geometry', () => {

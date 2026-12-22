@@ -367,7 +367,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
             } };
           } else if (tabDirection === 'backward') return;
         }
-        if (deletionExtension && (!isCollapsed(selection) || hasBodyMultiCellSelection(latestEditState()?.tableContext))) return predecessor;
+        if (deletionExtension && !isCollapsed(selection)) return predecessor;
         if (cutSelection) {
           const suggesting = 'suggesting' in intent.payload ? intent.payload.suggesting : undefined;
           intent = { kind: 'replaceSelection', payload: { text: '', selection: cutSelection, ...(suggesting ? { suggesting } : {}) } };
@@ -723,10 +723,7 @@ export function admitInputIntents(
     }
     const readOnly = admission.getSnapshot().readOnly;
     if (deletionExtension && readOnly) continue;
-    if (deletionExtension && !waiting && (!isCollapsed(latestSelection(admission.session, admission.viewStore)) ||
-      hasBodyMultiCellSelection(((admission.session.state.throughSeq >= admission.viewStore.getSnapshot().throughSeq
-        ? admission.session.state.editState : undefined) ??
-        admission.viewStore.getSnapshot().editState)?.tableContext))) continue;
+    if (deletionExtension && !waiting && !isCollapsed(latestSelection(admission.session, admission.viewStore))) continue;
     results.push(submitAdmission(admission, intent, {
       ...options, source: intent.kind === 'navigate' ? 'selection' : options.source,
     }, deletionExtension && waiting));
@@ -800,14 +797,6 @@ function submitAdmission(
     held();
   }
   return submit(intent, options, deletionExtension);
-}
-
-/** @internal */
-export function hasBodyMultiCellSelection(
-  tableContext: { story: string; hasMultiCellSelection: boolean } | null | undefined
-): boolean {
-  return tableContext?.hasMultiCellSelection === true &&
-    (tableContext.story === 'body' || tableContext.story.startsWith('body:'));
 }
 
 function latestSelection(session: DocxWorkerEditSession<PeerlessEchoIntent>, viewStore: PeerlessViewStore) {

@@ -477,7 +477,7 @@ test('delete_after_a_click_in_a_table_with_a_late_row_removes_one_character', as
   }
 }, TIMEOUT);
 
-test('a_word_delete_at_a_cell_edge_leaves_the_neighbouring_cell', async () => {
+test('word_and_line_deletes_ignore_the_cell_selection', async () => {
   const arm = await openCommandEngine([], { bodyXml: bodyOf([[textCell('A1'), textCell('B1')]], 2) });
   caretStory(arm, 0, 2);
   for (const inputTime of [100, 200, 300]) {
@@ -499,4 +499,16 @@ test('a_word_delete_at_a_cell_edge_leaves_the_neighbouring_cell', async () => {
   expect(execute(arm, command(arm, 'navigate', { unit: 'character', direction: 'forward', extend: true }, { inputTime: 100 })).status).toBe('noop');
   expect(execute(arm, command(arm, 'deleteForward', {}, { inputTime: 200 })).status).toBe('applied');
   expect(cellTexts(arm)).toEqual(['', '']);
+
+  const row = bodyOf([[textCell('A1'), textCell('B1'), textCell('C1')]], 3);
+  for (const unit of ['word', 'line'] as const) {
+    for (const [direction, kind] of [['backward', 'deleteBackward'], ['forward', 'deleteForward']] as const) {
+      const fresh = await openCommandEngine([], { bodyXml: row });
+      caretStory(fresh, 0, 1);
+      selectRect(fresh, [0, 0], [0, 1]);
+      expect(execute(fresh, command(fresh, 'navigate', { unit, direction, extend: true }, { inputTime: 100 })).status).toBe('noop');
+      expect(execute(fresh, command(fresh, kind, {}, { inputTime: 100 })).status).toBe('applied');
+      expect(cellTexts(fresh)).toEqual([direction === 'backward' ? '1' : 'A', 'B1', 'C1']);
+    }
+  }
 }, TIMEOUT);

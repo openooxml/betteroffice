@@ -10,7 +10,7 @@ import { clipboardFragmentPlainText, pasteOptionsOffered, plainTextClipboardFrag
 import { mergeFormattingFragment, type PasteFormattingOption } from '../pasteOptions/clipboardFragmentTransforms';
 import { beginComposition, updateComposition, endComposition, type PeerlessCompositionEndResult, type PeerlessCompositionState } from './composition';
 import type { CommandTicket } from '../../../../../../shared/office-session/commands/types';
-import { admitInputIntents, admitIntent, appliedTicket, hasBodyMultiCellSelection, submitFormattingIntent, type PeerlessAdmissionResult, type PeerlessInputAdmission, type PeerlessQueuedCut } from './inputAdmission';
+import { admitInputIntents, admitIntent, appliedTicket, submitFormattingIntent, type PeerlessAdmissionResult, type PeerlessInputAdmission, type PeerlessQueuedCut } from './inputAdmission';
 import { normalizeInputEvent, selectsAll, type PeerlessInputEvent, type PeerlessInputEventState } from './inputEvents';
 import type { PeerlessViewStore } from './viewStore';
 import { useTranslation } from '../../../i18n';
@@ -422,10 +422,12 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
         return;
       }
       const onClipboard = callbacks.current.onClipboard;
-      if (event.key === 'Delete' && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey && onClipboard) {
+      if (event.key === 'Delete' && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey &&
+        onClipboard && !isReadOnly()) {
         const { identity, workerSelection, editState } = viewStore.getSnapshot();
-        const multiCell = hasBodyMultiCellSelection(editState?.tableContext);
-        if (!isReadOnly() && admission.getSnapshot().pendingInputs > 0) {
+        const table = editState?.tableContext;
+        const multiCell = !!table?.hasMultiCellSelection && (table.story === 'body' || table.story.startsWith('body:'));
+        if (admission.getSnapshot().pendingInputs > 0) {
           event.preventDefault();
           active = { id: ++nextEventId, phase: 'start', inputType: 'deleteContentForward', keyboard: true };
           state = { ...state, lastHandledEventId: active.id };
@@ -444,7 +446,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
           });
           return;
         }
-        if (multiCell || (!isReadOnly() && workerSelection && !caretPoint(workerSelection))) {
+        if (multiCell || (workerSelection && !caretPoint(workerSelection))) {
           event.preventDefault();
           active = null;
           void onClipboard(true, null);
