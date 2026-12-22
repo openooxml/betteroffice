@@ -30,14 +30,13 @@ function pictureName(name: string): string {
 
 async function settlePictureTarget(run: PeerlessPresentation, origin: PeerlessInsertionOrigin,
   blocked: () => boolean): Promise<PresentationCommandSelection | null> {
-  await run.store.fence();
-  run.require();
-  while (!peerlessKnownState(run.store) || run.store.getSnapshot().composition) {
-    await new Promise((resolve) => setTimeout(resolve, 16));
+  while (true) {
     await run.store.fence();
     run.require();
+    if (!run.inputEnabled || blocked()) throw new PptxCommandAdmissionError('target-changed');
+    if (peerlessKnownState(run.store) && !run.store.getSnapshot().composition) break;
+    await new Promise((resolve) => setTimeout(resolve, 16));
   }
-  if (!run.inputEnabled || blocked()) throw new PptxCommandAdmissionError('target-changed');
   const selection = run.store.getSnapshot().selection;
   return selection && selection.kind !== 'object' && selection.kind !== 'shape' &&
     selection.slideId === origin.slideId ? selection : null;

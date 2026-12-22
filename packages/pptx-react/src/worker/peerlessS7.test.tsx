@@ -357,7 +357,7 @@ test('paste_picture_from_slide_strip_button', async () => {
 
 test('paste_picture_command_matches_picker', async () => {
   const { view, stage } = await open();
-  stubPrepare();
+  const prepare = stubPrepare();
   fireEvent.click(view.getByRole('button', { name: 'Insert image' }));
   fireEvent.change(view.getByLabelText('Insert picture'), { target: { files: [pngFile()] } });
   await waitFor(() => expect(pictureCommands()).toHaveLength(1));
@@ -371,6 +371,11 @@ test('paste_picture_command_matches_picker', async () => {
   if (pastedCommand.kind !== 'insertPicture') throw new Error('Expected a picture command');
   const pasted = pastedCommand.payload;
   for (const key of ['slideId', 'name', 'rect', 'contentType'] as const) expect(picked[key]).toEqual(pasted[key]);
+  expect(prepare).toHaveBeenCalledTimes(2);
+  const pickedFile = prepare.mock.calls[0]![0];
+  const pastedFile = prepare.mock.calls[1]![0];
+  expect(pastedFile.type).toBe(pickedFile.type);
+  expect(new Uint8Array(await pastedFile.arrayBuffer())).toEqual(new Uint8Array(await pickedFile.arrayBuffer()));
 });
 
 test('text_plus_picture_pastes_only_text', async () => {
@@ -742,6 +747,8 @@ test('composition_started_while_picture_is_read_keeps_text_and_inserts_after', a
   await waitFor(() => expect(pending.prepare).toHaveBeenCalledTimes(1));
   act(() => { fireEvent.compositionStart(input); });
   await act(async () => { pending.resolve(); });
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(pictureCommands()).toHaveLength(0);
   act(() => { fireEvent(input, Object.assign(new Event('compositionend', { bubbles: true }), { data: 'q' })); });
   await waitFor(() => expect(pictureCommands()).toHaveLength(1));
   await bounded(client.flush());
@@ -750,21 +757,32 @@ test('composition_started_while_picture_is_read_keeps_text_and_inserts_after', a
   expect(imageCount()).toBe(1);
 });
 
-test('unknown_state_for_many_rounds_still_inserts_picture', async () => {
+test('composition_then_read_only_while_picture_is_read_reports_once_and_allows_later_paste', async () => {
   const onError = mock((_error: Error) => {});
-  const { view, stage, canvas, point } = await open(false, false, onError);
+  const { view, stage, canvas, point, bytes } = await open(false, false, onError);
   const input = await editTextBox(view, stage, canvas, point);
   const pending = deferredPrepare();
   paste(input, [pngFile()], 'picture.png');
   await waitFor(() => expect(pending.prepare).toHaveBeenCalledTimes(1));
+  act(() => { fireEvent.compositionStart(input); });
   await act(async () => { pending.resolve(); });
-  const timer = setInterval(() => { act(() => { typeText(input, 'x'); }); }, 10);
-  try { await new Promise((resolve) => setTimeout(resolve, 800)); } finally { clearInterval(timer); }
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  expect(pictureCommands()).toHaveLength(0);
+  view.rerender(<PptxEditor fonts={[]} file={bytes} readOnly onError={onError} />);
+  await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+  expect(onError.mock.calls[0]![0].message).toBe('Picture target changed');
+  expect(pictureCommands()).toHaveLength(0);
+  view.rerender(<PptxEditor fonts={[]} file={bytes} readOnly={false} onError={onError} />);
+  await waitFor(() => expect(view.getByTestId('pptx-text-edit-outline')).toBeDefined());
+  act(() => { fireEvent.compositionEnd(input); });
+  await bounded(client.flush());
+  paste(input, [pngFile()], 'picture.png');
+  await waitFor(() => expect(pending.prepare).toHaveBeenCalledTimes(2));
+  await act(async () => { pending.resolve(); });
   await waitFor(() => expect(pictureCommands()).toHaveLength(1));
   await bounded(client.flush());
-  expect(onError).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalledTimes(1);
   expect(imageCount()).toBe(1);
-  expect((await storyTexts()).some((text) => /^x+$/.test(text))).toBe(true);
 });
 
 test('shift_paste_in_text_box_pastes_text_not_picture', async () => {
@@ -775,6 +793,17 @@ test('shift_paste_in_text_box_pastes_text_not_picture', async () => {
   paste(input, [pngFile()], 'picture.png');
   await waitFor(async () => expect(await storyTexts()).toContain('picture.png'));
   expect(pictureCommands()).toHaveLength(0);
+});
+
+test('shift_paste_on_stage_inserts_nothing_and_leaves_event_unprevented', async () => {
+  const { stage } = await open();
+  const prepare = stubPrepare();
+  fireEvent.keyDown(stage, { key: 'V', ctrlKey: true, shiftKey: true });
+  const event = pasteEventOn(stage, [pngFile()], 'picture.png');
+  await act(async () => {});
+  expect(prepare).not.toHaveBeenCalled();
+  expect(pictureCommands()).toHaveLength(0);
+  expect(event.defaultPrevented).toBe(false);
 });
 
 test('accepted_image_picker_selects_picture', async () => {

@@ -273,7 +273,7 @@ export const PeerlessSlideStrip = memo(function PeerlessSlideStrip({ run, comman
     <aside ref={strip} style={horizontal ? styles.horizontalThumbnails : styles.verticalThumbnails} aria-label={t('slides.panelLabel')}
       onPaste={(event) => {
         const target = event.target instanceof Element ? event.target : null;
-        if (event.defaultPrevented || !target || !event.currentTarget.contains(target) || !target.closest('button[data-slide-id]') || takeClipboardGesture(target) === 'ignore') return;
+        if (event.defaultPrevented || !target || !event.currentTarget.contains(target) || !target.closest('button[data-slide-id]') || takeClipboardGesture(target) !== null) return;
         onPicturePaste?.(event.nativeEvent);
       }}>
       {proposalId && onPreviewSlide ? <AsyncProposalSlideStrip id={proposalId} read={readStrip}

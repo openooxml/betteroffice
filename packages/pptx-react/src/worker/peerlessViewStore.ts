@@ -363,7 +363,9 @@ export function createPeerlessViewStore(
     });
     for (const outcome of ack.outcomes) quietSeqs.delete(outcome.seq);
     let selection = allowsSelection() ? ack.selection : null;
-    if (selection?.kind === 'object') {
+    if (selection?.kind === 'object' &&
+      view.pending.some((record) => record.seq === ack.throughSeq && record.intent.kind === 'insertPicture') &&
+      ack.outcomes.some((outcome) => outcome.seq === ack.throughSeq && outcome.committed)) {
       const later = [
         ...view.pending.filter((record) => record.seq > ack.throughSeq).map((record) => record.intent),
         ...waiting.map((input) => input.intent),

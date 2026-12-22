@@ -192,7 +192,7 @@ export function useCommandShortcuts({
       }
       const { owner, fallback } = pressed;
       if (owner === fallback) {
-        if (isInput(target) && fallback === 'pasteAsPlainText') armClipboardGesture(target, 'plain');
+        if (gestureTarget && fallback === 'pasteAsPlainText') armClipboardGesture(gestureTarget, 'plain');
         return;
       }
       releaseKeyFromInput(event);
