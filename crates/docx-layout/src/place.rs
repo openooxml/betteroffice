@@ -4412,7 +4412,7 @@ mod pagination_rule_tests {
             rows[1]["height"] = json!(height);
             layout(vec![table])
         };
-        for delta in [-0.01, 0.0, 1e-9, 5e-7] {
+        for delta in [-0.01, 0.0, 1e-6, 5e-4] {
             let split = place(minimum + delta);
             assert_eq!(split.pages.len(), 2, "delta = {delta}");
             assert_eq!(table_fragment_rows(&split), vec![(0, 0, 2), (1, 1, 3)]);
@@ -4421,7 +4421,7 @@ mod pagination_rule_tests {
             assert_eq!((parts[1].clip_top, parts[1].height), (Some(15.0), 95.0));
         }
 
-        for delta in [1e-5, 1e-3, 0.01, 1.0] {
+        for delta in [2e-3, 0.01, 1.0 / 15.0, 1.0] {
             let moved = place(minimum + delta);
             assert_eq!(moved.pages.len(), 3, "delta = {delta}");
             assert_eq!(
@@ -4433,6 +4433,49 @@ mod pagination_rule_tests {
                 (middle.height, middle.clip_top, middle.clip_bottom),
                 (60.0, None, None)
             );
+        }
+    }
+
+    #[test]
+    fn row_that_fits_exactly_below_text_lines_starts_on_the_page() {
+        let line_height = f64::from((220.0_f64 / 15.0) as f32);
+        let minimum = 294.0 / 15.0;
+        for count in [10, 60] {
+            let lines = vec![line_height; count];
+            let text_height: f64 = lines.iter().sum();
+            let exact_text = count as f64 * 220.0 / 15.0;
+            let excess = text_height - exact_text;
+            assert!(excess > 1e-6 && excess < 1e-3);
+            let place = |height: f64| {
+                let mut table = single_column_table(
+                    1,
+                    vec![
+                        vec![paragraph_with_line_heights(2, &lines, json!({}))],
+                        vec![paragraph(3, 4, 15.0, json!({"widowControl": false}))],
+                        vec![paragraph(4, 1, 50.0, json!({}))],
+                    ],
+                );
+                let rows = &mut table["block"]["rows"];
+                rows[2]["heightRule"] = json!("exact");
+                rows[2]["height"] = json!(50.0);
+                rows[1]["heightRule"] = json!("atLeast");
+                rows[1]["height"] = json!(height);
+                let mut document = input(vec![table]);
+                document.options.page_size.as_mut().unwrap().h = exact_text + minimum + 20.0;
+                layout_document(&mut document).unwrap()
+            };
+            let split = place(minimum);
+            assert_eq!(split.pages.len(), 2, "count = {count}");
+            assert_eq!(table_fragment_rows(&split), vec![(0, 0, 2), (1, 1, 3)]);
+            let parts = table_parts(&split);
+            assert_eq!(parts[0].clip_bottom, Some(15.0));
+            assert_eq!((parts[1].clip_top, parts[1].height), (Some(15.0), 95.0));
+            let moved = place(minimum + 1.0 / 15.0);
+            assert_eq!(moved.pages.len(), 2, "count = {count}");
+            assert_eq!(table_fragment_rows(&moved), vec![(0, 0, 1), (1, 1, 3)]);
+            let parts = table_parts(&moved);
+            assert_eq!(parts[1].height, 110.0);
+            assert_eq!((parts[1].clip_top, parts[1].clip_bottom), (None, None));
         }
     }
 

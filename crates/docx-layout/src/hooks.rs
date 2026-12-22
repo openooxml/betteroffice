@@ -652,7 +652,7 @@ pub(crate) fn layout_table_with_position(
                 && paginator.same_single_column_next_page(state_idx)
                 && breaks
                     .split_minimum(cur)
-                    .is_some_and(|min| min > budget + 1e-6)
+                    .is_some_and(|min| min > budget + 1e-3)
             {
                 keep_start_whole = true;
                 if cur == start_row {
