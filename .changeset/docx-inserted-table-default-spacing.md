@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Tables inserted into an opened DOCX file now use the document's default paragraph spacing immediately, so rows keep their height after saving and reopening.
+New tables and rows in opened DOCX files now use the document's default paragraph spacing immediately, so rows keep their height after saving and reopening.

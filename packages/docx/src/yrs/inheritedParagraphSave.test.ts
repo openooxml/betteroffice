@@ -392,9 +392,9 @@ for (const edit of ['applyParagraphStyle', 'setParagraphAttrs', 'insertTable', '
         reopened.seedFromDocx(bytes);
         const saved = spacing(reopened);
         for (const value of live) {
-          const after = edit === 'setParagraphAttrs' || newCells ? 0 : 160;
+          const after = edit === 'setParagraphAttrs' ? 0 : 160;
           expect(value?.after ?? 0).toBeCloseTo(after / 15, 6);
-          expect(value?.line ?? 1).toBeCloseTo(newCells ? 1 : 278 / 240, 9);
+          expect(value?.line).toBeCloseTo(278 / 240, 9);
         }
         if (style === 'Plain') {
           for (const value of saved) {

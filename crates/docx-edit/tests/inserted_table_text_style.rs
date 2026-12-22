@@ -1,11 +1,17 @@
 use docx_edit::bridge::{RenderEnv, yrs_doc_to_layout_blocks};
 use docx_edit::{
-    EditCtx, EngineSession, FormatPolicy, Position, RawOp, SegmentContent, StoryInfoKind,
+    CellLoc, EditCtx, EngineSession, FormatPolicy, Position, RawOp, SegmentContent, StoryInfoKind,
     seed_from_docx,
 };
-use docx_layout::types::{LayoutBlock, ParagraphBlock, Run, RunFormatting, UnderlineSpec};
+use docx_layout::types::{
+    LayoutBlock, ParagraphBlock, Run, RunFormatting, TableBlock, UnderlineSpec,
+};
 use serde_json::{Map, Value, json};
 use yrs::Any;
+
+#[allow(dead_code)]
+#[path = "support/structured_fixture.rs"]
+mod fixture;
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -447,16 +453,20 @@ fn insert_with_pilcrow(engine: &EngineSession, pilcrow: &Value) {
         .unwrap();
 }
 
-fn first_row_paragraph(engine: &EngineSession, column: usize) -> ParagraphBlock {
-    let blocks = yrs_doc_to_layout_blocks(engine.doc(), "body", &RenderEnv::default()).unwrap();
-    let table = blocks
-        .iter()
+fn rendered_table(engine: &EngineSession) -> TableBlock {
+    yrs_doc_to_layout_blocks(engine.doc(), "body", &RenderEnv::default())
+        .unwrap()
+        .into_iter()
         .find_map(|block| match block {
             LayoutBlock::Table(table) => Some(table),
             _ => None,
         })
-        .unwrap();
-    let LayoutBlock::Paragraph(paragraph) = &table.rows[0].cells[column].blocks[0] else {
+        .unwrap()
+}
+
+fn cell_paragraph(engine: &EngineSession, row: usize, column: usize) -> ParagraphBlock {
+    let table = rendered_table(engine);
+    let LayoutBlock::Paragraph(paragraph) = &table.rows[row].cells[column].blocks[0] else {
         panic!("expected a cell paragraph");
     };
     paragraph.clone()
@@ -470,11 +480,12 @@ fn inserted_cells_without_a_table_style_match_reopened_document_defaults() {
         <w:tc><w:p/></w:tc></w:tr></w:tbl>"#;
     let implicit = Some((160.0 / 15.0, 278.0 / 240.0));
     let stated = r#"<w:pPrDefault><w:pPr><w:spacing w:after="360" w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault>"#;
-    for (paragraph, expected) in [
-        (None, implicit),
-        (Some(""), implicit),
-        (Some("<w:pPrDefault/>"), None),
-        (Some(stated), Some((24.0, 1.25))),
+    for (styles_part, paragraph, expected) in [
+        (false, None, None),
+        (true, None, implicit),
+        (true, Some(""), implicit),
+        (true, Some("<w:pPrDefault/>"), None),
+        (true, Some(stated), Some((24.0, 1.25))),
     ] {
         let defaults = paragraph.map_or_else(String::new, |p| {
             format!(
@@ -484,7 +495,14 @@ fn inserted_cells_without_a_table_style_match_reopened_document_defaults() {
         let styles = format!(
             r#"<w:styles xmlns:w="{W}">{defaults}<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#
         );
-        let live = open(&package_with_styles(styles.clone(), ""), 31725);
+        let bytes = |body: &str| {
+            if styles_part {
+                package_with_styles(styles.clone(), body)
+            } else {
+                fixture::Package::new(&format!("{body}<w:p/>")).bytes()
+            }
+        };
+        let live = open(&bytes(""), 31725);
         let ctx = EditCtx::local("Owner", "2026-12-10T12:00:00Z");
         let inserted = live
             .doc()
@@ -498,15 +516,17 @@ fn inserted_cells_without_a_table_style_match_reopened_document_defaults() {
                 FormatPolicy::Inherit,
             )
             .unwrap();
-        let reopened = open(&package_with_styles(styles, table), 31726);
+        let reopened = open(&bytes(table), 31726);
         for column in 0..2 {
-            let actual = first_row_paragraph(&live, column);
-            let saved = first_row_paragraph(&reopened, column);
+            let actual = cell_paragraph(&live, 0, column);
+            let saved = cell_paragraph(&reopened, 0, column);
             assert_eq!(actual.attrs, saved.attrs, "{defaults}, column {column}");
             assert_eq!(actual.runs, saved.runs, "{defaults}, column {column}");
             let attrs = actual.attrs.unwrap();
-            let spacing = attrs.spacing.map(|s| (s.after.unwrap(), s.line.unwrap()));
-            assert_eq!(spacing, expected);
+            if styles_part {
+                let spacing = attrs.spacing.map(|s| (s.after.unwrap(), s.line.unwrap()));
+                assert_eq!(spacing, expected);
+            }
             let size = if paragraph.is_some() { 14.0 } else { 10.0 };
             assert_eq!(attrs.default_font_size, Some(size));
             if column == 0 {
@@ -521,6 +541,84 @@ fn inserted_cells_without_a_table_style_match_reopened_document_defaults() {
     }
 }
 
+fn check_row_insertion(bytes: impl Fn(&str) -> Vec<u8>, index: usize) {
+    let original = r#"<w:tr><w:tc><w:p><w:pPr><w:spacing w:after="60"/></w:pPr><w:r><w:t>Original</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr>"#;
+    let added = "<w:tr><w:tc><w:p><w:r><w:t>X</w:t></w:r></w:p></w:tc><w:tc><w:p/></w:tc>
+        <w:tc><w:p><w:r><w:t>Y</w:t></w:r></w:p><w:p><w:r><w:t>Z</w:t></w:r></w:p></w:tc></w:tr>";
+    let mut rows = vec![original, original];
+    let live = open(&bytes(&rows.concat()), 31728);
+    let before = rendered_table(&live);
+    let ctx = EditCtx::local("Owner", "2026-12-10T12:00:00Z");
+    let at = CellLoc::new("body", 0, index.min(1) as u32, 0);
+    let doc = live.doc();
+    let inserted = doc.insert_row(&ctx, &at, index == 2).unwrap();
+    let cells = inserted.created_story_ids;
+    for (column, text) in [(0, "X"), (2, "YZ")] {
+        let start = Position::new(&cells[column], 0);
+        doc.insert_text(&ctx, start, text, FormatPolicy::Inherit)
+            .unwrap();
+    }
+    doc.split_paragraph(&ctx, Position::new(&cells[2], 1), None)
+        .unwrap();
+    rows.insert(index, added);
+    let reopened = open(&bytes(&rows.concat()), 31729);
+    let mut actual = rendered_table(&live);
+    let expected = rendered_table(&reopened);
+    let inserted = actual.rows.remove(index);
+    assert_eq!(actual.rows.len(), before.rows.len());
+    for (row, old) in actual.rows.iter().zip(&before.rows) {
+        assert_eq!(row.cells, old.cells);
+    }
+    for (column, count) in [1, 1, 2].into_iter().enumerate() {
+        let blocks = &inserted.cells[column].blocks;
+        let saved = &expected.rows[index].cells[column].blocks;
+        assert_eq!(blocks.len(), count);
+        assert_eq!(saved.len(), count);
+        for (block, saved) in blocks.iter().zip(saved) {
+            let (LayoutBlock::Paragraph(a), LayoutBlock::Paragraph(b)) = (block, saved) else {
+                panic!("expected cell paragraphs");
+            };
+            assert_eq!(a.attrs, b.attrs, "row {index}, column {column}");
+            assert_eq!(a.runs, b.runs, "row {index}, column {column}");
+        }
+    }
+}
+
+#[test]
+fn inserted_rows_resolve_document_defaults_and_current_table_regions() {
+    let defaults = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/></w:rPr></w:rPrDefault>
+        <w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="278" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>"#;
+    let styles = format!(
+        r#"<w:styles xmlns:w="{W}">{defaults}
+        <w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/></w:style>
+        <w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/>
+        <w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:style></w:styles>"#
+    );
+    let regional = r#"<w:pPr><w:spacing w:before="120" w:after="60"/></w:pPr><w:rPr><w:sz w:val="40"/></w:rPr>"#;
+    let grid = r#"<w:gridCol w:w="3120"/>"#.repeat(3);
+    for style in ["", "TableNormal", "TableGrid", "Regional"] {
+        let named = match style {
+            "" | "TableNormal" => String::new(),
+            _ => format!(r#"<w:tblStyle w:val="{style}"/>"#),
+        };
+        let bytes = |rows: &str| {
+            let body = format!(
+                r#"<w:tbl><w:tblPr>{named}<w:tblLook w:firstRow="1" w:noVBand="1"/></w:tblPr>
+                <w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl>"#
+            );
+            match style {
+                "" => fixture::Package::new(&format!("{body}<w:p/>")).bytes(),
+                "Regional" => package(regional, &body),
+                _ => package_with_styles(styles.clone(), &body),
+            }
+        };
+        for index in 0..3 {
+            check_row_insertion(bytes, index);
+        }
+    }
+}
+
 #[test]
 fn unstyled_inserted_cells_keep_live_paragraph_properties() {
     let engine = open(&package("", ""), 31727);
@@ -530,7 +628,7 @@ fn unstyled_inserted_cells_keep_live_paragraph_properties() {
         .unwrap();
     doc.set_paragraph_attr(&inserted.new_para_ids[0], "keepNext", Any::Bool(true))
         .unwrap();
-    let attrs = first_row_paragraph(&engine, 0).attrs.unwrap();
+    let attrs = cell_paragraph(&engine, 0, 0).attrs.unwrap();
     assert_eq!(attrs.keep_next, Some(true));
     assert!(attrs.spacing.is_some());
 }
@@ -547,7 +645,7 @@ fn live_runs_of_a_paragraph_with_saved_run_boundaries_render_their_own_marks() {
         &engine,
         &json!({"_originalRunBoundaries": [{"text": "Cell 0,1", "formatting": {}}]}),
     );
-    let runs = first_row_paragraph(&engine, 1).runs;
+    let runs = cell_paragraph(&engine, 0, 1).runs;
     let Run::Text(run) = &runs[0] else {
         panic!("expected cell text");
     };
@@ -592,7 +690,7 @@ fn a_live_field_result_in_a_styled_cell_renders_its_own_marks() {
             &EditCtx::local("Owner", "2026-12-10T12:00:00Z"),
         )
         .unwrap();
-    let runs = first_row_paragraph(&engine, 1).runs;
+    let runs = cell_paragraph(&engine, 0, 1).runs;
     let field = runs
         .iter()
         .find_map(|run| match run {
