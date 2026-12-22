@@ -33,32 +33,10 @@ function preparePictureArguments(slideId: string, draft: PictureDraft): [string,
   return [copySlideId, copyDraft];
 }
 
-export function hasValidLineDraftNumbers(draft: unknown): boolean {
-  if (!draft || typeof draft !== 'object' || Array.isArray(draft)) return true;
-  const record = draft as Record<string, unknown>;
-  if ('detour' in record && typeof record.detour === 'number' && !Number.isFinite(record.detour)) {
-    return false;
-  }
-  if (
-    'adjustValues' in record &&
-    record.adjustValues !== null &&
-    typeof record.adjustValues === 'object' &&
-    !Array.isArray(record.adjustValues)
-  ) {
-    for (const value of Object.values(record.adjustValues as Record<string, unknown>)) {
-      if (typeof value === 'number' && !Number.isFinite(value)) return false;
-    }
-  }
-  return true;
-}
-
 export function prepareDirectMutation(mutation: PresentationCommandMutation): PresentationCommandMutation | undefined {
   const { method, args } = mutation;
   if (!isDirectMutation(method)) return;
   if (method === 'addPicture') return { method, args: preparePictureArguments(args[0], args[1]) };
-  if (method === 'addLine' && !hasValidLineDraftNumbers(args[1])) {
-    throw new Error('connector detour and adjustValues must be finite numbers');
-  }
   const prepared = args.slice(0, directArgCounts[method]).map((value) => {
     const json = JSON.stringify(value);
     return json === undefined ? undefined : JSON.parse(json);

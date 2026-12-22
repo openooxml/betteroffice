@@ -1,5 +1,5 @@
 import { presentationContexts } from '../wasm/presentationContext';
-import { hasValidLineDraftNumbers, isDirectMutation, prepareDirectMutation, type DirectMutationMethod } from '../../../../shared/pptxCommandArguments';
+import { isDirectMutation, prepareDirectMutation, type DirectMutationMethod } from '../../../../shared/pptxCommandArguments';
 import type { PptxEditStep } from '../edits';
 import type { ProposalEdit } from '../proposals';
 import { presentationMetadata, type PresentationHandle } from '../wasm/loader';
@@ -15,13 +15,10 @@ function isDirectCommandMutation(mutation: PresentationCommandMutation): mutatio
 /** @internal */
 export function prepareCommandOperation(handle: PresentationHandle, mutation: PresentationCommandMutation): (() => unknown) | null {
   if (!mutation || !Array.isArray(mutation.args)) return null;
-  if (isDirectCommandMutation(mutation)) {
-    if (mutation.method === 'addLine' && !hasValidLineDraftNumbers(mutation.args[1])) return null;
-    return () => {
-      const direct = prepareDirectMutation(mutation)!;
-      return Reflect.apply(handle[direct.method], handle, direct.args);
-    };
-  }
+  if (isDirectCommandMutation(mutation)) return () => {
+    const direct = prepareDirectMutation(mutation)!;
+    return Reflect.apply(handle[direct.method], handle, direct.args);
+  };
   return prepareOperation(handle, mutation);
 }
 

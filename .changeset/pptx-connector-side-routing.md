@@ -6,4 +6,4 @@
 '@betteroffice/rust-crates': minor
 ---
 
-Adds `ConnectorSide` and optional `fromSide`, `toSide`, `detour`, and `adjustValues` fields on `LineDraft` (and `add_line` in Python) for orthogonal `bentConnector2..5` and `curvedConnector2` routing. Elbow connectors infer attachment sides from adjacent boxes by default; explicit options override inference.
+`addLine` and Python `add_line` can route a bent connector between box sides with `fromSide` and `toSide`, an optional `detour`, and `adjustValues` for its bends. The slide canvas also paints the parts of a shape that lie outside its frame, such as a callout's tail.

@@ -1210,18 +1210,6 @@ function openPresentationInternal(
       return jsonWasmCall(() => doc.addShapeJson(JSON.stringify({ slideId, draft })), true);
     },
     addLine(slideId, draft): ShapeReceipt {
-      if (draft && typeof draft === 'object') {
-        if (typeof draft.detour === 'number' && !Number.isFinite(draft.detour)) {
-          throw new Error('connector detour must be a finite number');
-        }
-        if (draft.adjustValues && typeof draft.adjustValues === 'object') {
-          for (const [key, value] of Object.entries(draft.adjustValues)) {
-            if (typeof value === 'number' && !Number.isFinite(value)) {
-              throw new Error(`guide ${JSON.stringify(key)} must be finite`);
-            }
-          }
-        }
-      }
       return jsonWasmCall(() => doc.addLineJson(JSON.stringify({ slideId, draft })), true);
     },
     addPicture(slideId, draft): ShapeReceipt {

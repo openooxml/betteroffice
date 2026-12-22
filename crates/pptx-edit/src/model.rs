@@ -461,6 +461,7 @@ pub struct ShapePoint {
     pub y: i64,
 }
 
+/// The side of a box a routed connector leaves or arrives at.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ConnectorSide {
@@ -481,12 +482,15 @@ pub struct LineDraft {
     pub geometry: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke: Option<ShapeStroke>,
+    /// With `to_side`, routes a bent connector; the route picks the `bentConnector` preset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_side: Option<ConnectorSide>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_side: Option<ConnectorSide>,
+    /// How far, in EMU, a route runs past its ends when it has to turn back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detour: Option<i64>,
+    /// Bend positions of a bent connector as fractions of its frame, replacing the computed ones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adjust_values: Option<BTreeMap<String, f64>>,
 }

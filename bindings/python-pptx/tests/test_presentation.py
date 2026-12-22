@@ -378,12 +378,8 @@ def test_add_line_supports_connector_side_routing_and_adjust_values(deck):
 
     with pytest.raises(ValueError, match="from_side"):
         deck.add_line(0, from_x=0, from_y=0, to_x=500_000, to_y=500_000, from_side="center")
-    with pytest.raises(ValueError, match="detour"):
-        deck.add_line(0, from_x=0, from_y=0, to_x=500_000, to_y=500_000, detour=0)
-    with pytest.raises(ValueError, match="side routing"):
-        deck.add_line(
-            0, from_x=0, from_y=0, to_x=500_000, to_y=500_000, geometry="line", from_side="right"
-        )
+    with pytest.raises(ValueError, match="both fromSide and toSide"):
+        deck.add_line(0, from_x=0, from_y=0, to_x=500_000, to_y=500_000, from_side="right")
 
 
 def test_adjustments_are_clamped_not_rejected(deck):

@@ -178,10 +178,7 @@ fn validate_numbers(value: &Value, field: &str) -> Result<(), PeerError> {
     match value {
         Value::Number(number) => {
             let finite = number.as_f64().is_some_and(f64::is_finite);
-            let integer_field = matches!(
-                field,
-                "x" | "y" | "width" | "height" | "xEmu" | "yEmu" | "detour"
-            );
+            let integer_field = matches!(field, "x" | "y" | "width" | "height" | "xEmu" | "yEmu");
             if !finite
                 || (integer_field
                     && !number
