@@ -5097,16 +5097,28 @@ describe('peerless workbook worker editor', () => {
     expect(host.cells.get('0:0:0')).toBe('late');
   });
 
-  it('leaves a paste alone after a mouse press on another cell', async () => {
-    const host = peerlessHarness();
-    const scroll = (await host.mount()).getByTestId('xlsx-scroll');
-    act(() => scroll.focus());
-    fireEvent.keyDown(scroll, pasteKey);
-    fireEvent.mouseDown(scroll, { clientX: 120, clientY: 12, button: 0 });
-    expect(fireEvent.paste(scroll, { clipboardData: { types: ['text/plain'], getData: () => 'late' } })).toBe(true);
-    await act(async () => {});
-    expect(host.sent).toMatchObject([{ kind: 'select', payload: { selection: { activeCell: { row: 0, col: 1 } } } }]);
-  });
+  for (const target of ['another cell', 'a column header', 'a toolbar button']) {
+    it(`leaves a paste alone after pressing ${target}`, async () => {
+      const host = peerlessHarness(true);
+      const view = await host.mount(undefined, false, { showSheetHeaders: true });
+      const scroll = view.getByTestId('xlsx-scroll');
+      const element = target === 'another cell' ? scroll : target === 'a column header'
+        ? view.getByTestId('xlsx-column-headers').querySelector('[data-col="1"]')!
+        : view.container.querySelector('button[aria-label="Bold"]')!;
+      act(() => scroll.focus());
+      expect(fireEvent.keyDown(scroll, pasteKey)).toBe(true);
+      const press = { clientX: 120, clientY: 12, button: 0 };
+      fireEvent.pointerDown(element, { ...press, pointerId: 1 });
+      fireEvent.mouseDown(element, press);
+      expect(document.activeElement === scroll).toBe(true);
+      const getData = mock(() => 'late');
+      expect(fireEvent.paste(scroll, { clipboardData: { types: ['text/plain'], getData } })).toBe(true);
+      await act(async () => {});
+      expect(getData).not.toHaveBeenCalled();
+      expect(host.sent).toMatchObject(target === 'a toolbar button' ? [] :
+        [{ kind: 'select', payload: { selection: { activeCell: { row: 0, col: 1 } } } }]);
+    });
+  }
 
   it('leaves a paste alone after workbook replacement', async () => {
     const host = peerlessHarness();

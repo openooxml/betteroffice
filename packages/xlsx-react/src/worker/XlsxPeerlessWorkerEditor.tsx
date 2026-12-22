@@ -2162,13 +2162,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     reveal(activeRef.current, selected.anchor);
     draftController.open(seed);
   };
-  const armedPaste = useRef<{
-    key: KeyboardEvent['nativeEvent'];
-    owner: typeof run;
-    apply(access: ReturnType<typeof clipboardAccess>): void;
-  } | null>(null);
   const onMouseDown = (event: MouseEvent) => {
-    armedPaste.current = null;
     if (fromPlugin(event) || !run?.ready || run.failure || draftController.cellInput?.contains(event.target as Node) ||
       draftController.isComposing('cell') || draftController.isComposing('formula')) return;
     draftController.commit('cell'); draftController.commit('formula'); flushNudge();
@@ -2239,12 +2233,18 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     if (!cell || !start || !frame || cell.row !== start.row || cell.col !== start.col) return;
     followLink(cell.row, cell.col);
   };
+  const armedPaste = useRef<{
+    key: KeyboardEvent['nativeEvent'];
+    owner: typeof run;
+    apply(access: ReturnType<typeof clipboardAccess>): void;
+  } | null>(null);
   useLayoutEffect(() => {
     const win = scrollRef.current?.ownerDocument.defaultView;
     if (!win) return;
+    const disarm = () => { armedPaste.current = null; };
     const onPaste = (event: ClipboardEvent) => {
       const paste = armedPaste.current;
-      armedPaste.current = null;
+      disarm();
       const grid = scrollRef.current;
       if (!paste || paste.owner !== ownerRef.current || paste.key.defaultPrevented || event.defaultPrevented || !grid) return;
       const active = (grid.getRootNode() as Document | ShadowRoot).activeElement;
@@ -2255,9 +2255,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       void read.catch(() => {});
       paste.apply({ read });
     };
+    win.addEventListener('pointerdown', disarm, true);
     win.addEventListener('paste', onPaste, true);
     return () => {
-      armedPaste.current = null;
+      disarm();
+      win.removeEventListener('pointerdown', disarm, true);
       win.removeEventListener('paste', onPaste, true);
     };
   }, []);
