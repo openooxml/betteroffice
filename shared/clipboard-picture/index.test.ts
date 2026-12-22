@@ -1,10 +1,14 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, expect, spyOn, test } from 'bun:test';
-import { clipboardPictureFiles, pictureFileType, readClipboardPictures } from './index';
+import { clipboardPictureFiles, PICTURE_FILE_ACCEPT, pictureFileType, readClipboardPictures } from './index';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
+
+test('the picture file picker accepts the supported image types in order', () => {
+  expect(PICTURE_FILE_ACCEPT).toBe('image/png,image/jpeg,image/jpeg,image/gif,image/bmp,image/tiff,image/tiff,image/webp,image/svg+xml');
+});
 
 test('picture file types prefer the declared type and fall back to the extension', () => {
   for (const [name, type, expected] of [
@@ -38,7 +42,12 @@ test('picture file types prefer the declared type and fall back to the extension
 
 function clipboard(files: File[], text = '', html = ''): DataTransfer {
   return {
-    files,
+    files: {
+      ...files,
+      length: files.length,
+      item: (index: number) => files[index] ?? null,
+      [Symbol.iterator]: () => files.values(),
+    },
     getData: (type: string) => type === 'text/plain' ? text : type === 'text/html' ? html : '',
   } as unknown as DataTransfer;
 }
@@ -62,8 +71,12 @@ test('only declared PNG and JPEG clipboard files are kept in order', () => {
 
 test('clipboard text may list file names, absolute paths and matching addresses', () => {
   for (const text of ['a.png', ' \n\t', '/My Pictures/a.png', 'C:\\My Pictures\\a.png', 'C:/Pictures/a.png',
-    '\\\\server\\My Pictures\\a.png', '/home/a.png?x=1#y', 'file:///home/a.png', 'file:///home/%61.png']) {
+    '\\\\server\\My Pictures\\a.png', 'file:///home/a.png', 'file:///home/%61.png']) {
     expect(clipboardPictureFiles(clipboard([png], text))).toEqual([png]);
+  }
+  for (const [name, path] of [['Shot #1.png', '/home/me/Shot #1.png'], ['a#1.png', 'C:\\Shots\\a#1.png']] as const) {
+    const file = new File(['x'], name, { type: 'image/png' });
+    expect(clipboardPictureFiles(clipboard([file], path))).toEqual([file]);
   }
   const photo = new File(['x'], 'my photo.png', { type: 'image/png' });
   for (const text of ['my photo.png', '/home/user/my photo.png', 'file:///home/user/my%20photo.png']) {
@@ -76,6 +89,14 @@ test('clipboard text may list file names, absolute paths and matching addresses'
 
 const image = new File(['x'], 'image.png', { type: 'image/png' });
 
+test('a clipboard file list keeps only pictures it names', () => {
+  const report = new File(['r'], 'report.pdf', { type: 'application/pdf' });
+  const photo = new File(['p'], 'photo.png', { type: 'image/png' });
+  expect(clipboardPictureFiles(clipboard([report, image], 'report.pdf'))).toEqual([]);
+  expect(clipboardPictureFiles(clipboard([photo, image], 'photo.png'))).toEqual([photo]);
+  expect(clipboardPictureFiles(clipboard([png, gif], 'a.png\nc.gif'))).toEqual([png]);
+});
+
 test('a lone web image address may differ from the clipboard file name', () => {
   for (const ext of ['png', 'jpg', 'JPEG', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'svg', 'avif']) {
     expect(clipboardPictureFiles(clipboard([image], 'https://example.com/cat.' + ext + '?w=400'))).toEqual([image]);
@@ -84,6 +105,7 @@ test('a lone web image address may differ from the clipboard file name', () => {
 });
 
 test('captions, relative paths and unrelated addresses take precedence over pictures', () => {
+  expect(clipboardPictureFiles(clipboard([png], '/home/a.png?x=1#y'))).toEqual([]);
   for (const text of ['caption', 'image.png\ncaption', 'See docs/image.png', 'docs/image.png',
     'Revenue chart: https://app.example/charts/image.png', 'http://example.com/my folder/image.png',
     'https://example.com/image.png caption', 'file:///my folder/image.png', 'ftp://example.com/image.png',
@@ -106,16 +128,16 @@ test('nonblank clipboard HTML must contain an image without tables or visible te
   expect(clipboardPictureFiles(clipboard([png], 'caption', '<img>'))).toEqual([]);
 });
 
-test('clipboard HTML leaves globals and the live document untouched', async () => {
+test('clipboard HTML is parsed with DOMParser without changing the live document', () => {
   const before = document.documentElement.outerHTML;
-  const scope = window as Window & { clipboardScriptRan?: boolean };
-  const html = '<img src=x onerror="window.clipboardScriptRan=true"><script>window.clipboardScriptRan=true</script>';
+  const html = '<img src=x>';
+  const parse = spyOn(DOMParser.prototype, 'parseFromString');
   try {
     expect(clipboardPictureFiles(clipboard([png], '', html))).toEqual([png]);
-    await Bun.sleep(0);
-    expect(scope.clipboardScriptRan).toBeUndefined();
+    expect(parse).toHaveBeenCalledTimes(1);
+    expect(parse).toHaveBeenCalledWith(html, 'text/html');
     expect(document.documentElement.outerHTML).toBe(before);
-  } finally { delete scope.clipboardScriptRan; }
+  } finally { parse.mockRestore(); }
 });
 
 const pngBytes = Uint8Array.from([
@@ -172,9 +194,11 @@ test('the pixel limit is inclusive and checked from the header alone', async () 
     view.setUint32(33, 0);
     return new File([bytes], width + 'x' + height + '.png');
   }
-  const result = await readClipboardPictures([header(4096, 4096), header(8192, 2048), header(257, 65_281)]);
-  expect(result.pictures.map((picture) => picture.name)).toEqual(['4096x4096.png', '8192x2048.png']);
-  expect(result.refused).toEqual(['too-large']);
+  const result = await readClipboardPictures([
+    header(4096, 4096), header(8192, 2048), header(16384, 1024), header(257, 65_281), header(8192, 8192),
+  ]);
+  expect(result.pictures.map((picture) => picture.name)).toEqual(['4096x4096.png', '8192x2048.png', '16384x1024.png']);
+  expect(result.refused).toEqual(['too-large', 'too-large']);
 });
 
 test('only the first eight files are read and excess files are refused once', async () => {

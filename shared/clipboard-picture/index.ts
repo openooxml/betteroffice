@@ -23,37 +23,50 @@ export function pictureFileType(file: Pick<File, 'name' | 'type'>): string | und
   return Object.values(imageTypes).includes(type) ? type : undefined;
 }
 
-function matchesFile(line: string, names: Set<string>, onlyLine: boolean): boolean {
-  if (!line || names.has(line)) return true;
+// Safari's Copy Image pairs the source URL with a file named image.png.
+function isWebImageAddress(text: string): boolean {
+  if (!/^https?:\S+$/i.test(text)) return false;
+  let url: URL;
+  try { url = new URL(text); } catch { return false; }
+  return /\.(png|jpe?g|gif|webp|bmp|tiff?|svg|avif)$/i.test(url.pathname);
+}
+
+function matchedFileName(line: string, names: Set<string>): string | null {
+  if (names.has(line)) return line;
   let path: string;
   if (/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(line)) {
-    path = line.split(/[?#]/, 1)[0];
+    path = line;
   } else {
-    if (/\s/.test(line)) return false;
+    if (/\s/.test(line)) return null;
     let url: URL;
-    try { url = new URL(line); } catch { return false; }
-    if (!['http:', 'https:', 'file:'].includes(url.protocol)) return false;
+    try { url = new URL(line); } catch { return null; }
+    if (!['http:', 'https:', 'file:'].includes(url.protocol)) return null;
     path = url.pathname;
-    // Safari's Copy Image pairs the source URL with a file named image.png.
-    if (onlyLine && url.protocol !== 'file:' && /\.(png|jpe?g|gif|webp|bmp|tiff?|svg|avif)$/i.test(path)) return true;
   }
-  const name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
-  if (names.has(name)) return true;
-  try { return names.has(decodeURIComponent(name)); } catch { return false; }
+  let name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+  if (names.has(name)) return name;
+  try { name = decodeURIComponent(name); } catch { return null; }
+  return names.has(name) ? name : null;
 }
 
 export function clipboardPictureFiles(data: DataTransfer | null): File[] {
   if (!data) return [];
   const files = Array.from(data.files);
-  const pictures = files.filter(({ type }) => type === 'image/png' || type === 'image/jpeg' || type === 'image/jpg');
+  let pictures = files.filter(({ type }) => type === 'image/png' || type === 'image/jpeg' || type === 'image/jpg');
   if (!pictures.length) return [];
 
   const text = data.getData('text/plain').trim();
-  if (text) {
+  if (text && !isWebImageAddress(text)) {
     const names = new Set(files.map((file) => file.name));
-    for (const line of text.split(/[\r\n]/)) {
-      if (!matchesFile(line.trim(), names, line === text)) return [];
+    const matched = new Set<string>();
+    for (const raw of text.split(/[\r\n]/)) {
+      const line = raw.trim();
+      if (!line) continue;
+      const name = matchedFileName(line, names);
+      if (name === null) return [];
+      matched.add(name);
     }
+    pictures = pictures.filter((file) => matched.has(file.name));
   }
   const html = data.getData('text/html').trim();
   if (html) {
