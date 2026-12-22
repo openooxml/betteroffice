@@ -204,8 +204,9 @@ pub(crate) struct ResolvedOptions {
 impl ResolvedOptions {
     /// Validates `wire`; the error explains why the options are unusable.
     pub(crate) fn resolve(wire: CompareOptionsWire) -> Result<Self, String> {
-        let author = wire.author;
+        let mut author = wire.author;
         check_author_length(&author)?;
+        author.retain(|ch| ch.is_control() || crate::ops::text::xml_character(ch));
         if author.trim().is_empty() {
             return Err("author must not be blank".to_owned());
         }
@@ -485,6 +486,9 @@ mod tests {
         assert_eq!(resolved.limits, CEILINGS);
         assert_eq!(resolved.granularity, Granularity::Word);
         assert_eq!(resolved.unsupported, UnsupportedPolicy::Fail);
+        let cleaned = ResolvedOptions::resolve(wire("A\u{fffe}B", "2024-01-31T09:30:00Z")).unwrap();
+        assert_eq!(cleaned.author, "AB");
+        assert!(ResolvedOptions::resolve(wire("\u{ffff}", "2024-01-31T09:30:00Z")).is_err());
         assert!(ResolvedOptions::resolve(wire("  ", "2024-01-31T09:30:00Z")).is_err());
         assert!(ResolvedOptions::resolve(wire("A\nB", "2024-01-31T09:30:00Z")).is_err());
         let mut tightened = wire("A", "2024-01-31T09:30:00Z");

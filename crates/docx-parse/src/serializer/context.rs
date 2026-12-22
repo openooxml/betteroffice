@@ -1,10 +1,12 @@
 //! Deterministic recursive serializer state.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::inline::DirectionScope;
-use crate::paragraph::HexIdAllocator;
+use crate::paragraph::{HexIdAllocator, Paragraph};
 use crate::paragraph_identity::{allocate_paragraph_id, format_paragraph_id};
+use crate::section::SectionProperties;
 use crate::xml::ParseError;
 
 use super::paragraph::is_safe_attribute_name;
@@ -207,6 +209,7 @@ pub(crate) struct DeferredFormData {
 #[derive(Clone, Debug, Default)]
 struct SpliceRecorder {
     expected: HashSet<u32>,
+    section_candidates: HashSet<u32>,
     recorded: RecordedParagraphs,
     conflict: bool,
 }
@@ -216,6 +219,7 @@ struct SpliceRecorder {
 pub(crate) struct RecordedParagraphs {
     /// The XML of each paragraph written from a source paragraph, by `sourceOrdinal`.
     pub(crate) written: HashMap<u32, String>,
+    pub(super) sections: HashMap<u32, Arc<SectionProperties>>,
     /// The XML of each paragraph without a `sourceOrdinal`, in writing order.
     pub(crate) inserted: Vec<String>,
     /// Every recorded paragraph in writing order: its `sourceOrdinal`, or `None` for the next
@@ -461,6 +465,12 @@ impl SerializerContext {
         });
     }
 
+    pub(super) fn record_sections(&mut self, ordinals: impl Iterator<Item = u32>) {
+        if let Some(recorder) = &mut self.splice {
+            recorder.section_candidates.extend(ordinals);
+        }
+    }
+
     /// The recorded paragraphs.
     pub(crate) fn end_splice(&mut self) -> Option<RecordedParagraphs> {
         self.splice.take().map(|recorder| RecordedParagraphs {
@@ -472,18 +482,25 @@ impl SerializerContext {
     /// Records a paragraph written outside any other paragraph: by its `sourceOrdinal`, which
     /// must be one the part addresses, or as a paragraph the source lacks. The token to write
     /// before it, if any.
-    pub(crate) fn record_paragraph(&mut self, ordinal: Option<u32>, xml: &str) -> Option<String> {
+    pub(crate) fn record_paragraph(&mut self, paragraph: &Paragraph, xml: &str) -> Option<String> {
         if !self.rendered_page_breaks.is_empty() {
             return None;
         }
         let recorder = self.splice.as_mut()?;
         let recorded = &mut recorder.recorded;
+        let ordinal = paragraph.source_ordinal;
         match ordinal {
             None => recorded.inserted.push(xml.to_owned()),
             Some(ordinal) if recorder.expected.contains(&ordinal) => {
                 if let Some(previous) = recorded.written.get(&ordinal) {
                     recorder.conflict |= previous != xml;
+                    recorded.sections.remove(&ordinal);
                     return None;
+                }
+                if let Some(section) = &paragraph.section_properties
+                    && recorder.section_candidates.contains(&ordinal)
+                {
+                    recorded.sections.insert(ordinal, Arc::new(section.clone()));
                 }
                 recorded.written.insert(ordinal, xml.to_owned());
             }

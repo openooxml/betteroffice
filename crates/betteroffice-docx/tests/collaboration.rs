@@ -144,16 +144,18 @@ fn assert_unchanged_after<T>(
 }
 
 fn raw_append(peer: &EditingDoc, text: &str) {
-    let batch = request(
-        peer.version().as_str(),
-        json!([insert_text("1A000005", text)]),
-    );
-    assert!(
-        peer.apply_edits(&batch, &UndoSession::new())
-            .unwrap()
-            .unwrap()
-            .applied
-    );
+    let key = &peer.paragraphs("body").unwrap()[1].para_id;
+    let index = peer.paragraph_mark_position(key).unwrap().index;
+    peer.apply_raw_ops(
+        "body",
+        vec![docx_edit::RawOp::Insert {
+            index,
+            text: text.to_owned(),
+            attrs: Default::default(),
+        }],
+        &EditCtx::local(REVIEWER, DATE),
+    )
+    .unwrap();
 }
 
 /// Sends `from`'s changes that `to` lacks.
@@ -750,10 +752,129 @@ fn a_reopened_client_refuses_a_clock_it_has_never_emitted() {
 }
 
 #[test]
+fn local_replacements_and_batches_omit_forbidden_xml_characters() {
+    let bytes = package();
+    for mut document in [
+        Document::open(&bytes).unwrap(),
+        Document::open_collaborative(&bytes, 7).unwrap(),
+    ] {
+        let receipt = document
+            .replace_paragraph_text("1A000005", "A\u{1}😀\u{c}")
+            .unwrap();
+        assert_eq!(receipt.range.unwrap().end.offset, 3);
+        assert_eq!(texts(&document)[1], "A😀");
+        let applied = edit(&mut document, json!([insert_text("1A000005", "\u{ffff}B")]));
+        assert_eq!(applied.receipts[0].range.as_ref().unwrap().end.offset, 4);
+        let saved = document.save().unwrap();
+        assert_eq!(texts(&Document::open(&saved).unwrap())[1], "A😀B");
+    }
+}
+
+#[test]
+fn filtered_replacement_of_an_empty_paragraph_replays_before_a_batch() {
+    let source = with_body_xml(|xml| xml.replace("<w:r><w:t>Epsilon plain</w:t></w:r>", ""));
+    let mut document = Document::open(&source).unwrap();
+    assert_eq!(texts(&document)[1], "");
+    document
+        .replace_paragraph_text("1A000005", "\u{c}")
+        .unwrap();
+    document.replace_paragraph_text("1A000006", "New").unwrap();
+    edit(&mut document, json!([insert_text("1A000006", "!")]));
+    let saved = document.save().unwrap();
+    let reopened = Document::open(&saved).unwrap();
+    assert_eq!(&texts(&reopened)[1..3], &["", "New!"]);
+}
+
+#[test]
+fn replacing_a_source_symbol_with_its_own_text_is_a_noop() {
+    let source = with_body_xml(|xml| {
+        xml.replace(
+            "<w:t>Epsilon plain</w:t>",
+            r#"<w:sym w:font="Wingdings" w:char="0001"/><w:t>abc</w:t>"#,
+        )
+    });
+    for mut step in [
+        json!({"text": "\u{1}abc"}),
+        json!({"runs": [{"text": "\u{1}"}, {"text": "abc"}]}),
+    ] {
+        let mut document = Document::open(&source).unwrap();
+        step["op"] = json!("replaceText");
+        step["target"] = json!({"kind": "paragraph", "story": "body", "paraId": "1A000005"});
+        let batch = request(document.version().as_str(), json!([step]));
+        assert!(!document.apply_edits(&batch).unwrap().unwrap().applied);
+        assert_eq!(document.save().unwrap(), source);
+    }
+}
+
+#[test]
+fn paragraph_replacements_keep_source_characters() {
+    let source = with_body_xml(|xml| xml.replace("Epsilon plain", "a\u{1}b"));
+    for suffix in ["", "X"] {
+        let mut document = Document::open(&source).unwrap();
+        let replacement = format!("{}{suffix}", texts(&document)[1]);
+        document
+            .replace_paragraph_text("1A000005", &replacement)
+            .unwrap();
+        assert_eq!(texts(&document)[1], replacement);
+        document
+            .replace_paragraph_text("1A000006", "x\u{c}y")
+            .unwrap();
+        assert_eq!(texts(&document)[2], "xy");
+    }
+}
+
+#[test]
+fn replacing_a_paragraph_uses_the_full_length_of_the_source_text() {
+    let source = with_body_xml(|xml| xml.replace("Epsilon plain", "a\u{1}b\u{1}c"));
+    let mut document = Document::open(&source).unwrap();
+    assert_eq!(texts(&document)[1], "a\u{1}b\u{1}c");
+    document
+        .replace_paragraph_text("1A000005", "Replacement")
+        .unwrap();
+    assert_eq!(texts(&document)[1], "Replacement");
+    let saved = document.save().unwrap();
+    assert_eq!(texts(&Document::open(&saved).unwrap())[1], "Replacement");
+}
+
+#[test]
+fn collaborative_typing_beside_a_source_symbol_keeps_it() {
+    let symbol = r#"<w:r><w:sym w:font="Wingdings" w:char="0001"/></w:r>"#;
+    let source = with_body_xml(|xml| {
+        xml.replace(
+            "<w:r><w:t>Epsilon plain</w:t></w:r>",
+            &format!("{symbol}<w:r><w:t>Epsilon plain</w:t></w:r>"),
+        )
+    });
+    let mut document = Document::open_collaborative(&source, 7).unwrap();
+    edit(&mut document, json!([insert_text("1A000005", "!")]));
+    let xml = document_xml(&document.save().unwrap());
+    assert!(xml.contains(symbol), "{xml}");
+    assert!(xml.contains("Epsilon plain!"), "{xml}");
+}
+
+#[test]
+fn collaborative_typing_in_a_sibling_cell_keeps_a_source_symbol() {
+    let symbol = r#"<w:r><w:sym w:font="Wingdings" w:char="0001"/></w:r>"#;
+    let source = with_body_xml(|xml| {
+        let table = format!(
+            r#"<w:tbl><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc><w:p w14:paraId="1A000040">{symbol}</w:p></w:tc><w:tc><w:p w14:paraId="1A000041"><w:r><w:t>Cell text</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#
+        );
+        xml.replace("<w:sectPr>", &format!("{table}<w:sectPr>"))
+    });
+    let mut document = Document::open_collaborative(&source, 7).unwrap();
+    let mut step = insert_text("1A000041", "!");
+    step["target"]["story"] = json!("body:t0:r0c1");
+    edit(&mut document, json!([step]));
+    let xml = document_xml(&document.save().unwrap());
+    assert!(xml.contains(symbol), "{xml}");
+    assert!(xml.contains("Cell text!"), "{xml}");
+}
+
+#[test]
 fn remote_text_that_cannot_be_written_as_xml_is_refused() {
     let source = package();
     let mut document = Document::open_collaborative(&source, 7).unwrap();
-    for text in ["\0", "\u{1}", "\u{fffe}"] {
+    for text in ["\0", "\u{1}", "\u{8}", "\u{c}", "\u{fffe}", "\u{ffff}"] {
         let peer = raw_peer(&source, 9);
         raw_append(&peer, text);
         let update = peer
@@ -764,6 +885,57 @@ fn remote_text_that_cannot_be_written_as_xml_is_refused() {
             Err(Error::SessionSave(_))
         ));
     }
+}
+
+#[test]
+fn remote_change_author_and_link_tooltip_must_be_writable_as_xml() {
+    let source = package();
+    let mut document = Document::open_collaborative(&source, 7).unwrap();
+    for author in [true, false] {
+        let peer = raw_peer(&source, 9);
+        if author {
+            peer.insert_text(
+                &EditCtx::local("A\u{1}B", DATE).suggesting(),
+                docx_edit::Position::new("body", 1),
+                "x",
+                docx_edit::FormatPolicy::Inherit,
+            )
+            .unwrap();
+        } else {
+            let link = json!({"href": "#target", "tooltip": "A\u{fffe}B"});
+            peer.set_hyperlink(
+                &EditCtx::local(REVIEWER, DATE),
+                docx_edit::StoryRange::new("body", 0, 5),
+                Some(serde_json::from_value(link).unwrap()),
+            )
+            .unwrap();
+        }
+        let update = peer
+            .encode_diff_v1(&document.encode_state_vector_v1().unwrap())
+            .unwrap();
+        assert!(matches!(
+            assert_unchanged_after(&mut document, |document| document.apply_update_v1(&update)),
+            Err(Error::SessionSave(_))
+        ));
+    }
+}
+
+#[test]
+fn source_symbol_does_not_prevent_a_valid_peer_edit() {
+    let source = with_body_xml(|xml| {
+        xml.replace(
+            "<w:t>Delta untouched</w:t>",
+            r#"<w:sym w:font="Wingdings" w:char="0001"/><w:t>Delta untouched</w:t>"#,
+        )
+    });
+    let mut document = Document::open_collaborative(&source, 7).unwrap();
+    let peer = raw_peer(&source, 9);
+    raw_append(&peer, "!");
+    let update = peer
+        .encode_diff_v1(&document.encode_state_vector_v1().unwrap())
+        .unwrap();
+    assert!(document.apply_update_v1(&update).unwrap());
+    assert_eq!(texts(&document)[1], "Epsilon plain!");
 }
 
 #[test]
