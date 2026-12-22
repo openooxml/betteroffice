@@ -825,7 +825,7 @@ fn shape_content_runs(
 /// Whether the decisions previewed reject the revision `content` wraps.
 fn rejected(content: &Value, env: &RenderEnv) -> bool {
     field(content, "info")
-        .and_then(|info| crate::session::args::json_to_any(info).ok())
+        .and_then(|info| crate::session::args::json_to_any(&json!({"info": info})).ok())
         .is_some_and(|info| env.revision_decision(&info) == Some(RevisionPreview::Rejected))
 }
 
@@ -1823,7 +1823,8 @@ mod tests {
     fn shape_text_shows_a_tracked_insertion_until_its_rejection_is_previewed() {
         let run = json!({"type": "run", "content": [{"type": "text", "text": "new"}]});
         let shown = |kind: &str, env: &RenderEnv| {
-            let revision = json!({"type": kind, "info": {"id": 5}, "content": [run]});
+            let info = json!({"id": 5, "info": {"id": 7}});
+            let revision = json!({"type": kind, "info": info, "content": [run]});
             let shape = json!({"shapeType": "rect",
                 "textBody": {"content": [{"type": "paragraph", "content": [revision]}]}});
             let shape = lower_shape_json(&shape, 1, env).unwrap();

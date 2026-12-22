@@ -415,6 +415,8 @@ pub struct ImageRun {
     /// sits `baseline_depth` below the baseline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_math: Option<Box<ooxml_text::math::MathLayout>>,
+    #[serde(skip)]
+    pub deleted_math: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline_depth: Option<f64>,
     /// VML `o:hr` picture: alone on its line, the line is the picture's height.
@@ -1583,6 +1585,7 @@ impl PartialEq for ImageRun {
             inline_shape: _,
             inline_chart: _,
             inline_math: _,
+            deleted_math: _,
             baseline_depth: _,
             horizontal_rule: _,
             is_insertion: _,

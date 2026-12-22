@@ -1919,6 +1919,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         inline_shape: Some(Box::new(block)),
                         inline_chart: None,
                         inline_math: None,
+                        deleted_math: false,
                         baseline_depth: None,
                         horizontal_rule: None,
                         is_insertion: formatting.is_insertion,
@@ -3413,6 +3414,7 @@ fn lower_image_values(
         inline_shape: None,
         inline_chart: None,
         inline_math: None,
+        deleted_math: false,
         baseline_depth: None,
         horizontal_rule: map_bool(values, "horizontalRule").filter(|rule| *rule),
         is_insertion: formatting.is_insertion,
@@ -4998,6 +5000,7 @@ fn inline_drawing_run(drawing: DrawingMarker, show_hidden_text: bool) -> RawRun 
         inline_shape,
         inline_chart,
         inline_math: None,
+        deleted_math: false,
         baseline_depth: None,
         horizontal_rule: None,
         is_insertion: formatting.is_insertion,
@@ -5387,6 +5390,9 @@ fn flush_paragraph(
                 std::mem::take(fallback),
                 run.formatting.font_size,
             );
+            if let RawRunKind::Image(image) = &mut run.kind {
+                image.deleted_math = run.formatting.is_deletion == Some(true);
+            }
         }
     }
     if toc_entry {
@@ -6815,6 +6821,7 @@ fn lower_math_kind(
         inline_shape: None,
         inline_chart: None,
         inline_math: Some(Box::new(layout)),
+        deleted_math: false,
         baseline_depth: Some(depth),
         horizontal_rule: None,
         is_insertion: None,

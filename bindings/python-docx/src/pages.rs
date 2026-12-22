@@ -5,7 +5,6 @@ use betteroffice_docx::{
     PageTableCell, PageTableRow,
 };
 use pyo3::PyClass;
-use pyo3::exceptions::PyIndexError;
 use pyo3::prelude::*;
 use pyo3::types::{PyIterator, PyList};
 
@@ -48,13 +47,12 @@ impl PyPages {
         self.pages.len()
     }
 
-    fn __getitem__(&self, py: Python<'_>, index: isize) -> PyResult<Py<PyPage>> {
-        let from_end = if index < 0 { self.pages.len() } else { 0 };
-        from_end
-            .checked_add_signed(index)
-            .and_then(|index| self.pages.get(index))
-            .map(|page| page.clone_ref(py))
-            .ok_or_else(|| PyIndexError::new_err("page index out of range"))
+    fn __getitem__<'py>(
+        &self,
+        py: Python<'py>,
+        index: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        PyList::new(py, &self.pages)?.as_any().get_item(index)
     }
 
     fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyIterator>> {
@@ -335,9 +333,13 @@ pub struct PyPageChartSeries {
     #[pyo3(get)]
     name: Option<String>,
     #[pyo3(get)]
+    categories: Vec<String>,
+    #[pyo3(get)]
     values: Vec<Option<f64>>,
     #[pyo3(get)]
     x_values: Vec<Option<f64>>,
+    #[pyo3(get)]
+    bubble_sizes: Vec<Option<f64>>,
     #[pyo3(get)]
     number_format: Option<String>,
 }
@@ -346,8 +348,10 @@ impl PyPageChartSeries {
     fn from_core(_: Python<'_>, series: PageChartSeries) -> PyResult<Self> {
         Ok(Self {
             name: series.name,
+            categories: series.categories,
             values: series.values,
             x_values: series.x_values,
+            bubble_sizes: series.bubble_sizes,
             number_format: series.number_format,
         })
     }

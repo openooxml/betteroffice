@@ -165,7 +165,8 @@ from `page.text`. Edits are read without saving first.
 
 Chart values are the numbers cached in the file, with `number_format` beside
 them. `omitted_series` and `omitted_points` count what a chart past the reader's
-limits (1,024 series, 100,000 points a series, 200,000 a chart) leaves out.
+limits (64 plots, 1,024 series, 100,000 points a series, 200,000 a chart)
+leaves out. An equation reads as its characters, without its structure.
 
 ## Rasterize
 

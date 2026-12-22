@@ -10,7 +10,10 @@ const PAGE: &str = r#"<w:fldSimple w:instr=" PAGE "><w:r><w:t>99</w:t></w:r></w:
 const TOTAL: &str = r#"<w:fldSimple w:instr=" NUMPAGES "><w:r><w:t>88</w:t></w:r></w:fldSimple>"#;
 const BREAK: &str = r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#;
 
-fn docx(body: &str, chart: &str, bands: bool) -> Vec<u8> {
+const HEADER: &str = r#"<w:p><w:r><w:t>H</w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>99</w:t></w:r></w:fldSimple></w:p>"#;
+
+fn docx(body: &str, chart: &str, header: &str) -> Vec<u8> {
+    let bands = !header.is_empty();
     let refs = if bands {
         r#"<w:headerReference w:type="default" r:id="header"/><w:footerReference w:type="default" r:id="footer"/>"#
     } else {
@@ -49,7 +52,7 @@ fn docx(body: &str, chart: &str, bands: bool) -> Vec<u8> {
         add(
             "header",
             "header1.xml",
-            format!(r#"<w:hdr {NS}><w:p><w:r><w:t>H</w:t></w:r>{PAGE}</w:p></w:hdr>"#),
+            format!(r#"<w:hdr {NS}>{header}</w:hdr>"#),
         );
         add(
             "footer",
@@ -89,7 +92,7 @@ fn docx(body: &str, chart: &str, bands: bool) -> Vec<u8> {
 }
 
 fn document(body: &str) -> Document {
-    Document::open(&docx(body, "", false)).unwrap()
+    Document::open(&docx(body, "", "")).unwrap()
 }
 
 fn table(rows: &str) -> String {
@@ -101,7 +104,7 @@ fn row(content: &str) -> String {
 }
 
 fn chart_pages(body: &str, chart: &str) -> DocumentPages {
-    Document::open(&docx(body, chart, false))
+    Document::open(&docx(body, chart, ""))
         .unwrap()
         .read_pages(0, None)
         .unwrap()
@@ -280,6 +283,7 @@ fn a_nested_table_stays_inside_its_split_parent_cell() {
         .flat_map(|page| &page.tables[0].rows[0].cells[0].tables)
         .collect();
     assert_eq!(nested.len(), 1);
+    assert!(!nested[0].continued_from_previous && !nested[0].continued_on_next);
     let lines: Vec<_> = nested[0]
         .rows
         .iter()
@@ -350,7 +354,7 @@ fn bands_and_notes_use_their_own_fields_and_page_numbers() {
     let body = format!(
         r#"<w:p><w:r><w:t>Body</w:t></w:r>{PAGE}<w:r><w:t>/</w:t></w:r>{TOTAL}</w:p>{BREAK}<w:p><w:r><w:t>Other</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>"#
     );
-    let doc = Document::open(&docx(&body, "", true)).unwrap();
+    let doc = Document::open(&docx(&body, "", HEADER)).unwrap();
     let read = doc.read_pages(0, None).unwrap();
     assert_eq!(read.page_count, 2);
     assert_eq!(read.pages[0].text, "Body1/2");
@@ -368,7 +372,7 @@ fn reading_preserves_source_bytes_and_sees_unsaved_edits() {
     let bytes = docx(
         r#"<w:p w14:paraId="11111111"><w:r><w:t>Before</w:t></w:r></w:p>"#,
         "",
-        false,
+        "",
     );
     let mut doc = Document::open(&bytes).unwrap();
     assert_eq!(doc.read_pages(0, None).unwrap().pages[0].text, "Before");
@@ -467,4 +471,161 @@ fn cell_separators_are_flat_only_in_the_body() {
     assert_eq!(cell.text, "a\tb\nc\nd");
     assert_eq!(cell.grid_span, Some(2));
     assert_eq!(page.paragraphs.len(), 3);
+}
+
+#[test]
+fn a_header_with_only_hidden_content_reads_as_empty() {
+    let header = "<w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr></w:p>";
+    let doc = Document::open(&docx(&paragraph("Body"), "", header)).unwrap();
+    let page = &doc.read_pages(0, None).unwrap().pages[0];
+    assert_eq!(page.text, "Body");
+    assert_eq!((page.header.as_str(), page.footer.as_str()), ("", "F1"));
+}
+
+fn merge(value: &str, content: &str) -> String {
+    format!(r#"<w:tc><w:tcPr><w:vMerge w:val="{value}"/></w:tcPr>{content}</w:tc>"#)
+}
+
+fn columns(count: usize, rows: &str) -> String {
+    let columns = r#"<w:gridCol w:w="1700"/>"#.repeat(count);
+    format!("<w:tbl><w:tblGrid>{columns}</w:tblGrid>{rows}</w:tbl>")
+}
+
+#[test]
+fn a_merged_cell_keeps_its_column_in_every_row_it_covers() {
+    let words = numbered(120);
+    let last = |n: usize| format!("<w:tc>{}</w:tc>", paragraph(&format!("last{n}")));
+    let mut rows = format!(
+        "<w:tr>{}{}{}</w:tr>",
+        merge("restart", &paragraph("first")),
+        merge("restart", &paragraphs(&words)),
+        last(0)
+    );
+    for n in 1..120 {
+        rows.push_str(&format!(
+            "<w:tr>{0}{0}{1}</w:tr>",
+            merge("continue", "<w:p/>"),
+            last(n)
+        ));
+    }
+    let read = document(&columns(3, &rows)).read_pages(0, None).unwrap();
+    assert!(read.page_count >= 3);
+    let roles = |row: &betteroffice_docx::PageTableRow| {
+        row.cells
+            .iter()
+            .map(|cell| cell.v_merge.clone())
+            .collect::<Vec<_>>()
+    };
+    let (restart, next) = (Some("restart".to_owned()), Some("continue".to_owned()));
+    let first = &read.pages[0].tables[0].rows;
+    assert_eq!(roles(&first[0]), [restart.clone(), restart, None]);
+    assert_eq!(first[0].cells[0].text, "first");
+    assert_eq!(roles(&first[1]), [next.clone(), next.clone(), None]);
+    assert!(read.pages[0].text.contains("\n\t\tlast1\n"));
+    let second = &read.pages[1].tables[0].rows[0];
+    assert_eq!(roles(second), [next.clone(), next, None]);
+    assert_eq!(second.cells[0].text, "");
+    assert!(second.cells[1].text.starts_with("word"));
+    assert_eq!(second.cells[2].text, format!("last{}", second.index));
+    let mut read_words = Vec::new();
+    for page in &read.pages {
+        read_words.extend(page.text.split_whitespace().filter(|w| w.starts_with("word")));
+    }
+    assert_eq!(read_words, words);
+}
+
+#[test]
+fn text_merged_into_deleted_rows_is_read() {
+    let words = numbered(120);
+    let mut rows = format!("<w:tr>{}</w:tr>", merge("restart", &paragraphs(&words)));
+    let deleted = r#"<w:trPr><w:del w:id="1" w:author="Editor"/></w:trPr>"#;
+    rows.push_str(
+        &format!("<w:tr>{deleted}{}</w:tr>", merge("continue", "<w:p/>")).repeat(119),
+    );
+    check_split(&columns(1, &rows), &words);
+}
+
+#[test]
+fn a_list_item_without_text_keeps_its_marker() {
+    let item = |run: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>{run}</w:p>"#
+        )
+    };
+    let text = |text: &str| item(&format!("<w:r><w:t>{text}</w:t></w:r>"));
+    let body = [text("One"), item(""), text("Three")].concat();
+    let page = &document(&body).read_pages(0, None).unwrap().pages[0];
+    assert_eq!(page.text, "1. One\n2.\n3. Three");
+    assert_eq!(page.paragraphs[1].marker.as_deref(), Some("2."));
+    assert_eq!(page.paragraphs[1].text, "");
+}
+
+#[test]
+fn a_deleted_equation_is_left_out() {
+    let math = r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x=2</m:t></m:r></m:oMath>"#;
+    let delete = |inner: &str| format!(r#"<w:del w:id="1" w:author="Editor">{inner}</w:del>"#);
+    for deleted in [
+        delete(&format!(r#"<w:hyperlink w:anchor="b">{math}</w:hyperlink>"#)),
+        format!(
+            "<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>",
+            delete(math)
+        ),
+    ] {
+        let body = format!("<w:p><w:r><w:t>A</w:t></w:r>{deleted}</w:p>");
+        let read = document(&body).read_pages(0, None).unwrap();
+        assert_eq!(read.pages[0].text, "A");
+    }
+}
+
+#[test]
+fn a_picture_is_listed_in_a_group_and_after_a_character_the_shaper_refuses() {
+    let group = r#"<w:p><w:r><w:drawing><wp:inline xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wp:extent cx="1905000" cy="952500"/><wp:docPr id="1" name="Group"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1905000" cy="952500"/><a:chOff x="0" y="0"/><a:chExt cx="1905000" cy="952500"/></a:xfrm></wpg:grpSpPr><pic:pic><pic:nvPicPr><pic:cNvPr id="2" name="Picture"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="image"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="457200" cy="228600"/></a:xfrm><a:prstGeom prst="rect"/></pic:spPr></pic:pic></wpg:wgp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    let after = format!("<w:p><w:r><w:t>See\u{2028}</w:t></w:r>{PICTURE}</w:p>");
+    for body in [group, after.as_str()] {
+        let read = document(body).read_pages(0, None).unwrap();
+        let [image] = &read.pages[0].images[..] else {
+            panic!("{:?}", read.pages[0].images);
+        };
+        assert_eq!(image.rel_id.as_deref(), Some("image"));
+        assert_eq!((image.width, image.height), (36.0, 18.0));
+    }
+}
+
+#[test]
+fn a_series_keeps_its_bubble_sizes_and_its_own_categories() {
+    let points = |tag: &str, kind: &str, values: [&str; 2]| {
+        let [a, b] = values;
+        format!(
+            r#"<c:{tag}><c:{kind}Lit><c:pt idx="0"><c:v>{a}</c:v></c:pt><c:pt idx="1"><c:v>{b}</c:v></c:pt></c:{kind}Lit></c:{tag}>"#
+        )
+    };
+    let body = format!("<w:p>{DRAWING}</w:p>");
+    let bubbles = format!(
+        "<c:bubbleChart><c:ser>{}{}{}</c:ser></c:bubbleChart>",
+        points("xVal", "num", ["1", "2"]),
+        points("yVal", "num", ["3", "4"]),
+        points("bubbleSize", "num", ["5", "6"])
+    );
+    let read = chart_pages(&body, &bubbles);
+    let series = &read.pages[0].charts[0].series[0];
+    assert_eq!(series.x_values, [Some(1.0), Some(2.0)]);
+    assert_eq!(series.values, [Some(3.0), Some(4.0)]);
+    assert_eq!(series.bubble_sizes, [Some(5.0), Some(6.0)]);
+    let plot = |tag: &str, labels: [&str; 2]| {
+        format!(
+            "<c:{tag}><c:ser>{}{}</c:ser></c:{tag}>",
+            points("cat", "str", labels),
+            points("val", "num", ["1", "2"])
+        )
+    };
+    let combined = [
+        plot("barChart", ["A", "B"]),
+        plot("lineChart", ["A", "B"]),
+        plot("areaChart", ["C", "D"]),
+    ];
+    let read = chart_pages(&body, &combined.concat());
+    let chart = &read.pages[0].charts[0];
+    assert_eq!(chart.categories, ["A", "B"]);
+    assert!(chart.series[0].categories.is_empty() && chart.series[1].categories.is_empty());
+    assert_eq!(chart.series[2].categories, ["C", "D"]);
 }

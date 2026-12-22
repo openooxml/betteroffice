@@ -91,6 +91,7 @@ pub struct PlacedParagraph<'a> {
 pub struct PlacedTable<'a> {
     pub block: &'a TableBlock,
     /// For an outer table, one row/cell/block path per following cell item.
+    #[doc(hidden)]
     pub cell_paths: Vec<Vec<(usize, usize, usize)>>,
     pub rows: Vec<PlacedRow>,
     pub continued_from_previous: bool,
@@ -350,14 +351,9 @@ fn place_layout_range<'a>(
             for kind in [HeaderFooterKind::Header, HeaderFooterKind::Footer] {
                 match input.headers_footers {
                     Some(payload) => {
-                        let (selected, missing) = band_for_page(payload, page, page_index, kind);
-                        if missing && window.is_some() {
-                            output.issues.push(PlacementIssue {
-                                page_index,
-                                kind: PlacementIssueKind::UnmeasuredBand,
-                            });
-                        }
-                        if let Some((band, hf_type)) = selected {
+                        if let Some((band, hf_type)) =
+                            band_for_page(payload, page, page_index, kind)
+                        {
                             let (items, readable) = bands
                                 .entry(std::ptr::from_ref(band) as usize)
                                 .or_insert_with(|| {
@@ -555,7 +551,7 @@ fn painted_band_for_page<'a>(
     if page.parity_filler == Some(true) {
         return None;
     }
-    band_for_page(payload, page, page_index, kind).0
+    band_for_page(payload, page, page_index, kind)
 }
 
 /// The header or footer variant the display list paints on `page`, with the role it shows it in.
@@ -564,20 +560,16 @@ fn band_for_page<'a>(
     page: &'a Page,
     page_index: usize,
     kind: HeaderFooterKind,
-) -> (
-    Option<(
-        &'a crate::header_footer::HeaderFooterVariant,
-        HeaderFooterType,
-    )>,
-    bool,
-) {
+) -> Option<(
+    &'a crate::header_footer::HeaderFooterVariant,
+    HeaderFooterType,
+)> {
     let page_number = if page.number > 0 {
         u64::from(page.number)
     } else {
         page_index as u64 + 1
     };
-    let requested = std::cell::Cell::new(None);
-    let selected = select_band_variant(
+    select_band_variant(
         &payload.variants,
         |variant| {
             (
@@ -601,19 +593,12 @@ fn band_for_page<'a>(
             has_refs: page.header_footer_refs.is_some(),
         },
         |kind, hf_type| {
-            let id = page
-                .header_footer_refs
+            page.header_footer_refs
                 .as_ref()
-                .and_then(|refs| refs_for(refs, kind, hf_type));
-            requested.set(id);
-            id
+                .and_then(|refs| refs_for(refs, kind, hf_type))
         },
         kind,
-    );
-    let missing = requested
-        .get()
-        .is_some_and(|id| selected.is_none_or(|(band, _)| band.r_id != id));
-    (selected, missing)
+    )
 }
 
 /// Every block of a header, footer or note story, which is placed whole: paragraphs with all

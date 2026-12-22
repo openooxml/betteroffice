@@ -244,12 +244,23 @@ def test_read_pages_honours_its_window(minimal_bytes: bytes) -> None:
     whole = document.read_pages()
     assert [page.index for page in whole] == [0, 1]
     assert whole[-1].text == whole.pages[1].text
-    with pytest.raises(IndexError):
-        whole[2]
+    assert [page.index for page in whole[1:]] == [1]
+    assert repr(whole[0]) == 'Page(index=0, text="Hello DOCX")'
+    for index in (2, -3, 1 << 128):
+        with pytest.raises(IndexError):
+            whole[index]
     for start, limit in ((2, None), (2, 1), (0, 0), (sys.maxsize, sys.maxsize)):
         past = document.read_pages(start, limit)
         assert (past.page_count, past.pages) == (2, [])
-    for start, limit in ((-1, None), (True, None), ("0", None), (0, -1), (0, True), (0, 1.5)):
+    for start, limit in (
+        (-1, None),
+        (True, None),
+        (1.5, None),
+        ("0", None),
+        (0, -1),
+        (0, True),
+        (0, 1.5),
+    ):
         with pytest.raises(ValueError):
             document.read_pages(start, limit)  # type: ignore[arg-type]
 

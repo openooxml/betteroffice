@@ -251,6 +251,9 @@ class PageChartSeries:
     @property
     def name(self) -> str | None: ...
     @property
+    def categories(self) -> list[str]:
+        """The series' own labels, when they differ from the chart's."""
+    @property
     def values(self) -> list[float | None]:
         """The numbers cached in the file; None is a blank.
 
@@ -259,6 +262,8 @@ class PageChartSeries:
     @property
     def x_values(self) -> list[float | None]:
         """Scatter and bubble charts only."""
+    @property
+    def bubble_sizes(self) -> list[float | None]: ...
     @property
     def number_format(self) -> str | None:
         """The format code of the values, such as ``0%``."""
@@ -272,12 +277,14 @@ class PageChart:
     @property
     def alt_text(self) -> str | None: ...
     @property
-    def categories(self) -> list[str]: ...
+    def categories(self) -> list[str]:
+        """The labels of the first series that has any."""
     @property
     def series(self) -> list[PageChartSeries]: ...
     @property
     def omitted_series(self) -> int:
-        """Series left out by the reader's limit of 1,024; 0 when the chart is whole."""
+        """Series left out by the reader's limits of 64 plots and 1,024 series; 0 when
+        the chart is whole."""
     @property
     def omitted_points(self) -> int:
         """Points left out by the reader's limits of 100,000 a series and 200,000 a
@@ -368,7 +375,9 @@ class Page:
         """Zero-based, as ``render_png`` takes it."""
     @property
     def text(self) -> str:
-        """The body in reading order: a line per paragraph and table row, tabs between cells."""
+        """The body in reading order: paragraphs and table rows start a new line, tabs
+        stand between cells. An equation reads as its characters in the order they
+        are painted, without its structure."""
     @property
     def paragraphs(self) -> list[PageParagraph]:
         """Table cells included, a repeated header row left out."""

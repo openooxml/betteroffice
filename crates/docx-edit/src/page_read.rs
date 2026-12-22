@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ptr;
+use std::rc::Rc;
 
 use docx_layout::header_footer::HeaderFooterKind;
 use docx_layout::page_text::{PageFields, page_fields, run_text};
@@ -36,7 +37,7 @@ pub struct DocumentPage {
     /// Zero-based physical page index.
     pub index: usize,
     /// Body text in reading order, including list markers and table rows. An
-    /// equation reads as its characters in order.
+    /// equation reads as its characters in the order they are painted.
     pub text: String,
     pub paragraphs: Vec<PageParagraph>,
     /// Outer tables. Nested tables belong to their cells.
@@ -116,6 +117,7 @@ pub struct PageChart {
     pub chart_type: String,
     pub title: Option<String>,
     pub alt_text: Option<String>,
+    /// The labels of the first series that has any.
     pub categories: Vec<String>,
     pub series: Vec<PageChartSeries>,
     /// Series excluded by parser limits.
@@ -129,9 +131,12 @@ pub struct PageChart {
 #[non_exhaustive]
 pub struct PageChartSeries {
     pub name: Option<String>,
+    /// The series' own labels, when they differ from the chart's.
+    pub categories: Vec<String>,
     pub values: Vec<Option<f64>>,
     /// The series' own scatter or bubble coordinates.
     pub x_values: Vec<Option<f64>>,
+    pub bubble_sizes: Vec<Option<f64>>,
     pub number_format: Option<String>,
 }
 
@@ -170,13 +175,18 @@ fn read_chart(block: &ChartBlock) -> Result<PageChart, String> {
                     || s.parse::<f64>()
                         .is_ok_and(|v| v == *n || (!v.is_finite() && !n.is_finite()))
             });
-        if result.categories.is_empty() && !numeric_labels {
-            result.categories = series.categories;
+        let mut categories = series.categories;
+        if numeric_labels || categories == result.categories {
+            categories.clear();
+        } else if result.categories.is_empty() {
+            result.categories = std::mem::take(&mut categories);
         }
         result.series.push(PageChartSeries {
             name: series.name,
+            categories,
             values: numbers(series.values),
             x_values: numbers(x),
+            bubble_sizes: numbers(series.bubble_sizes.unwrap_or_default()),
             number_format: series.value_format,
         });
     };
@@ -192,12 +202,28 @@ fn read_chart(block: &ChartBlock) -> Result<PageChart, String> {
     Ok(result)
 }
 
+/// Per row, the (column, row, cell) of each cell in it, with those merged down from rows above.
+type Grid = Vec<Vec<(usize, usize, usize)>>;
+
+fn grid(block: &TableBlock) -> Grid {
+    let mut rows = vec![Vec::new(); block.rows.len()];
+    for cell in docx_layout::table_grid::resolve_cell_grid(block) {
+        for row in rows.iter_mut().skip(cell.row_index).take(cell.row_span) {
+            row.push((cell.column_index, cell.row_index, cell.cell_index));
+        }
+    }
+    for row in &mut rows {
+        row.sort_unstable();
+    }
+    rows
+}
+
 #[derive(Default)]
 struct Seen {
     lines: HashMap<*const ParagraphBlock, usize>,
     blocks: HashSet<*const LayoutBlock>,
     units: HashMap<*const Run, Vec<u16>>,
-    columns: HashMap<*const TableBlock, HashMap<(usize, usize), usize>>,
+    grids: HashMap<*const TableBlock, Rc<Grid>>,
 }
 
 impl Seen {
@@ -418,6 +444,18 @@ impl Reader<'_> {
         out: &mut String,
     ) -> Result<(), String> {
         if !shape.is_deletion {
+            if let Some(fill) = &shape.fill
+                && fill.get("type").and_then(|v| v.as_str()) == Some("picture")
+                && self.body
+                && !context.repeated
+            {
+                self.picture(
+                    fill.get("pictureRelId").and_then(|v| v.as_str()),
+                    shape.description.as_deref(),
+                    shape.width,
+                    shape.height,
+                );
+            }
             if let Some(text) = &shape.inner_text {
                 self.inner(text, context, out)?;
             }
@@ -491,7 +529,7 @@ impl Reader<'_> {
                 _ if end == 0 => return,
                 Run::Image(image) => {
                     match &image.inline_math {
-                        _ if image.is_deletion == Some(true) => {}
+                        _ if image.is_deletion == Some(true) || image.deleted_math => {}
                         Some(math) => {
                             text.extend(math.items.iter().filter_map(|item| match item {
                                 MathItem::Glyph { text, .. } => Some(text.as_str()),
@@ -535,7 +573,11 @@ impl Reader<'_> {
                     } else {
                         0
                     };
-                    let end = if index == line.tail_run {
+                    // A fallback measure ends at zero on a last run that is not text.
+                    let whole = line.synthetic_fallback == Some(true)
+                        && line.tail_char == 0
+                        && index + 1 == block.runs.len();
+                    let end = if index == line.tail_run && !whole {
                         line.tail_char
                     } else {
                         usize::MAX
@@ -544,21 +586,21 @@ impl Reader<'_> {
                 }
             }
         }
-        if !text.trim().is_empty() {
-            let attrs = block.attrs.as_ref();
-            let marker = attrs
-                .filter(|a| {
-                    !continued_from_previous
-                        && a.list_marker_hidden != Some(true)
-                        && a.list_marker_revision.as_deref() != Some("del")
-                })
-                .and_then(|a| a.list_marker.as_ref())
-                .filter(|s| !s.is_empty())
-                .cloned();
-            if let Some(label) = &marker {
-                append(out, &format!("{label} {text}"));
-            } else {
-                append(out, &text);
+        let attrs = block.attrs.as_ref();
+        let marker = attrs
+            .filter(|a| {
+                !continued_from_previous
+                    && a.list_marker_hidden != Some(true)
+                    && a.list_marker_revision.as_deref() != Some("del")
+            })
+            .and_then(|a| a.list_marker.as_ref())
+            .filter(|s| !s.is_empty())
+            .cloned();
+        if !text.trim().is_empty() || marker.is_some() {
+            match &marker {
+                Some(label) if text.is_empty() => append(out, label),
+                Some(label) => append(out, &format!("{label} {text}")),
+                None => append(out, &text),
             }
             if self.body && !context.repeated {
                 let outline_level = if context.in_table || context.in_shape {
@@ -637,20 +679,32 @@ impl Reader<'_> {
                 self.item(item, context, &mut target.text)?;
             }
         }
+        let grid = Rc::clone(
+            self.seen
+                .grids
+                .entry(ptr::from_ref(table.block))
+                .or_insert_with(|| Rc::new(grid(table.block))),
+        );
         let mut rows = Vec::new();
         for placed in &table.rows {
             let r = placed.row_index;
             let row = &table.block.rows[r];
-            if row.tracked_del.is_some() {
-                continue;
-            }
             let mut cells = Vec::new();
-            for (c, cell) in row.cells.iter().enumerate() {
-                if !deleted_cell(cell) {
-                    let mut value = content.remove(&(r, c)).unwrap_or_default();
-                    value.set_span(cell, false);
-                    cells.push(value);
+            for &(_, origin, c) in &grid[r] {
+                let cell = &table.block.rows[origin].cells[c];
+                // A merged cell is read in its first row on the page, even if that row is deleted.
+                let value = content
+                    .remove(&(origin, c))
+                    .filter(|v| !v.text.is_empty() || !v.tables.is_empty());
+                if deleted_cell(cell) || (row.tracked_del.is_some() && value.is_none()) {
+                    continue;
                 }
+                let mut value = value.unwrap_or_default();
+                value.set_span(cell, origin < r);
+                cells.push(value);
+            }
+            if row.tracked_del.is_some() && cells.is_empty() {
+                continue;
             }
             rows.push(PageTableRow {
                 index: row.source_row.map_or(r, |index| index as usize),
@@ -660,43 +714,13 @@ impl Reader<'_> {
                 continued_on_next: placed.continued_on_next,
             });
         }
-        // A merged cell can still paint after its source row has left the page.
-        if !content.is_empty()
-            && let Some(row) = rows.iter_mut().find(|row| !row.repeated_header)
-        {
-            let columns = self
-                .seen
-                .columns
-                .entry(ptr::from_ref(table.block))
-                .or_insert_with(|| {
-                    docx_layout::table_grid::resolve_cell_grid(table.block)
-                        .into_iter()
-                        .map(|cell| ((cell.row_index, cell.cell_index), cell.column_index))
-                        .collect()
-                });
-            let mut carried = Vec::with_capacity(content.len());
-            for ((r, c), mut value) in content {
-                if !value.text.is_empty() || !value.tables.is_empty() {
-                    value.set_span(&table.block.rows[r].cells[c], true);
-                    carried.push((columns[&(r, c)], value));
-                }
-            }
-            carried.sort_unstable_by_key(|(column, _)| *column);
-            let mut carried = carried.into_iter().peekable();
-            let mut column = 0usize;
-            for cell in std::mem::take(&mut row.cells) {
-                while let Some((_, value)) = carried.next_if(|(start, _)| *start <= column) {
-                    column += value.grid_span.unwrap_or(1) as usize;
-                    row.cells.push(value);
-                }
-                column += cell.grid_span.unwrap_or(1) as usize;
-                row.cells.push(cell);
-            }
-            row.cells.extend(carried.map(|(_, value)| value));
-        }
         Ok(PageTable {
             rows,
-            continued_from_previous: table.continued_from_previous,
+            continued_from_previous: if depth == 0 {
+                table.continued_from_previous
+            } else {
+                table.rows.first().is_some_and(|row| row.row_index > 0)
+            },
             continued_on_next: table.continued_on_next,
         })
     }
@@ -717,9 +741,9 @@ fn deleted_cell(cell: &TableCell) -> bool {
 }
 
 impl PageTableCell {
-    fn set_span(&mut self, cell: &TableCell, carried: bool) {
+    fn set_span(&mut self, cell: &TableCell, merged_down: bool) {
         self.grid_span = cell.col_span.filter(|n| *n > 1.0).map(|n| n as u32);
-        self.v_merge = if carried || cell.merge_continuation == Some(true) {
+        self.v_merge = if merged_down || cell.merge_continuation == Some(true) {
             Some("continue".to_owned())
         } else if cell.row_span.is_some_and(|n| n > 1.0) {
             Some("restart".to_owned())
