@@ -1109,8 +1109,10 @@ impl WorkbookAuthority {
         writer.var_usize(update.len());
         let mut tail = Writer::new();
         base.row_styles.write(&mut tail);
-        let gridless = base.formats.iter().any(|format| format.hide_gridlines);
-        let sized = gridless
+        let created_tables = base.tables.iter().any(|table| table.created.is_some());
+        let write_gridlines =
+            created_tables || base.formats.iter().any(|format| format.hide_gridlines);
+        let sized = write_gridlines
             || base.formats.iter().any(|format| {
                 format.default_col_width.is_some() || format.base_col_width.is_some()
             });
@@ -1136,12 +1138,19 @@ impl WorkbookAuthority {
                     .collect::<Vec<_>>()
                     .write(&mut tail);
             }
-            if gridless {
+            if write_gridlines {
                 base.formats
                     .iter()
                     .map(|format| format.hide_gridlines)
                     .collect::<Vec<_>>()
                     .write(&mut tail);
+            }
+            if created_tables {
+                tail.var_usize(base.tables.len());
+                for table in &base.tables {
+                    table.style.write(&mut tail);
+                    table.created.write(&mut tail);
+                }
             }
         }
         Ok([writer.into_bytes(), update, tail.into_bytes()])
@@ -1274,6 +1283,15 @@ impl WorkbookAuthority {
             }
             for (format, hidden) in base.formats.iter_mut().zip(gridless) {
                 format.hide_gridlines = hidden;
+            }
+        }
+        if !reader.is_empty() {
+            if reader.var_usize()? != base.tables.len() {
+                return Err(SnapshotError::new("Recovery table count mismatch"));
+            }
+            for table in &mut base.tables {
+                table.style = Codec::read(&mut reader)?;
+                table.created = Codec::read(&mut reader)?;
             }
         }
         reader.finish()?;
@@ -8900,6 +8918,10 @@ mod tests {
         let model = recovery_checkpoint_model();
         let authority = WorkbookAuthority::from_model_with_client_id(&model, 109).unwrap();
         assert_eq!(authority.encode_recovery_state().unwrap(), MAIN_CHECKPOINT);
+        let restored =
+            WorkbookAuthority::restore_recovery_state(MAIN_CHECKPOINT, 105, 0, true, false)
+                .unwrap();
+        assert_eq!(restored.materialize().unwrap(), model);
     }
 
     #[test]

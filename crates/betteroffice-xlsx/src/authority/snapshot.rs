@@ -1057,6 +1057,7 @@ struct_codec!(Table {
     totals_rows,
     columns
 }; style = Vec::new(); created = None);
+struct_codec!(CreatedTable { style });
 enum_codec!(TableStyleElementType {
     WholeTable = 0, FirstColumnStripe = 1, SecondColumnStripe = 2, FirstRowStripe = 3,
     SecondRowStripe = 4, LastColumn = 5, FirstColumn = 6, HeaderRow = 7, TotalRow = 8,
