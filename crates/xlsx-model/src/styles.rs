@@ -1245,8 +1245,7 @@ impl Stylesheet {
             && format.fill != Fill::default()
             && !self.fills.contains(&format.fill)
         {
-            let held = self.fills.len();
-            self.fills.extend_from_slice(&RESERVED_FILLS[held..]);
+            reserve_fills(&mut self.fills, &self.cell_xfs);
         }
         if self.borders.is_empty() && format.border != Border::default() {
             self.borders.push(Border::default());
@@ -1680,9 +1679,11 @@ impl Stylesheet {
             return index;
         }
         let xf = Xf {
-            font: saved_default(&mut self.fonts, &mut self.saved_plain.font, &[]),
-            fill: saved_default(&mut self.fills, &mut self.saved_plain.fill, &RESERVED_FILLS),
-            border: saved_default(&mut self.borders, &mut self.saved_plain.border, &[]),
+            font: saved_default(&mut self.fonts, &mut self.saved_plain.font, |_| {}),
+            fill: saved_default(&mut self.fills, &mut self.saved_plain.fill, |fills| {
+                reserve_fills(fills, &self.cell_xfs);
+            }),
+            border: saved_default(&mut self.borders, &mut self.saved_plain.border, |_| {}),
             num_fmt_id: None,
             alignment: None,
             ..Xf::default()
@@ -1851,6 +1852,16 @@ const RESERVED_FILLS: [Fill; 2] = [
     },
 ];
 
+fn reserve_fills(fills: &mut Vec<Fill>, xfs: &[Xf]) {
+    if fills.len() >= RESERVED_FILLS.len() {
+        return;
+    }
+    fills.extend_from_slice(&RESERVED_FILLS[fills.len()..]);
+    let ids = xfs.iter().filter_map(|xf| xf.fill);
+    let last = ids.filter(|&id| id < 256).fold(1, u32::max);
+    fills.resize(last as usize + 1, Fill::None);
+}
+
 fn intern<T>(
     values: &mut Vec<T>,
     memo: &mut PoolMemo,
@@ -1912,10 +1923,10 @@ where
 
 /// a pool entry known to save as the default, appended when none is. `None` leaves the facet
 /// unset, which saves as entry 0, so only when entry 0 is that entry or the pool is empty.
-fn saved_default<T: Clone + Default + PartialEq>(
+fn saved_default<T: Default + PartialEq>(
     pool: &mut Vec<T>,
     saved: &mut Option<u32>,
-    reserved: &[T],
+    before_append: impl FnOnce(&mut Vec<T>),
 ) -> Option<u32> {
     if pool.is_empty() {
         return None;
@@ -1925,9 +1936,7 @@ fn saved_default<T: Clone + Default + PartialEq>(
         Some(0) => None,
         Some(index) => Some(index),
         None => {
-            if pool.len() < reserved.len() {
-                pool.extend_from_slice(&reserved[pool.len()..]);
-            }
+            before_append(pool);
             pool.push(default);
             let index = (pool.len() - 1) as u32;
             *saved = Some(index);
@@ -2489,6 +2498,35 @@ mod tests {
             assert_eq!(fill_id(&mut new_ss, &red), Some(2));
             assert_eq!(new_ss.fills, after_new);
         }
+    }
+
+    #[test]
+    fn missing_named_fills_are_reserved_again_after_rollback() {
+        let mut ss = Stylesheet {
+            fills: vec![Fill::Solid(Color::Rgb("#00aa00".into()))],
+            cell_xfs: [0, 5, 2, 256, u32::MAX]
+                .into_iter()
+                .map(|id| Xf {
+                    fill: Some(id),
+                    ..Xf::default()
+                })
+                .collect(),
+            ..Stylesheet::default()
+        };
+        let marks = ss.pool_marks();
+        for rgb in ["#ff0000", "#0000ff"] {
+            let format = CellFormat {
+                fill: Fill::Solid(Color::Rgb(rgb.into())),
+                ..CellFormat::default()
+            };
+            let index = ss.intern_cell_format(&format).unwrap().unwrap();
+            assert_eq!(ss.xf(index).unwrap().fill, Some(6));
+            assert!(ss.fills[2..6].iter().all(|fill| *fill == Fill::None));
+            ss.restore_pools(marks);
+            assert_eq!(ss.fills.len(), 1);
+        }
+        let index = ss.plain_xf();
+        assert_eq!(ss.xf(index).unwrap().fill, Some(6));
     }
 
     #[test]

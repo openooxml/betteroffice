@@ -183,6 +183,24 @@ fn one_none_package() -> Vec<u8> {
     )
 }
 
+fn workbook_with_b1(fill: &str, b1_fill_id: u32) -> Workbook {
+    let fills = format!(r#"<fills count="1">{fill}</fills>"#);
+    let xfs = format!(
+        r#"<cellXfs count="2"><xf fontId="0" fillId="0"/><xf fillId="{b1_fill_id}"/></cellXfs>"#
+    );
+    let sheet = sheet_with_a1().replace("</row>", r#"<c r="B1" s="1"><v>2</v></c></row>"#);
+    Workbook::open(&package(Some(styles_with_fills(&fills, &xfs)), sheet)).unwrap()
+}
+
+fn assert_b1_unfilled(workbook: &Workbook, saved: &[u8], id: u32) {
+    assert_eq!(saved_cell_fill_id(saved, "B1"), id);
+    let reopened = Workbook::open(saved).unwrap();
+    for model in [workbook.model(), reopened.model()] {
+        let style = model.sheets[0].effective_style(CellRef::new(0, 1));
+        assert_eq!(model.styles.cell_format(style).fill, xlsx_model::Fill::None);
+    }
+}
+
 #[test]
 fn model_cell_colour_is_saved_at_id_two() {
     let mut workbook = model_workbook();
@@ -258,6 +276,111 @@ fn file_with_only_none_gets_a_colour_at_id_two() {
     let styles = styles_xml(&saved);
     assert_fills(&styles, &[NONE_FILL, GRAY_FILL, RED_FILL]);
     assert_eq!(saved_cell_fill_id(&saved, "A1"), 2);
+}
+
+#[test]
+fn clearing_the_only_colour_keeps_the_font_and_skips_named_fill_ids_on_save() {
+    for (b1_id, new_id) in [(0, 2), (2, 3)] {
+        let mut workbook = workbook_with_b1(GREEN_FG_FILL, b1_id);
+        workbook
+            .patch_range_style(
+                SheetId(0),
+                CellRange::parse_a1("A1").unwrap(),
+                StylePatch {
+                    clear: vec![xlsx_ops::StyleProperty::FillColor],
+                    ..StylePatch::default()
+                },
+                opts(),
+            )
+            .unwrap();
+        assert_eq!(workbook.model().styles.fills.len(), 1);
+        let saved = workbook.save().unwrap();
+        let mut expected = vec![GREEN_FG_FILL, GRAY_FILL];
+        expected.resize(new_id as usize + 1, NONE_FILL);
+        assert_fills(&styles_xml(&saved), &expected);
+        assert_eq!(saved_cell_fill_id(&saved, "A1"), new_id);
+        let reopened = Workbook::open(&saved).unwrap();
+        let model = reopened.model();
+        let style = model.sheets[0].effective_style(CellRef::new(0, 0));
+        let format = model.styles.cell_format(style);
+        assert_eq!(format.font.name.as_deref(), Some("Calibri"));
+        assert_eq!(format.fill, xlsx_model::Fill::None);
+        if b1_id == 2 {
+            assert_b1_unfilled(&workbook, &saved, b1_id);
+        }
+    }
+}
+
+#[test]
+fn applying_the_only_colour_reserves_gray125_only_for_new_xml() {
+    let alternate = GREEN_FG_FILL.replace("FF00AA00", "0000AA00");
+    let xfs = one_xf().replace(r#"fillId="0""#, r#"fillId="0" applyFill="0""#);
+    for fill in [alternate.as_str(), GREEN_FG_FILL] {
+        let fills = format!(r#"<fills count="1">{fill}</fills>"#);
+        let source = package(Some(styles_with_fills(&fills, &xfs)), sheet_with_a1());
+        let mut workbook = Workbook::open(&source).unwrap();
+        colour(&mut workbook, "A1", "#00AA00");
+        assert_eq!(workbook.model().styles.fills.len(), 1);
+        let saved = workbook.save().unwrap();
+        if fill == GREEN_FG_FILL {
+            assert_fills(&styles_xml(&saved), &[GREEN_FG_FILL]);
+            assert_eq!(saved_cell_fill_id(&saved, "A1"), 0);
+        } else {
+            assert_fills(&styles_xml(&saved), &[fill, GRAY_FILL, GREEN_FG_FILL]);
+            assert_eq!(saved_cell_fill_id(&saved, "A1"), 2);
+        }
+    }
+}
+
+#[test]
+fn new_colours_skip_missing_fills_named_by_other_cells() {
+    for id in [2, 5, 255] {
+        let mut workbook = workbook_with_b1(NONE_FILL, id);
+        let mut expected = vec![NONE_FILL, GRAY_FILL];
+        expected.resize(id as usize + 1, NONE_FILL);
+        colour(&mut workbook, "A1", "#FF0000");
+        expected.push(RED_FILL);
+        let saved = workbook.save().unwrap();
+        assert_fills(&styles_xml(&saved), &expected);
+        assert_eq!(saved_cell_fill_id(&saved, "A1"), id + 1);
+        assert_b1_unfilled(&workbook, &saved, id);
+
+        colour(&mut workbook, "A2", "#0000FF");
+        expected.push(BLUE_FILL);
+        let saved = workbook.save().unwrap();
+        assert_fills(&styles_xml(&saved), &expected);
+        assert_eq!(saved_cell_fill_id(&saved, "A1"), id + 1);
+        assert_eq!(saved_cell_fill_id(&saved, "A2"), id + 2);
+        assert_b1_unfilled(&workbook, &saved, id);
+    }
+}
+
+#[test]
+fn oversized_fill_ids_do_not_grow_the_fill_list() {
+    for id in [256, 65535, u32::MAX] {
+        let mut workbook = workbook_with_b1(NONE_FILL, id);
+        colour(&mut workbook, "A1", "#FF0000");
+        assert_eq!(workbook.model().styles.fills.len(), 3);
+        let saved = workbook.save().unwrap();
+        assert_fills(&styles_xml(&saved), &[NONE_FILL, GRAY_FILL, RED_FILL]);
+        assert_eq!(saved_cell_fill_id(&saved, "A1"), 2);
+        assert_b1_unfilled(&workbook, &saved, id);
+    }
+}
+
+#[test]
+fn undo_then_another_colour_keeps_the_named_fill_unfilled() {
+    let mut workbook = workbook_with_b1(NONE_FILL, 2);
+    colour(&mut workbook, "A1", "#FF0000");
+    workbook.undo(opts()).unwrap();
+    colour(&mut workbook, "A1", "#0000FF");
+    let saved = workbook.save().unwrap();
+    assert_fills(
+        &styles_xml(&saved),
+        &[NONE_FILL, GRAY_FILL, NONE_FILL, RED_FILL, BLUE_FILL],
+    );
+    assert_eq!(saved_cell_fill_id(&saved, "A1"), 4);
+    assert_b1_unfilled(&workbook, &saved, 2);
 }
 
 #[test]
