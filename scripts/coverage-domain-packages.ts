@@ -1,11 +1,12 @@
-// Runs bun test --coverage over the four domain packages and prints one line-coverage
-// row per package. Report-only: no floor is enforced.
+// Runs bun test --coverage over the xlsx, pptx and vsdx packages and prints one
+// line-coverage row per package. Report-only: no floor is enforced. packages/docx is
+// left out because bun does not finish a coverage run over its tests.
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-export const PACKAGES = ['docx', 'xlsx', 'pptx', 'vsdx'] as const;
+export const PACKAGES = ['xlsx', 'pptx', 'vsdx'] as const;
 
 export interface FileCoverage {
   path: string;
@@ -114,6 +115,7 @@ if (import.meta.main) {
   }
   console.log(formatTable([...rows, { name: 'total', summary: combine(rows.map((row) => row.summary)) }]));
   console.log('\nreport-only: no coverage floor is enforced.');
+  console.log('packages/docx is not measured: bun does not finish a coverage run over its tests.');
   if (failures.length > 0) {
     for (const failure of failures) console.error(failure);
     process.exit(1);
