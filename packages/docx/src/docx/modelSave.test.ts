@@ -7,7 +7,7 @@ import { createEmptyDocx, repackDocx, repackDocxWithWarnings } from './rezip';
 import { rezipPartsToArrayBuffer, toBytes } from './rezip/parts';
 import {
   modelPartsRewrittenWarning,
-  permissionRangesDroppedWarnings,
+  permissionRangesDroppedWarning,
   readModelSaveDirectory,
 } from './modelSave';
 import { writeDocumentWithRust } from './rustSaveFacade';
@@ -468,6 +468,8 @@ test('an edited model names the permission ranges its save drops and writes the 
   };
   wrap('word/document.xml', '<w:r><w:t>EDIT ME', '<w:permStart w:id="7" w:edGrp="everyone"/>', '<w:permEnd w:id="7"/>');
   wrap('word/document.xml', '<w:r><w:t>Opening', '<w:permStart w:id="9" w:ed="a@b.example"/>', '<w:permEnd w:id="9"/>');
+  wrap('word/header1.xml', '<w:r><w:t>Header', '<w:permStart w:id="11" w:edGrp="everyone"/>', '<w:permEnd w:id="11"/>');
+  wrap('word/footnotes.xml', '<w:r><w:t>Footnote', '<w:permStart w:id="12" w:edGrp="everyone"/>', '<w:permEnd w:id="12"/>');
   const bytes = new Uint8Array(rezipPartsToArrayBuffer(parts));
   await expectUnchanged(bytes);
 
@@ -480,10 +482,14 @@ test('an edited model names the permission ranges its save drops and writes the 
     const plain = await writeDocumentWithRust(plainDocument, plainDocument.originalBuffer!);
     const saved = await repackDocxWithWarnings(document);
     expect(new Uint8Array(saved.buffer)).toEqual(new Uint8Array(plain.buffer));
-    expect(new TextDecoder().decode(unzipContainer(new Uint8Array(saved.buffer))['word/document.xml']))
-      .not.toContain('w:perm');
+    const written = unzipContainer(new Uint8Array(saved.buffer));
+    const dropped = Object.entries({
+      'word/document.xml': ['9', '7'], 'word/footnotes.xml': ['12'], 'word/header1.xml': ['11'],
+    }).filter(([part]) => !new TextDecoder().decode(written[part]).includes('w:perm'))
+      .map(([part, ids]) => ({ part, ids }));
+    expect(dropped.map(({ part }) => part)).toContain('word/document.xml');
     expect(saved.warnings.slice(plain.warnings.length + 1)).toEqual([
-      'DOCX_PERMISSION_RANGES_DROPPED {"part":"word/document.xml","ids":["9","7"]}',
+      `DOCX_PERMISSION_RANGES_DROPPED ${JSON.stringify(dropped)}`,
     ]);
   } finally {
     setSystemTime();
@@ -511,13 +517,43 @@ test('the dropped permission ranges warning names each part and every range that
     'word/footer1.xml': `<f>${start(8)}Same${end(8)}</f>`,
     'word/styles.xml': '<s/>',
   });
-  expect(permissionRangesDroppedWarnings(original, written)).toEqual([
-    'DOCX_PERMISSION_RANGES_DROPPED {"part":"word/document.xml","ids":["2","3","5","6"]}',
-    'DOCX_PERMISSION_RANGES_DROPPED {"part":"word/footnotes.xml","ids":["10"]}',
-    'DOCX_PERMISSION_RANGES_DROPPED {"part":"word/header1.xml","ids":["4"]}',
-  ]);
-  expect(permissionRangesDroppedWarnings(original, original)).toEqual([]);
-  expect(permissionRangesDroppedWarnings(original, new ArrayBuffer(0))).toEqual([]);
+  const warning = `DOCX_PERMISSION_RANGES_DROPPED ${JSON.stringify([
+    { part: 'word/document.xml', ids: ['2', '3', '5', '6'] },
+    { part: 'word/footnotes.xml', ids: ['10'] },
+    { part: 'word/header1.xml', ids: ['4'] },
+  ])}`;
+  expect(permissionRangesDroppedWarning(original, written)).toBe(warning);
+  expect(permissionRangesDroppedWarning(original, original)).toBeUndefined();
+  expect(permissionRangesDroppedWarning(original, new ArrayBuffer(0))).toBeUndefined();
+
+  const single = (xml: string) => zip({ 'word/document.XML': xml });
+  const quoted = single(`<d><w:permStart w:ed="A id='1'" w:id="7"/>Text<w:permEnd w:id="7"/></d>`);
+  expect(permissionRangesDroppedWarning(quoted, single('<d>Text</d>'))).toBe(
+    'DOCX_PERMISSION_RANGES_DROPPED [{"part":"word/document.XML","ids":["7"]}]'
+  );
+  const commented = single(
+    `<d><!--${start(7)}${'<w:permStart '.repeat(50_000)}"${'a'.repeat(50_000)}--><![CDATA[${start(8)}]]></d>`
+  );
+  expect(permissionRangesDroppedWarning(commented, single('<d/>'))).toBeUndefined();
+  const unclosed = single(`<d>${'<w:permStart '.repeat(50_000)}<w:permStart ${'a'.repeat(200_000)}></d>`);
+  expect(permissionRangesDroppedWarning(unclosed, unclosed)).toBeUndefined();
+
+  const trailing = new Uint8Array(original.byteLength + 1);
+  trailing.set(new Uint8Array(original));
+  expect(readModelSaveDirectory(trailing.buffer)).toBeUndefined();
+  expect(permissionRangesDroppedWarning(trailing.buffer, written)).toBe(warning);
+});
+
+test('the dropped permission ranges warning reads the copy of a text box that Word shows', () => {
+  const pair = '<w:permStart w:id="4" w:edGrp="everyone"/>Box<w:permEnd w:id="4"/>';
+  const box = (choice: string, fallback: string) => rezipPartsToArrayBuffer(new Map([['word/document.xml', toBytes(
+    `<d><mc:AlternateContent><mc:Choice Requires="wps">${choice}</mc:Choice>${fallback}</mc:AlternateContent></d>`
+  )]]));
+  const source = box(pair, `<mc:Fallback>${pair}</mc:Fallback>`);
+  const warning = 'DOCX_PERMISSION_RANGES_DROPPED [{"part":"word/document.xml","ids":["4"]}]';
+  expect(permissionRangesDroppedWarning(source, box('Box', `<mc:Fallback>${pair}</mc:Fallback>`))).toBe(warning);
+  expect(permissionRangesDroppedWarning(source, box(pair, '<mc:Fallback/>'))).toBeUndefined();
+  expect(permissionRangesDroppedWarning(box(pair + pair, ''), box(pair, ''))).toBe(warning);
 });
 
 function toZip64(bytes: Uint8Array): Uint8Array {
