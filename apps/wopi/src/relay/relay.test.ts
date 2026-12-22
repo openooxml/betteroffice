@@ -734,12 +734,13 @@ describe("collab relay", () => {
       return slow.received >= queue.length + 11;
     }, "whole queue and the frame behind it", 30_000);
     const behind = Buffer.concat(slow.chunks).subarray(queue.length);
-    const ping = behind[0] === 0x89 ? behind.subarray(2, 2 + behind[1]!) : null;
-    if (ping) slow.raw.write(Buffer.concat([Buffer.from([0x8a, 0x80 | ping.length, 0, 0, 0, 0]), ping]));
+    expect(behind[0]).toBe(0x89);
+    const ping = behind.subarray(2, 2 + behind[1]!);
+    slow.raw.write(Buffer.concat([Buffer.from([0x8a, 0x80 | ping.length, 0, 0, 0, 0]), ping]));
     await waitFor(() => slow.ended, "end of the slow connection", 5_000);
     const all = Buffer.concat(slow.chunks);
     expect(all.subarray(0, queue.length).equals(queue)).toBe(true);
-    expect(all.subarray(queue.length + (ping ? 2 + ping.length : 0)).equals(Buffer.concat([Buffer.from([0x88, close.length]), close]))).toBe(true);
+    expect(all.subarray(queue.length + 2 + ping.length).equals(Buffer.concat([Buffer.from([0x88, close.length]), close]))).toBe(true);
 
     const again = await connect();
     again.raw.resume();
@@ -825,6 +826,15 @@ describe("collab relay", () => {
       expect(attach()).toBe(true);
       pong();
       expect(log).toHaveLength(3);
+    });
+
+    test("is ended when something is queued again behind the last byte", async () => {
+      const { log, drain, pong, attach } = await closing();
+      expect(drain(0)).toBe(104_000);
+      expect(drain(3)).toBeUndefined();
+      pong();
+      expect(log).toEqual(["send", "ping", "terminate"]);
+      expect(attach()).toBe(true);
     });
 
     test("gets more time only when the queue is shorter than ever before", async () => {

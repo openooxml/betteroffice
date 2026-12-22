@@ -344,7 +344,8 @@ export class CollabRelay {
     const closing = this.#forgetClosing(ws);
     if (!closing) return;
     try {
-      ws.close(closing.code, closing.reason);
+      if (queuedBytes(ws) > 0) ws.terminate?.();
+      else ws.close(closing.code, closing.reason);
     } catch {}
   }
 
