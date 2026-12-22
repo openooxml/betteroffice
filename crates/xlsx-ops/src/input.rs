@@ -3,7 +3,9 @@
 
 use xlsx_calc::parser::parse_formula_for_cell;
 use xlsx_calc::{EvalContext, reads_other_workbook};
-use xlsx_model::numfmt::{NumberSeparators, builtin_format_code, format_renders_date, format_value};
+use xlsx_model::numfmt::{
+    NumberSeparators, builtin_format_code, format_renders_date, format_value,
+};
 use xlsx_model::{CellProvider, CellValue, DateSystem, FormatCode, SheetId};
 
 use crate::op::CellState;
