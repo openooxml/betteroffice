@@ -59,15 +59,10 @@ impl EditingDoc {
         ids.adopt(&self.ids);
         let mut clients = self.checkpoint_ids.lock().unwrap().clone();
         clients.insert(self.client_id, Arc::new(ids));
-        let saved_revision_ids = {
-            let saved = self.saved_revision_ids.lock().unwrap();
-            SavedRevisionIds {
-                ledger: saved.ledger.clone(),
-                superseded: saved.superseded.clone(),
-                held_version: saved.held_version.clone().filter(|v| *v == self.version()),
-                pending: Vec::new(),
-            }
-        };
+        let mut saved_revision_ids = self.saved_revision_ids.lock().unwrap().clone();
+        saved_revision_ids.held_version = saved_revision_ids
+            .held_version
+            .filter(|version| *version == self.version());
         Ok(SessionCheckpoint {
             client_id: self.client_id,
             source_session: self.checkpoint_source_session(),

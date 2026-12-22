@@ -1018,32 +1018,22 @@ struct WorkCounts {
     provenance_story_scans: AtomicU64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct SavedRevisionIds {
     ledger: BTreeMap<u32, String>,
     superseded: HashSet<u32>,
     held_version: Option<DocumentVersion>,
-    pending: Vec<BTreeMap<u32, String>>,
 }
 
 impl SavedRevisionIds {
-    fn record(&mut self, assigned: BTreeMap<u32, String>) {
-        if self.ledger.is_empty() {
-            self.ledger = assigned;
+    fn record(&mut self, mut assigned: BTreeMap<u32, String>) {
+        if self.ledger.is_empty() || assigned.is_empty() {
+            self.ledger.append(&mut assigned);
             return;
         }
-        let changed: HashSet<_> = assigned
-            .iter()
-            .filter(|(id, revision)| {
-                self.ledger.get(*id) != Some(*revision) || self.superseded.contains(*id)
-            })
-            .map(|(_, revision)| revision)
-            .collect();
-        if changed.is_empty() {
-            return;
-        }
+        let revisions: HashSet<_> = assigned.values().collect();
         for (&id, revision) in &self.ledger {
-            if changed.contains(revision) && !assigned.contains_key(&id) {
+            if revisions.contains(revision) && !assigned.contains_key(&id) {
                 self.superseded.insert(id);
             }
         }

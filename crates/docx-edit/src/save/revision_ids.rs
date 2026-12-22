@@ -99,22 +99,16 @@ pub(super) fn assign_projected_revision_ids(
     }
     let mut source = Collected::default();
     source.reserve_source_ids(original_parts);
-    let previous = saved
-        .pending
-        .iter()
-        .rev()
-        .flatten()
-        .chain(&saved.ledger)
-        .filter_map(|(&id, revision)| {
-            if handles.explicit.contains_key(&id) {
-                return None;
-            }
-            let handle = handles
-                .placeholders
-                .get(revision)
-                .filter(|_| !saved.superseded.contains(&id));
-            Some((id, handle.copied().unwrap_or(0)))
-        });
+    let previous = saved.ledger.iter().filter_map(|(&id, revision)| {
+        if handles.explicit.contains_key(&id) {
+            return None;
+        }
+        let handle = handles
+            .placeholders
+            .get(revision)
+            .filter(|_| !saved.superseded.contains(&id));
+        Some((id, handle.copied().unwrap_or(0)))
+    });
     let assigned = assign(
         request,
         session,
@@ -211,7 +205,7 @@ fn assign(
         }
         max = max.max(id);
         if let Some(count) = found.sites.get_mut(&placeholder) {
-            count.assigned.get_or_insert(id);
+            count.assigned = Some(id);
         }
     }
     let mut next = max;

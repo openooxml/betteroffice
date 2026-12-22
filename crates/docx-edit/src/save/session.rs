@@ -20,7 +20,7 @@ use docx_parse::serializer::{
 };
 use docx_parse::xml::{ParseBudget, ParseLimits, XmlDocument, XmlElement, XmlNode, parse_xml};
 use docx_parse::{BlockContent, S9DocumentWire, story_block_elements};
-use ooxml_opc::{PackageBytes, RetainedPackage};
+use ooxml_opc::RetainedPackage;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use yrs::{Map, ReadTxn, Transact};
@@ -38,7 +38,7 @@ use crate::projection::{
     ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput, ProjectionRevisionIds,
     runs,
 };
-use crate::{DocumentVersion, EditingDoc, SegmentContent};
+use crate::{EditingDoc, SegmentContent};
 
 const DEFAULT_NOW: &str = "1970-01-01T00:00:00.000Z";
 const BODY_STORY: &str = "body";
@@ -279,15 +279,18 @@ impl PreparedSave {
         &mut self,
         doc: &EditingDoc,
         original_parts: &[(String, Vec<u8>)],
-    ) -> Result<BTreeMap<u32, String>, SessionSaveError> {
-        assign_projected_revision_ids(
+    ) -> Result<(), SessionSaveError> {
+        let mut saved = doc.saved_revision_ids.lock().unwrap();
+        let assigned = assign_projected_revision_ids(
             &mut self.request,
             &self.session_revision_placeholders,
             original_parts,
             &self.save_revision_ids,
-            &doc.saved_revision_ids.lock().unwrap(),
+            &saved,
         )
-        .map_err(SessionSaveError::RevisionIds)
+        .map_err(SessionSaveError::RevisionIds)?;
+        saved.record(assigned);
+        Ok(())
     }
 }
 
@@ -363,41 +366,18 @@ impl EditingDoc {
             };
             return Ok(saved);
         };
-        let original_parts = ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
-        let assigned = prepared.assign_revision_ids(self, &original_parts)?;
-        self.saved_revision_ids
-            .lock()
-            .unwrap()
-            .pending
-            .push(assigned);
-        let result = Self::write_native(prepared, original_parts, source, options);
-        let assigned = self
-            .saved_revision_ids
-            .lock()
-            .unwrap()
-            .pending
-            .pop()
-            .unwrap();
-        let saved = result?;
-        self.record_revision_ids(version, assigned, false);
-        Ok(saved)
-    }
-
-    fn write_native(
-        prepared: PreparedSave,
-        original_parts: Vec<(String, Vec<u8>)>,
-        source: PackageBytes,
-        options: &SessionSaveOptions,
-    ) -> Result<SessionSave, SessionSaveError> {
-        let (bytes, report) =
+        let (bytes, report) = {
+            let original_parts =
+                ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
+            prepared.assign_revision_ids(self, &original_parts)?;
             write_docx_s13_parts_with_report(prepared.request, &original_parts, Some(&source))
-                .map_err(|error| SessionSaveError::Write(error.to_string()))?;
-        drop(original_parts);
+                .map_err(|error| SessionSaveError::Write(error.to_string()))?
+        };
         let mut saved_parts: BTreeMap<_, _> = ooxml_opc::unzip_parts(&bytes)
             .map_err(SessionSaveError::Write)?
             .into_iter()
             .collect();
-        if options.update_modified_date || options.modified_by.is_some() {
+        if stamping {
             let core = saved_parts
                 .get(CORE_PROPERTIES_PART)
                 .ok_or(Unsupported::PackageMetadata)?;
@@ -428,6 +408,9 @@ impl EditingDoc {
             body.verify(None, &report)?;
         }
         changed_parts.extend(saved_parts.into_keys());
+        if self.version() == version {
+            self.saved_revision_ids.lock().unwrap().held_version = None;
+        }
         Ok(SessionSave {
             bytes,
             report: SessionSaveReport {
@@ -455,38 +438,15 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<(), SessionSaveError> {
-        if !options.revision_ids.is_empty()
-            && self
-                .saved_revision_ids
-                .lock()
-                .unwrap()
-                .held_version
-                .is_some()
-        {
+        if options.revision_ids.is_empty() {
+            return Ok(());
+        }
+        if self.saved_revision_ids.lock().unwrap().held_version.is_some() {
             return Err(SessionSaveError::Write(
                 "explicit revision ids need a session that holds no saved revision ids".to_owned(),
             ));
         }
         Ok(())
-    }
-
-    fn record_revision_ids(
-        &self,
-        version: DocumentVersion,
-        assigned: BTreeMap<u32, String>,
-        hold: bool,
-    ) {
-        let mut saved = self.saved_revision_ids.lock().unwrap();
-        let current = self.version();
-        if current == version {
-            saved.held_version = hold.then_some(version);
-        } else if saved.held_version.as_ref() == Some(&current) {
-            for (id, revision) in assigned {
-                saved.ledger.entry(id).or_insert(revision);
-            }
-            return;
-        }
-        saved.record(assigned);
     }
 
     pub(crate) fn save_docx_request_with_body_check(
@@ -525,8 +485,10 @@ impl EditingDoc {
         } else {
             ooxml_opc::unzip_parts(&source.bytes()).map_err(SessionSaveError::Write)?
         };
-        let assigned = prepared.assign_revision_ids(self, &parts)?;
-        self.record_revision_ids(version, assigned, options.revision_ids.is_empty());
+        prepared.assign_revision_ids(self, &parts)?;
+        if options.revision_ids.is_empty() && self.version() == version {
+            self.saved_revision_ids.lock().unwrap().held_version = Some(version);
+        }
         Ok(Some(prepared))
     }
 

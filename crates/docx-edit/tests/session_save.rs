@@ -1419,6 +1419,24 @@ fn explicit_ids_are_allowed_after_a_plain_native_save() {
     assert_eq!(revision_ids(&saved.bytes), revision_ids(&explicit.bytes));
 }
 
+#[test]
+fn default_save_keeps_the_explicit_id_of_a_tracked_split() {
+    let session = revision_session(&package(SELECTIVE_BODY));
+    let context = EditCtx::local(REVIEWER, DATE).suggesting();
+    let split = session
+        .split_paragraph(&context, Position::new("body", 2), None)
+        .unwrap();
+    let explicit = session
+        .save_docx_with_options(&SessionSaveOptions {
+            revision_ids: revision_mapping(&split.revision_ids[0], 41),
+            ..SessionSaveOptions::default()
+        })
+        .unwrap();
+    assert_eq!(paragraph_mark_id(&explicit.bytes, "w:ins"), 41);
+    let saved = session.save_docx().unwrap();
+    assert_eq!(paragraph_mark_id(&saved.bytes, "w:ins"), 41);
+}
+
 fn session_with_insertions(source: &[u8]) -> (EditingDoc, String, String) {
     let session = EditingDoc::new(7);
     seed_from_docx(&session, source).unwrap();

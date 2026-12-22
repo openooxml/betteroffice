@@ -2,4 +2,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-DOCX saves now preserve tracked change IDs across saves and checkpoints so accepting or rejecting an earlier ID cannot affect a different change unless you explicitly reassign that ID.
+betteroffice-docx-edit: tracked changes keep their Word IDs across saves and checkpoints unless you explicitly reassign them.
