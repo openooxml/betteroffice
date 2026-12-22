@@ -3,7 +3,7 @@
 
 use xlsx_calc::parser::parse_formula_for_cell;
 use xlsx_calc::{EvalContext, reads_other_workbook};
-use xlsx_model::numfmt::NumberSeparators;
+use xlsx_model::numfmt::{NumberSeparators, builtin_format_code, format_renders_date, format_value};
 use xlsx_model::{CellProvider, CellValue, DateSystem, FormatCode, SheetId};
 
 use crate::op::CellState;
@@ -111,11 +111,42 @@ fn parse_literal(input: &str, separators: NumberSeparators) -> ParsedInput {
     ParsedInput::Text(input.to_string())
 }
 
+#[doc(hidden)]
+pub fn date_input(
+    value: f64,
+    format: FormatCode<'_>,
+    date_system: DateSystem,
+    separators: NumberSeparators,
+) -> Option<String> {
+    let code = match format {
+        FormatCode::Builtin(id) => builtin_format_code(id)?,
+        FormatCode::Custom(code) => code,
+    };
+    if !format_renders_date(code, value) {
+        return None;
+    }
+    let pattern = if value < 1.0 {
+        "h:mm:ss AM/PM"
+    } else {
+        match (day_first(&format, false), value.fract() == 0.0) {
+            (true, true) => "d/m/yyyy",
+            (false, true) => "m/d/yyyy",
+            (true, false) => "d/m/yyyy h:mm:ss AM/PM",
+            (false, false) => "m/d/yyyy h:mm:ss AM/PM",
+        }
+    };
+    let text = format_value(&CellValue::Number { value }, pattern, date_system).text;
+    match parse_input_with_separators(&text, format, date_system, None, separators).0 {
+        ParsedInput::Number(parsed) if parsed.to_bits() == value.to_bits() => Some(text),
+        _ => None,
+    }
+}
+
 /// whether typed dates are read day first in a cell with this format. excel's
 /// order is only known for `/`; for others `weekday` counts a weekday as the day.
 fn day_first(format: &FormatCode<'_>, weekday: bool) -> bool {
     let code = match format {
-        FormatCode::Builtin(id) => xlsx_model::numfmt::builtin_format_code(*id).unwrap_or(""),
+        FormatCode::Builtin(id) => builtin_format_code(*id).unwrap_or(""),
         FormatCode::Custom(code) => code,
     };
     let mut quoted = false;

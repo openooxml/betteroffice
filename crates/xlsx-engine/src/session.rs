@@ -168,8 +168,8 @@ struct CellPosition {
 
 #[derive(Deserialize)]
 struct RangeArgs {
-    #[serde(default, rename = "formatConventions")]
-    separators: NumberSeparators,
+    #[serde(rename = "formatConventions")]
+    separators: Option<NumberSeparators>,
     sheet: u32,
     range: String,
 }

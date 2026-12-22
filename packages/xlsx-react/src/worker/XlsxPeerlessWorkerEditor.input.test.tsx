@@ -154,6 +154,25 @@ it('uses formatLocale for typing, the grid and F2 while workbook reads stay inva
   expect(await read()).toBe('1234.56');
 });
 
+it('shows dates in the formula bar and F2 and preserves the serial and format on Enter', async () => {
+  const { view, session, api } = await mount(false);
+  await enter(view, '2026-12-31');
+  const version = await api.version();
+  const format = await session.call.captureFormat(0, 'A1');
+  const name = view.getByTestId('xlsx-name-box');
+  fireEvent.change(name, { target: { value: 'A1' } });
+  fireEvent.keyDown(name, { key: 'Enter' });
+  const formula = view.getByTestId('xlsx-formula-input') as HTMLInputElement;
+  await waitFor(() => expect(formula.value).toBe('12/31/2026'));
+  fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'F2' });
+  const input = await waitFor(() => view.getByTestId('xlsx-cell-editor') as HTMLInputElement);
+  await waitFor(() => expect(input.value).toBe('12/31/2026'));
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(await api.version()).toBe(version);
+  expect(await session.call.captureFormat(0, 'A1')).toEqual(format);
+  expect((await session.call.cellInputs(0, 'A1')).cells[0][0].input).toBe('46387');
+});
+
 for (const [start, finish, expected] of [
   ['de-DE', 'de-DE', 1.234],
   ['de-DE', 'en-US', 1.234],

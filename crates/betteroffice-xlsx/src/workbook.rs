@@ -2191,12 +2191,7 @@ impl Workbook {
 
     pub fn cell(&self, sheet: SheetId, cell: CellRef) -> Result<CellEdit> {
         let names = DefinedFunctionNames::new(&self.model.defined_names);
-        self.cell_shown(
-            sheet,
-            cell,
-            names.visible_from(Some(sheet)),
-            NumberSeparators::default(),
-        )
+        self.cell_shown(sheet, cell, names.visible_from(Some(sheet)), None)
     }
 
     fn cell_shown(
@@ -2204,7 +2199,7 @@ impl Workbook {
         sheet: SheetId,
         cell: CellRef,
         names: FormulaNames<'_>,
-        separators: NumberSeparators,
+        separators: Option<NumberSeparators>,
     ) -> Result<CellEdit> {
         self.validate_cell(cell)?;
         self.sheet(sheet)?;
@@ -2257,14 +2252,14 @@ impl Workbook {
     }
 
     pub fn range_cells(&self, sheet: SheetId, range: CellRange) -> Result<Vec<Vec<CellEdit>>> {
-        self.range_cells_with_separators(sheet, range, NumberSeparators::default())
+        self.range_cells_with_separators(sheet, range, None)
     }
 
     fn range_cells_with_separators(
         &self,
         sheet: SheetId,
         range: CellRange,
-        separators: NumberSeparators,
+        separators: Option<NumberSeparators>,
     ) -> Result<Vec<Vec<CellEdit>>> {
         let (rows, cols) = self.validate_bounded_range(sheet, range)?;
         let names = DefinedFunctionNames::new(&self.model.defined_names);
@@ -8178,7 +8173,7 @@ fn shown_input(
     cell: CellRef,
     names: FormulaNames<'_>,
 ) -> (String, bool) {
-    shown_input_with_separators(model, sheet, cell, names, NumberSeparators::default())
+    shown_input_with_separators(model, sheet, cell, names, None)
 }
 
 fn shown_input_with_separators(
@@ -8186,7 +8181,7 @@ fn shown_input_with_separators(
     sheet: SheetId,
     cell: CellRef,
     names: FormulaNames<'_>,
-    separators: NumberSeparators,
+    separators: Option<NumberSeparators>,
 ) -> (String, bool) {
     match model.sheet(sheet).and_then(|sheet| sheet.cell(cell)) {
         Some(stored) => match &stored.formula {
@@ -8205,21 +8200,27 @@ fn value_to_input(
     sheet: SheetId,
     cell: CellRef,
     value: &CellValue,
-    separators: NumberSeparators,
+    separators: Option<NumberSeparators>,
 ) -> String {
+    let number_format = || {
+        let style = workbook
+            .sheet(sheet)
+            .and_then(|sheet| sheet.effective_style(cell));
+        workbook.styles.format_code_for(style.unwrap_or(0))
+    };
     match value {
         CellValue::Empty => String::new(),
-        CellValue::Number { value } => separators.decimal_text(value.to_string()),
+        CellValue::Number { value } => match separators {
+            Some(separators) => {
+                xlsx_ops::date_input(*value, number_format(), workbook.date_system, separators)
+                    .unwrap_or_else(|| separators.decimal_text(value.to_string()))
+            }
+            None => value.to_string(),
+        },
         CellValue::Bool { value } => if *value { "TRUE" } else { "FALSE" }.to_string(),
         CellValue::Text { value } => {
-            let style = workbook
-                .sheet(sheet)
-                .and_then(|sheet| sheet.effective_style(cell));
-            let format = workbook
-                .styles
-                .resolved_format(Some(style.unwrap_or(0)))
-                .number_format;
-            let stays_text = [format, xlsx_model::FormatCode::Builtin(0)]
+            let separators = separators.unwrap_or_default();
+            let stays_text = [number_format(), xlsx_model::FormatCode::Builtin(0)]
                 .into_iter()
                 .all(|format| {
                     [None, Some(LEAP_YEAR_SERIAL)].into_iter().all(|now| {
@@ -8250,13 +8251,7 @@ fn entered_text(
     if let Some(formula) = &stored.formula {
         return ("", format!("={}", display_formula(formula, names)));
     }
-    let input = value_to_input(
-        workbook,
-        sheet,
-        cell,
-        &stored.value,
-        NumberSeparators::default(),
-    );
+    let input = value_to_input(workbook, sheet, cell, &stored.value, None);
     match input.strip_prefix('\'') {
         Some(text) if matches!(stored.value, CellValue::Text { .. }) => ("'", text.to_owned()),
         _ => ("", input),
