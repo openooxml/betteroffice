@@ -53,18 +53,20 @@ docker compose -f apps/wopi/deploy/nextcloud.compose.yml exec -u www-data nextcl
 The output of the last command must include
 `Detected WOPI server: BetterOffice`.
 
-In Settings, Administration, Nextcloud Office, add the egress address the
-Nextcloud container sees for the `wopi` service to the allow list for WOPI
-requests. For this local stack, allow the Docker bridge range of the
-compose network (find it with `docker network inspect`), or, for a quick
-local check only, the address of the `wopi` container. Then open
-`http://cloud.nextcloud.localhost:8080`, sign in as the admin from
-`NC_ADMIN_USER` and `NC_ADMIN_PASSWORD`, and open a DOCX, XLSX or PPTX
-file.
+Open `http://cloud.nextcloud.localhost:8080` and sign in as `admin`
+with `NC_ADMIN_PASSWORD`. In Settings, Administration, Nextcloud
+Office, add the egress address the Nextcloud container sees for the
+`wopi` service to the allow list for WOPI requests. For this local
+stack, allow the Docker bridge range of the compose network (find it
+with `docker network inspect`), or, for a quick local check only, the
+address of the `wopi` container. Then open a DOCX, XLSX or PPTX file.
 
 Check the app alone with `curl http://office.nextcloud.localhost:3000/healthz`.
 
 ## Cleanup
+
+Run the line of the stack you started, in the terminal where you set
+its password. Clean up one stack before you start the other.
 
 ```bash
 docker compose -f apps/wopi/deploy/opencloud.compose.yml down -v
