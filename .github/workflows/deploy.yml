@@ -3,6 +3,12 @@ name: Deploy
 # Dispatched by release.yml after a successful publish, or manually.
 on:
   workflow_dispatch:
+    inputs:
+      app:
+        description: Site to deploy
+        type: choice
+        default: all
+        options: [all, web, demo, docs, relay, fidelity, evals]
 
 permissions:
   contents: read
@@ -23,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [web, demo, docs, relay, fidelity, evals]
+        app: ${{ fromJSON(inputs.app != 'all' && inputs.app != '' && format('["{0}"]', inputs.app) || '["web", "demo", "docs", "relay", "fidelity", "evals"]') }}
     steps:
       - uses: actions/checkout@v7.0.1
 
