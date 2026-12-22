@@ -8,6 +8,7 @@ mod census;
 mod compare;
 mod error;
 mod fingerprint;
+mod permissions;
 mod registry;
 mod report;
 pub mod wml;
