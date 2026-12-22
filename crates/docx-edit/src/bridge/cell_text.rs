@@ -42,7 +42,9 @@ const EXPORTED_RUN_ATTRS: &[&str] = &[
     "snapToGrid",
 ];
 
-const RESET_RUN_ATTRS: &[&str] = &[
+/// These table-style attributes show in a cell added to an opened table only when the run
+/// carries them; a save resets on/off and underline, or the copied fill may not suit text colour.
+const CARRIED_ONLY_RUN_ATTRS: &[&str] = &[
     "bold",
     "italic",
     "allCaps",
@@ -55,6 +57,7 @@ const RESET_RUN_ATTRS: &[&str] = &[
     "rtl",
     "strike",
     "underline",
+    "textColor",
 ];
 
 const LIST_INDENTS: [&str; 3] = ["indentLeft", "indentFirstLine", "hangingIndent"];
@@ -93,6 +96,10 @@ impl CellText {
         self.story = story;
         self.style.set_cell(cell);
     }
+
+    fn carried_wins(&self) -> bool {
+        self.opened || !self.table_styled
+    }
 }
 
 /// A cell paragraph with resolved text formatting.
@@ -122,10 +129,17 @@ impl CellParagraph {
             .get("styleId")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let written_keys: Vec<String> = written
+            .as_object()
+            .map(|values| values.keys().cloned().collect())
+            .unwrap_or_default();
         let seeded = cell.style.paragraph_values(written).ok()?;
         let numbered = crate::list_definitions::resolve_list_identity(&live).is_some();
         let resolved = |key: &str| {
-            if (cell.opened || !cell.table_styled) && live.get(key).is_some_and(present) {
+            if cell.carried_wins()
+                && (live.get(key).is_some_and(present)
+                    || written_keys.iter().any(|written| written == key))
+            {
                 return false;
             }
             (crate::seed::style_resolved_keys().any(|resolved| resolved == key)
@@ -190,10 +204,11 @@ impl CellParagraph {
                 .ok()?
                 .unwrap_or_else(|| Value::Object(Map::new()));
         let mut seeded = cell.style.run_attrs(self.style.as_deref(), written).ok()?;
-        if cell.opened {
+        if cell.carried_wins() {
             seeded.retain(|(key, _)| {
                 !carried(key.as_str())
-                    && (!RESET_RUN_ATTRS.contains(&key.as_str())
+                    && (!cell.opened
+                        || !CARRIED_ONLY_RUN_ATTRS.contains(&key.as_str())
                         || inherited.contains_key(key.as_str()))
             });
         }
@@ -201,7 +216,8 @@ impl CellParagraph {
             .into_iter()
             .flatten()
             .filter(|(key, value)| {
-                !EXPORTED_RUN_ATTRS.contains(&key.as_ref()) || (cell.opened && present(value))
+                !EXPORTED_RUN_ATTRS.contains(&key.as_ref())
+                    || (cell.carried_wins() && present(value))
             })
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();

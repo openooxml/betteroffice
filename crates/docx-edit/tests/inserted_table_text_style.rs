@@ -1,7 +1,7 @@
 use docx_edit::bridge::{RenderEnv, yrs_doc_to_layout_blocks};
 use docx_edit::{
-    CellLoc, EditCtx, EngineSession, FormatPolicy, InlineFormatDelta, Patch, Position, RawOp,
-    SegmentContent, StoryInfoKind, StoryRange, seed_from_docx,
+    CellLoc, ColorPatch, EditCtx, EngineSession, FormatPolicy, InlineFormatDelta, Patch, Position,
+    RawOp, SegmentContent, StoryInfoKind, StoryRange, TableRange, UnderlinePatch, seed_from_docx,
 };
 use docx_layout::types::{
     LayoutBlock, ParagraphBlock, Run, RunFormatting, TableBlock, UnderlineSpec,
@@ -464,6 +464,18 @@ fn rendered_table(engine: &EngineSession) -> TableBlock {
         .unwrap()
 }
 
+fn table_at(engine: &EngineSession, index: usize) -> TableBlock {
+    yrs_doc_to_layout_blocks(engine.doc(), "body", &RenderEnv::default())
+        .unwrap()
+        .into_iter()
+        .filter_map(|block| match block {
+            LayoutBlock::Table(table) => Some(table),
+            _ => None,
+        })
+        .nth(index)
+        .unwrap()
+}
+
 fn cell_paragraph(engine: &EngineSession, row: usize, column: usize) -> ParagraphBlock {
     let table = rendered_table(engine);
     let LayoutBlock::Paragraph(paragraph) = &table.rows[row].cells[column].blocks[0] else {
@@ -587,7 +599,23 @@ fn check_row_insertion(bytes: impl Fn(&str) -> Vec<u8>, index: usize, regional: 
                 panic!("expected cell paragraphs");
             };
             assert_eq!(a.attrs, b.attrs, "row {index}, column {column}");
-            assert_eq!(a.runs, b.runs, "row {index}, column {column}");
+            let without_colour = |runs: &[Run]| {
+                runs.iter()
+                    .map(|run| match run {
+                        Run::Text(run) => {
+                            let mut run = run.clone();
+                            run.fmt.color = None;
+                            Run::Text(run)
+                        }
+                        other => other.clone(),
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                without_colour(&a.runs),
+                without_colour(&b.runs),
+                "row {index}, column {column}"
+            );
         }
     }
 }
@@ -863,4 +891,238 @@ fn a_null_space_after_in_an_inserted_cell_shows_the_document_default_spacing() {
     let spacing = paragraph.attrs.unwrap().spacing.unwrap();
     assert_eq!(spacing.after, Some(160.0 / 15.0));
     assert_eq!(spacing.line, Some(278.0 / 240.0));
+}
+
+#[test]
+fn run_values_set_in_an_unstyled_inserted_table_show_live_with_document_defaults() {
+    let styles = format!(
+        r#"<w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="28"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="278" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#
+    );
+    let engine = open(&package_with_styles(styles, ""), 31734);
+    let ctx = EditCtx::local("Owner", "2026-12-10T12:00:00Z");
+    let doc = engine.doc();
+    let inserted = doc
+        .insert_table(&ctx, Position::new("body", 0), 1, 1)
+        .unwrap();
+    let story = inserted.created_story_ids[0].clone();
+    doc.insert_text(&ctx, Position::new(&story, 0), "X", FormatPolicy::Inherit)
+        .unwrap();
+    let defaults = |engine: &EngineSession| {
+        let paragraph = cell_paragraph(engine, 0, 0);
+        let attrs = paragraph.attrs.unwrap();
+        let spacing = attrs.spacing.unwrap();
+        assert_eq!(spacing.after, Some(160.0 / 15.0));
+        assert_eq!(spacing.line, Some(278.0 / 240.0));
+        assert_eq!(attrs.default_font_size, Some(14.0));
+        assert_eq!(first_run_format(engine, 0, 0).font_size, Some(14.0));
+    };
+    defaults(&engine);
+    let coloured = InlineFormatDelta {
+        underline: Patch::Set(UnderlinePatch {
+            style: Some("single".to_owned()),
+            color: Some("FF0000".to_owned()),
+        }),
+        ..Default::default()
+    };
+    doc.format_range(&ctx, StoryRange::new(&story, 0, 1), &coloured)
+        .unwrap();
+    assert_eq!(
+        first_run_format(&engine, 0, 0).underline,
+        Some(UnderlineSpec::Styled {
+            style: Some("single".to_owned()),
+            color: Some("#FF0000".to_owned()),
+        })
+    );
+    defaults(&engine);
+    let double = InlineFormatDelta {
+        underline: Patch::Set(UnderlinePatch {
+            style: Some("double".to_owned()),
+            color: None,
+        }),
+        ..Default::default()
+    };
+    doc.format_range(&ctx, StoryRange::new(&story, 0, 1), &double)
+        .unwrap();
+    assert_eq!(
+        first_run_format(&engine, 0, 0).underline,
+        Some(UnderlineSpec::Styled {
+            style: Some("double".to_owned()),
+            color: None,
+        })
+    );
+    defaults(&engine);
+    let emphasis = InlineFormatDelta {
+        other: std::collections::BTreeMap::from([(
+            "emphasisMark".to_owned(),
+            Some(Any::Map(std::sync::Arc::new(
+                std::collections::HashMap::from([("type".to_owned(), Any::from("dot"))]),
+            ))),
+        )]),
+        ..Default::default()
+    };
+    doc.format_range(&ctx, StoryRange::new(&story, 0, 1), &emphasis)
+        .unwrap();
+    assert_eq!(
+        first_run_format(&engine, 0, 0).emphasis_mark.as_deref(),
+        Some("dot")
+    );
+    defaults(&engine);
+    let bold = InlineFormatDelta {
+        bold: Patch::Set(true),
+        ..Default::default()
+    };
+    doc.format_range(&ctx, StoryRange::new(&story, 0, 1), &bold)
+        .unwrap();
+    assert_eq!(first_run_format(&engine, 0, 0).bold, Some(true));
+    let plain = InlineFormatDelta {
+        bold: Patch::Set(false),
+        ..Default::default()
+    };
+    doc.format_range(&ctx, StoryRange::new(&story, 0, 1), &plain)
+        .unwrap();
+    assert_eq!(first_run_format(&engine, 0, 0).bold, None);
+    defaults(&engine);
+}
+
+#[test]
+fn a_new_cell_in_an_opened_table_shows_no_table_style_text_colour() {
+    let styles = format!(
+        r#"<w:styles xmlns:w="{W}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="table" w:styleId="Styled"><w:name w:val="Styled"/><w:rPr><w:color w:val="000000"/></w:rPr><w:tblStylePr w:type="firstRow"><w:rPr><w:color w:val="FFFFFF"/></w:rPr><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="1F3864"/></w:tcPr></w:tblStylePr></w:style></w:styles>"#
+    );
+    let body = r#"<w:tbl><w:tblPr><w:tblStyle w:val="Styled"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Original</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let engine = open(&package_with_styles(styles, body), 31735);
+    let ctx = EditCtx::local("Owner", "2026-12-10T12:00:00Z");
+    let doc = engine.doc();
+    let inserted = doc
+        .insert_row(&ctx, &CellLoc::new("body", 0, 0, 0), true)
+        .unwrap();
+    let story = inserted.created_story_ids[0].clone();
+    doc.insert_text(&ctx, Position::new(&story, 0), "X", FormatPolicy::Inherit)
+        .unwrap();
+    assert_eq!(
+        rendered_table(&engine).rows[1].cells[0]
+            .background
+            .as_deref(),
+        Some("#1F3864")
+    );
+    let reference_styles = format!(
+        r#"<w:styles xmlns:w="{W}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#
+    );
+    let reference_body = r#"<w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="1F3864"/></w:tcPr><w:p><w:r><w:t>X</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let reference = open(
+        &package_with_styles(reference_styles, reference_body),
+        31736,
+    );
+    let readable = first_run_format(&reference, 0, 0).color;
+    assert_eq!(readable.as_deref(), Some("#FFFFFF"));
+    let colour = first_run_format(&engine, 1, 0).color;
+    assert_eq!(colour, readable);
+    assert_ne!(colour.as_deref(), Some("#000000"));
+    let own = InlineFormatDelta {
+        color: Patch::Set(ColorPatch::Rgb("FF0000".to_owned())),
+        ..Default::default()
+    };
+    doc.format_range(&ctx, StoryRange::new(&story, 0, 1), &own)
+        .unwrap();
+    assert_eq!(
+        first_run_format(&engine, 1, 0).color.as_deref(),
+        Some("#FF0000")
+    );
+}
+
+#[test]
+fn cleared_paragraph_values_stay_cleared_in_pasted_and_merged_cells() {
+    let ctx = EditCtx::local("Owner", "2026-12-10T12:00:00Z");
+    let opened = |client: u64| {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{W}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#
+        );
+        let body = r#"<w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:p xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" w14:paraId="20000000"><w:pPr><w:keepNext/><w:shd w:val="clear" w:color="auto" w:fill="FF0000"/></w:pPr><w:r><w:t>X</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+        open(&package_with_styles(styles, body), client)
+    };
+    let clear = |engine: &EngineSession| {
+        let para_id = cell_paragraph(engine, 0, 0).para_id.unwrap();
+        engine
+            .doc()
+            .set_paragraph_attr(&para_id, "keepNext", Any::Null)
+            .unwrap();
+        engine
+            .doc()
+            .set_paragraph_attr(&para_id, "shading", Any::Null)
+            .unwrap();
+    };
+    let shown = |paragraph: &ParagraphBlock| {
+        let Some(attrs) = paragraph.attrs.as_ref() else {
+            return (false, false);
+        };
+        (attrs.keep_next == Some(true), attrs.shading.is_some())
+    };
+    let paste = |engine: &EngineSession, cleared: bool| {
+        let mut properties = json!({
+            "keepNext": true,
+            "shading": {"pattern": "clear", "fill": {"rgb": "FF0000"}},
+            "_originalFormatting": {
+                "keepNext": true,
+                "shading": {"pattern": "clear", "fill": {"rgb": "FF0000"}},
+            },
+        });
+        if cleared {
+            properties["keepNext"] = Value::Null;
+            properties["shading"] = Value::Null;
+        }
+        engine
+            .doc()
+            .insert_table_fragment(
+                &ctx,
+                Position::new("body", 0),
+                &json!({
+                    "tblPr": {"_originalFormatting": {}},
+                    "grid": [3000],
+                    "rows": [{"trPr": {}, "cells": [{"tcPr": {"rowspan": 1, "colspan": 1}, "content": [
+                        {"kind": "text", "text": "X", "attributes": {}},
+                        {"kind": "pilcrow", "properties": properties, "attributes": {}},
+                    ]}]}],
+                }),
+            )
+            .unwrap();
+        let copy = table_at(engine, 0);
+        let LayoutBlock::Paragraph(paragraph) = &copy.rows[0].cells[0].blocks[0] else {
+            panic!("expected a pasted cell paragraph");
+        };
+        shown(paragraph)
+    };
+    let merged = |engine: &EngineSession| {
+        engine
+            .doc()
+            .insert_row(&ctx, &CellLoc::new("body", 0, 0, 0), false)
+            .unwrap();
+        engine
+            .doc()
+            .merge_cells(
+                &ctx,
+                &TableRange::new(CellLoc::new("body", 0, 0, 0), CellLoc::new("body", 0, 1, 0)),
+            )
+            .unwrap();
+        let table = rendered_table(engine);
+        table.rows[0].cells[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                LayoutBlock::Paragraph(paragraph) => Some(shown(paragraph)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(paste(&opened(31737), false), (true, true));
+    let engine = opened(31738);
+    clear(&engine);
+    assert_eq!(paste(&engine, true), (false, false));
+    assert!(merged(&opened(31739)).contains(&(true, true)));
+    let engine = opened(31740);
+    clear(&engine);
+    assert!(
+        merged(&engine)
+            .iter()
+            .all(|&(keep_next, shading)| !keep_next && !shading)
+    );
 }
