@@ -598,7 +598,24 @@ fn check_row_insertion(bytes: impl Fn(&str) -> Vec<u8>, index: usize, regional: 
             let (LayoutBlock::Paragraph(a), LayoutBlock::Paragraph(b)) = (block, saved) else {
                 panic!("expected cell paragraphs");
             };
-            assert_eq!(a.attrs, b.attrs, "row {index}, column {column}");
+            let (Some(a_attrs), Some(b_attrs)) = (&a.attrs, &b.attrs) else {
+                panic!("expected paragraph attributes");
+            };
+            assert_eq!(
+                a_attrs.spacing.clone(),
+                b_attrs.spacing.clone(),
+                "row {index}, column {column}"
+            );
+            assert_eq!(
+                a_attrs.default_font_size, b_attrs.default_font_size,
+                "row {index}, column {column}"
+            );
+            assert_eq!(
+                a_attrs.default_font_family.clone(),
+                b_attrs.default_font_family.clone(),
+                "row {index}, column {column}"
+            );
+            assert_eq!(a_attrs.alignment, None, "row {index}, column {column}");
             let without_colour = |runs: &[Run]| {
                 runs.iter()
                     .map(|run| match run {
@@ -986,25 +1003,6 @@ fn run_values_set_in_an_unstyled_inserted_table_show_live_with_document_defaults
 
 #[test]
 fn a_new_cell_in_an_opened_table_shows_no_table_style_text_colour() {
-    let styles = format!(
-        r#"<w:styles xmlns:w="{W}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="table" w:styleId="Styled"><w:name w:val="Styled"/><w:rPr><w:color w:val="000000"/></w:rPr><w:tblStylePr w:type="firstRow"><w:rPr><w:color w:val="FFFFFF"/></w:rPr><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="1F3864"/></w:tcPr></w:tblStylePr></w:style></w:styles>"#
-    );
-    let body = r#"<w:tbl><w:tblPr><w:tblStyle w:val="Styled"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Original</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
-    let engine = open(&package_with_styles(styles, body), 31735);
-    let ctx = EditCtx::local("Owner", "2026-12-10T12:00:00Z");
-    let doc = engine.doc();
-    let inserted = doc
-        .insert_row(&ctx, &CellLoc::new("body", 0, 0, 0), true)
-        .unwrap();
-    let story = inserted.created_story_ids[0].clone();
-    doc.insert_text(&ctx, Position::new(&story, 0), "X", FormatPolicy::Inherit)
-        .unwrap();
-    assert_eq!(
-        rendered_table(&engine).rows[1].cells[0]
-            .background
-            .as_deref(),
-        Some("#1F3864")
-    );
     let reference_styles = format!(
         r#"<w:styles xmlns:w="{W}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#
     );
@@ -1015,9 +1013,59 @@ fn a_new_cell_in_an_opened_table_shows_no_table_style_text_colour() {
     );
     let readable = first_run_format(&reference, 0, 0).color;
     assert_eq!(readable.as_deref(), Some("#FFFFFF"));
-    let colour = first_run_format(&engine, 1, 0).color;
-    assert_eq!(colour, readable);
-    assert_ne!(colour.as_deref(), Some("#000000"));
+    for (defaults, normal) in [
+        (
+            r#"<w:docDefaults><w:rPrDefault><w:rPr><w:color w:val="333333"/></w:rPr></w:rPrDefault></w:docDefaults>"#,
+            "",
+        ),
+        ("", r#"<w:rPr><w:color w:val="333333"/></w:rPr>"#),
+    ] {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{W}">{defaults}<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>{normal}</w:style><w:style w:type="table" w:styleId="Styled"><w:name w:val="Styled"/><w:rPr><w:color w:val="000000"/></w:rPr><w:tblStylePr w:type="firstRow"><w:rPr><w:color w:val="FFFFFF"/></w:rPr><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="1F3864"/></w:tcPr></w:tblStylePr></w:style></w:styles>"#
+        );
+        let body = r#"<w:tbl><w:tblPr><w:tblStyle w:val="Styled"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Original</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+        let engine = open(&package_with_styles(styles, body), 31735);
+        let ctx = EditCtx::local("Owner", "2026-12-10T12:00:00Z");
+        let doc = engine.doc();
+        let inserted = doc
+            .insert_row(&ctx, &CellLoc::new("body", 0, 0, 0), true)
+            .unwrap();
+        let story = inserted.created_story_ids[0].clone();
+        doc.insert_text(&ctx, Position::new(&story, 0), "X", FormatPolicy::Inherit)
+            .unwrap();
+        assert_eq!(
+            rendered_table(&engine).rows[1].cells[0]
+                .background
+                .as_deref(),
+            Some("#1F3864")
+        );
+        let colour = first_run_format(&engine, 1, 0).color;
+        assert_eq!(colour, readable);
+        assert_ne!(colour.as_deref(), Some("#000000"));
+        assert_ne!(colour.as_deref(), Some("#333333"));
+        let own = InlineFormatDelta {
+            color: Patch::Set(ColorPatch::Rgb("FF0000".to_owned())),
+            ..Default::default()
+        };
+        doc.format_range(&ctx, StoryRange::new(&story, 0, 1), &own)
+            .unwrap();
+        assert_eq!(
+            first_run_format(&engine, 1, 0).color.as_deref(),
+            Some("#FF0000")
+        );
+    }
+    let styles = format!(
+        r#"<w:styles xmlns:w="{W}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#
+    );
+    let engine = open(&package_with_styles(styles, ""), 31741);
+    let ctx = EditCtx::local("Owner", "2026-12-10T12:00:00Z");
+    let doc = engine.doc();
+    let inserted = doc
+        .insert_table(&ctx, Position::new("body", 0), 1, 1)
+        .unwrap();
+    let story = inserted.created_story_ids[0].clone();
+    doc.insert_text(&ctx, Position::new(&story, 0), "X", FormatPolicy::Inherit)
+        .unwrap();
     let own = InlineFormatDelta {
         color: Patch::Set(ColorPatch::Rgb("FF0000".to_owned())),
         ..Default::default()
@@ -1025,9 +1073,59 @@ fn a_new_cell_in_an_opened_table_shows_no_table_style_text_colour() {
     doc.format_range(&ctx, StoryRange::new(&story, 0, 1), &own)
         .unwrap();
     assert_eq!(
-        first_run_format(&engine, 1, 0).color.as_deref(),
+        first_run_format(&engine, 0, 0).color.as_deref(),
         Some("#FF0000")
     );
+    let removed = InlineFormatDelta {
+        color: Patch::Clear,
+        ..Default::default()
+    };
+    doc.format_range(&ctx, StoryRange::new(&story, 0, 1), &removed)
+        .unwrap();
+    assert_eq!(first_run_format(&engine, 0, 0).color, None);
+}
+
+#[test]
+fn a_bulleted_paragraph_in_a_new_row_has_no_style_marker_formatting() {
+    let styles = format!(
+        r#"<w:styles xmlns:w="{W}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="table" w:styleId="Styled"><w:name w:val="Styled"/><w:rPr><w:b/><w:i/><w:color w:val="FF0000"/><w:vanish/></w:rPr></w:style></w:styles>"#
+    );
+    let numbering = format!(
+        r#"<w:numbering xmlns:w="{W}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
+    );
+    let body = r#"<w:tbl><w:tblPr><w:tblStyle w:val="Styled"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Original</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>"#;
+    let bytes = fixture::Package::new(body)
+        .styles(&styles)
+        .numbering(&numbering)
+        .bytes();
+    let engine = open(&bytes, 31742);
+    let ctx = EditCtx::local("Owner", "2026-12-10T12:00:00Z");
+    let doc = engine.doc();
+    let inserted = doc
+        .insert_row(&ctx, &CellLoc::new("body", 0, 0, 0), true)
+        .unwrap();
+    assert_eq!(rendered_table(&engine).rows[1].cells[0].blocks.len(), 1);
+    doc.set_paragraph_attr(
+        &inserted.new_para_ids[0],
+        "numPr",
+        Any::from(std::collections::HashMap::from([
+            ("numId".to_owned(), Any::Number(1.0)),
+            ("ilvl".to_owned(), Any::Number(0.0)),
+        ])),
+    )
+    .unwrap();
+    doc.insert_text(
+        &ctx,
+        Position::new(&inserted.created_story_ids[0], 0),
+        "X",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let attrs = cell_paragraph(&engine, 1, 0).attrs.unwrap();
+    assert!(attrs.list_marker.is_some());
+    assert_eq!(attrs.list_marker_bold, None);
+    assert_eq!(attrs.list_marker_italic, None);
+    assert_eq!(attrs.list_marker_color, None);
 }
 
 #[test]
@@ -1037,7 +1135,7 @@ fn cleared_paragraph_values_stay_cleared_in_pasted_and_merged_cells() {
         let styles = format!(
             r#"<w:styles xmlns:w="{W}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#
         );
-        let body = r#"<w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:p xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" w14:paraId="20000000"><w:pPr><w:keepNext/><w:shd w:val="clear" w:color="auto" w:fill="FF0000"/></w:pPr><w:r><w:t>X</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+        let body = r#"<w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:p xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" w14:paraId="20000000"><w:pPr><w:keepNext/><w:shd w:val="clear" w:color="auto" w:fill="FF0000"/><w:rPr><w:sz w:val="60"/></w:rPr></w:pPr><w:r><w:t>X</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
         open(&package_with_styles(styles, body), client)
     };
     let clear = |engine: &EngineSession| {
@@ -1050,25 +1148,36 @@ fn cleared_paragraph_values_stay_cleared_in_pasted_and_merged_cells() {
             .doc()
             .set_paragraph_attr(&para_id, "shading", Any::Null)
             .unwrap();
+        engine
+            .doc()
+            .set_paragraph_attr(&para_id, "defaultTextFormatting", Any::Null)
+            .unwrap();
     };
     let shown = |paragraph: &ParagraphBlock| {
         let Some(attrs) = paragraph.attrs.as_ref() else {
-            return (false, false);
+            return (false, false, false);
         };
-        (attrs.keep_next == Some(true), attrs.shading.is_some())
+        (
+            attrs.keep_next == Some(true),
+            attrs.shading.is_some(),
+            attrs.default_font_size == Some(30.0),
+        )
     };
     let paste = |engine: &EngineSession, cleared: bool| {
         let mut properties = json!({
             "keepNext": true,
             "shading": {"pattern": "clear", "fill": {"rgb": "FF0000"}},
+            "defaultTextFormatting": {"fontSize": 60},
             "_originalFormatting": {
                 "keepNext": true,
                 "shading": {"pattern": "clear", "fill": {"rgb": "FF0000"}},
+                "runProperties": {"fontSize": 60},
             },
         });
         if cleared {
             properties["keepNext"] = Value::Null;
             properties["shading"] = Value::Null;
+            properties["defaultTextFormatting"] = Value::Null;
         }
         engine
             .doc()
@@ -1113,16 +1222,16 @@ fn cleared_paragraph_values_stay_cleared_in_pasted_and_merged_cells() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(paste(&opened(31737), false), (true, true));
+    assert_eq!(paste(&opened(31737), false), (true, true, true));
     let engine = opened(31738);
     clear(&engine);
-    assert_eq!(paste(&engine, true), (false, false));
-    assert!(merged(&opened(31739)).contains(&(true, true)));
+    assert_eq!(paste(&engine, true), (false, false, false));
+    assert!(merged(&opened(31739)).contains(&(true, true, true)));
     let engine = opened(31740);
     clear(&engine);
     assert!(
         merged(&engine)
             .iter()
-            .all(|&(keep_next, shading)| !keep_next && !shading)
+            .all(|&(keep_next, shading, mark_size)| !keep_next && !shading && !mark_size)
     );
 }

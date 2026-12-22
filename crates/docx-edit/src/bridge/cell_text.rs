@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use yrs::Any;
 use yrs::types::Attrs;
 
-use super::{any_json, any_str};
+use super::{any_json, any_map, any_str};
 use crate::seed::CellTextStyle;
 
 /// Run attributes an export reads into the run properties it writes.
@@ -42,22 +42,18 @@ const EXPORTED_RUN_ATTRS: &[&str] = &[
     "snapToGrid",
 ];
 
-/// These table-style attributes show in a cell added to an opened table only when the run
-/// carries them; a save resets on/off and underline, or the copied fill may not suit text colour.
-const CARRIED_ONLY_RUN_ATTRS: &[&str] = &[
-    "bold",
-    "italic",
-    "allCaps",
-    "smallCaps",
-    "emboss",
-    "imprint",
-    "textShadow",
-    "textOutline",
-    "hidden",
-    "rtl",
-    "strike",
-    "underline",
-    "textColor",
+/// The paragraph values a new cell takes from the styles, next to the text size and font.
+const SPACING_KEYS: [&str; 10] = [
+    "spaceBefore",
+    "spaceAfter",
+    "spaceBeforeLines",
+    "spaceAfterLines",
+    "lineSpacing",
+    "lineSpacingRule",
+    "beforeAutospacing",
+    "afterAutospacing",
+    "spacingExplicit",
+    "contextualSpacing",
 ];
 
 const LIST_INDENTS: [&str; 3] = ["indentLeft", "indentFirstLine", "hangingIndent"];
@@ -134,13 +130,15 @@ impl CellParagraph {
             .map(|values| values.keys().cloned().collect())
             .unwrap_or_default();
         let seeded = cell.style.paragraph_values(written).ok()?;
+        let seeded_defaults = seeded.iter().find_map(|(key, value)| {
+            (key.as_str() == "defaultTextFormatting").then(|| value.clone())
+        });
         let numbered = crate::list_definitions::resolve_list_identity(&live).is_some();
         let resolved = |key: &str| {
-            if cell.carried_wins()
-                && (live.get(key).is_some_and(present)
-                    || written_keys.iter().any(|written| written == key))
-            {
-                return false;
+            if cell.carried_wins() {
+                return (SPACING_KEYS.contains(&key) || matches!(key, "pStyle" | "styleId"))
+                    && !live.get(key).is_some_and(present)
+                    && !written_keys.iter().any(|written| written == key);
             }
             (crate::seed::style_resolved_keys().any(|resolved| resolved == key)
                 && !(numbered && LIST_INDENTS.contains(&key)))
@@ -149,6 +147,27 @@ impl CellParagraph {
         let mut values = live.clone();
         values.retain(|key, _| !resolved(key.as_str()));
         values.extend(seeded.into_iter().filter(|(key, _)| resolved(key.as_str())));
+        if cell.carried_wins() {
+            let live_defaults = live.get("defaultTextFormatting").and_then(any_map);
+            if live_defaults.is_some() || !written_keys.iter().any(|key| key == "runProperties") {
+                if let Some(seeded) = seeded_defaults.as_ref().and_then(any_map) {
+                    let mut defaults = live_defaults.cloned().unwrap_or_default();
+                    for key in ["fontSize", "fontFamily"] {
+                        if !defaults.contains_key(key)
+                            && let Some(value) = seeded.get(key)
+                        {
+                            defaults.insert(key.to_owned(), value.clone());
+                        }
+                    }
+                    if !defaults.is_empty() {
+                        values.insert(
+                            "defaultTextFormatting".to_owned(),
+                            Any::Map(Arc::new(defaults)),
+                        );
+                    }
+                }
+            }
+        }
         Some(Self {
             live,
             style,
@@ -161,8 +180,7 @@ impl CellParagraph {
         self.values
     }
 
-    /// The attributes reopening the export seeds for a run inserted with `attributes`: its
-    /// formatting as seeded, the rest as it is live.
+    /// Seeded run attributes, or in a new cell the live ones plus the seeded size and font.
     pub(super) fn run_attrs(&self, cell: &CellText, attributes: Option<&Attrs>) -> Option<Attrs> {
         if self.live.contains_key("_originalRunBoundaries") {
             return None;
@@ -203,22 +221,27 @@ impl CellParagraph {
                 .transpose()
                 .ok()?
                 .unwrap_or_else(|| Value::Object(Map::new()));
-        let mut seeded = cell.style.run_attrs(self.style.as_deref(), written).ok()?;
+        let seeded = cell.style.run_attrs(self.style.as_deref(), written).ok()?;
         if cell.carried_wins() {
-            seeded.retain(|(key, _)| {
-                !carried(key.as_str())
-                    && (!cell.opened
-                        || !CARRIED_ONLY_RUN_ATTRS.contains(&key.as_str())
-                        || inherited.contains_key(key.as_str()))
-            });
+            let mut result: Attrs = attributes
+                .into_iter()
+                .flatten()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            result.extend(
+                seeded
+                    .into_iter()
+                    .filter(|(key, _)| {
+                        ["fontSize", "fontFamily"].contains(&key.as_str()) && !carried(key.as_str())
+                    })
+                    .map(|(key, value)| (Arc::<str>::from(key), value)),
+            );
+            return Some(result);
         }
         let mut result: Attrs = attributes
             .into_iter()
             .flatten()
-            .filter(|(key, value)| {
-                !EXPORTED_RUN_ATTRS.contains(&key.as_ref())
-                    || (cell.carried_wins() && present(value))
-            })
+            .filter(|(key, _)| !EXPORTED_RUN_ATTRS.contains(&key.as_ref()))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         result.extend(
