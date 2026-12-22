@@ -3,4 +3,4 @@
 "@betteroffice/rust-crates": patch
 ---
 
-Keeps an empty section-end paragraph that carries its own page break on the page instead of collapsing it as an empty section mark.
+An empty paragraph that ends a section and holds a page break of its own now keeps its page when it follows another page break, as in Word.

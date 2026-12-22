@@ -1486,15 +1486,15 @@ fn walk_story_chunks<T: ReadTxn>(
                     && can_omit_trailing_body_page_break(txn, chunks, starts_at_boundary, local);
                 if !hidden && !terminal {
                     let (pm_start, pm_end) = (Some(pm_cursor as f64), Some((pm_cursor + 1) as f64));
-                    blocks.push(if kind == "columnBreak" {
-                        LayoutBlock::ColumnBreak(ColumnBreakBlock {
+                    if kind == "columnBreak" {
+                        blocks.push(LayoutBlock::ColumnBreak(ColumnBreakBlock {
                             sdt_groups: None,
                             id,
                             pm_start,
                             pm_end,
-                        })
+                        }));
                     } else {
-                        LayoutBlock::PageBreak(PageBreakBlock {
+                        let page_break = LayoutBlock::PageBreak(PageBreakBlock {
                             section_mark_ineligible: section_mark_ineligible(
                                 txn,
                                 chunks,
@@ -1508,8 +1508,20 @@ fn walk_story_chunks<T: ReadTxn>(
                             id,
                             pm_start,
                             pm_end,
-                        })
-                    });
+                        });
+                        // A section end's own break ends its page before the next section starts.
+                        if let [.., LayoutBlock::Paragraph(mark), LayoutBlock::SectionBreak(_)] =
+                            blocks.as_slice()
+                            && mark.runs.is_empty()
+                            && mark.pm_end == pm_start
+                            && mark.attrs.as_ref().and_then(|attrs| attrs.has_source_content)
+                                != Some(true)
+                        {
+                            blocks.insert(blocks.len() - 1, page_break);
+                        } else {
+                            blocks.push(page_break);
+                        }
+                    }
                 }
                 story_index += 1;
                 paragraph_start = story_index;

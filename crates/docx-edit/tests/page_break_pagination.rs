@@ -2,10 +2,10 @@
 #[path = "support/page_fixture.rs"]
 mod fixture;
 
+use docx_edit::bridge::{RenderEnv, RevisionPreview, yrs_doc_to_mapped_layout_blocks};
 use docx_edit::structured::{PageDiagnosticCode, PageExportOptions, RevisionView};
 use docx_edit::{
-    EditCtx, EngineSession, FormatPolicy, Position, SegmentContent, bridge::RenderEnv,
-    seed_from_docx,
+    EditCtx, EngineSession, FormatPolicy, Position, SegmentContent, StoryRange, seed_from_docx,
 };
 use docx_layout::types::{BlockId, LayoutBlock};
 use serde_json::{Value, json};
@@ -325,12 +325,8 @@ fn omitting_a_terminal_break_preserves_the_story_and_paragraph_mapping() {
         &before.last().unwrap().content,
         SegmentContent::OtherEmbed { kind, .. } if kind == "pageBreak"
     ));
-    let (blocks, map) = docx_edit::bridge::yrs_doc_to_mapped_layout_blocks(
-        engine.doc(),
-        "body",
-        &RenderEnv::default(),
-    )
-    .unwrap();
+    let (blocks, map) =
+        yrs_doc_to_mapped_layout_blocks(engine.doc(), "body", &RenderEnv::default()).unwrap();
     assert_eq!(blocks.len(), 2);
     assert_eq!(map.paragraphs.len(), 2);
     let LayoutBlock::Paragraph(paragraph) = &blocks[1] else {
@@ -359,9 +355,14 @@ fn omitting_a_terminal_break_preserves_the_story_and_paragraph_mapping() {
     }));
     assert_eq!(engine.doc().story_segments("body").unwrap(), before);
 
+    let saved = save_body_document(&engine, &bytes);
+    assert_eq!(main_document_xml(&saved), main_document_xml(&bytes));
+}
+
+fn save_body_document(engine: &EngineSession, bytes: &[u8]) -> Vec<u8> {
     let plan = engine.doc().paragraph_save_plan();
-    let wire = docx_parse::parse_docx_s9_wire(&bytes, Default::default()).unwrap();
-    let projection = docx_parse::parse_docx_s8_projection(&bytes).unwrap();
+    let wire = docx_parse::parse_docx_s9_wire(bytes, Default::default()).unwrap();
+    let projection = docx_parse::parse_docx_s8_projection(bytes).unwrap();
     let request = serde_json::from_value(json!({
         "determinism": {"seed": "0".repeat(64), "now": "2000-01-01T00:00:00.000Z"},
         "document": projection.body,
@@ -378,17 +379,16 @@ fn omitting_a_terminal_break_preserves_the_story_and_paragraph_mapping() {
         },
     }))
     .unwrap();
-    let saved = docx_parse::serializer::s13::write_docx_s13(request, &bytes).unwrap();
-    let original_parts = ooxml_opc::unzip_parts(&bytes).unwrap();
-    let saved_parts = ooxml_opc::unzip_parts(&saved).unwrap();
-    let main_part = |parts: Vec<(String, Vec<u8>)>| {
-        parts
-            .into_iter()
-            .find(|(name, _)| name == "word/document.xml")
-            .unwrap()
-            .1
-    };
-    assert_eq!(main_part(saved_parts), main_part(original_parts));
+    docx_parse::serializer::s13::write_docx_s13(request, bytes).unwrap()
+}
+
+fn main_document_xml(bytes: &[u8]) -> Vec<u8> {
+    ooxml_opc::unzip_parts(bytes)
+        .unwrap()
+        .into_iter()
+        .find(|(name, _)| name == "word/document.xml")
+        .unwrap()
+        .1
 }
 
 fn section(kind: &str) -> String {
@@ -399,8 +399,23 @@ fn section(kind: &str) -> String {
 
 fn render_body(body: &str) -> Value {
     let bytes = fixture::with_body(body);
+    let engine = EngineSession::new(9410);
+    seed_from_docx(engine.doc(), &bytes).unwrap();
+    render_sections(&engine, &section_layout_request(&bytes))
+}
+
+fn render_sections(engine: &EngineSession, request: &Value) -> Value {
+    serde_json::from_str(
+        &engine
+            .layout_document_with_regions_json(&request.to_string())
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+fn section_layout_request(bytes: &[u8]) -> Value {
     let font = docx_layout::register_measure_font(fixture::FONT).unwrap();
-    let package = docx_parse::parse_docx_s9_wire(&bytes, Default::default())
+    let package = docx_parse::parse_docx_s9_wire(bytes, Default::default())
         .unwrap()
         .document
         .package;
@@ -412,24 +427,14 @@ fn render_body(body: &str) -> Value {
         .map(|section| json!({"properties": section.properties}))
         .collect();
     sections.push(json!({"properties": package.document.final_section_properties}));
-    let engine = EngineSession::new(9410);
-    docx_edit::seed_from_docx(engine.doc(), &bytes).unwrap();
-    serde_json::from_str(
-        &engine
-            .layout_document_with_regions_json(
-                &json!({
-                    "bodyStory": "body", "renderEnv": {},
-                    "regions": {"sections": sections, "settings": package.settings},
-                    "measurement": {
-                        "fontChains": {"arial|0|0": [font]},
-                        "defaults": {"fontFamily": "Arial", "fontSize": 12}
-                    }
-                })
-                .to_string(),
-            )
-            .unwrap(),
-    )
-    .unwrap()
+    json!({
+        "bodyStory": "body", "renderEnv": {},
+        "regions": {"sections": sections, "settings": package.settings},
+        "measurement": {
+            "fontChains": {"arial|0|0": [font]},
+            "defaults": {"fontFamily": "Arial", "fontSize": 12}
+        }
+    })
 }
 
 fn text_page(output: &Value, text: &str) -> u64 {
@@ -489,6 +494,256 @@ fn assert_two_pages(output: &Value) {
     assert_eq!(text_page(output, "A"), 1);
     assert_eq!(text_page(output, "B"), 2);
     assert_eq!(output["layout"]["pages"][1]["sectionIndex"], 1);
+}
+
+fn through_section_end(content: &str) -> String {
+    let mark = format!("<w:pPr>{}</w:pPr>{content}", section(""));
+    format!(
+        "{}{}{}",
+        fixture::p("71000000", &fixture::r("A")),
+        fixture::p("71000001", PAGE_BREAK),
+        fixture::p("71000002", &mark),
+    )
+}
+
+fn section_end_body(content: &str, incoming: &str) -> String {
+    format!(
+        "{}{}{}",
+        through_section_end(content),
+        fixture::p("71000003", &fixture::r("B")),
+        section(&format!(r#"<w:type w:val="{incoming}"/>"#)),
+    )
+}
+
+#[test]
+fn an_empty_section_end_uses_the_page_between_two_page_breaks() {
+    for (incoming, page) in [
+        ("nextPage", 3),
+        ("continuous", 3),
+        ("oddPage", 3),
+        ("evenPage", 4),
+    ] {
+        let output = render_body(&section_end_body(PAGE_BREAK, incoming));
+        assert_eq!(text_page(&output, "A"), 1);
+        assert_eq!(text_page(&output, "B"), page, "{incoming}");
+        let blocks = &output["measured"];
+        assert_eq!(fragment_page(&output, &blocks[3]["block"]["id"]).0, 2);
+        assert_eq!(blocks[4]["block"]["kind"], "pageBreak");
+        assert_eq!(blocks[5]["block"]["kind"], "sectionBreak");
+    }
+}
+
+#[test]
+fn a_middle_next_page_section_starts_after_both_page_breaks() {
+    let next = section(r#"<w:type w:val="nextPage"/>"#);
+    let middle = format!("<w:pPr>{next}</w:pPr>{}", fixture::r("B"));
+    let output = render_body(&format!(
+        "{}{}{}{}",
+        through_section_end(PAGE_BREAK),
+        fixture::p("71000003", &middle),
+        fixture::p("71000004", &fixture::r("C")),
+        section(""),
+    ));
+    assert_eq!(text_page(&output, "B"), 3);
+    assert_eq!(text_page(&output, "C"), 4);
+}
+
+#[test]
+fn a_single_page_break_on_the_section_end_opens_only_one_page() {
+    let output = render_body(&format!(
+        "{}<w:p><w:pPr>{}</w:pPr>{PAGE_BREAK}</w:p>{}{}",
+        fixture::p("71000000", &fixture::r("A")),
+        section(""),
+        fixture::p("71000003", &fixture::r("B")),
+        section(""),
+    ));
+    assert_two_pages(&output);
+}
+
+#[test]
+fn a_section_end_with_text_keeps_its_page_break_after_the_section_break() {
+    let content = format!("{}{PAGE_BREAK}", fixture::r("MARK"));
+    let output = render_body(&section_end_body(&content, "nextPage"));
+    assert_eq!(text_page(&output, "MARK"), 2);
+    assert_eq!(text_page(&output, "B"), 3);
+    assert_eq!(output["measured"][4]["block"]["kind"], "sectionBreak");
+    assert_eq!(output["measured"][5]["block"]["kind"], "pageBreak");
+}
+
+#[test]
+fn a_framed_section_end_keeps_its_page_break_after_the_section_break() {
+    let frame = r#"<w:framePr w:w="1440" w:hAnchor="margin" w:vAnchor="text"/>"#;
+    let body = section_end_body(PAGE_BREAK, "nextPage");
+    let output = render_body(&body.replace("<w:pPr>", &format!("<w:pPr>{frame}")));
+    assert_eq!(output["measured"][4]["block"]["kind"], "sectionBreak");
+    assert_eq!(output["measured"][5]["block"]["kind"], "pageBreak");
+}
+
+fn section_end_session(content: &str) -> (EngineSession, Value) {
+    let bytes = fixture::with_body(&section_end_body(content, "nextPage"));
+    let engine = EngineSession::new(9410);
+    seed_from_docx(engine.doc(), &bytes).unwrap();
+    (engine, section_layout_request(&bytes))
+}
+
+fn assert_fresh_layout(engine: &EngineSession, request: &Value, page: u64) {
+    let output = render_sections(engine, request);
+    assert_eq!(text_page(&output, "B"), page);
+    let fresh = EngineSession::new(9411);
+    fresh
+        .doc()
+        .apply_update_v1(&engine.doc().encode_state_as_update_v1())
+        .unwrap();
+    assert_eq!(output["layout"], render_sections(&fresh, request)["layout"]);
+}
+
+#[test]
+fn a_peer_with_only_shared_state_keeps_the_page_between_breaks() {
+    let (engine, request) = section_end_session(PAGE_BREAK);
+    assert_fresh_layout(&engine, &request, 3);
+}
+
+fn after_section_mark(engine: &EngineSession) -> u32 {
+    let doc = engine.doc();
+    let paragraphs = doc.paragraphs("body").unwrap();
+    let mark = doc.paragraph_mark_position(&paragraphs[2].para_id).unwrap();
+    mark.index + 1
+}
+
+#[test]
+fn a_second_page_break_stays_after_the_section_even_when_the_first_is_hidden() {
+    let (engine, mut request) = section_end_session(&PAGE_BREAK.repeat(2));
+    let output = render_sections(&engine, &request);
+    assert_eq!(output["measured"][4]["block"]["kind"], "pageBreak");
+    assert_eq!(output["measured"][5]["block"]["kind"], "sectionBreak");
+    assert_eq!(output["measured"][6]["block"]["kind"], "pageBreak");
+
+    let index = after_section_mark(&engine);
+    let deletion = engine
+        .doc()
+        .delete_range(
+            &EditCtx::local("Ada", "").suggesting(),
+            StoryRange::new("body", index, index + 1),
+        )
+        .unwrap();
+    let env = RenderEnv::default()
+        .with_revision_preview(&deletion.revision_ids[0], RevisionPreview::Accepted);
+    request["renderEnv"] = json!(env);
+    let output = render_sections(&engine, &request);
+    assert_eq!(output["measured"][4]["block"]["kind"], "sectionBreak");
+    assert_eq!(output["measured"][5]["block"]["kind"], "pageBreak");
+}
+
+#[test]
+fn a_column_break_after_the_section_mark_stays_in_the_next_section() {
+    let (engine, request) = section_end_session("");
+    let at = Position::new("body", after_section_mark(&engine));
+    engine
+        .doc()
+        .insert_embed(&EditCtx::local("", ""), at, "columnBreak", vec![])
+        .unwrap();
+    let output = render_sections(&engine, &request);
+    assert_eq!(output["measured"][4]["block"]["kind"], "sectionBreak");
+    assert_eq!(output["measured"][5]["block"]["kind"], "columnBreak");
+}
+
+#[test]
+fn edits_undo_and_redo_of_a_section_end_break_match_fresh_layout() {
+    let (engine, request) = section_end_session("");
+    let doc = engine.doc();
+    let index = after_section_mark(&engine);
+    let ctx = EditCtx::local("", "");
+    let mut undo = doc.undo_manager();
+    assert_fresh_layout(&engine, &request, 2);
+    doc.insert_embed(&ctx, Position::new("body", index), "pageBreak", vec![])
+        .unwrap();
+    assert_fresh_layout(&engine, &request, 3);
+    undo.add_undo_barrier();
+    doc.delete_range(&ctx, StoryRange::new("body", index, index + 1))
+        .unwrap();
+    assert_fresh_layout(&engine, &request, 2);
+    assert!(undo.undo());
+    assert_fresh_layout(&engine, &request, 3);
+    assert!(undo.redo());
+    assert_fresh_layout(&engine, &request, 2);
+}
+
+#[test]
+fn previewing_inserted_and_deleted_section_end_breaks_matches_full_lowering() {
+    for inserting in [true, false] {
+        let content = if inserting { "" } else { PAGE_BREAK };
+        let (engine, mut request) = section_end_session(content);
+        let doc = engine.doc();
+        let index = after_section_mark(&engine);
+        let ctx = EditCtx::local("Ada", "").suggesting();
+        let receipt = if inserting {
+            doc.insert_embed(&ctx, Position::new("body", index), "pageBreak", vec![])
+        } else {
+            doc.delete_range(&ctx, StoryRange::new("body", index, index + 1))
+        }
+        .unwrap();
+        engine.set_local_lowering(true);
+        let primer = RenderEnv {
+            show_hidden_text: true,
+            ..RenderEnv::default()
+        };
+        engine.lower_story_json("body", &primer).unwrap();
+        engine
+            .lower_story_json("body", &RenderEnv::default())
+            .unwrap();
+        for decision in [RevisionPreview::Rejected, RevisionPreview::Accepted] {
+            let env =
+                RenderEnv::default().with_revision_preview(&receipt.revision_ids[0], decision);
+            let actual = engine.lower_story_json("body", &env).unwrap();
+            let (full, _) = yrs_doc_to_mapped_layout_blocks(doc, "body", &env).unwrap();
+            assert_eq!(actual, serde_json::to_string(&full).unwrap());
+            request["renderEnv"] = json!(env);
+            let visible = inserting == (decision == RevisionPreview::Accepted);
+            assert_fresh_layout(&engine, &request, if visible { 3 } else { 2 });
+        }
+    }
+}
+
+#[test]
+fn a_page_prefix_ending_at_the_section_end_break_matches_full_layout() {
+    let mut body = through_section_end(PAGE_BREAK);
+    body.push_str(&fixture::p("71000003", &fixture::r("B")));
+    for index in 0..40 {
+        body.push_str(&fixture::p(
+            &format!("{:08X}", 0x7200_0000 + index),
+            &format!("<w:pPr><w:pageBreakBefore/></w:pPr>{}", fixture::r("Later")),
+        ));
+    }
+    let bytes = body_document(&body);
+    let request = section_layout_request(&bytes);
+    let engine = EngineSession::new(9410);
+    seed_from_docx(engine.doc(), &bytes).unwrap();
+    let prefix = engine
+        .layout_document_with_regions_exact_prefix_retained(&request.to_string(), 2)
+        .unwrap();
+    assert!(prefix.provisional);
+    let prefix: Value = serde_json::from_str(&engine.retained_layout_json().unwrap()).unwrap();
+    let full = render_sections(&engine, &request);
+    assert_eq!(text_page(&full, "B"), 3);
+    assert_eq!(
+        prefix["layout"]["pages"].as_array().unwrap(),
+        &full["layout"]["pages"].as_array().unwrap()[..2]
+    );
+}
+
+#[test]
+fn saving_and_reopening_preserves_the_section_end_break_and_following_page() {
+    let bytes = fixture::with_body(&section_end_body(PAGE_BREAK, "nextPage"));
+    let engine = EngineSession::new(9410);
+    seed_from_docx(engine.doc(), &bytes).unwrap();
+    let before = render_sections(&engine, &section_layout_request(&bytes));
+    assert_eq!(text_page(&before, "B"), 3);
+    let saved = save_body_document(&engine, &bytes);
+    assert_eq!(main_document_xml(&saved), main_document_xml(&bytes));
+    let reopened = EngineSession::new(9411);
+    seed_from_docx(reopened.doc(), &saved).unwrap();
+    let output = render_sections(&reopened, &section_layout_request(&saved));
+    assert_eq!(text_page(&output, "B"), 3);
 }
 
 #[test]
