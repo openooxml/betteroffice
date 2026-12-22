@@ -1,8 +1,9 @@
 use docx_edit::bridge::{RenderEnv, yrs_doc_to_layout_blocks};
 use docx_edit::{
-    EditCtx, EngineSession, Position, RawOp, SegmentContent, StoryInfoKind, seed_from_docx,
+    EditCtx, EngineSession, FormatPolicy, Position, RawOp, SegmentContent, StoryInfoKind,
+    seed_from_docx,
 };
-use docx_layout::types::{LayoutBlock, Run, RunFormatting, UnderlineSpec};
+use docx_layout::types::{LayoutBlock, ParagraphBlock, Run, RunFormatting, UnderlineSpec};
 use serde_json::{Map, Value, json};
 use yrs::Any;
 
@@ -55,6 +56,10 @@ fn package_with_normal(normal: &str, run_properties: &str, body: &str) -> Vec<u8
         run_properties = run_properties,
         regions = regions,
     );
+    package_with_styles(styles, body)
+}
+
+fn package_with_styles(styles: String, body: &str) -> Vec<u8> {
     let parts = [
         ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#.to_owned()),
         ("_rels/.rels", format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="{REL}/officeDocument" Target="word/document.xml"/></Relationships>"#)),
@@ -442,7 +447,7 @@ fn insert_with_pilcrow(engine: &EngineSession, pilcrow: &Value) {
         .unwrap();
 }
 
-fn first_row_runs(engine: &EngineSession, column: usize) -> Vec<Run> {
+fn first_row_paragraph(engine: &EngineSession, column: usize) -> ParagraphBlock {
     let blocks = yrs_doc_to_layout_blocks(engine.doc(), "body", &RenderEnv::default()).unwrap();
     let table = blocks
         .iter()
@@ -454,7 +459,80 @@ fn first_row_runs(engine: &EngineSession, column: usize) -> Vec<Run> {
     let LayoutBlock::Paragraph(paragraph) = &table.rows[0].cells[column].blocks[0] else {
         panic!("expected a cell paragraph");
     };
-    paragraph.runs.clone()
+    paragraph.clone()
+}
+
+#[test]
+fn inserted_cells_without_a_table_style_match_reopened_document_defaults() {
+    let table = r#"<w:tbl><w:tblPr><w:tblW w:w="9360" w:type="dxa"/></w:tblPr>
+        <w:tblGrid><w:gridCol w:w="4680"/><w:gridCol w:w="4680"/></w:tblGrid>
+        <w:tr><w:tc><w:p><w:r><w:t>X</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p/></w:tc></w:tr></w:tbl>"#;
+    let implicit = Some((160.0 / 15.0, 278.0 / 240.0));
+    let stated = r#"<w:pPrDefault><w:pPr><w:spacing w:after="360" w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault>"#;
+    for (paragraph, expected) in [
+        (None, implicit),
+        (Some(""), implicit),
+        (Some("<w:pPrDefault/>"), None),
+        (Some(stated), Some((24.0, 1.25))),
+    ] {
+        let defaults = paragraph.map_or_else(String::new, |p| {
+            format!(
+                r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="28"/></w:rPr></w:rPrDefault>{p}</w:docDefaults>"#
+            )
+        });
+        let styles = format!(
+            r#"<w:styles xmlns:w="{W}">{defaults}<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#
+        );
+        let live = open(&package_with_styles(styles.clone(), ""), 31725);
+        let ctx = EditCtx::local("Owner", "2026-12-10T12:00:00Z");
+        let inserted = live
+            .doc()
+            .insert_table(&ctx, Position::new("body", 0), 1, 2)
+            .unwrap();
+        live.doc()
+            .insert_text(
+                &ctx,
+                Position::new(&inserted.created_story_ids[0], 0),
+                "X",
+                FormatPolicy::Inherit,
+            )
+            .unwrap();
+        let reopened = open(&package_with_styles(styles, table), 31726);
+        for column in 0..2 {
+            let actual = first_row_paragraph(&live, column);
+            let saved = first_row_paragraph(&reopened, column);
+            assert_eq!(actual.attrs, saved.attrs, "{defaults}, column {column}");
+            assert_eq!(actual.runs, saved.runs, "{defaults}, column {column}");
+            let attrs = actual.attrs.unwrap();
+            let spacing = attrs.spacing.map(|s| (s.after.unwrap(), s.line.unwrap()));
+            assert_eq!(spacing, expected);
+            let size = if paragraph.is_some() { 14.0 } else { 10.0 };
+            assert_eq!(attrs.default_font_size, Some(size));
+            if column == 0 {
+                let Run::Text(run) = &actual.runs[0] else {
+                    panic!("expected cell text");
+                };
+                assert_eq!(run.fmt.font_size, Some(size));
+            } else {
+                assert!(actual.runs.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn unstyled_inserted_cells_keep_live_paragraph_properties() {
+    let engine = open(&package("", ""), 31727);
+    let doc = engine.doc();
+    let inserted = doc
+        .insert_table(&EditCtx::local("", ""), Position::new("body", 0), 1, 1)
+        .unwrap();
+    doc.set_paragraph_attr(&inserted.new_para_ids[0], "keepNext", Any::Bool(true))
+        .unwrap();
+    let attrs = first_row_paragraph(&engine, 0).attrs.unwrap();
+    assert_eq!(attrs.keep_next, Some(true));
+    assert!(attrs.spacing.is_some());
 }
 
 fn assert_plain(formatting: &RunFormatting) {
@@ -469,7 +547,7 @@ fn live_runs_of_a_paragraph_with_saved_run_boundaries_render_their_own_marks() {
         &engine,
         &json!({"_originalRunBoundaries": [{"text": "Cell 0,1", "formatting": {}}]}),
     );
-    let runs = first_row_runs(&engine, 1);
+    let runs = first_row_paragraph(&engine, 1).runs;
     let Run::Text(run) = &runs[0] else {
         panic!("expected cell text");
     };
@@ -514,7 +592,7 @@ fn a_live_field_result_in_a_styled_cell_renders_its_own_marks() {
             &EditCtx::local("Owner", "2026-12-10T12:00:00Z"),
         )
         .unwrap();
-    let runs = first_row_runs(&engine, 1);
+    let runs = first_row_paragraph(&engine, 1).runs;
     let field = runs
         .iter()
         .find_map(|run| match run {

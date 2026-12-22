@@ -737,9 +737,12 @@ impl std::fmt::Debug for CellTextStyle {
 }
 
 impl CellTextStyle {
-    pub(crate) fn new(source: Arc<SourceMetadata>) -> Self {
+    pub(crate) fn new(source: Arc<SourceMetadata>) -> Option<Self> {
+        if !source.styles.enabled {
+            return None;
+        }
         let styles = source.styles.clone();
-        Self { source, styles }
+        Some(Self { source, styles })
     }
 
     /// Resolves through the table style paragraph and run properties of one cell.

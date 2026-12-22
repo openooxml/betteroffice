@@ -2710,21 +2710,17 @@ fn lower_table<T: ReadTxn>(
     let source = local.source.upgrade();
     let default_margins = style_cell_margins(tbl_pr, env, source.as_deref());
     let style_source = source.as_ref().filter(|_| original.is_none());
-    let style = style_source.map(|source| {
+    let (style, mut cell_text) = if let Some(source) = style_source {
         let theme = (!env.theme_colors.is_empty())
             .then(|| serde_json::json!({ "colorScheme": env.theme_colors }));
-        source.unseeded_table_style(unseeded_style_table(tbl_pr, grid, row_values), theme)
-    });
-    let mut cell_text = style
-        .as_ref()
-        .filter(|style| style.styled())
-        .and(style_source.cloned())
-        .map(|source| {
-            cell_text::CellText::new(
-                crate::seed::CellTextStyle::new(source),
-                env.font_theme.as_ref(),
-            )
-        });
+        let table = unseeded_style_table(tbl_pr, grid, row_values);
+        let style = source.unseeded_table_style(table, theme);
+        let text = crate::seed::CellTextStyle::new(Arc::clone(source))
+            .map(|text| cell_text::CellText::new(text, env.font_theme.as_ref(), style.styled()));
+        (Some(style), text)
+    } else {
+        (None, None)
+    };
     let inside_cell = parent_edges.inside_cell;
     let cell_edges = CellEdges::for_cell(parent_edges.spacing);
     let grid_widths: Vec<Option<f64>> = grid.iter().map(any_number).collect();
@@ -5452,7 +5448,7 @@ fn flush_paragraph(
     paragraph
 }
 
-/// The styled cell paragraph whose pilcrow is the first one in `chunks`.
+/// The cell paragraph whose pilcrow is the first one in `chunks`.
 fn next_cell_paragraph<T: ReadTxn>(
     cell: &cell_text::CellText,
     story_id: &str,

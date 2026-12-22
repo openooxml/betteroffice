@@ -233,15 +233,20 @@ test('a document without its original buffer keeps spacing just like createDocx'
   }
 });
 
-test('known_limit_inserted_table_row_lacks_the_default_paragraph_spacing_until_reopened', async () => {
-  const bytes = contextualTable('', 'implicit paragraph defaults');
-  const height = (session: YrsSession | ResidentEngineSession, document: Document) => {
-    const { input, extras } = layoutInputs(session, document);
-    session.layoutDocumentWithRegionsRetainedJson(input);
-    const frame = applyFrameDelta(null, decodeFrameDelta(session.buildDisplayListFrame(extras, 0)));
-    return frameGeometry(frame, [0])[0]!.rows[0]!.height;
-  };
-  for (const createSession of [createYrsSession, createResidentEngineSession]) {
+function insertedRowHeight(session: YrsSession | ResidentEngineSession, document: Document) {
+  const { input, extras } = layoutInputs(session, document);
+  session.layoutDocumentWithRegionsRetainedJson(input);
+  const frame = applyFrameDelta(null, decodeFrameDelta(session.buildDisplayListFrame(extras, 0)));
+  return frameGeometry(frame, [0])[0]!.rows[0]!.height;
+}
+
+const reopenedRowHeight = 29.761;
+for (const [title, createSession, liveHeight] of [
+  ['an inserted table row keeps its height across save and reopen from bytes', createYrsSession, reopenedRowHeight],
+  ['known_limit_parsed_inserted_table_row_lacks_default_spacing_until_reopened', createResidentEngineSession, 16.667],
+] as const) {
+  test(title, async () => {
+    const bytes = contextualTable('', 'implicit paragraph defaults');
     const session = await createSession();
     try {
       let document: Document;
@@ -254,22 +259,22 @@ test('known_limit_inserted_table_row_lacks_the_default_paragraph_spacing_until_r
       const { paraId } = session.paragraphs('body')[0]!;
       const story = session.insertTable({ story: 'body', paraId, offset: 0 }, 1, 1).createdStoryIds[0]!;
       session.insertText({ story, paraId: session.paragraphs(story)[0]!.paraId, offset: 0 }, 'X');
-      expect(height(session, document)).toBeCloseTo(16.667, 2);
+      expect(insertedRowHeight(session, document)).toBeCloseTo(liveHeight, 2);
       const saved = 'saveDocument' in session
         ? new Uint8Array(await session.saveDocument(undefined, [], { full: false }))
         : (await saveYrsDocx(session)).bytes;
       const reopened = await createYrsSession();
       try {
         const host = reopened.openDocx(saved, true).document;
-        expect(height(reopened, host)).toBeCloseTo(29.761, 2);
+        expect(insertedRowHeight(reopened, host)).toBeCloseTo(reopenedRowHeight, 2);
       } finally {
         reopened.destroy();
       }
     } finally {
       session.destroy();
     }
-  }
-});
+  });
+}
 
 const cases: [string, string, number[], number[][], boolean?][] = [
   ['trimmed', row(spaced).repeat(16), indices(16), Array(16).fill(trimmed)],

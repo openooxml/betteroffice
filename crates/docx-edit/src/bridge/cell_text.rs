@@ -1,6 +1,4 @@
-//! Text of the cells of a table that names a style but was never seeded, rendered as reopening
-//! its export renders it: what the export writes for each run and paragraph, seeded through the
-//! cell's table style properties.
+//! Document and table styles for text in unseeded cells.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -52,14 +50,20 @@ pub(crate) struct CellText {
     pub(super) story: String,
     style: CellTextStyle,
     theme: docx_parse::Theme,
+    table_styled: bool,
 }
 
 impl CellText {
-    pub(super) fn new(style: CellTextStyle, theme: Option<&docx_parse::Theme>) -> Self {
+    pub(super) fn new(
+        style: CellTextStyle,
+        theme: Option<&docx_parse::Theme>,
+        table_styled: bool,
+    ) -> Self {
         Self {
             story: String::new(),
             style,
             theme: theme.cloned().unwrap_or_default(),
+            table_styled,
         }
     }
 
@@ -69,7 +73,7 @@ impl CellText {
     }
 }
 
-/// A paragraph of a styled cell, as its export saves it and reopening seeds it.
+/// A cell paragraph with resolved text formatting.
 pub(super) struct CellParagraph {
     live: BTreeMap<String, Any>,
     style: Option<String>,
@@ -99,6 +103,9 @@ impl CellParagraph {
         let seeded = cell.style.paragraph_values(written).ok()?;
         let numbered = crate::list_definitions::resolve_list_identity(&live).is_some();
         let resolved = |key: &str| {
+            if !cell.table_styled && live.contains_key(key) {
+                return false;
+            }
             (crate::seed::style_resolved_keys().any(|resolved| resolved == key)
                 && !(numbered && LIST_INDENTS.contains(&key)))
                 || matches!(key, "pStyle" | "styleId")
