@@ -267,3 +267,326 @@ fn other_streams_come_back_as_they_were() {
         assert!(matches!(png_with_end(bytes), std::borrow::Cow::Borrowed(_)));
     }
 }
+
+fn move_to(x: f64, y: f64) -> GeometryPathCommand {
+    GeometryPathCommand::Move { x, y }
+}
+
+fn line_to(x: f64, y: f64) -> GeometryPathCommand {
+    GeometryPathCommand::Line { x, y }
+}
+
+fn path_of(commands: &[GeometryPathCommand]) -> Path {
+    path_from_commands(commands, |x, y| (x as f32, y as f32)).unwrap()
+}
+
+/// Alpha of the commands on a 100 px square under `transform`.
+fn painted(
+    commands: &[GeometryPathCommand],
+    stroke: Option<f32>,
+    transform: tiny_skia::Transform,
+) -> Vec<u8> {
+    let mut pixmap = Pixmap::new(100, 100).unwrap();
+    let path = path_of(commands);
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color(Color::BLACK);
+    paint.anti_alias = true;
+    let mut target = pixmap.as_mut();
+    if let Some(width) = stroke {
+        let stroke = tiny_skia::Stroke {
+            width,
+            ..Default::default()
+        };
+        stroke_path(&mut target, &path, &paint, &stroke, transform, None);
+    } else {
+        let rule = tiny_skia::FillRule::Winding;
+        fill_path(&mut target, &path, &paint, rule, transform, None);
+    }
+    pixmap.pixels().iter().map(|pixel| pixel.alpha()).collect()
+}
+
+/// Far points round to whole pixels or worse, so an edge may shift a little:
+/// up to a quarter of a pixel's coverage.
+fn assert_same_paint(
+    far: &[GeometryPathCommand],
+    near: &[GeometryPathCommand],
+    strokes: &[Option<f32>],
+    label: &str,
+) {
+    let turned = tiny_skia::Transform::from_rotate_at(180.0, 50.0, 50.0);
+    let flipped = tiny_skia::Transform::from_row(-2.0, 0.0, 0.0, 2.0, 150.0, -50.0);
+    let transforms = [tiny_skia::Transform::identity(), turned, flipped];
+    for stroke in strokes {
+        for transform in transforms {
+            let (far, near) = (
+                painted(far, *stroke, transform),
+                painted(near, *stroke, transform),
+            );
+            assert!(near.iter().any(|alpha| *alpha > 0), "{label}: empty");
+            let off = far
+                .iter()
+                .zip(&near)
+                .filter(|(far, near)| far.abs_diff(**near) > 64)
+                .count();
+            assert_eq!(off, 0, "{label}: pixels off, {stroke:?} {transform:?}");
+        }
+    }
+}
+
+const FAR: [f64; 6] = [
+    536_870_912.0,
+    2_147_483_000.0,
+    2_147_483_520.0,
+    2_147_483_648.0,
+    2_863_311_530.0,
+    1.0e12,
+];
+
+#[test]
+fn far_points_keep_the_slope_of_the_visible_edge() {
+    for far in FAR {
+        for (dx, dy) in [(1.0, 0.5), (0.5, 1.0), (1.0, 1.0), (1.0, 0.0)] {
+            for sign in [1.0, -1.0] {
+                let shape = |reach: f64| {
+                    [
+                        move_to(50.0, 50.0),
+                        line_to(50.0 + sign * dx * reach, 50.0 + sign * dy * reach),
+                        line_to(50.0 - sign * dy * reach, 50.0 + sign * dx * reach),
+                        GeometryPathCommand::Close,
+                    ]
+                };
+                let label = format!("{far} along {dx},{dy} sign {sign}");
+                let strokes = [None, Some(3.0)];
+                assert_same_paint(&shape(far), &shape(1024.0), &strokes, &label);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_edge_between_two_far_points_still_crosses_the_canvas() {
+    for far in FAR {
+        let shape = |reach: f64| {
+            [
+                move_to(-reach, -reach * 0.5),
+                line_to(reach, reach * 0.5),
+                line_to(-reach, reach * 0.5),
+                GeometryPathCommand::Close,
+            ]
+        };
+        assert_same_paint(&shape(far), &shape(1024.0), &[None], &far.to_string());
+    }
+}
+
+#[test]
+fn a_far_open_path_fills_along_its_implicit_closing_edge() {
+    for far in FAR {
+        let line = path_of(&[move_to(0.0, 0.0), line_to(far, far * 0.5)]);
+        let mut mask = tiny_skia::Mask::new(100, 100).unwrap();
+        let identity = tiny_skia::Transform::identity();
+        if let Some((path, placed)) = fill_geometry(&line, identity) {
+            mask.fill_path(&path, tiny_skia::FillRule::Winding, true, placed);
+        }
+        assert!(mask.data().iter().all(|alpha| *alpha == 0), "{far}");
+        let shape = |reach: f64| {
+            [
+                move_to(50.0, 50.0),
+                line_to(50.0, 50.0 + reach),
+                line_to(50.0 + reach, 50.0 + reach * 0.5),
+                move_to(10.0, 10.0),
+                line_to(30.0, 10.0),
+                line_to(10.0, 30.0),
+            ]
+        };
+        assert_same_paint(&shape(far), &shape(1024.0), &[None], &far.to_string());
+    }
+}
+
+#[test]
+fn a_far_curve_keeps_its_bend_on_the_canvas() {
+    // On the canvas all three trace y = 4 sqrt(x); the near one stops at 1024.
+    let (reach, rise) = (2.0_f64.powi(48), 2.0_f64.powi(25));
+    let near = [
+        move_to(0.0, 0.0),
+        GeometryPathCommand::Quad {
+            cpx: 0.0,
+            cpy: 64.0,
+            x: 1024.0,
+            y: 128.0,
+        },
+        line_to(1024.0, 0.0),
+        GeometryPathCommand::Close,
+    ];
+    let quad = [
+        move_to(0.0, 0.0),
+        GeometryPathCommand::Quad {
+            cpx: 0.0,
+            cpy: rise,
+            x: reach,
+            y: 0.0,
+        },
+        GeometryPathCommand::Close,
+    ];
+    let cubic = [
+        move_to(0.0, 0.0),
+        GeometryPathCommand::Cubic {
+            cp1x: 0.0,
+            cp1y: rise * 2.0 / 3.0,
+            cp2x: reach / 3.0,
+            cp2y: rise * 2.0 / 3.0,
+            x: reach,
+            y: 0.0,
+        },
+        GeometryPathCommand::Close,
+    ];
+    assert_same_paint(&quad, &near, &[None], "quad");
+    assert_same_paint(&cubic, &near, &[None], "cubic");
+}
+
+#[test]
+fn a_far_line_fills_nothing() {
+    for reach in [2.0_f64.powi(49), 2.0_f64.powi(80), 2.0_f64.powi(127)] {
+        let line = path_of(&[move_to(10.0, 10.0), line_to(reach, reach)]);
+        let mut pixmap = Pixmap::new(100, 100).unwrap();
+        let (paint, rule) = (tiny_skia::Paint::default(), tiny_skia::FillRule::Winding);
+        let identity = tiny_skia::Transform::identity();
+        fill_path(&mut pixmap.as_mut(), &line, &paint, rule, identity, None);
+        assert!(pixmap.data().iter().all(|byte| *byte == 0), "{reach}");
+    }
+}
+
+#[test]
+fn thin_lines_between_far_points_are_drawn_as_tiny_skia_draws_them() {
+    let diagonal = [move_to(-4.0e8, -4.0e8), line_to(4.0e8, 4.0e8)];
+    let alpha = painted(&diagonal, Some(0.75), tiny_skia::Transform::identity());
+    assert!((0..100).all(|at| alpha[at * 101] > 0));
+}
+
+#[test]
+fn a_stroke_wider_than_the_integer_range_covers_the_canvas() {
+    let line = [move_to(10.0, 10.0), line_to(10.0, 90.0)];
+    for width in [5.0e8, 2.0e9, 4_294_967_296.0] {
+        let alpha = painted(&line, Some(width), tiny_skia::Transform::identity());
+        assert!(alpha[50 * 100..51 * 100].iter().all(|alpha| *alpha == 255));
+    }
+}
+
+#[test]
+fn a_transform_that_is_not_finite_draws_nothing() {
+    let commands = [
+        move_to(0.0, 0.0),
+        GeometryPathCommand::Quad {
+            cpx: 5.0,
+            cpy: 5.0,
+            x: 0.0,
+            y: 4.0e8,
+        },
+    ];
+    for bad in [f32::NAN, f32::INFINITY] {
+        let transform = tiny_skia::Transform::from_row(1.0, 0.0, 0.0, 1.0, bad, 0.0);
+        assert!(painted(&commands, None, transform).iter().all(|a| *a == 0));
+    }
+}
+
+#[test]
+fn a_curve_with_a_point_that_is_not_a_number_is_not_split_forever() {
+    let mut builder = PathBuilder::new();
+    builder.move_to(f32::NAN, 0.0);
+    builder.quad_to(0.0, 4.0e8, 0.0, 1.0);
+    if let Some(path) = builder.finish() {
+        assert!(fill_geometry(&path, tiny_skia::Transform::identity()).is_none());
+    }
+}
+
+#[test]
+fn a_turned_stroke_just_past_a_hairline_reaches_far() {
+    let line = [move_to(300.0, 300.0), line_to(-3.0e9, 300.0)];
+    let turned = tiny_skia::Transform::from_rotate_at(30.0, 300.0, 300.0);
+    for step in 0..40 {
+        let width = 1.0 / 1.116_025_4 * (1.0 + step as f32 * 1.0e-6 - 2.0e-5);
+        painted(&line, Some(width), turned);
+    }
+}
+
+#[test]
+fn far_coordinates_never_panic() {
+    let values = (20..128).flat_map(|power| {
+        let value = f64::from(2.0_f32.powi(power));
+        [value - 1.0, value, value * 1.4, -value, 100.0 - value]
+    });
+    for value in values {
+        for (x, y) in [
+            (value, 60.0),
+            (60.0, value),
+            (value, value),
+            (value, -value),
+        ] {
+            let commands = [
+                move_to(10.0, 10.0),
+                line_to(90.0, 10.0),
+                line_to(x, y),
+                line_to(10.0, 90.0),
+                GeometryPathCommand::Cubic {
+                    cp1x: x,
+                    cp1y: 5.0,
+                    cp2x: 5.0,
+                    cp2y: y,
+                    x: 10.0,
+                    y: 20.0,
+                },
+                GeometryPathCommand::Close,
+            ];
+            for scale in [0.25, 1.0, 4.0, 2112.0] {
+                let transform = tiny_skia::Transform::from_scale(scale, scale);
+                for stroke in [None, Some(2.0 / scale), Some(2.0)] {
+                    painted(&commands, stroke, transform);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_gradient_on_a_far_shape_stays_in_place() {
+    let mut paint = tiny_skia::Paint::default();
+    let stops = vec![
+        tiny_skia::GradientStop::new(0.0, Color::BLACK),
+        tiny_skia::GradientStop::new(1.0, Color::WHITE),
+    ];
+    paint.shader = tiny_skia::LinearGradient::new(
+        tiny_skia::Point::from_xy(0.0, 0.0),
+        tiny_skia::Point::from_xy(50.0, 0.0),
+        stops,
+        tiny_skia::SpreadMode::Pad,
+        tiny_skia::Transform::identity(),
+    )
+    .unwrap();
+    let render = |reach: f64| {
+        let path = path_of(&[
+            move_to(0.0, 0.0),
+            line_to(reach, 0.0),
+            line_to(reach, 100.0),
+            line_to(0.0, 100.0),
+            GeometryPathCommand::Close,
+        ]);
+        let mut pixmap = Pixmap::new(100, 100).unwrap();
+        let transform = tiny_skia::Transform::from_scale(2.0, 2.0);
+        let rule = tiny_skia::FillRule::Winding;
+        fill_path(&mut pixmap.as_mut(), &path, &paint, rule, transform, None);
+        pixmap.take()
+    };
+    assert_eq!(render(4.0e9), render(1024.0));
+}
+
+#[test]
+fn a_path_in_range_is_filled_as_it_is() {
+    let path = path_of(&[
+        move_to(0.0, 0.0),
+        line_to(134_217_000.0, 0.0),
+        line_to(0.0, 100.0),
+    ]);
+    let transform = tiny_skia::Transform::from_scale(-2.0, 2.0);
+    let (same, placed) = fill_geometry(&path, transform).unwrap();
+    assert!(matches!(same, std::borrow::Cow::Borrowed(_)));
+    assert_eq!(placed, transform);
+}

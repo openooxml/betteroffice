@@ -8,9 +8,14 @@ edition = "2024"
 [package.metadata]
 cargo-fuzz = true
 
+[features]
+woff2 = ["betteroffice-fonts/woff2"]
+
 [dependencies]
 libfuzzer-sys = "0.4"
+betteroffice-fonts = { path = "../crates/betteroffice-fonts", default-features = false, optional = true }
 betteroffice-xlsx = { path = "../crates/betteroffice-xlsx", default-features = false, features = ["fuzzing"] }
+docx-parse = { package = "betteroffice-docx-parse", path = "../crates/docx-parse" }
 ooxml-metafile = { package = "betteroffice-metafile", path = "../crates/ooxml-metafile", features = ["svg"] }
 ooxml-opc = { package = "betteroffice-opc", path = "../crates/ooxml-opc" }
 pptx-parse = { package = "betteroffice-pptx-parse", path = "../crates/pptx-parse" }
@@ -18,7 +23,15 @@ pptx-raster = { package = "betteroffice-pptx-raster", path = "../crates/pptx-ras
 pptx-render = { package = "betteroffice-pptx-render", path = "../crates/pptx-render", features = ["fuzzing"] }
 serde = "1"
 serde_json = "1"
+vsdx-parse = { package = "betteroffice-vsdx-parse", path = "../crates/vsdx-parse" }
 xlsx-ops = { package = "betteroffice-xlsx-ops", path = "../crates/xlsx-ops", features = ["fuzzing"] }
+
+[[bin]]
+name = "docx-s9-wire"
+path = "fuzz_targets/docx-s9-wire.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "metafile-decode"
@@ -44,6 +57,21 @@ bench = false
 [[bin]]
 name = "svg-decode"
 path = "fuzz_targets/svg-decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vsdx-parse"
+path = "fuzz_targets/vsdx-parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "woff2-decode"
+path = "fuzz_targets/woff2-decode.rs"
+required-features = ["woff2"]
 test = false
 doc = false
 bench = false

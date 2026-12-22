@@ -14,6 +14,10 @@ categories = ["rendering", "graphics"]
 [lib]
 name = "vsdx_raster"
 
+[[example]]
+name = "parity_png"
+test = true
+
 [dependencies]
 ooxml-raster.workspace = true
 ooxml-drawingml.workspace = true

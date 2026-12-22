@@ -68,6 +68,14 @@ describe('grep, read, propose, export', () => {
     expect(() => doc.propose({ author: 'test', edits: [{ match: 'nonexistent', newText: 'wrong' }] })).toThrow('not the text to replace');
   });
 
+  test('rejects U+FFFE and U+FFFF in proposed text', async () => {
+    const doc = await open();
+    const [hit] = doc.grep({ query: 'draft' }).matches;
+    for (const newText of ['a\ufffeb', 'a\uffffb']) {
+      expect(() => doc.propose({ author: 'test', edits: [{ match: hit.match, newText }] })).toThrow('control characters');
+    }
+  });
+
   test('preserves offsets across embeds and surrogate pairs', async () => {
     const doc = await open();
     const target = doc.session.paragraphs('body').find(p => p.text.startsWith('Before'))!;

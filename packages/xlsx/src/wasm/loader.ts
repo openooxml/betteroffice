@@ -649,6 +649,17 @@ export interface WorkbookHandle extends CollaborationReplica {
   charts(sheet: number): ChartInfo[];
   editCharts(edits: ChartMutation[]): EditResult;
   conditionalFormats(sheet: number): ConditionalFormatInfo[];
+  /**
+   * Every column and row of the inclusive A1 spans in index order, in the units `<col width>` and
+   * `<row ht>` take; a hidden track reports the size unhiding restores. An unknown sheet, an
+   * unparsable span or more than 100,000 tracks reads `ok: false` with none.
+   * @internal
+   */
+  sheetLayout?(sheet: number, request: { columns?: string; rows?: string }): {
+    ok: boolean;
+    columns: { index: number; width: number; hidden: boolean }[];
+    rows: { index: number; height: number; hidden: boolean }[];
+  };
   /** raw op-list escape hatch for structural ops (insert/delete rows, merges…). */
   applyOps(ops: unknown[]): EditResult;
   /** `applyOps` with the facade's stage timings attached. */
@@ -1131,6 +1142,7 @@ function wrapWorkbookDocument(
   function pngEngine(reportedFontCdnErrors?: Set<Error>): XlsxPngEngine {
     return {
       reportedFontCdnErrors,
+      mediaBytes: (assetId) => handle.mediaBytes(assetId),
       doc: doc as unknown as XlsxPngEngine['doc'],
       onSheet: (sheet, read) => {
         const active = parseJson<SheetInfo>(() => doc.sheetInfoJson()).activeSheet;
@@ -1312,6 +1324,9 @@ function wrapWorkbookDocument(
     },
     conditionalFormats(sheet: number): ConditionalFormatInfo[] {
       return parseJson(() => doc.conditionalFormatsJson(sheet));
+    },
+    sheetLayout(sheet, { columns, rows }) {
+      return parseJson(() => doc.readSheetLayoutJson(sheet, JSON.stringify({ columns, rows })));
     },
     applyOps(ops: unknown[]): EditResult {
       return parseJson(() => doc.applyOpsJson(JSON.stringify({ ops })), true);
@@ -1527,13 +1542,39 @@ function wrapWorkbookDocument(
       if (hasCalculationContext && request.calculation !== undefined) {
         validateCalculationOverride(request.calculation);
       }
-      return parseJson(() => doc.validateEditsJson(JSON.stringify(request)));
+      return parseJson(() => doc.validateEditsJson(editRequestJson(request)));
     },
     applyEdits(request: XlsxEditRequest): XlsxEditResult {
       if (hasCalculationContext && request.calculation !== undefined) {
         validateCalculationOverride(request.calculation);
       }
-      return parseJson(() => doc.applyEditsJson(JSON.stringify(request)), true);
+      return mutatingWasmCall(() => {
+        const result: XlsxEditResult = JSON.parse(doc.applyEditsJson(editRequestJson(request)));
+        const steps = request.steps;
+        if (result.ok && result.applied) {
+          const step = steps?.[0];
+          if (step?.op === 'addSheet') {
+            const { sheetIds }: SheetInfo = JSON.parse(doc.sheetInfoJson());
+            result.receipts[0].sheetId = sheetIds[step.index ?? sheetIds.length - 1];
+          }
+          const additions = result.receipts.filter(({ changed, stepIndex }) =>
+            changed && steps[stepIndex]?.op === 'addConditionalFormat');
+          if (additions.length > 0) {
+            const { sheetIds }: SheetInfo = JSON.parse(doc.sheetInfoJson());
+            for (const receipt of additions) {
+              const sheet = sheetIds.indexOf(receipt.target.sheetId);
+              if (sheet < 0) continue;
+              const rules: ConditionalFormatInfo[] = JSON.parse(doc.conditionalFormatsJson(sheet));
+              let added: ConditionalFormatInfo | undefined;
+              for (const rule of rules) {
+                if (!added || rule.priority > added.priority) added = rule;
+              }
+              if (added) receipt.ruleId = added.id;
+            }
+          }
+        }
+        return result;
+      });
     },
     exportStructured(options: XlsxExportOptions = {}): XlsxExportResult<XlsxStructuredContent> {
       return parseJson(() => doc.exportStructuredJson(JSON.stringify(options)));
@@ -1651,6 +1692,23 @@ function validateCalculationContext(context: unknown): void {
   ) {
     throw new TypeError('randSeed must be an integer from 0 to 4294967295');
   }
+}
+
+function editRequestJson(request: XlsxEditRequest): string {
+  const requestSteps = request?.steps;
+  if (!Array.isArray(requestSteps) || !Array.prototype.some.call(requestSteps, (step: XlsxEditRequest['steps'][number]) => {
+    const op = step?.op;
+    return op === 'setColumnWidth' || op === 'setRowHeight' || op === 'setFreezePanes';
+  })) {
+    return JSON.stringify(request);
+  }
+  const steps = new Set(requestSteps);
+  return JSON.stringify(request, function (this: XlsxEditRequest['steps'][number], key, value: unknown) {
+    const layoutNumber = steps.has(this) && (
+      this.op === 'setColumnWidth' && key === 'width' || this.op === 'setRowHeight' && key === 'height' ||
+      this.op === 'setFreezePanes' && (key === 'rows' || key === 'columns'));
+    return layoutNumber && typeof value === 'number' && !Number.isFinite(value) ? -1 : value;
+  });
 }
 
 function validateCalculationOverride(calculation: unknown): void {

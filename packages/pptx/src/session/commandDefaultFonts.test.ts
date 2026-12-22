@@ -10,11 +10,13 @@ import * as progressive from '@betteroffice/fonts/progressive';
 import { configureFontCdn as configureTestFontCdn } from '../../../fonts/src/fontCdn';
 import type { FontCdnDiagnostic, FontCdnReporter } from '../../../../shared/fontCdnDiagnostics';
 import type { DefaultFontFace, DefaultFontLanding } from '../../../../shared/pptxDefaultFonts';
+import type { FontFaceRequest } from '../../../../shared/fontFaceRequest';
 import type { DefaultFontPaintFace } from '../../../../shared/office-session/render/pptxWorkerRender';
 import type { PngFontFace } from '../../../../shared/office-session/pngFonts';
 import { commandFontProvider, createCommandDefaultFonts, prefetchCoverageFaces, UNCOVERED_EDITOR_SCRIPTS } from './commandDefaultFonts';
 import { createSlicedFontFaces } from './commandSlicedFonts';
 import { decodeFontFace } from '../wasm/loader';
+import latinManifest from '../../../fonts-latin/assets/manifest.json';
 import { engineKind } from '../wasm/engine';
 
 const restorers: (() => void)[] = [];
@@ -188,6 +190,61 @@ test('app families exclude all styles without importing the manager', async () =
     expect(source.imported).not.toHaveBeenCalled();
     expect(register).not.toHaveBeenCalled();
     expect(beforeRegister).not.toHaveBeenCalled();
+  } finally { fonts.dispose(); }
+});
+
+test('a font face loader serves a face before bundled ones; null falls back to them', async () => {
+  const source = provider(() => async () => bytes);
+  const hosted = Uint8Array.of(9).buffer;
+  const brand = { ...regular, family: 'Brand Sans', bold: true };
+  const loadFontFace = mock(async (request: FontFaceRequest) => request.family === 'Brand Sans' ? hosted : null);
+  const register = mock((_face: DefaultFontPaintFace) => {});
+  const settled = mock((_faces: DefaultFontLanding[]) => {});
+  const fonts = createCommandDefaultFonts([], () => [brand, regular], register, settled,
+    undefined, undefined, undefined, undefined, loadFontFace);
+  try {
+    expect(await fonts.load()).toEqual([brand, regular]);
+    expect(loadFontFace.mock.calls.map(([request]) => request)).toEqual([brand, regular]);
+    expect(source.resolve.mock.calls.map(([family]) => family)).toEqual(['Calibri']);
+    expect(register.mock.calls.map(([face]) => [face.family, face.bold, face.bytes])).toEqual([
+      ['Brand Sans', true, hosted], ['Calibri', false, bytes]]);
+    expect(settled).toHaveBeenCalledWith([brand, regular]);
+  } finally { fonts.dispose(); }
+});
+
+test('a host face rejected by registration is never installed and falls back to the bundled face', async () => {
+  const source = provider(() => async () => bytes);
+  const hosted = Uint8Array.of(9).buffer;
+  const register = mock((face: DefaultFontPaintFace) => {
+    if (face.bytes === hosted) throw new Error('Invalid font');
+  });
+  const install = mock(async (faces: readonly DefaultFontFace[]) => faces);
+  const fonts = createCommandDefaultFonts([], () => [regular], register, () => {},
+    install, undefined, undefined, undefined, async () => hosted);
+  try {
+    expect(await fonts.load()).toEqual([regular]);
+    expect(source.resolve).toHaveBeenCalledWith('Calibri', false, false);
+    expect(register.mock.calls.map(([face]) => face.bytes)).toEqual([hosted, bytes]);
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(install).toHaveBeenCalledWith([{ ...regular, bytes }]);
+  } finally { fonts.dispose(); }
+});
+
+test('with a font face loader, a family supplied in Regular still asks it for other styles, and falls back on null', async () => {
+  const source = provider(() => async () => bytes);
+  const hosted = Uint8Array.of(9).buffer;
+  const bold = { ...regular, bold: true };
+  const italic = { ...regular, italic: true };
+  const loadFontFace = mock(async (request: FontFaceRequest) => request.italic ? null : hosted);
+  const register = mock((_face: DefaultFontPaintFace) => {});
+  const fonts = createCommandDefaultFonts([regular], () => [regular, bold, italic], register, () => {},
+    undefined, undefined, undefined, undefined, loadFontFace);
+  try {
+    expect(await fonts.load()).toEqual([bold, italic]);
+    expect(loadFontFace.mock.calls.map(([request]) => request)).toEqual([bold, italic]);
+    expect(source.resolve.mock.calls).toEqual([['Calibri', false, true]]);
+    expect(register.mock.calls.map(([face]) => [face.family, face.bold, face.italic, face.bytes])).toEqual([
+      ['Calibri', true, false, hosted], ['Calibri', false, true, bytes]]);
   } finally { fonts.dispose(); }
 });
 
@@ -494,6 +551,36 @@ test.each([403, 404, 410])('an implicit HTTP %s miss settles the preferred Arabi
     fetch.mockRestore();
     warning.mockRestore();
     restore();
+    setFontCdnConfiguration(previous);
+  }
+});
+
+test('an HTTP 404 under a versioned bundled root settles like a flat miss and is reported once', async () => {
+  const previous = getFontCdnConfiguration();
+  const advance = retryClock();
+  const baseUrl = 'https://versioned-miss.example/fonts/';
+  const fetch = spyOnFontFetch(async () => new Response(null, { status: 404 }));
+  const create = spyOn(fonts, 'createFontProvider').mockImplementation(fontRuntimeWithoutPacks().createFontProvider);
+  const onMissing = mock((_error: Error) => {});
+  const manager = createCommandDefaultFonts([], () => [regular], () => {}, () => {}, undefined, undefined,
+    () => commandFontProvider.load(undefined, { kind: 'bundled', packs: ['latin'], baseUrl }, onMissing));
+  try {
+    expect(await manager.load()).toEqual([]);
+    expect(fetch.mock.calls.map(([url]) => String(url)))
+      .toContain(`${baseUrl}latin/${latinManifest.version}/Carlito-Regular.ttf.zst`);
+    const requests = fetch.mock.calls.length;
+    for (const delay of [2000, 8000, 60_000]) {
+      advance(delay);
+      expect(manager.hasPending()).toBe(false);
+      expect(await manager.load()).toEqual([]);
+    }
+    expect(fetch).toHaveBeenCalledTimes(requests);
+    expect(onMissing).toHaveBeenCalledTimes(1);
+    expect(onMissing.mock.calls[0]![0]).toMatchObject({ code: 'MissingFontPack' });
+  } finally {
+    manager.dispose();
+    create.mockRestore();
+    fetch.mockRestore();
     setFontCdnConfiguration(previous);
   }
 });

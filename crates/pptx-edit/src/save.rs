@@ -14,7 +14,7 @@ use pptx_parse::{
 use yrs::Transact;
 
 use crate::comments::{comment_copy_origins, copied_comment_id, derived_guid, seeded_comment_id};
-use crate::deck::baseline_snapshot;
+use crate::deck::{baseline_snapshot, is_connector_geometry};
 use crate::inherit::{SlideContext, layout_geometry, layout_transform};
 use crate::paragraph::find_placeholder;
 use crate::{
@@ -157,20 +157,30 @@ fn deck_write(
                     part_path: source_part_path(slide)?,
                 }
             }
-            Some(base) => SlideWrite::Patch {
-                part_path: source_part_path(slide)?,
-                shapes: shape_writes(
-                    &slide.shapes,
-                    &base.shapes,
-                    context.source_shapes,
-                    autofit,
-                    &context,
-                    session,
-                    east_asian_fonts,
-                )?,
-                background: background_write(slide, base),
-                layout_part_path: changed_layout(slide, base),
-            },
+            Some(base) => {
+                let mut base = (*base).clone();
+                keep_older_table_widths(&mut base.shapes, &slide.shapes, context.source_shapes);
+                if base == *slide && !slide_has_east_asian_fonts(slide, east_asian_fonts) {
+                    SlideWrite::Keep {
+                        part_path: source_part_path(slide)?,
+                    }
+                } else {
+                    SlideWrite::Patch {
+                        part_path: source_part_path(slide)?,
+                        shapes: shape_writes(
+                            &slide.shapes,
+                            &base.shapes,
+                            context.source_shapes,
+                            autofit,
+                            &context,
+                            session,
+                            east_asian_fonts,
+                        )?,
+                        background: background_write(slide, &base),
+                        layout_part_path: changed_layout(slide, &base),
+                    }
+                }
+            }
             None if slide.source_part_path.is_some() => {
                 let mut base = baseline
                     .slides
@@ -182,6 +192,7 @@ fn deck_write(
                 for shape in &mut base.shapes {
                     rename_duplicate_shape(shape, &old_id, &slide.id);
                 }
+                keep_older_table_widths(&mut base.shapes, &slide.shapes, context.source_shapes);
                 SlideWrite::Clone {
                     part_path: source_part_path(slide)?,
                     shapes: shape_writes(
@@ -564,6 +575,36 @@ fn source_part_path(slide: &SlideSnapshot) -> EditResult<String> {
         .ok_or_else(|| EditError::Write(format!("slide {} has no source part", slide.id)))
 }
 
+/// Sessions stored before tables took their grid's width hold the file's frame
+/// width, which is not a resize.
+fn keep_older_table_widths(
+    baseline: &mut [ShapeSnapshot],
+    current: &[ShapeSnapshot],
+    source: &[ShapeNode],
+) {
+    let current: HashMap<&str, &ShapeSnapshot> = current
+        .iter()
+        .map(|shape| (shape.id.as_str(), shape))
+        .collect();
+    for (base, node) in baseline.iter_mut().zip(source) {
+        let frame_width = match node {
+            ShapeNode::GraphicFrame(frame) if frame.base.transform.width != base.width => {
+                Some(frame.base.transform.width)
+            }
+            ShapeNode::Group(_) => None,
+            _ => continue,
+        };
+        let Some(shape) = current.get(base.id.as_str()) else {
+            continue;
+        };
+        if frame_width == Some(shape.width) {
+            base.width = shape.width;
+        } else if let ShapeNode::Group(group) = node {
+            keep_older_table_widths(&mut base.children, &shape.children, &group.children);
+        }
+    }
+}
+
 fn shape_writes(
     current: &[ShapeSnapshot],
     baseline: &[ShapeSnapshot],
@@ -662,7 +703,8 @@ fn shape_patch(
     let source_inherited = base.width <= 0 || base.height <= 0;
     let materialized = source_inherited && shape.width > 0 && shape.height > 0;
     let moved = materialized || (shape.x, shape.y) != (base.x, base.y);
-    let resized = (shape.width, shape.height) != (base.width, base.height);
+    let resized =
+        (shape.width, shape.height) != (base.width, base.height) || shape.table_structure.is_some();
     if moved || resized {
         patch.offset = moved.then_some((shape.x, shape.y));
         patch.extent = resized.then_some((shape.width, shape.height));
@@ -990,6 +1032,14 @@ fn shape_add(
             )
         })
         .transpose()?;
+    let connector = is_connector_geometry(&shape.geometry)
+        && paragraphs.is_none()
+        && !shape.text_box
+        && shape.placeholder.is_none()
+        && shape
+            .fill
+            .as_ref()
+            .is_none_or(|fill| fill.fill_type == "none");
     let story_autofit = shape
         .text_stories
         .first()
@@ -1013,6 +1063,7 @@ fn shape_add(
             shape.geometry.clone()
         },
         text_box: shape.text_box,
+        connector,
         x: shape.x,
         y: shape.y,
         width: shape.width,
@@ -1048,6 +1099,7 @@ fn picture_shape_add(shape: &ShapeSnapshot) -> EditResult<ShapeAdd> {
         name: shape.name.clone(),
         geometry: "rect".to_owned(),
         text_box: false,
+        connector: false,
         x: shape.x,
         y: shape.y,
         width: shape.width,

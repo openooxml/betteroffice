@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use indexmap::IndexMap;
+use indexmap::map::Entry;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -28,7 +29,7 @@ use crate::relationships::{
 };
 use crate::table::{Table, TableCell};
 use crate::vml::Watermark;
-use crate::xml::ParseError;
+use crate::xml::{ParseBudget, ParseError, XmlElement, namespaces, parse_xml};
 
 use super::comment_references::{ParagraphLocation, normalize_comment_references};
 use super::context::{S13SaveReport, SerializerContext};
@@ -95,7 +96,7 @@ pub struct S13SelectiveSave {
 }
 
 /// Main-document body paragraphs to replace, guarded by the digest of the part they address.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13SourceParagraphs {
     /// Lowercase hex SHA-256 of the source main document part.
@@ -106,7 +107,7 @@ pub struct S13SourceParagraphs {
 /// A `w:p` at `path` (element-child ordinals from the part's root element) whose content is
 /// written from the model paragraph at body block `block`, which must be the story block at that
 /// path. The source start tag and `w:pPr` are kept.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13SourceParagraph {
     pub path: Vec<u32>,
@@ -608,7 +609,21 @@ fn write_parts(
                 );
             }
         }
-        stories.write(&package, &path, &mut context, |context| {
+        let keep_section = |written: String| {
+            if paragraph_ids.section_edits.is_none()
+                && let Some(properties) = request.document.final_section_properties.as_ref()
+                && let Some(source) = package
+                    .original_bytes(&path)
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                && let Some(kept) =
+                    super::section_patch::keep_closing_section(source, &written, properties)
+            {
+                kept
+            } else {
+                written
+            }
+        };
+        stories.write_keeping(&package, &path, &mut context, keep_section, |context| {
             serialize_document_part(&request.document, context)
         })?
     };
@@ -653,7 +668,7 @@ fn write_parts(
 
     if request.selective.is_none() {
         ensure_header_footer_parts(&relationships, &mut package)?;
-        ensure_numbering_part(request.numbering.as_ref(), &mut package);
+        ensure_numbering_part(request.numbering.as_ref(), &mut package)?;
     }
 
     let patched_comments = patched.get(COMMENTS_PART).and_then(|ids| {
@@ -1592,6 +1607,19 @@ impl StoryParts<'_> {
         context: &mut SerializerContext,
         serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<String, ParseError> {
+        self.write_keeping(package, path, context, |written| written, serialize)
+    }
+
+    /// As [`Self::write`], with `keep` given the XML of a part written whole before what that
+    /// write dropped is reported.
+    fn write_keeping(
+        &self,
+        package: &Package,
+        path: &str,
+        context: &mut SerializerContext,
+        keep: impl Fn(String) -> String,
+        serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
+    ) -> Result<String, ParseError> {
         let path = package.resolve_path(path);
         context.set_chart_drawings(chart_drawings_in_part(
             &package.text(path).unwrap_or_default(),
@@ -1603,7 +1631,7 @@ impl StoryParts<'_> {
             if self.strict && path == package.document_path {
                 return Err(save_error("section save requires a safe paragraph splice"));
             }
-            let xml = serialize(context)?;
+            let xml = keep(serialize(context)?);
             if let Some(whole) = self.whole.get(path)
                 && let Some(source) = package
                     .original_bytes(path)
@@ -1647,11 +1675,13 @@ impl StoryParts<'_> {
             let keeps = !strict || self.boundaries_stay;
             let written =
                 self.splice(source, part, assignments, strict, keeps, context, serialize)?;
-            if written.whole {
-                let touched = self.edited(path, part);
-                self.report_dropped(package, path, &written.xml, &touched, context);
+            if !written.whole {
+                return Ok(written.xml);
             }
-            return Ok(written.xml);
+            let xml = keep(written.xml);
+            let touched = self.edited(path, part);
+            self.report_dropped(package, path, &xml, &touched, context);
+            return Ok(xml);
         }
         let mut staged = context.clone();
         let keeps = !strict || self.boundaries_stay;
@@ -1671,7 +1701,7 @@ impl StoryParts<'_> {
             Err(error) if strict => Err(error),
             Ok(_) if strict => Err(save_error("unsafe section paragraph splice")),
             _ => {
-                let xml = serialize(context)?;
+                let xml = keep(serialize(context)?);
                 let touched = self.edited(path, part);
                 self.report_dropped(package, path, &xml, &touched, context);
                 Ok(xml)
@@ -1871,6 +1901,18 @@ impl StoryParts<'_> {
             .filter(|source| super::permissions::has_markers(source))
             .map(super::permissions::token_prefix);
         context.begin_splice(part.paragraphs.iter().copied(), token_prefix);
+        if !self.strict
+            && part.part == "word/document.xml"
+            && self.spliced.contains_key("word/document.xml")
+            && source.is_some()
+        {
+            context.record_sections(
+                part.changed
+                    .iter()
+                    .copied()
+                    .filter(|ordinal| model_only || !patched.contains_key(ordinal)),
+            );
+        }
         let serialized = serialize(context);
         let written = context.end_splice();
         let mut serialized = serialized?;
@@ -2244,7 +2286,7 @@ fn ensure_header_footer_parts(
     }
 
     let path = "word/_rels/document.xml.rels";
-    let mut relationships = RelationshipsIndex::parse(read_rels_or_stub(package, path));
+    let mut relationships = read_rels_or_stub(package, path)?;
     for (relationship_id, relationship_type, target, _) in parts {
         if relationships.xml_contains(&format!("Id=\"{relationship_id}\"")) {
             continue;
@@ -2257,13 +2299,18 @@ fn ensure_header_footer_parts(
     Ok(())
 }
 
-fn ensure_numbering_part(numbering: Option<&NumberingDefinitions>, package: &mut Package) {
-    let Some(numbering) = numbering else { return };
+fn ensure_numbering_part(
+    numbering: Option<&NumberingDefinitions>,
+    package: &mut Package,
+) -> Result<(), ParseError> {
+    let Some(numbering) = numbering else {
+        return Ok(());
+    };
     if numbering.abstract_nums.is_empty() && numbering.nums.is_empty() {
-        return;
+        return Ok(());
     }
     if package.contains("word/numbering.xml") {
-        return;
+        return Ok(());
     }
     package.set_text("word/numbering.xml", serialize_numbering_xml(numbering));
 
@@ -2279,7 +2326,7 @@ fn ensure_numbering_part(numbering: Option<&NumberingDefinitions>, package: &mut
     }
 
     let path = "word/_rels/document.xml.rels";
-    let mut relationships = RelationshipsIndex::parse(read_rels_or_stub(package, path));
+    let mut relationships = read_rels_or_stub(package, path)?;
     if !relationships.xml_contains("Target=\"numbering.xml\"") {
         let relationship_id = relationships.next_id();
         relationships.push_new(
@@ -2292,6 +2339,7 @@ fn ensure_numbering_part(numbering: Option<&NumberingDefinitions>, package: &mut
             package.set_text(path, updated);
         }
     }
+    Ok(())
 }
 
 fn serialize_comment_parts(
@@ -2382,11 +2430,11 @@ fn serialize_comment_parts(
             package.set_text(path, xml);
         }
     }
-    ensure_comment_parts(package);
+    ensure_comment_parts(package)?;
     Ok(())
 }
 
-fn ensure_comment_parts(package: &mut Package) {
+fn ensure_comment_parts(package: &mut Package) -> Result<(), ParseError> {
     let parts = [
         (
             "/word/comments.xml",
@@ -2435,10 +2483,11 @@ fn ensure_comment_parts(package: &mut Package) {
     }
 
     let path = "word/_rels/document.xml.rels";
-    let Some(relationships_xml) = package.text(path) else {
-        return;
+    let Some(bytes) = package.bytes(path) else {
+        return Ok(());
     };
-    let mut relationships = RelationshipsIndex::parse(relationships_xml);
+    let mut relationships =
+        RelationshipsIndex::parse(bytes, false, || package.original_bytes(path))?;
     for (part_name, _, target, relationship_type) in parts {
         if !package.contains(part_name.trim_start_matches('/'))
             || relationships.xml_contains(target)
@@ -2451,14 +2500,40 @@ fn ensure_comment_parts(package: &mut Package) {
     if let Some(updated) = relationships.serialize() {
         package.set_text(path, updated);
     }
+    Ok(())
 }
 
-fn read_rels_or_stub(package: &Package, path: &str) -> String {
-    normalize_relationships_root(
-        &package
-            .text(path)
-            .unwrap_or_else(|| EMPTY_RELS_XML.to_owned()),
-    )
+fn read_rels_or_stub(package: &Package, path: &str) -> Result<RelationshipsIndex, ParseError> {
+    let bytes = package.bytes(path).unwrap_or(EMPTY_RELS_XML.as_bytes());
+    RelationshipsIndex::parse(bytes, true, || package.original_bytes(path))
+}
+
+fn utf8_relationships(bytes: &[u8]) -> bool {
+    use quick_xml::events::Event;
+
+    if !crate::settings::is_valid_utf8_xml_text(bytes) {
+        return false;
+    }
+    let mut reader = quick_xml::Reader::from_reader(bytes);
+    reader.config_mut().trim_text(true);
+    let mut declared = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Decl(decl)) if !declared => {
+                declared = true;
+                if let Some(encoding) = decl.encoding()
+                    && !encoding.is_ok_and(|name| {
+                        name.eq_ignore_ascii_case(b"utf-8") || name.eq_ignore_ascii_case(b"utf8")
+                    })
+                {
+                    return false;
+                }
+            }
+            Ok(Event::Comment(_) | Event::PI(_)) => {}
+            Ok(Event::Start(_) | Event::Empty(_)) => return true,
+            _ => return false,
+        }
+    }
 }
 
 fn normalize_relationships_root(xml: &str) -> String {
@@ -2595,8 +2670,9 @@ fn warn_about_dangling_opaque_refs(
     });
 }
 
-fn find_max_relationship_id(xml: &str) -> u64 {
+fn find_max_relationship_id(xml: &str) -> (u64, bool) {
     let mut maximum = 0u64;
+    let mut multibyte = false;
     let mut cursor = 0usize;
     while let Some(relative) = xml[cursor..].find("Id=\"rId") {
         let start = cursor + relative + 7;
@@ -2607,9 +2683,14 @@ fn find_max_relationship_id(xml: &str) -> u64 {
         if let Ok(value) = digits.parse::<u64>() {
             maximum = maximum.max(value);
         }
-        cursor = start + digits.len().max(1);
+        cursor = start + digits.len();
+        if digits.is_empty() {
+            let width = xml[start..].chars().next().map_or(0, char::len_utf8);
+            multibyte |= width > 1;
+            cursor += width;
+        }
     }
-    maximum
+    (maximum, multibyte)
 }
 
 /// Attribute location: source XML span or staged `appended` element span.
@@ -2674,17 +2755,31 @@ struct RelationshipsIndex {
 }
 
 impl RelationshipsIndex {
-    fn parse(xml: String) -> Self {
+    fn parse<'a>(
+        bytes: &[u8],
+        normalize_root: bool,
+        source: impl FnOnce() -> Option<&'a [u8]>,
+    ) -> Result<Self, ParseError> {
+        let xml = String::from_utf8_lossy(bytes);
+        let xml = if normalize_root {
+            normalize_relationships_root(&xml)
+        } else {
+            xml.into_owned()
+        };
+        let (maximum, multibyte) = find_max_relationship_id(&xml);
+        if multibyte && source().is_some_and(|bytes| !utf8_relationships(bytes)) {
+            return Err(save_error("non-ASCII relationship ID in non-UTF-8 part"));
+        }
         let entries: Vec<RelationshipEntry> = relationship_tags(&xml)
             .map(|tag| RelationshipEntry::parse(&xml, tag))
             .collect();
-        Self {
-            next_number: find_max_relationship_id(&xml) + 1,
+        Ok(Self {
+            next_number: maximum.wrapping_add(1),
             existing_count: entries.len(),
             entries,
             xml,
             ..Self::default()
-        }
+        })
     }
 
     fn attr<'a>(&'a self, attr: &Option<Attr>) -> Option<&'a str> {
@@ -2812,7 +2907,7 @@ impl RelationshipsIndex {
                 .parse::<u64>()
                 .ok()
         }) {
-            self.next_number = self.next_number.max(number + 1);
+            self.next_number = self.next_number.max(number.wrapping_add(1));
         }
         let position = self.entries.len();
         let entry = RelationshipEntry::staged(self.appended.len(), &element);
@@ -2931,8 +3026,7 @@ fn process_image_part<'a>(
     image_number: &mut u64,
     extensions: &mut HashSet<String>,
 ) -> Result<(), ParseError> {
-    let mut relationships =
-        RelationshipsIndex::parse(read_rels_or_stub(package, relationships_path));
+    let mut relationships = read_rels_or_stub(package, relationships_path)?;
     for blocks in stories {
         visit_new_images(blocks, &mut |image| {
             let Some(source) = image
@@ -3282,11 +3376,10 @@ fn process_new_watermark_images(
         }
         let story_path = resolve_relative_path(&package.document_path, &relationship.target)?;
         let relationships_path = relationship_part_path(&story_path);
-        let rels = rels_parts
-            .entry(relationships_path.clone())
-            .or_insert_with(|| {
-                RelationshipsIndex::parse(read_rels_or_stub(package, &relationships_path))
-            });
+        let rels = match rels_parts.entry(relationships_path.clone()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(read_rels_or_stub(package, &relationships_path)?),
+        };
 
         if watermark_relationship_id
             .as_ref()
@@ -3412,7 +3505,7 @@ fn process_new_hyperlinks(
         package,
         "word/_rels/document.xml.rels",
         std::iter::once(&mut request.document.content),
-    );
+    )?;
     process_hyperlink_part(
         package,
         "word/_rels/footnotes.xml.rels",
@@ -3421,7 +3514,7 @@ fn process_new_hyperlinks(
             .iter_mut()
             .chain(request.footnotes.iter_mut())
             .map(|note| &mut note.content),
-    );
+    )?;
     process_hyperlink_part(
         package,
         "word/_rels/endnotes.xml.rels",
@@ -3430,7 +3523,7 @@ fn process_new_hyperlinks(
             .iter_mut()
             .chain(request.endnotes.iter_mut())
             .map(|note| &mut note.content),
-    );
+    )?;
     for (entries, relationship_type) in [
         (&mut request.header_entries, relationship_types::HEADER),
         (&mut request.footer_entries, relationship_types::FOOTER),
@@ -3448,7 +3541,7 @@ fn process_new_hyperlinks(
                 package,
                 &owner_relationships_path(package, &relationship.target)?,
                 std::iter::once(&mut story.content),
-            );
+            )?;
         }
     }
     Ok(())
@@ -3458,9 +3551,8 @@ fn process_hyperlink_part<'a>(
     package: &mut Package,
     relationships_path: &str,
     stories: impl Iterator<Item = &'a mut Vec<BlockContent>>,
-) {
-    let mut relationships =
-        RelationshipsIndex::parse(read_rels_or_stub(package, relationships_path));
+) -> Result<(), ParseError> {
+    let mut relationships = read_rels_or_stub(package, relationships_path)?;
     for blocks in stories {
         visit_hyperlinks(blocks, &mut |hyperlink| {
             // Bookmark anchors resolve inside the owning story and never need
@@ -3509,6 +3601,7 @@ fn process_hyperlink_part<'a>(
     if let Some(updated) = relationships.serialize() {
         package.set_text(relationships_path, updated);
     }
+    Ok(())
 }
 
 fn block_has_hyperlink(block: &BlockContent) -> bool {
@@ -4067,6 +4160,47 @@ fn build_selective_document_xml(
     Ok(Some(patched))
 }
 
+/// The range boundaries inside the element at `path`, counted by name and the value of `w:id`.
+fn ranges<'a>(root: &'a XmlElement, path: &[u32]) -> BTreeMap<(&'a str, Option<String>), usize> {
+    const STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+    let mut counts = BTreeMap::new();
+    let mut scope = Vec::new();
+    let mut pending = vec![(root, 0)];
+    while let Some((element, depth)) = pending.pop() {
+        scope.truncate(depth);
+        scope.push(element);
+        let mut children = element.child_elements().map(|child| (child, depth + 1));
+        if let Some(&index) = path.get(depth) {
+            pending.extend(children.nth(index as usize));
+            continue;
+        }
+        pending.extend(children);
+        let name = element.local_name();
+        let range = |kind: &str| {
+            matches!(kind, "comment" | "moveFrom" | "moveTo") || kind.starts_with("customXml")
+        };
+        let boundary = matches!(name, "permStart" | "permEnd")
+            || matches!(name, "bookmarkStart" | "bookmarkEnd")
+            || name.strip_suffix("RangeStart").is_some_and(range)
+            || name.strip_suffix("RangeEnd").is_some_and(range);
+        let word = |prefix: Option<&str>| {
+            let key = prefix.map_or_else(|| "xmlns".to_owned(), |p| format!("xmlns:{p}"));
+            let bound = scope.iter().rev().find_map(|e| e.attribute(None, &key));
+            bound.is_some_and(|uri| [namespaces::W, namespaces::W14, STRICT].contains(&uri))
+        };
+        if boundary && word(element.namespace_prefix()) {
+            let id = element.attributes.iter().find_map(|(key, value)| {
+                word(Some(key.strip_suffix(":id")?)).then(|| {
+                    let number = value.trim().parse::<i64>();
+                    number.map_or_else(|_| value.clone(), |id| id.to_string())
+                })
+            });
+            *counts.entry((name, id)).or_default() += 1;
+        }
+    }
+    counts
+}
+
 /// Replaces the content of the `w:p` elements `sources` address in the original main document
 /// part with that of their serialized model paragraphs; every other byte of the part, the
 /// paragraphs' start tags and properties included, is kept.
@@ -4084,11 +4218,8 @@ fn build_source_patched_document_xml(
     let original_xml = std::str::from_utf8(original)
         .map_err(|_| save_error("the main document part is not UTF-8"))?;
     let limits = crate::xml::ParseLimits::default();
-    let parsed = crate::xml::parse_xml(
-        original,
-        "word/document.xml",
-        &mut crate::xml::ParseBudget::new(&limits),
-    )?;
+    let parse = |xml| parse_xml(xml, "word/document.xml", &mut ParseBudget::new(&limits));
+    let parsed = parse(original)?;
     let root = parsed
         .root()
         .ok_or_else(|| save_error("the main document part has no root element"))?;
@@ -4117,6 +4248,7 @@ fn build_source_patched_document_xml(
                 .is_some_and(|ordinal| selected.contains(&ordinal))
         });
     }
+    let mut required = Vec::new();
     let mut replacements = Vec::with_capacity(sources.paragraphs.len());
     for target in &sources.paragraphs {
         let Some((relative, element)) = blocks.get(target.block) else {
@@ -4143,8 +4275,13 @@ fn build_source_patched_document_xml(
         let span = element_span(original_xml, &target.path)
             .ok_or_else(|| save_error("an addressed paragraph has no lexical span"))?;
         let serialized = serialize_paragraph(paragraph, context)?;
-        let replacement = replace_paragraph_content(&original_xml[span.clone()], &serialized)
-            .ok_or_else(|| save_error("an addressed paragraph cannot be patched"))?;
+        let replacement =
+            replace_paragraph_content(&original_xml[span.clone()], &serialized, element)
+                .ok_or_else(|| save_error("an addressed paragraph cannot be patched"))?;
+        let counts = ranges(root, &target.path);
+        if !counts.is_empty() {
+            required.push((&target.path, counts));
+        }
         replacements.push((span, replacement));
     }
     replacements.sort_unstable_by(|(left, _), (right, _)| right.start.cmp(&left.start));
@@ -4157,6 +4294,21 @@ fn build_source_patched_document_xml(
     let mut patched = original_xml.to_owned();
     for (span, replacement) in replacements {
         patched.replace_range(span, &replacement);
+    }
+    if !required.is_empty() {
+        let saved = parse(patched.as_bytes())?;
+        let root = saved
+            .root()
+            .ok_or_else(|| save_error("missing w:document"))?;
+        for (path, before) in required {
+            let after = ranges(root, path);
+            if let Some((key, _)) = before.into_iter().find(|(k, n)| after.get(k) < Some(n)) {
+                return Err(save_error(format!(
+                    "a selected paragraph would lose w:{}",
+                    key.0
+                )));
+            }
+        }
     }
     Ok(patched)
 }
@@ -4205,11 +4357,71 @@ pub(super) fn paragraph_content(xml: &str) -> Option<(usize, usize, bool)> {
     Some((content, close, false))
 }
 
-/// `original`, a source `w:p`, with its content after the start tag and `w:pPr` replaced by that
-/// of `serialized`.
-fn replace_paragraph_content(original: &str, serialized: &str) -> Option<String> {
+fn permission_marker(name: &str) -> bool {
+    matches!(crate::xml::local_name(name), "permStart" | "permEnd")
+}
+
+/// First and last content elements enclosed by leading permission starts or trailing ends.
+fn permission_content_span(paragraph: &XmlElement) -> Option<(u32, u32)> {
+    let mut first = None;
+    let mut last = 0;
+    let mut marked = false;
+    let mut trailing = false;
+    let mut pending: Vec<&XmlElement> = Vec::new();
+    for (index, child) in paragraph.child_elements().enumerate() {
+        pending.extend(child.child_elements());
+        while let Some(node) = pending.pop() {
+            if permission_marker(&node.name) {
+                return None;
+            }
+            pending.extend(node.child_elements());
+        }
+        if permission_marker(&child.name) {
+            trailing = first.is_some();
+            let expected = if trailing { "w:permEnd" } else { "w:permStart" };
+            if child.name != expected
+                || child.attributes.get("w:id")?.trim().is_empty()
+                || !child.children.is_empty()
+            {
+                return None;
+            }
+            marked = true;
+        } else if child.name == "w:pPr" {
+            if index != 0 {
+                return None;
+            }
+        } else {
+            if trailing {
+                return None;
+            }
+            last = index as u32;
+            first.get_or_insert(last);
+        }
+    }
+    marked.then_some((first?, last))
+}
+
+/// Replaces paragraph content while retaining source properties and enclosing permissions.
+fn replace_paragraph_content(
+    original: &str,
+    serialized: &str,
+    paragraph: &XmlElement,
+) -> Option<String> {
     let (kept, _, self_closing) = paragraph_content(original)?;
     let (content, end, _) = paragraph_content(serialized)?;
+    let written = &serialized[content..end];
+    if super::permissions::has_markers(original)
+        && let Some((first, last)) = permission_content_span(paragraph)
+        && (!written.contains("perm")
+            || crate::paragraph_identity::tags(written)
+                .is_some_and(|tags| tags.iter().all(|tag| !permission_marker(tag.name))))
+    {
+        let from = element_span(original, &[first])?.start;
+        let to = element_span(original, &[last])?.end;
+        let mut xml = original.to_owned();
+        xml.replace_range(from..to, written);
+        return Some(xml);
+    }
     let mut patched = String::with_capacity(original.len() + serialized.len());
     if self_closing {
         let tag = original
@@ -4221,7 +4433,7 @@ fn replace_paragraph_content(original: &str, serialized: &str) -> Option<String>
     } else {
         patched.push_str(&original[..kept]);
     }
-    patched.push_str(&serialized[content..end]);
+    patched.push_str(written);
     patched.push_str("</w:p>");
     Some(patched)
 }
@@ -4345,10 +4557,9 @@ pub fn update_core_properties(
         });
     }
     if let Some(modified_by) = modified_by.filter(|value| !value.is_empty()) {
-        let value = format!(
-            "<cp:lastModifiedBy>{}</cp:lastModifiedBy>",
-            escape_xml(modified_by)
-        );
+        let mut modifier = escape_xml(modified_by);
+        modifier.retain(crate::xml::is_legal_xml_character);
+        let value = format!("<cp:lastModifiedBy>{modifier}</cp:lastModifiedBy>");
         updated =
             replace_text_element(&updated, "cp:lastModifiedBy", &value).unwrap_or_else(|| {
                 insert_before_closing(&updated, "cp:coreProperties", &value)
@@ -5351,6 +5562,102 @@ mod tests {
     }
 
     #[test]
+    fn source_paragraph_save_compares_range_boundaries_by_namespace_and_id_value() {
+        let save = |content: &str, model: serde_json::Value| {
+            let w = crate::xml::namespaces::W;
+            let xml = format!(
+                r#"<w:document xmlns:w="{w}" xmlns:x="{w}"><w:body><w:p>{content}</w:p></w:body></w:document>"#
+            );
+            let request = serde_json::from_value(json!({
+                "determinism": determinism(),
+                "document": { "content": [model] },
+                "options": { "updateModifiedDate": false },
+                "selective": { "sourceParagraphs": {
+                    "partSha256": format!("{:x}", Sha256::digest(xml.as_bytes())),
+                    "paragraphs": [{ "path": [0, 0], "block": 0 }]
+                }}
+            }))
+            .unwrap();
+            write_docx_s13(request, &base_package(&xml))
+        };
+        let edited = || text_paragraph("edited", None);
+        let marked = |id: u32| {
+            let mut model = edited();
+            let content = model["content"].as_array_mut().unwrap();
+            content.insert(0, json!({ "type": "bookmarkStart", "id": id, "name": "a" }));
+            content.push(json!({ "type": "bookmarkEnd", "id": id }));
+            model
+        };
+        let start = r#"<x:permStart x:id='9' x:edGrp="everyone"/>"#;
+        let lost = save(&format!("{start}<w:r><w:t>old</w:t></w:r>"), edited()).unwrap_err();
+        assert!(lost.to_string().contains("permStart"));
+        let lost = save(
+            r#"<w:ins><x:customXmlInsRangeStart x:id="7"/></w:ins>"#,
+            edited(),
+        )
+        .unwrap_err();
+        assert!(lost.to_string().contains("customXmlInsRangeStart"));
+        for uri in [
+            crate::xml::namespaces::W14,
+            "http://purl.oclc.org/ooxml/wordprocessingml/main",
+        ] {
+            let range = format!(r#"<y:customXmlConflictInsRangeStart xmlns:y="{uri}" w:id="8"/>"#);
+            assert!(save(&range, edited()).is_err(), "{uri}");
+        }
+        let foreign = save(r#"<x:permStart xmlns:x="urn:other" x:id="9"/>"#, edited()).unwrap();
+        let xml = String::from_utf8(part_map(&foreign)["word/document.xml"].clone()).unwrap();
+        assert!(!xml.contains("permStart"));
+        let padded = r#"<w:bookmarkStart w:id="05" w:name="a"/><w:bookmarkEnd w:id="05"/>"#;
+        assert!(save(padded, marked(5)).is_ok());
+        assert!(save(padded, marked(6)).is_err());
+    }
+
+    fn save_source_paragraph(content: &str, model: serde_json::Value) -> String {
+        let xml = format!(
+            r#"<w:document xmlns:w="{}"><w:body><w:p>{content}</w:p></w:body></w:document>"#,
+            namespaces::W
+        );
+        let request = serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": { "content": [model] },
+            "options": { "updateModifiedDate": false },
+            "selective": { "sourceParagraphs": {
+                "partSha256": format!("{:x}", Sha256::digest(xml.as_bytes())),
+                "paragraphs": [{ "path": [0, 0], "block": 0 }]
+            }}
+        }))
+        .unwrap();
+        let saved = write_docx_s13(request, &base_package(&xml)).unwrap();
+        String::from_utf8(part_map(&saved)["word/document.xml"].clone()).unwrap()
+    }
+
+    #[test]
+    fn source_paragraph_save_replaces_a_foreign_perm_start_beside_text() {
+        let xml = save_source_paragraph(
+            r#"<x:permStart xmlns:x="urn:other" w:id="7"/><w:r><w:t>old</w:t></w:r>"#,
+            text_paragraph("edited", None),
+        );
+        assert!(xml.contains("<w:t>edited</w:t>"));
+        assert!(!xml.contains("permStart"));
+    }
+
+    #[test]
+    fn source_paragraph_save_uses_permission_markers_written_by_the_model_once() {
+        let mut model = text_paragraph("edited", None);
+        let content = model["content"].as_array_mut().unwrap();
+        let start = r#"<w:permStart w:id="7" w:edGrp="everyone"/>"#;
+        let end = r#"<w:permEnd w:id="7"/>"#;
+        content.insert(0, json!({"type": "rawXml", "xml": start}));
+        content.push(json!({"type": "rawXml", "xml": end}));
+        let xml = save_source_paragraph(
+            r#"<w:permStart w:id='7'/><w:r><w:t>old</w:t></w:r><w:permEnd w:id='7'/>"#,
+            model,
+        );
+        assert!(xml.contains(&format!("{start}<w:r><w:t>edited</w:t></w:r>{end}")));
+        assert_eq!(xml.matches("<w:perm").count(), 2);
+    }
+
+    #[test]
     fn source_paragraph_save_patches_only_the_addressed_spans() {
         use sha2::{Digest, Sha256};
         let document = concat!(
@@ -5956,5 +6263,152 @@ mod tests {
         assert!(allocates(&written));
         let copied = spanning_field(json!([drawing_run("")]), json!([]));
         assert!(!allocates(&copied));
+    }
+
+    #[test]
+    fn relationship_id_scan_advances_past_digits_or_one_character() {
+        assert_eq!(find_max_relationship_id(r#"Id="rIdId="rId7""#), (0, false));
+        assert_eq!(find_max_relationship_id(r#"Id="rId3Id="rId7""#), (7, false));
+        assert_eq!(find_max_relationship_id(r#"Id="rIdéId="rId7""#), (7, true));
+        assert_eq!(find_max_relationship_id(r#"Id="rId"#), (0, false));
+    }
+
+    fn relationship_index(xml: &str) -> RelationshipsIndex {
+        RelationshipsIndex::parse(xml.as_bytes(), true, || Some(xml.as_bytes())).unwrap()
+    }
+
+    #[test]
+    fn relationship_ids_wrap_to_zero_after_existing_maximum() {
+        let xml = r#"<Relationships><Relationship Id="rId18446744073709551615"/></Relationships>"#;
+        let index = relationship_index(xml);
+        assert_eq!(index.next_id(), "rId0");
+    }
+
+    #[test]
+    fn relationship_ids_repeat_the_maximum_after_pushing_it() {
+        let xml = r#"<Relationships><Relationship Id="rId18446744073709551614"/></Relationships>"#;
+        let mut index = relationship_index(xml);
+        let id = index.next_id();
+        assert_eq!(id, "rId18446744073709551615");
+        index.push_new(id, "type", "a.xml".to_owned(), None);
+        assert_eq!(index.next_id(), "rId18446744073709551615");
+    }
+
+    #[test]
+    fn relationship_ids_survive_unicode_and_overflow_suffixes() {
+        const SUFFIXES: [&str; 13] = [
+            "",
+            "é",
+            "😀",
+            "1é",
+            "x",
+            "0",
+            "1",
+            "2",
+            "7",
+            "007",
+            "18446744073709551614",
+            "18446744073709551615",
+            "99999999999999999999999",
+        ];
+        for first in SUFFIXES {
+            for second in SUFFIXES {
+                let elements: Vec<String> = [first, second]
+                    .iter()
+                    .enumerate()
+                    .map(|(index, suffix)| {
+                        format!(
+                            "<Relationship Id=\"rId{suffix}\" Type=\"{}\" Target=\"target{index}.xml\"/>",
+                            relationship_types::HYPERLINK
+                        )
+                    })
+                    .collect();
+                let xml = format!(
+                    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}</Relationships>",
+                    elements.concat()
+                );
+                let mut index = relationship_index(&xml);
+                let existing: HashSet<String> = [first, second]
+                    .iter()
+                    .map(|suffix| format!("rId{suffix}"))
+                    .collect();
+                let mut added = Vec::new();
+                for number in 0..3 {
+                    let id = index.next_id();
+                    index.push_new(
+                        id.clone(),
+                        relationship_types::HYPERLINK,
+                        format!("new{number}.xml"),
+                        None,
+                    );
+                    added.push(id);
+                }
+                let wraps = [first, second]
+                    .iter()
+                    .any(|suffix| suffix.parse::<u64>().is_ok_and(|n| n >= u64::MAX - 1));
+                if !wraps {
+                    for id in &added {
+                        assert!(!existing.contains(id), "rId{first}, rId{second}: {id}");
+                    }
+                    let unique: HashSet<&String> = added.iter().collect();
+                    assert_eq!(unique.len(), added.len(), "rId{first}, rId{second}");
+                }
+                let serialized = index
+                    .serialize()
+                    .unwrap_or_else(|| panic!("rId{first}, rId{second}"));
+                for element in &elements {
+                    assert!(serialized.contains(element), "rId{first}, rId{second}");
+                }
+                for id in &added {
+                    assert!(serialized.contains(&format!("Id=\"{id}\"")));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn relationship_ids_survive_quoted_and_character_reference_ids() {
+        let elements = [
+            "<Relationship Id='rIdé' Type=\"type\" Target=\"a.xml\"/>",
+            "<Relationship Id='rId7' Type=\"type\" Target=\"b.xml\"/>",
+            "<Relationship Id=\"rId&#55;\" Type=\"type\" Target=\"c.xml\"/>",
+            "<Relationship Id=\"rId&#233;\" Type=\"type\" Target=\"d.xml\"/>",
+            "<Relationship Id='rId&#x1F600;' Type=\"type\" Target=\"e.xml\"/>",
+            "<Relationship Id=\"rId12\" Type=\"type\" Target=\"f.xml\"/>",
+        ];
+        let xml = format!(
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}</Relationships>",
+            elements.concat()
+        );
+        let mut index = relationship_index(&xml);
+        let mut added = Vec::new();
+        for number in 0..3 {
+            let id = index.next_id();
+            index.push_new(id.clone(), "type", format!("new{number}.xml"), None);
+            added.push(id);
+        }
+        assert_eq!(added.first().map(String::as_str), Some("rId13"));
+        let unique: HashSet<&String> = added.iter().collect();
+        assert_eq!(unique.len(), added.len());
+        let serialized = index.serialize().expect("serialized relationships");
+        for element in elements {
+            assert!(serialized.contains(element), "{serialized}");
+        }
+        for id in &added {
+            assert!(serialized.contains(&format!("Id=\"{id}\"")), "{serialized}");
+        }
+    }
+
+    #[test]
+    fn relationship_ids_after_ordinary_ids_are_next_numbers() {
+        let xml = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"type\" Target=\"a.xml\"/><Relationship Id=\"rId3\" Type=\"type\" Target=\"b.xml\"/><Relationship Id=\"rId12\" Type=\"type\" Target=\"c.xml\"/></Relationships>";
+        let mut index = relationship_index(xml);
+        let mut added = Vec::new();
+        for number in 0..3 {
+            let id = index.next_id();
+            index.push_new(id.clone(), "type", format!("new{number}.xml"), None);
+            added.push(id);
+        }
+        assert_eq!(added, ["rId13", "rId14", "rId15"]);
     }
 }

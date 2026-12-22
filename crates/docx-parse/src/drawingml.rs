@@ -7,8 +7,9 @@ use crate::scalars::ColorValue;
 use crate::xml::{XmlElement, parse_javascript_integer_prefix};
 
 pub use ooxml_drawingml::{
-    GeometryPathCommand, GradientFill, GradientStop, LineEnd, Point2D, ShapeFill, ShapeOutline,
-    Size2D, Transform2D, TransformResult, preset_geometry_to_path, resolve_color_value_to_hex,
+    GeometryPathCommand, GradientFill, GradientStop, LineEnd, PatternFill, Point2D, ShapeFill,
+    ShapeOutline, Size2D, Transform2D, TransformResult, preset_geometry_to_path,
+    resolve_color_value_to_hex,
 };
 
 const ANGLE_UNITS_PER_DEGREE: f64 = 60_000.0;
@@ -102,6 +103,7 @@ pub fn parse_fill(sp_pr: Option<&XmlElement>) -> Option<ShapeFill> {
             fill_type: "solid".to_owned(),
             color: parse_color_element(Some(solid)),
             gradient: None,
+            pattern: None,
         });
     }
     if sp_pr.child_by_full_name("a:gradFill").is_some() {
@@ -160,6 +162,7 @@ pub fn parse_gradient_fill(element: &XmlElement) -> ShapeFill {
             angle,
             stops,
         }),
+        pattern: None,
     }
 }
 

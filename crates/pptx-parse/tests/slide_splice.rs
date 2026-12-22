@@ -278,6 +278,7 @@ fn an_added_and_a_removed_shape_keep_the_survivors_byte_identical() {
                 name: "Added".to_owned(),
                 geometry: "rect".to_owned(),
                 text_box: false,
+                connector: false,
                 x: 500,
                 y: 600,
                 width: 700,

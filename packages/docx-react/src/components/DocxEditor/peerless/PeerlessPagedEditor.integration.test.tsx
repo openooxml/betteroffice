@@ -4,7 +4,7 @@ import type {
   DocxCommandAck, DocxCommandEnvelope, DocxCommandFrame, DocxCommandConnection,
 } from '@betteroffice/docx/worker';
 import {
-  applyFrameDeltaOwned, buildMirrorPage, displayPageRevision, FRAME_DELTA_VERSION,
+  applyFrameDeltaOwned, buildMirrorPage, canvasPageLength, displayPageRevision, FRAME_DELTA_VERSION,
   type DecodedFrameDelta, type DisplayPage, type FramePageOperation,
 } from '@betteroffice/docx/layout/render';
 import type { PeerlessEditSessionBinding, UsePeerlessEditSessionOptions } from '../hooks/usePeerlessEditSession';
@@ -22,6 +22,13 @@ if (ownsDom) GlobalRegistrator.register();
 const restoreCompositionEvent = installCompositionEventPolyfill();
 const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
 const restorers: (() => void)[] = [];
+
+function fireTimedPointer(target: Element, type: 'pointerdown' | 'pointerup', point: PointerEventInit, timeStamp: number) {
+  const event = new PointerEvent(type, { ...point, bubbles: true, cancelable: true, composed: true });
+  Object.defineProperty(event, 'timeStamp', { value: timeStamp });
+  fireEvent(target, event);
+}
+
 const caretAt = (target: HTMLElement | CSSStyleDeclaration | null | undefined) => {
   const style = target && 'style' in target ? target.style : target;
   const match = /^translate\((-?[\d.]+)px, (-?[\d.]+)px\)$/.exec(style?.transform ?? '');
@@ -40,7 +47,7 @@ afterAll(async () => {
 const identity = { session: 'integration', incarnation: 1, epoch: 1 };
 const page = { pageId: '1', pageIndex: 0 };
 
-function frame(revision: number, coverage: number, text = ''): DocxCommandFrame {
+function frame(revision: number, coverage: number, text = '', rasterScale = 1): DocxCommandFrame {
   const bytes = new ArrayBuffer(88);
   const data = new DataView(bytes);
   new Uint8Array(bytes).set([0x46, 0x44, 0x56, 0x31]);
@@ -58,7 +65,7 @@ function frame(revision: number, coverage: number, text = ''): DocxCommandFrame 
   return { revision, coversThroughSeq: coverage, payload: {
     frame: bytes, layoutRevision: revision, caret: { frameEpoch: revision, caretRect: null },
     stagedPresentation: { frameEpoch: revision, pages: [{ page, frameEpoch: revision,
-      bitmap: { width: 200, height: 40, close: mock(() => {}) } as unknown as ImageBitmap,
+      bitmap: { width: Math.ceil(200 * rasterScale), height: Math.ceil(40 * rasterScale), close: mock(() => {}) } as unknown as ImageBitmap,
       backgrounds: [{ id: 'background', rect,
         bitmap: { width: 200, height: 40, close: mock(() => {}) } as unknown as ImageBitmap }],
     }] },
@@ -75,6 +82,11 @@ function frame(revision: number, coverage: number, text = ''): DocxCommandFrame 
     },
     echoGlyphSets: [testEchoGlyphSet],
   } };
+}
+
+function pageSizeAtScale(rasterScale: number) {
+  const scale = { rasterScale, unitScale: rasterScale };
+  return { width: canvasPageLength(200, scale), height: canvasPageLength(40, scale) };
 }
 
 async function mount(selection = false, accessible = false, table = false,
@@ -120,16 +132,16 @@ async function mount(selection = false, accessible = false, table = false,
   };
   const sessionOptions: UsePeerlessEditSessionOptions = {
     source: Uint8Array.of(1), openConnection: async () => connection, canvasForPage: () => canvas,
-    prepareGeometry: prepare ?? function (candidate) {
+    prepareGeometry: prepare ?? function (candidate, rasterScale = 1) {
       return { identity, coversThroughSeq: candidate.coversThroughSeq, frameEpoch: candidate.revision,
-        layoutRevision: candidate.payload.layoutRevision,
+        layoutRevision: candidate.payload.layoutRevision, rasterScale,
         pages: accessible ? Array.from({ length: 20 }, (_, pageIndex) => ({
           page: { pageId: String(pageIndex + 1), pageIndex },
           bounds: { x: 0, y: pageIndex * 64, width: 200, height: 40 }, transform: [1, 0, 0, 1, 0, 0] as const,
           displayPage: { pageIndex, width: 200, height: 40, primitives: [{
             kind: 'text' as const, text: `Readable page ${pageIndex + 1}`, x: 0, baselineY: 14, width: 100, font: '12px Arial', color: '#000',
           }] },
-        })) : [{ page, bounds: { x: 0, y: 0, width: 200, height: 40 }, transform: [1, 0, 0, 1, 0, 0] }],
+        })) : [{ page, bounds: { x: 0, y: 0, ...pageSizeAtScale(rasterScale) }, transform: [1, 0, 0, 1, 0, 0] }],
         caret: { x: caretX(candidate.revision), y: 0, width: 1, height: 20 },
         selectionRects: selection ? [{ x: 0, y: 0, width: 10, height: 20 }] : [],
       };
@@ -383,6 +395,64 @@ test('hit-test warm-up pauses until 150 ms after the last scroll', async () => {
   advance(150);
   act(() => editor.scheduler.flushIdle());
   expect(editor.hitTestRegions).toHaveBeenCalledTimes(3);
+});
+
+test('a page canvas shows its backing pixels unfiltered', async () => {
+  const editor = await mount();
+  await waitFor(() => { expect(editor.container.querySelector('[data-page-id="1"] canvas')).toBe(editor.canvas); });
+  expect(editor.canvas.style.getPropertyValue('image-rendering')).toBe('pixelated');
+});
+
+test('a rescaled page canvas uses browser filtering until its matching bitmap arrives', async () => {
+  const editor = await mount();
+  const imageRendering = () => editor.canvas.style.getPropertyValue('image-rendering');
+  expect(imageRendering()).toBe('pixelated');
+  const zoom = 1.333;
+  const sessionOptions: UsePeerlessEditSessionOptions = { ...editor.sessionOptions,
+    rescaleGeometry: (geometry, rasterScale) => ({ ...geometry, rasterScale, pages: geometry.pages.map((item) => ({
+      ...item, bounds: { ...item.bounds, ...pageSizeAtScale(rasterScale) },
+    })) }),
+  };
+  editor.rerender(<PeerlessPagedEditor zoom={zoom} sessionOptions={sessionOptions} />);
+
+  const rasterScale = zoom * (window.devicePixelRatio || 1);
+  expect(editor.binding.viewStore.getSnapshot().geometry?.rasterScale).toBe(rasterScale);
+  expect(editor.canvas.width).toBe(200);
+  expect(imageRendering()).toBe('');
+
+  editor.present(frame(2, 0, '', rasterScale));
+  expect(editor.canvas.width).toBe(Math.ceil(200 * rasterScale));
+  expect(editor.canvas.height).toBe(Math.ceil(40 * rasterScale));
+  expect(imageRendering()).toBe('pixelated');
+});
+
+test('a page canvas uses browser filtering during visual viewport pinch zoom', async () => {
+  const originalViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+  const viewport = Object.assign(new EventTarget(), { scale: 1 });
+  const addListener = spyOn(viewport, 'addEventListener');
+  const removeListener = spyOn(viewport, 'removeEventListener');
+  Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+  restorers.push(() => {
+    if (originalViewport) Object.defineProperty(window, 'visualViewport', originalViewport);
+    else Reflect.deleteProperty(window, 'visualViewport');
+    addListener.mockRestore();
+    removeListener.mockRestore();
+  });
+  const editor = await mount();
+  const imageRendering = () => editor.canvas.style.getPropertyValue('image-rendering');
+  expect(imageRendering()).toBe('pixelated');
+
+  viewport.scale = 1.5;
+  act(() => { viewport.dispatchEvent(new Event('resize')); });
+  expect(imageRendering()).toBe('');
+
+  viewport.scale = 1;
+  act(() => { viewport.dispatchEvent(new Event('resize')); });
+  expect(imageRendering()).toBe('pixelated');
+  const listener = addListener.mock.calls.find(([type]) => type === 'resize')?.[1];
+  expect(listener).toBeDefined();
+  editor.unmount();
+  expect(removeListener).toHaveBeenCalledWith('resize', listener);
 });
 
 test('peerless accessibility exposes retained offscreen pages without allocating their canvases', async () => {
@@ -1467,10 +1537,11 @@ test('a touch swipe cancels long press and keeps native scrolling', async () => 
 test('touch taps seven pixels apart select a word then a paragraph', async () => {
   const editor = await mount();
   const { host } = pointerHost(editor.container);
-  for (const clientX of [50, 57, 64]) {
+  for (const [index, clientX] of [50, 57, 64].entries()) {
     const point = { pointerId: 1, pointerType: 'touch', isPrimary: true, button: 0, clientX, clientY: 10 };
-    fireEvent.pointerDown(host, { ...point, buttons: 1 });
-    fireEvent.pointerUp(host, point);
+    const timeStamp = (index + 1) * 100;
+    fireTimedPointer(host, 'pointerdown', { ...point, buttons: 1 }, timeStamp);
+    fireTimedPointer(host, 'pointerup', point, timeStamp);
   }
   await waitFor(() => expect(editor.commands).toHaveLength(3));
   expect(editor.commands).toMatchObject([
@@ -1544,9 +1615,12 @@ for (const pointerType of ['mouse', 'touch']) {
       pageOverlays: <button type="button">Close header editing</button>,
     });
     const { host } = pointerHost(editor.container);
+    let timeStamp = 100;
     const press = (target: Element) => {
-      fireEvent.pointerDown(target, { pointerId: 1, pointerType, isPrimary: true, button: 0, clientX: 50, clientY: 10 });
-      fireEvent.pointerUp(target, { pointerId: 1, pointerType, isPrimary: true, button: 0, clientX: 50, clientY: 10 });
+      const point = { pointerId: 1, pointerType, isPrimary: true, button: 0, clientX: 50, clientY: 10 };
+      fireTimedPointer(target, 'pointerdown', point, timeStamp);
+      fireTimedPointer(target, 'pointerup', point, timeStamp);
+      timeStamp += 100;
     };
     press(host);
     press(host);
@@ -1687,7 +1761,7 @@ for (const clicks of [2, 3]) {
   test(`a drag after a ${clicks === 2 ? 'double' : 'triple'} click extends the snapped selection instead of selecting again`, async () => {
     const editor = await dragEditor();
     for (let press = 0; press < clicks; press += 1) {
-      fireEvent.pointerDown(editor.host, editor.point);
+      fireTimedPointer(editor.host, 'pointerdown', editor.point, (press + 1) * 100);
       if (press < clicks - 1) fireEvent.pointerUp(editor.host, { ...editor.point, buttons: 0 });
       await editor.acknowledge(press, 'noop');
     }

@@ -4,6 +4,8 @@ import type { DocxEditorProps, DocxEditorRef } from '../../DocxEditor';
 import type { DocxCommandId, DocxCommandResult } from '../../../commands/types';
 import { useTranslation } from '../../../i18n';
 
+const resetMissingPackReportKey = Symbol.for('betteroffice.docx.reset-missing-pack-report');
+
 export function useWorkerFileIO(props: DocxEditorProps, ref: DocxEditorRef,
   load: (source: DocxInput) => Promise<void>, identity: () => object | null) {
   const input = useRef<HTMLInputElement>(null);
@@ -14,13 +16,13 @@ export function useWorkerFileIO(props: DocxEditorProps, ref: DocxEditorRef,
   const latest = useRef({ props, ref, load, identity, t });
   latest.current = { props, ref, load, identity, t };
   const perform = useCallback(async (id: DocxCommandId): Promise<DocxCommandResult> => {
-    if (id === 'open') { input.current?.click(); return { ok: true, status: 'executed' }; }
+    if (id === 'open') { input.current?.click(); return { ok: true, status: 'opened' }; }
     if (id !== 'save') return { ok: false, failure: { code: 'unsupported-command', message: latest.current.t('commands.reasons.unsupportedCommand') } };
     if (pending.current) return pending.current;
     const current = latest.current;
     const document = current.identity();
     const job = Promise.resolve().then(async (): Promise<DocxCommandResult> => {
-      if (current.props.onSaveRequest && await current.props.onSaveRequest() !== true) return { ok: true, status: 'executed' };
+      if (current.props.onSaveRequest && await current.props.onSaveRequest() !== true) return { ok: true, status: 'requested' };
       if (document !== latest.current.identity()) throw new Error('Document was replaced during the save request');
       const bytes = await current.ref.save();
       if (!bytes) throw new Error('Saving produced no document');
@@ -49,7 +51,13 @@ export function useWorkerFileIO(props: DocxEditorProps, ref: DocxEditorRef,
     try {
       const current = latest.current;
       if (current.props.onOpen) await current.props.onOpen(file);
-      else { await current.load(file); current.props.onDocumentNameChange?.(file.name.replace(/\.docx$/i, '')); }
+      else {
+        const provider = current.props.measurementFontProvider as
+          (NonNullable<DocxEditorProps['measurementFontProvider']> & { [resetMissingPackReportKey]?: () => void }) | undefined;
+        try { provider?.[resetMissingPackReportKey]?.(); } catch {}
+        await current.load(file);
+        current.props.onDocumentNameChange?.(file.name.replace(/\.docx$/i, ''));
+      }
     } catch (cause) { latest.current.props.onError?.(cause instanceof Error ? cause : new Error(String(cause))); }
   }, []);
   const pickImage = useCallback((insert: NonNullable<typeof imageInsert.current>) => {

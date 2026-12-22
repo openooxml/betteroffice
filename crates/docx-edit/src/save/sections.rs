@@ -34,7 +34,7 @@ fn properties(section: &SectionProperties) -> Value {
     serde_json::to_value(section).expect("section properties serialize to JSON")
 }
 
-fn json_equal(left: &Value, right: &Value) -> bool {
+pub(super) fn json_equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Number(left), Value::Number(right)) => left.as_f64() == right.as_f64(),
         (Value::Array(left), Value::Array(right)) => {

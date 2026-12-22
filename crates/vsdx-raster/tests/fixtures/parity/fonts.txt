@@ -1,0 +1,3 @@
+Arial	ComicRelief-Regular.ttf
+Noto Sans Hebrew	NotoSansHebrew-Regular.ttf
+Noto Sans Arabic	NotoSansArabic-Regular.ttf

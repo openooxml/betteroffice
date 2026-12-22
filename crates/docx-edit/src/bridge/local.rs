@@ -13,6 +13,7 @@ pub(crate) struct LocalLowering {
     pub(crate) legacy: bool,
     pub(super) source: std::sync::Weak<crate::seed::SourceMetadata>,
     pub(super) shape_styles: ShapeStyles,
+    pub(super) cell_spacing: Option<CellSpacing>,
     pub(super) source_font_scheme: Option<docx_parse::ThemeFontScheme>,
     pub(super) seeds: BTreeMap<String, ParagraphSeed>,
     pub(super) chunks: Option<Rc<SeedChunks>>,
@@ -22,6 +23,8 @@ pub(crate) struct LocalLowering {
     pub(crate) edit: Option<TextEdit>,
     /// The body's top-level table embeds, by table block id.
     pub(crate) table_embeds: HashMap<String, MapRef>,
+    /// The styled, never seeded table cell whose story is being lowered.
+    pub(super) cell_text: Option<super::cell_text::CellText>,
     #[cfg(test)]
     pub(crate) materialized_text_units: u32,
     /// Paragraphs whose seeds an edit dropped since this lowering recorded
@@ -704,6 +707,7 @@ impl LocalLowering {
         self.source
             .ptr_eq(&source.as_ref().map(Arc::downgrade).unwrap_or_default())
             && self.shape_styles == ShapeStyles::new(doc)
+            && self.cell_spacing == CellSpacing::read(&doc.yrs_doc().transact())
             && self.source_font_scheme == source_font_theme(doc).map(|theme| theme.font_scheme)
     }
 
@@ -883,9 +887,8 @@ impl LocalLowering {
         let mut output = super::preview::LoweringOutput::default();
         let mut expected = flush_paragraph(
             runs,
-            seed.pilcrow.as_ref()?,
+            &pilcrow_values(seed.pilcrow.as_ref()?, txn),
             seed.mark_attrs.as_ref(),
-            txn,
             "body",
             env,
             pm,
@@ -979,9 +982,8 @@ impl LocalLowering {
         let mut replacement = super::preview::LoweringOutput::default();
         let mut paragraph = flush_paragraph(
             runs,
-            pilcrow,
+            &pilcrow_values(pilcrow, txn),
             seed.mark_attrs.as_ref(),
-            txn,
             "body",
             env,
             pm_start,
@@ -1065,6 +1067,7 @@ impl LocalLowering {
 pub(crate) struct LoweringSources {
     source: std::sync::Weak<crate::seed::SourceMetadata>,
     shape_styles: ShapeStyles,
+    cell_spacing: Option<CellSpacing>,
     source_font_scheme: Option<docx_parse::ThemeFontScheme>,
 }
 
@@ -1077,6 +1080,7 @@ impl LoweringSources {
                 .map(Arc::downgrade)
                 .unwrap_or_default(),
             shape_styles: ShapeStyles::new(doc),
+            cell_spacing: CellSpacing::read(&doc.yrs_doc().transact()),
             source_font_scheme: source_font_theme(doc).map(|theme| theme.font_scheme),
         }
     }
@@ -1086,6 +1090,7 @@ impl PartialEq for LoweringSources {
     fn eq(&self, other: &Self) -> bool {
         self.source.ptr_eq(&other.source)
             && self.shape_styles == other.shape_styles
+            && self.cell_spacing == other.cell_spacing
             && self.source_font_scheme == other.source_font_scheme
     }
 }

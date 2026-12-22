@@ -381,10 +381,8 @@ fn an_unsized_row_fits_its_tallest_font_without_writing_a_height() {
         "30pt row stayed at {} px",
         geometry.row_y(1)
     );
-    assert!(
-        (geometry.row_y(2) - geometry.row_y(1) - row_pt_to_px(autofit_row_height_pt(11.0))).abs()
-            < 0.001
-    );
+    // 11pt text keeps the sheet's 15pt rows.
+    assert!((geometry.row_y(2) - geometry.row_y(1) - default_px).abs() < 0.001);
     assert!(sheet.row_heights.is_empty());
 
     let saved = ooxml_opc::unzip_parts(&workbook.save().unwrap()).unwrap();

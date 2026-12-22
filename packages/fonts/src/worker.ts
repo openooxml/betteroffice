@@ -3,6 +3,10 @@ import { createFontRuntime, type FontPackLookup } from './fontRuntime';
 import { workerFontAssets } from './workerAssets';
 
 export { configureFontCdn, fontCdnConfiguration } from './fontCdn';
+export {
+  configureFonts,
+  type FontPack, type FontLoading, type FontSource, type FontDefinition, type FontOptions, type FontProvider,
+} from './fontOptions';
 export * from './manifest';
 
 const lookup: FontPackLookup = async (pack) => {

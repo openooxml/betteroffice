@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use ooxml_drawingml::{ShapeFill, ShapeOutline};
+use ooxml_drawingml::{LineEnd, ShapeFill, ShapeOutline};
 use pptx_parse::{BlipEffect, GraphicFrameData, Placeholder};
 
 pub use pptx_parse::{CommentFlavor, TextCaps};
@@ -429,6 +429,30 @@ pub struct ShapeDraft {
     pub text_insets: Option<TextInsets>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShapePoint {
+    pub x: i64,
+    pub y: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LineDraft {
+    #[serde(default = "default_line_name")]
+    pub name: String,
+    pub from: ShapePoint,
+    pub to: ShapePoint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<ShapeStroke>,
+}
+
+fn default_line_name() -> String {
+    "Line".to_owned()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PresetShapeDraft {
@@ -469,6 +493,12 @@ mod picture_media_base64 {
 pub struct ShapeStroke {
     pub color: Option<String>,
     pub width_pt: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_end: Option<LineEnd>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_end: Option<LineEnd>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

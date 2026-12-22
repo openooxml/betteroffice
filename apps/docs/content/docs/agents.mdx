@@ -20,7 +20,11 @@ Start a new Codex session. Ask it to find a section, propose a precise edit,
 inspect the proposed page, and export a new file. The local server exposes
 literal search, bounded reads, reviewable edits, PNG page previews, and
 save/reopen checks. File paths are checked against the configured root and exports never
-overwrite existing files. Use `--read-only` to expose inspection tools only.
+overwrite existing files. `office_create` opens a new blank document to export as a new file.
+In `office_files`, an unsaved document created with `office_create` has `open[].path`
+set to `null`. Opening its exported file with `office_open` returns a new document ID
+with the file path in `office_files`.
+Use `--read-only` to expose inspection tools only.
 
 ## SDK
 

@@ -220,7 +220,8 @@ export function usePeerlessShapeGestures(store: PeerlessViewStore | null, {
     const point = position(event);
     if (!store || !presentation?.selectionEnabled || !canvas.current || !confirmed || !point) return 'default';
     const hit = hitConfirmedGeometry(store, point, canvas.current.getBoundingClientRect().width / confirmed.displayList.width);
-    return hit?.kind === 'text' ? 'text' : hit?.kind === 'shape' ? 'move' : 'default';
+    if (hit?.kind === 'text') return 'text';
+    return hit?.kind === 'shape' && !store.getSnapshot().editState.readOnly ? 'move' : 'default';
   }, [store, presentation, canvas, position]);
 
   const cursorAt = (event: PointerEvent<HTMLElement>, geometry: ReturnType<typeof geometryCursor>): string => {

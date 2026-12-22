@@ -12,6 +12,8 @@
 //! assert_eq!(evaluate(&expr, &ctx), xlsx_model::CellValue::Number { value: 7.0 });
 //! ```
 
+use xlsx_model::CellValue;
+
 pub mod array;
 mod coercion;
 pub mod deps;
@@ -45,4 +47,10 @@ pub fn currency_symbols(wb: &xlsx_model::Workbook) -> Vec<char> {
     coercion::CurrencyCoercion::from_workbook(wb)
         .symbols()
         .to_vec()
+}
+
+/// Evaluates a formula typed into a cell as recalculation evaluates a stored cell formula.
+#[doc(hidden)]
+pub fn evaluate_entered_formula(expr: &Expr, ctx: &EvalContext<'_>, source: &str) -> CellValue {
+    crate::eval::evaluate_cell_formula(expr, ctx, Some(source))
 }

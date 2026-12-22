@@ -11,9 +11,9 @@ use yrs::{StickyIndex, Subscription};
 use crate::structured::{PptxExportOptions, export_outcome_json};
 use crate::{
     CaretAnchor, CommentFlavor, DeckSession, DeckSnapshot, EditCtx, EditRequest, FindRequest,
-    MAX_REQUEST_BYTES, PictureDraft, PresetShapeDraft, ReadRequest, ShapeDraft, ShapeReceipt,
-    ShapeRect, ShapeStroke, SlideReceipt, TextReceipt, TextStyle, TextStylePatch, TransformReceipt,
-    UpdateEvent, UpdateOrigin, outcome_json, oversized_request,
+    LineDraft, MAX_REQUEST_BYTES, PictureDraft, PresetShapeDraft, ReadRequest, ShapeDraft,
+    ShapeReceipt, ShapeRect, ShapeStroke, SlideReceipt, TextReceipt, TextStyle, TextStylePatch,
+    TransformReceipt, UpdateEvent, UpdateOrigin, outcome_json, oversized_request,
 };
 
 pub fn parse_pptx_json(data: &[u8]) -> Result<String, EngineError> {
@@ -357,6 +357,13 @@ struct AddTextBoxArgs {
 struct AddShapeArgs {
     slide_id: String,
     draft: PresetShapeDraft,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddLineArgs {
+    slide_id: String,
+    draft: LineDraft,
 }
 
 #[derive(Deserialize)]
@@ -1164,6 +1171,15 @@ impl Document {
         json(
             self.session
                 .add_shape(&local_context(), &args.slide_id, &args.draft)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn add_line_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: AddLineArgs = parse_args(args)?;
+        json(
+            self.session
+                .add_line(&local_context(), &args.slide_id, &args.draft)
                 .map_err(message_error)?,
         )
     }

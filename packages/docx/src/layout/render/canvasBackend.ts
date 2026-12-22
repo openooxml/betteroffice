@@ -18,7 +18,7 @@ import type {
   DisplayBorderStyle,
   DisplayPaintClip,
 } from './displayList';
-import type { GlyphCache } from './glyphCache';
+import type { GlyphCache } from '../../../../../shared/glyphCache';
 import { glyphRunRect, textRunRect, type GeoRect } from './displayListGeometry';
 
 /**
@@ -49,6 +49,7 @@ export interface DrawPageOptions {
 /** What a picture that cannot be drawn paints for PNG export: a light box with a border, no text. */
 const PLACEHOLDER_FILL = 'rgb(242, 242, 242)';
 const PLACEHOLDER_BORDER = 'rgb(191, 191, 191)';
+const IMAGE_REVISION_UNDERLINE_GAP = 3;
 
 /** Paints the placeholder; `inside` keeps a frame's border within it, a shape's border is centred on its outline. */
 function paintPicturePlaceholder(ctx: CanvasRenderingContext2D, trace: () => void, inside: boolean): void {
@@ -477,6 +478,21 @@ function warnSyntheticPaintClipOnce(): void {
 }
 
 /** Paints cached glyph outlines, falling back to `fillText` for unresolved runs. */
+function baselineSnapOffset(ctx: CanvasRenderingContext2D, y: number): number {
+  let m: DOMMatrix | null | undefined;
+  try {
+    m = typeof ctx.getTransform === 'function' ? ctx.getTransform() : undefined;
+  } catch {
+    return 0;
+  }
+  if (!m || m.b !== 0 || m.c !== 0 || m.d === 0 || !Number.isFinite(m.d) || !Number.isFinite(m.f)) return 0;
+  const scaleY = Math.abs(m.d);
+  if (Math.abs(scaleY - Math.round(scaleY)) <= 1e-6) return 0;
+  const device = m.d * y + m.f;
+  const offset = (Math.round(device) - device) / m.d;
+  return Number.isFinite(offset) ? offset : 0;
+}
+
 function drawGlyphRun(
   ctx: CanvasRenderingContext2D,
   run: GlyphRunPrimitive,
@@ -502,13 +518,15 @@ function drawGlyphRun(
       const effects = run.modernEffects;
       const paint = modernTextFillStyle(ctx, effects, rect, run.color);
       const paintOutlines = (): void => {
+        const anchor = run.glyphs.find((_, i) => outlines[i].path);
+        const dy = anchor ? baselineSnapOffset(ctx, anchor.y) : 0;
         for (let i = 0; i < run.glyphs.length; i++) {
           const { path, upem } = outlines[i];
           if (!path) continue; // whitespace / empty-contour glyph
           const g = run.glyphs[i];
           const scale = run.size / upem;
           ctx.save();
-          ctx.translate(g.x, g.y);
+          ctx.translate(g.x, dy === 0 ? g.y : g.y + dy);
           ctx.scale(scale, -scale);
           const modernOutline = effects?.textOutline;
           if (run.textOutline || modernOutline) {
@@ -1552,12 +1570,24 @@ async function drawImagePrimitive(
     drawCroppedImage(ctx, source, frame, image.crop);
   }
   drawImageBorder(ctx, image, frame);
-  if (image.revision) {
-    ctx.strokeStyle = image.revision.kind === 'ins' ? 'rgb(46, 125, 50)' : 'rgb(198, 40, 40)';
+  const revision = image.revision;
+  const revisionColor = revision && 'revisionColor' in revision ? revision.revisionColor : undefined;
+  if (revision && typeof revisionColor === 'string' && revisionColor && revision.kind !== 'format') {
+    const inserted = revision.kind === 'ins';
+    const y = inserted ? frame.y + frame.h + IMAGE_REVISION_UNDERLINE_GAP : frame.y + frame.h / 2;
+    ctx.strokeStyle = revisionColor;
+    ctx.lineWidth = inserted ? 1 : 2;
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(frame.x, y);
+    ctx.lineTo(frame.x + frame.w, y);
+    ctx.stroke();
+  } else if (revision && !revisionColor) {
+    ctx.strokeStyle = revision.kind === 'ins' ? 'rgb(46, 125, 50)' : 'rgb(198, 40, 40)';
     ctx.lineWidth = 2;
     ctx.setLineDash([]);
     ctx.strokeRect(frame.x, frame.y, frame.w, frame.h);
-    if (image.revision.kind === 'del') {
+    if (revision.kind === 'del') {
       ctx.beginPath();
       ctx.moveTo(frame.x, frame.y + frame.h);
       ctx.lineTo(frame.x + frame.w, frame.y);

@@ -52,7 +52,7 @@
 #[cfg(test)]
 extern crate self as docx_edit;
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -73,9 +73,9 @@ use yrs::{
 use crate::sticky_positions::{sticky_index, sticky_offset};
 
 mod batch;
+mod checkpoint;
 mod comment_references;
-#[cfg_attr(not(feature = "wasm"), allow(dead_code))]
-mod compare;
+pub mod compare;
 pub mod content_controls;
 mod control_source;
 mod control_values;
@@ -198,6 +198,8 @@ pub use seed::{
 };
 // Used by betteroffice-docx; not part of the stable API.
 #[doc(hidden)]
+pub use checkpoint::SessionCheckpoint;
+#[doc(hidden)]
 pub use seed::{seed_from_docx_with_generation_and_limits, seed_from_parsed_docx};
 use segments::{ParagraphIndex, SegmentIndex, build_indexes};
 pub use stories::{
@@ -235,6 +237,7 @@ const PPR_CHANGE: &str = "pPrChange";
 /// `_kind` of a hard-break embed.
 const BREAK_KIND: &str = "break";
 pub const MAX_UPDATE_BYTES: usize = 64 * 1024 * 1024;
+const SEED_CLIENT_START: u64 = (1 << 53) - (1 << 49);
 
 pub type EditResult<T> = Result<T, EditError>;
 pub type StoryId = String;
@@ -1020,7 +1023,10 @@ pub struct EditingDoc {
     doc: Doc,
     pub(crate) package_depth: Cell<usize>,
     client_id: u64,
+    joined_seed_clients: OnceCell<BTreeSet<u64>>,
     ids: session_ids::SessionIds,
+    checkpoint_ids: Mutex<std::collections::BTreeMap<u64, Arc<session_ids::SessionIds>>>,
+    saved_revision_ids: Mutex<Option<(DocumentVersion, BTreeMap<u32, String>)>>,
     direct_batches: AtomicBool,
     direct_batches_applied: AtomicU64,
     host_edit_depth: Arc<AtomicU32>,
@@ -1166,7 +1172,10 @@ impl EditingDoc {
             doc,
             package_depth: Cell::new(0),
             client_id,
+            joined_seed_clients: OnceCell::new(),
             ids: session_ids::SessionIds::new(client_id),
+            checkpoint_ids: Mutex::default(),
+            saved_revision_ids: Mutex::default(),
             direct_batches: AtomicBool::new(false),
             direct_batches_applied: AtomicU64::new(0),
             host_edit_depth: Arc::new(AtomicU32::new(0)),
@@ -1284,11 +1293,29 @@ impl EditingDoc {
 
     /// Invalidates every version handed out so far. `entropy` is mixed into the new nonce.
     pub(crate) fn rotate_version(&self, entropy: u64) {
+        #[cfg(all(
+            target_family = "wasm",
+            target_os = "unknown",
+            not(all(feature = "wasm", target_arch = "wasm32"))
+        ))]
+        let entropy = self.bare_wasm_version_entropy(entropy);
         self.save_story_states.lock().unwrap().clear();
         self.version_nonce.store(
             batch::mint_nonce(self.client_id, entropy),
             Ordering::Relaxed,
         );
+    }
+
+    #[cfg(any(
+        test,
+        all(
+            target_family = "wasm",
+            target_os = "unknown",
+            not(all(feature = "wasm", target_arch = "wasm32"))
+        )
+    ))]
+    fn bare_wasm_version_entropy(&self, entropy: u64) -> u64 {
+        batch::splitmix64(entropy ^ batch::splitmix64(self.opening_package_hash()))
     }
 
     /// Retains the opened package's style and structure context and rotates the version.
@@ -2272,14 +2299,17 @@ impl EditingDoc {
 
     pub fn comment_anchors(&self, comment_id: &str) -> EditResult<Vec<CommentAnchor>> {
         let txn = self.doc.transact();
-        self.comment_anchors_in(&txn, comment_id)
+        let anchors = self
+            .comment_anchor_values(&txn, comment_id)?
+            .ok_or_else(|| EditError::InvalidComment("anchors must be an array".into()))?;
+        anchors.iter().map(decode_anchor).collect()
     }
 
-    pub(crate) fn comment_anchors_in<T: ReadTxn>(
+    fn comment_anchor_values<T: ReadTxn>(
         &self,
         txn: &T,
         comment_id: &str,
-    ) -> EditResult<Vec<CommentAnchor>> {
+    ) -> EditResult<Option<Arc<[Any]>>> {
         let comments = txn
             .get_map(COMMENTS)
             .expect("comments root is declared by EditingDoc::new");
@@ -2287,13 +2317,10 @@ impl EditingDoc {
             .get(txn, comment_id)
             .and_then(|value| value.cast::<MapRef>().ok())
             .ok_or_else(|| EditError::CommentNotFound(comment_id.to_owned()))?;
-        let anchors = match comment.get(txn, "anchors") {
-            Some(Out::Any(Any::Array(values))) => values,
-            _ => {
-                return Err(EditError::InvalidComment("anchors must be an array".into()));
-            }
-        };
-        anchors.iter().map(decode_anchor).collect()
+        Ok(match comment.get(txn, "anchors") {
+            Some(Out::Any(Any::Array(values))) => Some(values),
+            _ => None,
+        })
     }
 
     /// Resolves comment anchors for the current repaint.
@@ -2308,31 +2335,20 @@ impl EditingDoc {
         let txn = self.doc.transact();
         anchors
             .into_iter()
-            .map(|anchor| {
-                match story_ref(&txn, &anchor.story) {
-                    Ok(_) => {}
-                    Err(EditError::CellHasNoStory(_)) => {
-                        return Ok(ResolvedCommentAnchor {
-                            story: anchor.story,
-                            start: 0,
-                            end: 0,
-                        });
-                    }
-                    Err(error) => return Err(error),
-                }
-                let start = sticky_offset(&anchor.start, &txn).ok_or_else(|| {
-                    EditError::InvalidComment("start anchor no longer resolves".into())
-                })?;
-                let end = sticky_offset(&anchor.end, &txn).ok_or_else(|| {
-                    EditError::InvalidComment("end anchor no longer resolves".into())
-                })?;
-                Ok(ResolvedCommentAnchor {
-                    story: anchor.story,
-                    start: start.index,
-                    end: end.index,
-                })
-            })
+            .map(|anchor| resolve_comment_anchor(&txn, anchor))
             .collect()
+    }
+
+    fn has_live_comment_anchor(&self, comment_id: &str) -> EditResult<bool> {
+        let txn = self.doc.transact();
+        let Some(anchors) = self.comment_anchor_values(&txn, comment_id)? else {
+            return Ok(false);
+        };
+        Ok(anchors.iter().any(|value| {
+            decode_anchor(value)
+                .and_then(|anchor| resolve_comment_anchor(&txn, anchor))
+                .is_ok()
+        }))
     }
 
     /// Where each kept empty inline element of a live story sits now, by story, offset and source
@@ -2610,8 +2626,7 @@ impl EditingDoc {
     }
 
     pub fn encode_diff_v1(&self, remote_state_vector: &[u8]) -> EditResult<Vec<u8>> {
-        let state_vector = StateVector::decode_v1(remote_state_vector)
-            .map_err(|error| EditError::InvalidStateVector(error.to_string()))?;
+        let state_vector = self.decode_remote_state_vector_v1(remote_state_vector)?;
         let txn = self.doc.transact();
         let update = deterministic::encode_diff_v1(&txn, &state_vector);
         self.bind_edit_provenance(&state_vector, &update);
@@ -2632,8 +2647,7 @@ impl EditingDoc {
                 "chunk limit must be positive".to_owned(),
             ));
         }
-        let state_vector = StateVector::decode_v1(remote_state_vector)
-            .map_err(|error| EditError::InvalidStateVector(error.to_string()))?;
+        let state_vector = self.decode_remote_state_vector_v1(remote_state_vector)?;
         Ok(update_chunks::encode_diff_chunks_v1(
             &self.doc.transact(),
             &state_vector,
@@ -2641,9 +2655,30 @@ impl EditingDoc {
         ))
     }
 
+    fn decode_remote_state_vector_v1(&self, bytes: &[u8]) -> EditResult<StateVector> {
+        if self.joined_seed_clients.get().is_some() {
+            update_chunks::validate_peer_state_vector(bytes)?;
+        }
+        StateVector::decode_v1(bytes)
+            .map_err(|error| EditError::InvalidStateVector(error.to_string()))
+    }
+
+    fn decode_remote_update_v1(&self, bytes: &[u8]) -> EditResult<Update> {
+        if let Some(seed_clients) = self.joined_seed_clients.get() {
+            check_peer_update_size(bytes.len())?;
+            update_chunks::validate_peer_update(
+                bytes,
+                seed_clients,
+                self.client_id,
+                self.own_clock(),
+            )?;
+        }
+        decode_peer_update_v1(bytes)
+    }
+
     /// Applies a peer's update, refusing one over [`MAX_UPDATE_BYTES`].
     pub fn apply_update_v1(&self, bytes: &[u8]) -> EditResult<()> {
-        self.integrate_update(decode_peer_update_v1(bytes)?, UpdateOrigin::Remote)
+        self.integrate_update(self.decode_remote_update_v1(bytes)?, UpdateOrigin::Remote)
     }
 
     /// Applies one sync's ordered updates in a single remote transaction, so identity and
@@ -2652,7 +2687,7 @@ impl EditingDoc {
     pub fn apply_update_chunks_v1<B: AsRef<[u8]>>(&self, chunks: &[B]) -> EditResult<()> {
         let updates = chunks
             .iter()
-            .map(|chunk| decode_peer_update_v1(chunk.as_ref()))
+            .map(|chunk| self.decode_remote_update_v1(chunk.as_ref()))
             .collect::<EditResult<Vec<_>>>()?;
         self.integrate_updates(updates, UpdateOrigin::Remote)
     }
@@ -2812,12 +2847,17 @@ impl EditingDoc {
 }
 
 pub(crate) fn decode_peer_update_v1(bytes: &[u8]) -> EditResult<Update> {
-    if bytes.len() > MAX_UPDATE_BYTES {
+    check_peer_update_size(bytes.len())?;
+    Update::decode_v1(bytes).map_err(|error| EditError::InvalidUpdate(error.to_string()))
+}
+
+fn check_peer_update_size(len: usize) -> EditResult<()> {
+    if len > MAX_UPDATE_BYTES {
         return Err(EditError::InvalidUpdate(format!(
             "update exceeds {MAX_UPDATE_BYTES} bytes"
         )));
     }
-    Update::decode_v1(bytes).map_err(|error| EditError::InvalidUpdate(error.to_string()))
+    Ok(())
 }
 
 /// The story `story_id`, or why it cannot be read or written: a cell that a table of a live
@@ -3097,6 +3137,32 @@ fn decode_anchor(value: &Any) -> EditResult<CommentAnchor> {
         story,
         start: decode_sticky("start")?,
         end: decode_sticky("end")?,
+    })
+}
+
+fn resolve_comment_anchor<T: ReadTxn>(
+    txn: &T,
+    anchor: CommentAnchor,
+) -> EditResult<ResolvedCommentAnchor> {
+    match story_ref(txn, &anchor.story) {
+        Ok(_) => {}
+        Err(EditError::CellHasNoStory(_)) => {
+            return Ok(ResolvedCommentAnchor {
+                story: anchor.story,
+                start: 0,
+                end: 0,
+            });
+        }
+        Err(error) => return Err(error),
+    }
+    let start = sticky_offset(&anchor.start, txn)
+        .ok_or_else(|| EditError::InvalidComment("start anchor no longer resolves".into()))?;
+    let end = sticky_offset(&anchor.end, txn)
+        .ok_or_else(|| EditError::InvalidComment("end anchor no longer resolves".into()))?;
+    Ok(ResolvedCommentAnchor {
+        story: anchor.story,
+        start: start.index,
+        end: end.index,
     })
 }
 
@@ -3527,6 +3593,42 @@ mod tests {
             p_style: "Normal".to_owned(),
             alignment: "left".to_owned(),
         }
+    }
+
+    fn comment_across_stories(doc: &EditingDoc) -> CommentId {
+        doc.add_comment(
+            &[StoryRange::new(HEADER, 0, 4), StoryRange::new("body", 0, 5)],
+            "Ada",
+            DATE,
+            Any::from("Check both"),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn resolve_comment_fails_when_one_of_two_stories_is_removed() {
+        let doc = seed("Alpha beta");
+        let id = comment_across_stories(&doc);
+        assert_eq!(doc.resolve_comment(&id).unwrap().len(), 2);
+        doc.delete_story(HEADER).unwrap();
+        assert_eq!(
+            doc.resolve_comment(&id),
+            Err(EditError::StoryNotFound(HEADER.into()))
+        );
+    }
+
+    #[test]
+    fn comment_is_live_until_its_last_story_is_removed() {
+        let doc = seed("Alpha beta");
+        let id = comment_across_stories(&doc);
+        doc.delete_story(HEADER).unwrap();
+        assert!(doc.has_live_comment_anchor(&id).unwrap());
+        doc.delete_story("body").unwrap();
+        assert!(!doc.has_live_comment_anchor(&id).unwrap());
+        assert_eq!(
+            doc.has_live_comment_anchor("missing"),
+            Err(EditError::CommentNotFound("missing".into()))
+        );
     }
 
     #[test]

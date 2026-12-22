@@ -24,6 +24,7 @@ fn solid(color: &str) -> ShapeFill {
             ..ColorValue::default()
         }),
         gradient: None,
+        pattern: None,
     }
 }
 
@@ -54,6 +55,7 @@ fn angled(angle: f64, stops: Vec<GradientStop>) -> ShapeFill {
             angle: Some(angle),
             stops,
         }),
+        pattern: None,
     }
 }
 
@@ -65,6 +67,7 @@ fn scheme(slot: &str) -> ShapeFill {
             ..ColorValue::default()
         }),
         gradient: None,
+        pattern: None,
     }
 }
 
@@ -82,11 +85,8 @@ fn with_slide_background(background: &str) -> Vec<u8> {
     ooxml_opc::rezip_parts(&parts).unwrap()
 }
 
-/// `FIXTURE` with a pattern fill, which the model cannot hold, as the first slide's background.
-fn with_pattern_background() -> Vec<u8> {
-    with_slide_background(
-        r#"<p:bg><p:bgPr><a:pattFill prst="pct20"><a:fgClr><a:srgbClr val="0F1720"/></a:fgClr><a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr></a:pattFill><a:effectLst/></p:bgPr></p:bg>"#,
-    )
+fn with_group_background() -> Vec<u8> {
+    with_slide_background("<p:bg><p:bgPr><a:grpFill/><a:effectLst/></p:bgPr></p:bg>")
 }
 
 /// The deck state after a peer stores `json` as the slide's background the way
@@ -269,6 +269,7 @@ fn invalid_backgrounds_are_refused_before_saving() {
             fill_type: "solid".to_owned(),
             color: None,
             gradient: None,
+            pattern: None,
         },
         ShapeFill {
             fill_type: "solid".to_owned(),
@@ -277,6 +278,7 @@ fn invalid_backgrounds_are_refused_before_saving() {
                 ..ColorValue::default()
             }),
             gradient: None,
+            pattern: None,
         },
         ShapeFill {
             fill_type: "solid".to_owned(),
@@ -285,6 +287,7 @@ fn invalid_backgrounds_are_refused_before_saving() {
                 ..ColorValue::default()
             }),
             gradient: None,
+            pattern: None,
         },
         solid("nothex"),
         gradient_with(Vec::new()),
@@ -363,6 +366,7 @@ fn invalid_background_transforms_are_refused_without_mutating_state() {
                 fill_type: "solid".to_owned(),
                 color: Some(color.clone()),
                 gradient: None,
+                pattern: None,
             },
             gradient_with(vec![
                 stop(0.0, "FFFFFF"),
@@ -410,6 +414,7 @@ fn a_background_with_a_negative_luminance_offset_is_accepted() {
             fill_type: "solid".to_owned(),
             color: Some(color),
             gradient: None,
+            pattern: None,
         };
 
         let receipt = session
@@ -597,7 +602,7 @@ fn restating_the_declared_background_in_another_spelling_is_no_edit() {
 
 #[test]
 fn a_peer_opened_from_an_update_clears_a_background_the_model_cannot_hold() {
-    let source = with_pattern_background();
+    let source = with_group_background();
     let origin = DeckSession::open(&source, 260).unwrap();
     let peer = DeckSession::open_from_update(&origin.encode_state_as_update_v1(), 261).unwrap();
     let slide_id = peer.snapshot().unwrap().slides[0].id.clone();
@@ -785,11 +790,11 @@ fn setting_the_declared_background_or_clearing_an_absent_one_is_no_edit() {
 
 #[test]
 fn clearing_a_background_the_model_cannot_hold_removes_the_declaration() {
-    let source = with_pattern_background();
+    let source = with_group_background();
     let direct = DeckSession::open(&source, 67).unwrap();
     let slide_id = direct.snapshot().unwrap().slides[0].id.clone();
     assert_eq!(background_of(&direct, 0), None);
-    assert!(part_text(&direct.save().unwrap(), &slide_part(&direct, 0)).contains("<a:pattFill"));
+    assert!(part_text(&direct.save().unwrap(), &slide_part(&direct, 0)).contains("<a:grpFill"));
     direct
         .set_slide_background(&context(), &slide_id, None)
         .unwrap();

@@ -35,8 +35,9 @@ let png = presentation.render_png(PngTarget { slide: 0 }, &RenderOptions::defaul
 ```
 
 Display lists carry vector geometry, images, shaped text, caret data, and
-hit-test metadata. Register at least one font face before rendering a slide
-that contains text.
+hit-test metadata. With no registered font face, `render_slide` and `render_png`
+fall back to a built-in face and list it (`font_substitutions` for display
+lists, `substitutions` on PNGs) unless the policy is `FontPolicy::Strict`.
 
 `read_content`, `find_text`, `validate_edits` and `apply_edits` run
 version-checked edit batches: every step resolves against the version the host

@@ -8,6 +8,28 @@ const { act, fireEvent, waitFor } = await import('@testing-library/react');
 type NotesAccess = { [K in 'setSlideNotes' | 'addComment' | 'replyToComment' | 'setCommentStatus' | 'setCommentPosition' | 'removeComment' | 'setCommentFlavor' | 'comments']:
   (...args: Parameters<PresentationHandle[K]>) => Promise<ReturnType<PresentationHandle[K]>> };
 
+test('empty slides only show the speaker notes box in editable mode', async () => {
+  const value = await open({ readOnly: false });
+  const placeholder = 'Add speaker notes…';
+  const notes = () => value.view.getByTestId('pptx-notes-textarea') as HTMLTextAreaElement;
+  expect(value.view.getByPlaceholderText(placeholder)).toBe(notes());
+  expect(notes().value).toBe('');
+  expect(notes().disabled).toBe(false);
+
+  const access = await value.api.handleAsync();
+  await act(async () => { await access.setSlideNotes(value.client.state.slides[1]!.id, 'Speaker notes for slide 2'); });
+  await act(async () => { value.view.rerender(value.ui(true)); await value.api.flushPendingInput(); });
+  expect(value.view.queryByTestId('pptx-notes-textarea')).toBeNull();
+  expect(value.view.queryByPlaceholderText(placeholder)).toBeNull();
+
+  await act(async () => { expect(await value.api.goToSlide(2)).toBe(true); });
+  await waitFor(() => expect(notes().value).toBe('Speaker notes for slide 2'));
+  expect(notes().disabled).toBe(true);
+
+  await act(async () => { expect(await value.api.goToSlide(1)).toBe(true); });
+  expect(value.view.queryByTestId('pptx-notes-textarea')).toBeNull();
+});
+
 test('notes drafts queue behind typing in input order', async () => {
   const error = mock(() => {});
   const value = await open({ onError: error });

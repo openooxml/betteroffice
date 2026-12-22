@@ -41,6 +41,7 @@ export declare class XlsxDocument {
   sheetInfoJson(): string
   sheetCount(): number
   sheetInfoForJson(sheet: number): string
+  readSheetLayoutJson(sheet: number, request: string): string
   selectionDataJson(args: string): string
   cellRectJson(args: string): string
   recalculateJson(): string

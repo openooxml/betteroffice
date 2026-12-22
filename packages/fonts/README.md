@@ -165,6 +165,7 @@ sources and other consumers:
 | export | description |
 | --- | --- |
 | `createFontProvider({ baseUrl? })` | The provider the measurement engine consumes. |
+| `createFontProvider({ fontSource: { bundled: { baseUrl } } })` | Loads bundled packs from a self-hosted root using the versioned layout below. |
 | `BUNDLED_FONTS` | The face manifest. |
 | `resolveMetricCompatFamily`, `resolveMetricCompatFace` | Map a Word family (and style) to its bundled substitute. |
 | `resolveBundledFamilyFace` | Bundled face for a family and style, or `undefined`; missing italics use browser synthesis. |
@@ -175,6 +176,30 @@ sources and other consumers:
 | `loadBundledFontBytes(face, { baseUrl? })` | Fetches a face's bytes, cached per face and base URL. |
 | `registerBundledFontFace(face)` | Registers a face with the browser `FontFace` API; no-op outside the DOM. |
 | `ProgressiveFontFace`, `SliceLocation` (types) | A CJK face opened from its slices: layout tables complete at once, outlines loaded by glyph id (`ensureGlyphs`) or predicted from text (`prefetch`). A sliced face's loader carries an optional `slices` location, which `openSlicedFace` from `@betteroffice/fonts/progressive` opens. Calling the loader itself still returns the whole face. |
+
+Copy each pack's assets under its pack name and manifest version. The version directory name is the
+`"version"` field of the pack's `assets/manifest.json` and can differ from the package version.
+Base Latin faces are not served from this root; they come from the fonts package's own assets. With this
+form, requests for pack files made by the fonts package reject redirects.
+
+```text
+fonts/
+  latin/0.4.2/Carlito-Regular.ttf.zst
+  intl/0.4.2/NotoSansThai-Regular.ttf.zst
+  cjk/0.4.2/NotoSansJP-Regular.otf.zst
+  cjk/0.4.2/NotoSansJP-Regular/slices.json
+  cjk/0.4.2/NotoSansJP-Regular/skeleton.zst
+```
+
+A page that knows which faces its documents need can request them before the editor loads. Serve the files with a
+long-lived `cache-control` header and the editor reads them from the browser cache:
+
+```html
+<link rel="preload" as="fetch" crossorigin href="/fonts/latin/0.4.2/Carlito-Regular.ttf.zst" />
+```
+
+Measure this with the HTTP cache on: browser tests that intercept requests often turn it off, and every file is then
+downloaded twice.
 
 ## Documentation
 

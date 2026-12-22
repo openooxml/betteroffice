@@ -405,6 +405,19 @@ const rows: Row<Pptx>[] = [
     call: ({ doc }) => doc.addShapeJson(json({ slideId: slideId(doc, 1), draft: { name: 'Added shape', geometry: 'ellipse', rect: RECT, fill: '#123456' } })),
   },
   {
+    method: 'PptxDocument.addLineJson',
+    mutates: true,
+    call: ({ doc }) => doc.addLineJson(json({
+      slideId: slideId(doc, 1),
+      draft: {
+        name: 'Added line',
+        from: { x: 900000, y: 600000 },
+        to: { x: 200000, y: 1200000 },
+        stroke: { color: '#123456', widthPt: 2, dash: 'dash', tailEnd: { type: 'triangle', width: 'med', length: 'med' } },
+      },
+    })),
+  },
+  {
     method: 'PptxDocument.addPictureJson',
     mutates: true,
     call: ({ doc }) => doc.addPictureJson(json({ slideId: slideId(doc, 1), name: 'Added picture', rect: RECT, contentType: 'image/png', mediaBase64: PNG_BASE64 })),

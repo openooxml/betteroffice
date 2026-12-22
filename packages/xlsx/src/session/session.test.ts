@@ -1,4 +1,5 @@
-import { beforeAll, describe, expect, test } from 'bun:test';
+import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { isDeepStrictEqual } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import JSZip from 'jszip';
 import {
@@ -6,9 +7,12 @@ import {
   type MethodPolicy, type SessionTransport,
 } from '../../../../shared/office-session';
 import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
-import type { XlsxEditRequest, XlsxRangeTarget, XlsxReadResult } from '../edits';
-import { initWasm, openWorkbook, type Viewport, type WorkbookHandle } from '../wasm/loader';
+import { SET_WORKBOOK_CALCULATION_CONTEXT } from '../../../../shared/office-session/workbookCalculationContext';
+import type { XlsxCellValue, XlsxEditRequest, XlsxRangeTarget, XlsxReadResult } from '../edits';
+import { initWasm, openWorkbook, openWorkbookRecoveryCheckpoint, type Viewport, type WorkbookCalculationContext, type WorkbookHandle } from '../wasm/loader';
 import { createWorkbookSession, type WorkbookSession } from './client';
+import { createWorkbookRecoverySession, workbookRecoveryBackend, workbookSessionRecovery } from './clientRecovery';
+import type { WorkbookCommand } from './commandProtocol';
 import { createWorkbookSessionHost } from './host';
 import {
   WORKBOOK_SESSION_METHODS,
@@ -18,7 +22,8 @@ import {
   type WorkbookSessionMethods,
   type WorkbookSheetView,
 } from './methods';
-import { batchRequests, createTestWorkbookSession, loadWorkbookSessionFixtures } from './testHelpers';
+import { decodeWorkbookRecovery } from './recovery';
+import { batchRequests, createTestWorkbookSession, loadWorkbookSessionFixtures, numbersWorkbook } from './testHelpers';
 
 let fixture: Uint8Array;
 let chartFixture: Uint8Array;
@@ -194,6 +199,45 @@ describe('workbook sessions', () => {
     } finally { await worker.dispose(); }
   });
 
+  test('readSheetLayout reads sizes and the size a hidden track unhides to', async () => {
+    const worker = await session();
+    let seq = 0;
+    const applyOps = async (ops: unknown[]) => {
+      const ack = await worker.submit({ ...worker.commandIdentity,
+        basis: worker.confirmedBasis, seq: ++seq,
+        kind: 'applyOps', payload: { args: [ops] } });
+      expect(ack.status).toBe('applied');
+    };
+    try {
+      await applyOps([
+        { type: 'setColWidth', sheet: 0, col: 1, width: 20 },
+        { type: 'setColWidth', sheet: 0, col: 2, width: 14 },
+        { type: 'setRowHeight', sheet: 0, row: 3, height: 30 },
+      ]);
+      await applyOps([{ type: 'setColVisibility', sheet: 0, col: 2, hidden: true }]);
+      const version = await worker.call.version();
+      const layout = await worker.call.readSheetLayout({ sheetId: 'sheet:0', columns: 'B:D', rows: '4' });
+      expect(layout.ok).toBe(true);
+      expect(layout.version).toBe(version);
+      expect(layout.columns.slice(0, 2)).toEqual([
+        { index: 1, width: 20, hidden: false }, { index: 2, width: 14, hidden: true },
+      ]);
+      expect(layout.columns.map((column) => column.index)).toEqual([1, 2, 3]);
+      expect(layout.rows).toEqual([{ index: 3, height: 30, hidden: false }]);
+      const reference = openWorkbook(await worker.save());
+      try {
+        expect(layout).toEqual({ ...reference.sheetLayout!(0, { columns: 'B:D', rows: '4' }), version });
+      } finally { reference.dispose(); }
+      const refused = { ok: false, version, columns: [], rows: [] };
+      expect(await worker.call.readSheetLayout({ sheetId: 'sheet:missing', columns: 'A' })).toEqual(refused);
+      expect(await worker.call.readSheetLayout({ sheetId: 'sheet:0', rows: 'A1' })).toEqual(refused);
+      expect(await worker.call.readSheetLayout({ sheetId: 'sheet:0', columns: 'A:XFD', rows: '1:83617' }))
+        .toEqual(refused);
+      expect(await worker.call.readSheetLayout({ sheetId: 'sheet:0' }))
+        .toEqual({ ok: true, version, columns: [], rows: [] });
+    } finally { await worker.dispose(); }
+  });
+
   test('command reply contains the final requested frame', async () => {
     const zip = new JSZip();
     zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>');
@@ -264,6 +308,9 @@ describe('workbook sessions', () => {
         const changes: WorkbookSessionEvents['changed'][] = [];
         worker.on('changed', (change) => { changes.push(change); });
         for (const sheet of state.sheets) {
+          expect(await worker.call.readConditionalFormats({ sheetId: sheet.id })).toEqual({
+            ok: true, version, rules: main.conditionalFormats(sheet.index),
+          });
           const view = await matchingSheetView(worker, main, sheet.index);
           if (name === 'charts.xlsx' && sheet.index === 0) {
             expect(view).toMatchObject({ frozenRows: 1, frozenCols: 1 });
@@ -291,6 +338,8 @@ describe('workbook sessions', () => {
             expect(frame.mergedRanges).toEqual(expected);
           }
         }
+        expect(await worker.call.readConditionalFormats({ sheetId: 'missing' })).toEqual({ ok: false, version, rules: [] });
+        expect(await worker.call.listDefinedNames()).toEqual({ ...main.listDefinedNames(), version });
         main.setActiveSheet(state.activeSheet);
         await matchingFrame(worker, main);
         expect(worker.state).toEqual(state);
@@ -351,6 +400,41 @@ describe('workbook sessions', () => {
     }
   });
 
+  test('charts paint the same after inserting a row above the data and reopening', async () => {
+    async function chartCommands(worker: WorkbookSession) {
+      const { displayList } = await worker.call.frame(viewport, { sheet: 0 });
+      const charts = displayList.charts?.filter(chart => !chart.placeholder);
+      const commands = displayList.commands.filter(cmd => cmd.op === 'text'
+        ? cmd.chart
+        : charts?.some(chart => isDeepStrictEqual(chart.clip, cmd.clip)));
+      expect(commands.some(cmd => cmd.op === 'text' && cmd.chart)).toBe(true);
+      return commands;
+    }
+
+    const worker = await session(chartFixture.slice());
+    let reopened: WorkbookSession | undefined;
+    try {
+      let seq = 0;
+      const identity = () => ({ ...worker.commandIdentity, seq: ++seq, basis: worker.confirmedBasis });
+      const sheetId = worker.state.sheets[0]!.id;
+      const selection = target('A1', sheetId);
+      const ops = [{ type: 'insertRows', sheet: 0, at: 0, count: 1, target: selection }];
+      expect(await worker.submit({
+        ...identity(), kind: 'editCell',
+        payload: { args: [0, 1, 1, '96'], target: target('B2', sheetId) },
+      })).toMatchObject({ status: 'applied' });
+      expect(await worker.submit({
+        ...identity(), kind: 'applyOps', payload: { args: [ops], selection },
+      })).toMatchObject({ status: 'applied' });
+      const live = await chartCommands(worker);
+      reopened = await session(await worker.save());
+      expect(live).toEqual(await chartCommands(reopened));
+    } finally {
+      await reopened?.dispose();
+      await worker.dispose();
+    }
+  });
+
   test('frame merges cross every viewport edge and exclude frozen gaps', async () => {
     const main = openWorkbook(chartFixture);
     let worker: WorkbookSession | undefined;
@@ -394,6 +478,42 @@ describe('workbook sessions', () => {
       expect(frame.displayList.grid?.rowIndices).toEqual([0, 1, 10, 11, 12, 13]);
       expect(frame.displayList.grid?.colIndices).toEqual([0, 1, 10, 11, 12, 13]);
       expect(frame.mergedRanges).toEqual(expected);
+    } finally {
+      main.dispose();
+      await worker?.dispose();
+    }
+  });
+
+  test('reads the same editable inputs as cell() through the worker', async () => {
+    const zip = await JSZip.loadAsync(await numbersWorkbook(1));
+    zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <sheetData><row r="1">
+        <c r="A1"><f>1+2</f><v>3</v></c>
+        <c r="B1"><f t="array" ref="B1:C1">_xlfn.SEQUENCE(1,2)</f><v>1</v></c>
+        <c r="C1"><v>2</v></c>
+        <c r="D1"><v>0.25</v></c>
+        <c r="E1" t="inlineStr"><is><t>001</t></is></c>
+        <c r="F1" t="inlineStr"><is><t>styled</t></is></c>
+      </row></sheetData></worksheet>`);
+    const main = openWorkbook(await zip.generateAsync({ type: 'uint8array' }));
+    let worker: WorkbookSession | undefined;
+    try {
+      main.setNumberFormat(0, 'D1', 'percent');
+      main.patchRangeStyle(0, 'F1:G1', { bold: true });
+      expect(main.cell(0, 0, 1).isArrayFormula).toBe(true);
+      expect(main.cell(0, 0, 2).isArrayFormula).toBe(true);
+      worker = await session(main.save());
+      const ranges = [target('A1:H1')];
+      const plain = read(await worker.call.readCells({ ranges }));
+      expect(await worker.call.readCells({ ranges, include: [] })).toEqual(plain);
+      const included = read(await worker.call.readCells({ ranges, include: ['input'] }));
+      expect(content(included)).toEqual(content(main.readCells({ ranges, include: ['input'] })));
+      const cells = included.ranges[0].cells[0];
+      expect(cells).toHaveLength(8);
+      for (const [col, cell] of cells.entries()) {
+        expect(plain.ranges[0].cells[0][col]).not.toHaveProperty('input');
+        expect(cell.input).toBe(main.cell(0, 0, col).input);
+      }
     } finally {
       main.dispose();
       await worker?.dispose();
@@ -461,6 +581,189 @@ describe('workbook sessions', () => {
     } finally {
       main.dispose();
       await worker?.dispose();
+    }
+  });
+
+  test.each(['source', 'pinned checkpoint', 'cleared checkpoint'] as const)(
+    'replays calculation context changes and live argument edits from %s', async (start) => {
+      const bytes = await numbersWorkbook(1);
+      const pinned = { nowSerial: 45_000.75, randSeed: 42 };
+      const changed = { nowSerial: 46_000.25, randSeed: 73 };
+      const options = start === 'cleared checkpoint' ? { calculation: { nowSerial: 44_000, randSeed: 19 } } : {};
+      const worker = await createTestWorkbookSession(bytes, undefined, { includeEditState: true, ...options });
+      const legacy = openWorkbook(bytes, options);
+      const recovery = workbookSessionRecovery.get(worker)!;
+      const restart = spyOn(workbookRecoveryBackend, 'open').mockImplementation((source, settings, checkpoint, version) => {
+        const pair = createInProcessPair();
+        createWorkbookSessionHost(pair.host);
+        return createWorkbookRecoverySession(source, settings, pair.client, checkpoint, version);
+      });
+      let seq = 0;
+      const identity = () => ({ ...worker.commandIdentity, seq: ++seq, basis: worker.confirmedBasis });
+      const set = (context: WorkbookCalculationContext | null) => worker.submit({
+        ...identity(), kind: SET_WORKBOOK_CALCULATION_CONTEXT, payload: { context },
+      } as unknown as WorkbookCommand);
+      const formulas = ['=NOW()', '=TODAY()', '=RAND()', '=RANDBETWEEN(1,1000000)'];
+      const edit = (a1: string) => {
+        const steps: XlsxEditRequest['steps'] = [{ op: 'setCellInputs', target: target(a1), inputs: [formulas] }];
+        return worker.submit({ ...identity(), kind: 'applyEdits', payload: { args: [{ expectVersion: worker.confirmedBasis.version, steps }] } });
+      };
+      const query = (a1: string) => ({ ranges: [target(a1)] });
+      const values = (result: XlsxReadResult) => read(result).ranges[0].cells[0].map((cell) => cell.value);
+      const times = (serial: number): XlsxCellValue[] => [
+        { kind: 'number', value: serial }, { kind: 'number', value: Math.floor(serial) },
+      ];
+      const now = spyOn(Date, 'now');
+      const timezone = spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(0);
+      const clock = (serial: number) => now.mockReturnValue((serial - 25_569) * 86_400_000);
+      try {
+        const initial = await worker.call.calculationStatus();
+        expect(await set(pinned)).toMatchObject({ status: 'noop', committed: false });
+        legacy.setCalculationContext(pinned);
+        expect(await worker.call.calculationStatus()).toEqual(initial);
+        expect(worker.state.dirty).toBe(false);
+        expect(worker.editState.canUndo).toBe(false);
+        const writing = edit('A2:D2');
+        const status = worker.call.calculationStatus();
+        expect(await writing).toMatchObject({ status: 'applied', committed: true });
+        expect(legacy.applyEdits({ expectVersion: legacy.version(),
+          steps: [{ op: 'setCellInputs', target: target('A2:D2'), inputs: [formulas] }] }))
+          .toMatchObject({ ok: true, applied: true });
+        expect(await status).toEqual(legacy.calculationStatus());
+        expect(values(await worker.call.readCells(query('A2:D2')))).toEqual(values(legacy.readCells(query('A2:D2'))));
+        if (start === 'pinned checkpoint') expect(await recovery.capture(() => true)).toBe(true);
+
+        expect(await set(changed)).toMatchObject({ status: 'noop', committed: false });
+        expect(await edit('A3:D3')).toMatchObject({ status: 'applied', committed: true });
+        const beforeClear = values(await worker.call.readCells(query('A3:D3')));
+        expect(beforeClear.slice(0, 2)).toEqual(times(changed.nowSerial));
+        const statusBeforeClear = await worker.call.calculationStatus();
+        const clearSerial = 47_000;
+        clock(clearSerial);
+        expect(await set(null)).toMatchObject({ status: 'noop', committed: false });
+        expect(await worker.call.calculationStatus()).toEqual(statusBeforeClear);
+        expect(values(await worker.call.readCells(query('A3:D3')))).toEqual(beforeClear);
+        if (start === 'cleared checkpoint') expect(await recovery.capture(() => true)).toBe(true);
+
+        clock(47_000.25);
+        expect(await worker.submit({ ...identity(), kind: 'applyOps',
+          payload: { toolbar: { id: 'clear', args: null, target: target('A1') } },
+        })).toMatchObject({ status: 'applied', committed: true });
+        expect(values(await worker.call.readCells(query('A3:B3')))).toEqual(times(clearSerial));
+        const sheetXml = async (saved: Uint8Array) =>
+          (await JSZip.loadAsync(saved)).file('xl/worksheets/sheet1.xml')!.async('string');
+        expect(await sheetXml(await recovery.save(() => {}))).toBe(await sheetXml(await worker.save()));
+
+        const replaySeed = { replaySeed: 42 };
+        expect(await set(replaySeed as unknown as WorkbookCalculationContext)).toMatchObject({ result: expect.any(String) });
+        expect(await worker.submit({ ...identity(), basis: { ...worker.confirmedBasis, version: 'expired' },
+          kind: SET_WORKBOOK_CALCULATION_CONTEXT, payload: { context: pinned },
+        } as unknown as WorkbookCommand)).toMatchObject({ status: 'refused', reason: 'stale-basis' });
+        expect(await edit('A4:D4')).toMatchObject({ status: 'applied', committed: true });
+        expect(values(await worker.call.readCells(query('A4:D4'))).slice(0, 2)).toEqual(times(47_000.25));
+        for (const serial of [47_001.5, 47_002.75]) {
+          clock(serial);
+          expect(await worker.submit({ ...identity(), kind: 'editCell', payload: { args: [0, 0, 2, String(serial)] } }))
+            .toMatchObject({ status: 'applied', committed: true });
+          expect(values(await worker.call.readCells(query('A4:D4'))).slice(0, 2)).toEqual(times(serial));
+        }
+        const expected = await sheetXml(await worker.save());
+        clock(48_000.5);
+        expect(await sheetXml(await recovery.save(() => {}))).toBe(expected);
+        const checkpoint = restart.mock.calls[0][2];
+        expect(checkpoint?.throughSeq).toBe(start === 'source' ? undefined : start === 'pinned checkpoint' ? 2 : 5);
+        if (start === 'cleared checkpoint') {
+          const { engine, throughSeq } = decodeWorkbookRecovery(checkpoint!.state);
+          const restored = openWorkbookRecoveryCheckpoint(engine, throughSeq);
+          try {
+            restored.editCell(0, 0, 2, '1');
+            expect(values(restored.readCells(query('A3:B3')))).toEqual(times(clearSerial));
+          } finally { restored.dispose(); }
+        }
+      } finally {
+        timezone.mockRestore();
+        now.mockRestore();
+        restart.mockRestore();
+        legacy.dispose();
+        await worker.dispose();
+      }
+    },
+  );
+
+  test('recalculates volatile cells and replays the sampled clock after clearing the context', async () => {
+    const pinned = { nowSerial: 45_000.75, randSeed: 42 };
+    const source = openWorkbook(await numbersWorkbook(1), { calculation: pinned });
+    let bytes: Uint8Array;
+    try {
+      source.editCells(0, ['=NOW()', '=TODAY()', '=RAND()', '=RANDBETWEEN(1,1000000)']
+        .map((input, col) => ({ row: 1, col, input })));
+      bytes = source.save();
+    } finally { source.dispose(); }
+    const worker = await createTestWorkbookSession(bytes, undefined, { includeEditState: true, calculation: pinned });
+    const legacy = openWorkbook(bytes, { calculation: pinned });
+    const recovery = workbookSessionRecovery.get(worker)!;
+    const restart = spyOn(workbookRecoveryBackend, 'open').mockImplementation((source, settings, checkpoint, version) => {
+      const pair = createInProcessPair();
+      createWorkbookSessionHost(pair.host);
+      return createWorkbookRecoverySession(source, settings, pair.client, checkpoint, version);
+    });
+    const now = spyOn(Date, 'now');
+    const timezone = spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(0);
+    const entropy = spyOn(globalThis.crypto, 'getRandomValues');
+    let seq = 0;
+    const identity = () => ({ ...worker.commandIdentity, seq: ++seq, basis: worker.confirmedBasis });
+    const set = (context: WorkbookCalculationContext | null) => worker.submit({
+      ...identity(), kind: SET_WORKBOOK_CALCULATION_CONTEXT, payload: { context },
+    } as unknown as WorkbookCommand);
+    const recalculate = () => worker.submit({ ...identity(), kind: 'recalculate', payload: { args: [] } });
+    const query = { ranges: [target('A2:D2')] };
+    const values = (result: XlsxReadResult) => read(result).ranges[0].cells[0].map((cell) => cell.value);
+    try {
+      const initial = await worker.call.version();
+      const initialSessionVersion = worker.state.version;
+      expect(await recalculate()).toMatchObject({ status: 'noop', committed: false, result: legacy.recalculate() });
+      expect(await worker.call.version()).toBe(initial);
+      expect(worker.state).toMatchObject({ dirty: false, version: initialSessionVersion });
+
+      const next = { nowSerial: 46_000.25, randSeed: 73 };
+      await set(next);
+      legacy.setCalculationContext(next);
+      expect(await recalculate()).toMatchObject({ status: 'applied', committed: true, result: legacy.recalculate() });
+      expect(await worker.call.version()).not.toBe(initial);
+      expect(worker.state).toMatchObject({ dirty: true, version: initialSessionVersion + 1 });
+      expect(values(await worker.call.readCells(query))).toEqual(values(legacy.readCells(query)));
+      expect(worker.editState.canUndo).toBe(false);
+
+      const serial = 47_000.25;
+      now.mockReturnValue((serial - 1 - 25_569) * 86_400_000);
+      await set(null);
+      now.mockReturnValue((serial - 25_569) * 86_400_000);
+      entropy.mockClear();
+      const automatic = await recalculate();
+      const sampled = entropy.mock.calls.find(([array]) => array instanceof Uint32Array && array.length === 1)?.[0];
+      expect(sampled).toBeInstanceOf(Uint32Array);
+      legacy.setCalculationContext({ nowSerial: serial, randSeed: (sampled as Uint32Array)[0]! });
+      expect(automatic).toMatchObject({ status: 'applied', committed: true, result: legacy.recalculate() });
+      expect(values(await worker.call.readCells(query))).toEqual(values(legacy.readCells(query)));
+      expect(worker.editState.canUndo).toBe(false);
+
+      await worker.submit({ ...identity(), kind: 'setReadOnly', payload: { readOnly: true } });
+      const version = await worker.call.version();
+      expect(await recalculate()).toMatchObject({ status: 'refused', reason: 'read-only', committed: false });
+      expect(await worker.call.version()).toBe(version);
+
+      const sheetXml = async (saved: Uint8Array) =>
+        (await JSZip.loadAsync(saved)).file('xl/worksheets/sheet1.xml')!.async('string');
+      const expected = await sheetXml(await worker.save());
+      now.mockReturnValue((48_000 - 25_569) * 86_400_000);
+      expect(await sheetXml(await recovery.save(() => {}))).toBe(expected);
+    } finally {
+      entropy.mockRestore();
+      timezone.mockRestore();
+      now.mockRestore();
+      restart.mockRestore();
+      legacy.dispose();
+      await worker.dispose();
     }
   });
 
@@ -725,6 +1028,7 @@ describe('workbook sessions', () => {
       const calls = [
         () => client.call.version(), () => client.call.readCells({ ranges: [] }),
         () => client.call.findText({ text: 'text' }),
+        () => client.call.readConditionalFormats({ sheetId: 'sheet:0' }), () => client.call.listDefinedNames(),
         () => client.call.validateEdits({ expectVersion: 'stale', steps: [] }),
         () => client.call.applyEdits({ expectVersion: 'stale', steps: [] }),
         () => client.call.frame(viewport),

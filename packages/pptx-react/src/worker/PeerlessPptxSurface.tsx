@@ -1,4 +1,5 @@
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
+import { useAutosave } from '../../../../shared/autosave/useAutosave';
 import { initialPptxZoom } from '../initialPptxZoom';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, PointerEvent, RefObject } from 'react';
@@ -122,6 +123,8 @@ function Overlays({ run, commands, inputRef, canvas, preview, insertion, editor,
   const snapshot = useSyncExternalStore(run.subscribeVisual, run.getVisualSnapshot, run.getVisualSnapshot);
   const isComposing = () => Boolean(run.store.getSnapshot().composition);
   const composing = useSyncExternalStore(run.store.subscribePresentation, isComposing, isComposing);
+  const isReadOnly = () => run.store.getSnapshot().editState.readOnly;
+  const readOnly = useSyncExternalStore(run.store.subscribeEditState, isReadOnly, isReadOnly);
   const geometry = useMemo(() => snapshot?.view.confirmed ? indexGeometry(snapshot.view.confirmed.displayList) : null,
     [snapshot?.view.confirmed]);
   if (!snapshot?.view.confirmed) return null;
@@ -158,22 +161,21 @@ function Overlays({ run, commands, inputRef, canvas, preview, insertion, editor,
       slideText={title ? t('a11y.slideWithTitle', { ...counter, title }) : slideLabel}
       selectionKey={onSlide ? `${onSlide.kind === 'object' ? 'object' : 'text'}:${onSlide.shapeId}` : ''}
       selectionText={!onSlide ? null : t(onSlide.kind === 'object' ? 'a11y.objectSelected' : 'a11y.editingText', { name: objectName })} />
-    <div style={{ position: 'absolute', left: 0, top: 0, pointerEvents: 'none',
+    {!readOnly && <div style={{ position: 'absolute', left: 0, top: 0, pointerEvents: 'none',
       width: confirmed.displayList.width, height: confirmed.displayList.height,
       transform: `scale(${fit.scale})`, transformOrigin: '0 0' }}>
       <PeerlessCaret store={run.visual} canvas={canvas} scale={fit.scale} />
-    </div>
+    </div>}
     <PeerlessShapeResizePreview run={run} preview={preview} scale={fit.scale} />
     {!view.editState.readOnly && <PeerlessPlaceholderGuides displayList={confirmed.displayList} scale={fit.scale}
       preview={preview}
       selectedShapeId={onSlide?.kind === 'object' ? onSlide.shapeId : null}
       editingShapeId={onSlide && onSlide.kind !== 'object' ? onSlide.shapeId : null} />}
-    {!insertion && view.selection?.kind === 'object' && <PeerlessShapeOverlay selection={view.selection} preview={preview}
-      scale={fit.scale} readOnly={view.editState.readOnly || composing} />}
+    {!readOnly && !insertion && view.selection?.kind === 'object' && <PeerlessShapeOverlay selection={view.selection} preview={preview}
+      scale={fit.scale} readOnly={composing} />}
     {!composing && !insertion && edited && selected && selected.kind !== 'object' &&
-      <PeerlessResizeHandles bounds={edited} scale={fit.scale}
-        readOnly={view.editState.readOnly} canResize={canResizeEdited} />}
-    {edited && <span data-testid="pptx-text-edit-outline" aria-hidden="true" style={{
+      <PeerlessResizeHandles bounds={edited} scale={fit.scale} readOnly={readOnly} canResize={canResizeEdited} />}
+    {!readOnly && edited && <span data-testid="pptx-text-edit-outline" aria-hidden="true" style={{
       position: 'absolute', zIndex: 3, pointerEvents: 'none', border: '1px solid #6b7280',
       boxSizing: 'border-box', boxShadow: '0 0 0 1px rgba(255, 255, 255, 0.9)',
       left: edited.x * fit.scale, top: edited.y * fit.scale,
@@ -329,6 +331,15 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     if (canvas.current) canvas.current.style.cursor = insertion.tool !== 'select' ? 'crosshair' : 'default';
     if (!selectable && stage.current && capturedPointer.current !== null) clearPressCursor(stage.current, capturedPointer.current.pointerId);
   }, [insertion.tool, review.diff, selectable]);
+  useLayoutEffect(() => {
+    const clearMoveCursor = () => {
+      if (!props.readOnly && !presentation?.store.getSnapshot().editState.readOnly) return;
+      if (canvas.current?.style.cursor === 'move') canvas.current.style.cursor = 'default';
+      if (stage.current?.style.cursor === 'move') stage.current.style.cursor = 'default';
+    };
+    clearMoveCursor();
+    return presentation?.store.subscribeEditState(clearMoveCursor);
+  }, [presentation, props.readOnly]);
   const save = useCallback(async () => {
     try {
       const value = api.current;
@@ -353,7 +364,8 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     }
   }, [presentation]);
   const commands = usePeerlessCommandBinding(presentation, { tool: insertion.tool, setTool: insertion.setTool,
-    openPicture, save, focus, i18n: props.i18n, zoom, setZoom, review, proposals, setReview, exportPng }, hiddenToolbarCommands);
+    openPicture, save, focus, i18n: props.i18n, zoom, setZoom, review, proposals, setReview, exportPng,
+    fontFamilies: props.fontFamilies }, hiddenToolbarCommands);
   useLayoutEffect(() => {
     if (selectable || !presentation?.current) return;
     const { store, client } = presentation;
@@ -550,7 +562,46 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     {plugins.managed && <PluginDock host={plugins.host} placement="bottom" activations={plugins.activations.filter((entry) => entry.plugin.panel?.placement === 'bottom')} available={available} />}
     {presentation && <PeerlessNotes run={presentation} onError={(error) => callbacks.current.onError?.(error)} />}
     {contextMenu.element}
+    {props.autosave !== undefined && !props.collaboration && presentation && <AutosaveBridge props={props} presentation={presentation} api={api} />}
   </div></PptxCommandContext.Provider>;
+}
+
+function AutosaveBridge({ props, presentation, api }: {
+  props: PptxAsyncEditorInternalProps; presentation: PeerlessPresentation; api: RefObject<PptxAsyncEditorApi | null>;
+}) {
+  const postponed = useRef(false);
+  useAutosave({
+    autosave: props.autosave,
+    blocked: props.readOnly || !props.onSave,
+    onSaveState: props.onSaveState,
+    save: async () => {
+      const value = api.current;
+      if (!value || !presentation.current) return null;
+      postponed.current = !presentation.hydrated;
+      if (postponed.current || presentation.store.getSnapshot().editState.readOnly) return null;
+      const bytes = await value.save();
+      if (api.current !== value) return null;
+      props.onSave?.(bytes);
+      return bytes.byteLength;
+    },
+    subscribe: (changed) => {
+      let version = presentation.client.state.version;
+      const unsubscribe = presentation.client.subscribe((ack) => {
+        if (ack.version === version || !ack.outcomes.some((outcome) => outcome.committed)) return;
+        version = ack.version;
+        changed(version);
+      });
+      const stopVisual = presentation.subscribeVisual(() => {
+        if (!postponed.current || !presentation.hydrated) return;
+        postponed.current = false;
+        changed(version);
+      });
+      return () => { unsubscribe(); stopVisual(); postponed.current = false; };
+    },
+    version: () => presentation.client.state.version,
+    opened: presentation.openedVersion,
+  }, presentation);
+  return null;
 }
 
 const noProposals: Proposal[] = [];

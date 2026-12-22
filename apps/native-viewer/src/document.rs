@@ -2997,6 +2997,38 @@ mod tests {
     }
 
     #[test]
+    fn pptx_save_round_trips_a_centered_paragraph_split() {
+        let source = test_fixtures::write_pptx("pptx-centered", &test_fixtures::centered_pptx());
+        let mut document = load_document(&source, 0, 8_192).unwrap();
+        let probe = pptx_probe(&document, 0);
+        assert_eq!(probe.hit.position, 0);
+        let ReferenceDocument::Pptx(reference) = &document.reference else {
+            panic!("expected PPTX reference");
+        };
+        let before = reference.editor.story(&probe.hit.story_id).unwrap();
+        assert_eq!(before.paragraphs[0].alignment.as_deref(), Some("ctr"));
+        assert_eq!(before.plain_text(), "PPTX");
+        assert!(document.pptx_select_hit(probe.hit.clone()));
+        assert!(document.pptx_move_caret(MoveDirection::Right));
+        assert!(document.pptx_enter().unwrap());
+        let output = test_fixtures::write_pptx("pptx-centered-split", b"sentinel");
+        document.save_pptx_to(&output).unwrap();
+
+        let reopened = load_document(&output, 0, 8_192).unwrap();
+        let ReferenceDocument::Pptx(reference) = &reopened.reference else {
+            panic!("expected PPTX reference");
+        };
+        let story = reference.editor.story(&probe.hit.story_id).unwrap();
+        assert_eq!(story.plain_text(), "P\nPTX");
+        assert_eq!(story.paragraphs.len(), 2);
+        for paragraph in &story.paragraphs {
+            assert_eq!(paragraph.alignment.as_deref(), Some("ctr"));
+        }
+        fs::remove_file(source).unwrap();
+        fs::remove_file(output).unwrap();
+    }
+
+    #[test]
     fn pptx_save_refuses_a_paragraph_split_that_would_drop_run_language() {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../demo/public/betteroffice-demo.pptx");

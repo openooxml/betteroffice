@@ -202,7 +202,7 @@ export function PptxSessionViewer(props: ResolvedFontProps<PptxWorkerViewerProps
             {error ? <div style={styles.error}>{error}</div> : null}
           </div>
         </div>
-        {run?.session.state.slides[run.active] ? (
+        {notes ? (
           <div style={styles.notesPanel}>
             <span style={styles.notesLabel}>{t('notes.panelLabel')}</span>
             <textarea data-testid="pptx-notes-textarea" style={styles.notesTextarea} value={notes}

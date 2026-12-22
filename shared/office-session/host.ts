@@ -259,8 +259,8 @@ export function createSessionHost<M extends SessionMethods, E extends SessionEve
     reported = Date.now();
     try {
       const handler = options.handlers[message.method as keyof M] as
-        (context: C, ...args: unknown[]) => unknown;
-      const value = await handler(options.context, ...message.args);
+        (this: SessionHost<E>, context: C, ...args: unknown[]) => unknown;
+      const value = await handler.call(host, options.context, ...message.args);
       if (isDeferredReply(value)) {
         deferredCalls.add(message.id);
         void value.promise.then(
@@ -304,7 +304,7 @@ export function createSessionHost<M extends SessionMethods, E extends SessionEve
     }
   });
   unerror = transport.onError((error) => fail(failureOf(error)));
-  return {
+  const host: SessionHost<E> = {
     scheduler,
     emit: (name, payload, transfer) => send({ protocol: 1, kind: 'event', name, payload }, transfer),
     progress() {
@@ -315,4 +315,5 @@ export function createSessionHost<M extends SessionMethods, E extends SessionEve
       send({ protocol: 1, kind: 'progress', id });
     },
   };
+  return host;
 }

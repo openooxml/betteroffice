@@ -15,8 +15,8 @@ use serde_json::Value;
 use yrs::{ReadTxn, Transact, Update};
 
 use crate::deck::{
-    normalized_background, shape_fill, stroked_outline, validate_adjustments, validate_background,
-    validate_rect,
+    is_connector_geometry, normalized_background, shape_fill, stroked_outline,
+    validate_adjustments, validate_background, validate_shape_rect,
 };
 use crate::model::validate_xml_text;
 use crate::proposals::inherited_style;
@@ -563,7 +563,7 @@ enum Effect {
         alignment: Option<String>,
     },
     Notes(String),
-    Background(Option<ShapeFill>),
+    Background(Option<Box<ShapeFill>>),
     Rect(ShapeRect),
     Fill(Option<String>),
     Stroke(ShapeStroke),
@@ -1191,7 +1191,7 @@ fn plan_background(
                 || (!slide.background_edited && deck.declares_source_background(slide))
         }
     };
-    let effect = changes.then_some(Effect::Background(fill));
+    let effect = changes.then(|| Effect::Background(fill.map(Box::new)));
     Ok(Planned::property(
         index,
         requested,
@@ -1255,7 +1255,8 @@ fn plan_rect(
             &requested,
         ));
     }
-    validate_rect(rect).map_err(|error| invalid(error, &requested))?;
+    validate_shape_rect(rect, is_connector_geometry(&shape.geometry))
+        .map_err(|error| invalid(error, &requested))?;
     let effect = (current != rect).then_some(Effect::Rect(rect));
     Ok(Planned::property(
         index,
@@ -1471,7 +1472,7 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
             }
             Some(Effect::Notes(text)) => stage.set_slide_notes(&context, slide, text)?,
             Some(Effect::Background(background)) => {
-                stage.set_slide_background(&context, slide, background.as_ref())?;
+                stage.set_slide_background(&context, slide, background.as_deref())?;
             }
             Some(Effect::Rect(rect)) => {
                 stage.set_shape_rect(&context, slide, shape, *rect)?;

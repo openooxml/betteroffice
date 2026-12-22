@@ -87,10 +87,36 @@ pub(crate) fn parse_render_env(env_json: &str) -> EngineResult<crate::bridge::Re
             }
         }
     }
+    if let Some(appearance) = value.get("trackedChangeAppearance") {
+        env.tracked_change_appearance =
+            serde_json::from_value(appearance.clone()).unwrap_or_default();
+    }
     if let Some(preview) = value.get("revisionPreview") {
         env.revision_preview = crate::bridge::RenderEnv::parse_revision_preview(preview);
     }
     Ok(env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::RenderEnv;
+
+    #[test]
+    fn invalid_tracked_change_appearances_preserve_the_default_render_environment() {
+        let expected = parse_render_env(r##"{"themeColors":{"accent1":"#123456"}}"##).unwrap();
+        for appearance in [Value::Null, json!("something-new"), json!(1), json!({})] {
+            let value = json!({
+                "themeColors": {"accent1": "#123456"},
+                "trackedChangeAppearance": appearance,
+            });
+            assert_eq!(parse_render_env(&value.to_string()).unwrap(), expected);
+            assert_eq!(
+                serde_json::from_value::<RenderEnv>(value).unwrap(),
+                expected
+            );
+        }
+    }
 }
 
 pub(crate) fn source_story_kind(kind: SourceStoryKind) -> &'static str {

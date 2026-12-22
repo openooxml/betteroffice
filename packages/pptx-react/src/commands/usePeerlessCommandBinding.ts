@@ -46,14 +46,17 @@ function receipt(ack: PresentationCommandAck | null, env: PptxCommandEnvironment
 }
 
 export function usePeerlessCommandBinding(run: PeerlessPresentation | null, {
-  tool, setTool, openPicture, save, focus, i18n, zoom, setZoom, review, proposals, setReview, exportPng,
+  tool, setTool, openPicture, save, focus, i18n, zoom, setZoom, review, proposals, setReview, exportPng, fontFamilies,
 }: { tool: PptxEditorTool; setTool(tool: PptxEditorTool): void; openPicture(): void; save(): Promise<void>;
-  focus(): void; i18n?: Translations; zoom: number | 'fit'; setZoom(value: number | 'fit'): void; review: PeerlessReviewState; proposals: Proposal[]; setReview: Dispatch<SetStateAction<PeerlessReviewState>>; exportPng(): Promise<void> },
+  focus(): void; i18n?: Translations; zoom: number | 'fit'; setZoom(value: number | 'fit'): void; review: PeerlessReviewState; proposals: Proposal[]; setReview: Dispatch<SetStateAction<PeerlessReviewState>>; exportPng(): Promise<void>;
+  fontFamilies?: readonly string[] },
   hiddenCommands?: ReadonlySet<PptxCommandId>) {
   const { t } = useMenuTranslation();
   const controller = useMemo(() => createPptxCommandController(), [run]);
   const latestHiddenCommands = useRef(hiddenCommands);
   latestHiddenCommands.current = hiddenCommands;
+  const latestFontFamilies = useRef(fontFamilies);
+  latestFontFamilies.current = fontFamilies;
   const binding = useMemo(() => {
     const environment = (executing: boolean): PptxCommandEnvironment => {
       const view = run?.store.getSnapshot();
@@ -81,7 +84,7 @@ export function usePeerlessCommandBinding(run: PeerlessPresentation | null, {
         slideCount: run?.client.state.slides.length ?? 0, table: view?.editState.toolbar.table ?? null,
         clipboardRead: typeof navigator !== 'undefined' && typeof navigator.clipboard?.readText === 'function',
         clipboardWrite: typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function',
-        fontFamilies: DEFAULT_FONT_FAMILIES, fontSizes: DEFAULT_FONT_SIZES, proposals: { open: review.open, pending: proposals.map((proposal) => ({ id: proposal.id, label: proposal.note ?? proposal.agentId, stale: proposal.staleTargets.length > 0 })), canvas: { available: proposals.filter((proposal) => proposal.changes.some((change) => change.slideId === slideId || change.kind && change.kind !== 'content' || change.oldText !== change.newText || JSON.stringify(change.before) !== JSON.stringify(change.after))).map((proposal) => ({ id: proposal.id, label: proposal.note ?? proposal.agentId, stale: proposal.staleTargets.length > 0 })), selectedId: review.selectedId, diff: review.diff } },
+        fontFamilies: latestFontFamilies.current ?? DEFAULT_FONT_FAMILIES, fontSizes: DEFAULT_FONT_SIZES, proposals: { open: review.open, pending: proposals.map((proposal) => ({ id: proposal.id, label: proposal.note ?? proposal.agentId, stale: proposal.staleTargets.length > 0 })), canvas: { available: proposals.filter((proposal) => proposal.changes.some((change) => change.slideId === slideId || change.kind && change.kind !== 'content' || change.oldText !== change.newText || JSON.stringify(change.before) !== JSON.stringify(change.after))).map((proposal) => ({ id: proposal.id, label: proposal.note ?? proposal.agentId, stale: proposal.staleTargets.length > 0 })), selectedId: review.selectedId, diff: review.diff } },
         hostDisabled: (id) => !supported.has(id), gates: pptxMenuGates, translate: t };
     };
     const value: PptxCommandBinding = {
@@ -204,7 +207,7 @@ export function usePeerlessCommandBinding(run: PeerlessPresentation | null, {
     controller.attach(binding);
     return () => controller.detach(binding);
   }, [controller, binding]);
-  useLayoutEffect(() => controller.refresh(), [controller, hiddenCommands]);
+  useLayoutEffect(() => controller.refresh(), [controller, hiddenCommands, fontFamilies?.join('\n')]);
   useLayoutEffect(() => {
     if (!run) return;
     let previous = JSON.stringify(binding.environment(false));

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="BetterOffice benchmark aggregates and numbered DOCX, PPTX, and XLSX results for the large set." />
+    <link rel="canonical" href="https://benchmarks.betteroffice.dev/large" />
+    <title>Large set: numbers only</title>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css" />
+    <link rel="preload" href="/fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+  </head>
+  <body class="min-h-dvh bg-bg font-sans text-[15px]/[1.55] text-fg antialiased">
+    <header class="border-b border-line-soft">
+      <div class="wrap flex h-16 items-center">
+        <a class="font-mono text-xs text-ink no-underline transition-colors hover:text-fg" href="/">← Benchmarks</a>
+      </div>
+    </header>
+    <main>
+      <header class="wrap py-12 md:py-16">
+        <h1 class="text-[clamp(2.5rem,6vw,4.5rem)] leading-[0.95] font-semibold tracking-[-0.045em]">Large set: numbers only</h1>
+        <p class="mt-4 text-ink">Documents of the large set are listed by number; their contents are not published.</p>
+      </header>
+      <p class="wrap text-ink" id="large-message" role="status">Loading the large set…</p>
+      <div id="large-headline"></div>
+      <div id="large-documents"></div>
+    </main>
+    <script type="module" src="/large.js"></script>
+  </body>
+</html>
