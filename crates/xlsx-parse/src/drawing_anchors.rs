@@ -152,12 +152,41 @@ fn unclaimed_anchors(bytes: &[u8]) -> Result<Vec<UnclaimedAnchor>, ParseError> {
         anchors.push(UnclaimedAnchor {
             geometry: anchor_geometry(anchor)?,
             needs_area: anchor.child_elements().any(|object| {
-                object.namespace() == Some(NS_SPREADSHEET_DRAWING)
-                    && matches!(object.local_name(), "pic" | "sp" | "grpSp")
+                object.is(NS_SPREADSHEET_DRAWING, "pic")
+                    || object.is(NS_SPREADSHEET_DRAWING, "grpSp")
+                    || (object.is(NS_SPREADSHEET_DRAWING, "sp") && !is_line_shape(object))
             }),
         });
     }
     Ok(anchors)
+}
+
+const NS_DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+
+fn is_line_shape(shape: &Element) -> bool {
+    let Some(preset) = shape
+        .child_elements()
+        .filter(|child| child.is(NS_SPREADSHEET_DRAWING, "spPr"))
+        .flat_map(Element::child_elements)
+        .find(|child| child.is(NS_DRAWING, "prstGeom"))
+        .and_then(|geometry| geometry.attribute(None, "prst"))
+    else {
+        return false;
+    };
+    matches!(
+        preset,
+        "line"
+            | "lineInv"
+            | "straightConnector1"
+            | "bentConnector2"
+            | "bentConnector3"
+            | "bentConnector4"
+            | "bentConnector5"
+            | "curvedConnector2"
+            | "curvedConnector3"
+            | "curvedConnector4"
+            | "curvedConnector5"
+    )
 }
 
 pub(crate) const NS_MARKUP_COMPATIBILITY: &str =
@@ -549,6 +578,7 @@ mod tests {
         use Verdict::{Moves, Refused, Still};
 
         let axes = SheetAxes::default();
+        let line = r#"<xdr:sp><xdr:spPr><a:prstGeom prst="line"/></xdr:spPr></xdr:sp>"#;
         for rows in [true, false] {
             let marker = |tag: &str, pos, other, off| {
                 let (col, row) = if rows { (other, pos) } else { (pos, other) };
@@ -560,6 +590,7 @@ mod tests {
             for (kind, start, other, from_off, to_off, edit_as, at, expected) in [
                 ("pic", 4, 4, 7, 7, "twoCell", 4, Refused),
                 ("sp", 4, 4, 7, 7, "twoCell", 4, Refused),
+                ("line", 4, 4, 7, 7, "twoCell", 4, Moves),
                 ("grpSp", 4, 4, 7, 7, "twoCell", 4, Refused),
                 ("cxnSp", 4, 4, 7, 7, "twoCell", 4, Moves),
                 ("graphicFrame", 4, 4, 7, 7, "twoCell", 4, Moves),
@@ -572,9 +603,13 @@ mod tests {
             ] {
                 let from = marker("from", start, other, from_off);
                 let to = marker("to", 8, 8, to_off);
+                let object = match kind {
+                    "line" => line.to_owned(),
+                    _ => format!("<xdr:{kind}/>"),
+                };
                 let xml = format!(
-                    r#"<xdr:wsDr xmlns:xdr="{NS_SPREADSHEET_DRAWING}">
-                        <xdr:twoCellAnchor editAs="{edit_as}">{from}{to}<xdr:{kind}/>
+                    r#"<xdr:wsDr xmlns:xdr="{NS_SPREADSHEET_DRAWING}" xmlns:a="{NS_DRAWING}">
+                        <xdr:twoCellAnchor editAs="{edit_as}">{from}{to}{object}
                         <xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>"#
                 );
                 let drawing = SheetDrawing {
