@@ -50,6 +50,7 @@ use serde::Serialize;
 use serde::ser::{self, Serializer};
 use yrs::{StickyIndex, Transact};
 
+mod refresh;
 mod retain;
 
 use retain::{BlockCertificate, BlockSource, SharedBlocks, normalization_contexts, take_block};
@@ -585,7 +586,6 @@ impl PreparedRegionLayout {
 /// A region layout left between two measurement steps, valid only while the
 /// document and the measurement fonts are as they were when it began.
 struct ResumableRegionLayout {
-    resolution: Option<crate::page_references::Resolution>,
     version: crate::batch::DocumentVersion,
     prepared: PreparedRegionLayout,
 }
@@ -3411,9 +3411,9 @@ struct FontDependencyWork {
 /// different document generation.
 pub struct EngineSession {
     doc: EditingDoc,
+    contents: RefCell<Option<crate::page_references::Contents>>,
     doc_epoch: Rc<Cell<u64>>,
     typing_epoch: Cell<Option<u64>>,
-    page_labels: RefCell<crate::page_references::ShownLabels>,
     /// The document epoch a plain paragraph split through
     /// [`Self::split_resident_paragraph`] produced.
     split_epoch: Cell<Option<u64>>,
@@ -6948,7 +6948,10 @@ struct PreviewLocality {
 
 impl EngineSession {
     pub fn new(client_id: u64) -> Self {
-        let doc = EditingDoc::new(client_id);
+        Self::from_doc(EditingDoc::new(client_id))
+    }
+
+    fn from_doc(doc: EditingDoc) -> Self {
         let doc_epoch = Rc::new(Cell::new(0_u64));
         let measurement_patch_invalidated = Rc::new(Cell::new(false));
         let relayout_trigger = Rc::new(Cell::new(RelayoutTrigger::Open));
@@ -6989,9 +6992,9 @@ impl EngineSession {
         });
         Self {
             doc,
+            contents: RefCell::default(),
             doc_epoch,
             typing_epoch: Cell::new(None),
-            page_labels: RefCell::default(),
             split_epoch: Cell::new(None),
             typing_preserves_seeds: Cell::new(false),
             typing_reseeds: Cell::new(false),
@@ -7705,13 +7708,7 @@ impl EngineSession {
         {
             return None;
         }
-        if !lowered.local.can_patch(edit)
-            || self
-                .page_labels
-                .borrow()
-                .labels
-                .contains_key(edit.paragraph.as_str())
-        {
+        if !lowered.local.can_patch(edit) {
             return None;
         }
         let block_count = lowered.blocks.len();
@@ -8195,10 +8192,7 @@ impl EngineSession {
             .cloned()
             .collect();
         let patched = (|| {
-            if previous != *env
-                || !lowered.local.preview_blocked
-                || !self.page_labels.borrow().labels.is_empty()
-            {
+            if previous != *env || !lowered.local.preview_blocked {
                 return None;
             }
             let units = lowered.preview.as_ref()?;
@@ -8380,7 +8374,7 @@ impl EngineSession {
         } else {
             crate::bridge::preview::lower_recorded(&self.doc, story, env, &mut local, record)
         };
-        let (mut blocks, map, revealable_blocks, preview) = match lowered {
+        let (blocks, map, revealable_blocks, preview) = match lowered {
             Ok(lowered) => lowered,
             Err(error) => {
                 let mut render = self.render.borrow_mut();
@@ -8397,13 +8391,6 @@ impl EngineSession {
                 return Ok(());
             }
         };
-        if story == "body"
-            && let Some(source) = self.doc.source_metadata()
-        {
-            source
-                .page_references()
-                .apply(&mut blocks, &self.page_labels.borrow().labels);
-        }
         let table_embeds = std::mem::take(&mut local.table_embeds);
         if let Some(mut retained) = retained_local {
             if local.blocked {
@@ -9536,14 +9523,7 @@ impl EngineSession {
         let version = self.doc.version();
         let trigger = self.take_region_relayout_trigger(input_json)?;
         let prepared = self.prepare_region_layout(input_json, None, trigger)?;
-        let progress = self.region_layout_step(
-            ResumableRegionLayout {
-                version,
-                prepared,
-                resolution: Default::default(),
-            },
-            0,
-        )?;
+        let progress = self.region_layout_step(ResumableRegionLayout { version, prepared }, 0)?;
         Ok(progress)
     }
 
@@ -9589,16 +9569,7 @@ impl EngineSession {
                 layout_json: None,
             });
         }
-        let (pass, next) = self.finish_numbered_pass(pending.prepared, &mut pending.resolution)?;
-        if let Some(next) = next {
-            pending.prepared = next;
-            self.resumable.replace(Some(pending));
-            return Ok(RegionLayoutProgress {
-                measured_blocks: 0,
-                body_blocks,
-                layout_json: None,
-            });
-        }
+        let pass = self.finish_region_layout(pending.prepared)?;
         Ok(RegionLayoutProgress {
             measured_blocks: body_blocks,
             body_blocks,
@@ -9696,21 +9667,6 @@ impl EngineSession {
         let mut prepared = self.prepare_region_layout(input_json, prefix, trigger)?;
         prepared.measure(usize::MAX)?;
         self.finish_region_layout(prepared)
-    }
-
-    fn finish_region_layout(
-        &self,
-        mut prepared: PreparedRegionLayout,
-    ) -> Result<RegionPass, String> {
-        let mut resolution = Default::default();
-        loop {
-            let (pass, next) = self.finish_numbered_pass(prepared, &mut resolution)?;
-            let Some(next) = next else {
-                return Ok(pass);
-            };
-            prepared = next;
-            prepared.measure(usize::MAX)?;
-        }
     }
 
     fn region_layout_fingerprint(&self, request: serde_json::Value) -> String {
@@ -9898,13 +9854,9 @@ impl EngineSession {
             env.note_numbering =
                 docx_layout::footnotes::SectionNoteNumbering::for_regions(&regions);
         }
-        let page_source = self.doc.source_metadata().filter(|source| {
-            body_story.as_deref() == Some("body") && source.page_references().active()
-        });
         let prefix = match prefix {
             Some(PagePrefix { exact: true, .. })
-                if page_source.is_some()
-                    || body_story.as_deref() != Some("body")
+                if body_story.as_deref() != Some("body")
                     || !parsed_render_env.as_ref().is_some_and(|env| {
                         self.exact_prefix_context(&input.options, &regions, &notes, env)
                     }) =>
@@ -10003,9 +9955,6 @@ impl EngineSession {
                         // margin-relative zones couple the whole flow; re-measure all
                         if margin_floats || (floats && blocks.iter().any(|block| matches!(block, LayoutBlock::Shape(shape) if wraps_by_page_side(shape)))) {
                             return Ok(Arena::Full(blocks.to_vec(), true));
-                        }
-                        if page_source.is_some() && render_env.page_number_refresh.is_none() {
-                            return Ok(Arena::Full(blocks.to_vec(), false));
                         }
                         match self.resident_region_measured(
                             blocks,
@@ -10999,64 +10948,7 @@ impl EngineSession {
         })
     }
 
-    fn finish_numbered_pass(
-        &self,
-        prepared: PreparedRegionLayout,
-        resolution: &mut Option<crate::page_references::Resolution>,
-    ) -> Result<(RegionPass, Option<PreparedRegionLayout>), String> {
-        use crate::page_references::Step;
-        let Some(source) = self.doc.source_metadata().filter(|source| {
-            prepared.main_body
-                && !prepared.provisional
-                && prepared.exact_cut.is_none()
-                && source.page_references().active()
-        }) else {
-            return Ok((self.finish_region_pass(prepared)?, None));
-        };
-        let request = (
-            prepared
-                .parsed_render_env
-                .as_ref()
-                .and_then(|env| env.page_number_refresh),
-            prepared.measurement_fingerprint,
-            prepared.fonts,
-        );
-        if request.0.is_some() && self.page_labels.borrow().resolved_for == Some(request) {
-            return Ok((self.finish_region_pass(prepared)?, None));
-        }
-        let input = prepared.input_json.clone();
-        let trigger = prepared.trigger;
-        let pass = self.finish_region_pass(prepared)?;
-        if !pass.notes_converged || pass.provisional {
-            return Ok((pass, None));
-        }
-        let labels = {
-            let state = self.pagination.borrow();
-            let Some(layout) = state.layout.as_ref() else {
-                return Ok((pass, None));
-            };
-            source.page_references().resolve(&self.doc, layout)
-        };
-        let resolution = resolution.get_or_insert_with(|| {
-            crate::page_references::Resolution::showing(&self.page_labels.borrow().labels)
-        });
-        let labels = match resolution.update(labels) {
-            Step::Settled => {
-                self.page_labels.borrow_mut().resolved_for = Some(request);
-                return Ok((pass, None));
-            }
-            Step::Remeasure(values) => values,
-            Step::RestoreCache => Default::default(),
-        };
-        self.page_labels.borrow_mut().labels = labels;
-        // The labels are part of the lowered body, so it lowers again.
-        self.render.borrow_mut().stories.remove("body");
-        self.typing_epoch.set(None);
-        let next = self.prepare_region_layout(&input, None, trigger)?;
-        Ok((pass, Some(next)))
-    }
-
-    fn finish_region_pass(&self, prepared: PreparedRegionLayout) -> Result<RegionPass, String> {
+    fn finish_region_layout(&self, prepared: PreparedRegionLayout) -> Result<RegionPass, String> {
         if !prepared.trigger.uses_region_path() {
             return self.finish_region_layout_plain(prepared);
         }
@@ -14297,13 +14189,7 @@ impl EngineSession {
             };
             lowered.env.clone()
         };
-        if env != pass_env
-            || (env.page_number_refresh.is_none()
-                && self
-                    .doc
-                    .source_metadata()
-                    .is_some_and(|source| source.page_references().active()))
-        {
+        if env != pass_env {
             return Ok(false);
         }
         if self.regional_fingerprint(&regions, &env) != regional
@@ -17336,234 +17222,6 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             serde_json::to_value(&actual.input.as_ref().unwrap().measured).unwrap(),
             serde_json::to_value(&expected.input.as_ref().unwrap().measured).unwrap(),
         );
-    }
-
-    fn measured_reference(engine: &EngineSession) -> String {
-        let pages = engine.pagination.borrow();
-        let LayoutBlock::Paragraph(p) = &pages.input.as_ref().unwrap().measured[0].block else {
-            panic!("expected entry")
-        };
-        let tab = p
-            .runs
-            .iter()
-            .rposition(|r| matches!(r, Run::Tab(_)))
-            .unwrap();
-        match &p.runs[tab + 1] {
-            Run::Text(text) => text.text.clone(),
-            Run::Field(field) => field.fallback.clone().unwrap(),
-            _ => panic!("expected page result"),
-        }
-    }
-
-    #[test]
-    fn tabbed_toc_references_use_the_bookmarks_section_label_in_layout_only() {
-        let font = docx_layout::register_measure_font(lowering_pages::FONT).unwrap();
-        for (start, format, locked, target, expected) in [
-            (107, "decimal", false, "Silver", "107"),
-            (12, "lowerRoman", false, "Silver", "xii"),
-            (3, "decimal", true, "Silver", "Ox"),
-            (2, "decimal", false, "Copper", "Ox"),
-        ] {
-            let xml = format!(
-                r#"<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="4800" w:leader="dot"/></w:tabs></w:pPr>
-                <w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> TOC \h </w:instrText></w:r>
-                <w:r><w:fldChar w:fldCharType="separate"/></w:r><w:hyperlink w:anchor="Silver">
-                <w:r><w:t>Chapter</w:t><w:tab/></w:r><w:r><w:fldChar w:fldCharType="begin" w:fldLock="{locked}"/></w:r>
-                <w:r><w:instrText> PAGEREF Silver \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>
-                <w:r><w:t>Ox</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink>
-                <w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
-                <w:p><w:pPr><w:sectPr><w:pgNumType w:start="5"/></w:sectPr></w:pPr></w:p>
-                <w:p><w:bookmarkStart w:id="0" w:name="{target}"/><w:r><w:t>Chapter</w:t></w:r><w:bookmarkEnd w:id="0"/></w:p>
-                <w:sectPr><w:pgNumType w:start="{start}" w:fmt="{format}"/></w:sectPr>"#
-            );
-            let xml = if start == 107 {
-                format!(
-                    "<w:sdt><w:sdtPr/><w:sdtContent>{}",
-                    xml.replacen("</w:p>", "</w:p></w:sdtContent></w:sdt>", 1)
-                )
-            } else {
-                xml
-            };
-            let bytes = lowering_fixture::Package::new(&xml).bytes();
-            let engine = EngineSession::new(1);
-            crate::seed_from_docx(engine.doc(), &bytes).unwrap();
-            let package = docx_parse::parse_docx_s9_wire(&bytes, Default::default())
-                .unwrap()
-                .document
-                .package;
-            let package = serde_json::to_value(package).unwrap();
-            let mut request = crate::layout_request::region_layout_request(&package, 24.0);
-            request["measurement"] = crate::layout_request::measurement(&package);
-            request["measurement"]["fontChains"] = json!({"calibri|0|0": [font]});
-            let input = request.to_string();
-            let mut progress = engine.begin_region_layout(&input).unwrap();
-            let mut calls = 0;
-            while progress.layout_json.is_none() {
-                progress = engine.resume_region_layout(1).unwrap();
-                calls += 1;
-                assert!(calls < 40);
-            }
-            assert_eq!(measured_reference(&engine), expected);
-            if start == 107 {
-                assert!(calls > progress.body_blocks);
-            }
-            for _ in 0..2 {
-                engine
-                    .layout_document_with_regions_retained(&input)
-                    .unwrap();
-                assert_eq!(measured_reference(&engine), expected);
-                assert_eq!(engine.doc().save_docx().unwrap().bytes, bytes);
-            }
-        }
-    }
-
-    #[test]
-    fn tabbed_toc_references_track_offsets_and_splits_in_the_target() {
-        let xml = r#"<w:p><w:r><w:t>Chapter</w:t><w:tab/></w:r><w:fldSimple w:instr=" PAGEREF Silver "><w:r><w:t>99</w:t></w:r></w:fldSimple></w:p>
-        <w:p><w:r><w:t>Intro</w:t></w:r><w:bookmarkStart w:id="0" w:name="Silver"/><w:r><w:t>End</w:t></w:r><w:bookmarkEnd w:id="0"/></w:p>
-        <w:sectPr><w:pgSz w:w="6400" w:h="4800"/><w:pgMar w:top="480" w:right="600" w:bottom="480" w:left="600"/></w:sectPr>"#;
-        let bytes = lowering_fixture::Package::new(xml).bytes();
-        let engine = EngineSession::new(1);
-        crate::seed_from_docx(engine.doc(), &bytes).unwrap();
-        let font = docx_layout::register_measure_font(lowering_pages::FONT).unwrap();
-        let input = lowering_pages::region_request(&engine, &bytes, font).to_string();
-        let ctx = crate::EditCtx::local("", "");
-        let mut at = engine.doc().paragraph_mark_position("body:p1").unwrap();
-        at.index -= 7;
-        engine
-            .doc()
-            .insert_text(
-                &ctx,
-                at.clone(),
-                &" Copper lanterns and silver skies.".repeat(80),
-                crate::FormatPolicy::Inherit,
-            )
-            .unwrap();
-        for split in [false, true] {
-            if split {
-                engine
-                    .doc()
-                    .split_paragraph(&ctx, at.clone(), None)
-                    .unwrap();
-            }
-            engine
-                .layout_document_with_regions_retained(&input)
-                .unwrap();
-            let pages = engine
-                .pagination
-                .borrow()
-                .layout
-                .as_ref()
-                .unwrap()
-                .pages
-                .len();
-            assert!(pages > 1);
-            assert_eq!(measured_reference(&engine), pages.to_string());
-        }
-    }
-
-    #[test]
-    fn tabbed_toc_references_follow_a_bookmark_after_an_edit() {
-        let xml = r#"<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="4300"/></w:tabs></w:pPr>
-            <w:hyperlink w:anchor="Silver"><w:r><w:t>Chapter</w:t><w:tab/></w:r>
-            <w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGEREF Silver \h </w:instrText></w:r>
-            <w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r>
-            <w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink></w:p>
-            <w:p><w:r><w:t>Intro</w:t></w:r></w:p>
-            <w:p><w:hyperlink w:anchor="Copper"><w:bookmarkStart w:id="0" w:name="Silver"/><w:r><w:t>Chapter</w:t></w:r></w:hyperlink><w:bookmarkEnd w:id="0"/></w:p>
-            <w:sectPr><w:pgSz w:w="6400" w:h="4800"/><w:pgMar w:top="480" w:right="600" w:bottom="480" w:left="600"/></w:sectPr>"#;
-        let bytes = lowering_fixture::Package::new(xml).bytes();
-        let engine = EngineSession::new(1);
-        crate::seed_from_docx(engine.doc(), &bytes).unwrap();
-        let font = docx_layout::register_measure_font(lowering_pages::FONT).unwrap();
-        let input = lowering_pages::region_request(&engine, &bytes, font).to_string();
-        engine
-            .layout_document_with_regions_retained(&input)
-            .unwrap();
-        assert_eq!(measured_reference(&engine), "1");
-        assert_eq!(engine.doc().save_docx().unwrap().bytes, bytes);
-        let point = engine.doc().paragraph_mark_position("body:p1").unwrap();
-        engine
-            .doc()
-            .insert_text(
-                &crate::EditCtx::local("", ""),
-                point,
-                &" Copper lanterns and silver skies.".repeat(80),
-                crate::FormatPolicy::Inherit,
-            )
-            .unwrap();
-        engine
-            .layout_document_with_regions_retained(&input)
-            .unwrap();
-        let pages = engine
-            .pagination
-            .borrow()
-            .layout
-            .as_ref()
-            .unwrap()
-            .pages
-            .len();
-        assert!(pages > 1);
-        assert_eq!(measured_reference(&engine), pages.to_string());
-    }
-
-    #[test]
-    fn a_held_toc_keeps_edits_incremental_until_it_is_refreshed() {
-        let filler =
-            "<w:p><w:r><w:t>Copper lanterns and silver skies.</w:t></w:r></w:p>".repeat(60);
-        let xml = format!(
-            r#"<w:p><w:r><w:t>Chapter</w:t><w:tab/></w:r><w:fldSimple w:instr=" PAGEREF Silver "><w:r><w:t>99</w:t></w:r></w:fldSimple></w:p>
-            <w:p><w:r><w:t>Intro</w:t></w:r></w:p>{filler}
-            <w:p><w:bookmarkStart w:id="0" w:name="Silver"/><w:r><w:t>End</w:t></w:r><w:bookmarkEnd w:id="0"/></w:p>
-            <w:sectPr><w:pgSz w:w="6400" w:h="4800"/><w:pgMar w:top="480" w:right="600" w:bottom="480" w:left="600"/></w:sectPr>"#
-        );
-        let bytes = lowering_fixture::Package::new(&xml).bytes();
-        let engine = EngineSession::new(1);
-        crate::seed_from_docx(engine.doc(), &bytes).unwrap();
-        let font = docx_layout::register_measure_font(lowering_pages::FONT).unwrap();
-        let input = lowering_pages::region_request(&engine, &bytes, font).to_string();
-        engine
-            .layout_document_with_regions_retained(&refreshed_request(&input, 0))
-            .unwrap();
-        let shown = measured_reference(&engine);
-        assert_ne!(shown, "99");
-        engine.build_display_list_frame("{}", 0).unwrap();
-        let whole_body = || BODY_MEASUREMENT_WORK.with(|work| work.borrow().1);
-        let before = whole_body();
-        for at in [9, 10] {
-            engine
-                .edit_resident_text(
-                    crate::StoryRange::new("body", at + 2, at + 2),
-                    Some("x"),
-                    true,
-                )
-                .unwrap();
-            engine.apply_and_layout("body", 1).unwrap();
-            assert_eq!(measured_reference(&engine), shown);
-        }
-        assert_eq!(whole_body(), before, "an edit measures only its paragraph");
-
-        engine
-            .doc()
-            .insert_text(
-                &crate::EditCtx::local("", ""),
-                engine.doc().paragraph_mark_position("body:p1").unwrap(),
-                &" Copper lanterns and silver skies.".repeat(80),
-                crate::FormatPolicy::Inherit,
-            )
-            .unwrap();
-        for (count, moved) in [(0, false), (1, true), (1, true)] {
-            engine
-                .layout_document_with_regions_retained(&refreshed_request(&input, count))
-                .unwrap();
-            assert_eq!(measured_reference(&engine) != shown, moved);
-        }
-    }
-
-    fn refreshed_request(input: &str, count: u32) -> String {
-        let mut request: serde_json::Value = serde_json::from_str(input).unwrap();
-        request["renderEnv"]["pageNumberRefresh"] = json!(count);
-        request.to_string()
     }
 
     #[test]
@@ -21518,7 +21176,6 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         assert!(prepared.retain_matches.iter().any(Option::is_some));
         assert!(!engine.pagination.borrow().moved_blocks.is_empty());
         engine.resumable.replace(Some(ResumableRegionLayout {
-            resolution: Default::default(),
             version: engine.doc().version(),
             prepared,
         }));

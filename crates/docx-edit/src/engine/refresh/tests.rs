@@ -1,0 +1,574 @@
+use docx_layout::types::{LayoutBlock, Run};
+use serde_json::{Value, json};
+use yrs::Any;
+
+use crate::engine::{BODY_MEASUREMENT_WORK, EngineSession, lowering_pages};
+use crate::seed::fixture::Package;
+use crate::{EditCtx, FormatPolicy, Position, SegmentContent, StoryRange, TableLocator};
+
+const BEGIN: &str = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>
+    <w:r><w:instrText> TOC \h </w:instrText></w:r>
+    <w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
+const END: &str = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+const MARK: &str = r#"<w:bookmarkStart w:id="0" w:name="Silver"/>
+    <w:r><w:t>Chapter</w:t></w:r><w:bookmarkEnd w:id="0"/>"#;
+const SMALL: &str = r#"<w:sectPr><w:pgSz w:w="6400" w:h="4800"/>
+    <w:pgMar w:top="480" w:right="600" w:bottom="480" w:left="600"/></w:sectPr>"#;
+
+fn field(value: &str) -> String {
+    format!(
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>
+        <w:r><w:instrText> PAGE</w:instrText></w:r><w:r><w:instrText>REF Silver \h </w:instrText></w:r>
+        <w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>{value}</w:t></w:r>{END}"#
+    )
+}
+
+fn simple(value: &str) -> String {
+    format!(
+        r#"<w:fldSimple w:instr=" PAGEREF Silver "><w:r><w:t>{value}</w:t></w:r></w:fldSimple>"#
+    )
+}
+
+fn link(field: &str) -> String {
+    format!(
+        r#"<w:hyperlink w:anchor="Silver"><w:r><w:t>Chapter</w:t><w:tab/></w:r>{field}</w:hyperlink>"#
+    )
+}
+
+fn toc(entry: &str) -> String {
+    format!("<w:p>{BEGIN}{entry}{END}</w:p>")
+}
+
+fn shown(engine: &EngineSession, story: &str) -> String {
+    let mut text = String::new();
+    for segment in engine.doc().story_segments(story).unwrap() {
+        match segment.content {
+            SegmentContent::Text(value) => text.push_str(&value),
+            SegmentContent::OtherEmbed { payload, .. } => {
+                if let Some(Any::String(value)) = payload.get("displayText") {
+                    text.push_str(value);
+                }
+            }
+            SegmentContent::Pilcrow(_) => break,
+        }
+    }
+    text
+}
+
+fn insert(engine: &EngineSession, story: &str, at: u32, text: &str) {
+    engine
+        .doc()
+        .insert_text(
+            &EditCtx::local("", ""),
+            Position::new(story, at),
+            text,
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+}
+
+fn renumber(engine: &EngineSession, request: &str, start: u32) {
+    let mut request: Value = serde_json::from_str(request).unwrap();
+    for section in request["regions"]["sections"].as_array_mut().unwrap() {
+        section["properties"]["pageNumbering"] = json!({"start":start,"format":"decimal"});
+    }
+    layout(engine, &request.to_string());
+}
+
+fn layout(engine: &EngineSession, request: &str) -> usize {
+    engine
+        .layout_document_with_regions_retained(request)
+        .unwrap();
+    engine
+        .pagination
+        .borrow()
+        .layout
+        .as_ref()
+        .unwrap()
+        .pages
+        .len()
+}
+
+fn replica(engine: &EngineSession, client: u64) -> EngineSession {
+    let doc = engine.doc();
+    let copy = crate::EditingDoc::new(client);
+    copy.load_state_v1(&doc.encode_state_as_update_v1())
+        .unwrap();
+    copy.retain_source(crate::identity::SourcePackage::Ready(
+        doc.source_index().unwrap(),
+    ));
+    *copy.metadata.lock().unwrap() = doc.source_metadata();
+    EngineSession::from_doc(copy)
+}
+
+fn unchanged(engine: &EngineSession, expected: Value) {
+    let doc = engine.doc();
+    let before = doc.encode_state_as_update_v1();
+    let version = doc.version();
+    let epoch = engine.doc_epoch();
+    let undo = doc.undo_manager();
+    assert_eq!(engine.refresh_page_numbers(), expected);
+    assert_eq!(doc.encode_state_as_update_v1(), before);
+    assert_eq!(doc.version(), version);
+    assert_eq!(engine.doc_epoch(), epoch);
+    assert!(!undo.can_undo());
+}
+
+#[test]
+fn restarted_sections_write_their_decimal_and_roman_labels() {
+    for (start, format, expected) in [(107, "decimal", "107"), (12, "lowerRoman", "xii")] {
+        let entry = toc(&link(&field("Ox")));
+        let entry = if start == 107 {
+            format!("<w:sdt><w:sdtPr/><w:sdtContent>{entry}</w:sdtContent></w:sdt>")
+        } else {
+            entry
+        };
+        let xml = format!(
+            r#"{entry}<w:p><w:pPr><w:sectPr><w:pgNumType w:start="5"/></w:sectPr></w:pPr></w:p>
+            <w:p>{MARK}</w:p><w:sectPr><w:pgNumType w:start="{start}" w:fmt="{format}"/></w:sectPr>"#
+        );
+        let bytes = Package::new(&xml).bytes();
+        let engine = EngineSession::new(1);
+        crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let package = docx_parse::parse_docx_s9_wire(&bytes, Default::default())
+            .unwrap()
+            .document
+            .package;
+        let package = serde_json::to_value(package).unwrap();
+        let mut request = crate::layout_request::region_layout_request(&package, 24.0);
+        request["measurement"] = crate::layout_request::measurement(&package);
+        request["measurement"]["fontChains"] = json!({"calibri|0|0": [font]});
+        let mut progress = engine.begin_region_layout(&request.to_string()).unwrap();
+        while progress.layout_json.is_none() {
+            progress = engine.resume_region_layout(1).unwrap();
+        }
+        let doc = engine.doc();
+        assert_eq!(doc.save_docx().unwrap().bytes, bytes);
+        let mut undo = doc.undo_manager();
+        assert_eq!(
+            engine.refresh_page_numbers(),
+            json!({"ok":true,"changed":1})
+        );
+        let story = if start == 107 { "body:sdt0" } else { "body" };
+        assert!(engine.is_in_contents(story, &format!("{story}:p0")));
+        assert_eq!(shown(&engine, story), format!("Chapter\t{expected}"));
+        assert_eq!(undo.undo_depth(), 1);
+        let state = doc.encode_state_as_update_v1();
+        assert_eq!(
+            engine.refresh_page_numbers(),
+            json!({"ok":true,"changed":0})
+        );
+        assert_eq!(state, doc.encode_state_as_update_v1());
+        assert_eq!(undo.undo_depth(), 1);
+        assert!(undo.undo());
+        assert_eq!(doc.save_docx().unwrap().bytes, bytes);
+    }
+}
+
+#[test]
+fn locks_apply_to_the_entire_contents_field() {
+    let begin = BEGIN.replace("begin\"", "begin\" w:fldLock=\"true\"");
+    let entry = link(&field("99"));
+    let xml = format!(
+        "<w:p>{begin}{entry}</w:p><w:p>{entry}</w:p><w:p>{entry}{END}</w:p><w:p>{MARK}</w:p>"
+    );
+    let bytes = Package::new(&xml).bytes();
+    let (engine, _) = lowering_pages::laid_out(&bytes, 1);
+    for id in ["body:p0", "body:p1", "body:p2"] {
+        assert!(engine.is_in_contents("body", id));
+        assert!(!engine.is_in_contents("other", id));
+    }
+    assert!(!engine.is_in_contents("body", "body:p3"));
+    unchanged(&engine, json!({"ok":true,"changed":0}));
+    assert_eq!(engine.doc().save_docx().unwrap().bytes, bytes);
+}
+
+#[test]
+fn skips_unrelated_locked_ambiguous_and_non_text_fields() {
+    let entry = field("99");
+    let table = format!("<w:tbl><w:tr><w:tc><w:p>{MARK}</w:p></w:tc></w:tr></w:tbl>");
+    for contents in [
+        format!("<w:p>{}</w:p>", link(&entry)),
+        toc(&link(
+            &entry.replace("begin\"", "begin\" w:fldLock=\"true\""),
+        )),
+        toc(&link(&entry.replace("Silver", "Missing"))),
+        toc(&link(&entry.replace(r"\h", r"\p"))),
+        toc(&link(&entry.replace("</w:t>", "</w:t><w:tab/>"))),
+        format!("{}{table}", toc(&link(&entry))),
+        format!(
+            "{}<w:p>{}</w:p>",
+            toc(&link(&entry)),
+            MARK.replace("\"0\"", "\"1\"")
+        ),
+    ] {
+        let xml = format!("{contents}<w:p>{MARK}</w:p>");
+        let bytes = Package::new(&xml).bytes();
+        let (engine, _) = lowering_pages::laid_out(&bytes, 1);
+        unchanged(&engine, json!({"ok":true,"changed":0}));
+        assert_eq!(engine.doc().save_docx().unwrap().bytes, bytes);
+    }
+}
+
+#[test]
+fn a_bookmark_in_a_hyperlink_moves_after_typing_and_splitting() {
+    let xml = format!(
+        r#"{}<w:p><w:r><w:t>Intro</w:t></w:r></w:p>
+        <w:p><w:hyperlink w:anchor="Copper">{MARK}</w:hyperlink></w:p>{SMALL}"#,
+        toc(&link(&field("1")))
+    );
+    let bytes = Package::new(&xml).bytes();
+    let (engine, request) = lowering_pages::laid_out(&bytes, 1);
+    unchanged(&engine, json!({"ok":true,"changed":0}));
+    let doc = engine.doc();
+    let point = doc.paragraph_mark_position("body:p1").unwrap();
+    let ctx = EditCtx::local("", "");
+    doc.insert_text(
+        &ctx,
+        point.clone(),
+        &" Copper lanterns and silver skies.".repeat(80),
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    doc.split_paragraph(&ctx, point, None).unwrap();
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":1})
+    );
+    let pages = layout(&engine, &request);
+    assert!(pages > 1);
+    assert_eq!(shown(&engine, "body"), format!("Chapter\t{pages}"));
+}
+
+#[test]
+fn bookmark_offset_in_a_paragraph_split_across_pages() {
+    let text = "Copper lanterns and silver skies. ".repeat(80);
+    let xml = format!(
+        "{}<w:p><w:r><w:t>{text}</w:t></w:r>{MARK}</w:p>{SMALL}",
+        toc(&link(&simple("99")))
+    );
+    let bytes = Package::new(&xml).bytes();
+    let (engine, request) = lowering_pages::laid_out(&bytes, 1);
+    let pages = layout(&engine, &request);
+    assert!(pages > 1);
+    let mut undo = engine.doc().undo_manager();
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":1})
+    );
+    assert_eq!(shown(&engine, "body"), format!("Chapter\t{pages}"));
+    assert!(undo.undo());
+    assert_eq!(engine.doc().save_docx().unwrap().bytes, bytes);
+    assert!(undo.redo());
+    assert_eq!(shown(&engine, "body"), format!("Chapter\t{pages}"));
+
+    let doc = engine.doc();
+    let mut point = doc.paragraph_mark_position("body:p1").unwrap();
+    point.index -= 7;
+    doc.split_paragraph(&EditCtx::local("", ""), point.clone(), None)
+        .unwrap();
+    insert(&engine, "body", point.index, &text);
+    let moved = layout(&engine, &request);
+    assert!(moved > pages);
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":1})
+    );
+    assert_eq!(shown(&engine, "body"), format!("Chapter\t{moved}"));
+}
+
+#[test]
+fn refuses_without_mutating_the_document() {
+    let engine = EngineSession::new(1);
+    unchanged(&engine, json!({"ok":false,"reason":"no-source"}));
+    assert!(!engine.is_in_contents("body", "body:p0"));
+    let bytes = Package::new(&format!("{}<w:p>{MARK}</w:p>", toc(&simple("9")))).bytes();
+    crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+    unchanged(&engine, json!({"ok":false,"reason":"no-layout"}));
+    engine.set_partial_document(true);
+    unchanged(&engine, json!({"ok":false,"reason":"read-only"}));
+}
+
+#[test]
+fn peers_and_state_only_replicas_show_the_committed_results() {
+    let xml = format!(
+        "<w:p>{BEGIN}{}</w:p><w:p>{}{END}</w:p><w:p>{MARK}</w:p>{SMALL}",
+        link(&field("99")),
+        simple("98")
+    );
+    let bytes = Package::new(&xml).bytes();
+    let (engine, request) = lowering_pages::laid_out(&bytes, 1);
+    let peer = replica(&engine, 2);
+    let vector = peer.doc().encode_state_vector_v1();
+    let mut undo = engine.doc().undo_manager();
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":2})
+    );
+    peer.doc()
+        .apply_update_v1(&engine.doc().encode_diff_v1(&vector).unwrap())
+        .unwrap();
+    let loaded = EngineSession::new(3);
+    loaded
+        .doc()
+        .load_state_v1(&peer.doc().encode_state_as_update_v1())
+        .unwrap();
+    let truth = |session: &EngineSession| {
+        layout(session, &request);
+        let pages = session.pagination.borrow();
+        let measured = &pages.input.as_ref().unwrap().measured;
+        for block in &measured[..2] {
+            let LayoutBlock::Paragraph(entry) = &block.block else {
+                panic!("expected an entry");
+            };
+            assert!(entry.runs.iter().any(|run| match run {
+                Run::Text(text) => text.text == "1",
+                Run::Field(field) => field.fallback.as_deref() == Some("1"),
+                _ => false,
+            }));
+        }
+        let shown = serde_json::to_value(measured).unwrap();
+        let layout = serde_json::to_value(pages.layout.as_ref().unwrap()).unwrap();
+        (shown, layout)
+    };
+    let expected = truth(&engine);
+    assert_eq!(truth(&peer), expected);
+    assert_eq!(truth(&loaded), expected);
+    assert_eq!(shown(&peer, "body"), "Chapter\t1");
+    unchanged(&peer, json!({"ok":true,"changed":0}));
+    renumber(&peer, &request, 17);
+    assert_eq!(peer.refresh_page_numbers(), json!({"ok":true,"changed":2}));
+    assert_eq!(shown(&peer, "body"), "Chapter\t17");
+    assert!(undo.undo());
+    assert_eq!(engine.doc().save_docx().unwrap().bytes, bytes);
+}
+
+#[test]
+fn header_comment_and_section_edits_allow_refresh() {
+    let section = SMALL.replace(
+        "<w:sectPr>",
+        r#"<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/>"#,
+    );
+    let entry = toc(&link(&field("99")));
+    let header = format!(
+        r#"<w:hdr {}><w:p><w:r><w:t>Header</w:t></w:r></w:p></w:hdr>"#,
+        crate::seed::fixture::NS
+    );
+    let bytes = Package::new(&format!("{entry}<w:p>{MARK}</w:p>{section}"))
+        .part("header1.xml", "rIdHeader", "header", "header", &header)
+        .bytes();
+    for edit in ["header", "comment", "section"] {
+        let (engine, _) = lowering_pages::laid_out(&bytes, 1);
+        let doc = engine.doc();
+        match edit {
+            "header" => insert(&engine, "hf:rIdHeader", 0, "New "),
+            "comment" => {
+                let end = doc.paragraph_mark_position("body:p1").unwrap().index;
+                doc.add_comment(
+                    &[StoryRange::new("body", end - 3, end)],
+                    "Ann",
+                    "2026-01-02T00:00:00Z",
+                    Any::from("comment"),
+                )
+                .unwrap();
+            }
+            _ => assert!(
+                doc.set_section_margins(&EditCtx::local("", ""), "final", r#"{"marginLeft":720}"#)
+                    .unwrap()
+            ),
+        }
+        assert_eq!(
+            engine.refresh_page_numbers(),
+            json!({"ok":true,"changed":1}),
+            "{edit}"
+        );
+        assert_eq!(shown(&engine, "body"), "Chapter\t1");
+    }
+}
+
+#[test]
+fn title_edits_and_typing_between_refreshed_digits_undo_in_order() {
+    let entry = toc(&link(&field("99")));
+    let bytes = Package::new(&format!("{entry}<w:p>{MARK}</w:p>{SMALL}")).bytes();
+    let (engine, request) = lowering_pages::laid_out(&bytes, 1);
+    let mut undo = engine.doc().undo_manager();
+    insert(&engine, "body", 2, "X");
+    renumber(&engine, &request, 17);
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":1})
+    );
+    assert_eq!(shown(&engine, "body"), "ChXapter\t17");
+    insert(&engine, "body", 10, "a");
+    insert(&engine, "body", 11, "b");
+    assert_eq!(shown(&engine, "body"), "ChXapter\t1ab7");
+    renumber(&engine, &request, 3);
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":1})
+    );
+    assert_eq!(shown(&engine, "body"), "ChXapter\t3");
+    assert!(undo.undo());
+    assert_eq!(shown(&engine, "body"), "ChXapter\t1ab7");
+    while undo.undo() {}
+    assert_eq!(engine.doc().save_docx().unwrap().bytes, bytes);
+}
+
+#[test]
+fn an_ambiguous_plain_result_does_not_prevent_other_updates() {
+    let xml = format!(
+        "{}{}<w:p>{MARK}</w:p>{SMALL}",
+        toc(&link(&field("99"))),
+        toc(&link(&field("98")))
+    );
+    let (engine, _) = lowering_pages::laid_out(&Package::new(&xml).bytes(), 1);
+    insert(&engine, "body", 8, "99 ");
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":1})
+    );
+    assert_eq!(shown(&engine, "body"), "Chapter\t99 99");
+    assert_eq!(
+        engine.doc().paragraphs("body").unwrap()[1].text,
+        "Chapter\t1"
+    );
+}
+
+#[test]
+fn a_nested_complex_reference_uses_the_bookmark_in_a_table() {
+    let xml = format!(
+        r#"{}<w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>
+        <w:tr><w:tc><w:p>{MARK}</w:p></w:tc></w:tr></w:tbl>{SMALL}"#,
+        toc(&field("99"))
+    );
+    let bytes = Package::new(&xml).bytes();
+    let (engine, _) = lowering_pages::laid_out(&bytes, 1);
+    insert(&engine, "body:t0:r0c0", 2, "X");
+    let mut undo = engine.doc().undo_manager();
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":1})
+    );
+    assert_eq!(shown(&engine, "body"), "1");
+    assert!(undo.undo());
+    assert_eq!(shown(&engine, "body"), "99");
+    engine
+        .doc()
+        .delete_table(&EditCtx::local("", ""), &TableLocator::new("body", 0))
+        .unwrap();
+    unchanged(&engine, json!({"ok":true,"changed":0}));
+    assert_eq!(shown(&engine, "body"), "99");
+}
+
+#[test]
+fn concurrent_refreshes_choose_one_embedded_result() {
+    let xml = format!("{}<w:p>{MARK}</w:p>{SMALL}", toc(&simple("99")));
+    let bytes = Package::new(&xml).bytes();
+    let (left, request) = lowering_pages::laid_out(&bytes, 1);
+    let right = replica(&left, 2);
+    renumber(&right, &request, 17);
+    for engine in [&left, &right] {
+        assert_eq!(
+            engine.refresh_page_numbers(),
+            json!({"ok":true,"changed":1})
+        );
+    }
+    assert_eq!(shown(&left, "body"), "1");
+    assert_eq!(shown(&right, "body"), "17");
+    let a = left.doc().encode_state_as_update_v1();
+    let b = right.doc().encode_state_as_update_v1();
+    left.doc().apply_update_v1(&b).unwrap();
+    right.doc().apply_update_v1(&a).unwrap();
+    let text = shown(&left, "body");
+    assert_eq!(text, shown(&right, "body"));
+    assert!(matches!(text.as_str(), "1" | "17"));
+}
+
+#[test]
+fn typing_after_refresh_measures_only_the_edit() {
+    let filler = "<w:p><w:r><w:t>Copper lanterns and silver skies.</w:t></w:r></w:p>".repeat(180);
+    let xml = format!(
+        "{}{filler}<w:p>{MARK}</w:p>{SMALL}",
+        toc(&link(&field("99")))
+    );
+    let bytes = Package::new(&xml).bytes();
+    let (engine, input) = lowering_pages::laid_out(&bytes, 1);
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":1})
+    );
+    layout(&engine, &input);
+    engine.build_display_list_frame("{}", 0).unwrap();
+    let whole_body = || BODY_MEASUREMENT_WORK.with(|work| work.borrow().1);
+    let before = whole_body();
+    let point = engine.doc().paragraph_mark_position("body:p1").unwrap();
+    for at in [point.index - 3, point.index - 2] {
+        engine
+            .edit_resident_text(StoryRange::new("body", at, at), Some("x"), true)
+            .unwrap();
+        engine.apply_and_layout("body", 1).unwrap();
+    }
+    assert_eq!(whole_body(), before);
+}
+
+/// Find the line width where only the longer result pushes the target onto page two.
+fn boundary(short: &str, long: &str, format: &str, start: usize) -> EngineSession {
+    let package = |width: usize, value: &str| {
+        let contents =
+            toc(&link(&field(value))).replace("<w:tab/>", r#"<w:t xml:space="preserve"> </w:t>"#);
+        let xml = format!(
+            r#"{contents}<w:p>{MARK}</w:p><w:sectPr>
+            <w:pgSz w:w="{width}" w:h="1500"/>
+            <w:pgMar w:top="420" w:right="600" w:bottom="420" w:left="600"/>
+            <w:pgNumType w:start="{start}" w:fmt="{format}"/></w:sectPr>"#
+        );
+        Package::new(&xml.replace(
+            "<w:p>",
+            r#"<w:p><w:pPr><w:widowControl w:val="0"/><w:spacing w:line="300" w:lineRule="exact" w:before="0" w:after="0"/></w:pPr>"#,
+        ))
+        .bytes()
+    };
+    let mut lo = 1400;
+    let mut hi = 4000;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let (engine, request) = lowering_pages::laid_out(&package(mid, short), 1);
+        if layout(&engine, &request) == 1 {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    let (longer, request) = lowering_pages::laid_out(&package(lo, long), 1);
+    assert_eq!(layout(&longer, &request), 2);
+    let (engine, request) = lowering_pages::laid_out(&package(lo, short), 1);
+    assert_eq!(layout(&engine, &request), 1);
+    engine
+}
+
+#[test]
+fn growing_a_digit_pushes_the_bookmark_and_settles() {
+    let engine = boundary("9", "10", "decimal", 10);
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":1})
+    );
+    assert_eq!(shown(&engine, "body"), "Chapter 11");
+    unchanged(&engine, json!({"ok":true,"changed":0}));
+}
+
+#[test]
+fn alternating_roman_widths_leave_both_replicas_untouched() {
+    let engine = boundary("ix", "viii", "lowerRoman", 8);
+    let peer = EngineSession::new(2);
+    let state = engine.doc().encode_state_as_update_v1();
+    peer.doc().load_state_v1(&state).unwrap();
+    let before = peer.doc().encode_state_as_update_v1();
+    let _updates = engine
+        .doc()
+        .observe_update_v1(|_, _| panic!("published a trial"))
+        .unwrap();
+    unchanged(&engine, json!({"ok":false,"reason":"unsettled"}));
+    assert_eq!(peer.doc().encode_state_as_update_v1(), before);
+}

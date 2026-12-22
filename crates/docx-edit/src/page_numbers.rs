@@ -17,7 +17,7 @@ fn mark(entry: &str, (clock, client): Stamp) -> Any {
     Any::from(format!("{clock}:{client}:{entry}"))
 }
 
-fn number(diff: &Diff<YChange>) -> Option<(&str, Stamp)> {
+pub(crate) fn number(diff: &Diff<YChange>) -> Option<(&str, Stamp)> {
     let Out::Any(Any::String(_)) = &diff.insert else {
         return None;
     };
@@ -218,6 +218,7 @@ struct Change<'a> {
     id: String,
     value: &'a str,
     attrs: Attrs,
+    field: Option<(yrs::MapRef, String)>,
 }
 
 fn format_mark(story: &TextRef, txn: &mut TransactionMut<'_>, range: Range<u32>, value: Any) {
@@ -234,9 +235,20 @@ fn resolve<'a>(
     let mut at = 0;
     let mut current = String::new();
     let mut first = None;
+    let mut field = None;
     for diff in story.diff(txn, YChange::identity) {
         let end = at + crate::out_len(&diff.insert);
         if at < range.end && end > range.start {
+            if let Out::YMap(map) = &diff.insert
+                && at == range.start
+                && end == range.end
+            {
+                let data = crate::page_references::field_update(map, txn, value)?;
+                field = Some((map.clone(), data));
+                first = Some(Attrs::new());
+                at = end;
+                continue;
+            }
             let Out::Any(Any::String(text)) = &diff.insert else {
                 return None;
             };
@@ -257,6 +269,7 @@ fn resolve<'a>(
                 id: crate::map_string(map, txn, PARA_ID)?,
                 value,
                 attrs: first?,
+                field,
             });
         }
         at = end;
@@ -265,8 +278,7 @@ fn resolve<'a>(
 }
 
 impl EditingDoc {
-    /// Replaces resolved plain-text page numbers in one undo step.
-    #[allow(dead_code)]
+    /// Replaces text and embedded page numbers in one undo step.
     pub(crate) fn write_page_numbers(&self, numbers: &[(StoryRange, String)]) -> EditResult<usize> {
         let txn = self.doc.transact();
         let mut changes = Vec::new();
@@ -303,7 +315,7 @@ impl EditingDoc {
 
     fn replace_page_numbers(&self, changes: Vec<Change<'_>>) {
         let mut txn = self.transact_for(&EditCtx::local("", ""));
-        for change in changes.iter().rev() {
+        for change in changes.iter().rev().filter(|change| change.field.is_none()) {
             crate::ops::remove_units(
                 &mut txn,
                 &change.story,
@@ -318,6 +330,16 @@ impl EditingDoc {
         let mut entries = Entries::new();
         for change in changes {
             let range = change.range;
+            entries
+                .entry(range.story.clone())
+                .or_default()
+                .insert(change.id.clone());
+            if let Some((field, data)) = change.field {
+                use yrs::Map;
+                field.insert(&mut txn, "displayText", change.value);
+                field.insert(&mut txn, "fieldData", data);
+                continue;
+            }
             let shift = shifts.entry(&range.story).or_insert(0_i64);
             let at = (i64::from(range.start) + *shift) as u32;
             let mut attrs = change.attrs;
@@ -326,10 +348,6 @@ impl EditingDoc {
                 .story
                 .insert_with_attributes(&mut txn, at, change.value, attrs);
             *shift = i64::from(at + crate::ops::utf16_len(change.value)) - i64::from(range.end);
-            entries
-                .entry(range.story.clone())
-                .or_default()
-                .insert(change.id);
         }
         *self.page_numbers.pending.0.lock().unwrap() = entries;
         drop(txn);

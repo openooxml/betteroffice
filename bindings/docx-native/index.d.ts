@@ -187,6 +187,8 @@ export declare class EditSession {
   paragraph_unit(story: string, paraId: string): number
   paragraphs(story: string): string
   part_metadata_json(): string
+  refreshPageNumbers(): string
+  isInContents(story: string, paragraphId: string): boolean
   persist_paragraph_ids(): string
   proposal_revision_ranges_json(idsJson: string): string
   read_paragraphs_json(request: string): string
