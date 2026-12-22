@@ -4,7 +4,6 @@ import type { ResidentEngineSession } from './residentEngineSession';
 import type { DocxCommandSelection } from './residentCommandProtocol';
 import { commandSelectionRange } from './residentCommandAnchors';
 import { resolveLiveCell as resolveTableCell } from './residentCommandTableSelection';
-import { createYrsPositionProjection } from './yrsPositionProjection';
 import { resolveResidentObject } from './residentObjectGeometry';
 import { getDocumentWatermark, setDocumentWatermark } from '../docx/watermarkApi';
 import { updateFinalSectionProperties, resolvedFinalSectionProperties } from '../editor/finalSection';
@@ -18,7 +17,6 @@ export interface ResidentPackageMetadata {
 
 export type ResidentPropertyTarget =
   | { kind: 'section'; section: string }
-  | { kind: 'sectionAt'; selection: DocxCommandSelection }
   | { kind: 'watermark' }
   | { kind: 'hyperlink'; selection: DocxCommandSelection }
   | { kind: 'objectSelection'; selection: DocxCommandSelection }
@@ -111,37 +109,6 @@ export function resolvePropertyImage(engine: ResidentEngineSession, handle: stri
   return String(current.encoded) === String(entry.position.encoded) ? at : null;
 }
 
-function bodySectionLoc(engine: ResidentEngineSession, at: YrsLoc): YrsLoc | null {
-  if (at.story === 'body') return at;
-  if (!at.story.startsWith('body:') || !engine.geometryReader.hasStory(at.story)) return null;
-  const projection = createYrsPositionProjection(engine.geometryReader, 'body');
-  if (!projection) return null;
-  for (const table of projection.allTables()) {
-    if (table.story === 'body' && table.cells.some(cell => at.story === cell.story || at.story.startsWith(`${cell.story}:`))) {
-      const host = projection.blockBoundaryAt(table.start);
-      if (host) return host;
-    }
-  }
-  for (const control of engine.storyGeometry('body', [[0, projection.size]]).controls) {
-    if (control.story === 'body' && (at.story === control.contentStory || at.story.startsWith(`${control.contentStory}:`))) {
-      const host = projection.blockBoundaryAt(control.from);
-      if (host) return host;
-    }
-  }
-  return null;
-}
-
-function sectionKeyAt(engine: ResidentEngineSession, at: YrsLoc): string | null {
-  const host = bodySectionLoc(engine, at);
-  if (!host) return null;
-  const snapshot = engine.sectionProperties();
-  const paragraphs = snapshot.paragraphs.filter(paragraph => paragraph.story === 'body');
-  const ordinal = paragraphs.findIndex(paragraph => paragraph.paraId === host.paraId);
-  if (ordinal < 0) return null;
-  return snapshot.sections.find(section => section.section === 'final' ||
-    paragraphs.findIndex(paragraph => paragraph.paraId === section.section) >= ordinal)?.section ?? null;
-}
-
 export function readResidentProperties(engine: ResidentEngineSession, target: ResidentPropertyTarget): ResidentPropertySnapshot | null {
   if (target.kind === 'tableSelection') {
     const range = commandSelectionRange(engine, target.selection);
@@ -160,14 +127,6 @@ export function readResidentProperties(engine: ResidentEngineSession, target: Re
   if (target.kind === 'section') {
     const properties = sectionProperties(engine.propertyDocument(), target.section);
     return properties ? { kind: 'section', section: target.section, properties } : null;
-  }
-  if (target.kind === 'sectionAt') {
-    const { anchor, focus } = target.selection;
-    const collapsed = anchor.story === focus.story && anchor.paraId === focus.paraId && anchor.offset === focus.offset;
-    const section = sectionKeyAt(engine, anchor);
-    if (!section || (!collapsed && sectionKeyAt(engine, focus) !== section)) return null;
-    const properties = sectionProperties(engine.propertyDocument(), section);
-    return properties ? { kind: 'section', section, properties } : null;
   }
   if (target.kind === 'watermark') return { kind: 'watermark', watermark: getDocumentWatermark(engine.propertyDocument()) ?? null };
   if (target.kind === 'hyperlink') {

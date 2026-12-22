@@ -2,6 +2,7 @@ import type { Document, SectionProperties } from '../types/document';
 import type { ResidentEngineSession } from './residentEngineSession';
 import type { YrsLoc, YrsParagraphAttrs, YrsParagraphTabStop } from './index';
 import { resolvedFinalSectionProperties } from '../editor/finalSection';
+import { createYrsPositionProjection } from './yrsPositionProjection';
 
 export type DocxSectionMargins = Partial<Pick<SectionProperties,
   'marginLeft' | 'marginRight' | 'marginTop' | 'marginBottom' | 'headerDistance' | 'footerDistance' | 'gutter'>>;
@@ -59,8 +60,44 @@ export function sectionMarkKey(mark: unknown): string {
   return JSON.stringify(sorted(mark));
 }
 
-/** Limits a section snapshot's `paragraphs` to these paragraphs. */
+/** Limits a section snapshot's `paragraphs` to these paragraphs, answered in document order: body paragraphs by place, cell and block-control paragraphs at their outermost table or control in the body, and every other story after the body. */
 export type ResidentSectionParagraphs = readonly { story: string; paraId: string }[];
+
+function orderedSectionParagraphs(engine: ResidentEngineSession, paragraphs: ResidentSectionSnapshot['paragraphs']): ResidentSectionSnapshot['paragraphs'] {
+  if (paragraphs.length < 2) return paragraphs;
+  const placeOf: (paragraph: ResidentSectionSnapshot['paragraphs'][number]) => number = (() => {
+    if (paragraphs.every(paragraph => paragraph.story === 'body')) {
+      const order = new Map<string, number>();
+      if (engine.geometryReader.hasStory('body')) {
+        for (const [index, paragraph] of engine.geometryReader.paragraphSpans('body').entries()) {
+          if (!order.has(paragraph.paraId)) order.set(paragraph.paraId, index);
+        }
+      }
+      return paragraph => order.get(paragraph.paraId) ?? Number.POSITIVE_INFINITY;
+    }
+    const projection = createYrsPositionProjection(engine.geometryReader, 'body');
+    if (!projection) return () => Number.POSITIVE_INFINITY;
+    const blocks = [
+      ...projection.allTables().filter(table => table.story === 'body')
+        .map(table => ({ place: table.start, stories: table.cells.map(cell => cell.story) })),
+      ...engine.storyGeometry('body', [[0, projection.size]]).controls.filter(control => control.story === 'body')
+        .map(control => ({ place: control.from, stories: [control.contentStory] })),
+    ];
+    return paragraph => {
+      if (paragraph.story === 'body') {
+        return projection.positionForLoc({ story: 'body', paraId: paragraph.paraId, offset: 0 }) ?? Number.POSITIVE_INFINITY;
+      }
+      if (paragraph.story.startsWith('body:')) {
+        const block = blocks.find(({ stories }) => stories.some(story => paragraph.story === story || paragraph.story.startsWith(`${story}:`)));
+        if (block) return block.place;
+      }
+      return Number.POSITIVE_INFINITY;
+    };
+  })();
+  return paragraphs.map((paragraph, index) => ({ paragraph, index, place: placeOf(paragraph) }))
+    .sort((left, right) => (left.place < right.place ? -1 : left.place > right.place ? 1 : left.index - right.index))
+    .map(({ paragraph }) => paragraph);
+}
 
 export function readSectionSnapshot(engine: ResidentEngineSession, base: Document, margins: Record<string, DocxSectionMargins>, seeded: ReadonlyMap<string, string>, nativeSections = false, only?: ResidentSectionParagraphs): ResidentSectionSnapshot {
   const sections: ResidentSectionSnapshot['sections'] = [];
@@ -84,7 +121,7 @@ export function readSectionSnapshot(engine: ResidentEngineSession, base: Documen
     }
   }
   sections.push({ section: 'final', properties: { ...resolvedFinalSectionProperties(base.package.document), ...margins.final } });
-  return { version: engine.proposalEngine.version(), sections, paragraphs };
+  return { version: engine.proposalEngine.version(), sections, paragraphs: only ? orderedSectionParagraphs(engine, paragraphs) : paragraphs };
 }
 
 /** `document` with each section keyed by the body paragraph that closes it in the freshly seeded session. */

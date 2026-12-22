@@ -459,13 +459,27 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     if (sectionSnapshot?.revision !== revision) sectionSnapshot = { revision,
       sections: readSectionSnapshot(resident, document, margins, seededSectionMarks, sectionsTouched, []).sections };
     const live = new Set(paragraphs.length > 0 ? geometryReader.storyIds() : []);
+    const fetched = paragraphs.flatMap(({ story, paraId }, index) => {
+      if (!live.has(story)) return [];
+      let context: YrsSelectionContext;
+      try { context = JSON.parse(session.selection_context(story, paraId, 0, paraId, 0)); } catch { return []; }
+      return context.paraId === paraId ? [{ story, paraId, tabs: nativeTabStops(context.paragraphProperties.tabs), index }] : [];
+    });
+    if (fetched.length > 1) {
+      const ordered = readSectionSnapshot(resident, document, margins, seededSectionMarks, sectionsTouched, paragraphs).paragraphs;
+      const place = new Map<string, number>();
+      for (const [index, paragraph] of ordered.entries()) {
+        const key = `${paragraph.story}\n${paragraph.paraId}`;
+        if (!place.has(key)) place.set(key, index);
+      }
+      fetched.sort((left, right) => {
+        const leftPlace = place.get(`${left.story}\n${left.paraId}`) ?? ordered.length;
+        const rightPlace = place.get(`${right.story}\n${right.paraId}`) ?? ordered.length;
+        return leftPlace < rightPlace ? -1 : leftPlace > rightPlace ? 1 : left.index - right.index;
+      });
+    }
     return { version: resident.proposalEngine.version(), sections: sectionSnapshot.sections,
-      paragraphs: paragraphs.flatMap(({ story, paraId }) => {
-        if (!live.has(story)) return [];
-        let context: YrsSelectionContext;
-        try { context = JSON.parse(session.selection_context(story, paraId, 0, paraId, 0)); } catch { return []; }
-        return context.paraId === paraId ? [{ story, paraId, tabs: nativeTabStops(context.paragraphProperties.tabs) }] : [];
-      }) };
+      paragraphs: fetched.map(({ story, paraId, tabs }) => ({ story, paraId, tabs })) };
   };
   session.set_local_lowering(true);
   const listeners = new Set<

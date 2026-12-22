@@ -20,7 +20,7 @@ export declare function nativeTabStops(value: unknown): NonNullable<YrsParagraph
 export declare function validSectionMargins(value: unknown): value is DocxSectionMargins;
 export declare function residentSectionPropertiesAt(engine: ResidentEngineSession, at: YrsLoc): SectionProperties | null;
 export declare function sectionMarkKey(mark: unknown): string;
-/** Limits a section snapshot's `paragraphs` to these paragraphs. */
+/** Limits a section snapshot's `paragraphs` to these paragraphs, answered in document order: body paragraphs by place, cell and block-control paragraphs at their outermost table or control in the body, and every other story after the body. */
 export type ResidentSectionParagraphs = readonly {
     story: string;
     paraId: string;

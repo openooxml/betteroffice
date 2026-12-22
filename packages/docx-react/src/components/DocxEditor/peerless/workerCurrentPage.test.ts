@@ -79,11 +79,15 @@ function pageSetupFixture(caretSection?: string) {
     } as Record<string, SectionProperties>,
   };
   const reads: WorkerPropertyQuery[] = [];
-  const query = mock(async (request: { kind: string; target?: { kind: string; section: string } }) => {
+  const place: Record<string, number> = { 'body:a': 0, 'body:s0': 1, 'body:s1': 2 };
+  const query = mock(async (request: { kind: string; paragraphs?: { story: string; paraId: string }[]; target?: { kind: string; section: string } }) => {
     if (request.kind === 'sectionProperties') {
-      return { value: { sections: Object.keys(current.sections).map(section => ({ section, properties: current.sections[section]! })), paragraphs: [] } };
+      const paragraphs = (request.paragraphs ?? []).map((paragraph, index) => ({ ...paragraph, index, place: place[`body:${paragraph.paraId}`] ?? 3 }));
+      paragraphs.sort((left, right) => left.place - right.place || left.index - right.index);
+      return { value: { sections: Object.keys(current.sections).map(section => ({ section, properties: current.sections[section]! })),
+        paragraphs: paragraphs.map(({ story, paraId }) => ({ story, paraId, tabs: [] })) } };
     }
-    const section = request.target?.kind === 'sectionAt' ? caretSection! : request.target?.section ?? 'final';
+    const section = request.target?.section ?? 'final';
     const result: WorkerPropertyQuery = { version: current.version, selection: null,
       value: { kind: 'section', section, properties: { ...current.sections[section] } } };
     reads.push(result);
@@ -132,7 +136,7 @@ test('Layout reads and writes the caret section while another page is in view', 
   await act(async () => { await view.result.current.readCurrent(); });
   const opened = view.reads[0]!;
   expect(opened.value).toMatchObject({ kind: 'section', section: 's0' });
-  expect(view.query).toHaveBeenCalledTimes(1);
+  expect(view.query).toHaveBeenCalledTimes(3);
   const patch = { marginTop: 720, marginBottom: 720, marginLeft: 720, marginRight: 720 };
   await act(async () => { await view.result.current.handlePageSetupApply(patch); });
   expect(view.applyQuery.mock.calls[0]![0]).toBe(opened);

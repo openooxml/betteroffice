@@ -3612,6 +3612,25 @@ test('a section read limited to paragraphs matches the full read through typing 
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('a section read limited to paragraphs puts header and footnote stories after the body', async () => {
+  const { client, engine } = await openWorker({ headersFooters: true, notes: true,
+    sectPr: '<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/><w:footerReference w:type="default" r:id="rIdFooter"/></w:sectPr>',
+    bodyXml: '<w:p w14:paraId="00000001"><w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr><w:r><w:t>Seed</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>' });
+  try {
+    const [closing, tail] = engine.paragraphs('body').map(({ paraId }) => paraId);
+    const header = engine.paragraphs('hf:rIdHeader')[0]!.paraId;
+    const note = engine.paragraphs('fn:1')[0]!.paraId;
+    const limited = (await client.documentRead({ kind: 'sectionProperties', paragraphs: [
+      { story: 'fn:1', paraId: note }, { story: 'hf:rIdHeader', paraId: header },
+      { story: 'body', paraId: tail! }, { story: 'body', paraId: closing! },
+    ] })).value;
+    expect(limited.sections).toHaveLength(2);
+    expect(limited.paragraphs.map(({ story, paraId }) => `${story}:${paraId}`)).toEqual([
+      `body:${closing}`, `body:${tail}`, `fn:1:${note}`, `hf:rIdHeader:${header}`,
+    ]);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('a section read limited to paragraphs follows a remote paragraph id change', async () => {
   const { client, engine } = await openWorker({ bodyXml: '<w:p w14:paraId="00000001"><w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr><w:r><w:t>Seed</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>' });
   const remote = await createYrsSession({ clientId: 8322 });

@@ -858,82 +858,138 @@ test('setObjectProperties keeps active Word-authored side presets as no-ops with
   }
 }, TIMEOUT);
 
-test('sectionAt reads the caret section across continuous breaks and three sections', async () => {
+type ArmEngine = Awaited<ReturnType<typeof openCommandEngine>>['engine'];
+
+function caretSection(engine: ArmEngine, story: string, paraId: string): string | null {
+  const first = engine.sectionProperties([]);
+  if (first.sections.length === 1) return first.sections[0]!.section;
+  const closings = first.sections.filter(({ section }) => section !== 'final').map(({ section }) => section);
+  const answer = engine.sectionProperties([{ story, paraId }, ...closings.map(section => ({ story: 'body', paraId: section }))]);
+  const at = answer.paragraphs.findIndex(paragraph => paragraph.story === story && paragraph.paraId === paraId);
+  if (at < 0) return null;
+  const closing = new Set(closings);
+  for (let index = at; index < answer.paragraphs.length; index += 1) {
+    const paragraph = answer.paragraphs[index]!;
+    if (paragraph.story === 'body' && closing.has(paragraph.paraId)) return paragraph.paraId;
+  }
+  return 'final';
+}
+
+function storyWithText(engine: ArmEngine, text: string): { story: string; paraId: string } {
+  for (const story of engine.geometryReader.storyIds()) {
+    const paragraph = engine.paragraphs(story).find(entry => entry.text === text);
+    if (paragraph) return { story, paraId: paragraph.paraId };
+  }
+  throw new Error(`No paragraph with text ${text}`);
+}
+
+const closingXml = (id: string, left: number, text: string) =>
+  `<w:p w14:paraId="${id}"><w:pPr><w:sectPr><w:type w:val="continuous"/><w:pgMar w:left="${left}"/></w:sectPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+const tableXml = (cell: string) =>
+  `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>${cell}</w:t></w:r></w:p></w:tc></w:tr></w:tbl>`;
+const nestedTableXml = (outer: string, inner: string) =>
+  `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>${outer}</w:t></w:r></w:p>${tableXml(inner)}<w:p/></w:tc></w:tr></w:tbl>`;
+const controlXml = (id: number, text: string) =>
+  `<w:sdt><w:sdtPr><w:id w:val="${id}"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:sdtContent></w:sdt>`;
+
+test('ordered section properties read body carets across continuous breaks and three sections', async () => {
   const sectPr = (left: number) => `<w:pPr><w:sectPr><w:type w:val="continuous"/><w:pgMar w:left="${left}"/></w:sectPr></w:pPr>`;
   const arm = await openCommandEngine(undefined, { bodyXml:
     `<w:p w14:paraId="00000001">${sectPr(1111)}<w:r><w:t>First</w:t></w:r></w:p>` +
     `<w:p w14:paraId="00000002">${sectPr(2222)}<w:r><w:t>Second</w:t></w:r></w:p>` +
     '<w:p w14:paraId="00000003"><w:r><w:t>Third</w:t></w:r></w:p>' });
   const [first, second, third] = arm.engine.paragraphs('body').map(paragraph => paragraph.paraId);
-  const at = (paraId: string, offset = 0) => readResidentProperties(arm.engine, { kind: 'sectionAt', selection: selection(paraId, offset) });
-  expect(at(first!)).toMatchObject({ kind: 'section', section: first, properties: { marginLeft: 1111 } });
-  expect(at(first!, 5)).toMatchObject({ kind: 'section', section: first });
-  expect(at(second!)).toMatchObject({ kind: 'section', section: second, properties: { marginLeft: 2222 } });
-  expect(at(second!, 6)).toMatchObject({ kind: 'section', section: second });
-  expect(at(third!)).toMatchObject({ kind: 'section', section: 'final' });
-  expect(readResidentProperties(arm.engine, { kind: 'sectionAt', selection: {
-    anchor: { story: 'body', paraId: first!, offset: 0 }, focus: { story: 'body', paraId: third!, offset: 0 } } })).toBeNull();
-  expect(readResidentProperties(arm.engine, { kind: 'sectionAt', selection: selection('missing', 0, 0, 'hf:rIdHeader') })).toBeNull();
+  expect(caretSection(arm.engine, 'body', first!)).toBe(first);
+  expect(readResidentProperties(arm.engine, { kind: 'section', section: first! }))
+    .toMatchObject({ kind: 'section', section: first, properties: { marginLeft: 1111 } });
+  expect(caretSection(arm.engine, 'body', second!)).toBe(second);
+  expect(caretSection(arm.engine, 'body', third!)).toBe('final');
+  const spanning = [caretSection(arm.engine, 'body', first!), caretSection(arm.engine, 'body', third!)];
+  expect(spanning[0]).not.toBe(spanning[1]);
+  expect(caretSection(arm.engine, 'hf:rIdHeader', 'missing')).toBeNull();
+  const ordered = arm.engine.sectionProperties([
+    { story: 'body', paraId: third! }, { story: 'body', paraId: first! },
+    { story: 'body', paraId: third! }, { story: 'body', paraId: second! },
+  ]);
+  expect(ordered.paragraphs.map(paragraph => paragraph.paraId)).toEqual([first, second, third, third]);
+  const ruler = arm.engine.sectionProperties([{ story: 'body', paraId: second! }]);
+  expect(ruler.paragraphs).toHaveLength(1);
+  expect(ruler.paragraphs[0]).toMatchObject({ story: 'body', paraId: second });
+  expect(ruler.sections).toHaveLength(3);
 }, TIMEOUT);
 
-test('sectionAt returns exactly what the section target returns, before and after a margin change', async () => {
+test('the caret section returns exactly what the section target returns, before and after a margin change', async () => {
   const arm = await openCommandEngine(undefined, { bodyXml:
     '<w:p w14:paraId="00000001"><w:pPr><w:sectPr><w:type w:val="continuous"/><w:pgMar w:left="1111"/></w:sectPr></w:pPr><w:r><w:t>First</w:t></w:r></w:p>' +
     '<w:p w14:paraId="00000002"><w:r><w:t>Tail</w:t></w:r></w:p>' });
   const first = arm.engine.paragraphs('body')[0]!.paraId;
-  const readBoth = () => {
-    const at = readResidentProperties(arm.engine, { kind: 'sectionAt', selection: selection(first, 2) });
-    if (at?.kind !== 'section') throw new Error('Expected section properties at the caret');
-    return { at, direct: readResidentProperties(arm.engine, { kind: 'section', section: at.section }) };
-  };
-  const before = readBoth();
-  expect(before.at).toEqual(before.direct);
+  const readAt = () => readResidentProperties(arm.engine, { kind: 'section', section: caretSection(arm.engine, 'body', first)! });
+  expect(readAt()).toMatchObject({ kind: 'section', section: first, properties: { marginLeft: 1111 } });
   expect(execute(arm, command(arm, 'setSectionProperties', {
     section: first, patch: { marginLeft: 2880 }, expectVersion: arm.engine.proposalEngine.version(),
   })).status).toBe('applied');
-  const after = readBoth();
-  expect(after.at).toEqual(after.direct);
-  expect(after.at).toMatchObject({ kind: 'section', section: first, properties: { marginLeft: 2880 } });
+  expect(readAt()).toMatchObject({ kind: 'section', section: first, properties: { marginLeft: 2880 } });
 }, TIMEOUT);
 
-test('sectionAt reads the section of the outermost table or block control before a break', async () => {
-  const nested = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Inner</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+test('ordered section properties place a table directly before and directly after a break', async () => {
   const arm = await openCommandEngine(undefined, { bodyXml:
-    '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>' +
-    `<w:p><w:r><w:t>Outer</w:t></w:r></w:p>${nested}<w:p/></w:tc></w:tr></w:tbl>` +
-    '<w:sdt><w:sdtPr><w:id w:val="3"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Control</w:t></w:r></w:p></w:sdtContent></w:sdt>' +
-    '<w:p w14:paraId="00000007"><w:pPr><w:sectPr><w:type w:val="continuous"/><w:pgMar w:left="1111"/></w:sectPr></w:pPr><w:r><w:t>Close</w:t></w:r></w:p>' +
+    tableXml('BeforeCell') + closingXml('00000007', 1111, 'Close') + tableXml('AfterCell') +
     '<w:p><w:r><w:t>Tail</w:t></w:r></w:p>' });
-  const storyIds = arm.engine.geometryReader.storyIds();
-  const cell = storyIds.find(story => /^body:t\d+:r\d+c\d+$/.test(story))!;
-  const nestedCell = storyIds.find(story => story.startsWith(`${cell}:`))!;
-  const control = storyIds.find(story => /^body:sdt\d+$/.test(story))!;
   const closing = arm.engine.paragraphs('body').find(paragraph => paragraph.text === 'Close')!.paraId;
-  const tail = arm.engine.paragraphs('body').find(paragraph => paragraph.text === 'Tail')!.paraId;
-  const inStory = (story: string) => {
-    const paraId = arm.engine.paragraphs(story)[0]!.paraId;
-    return readResidentProperties(arm.engine, { kind: 'sectionAt', selection: selection(paraId, 1, 1, story) });
-  };
-  expect(inStory(cell)).toMatchObject({ kind: 'section', section: closing, properties: { marginLeft: 1111 } });
-  expect(inStory(nestedCell)).toMatchObject({ kind: 'section', section: closing });
-  expect(inStory(control)).toMatchObject({ kind: 'section', section: closing });
-  expect(readResidentProperties(arm.engine, { kind: 'sectionAt', selection: selection(tail, 0) }))
-    .toMatchObject({ kind: 'section', section: 'final' });
+  const before = storyWithText(arm.engine, 'BeforeCell');
+  const after = storyWithText(arm.engine, 'AfterCell');
+  expect(caretSection(arm.engine, before.story, before.paraId)).toBe(closing);
+  expect(caretSection(arm.engine, after.story, after.paraId)).toBe('final');
 }, TIMEOUT);
 
-test('sectionAt follows a break inserted and removed in the session', async () => {
+test('ordered section properties place a nested table on each side of a break', async () => {
+  const arm = await openCommandEngine(undefined, { bodyXml:
+    nestedTableXml('OuterBefore', 'InnerBefore') + closingXml('00000007', 1111, 'Close') + nestedTableXml('OuterAfter', 'InnerAfter') +
+    '<w:p><w:r><w:t>Tail</w:t></w:r></w:p>' });
+  const closing = arm.engine.paragraphs('body').find(paragraph => paragraph.text === 'Close')!.paraId;
+  for (const [text, section] of [['OuterBefore', closing], ['InnerBefore', closing], ['OuterAfter', 'final'], ['InnerAfter', 'final']] as const) {
+    const at = storyWithText(arm.engine, text);
+    expect(caretSection(arm.engine, at.story, at.paraId)).toBe(section);
+  }
+}, TIMEOUT);
+
+test('ordered section properties place a block control before and after a break', async () => {
+  const arm = await openCommandEngine(undefined, { bodyXml:
+    controlXml(3, 'ControlBefore') + closingXml('00000007', 1111, 'Close') + controlXml(4, 'ControlAfter') +
+    '<w:p><w:r><w:t>Tail</w:t></w:r></w:p>' });
+  const closing = arm.engine.paragraphs('body').find(paragraph => paragraph.text === 'Close')!.paraId;
+  const before = storyWithText(arm.engine, 'ControlBefore');
+  const after = storyWithText(arm.engine, 'ControlAfter');
+  expect(caretSection(arm.engine, before.story, before.paraId)).toBe(closing);
+  expect(readResidentProperties(arm.engine, { kind: 'section', section: closing }))
+    .toMatchObject({ kind: 'section', section: closing, properties: { marginLeft: 1111 } });
+  expect(caretSection(arm.engine, after.story, after.paraId)).toBe('final');
+}, TIMEOUT);
+
+test('a break inside a block control lists only the final section and reads as final', async () => {
+  const arm = await openCommandEngine(undefined, { bodyXml:
+    '<w:sdt><w:sdtPr><w:id w:val="5"/></w:sdtPr><w:sdtContent>' +
+    '<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/><w:pgMar w:left="1111"/></w:sectPr></w:pPr><w:r><w:t>Inside</w:t></w:r></w:p>' +
+    '</w:sdtContent></w:sdt><w:p><w:r><w:t>Tail</w:t></w:r></w:p>' });
+  expect(arm.engine.sectionProperties().sections.map(({ section }) => section)).toEqual(['final']);
+  const inside = storyWithText(arm.engine, 'Inside');
+  expect(caretSection(arm.engine, inside.story, inside.paraId)).toBe('final');
+  const tail = arm.engine.paragraphs('body').find(paragraph => paragraph.text === 'Tail')!.paraId;
+  expect(caretSection(arm.engine, 'body', tail)).toBe('final');
+}, TIMEOUT);
+
+test('ordered section properties follow a break inserted and undone in the session', async () => {
   const arm = await openCommandEngine(['Alpha beta', 'Second']);
   const first = arm.engine.paragraphs('body')[0]!.paraId;
-  const at = (paraId: string, offset = 0) => readResidentProperties(arm.engine, { kind: 'sectionAt', selection: selection(paraId, offset) });
-  expect(at(first)).toMatchObject({ kind: 'section', section: 'final' });
+  expect(caretSection(arm.engine, 'body', first)).toBe('final');
   arm.engine.insertSectionBreak({ story: 'body', paraId: first, offset: 5 }, 'continuous');
   const paragraphs = arm.engine.paragraphs('body');
   expect(arm.engine.sectionProperties().sections).toHaveLength(2);
-  expect(at(paragraphs[0]!.paraId, 5)).toMatchObject({ kind: 'section', section: paragraphs[0]!.paraId });
-  expect(at(paragraphs[1]!.paraId)).toMatchObject({ kind: 'section', section: 'final' });
+  expect(caretSection(arm.engine, 'body', paragraphs[0]!.paraId)).toBe(paragraphs[0]!.paraId);
+  expect(caretSection(arm.engine, 'body', paragraphs[1]!.paraId)).toBe('final');
   expect(arm.engine.undo()).toBe(true);
   expect(arm.engine.sectionProperties().sections).toHaveLength(1);
-  expect(at(arm.engine.paragraphs('body')[0]!.paraId)).toMatchObject({ kind: 'section', section: 'final' });
+  expect(caretSection(arm.engine, 'body', arm.engine.paragraphs('body')[0]!.paraId)).toBe('final');
 }, TIMEOUT);
 
 test('setObjectProperties updates image wrapType, float/position attrs, and transform and round-trips to OOXML', async () => {
