@@ -4291,6 +4291,197 @@ mod tests {
         ooxml_opc::rezip_parts(&parts).unwrap()
     }
 
+    fn image(color: &str) -> Vec<u8> {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="{color}"/></svg>"#
+        )
+        .into_bytes()
+    }
+
+    fn insert_picture(session: &DeckSession, slide: &str, color: &str) -> String {
+        session
+            .add_picture(
+                &EditCtx::local("test"),
+                slide,
+                &PictureDraft {
+                    name: "Picture".into(),
+                    rect: ShapeRect {
+                        width: 900_000,
+                        height: 600_000,
+                        ..ShapeRect::default()
+                    },
+                    content_type: "image/svg+xml".into(),
+                    media_bytes: image(color),
+                },
+            )
+            .unwrap()
+            .shape_id
+    }
+
+    fn saved_pictures(session: &DeckSession) -> Vec<(String, Vec<u8>)> {
+        ooxml_opc::unzip_parts(&session.save().unwrap())
+            .unwrap()
+            .into_iter()
+            .filter(|(name, _)| name.starts_with("ppt/media/"))
+            .collect()
+    }
+
+    #[test]
+    fn repeated_picture_saves_match_recovery_and_fresh_deflate() {
+        let source = deterministic_deck_bytes();
+        let session = DeckSession::open(&source, 11).unwrap();
+        let slide = &session.snapshot().unwrap().slides[0];
+        insert_picture(&session, &slide.id, "red");
+        insert_picture(&session, &slide.id, "red");
+        let update = session.encode_state_as_update_v1();
+        let fresh = DeckSession::open_from_update_with_source(&update, &source, 12).unwrap();
+        assert!(fresh.added_parts.borrow().is_empty());
+        let expected = fresh.save().unwrap();
+        let parts = ooxml_opc::unzip_parts(&expected).unwrap();
+        assert_eq!(
+            expected,
+            ooxml_opc::rezip_parts_preserving(&parts, &source).unwrap()
+        );
+        assert_eq!(session.save().unwrap(), expected);
+        let cached = ooxml_opc::unzip_parts(&session.added_parts.borrow()).unwrap();
+        assert!(cached.contains(&("ppt/media/image1.svg".to_owned(), image("red"))));
+        session.added_parts.borrow_mut().reserve(4096);
+        let capacity = session.added_parts.borrow().capacity();
+        for _ in 0..2 {
+            assert_eq!(session.save().unwrap(), expected);
+            assert_eq!(session.added_parts.borrow().capacity(), capacity);
+            assert_eq!(*session.added_parts.borrow(), *fresh.added_parts.borrow());
+        }
+        assert_eq!(session.encode_state_as_update_v1(), update);
+        let story = &slide.shapes[0].text_stories[0].id;
+        session
+            .insert_text(
+                &EditCtx::local("test"),
+                story,
+                0,
+                "x",
+                &TextStyle::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            saved_pictures(&session),
+            [
+                ("ppt/media/image1.svg".to_owned(), image("red")),
+                ("ppt/media/image2.svg".to_owned(), image("red")),
+            ]
+        );
+        assert_eq!(*session.added_parts.borrow(), *fresh.added_parts.borrow());
+    }
+
+    #[test]
+    fn a_progress_hook_can_save_the_same_session_during_a_picture_save() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        thread_local! {
+            static TARGET: Cell<Option<Rc<DeckSession>>> = const { Cell::new(None) };
+            static INNER: Cell<Option<EditResult<Vec<u8>>>> = const { Cell::new(None) };
+        }
+
+        fn reenter() {
+            ooxml_opc::progress::set_hook(None);
+            INNER.set(Some(TARGET.take().unwrap().save()));
+        }
+
+        struct ResetHook;
+
+        impl Drop for ResetHook {
+            fn drop(&mut self) {
+                ooxml_opc::progress::set_hook(None);
+                TARGET.set(None);
+                INNER.set(None);
+            }
+        }
+
+        let session = Rc::new(DeckSession::open(&deterministic_deck_bytes(), 11).unwrap());
+        insert_picture(&session, &session.slide_ids().unwrap()[0], "red");
+        let plain = session.save().unwrap();
+        let _reset = ResetHook;
+        TARGET.set(Some(Rc::clone(&session)));
+        ooxml_opc::progress::set_hook(Some(reenter));
+        let outer = session.save().unwrap();
+        assert_eq!(outer, INNER.take().unwrap().unwrap());
+        assert_eq!(outer, plain);
+        assert!(!session.added_parts.borrow().is_empty());
+        assert_eq!(session.save().unwrap(), plain);
+    }
+
+    #[test]
+    fn a_failed_picture_write_keeps_the_last_successful_archive() {
+        let mut parts = ooxml_opc::unzip_parts(&deterministic_deck_bytes()).unwrap();
+        let (_, slide) = parts
+            .iter_mut()
+            .find(|(path, _)| path == "ppt/slides/slide1.xml")
+            .unwrap();
+        *slide = std::str::from_utf8(slide)
+            .unwrap()
+            .replace(r#"id="3""#, r#"id="4294967294""#)
+            .into_bytes();
+        let session = DeckSession::open(&ooxml_opc::rezip_parts(&parts).unwrap(), 11).unwrap();
+        let slide = &session.slide_ids().unwrap()[0];
+        insert_picture(&session, slide, "red");
+        session.save().unwrap();
+        let cached = session.added_parts.borrow().clone();
+        assert!(!cached.is_empty());
+        insert_picture(&session, slide, "tan");
+        let error = session.save().unwrap_err();
+        assert!(matches!(
+            error,
+            EditError::Write(message) if message.contains("shape id space is exhausted")
+        ));
+        assert_eq!(*session.added_parts.borrow(), cached);
+    }
+
+    #[test]
+    fn picture_deletion_renumbers_parts_and_baseline_clears_the_archive() {
+        let session = DeckSession::open(&deterministic_deck_bytes(), 11).unwrap();
+        let slide = &session.slide_ids().unwrap()[0];
+        let ctx = EditCtx::local("test");
+        let first = insert_picture(&session, slide, "red");
+        let second = insert_picture(&session, slide, "tan");
+        let both = session.save().unwrap();
+        session.add_undo_barrier();
+        session.remove_shape(&ctx, slide, &first).unwrap();
+        let remaining = [("ppt/media/image1.svg".to_owned(), image("tan"))];
+        assert_eq!(saved_pictures(&session), remaining);
+        assert!(session.undo());
+        assert_eq!(session.save().unwrap(), both);
+        assert!(session.redo());
+        assert_eq!(saved_pictures(&session), remaining);
+        assert!(!session.added_parts.borrow().is_empty());
+        session.remove_shape(&ctx, slide, &second).unwrap();
+        assert!(saved_pictures(&session).is_empty());
+        assert!(session.added_parts.borrow().is_empty());
+    }
+
+    #[test]
+    fn peer_replacing_media_under_the_same_shape_id_writes_new_bytes() {
+        let source = deterministic_deck_bytes();
+        let session = DeckSession::open(&source, 11).unwrap();
+        let id = insert_picture(&session, &session.slide_ids().unwrap()[0], "red");
+        let peer = DeckSession::open(&source, 12).unwrap();
+        peer.apply_update_v1(&session.encode_state_as_update_v1())
+            .unwrap();
+        assert_eq!(saved_pictures(&session)[0].1, image("red"));
+        let mut txn = peer.doc.transact_mut();
+        shape_ref(&txn, &id).unwrap().insert(
+            &mut txn,
+            "pendingMediaBase64",
+            base64::engine::general_purpose::STANDARD.encode(image("tan")),
+        );
+        drop(txn);
+        session
+            .apply_update_v1(&peer.encode_state_as_update_v1())
+            .unwrap();
+        assert_eq!(saved_pictures(&session)[0].1, image("tan"));
+        assert_eq!(session.save().unwrap(), peer.save().unwrap());
+    }
+
     fn add_test_comment(
         session: &DeckSession,
         ctx: &EditCtx,

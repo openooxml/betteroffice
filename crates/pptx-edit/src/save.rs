@@ -58,8 +58,10 @@ impl DeckSession {
         let baseline = baseline_snapshot(&self.package)?;
         let east_asian_fonts = collect_east_asian_fonts(&self.doc, &current)?;
         if current == baseline && east_asian_fonts.is_empty() {
-            return pptx_parse::write_pptx(&self.package)
-                .map_err(|error| EditError::Write(error.to_string()));
+            let bytes = pptx_parse::write_pptx(&self.package)
+                .map_err(|error| EditError::Write(error.to_string()))?;
+            self.added_parts.replace(Vec::new());
+            return Ok(bytes);
         }
         let autofit = resolve(&current, &baseline)?;
         let copy_origins = comment_copy_origins(&self.doc.transact())?;
@@ -71,8 +73,10 @@ impl DeckSession {
             &copy_origins,
             &east_asian_fonts,
         )?;
-        pptx_parse::write_pptx_with_edits(&self.package, &deck)
-            .map_err(|error| EditError::Write(error.to_string()))
+        let mut added = self.added_parts.take();
+        let saved = pptx_parse::write_pptx_with_edits_reusing(&self.package, &deck, &mut added);
+        self.added_parts.replace(added);
+        saved.map_err(|error| EditError::Write(error.to_string()))
     }
 }
 
