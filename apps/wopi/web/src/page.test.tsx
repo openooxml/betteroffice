@@ -1059,7 +1059,7 @@ test("a failed server autosave shows Save failed", async () => {
   expect(h.view.getByRole("status").textContent).toBe("Save failed");
 });
 
-test.each(["saved", "conflict"] as const)("a save the host refuses offers a copy until the edits are stored (%s)", async (stored) => {
+test.each(["saved", "conflict", "snapshot"] as const)("a save the host refuses offers a copy until the edits are stored (%s)", async (stored) => {
   const h = await mount();
   let blob: Blob | undefined;
   const createUrl = spyOn(URL, "createObjectURL").mockImplementation((value) => { blob = value as Blob; return "blob:copy"; });
@@ -1075,7 +1075,7 @@ test.each(["saved", "conflict"] as const)("a save the host refuses offers a copy
     await act(async () => { h.saveFailedEvent(); h.conflictEvent(); });
     expect(h.view.queryByRole("button", { name: "Download a copy" })).not.toBeNull();
     if (stored === "conflict") await act(async () => h.viewOnlyEvent("externalChange"));
-    await act(async () => h[`${stored}Event`]());
+    await act(async () => stored === "snapshot" ? h.snapshotEvent(true, null) : h[`${stored}Event`]());
     expect(h.view.queryByRole("button", { name: "Download a copy" })).toBeNull();
   } finally {
     createUrl.mockRestore();

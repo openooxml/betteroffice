@@ -32,6 +32,8 @@ export class UserSession {
   lastSeen: number;
   connected: boolean;
   connectionGeneration = 0;
+  /** Order of the host's last refusal of this user; 0 for none. */
+  refusal = 0;
 
   constructor(init: UserSessionInit) {
     this.id = randomBytes(32).toString("base64url");

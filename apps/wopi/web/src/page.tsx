@@ -344,6 +344,7 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
       lifetime.signal.throwIfAborted();
       savedLocalVersion.current = Math.max(savedLocalVersion.current, local);
       setSaveState(localVersion.current <= savedLocalVersion.current ? "saved" : "idle");
+      setSaveRefused(false);
       setBanner((message) => message === COMPOSITION_ACTIVE_MESSAGE ? null : message);
       if (modified.current && changeVersion.current === version && localVersion.current <= savedLocalVersion.current) {
         modified.current = false;
@@ -507,6 +508,7 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
         }
       } else if (event.type === "snapshot") {
         setWritable(event.canWrite);
+        setSaveRefused(false);
         if (event.viewOnlyReason === "externalChange") changedOutside.current = true;
         setBanner((message) => event.viewOnlyReason === "lockedElsewhere"
           ? LOCKED_ELSEWHERE_MESSAGE

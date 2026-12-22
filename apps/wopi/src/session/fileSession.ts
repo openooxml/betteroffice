@@ -15,6 +15,8 @@ export const LOCK_LEASE_MS = 30 * 60 * 1000;
 export const AUTOSAVE_DEBOUNCE_MS = 30 * 1000;
 export const AUTOSAVE_MAX_MS = 5 * 60 * 1000;
 const MAX_UPLOADS_PER_SAVE = 3;
+/** Users whose access one save or lock refresh may try; the next try starts with those not refused lately. */
+const MAX_USERS_PER_TRY = 5;
 export const HEARTBEAT_TIMEOUT_MS = 60 * 1000;
 export const HOLD_FLUSH_MS = 30 * 60 * 1000;
 const HOLD_LAST_TRY_MS = 60 * 1000;
@@ -159,6 +161,7 @@ export class FileSession {
   #unsavedLeavers = new Set<UserSession>();
   /** Saved last after having left, and may still have to unlock. */
   #lastSaver: UserSession | null = null;
+  #refusals = 0;
   #replica: ServerReplica | null = null;
   #leader: UserSession | null = null;
   #listeners = new Map<string, Set<Listener<never>>>();
@@ -936,7 +939,7 @@ export class FileSession {
           return;
         }
         this.#refuse(tokenUser, err, tried, refused);
-        tokenUser = this.#pickToken([], tried);
+        tokenUser = tried.size < MAX_USERS_PER_TRY ? this.#pickToken([], tried) : null;
       }
     }
     this.#refreshFailures += 1;
@@ -957,19 +960,22 @@ export class FileSession {
       seen.add(user.id);
       candidates.push(user);
     }
+    let best: UserSession | null = null;
     for (const user of candidates) {
       if (excluded?.has(user.id)) continue;
-      if (user.canWrite && user.accessToken && user.isTokenValidAt(now)) return user;
+      if (user.canWrite && user.accessToken && user.isTokenValidAt(now) && (!best || user.refusal < best.refusal)) best = user;
     }
-    return null;
+    return best;
   }
 
   /** Skips every handle with this user's token. A 401 ends them; the others are out only if another writer is accepted. A leaver's token is given up while an editor is connected. */
   #refuse(user: UserSession, err: WopiHostError, tried: Set<string>, refused: UserSession[]): void {
     const editorConnected = this.#connectedEditors().length > 0;
+    this.#refusals += 1;
     for (const candidate of this.#history) {
       if (candidate.accessToken !== user.accessToken) continue;
       tried.add(candidate.id);
+      candidate.refusal = this.#refusals;
       if (editorConnected) this.#unsavedLeavers.delete(candidate);
     }
     if (err.kind === "unauthorized") this.#markTokenDead(user);
@@ -978,22 +984,24 @@ export class FileSession {
 
   /** The next writer who may still write to the file, so that a refused save is not uploaded once per writer. */
   async #nextWriter(tried: Set<string>, refused: UserSession[]): Promise<UserSession | null> {
-    for (;;) {
+    while (tried.size < MAX_USERS_PER_TRY) {
       const user = this.#pickToken([], tried);
       if (!user) return null;
       try {
         if (mayWrite(await this.#host.checkFileInfo({ wopiSrc: this.wopiSrc, accessToken: user.accessToken }))) return user;
         tried.add(user.id);
+        user.refusal = ++this.#refusals;
       } catch (err) {
         if (!refusesUser(err)) return user;
         this.#refuse(user, err, tried, refused);
       }
     }
+    return null;
   }
 
   #markLeft(user: UserSession): void {
     user.connected = false;
-    if (this.dirty) this.#unsavedLeavers.add(user);
+    if (this.dirty && user.canWrite) this.#unsavedLeavers.add(user);
   }
 
   #isConnectedEditor(user: UserSession): boolean {
@@ -1079,11 +1087,12 @@ export class FileSession {
     if (this.#deps.autosave === false || !this.dirty || this.#state !== "open") return;
     let delay = AUTOSAVE_DEBOUNCE_MS;
     if (this.#holdPending) {
-      const expiry = Math.max(0, ...[...this.#unsavedLeavers].map((user) => user.expiresAt ?? Infinity));
-      const left = Math.min(this.#holdUntil - HOLD_LAST_TRY_MS, expiry - TOKEN_EXPIRY_SAVE_MS) - this.#now();
+      const left = this.#holdUntil - HOLD_LAST_TRY_MS - this.#now();
       if (left <= 0) return;
-      delay = Math.min(delay * 2 ** this.#holdTries, left);
-      this.#holdTries += 1;
+      const planned = Math.min(delay * 2 ** this.#holdTries, left);
+      const beforeExpiry = [...this.#unsavedLeavers].map((user) => (user.expiresAt ?? Infinity) - TOKEN_EXPIRY_SAVE_MS - this.#now()).filter((ms) => ms > 0);
+      delay = Math.min(planned, ...beforeExpiry);
+      if (delay === planned) this.#holdTries += 1;
     }
     this.#autosaveTimer = this.#scheduler.setTimeout(() => {
       this.#enqueueTask(() => this.#runAutosave());
@@ -1244,7 +1253,7 @@ export class FileSession {
     }
     if (!this.dirty) return { saved: false, itemVersion: this.#itemVersion, by: options.by ?? null };
     this.#checkLockLease();
-    if (!this.#lockHeld && this.#viewOnlyReason !== "externalChange") return { saved: false, itemVersion: this.#itemVersion, by: options.by ?? null };
+    if ((!this.#lockHeld || this.#lockNeedsRecovery) && this.#viewOnlyReason !== "externalChange") return { saved: false, itemVersion: this.#itemVersion, by: options.by ?? null };
     const versionAtStart = this.#replica.version;
     const leavers = [...this.#unsavedLeavers];
     let bytes: Uint8Array;
@@ -1493,7 +1502,7 @@ export class FileSession {
         this.#log("warn", `unlock failed (${kind})`);
         if (!refusesUser(err)) return false;
         this.#refuse(current, err, tried, []);
-        tokenUser = this.#pickToken([], tried);
+        tokenUser = this.#pickToken(preferred, tried);
       }
     }
     return false;

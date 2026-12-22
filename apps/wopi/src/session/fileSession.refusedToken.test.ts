@@ -145,6 +145,38 @@ describe("a token the host refuses", () => {
     });
   }
 
+  test("comes last in the next try, so that every editor's access is tried", async () => {
+    const h = refusingHost({});
+    const tokens = ["tok-a", "tok-b", "tok-c", "tok-d", "tok-e", "tok-f", "tok-g", "tok-h"];
+    for (const token of tokens) addToken(h, token, `user-${token.at(-1)}`);
+    const joined = [];
+    for (const token of tokens) joined.push(await joinEditor(h, token));
+    const { session } = joined[0]!;
+    let writable = true;
+    refuse(h, (request, token) => token !== "tok-h" && (!writable || overrideOf(request) === "PUT") && 404);
+    const typing = await typist(session, joined[0]!);
+    const save = async () => {
+      const before = h.calls.length;
+      const { saved: stored } = await session.requestSave(joined[0]!.user.id);
+      return { stored, calls: h.calls.slice(before) };
+    };
+    try {
+      typing.type("kept ");
+      writable = false;
+      const first = await save();
+      expect(first.stored).toBe(false);
+      expect(first.calls.map((call) => call.token)).toEqual(tokens.slice(0, 5));
+      writable = true;
+      let tries = 0;
+      do tries += 1; while (tries < 4 && !(await save()).stored);
+      expect(tries).toBe(2);
+      expect(await saved(h, "kept")).toBe(true);
+    } finally {
+      typing.destroy();
+      session.abandon();
+    }
+  });
+
   test("on a lock refresh hands the lock to the next writer", async () => {
     const statuses: Record<string, number> = {};
     const h = refusingHost(statuses);
@@ -253,17 +285,69 @@ describe("the token of a user who left", () => {
     }
   });
 
+  test("also unlocks the file when the editor who leaves last may not", async () => {
+    const statuses: Record<string, number> = {};
+    const h = refusingHost(statuses);
+    const a = await joinEditor(h, "tok-a");
+    const b = await joinEditor(h, "tok-b");
+    const c = await joinEditor(h, "tok-c");
+    const { session } = a;
+    const typing = await typist(session, a);
+    try {
+      typing.type("before ");
+      await session.leave(b.user.id);
+      statuses["tok-a"] = 401;
+      addToken(h, "tok-c", "user-c", { canWrite: false });
+      expect((await session.requestSave(a.user.id)).saved).toBe(true);
+      expect(putTokens(h)).toEqual(["tok-a", "tok-b"]);
+      await h.clock.flush();
+      statuses["tok-c"] = 401;
+      await session.leave(c.user.id);
+      await h.clock.flush();
+      expect(h.callsFor("UNLOCK").at(-1)?.token).toBe("tok-b");
+      expect(h.host.files.get("file1")!.lock).toBeNull();
+    } finally {
+      typing.destroy();
+      session.abandon();
+    }
+  });
+
+  test("finds the one editor among many who left whose access works", async () => {
+    const h = refusingHost({});
+    const tokens = ["tok-a", "tok-b", "tok-c", "tok-d"];
+    for (const token of tokens) addToken(h, token, `user-${token.at(-1)}`);
+    const joined = [];
+    for (const token of tokens) joined.push(await joinEditor(h, token));
+    const { session } = joined[0]!;
+    let down = true;
+    refuse(h, (request, token) => overrideOf(request) === "PUT" && (token !== "tok-a" ? 403 : down && 500));
+    const typing = await typist(session, joined[0]!);
+    try {
+      typing.type("kept ");
+      for (const { user } of [...joined.slice(1), joined[0]!]) await session.leave(user.id);
+      expect(session.awaitingFlushToken).toBe(true);
+      down = false;
+      await h.clock.advance(4 * 60_000);
+      expect(await saved(h, "kept")).toBe(true);
+    } finally {
+      typing.destroy();
+      session.abandon();
+    }
+  });
+
   /** The only editor leaves with unsaved edits while the host answers with that status. */
   async function lastOneLeaves(status: number, { tokenLife = 0, after = 0 } = {}) {
     const statuses: Record<string, number> = {};
     const h = refusingHost(statuses);
     const a = await joinEditor(h, "tok-a", tokenLife && h.clock.t + tokenLife);
     const { session } = a;
+    const viewer = await h.registry.join({ wopiSrc: SRC, accessToken: "tok-c", accessTokenTtl: 0, mode: "view" });
     const lost: unknown[] = [];
     session.on("lostFlush", (event) => lost.push(event));
     const typing = await typist(session, a);
     typing.type("last-edit ");
     typing.destroy();
+    await session.leave(viewer.user.id);
     statuses["tok-a"] = status;
     await h.clock.advance(after);
     const before = h.calls.length;
@@ -324,7 +408,7 @@ describe("the token of a user who left", () => {
     }
   });
 
-  for (const { tokenLife, after, back } of [{ tokenLife: 40_000, after: 20_000, back: 5_000 }, { tokenLife: 5 * 60_000, after: 0, back: 4 * 60_000 }]) {
+  for (const { tokenLife, after, back } of [{ tokenLife: 40_000, after: 20_000, back: 5_000 }, { tokenLife: 80_000, after: 0, back: 50_000 }, { tokenLife: 5 * 60_000, after: 0, back: 4 * 60_000 }]) {
     test(`saves the last edits before a token of ${tokenLife / 1000} s expires`, async () => {
       const { h, session, statuses } = await lastOneLeaves(500, { tokenLife, after });
       try {
@@ -369,34 +453,42 @@ describe("the token of a user who left", () => {
     }
   });
 
-  test("does not save over a change made by another program while the lock was lost", async () => {
+  for (const stay of [false, true]) test(`does not save over a change made by another program while the lock was lost (${stay ? "two editors" : "everybody has left"})`, async () => {
     const h = refusingHost({});
     const a = await joinEditor(h, "tok-a");
+    const b = stay ? await joinEditor(h, "tok-b") : null;
+    const present = b ? [a, b] : [a];
+    const pass = async (ms: number) => {
+      for (let at = 0; at < ms; at += AUTOSAVE_DEBOUNCE_MS) {
+        for (const { user } of present) if (session.isUserTokenValid(user.id)) session.heartbeat(user.id);
+        await h.clock.advance(AUTOSAVE_DEBOUNCE_MS);
+      }
+    };
     const { session } = a;
     const typing = await typist(session, a);
     const file = () => h.host.files.get("file1")!;
     let failing = (request: Request) => overrideOf(request) === "PUT";
-    refuse(h, (request) => failing(request) && 500);
+    refuse(h, (request, token) => stay && token === "tok-a" && overrideOf(request) === "LOCK" ? 403 : failing(request) && 500);
     try {
       typing.type("mine ");
       file().lock = "another program";
-      for (let at = 0; at <= LOCK_REFRESH_MS; at += AUTOSAVE_DEBOUNCE_MS) {
-        session.heartbeat(a.user.id);
-        await h.clock.advance(AUTOSAVE_DEBOUNCE_MS);
-      }
+      await pass(LOCK_REFRESH_MS + AUTOSAVE_DEBOUNCE_MS);
       expect(session.lockHeld).toBe(false);
-      await session.leave(a.user.id);
-      expect(session.awaitingFlushToken).toBe(true);
+      if (!stay) {
+        present.length = 0;
+        await session.leave(a.user.id);
+        expect(session.awaitingFlushToken).toBe(true);
+      }
       const theirs = sourceBytes("xlsx");
       h.host.setFile("file1", theirs, { lastModifiedTime: "2030-01-01T00:00:00.000Z" });
       file().lock = null;
       const uploads = putTokens(h).length;
       failing = (request) => request.method === "GET";
-      await h.clock.advance(2 * 60_000);
+      await pass(2 * 60_000);
       expect(session.lockHeld).toBe(true);
       expect(putTokens(h).length).toBe(uploads);
       failing = () => false;
-      await h.clock.advance(5 * 60_000);
+      await pass(5 * 60_000);
       expect(putTokens(h).length).toBe(uploads);
       expect(file().bytes).toEqual(theirs);
       expect(h.callsFor("PUT_RELATIVE")).toHaveLength(1);
