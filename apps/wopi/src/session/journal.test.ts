@@ -130,7 +130,7 @@ describe("FileJournal", () => {
     journal.delete();
     expect(existsSync(journal.path)).toBe(false);
     expect(readdirSync(dir).filter((n) => n.includes("secret"))).toEqual([]);
-  }, 30_000);
+  });
 
   for (const format of ["docx", "xlsx", "pptx"] as Format[]) {
     test(`edits, autosave, more edits and crash recovery saves every edit for ${format}`, async () => {
