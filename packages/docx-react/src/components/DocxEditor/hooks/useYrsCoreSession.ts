@@ -701,13 +701,14 @@ export function useYrsCoreSession(
               sourceReplaced: () => compatibilitySourceBufferRef.current !== undefined &&
                 compatibilityBaseRef.current?.originalBuffer !== compatibilitySourceBufferRef.current,
               documentProjection,
-              save: (comments, peer) => {
+              save: (comments, peer, onSaveReport) => {
                 const task = () => saveInOrder(async (stories) => {
                   if (stale()) throw new Error('The document changed while saving');
                   if (!worker.canSave()) throw new DocxWorkerSaveUnavailableError('No document worker');
                   return worker.save({
                     ...documentProjection(comments),
                     ...(peer ? { stories } : {}),
+                    onSaveReport,
                   }, peer, (apply) => dirtyStoriesRef.current.adoptWorkerSaveUpdates(apply));
                 });
                 const authority = hasEditorWorkerProposalRounds(next) ? registeredWorkerProposalAuthority(next) : null;

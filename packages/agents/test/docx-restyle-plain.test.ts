@@ -17,10 +17,18 @@ async function open(bytes: Uint8Array) {
 }
 afterEach(() => { opened.splice(0).forEach(doc => doc.close()); });
 
-async function restyleFixture(properties: string, runProperties: string) {
+function testRestyle(name: string, check: (defaults: string) => Promise<void>) {
+  test(name, async () => {
+    await check('<w:pPrDefault/>');
+    await check('');
+  }, 30_000);
+}
+
+async function restyleFixture(properties: string, runProperties: string, defaults: string) {
   const zip = await JSZip.loadAsync(await editFixture());
   const styles = await zip.file('word/styles.xml')!.async('string');
-  zip.file('word/styles.xml', styles.replace('<w:pPr><w:outlineLvl w:val="0"/></w:pPr>', STYLE_PROPERTIES));
+  zip.file('word/styles.xml', styles.replace('</w:docDefaults>', `${defaults}</w:docDefaults>`)
+    .replace('<w:pPr><w:outlineLvl w:val="0"/></w:pPr>', STYLE_PROPERTIES));
   const run = `<w:r>${runProperties}<w:t>Other</w:t></w:r>`;
   const paragraph = '<w:p w14:paraId="00004304">' + properties + run + '</w:p>';
   const document = (await zip.file('word/document.xml')!.async('string'))
@@ -55,8 +63,8 @@ for (const [name, sourceProperties, runProperties] of [
   ['with direct spacing', `<w:pPr><w:pStyle w:val="Normal"/>${DIRECT_SPACING}</w:pPr>`, ''],
   ['with direct run properties', '', '<w:rPr><w:lang w:val="de-DE"/></w:rPr>'],
 ] as const) {
-  test(`restyling a plain paragraph ${name} keeps new style properties inherited`, async () => {
-    const source = await restyleFixture(sourceProperties, runProperties);
+  testRestyle(`restyling a plain paragraph ${name} keeps new style properties inherited`, async defaults => {
+    const source = await restyleFixture(sourceProperties, runProperties, defaults);
     const doc = await open(source.bytes);
     await doc.edit({
       version: doc.list().version,
@@ -91,12 +99,12 @@ for (const [name, sourceProperties, runProperties] of [
     const updated = await open(await saved.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
     expectInherited(updated, '445566', 480, 1440, 40);
     expect(properties(updated).keepNext ?? null).toBeNull();
-  }, 30_000);
+  });
 }
 
 for (const [previous, next] of [['Heading1', 'Normal'], ['Normal', 'Heading1']] as const) {
-  test(`restyling a plain paragraph from ${previous} to ${next} exports only the style change`, async () => {
-    const source = await restyleFixture(`<w:pPr><w:pStyle w:val="${previous}"/></w:pPr>`, '');
+  testRestyle(`restyling a plain paragraph from ${previous} to ${next} exports only the style change`, async defaults => {
+    const source = await restyleFixture(`<w:pPr><w:pStyle w:val="${previous}"/></w:pPr>`, '', defaults);
     const doc = await open(source.bytes);
     await doc.edit({
       version: doc.list().version,
@@ -116,9 +124,14 @@ for (const [previous, next] of [['Heading1', 'Normal'], ['Normal', 'Heading1']] 
     if (next === 'Heading1') {
       expectInherited(reopened, '112233', 240, 720);
     } else {
-      for (const key of ['borders', 'spaceBefore', 'spaceAfter', 'indentLeft', 'keepNext']) {
+      for (const key of ['borders', 'spaceBefore', 'indentLeft', 'keepNext']) {
         expect(properties(reopened)[key] ?? null).toBeNull();
       }
+      if (defaults) {
+        expect(properties(reopened).spaceAfter ?? null).toBeNull();
+      } else {
+        expect(properties(reopened)).toMatchObject({ spaceAfter: 160, lineSpacing: 278, lineSpacingRule: 'auto' });
+      }
     }
-  }, 30_000);
+  });
 }

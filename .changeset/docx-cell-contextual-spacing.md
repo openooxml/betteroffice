@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-DOCX table cells now drop the space before the first paragraph and after the last when Word's contextual spacing applies.
+DOCX tables now match Word's contextual spacing at cell edges across previews, editing and collaboration. Inserted and pasted tables follow the destination document's settings immediately.

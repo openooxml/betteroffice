@@ -3825,6 +3825,53 @@ describe('peerless stage fit', () => {
     } finally { view.unmount(); }
   });
 
+  test('slide_previews_finish_loading_when_the_browser_never_goes_idle', async () => {
+    let now = 0, nextId = 0;
+    const pending = new Map<number, { callback: IdleRequestCallback; due: number }>();
+    const pendingPreviews = () => [...pending.values()].filter(({ due }) => Number.isFinite(due));
+    override(window, 'requestIdleCallback', { value: (callback: IdleRequestCallback, options?: IdleRequestOptions) => {
+      pending.set(++nextId, { callback, due: now + (options?.timeout ?? Infinity) });
+      return nextId;
+    } });
+    override(window, 'cancelIdleCallback', { value: (id: number) => pending.delete(id) });
+    const advance = (ms: number) => flushStage(() => {
+      now += ms;
+      for (const [id, { callback, due }] of pending) {
+        if (due > now) continue;
+        pending.delete(id);
+        callback({ didTimeout: true, timeRemaining: () => 0 });
+      }
+    });
+
+    const factory = spyOn(peerlessViewStoreFactory, 'create');
+    restorers.push(() => factory.mockRestore());
+    const value = session(true);
+    const { client } = value;
+    const inactive = ['second', 'third', 'fourth'];
+    addSlides(client, ...inactive);
+    client.thumbnail.mockImplementation((slideId) => Promise.resolve({
+      session: client.state.session, incarnation: client.state.incarnation, epoch: client.state.epoch,
+      slideId, slideRevision: 0, status: 'frame',
+      frame: { ...client.state.frame, slideId, slideIndex: inactive.indexOf(slideId) + 1 },
+    }));
+    const { view } = await mountedStage(value);
+    try {
+      const store = factory.mock.results[factory.mock.results.length - 1]!.value as ReturnType<typeof createPeerlessViewStore>;
+      for (const [index, slideId] of inactive.entries()) {
+        await advance(499);
+        expect(client.thumbnail).toHaveBeenCalledTimes(index);
+        await advance(1);
+        expect(client.thumbnail.mock.calls[index]?.[0]).toBe(slideId);
+        expect(store.getSnapshot().thumbnails.get(slideId)?.frame.slideId).toBe(slideId);
+      }
+      await flushStage(() => {
+        for (const listener of client.listeners) listener({ ...client.state, frame: undefined, dirtySlideIds: ['second'] });
+      });
+      expect(pendingPreviews()).toHaveLength(1);
+    } finally { view.unmount(); }
+    expect(pendingPreviews()).toHaveLength(0);
+  });
+
   test('superseded_thumbnail_caches_media_and_repaints_referencing_frames', async () => {
     const clock = stripClock();
     const images = heldBitmaps();
