@@ -4085,8 +4085,12 @@ fn a_control_with_two_text_elements_saves_with_a_table_patch() {
     fill_control(&doc, "1", "new");
     let borders = json!({"top": {"style": "double", "size": 8}});
     let sides = serde_json::from_value(borders.clone()).unwrap();
-    doc.set_cell_borders(&ctx(), &TableRange::cell(CellLoc::new("body", 0, 0, 0)), &sides)
-        .unwrap();
+    doc.set_cell_borders(
+        &ctx(),
+        &TableRange::cell(CellLoc::new("body", 0, 0, 0)),
+        &sides,
+    )
+    .unwrap();
     let plan = doc.paragraph_save_plan();
     let part = body_plan(&plan);
     assert_eq!(part.paragraph_patches.len(), 1);
@@ -4097,9 +4101,7 @@ fn a_control_with_two_text_elements_saves_with_a_table_patch() {
                 borders.clone();
         })
     });
-    assert!(
-        saved_document_xml(&saved).contains(r#"<w:top w:val="double" w:sz="8"/>"#)
-    );
+    assert!(saved_document_xml(&saved).contains(r#"<w:top w:val="double" w:sz="8"/>"#));
 }
 
 #[test]

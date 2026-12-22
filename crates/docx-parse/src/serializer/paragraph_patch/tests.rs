@@ -1275,7 +1275,11 @@ fn paragraph_patch_refuses_non_plain_control_fill_text() {
     let source = control_source("<w:text/>", "<w:r><w:t>old</w:t></w:r>");
     for value in ["a\u{2011}b", "a\u{ad}b", "a\u{f0a7}b", "a\u{fffe}b", "a\tb"] {
         let error = write(&source, &control_plan("old", value)).unwrap_err();
-        assert_eq!(error.code, PatchErrorCode::UnsupportedStructure, "{value:?}");
+        assert_eq!(
+            error.code,
+            PatchErrorCode::UnsupportedStructure,
+            "{value:?}"
+        );
         assert!(error.detail.starts_with("sdt:"), "{error}");
     }
 }

@@ -95,9 +95,8 @@ fn fill_control(
     text: &str,
 ) -> Result<(String, Vec<UnitV1>), Failure> {
     let invalid = || Failure::structure("sdt: expected a single plain text run");
-    let plain = text_parts(text).is_ok_and(|parts| {
-        parts.len() == 1 && matches!(parts[0], TextPart::Text(_))
-    });
+    let plain = text_parts(text)
+        .is_ok_and(|parts| parts.len() == 1 && matches!(parts[0], TextPart::Text(_)));
     if !patch.text_edits.is_empty()
         || !patch.run_edits.is_empty()
         || text.is_empty()
@@ -158,11 +157,9 @@ pub(super) fn write(
     if let Some(text) = &patch.control_text {
         return fill_control(source, lowered, patch, text);
     }
-    if lowered
-        .cells
-        .iter()
-        .any(|cell| cell.retained && matches!(&cell.unit, UnitV1::Atom { atom_kind, .. } if atom_kind == "sdt"))
-    {
+    if lowered.cells.iter().any(|cell| {
+        cell.retained && matches!(&cell.unit, UnitV1::Atom { atom_kind, .. } if atom_kind == "sdt")
+    }) {
         return Err(Failure::structure("sdt: unsupported element w:sdt"));
     }
     let current = patch.inheritance.is_current();
