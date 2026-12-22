@@ -1415,6 +1415,19 @@ fn empty_numeric_formula_results_are_missing_until_recalculation() {
 }
 
 #[test]
+fn an_empty_result_is_missing_where_every_formula_has_a_value_element() {
+    let bytes = one_sheet_package(
+        r#"<sheetData><row r="1"><c r="A1"><f>1+1</f><v></v></c></row></sheetData>"#,
+        &[],
+        Vec::new(),
+    );
+    assert_eq!(
+        cell(&export(&bytes, json!({})), 0, "A1").formula_result,
+        Some(XlsxFormulaResult::Missing)
+    );
+}
+
+#[test]
 fn an_empty_formula_string_is_a_result_only_with_a_value_element() {
     let stored = export(&blank_results_fixture(), json!({}));
     for (a1, result) in [
