@@ -40,6 +40,7 @@ export class UserSession {
   accessCheckAt = 0;
   accessChecks = 0;
   accessRefusedSince: number | null = null;
+  accessRefusals = 0;
 
   constructor(init: UserSessionInit) {
     this.id = randomBytes(32).toString("base64url");

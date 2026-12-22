@@ -219,7 +219,7 @@ describe("access is checked again while a document is open", () => {
       await s.session.leave(s.b.user.id);
       expect(s.session.awaitingFlushToken).toBe(true);
       delete s.answers["tok-b"];
-      await s.pass(2 * 60_000);
+      await s.pass(AUTOSAVE_MS);
       expect(await s.saved("leaving")).toBe(true);
       expect(s.h.callsFor("PUT").map((call) => call.token)).toEqual(["tok-b", "tok-b"]);
       expect(s.h.callsFor("UNLOCK").map((call) => call.token)).toEqual(["tok-b"]);
@@ -281,7 +281,8 @@ describe("access is checked again while a document is open", () => {
     const s = await openShared();
     const delayed = delayChecks(s, "tok-a");
     try {
-      await s.asked("tok-a", 2);
+      await s.asked("tok-a", s.checks("tok-a") + 1);
+      expect(delayed.waiting).toHaveLength(1);
       delayed.stop();
       expect(s.type(s.a.user.id, "taken over ").accepted).toBe(true);
       s.answers["tok-a"] = "readOnly";
@@ -309,6 +310,119 @@ describe("access is checked again while a document is open", () => {
       expect(s.checks("tok-b")).toBe(3);
     } finally {
       await delayed.deliver();
+      s.end();
+    }
+  });
+
+  test("a user is not put out when the host lets them in again before a running save ends", async () => {
+    const s = await openShared();
+    const reply = s.h.host.fetch.bind(s.h.host);
+    let uploading = false;
+    let finish = () => {};
+    const line = new Promise<void>((resolve) => { finish = resolve; });
+    s.h.host.fetch = async (request: Request) => {
+      if (request.headers.get("X-WOPI-Override") === "PUT") {
+        uploading = true;
+        await line;
+      }
+      return reply(request);
+    };
+    try {
+      s.answers["tok-b"] = 403;
+      await s.asked("tok-b", 5);
+      expect(s.type(s.a.user.id, "slow ").accepted).toBe(true);
+      const saving = s.session.requestSave(s.a.user.id);
+      for (let i = 0; i < 500 && !uploading; i += 1) await Bun.sleep(5);
+      expect(uploading).toBe(true);
+      await s.asked("tok-b", 6);
+      delete s.answers["tok-b"];
+      s.session.connect(s.b.user.id);
+      await s.asked("tok-b", 7);
+      finish();
+      expect((await saving).saved).toBe(true);
+      await s.h.clock.drain();
+      expect(s.out).toEqual([]);
+      expect(s.b.user.connected).toBe(true);
+    } finally {
+      finish();
+      s.end();
+    }
+  });
+
+  test("a check without an answer after a refused save puts nobody out", async () => {
+    const s = await openShared();
+    const reply = s.h.host.fetch.bind(s.h.host);
+    s.h.host.fetch = async (request: Request) => {
+      if (new URL(request.url).searchParams.get("access_token") !== "tok-a") return reply(request);
+      return new Response(null, { status: request.method === "GET" ? 503 : 403 });
+    };
+    try {
+      expect(s.type(s.a.user.id, "taken over ").accepted).toBe(true);
+      expect((await s.session.requestSave(s.a.user.id)).saved).toBe(true);
+      await s.h.clock.drain();
+      expect(s.out).toEqual([]);
+      expect(s.a.user.canWrite).toBe(true);
+    } finally {
+      s.end();
+    }
+  });
+
+  test("the file is unlocked when the edits of one who left are saved and the last editor may only read", async () => {
+    const s = await openShared();
+    try {
+      expect(s.type(s.b.user.id, "left behind ").accepted).toBe(true);
+      s.answers["tok-a"] = "readOnly";
+      await s.session.leave(s.b.user.id);
+      await s.pass(AUTOSAVE_MS);
+      await s.h.clock.drain();
+      expect(await s.saved("left behind")).toBe(true);
+      expect(s.h.callsFor("UNLOCK").map((call) => call.token)).toEqual(["tok-b"]);
+      expect(s.h.host.files.get("file1")!.lock).toBeNull();
+      expect(s.session.state).toBe("closed");
+    } finally {
+      s.end();
+    }
+  });
+
+  test("edits are kept while a user who may only read is there, also when the access of the one who left ends", async () => {
+    const s = await openShared();
+    const lost: unknown[] = [];
+    s.session.on("lostFlush", () => lost.push(true));
+    try {
+      s.answers["tok-b"] = "readOnly";
+      await s.pass(ACCESS_CHECK_MS);
+      expect(s.b.user.canWrite).toBe(false);
+      expect(s.type(s.a.user.id, "kept ").accepted).toBe(true);
+      s.answers["tok-a"] = 403;
+      await s.session.leave(s.a.user.id);
+      expect(s.session.awaitingFlushToken).toBe(true);
+      s.answers["tok-a"] = 401;
+      await s.pass(35 * 60_000);
+      expect(lost).toEqual([]);
+      expect(s.session.state).toBe("open");
+      delete s.answers["tok-b"];
+      await s.pass(ACCESS_CHECK_MS + 2 * AUTOSAVE_MS);
+      expect(await s.saved("kept")).toBe(true);
+    } finally {
+      s.end();
+    }
+  });
+
+  test("a refused user is out in the end, also when they are away between the checks", async () => {
+    const s = await openShared();
+    try {
+      s.answers["tok-b"] = 403;
+      await s.asked("tok-b", 3);
+      for (let i = 0; i < 4 && s.out.length === 0; i += 1) {
+        await s.session.disconnect(s.b.user.id);
+        s.only(s.a.user.id);
+        await s.pass(3 * 60_000);
+        s.session.connect(s.b.user.id);
+        s.only(s.a.user.id, s.b.user.id);
+        await s.pass(100_000);
+      }
+      expect(s.out).toEqual([s.b.user.id]);
+    } finally {
       s.end();
     }
   });
