@@ -540,7 +540,6 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
             !event.shiftKey && !event.altKey && linkAt(event);
           if (link) {
             linkPress.current = { ...link, x: event.clientX, y: event.clientY, released: false };
-            if (!selectable) event.preventDefault();
           }
           if (pinch.current || review.diff || !selectable) return;
           const geometryCursor = link ? 'pointer' : insertion.tool === 'select' ? shapes.geometryCursor(event) : null;

@@ -190,12 +190,15 @@ test('only the mirror follows a self-link', async () => {
   expect(onLinkClick).toHaveBeenCalledTimes(1);
 });
 
-test('a cancelled jump leaves focus alone', async () => {
+test('a cancelled jump leaves focus alone during click handling', async () => {
   const onLinkClick = mock((_link: PptxLink, event: React.MouseEvent<HTMLElement>) => event.preventDefault());
-  const { at, click, view } = await openLinks({ onLinkClick, readOnlySelection: false });
+  const { at, canvas, stage, view } = await openLinks({ onLinkClick, readOnlySelection: false });
   const mirror = view.getByTestId('pptx-slide-mirror');
+  const point = at(2, 'next');
+  fireEvent.pointerDown(canvas, point);
+  fireEvent.pointerUp(stage, point);
   act(() => mirror.focus());
-  click(at(2, 'next'));
+  fireEvent.click(stage, point);
   expect(onLinkClick).toHaveBeenCalledTimes(1);
   expect(document.activeElement).toBe(mirror);
 });
@@ -256,6 +259,18 @@ test.each([true, false])('a read-only click on a link opens it with readOnlySele
   expect(canvas.style.cursor).toBe('pointer');
   fireEvent.pointerMove(canvas, { ...at(3, 'unsafe'), buttons: 0 });
   expect(canvas.style.cursor).toBe(readOnlySelection ? 'text' : 'default');
+});
+
+test('a web link preserves pointerdown defaults and Page Down with readOnlySelection=false', async () => {
+  const { at, canvas, stage, slideIndex } = await openLinks({ readOnly: true, readOnlySelection: false });
+  const point = at(1, 'there');
+  expect(fireEvent.pointerDown(canvas, point)).toBe(true);
+  fireEvent.pointerUp(stage, point);
+  fireEvent.click(stage, point);
+  expect(opened).toHaveBeenCalledWith(href, '_blank', 'noopener,noreferrer');
+  expect(slideIndex()).toBe(0);
+  fireEvent.keyDown(stage, { key: 'PageDown' });
+  await waitFor(() => expect(slideIndex()).toBe(1));
 });
 
 test('a slide link moves the read-only view to its slide and keeps slide keys working', async () => {
@@ -433,6 +448,14 @@ test('link hits follow rotation, partial runs and covering shapes', () => {
   expect(slideLinkAt(list, { x: 130, y: 110 })).toBeNull();
   const cover = { kind: 'image', objectId: 2, shapeId: 'b', name: '', x: 200, y: 20, w: 40, h: 60 } as const;
   expect(slideLinkAt({ ...list, primitives: [...list.primitives, cover] }, { x: 210, y: 50 })).toBeNull();
+});
+
+test('a slide background leaves links clickable while smaller anonymous artwork covers them', () => {
+  const list = rotatedLink();
+  const cover = { kind: 'image', objectId: 2, name: '', x: 0, y: 0, w: list.width, h: list.height } as const;
+  const point = { x: 210, y: 50 };
+  expect(links.slideLinkAt({ ...list, primitives: [...list.primitives, cover] }, point)).toEqual({ kind: 'url', href });
+  expect(links.slideLinkAt({ ...list, primitives: [...list.primitives, { ...cover, w: list.width - 1 }] }, point)).toBeNull();
 });
 
 test('later anonymous artwork blocks links', () => {
