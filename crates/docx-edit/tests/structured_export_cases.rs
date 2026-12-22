@@ -1938,6 +1938,379 @@ fn field_result_wrappers_do_not_count_as_blocks() {
     }
 }
 
+fn box_shape(id: u32, blocks: &str) -> String {
+    format!(
+        r#"<wps:wsp><wps:cNvPr id="{id}" name="Box"/><wps:cNvSpPr txBox="1"/>
+        <wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm>
+        <a:prstGeom prst="rect"/></wps:spPr><wps:txbx><w:txbxContent>{blocks}</w:txbxContent>
+        </wps:txbx><wps:bodyPr/></wps:wsp>"#
+    )
+}
+
+fn drawing(id: u32, kind: &str, shape: &str) -> String {
+    format!(
+        r#"<w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/>
+        <wp:docPr id="{id}" name="Box"/><a:graphic>
+        <a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessing{kind}">
+        {shape}</a:graphicData></a:graphic></wp:inline></w:drawing>"#
+    )
+}
+
+fn box_run(id: u32, blocks: &str) -> String {
+    let shape = drawing(id, "Shape", &box_shape(id, blocks));
+    format!("<w:r>{shape}</w:r>")
+}
+
+fn box_text(id: u32, text: &str) -> String {
+    box_run(id, &format!("<w:p>{}</w:p>", run(text)))
+}
+
+fn vml_box(blocks: &str) -> String {
+    format!(
+        r#"<w:pict xmlns:v="urn:schemas-microsoft-com:vml">
+        <v:shape style="width:72pt;height:72pt"><v:textbox><w:txbxContent>{blocks}</w:txbxContent>
+        </v:textbox></v:shape></w:pict>"#
+    )
+}
+
+fn box_markdown(xml: &str) -> MarkdownContent {
+    export_docx_markdown(&Package::new(xml).bytes(), &options(RevisionView::Accepted)).unwrap()
+}
+
+#[test]
+fn only_direct_markdown_quotes_a_box_once_instead_of_its_fallback() {
+    let blocks = format!("<w:p>{}</w:p><w:p>{}</w:p>", run("First"), run("Second"));
+    let choice = drawing(1, "Shape", &box_shape(1, &blocks));
+    let fallback = vml_box(&blocks);
+    let xml = format!(
+        r#"<w:p>{}<w:r><mc:AlternateContent
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+        <mc:Choice Requires="wps">{choice}</mc:Choice><mc:Fallback>{fallback}</mc:Fallback>
+        </mc:AlternateContent></w:r>{}</w:p>"#,
+        run("Before"),
+        run("After")
+    );
+    let bytes = Package::new(&xml).bytes();
+    let options = options(RevisionView::Accepted);
+    let direct = export_docx_markdown(&bytes, &options).unwrap();
+    assert!(
+        direct
+            .markdown
+            .ends_with("BeforeAfter\n\n> First\n>\n> Second\n")
+    );
+    assert_eq!(direct.markdown.matches("First").count(), 1);
+    assert_eq!(direct.anchors.len(), 1);
+    assert!(!direct.markdown.contains("docx-unsupported"));
+    assert!(
+        !direct
+            .diagnostics
+            .iter()
+            .any(|note| note.code == DiagnosticCode::UnsupportedContent)
+    );
+
+    let content = export(&bytes, &options);
+    assert_eq!(labels(&body(&content)[0]), ["Before", "<wps:txbx>", "After"]);
+    assert_eq!(count(&content, DiagnosticCode::UnsupportedContent), 1);
+    assert!(!serde_json::to_string(&content).unwrap().contains("First"));
+    let rendered = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+    assert!(
+        rendered
+            .markdown
+            .contains("<!-- docx-unsupported: wps:txbx -->Box")
+    );
+    assert!(!rendered.markdown.contains("First"));
+}
+
+#[test]
+fn vml_and_drawingml_boxes_follow_the_same_heading_in_order() {
+    let vml = vml_box(&format!("<w:p>{}</w:p>", run("Legacy")));
+    let shape = box_text(2, "Modern").replace(r#" txBox="1""#, "");
+    let xml = format!(
+        r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>{}<w:r>{vml}</w:r>{shape}</w:p>"#,
+        run("Title")
+    );
+    let result = box_markdown(&xml);
+    assert!(result.markdown.ends_with("# Title\n\n> Legacy\n\n> Modern\n"));
+    assert_eq!(result.anchors.len(), 1);
+}
+
+#[test]
+fn nested_group_keeps_its_marker_and_quotes_its_members() {
+    let properties = r#"<wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm>
+        <a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/>
+        <a:chOff x="0" y="0"/><a:chExt cx="914400" cy="914400"/></a:xfrm></wpg:grpSpPr>"#;
+    let group = format!(
+        r#"<wpg:wgp xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup">
+        {properties}{}<wpg:grpSp>{properties}{}</wpg:grpSp></wpg:wgp>"#,
+        box_shape(2, &format!("<w:p>{}</w:p>", run("One"))),
+        box_shape(3, &format!("<w:p>{}</w:p>", run("Two")))
+    );
+    let xml = format!("<w:p><w:r>{}</w:r></w:p>", drawing(1, "Group", &group));
+    let result = box_markdown(&xml);
+    assert!(result.markdown.contains("<!-- docx-unsupported: wps:wsp -->"));
+    assert!(result.markdown.ends_with("> One\n\n> Two\n"));
+    assert_eq!(result.anchors.len(), 1);
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|note| note.message.contains("wps:wsp is not represented"))
+    );
+}
+
+#[test]
+fn boxes_stay_in_their_cell_and_header() {
+    let xml = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p>{}{}</w:p>
+        </w:tc></w:tr></w:tbl>
+        <w:sectPr><w:headerReference w:type="default" r:id="rIdA"/></w:sectPr>"#,
+        run("Cell"),
+        box_text(1, "&lt;inner&gt;")
+    );
+    let header = format!(
+        "<w:hdr {}><w:p>{}{}</w:p></w:hdr>",
+        fixture::namespaces(),
+        run("Top"),
+        box_text(2, "Header box")
+    );
+    let bytes = Package::new(&xml)
+        .part("header1.xml", "rIdA", "header", "header", &header)
+        .bytes();
+    let options = with_stories(
+        RevisionView::Accepted,
+        &[StorySelection::Body, StorySelection::Headers],
+    );
+    let result = export_docx_markdown(&bytes, &options).unwrap();
+    assert!(
+        result
+            .markdown
+            .contains("<p>Cell</p><blockquote><p>&lt;inner&gt;</p></blockquote></td>")
+    );
+    let (_, header) = result.markdown.split_once(" header -->").unwrap();
+    assert!(header.contains("Top\n\n> Header box"));
+}
+
+#[test]
+fn comment_paragraphs_with_the_same_anchor_keep_their_own_boxes() {
+    let xml = format!(
+        r#"<w:p><w:commentRangeStart w:id="1"/>{}<w:commentRangeEnd w:id="1"/>
+        <w:r><w:commentReference w:id="1"/></w:r></w:p>"#,
+        run("Body")
+    );
+    let comments = format!(
+        r#"<w:comments {}><w:comment w:id="1" w:author="Ann">
+        <w:p>{}{}</w:p><w:p>{}{}</w:p></w:comment></w:comments>"#,
+        fixture::namespaces(),
+        run("One"),
+        box_text(1, "First"),
+        run("Two"),
+        box_text(2, "Second")
+    );
+    let bytes = Package::new(&xml)
+        .part("comments.xml", "rIdComments", COMMENTS, COMMENTS, &comments)
+        .bytes();
+    let options = with_stories(RevisionView::Accepted, &[StorySelection::Comments]);
+    let result = export_docx_markdown(&bytes, &options).unwrap();
+    assert!(
+        result
+            .markdown
+            .contains("One\n\n> First\n\n<!-- docx-export:1 -->")
+    );
+    assert!(result.markdown.ends_with("Two\n\n> Second\n"));
+    assert_eq!(result.anchors.len(), 2);
+}
+
+#[test]
+fn a_box_in_a_list_has_its_own_numbering_and_table() {
+    let numbering = numbering_part(
+        r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/>
+        <w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>"#,
+        r#"<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#,
+    );
+    let blocks = format!(
+        r#"{}<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+        <w:tr><w:tc><w:p>{}</w:p></w:tc></w:tr></w:tbl>"#,
+        numbered("0E820001", 1, 0, "Inner"),
+        run("Grid")
+    );
+    let first = numbered("0E820002", 1, 0, "Outer")
+        .replace("</w:p>", &format!("{}</w:p>", box_run(1, &blocks)));
+    let xml = first + &numbered("0E820003", 1, 0, "Next");
+    let bytes = Package::new(&xml).numbering(&numbering).bytes();
+    let result = export_docx_markdown(&bytes, &options(RevisionView::Accepted)).unwrap();
+    assert!(
+        result
+            .markdown
+            .contains("1. Outer\n\n> 1. Inner\n>\n> | Grid |\n> | --- |\n\n")
+    );
+    assert!(result.markdown.contains("2. Next"));
+    assert_eq!(result.anchors.len(), 2);
+}
+
+#[test]
+fn box_paragraphs_follow_visibility_and_revision_view() {
+    let blocks = format!(
+        r#"<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>Secret</w:t></w:r></w:p>
+        <w:p><w:del w:id="1" w:author="Ann"><w:r><w:delText>Old</w:delText></w:r></w:del></w:p>
+        <w:p>{}</w:p>"#,
+        run("Shown")
+    );
+    let bytes = Package::new(&para("0E820004", &box_run(1, &blocks))).bytes();
+    for options in visibility_options() {
+        let result = export_docx_markdown(&bytes, &options).unwrap();
+        assert!(result.markdown.contains("> Shown"));
+        assert!(!result.markdown.contains("Secret"));
+        assert_eq!(
+            result.markdown.contains("Old"),
+            options.revision_view != RevisionView::Accepted
+        );
+        assert_eq!(
+            result.markdown.contains("Old</del>"),
+            options.revision_view == RevisionView::Markup
+        );
+        assert_note(&result, OMITTED_NOTE);
+    }
+}
+
+#[test]
+fn hidden_and_empty_boxes_add_no_quote() {
+    let hidden = box_text(1, "Secret").replacen("<w:r>", "<w:r><w:rPr><w:vanish/></w:rPr>", 1);
+    let result = box_markdown(&para("0E820005", &hidden));
+    assert!(!result.markdown.contains("Secret"));
+    assert!(!result.markdown.contains("docx-unsupported"));
+    assert_note(&result, OMITTED_NOTE);
+    let empty = box_markdown(&para("0E820006", &box_run(2, "<w:p/>")));
+    assert!(empty.markdown.contains("<!-- docx-unsupported: wps:"));
+    assert!(!empty.markdown.contains("\n>"));
+}
+
+#[test]
+fn nested_boxes_escape_line_starts_and_show_form_states() {
+    let blocks = format!(
+        "<w:p><w:r><w:t># title</w:t><w:br/><w:t>1. entry</w:t></w:r>{}</w:p><w:p>{}</w:p>",
+        box_text(2, "- nested"),
+        checkbox("<w:checked/>", "")
+    );
+    let result = box_markdown(&para("0E820007", &box_run(1, &blocks)));
+    assert!(result.markdown.contains("> \\# title\\\n> 1\\. entry"));
+    assert!(result.markdown.contains("> > \\- nested"));
+    assert!(result.markdown.contains("> ☒"));
+    assert_eq!(result.anchors.len(), 1);
+}
+
+#[test]
+fn a_box_is_visible_even_when_all_the_heading_runs_are_hidden() {
+    let blocks = r#"<w:p><w:hyperlink w:anchor="target">
+        <w:r><w:sym w:font="Symbol" w:char="F061"/></w:r></w:hyperlink></w:p>"#;
+    let xml = format!(
+        r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>
+        <w:r><w:rPr><w:vanish/></w:rPr><w:t>Secret</w:t></w:r>{}</w:p>"#,
+        box_run(1, blocks)
+    );
+    let result = box_markdown(&xml);
+    assert!(
+        result
+            .markdown
+            .ends_with("<!-- docx-export:0 -->\n\n> [α](#target)\n")
+    );
+    assert_eq!(result.anchors.len(), 1);
+    assert_note(&result, OMITTED_NOTE);
+}
+
+#[test]
+fn a_reference_inside_a_box_keeps_a_note_with_a_hidden_body_reference() {
+    let reference = r#"<w:footnoteReference w:id="1"/>"#;
+    let hidden = format!("<w:r><w:rPr><w:vanish/></w:rPr>{reference}</w:r>");
+    let boxed = box_run(1, &format!("<w:p><w:r>{reference}</w:r></w:p>"));
+    let notes = format!(
+        r#"<w:footnotes {}><w:footnote w:id="1"><w:p>{}</w:p></w:footnote></w:footnotes>"#,
+        fixture::namespaces(),
+        run("Note text")
+    );
+    let bytes = Package::new(&format!("<w:p>{hidden}{boxed}</w:p>"))
+        .part("footnotes.xml", "rIdNotes", "footnotes", "footnotes", &notes)
+        .bytes();
+    let options = with_stories(
+        RevisionView::Accepted,
+        &[StorySelection::Body, StorySelection::Footnotes],
+    );
+    let result = export_docx_markdown(&bytes, &options).unwrap();
+    assert!(result.markdown.contains("> [^fn-1]"));
+    assert!(result.markdown.contains("[^fn-1]: Note text"));
+}
+
+#[test]
+fn a_box_and_its_owner_fit_or_stop_together() {
+    let xml = format!(
+        "<w:p>{}</w:p><w:p>{}{}</w:p>",
+        run("Prefix"),
+        run("Owner"),
+        box_text(1, &"x".repeat(8192))
+    );
+    let bytes = Package::new(&xml).bytes();
+    for (max_bytes, max_blocks) in [(Some(4096), None), (None, Some(2))] {
+        let options = ExportOptions {
+            max_bytes,
+            max_blocks,
+            ..options(RevisionView::Accepted)
+        };
+        let result = export_docx_markdown(&bytes, &options).unwrap();
+        assert!(result.truncated);
+        assert!(result.markdown.ends_with("Prefix\n"));
+        assert_eq!(result.anchors.len(), 1);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|note| note.code == DiagnosticCode::Truncated)
+        );
+    }
+    let options = ExportOptions {
+        max_blocks: Some(3),
+        ..options(RevisionView::Accepted)
+    };
+    let result = export_docx_markdown(&bytes, &options).unwrap();
+    assert!(!result.truncated);
+    assert!(result.markdown.contains("Owner\n\n> xxxx"));
+    let bytes = Package::new(&format!("{xml}<w:p>{}</w:p>", run("After"))).bytes();
+    let result = export_docx_markdown(&bytes, &options).unwrap();
+    assert!(result.truncated);
+    assert!(result.markdown.contains("Owner\n\n> xxxx"));
+    assert!(!result.markdown.contains("After"));
+}
+
+#[test]
+fn edited_markdown_still_quotes_boxes() {
+    let bytes = Package::new(&para("0E820008", &box_text(1, "Inside"))).bytes();
+    let doc = open(&bytes);
+    doc.insert_text(
+        &EditCtx::local("", ""),
+        docx_edit::Position::new("body", 0),
+        "Edited",
+        docx_edit::FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let options = options(RevisionView::Accepted);
+    let result = doc.export_markdown(&options).unwrap().content;
+    assert!(result.markdown.ends_with("Edited\n\n> Inside\n"));
+}
+
+#[test]
+fn empty_headings_only_write_their_marker_in_both_markdown_calls() {
+    let xml = r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:p>"#;
+    let bytes = Package::new(xml).bytes();
+    let options = options(RevisionView::Accepted);
+    let content = export(&bytes, &options);
+    assert!(matches!(body(&content)[0].content, BlockKind::Heading { .. }));
+    for result in [
+        export_docx_markdown(&bytes, &options).unwrap(),
+        render_docx_markdown(&content, &MarkdownOptions::default()).unwrap(),
+    ] {
+        assert!(result.markdown.ends_with("<!-- docx-export:0 -->\n"));
+        assert_eq!(result.anchors.len(), 1);
+    }
+}
+
 const VISIBLE_NOTE: &str = "Hidden text is rendered as visible text.";
 const OMITTED_NOTE: &str = "Hidden text is left out.";
 

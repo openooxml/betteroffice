@@ -16,6 +16,7 @@ mod walk;
 
 pub(crate) use walk::header_footer_index;
 
+use std::collections::HashMap;
 use std::fmt;
 
 use serde::de::Error as _;
@@ -706,6 +707,29 @@ impl Resolved {
     }
 }
 
+type TextBoxes = HashMap<String, Vec<Vec<Block>>>;
+
+pub(crate) struct Exported {
+    pub(crate) structure: DocxStructuredContent,
+    boxes: TextBoxes,
+}
+
+impl Exported {
+    fn markdown(
+        &self,
+        options: &ExportOptions,
+        omit_hidden: bool,
+    ) -> Result<MarkdownContent, ExportFailure> {
+        markdown::render(
+            &self.structure,
+            options.max_bytes,
+            Default::default(),
+            omit_hidden,
+            (!self.boxes.is_empty()).then_some(&self.boxes),
+        )
+    }
+}
+
 impl EditingDoc {
     /// Exports the committed state with the version it was read at. Anchors are scoped to that
     /// version. Nothing is mutated, minted or published.
@@ -722,7 +746,11 @@ impl EditingDoc {
         options: &ExportOptions,
         scope: AnchorScope,
     ) -> Result<ExportRead<DocxStructuredContent>, ExportRefusal> {
-        self.export_content(options, scope, false, false)
+        let read = self.export_content(options, scope, false, false)?;
+        Ok(ExportRead {
+            version: read.version,
+            content: read.content.structure,
+        })
     }
 
     fn export_content(
@@ -731,7 +759,7 @@ impl EditingDoc {
         scope: AnchorScope,
         markdown: bool,
         omit_hidden: bool,
-    ) -> Result<ExportRead<DocxStructuredContent>, ExportRefusal> {
+    ) -> Result<ExportRead<Exported>, ExportRefusal> {
         let version = self.version();
         let refuse = |failure| ExportRefusal {
             version: version.clone(),
@@ -754,24 +782,21 @@ impl EditingDoc {
     /// [`EditingDoc::export_structured`] rendered as Markdown from that one read.
     /// Text hidden in Word is left out until the document is first changed; after that it is
     /// printed.
-    /// Direct export shows the state of empty checkbox and drop-down form fields and of empty
-    /// checkbox controls, while rendering an already exported structure leaves them empty.
+    /// Only direct Markdown export includes the text of text boxes and the state
+    /// of empty checkbox and drop-down fields and empty checkbox controls.
     pub fn export_markdown(
         &self,
         options: &ExportOptions,
     ) -> Result<ExportRead<MarkdownContent>, ExportRefusal> {
         let omit_hidden = self.unchanged_since_seeded();
         let read = self.export_content(options, AnchorScope::Session, true, omit_hidden)?;
-        let rendered = markdown::render(
-            &read.content,
-            options.max_bytes,
-            Default::default(),
-            omit_hidden,
-        )
-        .map_err(|failure| ExportRefusal {
-            version: read.version.clone(),
-            failure,
-        })?;
+        let rendered = read
+            .content
+            .markdown(options, omit_hidden)
+            .map_err(|failure| ExportRefusal {
+                version: read.version.clone(),
+                failure,
+            })?;
         Ok(ExportRead {
             version: read.version,
             content: rendered,
@@ -784,12 +809,14 @@ pub fn export_docx_structured(
     bytes: &[u8],
     options: &ExportOptions,
 ) -> Result<DocxStructuredContent, ExportError> {
-    with_exported_docx(bytes, options, false, std::convert::identity)
+    with_exported_docx(bytes, options, false, |result| {
+        result.map(|doc| doc.structure)
+    })
 }
 
 /// [`export_docx_structured`] rendered as Markdown.
-/// Direct export shows the state of empty checkbox and drop-down form fields and of empty
-/// checkbox controls, while rendering an already exported structure leaves them empty.
+/// Only direct Markdown export includes the text of text boxes and the state
+/// of empty checkbox and drop-down fields and empty checkbox controls.
 pub fn export_docx_markdown(
     bytes: &[u8],
     options: &ExportOptions,
@@ -800,22 +827,17 @@ pub fn export_docx_markdown(
 }
 
 pub(crate) fn markdown_snapshot(
-    content: Result<DocxStructuredContent, ExportError>,
+    content: Result<Exported, ExportError>,
     options: &ExportOptions,
 ) -> Result<MarkdownContent, ExportError> {
-    Ok(markdown::render(
-        &content?,
-        options.max_bytes,
-        Default::default(),
-        true,
-    )?)
+    Ok(content?.markdown(options, true)?)
 }
 
 pub(crate) fn with_exported_docx<T>(
     bytes: &[u8],
     options: &ExportOptions,
     markdown: bool,
-    finish: impl FnOnce(Result<DocxStructuredContent, ExportError>) -> T,
+    finish: impl FnOnce(Result<Exported, ExportError>) -> T,
 ) -> T {
     let mut resolved = match Resolved::new(options) {
         Ok(resolved) => resolved,
@@ -841,11 +863,11 @@ pub fn export_package_structured(
 ) -> Result<DocxStructuredContent, ExportError> {
     let resolved = Resolved::new(options)?;
     let parts = source::SourceParts::new(parts.to_vec());
-    snapshot(envelope, Some(&parts), &resolved)
+    snapshot(envelope, Some(&parts), &resolved).map(|doc| doc.structure)
 }
 
-/// Direct export shows the state of empty checkbox and drop-down form fields and of empty
-/// checkbox controls, while rendering an already exported structure leaves them empty.
+/// Only direct Markdown export includes the text of text boxes and the state
+/// of empty checkbox and drop-down fields and empty checkbox controls.
 #[doc(hidden)]
 pub fn export_package_markdown(
     envelope: docx_parse::S9WireEnvelope,
@@ -866,7 +888,7 @@ fn snapshot(
     envelope: docx_parse::S9WireEnvelope,
     parts: Option<&source::SourceParts>,
     options: &Resolved,
-) -> Result<DocxStructuredContent, ExportError> {
+) -> Result<Exported, ExportError> {
     let doc = EditingDoc::new(SNAPSHOT_CLIENT_ID);
     crate::seed::seed_parsed_docx_with(&doc, envelope, parts).map_err(ExportError::Parse)?;
     Ok(walk::export(&doc, options, AnchorScope::Snapshot))

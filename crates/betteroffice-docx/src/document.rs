@@ -503,8 +503,8 @@ impl Document {
     }
 
     /// [`Document::export_structured`] rendered as Markdown.
-    /// Direct export shows the state of empty checkbox and drop-down form fields and of empty
-    /// checkbox controls, while rendering an already exported structure leaves them empty.
+    /// Only direct Markdown export includes the text of text boxes and the state
+    /// of empty checkbox and drop-down fields and empty checkbox controls.
     pub fn export_markdown(&self, options: &ExportOptions) -> Result<MarkdownContent> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             Ok(export_package_markdown(

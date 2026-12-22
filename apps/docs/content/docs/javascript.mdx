@@ -1334,10 +1334,10 @@ what a reader sees, Markdown uses the inline's `displayText`.
 A list number its format cannot write, such as a Roman numeral past 3,999, is
 drawn and exported without a marker, with an `unsupported-numbering` diagnostic.
 Fields export their cached result and are never evaluated; images export alt
-text and relationship metadata, not image data. `exportDocxMarkdown` differs
-from the structured content in two ways: it leaves out text that Word hides, and
-it shows the state of empty checkbox and drop-down form fields and of empty
-checkbox controls. A live session does the same, but prints hidden text once the
+text and relationship metadata, not image data. Only direct Markdown export
+includes the text of text boxes and the state of empty checkbox and drop-down
+fields and empty checkbox controls. `exportDocxMarkdown` leaves out text that
+Word hides. A live session does the same, but prints hidden text once the
 document has been changed. On a live session,
 `session.exportStructured(options)` and `session.exportMarkdown(options)` return
 the content with the version its anchors belong to, without committing or

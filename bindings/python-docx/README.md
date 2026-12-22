@@ -97,9 +97,8 @@ items, tables and content controls, each with the location it was read from, and
 required (`accepted`, `original`, or `markup`); only the body is exported unless
 `stories` selects `headers`, `footers`, `footnotes`, `endnotes` or `comments`.
 Fields export cached results; images export alt text and relationship metadata.
-Direct export shows the state of empty checkbox and drop-down form fields and
-of empty checkbox controls, while rendering an already exported structure
-leaves them empty.
+Only direct Markdown export includes the text of text boxes and the state
+of empty checkbox and drop-down fields and empty checkbox controls.
 `max_blocks` and `max_bytes` stop the export at a whole block and set
 `truncated`. `export_markdown` and `render_docx_markdown(content)` add a
 `<!-- docx-export:N -->` marker per block, mapped to its anchor in `anchors`.

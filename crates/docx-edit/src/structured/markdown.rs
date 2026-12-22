@@ -14,8 +14,8 @@ use super::{
     DocxSnapshotLayoutMap, DocxStructuredContent, ExportFailure, ExportPage, FormattingMark,
     FragmentSlice, HeadingInfo, Inline, InlineKind, Link, ListInfo, MarkdownAnchor,
     MarkdownContent, MarkdownOptions, NoteKind, PageFragment, PageMarkdownOptions, Revision,
-    RevisionKind, Severity, StoryKind, TableData, VerticalMerge, byte_limit, export_fingerprint,
-    invalid_options,
+    RevisionKind, Severity, StoryKind, TableData, TextBoxes, VerticalMerge, byte_limit,
+    export_fingerprint, invalid_options,
 };
 
 /// Renders `content` as Markdown within `options.max_bytes`, stopping at a block boundary.
@@ -24,7 +24,7 @@ pub fn render_docx_markdown(
     content: &DocxStructuredContent,
     options: &MarkdownOptions,
 ) -> Result<MarkdownContent, ExportFailure> {
-    render(content, options.max_bytes, HashMap::new(), false)
+    render(content, options.max_bytes, HashMap::new(), false, None)
 }
 
 /// The page map of a paged export, as Markdown page markers read it.
@@ -102,7 +102,7 @@ pub fn render_docx_markdown_with_pages(
             annotations.insert(node.to_owned(), marker);
         }
     }
-    render(content, options.max_bytes, annotations, false)
+    render(content, options.max_bytes, annotations, false, None)
 }
 
 /// A displayed page label with everything but ASCII letters and digits percent-encoded.
@@ -123,6 +123,7 @@ pub(super) fn render(
     max_bytes: Option<u32>,
     pages: HashMap<String, String>,
     omit_hidden: bool,
+    boxes: Option<&TextBoxes>,
 ) -> Result<MarkdownContent, ExportFailure> {
     let max_bytes = byte_limit(max_bytes)?;
     let mut renderer = Renderer {
@@ -135,10 +136,12 @@ pub(super) fn render(
         max_bytes,
         truncated: false,
         in_list: false,
+        quoting: false,
+        boxes,
         omit_hidden,
         pages,
     };
-    let hidden_notes = omit_hidden.then(|| hidden_notes(content));
+    let hidden_notes = omit_hidden.then(|| hidden_notes(content, boxes));
     'stories: for story in &content.stories {
         let note = match (story.kind, story.note_id.as_deref()) {
             (StoryKind::Footnote, Some(id)) => Some(("fn", id)),
@@ -213,7 +216,7 @@ const HIDDEN: &str = "Hidden text is left out.";
 pub(super) const HIDDEN_VISIBLE: &str = "Hidden text is rendered as visible text.";
 
 #[derive(Default)]
-struct Renderer {
+struct Renderer<'a> {
     output: String,
     anchors: Vec<MarkdownAnchor>,
     lossy: BTreeSet<(DiagnosticCode, &'static str)>,
@@ -226,6 +229,8 @@ struct Renderer {
     max_bytes: usize,
     truncated: bool,
     in_list: bool,
+    quoting: bool,
+    boxes: Option<&'a TextBoxes>,
     omit_hidden: bool,
     /// Page markers by block id.
     pages: HashMap<String, String>,
@@ -609,7 +614,7 @@ fn paragraph_of(block: &Block) -> Option<&[Inline]> {
 }
 
 /// None for inlines that would produce no text even without a hidden mark.
-fn inline_visible(inline: &Inline) -> Option<bool> {
+pub(super) fn inline_visible(inline: &Inline) -> Option<bool> {
     match &inline.content {
         InlineKind::Field {
             cached_result: CachedResult::Inline { inlines },
@@ -651,25 +656,43 @@ fn note_prefix(kind: NoteKind) -> &'static str {
 
 type NoteKey<'a> = (&'static str, &'a str);
 
-fn hidden_notes(content: &DocxStructuredContent) -> HashSet<NoteKey<'_>> {
-    fn scan_blocks<'a>(blocks: &'a [Block], visit: &mut impl FnMut(NoteKey<'a>, bool)) {
+fn hidden_notes<'a>(
+    content: &'a DocxStructuredContent,
+    boxes: Option<&'a TextBoxes>,
+) -> HashSet<NoteKey<'a>> {
+    fn scan_blocks<'a>(
+        blocks: &'a [Block],
+        boxes: Option<&'a TextBoxes>,
+        visit: &mut impl FnMut(NoteKey<'a>, bool),
+    ) {
         for block in blocks {
             match &block.content {
                 BlockKind::Table { table } => {
                     for cell in table.rows.iter().flat_map(|row| &row.cells) {
-                        scan_blocks(&cell.blocks, visit);
+                        scan_blocks(&cell.blocks, boxes, visit);
                     }
                 }
-                BlockKind::ContentControl { blocks, .. } => scan_blocks(blocks, visit),
+                BlockKind::ContentControl { blocks, .. } => scan_blocks(blocks, boxes, visit),
                 BlockKind::Paragraph { paragraph }
                 | BlockKind::Heading { paragraph, .. }
-                | BlockKind::ListItem { paragraph, .. } => scan_inlines(&paragraph.inlines, visit),
+                | BlockKind::ListItem { paragraph, .. } => {
+                    scan_inlines(&paragraph.inlines, boxes, visit);
+                    if let Some(stories) = boxes.and_then(|boxes| boxes.get(&block.id)) {
+                        for story in stories {
+                            scan_blocks(story, boxes, visit);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
     }
 
-    fn scan_inlines<'a>(inlines: &'a [Inline], visit: &mut impl FnMut(NoteKey<'a>, bool)) {
+    fn scan_inlines<'a>(
+        inlines: &'a [Inline],
+        boxes: Option<&'a TextBoxes>,
+        visit: &mut impl FnMut(NoteKey<'a>, bool),
+    ) {
         for inline in inlines {
             match &inline.content {
                 InlineKind::NoteReference {
@@ -681,12 +704,12 @@ fn hidden_notes(content: &DocxStructuredContent) -> HashSet<NoteKey<'_>> {
                 InlineKind::Field {
                     cached_result: CachedResult::Blocks { blocks },
                     ..
-                } => scan_blocks(blocks, visit),
+                } => scan_blocks(blocks, boxes, visit),
                 InlineKind::Field {
                     cached_result: CachedResult::Inline { inlines },
                     ..
                 }
-                | InlineKind::ContentControl { inlines, .. } => scan_inlines(inlines, visit),
+                | InlineKind::ContentControl { inlines, .. } => scan_inlines(inlines, boxes, visit),
                 _ => {}
             }
         }
@@ -701,7 +724,7 @@ fn hidden_notes(content: &DocxStructuredContent) -> HashSet<NoteKey<'_>> {
         return hidden;
     }
     for story in &content.stories {
-        scan_blocks(&story.blocks, &mut |key, visible| {
+        scan_blocks(&story.blocks, boxes, &mut |key, visible| {
             if !visible {
                 hidden.insert(key);
             }
@@ -711,7 +734,7 @@ fn hidden_notes(content: &DocxStructuredContent) -> HashSet<NoteKey<'_>> {
         if hidden.is_empty() {
             break;
         }
-        scan_blocks(&story.blocks, &mut |key, visible| {
+        scan_blocks(&story.blocks, boxes, &mut |key, visible| {
             if visible {
                 hidden.remove(&key);
             }
@@ -720,7 +743,7 @@ fn hidden_notes(content: &DocxStructuredContent) -> HashSet<NoteKey<'_>> {
     hidden
 }
 
-impl Renderer {
+impl<'a> Renderer<'a> {
     /// Appends `text` if it fits; otherwise marks the rendering truncated.
     fn push(&mut self, text: &str) -> bool {
         if self.truncated || self.output.len() + text.len() > self.max_bytes {
@@ -770,6 +793,9 @@ impl Renderer {
 
     /// The marker comment for `block`, recorded with its anchor.
     fn marker(&mut self, block: &Block) -> String {
+        if self.quoting {
+            return String::new();
+        }
         let marker = format!("docx-export:{}", self.anchors.len());
         self.charge(&marker);
         self.anchors.push(MarkdownAnchor {
@@ -809,42 +835,44 @@ impl Renderer {
             self.in_list = false;
             output.push('\n');
         }
-        if let BlockKind::ListItem { list, .. } = &block.content {
-            output.push_str(&"    ".repeat(usize::from(list.level)));
+        if !self.quoting {
+            if let BlockKind::ListItem { list, .. } = &block.content {
+                output.push_str(&"    ".repeat(usize::from(list.level)));
+            }
+            output.push_str(&self.marker(block));
+            output.push('\n');
         }
-        output.push_str(&self.marker(block));
-        output.push('\n');
         let prefix = prefix.unwrap_or_default();
         match &block.content {
             BlockKind::Paragraph { paragraph } => {
                 let text = self.inlines(&paragraph.inlines);
-                output.push_str(prefix);
-                output.push_str(&lines(&text));
-                output.push_str("\n\n");
-            }
-            BlockKind::Heading { paragraph, .. }
-                if self.omit_hidden && visibility(&paragraph.inlines) == Some(false) =>
-            {
-                if !prefix.is_empty() {
+                if !text.is_empty()
+                    || !prefix.is_empty()
+                    || (!self.quoting && self.boxes(block).is_empty())
+                {
                     output.push_str(prefix);
+                    output.push_str(&lines(&text));
                     output.push_str("\n\n");
                 }
-                self.lossy(HIDDEN);
             }
             BlockKind::Heading { paragraph, heading } => {
-                if heading.outline_level > 5 {
-                    self.lossy("Heading levels deeper than 6 are rendered as level 6.");
-                }
                 let text = self
                     .trimmed_inlines(&paragraph.inlines)
                     .replace("\\\n", "<br>");
                 output.push_str(prefix);
-                let _ = write!(
-                    output,
-                    "{} {}\n\n",
-                    "#".repeat(heading_level(heading)),
-                    text.trim_start()
-                );
+                if !text.trim().is_empty() {
+                    if heading.outline_level > 5 {
+                        self.lossy("Heading levels deeper than 6 are rendered as level 6.");
+                    }
+                    let _ = write!(
+                        output,
+                        "{} {}\n\n",
+                        "#".repeat(heading_level(heading)),
+                        text.trim_start()
+                    );
+                } else if !prefix.is_empty() {
+                    output.push_str("\n\n");
+                }
             }
             BlockKind::ListItem {
                 paragraph, list, ..
@@ -873,6 +901,7 @@ impl Renderer {
                     output.push_str(&rendered);
                 }
             }
+            _ if self.quoting => {}
             BlockKind::SectionBreak { break_type, .. } => {
                 let kind = serde_json::to_value(break_type)
                     .ok()
@@ -896,6 +925,7 @@ impl Renderer {
             }
         }
         if let Some(inlines) = paragraph_of(block) {
+            self.quotes(block, &mut output, false);
             let results = result_blocks(inlines);
             if !results.is_empty() {
                 self.lossy("Field results that span blocks are rendered after their paragraph.");
@@ -909,6 +939,50 @@ impl Renderer {
             }
         }
         output
+    }
+
+    fn boxes(&self, block: &Block) -> &'a [Vec<Block>] {
+        self.boxes
+            .and_then(|boxes| boxes.get(&block.id))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    fn quotes(&mut self, block: &Block, output: &mut String, html: bool) {
+        for blocks in self.boxes(block) {
+            if self.over() {
+                break;
+            }
+            let outer = self.quoting;
+            self.quoting = true;
+            if html {
+                let inner = self.html_blocks(blocks);
+                let _ = write!(output, "<blockquote>{inner}</blockquote>");
+            } else {
+                self.in_list = false;
+                let mut inner = String::new();
+                for child in blocks {
+                    if self.over() {
+                        break;
+                    }
+                    inner.push_str(&self.render_block(child, None));
+                }
+                self.in_list = false;
+                if !output.is_empty() && !output.ends_with("\n\n") {
+                    output.push('\n');
+                }
+                for line in inner.trim_end().lines() {
+                    output.push('>');
+                    if !line.is_empty() {
+                        output.push(' ');
+                        output.push_str(line);
+                    }
+                    output.push('\n');
+                }
+                output.push('\n');
+            }
+            self.quoting = outer;
+        }
     }
 
     fn list_marker(&mut self, list: &ListInfo) -> String {
@@ -945,6 +1019,7 @@ impl Renderer {
                             && cell.blocks.len() <= 1
                             && cell.blocks.iter().all(|block| {
                                 matches!(block.content, BlockKind::Paragraph { .. })
+                                    && self.boxes(block).is_empty()
                                     && paragraph_of(block)
                                         .is_some_and(|inlines| result_blocks(inlines).is_empty())
                             })
@@ -1030,20 +1105,17 @@ impl Renderer {
             output.push_str(&self.marker(block));
             match &block.content {
                 BlockKind::Paragraph { paragraph } => {
-                    let _ = write!(output, "<p>{}</p>", self.html_inlines(&paragraph.inlines));
-                }
-                BlockKind::Heading { paragraph, .. }
-                    if self.omit_hidden && visibility(&paragraph.inlines) == Some(false) =>
-                {
-                    self.lossy(HIDDEN);
+                    let text = self.html_inlines(&paragraph.inlines);
+                    if !text.is_empty() || (!self.quoting && self.boxes(block).is_empty()) {
+                        let _ = write!(output, "<p>{text}</p>");
+                    }
                 }
                 BlockKind::Heading { paragraph, heading } => {
-                    let level = heading_level(heading);
-                    let _ = write!(
-                        output,
-                        "<h{level}>{}</h{level}>",
-                        self.html_inlines(&paragraph.inlines)
-                    );
+                    let text = self.html_inlines(&paragraph.inlines);
+                    if !text.trim().is_empty() {
+                        let level = heading_level(heading);
+                        let _ = write!(output, "<h{level}>{text}</h{level}>");
+                    }
                 }
                 BlockKind::ListItem {
                     paragraph, list, ..
@@ -1068,6 +1140,7 @@ impl Renderer {
                     let inner = self.html_blocks(blocks);
                     output.push_str(&inner);
                 }
+                _ if self.quoting => {}
                 BlockKind::SectionBreak { .. } => {
                     output.push_str("<!-- docx-section-break -->");
                 }
@@ -1081,6 +1154,7 @@ impl Renderer {
                 }
             }
             if let Some(inlines) = paragraph_of(block) {
+                self.quotes(block, &mut output, true);
                 let results = result_blocks(inlines);
                 if !results.is_empty() {
                     self.lossy(
@@ -1213,8 +1287,23 @@ impl Renderer {
     fn write_inlines(
         &mut self,
         inlines: &[Inline],
-        write: impl Fn(&mut Self, &Inline) -> String,
+        render: impl Fn(&mut Self, &Inline) -> String,
     ) -> String {
+        let write = |writer: &mut Self, inline: &Inline| {
+            if writer.quoting
+                && matches!(
+                    inline.content,
+                    InlineKind::Unsupported { .. }
+                        | InlineKind::Image { alt_text: None, .. }
+                        | InlineKind::Break {
+                            break_type: BreakType::Page | BreakType::Column
+                        }
+                )
+            {
+                return String::new();
+            }
+            render(writer, inline)
+        };
         let mut output = String::new();
         if !self.omit_hidden
             || !inlines
@@ -1467,9 +1556,10 @@ mod tests {
     fn render(inlines: Vec<Inline>) -> (String, String) {
         let table = table(1, 2, vec![paragraph(inlines.clone())]);
         let markdown = |block: Block| {
-            let mut markdown = super::render(&content(vec![block]), None, HashMap::new(), true)
-                .unwrap()
-                .markdown;
+            let mut markdown =
+                super::render(&content(vec![block]), None, HashMap::new(), true, None)
+                    .unwrap()
+                    .markdown;
             for marker in [
                 "<!-- docx-story: body body -->",
                 "<!-- docx-export:0 -->",
@@ -1550,7 +1640,7 @@ mod tests {
     }
 
     fn markdown(blocks: Vec<Block>) -> MarkdownContent {
-        super::render(&content(blocks), None, HashMap::new(), true).unwrap()
+        super::render(&content(blocks), None, HashMap::new(), true, None).unwrap()
     }
 
     #[test]
@@ -1620,7 +1710,8 @@ mod tests {
         ]);
         for block in [block.clone(), table(1, 2, vec![block])] {
             let result =
-                super::render(&content(vec![block]), Some(1024), HashMap::new(), true).unwrap();
+                super::render(&content(vec![block]), Some(1024), HashMap::new(), true, None)
+                    .unwrap();
             assert!(!result.truncated);
             assert!(result.markdown.contains("kept"));
         }
@@ -1796,7 +1887,7 @@ mod tests {
                 blocks: vec![first, paragraph(vec![text("next", None)])],
                 ..doc.stories[0].clone()
             });
-            let result = super::render(&doc, None, HashMap::new(), true).unwrap();
+            let result = super::render(&doc, None, HashMap::new(), true, None).unwrap();
             let expected = format!("<!-- docx-export:1 -->\n{label}\n\n<!-- docx-export:2 -->");
             assert!(result.markdown.contains(&expected));
         }
@@ -1816,13 +1907,13 @@ mod tests {
     }
 
     #[test]
-    fn genuinely_empty_headings_and_items_keep_their_syntax() {
+    fn empty_headings_keep_only_their_marker_and_items_keep_their_number() {
         let mut blocks = vec![heading(vec![]), item(vec![])];
         blocks.push(table(1, 2, blocks.clone()));
         let result = markdown(blocks);
-        assert!(result.markdown.contains("\n# \n\n"));
+        assert!(!result.markdown.contains("\n#"));
         assert!(result.markdown.contains("\n1. \n"));
-        assert!(result.markdown.contains("<h1></h1>"));
+        assert!(!result.markdown.contains("<h1>"));
         assert!(result.markdown.contains("<p>1. </p>"));
     }
 
@@ -1860,7 +1951,7 @@ mod tests {
                 };
                 doc.stories.insert(0, story);
             }
-            let result = super::render(&doc, None, HashMap::new(), true).unwrap();
+            let result = super::render(&doc, None, HashMap::new(), true, None).unwrap();
             assert!(!result.markdown.contains("secret"));
             assert!(!result.markdown.contains("note:1"));
             assert!(result.markdown.contains("shared"));
@@ -1882,7 +1973,7 @@ mod tests {
             inlines.push(inline);
         }
         doc.stories[0].blocks.push(paragraph(inlines));
-        let result = super::render(&doc, None, HashMap::new(), true).unwrap();
+        let result = super::render(&doc, None, HashMap::new(), true, None).unwrap();
         assert_eq!(result.markdown, markdown(vec![paragraph(vec![])]).markdown);
     }
 

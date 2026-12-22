@@ -21,11 +21,13 @@ pub fn snapshot_json<T: Serialize>(
 
 pub fn export_docx_structured_json(bytes: &[u8], options: &str) -> EngineResult<String> {
     let options: ExportOptions = serde_json::from_str(options).map_err(EngineError::message)?;
-    crate::structured::with_exported_docx(bytes, &options, false, snapshot_json)
+    crate::structured::with_exported_docx(bytes, &options, false, |result| {
+        snapshot_json(result.map(|doc| doc.structure))
+    })
 }
 
-/// Direct export shows the state of empty checkbox and drop-down form fields and of empty
-/// checkbox controls, while rendering an already exported structure leaves them empty.
+/// Only direct Markdown export includes the text of text boxes and the state
+/// of empty checkbox and drop-down fields and empty checkbox controls.
 pub fn export_docx_markdown_json(bytes: &[u8], options: &str) -> EngineResult<String> {
     let options: ExportOptions = serde_json::from_str(options).map_err(EngineError::message)?;
     crate::structured::with_exported_docx(bytes, &options, true, |content| {

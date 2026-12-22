@@ -22,8 +22,8 @@ export declare class DocxExportError extends Error {
 export declare function exportDocxStructured(bytes: Uint8Array, options: DocxExportOptions): Promise<DocxStructuredContent>;
 /**
  * {@link exportDocxStructured} rendered as Markdown with source anchors.
- * Direct export shows the state of empty checkbox and drop-down form fields and of empty
- * checkbox controls, while rendering an already exported structure leaves them empty.
+ * Only direct Markdown export includes the text of text boxes and the state
+ * of empty checkbox and drop-down fields and empty checkbox controls.
  */
 export declare function exportDocxMarkdown(bytes: Uint8Array, options: DocxExportOptions): Promise<DocxMarkdownContent>;
 /**
