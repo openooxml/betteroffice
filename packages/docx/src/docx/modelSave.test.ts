@@ -5,7 +5,11 @@ import { preloadOpcWasm, unzipContainer } from './wasm';
 import { parseDocx } from './parser';
 import { createEmptyDocx, repackDocx, repackDocxWithWarnings } from './rezip';
 import { rezipPartsToArrayBuffer, toBytes } from './rezip/parts';
-import { modelPartsRewrittenWarning, readModelSaveDirectory } from './modelSave';
+import {
+  modelPartsRewrittenWarning,
+  permissionRangesDroppedWarnings,
+  readModelSaveDirectory,
+} from './modelSave';
 import { writeDocumentWithRust } from './rustSaveFacade';
 import { EDIT_PARAGRAPH_ID, oneSavePackage } from '../yrs/__fixtures__/oneSavePackage';
 import { createYrsSession } from '../yrs/index';
@@ -451,6 +455,69 @@ test('the rewritten parts warning includes additions, removals and changed conte
   expect(modelPartsRewrittenWarning(new ArrayBuffer(1), new ArrayBuffer(1))).toBeUndefined();
   expect(modelPartsRewrittenWarning(new ArrayBuffer(1), Uint8Array.of(1).buffer)).toBe(UNAVAILABLE_WARNING);
   expect(modelPartsRewrittenWarning(original, new ArrayBuffer(0))).toBe(UNAVAILABLE_WARNING);
+});
+
+test('an edited model names the permission ranges its save drops and writes the same bytes', async () => {
+  const parts = new Map(Object.entries(unzipContainer(oneSavePackage().bytes)));
+  const wrap = (path: string, find: string, start: string, end: string) => {
+    const xml = new TextDecoder().decode(parts.get(path)!);
+    const at = xml.indexOf(find);
+    expect(at, `${path} holds ${find}`).toBeGreaterThan(-1);
+    const until = xml.indexOf('</w:p>', at);
+    parts.set(path, toBytes(xml.slice(0, at) + start + xml.slice(at, until) + end + xml.slice(until)));
+  };
+  wrap('word/document.xml', '<w:r><w:t>EDIT ME', '<w:permStart w:id="7" w:edGrp="everyone"/>', '<w:permEnd w:id="7"/>');
+  wrap('word/document.xml', '<w:r><w:t>Opening', '<w:permStart w:id="9" w:ed="a@b.example"/>', '<w:permEnd w:id="9"/>');
+  const bytes = new Uint8Array(rezipPartsToArrayBuffer(parts));
+  await expectUnchanged(bytes);
+
+  const document = await parse(bytes);
+  const plainDocument = await parse(bytes);
+  editableRun(document).textNode.text = 'Edited model';
+  editableRun(plainDocument).textNode.text = 'Edited model';
+  setSystemTime(new Date(NOW));
+  try {
+    const plain = await writeDocumentWithRust(plainDocument, plainDocument.originalBuffer!);
+    const saved = await repackDocxWithWarnings(document);
+    expect(new Uint8Array(saved.buffer)).toEqual(new Uint8Array(plain.buffer));
+    expect(new TextDecoder().decode(unzipContainer(new Uint8Array(saved.buffer))['word/document.xml']))
+      .not.toContain('w:perm');
+    expect(saved.warnings.slice(plain.warnings.length + 1)).toEqual([
+      'DOCX_PERMISSION_RANGES_DROPPED {"part":"word/document.xml","ids":["9","7"]}',
+    ]);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test('the dropped permission ranges warning names each part and every range that lost a marker', () => {
+  const start = (id: number, attributes = '') => `<w:permStart w:id="${id}" w:edGrp="everyone"${attributes}/>`;
+  const end = (id: number) => `<w:permEnd w:id="${id}"/>`;
+  const zip = (parts: Record<string, string>) =>
+    rezipPartsToArrayBuffer(new Map(Object.entries(parts).map(([path, xml]) => [path, toBytes(xml)])));
+  const original = zip({
+    'word/header1.xml': `<h>${start(4)}Header${end(4)}</h>`,
+    'word/document.xml':
+      `<d>${start(1)}Kept${end(1)}${start(2)}Start lost${end(2)}${start(3)}End lost${end(3)}` +
+      `<x:permStart x:ed='a>b' x:id='5'></x:permStart>Other prefix<x:permEnd x:id='5'/>` +
+      `${start(6, ' w:colFirst="0" w:colLast="1"')}Column${end(6)}</d>`,
+    'word/footer1.xml': `<f>${start(8)}Same${end(8)}</f>`,
+    'word/footnotes.xml': `<n>${start(10)}Removed part${end(10)}</n>`,
+    'word/styles.xml': '<s>permStart as text</s>',
+  });
+  const written = zip({
+    'word/header1.xml': '<h>Header</h>',
+    'word/document.xml': `<d>${start(1)}Kept, edited${end(1)}Start lost${end(2)}${start(3)}End lost</d>`,
+    'word/footer1.xml': `<f>${start(8)}Same${end(8)}</f>`,
+    'word/styles.xml': '<s/>',
+  });
+  expect(permissionRangesDroppedWarnings(original, written)).toEqual([
+    'DOCX_PERMISSION_RANGES_DROPPED {"part":"word/document.xml","ids":["2","3","5","6"]}',
+    'DOCX_PERMISSION_RANGES_DROPPED {"part":"word/footnotes.xml","ids":["10"]}',
+    'DOCX_PERMISSION_RANGES_DROPPED {"part":"word/header1.xml","ids":["4"]}',
+  ]);
+  expect(permissionRangesDroppedWarnings(original, original)).toEqual([]);
+  expect(permissionRangesDroppedWarnings(original, new ArrayBuffer(0))).toEqual([]);
 });
 
 function toZip64(bytes: Uint8Array): Uint8Array {

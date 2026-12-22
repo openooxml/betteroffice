@@ -6,6 +6,10 @@ import { isSessionRevisionInfo, withSessionRevisionIds } from './sessionRevision
 import { unzipContainer } from './wasm';
 
 const MODEL_PARTS_REWRITTEN = 'DOCX_MODEL_PARTS_REWRITTEN';
+const PERMISSION_RANGES_DROPPED = 'DOCX_PERMISSION_RANGES_DROPPED';
+const PERMISSION_MARKER =
+  /<(?:[\w.-]+:)?perm(Start|End)(?=[\s/>])((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+const PERMISSION_ID = /(?:^|\s)(?:[\w.-]+:)?id\s*=\s*["']([^"']*)/;
 const CORE_PROPERTIES = 'docProps/core.xml';
 const CONTENT_TYPES = '[Content_Types].xml';
 const ZIP_FOOTER_SIZE = 22;
@@ -427,5 +431,45 @@ export function modelPartsRewrittenWarning(
     return paths.length ? `${MODEL_PARTS_REWRITTEN} ${JSON.stringify(paths)} ${guidance}` : undefined;
   } catch {
     return unavailable;
+  }
+}
+
+function permissionMarkers(part: Uint8Array | undefined): Map<string, string> {
+  const markers = new Map<string, string>();
+  if (!part) return markers;
+  for (const [, kind, attributes] of new TextDecoder().decode(part).matchAll(PERMISSION_MARKER)) {
+    const id = PERMISSION_ID.exec(attributes)?.[1] ?? '';
+    markers.set(`${kind} ${id}`, id);
+  }
+  return markers;
+}
+
+/** One warning per part naming the permission ranges that lost a marker in `written`. */
+export function permissionRangesDroppedWarnings(
+  original: ArrayBuffer,
+  written: ArrayBuffer
+): string[] {
+  try {
+    const before = readModelSaveDirectory(original);
+    const after = readModelSaveDirectory(written);
+    if (!before || !after) return [];
+    const originalView = new DataView(original);
+    const writtenView = new DataView(written);
+    const warnings: string[] = [];
+    for (const [part, old] of [...before].sort(([a], [b]) => (a < b ? -1 : 1))) {
+      const current = after.get(part);
+      if (!part.endsWith('.xml') || (current?.crc32 === old.crc32 &&
+          current.uncompressedSize === old.uncompressedSize)) continue;
+      const source = permissionMarkers(readModelSaveMember(originalView, old));
+      if (!source.size) continue;
+      const kept = permissionMarkers(current && readModelSaveMember(writtenView, current));
+      const ids = new Set([...source].filter(([marker]) => !kept.has(marker)).map(([, id]) => id));
+      if (ids.size) {
+        warnings.push(`${PERMISSION_RANGES_DROPPED} ${JSON.stringify({ part, ids: [...ids] })}`);
+      }
+    }
+    return warnings;
+  } catch {
+    return [];
   }
 }

@@ -15,6 +15,7 @@ import type { RawDocxContent } from './unzip';
 import {
   modelMatchesSource,
   modelPartsRewrittenWarning,
+  permissionRangesDroppedWarnings,
   sameModelSavePackageMetadata,
 } from './modelSave';
 import { preloadParseWasm } from './parseWasm';
@@ -113,6 +114,7 @@ async function repackModel(
     if (includeWarnings) {
       const warning = modelPartsRewrittenWarning(sourceCopy, buffer);
       if (warning) warnings.push(warning);
+      warnings.push(...permissionRangesDroppedWarnings(sourceCopy, buffer));
     }
   } catch {
     return { buffer, warnings };
