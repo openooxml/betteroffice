@@ -97,8 +97,8 @@ items, tables and content controls, each with the location it was read from, and
 required (`accepted`, `original`, or `markup`); only the body is exported unless
 `stories` selects `headers`, `footers`, `footnotes`, `endnotes` or `comments`.
 Fields export cached results; images export alt text and relationship metadata.
-`max_blocks` and `max_bytes` stop the export at a whole block and set
-`truncated`. `export_markdown` and `render_docx_markdown(content)` add a
+`max_blocks` and `max_bytes` stop the export at a whole block, or at a whole row
+of a table, and set `truncated`. `export_markdown` and `render_docx_markdown(content)` add a
 `<!-- docx-export:N -->` marker per block, mapped to its anchor in `anchors`.
 Content with no location of its own is anchored
 `{"kind": "unlocated", "story": ..., "reason": ...}`, never as a paragraph.

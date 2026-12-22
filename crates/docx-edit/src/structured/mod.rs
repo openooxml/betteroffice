@@ -246,6 +246,28 @@ pub struct TableRow {
     pub cells: Vec<TableCell>,
 }
 
+/// Bytes saved at each row border by clipping spans to the visible rows.
+fn span_savings(rows: &[TableRow], second_row_bytes: usize) -> impl Iterator<Item = usize> {
+    let mut due = vec![0usize; rows.len()];
+    let mut saved = 0;
+    rows.iter().enumerate().map(move |(index, row)| {
+        saved -= due[index];
+        for cell in row.cells.iter().filter(|cell| cell.row_span > 1) {
+            let mut defer = |span: u32, bytes: usize| {
+                saved += bytes;
+                if let Some(cost) = due.get_mut(index.saturating_add(span as usize - 1)) {
+                    *cost += bytes;
+                }
+            };
+            defer(2, second_row_bytes);
+            for power in 1..=cell.row_span.ilog10() {
+                defer(10u32.pow(power), 1);
+            }
+        }
+        saved
+    })
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TableCell {

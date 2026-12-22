@@ -220,14 +220,16 @@ fn count_blocks(blocks: &[Block]) -> usize {
     blocks.iter().map(count_block).sum()
 }
 
+fn count_row(row: &TableRow) -> usize {
+    row.cells
+        .iter()
+        .map(|cell| count_blocks(&cell.blocks))
+        .sum()
+}
+
 fn count_block(block: &Block) -> usize {
     1 + match &block.content {
-        BlockKind::Table { table } => table
-            .rows
-            .iter()
-            .flat_map(|row| &row.cells)
-            .map(|cell| count_blocks(&cell.blocks))
-            .sum(),
+        BlockKind::Table { table } => table.rows.iter().map(count_row).sum(),
         BlockKind::ContentControl { blocks, .. } => count_blocks(blocks),
         BlockKind::Paragraph { paragraph }
         | BlockKind::Heading { paragraph, .. }
@@ -303,33 +305,42 @@ fn number_inlines(inlines: &mut [Inline], prefix: &str) {
 fn canonicalize(inlines: Vec<Inline>) -> Vec<Inline> {
     let mut output: Vec<Inline> = Vec::with_capacity(inlines.len());
     for inline in inlines {
-        if let Some(previous) = output.last_mut()
-            && let (InlineKind::Text { text: left }, InlineKind::Text { text: right }) =
-                (&mut previous.content, &inline.content)
-            && previous.marks == inline.marks
-            && previous.link == inline.link
-            && previous.revisions == inline.revisions
-        {
-            match (&mut previous.anchor, &inline.anchor) {
-                (Anchor::Range(before), Anchor::Range(after))
-                    if before.story == after.story
-                        && before.view == after.view
-                        && before.end == after.start =>
-                {
-                    before.end = after.end.clone();
-                }
-                (before, after) if !matches!(before, Anchor::Range(_)) && before == after => {}
-                _ => {
-                    output.push(inline);
-                    continue;
-                }
-            }
-            left.push_str(right);
-            continue;
+        if let Some(inline) = join(output.last_mut(), inline) {
+            output.push(inline);
         }
-        output.push(inline);
     }
     output
+}
+
+/// Adds text to the text it continues, or returns the inline.
+fn join(previous: Option<&mut Inline>, inline: Inline) -> Option<Inline> {
+    let Some(previous) = previous else {
+        return Some(inline);
+    };
+    let (InlineKind::Text { text: left }, InlineKind::Text { text: right }) =
+        (&mut previous.content, &inline.content)
+    else {
+        return Some(inline);
+    };
+    if previous.marks != inline.marks
+        || previous.link != inline.link
+        || previous.revisions != inline.revisions
+    {
+        return Some(inline);
+    }
+    match (&mut previous.anchor, &inline.anchor) {
+        (Anchor::Range(before), Anchor::Range(after))
+            if before.story == after.story
+                && before.view == after.view
+                && before.end == after.start =>
+        {
+            before.end = after.end.clone();
+        }
+        (before, after) if !matches!(before, Anchor::Range(_)) && before == after => {}
+        _ => return Some(inline),
+    }
+    left.push_str(right);
+    None
 }
 
 /// Splits `text` after `units` UTF-16 units, at the nearest character boundary.
@@ -586,6 +597,8 @@ struct Exporter<'a> {
     building: (usize, usize),
     /// Diagnostics raised since the last commit.
     pending: Vec<Diagnostic>,
+    /// End of the pending diagnostics after each complete root table row.
+    row_diagnostics: Vec<usize>,
     /// Diagnostics raised since the last commit, per code, including those not kept.
     pending_counts: BTreeMap<DiagnosticCode, usize>,
     counts: BTreeMap<DiagnosticCode, usize>,
@@ -713,6 +726,7 @@ impl<'a> Exporter<'a> {
             content,
             building: (0, 0),
             pending: Vec::new(),
+            row_diagnostics: Vec::new(),
             pending_counts: BTreeMap::new(),
             counts: BTreeMap::new(),
             stopped: false,
@@ -800,6 +814,25 @@ impl<'a> Exporter<'a> {
         self.grow(0, leaf)
     }
 
+    /// Adds text to the subtree under construction, joined to the text it continues at `from` or
+    /// later, so a split into runs costs no more than its output.
+    fn push_text(&mut self, inlines: &mut Vec<Inline>, from: usize, inline: Inline) -> bool {
+        let InlineKind::Text { text } = &inline.content else {
+            return false;
+        };
+        let bytes = text.len();
+        match join(inlines[from..].last_mut(), inline) {
+            Some(inline) => {
+                let fits = self.grow(0, bytes + INLINE_OVERHEAD);
+                if fits {
+                    inlines.push(inline);
+                }
+                fits
+            }
+            None => self.grow(0, bytes),
+        }
+    }
+
     /// `diagnostics` after the per-code and total caps, with the counts that would result.
     fn admit(
         &self,
@@ -877,45 +910,105 @@ impl<'a> Exporter<'a> {
     }
 
     /// Adds one root block to the last story with its diagnostics, or stops the export.
-    fn commit(&mut self, mut built: Built) -> bool {
-        if self.stopped {
-            return false;
+    fn commit(&mut self, mut built: Built) {
+        let row_diagnostics = std::mem::take(&mut self.row_diagnostics);
+        if self.stopped && row_diagnostics.is_empty() {
+            return;
         }
         let story_index = self.content.stories.len() - 1;
         let block_index = self.content.stories[story_index].blocks.len();
         number_block(&mut built.block, format!("s{story_index}.b{block_index}"));
-        let blocks = count_block(&built.block);
         let (admitted, counts) = self.admit(built.diagnostics);
-        let cost = json_len(&built.block)
-            + usize::from(block_index > 0)
-            + self.diagnostics_cost(&admitted);
         self.reset_building();
-        if self.budget.blocks + blocks > self.budget.max_blocks
-            || self.budget.bytes + cost > self.budget.max_bytes
-        {
+        if !self.stopped {
+            let blocks = count_block(&built.block);
+            let cost = json_len(&built.block)
+                + usize::from(block_index > 0)
+                + self.diagnostics_cost(&admitted);
+            if self.budget.blocks + blocks <= self.budget.max_blocks
+                && self.budget.bytes + cost <= self.budget.max_bytes
+            {
+                self.budget.blocks += blocks;
+                self.budget.bytes += cost;
+                self.counts = counts;
+                self.content.diagnostics.extend(admitted);
+                self.content.stories[story_index].blocks.push(built.block);
+                return;
+            }
             self.stop();
-            return false;
         }
-        self.budget.blocks += blocks;
-        self.budget.bytes += cost;
-        self.counts = counts;
-        self.content.diagnostics.extend(admitted);
-        self.content.stories[story_index].blocks.push(built.block);
-        true
+        if !row_diagnostics.is_empty() {
+            self.commit_table_prefix(built.block, admitted, row_diagnostics);
+        }
+    }
+
+    fn commit_table_prefix(
+        &mut self,
+        mut block: Block,
+        mut diagnostics: Vec<Diagnostic>,
+        row_diagnostics: Vec<usize>,
+    ) {
+        let BlockKind::Table { table } = &mut block.content else {
+            return;
+        };
+        let grid_columns = table.grid_columns;
+        let mut rows = std::mem::take(&mut table.rows);
+        let story = self.content.stories.last().unwrap();
+        let mut bytes = json_len(&self.content)
+            + json_len(&self.truncation_note())
+            + usize::from(!self.content.diagnostics.is_empty())
+            + json_len(&block)
+            + usize::from(!story.blocks.is_empty());
+        let mut blocks = self.budget.blocks + 1;
+        let mut kept = 0;
+        let mut notes = 0;
+        let savings = span_savings(&rows, 0);
+        for ((row, end), saved) in rows.iter().zip(row_diagnostics).zip(savings) {
+            let end = end.min(diagnostics.len());
+            blocks += count_row(row);
+            bytes += json_len(row) + usize::from(kept > 0);
+            for note in &diagnostics[notes..end] {
+                bytes += json_len(note) + 1;
+            }
+            if blocks > self.budget.max_blocks || bytes - saved > self.budget.max_bytes {
+                break;
+            }
+            kept += 1;
+            notes = end;
+        }
+        if kept == 0 {
+            return;
+        }
+        rows.truncate(kept);
+        for (index, row) in rows.iter_mut().enumerate() {
+            for cell in &mut row.cells {
+                cell.row_span = cell.row_span.min((kept - index) as u32);
+            }
+        }
+        block.content = BlockKind::Table {
+            table: TableData { grid_columns, rows },
+        };
+        diagnostics.truncate(notes);
+        self.content.diagnostics.extend(diagnostics);
+        self.content.stories.last_mut().unwrap().blocks.push(block);
+    }
+
+    fn truncation_note(&self) -> Diagnostic {
+        diagnostic(
+            DiagnosticCode::Truncated,
+            Severity::Warning,
+            None,
+            if self.oversized {
+                OVERSIZED_MESSAGE
+            } else {
+                TRUNCATED_MESSAGE
+            },
+        )
     }
 
     fn finish(mut self) -> DocxStructuredContent {
         if self.content.truncated {
-            self.content.diagnostics.push(diagnostic(
-                DiagnosticCode::Truncated,
-                Severity::Warning,
-                None,
-                if self.oversized {
-                    OVERSIZED_MESSAGE
-                } else {
-                    TRUNCATED_MESSAGE
-                },
-            ));
+            self.content.diagnostics.push(self.truncation_note());
         }
         self.content
     }
@@ -2186,23 +2279,34 @@ impl<'a> Exporter<'a> {
         list: &mut ListState,
         table_index: &mut u32,
     ) -> Option<Block> {
+        let map = match &chunk.kind {
+            ChunkKind::Embed(map) => map.as_ref(),
+            _ => None,
+        };
+        let txn = views.txn();
+        let kind = map
+            .and_then(|map| map_string(map, txn, KIND_KEY))
+            .unwrap_or_default();
+        let (ins, del, _) = revisions_of(|key| chunk.attrs.get(key).cloned(), None);
+        if matches!(
+            kind.as_str(),
+            "table" | "blockSdt" | "pageBreak" | "columnBreak"
+        ) && self.hides(ins, del)
+        {
+            *table_index += u32::from(kind == "table");
+            return None;
+        }
         if !self.grow(1, 0) {
             return None;
         }
-        let ChunkKind::Embed(Some(map)) = &chunk.kind else {
+        let Some(map) = map else {
             return Some(self.unsupported_block(ctx, "embed", chunk));
         };
-        let txn = views.txn();
-        let kind = map_string(map, txn, KIND_KEY).unwrap_or_default();
         let payload = payload_of(map, txn);
-        let (ins, del, _) = revisions_of(|key| chunk.attrs.get(key).cloned(), None);
         match kind.as_str() {
             "table" => {
                 let index = *table_index;
                 *table_index += 1;
-                if self.hides(ins, del) {
-                    return None;
-                }
                 let anchor = ctx.anchor(Anchor::Table {
                     story: ctx.story.clone(),
                     table_index: index,
@@ -2232,9 +2336,6 @@ impl<'a> Exporter<'a> {
                 Some(self.table(views, ctx, &payload, anchor, depth, list))
             }
             "blockSdt" => {
-                if self.hides(ins, del) {
-                    return None;
-                }
                 let child = any_text(payload.get("story"))?;
                 let control_id = block_control_id(&child);
                 let anchor = ctx.anchor(Anchor::Control {
@@ -2269,9 +2370,6 @@ impl<'a> Exporter<'a> {
                 })
             }
             "pageBreak" | "columnBreak" => {
-                if self.hides(ins, del) {
-                    return None;
-                }
                 let paragraphs = &ctx.accepted.paragraphs;
                 let para_id = paragraphs
                     .get(
@@ -2554,8 +2652,8 @@ impl<'a> Exporter<'a> {
         let mut output: Vec<TableRow> = Vec::new();
         // Open merges by grid column: the origin's row and cell index in the output.
         let mut open: BTreeMap<u32, (usize, usize, u32)> = BTreeMap::new();
-        for ((source, row), hidden) in layout.rows.iter().zip(rows).zip(hidden_rows) {
-            if *hidden || self.stopped {
+        'rows: for ((source, row), hidden) in layout.rows.iter().zip(rows).zip(hidden_rows) {
+            if *hidden {
                 continue;
             }
             let row_index = output.len();
@@ -2622,6 +2720,9 @@ impl<'a> Exporter<'a> {
                     Some(story) => self.nested(views, ctx, story, depth, list, anchor),
                     None => Vec::new(),
                 };
+                if self.stopped {
+                    break 'rows;
+                }
                 let merge = if cell.merge == SourceMerge::Restart {
                     VerticalMerge::Restart
                 } else {
@@ -2653,6 +2754,9 @@ impl<'a> Exporter<'a> {
                 grid_after: source.grid_after,
                 cells,
             });
+            if depth == 0 && ctx.block_owner.is_none() {
+                self.row_diagnostics.push(self.pending.len());
+            }
         }
         TableData {
             grid_columns: layout.grid_columns,
@@ -2684,8 +2788,8 @@ impl<'a> Exporter<'a> {
         // Per grid column: origin row, origin column, span and rows still covered.
         let mut covered: BTreeMap<u32, (u32, u32, u32, u32)> = BTreeMap::new();
         let mut output_rows = Vec::new();
-        for (row, hidden) in rows.iter().zip(hidden_rows) {
-            if *hidden || self.stopped {
+        'rows: for (row, hidden) in rows.iter().zip(hidden_rows) {
+            if *hidden {
                 continue;
             }
             let row_index = output_rows.len() as u32;
@@ -2718,6 +2822,9 @@ impl<'a> Exporter<'a> {
                     Some(story) => self.nested(views, ctx, story, depth, list, anchor),
                     None => Vec::new(),
                 };
+                if self.stopped {
+                    break 'rows;
+                }
                 if rows_spanned > 1 {
                     for slot in column..column.saturating_add(span) {
                         covered.insert(slot, (row_index, column, span, rows_spanned - 1));
@@ -2747,6 +2854,9 @@ impl<'a> Exporter<'a> {
                 grid_after,
                 cells,
             });
+            if depth == 0 && ctx.block_owner.is_none() {
+                self.row_diagnostics.push(self.pending.len());
+            }
         }
         TableData {
             grid_columns,
@@ -2992,6 +3102,7 @@ impl<'a> Exporter<'a> {
                 ))
             });
             let before = inlines.len();
+            let joins_from = if projected_as.is_some() { before } else { 0 };
             while let Some((raw, record)) = records.peek()
                 && !record.in_control()
                 && *raw <= chunk.start
@@ -3101,11 +3212,8 @@ impl<'a> Exporter<'a> {
                             if segment.is_empty() {
                                 continue;
                             }
-                            if !self.grow(0, segment.len() + INLINE_OVERHEAD) {
-                                break;
-                            }
                             let width = segment.encode_utf16().count() as u32;
-                            inlines.push(Inline {
+                            let text = Inline {
                                 id: String::new(),
                                 anchor: range(raw, raw + width),
                                 marks: marks.clone(),
@@ -3114,7 +3222,10 @@ impl<'a> Exporter<'a> {
                                 content: InlineKind::Text {
                                     text: segment.to_owned(),
                                 },
-                            });
+                            };
+                            if !self.push_text(&mut inlines, joins_from, text) {
+                                break;
+                            }
                             raw += width;
                         }
                         rest = tail;
@@ -3780,18 +3891,25 @@ impl<'a> Exporter<'a> {
                             Some(cut) => split_utf16(rest, cut - at),
                             None => (rest, ""),
                         };
-                        if !self.grow(0, piece.len() + INLINE_OVERHEAD) {
-                            break;
-                        }
                         for (position, segment) in piece.split('\t').enumerate() {
                             if position > 0 {
+                                if !self.grow(0, INLINE_OVERHEAD) {
+                                    break;
+                                }
                                 inlines.push(child.inline(InlineKind::Tab));
                             }
-                            if !segment.is_empty() {
-                                inlines.push(child.inline(InlineKind::Text {
-                                    text: segment.to_owned(),
-                                }));
+                            if segment.is_empty() {
+                                continue;
                             }
+                            let text = child.inline(InlineKind::Text {
+                                text: segment.to_owned(),
+                            });
+                            if !self.push_text(&mut inlines, 0, text) {
+                                break;
+                            }
+                        }
+                        if self.stopped {
+                            break;
                         }
                         let Some(cut) = cut else {
                             break;
