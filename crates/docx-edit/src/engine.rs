@@ -941,10 +941,7 @@ fn initial_float_page_geometry(
     }
 }
 
-/// A block index a measured prefix may end at. The extent of a bare paragraph
-/// mark depends on whether a section break follows it, so no prefix ends just
-/// before one, or just before a mark that precedes one. A keep-with-next run
-/// is placed by its height through its follower, so no prefix ends inside one.
+/// Extends a prefix through section marks, page breaks and keep-with-next dependencies.
 fn prefix_boundary(blocks: &[LayoutBlock], mut end: usize) -> usize {
     let breaks_at = |index: usize| matches!(blocks.get(index), Some(LayoutBlock::SectionBreak(_)));
     let keeps_with_next = |index: usize| {
@@ -955,7 +952,11 @@ fn prefix_boundary(blocks: &[LayoutBlock], mut end: usize) -> usize {
         )
     };
     while end < blocks.len()
-        && (breaks_at(end) || breaks_at(end + 1) || (end > 0 && keeps_with_next(end - 1)))
+        && (breaks_at(end)
+            || breaks_at(end + 1)
+            || (end > 0
+                && (keeps_with_next(end - 1)
+                    || matches!(blocks[end - 1], LayoutBlock::PageBreak(_)))))
     {
         end += 1;
     }
@@ -30619,6 +30620,19 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             paragraph(false),
         ];
         assert_eq!(prefix_boundary(&blocks, 1), 1);
+        assert_eq!(prefix_boundary(&blocks, 2), 4);
+        assert_eq!(prefix_boundary(&blocks, 3), 4);
+
+        let page_break = |id: &str| {
+            serde_json::from_value(serde_json::json!({"kind": "pageBreak", "id": id})).unwrap()
+        };
+        let blocks = [
+            paragraph(false),
+            page_break("a"),
+            page_break("b"),
+            paragraph(false),
+            paragraph(false),
+        ];
         assert_eq!(prefix_boundary(&blocks, 2), 4);
         assert_eq!(prefix_boundary(&blocks, 3), 4);
     }
