@@ -20,13 +20,12 @@ impl Boxes {
     }
 
     /// Moves a drawing's stories to the numbered paragraph and reports whether to drop the drawing.
-    pub(super) fn attach(&mut self, inline: &Inline, owner: &str) -> bool {
-        let key = &inline.id;
+    pub(super) fn attach(&mut self, key: &str, owner: &str, revisions: &[Revision]) -> bool {
         let Some(mut text) = self.pending.remove(key) else {
             return false;
         };
         for (index, blocks) in text.stories.iter_mut().enumerate() {
-            number_blocks(blocks, &format!("{key}.{index}"), self, &inline.revisions);
+            number_blocks(blocks, &format!("{key}.{index}"), self, revisions, &[]);
             self.cost.0 += count_blocks(blocks);
             self.cost.1 += json_len(blocks);
         }
@@ -62,8 +61,11 @@ impl Exporter<'_> {
         if !self.options.form_state || self.hidden_atom(base) {
             return String::new();
         }
-        let kind = any_map(payload.get("docPr")).and_then(|pr| any_str(pr.get("type")));
-        if matches!(kind, Some("diagram" | "picture" | "chart")) {
+        let doc_pr = any_map(payload.get("docPr"));
+        let kind = doc_pr.and_then(|pr| any_str(pr.get("type")));
+        if matches!(kind, Some("diagram" | "picture" | "chart"))
+            || doc_pr.is_some_and(|pr| any_flag(pr.get("hidden")))
+        {
             return String::new();
         }
         let mut stories = Vec::new();
@@ -76,7 +78,9 @@ impl Exporter<'_> {
         self.boxes.pending.insert(
             key.clone(),
             DrawingText {
-                keep_marker: preview || shape["children"].is_array(),
+                keep_marker: preview
+                    || shape["children"].is_array()
+                    || any_str(payload.get("xml")).is_some_and(|xml| xml.contains("<v:group")),
                 stories,
             },
         );
@@ -91,7 +95,7 @@ impl Exporter<'_> {
         depth: usize,
         stories: &mut Vec<Vec<Block>>,
     ) {
-        if depth >= MAX_DEPTH || self.stopped {
+        if depth >= MAX_DEPTH || self.stopped || shape["hidden"] == true {
             return;
         }
         if let Some(nodes) = shape.pointer("/textBody/content").and_then(Value::as_array)
@@ -194,7 +198,13 @@ fn has_inline_text(inlines: &[Inline], omit_hidden: bool) -> bool {
         InlineKind::Text { text, display_text } => {
             !display_text.as_deref().unwrap_or(text).trim().is_empty()
         }
-        InlineKind::NoteReference { .. } => true,
+        InlineKind::NoteReference { .. }
+        | InlineKind::Unsupported {
+            alt_text: Some(_), ..
+        }
+        | InlineKind::Image {
+            alt_text: Some(_), ..
+        } => true,
         _ => !inline.id.is_empty(),
     })
 }

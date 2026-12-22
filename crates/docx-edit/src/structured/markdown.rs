@@ -959,7 +959,7 @@ impl<'a> Renderer<'a> {
                 let inner = self.html_blocks(blocks);
                 let _ = write!(output, "<blockquote>{inner}</blockquote>");
             } else {
-                self.in_list = false;
+                let in_list = std::mem::take(&mut self.in_list);
                 let mut inner = String::new();
                 for child in blocks {
                     if self.over() {
@@ -967,11 +967,16 @@ impl<'a> Renderer<'a> {
                     }
                     inner.push_str(&self.render_block(child, None));
                 }
-                self.in_list = false;
+                self.in_list = in_list;
                 if !output.is_empty() && !output.ends_with("\n\n") {
                     output.push('\n');
                 }
+                let indent = match &block.content {
+                    BlockKind::ListItem { list, .. } => "    ".repeat(usize::from(list.level) + 1),
+                    _ => String::new(),
+                };
                 for line in inner.trim_end().lines() {
+                    output.push_str(&indent);
                     output.push('>');
                     if !line.is_empty() {
                         output.push(' ');
@@ -979,7 +984,9 @@ impl<'a> Renderer<'a> {
                     }
                     output.push('\n');
                 }
-                output.push('\n');
+                if !in_list {
+                    output.push('\n');
+                }
             }
             self.quoting = outer;
         }
@@ -1215,11 +1222,7 @@ impl<'a> Renderer<'a> {
             InlineKind::ContentControl { inlines, .. } => self.html_inlines(inlines),
             InlineKind::Unsupported {
                 element, alt_text, ..
-            } => format!(
-                "<!-- docx-unsupported: {} -->{}",
-                comment_text(element),
-                alt_text.as_deref().map(html_text).unwrap_or_default()
-            ),
+            } => self.unsupported(element, alt_text.as_deref(), html_text),
         };
         if body.is_empty() {
             return body;
@@ -1313,7 +1316,7 @@ impl<'a> Renderer<'a> {
                 if quoting
                     && matches!(
                         inline.content,
-                        InlineKind::Unsupported { .. }
+                        InlineKind::Unsupported { alt_text: None, .. }
                             | InlineKind::Image { alt_text: None, .. }
                             | InlineKind::Break {
                                 break_type: BreakType::Page | BreakType::Column
@@ -1341,6 +1344,15 @@ impl<'a> Renderer<'a> {
             output.push_str(&render(self, &run));
         }
         output
+    }
+
+    fn unsupported(&self, element: &str, alt: Option<&str>, encode: fn(&str) -> String) -> String {
+        let text = alt.map(encode).unwrap_or_default();
+        if self.quoting {
+            text
+        } else {
+            format!("<!-- docx-unsupported: {} -->{text}", comment_text(element))
+        }
     }
 
     fn inline(&mut self, inline: &Inline) -> String {
@@ -1374,14 +1386,7 @@ impl<'a> Renderer<'a> {
             InlineKind::ContentControl { inlines, .. } => self.inlines(inlines),
             InlineKind::Unsupported {
                 element, alt_text, ..
-            } => match alt_text {
-                Some(alt) => format!(
-                    "<!-- docx-unsupported: {} -->{}",
-                    comment_text(element),
-                    escape(alt)
-                ),
-                None => format!("<!-- docx-unsupported: {} -->", comment_text(element)),
-            },
+            } => self.unsupported(element, alt_text.as_deref(), escape),
         };
         if body.is_empty() {
             return body;

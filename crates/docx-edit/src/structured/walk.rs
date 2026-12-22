@@ -263,18 +263,31 @@ fn number_blocks(
     prefix: &str,
     boxes: &mut boxes::Boxes,
     revisions: &[Revision],
+    wrappers: &[Revision],
 ) {
     for (index, block) in blocks.iter_mut().enumerate() {
-        number_block(block, format!("{prefix}.b{index}"), boxes, revisions);
+        number_block(
+            block,
+            format!("{prefix}.b{index}"),
+            boxes,
+            revisions,
+            wrappers,
+        );
     }
 }
 
-fn number_block(block: &mut Block, id: String, boxes: &mut boxes::Boxes, revisions: &[Revision]) {
+fn number_block(
+    block: &mut Block,
+    id: String,
+    boxes: &mut boxes::Boxes,
+    revisions: &[Revision],
+    wrappers: &[Revision],
+) {
     match &mut block.content {
         BlockKind::Paragraph { paragraph }
         | BlockKind::Heading { paragraph, .. }
         | BlockKind::ListItem { paragraph, .. } => {
-            number_inlines(&mut paragraph.inlines, &id, &id, boxes, revisions)
+            number_inlines(&mut paragraph.inlines, &id, &id, boxes, revisions, wrappers)
         }
         BlockKind::Table { table } => {
             for (row_index, row) in table.rows.iter_mut().enumerate() {
@@ -284,11 +297,14 @@ fn number_block(block: &mut Block, id: String, boxes: &mut boxes::Boxes, revisio
                         &format!("{id}.r{row_index}.c{cell_index}"),
                         boxes,
                         revisions,
+                        wrappers,
                     );
                 }
             }
         }
-        BlockKind::ContentControl { blocks, .. } => number_blocks(blocks, &id, boxes, revisions),
+        BlockKind::ContentControl { blocks, .. } => {
+            number_blocks(blocks, &id, boxes, revisions, wrappers)
+        }
         _ => {}
     }
     block.id = id;
@@ -300,28 +316,33 @@ fn number_inlines(
     owner: &str,
     boxes: &mut boxes::Boxes,
     revisions: &[Revision],
+    wrappers: &[Revision],
 ) {
     let mut index = 0;
     inlines.retain_mut(|inline| {
         let id = format!("{prefix}.i{index}");
+        let enclosing = || [inline.revisions.as_slice(), wrappers].concat();
         match &mut inline.content {
             InlineKind::ContentControl { inlines, .. }
             | InlineKind::Field {
                 cached_result: CachedResult::Inline { inlines },
                 ..
-            } => number_inlines(inlines, &id, owner, boxes, revisions),
+            } => number_inlines(inlines, &id, owner, boxes, revisions, &enclosing()),
             InlineKind::Field {
                 cached_result: CachedResult::Blocks { blocks },
                 ..
-            } => number_blocks(blocks, &id, boxes, revisions),
+            } => number_blocks(blocks, &id, boxes, revisions, &enclosing()),
             _ => {
+                if !inline.id.is_empty() {
+                    let inherited = [inline.revisions.as_slice(), wrappers, revisions].concat();
+                    if boxes.attach(&inline.id, owner, &inherited) {
+                        return false;
+                    }
+                }
                 for revision in revisions {
                     if !inline.revisions.contains(revision) {
                         inline.revisions.push(revision.clone());
                     }
-                }
-                if !inline.id.is_empty() && boxes.attach(inline, owner) {
-                    return false;
                 }
             }
         }
@@ -981,6 +1002,7 @@ impl<'a> Exporter<'a> {
             &mut built.block,
             format!("s{story_index}.b{block_index}"),
             &mut self.boxes,
+            &[],
             &[],
         );
         let (box_blocks, box_bytes) = std::mem::take(&mut self.boxes.cost);

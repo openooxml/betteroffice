@@ -1977,6 +1977,15 @@ fn box_markdown(xml: &str) -> MarkdownContent {
     export_docx_markdown(&Package::new(xml).bytes(), &options(RevisionView::Accepted)).unwrap()
 }
 
+fn assert_box_marker(result: &MarkdownContent, element: &str) {
+    let marker = format!("<!-- docx-unsupported: {element} -->");
+    let message = format!("{element} is not represented");
+    assert!(result.markdown.contains(&marker));
+    assert!(result.diagnostics.iter().any(|note| {
+        note.code == DiagnosticCode::UnsupportedContent && note.message.contains(&message)
+    }));
+}
+
 #[test]
 fn only_direct_markdown_quotes_a_box_once_instead_of_its_fallback() {
     let blocks = format!("<w:p>{}</w:p><w:p>{}</w:p>", run("First"), run("Second"));
@@ -2027,7 +2036,6 @@ fn markdown_joins_bold_text_across_a_quoted_box() {
     let runs = format!("{}{}{}", bold("A"), box_text(2, "Inner"), bold("B"));
     let paragraph = format!("<w:p>{runs}</w:p>");
     let heading = format!(r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>{runs}</w:p>"#);
-    let link = format!(r#"<w:p><w:hyperlink w:anchor="target">{runs}</w:hyperlink></w:p>"#);
     let table = format!(
         r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
         <w:tr><w:tc>{paragraph}</w:tc></w:tr></w:tbl>"#
@@ -2036,11 +2044,6 @@ fn markdown_joins_bold_text_across_a_quoted_box() {
     for (xml, expected, nested) in [
         (&paragraph, "\n**AB**\n\n> Inner", "> **AB**\n>\n> > Inner"),
         (&heading, "# **AB**\n\n> Inner", "> # **AB**\n>\n> > Inner"),
-        (
-            &link,
-            "[**AB**](#target)\n\n> Inner",
-            "> [**AB**](#target)\n>\n> > Inner",
-        ),
         (&table, cell, cell),
     ] {
         let result = box_markdown(xml);
@@ -2052,6 +2055,46 @@ fn markdown_joins_bold_text_across_a_quoted_box() {
     let blocks = format!("<w:p>{}{}{}</w:p>", bold("C"), page_break(), bold("D"));
     let result = box_markdown(&para("0E82000A", &box_run(1, &blocks)));
     assert!(result.markdown.ends_with("> **CD**\n"));
+}
+
+#[test]
+fn single_boxes_in_links_and_insertions_stay_opaque() {
+    let shape = box_text(1, "Inside");
+    for runs in [
+        format!(r#"<w:hyperlink w:anchor="target">{shape}</w:hyperlink>"#),
+        format!(r#"<w:ins w:id="1" w:author="Ann">{shape}</w:ins>"#),
+    ] {
+        let result = box_markdown(&para("0E82000B", &runs));
+        assert_box_marker(&result, "w:drawing");
+        assert!(!result.markdown.contains("Inside"));
+    }
+}
+
+#[test]
+fn quoted_equations_keep_their_escaped_text_without_markers() {
+    let math = "<m:oMath><m:r><m:t>x_*&lt;y</m:t></m:r></m:oMath>";
+    let mixed = format!(
+        "<w:p>{}{math}<m:oMath/>{}</w:p>",
+        run("Area is "),
+        run(" today")
+    );
+    let alone = format!("<w:p>{math}</w:p>");
+    let boxes = format!("<w:p>{}{}</w:p>", box_run(1, &mixed), box_run(2, &alone));
+    let result = box_markdown(&boxes);
+    assert!(
+        result
+            .markdown
+            .ends_with("> Area is x\\_\\*\\<y today\n\n> x\\_\\*\\<y\n")
+    );
+    let table = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+        <w:tr><w:tc>{boxes}</w:tc></w:tr></w:tbl>"#
+    );
+    let result = box_markdown(&table);
+    assert!(result.markdown.contains(concat!(
+        "<blockquote><p>Area is x_*&lt;y today</p></blockquote>",
+        "<blockquote><p>x_*&lt;y</p></blockquote>"
+    )));
 }
 
 #[test]
@@ -2068,27 +2111,50 @@ fn vml_and_drawingml_boxes_follow_the_same_heading_in_order() {
 }
 
 #[test]
-fn nested_group_keeps_its_marker_and_quotes_its_members() {
-    let properties = r#"<wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm>
-        <a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/>
-        <a:chOff x="0" y="0"/><a:chExt cx="914400" cy="914400"/></a:xfrm></wpg:grpSpPr>"#;
+fn vml_group_keeps_its_marker_and_quotes_the_first_box() {
+    let member = |text| {
+        format!(
+            r#"<v:shape style="width:500;height:500"><v:textbox><w:txbxContent>
+            <w:p>{}</w:p></w:txbxContent></v:textbox></v:shape>"#,
+            run(text)
+        )
+    };
+    let xml = format!(
+        r#"<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml">
+        <v:group style="width:72pt;height:72pt">{}{}</v:group></w:pict></w:r></w:p>"#,
+        member("First"),
+        member("Second")
+    );
+    let result = box_markdown(&xml);
+    assert_box_marker(&result, "w:pict");
+    assert!(result.markdown.ends_with("> First\n"));
+    assert!(!result.markdown.contains("Second"));
+}
+
+const GROUP_PROPERTIES: &str = r#"<wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm>
+    <a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/>
+    <a:chOff x="0" y="0"/><a:chExt cx="914400" cy="914400"/></a:xfrm></wpg:grpSpPr>"#;
+
+fn group_run(id: u32, members: &str) -> String {
     let group = format!(
         r#"<wpg:wgp xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup">
-        {properties}{}<wpg:grpSp>{properties}{}</wpg:grpSp></wpg:wgp>"#,
+        {GROUP_PROPERTIES}{members}</wpg:wgp>"#
+    );
+    format!("<w:r>{}</w:r>", drawing(id, "Group", &group))
+}
+
+#[test]
+fn nested_group_keeps_its_marker_and_quotes_its_members() {
+    let members = format!(
+        "{}<wpg:grpSp>{GROUP_PROPERTIES}{}</wpg:grpSp>",
         box_shape(2, &format!("<w:p>{}</w:p>", run("One"))),
         box_shape(3, &format!("<w:p>{}</w:p>", run("Two")))
     );
-    let xml = format!("<w:p><w:r>{}</w:r></w:p>", drawing(1, "Group", &group));
+    let xml = format!("<w:p>{}</w:p>", group_run(1, &members));
     let result = box_markdown(&xml);
-    assert!(result.markdown.contains("<!-- docx-unsupported: wps:wsp -->"));
+    assert_box_marker(&result, "wps:wsp");
     assert!(result.markdown.ends_with("> One\n\n> Two\n"));
     assert_eq!(result.anchors.len(), 1);
-    assert!(
-        result
-            .diagnostics
-            .iter()
-            .any(|note| note.message.contains("wps:wsp is not represented"))
-    );
 }
 
 #[test]
@@ -2171,13 +2237,33 @@ fn a_box_in_a_list_has_its_own_numbering_and_table() {
     let xml = first + &numbered("0E820003", 1, 0, "Next");
     let bytes = Package::new(&xml).numbering(&numbering).bytes();
     let result = export_docx_markdown(&bytes, &options(RevisionView::Accepted)).unwrap();
-    assert!(
-        result
-            .markdown
-            .contains("1. Outer\n\n> 1. Inner\n>\n> | Grid |\n> | --- |\n\n")
-    );
-    assert!(result.markdown.contains("2. Next"));
+    assert!(result.markdown.ends_with(concat!(
+        "1. Outer\n\n    > 1. Inner\n    >\n    > | Grid |\n    > | --- |\n",
+        "<!-- docx-export:1 -->\n2. Next\n"
+    )));
     assert_eq!(result.anchors.len(), 2);
+}
+
+#[test]
+fn list_items_keep_their_quotes_at_each_level_inside_and_outside_boxes() {
+    let first = numbered("0E820010", 1, 0, "Parent").replace(
+        "</w:p>",
+        &format!("{}{}</w:p>", box_text(1, "One"), box_text(2, "Two")),
+    );
+    let child = numbered("0E820011", 1, 1, "Child")
+        .replace("</w:p>", &format!("{}</w:p>", box_text(3, "Three")));
+    let items = first + &child + &numbered("0E820012", 1, 0, "Next");
+    let result = box_markdown(&items);
+    assert!(result.markdown.contains(concat!(
+        "- Parent\n\n    > One\n\n    > Two\n",
+        "    <!-- docx-export:1 -->\n    - Child\n\n        > Three\n",
+        "<!-- docx-export:2 -->\n- Next"
+    )));
+    let nested = box_markdown(&para("0E820013", &box_run(4, &items)));
+    assert!(nested.markdown.ends_with(concat!(
+        "> - Parent\n>\n>     > One\n>\n>     > Two\n",
+        ">     - Child\n>\n>         > Three\n> - Next\n"
+    )));
 }
 
 #[test]
@@ -2217,19 +2303,68 @@ fn quoted_text_inherits_box_revisions_once_in_markup() {
         r#"<w:p>{}<w:ins w:id="1" w:author="Ann">{}</w:ins>
         <w:del w:id="2" w:author="Bob">{}</w:del></w:p>"#,
         run("Body"),
-        box_run(1, &blocks),
-        box_text(2, "Removed")
+        group_run(1, &box_shape(3, &blocks)),
+        group_run(2, &box_shape(4, &format!("<w:p>{}</w:p>", run("Removed"))))
     );
     let bytes = Package::new(&xml).bytes();
     let render = |view| export_docx_markdown(&bytes, &options(view)).unwrap().markdown;
-    assert!(render(RevisionView::Accepted).ends_with("Body\n\n> New\n>\n> Same\n"));
-    assert!(render(RevisionView::Original).ends_with("Body\n\n> Removed\n"));
+    assert!(render(RevisionView::Accepted).ends_with("\n\n> New\n>\n> Same\n"));
+    assert!(render(RevisionView::Original).ends_with("\n\n> Removed\n"));
     assert!(render(RevisionView::Markup).ends_with(concat!(
-        "Body\n\n> <ins data-author=\"Ann\">New</ins>",
+        "\n\n> <ins data-author=\"Ann\">New</ins>",
         "<ins data-author=\"Ann\"><del data-author=\"Eve\">Old</del></ins>\n>\n",
         "> <ins data-author=\"Ann\">Same</ins>\n\n",
         "> <del data-author=\"Bob\">Removed</del>\n"
     )));
+}
+
+#[test]
+fn quoted_groups_inherit_control_and_field_revisions_only_inside_the_box() {
+    let group = group_run(1, &box_shape(2, &format!("<w:p>{}</w:p>", run("Inside"))));
+    let tracked = format!(r#"<w:del w:id="2" w:author="Bob">{group}</w:del>"#);
+    let field = format!(r#"<w:fldSimple w:instr=" AUTHOR ">{group}</w:fldSimple>"#);
+    let insert = |content| format!(r#"<w:ins w:id="1" w:author="Ann">{content}</w:ins>"#);
+    for (runs, expected) in [
+        (
+            insert(form_control("", &format!("{}{tracked}", run("Outside")))),
+            r#"<ins data-author="Ann"><del data-author="Bob">Inside</del></ins>"#,
+        ),
+        (
+            form_control("", &insert(field)),
+            r#"<ins data-author="Ann">Inside</ins>"#,
+        ),
+    ] {
+        let bytes = Package::new(&para("0E820014", &runs)).bytes();
+        let options = options(RevisionView::Markup);
+        let result = export_docx_markdown(&bytes, &options).unwrap();
+        let content = export(&bytes, &options);
+        let rendered = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+        assert_eq!(
+            result.markdown,
+            format!("{}\n\n> {expected}\n", rendered.markdown.trim_end())
+        );
+        assert_eq!(rendered.markdown.matches("<ins ").count(), 1);
+    }
+}
+
+#[test]
+fn hidden_shapes_keep_their_markers_and_skip_their_text() {
+    let blocks = format!("<w:p>{}</w:p>", run("Secret"));
+    let member = box_shape(2, &blocks);
+    for (drawing, element) in [
+        (box_run(1, &blocks), "wps:txbx"),
+        (group_run(1, &member), "wps:wsp"),
+    ] {
+        let hidden = drawing.replace("<wp:docPr ", r#"<wp:docPr hidden="1" "#);
+        let result = box_markdown(&para("0E820015", &hidden));
+        assert_box_marker(&result, element);
+        assert!(!result.markdown.contains("\n>"));
+    }
+    let hidden = member.replace("<wps:cNvPr ", r#"<wps:cNvPr hidden="1" "#);
+    let shown = box_shape(3, &format!("<w:p>{}</w:p>", run("Shown")));
+    let result = box_markdown(&para("0E820016", &group_run(1, &(hidden + &shown))));
+    assert!(!result.markdown.contains("Secret"));
+    assert!(result.markdown.ends_with("> Shown\n"));
 }
 
 #[test]
