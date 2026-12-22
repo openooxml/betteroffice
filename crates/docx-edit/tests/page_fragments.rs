@@ -95,9 +95,10 @@ fn has_text(block: &Block, expected: &str) -> bool {
     let BlockKind::Paragraph { paragraph } = &block.content else {
         return false;
     };
-    paragraph.inlines.iter().any(|inline| {
-        matches!(&inline.content, InlineKind::Text { text, .. } if text == expected)
-    })
+    paragraph
+        .inlines
+        .iter()
+        .any(|inline| matches!(&inline.content, InlineKind::Text { text, .. } if text == expected))
 }
 
 fn body_paragraph<'a>(
