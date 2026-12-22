@@ -62,6 +62,22 @@ snapshot are missing. A worker read that times out or fails sets
 
 Run the reducer unit tests with `bun test e2e/network-profile.test.ts`.
 
+`e2e/browser/baseline.json` defines the merge gate. Its eight named ids cover
+the core loop (open, edit, save, reload) for DOCX, XLSX and PPTX and PNG export
+for all four formats. The native-pixel fidelity checks stay in the
+`render-parity` job. To run just the manifest and verify every id passed, run
+both commands below.
+
+```bash
+BETTEROFFICE_BROWSER_BASELINE=1 bunx playwright test --config e2e/browser/playwright.config.ts
+bun e2e/browser/baseline.ts
+```
+
+`baseline.ts` reads the Playwright JSON report and exits non-zero when a
+manifest id has no passing test, so a renamed or deleted test fails the gate.
+CI runs the manifest in the first browser shard after that shard's own tests.
+The other sharded browser tests form the regression tier.
+
 CI splits both browser configs into shards by measured time per file
 (`e2e/browser/shard-weights.json`), set with `BETTEROFFICE_BROWSER_SHARD=1/3`.
 After the suite changes a lot, refresh the weights from a CI run's
