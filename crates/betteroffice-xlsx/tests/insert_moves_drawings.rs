@@ -333,6 +333,27 @@ fn a_delete_cannot_flatten_a_picture_but_can_leave_a_strip() {
 }
 
 #[test]
+fn a_delete_cannot_flatten_a_shape_but_can_make_a_connector_horizontal() {
+    let anchor = two_cell(None, (1, 4), (3, 8), 2);
+    let source = package(&anchor.replace(&picture(2), &shape(2)));
+    let mut workbook = Workbook::open(&source).unwrap();
+    let error = workbook
+        .apply_ops(vec![delete_rows(3, 5)], options())
+        .unwrap_err();
+    assert_eq!(error.to_string(), REFUSAL);
+    assert_eq!(drawing_xml(&workbook.save().unwrap()), drawing_xml(&source));
+
+    let connector = r#"<xdr:cxnSp><xdr:nvCxnSpPr><xdr:cNvPr id="2" name="Line"/>
+        <xdr:cNvCxnSpPr/></xdr:nvCxnSpPr><xdr:spPr/></xdr:cxnSp><xdr:clientData/>"#;
+    let diagonal = anchor.replace(&picture(2), connector);
+    let horizontal = two_cell(None, (1, 3), (3, 3), 2).replace(&picture(2), connector);
+    assert_eq!(
+        after(&diagonal, delete_rows(3, 5)),
+        source_drawing(&horizontal)
+    );
+}
+
+#[test]
 fn a_cell_anchored_picture_that_does_not_move_allows_edits_after_it() {
     let anchors = two_cell(Some("absolute"), (1, 4), (3, 8), 2);
     assert_eq!(after(&anchors, insert_rows(9, 1)), source_drawing(&anchors));
