@@ -673,7 +673,10 @@ mod tests {
             },
         )
         .unwrap();
-        let drawn: Vec<_> = narrow.iter().map(|glyph| (glyph.x, glyph.stretch)).collect();
+        let drawn: Vec<_> = narrow
+            .iter()
+            .map(|glyph| (glyph.x, glyph.stretch))
+            .collect();
         assert_eq!(drawn, [(40.5, 1.0), (46.0, 1.0)]);
     }
 
@@ -908,8 +911,7 @@ mod tests {
                 }
                 let order = next();
                 if order < 0.08 {
-                    let clusters: Vec<u32> =
-                        glyph_list.iter().rev().map(|glyph| glyph.0).collect();
+                    let clusters: Vec<u32> = glyph_list.iter().rev().map(|glyph| glyph.0).collect();
                     for (glyph, cluster) in glyph_list.iter_mut().zip(clusters) {
                         glyph.0 = cluster;
                     }
