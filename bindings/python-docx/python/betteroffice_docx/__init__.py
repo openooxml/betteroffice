@@ -362,7 +362,8 @@ class Document:
         the right ``page_count``. ``limit=None`` reads every page from ``start``.
         Every call lays the whole document out once, so read the pages you need
         in one call. A font that is missing is measured with another one, which
-        can move page breaks: a ``RuntimeWarning`` names it.
+        can move page breaks: a ``RuntimeWarning`` names it, unless it is a
+        symbol or maths font.
         """
         return self._inner.read_pages(start, limit)
 

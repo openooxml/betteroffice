@@ -1744,15 +1744,9 @@ impl PyDocument {
                 })
             })
             .transpose()?;
-        let (read, fonts) = py
-            .detach(|| self.inner.read_pages_with_fonts(start, limit))
+        let (read, missing) = py
+            .detach(|| self.inner.read_pages_and_missing_fonts(start, limit))
             .map_err(map_error)?;
-        let mut missing: Vec<_> = fonts
-            .iter()
-            .filter(|font| font.reason == betteroffice_docx::SubstitutionReason::Fallback)
-            .map(|font| font.requested.as_str())
-            .collect();
-        missing.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
         if !missing.is_empty() {
             let message = std::ffi::CString::new(format!(
                 "missing fonts: {}; page breaks can differ from Word until register_font adds them",

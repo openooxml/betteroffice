@@ -158,7 +158,8 @@ for page in pages:
 Every call lays the whole document out once, so read the pages you need in one call.
 A font that is neither bundled nor registered is measured with another one, which can
 move page breaks. Each call then gives one `RuntimeWarning` that names the missing fonts;
-`register_font` adds them.
+`register_font` adds them. Symbol and maths fonts, such as Symbol, Wingdings and Cambria
+Math, are not named.
 
 `export_structured` returns anchored content in the shared camelCase schema;
 `export_markdown` renders Markdown:

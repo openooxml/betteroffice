@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::PoisonError;
 
-use betteroffice_fonts::{FontPolicy, FontSubstitution};
+use betteroffice_fonts::{FontPolicy, FontSubstitution, SubstitutionReason};
 use docx_layout::display_list::{DisplayList, UnreadableDisplayInput};
 use docx_layout::text_placement::FontChains;
 use serde_json::{Value, json};
@@ -34,16 +34,16 @@ impl Document {
     /// notes have their own fields. A missing font is measured with another face,
     /// which `RenderedPage::substitutions` names.
     pub fn read_pages(&self, start: usize, limit: Option<usize>) -> Result<DocumentPages> {
-        Ok(self.read_pages_with_fonts(start, limit)?.0)
+        Ok(self.read_pages_and_missing_fonts(start, limit)?.0)
     }
 
-    /// [`Document::read_pages`] with the faces that stood in, for the bindings.
+    /// [`Document::read_pages`] with the missing text fonts, for the bindings.
     #[doc(hidden)]
-    pub fn read_pages_with_fonts(
+    pub fn read_pages_and_missing_fonts(
         &self,
         start: usize,
         limit: Option<usize>,
-    ) -> Result<(DocumentPages, Vec<FontSubstitution>)> {
+    ) -> Result<(DocumentPages, Vec<String>)> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             let read = |engine: &docx_edit::EngineSession, _: &BTreeMap<String, Vec<u32>>| {
                 engine.read_pages(start, limit).map_err(render_error)
@@ -56,7 +56,17 @@ impl Document {
                     self.with_retained_layout(engine, package, policy, read)
                 })?
             };
-            Ok((pages, fonts))
+            let mut missing: Vec<_> = fonts
+                .into_iter()
+                .filter(|font| font.reason == SubstitutionReason::Fallback)
+                .map(|font| font.requested)
+                .filter(|family| {
+                    ooxml_text::symbol_font::SymbolFont::named(family).is_none()
+                        && !family.to_ascii_lowercase().ends_with(" math")
+                })
+                .collect();
+            missing.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+            Ok((pages, missing))
         })
     }
 
