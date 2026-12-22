@@ -93,7 +93,7 @@ pub struct XlsxExportOptions {
     pub max_bytes: Option<u32>,
 }
 
-/// Bounds of a Markdown rendering. Empty grid positions count toward `max_cells`.
+/// Markdown rendering options. Empty grid positions count toward `max_cells`.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct XlsxMarkdownOptions {
@@ -110,6 +110,9 @@ pub struct XlsxMarkdownOptions {
     /// applies on export, with an 8 MiB default when neither is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<u32>,
+    /// Defaults to `true`. Disable to omit marker comments and leave `anchors` empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_markers: Option<bool>,
 }
 
 /// Whether anchors belong to the live session that produced them or to the snapshot a

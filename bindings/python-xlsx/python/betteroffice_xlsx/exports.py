@@ -37,12 +37,16 @@ class ExportOptions(TypedDict, total=False):
 
 
 class MarkdownOptions(TypedDict, total=False):
-    """Sheets share ``maxCells`` including blanks and the smaller supplied ``maxBytes`` for Markdown."""
+    """Sheets share ``maxCells`` including blanks and the smaller supplied ``maxBytes`` for Markdown.
+
+    Set ``blockMarkers`` to ``False`` to omit marker comments and leave ``anchors`` empty.
+    """
 
     maxRows: int
     maxColumns: int
     maxCells: int
     maxBytes: int
+    blockMarkers: bool
 
 
 class SheetIdentity(TypedDict):

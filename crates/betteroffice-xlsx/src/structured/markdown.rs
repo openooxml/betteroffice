@@ -1,6 +1,6 @@
 //! Markdown projection of a structured export: per sheet one bounded grid labelled with its
 //! A1 columns and row numbers, then its tables, links and objects, then the defined names.
-//! Every block starts with a `<!-- xlsx-export:N -->` marker whose anchor is returned.
+//! By default each block starts with a `<!-- xlsx-export:N -->` marker whose anchor is returned.
 //! Document text is escaped; nothing is evaluated or fetched.
 
 use std::collections::BTreeMap;
@@ -21,6 +21,7 @@ pub(super) struct MarkdownLimits {
     columns: usize,
     cells: usize,
     bytes: usize,
+    block_markers: bool,
 }
 
 fn refused(code: XlsxExportFailureCode, message: String) -> XlsxExportFailure {
@@ -59,6 +60,7 @@ pub(super) fn limits(
         ));
     }
     Ok(MarkdownLimits {
+        block_markers: options.block_markers.unwrap_or(true),
         rows: bounded(
             options.max_rows,
             DEFAULT_MARKDOWN_MAX_ROWS,
@@ -234,10 +236,16 @@ pub(super) fn render(
     if from_content {
         share_positions(&mut windows, limits);
     }
+    let new_writer = |max, first_marker| Writer {
+        max,
+        first_marker,
+        block_markers: limits.block_markers,
+        ..Writer::default()
+    };
     let mut writer = Writer {
         diagnostics: content.diagnostics.clone(),
         truncated: content.truncated,
-        ..Writer::new(limits.bytes, 0)
+        ..new_writer(limits.bytes, 0)
     };
     if content.sheets.iter().any(|sheet| {
         sheet.cells.iter().any(|cell| {
@@ -263,8 +271,8 @@ pub(super) fn render(
     let mut first_marker = 0;
     let mut total = 0usize;
     for (sheet, window) in content.sheets.iter().zip(&windows) {
-        let mut part = Writer::new(limits.bytes, first_marker);
-        let heading = part.marker().len() + 1 + sheet_heading(sheet).len();
+        let mut part = new_writer(limits.bytes, first_marker);
+        let heading = part.heading_len(first_marker, sheet);
         render_sheet(&mut part, sheet, window).map_err(Error::InvalidRequest)?;
         first_marker += part.anchors.len();
         let need = if part.stopped {
@@ -276,12 +284,12 @@ pub(super) fn render(
         reserved = reserved.saturating_add(minimum);
         total = total.saturating_add(need);
         if total > limits.bytes {
-            part = Writer::new(0, part.first_marker);
+            part = new_writer(0, part.first_marker);
         }
         order.push((need - minimum, sheets.len(), minimum));
         sheets.push(part);
     }
-    let mut names = Writer::new(limits.bytes.saturating_sub(total), first_marker);
+    let mut names = new_writer(limits.bytes.saturating_sub(total), first_marker);
     if total <= limits.bytes {
         render_names(&mut names, content);
     }
@@ -299,7 +307,7 @@ pub(super) fn render(
             let share = spare / (sheets.len() - rank);
             let part = &mut sheets[index];
             if part.max == 0 || extra > share {
-                *part = Writer::new(minimum + share, part.first_marker);
+                *part = new_writer(minimum + share, part.first_marker);
                 render_sheet(part, &content.sheets[index], &windows[index])
                     .map_err(Error::InvalidRequest)?;
             }
@@ -325,7 +333,7 @@ pub(super) fn render(
 fn render_headings(writer: &mut Writer, content: &XlsxStructuredContent, windows: &[Window]) {
     let mut spare = writer.max;
     for (index, sheet) in content.sheets.iter().enumerate() {
-        let size = marker(index).len() + 1 + sheet_heading(sheet).len();
+        let size = writer.heading_len(index, sheet);
         spare = spare.saturating_sub(size);
     }
     for (sheet, window) in content.sheets.iter().zip(windows) {
@@ -345,9 +353,8 @@ fn render_headings(writer: &mut Writer, content: &XlsxStructuredContent, windows
 
 fn render_names(writer: &mut Writer, content: &XlsxStructuredContent) {
     let start = writer.out.len();
-    let anchors = writer.anchors.len();
     if !content.defined_names.is_empty() && writer.push("## Defined names\n\n") {
-        for defined in &content.defined_names {
+        for (index, defined) in content.defined_names.iter().enumerate() {
             let scope = defined
                 .local_sheet
                 .as_ref()
@@ -355,13 +362,12 @@ fn render_names(writer: &mut Writer, content: &XlsxStructuredContent) {
                 .unwrap_or_default();
             let hidden = if defined.hidden { " (hidden)" } else { "" };
             let line = format!(
-                "- {} {}{scope}{hidden}: {}\n",
-                writer.marker(),
+                "{}{scope}{hidden}: {}\n",
                 inline(&defined.name),
                 inline(&defined.formula)
             );
             if !writer.item(defined.anchor.clone(), &line) {
-                if writer.anchors.len() == anchors {
+                if index == 0 {
                     writer.out.truncate(start);
                 }
                 break;
@@ -370,14 +376,11 @@ fn render_names(writer: &mut Writer, content: &XlsxStructuredContent) {
     }
 }
 
-fn marker(index: usize) -> String {
-    format!("<!-- xlsx-export:{index} -->")
-}
-
 #[derive(Default)]
 struct Writer {
     out: String,
     max: usize,
+    block_markers: bool,
     first_marker: usize,
     anchors: Vec<XlsxMarkdownAnchor>,
     diagnostics: Vec<XlsxExportDiagnostic>,
@@ -387,14 +390,6 @@ struct Writer {
 }
 
 impl Writer {
-    fn new(max: usize, first_marker: usize) -> Self {
-        Self {
-            max,
-            first_marker,
-            ..Self::default()
-        }
-    }
-
     fn append(&mut self, part: Self) {
         if self.anchors.len() == part.first_marker {
             self.out.push_str(&part.out);
@@ -406,7 +401,9 @@ impl Writer {
                     .split_once(anchor.marker.as_str())
                     .expect("marker in output");
                 self.out.push_str(before);
-                anchor.marker = self.marker();
+                anchor.marker = self
+                    .marker(self.first_marker + self.anchors.len())
+                    .expect("renumbering an existing marker");
                 self.out.push_str(&anchor.marker);
                 self.anchors.push(anchor);
                 rest = after;
@@ -473,23 +470,49 @@ impl Writer {
         true
     }
 
-    /// The marker the next recorded anchor takes.
-    fn marker(&self) -> String {
-        marker(self.first_marker + self.anchors.len())
+    fn marker(&self, index: usize) -> Option<String> {
+        self.block_markers
+            .then(|| format!("<!-- xlsx-export:{index} -->"))
     }
 
-    /// `body` on the lines after a marker line.
+    fn heading_len(&self, index: usize, sheet: &XlsxExportSheet) -> usize {
+        self.marker(index).map_or(0, |m| m.len() + 1) + sheet_heading(sheet).len()
+    }
+
     fn marked(&mut self, anchor: XlsxAnchor, body: &str) -> bool {
-        let text = format!("{}\n{body}", self.marker());
-        self.item(anchor, &text)
+        self.write_marked(anchor, "", "\n", body)
     }
 
-    /// A line that already carries [`Writer::marker`].
-    fn item(&mut self, anchor: XlsxAnchor, text: &str) -> bool {
-        if !self.push(text) {
+    fn item(&mut self, anchor: XlsxAnchor, body: &str) -> bool {
+        self.write_marked(anchor, "- ", " ", body)
+    }
+
+    fn sheet_items(&mut self, sheet: &XlsxExportSheet) {
+        let start = self.out.len();
+        let reserve = usize::from(self.marker(self.first_marker).is_none());
+        self.max -= reserve;
+        render_items(self, sheet);
+        self.max += reserve;
+        if !self.stopped {
+            self.push("\n");
+        } else if reserve > 0 && self.out.len() > start {
+            self.out.push('\n');
+        }
+    }
+
+    fn write_marked(
+        &mut self,
+        anchor: XlsxAnchor,
+        prefix: &str,
+        separator: &str,
+        body: &str,
+    ) -> bool {
+        let Some(marker) = self.marker(self.first_marker + self.anchors.len()) else {
+            return self.push(&format!("{prefix}{body}"));
+        };
+        if !self.push(&format!("{prefix}{marker}{separator}{body}")) {
             return false;
         }
-        let marker = self.marker();
         self.anchors.push(XlsxMarkdownAnchor { marker, anchor });
         true
     }
@@ -506,6 +529,9 @@ impl Writer {
     fn finish(mut self) -> XlsxMarkdownContent {
         if self.stopped {
             self.truncated = true;
+            if self.out.ends_with("\n\n") && self.marker(self.first_marker).is_none() {
+                self.out.pop();
+            }
             self.out.push_str(STOPPED);
             self.diagnostics.push(XlsxExportDiagnostic {
                 code: XlsxExportDiagnosticCode::Truncated,
@@ -566,9 +592,13 @@ fn render_sheet(
             writer.push("_No cells._\n\n");
         }
     }
-    if writer.stopped {
-        return Ok(());
+    if !writer.stopped && has_items(sheet) {
+        writer.sheet_items(sheet);
     }
+    Ok(())
+}
+
+fn render_items(writer: &mut Writer, sheet: &XlsxExportSheet) {
     for table in &sheet.tables {
         let a1 = range_a1(&table.anchor);
         let columns = table
@@ -579,14 +609,13 @@ fn render_sheet(
             .join(", ");
         let clipped = if table.clipped { ", clipped" } else { "" };
         let line = format!(
-            "- {} Table {} at {a1}{clipped}: {} header rows, {} totals rows; columns {columns}\n",
-            writer.marker(),
+            "Table {} at {a1}{clipped}: {} header rows, {} totals rows; columns {columns}\n",
             inline(&table.name),
             table.header_rows,
             table.totals_rows,
         );
         if !writer.item(table.anchor.clone(), &line) {
-            return Ok(());
+            return;
         }
     }
     for link in &sheet.hyperlinks {
@@ -607,13 +636,9 @@ fn render_sheet(
             .flatten()
             .collect::<Vec<_>>()
             .join("; ");
-        let line = format!(
-            "- {} Link at {}: {target}\n",
-            writer.marker(),
-            range_a1(&link.anchor)
-        );
+        let line = format!("Link at {}: {target}\n", range_a1(&link.anchor));
         if !writer.item(link.anchor.clone(), &line) {
-            return Ok(());
+            return;
         }
     }
     for object in &sheet.objects {
@@ -644,10 +669,7 @@ fn render_sheet(
             .map(|alt| format!("; alt text: {}", inline(alt)))
             .unwrap_or_default();
         let hidden = if object.hidden { " (hidden)" } else { "" };
-        let line = format!(
-            "- {} {kind}{name}{position}{hidden}{alt}\n",
-            writer.marker()
-        );
+        let line = format!("{kind}{name}{position}{hidden}{alt}\n");
         let anchor = match (&object.anchor, &object.source) {
             (Some(anchor), _) => anchor.clone(),
             (None, Some(source)) => XlsxAnchor::SourcePart {
@@ -658,13 +680,9 @@ fn render_sheet(
             (None, None) => sheet.anchor.clone(),
         };
         if !writer.item(anchor, &line) {
-            return Ok(());
+            return;
         }
     }
-    if has_items(sheet) {
-        writer.push("\n");
-    }
-    Ok(())
 }
 
 fn render_grid(
@@ -757,7 +775,8 @@ fn render_grid(
     } else {
         writer.out.push_str(close);
         if shown < rows.len()
-            && let XlsxAnchor::Range { a1, .. } = &mut writer.anchors[anchors].anchor
+            && let Some(grid) = writer.anchors.get_mut(anchors)
+            && let XlsxAnchor::Range { a1, .. } = &mut grid.anchor
         {
             let end = CellRef::new(rows[shown - 1], last_col);
             *a1 = window_a1(CellRange::new(window.start, end));

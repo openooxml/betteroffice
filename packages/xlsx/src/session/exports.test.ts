@@ -203,7 +203,9 @@ test('structured and Markdown exports match stored results, anchors and limits a
     expect(content(exported)).toEqual(content(main.exportStructured(options)));
     expect(content(exported)).toMatchObject({ anchorScope: 'session',
       calculation: { policy: 'asStored', freshness: 'unverified' } });
-    for (const limits of [{}, { maxRows: 1 }, { maxColumns: 1 }, { maxCells: 1 }, { maxBytes: 128 }]) {
+    for (const limits of [
+      {}, { maxRows: 1 }, { maxColumns: 1 }, { maxCells: 1 }, { maxBytes: 128 }, { blockMarkers: false },
+    ]) {
       const markdown = await session.call.exportMarkdown(options, limits);
       expect(markdown.version).toBe(exported.version);
       expect(markdown).toEqual({ ...main.exportMarkdown(options, limits), version: exported.version });

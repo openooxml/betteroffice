@@ -985,13 +985,18 @@ def render_xlsx_markdown(
     max_columns: int = 50,
     max_cells: int = 10_000,
     max_bytes: int = 8_388_608,
+    block_markers: bool = True,
 ) -> MarkdownContent:
-    """Render structured content within ``max_bytes`` UTF-8 bytes. Invalid content raises ``ValueError``."""
+    """Render structured content within ``max_bytes`` UTF-8 bytes. Invalid content raises ``ValueError``.
+
+    Set ``block_markers=False`` to omit marker comments and leave ``anchors`` empty.
+    """
     options = {
         "maxRows": max_rows,
         "maxColumns": max_columns,
         "maxCells": max_cells,
         "maxBytes": max_bytes,
+        "blockMarkers": block_markers,
     }
     return json.loads(
         _render_xlsx_markdown_json(

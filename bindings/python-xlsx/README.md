@@ -197,8 +197,10 @@ Sheet arguments accept a name or index, and reads never recalculate.
 
 `export_structured` returns sparse cells, sheet metadata and diagnostics with
 the version they were read at; `export_markdown` renders the same read as
-bounded Markdown grids with `<!-- xlsx-export:N -->` markers. Neither
-recalculates: formula results are the stored values.
+bounded Markdown grids with `<!-- xlsx-export:N -->` markers by default. Pass
+`markdown_options={"blockMarkers": False}` on export or `block_markers=False` to
+`render_xlsx_markdown` to omit the markers and leave `anchors` empty.
+Both exports use stored formula results without recalculating.
 A formula with no stored or calculated result appears as inline code in the Markdown grid.
 
 ```python

@@ -1660,6 +1660,60 @@ fn partial_sheets(rendered: &XlsxMarkdownContent) -> Vec<&XlsxAnchor> {
 }
 
 #[test]
+fn markdown_can_omit_block_markers_and_anchors() {
+    let content = export(
+        &fixture(),
+        json!({"scope": [{"sheet": 0, "range": "A1:K12"}, {"sheet": 1}]}),
+    );
+    let render = |block_markers| {
+        let options = XlsxMarkdownOptions {
+            block_markers,
+            ..Default::default()
+        };
+        render_xlsx_markdown(&content, &options).unwrap()
+    };
+    let marked = render(Some(true));
+    assert_eq!(render(None), marked);
+    assert!(!marked.anchors.is_empty());
+    let mut expected = marked.markdown.clone();
+    for marker in markers(&marked.markdown) {
+        expected = expected
+            .replace(&format!("{marker}\n"), "")
+            .replace(&format!("{marker} "), "");
+    }
+    let plain = render(Some(false));
+    assert_eq!(plain.markdown, expected);
+    assert!(plain.anchors.is_empty());
+    assert_eq!(plain.diagnostics, marked.diagnostics);
+    assert_eq!(plain.truncated, marked.truncated);
+    assert!(plain.markdown.contains("</table>\n\n- Table Sales"));
+    assert!(plain.markdown.contains("\n- Link at A7:"));
+    assert!(plain.markdown.contains("\n\n## Summary\n\n|"));
+    assert!(plain.markdown.contains("## Defined names\n\n- Total:"));
+}
+
+#[test]
+fn markdown_without_markers_keeps_partial_lists_separate() {
+    let mut content = export(
+        &fixture(),
+        json!({"scope": [{"sheet": 0, "range": "A1:D7"}, {"sheet": 1}]}),
+    );
+    content.sheets[0].hyperlinks[0].location = Some("x".repeat(4096));
+    content.defined_names[1].formula = "x".repeat(4096);
+    let limits = XlsxMarkdownOptions {
+        max_bytes: Some(4096),
+        block_markers: Some(false),
+        ..Default::default()
+    };
+    let plain = render_xlsx_markdown(&content, &limits).unwrap();
+    check_markdown(&plain, 4096, true);
+    let text = &plain.markdown;
+    assert!(text.contains("columns Name, Qty, Price, Total\n\n## Summary"));
+    assert!(text.contains("## Defined names\n\n- Total:"));
+    assert!(!text.contains("\n\n\n"));
+}
+
+#[test]
 fn markdown_passes_unused_bytes_to_the_next_sheet() {
     let width = (3_000 - "| 1 | S1R1 |  |\n".len()) / 'é'.len_utf8();
     let bytes = grid_bytes(&[(1, width); 2], false);
@@ -1991,6 +2045,20 @@ fn markdown_closes_a_cut_html_grid_and_clips_its_rowspan() {
     assert!(text.contains(&format!("rowspan=\"{rows}\" colspan=\"1\" data-merge=\"A1:A100\"")));
     assert!(text.contains("</td></tr>\n</tbody>\n</table>\n\n<!-- xlsx-export:2 -->\n## Grid1"));
     assert!(text.contains("| 2 | S1R2 | é |\n"));
+
+    let limits = XlsxMarkdownOptions {
+        max_bytes: Some(4096),
+        block_markers: Some(false),
+        ..Default::default()
+    };
+    let plain = export_xlsx_markdown(&bytes, &Default::default(), &limits).unwrap();
+    check_markdown(&plain, 4096, true);
+    assert!(plain.anchors.is_empty());
+    let plain_rows = plain.markdown.matches("<tr><th>").count() - 1;
+    assert!(plain_rows >= rows);
+    let text = &plain.markdown;
+    assert!(text.contains("</td></tr>\n</tbody>\n</table>\n\n## Grid1"));
+    assert!(!text.contains("\n\n\n"));
 }
 
 #[test]

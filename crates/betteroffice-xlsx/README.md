@@ -76,7 +76,9 @@ export, `max_cells` and `max_bytes` stop at a complete record with `truncated`.
 The export's `max_cells` limit on stored cells can also stop Markdown before later sheets.
 `export_markdown` reads only the cells its grids can show. The smaller supplied
 `max_bytes` limit applies to the UTF-8 bytes of the returned Markdown, including
-anchor markers, escaped text and links. Links can point only to `http`,
+anchor markers, escaped text and links. Markers are on by default. Set
+`XlsxMarkdownOptions::block_markers` to `Some(false)` to omit the comments
+and leave `anchors` empty. Links can point only to `http`,
 `https` and `mailto` destinations.
 `export_xlsx_structured`, `export_xlsx_markdown` and `render_xlsx_markdown`
 work from bytes (opened for reading, never recalculated) or content without a
