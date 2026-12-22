@@ -28,7 +28,7 @@ use docx_parse::s9::{S9ParseOptions, parse_docx_s9_wire_with_limits};
 use docx_parse::serializer::s13::element_span;
 use docx_parse::serializer::{
     S13ParagraphId, S13ParagraphIds, S13SaveRequest, S13SpliceAnchor,
-    write_docx_s13_parts_with_report,
+    write_docx_s13_parts_with_complete_changes,
 };
 use docx_parse::xml::{ParseBudget, XmlElement, namespaces, parse_xml};
 use sha2::{Digest, Sha256};
@@ -38,7 +38,7 @@ use super::{
     SAVE_SEED_MAX_PARAGRAPHS, body_part, collect_paragraphs, part_path, plain_run_template,
     story_paragraph_range, visit_paragraphs_mut,
 };
-use crate::{Error, Result};
+use crate::{Error, Result, SaveReport};
 
 static OPENED: AtomicU64 = AtomicU64::new(0);
 
@@ -420,6 +420,39 @@ impl EmptyInsertion {
     }
 }
 
+fn tracked_marks_in_part(
+    part: &str,
+    xml: &[u8],
+    budget: &mut ParseBudget<'_>,
+    exclude_fallback: bool,
+) -> Result<BTreeSet<u32>> {
+    let mut marks = BTreeSet::new();
+    if !String::from_utf8_lossy(xml).contains("rPrChange") {
+        return Ok(marks);
+    }
+    budget.record_source_ordinals();
+    let document = parse_xml(xml, part, budget)?;
+    let mut pending = document
+        .root()
+        .into_iter()
+        .map(|node| (node, false))
+        .collect::<Vec<_>>();
+    while let Some((node, in_fallback)) = pending.pop() {
+        let in_fallback = in_fallback || node.matches_name("mc", "Fallback");
+        if !(exclude_fallback && in_fallback)
+            && let Some(id) = node.paragraph_ordinal
+            && node
+                .child("w", "pPr")
+                .and_then(|properties| properties.child("w", "rPr"))
+                .is_some_and(|mark| mark.child("w", "rPrChange").is_some())
+        {
+            marks.insert(id);
+        }
+        pending.extend(node.child_elements().map(|child| (child, in_fallback)));
+    }
+    Ok(marks)
+}
+
 impl Document {
     /// The optimistic-concurrency token of the current state. It changes with every edit and
     /// every [`Document::model_mut`] borrow; compare for equality only.
@@ -520,6 +553,56 @@ impl Document {
             });
         }
         Ok(())
+    }
+
+    pub(super) fn tracked_mark_ordinals(&mut self) -> Result<&BTreeSet<u32>> {
+        if self.dirty == Dirty::ModelChanged {
+            static EMPTY: BTreeSet<u32> = BTreeSet::new();
+            return Ok(&EMPTY);
+        }
+        if let Some(ref mut marks) = self.tracked_marks {
+            return Ok(marks);
+        }
+        let mut budget = ParseBudget::new(&self.parse_limits);
+        let path = office_document_path(&self.original_parts, &mut budget)?;
+        let marks = match self
+            .original_parts
+            .iter()
+            .find(|(part, _)| part.eq_ignore_ascii_case(&path))
+        {
+            Some((part, xml)) => tracked_marks_in_part(part, xml, &mut budget, false)?,
+            None => BTreeSet::new(),
+        };
+        Ok(self.tracked_marks.insert(marks))
+    }
+
+    pub(super) fn marks_before_box_edit(&mut self) -> Option<usize> {
+        let cached = self.tracked_marks.is_some();
+        if self.tracked_mark_ordinals().ok()?.is_empty() {
+            return Some(0);
+        }
+        if !cached {
+            self.tracked_marks = None;
+        }
+        self.saved_mark_count(self.save_report())
+    }
+
+    pub(super) fn saved_mark_count(&self, saved: Result<SaveReport>) -> Option<usize> {
+        let report = saved.ok()?;
+        let mut budget = ParseBudget::new(&self.parse_limits);
+        let path = office_document_path(&self.original_parts, &mut budget).ok()?;
+        let parts = ooxml_opc::unzip_parts_where(
+            &report.bytes,
+            ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES,
+            |part| part.eq_ignore_ascii_case(&path),
+        )
+        .ok()?;
+        match parts.first() {
+            Some((part, xml)) => tracked_marks_in_part(part, xml, &mut budget, true)
+                .ok()
+                .map(|marks| marks.len()),
+            None => Some(0),
+        }
     }
 
     pub(super) fn check_collaborative_source(&self) -> Result<()> {
@@ -895,7 +978,7 @@ impl Document {
         if FAIL_NEXT_SESSION_PACKAGE_WRITE.replace(false) {
             write_request.determinism.now = "invalid clock".to_owned();
         }
-        let (bytes, report) = write_docx_s13_parts_with_report(
+        let (bytes, report) = write_docx_s13_parts_with_complete_changes(
             write_request,
             &self.original_parts,
             Some(&self.source),
