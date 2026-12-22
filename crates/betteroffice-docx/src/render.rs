@@ -223,7 +223,7 @@ impl Document {
         })
     }
 
-    fn render_display_list_scaled(
+    pub(crate) fn render_display_list_scaled(
         &self,
         display_list: &DisplayList,
         page_ordinal: usize,

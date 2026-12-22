@@ -4551,7 +4551,7 @@ impl Workbook {
             viewport,
             &[],
             geometry,
-            None,
+            Some(MAX_DISPLAY_CELLS),
             &self.sheet_pictures(sheet),
             self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
             |chart| self.resolve_chart_space(&sheet_ref.name, chart),

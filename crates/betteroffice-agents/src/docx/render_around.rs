@@ -31,7 +31,7 @@ pub enum Anchor {
 
 struct Found {
     hits: Vec<(PageRect, (f64, f64))>,
-    lists: Vec<(usize, Rc<DisplayList>)>,
+    display: Rc<DisplayList>,
     page_count: u32,
 }
 
@@ -39,7 +39,7 @@ impl DocxAgentDocument {
     /// Returns the anchor's rectangles in page order.
     pub fn locate(&self, anchor: &Anchor) -> Result<Vec<PageRect>> {
         self.document.with_render_layout(
-            |layout| find(layout, anchor, false),
+            |layout| find(layout, anchor),
             |found, _| Ok(found.hits.into_iter().map(|(hit, _)| hit).collect()),
         )
     }
@@ -53,16 +53,18 @@ impl DocxAgentDocument {
             ));
         }
         self.document.with_render_layout(
-            |layout| find(layout, &request.anchor, true),
+            |layout| find(layout, &request.anchor),
             |found, paint| {
                 let mut areas = Vec::with_capacity(found.hits.len());
-                for ((hit, size), (page, list)) in found.hits.into_iter().zip(found.lists) {
-                    let surface = list
+                for (hit, size) in found.hits {
+                    let page = hit.page as usize - 1;
+                    let surface = found
+                        .display
                         .pages
                         .get(page)
                         .ok_or_else(|| DocumentToolError::engine("page could not be built"))?;
                     let plan = page_plan(request, &hit, size, surface)?;
-                    let rendered = paint(&list, page, plan.scale)?;
+                    let rendered = paint(&found.display, page, plan.scale)?;
                     areas.push(RenderedArea::from_page(
                         &rendered.bytes,
                         hit,
@@ -119,7 +121,7 @@ fn warnings(page: &RenderedPage) -> Vec<String> {
     warnings
 }
 
-fn find(layout: &RenderLayout<'_>, anchor: &Anchor, with_lists: bool) -> Result<Option<Found>> {
+fn find(layout: &RenderLayout<'_>, anchor: &Anchor) -> Result<Option<Found>> {
     let engine = layout.engine;
     let options = PageExportOptions {
         stories: Some(vec![
@@ -161,13 +163,15 @@ fn find(layout: &RenderLayout<'_>, anchor: &Anchor, with_lists: bool) -> Result<
         request: layout.request,
         positions: HashMap::new(),
     };
+    if pages.is_empty() {
+        return Err(not_placed());
+    }
+    let Some(display) = layout.display(&|page| pages.contains_key(&(page as u32))) else {
+        return Ok(None);
+    };
     let mut hits = Vec::new();
-    let mut lists = Vec::new();
     for (page_index, fragments) in pages {
         let page = page_index as usize;
-        let Some(display) = layout.page_display(page) else {
-            return Ok(None);
-        };
         let display_page = display
             .pages
             .get(page)
@@ -232,22 +236,19 @@ fn find(layout: &RenderLayout<'_>, anchor: &Anchor, with_lists: bool) -> Result<
             },
             (size.width, size.height),
         ));
-        if with_lists {
-            drop(indexes);
-            lists.push((page, display));
-        }
     }
     if hits.is_empty() {
-        return Err(DocumentToolError::new(
-            "UNKNOWN_REF",
-            "anchor has no placed content",
-        ));
+        return Err(not_placed());
     }
     Ok(Some(Found {
         hits,
-        lists,
+        display,
         page_count: map.pages.len() as u32,
     }))
+}
+
+fn not_placed() -> DocumentToolError {
+    DocumentToolError::new("UNKNOWN_REF", "anchor has no placed content")
 }
 
 fn rect_order(left: &Rect, right: &Rect) -> std::cmp::Ordering {
