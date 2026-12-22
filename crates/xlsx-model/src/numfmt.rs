@@ -706,37 +706,6 @@ fn select(parsed: &[Section], n: f64) -> (usize, bool) {
     }
 }
 
-fn scale_commas(toks: &[Tok]) -> u32 {
-    match toks.iter().position(|t| matches!(t, Tok::Dot)) {
-        Some(dot) => scan_commas(&toks[..dot]).1 + scan_commas(&toks[dot + 1..]).1,
-        None => scan_commas(toks).1,
-    }
-}
-
-pub fn has_currency_suffix(code: &str, value: f64, symbol: &str) -> bool {
-    if matches!(symbol.trim(), "%" | ")") {
-        return false;
-    }
-    let sections = parsed_sections(code);
-    let section = &sections[select(&sections, value).0];
-    if section.has_date()
-        || section.has(|t| matches!(t, Tok::Percent))
-        || scale_commas(&section.toks) > 0
-    {
-        return false;
-    }
-    let Some(last) = section
-        .toks
-        .iter()
-        .rposition(|tok| matches!(tok, Tok::Digit(_)))
-    else {
-        return false;
-    };
-    section.toks[last + 1..]
-        .iter()
-        .any(|tok| matches!(tok, Tok::Literal(s) if s.trim() == symbol))
-}
-
 fn format_number_value(
     n: f64,
     code: &str,
@@ -866,7 +835,10 @@ pub fn displayed_precision(value: f64, code: &str) -> Option<i32> {
             .count() as i32
     });
     let percent = toks.iter().filter(|t| matches!(t, Tok::Percent)).count() as i32;
-    let scale = scale_commas(mantissa);
+    let (_, mut scale) = scan_commas(&mantissa[..dot.unwrap_or(mantissa.len())]);
+    if let Some(dot) = dot {
+        scale += scan_commas(&mantissa[dot + 1..]).1;
+    }
     if let Some(at) = exp {
         let exponent = &toks[at + 1..];
         if scale != 0

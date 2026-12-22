@@ -60,10 +60,7 @@ pub fn parse_input_with_separators(
         return (parsed, None);
     }
     let trimmed = input.trim();
-    let coerced = parse_accounting_negative(trimmed, &format, separators).or_else(|| {
-        if let Some(value) = parse_currency_suffix(trimmed, &format, separators, false) {
-            return Some((value, None));
-        }
+    let coerced = parse_accounting_negative(trimmed, separators).or_else(|| {
         parse_typed_number(trimmed, separators)
             .or_else(|| parse_timestamp(trimmed, day_first(&format), date_system, now_serial))
             .map(|(value, id)| (value, Some(id)))
@@ -80,7 +77,6 @@ pub fn parse_input_with_separators(
 
 fn parse_accounting_negative(
     input: &str,
-    format: &FormatCode<'_>,
     separators: NumberSeparators,
 ) -> Option<(f64, Option<u16>)> {
     let body = input.strip_prefix('(')?.strip_suffix(')')?.trim();
@@ -90,11 +86,7 @@ fn parse_accounting_negative(
     if let Some(value) = parse_number(body, separators) {
         return Some((-value, None));
     }
-    parse_typed_number(body, separators)
-        .map(|(value, id)| (-value, Some(id)))
-        .or_else(|| {
-            parse_currency_suffix(body, format, separators, true).map(|value| (value, None))
-        })
+    parse_typed_number(body, separators).map(|(value, id)| (-value, Some(id)))
 }
 
 fn parse_literal(input: &str, separators: NumberSeparators) -> ParsedInput {
@@ -171,18 +163,18 @@ fn parse_grouped_number(input: &str, separators: NumberSeparators) -> Option<f64
     {
         return None;
     }
-    let space_group = matches!(separators.group, ' ' | '\u{a0}' | '\u{202f}' | '\u{2009}');
+    let space_group = matches!(separators.group, '\u{a0}' | '\u{202f}');
     let is_group = |c: char| {
         c == separators.group
             || (matches!(separators.group, '\'' | '’') && matches!(c, '\'' | '’'))
-            || (space_group && matches!(c, ' ' | '\u{a0}' | '\u{202f}' | '\u{2009}'))
+            || (space_group && matches!(c, '\u{a0}' | '\u{202f}'))
     };
     let mut groups = whole.split(is_group);
     let first = groups.next()?;
     if first.is_empty() || first.len() > 3 || !first.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    if space_group && first.starts_with('0') {
+    if separators != NumberSeparators::default() && first.starts_with('0') {
         return None;
     }
     let mut count = 0;
@@ -200,28 +192,6 @@ fn parse_grouped_number(input: &str, separators: NumberSeparators) -> Option<f64
 
 fn parse_amount(input: &str, separators: NumberSeparators) -> Option<f64> {
     parse_number(input, separators).or_else(|| parse_grouped_number(input, separators))
-}
-
-fn parse_currency_suffix(
-    input: &str,
-    format: &FormatCode<'_>,
-    separators: NumberSeparators,
-    accounting: bool,
-) -> Option<f64> {
-    let FormatCode::Custom(code) = format else {
-        return None;
-    };
-    if separators == NumberSeparators::default() {
-        return None;
-    }
-    let amount = input.trim_end_matches(|c: char| !c.is_ascii_digit());
-    let symbol = input[amount.len()..].trim_start();
-    if symbol.is_empty() {
-        return None;
-    }
-    let value = parse_amount(amount, separators)?;
-    let value = if accounting { -value } else { value };
-    xlsx_model::numfmt::has_currency_suffix(code, value, symbol).then_some(value)
 }
 
 fn parse_typed_number(input: &str, separators: NumberSeparators) -> Option<(f64, u16)> {
@@ -792,6 +762,7 @@ mod tests {
             "1,,2",
             "21.12.2026",
             "12,50 €",
+            "0.125",
             "1,5E999",
         ] {
             assert_eq!(general(s), (ParsedInput::Text(s.into()), None), "{s}");
@@ -805,13 +776,11 @@ mod tests {
             ("5,25 % p.a.", FormatCode::Custom(r#"0.00"% p.a.""#)),
             ("12,50 €", FormatCode::Custom("0.00E+00 [$€-407]")),
             ("12,5 Zoll", FormatCode::Custom(r#"# ?/? "Zoll""#)),
+            ("500 g", FormatCode::Custom("0.0\\ \\k\\g")),
         ] {
             assert_eq!(
                 parse(input, format),
-                (
-                    ParsedInput::Number(if input.starts_with("5,") { 5.25 } else { 12.5 }),
-                    None
-                ),
+                (ParsedInput::Text(input.into()), None),
                 "{input}"
             );
         }
@@ -821,7 +790,7 @@ mod tests {
         );
         assert_eq!(
             parse("-1.234,50CHF", mixed.clone()),
-            (ParsedInput::Number(-1234.5), None)
+            (ParsedInput::Text("-1.234,50CHF".into()), None)
         );
         for format in [
             euro,
@@ -864,7 +833,7 @@ mod tests {
     }
 
     #[test]
-    fn accounting_currency_uses_the_negative_section() {
+    fn accounting_amounts_with_a_unit_stay_text() {
         let de = NumberSeparators {
             decimal: ',',
             group: '.',
@@ -882,7 +851,10 @@ mod tests {
                     de,
                 )
             };
-            assert_eq!(parse("(12,50 €)"), (ParsedInput::Number(-12.5), None));
+            assert_eq!(
+                parse("(12,50 €)"),
+                (ParsedInput::Text("(12,50 €)".into()), None)
+            );
             assert_eq!(
                 parse("(12,50 CHF)"),
                 (ParsedInput::Text("(12,50 CHF)".into()), None)
@@ -891,7 +863,7 @@ mod tests {
     }
 
     #[test]
-    fn scaled_currency_suffixes_stay_text() {
+    fn amounts_with_a_unit_stay_text() {
         let de = NumberSeparators {
             decimal: ',',
             group: '.',
@@ -922,7 +894,7 @@ mod tests {
                 None,
                 de
             ),
-            (ParsedInput::Number(12.5), None)
+            (ParsedInput::Text("12,50 €".into()), None)
         );
     }
 
@@ -952,7 +924,7 @@ mod tests {
     }
 
     #[test]
-    fn space_grouped_numbers_accept_any_space_separator() {
+    fn space_grouped_numbers_use_non_breaking_spaces() {
         let fr = NumberSeparators {
             decimal: ',',
             group: '\u{202f}',
@@ -962,7 +934,7 @@ mod tests {
             group: '\u{a0}',
         };
         for separators in [fr, sv] {
-            for space in [' ', '\u{a0}', '\u{202f}', '\u{2009}'] {
+            for space in ['\u{a0}', '\u{202f}'] {
                 let input = format!("1{space}234,56");
                 assert_eq!(
                     parse_input_with_separators(
@@ -977,6 +949,21 @@ mod tests {
                     "{input}"
                 );
             }
+            for space in [' ', '\u{2009}'] {
+                let input = format!("1{space}234,56");
+                assert_eq!(
+                    parse_input_with_separators(
+                        &input,
+                        FormatCode::Builtin(0),
+                        DateSystem::V1900,
+                        None,
+                        separators
+                    )
+                    .0,
+                    ParsedInput::Text(input.clone()),
+                    "{input}"
+                );
+            }
         }
         let parse = |input: &str| {
             parse_input_with_separators(input, FormatCode::Builtin(0), DateSystem::V1900, None, fr)
@@ -988,18 +975,22 @@ mod tests {
             "1 234/5",
             "0 800 123 456",
             "005 880 596",
+            "1 234,56",
+            "-1 234",
+            "1 234,5 %",
+            "+420 123 456 789",
         ] {
             assert_eq!(parse(input).0, ParsedInput::Text(input.into()), "{input}");
         }
         for (input, expected) in [
             ("0,5", 0.5),
             ("0 %", 0.0),
-            ("1 234,56", 1234.56),
-            ("-1 234", -1234.0),
-            ("1 234,5 %", 12.345),
+            ("1\u{a0}234,56", 1234.56),
+            ("1\u{202f}234,5 %", 12.345),
         ] {
             assert_eq!(parse(input).0, ParsedInput::Number(expected), "{input}");
         }
+        assert_eq!(parse_input("0,125"), ParsedInput::Number(125.0));
         let de = NumberSeparators {
             decimal: ',',
             group: '.',
