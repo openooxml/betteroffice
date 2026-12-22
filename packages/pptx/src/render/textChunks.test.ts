@@ -7,6 +7,21 @@ const fixture = JSON.parse(readFileSync(
   new URL('../../../../crates/pptx-raster/tests/fixtures/piece-decisions.json', import.meta.url), 'utf8',
 )) as { cases: Array<{ run: PositionedTextRun; decisions: Array<[number, number, number]> | null }> };
 
+const glyphAt = (cluster: number, x: number) => ({ glyphId: cluster + 1, cluster, x, advance: 8, xOffset: 0, yOffset: 0 });
+
+function runBetweenLetters(middle: string, middleSpan: number, onePiece = false): PositionedTextRun {
+  const glyphs = [glyphAt(0, 40)];
+  for (let index = 0; index < middle.length; index++) glyphs.push(glyphAt(index + 1, onePiece ? 50 + index * 8 : 50 + index * middleSpan));
+  const end = onePiece ? 50 + middleSpan : 50 + middle.length * middleSpan;
+  glyphs.push(glyphAt(middle.length + 1, end));
+  return {
+    text: `a${middle}b`, start: 0, end: middle.length + 2, x: 40, width: end + 8 - 40, fontId: 1, fontFamily: 'Franklin Gothic Book', fontSizePx: 20,
+    bold: false, italic: false, underline: false, color: '#000000', glyphs,
+  } as PositionedTextRun;
+}
+
+const CENTERED_CHARS = ['1', '.', ',', ':', ';', '!', '|', "'", '"', '\u2018', '\u2019', '\u201c', '\u201d'];
+
 test('fits the pieces of random runs exactly as the native engine does', () => {
   expect(fixture.cases.length).toBeGreaterThan(300);
   for (const { run, decisions } of fixture.cases) {
@@ -158,6 +173,37 @@ test('the last piece keeps its width where a middle piece narrows to 0.6', () =>
   expect(fittedPieceDecisions(run, (text) => text.length * 10)).toEqual([
     { start: 0, scale: 0.6, shift: 0 }, { start: 1, scale: 1, shift: 0 },
   ]);
+});
+
+test('centered single pieces stay whole below three quarters of their width, and letters narrow to the slot', () => {
+  const measure = (text: string) => text.length * 8;
+  for (const ratio of [0.5, 0.6, 0.7, 0.74]) {
+    for (const character of CENTERED_CHARS) {
+      const pieces = fittedPieceDecisions(runBetweenLetters(character, ratio * 8), measure)!;
+      expect(pieces.map(({ start }) => start)).toEqual([0, 1, 2]);
+      expect(pieces[1]!.scale).toBe(1);
+    }
+    for (const character of ['W', 'm', 'i', 'l']) {
+      const pieces = fittedPieceDecisions(runBetweenLetters(character, ratio * 8), measure)!;
+      expect(pieces[1]!.scale).toBeCloseTo(ratio, 5);
+    }
+    const dots = fittedPieceDecisions(runBetweenLetters('...', ratio * 8), measure)!;
+    expect(dots.map(({ start, scale }) => [start, scale])).toEqual([[0, 1.25], [1, 1], [2, 1], [3, 1], [4, 1]]);
+    const ones = fittedPieceDecisions(runBetweenLetters('11', ratio * 16, true), measure)!;
+    expect(ones.map(({ start, scale }) => [start, scale])).toEqual([[0, 1.25], [1, 1], [3, 1]]);
+  }
+});
+
+test('centered single pieces are centered in a wider slot, and i and l are stretched', () => {
+  const measure = (text: string) => text.length * 8;
+  for (const character of CENTERED_CHARS) {
+    const pieces = fittedPieceDecisions(runBetweenLetters(character, 10), measure)!;
+    expect(pieces[1]).toEqual({ start: 1, scale: 1, shift: 1 });
+  }
+  for (const character of ['i', 'l']) {
+    const pieces = fittedPieceDecisions(runBetweenLetters(character, 10), measure)!;
+    expect(pieces[1]).toEqual({ start: 1, scale: 1.25, shift: 0 });
+  }
 });
 
 test('a 1 keeps its own width in a wider slot', () => {

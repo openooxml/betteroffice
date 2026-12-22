@@ -128,7 +128,9 @@ const UNKERNED: ShapeFeature = ShapeFeature {
     tag: *b"kern",
     value: 0,
 };
+/// The least a non-centered single character that is not the last piece may narrow to.
 const FIT_SINGLE_MIN: f64 = 0.5;
+/// The least every other piece may narrow to, including a single centered character.
 const FIT_MIN: f64 = 0.75;
 const FIT_MAX: f64 = 1.45;
 
@@ -306,8 +308,9 @@ fn pieces(run: &PositionedTextRun) -> Option<(Vec<u16>, Vec<Piece>)> {
 
 /// The stretch and shift of a piece measured `own` wide, as the canvas backend scales its pieces: the span to the next piece
 /// over the measured width, left at 1 for CJK, tab or degenerate pieces and outside 0.5 to 1.45 for a piece of one
-/// character that is not the last, or 0.75 to 1.45 for every other piece. The last piece's span ends at the run's
-/// stored width. A piece of one `1` or punctuation character is centered in a wider span.
+/// character outside the centered list that is not the last, or 0.75 to 1.45 for every other piece, including a
+/// single centered character. The last piece's span ends at the run's stored width. A piece of one
+/// character of the centered list is centered in a wider span; every other one, `i` and `l` included, stretches there.
 fn piece_fit(piece: &Piece, text: &[u16], own: f64, last: bool) -> (f64, f64) {
     let cjk = char::decode_utf16(text.iter().copied())
         .filter_map(Result::ok)
@@ -322,12 +325,12 @@ fn piece_fit(piece: &Piece, text: &[u16], own: f64, last: bool) -> (f64, f64) {
     let mut decoded = char::decode_utf16(text.iter().copied());
     let first = decoded.next();
     let single = matches!(&first, Some(Ok(_))) && decoded.next().is_none();
-    let min = if single && !last {
+    let centered = single && matches!(&first, Some(Ok(ch)) if is_centered(*ch));
+    let min = if single && !last && !centered {
         FIT_SINGLE_MIN
     } else {
         FIT_MIN
     };
-    let centered = single && matches!(&first, Some(Ok(ch)) if is_centered(*ch));
     if (fit - 1.0).abs() < 0.001 || !(min..=FIT_MAX).contains(&fit) {
         (1.0, 0.0)
     } else if fit > 1.0 && centered {
@@ -769,6 +772,130 @@ mod tests {
             .map(|glyph| (glyph.x, glyph.stretch))
             .collect();
         assert_eq!(drawn, [(40.0, 0.6), (46.0, 1.0)]);
+    }
+
+    #[test]
+    fn centered_singles_stay_whole_below_three_quarters_and_letters_narrow_to_the_slot() {
+        const CENTERED: [char; 13] = [
+            '1', '.', ',', ':', ';', '!', '|', '\'', '"', '\u{2018}', '\u{2019}', '\u{201c}',
+            '\u{201d}',
+        ];
+        for ratio in [0.5_f32, 0.6, 0.7, 0.74] {
+            let span = ratio * 8.0;
+            for ch in CENTERED {
+                let placed = fitted_pieces(
+                    &run(
+                        &format!("a{ch}b"),
+                        &[(0, 40.0, 8.0), (1, 50.0, 8.0), (2, 50.0 + span, 8.0)],
+                        18.0 + span,
+                    ),
+                    0.0,
+                    per_unit(8.0),
+                )
+                .unwrap();
+                assert_eq!(placed[1].stretch, 1.0, "{ch} at {ratio}: {placed:?}");
+            }
+            for ch in ['W', 'm', 'i', 'l'] {
+                let placed = fitted_pieces(
+                    &run(
+                        &format!("a{ch}b"),
+                        &[(0, 40.0, 8.0), (1, 50.0, 8.0), (2, 50.0 + span, 8.0)],
+                        18.0 + span,
+                    ),
+                    0.0,
+                    per_unit(8.0),
+                )
+                .unwrap();
+                assert!(
+                    (f64::from(placed[1].stretch) - f64::from(ratio)).abs() < 1e-4,
+                    "{ch} at {ratio}: {placed:?}"
+                );
+            }
+            let dots = fitted_pieces(
+                &run(
+                    "a...b",
+                    &[
+                        (0, 40.0, 8.0),
+                        (1, 50.0, 8.0),
+                        (2, 50.0 + span, 8.0),
+                        (3, 50.0 + 2.0 * span, 8.0),
+                        (4, 50.0 + 3.0 * span, 8.0),
+                    ],
+                    18.0 + 3.0 * span,
+                ),
+                0.0,
+                per_unit(8.0),
+            )
+            .unwrap();
+            assert_eq!(
+                dots.iter().map(|glyph| glyph.stretch).collect::<Vec<_>>(),
+                [1.25, 1.0, 1.0, 1.0, 1.0],
+                "at {ratio}: {dots:?}"
+            );
+            let piece_span = ratio * 16.0;
+            let ones = fitted_pieces(
+                &run(
+                    "a11b",
+                    &[
+                        (0, 40.0, 8.0),
+                        (1, 50.0, 8.0),
+                        (2, 58.0, 8.0),
+                        (3, 50.0 + piece_span, 8.0),
+                    ],
+                    18.0 + piece_span,
+                ),
+                0.0,
+                per_unit(8.0),
+            )
+            .unwrap();
+            assert_eq!(
+                ones.iter().map(|glyph| glyph.stretch).collect::<Vec<_>>(),
+                [1.25, 1.0, 1.0, 1.0],
+                "at {ratio}: {ones:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn centered_single_pieces_are_centered_in_a_wider_slot_and_i_and_l_are_stretched() {
+        const CENTERED: [char; 13] = [
+            '1', '.', ',', ':', ';', '!', '|', '\'', '"', '\u{2018}', '\u{2019}', '\u{201c}',
+            '\u{201d}',
+        ];
+        for ch in CENTERED {
+            let placed = fitted_pieces(
+                &run(
+                    &format!("a{ch}b"),
+                    &[(0, 40.0, 8.0), (1, 50.0, 8.0), (2, 60.0, 8.0)],
+                    28.0,
+                ),
+                0.0,
+                per_unit(8.0),
+            )
+            .unwrap();
+            assert_eq!(
+                (placed[1].x, placed[1].stretch),
+                (51.0, 1.0),
+                "{ch}: {placed:?}"
+            );
+        }
+        for ch in ['i', 'l'] {
+            let placed = fitted_pieces(
+                &run(
+                    &format!("a{ch}b"),
+                    &[(0, 40.0, 8.0), (1, 50.0, 8.0), (2, 60.0, 8.0)],
+                    28.0,
+                ),
+                0.0,
+                per_unit(8.0),
+            )
+            .unwrap();
+            assert_eq!(
+                (placed[1].x, placed[1].stretch),
+                (50.0, 1.25),
+                "{ch}: {placed:?}"
+            );
+        }
     }
 
     #[test]
