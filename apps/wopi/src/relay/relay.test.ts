@@ -489,14 +489,19 @@ describe("collab relay", () => {
     header.set([0x82, 127]);
     header.writeBigUInt64BE(BigInt(reply.byteLength), 2);
     const close = Buffer.concat([Buffer.from([0x03, 0xf5]), Buffer.from("delivery dropped, reconnect")]);
-    const expected = Buffer.concat([header, reply, Buffer.from([0x88, close.length]), close]);
+    const queue = Buffer.concat([header, reply]);
     slow.raw.resume();
     await waitFor(() => {
       if (slow.failure) throw slow.failure;
-      return slow.received >= expected.length;
-    }, "whole queue and close", 30_000);
+      return slow.received >= queue.length + 11;
+    }, "whole queue and the frame behind it", 30_000);
+    const behind = Buffer.concat(slow.chunks).subarray(queue.length);
+    const ping = behind[0] === 0x89 ? behind.subarray(2, 2 + behind[1]!) : null;
+    if (ping) slow.raw.write(Buffer.concat([Buffer.from([0x8a, 0x80 | ping.length, 0, 0, 0, 0]), ping]));
     await waitFor(() => slow.ended, "end of the slow connection", 5_000);
-    expect(Buffer.concat(slow.chunks).equals(expected)).toBe(true);
+    const all = Buffer.concat(slow.chunks);
+    expect(all.subarray(0, queue.length).equals(queue)).toBe(true);
+    expect(all.subarray(queue.length + (ping ? 2 + ping.length : 0)).equals(Buffer.concat([Buffer.from([0x88, close.length]), close]))).toBe(true);
 
     const again = await connect();
     again.raw.resume();
@@ -526,10 +531,12 @@ describe("collab relay", () => {
       const relay = new CollabRelay(h.registry);
       const log: string[] = [];
       let queued = 5;
+      let payload: Uint8Array | undefined;
       const ws: RelaySocket = {
         send: () => { log.push("send"); return 0; },
         close: (code) => { log.push(`close ${code}`); },
         terminate: () => { log.push("terminate"); },
+        ping: (data) => { log.push("ping"); payload = data; },
         getBufferedAmount: () => queued,
       };
       const attach = (user: { id: string }) =>
@@ -561,17 +568,32 @@ describe("collab relay", () => {
         queued = bytes;
         relay.drained(ws);
       });
-      return { relay, ws, log, drain, expire: () => expire(), attach: () => attach(c.user) };
+      return { relay, ws, log, drain, expire: () => expire(), pong: () => relay.websocket.pong(ws, payload), attach: () => attach(c.user) };
     }
 
-    test("counts for the file and closes once the queue is empty", async () => {
-      const { relay, ws, log, drain, attach } = await closing();
+    test("counts for the file and closes once the client has read everything", async () => {
+      const { relay, ws, log, drain, pong, attach } = await closing();
       relay.handleMessage(ws, encodeSyncStep1(Uint8Array.of(0)));
       expect(drain(2)).toBe(104_000);
       expect(log).toEqual(["send"]);
-      expect(attach()).toBe(false);
+      expect(drain(0)).toBe(104_000);
       expect(drain(0)).toBeUndefined();
-      expect(log).toEqual(["send", "close 1013"]);
+      relay.websocket.pong(ws);
+      relay.websocket.pong(ws, Uint8Array.of(1));
+      expect(log).toEqual(["send", "ping"]);
+      expect(attach()).toBe(false);
+      pong();
+      expect(log).toEqual(["send", "ping", "close 1013"]);
+      expect(attach()).toBe(true);
+      pong();
+      expect(log).toHaveLength(3);
+    });
+
+    test("closes in time when the client does not say that it has read everything", async () => {
+      const { log, drain, expire, attach } = await closing();
+      drain(0);
+      expire();
+      expect(log).toEqual(["send", "ping", "close 1013"]);
       expect(attach()).toBe(true);
     });
 
