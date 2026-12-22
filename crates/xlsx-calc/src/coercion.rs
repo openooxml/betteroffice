@@ -125,6 +125,24 @@ impl CurrencyCoercion {
             return None;
         }
         // currency plus percent stays text until office evidence settles coercion
+        let magnitude = Self::magnitude(body)?;
+        let sign = if accounting {
+            -1.0
+        } else {
+            leading_sign.or(trailing_sign).unwrap_or(1.0)
+        };
+        Some(sign * magnitude)
+    }
+
+    pub(crate) fn grouped_number(raw: &str) -> Option<f64> {
+        if !raw.contains(',') || !raw.contains('.') {
+            return None;
+        }
+        let (body, prefix) = sign(raw);
+        Some(prefix.unwrap_or(1.0) * Self::magnitude(body)?)
+    }
+
+    fn magnitude(body: &str) -> Option<f64> {
         let (integer, decimal) = body.split_once('.').unwrap_or((body, ""));
         if integer.is_empty()
             || !decimal.bytes().all(|ch| ch.is_ascii_digit())
@@ -142,12 +160,7 @@ impl CurrencyCoercion {
             return None;
         }
         let magnitude: f64 = body.replace(',', "").parse().ok()?;
-        let sign = if accounting {
-            -1.0
-        } else {
-            leading_sign.or(trailing_sign).unwrap_or(1.0)
-        };
-        magnitude.is_finite().then_some(sign * magnitude)
+        magnitude.is_finite().then_some(magnitude)
     }
 }
 
