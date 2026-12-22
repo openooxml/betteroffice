@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::drawing::parse_bool;
 use crate::model::{PptxPackage, ShapeElements, TextBody};
 use crate::relationships::Relationship;
 use crate::xml::{
@@ -494,7 +495,11 @@ impl Scoped<'_> {
             for (row, tr) in rows.enumerate() {
                 let cells = tr.children().filter(|e| e.is(DRAWINGML_NS, "tc"));
                 for (column, cell) in cells.enumerate() {
-                    if let Some(body) = cell.child(DRAWINGML_NS, "txBody")
+                    let merged = ["hMerge", "vMerge"]
+                        .iter()
+                        .any(|name| cell.xml.attribute(name).is_some_and(parse_bool));
+                    if !merged
+                        && let Some(body) = cell.child(DRAWINGML_NS, "txBody")
                         && let Some(story) = body.story(Some((row, column)), budget)
                     {
                         stories.push(story);

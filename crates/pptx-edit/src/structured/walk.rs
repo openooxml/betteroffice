@@ -1208,6 +1208,9 @@ impl<T: ReadTxn> Walker<'_, T> {
                     context,
                     &mut pending,
                 );
+                if matches!(&run.content, ExportRunKind::Text { text } if text.is_empty()) {
+                    continue;
+                }
                 if let Some(last) = paragraph.runs.last_mut()
                     && last.marks == run.marks
                     && last.link == run.link
