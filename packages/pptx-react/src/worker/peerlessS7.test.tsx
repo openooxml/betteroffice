@@ -297,7 +297,7 @@ test('two_pictures_in_text_box_keep_typing', async () => {
   const { view, stage, canvas, point } = await open(false, false, onError);
   const input = await editTextBox(view, stage, canvas, point);
   stubPrepare();
-  act(() => { paste(input, [pngFile('a.png'), pngFile('b.png')], 'a.png'); typeText(input, 'x'); });
+  act(() => { paste(input, [pngFile('a.png'), pngFile('b.png')], 'a.png\nb.png'); typeText(input, 'x'); });
   await waitFor(() => expect(pictureCommands()).toHaveLength(2));
   await act(async () => { typeText(input, 'yz'); await bounded(client.flush()); });
   expect(onError).not.toHaveBeenCalled();
@@ -514,7 +514,7 @@ test('version_change_while_picture_is_read_still_inserts_it', async () => {
 test('two_pasted_pictures_are_offset_with_two_undo_steps', async () => {
   const { stage } = await open();
   stubPrepare();
-  paste(stage, [pngFile('a.png'), pngFile('b.png')], 'a.png');
+  paste(stage, [pngFile('a.png'), pngFile('b.png')], 'a.png\nb.png');
   await waitFor(() => expect(pictureCommands()).toHaveLength(2));
   await bounded(client.flush());
   const [first, second] = pictureCommands().map((command) => (command.payload as { rect: { x: number; y: number } }).rect);

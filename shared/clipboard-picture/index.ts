@@ -43,9 +43,12 @@ function matchedFileName(line: string, names: Set<string>): string | null {
     if (!['http:', 'https:', 'file:'].includes(url.protocol)) return null;
     path = url.pathname;
   }
-  let name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
-  if (names.has(name)) return name;
-  try { name = decodeURIComponent(name); } catch { return null; }
+  const name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+  if (path === line) return names.has(name) ? name : null;
+  try {
+    const decoded = decodeURIComponent(name);
+    if (names.has(decoded)) return decoded;
+  } catch {}
   return names.has(name) ? name : null;
 }
 
@@ -56,17 +59,17 @@ export function clipboardPictureFiles(data: DataTransfer | null): File[] {
   if (!pictures.length) return [];
 
   const text = data.getData('text/plain').trim();
-  if (text && !isWebImageAddress(text)) {
+  if (text) {
     const names = new Set(files.map((file) => file.name));
     const matched = new Set<string>();
     for (const raw of text.split(/[\r\n]/)) {
       const line = raw.trim();
       if (!line) continue;
       const name = matchedFileName(line, names);
-      if (name === null) return [];
+      if (name === null) { if (!isWebImageAddress(text)) return []; break; }
       matched.add(name);
     }
-    pictures = pictures.filter((file) => matched.has(file.name));
+    if (matched.size) pictures = pictures.filter((file) => matched.has(file.name));
   }
   const html = data.getData('text/html').trim();
   if (html) {

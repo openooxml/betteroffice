@@ -97,11 +97,23 @@ test('a clipboard file list keeps only pictures it names', () => {
   expect(clipboardPictureFiles(clipboard([png, gif], 'a.png\nc.gif'))).toEqual([png]);
 });
 
+test('an address names the decoded file and a filesystem path is never decoded', () => {
+  const spaced = new File(['x'], 'a b.png', { type: 'image/png' });
+  const escaped = new File(['x'], 'a%20b.png', { type: 'image/png' });
+  expect(clipboardPictureFiles(clipboard([spaced, escaped], 'file:///x/a%20b.png\nfile:///x/a%2520b.png'))).toEqual([spaced, escaped]);
+  expect(clipboardPictureFiles(clipboard([spaced, escaped], 'file:///x/a%20b.png'))).toEqual([spaced]);
+  const question = new File(['x'], 'a?1.png', { type: 'image/png' });
+  expect(clipboardPictureFiles(clipboard([png, question], '/home/a?1.png'))).toEqual([question]);
+});
+
 test('a lone web image address may differ from the clipboard file name', () => {
   for (const ext of ['png', 'jpg', 'JPEG', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'svg', 'avif']) {
     expect(clipboardPictureFiles(clipboard([image], 'https://example.com/cat.' + ext + '?w=400'))).toEqual([image]);
   }
   expect(clipboardPictureFiles(clipboard([image], ' http://example.com/cat.jpg#top \n'))).toEqual([image]);
+  const photo = new File(['p'], 'photo.png', { type: 'image/png' });
+  expect(clipboardPictureFiles(clipboard([photo, image], 'https://example.com/photo.png'))).toEqual([photo]);
+  expect(clipboardPictureFiles(clipboard([image], 'https://example.com/cat.jpg?w=400'))).toEqual([image]);
 });
 
 test('captions, relative paths and unrelated addresses take precedence over pictures', () => {
