@@ -186,7 +186,7 @@ fn one_none_package() -> Vec<u8> {
 fn workbook_with_b1(fill: &str, b1_fill_id: u32) -> Workbook {
     let fills = format!(r#"<fills count="1">{fill}</fills>"#);
     let xfs = format!(
-        r#"<cellXfs count="2"><xf fontId="0" fillId="0"/><xf fillId="{b1_fill_id}"/></cellXfs>"#
+        r#"<cellXfs count="2"><xf fontId="0" fillId="0"/><xf fontId="0" fillId="{b1_fill_id}"/></cellXfs>"#
     );
     let sheet = sheet_with_a1().replace("</row>", r#"<c r="B1" s="1"><v>2</v></c></row>"#);
     Workbook::open(&package(Some(styles_with_fills(&fills, &xfs)), sheet)).unwrap()
