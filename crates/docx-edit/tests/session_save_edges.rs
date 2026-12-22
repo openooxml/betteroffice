@@ -12,6 +12,9 @@ use serde_json::Value;
 use yrs::types::text::YChange;
 use yrs::{Any, Assoc, Map, Out, ReadTxn, Text, TextRef, Transact};
 
+#[path = "session_save_edges/xml_text.rs"]
+mod xml_text;
+
 const NS: &str = concat!(
     r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
     r#"xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" "#,

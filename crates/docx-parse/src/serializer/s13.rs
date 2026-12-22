@@ -1900,6 +1900,18 @@ impl StoryParts<'_> {
             .filter(|source| super::permissions::has_markers(source))
             .map(super::permissions::token_prefix);
         context.begin_splice(part.paragraphs.iter().copied(), token_prefix);
+        if !self.strict
+            && part.part == "word/document.xml"
+            && self.spliced.contains_key("word/document.xml")
+            && source.is_some()
+        {
+            context.record_sections(
+                part.changed
+                    .iter()
+                    .copied()
+                    .filter(|ordinal| model_only || !patched.contains_key(ordinal)),
+            );
+        }
         let serialized = serialize(context);
         let written = context.end_splice();
         let mut serialized = serialized?;
@@ -4493,10 +4505,9 @@ pub fn update_core_properties(
         });
     }
     if let Some(modified_by) = modified_by.filter(|value| !value.is_empty()) {
-        let value = format!(
-            "<cp:lastModifiedBy>{}</cp:lastModifiedBy>",
-            escape_xml(modified_by)
-        );
+        let mut modifier = escape_xml(modified_by);
+        modifier.retain(crate::xml::is_legal_xml_character);
+        let value = format!("<cp:lastModifiedBy>{modifier}</cp:lastModifiedBy>");
         updated =
             replace_text_element(&updated, "cp:lastModifiedBy", &value).unwrap_or_else(|| {
                 insert_before_closing(&updated, "cp:coreProperties", &value)

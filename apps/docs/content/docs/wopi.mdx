@@ -252,6 +252,9 @@ end to end with this app.
 1. Run this app with a public HTTPS URL (above). In `WOPI_HOSTS`, add one
    entry for Nextcloud with `wopiSrcOrigins` and `frameOrigins` both set
    to your Nextcloud origin, for example `https://files.example.com`.
+   If you set a callback URL in Nextcloud Office
+   (`occ richdocuments:activate-config --callback-url=...`), WOPISrc URLs
+   use its origin, so list that origin in `wopiSrcOrigins` instead.
 2. Install and enable the Nextcloud Office app (`richdocuments`).
 3. In Settings, Administration, Nextcloud Office, set the WOPI (Collabora
    Online) server URL to the public URL of this app, for example
@@ -271,7 +274,10 @@ end to end with this app.
    remote servers or Nextcloud refuses the connection:
    `occ config:system:set allow_local_remote_servers --value=true --type=boolean`.
    Leave it off when the app is reachable at a public address.
-6. Open a DOCX, XLSX or PPTX file and check viewing, editing, save and a
+6. After setting the URLs, run `occ richdocuments:activate-config`.
+   Nextcloud caches discovery, so rerun the command after changing the
+   app's address or version.
+7. Open a DOCX, XLSX or PPTX file and check viewing, editing, save and a
    second user joining.
 
 Known limitations versus a Collabora server:
@@ -287,9 +293,9 @@ Known limitations versus a Collabora server:
   with `editnew`; check your templates after setup (unverified).
 
 The compose file in `apps/wopi/deploy/nextcloud.compose.yml` wires a
-throwaway Nextcloud plus this app for a smoke test. It does not automate
-the richdocuments settings above; apply them in the admin UI after first
-start.
+throwaway Nextcloud plus this app for a smoke test. After first start,
+run the richdocuments commands in `apps/wopi/deploy/README.md` and set
+the allow list for WOPI requests manually in the admin UI.
 
 The editor needs a secure browser context: serve it over HTTPS. The smoke
 stacks use plain HTTP on `*.localhost` host names, which browsers treat as
