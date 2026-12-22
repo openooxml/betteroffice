@@ -425,7 +425,11 @@ fn markdown_shows_legacy_checkboxes_without_results() {
         (form_paragraph(&unchecked), "L☐R", &[]),
         (form_paragraph(&no_separator), "L☒R", &[]),
         (table, "L☒R |", &[]),
-        (form_paragraph(&format!("{checked}{unchecked}")), "L☒☐R", &[]),
+        (
+            form_paragraph(&format!("{checked}{unchecked}")),
+            "L☒☐R",
+            &[],
+        ),
     ] {
         form_markdown(&xml, expected, notes);
     }
@@ -447,7 +451,13 @@ fn markdown_keeps_hidden_form_results_hidden() {
         para("0E810002", &run("Hidden note"))
     );
     let bytes = Package::new(&xml)
-        .part("footnotes.xml", "rIdNotes", "footnotes", "footnotes", &notes)
+        .part(
+            "footnotes.xml",
+            "rIdNotes",
+            "footnotes",
+            "footnotes",
+            &notes,
+        )
         .bytes();
     let options = with_stories(
         RevisionView::Accepted,
@@ -572,7 +582,9 @@ fn markdown_does_not_restore_revised_checkbox_content() {
                 RevisionView::Original,
                 RevisionView::Markup,
             ] {
-                let markdown = export_docx_markdown(&bytes, &options(view)).unwrap().markdown;
+                let markdown = export_docx_markdown(&bytes, &options(view))
+                    .unwrap()
+                    .markdown;
                 assert_eq!(
                     markdown.matches('☒').count(),
                     usize::from(view != excluded),
