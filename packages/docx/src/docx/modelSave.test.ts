@@ -535,8 +535,12 @@ test('the dropped permission ranges warning names each part and every range that
     `<d><!--${start(7)}${'<w:permStart '.repeat(50_000)}"${'a'.repeat(50_000)}--><![CDATA[${start(8)}]]></d>`
   );
   expect(permissionRangesDroppedWarning(commented, single('<d/>'))).toBeUndefined();
-  const unclosed = single(`<d>${'<w:permStart '.repeat(50_000)}<w:permStart ${'a'.repeat(200_000)}></d>`);
-  expect(permissionRangesDroppedWarning(unclosed, unclosed)).toBeUndefined();
+  const unclosed = single(
+    `<d>${'<w:permStart '.repeat(50_000)}<w:permStart ${'a'.repeat(50_000)}="" w:id="7"/></d>`
+  );
+  expect(permissionRangesDroppedWarning(unclosed, single('<d/>'))).toBe(
+    'DOCX_PERMISSION_RANGES_DROPPED [{"part":"word/document.XML","ids":["7"]}]'
+  );
 
   const trailing = new Uint8Array(original.byteLength + 1);
   trailing.set(new Uint8Array(original));
