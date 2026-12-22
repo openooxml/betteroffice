@@ -727,6 +727,23 @@ describe('PPTX canvas replay', () => {
     for (const scale of scales) expect(scale).toBeCloseTo(1, 6);
   });
 
+  test('paints a non-fitted run as before: a last 1 stretches and a squeezed word stays unscaled', async () => {
+    const stretched = syntheticPositionedRun('ab 1', [
+      [0, 40, 8], [1, 48, 8], [2, 56, 8], [3, 70, 8],
+    ]);
+    stretched.width = 40;
+    expect(await fittedPositionedRun(stretched)).toEqual({
+      calls: [{ text: 'ab ', x: 40 }, { text: '1', x: 70 }],
+      scales: [1, 1.25],
+    });
+    const squeezed = syntheticPositionedRun('ab', [[0, 40, 8], [1, 48, 8]]);
+    squeezed.width = 9.6;
+    expect(await fittedPositionedRun(squeezed)).toEqual({
+      calls: [{ text: 'ab', x: 40 }],
+      scales: [1],
+    });
+  });
+
   test('fits the last chunk to the run end', async () => {
     const run = syntheticPositionedRun('ab cd', [
       [0, 40, 8], [1, 48, 8], [2, 56, 8], [3, 64, 8], [4, 72, 8],

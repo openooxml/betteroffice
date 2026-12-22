@@ -129,7 +129,7 @@ const UNKERNED: ShapeFeature = ShapeFeature {
     value: 0,
 };
 const FIT_MIN: f64 = 0.5;
-const FIT_LAST_MIN: f64 = 0.75;
+const FIT_TRAIL_MIN: f64 = 0.75;
 const FIT_MAX: f64 = 1.45;
 
 /// Whitespace as the canvas backend's `\s` reads it: ECMAScript white space and line terminators.
@@ -143,7 +143,7 @@ fn departure_tolerance(expected: f32) -> f32 {
     0.0001_f32.max(expected.abs() * 2f32.powi(-21))
 }
 
-/// A `1` or punctuation drawn as one stem or dot, which stretching turns bold: a wider slot centers it instead. Letters stretch.
+/// A `1` or punctuation drawn as one stem or dot, which stretching turns bold: a wider slot centers a piece of this one character instead. Letters stretch.
 fn is_centered(ch: char) -> bool {
     matches!(
         ch,
@@ -306,7 +306,8 @@ fn pieces(run: &PositionedTextRun) -> Option<(Vec<u16>, Vec<Piece>)> {
 
 /// The stretch and shift of a piece measured `own` wide, as the canvas backend scales its pieces: the span to the next piece
 /// over the measured width, left at 1 for CJK, tab or degenerate pieces and outside 0.5 to 1.45, or 0.75 to 1.45 for the
-/// last piece, whose span ends at the run's stored width. A piece of a `1` or punctuation is centered in a wider span.
+/// last piece or a piece ending in white space. The last piece's span ends at the run's stored width. A piece of one
+/// `1` or punctuation character is centered in a wider span.
 fn piece_fit(piece: &Piece, text: &[u16], own: f64, last: bool) -> (f64, f64) {
     let cjk = char::decode_utf16(text.iter().copied())
         .filter_map(Result::ok)
@@ -318,12 +319,20 @@ fn piece_fit(piece: &Piece, text: &[u16], own: f64, last: bool) -> (f64, f64) {
     } else {
         width / own
     };
-    let min = if last { FIT_LAST_MIN } else { FIT_MIN };
+    let ends_in_space = char::decode_utf16(text.iter().copied())
+        .last()
+        .is_some_and(|ch| ch.is_ok_and(is_space));
+    let min = if last || ends_in_space {
+        FIT_TRAIL_MIN
+    } else {
+        FIT_MIN
+    };
+    let mut decoded = char::decode_utf16(text.iter().copied());
+    let centered =
+        matches!(decoded.next(), Some(Ok(ch)) if is_centered(ch)) && decoded.next().is_none();
     if (fit - 1.0).abs() < 0.001 || !(min..=FIT_MAX).contains(&fit) {
         (1.0, 0.0)
-    } else if fit > 1.0
-        && char::decode_utf16(text.iter().copied()).all(|ch| ch.is_ok_and(is_centered))
-    {
+    } else if fit > 1.0 && centered {
         (1.0, (width - own) * 0.5)
     } else {
         (fit, 0.0)
@@ -628,6 +637,85 @@ mod tests {
                 (80.0, 1.25)
             ]
         );
+    }
+
+    #[test]
+    fn a_piece_ending_in_a_space_keeps_its_width_where_the_same_letter_without_it_narrows() {
+        let placed = fitted_pieces(
+            &run(
+                "aI  b",
+                &[
+                    (0, 40.0, 8.0),
+                    (1, 50.0, 8.0),
+                    (2, 58.0, 0.0),
+                    (3, 58.5, 0.0),
+                    (4, 66.0, 8.0),
+                ],
+                34.0,
+            ),
+            0.0,
+            per_unit(8.0),
+        )
+        .unwrap();
+        let drawn: Vec<_> = placed
+            .iter()
+            .map(|glyph| (glyph.x, glyph.stretch))
+            .collect();
+        assert_eq!(
+            drawn,
+            [
+                (40.0, 1.25),
+                (50.0, 1.0),
+                (58.0, 1.0),
+                (58.5, 0.9375),
+                (66.0, 1.0)
+            ]
+        );
+        let placed = fitted_pieces(
+            &run(
+                "aIb",
+                &[(0, 40.0, 8.0), (1, 50.0, 8.0), (2, 54.25, 8.0)],
+                22.25,
+            ),
+            0.0,
+            per_unit(8.0),
+        )
+        .unwrap();
+        let drawn: Vec<_> = placed
+            .iter()
+            .map(|glyph| (glyph.x, glyph.stretch))
+            .collect();
+        assert_eq!(drawn, [(40.0, 1.25), (50.0, 0.53125), (54.25, 1.0)]);
+    }
+
+    #[test]
+    fn a_piece_of_several_centered_characters_is_stretched_and_a_lone_one_is_centered() {
+        let placed = fitted_pieces(
+            &run(
+                "1|a",
+                &[(0, 40.0, 8.0), (1, 48.0, 8.0), (2, 62.0, 8.0)],
+                30.0,
+            ),
+            0.0,
+            per_unit(8.0),
+        )
+        .unwrap();
+        let drawn: Vec<_> = placed
+            .iter()
+            .map(|glyph| (glyph.x, glyph.stretch))
+            .collect();
+        assert_eq!(drawn, [(40.0, 1.375), (51.0, 1.375), (62.0, 1.0)]);
+        let placed = fitted_pieces(
+            &run("1a", &[(0, 40.0, 8.0), (1, 51.0, 8.0)], 19.0),
+            0.0,
+            per_unit(8.0),
+        )
+        .unwrap();
+        let drawn: Vec<_> = placed
+            .iter()
+            .map(|glyph| (glyph.x, glyph.stretch))
+            .collect();
+        assert_eq!(drawn, [(41.5, 1.0), (51.0, 1.0)]);
     }
 
     #[test]

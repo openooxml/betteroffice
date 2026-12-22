@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Wide letters of a stand-in font no longer run into the next letter, and a `1` and punctuation keep their own width in a wider slot.
+Inside a run drawn in a stand-in font, a letter may narrow to half its width before it is left to overlap the next one. A single `1`, dot, comma, colon, bar or quote keeps its own width in a wider place there.

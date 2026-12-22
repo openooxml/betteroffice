@@ -25,11 +25,11 @@ export function paintTextChunks(
 }
 
 /** The least and most a word fitted to its caret stops is scaled. */
-const WORD_FIT = { min: 0.75, lastMin: 0.75, max: 1.33, centered: false };
+const WORD_FIT = { min: 0.75, trailMin: 0.75, max: 1.33, centered: false };
 /** The same for a piece laid out on another family's stored widths; the native engine uses the same. */
-const PIECE_FIT = { min: 0.5, lastMin: 0.75, max: 1.45, centered: true };
-/** A `1` and punctuation drawn as one stem or dot, which stretching turns bold: a wider slot centers them instead. Letters stretch. */
-const CENTERED = /^[1.,:;!|'"\u2018\u2019\u201c\u201d]+$/;
+const PIECE_FIT = { min: 0.5, trailMin: 0.75, max: 1.45, centered: true };
+/** A `1` and punctuation drawn as one stem or dot, which stretching turns bold: a wider slot centers a piece of that one character instead. Letters stretch. */
+const CENTERED = /^[1.,:;!|'"\u2018\u2019\u201c\u201d]$/;
 
 function chunkFit(
   chunk: TextChunk, spacing: number, measure: (text: string) => number | undefined, limit: typeof WORD_FIT, last: boolean,
@@ -37,7 +37,7 @@ function chunkFit(
   const cjk = Array.from(chunk.text).some((character) => isCjkCharacter(character.codePointAt(0)));
   const measured = cjk || chunk.width === undefined || spacing !== 0 ? 0 : measure(chunk.fitText ?? chunk.text);
   let scale = measured && measured > 0 ? (chunk.width ?? 0) / measured : 1;
-  const min = last ? limit.lastMin : limit.min;
+  const min = (last || /\s$/u.test(chunk.text)) ? limit.trailMin : limit.min;
   if (Math.abs(scale - 1) < 0.001 || scale < min || scale > limit.max) scale = 1;
   if (limit.centered && scale > 1 && CENTERED.test(chunk.text)) {
     const width = chunk.width ?? 0;
