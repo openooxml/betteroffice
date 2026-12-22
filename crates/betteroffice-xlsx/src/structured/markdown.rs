@@ -524,7 +524,7 @@ fn span(range: CellRange, rows: &[u32], columns: &[u32]) -> Option<MergeSpan> {
 
 fn formula_to_show(cell: &XlsxExportCell) -> Option<&str> {
     cell.formula.as_deref().filter(|formula| {
-        !formula.is_empty()
+        !formula.trim().is_empty()
             && (cell.formula_result == Some(XlsxFormulaResult::Missing)
                 || matches!(cell.value, XlsxExportValue::Empty))
     })
@@ -537,50 +537,43 @@ struct GridNotes {
 }
 
 impl GridNotes {
-    fn formula_text(&mut self, cell: &XlsxExportCell) -> Option<String> {
+    fn formula_text<'a>(&mut self, cell: &'a XlsxExportCell) -> Option<&'a str> {
         let formula = formula_to_show(cell)?;
         self.formula = true;
         self.line_breaks |= formula.chars().any(breaks_line);
-        Some(format!("={formula}"))
+        Some(formula)
     }
 
     fn pipe_cell(&mut self, cell: &XlsxExportCell) -> String {
         match self.formula_text(cell) {
-            Some(text) => pipe_formula(&text),
+            Some(text) => pipe_formula(text),
             None => inline(&cell.display_text),
         }
     }
 
     fn html_cell(&mut self, cell: &XlsxExportCell) -> String {
         match self.formula_text(cell) {
-            Some(text) => format!("<code>{}</code>", html(&text)),
+            Some(text) => format!("<code>={}</code>", html(text)),
             None => html(&cell.display_text),
         }
     }
 }
 
 fn pipe_formula(text: &str) -> String {
-    if text.contains(r"\|") {
-        return format!("<code>{}</code>", inline(text));
+    if text.contains('`') || text.contains("<!--") || text.contains(r"\|") {
+        return format!("<code>={}</code>", inline(text));
     }
-    let mut body = String::with_capacity(text.len());
-    let (mut run, mut longest) = (0, 0);
+    let mut body = String::with_capacity(text.len() + 3);
+    body.push_str("`=");
     for c in text.chars() {
-        if c == '`' {
-            run += 1;
-            longest = longest.max(run);
-        } else {
-            run = 0;
-        }
         match c {
             '|' => body.push_str(r"\|"),
             c if breaks_line(c) => body.push(' '),
             c => body.push(c),
         }
     }
-    let fence = "`".repeat(longest + 1);
-    let pad = if text.ends_with('`') { " " } else { "" };
-    format!("{fence}{pad}{body}{pad}{fence}")
+    body.push('`');
+    body
 }
 
 fn pipe_table(

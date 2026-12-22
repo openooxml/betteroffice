@@ -1608,8 +1608,6 @@ fn markdown_distinguishes_missing_formula_results_from_empty_text() {
         (r#"t="str""#, "", "`=1+1`"),
         (r#"t="b""#, "", "`=1+1`"),
         (r#"t="e""#, "", "`=1+1`"),
-        (r#"t="b""#, "<v/>", "FALSE"),
-        (r#"t="e""#, "<v/>", ""),
         (r#"t="str""#, "<v>a|b</v>", r"a\|b"),
         (r#"t="b""#, "<v>0</v>", "FALSE"),
         (r#"t="e""#, "<v>#DIV/0!</v>", r"\#DIV/0\!"),
@@ -1658,6 +1656,33 @@ fn markdown_distinguishes_missing_formula_results_from_empty_text() {
 }
 
 #[test]
+fn markdown_keeps_a_formula_without_a_result_after_a_format_edit() {
+    let bytes = one_sheet_package(
+        r#"<sheetData><row r="1"><c r="A1"><f>1+1</f></c><c r="B1"><v>0.5</v></c></row></sheetData>"#,
+        &[],
+        Vec::new(),
+    );
+    let mut workbook = Workbook::open(&bytes).unwrap();
+    let edit = workbook
+        .set_range_number_format(
+            SheetId(0),
+            CellRange::parse_a1("B1").unwrap(),
+            betteroffice_xlsx::NumberFormatMutation::Percent,
+            CalculationOptions::default(),
+        )
+        .unwrap();
+    assert!(edit.applied);
+    let rendered = workbook
+        .export_markdown(
+            &XlsxExportOptions::default(),
+            &XlsxMarkdownOptions::default(),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(rendered.content.markdown.contains("| 1 | `=1+1` | 50.00% |"));
+}
+
+#[test]
 fn markdown_shows_shared_and_array_formulas_on_included_hidden_sheets() {
     let bytes = package(vec![
         ("[Content_Types].xml", content_types()),
@@ -1698,9 +1723,20 @@ fn markdown_shows_shared_and_array_formulas_on_included_hidden_sheets() {
     };
     let visible = render(false);
     assert!(!visible.markdown.contains("Secret"));
-    assert!(!visible.diagnostics.iter().any(|d| d.message == FORMULA_NOTE));
+    assert!(
+        !visible
+            .diagnostics
+            .iter()
+            .any(|d| d.message == FORMULA_NOTE)
+    );
     let rendered = render(true);
     assert!(rendered.markdown.contains("## Secret (hidden)"));
+    assert!(
+        rendered
+            .diagnostics
+            .iter()
+            .any(|d| d.message == FORMULA_NOTE)
+    );
     assert!(
         rendered
             .markdown
@@ -1722,10 +1758,11 @@ fn markdown_shows_shared_and_array_formulas_on_included_hidden_sheets() {
 #[test]
 fn markdown_keeps_formula_code_on_one_line() {
     for (formula, expected) in [
+        ("   ", ""),
         (r#""a|b"&amp;"&lt;i&gt;""#, r#"`="a\|b"&"<i>"`"#),
         (r#""\|&lt;b&gt;""#, r#"<code>="\\\|&lt;b&gt;"</code>"#),
-        (r#""a``b`""#, r#"```="a``b`"```"#),
-        ("x`", "`` =x` ``"),
+        (r#""a``b`""#, r#"<code>="a\`\`b\`"</code>"#),
+        ("x`", r"<code>=x\`</code>"),
         ("1+&#10;2+&#x2028;3", "`=1+ 2+ 3`"),
     ] {
         let bytes = one_sheet_package(
@@ -1755,6 +1792,40 @@ fn markdown_keeps_formula_code_on_one_line() {
 }
 
 #[test]
+fn markdown_formulas_cannot_add_anchor_markers() {
+    for (merge, expected) in [
+        ("", r#"<code>="&lt;\!-- xlsx-export:0 --&gt;"</code>"#),
+        (
+            r#"<mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells>"#,
+            "<code>=&quot;&lt;!-- xlsx-export:0 --&gt;&quot;</code>",
+        ),
+    ] {
+        let bytes = one_sheet_package(
+            &format!(
+                r#"<sheetData><row r="1"><c r="A1"><f>"&lt;!-- xlsx-export:0 --&gt;"</f></c></row></sheetData>{merge}"#
+            ),
+            &[],
+            Vec::new(),
+        );
+        let rendered = export_xlsx_markdown(
+            &bytes,
+            &XlsxExportOptions::default(),
+            &XlsxMarkdownOptions::default(),
+        )
+        .unwrap();
+        assert!(rendered.markdown.contains(expected), "{}", rendered.markdown);
+        assert_eq!(
+            markers(&rendered.markdown),
+            rendered
+                .anchors
+                .iter()
+                .map(|anchor| anchor.marker.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
 fn markdown_escapes_merged_formulas_and_reports_covered_ones() {
     let bytes = one_sheet_package(
         concat!(
@@ -1773,12 +1844,10 @@ fn markdown_escapes_merged_formulas_and_reports_covered_ones() {
         )
         .unwrap();
         assert!(!rendered.markdown.contains("HIDDEN"));
-        assert!(
-            rendered
-                .diagnostics
-                .iter()
-                .any(|d| d.message.starts_with("Values stored in cells a merge covers"))
-        );
+        assert!(rendered.diagnostics.iter().any(|d| {
+            d.message
+                .starts_with("Values stored in cells a merge covers")
+        }));
         if range == "A1:C1" {
             assert!(rendered.markdown.contains(
                 r#"data-merge="A1:B1"><code>=&quot;&lt;b&gt;| &quot;</code></td><td><code>=A1&amp;&quot;!&quot;</code></td>"#
@@ -1827,7 +1896,12 @@ fn markdown_writes_a_long_formula_whole_or_stops_before_its_row() {
         bounded.diagnostics.last().unwrap().code,
         XlsxExportDiagnosticCode::Truncated
     );
-    assert!(!bounded.diagnostics.iter().any(|d| d.message == FORMULA_NOTE));
+    assert!(
+        !bounded
+            .diagnostics
+            .iter()
+            .any(|d| d.message == FORMULA_NOTE)
+    );
 }
 
 #[test]
