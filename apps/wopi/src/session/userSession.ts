@@ -38,7 +38,7 @@ export class UserSession {
   refusal = 0;
   accessCheckedAt: number;
   accessCheckAt = 0;
-  accessChecking = false;
+  accessChecks = 0;
   accessRefusedSince: number | null = null;
 
   constructor(init: UserSessionInit) {

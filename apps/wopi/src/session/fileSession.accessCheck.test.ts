@@ -70,6 +70,22 @@ async function openShared(modeB: "edit" | "view" = "edit") {
   return { h, a, b, session, out, answers, join, pass, checks, asked, type, saved, end, only: (...ids: string[]) => { stay = ids; } };
 }
 
+/** Delivers the host's answers to checks of that token only on `deliver`; each answer is the one of the moment it was asked for. */
+function delayChecks(s: Awaited<ReturnType<typeof openShared>>, token: string) {
+  const answer = s.h.host.fetch.bind(s.h.host);
+  const waiting: Array<() => void> = [];
+  let delaying = true;
+  s.h.host.fetch = async (request: Request) => {
+    const url = new URL(request.url);
+    const response = await answer(request);
+    if (delaying && request.method === "GET" && !url.pathname.endsWith("/contents") && url.searchParams.get("access_token") === token) {
+      await new Promise<void>((resolve) => waiting.push(resolve));
+    }
+    return response;
+  };
+  return { waiting, stop: () => { delaying = false; }, deliver: async () => { for (const resolve of waiting.splice(0)) resolve(); await s.h.clock.drain(); } };
+}
+
 describe("access is checked again while a document is open", () => {
   for (const mode of ["edit", "view"] as const) {
     for (const status of [401, 403, 404]) {
@@ -209,6 +225,90 @@ describe("access is checked again while a document is open", () => {
       expect(s.h.callsFor("UNLOCK").map((call) => call.token)).toEqual(["tok-b"]);
       expect(s.h.host.files.get("file1")!.lock).toBeNull();
     } finally {
+      s.end();
+    }
+  });
+
+  test("a user who may only read any more has a turn when the edits of many who left are saved", async () => {
+    const s = await openShared();
+    const others = [s.a];
+    for (const token of ["tok-c", "tok-d", "tok-e", "tok-f"]) {
+      addToken(s.h, token, `user-${token.at(-1)}`);
+      others.push(await s.join(token, "edit"));
+    }
+    try {
+      s.answers["tok-b"] = "readOnly";
+      s.only(s.b.user.id, ...others.map(({ user }) => user.id));
+      await s.pass(ACCESS_CHECK_MS);
+      expect(s.b.user.canWrite).toBe(false);
+      expect(s.type(s.a.user.id, "waiting ").accepted).toBe(true);
+      for (const { user } of others) {
+        s.answers[user.accessToken] = 403;
+        await s.session.leave(user.id);
+      }
+      expect(s.session.awaitingFlushToken).toBe(true);
+      await s.session.leave(s.b.user.id);
+      delete s.answers["tok-b"];
+      s.only();
+      await s.pass(4 * 60_000);
+      expect(await s.saved("waiting")).toBe(true);
+    } finally {
+      s.end();
+    }
+  });
+
+  test("a save does not wait for the check of the user it was refused for", async () => {
+    const s = await openShared();
+    const delayed = delayChecks(s, "tok-a");
+    try {
+      expect(s.type(s.a.user.id, "taken over ").accepted).toBe(true);
+      s.answers["tok-a"] = "readOnly";
+      let stored: boolean | null = null;
+      void s.session.requestSave(s.a.user.id).then((result) => { stored = result.saved; });
+      for (let i = 0; i < 500 && stored === null; i += 1) await Bun.sleep(5);
+      expect(stored as boolean | null).toBe(true);
+      expect(s.a.user.canWrite).toBe(true);
+      await delayed.deliver();
+      expect(s.a.user.canWrite).toBe(false);
+      expect(s.out).toEqual([]);
+    } finally {
+      await delayed.deliver();
+      s.end();
+    }
+  });
+
+  test("an older answer of the host does not undo a newer one", async () => {
+    const s = await openShared();
+    const delayed = delayChecks(s, "tok-a");
+    try {
+      await s.asked("tok-a", 2);
+      delayed.stop();
+      expect(s.type(s.a.user.id, "taken over ").accepted).toBe(true);
+      s.answers["tok-a"] = "readOnly";
+      expect((await s.session.requestSave(s.a.user.id)).saved).toBe(true);
+      await s.h.clock.drain();
+      expect(s.a.user.canWrite).toBe(false);
+      await delayed.deliver();
+      expect(s.a.user.canWrite).toBe(false);
+    } finally {
+      await delayed.deliver();
+      s.end();
+    }
+  });
+
+  test("a check that is still running does not put off the one after a reconnect", async () => {
+    const s = await openShared();
+    const delayed = delayChecks(s, "tok-b");
+    try {
+      await s.asked("tok-b", 2);
+      await s.session.disconnect(s.b.user.id);
+      s.session.connect(s.b.user.id);
+      delayed.stop();
+      await delayed.deliver();
+      await s.pass(80_000);
+      expect(s.checks("tok-b")).toBe(3);
+    } finally {
+      await delayed.deliver();
       s.end();
     }
   });

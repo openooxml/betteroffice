@@ -823,9 +823,12 @@ export class FileSession {
     }, handles);
   }
 
+  /** Plans the next check; an earlier one stays. */
   #scheduleAccessCheck(user: UserSession, delay = ACCESS_CHECK_MS - randomInt(ACCESS_CHECK_JITTER_MS)): void {
+    const at = this.#now() + delay;
+    if (this.#accessTimers.has(user.id) && user.accessCheckAt <= at) return;
     this.#clearAccessTimer(user.id);
-    user.accessCheckAt = this.#now() + delay;
+    user.accessCheckAt = at;
     this.#accessTimers.set(user.id, this.#scheduler.setTimeout(() => {
       this.#accessTimers.delete(user.id);
       void this.#checkAccess(user);
@@ -835,7 +838,6 @@ export class FileSession {
   /** Brings the next check forward after a reconnect, spread over a minute. */
   #checkAccessSoon(user: UserSession): void {
     const at = Math.max(this.#now(), user.accessCheckedAt + ACCESS_RECONNECT_GAP_MS) + randomInt(ACCESS_RECONNECT_SPREAD_MS);
-    if (this.#accessTimers.has(user.id) && user.accessCheckAt <= at) return;
     this.#scheduleAccessCheck(user, at - this.#now());
   }
 
@@ -843,33 +845,40 @@ export class FileSession {
     return this.#state === "open" && this.#users.has(user.id) && user.connected && user.isTokenValidAt(this.#now());
   }
 
-  /** Asks the host with the user's own token whether they may still open and edit the file. */
-  async #checkAccess(user: UserSession): Promise<void> {
-    if (!this.#isPresent(user) || user.accessChecking) return;
-    user.accessChecking = true;
+  /** Asks the host with the user's own token whether they may still open and edit the file. A user whose save was refused and another's accepted stays only as a viewer. */
+  async #checkAccess(user: UserSession, saveRefused = false): Promise<void> {
+    if (!this.#isPresent(user)) return;
+    const check = ++user.accessChecks;
     if (this.#now() - user.accessCheckedAt > ACCESS_REFUSED_MS) user.accessRefusedSince = null;
     user.accessCheckedAt = this.#now();
     let next: number | undefined;
+    let writable: boolean | null = null;
+    let refused = false;
     try {
-      const writable = mayWrite(await this.#host.checkFileInfo({ wopiSrc: this.wopiSrc, accessToken: user.accessToken }));
-      user.accessRefusedSince = null;
-      this.#enqueueTask(() => this.#setHostAccess(user, writable));
+      writable = mayWrite(await this.#host.checkFileInfo({ wopiSrc: this.wopiSrc, accessToken: user.accessToken }));
     } catch (err) {
-      if (refusesUser(err)) {
-        user.accessRefusedSince ??= this.#now();
-        next = ACCESS_RECHECK_MS;
-      } else user.accessRefusedSince = null;
+      refused = refusesUser(err);
     }
-    user.accessChecking = false;
-    if (user.accessRefusedSince !== null && this.#now() - user.accessRefusedSince >= ACCESS_REFUSED_MS) {
+    if (check !== user.accessChecks) return;
+    if (refused) {
+      user.accessRefusedSince ??= this.#now();
+      next = ACCESS_RECHECK_MS;
+    } else user.accessRefusedSince = null;
+    if (saveRefused && writable !== false) {
+      this.#enqueueTask(() => this.#isPresent(user) ? this.#markTokenDead(user) : undefined);
+    } else if (user.accessRefusedSince !== null && this.#now() - user.accessRefusedSince >= ACCESS_REFUSED_MS) {
       this.#enqueueTask(() => this.#isPresent(user) ? this.#leaveInternal(user.id) : undefined);
-    } else if (this.#isPresent(user)) this.#scheduleAccessCheck(user, next);
+    } else {
+      if (writable !== null) this.#enqueueTask(() => this.#setHostAccess(user, writable));
+      if (this.#isPresent(user)) this.#scheduleAccessCheck(user, next);
+    }
   }
 
   async #setHostAccess(user: UserSession, writable: boolean): Promise<void> {
     if (!this.#isPresent(user) || !user.isEditor || user.canWrite === writable) return;
     user.canWrite = writable;
     user.writePaused = !writable;
+    user.refusal = writable ? 0 : ++this.#refusals;
     this.#emit("writable", {});
     const resumed = writable && this.#holdPending;
     if (resumed) this.#endHold();
@@ -878,18 +887,8 @@ export class FileSession {
   }
 
   /** The host accepted another writer: a refused user who may still read becomes a viewer, the others are out. */
-  async #endRefused(refused: UserSession[]): Promise<void> {
-    for (const user of refused) {
-      if (!user.connected) continue;
-      let info: CheckFileInfo | null = null;
-      if (this.#isPresent(user)) {
-        try {
-          info = await this.#host.checkFileInfo({ wopiSrc: this.wopiSrc, accessToken: user.accessToken });
-        } catch {}
-      }
-      if (info && !mayWrite(info)) await this.#setHostAccess(user, false);
-      else this.#markTokenDead(user);
-    }
+  #endRefused(refused: UserSession[]): void {
+    for (const user of refused) void this.#checkAccess(user, true);
   }
 
   #syncLeader(): UserSession | null {
@@ -1010,7 +1009,7 @@ export class FileSession {
           }
           if (this.dirty) this.#scheduleAutosave();
         }
-        await this.#endRefused(refused);
+        this.#endRefused(refused);
         return;
       } catch (err) {
         const kind = err instanceof WopiHostError ? err.kind : "unknown";
@@ -1046,7 +1045,7 @@ export class FileSession {
     let best: UserSession | null = null;
     for (const user of candidates) {
       if (excluded?.has(user.accessToken) || !user.isEditor || !user.accessToken || !user.isTokenValidAt(now)) continue;
-      if (!best || (user.canWrite !== best.canWrite ? user.canWrite : user.refusal < best.refusal)) best = user;
+      if (!best || user.refusal < best.refusal) best = user;
     }
     return best;
   }
@@ -1411,7 +1410,7 @@ export class FileSession {
         if (unauthorized) this.#markTokenDead(current);
         const by = options.by && options.by === current.id ? options.by : current.id;
         this.#emit("saved", { itemVersion: this.#itemVersion, by });
-        await this.#endRefused(refused);
+        this.#endRefused(refused);
         if (this.#holdPending && !this.dirty) await this.#maybeCloseAfterDeparture([current]);
         return { saved: true, itemVersion: this.#itemVersion, by };
       } catch (err) {
