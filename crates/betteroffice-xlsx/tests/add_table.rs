@@ -304,6 +304,8 @@ fn invalid_tables_are_refused_whole() {
         ("D1:E3", "sales", json!({}), "already exists"),
         ("D1:E3", "taken", json!({}), "already a defined name"),
         ("D1:E3", "A1", json!({}), "not a valid table name"),
+        ("D1:E3", "TRUE", json!({}), "not a valid table name"),
+        ("D1:E3", "false", json!({}), "not a valid table name"),
         ("D1:E3", "My table", json!({}), "not a valid table name"),
         ("D1:E3", "", json!({}), "not a valid table name"),
         ("D1:E1", "Next", json!({}), "at least one data row"),
@@ -342,6 +344,12 @@ fn invalid_tables_are_refused_whole() {
         assert_eq!(workbook.version(), version);
         assert_eq!(*workbook.model(), before);
     }
+    apply(
+        &mut workbook,
+        json!([step("D1:E3", "TRUE_Sales", json!({}))]),
+    )
+    .unwrap();
+    assert_eq!(workbook.model().tables.last().unwrap().name, "TRUE_Sales");
 }
 
 #[test]

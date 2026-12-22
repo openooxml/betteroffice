@@ -115,10 +115,13 @@ fn validate(workbook: &Workbook, new: &NewTable<'_>) -> Result<(), OpError> {
     {
         return refuse(format!("{name:?} is already a defined name"));
     }
-    if validate_defined_name(workbook, name, None, true).is_err() {
+    if folded == "true"
+        || folded == "false"
+        || validate_defined_name(workbook, name, None, true).is_err()
+    {
         return refuse(format!(
             "{name:?} is not a valid table name: use letters, digits, `_` and `.`, start with a \
-             letter or `_`, and avoid cell references"
+             letter or `_`, and avoid cell references, TRUE and FALSE"
         ));
     }
     if let Some(table) = workbook
