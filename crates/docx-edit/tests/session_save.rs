@@ -1434,6 +1434,58 @@ fn explicit_id_for_a_tracked_join_is_written_on_the_paragraph_mark() {
 }
 
 #[test]
+fn mismatched_revision_kind_for_a_tracked_split_or_join_keeps_the_default_mark_id() {
+    let source = package(SELECTIVE_BODY);
+    let session = open(&source);
+    let alpha = key(&session, "body", "Alpha");
+    let (author, date) = suggesting();
+    let receipt = session
+        .split_paragraph("body", &alpha, 2, author, date)
+        .unwrap();
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
+    let revision = receipt["revisionId"].as_str().unwrap();
+    let saved = session
+        .save_docx(&SessionSaveOptions {
+            revision_ids: BTreeMap::from([(
+                revision.to_owned(),
+                RevisionNumbers {
+                    insertion: None,
+                    deletion: Some(41),
+                },
+            )]),
+            ..SessionSaveOptions::default()
+        })
+        .unwrap();
+
+    assert_eq!(paragraph_mark_id(&saved.bytes, "w:ins"), 1);
+    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 1)]);
+
+    let session = open(&source);
+    let alpha = key(&session, "body", "Alpha");
+    let (author, date) = suggesting();
+    let receipt = session
+        .merge_paragraphs("body", &alpha, author, date)
+        .unwrap();
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
+    let revision = receipt["revisionId"].as_str().unwrap();
+    let saved = session
+        .save_docx(&SessionSaveOptions {
+            revision_ids: BTreeMap::from([(
+                revision.to_owned(),
+                RevisionNumbers {
+                    insertion: Some(42),
+                    deletion: None,
+                },
+            )]),
+            ..SessionSaveOptions::default()
+        })
+        .unwrap();
+
+    assert_eq!(paragraph_mark_id(&saved.bytes, "w:del"), 1);
+    assert_eq!(revision_ids(&saved.bytes), [("<w:del ", 1)]);
+}
+
+#[test]
 fn explicit_split_id_taken_from_a_text_insertion_moves_the_insertion() {
     let source = package(&format!(
         concat!(
