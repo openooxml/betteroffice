@@ -6,6 +6,8 @@ use std::cell::RefCell;
 use ooxml_raster::{CachedGlyph, GlyphCache};
 use ooxml_text::{FontId, FontStore, ShapedGlyph};
 use skrifa::instance::{LocationRef, Size};
+use skrifa::raw::TableProvider;
+use skrifa::raw::tables::os2::SelectionFlags;
 use skrifa::{FontRef, MetadataProvider};
 use tiny_skia::{Color, FillRule, IntRect, Paint, Pixmap, Rect, Transform};
 
@@ -36,10 +38,38 @@ impl FaceInfo {
     pub(crate) fn read(bytes: &[u8]) -> Option<Self> {
         let font = FontRef::new(bytes).ok()?;
         let metrics = font.metrics(Size::unscaled(), LocationRef::default());
+        if !(16..=16_384).contains(&metrics.units_per_em) || metrics.glyph_count == 0 {
+            return None;
+        }
+        let hhea = font.hhea().ok()?;
+        let os2 = font.os2().ok();
+        let typographic = os2.as_ref().is_some_and(|os2| {
+            os2.version() >= 4
+                && os2
+                    .fs_selection()
+                    .contains(SelectionFlags::USE_TYPO_METRICS)
+        });
+        // each value falls back on its own: some fonts leave one of the two at zero
+        let line = |hhea: i16, typo: Option<i16>, windows: Option<i16>| {
+            let hhea = (!typographic && hhea != 0).then_some(hhea);
+            let typo = typo.filter(|&value| typographic || value != 0);
+            hhea.or(typo).or(windows).unwrap_or(0)
+        };
+        let ascender = line(
+            hhea.ascender().to_i16(),
+            os2.as_ref().map(|os2| os2.s_typo_ascender()),
+            os2.as_ref().map(|os2| os2.us_win_ascent() as i16),
+        );
+        let descender = line(
+            hhea.descender().to_i16(),
+            os2.as_ref().map(|os2| os2.s_typo_descender()),
+            os2.as_ref()
+                .map(|os2| (os2.us_win_descent() as i16).wrapping_neg()),
+        );
         Some(Self {
             upem: i32::from(metrics.units_per_em),
-            ascender: metrics.ascent as i16,
-            descender: metrics.descent as i16,
+            ascender,
+            descender,
             underline: metrics
                 .underline
                 .map(|decoration| (decoration.offset as i16, decoration.thickness as i16)),
@@ -740,7 +770,9 @@ pub(crate) fn shape(face: RunFace<'_>, text: &str) -> Vec<ShapedGlyph> {
 
 /// The summed advances of `glyphs`, in font units, added as integers.
 pub(crate) fn total_advance(glyphs: &[ShapedGlyph]) -> i32 {
-    glyphs.iter().map(|glyph| glyph.x_advance as i32).sum()
+    glyphs.iter().fold(0i32, |total, glyph| {
+        total.saturating_add(glyph.x_advance as i32)
+    })
 }
 
 /// The outline of `glyph_id`, built once per face and kept in the cache.
@@ -1114,6 +1146,50 @@ mod tests {
             assert_eq!(font.underline_metrics(), Some((-103, 194)));
             assert_eq!(font.strikeout_metrics(), Some((512, 134)));
         });
+    }
+
+    /// `FONT_BYTES` with one 16-bit field of a table replaced.
+    fn patched(edits: &[(&[u8; 4], usize, u16)]) -> Vec<u8> {
+        let mut bytes = FONT_BYTES.to_vec();
+        for &(tag, at, value) in edits {
+            let entry = (12..bytes.len())
+                .step_by(16)
+                .find(|&entry| &bytes[entry..entry + 4] == tag)
+                .unwrap();
+            let start = u32::from_be_bytes(bytes[entry + 8..entry + 12].try_into().unwrap());
+            let at = start as usize + at;
+            bytes[at..at + 2].copy_from_slice(&value.to_be_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn fonts_without_a_usable_em_or_glyph_count_are_refused() {
+        for edit in [(b"head", 18, 0), (b"head", 18, 16_385), (b"maxp", 4, 0)] {
+            assert!(FaceInfo::read(&patched(&[edit])).is_none());
+        }
+    }
+
+    /// `hhea` holds the ascender at 4 and the descender at 6; `OS/2` holds its
+    /// version at 0, `fsSelection` at 62, the typographic pair at 68 and 70 and
+    /// the Windows pair at 74 and 76.
+    #[test]
+    fn line_metrics_keep_their_sign_and_fall_back_one_by_one() {
+        let line = |edits: &[(&[u8; 4], usize, u16)]| {
+            let info = FaceInfo::read(&patched(edits)).unwrap();
+            (info.ascender, info.descender)
+        };
+        let typo = [(b"OS/2", 68, 1500), (b"OS/2", 70, -400i16 as u16)];
+        let windows = [(b"OS/2", 74, 1700), (b"OS/2", 76, 600)];
+        let tables: Vec<_> = typo.iter().chain(&windows).copied().collect();
+        let with = |more: &[(&'static [u8; 4], usize, u16)]| line(&[&tables[..], more].concat());
+        assert_eq!(with(&[]), (1950, -550));
+        assert_eq!(with(&[(b"hhea", 6, 0)]), (1950, -400));
+        assert_eq!(with(&[(b"hhea", 6, 0), (b"OS/2", 70, 0)]), (1950, -600));
+        assert_eq!(with(&[(b"hhea", 6, 200)]), (1950, 200));
+        let flag = (b"OS/2", 62, 1 << 7);
+        assert_eq!(with(&[flag, (b"OS/2", 0, 4)]), (1500, -400));
+        assert_eq!(with(&[flag, (b"OS/2", 0, 3)]), (1950, -550));
     }
 
     /// A glyph's outline is built once and then served from the cache.

@@ -703,7 +703,7 @@ fn underline_metrics(face: &Face<'_>) -> (f32, f32) {
             let font = FontRef::new(bytes).ok()?;
             let metrics = font.metrics(Size::unscaled(), LocationRef::default());
             let em = f32::from(metrics.units_per_em);
-            let decoration = metrics.underline?;
+            let decoration = metrics.underline.filter(|_| em >= 16.0)?;
             Some((decoration.offset / em, decoration.thickness / em))
         })
         .unwrap_or((-0.1, 0.05))
