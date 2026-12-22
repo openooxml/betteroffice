@@ -517,6 +517,20 @@ export interface WorkbookStructuralRefusalResult {
   failure: { code: 'unsupported'; cause: WorkbookStructuralRefusalCause; message: string };
 }
 
+const CREATED_TABLE_SHIFT = /^table .+ covers cells this edit would move, and tables cannot be moved yet$/;
+
+const INVALID_TABLE = new RegExp(`^(?:${[
+  '.+ is not a built-in table style$',
+  '.+ is not a valid table name: ',
+  '.+ is already a defined name$',
+  'a table named .+ already exists$',
+  'a table needs at least one data row; ',
+  'the table range is outside the sheet$',
+  'the workbook has too many tables$',
+  'the range overlaps ',
+  'header cell [A-Z]+[1-9]\\d* ',
+].join('|')})`);
+
 function isTableHeaderRefusal(message: string): boolean {
   return message.startsWith('table header edit is unsupported: ');
 }
@@ -527,7 +541,7 @@ export function structuralRefusalCause(message: string): WorkbookStructuralRefus
     message === 'fill cannot safely preserve charts anchored in the filled range') return 'chart';
   if (message === 'range move cannot safely preserve Excel tables' ||
     message === 'fill cannot safely preserve Excel tables' ||
-    isTableHeaderRefusal(message)) return 'table';
+    CREATED_TABLE_SHIFT.test(message) || isTableHeaderRefusal(message)) return 'table';
   if (/^cannot move sheet \d+ tracks: table .+ covers the moved tracks$/.test(message)) return 'table';
   if (message === 'fill cannot safely preserve hyperlinks' ||
     message === 'fill cannot safely preserve comments' ||
@@ -556,7 +570,7 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
   }
   if (!(error instanceof Error) || isEngineTrap(error)) return undefined;
   if (isTableHeaderRefusal(error.message)) return structuralRefusal(error.message);
-  if (/^(?:[A-Z]+[1-9]\d* is locked on protected sheet |sheet [\s\S]+ is protected$)/.test(error.message)) {
+  if (/^(?:[A-Z]+[1-9]\d* is locked on protected sheet |sheet [\s\S]+ is protected(?: against [a-z ]+)?$)/.test(error.message)) {
     return new WorkbookCommandRefusal('locked-target', { ok: false, failure: { code: 'locked-target', message: error.message } });
   }
   if (method === 'applyOps' && (
@@ -587,8 +601,10 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
     /^chart .+ cannot change how it follows a grid edit$/.test(error.message) ||
     /^chart .+ cannot be resized: a one-cell extent is not written back$/.test(error.message) ||
     /^chart .+ cannot change its anchor kind$/.test(error.message) ||
-    /^cannot move sheet \d+ tracks: .+$/.test(error.message)
+    /^cannot move sheet \d+ tracks: .+$/.test(error.message) ||
+    CREATED_TABLE_SHIFT.test(error.message)
   )) return structuralRefusal(error.message);
+  if (method === 'applyOps' && INVALID_TABLE.test(error.message)) return new WorkbookCommandRefusal('invalid-step');
   if (method === 'resizeChart' &&
     /^(?:chart .+ is pinned to the sheet and cannot be resized|chart .+ cannot be resized: a one-cell extent is not written back|chart .+ cannot be resized to that size)$/.test(error.message)) {
     return structuralRefusal(error.message);
