@@ -335,7 +335,7 @@ fn cutting_a_duplicate_table_keeps_the_original_equation_diagnostic() {
 }
 
 #[test]
-fn a_table_cut_omits_diagnostics_for_its_equation_and_later_shapes() {
+fn a_table_cut_keeps_its_equation_diagnostics_but_not_those_of_later_shapes() {
     let table = long_equation_table();
     let later = alternate(&shape(4, "<a:p><eq:m/></a:p>"), &shape(4, "<a:p/>"));
     let bytes = deck(&format!(
@@ -350,15 +350,18 @@ fn a_table_cut_omits_diagnostics_for_its_equation_and_later_shapes() {
     assert_eq!(equations.count(), 2);
     let image = ExportDiagnosticCode::ImageDataOmitted;
     assert!(full.diagnostics.iter().any(|d| d.code == image));
-    let options = PptxExportOptions {
+    let content = export_pptx_structured(&bytes, &Default::default()).unwrap();
+    let options = PptxMarkdownOptions {
         max_bytes: Some(1_024),
-        ..Default::default()
     };
-    let cut = export_pptx_markdown(&bytes, &options).unwrap();
-    assert!(cut.truncated && !cut.markdown.contains("right 19"));
+    let cut = render_pptx_markdown(&content, &options).unwrap();
+    assert!(cut.truncated && cut.markdown.contains("right 0"));
     assert!(!cut.markdown.contains("Logo") && !cut.markdown.contains(MARKER));
     assert!(!cut.diagnostics.iter().any(|d| d.code == image));
-    assert!(!cut.diagnostics.iter().any(equation_diagnostic));
+    let mut equations = cut.diagnostics.iter().filter(|d| equation_diagnostic(d));
+    let table = full.diagnostics.iter().find(|d| equation_diagnostic(d));
+    assert_eq!(equations.next(), table);
+    assert_eq!(equations.next(), None);
 }
 
 #[test]

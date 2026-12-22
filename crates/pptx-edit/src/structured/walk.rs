@@ -1955,7 +1955,7 @@ impl<T: ReadTxn> Walker<'_, T> {
                 continue;
             }
             open_field = None;
-            if paragraph.line_breaks.contains(&start) && end == start + 1 {
+            if end == start + 1 && paragraph.line_breaks.binary_search(&start).is_ok() {
                 runs.push(ExportRun {
                     anchor: range(start, end),
                     marks: formatting.then(Vec::new),
