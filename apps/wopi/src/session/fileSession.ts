@@ -22,6 +22,11 @@ export const HOLD_FLUSH_MS = 30 * 60 * 1000;
 const HOLD_LAST_TRY_MS = 60 * 1000;
 export const TOKEN_EXPIRY_WARNING_MS = 5 * 60 * 1000;
 const TOKEN_EXPIRY_SAVE_MS = 15 * 1000;
+const ACCESS_CHECK_MS = 5 * 60 * 1000;
+const ACCESS_CHECK_JITTER_MS = 30 * 1000;
+const ACCESS_RECHECK_MS = 30 * 1000;
+const ACCESS_REFUSED_MS = 2 * 60 * 1000;
+const ACCESS_RECONNECT_MS = 10 * 1000;
 export const OUR_LOCK_PREFIX = "bo1:";
 export const MAX_TIMER_MS = 2147483647;
 
@@ -190,6 +195,7 @@ export class FileSession {
   #sweepTimer: ReturnType<typeof setInterval> | null = null;
   #reconnectTimers = new Map<string, Array<ReturnType<typeof setTimeout>>>();
   #userTimers = new Map<string, Array<ReturnType<typeof setTimeout>>>();
+  #accessTimers = new Map<string, ReturnType<typeof setTimeout>>();
   #format: Format | null = null;
   #sourceBytes: Uint8Array | null = null;
   #baselineGeneration = 0;
@@ -475,6 +481,7 @@ export class FileSession {
     this.#history.push(user);
     if (user.canWrite) this.#everHadEditor = true;
     this.#scheduleUserTimers(user);
+    this.#scheduleAccessCheck(user);
     const resumed = this.#holdPending && this.#isConnectedEditor(user);
     if (resumed) this.#endHold();
     await this.#refreshLeader(lockJustAcquired);
@@ -742,6 +749,13 @@ export class FileSession {
     const handles = this.#userTimers.get(id);
     if (handles) for (const handle of handles) this.#scheduler.clearTimeout(handle);
     this.#userTimers.delete(id);
+    this.#clearAccessTimer(id);
+  }
+
+  #clearAccessTimer(id: string): void {
+    const timer = this.#accessTimers.get(id);
+    if (timer !== undefined) this.#scheduler.clearTimeout(timer);
+    this.#accessTimers.delete(id);
   }
 
   #clearAllTimers(): void {
@@ -754,7 +768,7 @@ export class FileSession {
       this.#sweepTimer = null;
     }
     for (const id of [...this.#reconnectTimers.keys()]) this.#clearReconnectTimer(id);
-    for (const id of [...this.#userTimers.keys()]) this.#clearUserTimers(id);
+    for (const id of [...this.#userTimers.keys(), ...this.#accessTimers.keys()]) this.#clearUserTimers(id);
   }
 
   #setTimerAt(target: number, fn: () => void, handles: Array<ReturnType<typeof setTimeout>>): void {
@@ -806,6 +820,70 @@ export class FileSession {
         await this.#maybeCloseAfterDeparture([user]);
       });
     }, handles);
+  }
+
+  #scheduleAccessCheck(user: UserSession, delay = ACCESS_CHECK_MS - randomInt(ACCESS_CHECK_JITTER_MS)): void {
+    this.#clearAccessTimer(user.id);
+    user.accessCheckAt = this.#now() + delay;
+    this.#accessTimers.set(user.id, this.#scheduler.setTimeout(() => {
+      this.#accessTimers.delete(user.id);
+      void this.#checkAccess(user);
+    }, delay));
+  }
+
+  /** Brings the next check forward after a reconnect, spread over some seconds. */
+  #checkAccessSoon(user: UserSession): void {
+    const at = Math.max(this.#now(), user.accessCheckedAt + ACCESS_RECONNECT_MS) + randomInt(ACCESS_RECONNECT_MS);
+    if (this.#accessTimers.has(user.id) && user.accessCheckAt <= at) return;
+    this.#scheduleAccessCheck(user, at - this.#now());
+  }
+
+  #isPresent(user: UserSession): boolean {
+    return this.#state === "open" && this.#users.has(user.id) && user.connected && user.isTokenValidAt(this.#now());
+  }
+
+  /** Asks the host with the user's own token whether they may still open and edit the file. */
+  async #checkAccess(user: UserSession): Promise<void> {
+    if (!this.#isPresent(user) || user.accessChecking) return;
+    user.accessChecking = true;
+    user.accessCheckedAt = this.#now();
+    let next: number | undefined;
+    try {
+      const writable = mayWrite(await this.#host.checkFileInfo({ wopiSrc: this.wopiSrc, accessToken: user.accessToken }));
+      user.accessRefusedSince = null;
+      this.#enqueueTask(() => this.#setHostAccess(user, writable));
+    } catch (err) {
+      if (refusesUser(err)) {
+        user.accessRefusedSince ??= this.#now();
+        next = ACCESS_RECHECK_MS;
+      } else user.accessRefusedSince = null;
+    }
+    user.accessChecking = false;
+    if (user.accessRefusedSince !== null && this.#now() - user.accessRefusedSince >= ACCESS_REFUSED_MS) {
+      this.#enqueueTask(() => this.#isPresent(user) ? this.#leaveInternal(user.id) : undefined);
+    } else if (this.#isPresent(user)) this.#scheduleAccessCheck(user, next);
+  }
+
+  async #setHostAccess(user: UserSession, writable: boolean): Promise<void> {
+    if (!this.#isPresent(user) || !user.isEditor || user.canWrite === writable) return;
+    user.canWrite = writable;
+    user.writePaused = !writable;
+    this.#emit("writable", {});
+    await this.#refreshLeader();
+  }
+
+  /** The host accepted another writer: a refused user who may still read becomes a viewer, the others are out. */
+  async #endRefused(refused: UserSession[]): Promise<void> {
+    for (const user of refused) {
+      let info: CheckFileInfo | null = null;
+      if (this.#isPresent(user)) {
+        try {
+          info = await this.#host.checkFileInfo({ wopiSrc: this.wopiSrc, accessToken: user.accessToken });
+        } catch {}
+      }
+      if (info && !mayWrite(info)) await this.#setHostAccess(user, false);
+      else this.#markTokenDead(user);
+    }
   }
 
   #syncLeader(): UserSession | null {
@@ -926,6 +1004,7 @@ export class FileSession {
           }
           if (this.dirty) this.#scheduleAutosave();
         }
+        await this.#endRefused(refused);
         return;
       } catch (err) {
         const kind = err instanceof WopiHostError ? err.kind : "unknown";
@@ -960,8 +1039,8 @@ export class FileSession {
     }
     let best: UserSession | null = null;
     for (const user of candidates) {
-      if (excluded?.has(user.accessToken)) continue;
-      if (user.canWrite && user.accessToken && user.isTokenValidAt(now) && (!best || user.refusal < best.refusal)) best = user;
+      if (excluded?.has(user.accessToken) || !user.isEditor || !user.accessToken || !user.isTokenValidAt(now)) continue;
+      if (!best || (user.canWrite !== best.canWrite ? user.canWrite : user.refusal < best.refusal)) best = user;
     }
     return best;
   }
@@ -1006,7 +1085,7 @@ export class FileSession {
   }
 
   #isConnectedEditor(user: UserSession): boolean {
-    return user.connected && user.canWrite && this.#canUseSaveCredentials() && user.isTokenValidAt(this.#now());
+    return user.connected && user.isEditor && this.#canUseSaveCredentials() && user.isTokenValidAt(this.#now());
   }
 
   #connectedEditors(): UserSession[] {
@@ -1019,6 +1098,7 @@ export class FileSession {
     for (const candidate of affected) {
       if (candidate.expiresAt === null || candidate.expiresAt > now) candidate.expiresAt = now;
       candidate.canWrite = false;
+      candidate.writePaused = false;
       this.#clearUserTimers(candidate.id);
       this.#clearReconnectTimer(candidate.id);
     }
@@ -1129,6 +1209,7 @@ export class FileSession {
     if (!user) throw new SessionError("unknownUser", "unknown user");
     const generation = ++user.connectionGeneration;
     this.heartbeat(userId, generation);
+    if (generation > 1) this.#checkAccessSoon(user);
     return generation;
   }
 
@@ -1142,6 +1223,7 @@ export class FileSession {
     if (user.connected) return;
     user.connected = true;
     this.#unsavedLeavers.delete(user);
+    this.#checkAccessSoon(user);
     this.#enqueueTask(async () => {
       if (this.#state !== "open" || !this.#users.has(user.id) || !user.connected) return;
       if (this.#holdPending && this.#isConnectedEditor(user)) {
@@ -1312,10 +1394,10 @@ export class FileSession {
         this.#lastSaver = current.connected ? null : current;
         if (!this.dirty) this.#firstDirtyAt = null;
         for (const user of this.dirty ? leavers : this.#unsavedLeavers) this.#unsavedLeavers.delete(user);
-        for (const user of refused) this.#markTokenDead(user);
         if (unauthorized) this.#markTokenDead(current);
         const by = options.by && options.by === current.id ? options.by : current.id;
         this.#emit("saved", { itemVersion: this.#itemVersion, by });
+        await this.#endRefused(refused);
         if (this.#holdPending && !this.dirty) await this.#maybeCloseAfterDeparture([current]);
         return { saved: true, itemVersion: this.#itemVersion, by };
       } catch (err) {
@@ -1364,7 +1446,7 @@ export class FileSession {
       const user = this.#users.get(userId);
       if (!user || !user.isTokenValidAt(this.#now())) throw new SessionError("unknownUser", "unknown user");
       if (this.#state !== "open") throw new SessionError("closed", "file session is not open");
-      if (!user.canWrite) throw new SessionError("notAllowed", "read only");
+      if (!user.isEditor) throw new SessionError("notAllowed", "read only");
       const result = await this.#saveConflictCopy(bytes, null, user, new Set());
       if (!result.saved || !result.conflictName) throw new SessionError("saveFailed", "recovery copy failed");
       return { copyName: result.conflictName };
@@ -1557,7 +1639,7 @@ export class FileSession {
       this.#sweepTimer = null;
     }
     for (const id of [...this.#reconnectTimers.keys()]) this.#clearReconnectTimer(id);
-    for (const id of [...this.#userTimers.keys()]) this.#clearUserTimers(id);
+    for (const id of [...this.#userTimers.keys(), ...this.#accessTimers.keys()]) this.#clearUserTimers(id);
     if (deleteJournal && !this.dirty && this.#journalActive && !this.#journalBroken) {
       try {
         this.#deps.journal?.delete();

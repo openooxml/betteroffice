@@ -185,6 +185,13 @@ If no connected editor can write for longer, the server tries to save
 pending edits five minutes and again 15 seconds before access expires.
 After expiry, reopen the document from the host to continue editing.
 
+Access is checked again while a document is open. Every five minutes, and
+after a reconnect, the app asks the host about each user with that user's
+own token. A user the host refuses for two minutes is out: the text stays on
+screen and unsaved edits can be downloaded. A user who may only read becomes
+a viewer, until the host allows writing again. If the host fails to answer,
+nothing changes.
+
 Journal: `WOPI_JOURNAL_DIR` is off by default because it keeps document
 data at rest on the app server. When set, the journal for a file stores
 the original source the session opened, every accepted and local update,
@@ -300,6 +307,8 @@ Known limitations versus a Collabora server:
   (unverified, based on the design notes for this integration).
 - New-file and template flows go through the host's own flow and then open
   with `editnew`; check your templates after setup (unverified).
+- A change to read-only in Nextcloud takes effect the next time the user
+  opens the file.
 
 The compose file in `apps/wopi/deploy/nextcloud.compose.yml` wires a
 throwaway Nextcloud plus this app for a smoke test. After first start,

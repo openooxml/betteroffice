@@ -25,6 +25,8 @@ export class UserSession {
   readonly userId: string;
   readonly friendlyName: string;
   canWrite: boolean;
+  /** The host said read only while the document was open: no more edits until it says otherwise. */
+  writePaused = false;
   readonly joinedAt: number;
   readonly postMessageOrigin: string;
   readonly closeUrl: string;
@@ -34,6 +36,10 @@ export class UserSession {
   connectionGeneration = 0;
   /** Order in which the host last failed to take something from this user; 0 for never. */
   refusal = 0;
+  accessCheckedAt: number;
+  accessCheckAt = 0;
+  accessChecking = false;
+  accessRefusedSince: number | null = null;
 
   constructor(init: UserSessionInit) {
     this.id = randomBytes(32).toString("base64url");
@@ -49,7 +55,13 @@ export class UserSession {
     this.closeUrl = init.closeUrl ?? "";
     this.closePostMessage = init.closePostMessage === undefined ? undefined : init.closePostMessage === true;
     this.lastSeen = init.joinedAt;
+    this.accessCheckedAt = init.joinedAt;
     this.connected = true;
+  }
+
+  /** Whether the host may be asked to store edits with this user's token. */
+  get isEditor(): boolean {
+    return this.canWrite || this.writePaused;
   }
 
   /** Whether the token is known to still be valid at the given time. */
