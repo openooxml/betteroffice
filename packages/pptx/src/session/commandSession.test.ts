@@ -1199,6 +1199,42 @@ for (const scenario of [
 });
 
 for (const kind of ['insertText', 'replaceText', 'compositionCommit'] as const) {
+  test(`linked selection ${kind}`, async () => {
+    const zip = await JSZip.loadAsync(await deck(['alpha']));
+    const path = 'ppt/slides/slide1.xml';
+    const action = 'ppaction://hlinkshowjump?jump=nextslide';
+    zip.file(path, (await zip.file(path)!.async('string')).replace(/<a:rPr[^>]*>/,
+      `$&<a:hlinkClick action="${action}" tooltip="keep"/>`));
+    const session = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+    try {
+      const story = (await session.read()).stories[0]!;
+      const payload = { ...input, at: { source: 'confirmed' as const, selection: selection(story, 5, 0) },
+        compositionId: 'linked-ime' };
+      let state: PresentationCommandAck = session.state;
+      let seq = 1;
+      if (kind === 'compositionCommit') {
+        state = await session.rpc.call.command(envelope(state, seq++, { kind: 'compositionStart', payload }));
+      }
+      const text = { ...payload, text: 'one\ntwo' };
+      const intent: PresentationCommandIntent = kind === 'compositionCommit'
+        ? { kind: 'compositionCommit', payload: text }
+        : kind === 'replaceText' ? { kind: 'replaceText', payload: text }
+        : { kind: 'insertText', payload: text };
+      const ack = await session.rpc.call.command(envelope(state, seq, intent));
+      expect(ack.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
+      expect((await session.read(seq)).stories[0]!.text).toBe(text.text);
+      const box = decode(covering(ack, story.slideId)).primitives.find((item) => item.kind === 'textBox');
+      if (box?.kind !== 'textBox') throw new Error('Missing replacement text');
+      for (const paragraph of box.paragraphs) {
+        expect(paragraph.links).toMatchObject([{ start: 0, end: 3 }]);
+        expect(paragraph.runs.every((run) => run.underline)).toBe(true);
+      }
+      const saved = await JSZip.loadAsync(session.handle().save());
+      const xml = await saved.file(path)!.async('string');
+      expect(xml.split(action)).toHaveLength(3);
+    } finally { await session.dispose(); }
+  });
+
   test(`p1_${kind}_without_style_keeps_effective_selection_formatting`, async () => {
     for (const item of [
       { fontSizePt: 42, anchor: 5, focus: 5, text: 'X', expectedText: 'alphaX' },
@@ -1238,34 +1274,28 @@ for (const kind of ['insertText', 'replaceText', 'compositionCommit'] as const) 
   });
 }
 
-for (const [name, style, color] of [
-  ['joins the link', undefined, null],
-  ['keeps a chosen colour', { color: '#111827' }, '#111827'],
-] as const) {
-  test(`text typed inside a link ${name}`, async () => {
-    const zip = await JSZip.loadAsync(await deck(['alpha']));
-    const path = 'ppt/slides/slide1.xml';
-    zip.file(path, (await zip.file(path)!.async('string')).replace(/<a:rPr[^>]*>/,
-      '$&<a:hlinkClick xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="" action="ppaction://hlinkshowjump?jump=nextslide"/>'));
-    const session = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+test('typing inside a link with or without a chosen colour saves no hlinkClr', async () => {
+  const zip = await JSZip.loadAsync(await deck(['alpha']));
+  const path = 'ppt/slides/slide1.xml';
+  zip.file(path, (await zip.file(path)!.async('string')).replace(/<a:rPr[^>]*>/,
+    '$&<a:hlinkClick r:id="" action="ppaction://hlinkshowjump?jump=nextslide"/>'));
+  const bytes = await zip.generateAsync({ type: 'uint8array' });
+  for (const style of [undefined, { color: '#111827' }]) {
+    const session = await open(undefined, false, bytes);
     try {
-      const { storyId } = (await session.read()).stories[0]!;
-      let state: PresentationCommandAck = session.state;
-      for (const [index, text] of ['X', 'Y'].entries()) {
-        const current = (await session.read(index)).stories[0]!;
-        state = await session.rpc.call.command(envelope(state, index + 1, { kind: 'insertText', payload: {
-          ...input, at: { source: 'confirmed', selection: selection(current, 2 + index) }, text, ...(style ? { style } : {}),
-        } }));
-        expect(state.outcomes).toEqual([{ seq: index + 1, status: 'applied', committed: true }]);
-      }
-      const typed = session.handle().story(storyId).paragraphs[0]!.runs.find((run) => run.text.includes('XY'))!;
-      expect(typed.style.color ?? null).toBe(color);
+      const story = (await session.read()).stories[0]!;
+      const ack = await session.rpc.call.command(envelope(session.state, 1, { kind: 'insertText', payload: {
+        ...input, at: { source: 'confirmed', selection: selection(story, 2) }, text: 'X', ...(style ? { style } : {}),
+      } }));
+      expect(ack.outcomes).toEqual([{ seq: 1, status: 'applied', committed: true }]);
       const saved = await JSZip.loadAsync(session.handle().save());
       const slide = await saved.file(path)!.async('string');
-      expect(slide.includes('hlinkClr')).toBe(color !== null);
+      expect(slide).toContain('hlinkClick');
+      if (style) expect(slide).toContain('val="111827"');
+      expect(slide).not.toContain('hlinkClr');
     } finally { await session.dispose(); }
-  });
-}
+  }
+});
 
 test('p1_payload_typing_style_expires_on_the_insert_caret_move', async () => {
   const session = await open(undefined, false, await styledDeck());

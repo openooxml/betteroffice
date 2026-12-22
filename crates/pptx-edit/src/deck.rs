@@ -38,9 +38,9 @@ use crate::{
     SlideReceipt, SlideScope, SlideSnapshot, TextAutofitMode, TextInsets, TransformReceipt,
 };
 
-const SCHEMA_VERSION: f64 = 2.4;
+const SCHEMA_VERSION: f64 = 2.5;
 /// Versions [`migrate_doc`] can carry forward. Anything else is unreadable.
-const MIGRATABLE_SCHEMA_VERSIONS: [f64; 6] = [1.0, 2.0, 2.1, 2.2, 2.3, SCHEMA_VERSION];
+const MIGRATABLE_SCHEMA_VERSIONS: [f64; 7] = [1.0, 2.0, 2.1, 2.2, 2.3, 2.4, SCHEMA_VERSION];
 const MAX_GEOMETRY: i64 = 1_000_000_000_000_000;
 const MAX_SHAPE_DEPTH: usize = 128;
 const EMU_PER_POINT: f64 = 12_700.0;
@@ -86,6 +86,15 @@ pub(crate) struct DeckMetadata {
 }
 
 pub(crate) fn seed_doc(doc: &Doc, package: &PptxPackage, fingerprint: &str) -> EditResult<()> {
+    seed_with_links(doc, package, fingerprint, true)
+}
+
+pub(crate) fn seed_with_links(
+    doc: &Doc,
+    package: &PptxPackage,
+    fingerprint: &str,
+    links: bool,
+) -> EditResult<()> {
     let package = package_for_seed(package);
     let package_json =
         serde_json::to_vec(package.as_ref()).map_err(|error| EditError::Json(error.to_string()))?;
@@ -141,6 +150,7 @@ pub(crate) fn seed_doc(doc: &Doc, package: &PptxPackage, fingerprint: &str) -> E
                 &shape_index.to_string(),
                 shape,
                 Some(&theme),
+                links,
             )?;
             shape_order.push_back(&mut txn, shape_id.as_str());
         }
@@ -245,6 +255,7 @@ fn seeded_width(shape: &ShapeNode) -> i64 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn seed_shape(
     shapes: &MapRef,
     stories: &MapRef,
@@ -253,6 +264,7 @@ fn seed_shape(
     path: &str,
     shape: &ShapeNode,
     theme: Option<&Theme>,
+    links: bool,
 ) -> EditResult<String> {
     let shape_id = seeded_shape_id(slide_id, path);
     let shape_map = shapes.insert(txn, shape_id.as_str(), MapPrelim::default());
@@ -304,7 +316,7 @@ fn seed_shape(
             insert_json(&shape_map, txn, "outlineJson", shape.outline.as_ref())?;
             if let Some(body) = &shape.text {
                 let story_id = format!("story:{shape_id}:0");
-                seed_story(stories, txn, &story_id, body, theme)?;
+                seed_story(stories, txn, &story_id, body, theme, links)?;
                 text_story_ids.push(story_id);
             }
         }
@@ -331,7 +343,7 @@ fn seed_shape(
                 for (row_index, row) in table.rows.iter().enumerate() {
                     for (cell_index, cell) in row.cells.iter().enumerate() {
                         let story_id = format!("story:{shape_id}:table:{row_index}:{cell_index}");
-                        seed_story(stories, txn, &story_id, &cell.text, theme)?;
+                        seed_story(stories, txn, &story_id, &cell.text, theme, links)?;
                         text_story_ids.push(story_id);
                     }
                 }
@@ -349,6 +361,7 @@ fn seed_shape(
                     &seeded_child_path(path, child_index),
                     child,
                     theme,
+                    links,
                 )?);
             }
         }
@@ -2246,7 +2259,7 @@ pub(crate) fn fingerprint_from_doc(doc: &Doc) -> EditResult<String> {
         .ok_or_else(|| EditError::InvalidState("missing fingerprint".to_owned()))
 }
 
-/// Carries a released 1.0, 2.0, 2.1 or 2.2 document forward to the current schema.
+/// Carries a released document forward to the current schema.
 pub(crate) fn migrate_doc(doc: &Doc) -> EditResult<()> {
     let version = {
         let txn = doc.transact();
@@ -2262,7 +2275,10 @@ pub(crate) fn migrate_doc(doc: &Doc) -> EditResult<()> {
     } else if version < SCHEMA_VERSION {
         let mut txn = doc.transact_mut_with(MIGRATE_ORIGIN);
         let meta = required_map(&txn, META)?;
-        meta.insert(&mut txn, "strikePendingSource", true);
+        if version < 2.4 {
+            meta.insert(&mut txn, "strikePendingSource", true);
+        }
+        meta.insert(&mut txn, crate::links::PENDING, true);
         meta.insert(&mut txn, "schemaVersion", SCHEMA_VERSION);
         return Ok(());
     } else {
@@ -2277,6 +2293,7 @@ fn migrate_doc_to_v2_3(doc: &Doc) -> EditResult<()> {
     let meta = required_map(&txn, META)?;
     meta.insert(&mut txn, "kernPendingSource", true);
     meta.insert(&mut txn, "strikePendingSource", true);
+    meta.insert(&mut txn, crate::links::PENDING, true);
     meta.insert(&mut txn, "schemaVersion", SCHEMA_VERSION);
     Ok(())
 }
@@ -2297,6 +2314,7 @@ fn migrate_doc_to_v2_2(doc: &Doc) -> EditResult<PptxPackage> {
     meta.insert(&mut txn, "kernPendingSource", true);
     meta.insert(&mut txn, "strikePendingSource", true);
     defer_legacy_runs(&mut txn, &meta);
+    meta.insert(&mut txn, crate::links::PENDING, true);
     meta.insert(&mut txn, "schemaVersion", SCHEMA_VERSION);
     Ok(package)
 }
@@ -2485,6 +2503,7 @@ fn migrate_doc_to_v2_1(doc: &Doc) -> EditResult<PptxPackage> {
         meta.insert(&mut txn, "olePicturesPendingSource", true);
     }
     defer_legacy_runs(&mut txn, &meta);
+    meta.insert(&mut txn, crate::links::PENDING, true);
     meta.insert(&mut txn, "schemaVersion", SCHEMA_VERSION);
     Ok(package)
 }
@@ -2816,7 +2835,8 @@ pub(crate) fn slide_scope(
         });
     }
     let slide = snapshot_slide(&slides, &shapes, &stories, package, &txn, &ids[slide_index])?;
-    let slide_part_paths = if crate::paragraph::has_internal_slide_links(package, &slide) {
+    let marks = crate::links::SlideLinks::collect(&txn, &slide)?;
+    let slide_part_paths = if crate::paragraph::slide_link_dependencies(package, &slide, &marks) {
         ids.iter()
             .map(|id| {
                 let slide = live_entry(&slides, &txn, id)

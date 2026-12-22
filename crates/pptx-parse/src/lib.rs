@@ -48,4 +48,4 @@ pub use write::{
 pub use xml::ParseLimits;
 
 #[doc(hidden)]
-pub use write::{edited_text_sources, paragraph_properties_template};
+pub use write::{paragraph_properties_template, write_pptx_with_links};

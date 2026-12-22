@@ -21,7 +21,7 @@ import { extendTextRange, graphemeBoundaries, textRangeAt } from '../../../../sh
 import { SessionFailure, type MethodHandlers, type MethodPolicies, type SessionScheduler } from '../../../../shared/office-session/types';
 import type { PptxEditRequest, PptxEditResult, PptxStoryTarget, PptxStoryText, PptxTextField } from '../edits';
 import { StaleProposalError, type ProposalDiffSlide } from '../proposals';
-import { DEFAULT_EDITOR_TEXT_STYLE, insertionEchoRun, insertionStyle, linkInheritsColorAt, typingStyle } from '../textFormatting';
+import { DEFAULT_EDITOR_TEXT_STYLE, insertionEchoRun, insertionStyle, typingStyle } from '../textFormatting';
 import type { ParagraphAlignment, PptxCaretAnchor, SlideDisplayList, SlidePrimitive, ShapeRect, ShapeDraft, PresetShapeDraft, PictureDraft, ShapeReceipt, ShapeSnapshot, StorySnapshot, TextStyle, TextStyleSnapshot } from '../types';
 import {
   canMoveShape, canResizeShape, effectiveShapeRect, findShape, findTopLevelShape, hasValidShapeSize,
@@ -1525,8 +1525,6 @@ export function registerPresentationCommandHandlers(
         ...Object.fromEntries(Object.entries(formattingAt(at).formatting)
           .filter(([key, value]) => key !== 'caps' && value !== null && value !== undefined)),
         ...marksAt(at) };
-      if (marksAt(at).color === undefined && linkInheritsColorAt(cached.snapshot,
-        cached.formatting ??= presentationStoryFormatting(presentation(), at), start)) delete style.color;
     }
     if (style) {
       style = typingStyle(style);
@@ -1809,21 +1807,17 @@ export function registerPresentationCommandHandlers(
       if (!grouped || !typing || typing.target !== storyKey(at) || typing.group !== group ||
         typing.kind !== command.kind || time < typing.time || time - typing.time >= 500 ||
         at.anchor !== typing.position || at.focus !== typing.position) opened.addUndoBoundary();
-      if (end > start) {
+      if (text && (end > start || text.includes('\n'))) {
+        const context = presentationContexts.get(opened);
+        if (!context || context.peer) throw new Error('Presentation text replacement is unavailable');
+        context.jsonWasmCall(() => context.doc.insertTextJson(JSON.stringify({
+          storyId: at.storyId, index: start, replaceEnd: end, text, style: style && insertionStyle(style),
+        })), true);
+      } else if (end > start) {
         if (joinsParagraphs) presentationDeleteTextJoiningParagraphs(opened, at.storyId, start, end);
         else opened.deleteText(at.storyId, start, end);
-      }
-      let offset = start;
-      const paragraphs = text.split('\n');
-      for (const [index, paragraph] of paragraphs.entries()) {
-        if (index > 0) {
-          opened.insertParagraphBreak(at.storyId, offset);
-          offset += 1;
-        }
-        if (paragraph.length > 0) {
-          opened.insertText(at.storyId, offset, paragraph, style && insertionStyle(style));
-          offset += paragraph.length;
-        }
+      } else if (text) {
+        opened.insertText(at.storyId, start, text, style && insertionStyle(style));
       }
       if (grouped) typing = { target: storyKey(at), group, time, kind: command.kind, position: start + text.length };
       else { opened.addUndoBoundary(); typing = undefined; }

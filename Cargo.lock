@@ -511,6 +511,7 @@ dependencies = [
  "thiserror",
  "unicode-properties",
  "unicode-segmentation",
+ "yrs",
 ]
 
 [[package]]

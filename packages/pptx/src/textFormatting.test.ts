@@ -5,7 +5,6 @@ import {
   insertionEchoRun,
   insertionStyle,
   insertionStyleFromSelection,
-  linkInheritsColorAt,
   selectionFormattingFromStory,
   typingStyle,
 } from './textFormatting';
@@ -49,14 +48,4 @@ test('typing keeps strike clears as an off mark until insertion', () => {
   expect(insertionStyle(off).strike).toBe('noStrike');
   expect(Object.prototype.hasOwnProperty.call(typingStyle({ bold: true } as { bold: boolean; strike?: string }), 'strike')).toBe(false);
   expect(insertionStyle({ strike: 'dblStrike' }).strike).toBe('dblStrike');
-});
-
-test('text typed near a link inherits its colour only beside text without one', () => {
-  const marked = story();
-  const runs = marked.paragraphs[0]!.runs;
-  runs.push({ text: 'beta', style: { ...DEFAULT_EDITOR_TEXT_STYLE, color: null } });
-  marked.length = 9;
-  const linked = { ...marked, paragraphs: [{ ...marked.paragraphs[0]!, linked: true }] };
-  expect([0, 4, 5, 9].map((position) => linkInheritsColorAt(marked, linked, position))).toEqual([false, false, true, true]);
-  expect(linkInheritsColorAt(marked, marked, 9)).toBe(false);
 });

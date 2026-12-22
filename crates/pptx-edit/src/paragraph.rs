@@ -129,18 +129,6 @@ impl DeckSession {
                     style: TextStyle::default(),
                 });
             }
-            paragraph.linked = cascade.primary.is_some_and(|body| {
-                let sources = paragraph.source_paragraphs.iter().map(|source| &source.id);
-                let own = paragraph
-                    .source_paragraphs
-                    .is_empty()
-                    .then_some(&paragraph.id);
-                sources
-                    .chain(own)
-                    .filter_map(|id| source_paragraph(body, &story_id, id))
-                    .flat_map(|source| &source.runs)
-                    .any(|run| run.properties.is_link())
-            });
             for run in &mut paragraph.runs {
                 run.style =
                     inherited_text_style(&run.style, properties.default_run.as_ref(), &theme);
@@ -491,19 +479,34 @@ const MAX_LINK_WORK: usize = 65_536;
 
 /// Conservatively detects text that can depend on deck order.
 pub fn has_internal_slide_links(package: &PptxPackage, slide: &SlideSnapshot) -> bool {
+    slide_link_dependencies(package, slide, &crate::links::SlideLinks::default())
+}
+
+#[doc(hidden)]
+pub fn slide_link_dependencies(
+    package: &PptxPackage,
+    slide: &SlideSnapshot,
+    marks: &crate::links::SlideLinks,
+) -> bool {
     let parents = SlideParents::resolve(
         package,
         slide.source_part_path.as_deref(),
         slide.layout_part_path.as_deref(),
     );
     let links = SlideLinkDependencies::new(package);
-    if let Some(source) = parents.slide
-        && slide
+    if let Some(source) = parents.slide {
+        if marks.depends_on_slides(|| {
+            links.part_has_slide_relationship(&source.part_path).unwrap_or(true)
+        }) {
+            return true;
+        }
+        if slide
             .shapes
             .iter()
-            .any(|shape| links.snapshot_shape(shape, source))
-    {
-        return true;
+            .any(|shape| links.snapshot_shape(shape, source, marks.known()))
+        {
+            return true;
+        }
     }
     let show_layout = parents.slide.is_none_or(|slide| slide.show_master_shapes);
     let show_master = show_layout
@@ -671,7 +674,7 @@ impl<'a> SlideLinkDependencies<'a> {
         }
     }
 
-    fn snapshot_shape(&self, shape: &ShapeSnapshot, source: &Slide) -> bool {
+    fn snapshot_shape(&self, shape: &ShapeSnapshot, source: &Slide, marked: bool) -> bool {
         if !self.charge_work(1) {
             return true;
         }
@@ -682,7 +685,10 @@ impl<'a> SlideLinkDependencies<'a> {
             return shape
                 .children
                 .iter()
-                .any(|shape| self.snapshot_shape(shape, source));
+                .any(|shape| self.snapshot_shape(shape, source, marked));
+        }
+        if marked && !shape.text_stories.is_empty() {
+            return false;
         }
         if shape.kind == crate::ShapeKind::GraphicFrame {
             return shape
@@ -933,45 +939,42 @@ pub fn slide_number_run_texts(
         boundaries.push(boundaries.last().unwrap() + run.len());
     }
     let mut edits: Vec<Vec<(usize, usize, String)>> = vec![Vec::new(); live_runs.len()];
+    let mut run = 0;
     for (span, field_type) in &spans {
         if field_type.as_deref() != Some("slidenum") {
             continue;
         }
+        while run < live_runs.len() && boundaries[run + 1] <= span.start {
+            run += 1;
+        }
         if span.is_empty() {
-            if let Some(index) = live_runs
-                .iter()
-                .enumerate()
-                .find(|(index, _)| {
-                    boundaries[*index] < span.start && span.start < boundaries[index + 1]
-                })
-                .map(|(index, _)| index)
-            {
-                let at = span.start - boundaries[index];
-                edits[index].push((at, at, slide_number.to_string()));
+            if run < live_runs.len() && boundaries[run] < span.start {
+                let at = span.start - boundaries[run];
+                edits[run].push((at, at, slide_number.to_string()));
             }
             continue;
         }
-        let mut first = true;
-        for (index, bounds) in boundaries.windows(2).enumerate() {
-            let start = bounds[0].max(span.start);
-            let end = bounds[1].min(span.end);
-            if start >= end {
-                continue;
+        let mut replacement = slide_number.to_string();
+        while run < live_runs.len() && boundaries[run] < span.end {
+            let start = boundaries[run].max(span.start);
+            let end = boundaries[run + 1].min(span.end);
+            if start < end {
+                edits[run].push((
+                    start - boundaries[run],
+                    end - boundaries[run],
+                    std::mem::take(&mut replacement),
+                ));
             }
-            let replacement = if first {
-                slide_number.to_string()
-            } else {
-                String::new()
-            };
-            first = false;
-            edits[index].push((start - bounds[0], end - bounds[0], replacement));
+            if end == span.end {
+                break;
+            }
+            run += 1;
         }
     }
-    for (index, mut run_edits) in edits.into_iter().enumerate() {
+    for (index, run_edits) in edits.into_iter().enumerate() {
         if run_edits.is_empty() {
             continue;
         }
-        run_edits.sort_by_key(|(start, end, _)| (*start, *end));
         let original = live_runs[index];
         let mut text = String::with_capacity(original.len());
         let mut cursor = 0;
@@ -1007,18 +1010,15 @@ pub fn slide_number_insertions<'a>(
         boundaries.push(boundaries.last().unwrap() + run.len());
     }
     let mut insertions = Vec::new();
+    let mut boundary = 0;
     for (span, field_type, run) in &spans {
         if field_type.as_deref() != Some("slidenum") || !span.is_empty() {
             continue;
         }
-        if live_runs
-            .iter()
-            .enumerate()
-            .any(|(index, _)| boundaries[index] < span.start && span.start < boundaries[index + 1])
-        {
-            continue;
+        while boundary < live_runs.len() && boundaries[boundary] < span.start {
+            boundary += 1;
         }
-        if boundaries.contains(&span.start) {
+        if boundaries[boundary] == span.start {
             insertions.push((span.start, *run));
         }
     }
@@ -1417,6 +1417,7 @@ mod tests {
                         text: "Jump".to_owned(),
                         properties: RunProperties {
                             hyperlink_action: Some("ppaction://hlinksldjump".to_owned()),
+                            hyperlink_text_color: Some(false),
                             ..RunProperties::default()
                         },
                         field_id: None,

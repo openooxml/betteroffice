@@ -204,6 +204,7 @@ struct CaretAnchorJson {
 #[serde(rename_all = "camelCase")]
 struct InsertTextArgs {
     story_id: String,
+    replace_end: Option<u32>,
     index: u32,
     text: String,
     #[serde(default)]
@@ -1412,6 +1413,19 @@ impl Document {
     }
 
     fn insert_text(&self, args: InsertTextArgs) -> Result<TextReceipt, EngineError> {
+        if let Some(end) = args.replace_end {
+            return self
+                .session
+                .replace_input(
+                    &local_context(),
+                    &args.story_id,
+                    args.index,
+                    end,
+                    &args.text,
+                    &args.style,
+                )
+                .map_err(message_error);
+        }
         self.session
             .insert_text(
                 &local_context(),

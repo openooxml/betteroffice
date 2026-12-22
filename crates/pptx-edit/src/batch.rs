@@ -1630,8 +1630,8 @@ impl DeckSession {
             }
         };
         if staged == plan.before
-            && crate::save::collect_east_asian_fonts(&stage.doc, &staged)?
-                == crate::save::collect_east_asian_fonts(&self.doc, &plan.before)?
+            && crate::save::collect_run_data(&stage, &staged)?
+                == crate::save::collect_run_data(self, &plan.before)?
         {
             return Ok(Ok(None));
         }

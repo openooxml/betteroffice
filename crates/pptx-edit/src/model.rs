@@ -91,9 +91,6 @@ pub struct ParagraphSnapshot {
     pub level: u32,
     pub bullet_json: Option<String>,
     pub runs: Vec<TextRunSnapshot>,
-    /// Set by `DeckSession::story_formatting` when the paragraph's source text has links.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub linked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

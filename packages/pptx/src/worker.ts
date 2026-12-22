@@ -1,6 +1,6 @@
 /** @internal */
 export {
-  DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection, linkInheritsColorAt,
+  DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection,
   selectionFormattingFromStory, storyFormattingFromStory,
 } from './textFormatting';
 /** @internal */

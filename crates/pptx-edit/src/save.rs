@@ -16,6 +16,7 @@ use yrs::Transact;
 use crate::comments::{comment_copy_origins, copied_comment_id, derived_guid, seeded_comment_id};
 use crate::deck::{baseline_snapshot, is_connector_geometry};
 use crate::inherit::{SlideContext, layout_geometry, layout_transform};
+use crate::links::{self, ParagraphLinks};
 use crate::paragraph::find_placeholder;
 use crate::{
     CommentSnapshot, DeckSession, DeckSnapshot, EditError, EditResult, ParagraphSnapshot,
@@ -56,8 +57,8 @@ impl DeckSession {
             )));
         }
         let baseline = baseline_snapshot(&self.package)?;
-        let east_asian_fonts = collect_east_asian_fonts(&self.doc, &current)?;
-        if current == baseline && east_asian_fonts.is_empty() {
+        let run_data = collect_run_data(self, &current)?;
+        if current == baseline && !run_data.values().flatten().any(ParagraphData::changed) {
             return pptx_parse::write_pptx(&self.package)
                 .map_err(|error| EditError::Write(error.to_string()));
         }
@@ -69,63 +70,76 @@ impl DeckSession {
             self,
             &autofit,
             &copy_origins,
-            &east_asian_fonts,
+            &run_data,
         )?;
-        pptx_parse::write_pptx_with_edits(&self.package, &deck)
+        pptx_parse::write_pptx_with_links(&self.package, &deck, !links::pending(&self.doc.transact()))
             .map_err(|error| EditError::Write(error.to_string()))
     }
 }
 
-pub(crate) type EastAsianFonts = HashMap<String, Vec<Vec<Option<String>>>>;
+#[derive(Default, PartialEq)]
+pub(crate) struct ParagraphData {
+    fonts: Vec<Option<String>>,
+    links: ParagraphLinks,
+    links_changed: bool,
+}
 
-pub(crate) fn collect_east_asian_fonts(
-    doc: &yrs::Doc,
-    snapshot: &DeckSnapshot,
-) -> EditResult<EastAsianFonts> {
-    let txn = doc.transact();
-    let mut fonts = HashMap::new();
+impl ParagraphData {
+    fn changed(&self) -> bool {
+        self.links_changed || self.fonts.iter().any(Option::is_some)
+    }
+}
+
+type RunData = HashMap<String, Vec<ParagraphData>>;
+
+pub(crate) fn collect_run_data(session: &DeckSession, snapshot: &DeckSnapshot) -> EditResult<RunData> {
+    let txn = session.doc.transact();
+    let mut result = HashMap::new();
+    let parts: HashMap<_, _> = session
+        .package()
+        .slides
+        .iter()
+        .map(|slide| (slide.part_path.as_str(), slide))
+        .collect();
     for slide in &snapshot.slides {
-        collect_shape_east_asian_fonts(&txn, &slide.shapes, &mut fonts)?;
-    }
-    Ok(fonts)
-}
-
-fn collect_shape_east_asian_fonts(
-    txn: &yrs::Transaction<'_>,
-    shapes: &[ShapeSnapshot],
-    fonts: &mut EastAsianFonts,
-) -> EditResult<()> {
-    for shape in shapes {
-        for story in &shape.text_stories {
-            let story_fonts = crate::story::story_east_asian_fonts_by_id(txn, &story.id)?;
-            if story_fonts
-                .iter()
-                .any(|paragraph| paragraph.iter().any(Option::is_some))
-            {
-                fonts.insert(story.id.clone(), story_fonts);
+        let part = slide.source_part_path.as_deref().and_then(|path| parts.get(path));
+        let marks = links::SlideLinks::collect(&txn, slide)?;
+        links::visit(&slide.shapes, &mut |shape, story| {
+            let id = &story.id;
+            let fonts = crate::story::story_east_asian_fonts_by_id(&txn, id)?;
+            let source = part.and_then(|source| crate::target::slide_body(source, slide, shape, id));
+            let mut paragraphs = Vec::new();
+            for (index, fonts) in fonts.into_iter().enumerate() {
+                let links = marks.paragraph(id, index).cloned().unwrap_or_default();
+                let paragraph = &story.paragraphs[index];
+                let links_changed = marks.known()
+                    && source
+                        .and_then(|body| crate::paragraph::source_paragraph(body, id, &paragraph.id))
+                        .map(ParagraphLinks::from_source)
+                        .unwrap_or_default()
+                        != links;
+                paragraphs.push(ParagraphData { fonts, links, links_changed });
             }
-        }
-        collect_shape_east_asian_fonts(txn, &shape.children, fonts)?;
+            if paragraphs
+                .iter()
+                .any(|p| p.changed() || !p.links.spans.is_empty() || !p.links.fields.is_empty())
+            {
+                result.insert(id.to_owned(), paragraphs);
+            }
+            Ok(())
+        })?;
     }
-    Ok(())
+    Ok(result)
 }
 
-fn shape_has_east_asian_fonts(shape: &ShapeSnapshot, fonts: &EastAsianFonts) -> bool {
-    shape
-        .text_stories
-        .iter()
-        .any(|story| fonts.contains_key(&story.id))
-        || shape
-            .children
-            .iter()
-            .any(|child| shape_has_east_asian_fonts(child, fonts))
+fn shape_has_run_changes(shape: &ShapeSnapshot, data: &RunData) -> bool {
+    shape.text_stories.iter().any(|story| {
+        data.get(&story.id).is_some_and(|p| p.iter().any(ParagraphData::changed))
+    }) || shape.children.iter().any(|child| shape_has_run_changes(child, data))
 }
 
-fn slide_has_east_asian_fonts(slide: &SlideSnapshot, fonts: &EastAsianFonts) -> bool {
-    slide
-        .shapes
-        .iter()
-        .any(|shape| shape_has_east_asian_fonts(shape, fonts))
+fn slide_has_run_changes(slide: &SlideSnapshot, data: &RunData) -> bool {
+    slide.shapes.iter().any(|shape| shape_has_run_changes(shape, data))
 }
 
 fn deck_write(
@@ -134,7 +148,7 @@ fn deck_write(
     session: &DeckSession,
     autofit: &HashMap<String, TextAutofit>,
     copy_origins: &HashMap<String, String>,
-    east_asian_fonts: &EastAsianFonts,
+    run_data: &RunData,
 ) -> EditResult<DeckWrite> {
     let package = session.package();
     let baseline_slides: HashMap<&str, &SlideSnapshot> = baseline
@@ -151,7 +165,7 @@ fn deck_write(
         );
         let write = match baseline_slides.get(slide.id.as_str()) {
             Some(base)
-                if *base == slide && !slide_has_east_asian_fonts(slide, east_asian_fonts) =>
+                if *base == slide && !slide_has_run_changes(slide, run_data) =>
             {
                 SlideWrite::Keep {
                     part_path: source_part_path(slide)?,
@@ -160,7 +174,7 @@ fn deck_write(
             Some(base) => {
                 let mut base = (*base).clone();
                 keep_older_table_widths(&mut base.shapes, &slide.shapes, context.source_shapes);
-                if base == *slide && !slide_has_east_asian_fonts(slide, east_asian_fonts) {
+                if base == *slide && !slide_has_run_changes(slide, run_data) {
                     SlideWrite::Keep {
                         part_path: source_part_path(slide)?,
                     }
@@ -174,7 +188,7 @@ fn deck_write(
                             autofit,
                             &context,
                             session,
-                            east_asian_fonts,
+                            run_data,
                         )?,
                         background: background_write(slide, &base),
                         layout_part_path: changed_layout(slide, &base),
@@ -202,7 +216,7 @@ fn deck_write(
                         autofit,
                         &context,
                         session,
-                        east_asian_fonts,
+                        run_data,
                     )?,
                     background: background_write(slide, &base),
                     layout_part_path: changed_layout(slide, &base),
@@ -214,7 +228,7 @@ fn deck_write(
                 shapes: slide
                     .shapes
                     .iter()
-                    .map(|shape| shape_add(shape, autofit, &context, east_asian_fonts))
+                    .map(|shape| shape_add(shape, autofit, &context, run_data))
                     .collect::<EditResult<Vec<_>>>()?,
                 background: slide.background.clone().map(Box::new),
             },
@@ -612,7 +626,7 @@ fn shape_writes(
     autofit: &HashMap<String, TextAutofit>,
     context: &SlideContext<'_>,
     session: &DeckSession,
-    east_asian_fonts: &EastAsianFonts,
+    run_data: &RunData,
 ) -> EditResult<Vec<ShapeWrite>> {
     let baseline_shapes: HashMap<&str, &ShapeSnapshot> = baseline
         .iter()
@@ -622,7 +636,7 @@ fn shape_writes(
     for shape in current {
         let write = match baseline_shapes.get(shape.id.as_str()) {
             Some(base)
-                if *base == shape && !shape_has_east_asian_fonts(shape, east_asian_fonts) =>
+                if *base == shape && !shape_has_run_changes(shape, run_data) =>
             {
                 ShapeWrite::Keep {
                     source_index: addressed_source_index(shape, source)?,
@@ -640,7 +654,7 @@ fn shape_writes(
                         autofit,
                         context,
                         session,
-                        east_asian_fonts,
+                        run_data,
                     )?),
                 }
             }
@@ -648,7 +662,7 @@ fn shape_writes(
                 shape,
                 autofit,
                 context,
-                east_asian_fonts,
+                run_data,
             )?)),
         };
         writes.push(write);
@@ -694,7 +708,7 @@ fn shape_patch(
     autofit: &HashMap<String, TextAutofit>,
     context: &SlideContext<'_>,
     session: &DeckSession,
-    east_asian_fonts: &EastAsianFonts,
+    run_data: &RunData,
 ) -> EditResult<ShapePatch> {
     let mut patch = ShapePatch::default();
     if shape.placeholder != base.placeholder {
@@ -777,8 +791,10 @@ fn shape_patch(
         let base_story = mapped_base
             .as_ref()
             .or_else(|| baseline_stories.get(story.id.as_str()).copied());
-        let story_ea_fonts = east_asian_fonts.get(&story.id).map(Vec::as_slice);
-        if base_story == Some(story) && story_ea_fonts.is_none() {
+        let story_data = run_data.get(&story.id).map(Vec::as_slice);
+        if base_story == Some(story)
+            && !story_data.is_some_and(|p| p.iter().any(ParagraphData::changed))
+        {
             continue;
         }
         let target = text_target(&story.id, &shape.id)?;
@@ -795,14 +811,14 @@ fn shape_patch(
         patch.texts.push(TextWrite {
             target,
             autofit,
-            paragraphs: paragraph_writes(story, base_story, story_ea_fonts)?,
+            paragraphs: paragraph_writes(story, base_story, story_data)?,
         });
     }
     if shape.children != base.children
         || shape
             .children
             .iter()
-            .any(|child| shape_has_east_asian_fonts(child, east_asian_fonts))
+            .any(|child| shape_has_run_changes(child, run_data))
     {
         patch.children = shape_writes(
             &shape.children,
@@ -811,7 +827,7 @@ fn shape_patch(
             autofit,
             context,
             session,
-            east_asian_fonts,
+            run_data,
         )?;
     }
     Ok(patch)
@@ -872,7 +888,7 @@ pub(crate) fn text_target(story_id: &str, shape_id: &str) -> EditResult<TextTarg
 fn paragraph_writes(
     story: &StorySnapshot,
     baseline: Option<&StorySnapshot>,
-    east_asian_fonts: Option<&[Vec<Option<String>>]>,
+    run_data: Option<&[ParagraphData]>,
 ) -> EditResult<Vec<ParagraphWrite>> {
     let baseline_paragraphs: HashMap<&str, &ParagraphSnapshot> = baseline
         .into_iter()
@@ -887,12 +903,12 @@ fn paragraph_writes(
             .strip_prefix(&prefix)
             .and_then(|index| index.parse::<usize>().ok())
             .filter(|_| paragraph.preserved_xml.is_none());
-        let paragraph_ea_fonts = east_asian_fonts
-            .and_then(|paragraphs| paragraphs.get(paragraph_index))
-            .map(Vec::as_slice);
-        let has_ea_fonts = paragraph_ea_fonts.is_some_and(|runs| runs.iter().any(Option::is_some));
+        let data = run_data.and_then(|paragraphs| paragraphs.get(paragraph_index));
         let base = baseline_paragraphs.get(paragraph.id.as_str()).copied();
-        if base == Some(paragraph) && source_index.is_some() && !has_ea_fonts {
+        if base == Some(paragraph)
+            && source_index.is_some()
+            && !data.is_some_and(ParagraphData::changed)
+        {
             writes.push(ParagraphWrite {
                 source_index,
                 source_paragraphs: Vec::new(),
@@ -933,25 +949,44 @@ fn paragraph_writes(
             alignment: paragraph.alignment.clone(),
             level: paragraph.level,
             bullet,
-            runs: paragraph
-                .runs
-                .iter()
-                .enumerate()
-                .map(|(run_index, run)| {
-                    let ea = paragraph_ea_fonts
-                        .and_then(|runs| runs.get(run_index))
-                        .and_then(Clone::clone);
-                    run_write(run, ea)
-                })
-                .collect(),
+            runs: write_runs(paragraph, data),
         });
     }
     Ok(writes)
 }
 
-fn run_write(run: &TextRunSnapshot, east_asian_font_family: Option<String>) -> RunWrite {
+fn write_runs(paragraph: &ParagraphSnapshot, data: Option<&ParagraphData>) -> Vec<RunWrite> {
+    let mut spans = data.into_iter().flat_map(|p| &p.links.spans);
+    let mut remaining = 0;
+    let mut mark = None;
+    let mut writes = Vec::new();
+    for (index, run) in paragraph.runs.iter().enumerate() {
+        let font = data.and_then(|p| p.fonts.get(index)).and_then(Clone::clone);
+        let mut text = run.text.as_str();
+        loop {
+            if remaining == 0 {
+                (remaining, mark) = spans.next()
+                    .map_or((text.len(), None), |(len, mark)| (*len, mark.as_ref()));
+            }
+            let len = remaining.min(text.len());
+            let mut write = run_write(run, &text[..len], font.clone());
+            if let Some(link) = mark {
+                link.apply(&mut write.properties);
+            }
+            writes.push(write);
+            remaining -= len;
+            text = &text[len..];
+            if text.is_empty() {
+                break;
+            }
+        }
+    }
+    writes
+}
+
+fn run_write(run: &TextRunSnapshot, text: &str, east_asian_font_family: Option<String>) -> RunWrite {
     RunWrite {
-        text: run.text.clone(),
+        text: text.to_owned(),
         properties: RunProperties {
             font_size_pt: run.style.font_size_pt,
             spacing_pt: run.style.spacing_pt,
@@ -968,7 +1003,7 @@ fn run_write(run: &TextRunSnapshot, east_asian_font_family: Option<String>) -> R
             language: None,
             hyperlink_relationship_id: None,
             hyperlink_action: None,
-            hyperlink_text_color: false,
+            hyperlink_text_color: None,
             underline_no_fill: false,
             effects: None,
         },
@@ -1012,7 +1047,7 @@ fn shape_add(
     shape: &ShapeSnapshot,
     autofit: &HashMap<String, TextAutofit>,
     context: &SlideContext<'_>,
-    east_asian_fonts: &EastAsianFonts,
+    run_data: &RunData,
 ) -> EditResult<ShapeAdd> {
     if shape.kind == ShapeKind::Picture {
         return picture_shape_add(shape);
@@ -1030,7 +1065,7 @@ fn shape_add(
             paragraph_writes(
                 story,
                 None,
-                east_asian_fonts.get(&story.id).map(Vec::as_slice),
+                run_data.get(&story.id).map(Vec::as_slice),
             )
         })
         .transpose()?;

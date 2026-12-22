@@ -19,6 +19,8 @@ mod comments;
 mod deck;
 mod effects;
 mod inherit;
+#[doc(hidden)]
+pub mod links;
 mod metafile;
 mod model;
 mod outline_gradients;
@@ -316,6 +318,7 @@ impl DeckSession {
             source_run_properties::SourceProperty::Caps,
             source_run_properties::SourceProperty::Strike,
             source_run_properties::SourceProperty::Color,
+            source_run_properties::SourceProperty::Link,
         ] {
             source_run_properties::import_source(&self, &mut import, property)?;
         }

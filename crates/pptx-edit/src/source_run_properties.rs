@@ -24,6 +24,7 @@ pub(crate) enum SourceProperty {
     Kern,
     Caps,
     Strike,
+    Link,
     Color,
 }
 
@@ -36,6 +37,11 @@ impl SourceProperty {
             Self::Kern => ("kernPendingSource", &["kernPt"], "kern"),
             Self::Caps => ("capsPendingSource", &["caps"], "caps"),
             Self::Strike => ("strikePendingSource", &["strike"], "strike"),
+            Self::Link => (
+                crate::links::PENDING,
+                &["hyperlinkTextColor", "underlineNoFill"],
+                "link",
+            ),
             Self::Color => (
                 "colorsPendingSource",
                 &["colorMap", "colorMapOverride"],
@@ -57,6 +63,7 @@ impl SourceProperty {
             Self::Kern => style.kern_pt.map(Any::Number),
             Self::Caps => style.caps.map(|caps| Any::from(caps.as_attribute())),
             Self::Strike => style.strike.as_deref().map(Any::from),
+            Self::Link => None,
             Self::Color => style.color.as_deref().map(Any::from),
         }
     }
@@ -134,7 +141,14 @@ pub(crate) fn import_source(
     };
     let source_json =
         serde_json::to_value(import.source).map_err(|error| EditError::Json(error.to_string()))?;
+    let links = matches!(property, SourceProperty::Link);
     if !json_keys.iter().any(|key| has_property(&source_json, key)) {
+        if links {
+            let mut txn = session.doc.transact_mut_with(MIGRATE_ORIGIN);
+            if let Some(meta) = txn.get_map(META) {
+                meta.remove(&mut txn, pending_key);
+            }
+        }
         return Ok(());
     }
     let legacy_snapshot = match property {
@@ -146,8 +160,14 @@ pub(crate) fn import_source(
         collect_stories(&slide.shapes, &mut legacy);
     }
     let mut sources = Vec::new();
-    for slide in &import.source_snapshot()?.slides {
-        collect_source_tokens(&slide.shapes, &legacy, property, &mut sources);
+    let mut fields = HashMap::new();
+    let package = import.source;
+    for (slide, source) in import.source_snapshot()?.slides.iter().zip(&package.slides) {
+        if links {
+            collect_links(source, slide, &mut sources, &mut fields)?;
+        } else {
+            collect_source_tokens(&slide.shapes, &legacy, property, &mut sources);
+        }
     }
     let mut package = serde_json::to_value(&import.package)
         .map_err(|error| EditError::Json(error.to_string()))?;
@@ -175,10 +195,8 @@ pub(crate) fn import_source(
             continue;
         };
         let (ranges, left) = recover_story(story, replayed, source, property, only.as_ref());
-        for (start, end, value) in ranges {
-            patches.push((story.text.clone(), start, end, value));
-        }
-        if !left.is_empty() {
+        patches.push((story.text.clone(), ranges));
+        if !links && !left.is_empty() {
             unresolved.insert(
                 id.clone(),
                 left.into_iter()
@@ -188,13 +206,35 @@ pub(crate) fn import_source(
         }
     }
     let mut txn = session.doc.transact_mut_with(MIGRATE_ORIGIN);
-    for (story, start, end, value) in patches {
-        story.format(
-            &mut txn,
-            start,
-            end - start,
-            Attrs::from([(attribute.into(), value)]),
-        );
+    for (story, ranges) in patches {
+        if links {
+            crate::links::apply_links(&story, &mut txn, ranges);
+        } else {
+            for (start, end, value) in ranges {
+                story.format(
+                    &mut txn,
+                    start,
+                    end - start,
+                    Attrs::from([(attribute.into(), value)]),
+                );
+            }
+        }
+    }
+    for (story_id, indexed) in fields {
+        let Some(Out::YText(story)) = txn
+            .get_map(crate::STORIES)
+            .and_then(|map| map.get(&txn, &story_id))
+        else {
+            continue;
+        };
+        for diff in story.diff(&txn, YChange::identity) {
+            if let Out::YMap(marker) = diff.insert
+                && let Some(id) = map_string(&marker, &txn, PARA_ID)
+                && let Some(value) = indexed.get(&id)
+            {
+                marker.insert(&mut txn, crate::links::EMPTY_FIELDS, value.clone());
+            }
+        }
     }
     let meta = txn
         .get_map(META)
@@ -277,7 +317,7 @@ impl RecoveryCache {
             #[cfg(feature = "test-counters")]
             crate::test_counters::bump(|work| work.replay_seeds += 1);
             let replay = crate::doc_with_client_id(BOOTSTRAP_CLIENT_ID);
-            crate::deck::seed_doc(&replay, package, "")?;
+            crate::deck::seed_with_links(&replay, package, "", false)?;
             let state = replay.transact().state_vector();
             self.replay = Some((replay, Snapshot::new(state, IdSet::new())));
         }
@@ -796,6 +836,52 @@ fn collect_stories<'a>(
         }
         collect_stories(&shape.children, stories);
     }
+}
+
+fn collect_links(
+    source: &pptx_parse::Slide,
+    slide: &crate::SlideSnapshot,
+    sources: &mut Vec<(String, Vec<SourceToken>)>,
+    fields: &mut HashMap<String, HashMap<String, String>>,
+) -> EditResult<()> {
+    crate::links::visit(&slide.shapes, &mut |shape, story| {
+        let id = &story.id;
+        let Some(body) = crate::target::slide_body(source, slide, shape, id) else {
+            return Ok(());
+        };
+        let mut tokens = Vec::new();
+        for (index, paragraph) in body.paragraphs.iter().enumerate() {
+            let mut empty = Vec::new();
+            for run in &paragraph.runs {
+                let mark = crate::links::Link::from_run(&run.properties);
+                if run.text.is_empty() && run.field_type.as_deref() == Some("slidenum") {
+                    empty.push(mark);
+                    continue;
+                }
+                let value = mark.map(|link| link.attribute());
+                tokens.extend(run.text.chars().map(|ch| SourceToken {
+                    token: Token::Char(ch),
+                    value: value.clone(),
+                    legacy: None,
+                }));
+            }
+            if empty.iter().any(Option::is_some) {
+                fields.entry(id.to_owned()).or_default().insert(
+                    format!("para:{id}:{index}"),
+                    serde_json::to_string(&empty).unwrap(),
+                );
+            }
+            tokens.push(SourceToken {
+                token: Token::Paragraph(index),
+                value: None,
+                legacy: None,
+            });
+        }
+        if tokens.iter().any(|token| token.value.is_some()) {
+            sources.push((id.to_owned(), tokens));
+        }
+        Ok(())
+    })
 }
 
 /// Tokenizes each source story whose values differ anywhere from what a legacy seed stored.

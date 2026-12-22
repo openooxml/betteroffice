@@ -98,26 +98,6 @@ export function insertionStyle<T extends { strike?: string | null }>(style: T): 
     ? { ...style, strike: 'noStrike' } : style;
 }
 
-export type StoryFormatting = StorySnapshot & { paragraphs: { linked?: boolean }[] };
-
-/** Whether text typed at `position` near a link joins a run that has no colour of its own. */
-export function linkInheritsColorAt(story: StorySnapshot, formatting: StoryFormatting, position: number): boolean {
-  let offset = 0;
-  for (const [index, paragraph] of story.paragraphs.entries()) {
-    const linked = formatting.paragraphs[index]?.linked === true;
-    let preceding: TextStyleSnapshot | undefined;
-    for (const run of paragraph.runs) {
-      const end = offset + run.text.length;
-      if (position >= offset && position < end) return linked && run.style.color == null;
-      if (end > offset) preceding = run.style;
-      offset = end;
-    }
-    if (position <= offset) return linked && preceding !== undefined && preceding.color == null;
-    offset += 1;
-  }
-  return false;
-}
-
 export function insertionStyleFromSelection(
   story: StorySnapshot, anchor: number, focus: number, storedMarks: TextStyle,
 ): TextStyle {

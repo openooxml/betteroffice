@@ -22,10 +22,11 @@ use ooxml_text::{
     han_script_for_language, paragraph_scripts_with_languages, presentation_break_opportunities,
     shape, single_line_box, uppercase_for_language,
 };
+use pptx_edit::links::{Link, ParagraphLinks, SlideLinks};
 use pptx_edit::paragraph::{
-    ListCounters, ParagraphCascade, SlideParents, find_placeholder, normalize_placeholder_type,
-    slide_number_insertions, slide_number_run_texts, source_paragraph, table_style_text_body,
-    table_text_levels,
+    ListCounters, ParagraphCascade, SlideParents, field_spans, find_placeholder,
+    normalize_placeholder_type, slide_number_insertions, slide_number_run_texts, source_paragraph,
+    table_style_text_body, table_text_levels,
 };
 use pptx_edit::{
     DeckSnapshot, ShapeKind, ShapeSnapshot, SlideScope, SlideSnapshot, StorySnapshot, TextStyle,
@@ -639,6 +640,17 @@ impl SlideRenderer {
         deck: &DeckSnapshot,
         slide_index: usize,
     ) -> Result<RenderedSlide, RenderError> {
+        self.layout_slide_with_links(package, deck, slide_index, &SlideLinks::default())
+    }
+
+    #[doc(hidden)]
+    pub fn layout_slide_with_links(
+        &self,
+        package: &PptxPackage,
+        deck: &DeckSnapshot,
+        slide_index: usize,
+        marks: &SlideLinks,
+    ) -> Result<RenderedSlide, RenderError> {
         let deck_slide = deck
             .slides
             .get(slide_index)
@@ -655,6 +667,7 @@ impl SlideRenderer {
             deck.height_emu,
             slide_index,
             None,
+            marks,
         )
     }
 
@@ -665,6 +678,16 @@ impl SlideRenderer {
         package: &PptxPackage,
         scope: &SlideScope,
     ) -> Result<RenderedSlide, RenderError> {
+        self.layout_scoped_slide_with_links(package, scope, &SlideLinks::default())
+    }
+
+    #[doc(hidden)]
+    pub fn layout_scoped_slide_with_links(
+        &self,
+        package: &PptxPackage,
+        scope: &SlideScope,
+        marks: &SlideLinks,
+    ) -> Result<RenderedSlide, RenderError> {
         self.layout_resolved(
             package,
             &scope.slide,
@@ -673,6 +696,7 @@ impl SlideRenderer {
             scope.height_emu,
             scope.index,
             None,
+            marks,
         )
     }
 
@@ -749,6 +773,7 @@ impl SlideRenderer {
         height_emu: i64,
         slide_index: usize,
         shape_filter: Option<&HashSet<String>>,
+        marks: &SlideLinks,
     ) -> Result<RenderedSlide, RenderError> {
         let SlideParents {
             slide: parsed_slide,
@@ -828,6 +853,7 @@ impl SlideRenderer {
         let width = slide_extent_px(width_emu);
         let height = slide_extent_px(height_emu);
         let mut builder = LayoutBuilder {
+            marks,
             renderer: self,
             slide_part_paths,
             package,
@@ -958,6 +984,7 @@ impl SlideRenderer {
                         snapshot.height_emu,
                         index,
                         Some(&shape_ids),
+                        &session.slide_links(slide)?,
                     )
                     .map_err(|error| pptx_edit::EditError::Write(error.to_string()))?;
                 autofit.extend(rendered.autofit);
@@ -1785,6 +1812,7 @@ impl FontRequestWalker<'_, '_> {
                 scope.theme,
                 true,
                 None,
+                &SlideLinks::default(),
             );
             self.requests.content(scope.theme, &content, cascade)?;
         }
@@ -1924,6 +1952,7 @@ impl FontRequestWalker<'_, '_> {
                                 scope.theme,
                                 true,
                                 None,
+                                &SlideLinks::default(),
                             ),
                             None => content_from_body(
                                 &format!("{shape_id}:table:{row_index}:{column}"),
@@ -2002,6 +2031,7 @@ fn drawing_space(drawing: &pptx_parse::DiagramDrawing, rect: PxRect, space: Spac
 }
 
 struct LayoutBuilder<'a> {
+    marks: &'a SlideLinks,
     renderer: &'a SlideRenderer,
     slide_part_paths: &'a [Option<String>],
     package: &'a PptxPackage,
@@ -2045,6 +2075,9 @@ struct LayoutBuilder<'a> {
 
 impl<'a> LayoutBuilder<'a> {
     fn link_scope<'b>(&'b self, part: Option<&'b str>) -> Option<TextLinkScope<'a, 'b>> {
+        if self.shape_filter.is_some() {
+            return None;
+        }
         part.map(|part| TextLinkScope {
             package: self.package,
             slides: self.slide_part_paths,
@@ -2418,6 +2451,7 @@ impl<'a> LayoutBuilder<'a> {
                         self.theme,
                         false,
                         self.link_scope(self.parsed_slide.map(|slide| slide.part_path.as_str())),
+                        self.marks,
                     );
                     content.refit_autofit =
                         matches!(body_cascade.autofit(), Some(TextAutofit::Normal { .. }))
@@ -3408,6 +3442,7 @@ impl<'a> LayoutBuilder<'a> {
                         self.theme,
                         false,
                         self.link_scope(source_part),
+                        self.marks,
                     ),
                     None => content_from_body(
                         &format!("{shape_id}:table:{row_index}:{column}"),
@@ -3635,7 +3670,7 @@ impl<'a> LayoutBuilder<'a> {
         transform: Transform,
         space: Space,
         preset_inset: (f32, f32),
-        content: TextContent,
+        mut content: TextContent,
         cascade: BodyCascade<'_>,
     ) -> Result<Option<TextHit>, RenderError> {
         self.substitutions.enter_shape(shape_id);
@@ -3664,6 +3699,28 @@ impl<'a> LayoutBuilder<'a> {
             h: (text_rect.h - emu_to_px(top + bottom) - preset_y * 2.0).max(1.0),
         };
         let mut scale = if content.refit_autofit {
+            // Link boundaries can break kerning. Fit the original runs for the saved scale.
+            let mut plain;
+            let fit = if content
+                .paragraphs
+                .iter()
+                .flat_map(|paragraph| &paragraph.runs)
+                .any(|run| run.paints.iter().any(|(start, _)| *start != 0))
+            {
+                for run in content.paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
+                    run.paints.clear();
+                }
+                plain = resolve_content(
+                    self.renderer,
+                    self.theme,
+                    &content,
+                    cascade,
+                    &mut SubstitutionLog::default(),
+                )?;
+                &mut plain
+            } else {
+                &mut resolved
+            };
             let steps = [
                 (100_000, 0),
                 (100_000, 10_000),
@@ -3684,15 +3741,11 @@ impl<'a> LayoutBuilder<'a> {
             while low < high {
                 let mid = (low + high) / 2;
                 let (scale, reduction) = steps[mid];
-                for paragraph in &mut resolved.paragraphs {
+                for paragraph in &mut fit.paragraphs {
                     paragraph.line_space_reduction = reduction as f32 / 100_000.0;
                 }
-                let text = self.layout_text_columns(
-                    &resolved,
-                    content_rect,
-                    cascade,
-                    scale as f32 / 100_000.0,
-                )?;
+                let text =
+                    self.layout_text_columns(fit, content_rect, cascade, scale as f32 / 100_000.0)?;
                 if text.total_height <= content_rect.h
                     && text.lines.iter().all(|line| {
                         line.x >= content_rect.x
@@ -4476,18 +4529,29 @@ struct TextLinkScope<'a, 'b> {
 }
 
 impl<'a> TextLinkScope<'a, '_> {
+    #[cfg(test)]
     fn target(
         &self,
         properties: &RunProperties,
     ) -> Option<(TextLinkTargetRef<'a>, Option<ResolvedLink>)> {
+        self.resolve(
+            properties.hyperlink_relationship_id.as_deref(),
+            properties.hyperlink_action.as_deref(),
+        )
+    }
+
+    fn resolve(
+        &self,
+        id: Option<&str>,
+        action: Option<&str>,
+    ) -> Option<(TextLinkTargetRef<'a>, Option<ResolvedLink>)> {
         if self.budget.exhausted.get()
-            || (properties.hyperlink_relationship_id.is_none()
-                && properties.hyperlink_action.is_none())
+            || (id.is_none() && action.is_none())
             || !self.budget.charge_work(1)
         {
             return None;
         }
-        let action = properties.hyperlink_action.as_deref().unwrap_or("");
+        let action = action.unwrap_or("");
         if let Some(jump) = action.strip_prefix("ppaction://hlinkshowjump?jump=") {
             let jump = match jump {
                 "nextslide" => "next",
@@ -4501,7 +4565,7 @@ impl<'a> TextLinkScope<'a, '_> {
         if !action.is_empty() && action != "ppaction://hlinksldjump" {
             return None;
         }
-        let id = properties.hyperlink_relationship_id.as_deref()?;
+        let id = id?;
         if id.len() > MAX_LINK_RELATIONSHIP_ID_BYTES || id.trim().is_empty() {
             return None;
         }
@@ -4584,6 +4648,25 @@ fn source_links(
     slide_number: i64,
     scope: Option<TextLinkScope<'_, '_>>,
 ) -> Vec<TextLink> {
+    let runs = source.runs.iter().map(|run| {
+        let len = if run.field_type.as_deref() == Some("slidenum") {
+            utf16_len(&slide_number.to_string())
+        } else {
+            utf16_len(&run.text)
+        };
+        (
+            len,
+            run.properties.hyperlink_relationship_id.as_deref(),
+            run.properties.hyperlink_action.as_deref(),
+        )
+    });
+    link_ranges(runs, scope)
+}
+
+fn link_ranges<'a>(
+    runs: impl IntoIterator<Item = (u32, Option<&'a str>, Option<&'a str>)>,
+    scope: Option<TextLinkScope<'_, '_>>,
+) -> Vec<TextLink> {
     let Some(scope) = scope else {
         return Vec::new();
     };
@@ -4593,17 +4676,13 @@ fn source_links(
     }
     let mut offset = 0;
     let mut last_resolved = None;
-    for run in &source.runs {
+    for (len, id, action) in runs {
         if scope.budget.exhausted.get() {
             break;
         }
         let start = offset;
-        offset += if run.field_type.as_deref() == Some("slidenum") {
-            utf16_len(&slide_number.to_string())
-        } else {
-            utf16_len(&run.text)
-        };
-        let Some((target, resolved)) = scope.target(&run.properties) else {
+        offset += len;
+        let Some((target, resolved)) = scope.resolve(id, action) else {
             continue;
         };
         if start == offset {
@@ -4766,9 +4845,9 @@ fn resolved_languages(
 }
 
 /// How a link is painted over its run's own style, which the bullet keeps.
-#[derive(Clone)]
+#[derive(Clone, Copy, PartialEq)]
 struct LinkPaint {
-    color: Option<String>,
+    theme_color: bool,
     underline: bool,
 }
 
@@ -4776,20 +4855,53 @@ struct LinkPaint {
 struct ContentRun {
     text: String,
     style: TextStyle,
-    link: Option<LinkPaint>,
+    /// Byte offsets where a link override starts or ends.
+    paints: Vec<(usize, Option<LinkPaint>)>,
     /// Byte ranges of `text` with the `a:rPr/@lang` of the source text they come from;
     /// ranges overlap when an edited paragraph can no longer be mapped to its source runs.
     languages: Vec<(std::ops::Range<usize>, Option<String>)>,
 }
 
 impl ContentRun {
-    fn slice(&self, range: std::ops::Range<usize>) -> Self {
-        Self {
-            text: self.text[range].to_owned(),
-            style: self.style.clone(),
-            link: None,
-            languages: Vec::new(),
+    fn painted_text(
+        &self,
+        mut style: ResolvedStyle,
+        theme: &Theme,
+        rtl: bool,
+        mut draw: impl FnMut(&str, ResolvedStyle),
+    ) {
+        let mut start = 0;
+        // Splitting runs can reorder RTL text or move punctuation when the line is mirrored.
+        if !self.paints.is_empty()
+            && (matches!(self.paints.as_slice(), [(0, Some(_))])
+                || (!rtl && !self.text.chars().any(|ch| char_direction(ch) == Some(true))))
+        {
+            let link_color = format!("#{}", get_theme_color(Some(theme), "hlink"));
+            let own_color = style.color.clone();
+            let own_underline = style.underline;
+            for &(at, paint) in &self.paints {
+                let color = match paint {
+                    Some(paint) if paint.theme_color => link_color.as_str(),
+                    _ => &own_color,
+                };
+                let underline = paint.map_or(own_underline, |paint| paint.underline);
+                if style.underline == underline
+                    && style
+                        .color
+                        .trim_start_matches('#')
+                        .eq_ignore_ascii_case(color.trim_start_matches('#'))
+                {
+                    continue;
+                }
+                if at > start {
+                    draw(&self.text[start..at], style.clone());
+                    start = at;
+                }
+                color.clone_into(&mut style.color);
+                style.underline = underline;
+            }
         }
+        draw(&self.text[start..], style);
     }
 }
 
@@ -4823,6 +4935,7 @@ fn content_from_story(
     theme: &Theme,
     with_languages: bool,
     links: Option<TextLinkScope<'_, '_>>,
+    marks: &SlideLinks,
 ) -> TextContent {
     TextContent {
         story_id: story.id.clone(),
@@ -4916,7 +5029,7 @@ fn content_from_story(
                                     &source_run.properties,
                                     Some(theme),
                                 ),
-                                link: None,
+                                paints: Vec::new(),
                             });
                             insertion_index += 1;
                         }
@@ -4939,7 +5052,7 @@ fn content_from_story(
                             languages,
                             text: replaced.unwrap_or_else(|| run.text.clone()),
                             style: run.style.clone(),
-                            link: None,
+                            paints: Vec::new(),
                         });
                     }
                     while insertion_index < insertions.len() {
@@ -4953,23 +5066,35 @@ fn content_from_story(
                             },
                             text,
                             style: style_from_run_properties(&source_run.properties, Some(theme)),
-                            link: None,
+                            paints: Vec::new(),
                         });
                         insertion_index += 1;
                     }
-                    if !with_languages {
-                        style_links(&mut runs, &sources, slide_number, theme);
-                    }
-                    ContentParagraph {
-                        links: match sources.as_slice() {
-                            [source]
-                                if paragraph.source_paragraphs.len() <= 1
-                                    && same_text(&live, &source.runs) =>
+                    let ranges = if marks.known() {
+                        marks
+                            .paragraph(&story.id, index)
+                            .map_or_else(Vec::new, |paragraph| {
+                                marked_links(
+                                    &mut runs,
+                                    paragraph,
+                                    &live,
+                                    source_para,
+                                    slide_number,
+                                    links,
+                                )
+                            })
+                    } else {
+                        match sources.as_slice() {
+                            [source] if paragraph.source_paragraphs.len() <= 1
+                                && same_text(&live, &source.runs) =>
                             {
                                 source_links(source, slide_number, links)
                             }
                             _ => Vec::new(),
-                        },
+                        }
+                    };
+                    ContentParagraph {
+                        links: ranges,
                         mirror_languages,
                         alignment: paragraph.alignment.clone(),
                         level: paragraph.level,
@@ -4988,69 +5113,127 @@ fn content_from_story(
     }
 }
 
-/// Draws linked text as PowerPoint does, with edited text on the source run it is saved on.
-fn style_links(
-    runs: &mut Vec<ContentRun>,
-    sources: &[&pptx_parse::TextParagraph],
-    slide_number: i64,
-    theme: &Theme,
-) {
-    let source_runs: Vec<_> = sources.iter().flat_map(|source| &source.runs).collect();
-    if !source_runs.iter().any(|run| run.properties.is_link()) {
-        return;
+fn marked_links(
+    runs: &mut [ContentRun],
+    paragraph: &ParagraphLinks,
+    live: &[&str],
+    source: Option<&pptx_parse::TextParagraph>,
+    number: i64,
+    scope: Option<TextLinkScope<'_, '_>>,
+) -> Vec<TextLink> {
+    if paragraph.spans().is_empty() && paragraph.fields().is_empty() {
+        return Vec::new();
     }
-    let source: Vec<String> = source_runs
-        .iter()
-        .map(|run| field_text(run, slide_number))
-        .collect();
-    let live: String = runs.iter().map(|run| run.text.as_str()).collect();
-    let spans: Vec<(std::ops::Range<usize>, &RunProperties)> =
-        pptx_parse::edited_text_sources(&source, &live)
-            .into_iter()
-            .map(|(span, index)| (span, &source_runs[index].properties))
-            .filter(|(_, properties)| properties.is_link())
-            .collect();
-    let mut styled = Vec::with_capacity(runs.len());
-    let mut start = 0;
-    for run in runs.drain(..) {
-        let end = start + run.text.len();
-        let mut at = start;
-        for (span, properties) in &spans {
-            let (from, to) = (span.start.max(at), span.end.min(end));
-            if from >= to {
-                continue;
+    let text = live.concat();
+    let spans = numbered_spans(paragraph, &text, source, number);
+    let rendered: String = runs.iter().map(|run| run.text.as_str()).collect();
+    let mut offset = 0;
+    let mut paints = Vec::new();
+    let mut ranges = Vec::new();
+    for (len, link) in spans {
+        let Some(piece) = rendered.get(offset..offset + len) else {
+            return Vec::new();
+        };
+        let paint = link.map(|link| {
+            let (theme_color, underline) = link.appearance();
+            LinkPaint {
+                theme_color,
+                underline,
             }
-            if at < from {
-                styled.push(run.slice(at - start..from - start));
-            }
-            let mut linked = run.slice(from - start..to - start);
-            linked.link = link_paint(&linked.style, properties, theme);
-            styled.push(linked);
-            at = to;
-        }
-        if at < end || start == end {
-            styled.push(run.slice(at - start..end - start));
-        }
-        start = end;
+        });
+        let (id, action) = link.map_or((None, None), Link::target);
+        paints.push((len, paint));
+        ranges.push((utf16_len(piece), id, action));
+        offset += len;
     }
-    *runs = styled;
+    apply_link_styles(runs, paints);
+    link_ranges(ranges, scope)
 }
 
-/// PowerPoint underlines every link, even `u="none"`, unless the underline itself has no fill, and
-/// draws it in the theme's `hlink` colour unless the link asks for its own. A colour that differs
-/// from the source was set in this session.
-fn link_paint(style: &TextStyle, source: &RunProperties, theme: &Theme) -> Option<LinkPaint> {
-    let recolored = || {
-        style.color.is_some()
-            && ![
-                resolve_color_value_to_hex_with_theme(source.color.as_ref(), Some(theme)),
-                resolve_paint_color(source.color.as_ref(), theme),
-            ]
-            .contains(&style.color)
+fn numbered_spans<'a>(
+    paragraph: &'a ParagraphLinks,
+    text: &str,
+    source: Option<&pptx_parse::TextParagraph>,
+    number: i64,
+) -> Vec<(usize, Option<&'a Link>)> {
+    let mut spans = paragraph
+        .spans()
+        .iter()
+        .map(|(len, mark)| (*len, mark.as_ref()));
+    let mut empty = paragraph.fields().iter();
+    let mut result = Vec::new();
+    let mut position = 0;
+    let mut end = 0;
+    let mut current = None;
+    let mut consume = |until: usize, emit: bool, result: &mut Vec<_>| {
+        let mut first = None;
+        let mut start = true;
+        while position < until {
+            if end == position {
+                let (len, link) = spans.next().unwrap_or((text.len() - position, None));
+                end += len;
+                current = link;
+            }
+            if start {
+                first = current;
+                start = false;
+            }
+            let next = until.min(end);
+            if emit {
+                result.push((next - position, current));
+            }
+            position = next;
+        }
+        first
     };
-    source.is_link().then(|| LinkPaint {
-        color: (!source.hyperlink_text_color && !recolored())
-            .then(|| format!("#{}", get_theme_color(Some(theme), "hlink"))),
+    let fields = source.and_then(|p| field_spans(p, text)).unwrap_or_default();
+    for (span, kind) in fields {
+        if kind.as_deref() != Some("slidenum") {
+            continue;
+        }
+        consume(span.start, true, &mut result);
+        let link = if span.is_empty() {
+            empty.next().and_then(Option::as_ref)
+        } else {
+            consume(span.end, false, &mut result)
+        };
+        result.push((number.to_string().len(), link));
+    }
+    consume(text.len(), true, &mut result);
+    result
+}
+
+fn apply_link_styles(
+    runs: &mut [ContentRun],
+    spans: impl IntoIterator<Item = (usize, Option<LinkPaint>)>,
+) {
+    let mut spans = spans.into_iter();
+    let (mut len, mut paint) = (0, None);
+    for run in runs {
+        let mut offset = 0;
+        while offset < run.text.len() {
+            while len == 0 {
+                let Some(next) = spans.next() else {
+                    return;
+                };
+                (len, paint) = next;
+            }
+            if run.paints.last().and_then(|&(_, previous)| previous) != paint {
+                run.paints.push((offset, paint));
+            }
+            let take = len.min(run.text.len() - offset);
+            len -= take;
+            offset += take;
+        }
+    }
+}
+
+fn link_paint(source: &RunProperties) -> Option<LinkPaint> {
+    if source.hyperlink_relationship_id.is_none() && source.hyperlink_action.is_none() {
+        return None;
+    }
+    Some(LinkPaint {
+        theme_color: !source.hyperlink_text_color?,
         underline: !source.underline_no_fill,
     })
 }
@@ -5088,10 +5271,11 @@ fn content_from_body(
                     .map(|run| {
                         let text = field_text(run, slide_number);
                         let style = style_from_properties(&run.properties, theme);
+                        let paint = link_paint(&run.properties);
                         ContentRun {
                             languages: vec![(0..text.len(), run.properties.language.clone())],
+                            paints: paint.map(|paint| (0, Some(paint))).into_iter().collect(),
                             text,
-                            link: link_paint(&style, &run.properties, theme),
                             style,
                         }
                     })
@@ -5258,40 +5442,34 @@ fn resolve_content(
         let paragraph_start = story_offset;
         let mut own_look = None;
         for run in &paragraph.runs {
-            let mut style =
-                substitutions.with_metrics_only(run.text.is_empty(), |substitutions| {
-                    resolve_style(
-                        renderer,
-                        theme,
-                        &run.style,
-                        properties.default_run.as_ref(),
-                        substitutions,
-                    )
-                })?;
-            if runs.is_empty() {
+            let style = substitutions.with_metrics_only(run.text.is_empty(), |substitutions| {
+                resolve_style(
+                    renderer,
+                    theme,
+                    &run.style,
+                    properties.default_run.as_ref(),
+                    substitutions,
+                )
+            })?;
+            if runs.is_empty() && !run.paints.is_empty() {
                 own_look = Some((style.color.clone(), style.underline));
             }
-            if let Some(link) = &run.link {
-                if let Some(color) = &link.color {
-                    style.color.clone_from(color);
-                }
-                style.underline = link.underline;
-            }
-            let start = story_offset;
-            story_offset = story_offset.saturating_add(utf16_len(&run.text));
             let requested =
                 resolve_font_request(theme, &run.style, properties.default_run.as_ref()).family;
-            let drawn = ooxml_text::SymbolFont::named(&requested)
-                .and_then(|font| font.display_text(&run.text))
-                .map(|symbol| symbol.text);
             let mut cased = Vec::new();
-            push_cased_runs(
-                &mut cased,
-                drawn.as_deref().unwrap_or(&run.text),
-                start,
-                language,
-                style,
-            );
+            run.painted_text(style, theme, properties.rtl == Some(true), |text, style| {
+                let drawn = ooxml_text::SymbolFont::named(&requested)
+                    .and_then(|font| font.display_text(text))
+                    .map(|symbol| symbol.text);
+                push_cased_runs(
+                    &mut cased,
+                    drawn.as_deref().unwrap_or(text),
+                    story_offset,
+                    language,
+                    style,
+                );
+                story_offset = story_offset.saturating_add(utf16_len(text));
+            });
             if properties.rtl == Some(true) {
                 let mut directed = Vec::new();
                 for run in cased {
@@ -5333,16 +5511,16 @@ fn resolve_content(
             .as_deref()
             .zip(marker.as_deref())
             .map(|(written, marker)| {
-                let mut text = runs[0].style.clone();
-                if let Some((color, underline)) = &own_look {
-                    text.color.clone_from(color);
-                    text.underline = *underline;
-                }
+                let text = own_look.map(|(color, underline)| ResolvedStyle {
+                    color,
+                    underline,
+                    ..runs[0].style.clone()
+                });
                 let mut style = resolve_bullet_style(
                     renderer,
                     theme,
                     &properties,
-                    &text,
+                    text.as_ref().unwrap_or(&runs[0].style),
                     written,
                     substitutions,
                 )?;
@@ -8020,13 +8198,18 @@ fn body_text_effects(body: &TextBody) -> Option<&ShapeEffects> {
 }
 
 fn style_from_properties(properties: &RunProperties, theme: &Theme) -> TextStyle {
+    let linked = properties.hyperlink_relationship_id.is_some();
     TextStyle {
         bold: properties.bold,
         italic: properties.italic,
         font_size_pt: properties.font_size_pt,
-        color: resolve_paint_color(properties.color.as_ref(), theme),
+        color: resolve_paint_color(properties.color.as_ref(), theme)
+            .or_else(|| linked.then(|| format!("#{}", get_theme_color(Some(theme), "hlink")))),
         font_family: properties.font_family.clone(),
-        underline: properties.underline.clone(),
+        underline: properties
+            .underline
+            .clone()
+            .or_else(|| linked.then(|| "sng".to_owned())),
         strike: properties.strike.clone(),
         spacing_pt: properties.spacing_pt,
         baseline_pct: properties.baseline_pct,
@@ -15059,6 +15242,7 @@ mod tests {
                 snapshot.height_emu,
                 0,
                 Some(&shapes),
+                &SlideLinks::default(),
             )
             .unwrap();
         assert!(fitted.display_list.primitives.is_empty());
@@ -17317,7 +17501,7 @@ mod tests {
 
     fn resolved_story_colors(body: &TextBody, story: &StorySnapshot) -> Vec<Vec<String>> {
         let theme = Theme::default();
-        let content = content_from_story(story, Some(body), 1, &theme, false, None);
+        let content = content_from_story(story, Some(body), 1, &theme, false, None, &SlideLinks::default());
         resolve_content(
             &renderer(),
             &theme,
@@ -17490,6 +17674,8 @@ mod tests {
         );
     }
 
+    static NO_LINKS: std::sync::LazyLock<SlideLinks> = std::sync::LazyLock::new(SlideLinks::default);
+
     fn test_layout_builder<'a>(
         renderer: &'a SlideRenderer,
         package: &'a PptxPackage,
@@ -17497,6 +17683,7 @@ mod tests {
         format_scheme: &'a ThemeFormatScheme,
     ) -> LayoutBuilder<'a> {
         LayoutBuilder {
+            marks: &NO_LINKS,
             renderer,
             slide_part_paths: &[],
             package,
@@ -17665,6 +17852,7 @@ mod tests {
             style_color: None,
         };
         let make_builder = || LayoutBuilder {
+            marks: &NO_LINKS,
             renderer: &renderer,
             slide_part_paths: &[],
             package: &package,

@@ -11,6 +11,7 @@ use yrs::{
     TextPrelim, TextRef, Transact, TransactionMut,
 };
 
+use crate::links::{self, Link};
 use crate::model::validate_xml_text;
 use crate::{
     CaretAnchor, DeckSession, EditError, EditResult, KIND, PARA_ID, PILCROW_KIND,
@@ -111,6 +112,20 @@ pub(crate) fn validate_style_values(
     Ok(())
 }
 
+fn validate_insertion(text: &str, style: &TextStyle) -> EditResult<()> {
+    validate_xml_text(text)?;
+    validate_style_values(
+        style.font_family.as_deref(),
+        style.underline.as_deref(),
+        style.strike.as_deref(),
+        style.color.as_deref(),
+        style.font_size_pt,
+        style.spacing_pt,
+        style.baseline_pct,
+        style.kern_pt,
+    )
+}
+
 pub(crate) fn validate_alignment(alignment: Option<&str>) -> EditResult<()> {
     if let Some(alignment) = alignment
         && !ALIGNMENTS.contains(&alignment)
@@ -128,11 +143,20 @@ pub(crate) fn seed_story(
     story_id: &str,
     body: &TextBody,
     theme: Option<&Theme>,
+    links: bool,
 ) -> EditResult<()> {
     let story = stories.insert(txn, story_id, TextPrelim::new(""));
     if body.paragraphs.is_empty() {
         append_pilcrow(&story, txn, &format!("para:{story_id}:0"), None, 0, None);
         return Ok(());
+    }
+    if links
+        && body.paragraphs.iter().flat_map(|p| &p.runs).any(|run| {
+            run.properties.hyperlink_relationship_id.is_some()
+                || run.properties.hyperlink_action.is_some()
+        })
+    {
+        return seed_linked_story(&story, txn, story_id, body, theme);
     }
     for (paragraph_index, paragraph) in body.paragraphs.iter().enumerate() {
         for run in &paragraph.runs {
@@ -157,6 +181,57 @@ pub(crate) fn seed_story(
             paragraph.properties.level,
             bullet_json.as_deref(),
         );
+    }
+    Ok(())
+}
+
+fn seed_linked_story(
+    story: &TextRef,
+    txn: &mut TransactionMut<'_>,
+    story_id: &str,
+    body: &TextBody,
+    theme: Option<&Theme>,
+) -> EditResult<()> {
+    // Prepending keeps yrs from walking all preceding format markers for each run.
+    for (index, paragraph) in body.paragraphs.iter().enumerate().rev() {
+        let marker =
+            story.insert_embed_with_attributes(txn, 0, MapPrelim::default(), Attrs::default());
+        let properties = &paragraph.properties;
+        set_pilcrow(
+            &marker,
+            txn,
+            &format!("para:{story_id}:{index}"),
+            properties.alignment.as_deref(),
+            properties.level,
+            properties
+                .bullet
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|error| EditError::Json(error.to_string()))?
+                .as_deref(),
+        );
+        let mut fields = Vec::new();
+        for run in paragraph.runs.iter().rev() {
+            let link = Link::from_run(&run.properties);
+            if run.text.is_empty() {
+                if run.field_type.as_deref() == Some("slidenum") {
+                    fields.push(link);
+                }
+                continue;
+            }
+            let style = style_from_run_properties(&run.properties, theme);
+            insert_styled_text(story, txn, 0, &run.text, &style, false, None);
+            set_link(story, txn, 0, &run.text, link.as_ref().map(Link::attribute));
+        }
+        if fields.iter().any(Option::is_some) {
+            fields.reverse();
+            marker.insert(
+                txn,
+                links::EMPTY_FIELDS,
+                serde_json::to_string(&fields).unwrap(),
+            );
+        }
     }
     Ok(())
 }
@@ -256,6 +331,17 @@ fn append_pilcrow(
     let index = story.len(txn);
     let pilcrow =
         story.insert_embed_with_attributes(txn, index, MapPrelim::default(), Attrs::default());
+    set_pilcrow(&pilcrow, txn, paragraph_id, alignment, level, bullet_json);
+}
+
+fn set_pilcrow(
+    pilcrow: &MapRef,
+    txn: &mut TransactionMut<'_>,
+    paragraph_id: &str,
+    alignment: Option<&str>,
+    level: u32,
+    bullet_json: Option<&str>,
+) {
     pilcrow.insert(txn, KIND, PILCROW_KIND);
     pilcrow.insert(txn, PARA_ID, paragraph_id);
     pilcrow.insert(txn, "level", level as f64);
@@ -287,9 +373,12 @@ fn styled_characters<'a>(
 
 enum TextInsertion<'a> {
     Typing,
+    #[cfg(feature = "engine")]
+    Input(Option<Any>),
     WithEastAsian {
         family: Option<&'a str>,
         inherit_strike: bool,
+        link: Option<Any>,
     },
 }
 
@@ -534,12 +623,13 @@ impl DeckSession {
                     self.remove_replacement_paragraph(context, story_id, marker, suffix == 0)?;
                 }
             }
-            let (current, east_asian_fonts) = {
+            let (current, east_asian_fonts, marks) = {
                 let txn = self.doc.transact();
                 let story = story_ref(&txn, story_id)?;
                 (
                     snapshot_story(&story, &txn, story_id)?,
                     story_east_asian_fonts(&story, &txn),
+                    links::story_links(&story, &txn)?,
                 )
             };
             if current.paragraphs.len() != new_count {
@@ -614,6 +704,14 @@ impl DeckSession {
                         std::iter::repeat_n(family.as_deref(), run.text.chars().count())
                     })
                     .collect();
+                let ranges = replacement_links(
+                    &marks[index],
+                    &old,
+                    draft,
+                    text_prefix..old.len() - text_suffix,
+                    styled_prefix..draft.len() - styled_suffix,
+                    offset,
+                );
                 if removed > 0 {
                     self.delete_text(context, story_id, offset, offset + removed)?;
                 }
@@ -647,10 +745,16 @@ impl DeckSession {
                     let mode = TextInsertion::WithEastAsian {
                         family: font,
                         inherit_strike: false,
+                        link: None,
                     };
                     self.insert_text_with_style(context, story_id, offset, &text, (style, mode))?;
                     offset += text.encode_utf16().count() as u32;
                     cursor += count;
+                }
+                if !ranges.is_empty() {
+                    let mut txn = self.transact_for(context);
+                    let story = self.story_mut(&txn, story_id)?;
+                    links::apply_links(&story, &mut txn, ranges);
                 }
             }
             let current = self.story(story_id)?;
@@ -776,6 +880,53 @@ impl DeckSession {
         )
     }
 
+    #[cfg(feature = "engine")]
+    pub(crate) fn replace_input(
+        &self,
+        context: &crate::EditCtx,
+        story_id: &str,
+        start: u32,
+        end: u32,
+        text: &str,
+        style: &TextStyle,
+    ) -> EditResult<TextReceipt> {
+        validate_insertion(text, style)?;
+        let (link, joins) = {
+            let txn = self.doc.transact();
+            let story = story_ref(&txn, story_id)?;
+            check_text_bounds(&story, &txn, start, end)?;
+            let diffs = story.diff(&txn, YChange::identity);
+            let joins = markers_in(&diffs)
+                .iter()
+                .any(|(at, _)| (start..end).contains(at));
+            (link_in_range(&diffs, start, end), joins)
+        };
+        if joins {
+            self.delete_text_joining_paragraphs(context, story_id, start, end)?;
+        } else if end > start {
+            self.delete_text(context, story_id, start, end)?;
+        }
+        let mut offset = start;
+        for (index, line) in text.split('\n').enumerate() {
+            if index != 0 {
+                self.insert_paragraph_break(context, story_id, offset)?;
+                offset += 1;
+            }
+            if !line.is_empty() {
+                let mode = TextInsertion::Input(link.clone());
+                offset = self
+                    .insert_text_with_style(context, story_id, offset, line, (style, mode))?
+                    .end;
+            }
+        }
+        Ok(TextReceipt {
+            story_id: story_id.to_owned(),
+            start,
+            end: offset,
+            text: text.to_owned(),
+        })
+    }
+
     pub(crate) fn replace_text(
         &self,
         context: &crate::EditCtx,
@@ -785,21 +936,24 @@ impl DeckSession {
         text: &str,
         style: &TextStyle,
     ) -> EditResult<()> {
-        let family = if start < end && !text.is_empty() {
+        let (family, link) = if !text.is_empty() {
             let txn = self.doc.transact();
             let diffs = story_ref(&txn, story_id)?.diff(&txn, YChange::identity);
-            font_at(&diffs, start)
+            let family = font_at(&diffs, start)
+                .filter(|_| start < end)
                 .filter(|(latin, _)| *latin == style.font_family.as_deref())
                 .and_then(|(_, east_asian)| east_asian)
-                .map(str::to_owned)
+                .map(str::to_owned);
+            (family, link_in_range(&diffs, start, end))
         } else {
-            None
+            (None, None)
         };
         self.delete_text(context, story_id, start, end)?;
         if !text.is_empty() {
             let mode = TextInsertion::WithEastAsian {
                 family: family.as_deref(),
                 inherit_strike: true,
+                link,
             };
             self.insert_text_with_style(context, story_id, start, text, (style, mode))?;
         }
@@ -815,17 +969,7 @@ impl DeckSession {
         insertion: (&TextStyle, TextInsertion<'_>),
     ) -> EditResult<TextReceipt> {
         let (style, mode) = insertion;
-        validate_xml_text(text)?;
-        validate_style_values(
-            style.font_family.as_deref(),
-            style.underline.as_deref(),
-            style.strike.as_deref(),
-            style.color.as_deref(),
-            style.font_size_pt,
-            style.spacing_pt,
-            style.baseline_pct,
-            style.kern_pt,
-        )?;
+        validate_insertion(text, style)?;
         let inherited_strikes = if style.strike.as_deref() == Some("noStrike") {
             self.inherited_story_strikes(story_id)?
         } else {
@@ -854,19 +998,22 @@ impl DeckSession {
             if clear_strike {
                 style.strike = None;
             }
-            let (east_asian, inherit_strike) = match mode {
-                TextInsertion::Typing => (
-                    inserted_east_asian_font(
-                        font_at(&diffs, index.saturating_sub(1)),
-                        style.font_family.as_deref(),
-                        || uses_east_asian_slot(text),
-                    ),
-                    true,
-                ),
+            let typing_font = || {
+                inserted_east_asian_font(
+                    font_at(&diffs, index.saturating_sub(1)),
+                    style.font_family.as_deref(),
+                    || uses_east_asian_slot(text),
+                )
+            };
+            let (east_asian, inherit_strike, link) = match mode {
+                TextInsertion::Typing => (typing_font(), true, link_in_range(&diffs, index, index)),
+                #[cfg(feature = "engine")]
+                TextInsertion::Input(mark) => (typing_font(), true, mark),
                 TextInsertion::WithEastAsian {
                     family,
                     inherit_strike,
-                } => (family, inherit_strike),
+                    link,
+                } => (family, inherit_strike, link),
             };
             insert_styled_text(
                 &story,
@@ -877,6 +1024,7 @@ impl DeckSession {
                 inherit_strike && !clear_strike,
                 east_asian,
             );
+            set_link(&story, &mut txn, index, text, link);
         }
         let length = text.encode_utf16().count() as u32;
         Ok(TextReceipt {
@@ -1309,6 +1457,12 @@ pub(crate) fn validate_story<T: ReadTxn>(
     let mut pilcrows = Vec::new();
     for diff in story.diff(txn, YChange::identity) {
         if let Some(attrs) = diff.attributes.as_deref() {
+            if let Some(mark) = attrs.get("link")
+                && !matches!(mark, Any::Null)
+                && (!matches!(diff.insert, Out::Any(Any::String(_))) || Link::decode(mark).is_none())
+            {
+                return Err(EditError::InvalidState(format!("story {story_id} has an invalid link")));
+            }
             if let Some(kern) = attrs.get("kern")
                 && !valid_kern(kern)
             {
@@ -1327,6 +1481,7 @@ pub(crate) fn validate_story<T: ReadTxn>(
                     "story {story_id} contains a non-pilcrow embed"
                 )));
             }
+            links::field_links(&map, txn)?;
             pilcrows.push(offset);
         }
         offset += length;
@@ -1367,7 +1522,6 @@ pub fn baseline_story(
             level: 0,
             bullet_json: None,
             runs: Vec::new(),
-            linked: false,
         });
     } else {
         length = 0;
@@ -1411,7 +1565,6 @@ pub fn baseline_story(
                 level: paragraph.properties.level,
                 bullet_json,
                 runs,
-                linked: false,
             });
         }
     }
@@ -1434,6 +1587,30 @@ fn baseline_style(style: TextStyle) -> TextStyle {
     }
 }
 
+fn visible_runs<T: ReadTxn>(
+    story: &TextRef,
+    txn: &T,
+) -> impl Iterator<Item = (Diff<YChange>, bool)> {
+    let mut previous = None;
+    story.diff(txn, YChange::identity).into_iter().map(move |mut diff| {
+        let merge = if matches!(diff.insert, Out::Any(Any::String(_))) {
+            if let Some(attrs) = diff.attributes.as_mut() {
+                attrs.remove("link");
+                if attrs.is_empty() {
+                    diff.attributes = None;
+                }
+            }
+            let merge = previous.as_ref() == Some(&diff.attributes);
+            previous = Some(diff.attributes.clone());
+            merge
+        } else {
+            previous = None;
+            false
+        };
+        (diff, merge)
+    })
+}
+
 pub(crate) fn snapshot_story<T: ReadTxn>(
     story: &TextRef,
     txn: &T,
@@ -1441,11 +1618,12 @@ pub(crate) fn snapshot_story<T: ReadTxn>(
 ) -> EditResult<StorySnapshot> {
     validate_story(story, txn, story_id)?;
     let mut paragraphs = Vec::new();
-    let mut runs = Vec::new();
+    let mut runs: Vec<TextRunSnapshot> = Vec::new();
     let storage_key = crate::table::storage_key(txn, story_id)?;
     let projections = paragraph_projections(story, txn, story_id);
-    for diff in story.diff(txn, YChange::identity) {
+    for (diff, merge) in visible_runs(story, txn) {
         match diff.insert {
+            Out::Any(Any::String(text)) if merge => runs.last_mut().unwrap().text.push_str(&text),
             Out::Any(Any::String(text)) => runs.push(TextRunSnapshot {
                 text: text.to_string(),
                 style: style_from_attrs(diff.attributes.as_deref()),
@@ -1483,7 +1661,6 @@ pub(crate) fn snapshot_story<T: ReadTxn>(
                     level: map_number(map, txn, "level").unwrap_or_default() as u32,
                     bullet_json: map_string(map, txn, "bulletJson"),
                     runs: std::mem::take(&mut runs),
-                    linked: false,
                 });
             }
             _ => {}
@@ -1819,8 +1996,9 @@ pub(crate) fn story_east_asian_fonts<T: ReadTxn>(
 ) -> Vec<Vec<Option<String>>> {
     let mut paragraphs = Vec::new();
     let mut runs = Vec::new();
-    for diff in story.diff(txn, YChange::identity) {
+    for (diff, merge) in visible_runs(story, txn) {
         match diff.insert {
+            Out::Any(Any::String(_)) if merge => continue,
             Out::Any(Any::String(_)) => runs.push(
                 diff.attributes
                     .as_deref()
@@ -1836,6 +2014,101 @@ pub(crate) fn story_east_asian_fonts<T: ReadTxn>(
         }
     }
     paragraphs
+}
+
+fn replacement_links(
+    marks: &links::ParagraphLinks,
+    old: &[(char, &TextStyle)],
+    draft: &[(char, &TextStyle)],
+    changed: std::ops::Range<usize>,
+    inserted: std::ops::Range<usize>,
+    mut at: u32,
+) -> Vec<(u32, u32, Any)> {
+    if marks.spans.is_empty() {
+        return Vec::new();
+    }
+    let text: String = old.iter().map(|(ch, _)| *ch).collect();
+    let links = marks.characters(&text);
+    let replacement = replacement_link(&links, changed.start, changed.end);
+    let suffix = old.len() - changed.end;
+    let mut ranges: Vec<(u32, u32, Any)> = Vec::new();
+    for i in inserted {
+        let link = if i < changed.start {
+            &links[i]
+        } else if i >= draft.len() - suffix {
+            &links[old.len() - (draft.len() - i)]
+        } else {
+            &replacement
+        };
+        let end = at + draft[i].0.len_utf16() as u32;
+        if let Some(link) = link {
+            if let Some((_, last, value)) = ranges.last_mut()
+                && *last == at
+                && *value == *link
+            {
+                *last = end;
+            } else {
+                ranges.push((at, end, link.clone()));
+            }
+        }
+        at = end;
+    }
+    ranges
+}
+
+fn replacement_link(links: &[Option<Any>], start: usize, end: usize) -> Option<Any> {
+    if start == end {
+        let left = links.get(start.checked_sub(1)?)?;
+        return (Some(left) == links.get(end)).then(|| left.clone()).flatten();
+    }
+    let first = links[start].as_ref()?;
+    links[start..end]
+        .iter()
+        .all(|link| link.as_ref() == Some(first))
+        .then(|| first.clone())
+}
+
+fn link_in_range(diffs: &[Diff<YChange>], start: u32, end: u32) -> Option<Any> {
+    let (start, end) = if start == end {
+        (start.checked_sub(1)?, end.checked_add(1)?)
+    } else {
+        (start, end)
+    };
+    let mut offset = 0;
+    let mut mark = None;
+    for diff in diffs {
+        let next = offset + out_len(&diff.insert);
+        if next > start && offset < end {
+            if !matches!(diff.insert, Out::Any(Any::String(_))) {
+                return None;
+            }
+            let current = diff.attributes.as_ref()?.get("link")?;
+            if mark.is_some_and(|previous| previous != current) {
+                return None;
+            }
+            mark = Some(current);
+        }
+        if next >= end {
+            return mark.cloned();
+        }
+        offset = next;
+    }
+    None
+}
+
+pub(crate) fn set_link(
+    story: &TextRef,
+    txn: &mut TransactionMut<'_>,
+    index: u32,
+    text: &str,
+    link: Option<Any>,
+) {
+    story.format(
+        txn,
+        index,
+        text.encode_utf16().count() as u32,
+        Attrs::from([(Arc::from("link"), link.unwrap_or(Any::Null))]),
+    );
 }
 
 fn font_at(diffs: &[Diff<YChange>], index: u32) -> Option<(Option<&str>, Option<&str>)> {
