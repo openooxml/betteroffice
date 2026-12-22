@@ -1,4 +1,9 @@
 import { afterEach, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
+import { preloadOpcWasm } from '../wasm/opc';
+import { projectDocxEditState } from './residentCommandEditState';
 import {
   closeCommandEngines, command, execute, openCommandEngine, selection, TIMEOUT,
   type CommandArm,
@@ -17,25 +22,25 @@ const TEXTS = [['AA', 'AB', 'AC'], ['BA', 'BB', 'BC'], ['CA', 'CB', 'CC']];
 const body3 = bodyOf(TEXTS.map((row) => row.map((text) => textCell(text))), 3);
 const flat = TEXTS.flat();
 
-function payload(arm: CommandArm): TablePayload {
-  const result = arm.engine.tablePayload('body', 0) as unknown as TablePayload | null;
+function payload(arm: CommandArm, story = 'body'): TablePayload {
+  const result = arm.engine.tablePayload(story, 0) as unknown as TablePayload | null;
   if (!result) throw new Error('Table missing');
   return result;
 }
 
-function anchors(arm: CommandArm) {
-  return tableAnchors(payload(arm)).anchors.map((anchor) => {
+function anchors(arm: CommandArm, story = 'body') {
+  return tableAnchors(payload(arm, story)).anchors.map((anchor) => {
     if (!anchor.story) throw new Error('Cell story missing');
     return { ...anchor, story: anchor.story };
   });
 }
 
-function cellTexts(arm: CommandArm): string[] {
-  return anchors(arm).map(({ story }) => arm.engine.paragraphs(story).map((entry) => entry.text).join('\n'));
+function cellTexts(arm: CommandArm, story = 'body'): string[] {
+  return anchors(arm, story).map(({ story: cellStory }) => arm.engine.paragraphs(cellStory).map((entry) => entry.text).join('\n'));
 }
 
-function caretStory(arm: Arm, index: number, offset: number): string {
-  const story = anchors(arm)[index]!.story;
+function caretStory(arm: Arm, index: number, offset: number, tableStory = 'body'): string {
+  const story = anchors(arm, tableStory)[index]!.story;
   const paraId = arm.engine.paragraphs(story)[0]!.paraId;
   expect(execute(arm, command(arm, 'select', { selection: selection(paraId, offset, offset, story) })).status).toBe('noop');
   return story;
@@ -47,8 +52,8 @@ function caretInText(arm: Arm, text: string, offset: number): string {
   return caretStory(arm, index, offset);
 }
 
-function selectRect(arm: CommandArm, anchor: [number, number], head: [number, number]): void {
-  const at = ([row, column]: [number, number]) => ({ story: 'body', tableIndex: 0, row, column });
+function selectRect(arm: CommandArm, anchor: [number, number], head: [number, number], story = 'body'): void {
+  const at = ([row, column]: [number, number]) => ({ story, tableIndex: 0, row, column });
   arm.engine.setCellSelection({ anchor: at(anchor), head: at(head) });
 }
 
@@ -304,4 +309,107 @@ test('readonly_refuses_multi_cell_delete_and_insert_text_keeps_its_present_resul
   expect(execute(arm, command(arm, 'insertText', { text: 'X' })).status).toBe('applied');
   expect(cellTexts(arm)).toEqual(['AXA', 'AB', 'AC', 'BA', 'BB', 'BC', 'CA', 'CB', 'CC']);
   expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 0, column: 0 } });
+}, TIMEOUT);
+
+async function partTablesBytes(): Promise<Uint8Array> {
+  await preloadOpcWasm(new Uint8Array(readFileSync(resolve(
+    process.cwd(), 'packages/docx/src/wasm/generated/opc/ooxml_opc_bg.wasm'
+  ))));
+  const partTable = bodyOf([[textCell('ABC'), textCell('DEF')]], 2);
+  const parts = new Map<string, Uint8Array>([
+    ['[Content_Types].xml', toBytes(
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+      '<Override PartName="/word/header.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>' +
+      '<Override PartName="/word/footer.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>' +
+      '<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>' +
+      '</Types>'
+    )],
+    ['_rels/.rels', toBytes(
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rIdDoc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+      '</Relationships>'
+    )],
+    ['word/_rels/document.xml.rels', toBytes(
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rIdHeader" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header.xml"/>' +
+      '<Relationship Id="rIdFooter" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer.xml"/>' +
+      '<Relationship Id="rIdNotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>' +
+      '</Relationships>'
+    )],
+    ['word/document.xml', toBytes(
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>' +
+      '<w:p w14:paraId="00000001"><w:r><w:t>Seed</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>' +
+      '<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/><w:footerReference w:type="default" r:id="rIdFooter"/></w:sectPr>' +
+      '</w:body></w:document>'
+    )],
+    ['word/header.xml', toBytes(`<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${partTable}</w:hdr>`)],
+    ['word/footer.xml', toBytes(`<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${partTable}</w:ftr>`)],
+    ['word/footnotes.xml', toBytes(`<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:id="1">${partTable}</w:footnote></w:footnotes>`)],
+  ]);
+  return new Uint8Array(rezipPartsToArrayBuffer(parts));
+}
+
+test('delete_in_header_footer_and_footnote_tables_deletes_one_character_in_the_caret_cell', async () => {
+  const arm = await openCommandEngine([], { bytes: await partTablesBytes() });
+  for (const story of ['hf:rIdHeader', 'hf:rIdFooter', 'fn:1'] as const) {
+    const caret = caretStory(arm, 0, 1, story);
+    selectRect(arm, [0, 0], [0, 1], story);
+    const forward = execute(arm, command(arm, 'deleteForward', {}));
+    expect(forward.status).toBe('applied');
+    expect(cellTexts(arm, story)).toEqual(['AC', 'DEF']);
+    expect(forward.selection?.focus).toMatchObject({ story: caret, offset: 1 });
+
+    selectRect(arm, [0, 0], [0, 1], story);
+    const backward = execute(arm, command(arm, 'deleteBackward', {}));
+    expect(backward.status).toBe('applied');
+    expect(cellTexts(arm, story)).toEqual(['C', 'DEF']);
+    expect(backward.selection?.focus).toMatchObject({ story: caret, offset: 0 });
+  }
+}, TIMEOUT);
+
+test('single_cell_delete_reads_cell_selection_once_and_matches_engine_table_context', async () => {
+  const host = cell(paragraph('Host') + tableOf([[textCell('Inner'), textCell('Peer')]], 2) + paragraph(''));
+  const bodyXml = bodyOf([
+    [textCell('Plain'), textCell('Merged', '<w:gridSpan w:val="2"/>')],
+    [host, textCell('B2'), textCell('B3')],
+  ], 3);
+  const arm = await openCommandEngine([], { bodyXml });
+  const hostStory = anchors(arm)[2]!.story;
+  const cases = [
+    { tableStory: 'body', index: 0, columnSpan: 1 },
+    { tableStory: 'body', index: 1, columnSpan: 2 },
+    { tableStory: hostStory, index: 0, columnSpan: 1 },
+  ] as const;
+
+  for (const { tableStory, index, columnSpan } of cases) {
+    const story = anchors(arm, tableStory)[index]!.story;
+    const length = arm.engine.paragraphs(story)[0]!.text.length;
+    const runDelete = (kind: 'deleteBackward' | 'deleteForward') => {
+      const read = arm.engine.cellSelection;
+      let calls = 0;
+      arm.engine.cellSelection = () => {
+        calls += 1;
+        return read.call(arm.engine);
+      };
+      let result: ReturnType<typeof execute>;
+      try {
+        result = execute(arm, command(arm, kind, {}));
+      } finally {
+        arm.engine.cellSelection = read;
+      }
+      expect(result.status).toBe('applied');
+      expect(calls).toBe(1);
+      const expected = projectDocxEditState(arm.engine, arm.state).tableContext;
+      expect(expected).toMatchObject({ story: tableStory, columnSpan });
+      expect(result.editState?.tableContext).toEqual(expected);
+    };
+
+    caretStory(arm, index, length, tableStory);
+    for (let step = 0; step < 3; step += 1) runDelete('deleteBackward');
+    caretStory(arm, index, 0, tableStory);
+    runDelete('deleteForward');
+  }
 }, TIMEOUT);

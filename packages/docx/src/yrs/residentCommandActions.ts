@@ -8,14 +8,14 @@ import { applyListToggle } from './listCommands';
 import { planResidentListChanges } from './residentCommandLists';
 import { breakRefusedWhileSuggesting, leadingBlockCount } from './sectionBreak';
 import { tableBoundaryDeleteTarget } from './tableBoundaryDelete';
-import type { YrsInlineFormatDelta, YrsLoc, YrsParagraphAttrs, YrsRunMark, YrsSelectionContext, YrsStoryRange, YrsStorySegment } from './index';
+import type { YrsInlineFormatDelta, YrsLoc, YrsParagraphAttrs, YrsRunMark, YrsSelectionContext, YrsStoryRange, YrsStorySegment, YrsTableRange } from './index';
 import {
   commandSelectionRange, mintCommandSelection, readCommandSelection, registerCommandAnchorState, resolveCommandSelection,
 } from './residentCommandAnchors';
 import { projectDocxEditState, withStoredMarks } from './residentCommandEditState';
 import { resolveDocxSelectionIntent, selectResidentPartPage } from './residentCommandSelection';
 import { applyCellNavigation, resolveCellNavigation } from './residentCommandCells';
-import { cellsForCaret, readCellSelection, resolveLiveCell, selectedCellRanges, tableRangeFor } from './residentCommandTableSelection';
+import { cellsForCaret, readCellSelection, resolveLiveCell, rootOf, selectedCellRanges, tableRangeFor } from './residentCommandTableSelection';
 import { toggleAcross } from './cellSelectionFormatting';
 import { tableAnchors } from './storyPlainText';
 import {
@@ -763,9 +763,10 @@ function projectCommandEditState(
   engine: DocxWorkerCommandEngine,
   state: DocxWorkerCommandState,
   resolved: ReturnType<typeof readCommandSelection> | null,
-  toolbar?: YrsSelectionContext
+  toolbar?: YrsSelectionContext,
+  cellSelection?: YrsTableRange | null
 ): ReturnType<typeof projectDocxEditState> {
-  const editState = projectDocxEditState(engine, state, resolved, toolbar);
+  const editState = projectDocxEditState(engine, state, resolved, toolbar, cellSelection);
   if (!editState.canRedo) cancelledPreeditRedo.delete(state);
   else if (cancelledPreeditRedo.get(state) === 0) editState.canRedo = false;
   return editState;
@@ -988,10 +989,11 @@ export function preflightDocxCommand(
   }
   if (readOnly) return refuse('read-only');
   if (breakRefusedWhileSuggesting(command.kind, 'suggesting' in command.payload && command.payload.suggesting !== undefined)) return refuse('unsupported-suggesting');
-  const cellRanges = (INLINE_FORMATTING.has(command.kind) || command.kind === 'deleteBackward' ||
-    command.kind === 'deleteForward') && collapsed(resolved.range)
+  const cellDelete = command.kind === 'deleteBackward' || command.kind === 'deleteForward';
+  const cellRanges = (INLINE_FORMATTING.has(command.kind) ||
+    (cellDelete && rootOf(resolved.selection.focus.story) === 'body')) && collapsed(resolved.range)
     ? selectedCellRanges(engine, resolved.selection.focus) : null;
-  if ((command.kind === 'deleteBackward' || command.kind === 'deleteForward') && cellRanges !== null) {
+  if (cellDelete && cellRanges !== null) {
     const insideLocked = cellRanges.length > 0 && storyInsideLockedBlockControl(engine, cellRanges[0]!.story);
     return { status: 'ready', prepared: {
       command: structuredClone(command), selection: resolved.selection, range: resolved.range,
@@ -1093,16 +1095,20 @@ function sameSelection(left: DocxCommandSelection | null, right: DocxCommandSele
 
 const CELL_RESET_KINDS = new Set(['insertText', 'replaceSelection', 'deleteBackward', 'deleteForward', 'paragraphBreak', 'lineBreak']);
 
-function resetCellSelectionForEdit(engine: DocxWorkerCommandEngine, state: DocxWorkerCommandState, kind: string): void {
-  if (state.selection && CELL_RESET_KINDS.has(kind)) writeCellSelection(engine, cellsForCaret(engine, state.selection.focus.story));
+function resetCellSelectionForEdit(engine: DocxWorkerCommandEngine, state: DocxWorkerCommandState, kind: string): YrsTableRange | null | undefined {
+  if (!state.selection || !CELL_RESET_KINDS.has(kind)) return undefined;
+  const cells = cellsForCaret(engine, state.selection.focus.story);
+  return writeCellSelection(engine, cells) ? cells : undefined;
 }
 
-function writeCellSelection(engine: DocxWorkerCommandEngine, cells: PreparedDocxCommand['cells']): void {
+function writeCellSelection(engine: DocxWorkerCommandEngine, cells: PreparedDocxCommand['cells']): boolean {
   try {
     if (cells) engine.setCellSelection(cells);
     else engine.clearCellSelection();
+    return true;
   } catch (error) {
     if (isEngineTrap(error)) throw error;
+    return false;
   }
 }
 
@@ -1242,11 +1248,16 @@ function applyPreparedDocxCommand(
   // leaves collaborators' edits.
   const undoesTyped = command.kind === 'insertText' && !command.payload.text && prepared.typedOver?.undoes !== undefined &&
     prepared.typedOver.undoes === command.inputTime;
+  let cellSelection: YrsTableRange | null | undefined;
+  const resetCells = () => {
+    const cells = resetCellSelectionForEdit(engine, state, command.kind);
+    if (command.kind === 'deleteBackward' || command.kind === 'deleteForward') cellSelection = cells;
+  };
   const result = (status: 'applied' | 'noop', toolbar?: YrsSelectionContext): DocxCommandApplyResult => {
     if (state.activePart && state.selection && state.selection.focus.story !== state.activePart.story &&
       !state.selection.focus.story.startsWith(`${state.activePart.story}:`)) state.activePart = null;
     const corrected = state.selection ? readCommandSelection(engine, state) : null;
-    return { status, selection: corrected?.ok ? corrected.selection : null, editState: projectCommandEditState(engine, state, corrected, toolbar) };
+    return { status, selection: corrected?.ok ? corrected.selection : null, editState: projectCommandEditState(engine, state, corrected, toolbar, cellSelection) };
   };
   if (command.kind === 'setRenderEnvironment') {
     const { reservations, ...rest } = command.payload;
@@ -1513,7 +1524,7 @@ function applyPreparedDocxCommand(
   }
   if (prepared.cellRanges?.length === 0) {
     publish(selection);
-    resetCellSelectionForEdit(engine, state, command.kind);
+    resetCells();
     return result('noop');
   }
   if (state.storedMarks && (prepared.cellRanges || state.storedMarks.story !== selection.focus.story ||
@@ -1535,7 +1546,7 @@ function applyPreparedDocxCommand(
     };
     return result('noop', toolbar);
   }
-  resetCellSelectionForEdit(engine, state, command.kind);
+  resetCells();
   const trailing = trailingTypedRanges.get(prepared);
   if ((command.kind === 'insertText' || command.kind === 'replaceSelection') && command.payload.text === '' && collapsed(range) && !trailing) return result('noop');
   if ((command.kind === 'deleteBackward' || command.kind === 'deleteForward') && collapsed(range) && !prepared.cellRanges) return result('noop');
@@ -1748,7 +1759,7 @@ function applyPreparedDocxCommand(
     case 'setParagraphAttrs': engine.setParagraphAttrs(range, paragraphAttrs(command.payload.attrs), command.payload.suggesting); break;
     case 'applyParagraphStyle': engine.applyParagraphStyle(range, command.payload.styleId, command.payload.suggesting); break;
   }
-  resetCellSelectionForEdit(engine, state, command.kind);
+  resetCells();
   if (discrete) engine.addUndoBoundary();
   if (pastedOver) {
     state.lastPaste = inputPinned ? { range: pastedOver, version: engine.proposalEngine.version(), storedMarks: pastedMarks } : null;

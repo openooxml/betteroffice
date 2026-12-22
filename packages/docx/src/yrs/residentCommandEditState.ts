@@ -1,4 +1,4 @@
-import type { YrsHyperlinkAttrs, YrsLoc, YrsSelectionContext } from './index';
+import type { YrsHyperlinkAttrs, YrsLoc, YrsSelectionContext, YrsTableRange } from './index';
 import { readCommandSelection } from './residentCommandAnchors';
 import { readCellSelection, resolveLiveCell } from './residentCommandTableSelection';
 import { tableAnchors, type TablePayload } from './storyPlainText';
@@ -80,10 +80,10 @@ function validTablePayload(value: unknown): value is TablePayload {
         typeof cell.story === 'string' && (cell.tcPr === undefined || object(cell.tcPr))));
 }
 
-function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxCommandTableContext | null {
+function tableContext(engine: DocxWorkerCommandEngine, story: string, cellSelection?: YrsTableRange | null): DocxCommandTableContext | null {
   const focused = resolveLiveCell(engine, story);
   if (!focused || ![focused.tableIndex, focused.row, focused.column].every(Number.isSafeInteger)) return null;
-  const selected = readCellSelection(engine);
+  const selected = cellSelection === undefined ? readCellSelection(engine) : cellSelection;
   const sameTable = !!selected && selected.anchor.story === focused.story &&
     selected.anchor.tableIndex === focused.tableIndex &&
     selected.head.story === focused.story && selected.head.tableIndex === focused.tableIndex;
@@ -130,7 +130,8 @@ export function projectDocxEditState(
   engine: DocxWorkerCommandEngine,
   state: DocxWorkerCommandState,
   resolved = state.selection ? readCommandSelection(engine, state) : null,
-  context?: YrsSelectionContext
+  context?: YrsSelectionContext,
+  cellSelection?: YrsTableRange | null
 ): DocxEditState {
   const result: DocxEditState = {
     ...(state.activePart !== undefined ? { activePart: state.activePart } : {}),
@@ -157,7 +158,7 @@ export function projectDocxEditState(
     styleId: toolbar.styleId, alignment: toolbar.alignment,
   };
   result.hyperlink = hyperlinkAt(engine, selection.focus.story, selection.focus.paraId, selection.focus.offset);
-  result.tableContext = tableContext(engine, selection.focus.story);
+  result.tableContext = tableContext(engine, selection.focus.story, cellSelection);
   const revision = revisionAt(engine, state, selection.focus);
   if (revision !== undefined) result.currentRevisionId = revision;
   return result;
