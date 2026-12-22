@@ -1,4 +1,4 @@
 ---
 '@betteroffice/vsdx-i18n': patch
 ---
-The vsdx locale strings now follow the language passed to `createT` and format ICU plural messages, like the other locale packages.
+`createT` in the vsdx locale package now formats ICU plural messages, using the plural rules of the language you pass. The package still ships English strings only.

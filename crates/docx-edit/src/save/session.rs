@@ -1201,12 +1201,16 @@ fn core_stamp_source<'a>(
 fn verify_core_stamp(core: &[u8], options: &SessionSaveOptions) -> Result<(), Unsupported> {
     let document = parse_core_properties(core)?;
     let root = document.root().ok_or(Unsupported::PackageMetadata)?;
+    let modified_by = options
+        .modified_by
+        .as_deref()
+        .map(crate::ops::text::xml_text);
     for (name, value) in [
         (
             "dcterms:modified",
             options.update_modified_date.then_some(options.now.as_str()),
         ),
-        ("cp:lastModifiedBy", options.modified_by.as_deref()),
+        ("cp:lastModifiedBy", modified_by.as_deref()),
     ] {
         let Some(value) = value else { continue };
         let mut children = root.child_elements().filter(|child| child.name == name);

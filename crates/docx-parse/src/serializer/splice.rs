@@ -2925,30 +2925,26 @@ fn splice_story_part_inner(
     }
     let (source, breaks) = source_with_gained_breaks(source, recorded, part, patched)?;
     let source: &str = &source;
-    let planned: BTreeSet<u32> = part.changed.iter().copied().collect();
-    let mut patched_recording;
-    let recorded = if patched.is_empty() {
-        recorded
-    } else {
-        patched_recording = recorded.clone();
-        for (&ordinal, xml) in patched {
-            if !planned.contains(&ordinal) {
-                return None;
-            }
-            let projected = recorded.written.get(&ordinal)?;
-            let id = assignments
-                .get(&ordinal)
-                .cloned()
-                .or_else(|| paragraph_occurrences(projected)?.first()?.para_id.clone());
-            let xml = if let Some(id) = id {
-                patch_paragraph_ids(xml, &BTreeMap::from([(0, id)]), false)?
-            } else {
-                xml.clone()
-            };
-            patched_recording.written.insert(ordinal, xml);
+    let inserted = placed(recorded, &part.inserted)?;
+    let changed: BTreeSet<u32> = part.changed.iter().copied().collect();
+    let mut recording = Cow::Borrowed(recorded);
+    for (&ordinal, xml) in patched {
+        if !changed.contains(&ordinal) {
+            return None;
         }
-        &patched_recording
-    };
+        let projected = recorded.written.get(&ordinal)?;
+        let id = assignments
+            .get(&ordinal)
+            .cloned()
+            .or_else(|| paragraph_occurrences(projected)?.first()?.para_id.clone());
+        let xml = if let Some(id) = id {
+            patch_paragraph_ids(xml, &BTreeMap::from([(0, id)]), false)?
+        } else {
+            xml.clone()
+        };
+        recording.to_mut().written.insert(ordinal, xml);
+    }
+    let recorded = recording.as_ref();
     let written = &recorded.written;
     let removed: BTreeSet<u32> = part.removed.iter().copied().collect();
     if written.len() != part.paragraphs.len()
@@ -2961,8 +2957,6 @@ fn splice_story_part_inner(
     {
         return None;
     }
-    let inserted = placed(recorded, &part.inserted)?;
-    let changed: BTreeSet<u32> = part.changed.iter().copied().collect();
     let occurrences = paragraph_occurrences(source)?;
     let rows = row_edits(
         source,
@@ -3065,14 +3059,10 @@ fn splice_story_part_inner(
             }
         }
     });
-    let mut restored_recording;
-    let recorded = if restorations.is_empty() {
-        recorded
-    } else {
-        restored_recording = recorded.clone();
-        restored_recording.written.extend(restorations);
-        &restored_recording
-    };
+    if !restorations.is_empty() {
+        recording.to_mut().written.extend(restorations);
+    }
+    let recorded = recording.as_ref();
     let written = &recorded.written;
     let anchors: BTreeSet<u32> = inserted
         .iter()
@@ -3300,6 +3290,7 @@ fn splice_story_part_inner(
         edits.push((offset..offset, rank, (*xml).to_owned()));
     }
     admit_fragment_namespaces(&source, serialized, &edits)?;
+    keep_paragraph_sections(&source, serialized, recorded, &mut edits);
     let edits = edits
         .iter()
         .map(|(range, rank, xml)| (range.clone(), *rank, xml.as_str()))
@@ -3320,6 +3311,107 @@ fn splice_story_part_inner(
         extra.set(true);
     }
     Some(output)
+}
+
+fn section_parent(open: &[&Tag<'_>], inherited: &BTreeMap<String, String>) -> bool {
+    let [root, body, controls @ ..] = open else {
+        return false;
+    };
+    root.name == "w:document"
+        && body.name == "w:body"
+        && controls.chunks(2).all(|pair| {
+            matches!(pair, [sdt, content] if sdt.name == "w:sdt" && content.name == "w:sdtContent")
+        })
+        && !open[1..].iter().any(|tag| {
+            declares_namespace(tag)
+                || tag.attributes.iter().any(|(name, _)| {
+                    name.starts_with("mc:")
+                        || name.split_once(':').is_some_and(|(prefix, _)| {
+                            inherited.get(prefix).map(String::as_str)
+                                == Some(crate::paragraph_identity::MC_NAMESPACE)
+                        })
+                })
+        })
+}
+
+fn keep_paragraph_sections(
+    source: &str,
+    serialized: &str,
+    recorded: &RecordedParagraphs,
+    edits: &mut [(Range<usize>, u8, String)],
+) {
+    if recorded.sections.is_empty() {
+        return;
+    }
+    let Some(tags) = tags(source) else {
+        return;
+    };
+    let Some(root) = tags.first() else {
+        return;
+    };
+    let mut inherited = BTreeMap::new();
+    for (name, range) in &root.attributes {
+        if let Some(prefix) = name
+            .strip_prefix("xmlns:")
+            .or_else(|| (*name == "xmlns").then_some(""))
+        {
+            let Some(uri) = unescaped(source, range.clone()) else {
+                return;
+            };
+            let expected = match prefix {
+                "a" => Some(crate::xml::namespaces::A),
+                "pic" => Some(crate::xml::namespaces::PIC),
+                _ => crate::xml::canonical_namespace(prefix),
+            };
+            if let Some(expected) = expected
+                && uri != expected
+                && crate::xml::strict_namespace(expected) != Some(uri.as_str())
+            {
+                return;
+            }
+            inherited.insert(prefix.to_owned(), uri);
+        }
+    }
+    if inherited.get("w").map(String::as_str) != Some(W_NAMESPACE) {
+        return;
+    }
+    let mut replacements: HashMap<_, _> = edits
+        .iter_mut()
+        .filter(|(range, rank, _)| *rank == 2 && !range.is_empty())
+        .map(|edit| (edit.0.start, edit))
+        .collect();
+    let mut open: Vec<&Tag<'_>> = Vec::new();
+    let mut next = 0u32;
+    for tag in &tags {
+        if tag.end {
+            open.pop();
+            continue;
+        }
+        if tag.name == "w:p" {
+            let ordinal = next;
+            next += 1;
+            if let Some(properties) = recorded.sections.get(&ordinal)
+                && section_parent(&open, &inherited)
+                && let Some(edit) = replacements.remove(&tag.range.start)
+                && let Some(kept) = super::section_patch::keep_paragraph_section(
+                    &source[edit.0.clone()],
+                    &edit.2,
+                    properties,
+                    &inherited,
+                )
+            {
+                let candidate = (edit.0.clone(), edit.1, kept);
+                if admit_fragment_namespaces(source, serialized, std::slice::from_ref(&candidate))
+                    .is_some()
+                {
+                    *edit = candidate;
+                }
+            }
+        }
+        if !tag.empty {
+            open.push(tag);
+        }
+    }
 }
 
 fn admit_fragment_namespaces(
@@ -3685,6 +3777,7 @@ pub(crate) fn replace_story_part(
         reasons.push("field: replacement changes the field characters around it".to_owned());
         return None;
     }
+    keep_paragraph_sections(&source, serialized, recorded, &mut edits);
     let edits = edits
         .iter()
         .map(|(range, rank, xml)| (range.clone(), *rank, xml.as_str()))

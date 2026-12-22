@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use indexmap::IndexMap;
+use indexmap::map::Entry;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -766,7 +767,7 @@ fn write_package(
 
     if request.selective.is_none() {
         ensure_header_footer_parts(&relationships, &mut package)?;
-        ensure_numbering_part(request.numbering.as_ref(), &mut package);
+        ensure_numbering_part(request.numbering.as_ref(), &mut package)?;
     }
 
     let patched_comments = patched.get(COMMENTS_PART).and_then(|ids| {
@@ -2037,6 +2038,18 @@ impl StoryParts<'_> {
             .filter(|source| super::permissions::has_markers(source))
             .map(super::permissions::token_prefix);
         context.begin_splice(part.paragraphs.iter().copied(), token_prefix);
+        if !self.strict
+            && part.part == "word/document.xml"
+            && self.spliced.contains_key("word/document.xml")
+            && source.is_some()
+        {
+            context.record_sections(
+                part.changed
+                    .iter()
+                    .copied()
+                    .filter(|ordinal| model_only || !patched.contains_key(ordinal)),
+            );
+        }
         let serialized = serialize(context);
         let written = context.end_splice();
         let mut serialized = serialized?;
@@ -2410,7 +2423,7 @@ fn ensure_header_footer_parts(
     }
 
     let path = "word/_rels/document.xml.rels";
-    let mut relationships = RelationshipsIndex::parse(read_rels_or_stub(package, path));
+    let mut relationships = read_rels_or_stub(package, path)?;
     for (relationship_id, relationship_type, target, _) in parts {
         if relationships.xml_contains(&format!("Id=\"{relationship_id}\"")) {
             continue;
@@ -2423,13 +2436,18 @@ fn ensure_header_footer_parts(
     Ok(())
 }
 
-fn ensure_numbering_part(numbering: Option<&NumberingDefinitions>, package: &mut Package) {
-    let Some(numbering) = numbering else { return };
+fn ensure_numbering_part(
+    numbering: Option<&NumberingDefinitions>,
+    package: &mut Package,
+) -> Result<(), ParseError> {
+    let Some(numbering) = numbering else {
+        return Ok(());
+    };
     if numbering.abstract_nums.is_empty() && numbering.nums.is_empty() {
-        return;
+        return Ok(());
     }
     if package.contains("word/numbering.xml") {
-        return;
+        return Ok(());
     }
     package.set_text("word/numbering.xml", serialize_numbering_xml(numbering));
 
@@ -2445,7 +2463,7 @@ fn ensure_numbering_part(numbering: Option<&NumberingDefinitions>, package: &mut
     }
 
     let path = "word/_rels/document.xml.rels";
-    let mut relationships = RelationshipsIndex::parse(read_rels_or_stub(package, path));
+    let mut relationships = read_rels_or_stub(package, path)?;
     if !relationships.xml_contains("Target=\"numbering.xml\"") {
         let relationship_id = relationships.next_id();
         relationships.push_new(
@@ -2458,6 +2476,7 @@ fn ensure_numbering_part(numbering: Option<&NumberingDefinitions>, package: &mut
             package.set_text(path, updated);
         }
     }
+    Ok(())
 }
 
 fn serialize_comment_parts(
@@ -2548,11 +2567,11 @@ fn serialize_comment_parts(
             package.set_text(path, xml);
         }
     }
-    ensure_comment_parts(package);
+    ensure_comment_parts(package)?;
     Ok(())
 }
 
-fn ensure_comment_parts(package: &mut Package) {
+fn ensure_comment_parts(package: &mut Package) -> Result<(), ParseError> {
     let parts = [
         (
             "/word/comments.xml",
@@ -2601,10 +2620,11 @@ fn ensure_comment_parts(package: &mut Package) {
     }
 
     let path = "word/_rels/document.xml.rels";
-    let Some(relationships_xml) = package.text(path) else {
-        return;
+    let Some(bytes) = package.bytes(path) else {
+        return Ok(());
     };
-    let mut relationships = RelationshipsIndex::parse(relationships_xml);
+    let mut relationships =
+        RelationshipsIndex::parse(bytes, false, || package.original_bytes(path))?;
     for (part_name, _, target, relationship_type) in parts {
         if !package.contains(part_name.trim_start_matches('/'))
             || relationships.xml_contains(target)
@@ -2617,14 +2637,40 @@ fn ensure_comment_parts(package: &mut Package) {
     if let Some(updated) = relationships.serialize() {
         package.set_text(path, updated);
     }
+    Ok(())
 }
 
-fn read_rels_or_stub(package: &Package, path: &str) -> String {
-    normalize_relationships_root(
-        &package
-            .text(path)
-            .unwrap_or_else(|| EMPTY_RELS_XML.to_owned()),
-    )
+fn read_rels_or_stub(package: &Package, path: &str) -> Result<RelationshipsIndex, ParseError> {
+    let bytes = package.bytes(path).unwrap_or(EMPTY_RELS_XML.as_bytes());
+    RelationshipsIndex::parse(bytes, true, || package.original_bytes(path))
+}
+
+fn utf8_relationships(bytes: &[u8]) -> bool {
+    use quick_xml::events::Event;
+
+    if !crate::settings::is_valid_utf8_xml_text(bytes) {
+        return false;
+    }
+    let mut reader = quick_xml::Reader::from_reader(bytes);
+    reader.config_mut().trim_text(true);
+    let mut declared = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Decl(decl)) if !declared => {
+                declared = true;
+                if let Some(encoding) = decl.encoding()
+                    && !encoding.is_ok_and(|name| {
+                        name.eq_ignore_ascii_case(b"utf-8") || name.eq_ignore_ascii_case(b"utf8")
+                    })
+                {
+                    return false;
+                }
+            }
+            Ok(Event::Comment(_) | Event::PI(_)) => {}
+            Ok(Event::Start(_) | Event::Empty(_)) => return true,
+            _ => return false,
+        }
+    }
 }
 
 fn normalize_relationships_root(xml: &str) -> String {
@@ -2761,8 +2807,9 @@ fn warn_about_dangling_opaque_refs(
     });
 }
 
-fn find_max_relationship_id(xml: &str) -> u64 {
+fn find_max_relationship_id(xml: &str) -> (u64, bool) {
     let mut maximum = 0u64;
+    let mut multibyte = false;
     let mut cursor = 0usize;
     while let Some(relative) = xml[cursor..].find("Id=\"rId") {
         let start = cursor + relative + 7;
@@ -2773,9 +2820,14 @@ fn find_max_relationship_id(xml: &str) -> u64 {
         if let Ok(value) = digits.parse::<u64>() {
             maximum = maximum.max(value);
         }
-        cursor = start + digits.len().max(1);
+        cursor = start + digits.len();
+        if digits.is_empty() {
+            let width = xml[start..].chars().next().map_or(0, char::len_utf8);
+            multibyte |= width > 1;
+            cursor += width;
+        }
     }
-    maximum
+    (maximum, multibyte)
 }
 
 /// Attribute location: source XML span or staged `appended` element span.
@@ -2840,17 +2892,31 @@ struct RelationshipsIndex {
 }
 
 impl RelationshipsIndex {
-    fn parse(xml: String) -> Self {
+    fn parse<'a>(
+        bytes: &[u8],
+        normalize_root: bool,
+        source: impl FnOnce() -> Option<&'a [u8]>,
+    ) -> Result<Self, ParseError> {
+        let xml = String::from_utf8_lossy(bytes);
+        let xml = if normalize_root {
+            normalize_relationships_root(&xml)
+        } else {
+            xml.into_owned()
+        };
+        let (maximum, multibyte) = find_max_relationship_id(&xml);
+        if multibyte && source().is_some_and(|bytes| !utf8_relationships(bytes)) {
+            return Err(save_error("non-ASCII relationship ID in non-UTF-8 part"));
+        }
         let entries: Vec<RelationshipEntry> = relationship_tags(&xml)
             .map(|tag| RelationshipEntry::parse(&xml, tag))
             .collect();
-        Self {
-            next_number: find_max_relationship_id(&xml) + 1,
+        Ok(Self {
+            next_number: maximum.wrapping_add(1),
             existing_count: entries.len(),
             entries,
             xml,
             ..Self::default()
-        }
+        })
     }
 
     fn attr<'a>(&'a self, attr: &Option<Attr>) -> Option<&'a str> {
@@ -2978,7 +3044,7 @@ impl RelationshipsIndex {
                 .parse::<u64>()
                 .ok()
         }) {
-            self.next_number = self.next_number.max(number + 1);
+            self.next_number = self.next_number.max(number.wrapping_add(1));
         }
         let position = self.entries.len();
         let entry = RelationshipEntry::staged(self.appended.len(), &element);
@@ -3097,8 +3163,7 @@ fn process_image_part<'a>(
     image_number: &mut u64,
     extensions: &mut HashSet<String>,
 ) -> Result<(), ParseError> {
-    let mut relationships =
-        RelationshipsIndex::parse(read_rels_or_stub(package, relationships_path));
+    let mut relationships = read_rels_or_stub(package, relationships_path)?;
     for blocks in stories {
         visit_new_images(blocks, &mut |image| {
             let Some(source) = image
@@ -3448,11 +3513,10 @@ fn process_new_watermark_images(
         }
         let story_path = resolve_relative_path(&package.document_path, &relationship.target)?;
         let relationships_path = relationship_part_path(&story_path);
-        let rels = rels_parts
-            .entry(relationships_path.clone())
-            .or_insert_with(|| {
-                RelationshipsIndex::parse(read_rels_or_stub(package, &relationships_path))
-            });
+        let rels = match rels_parts.entry(relationships_path.clone()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(read_rels_or_stub(package, &relationships_path)?),
+        };
 
         if watermark_relationship_id
             .as_ref()
@@ -3578,7 +3642,7 @@ fn process_new_hyperlinks(
         package,
         "word/_rels/document.xml.rels",
         std::iter::once(&mut request.document.content),
-    );
+    )?;
     process_hyperlink_part(
         package,
         "word/_rels/footnotes.xml.rels",
@@ -3587,7 +3651,7 @@ fn process_new_hyperlinks(
             .iter_mut()
             .chain(request.footnotes.iter_mut())
             .map(|note| &mut note.content),
-    );
+    )?;
     process_hyperlink_part(
         package,
         "word/_rels/endnotes.xml.rels",
@@ -3596,7 +3660,7 @@ fn process_new_hyperlinks(
             .iter_mut()
             .chain(request.endnotes.iter_mut())
             .map(|note| &mut note.content),
-    );
+    )?;
     for (entries, relationship_type) in [
         (&mut request.header_entries, relationship_types::HEADER),
         (&mut request.footer_entries, relationship_types::FOOTER),
@@ -3614,7 +3678,7 @@ fn process_new_hyperlinks(
                 package,
                 &owner_relationships_path(package, &relationship.target)?,
                 std::iter::once(&mut story.content),
-            );
+            )?;
         }
     }
     Ok(())
@@ -3624,9 +3688,8 @@ fn process_hyperlink_part<'a>(
     package: &mut Package,
     relationships_path: &str,
     stories: impl Iterator<Item = &'a mut Vec<BlockContent>>,
-) {
-    let mut relationships =
-        RelationshipsIndex::parse(read_rels_or_stub(package, relationships_path));
+) -> Result<(), ParseError> {
+    let mut relationships = read_rels_or_stub(package, relationships_path)?;
     for blocks in stories {
         visit_hyperlinks(blocks, &mut |hyperlink| {
             // Bookmark anchors resolve inside the owning story and never need
@@ -3675,6 +3738,7 @@ fn process_hyperlink_part<'a>(
     if let Some(updated) = relationships.serialize() {
         package.set_text(relationships_path, updated);
     }
+    Ok(())
 }
 
 fn block_has_hyperlink(block: &BlockContent) -> bool {
@@ -4630,10 +4694,9 @@ pub fn update_core_properties(
         });
     }
     if let Some(modified_by) = modified_by.filter(|value| !value.is_empty()) {
-        let value = format!(
-            "<cp:lastModifiedBy>{}</cp:lastModifiedBy>",
-            escape_xml(modified_by)
-        );
+        let mut modifier = escape_xml(modified_by);
+        modifier.retain(crate::xml::is_legal_xml_character);
+        let value = format!("<cp:lastModifiedBy>{modifier}</cp:lastModifiedBy>");
         updated =
             replace_text_element(&updated, "cp:lastModifiedBy", &value).unwrap_or_else(|| {
                 insert_before_closing(&updated, "cp:coreProperties", &value)
@@ -6560,5 +6623,152 @@ mod tests {
         assert!(allocates(&written));
         let copied = spanning_field(json!([drawing_run("")]), json!([]));
         assert!(!allocates(&copied));
+    }
+
+    #[test]
+    fn relationship_id_scan_advances_past_digits_or_one_character() {
+        assert_eq!(find_max_relationship_id(r#"Id="rIdId="rId7""#), (0, false));
+        assert_eq!(find_max_relationship_id(r#"Id="rId3Id="rId7""#), (7, false));
+        assert_eq!(find_max_relationship_id(r#"Id="rIdéId="rId7""#), (7, true));
+        assert_eq!(find_max_relationship_id(r#"Id="rId"#), (0, false));
+    }
+
+    fn relationship_index(xml: &str) -> RelationshipsIndex {
+        RelationshipsIndex::parse(xml.as_bytes(), true, || Some(xml.as_bytes())).unwrap()
+    }
+
+    #[test]
+    fn relationship_ids_wrap_to_zero_after_existing_maximum() {
+        let xml = r#"<Relationships><Relationship Id="rId18446744073709551615"/></Relationships>"#;
+        let index = relationship_index(xml);
+        assert_eq!(index.next_id(), "rId0");
+    }
+
+    #[test]
+    fn relationship_ids_repeat_the_maximum_after_pushing_it() {
+        let xml = r#"<Relationships><Relationship Id="rId18446744073709551614"/></Relationships>"#;
+        let mut index = relationship_index(xml);
+        let id = index.next_id();
+        assert_eq!(id, "rId18446744073709551615");
+        index.push_new(id, "type", "a.xml".to_owned(), None);
+        assert_eq!(index.next_id(), "rId18446744073709551615");
+    }
+
+    #[test]
+    fn relationship_ids_survive_unicode_and_overflow_suffixes() {
+        const SUFFIXES: [&str; 13] = [
+            "",
+            "é",
+            "😀",
+            "1é",
+            "x",
+            "0",
+            "1",
+            "2",
+            "7",
+            "007",
+            "18446744073709551614",
+            "18446744073709551615",
+            "99999999999999999999999",
+        ];
+        for first in SUFFIXES {
+            for second in SUFFIXES {
+                let elements: Vec<String> = [first, second]
+                    .iter()
+                    .enumerate()
+                    .map(|(index, suffix)| {
+                        format!(
+                            "<Relationship Id=\"rId{suffix}\" Type=\"{}\" Target=\"target{index}.xml\"/>",
+                            relationship_types::HYPERLINK
+                        )
+                    })
+                    .collect();
+                let xml = format!(
+                    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}</Relationships>",
+                    elements.concat()
+                );
+                let mut index = relationship_index(&xml);
+                let existing: HashSet<String> = [first, second]
+                    .iter()
+                    .map(|suffix| format!("rId{suffix}"))
+                    .collect();
+                let mut added = Vec::new();
+                for number in 0..3 {
+                    let id = index.next_id();
+                    index.push_new(
+                        id.clone(),
+                        relationship_types::HYPERLINK,
+                        format!("new{number}.xml"),
+                        None,
+                    );
+                    added.push(id);
+                }
+                let wraps = [first, second]
+                    .iter()
+                    .any(|suffix| suffix.parse::<u64>().is_ok_and(|n| n >= u64::MAX - 1));
+                if !wraps {
+                    for id in &added {
+                        assert!(!existing.contains(id), "rId{first}, rId{second}: {id}");
+                    }
+                    let unique: HashSet<&String> = added.iter().collect();
+                    assert_eq!(unique.len(), added.len(), "rId{first}, rId{second}");
+                }
+                let serialized = index
+                    .serialize()
+                    .unwrap_or_else(|| panic!("rId{first}, rId{second}"));
+                for element in &elements {
+                    assert!(serialized.contains(element), "rId{first}, rId{second}");
+                }
+                for id in &added {
+                    assert!(serialized.contains(&format!("Id=\"{id}\"")));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn relationship_ids_survive_quoted_and_character_reference_ids() {
+        let elements = [
+            "<Relationship Id='rIdé' Type=\"type\" Target=\"a.xml\"/>",
+            "<Relationship Id='rId7' Type=\"type\" Target=\"b.xml\"/>",
+            "<Relationship Id=\"rId&#55;\" Type=\"type\" Target=\"c.xml\"/>",
+            "<Relationship Id=\"rId&#233;\" Type=\"type\" Target=\"d.xml\"/>",
+            "<Relationship Id='rId&#x1F600;' Type=\"type\" Target=\"e.xml\"/>",
+            "<Relationship Id=\"rId12\" Type=\"type\" Target=\"f.xml\"/>",
+        ];
+        let xml = format!(
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}</Relationships>",
+            elements.concat()
+        );
+        let mut index = relationship_index(&xml);
+        let mut added = Vec::new();
+        for number in 0..3 {
+            let id = index.next_id();
+            index.push_new(id.clone(), "type", format!("new{number}.xml"), None);
+            added.push(id);
+        }
+        assert_eq!(added.first().map(String::as_str), Some("rId13"));
+        let unique: HashSet<&String> = added.iter().collect();
+        assert_eq!(unique.len(), added.len());
+        let serialized = index.serialize().expect("serialized relationships");
+        for element in elements {
+            assert!(serialized.contains(element), "{serialized}");
+        }
+        for id in &added {
+            assert!(serialized.contains(&format!("Id=\"{id}\"")), "{serialized}");
+        }
+    }
+
+    #[test]
+    fn relationship_ids_after_ordinary_ids_are_next_numbers() {
+        let xml = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"type\" Target=\"a.xml\"/><Relationship Id=\"rId3\" Type=\"type\" Target=\"b.xml\"/><Relationship Id=\"rId12\" Type=\"type\" Target=\"c.xml\"/></Relationships>";
+        let mut index = relationship_index(xml);
+        let mut added = Vec::new();
+        for number in 0..3 {
+            let id = index.next_id();
+            index.push_new(id.clone(), "type", format!("new{number}.xml"), None);
+            added.push(id);
+        }
+        assert_eq!(added, ["rId13", "rId14", "rId15"]);
     }
 }

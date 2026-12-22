@@ -49,7 +49,7 @@ import * as workerCommentsHook from './useWorkerComments';
 import type { ReactSidebarItem } from '../../../plugin-api/types';
 import { toast } from 'sonner';
 import { buildReportIssueUrl } from '../../reportIssue';
-import { ToolbarCommandButton } from '../../toolbar/ToolbarCommand';
+import { ToolbarCommand, ToolbarCommandButton } from '../../toolbar/ToolbarCommand';
 import * as toolbarView from '../DocxEditorToolbar';
 import { useEditorChrome } from '../../EditorToolbarContext';
 import { systemAutosaveTimers } from '../../../../../../shared/autosave/autosave';
@@ -60,7 +60,7 @@ await loadMenuList();
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
-const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
+const { act, cleanup, fireEvent, render, waitFor, within } = await import('@testing-library/react');
 const restorers: (() => void)[] = [];
 const source = Uint8Array.of(1, 2, 3);
 const peerlessProps: DocxEditorProps = {
@@ -3046,6 +3046,73 @@ test('hybrid opt-in remounts the editor when toggled', async () => {
   expect(renderer).toHaveBeenCalled();
   expect(view.queryByTestId('docx-worker-paged-editor')).toBeNull();
   expect(workers).toHaveLength(1);
+});
+
+async function workerPasteMenu() {
+  const fragment = { paragraphs: [{ text: 'Rich sample' }] };
+  const read = mock(async () => [{
+    types: ['text/html'],
+    getType: async () => new Blob([clipboardHtml.clipboardFragmentHtml(fragment)]),
+  }]);
+  const readText = mock(async () => 'Plain sample');
+  const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { read, readText } });
+  restorers.push(() => {
+    if (original) Object.defineProperty(navigator, 'clipboard', original);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  });
+  const allowed = spyOn(clipboard, 'isPasteFragmentAllowed').mockReturnValue(true);
+  restorers.push(() => allowed.mockRestore());
+  const view = render(<DocxEditor {...peerlessProps} toolbar={<ToolbarCommand id="paste" />} />);
+  await waitFor(() => expect(view.getByRole('button', { name: 'Paste' }).getAttribute('aria-disabled')).toBeNull());
+  const arrow = view.queryByRole('button', { name: 'Paste options' });
+  expect(arrow).not.toBeNull();
+  fireEvent.click(arrow!);
+  const [paste, plain] = within(view.getByRole('menu', { name: 'Paste options' })).getAllByRole('menuitem');
+  return { view, paste, plain, read, readText };
+}
+
+test('worker Paste reads a rich fragment once', async () => {
+  const { paste, read, readText } = await workerPasteMenu();
+  fireEvent.click(paste!);
+  await waitFor(() => expect(workers[0]!.text).toBe('Rich sample'));
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(read.mock.calls.length + readText.mock.calls.length).toBe(1);
+});
+
+test('the shared worker Paste command currently reads twice when the clipboard has no HTML', async () => {
+  const { paste, read, readText } = await workerPasteMenu();
+  read.mockResolvedValueOnce([{
+    types: ['text/plain'],
+    getType: async () => new Blob(['Plain sample']),
+  }]);
+  fireEvent.click(paste!);
+  await waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
+    type: 'edit',
+    command: expect.objectContaining({ kind: 'replaceSelection', payload: expect.objectContaining({ text: 'Plain sample' }) }),
+  })));
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(readText).toHaveBeenCalledTimes(1);
+  expect(read.mock.calls.length + readText.mock.calls.length).toBe(2);
+});
+
+test('worker Paste text only reads plain text once', async () => {
+  const { plain, read, readText } = await workerPasteMenu();
+  fireEvent.click(plain!);
+  await waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
+    type: 'edit',
+    command: expect.objectContaining({ kind: 'replaceSelection', payload: expect.objectContaining({ text: 'Plain sample' }) }),
+  })));
+  expect(readText).toHaveBeenCalledTimes(1);
+  expect(read.mock.calls.length + readText.mock.calls.length).toBe(1);
+});
+
+test('worker Paste shows the existing message for a refused fragment submission', async () => {
+  const { view, paste } = await workerPasteMenu();
+  workers[0]!.refuseNextEdit = true;
+  fireEvent.click(paste!);
+  await waitFor(() => expect(view.getByText('The paste could not be completed. Nothing was changed.')).toBeTruthy());
+  expect(workers[0]!.text).toBe('');
 });
 
 test('context paste follows a peer edit but refuses a document replacement while the clipboard read is pending', async () => {
