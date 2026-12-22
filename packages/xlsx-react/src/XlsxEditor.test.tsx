@@ -67,6 +67,7 @@ import * as workbookLoader from '../../xlsx/src/wasm/loader';
 import { XlsxWorkerEditor } from './worker/XlsxWorkerEditor';
 import type { XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import { MOUNTED } from './__fixtures__/mounted';
+import { pasteCells } from './__fixtures__/paste';
 import { isClientMessage, isHostMessage } from '../../../shared/office-session/protocol';
 
 const WASM = resolve(import.meta.dir, '../../xlsx/src/wasm/generated/xlsx_wasm_bg.wasm');
@@ -2835,7 +2836,7 @@ describe('async XLSX structure commands', () => {
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText } });
       try {
         fireEvent.keyDown(editor.view.getByTestId('xlsx-scroll'), {
-          key: 'v', ...(isMacPlatform() ? { metaKey: true } : { ctrlKey: true }),
+          key: 'v', shiftKey: worker, ...(isMacPlatform() ? { metaKey: true } : { ctrlKey: true }),
         });
         expect(readText).toHaveBeenCalled();
         await act(async () => {
@@ -7617,7 +7618,7 @@ describe('selection actions across hidden rows', () => {
     await move('ArrowRight', focus.row, focus.col);
   }
 
-  async function checkClipboard(grid: HTMLElement, handle: WorkbookHandle, action: ClipboardAction, commits?: CellAddr[]) {
+  async function checkClipboard(grid: HTMLElement, handle: WorkbookHandle, action: ClipboardAction, worker: boolean, commits?: CellAddr[]) {
     const clipboard = gatedClipboard();
     const capture = spyOn(CellClipboard.prototype, 'capture');
     const editCells = spyOn(handle, 'editCells');
@@ -7629,7 +7630,8 @@ describe('selection actions across hidden rows', () => {
       if (action === 'cut') await waitFor(() => expect(editCells).toHaveBeenCalledTimes(1), MOUNTED);
       else await waitFor(() => expect(capture).toHaveBeenCalledTimes(1), MOUNTED);
       expect(clipboard.state.items).toHaveLength(1);
-      expect(await navigator.clipboard.readText()).toBe('pen\tX\t5\r\nink\tY\t2\r\npad\tX\t8');
+      const text = await navigator.clipboard.readText();
+      expect(text).toBe('pen\tX\t5\r\nink\tY\t2\r\npad\tX\t8');
       if (action === 'cut') {
         expect(capture).not.toHaveBeenCalled();
         const cleared = source.flatMap((row, i) => row.map((_, col) => ({ row: i + 1, col, input: '' })));
@@ -7649,7 +7651,8 @@ describe('selection actions across hidden rows', () => {
       expect(editCells).not.toHaveBeenCalled();
       expect(handle.historyState().undoDepth).toBe(0);
       if (action === 'copy and paste') {
-        fireEvent.keyDown(grid, { key: 'v', ctrlKey: true });
+        if (worker) pasteCells(fireEvent, grid, text, html);
+        else fireEvent.keyDown(grid, { key: 'v', ctrlKey: true });
         await waitFor(() => expect(editCells).toHaveBeenCalledTimes(1), MOUNTED);
         const pasted = source.flatMap((row, i) => row.map((input, col) => ({ row: i + 1, col, input })));
         expect(editCells.mock.calls).toEqual([[0, pasted]]);
@@ -7747,7 +7750,7 @@ describe('selection actions across hidden rows', () => {
         await act(async () => { expect((api as XlsxEditorApi).selectCells(0, { anchor, focus })).toBe(true); });
       }
       if (action === 'copy' || action === 'cut' || action === 'copy and paste') {
-        await checkClipboard(grid, handle, action, gate ? commits : undefined);
+        await checkClipboard(grid, handle, action, worker, gate ? commits : undefined);
         return;
       }
       const applyOps = spyOn(handle, 'applyOps');

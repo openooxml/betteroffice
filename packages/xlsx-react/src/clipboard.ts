@@ -147,6 +147,13 @@ export function parseCellClipboardText(text: string): string[][] {
   return rows;
 }
 
+export async function readCellPaste(data: Pick<DataTransfer, 'types' | 'getData'> | null) {
+  const text = validateClipboardText(data?.getData('text/plain') ?? '');
+  const html = data?.types.includes('text/plain') && data.types.includes('text/html')
+    ? validateClipboardText(data.getData('text/html')) : null;
+  return { text, html };
+}
+
 export async function readCellClipboard(): Promise<{ text: string; html?: string | null }> {
   const reading = navigator.clipboard.readText().then(validateClipboardText);
   void reading.catch(() => {});

@@ -21,7 +21,7 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReduc
 import type { KeyboardEvent, MouseEvent, SetStateAction, SyntheticEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { createXlsxCommandController, XlsxCommandAdmissionError, XlsxHostRefusalError } from '../commands/createXlsxCommandStore';
-import { isMacPlatform } from '../commands/descriptors';
+import { isMacPlatform, matchesChord } from '../commands/descriptors';
 import { useContextMenu } from '../../../../shared/react-toolbar/ContextMenu';
 import type { OverflowMenuEntry } from '../../../../shared/react-toolbar/MenuList';
 import { xlsxContextMenuEntries, type XlsxContextFreezeTarget } from '../contextMenu/menus';
@@ -30,7 +30,7 @@ import { REFUSAL_CAUSE_KEYS, type XlsxRefusalCause } from '../commands/refusalCa
 import type { XlsxCommandFailureCode } from '../commands/types';
 import type { InputDraft, InputSeal } from '../commands/inputCoordinator';
 import { inPluginChrome, pluginEventStore } from '../commands/pluginEvents';
-import { useCommandShortcuts } from '../commands/useCommandShortcuts';
+import { isTextField, useCommandShortcuts } from '../commands/useCommandShortcuts';
 import { useSaveRequest } from '../commands/useSaveRequest';
 import { usePeerlessWorkerXlsxCommands } from '../commands/usePeerlessWorkerXlsxCommands';
 import { WorkerInputRefusal } from '../commands/workerInputErrors';
@@ -72,7 +72,9 @@ import {
   PeerlessWorkerPaintSource, type WorkerFramePaint, type WorkerPaintRequest, type WorkerPaintResult,
 } from './PeerlessWorkerPaintSource';
 
-import { CellClipboard, clipboardHtml, newClipboardMarker, parseCellClipboardText, readCellClipboard, type CellPaste } from '../clipboard';
+import {
+  CellClipboard, clipboardHtml, newClipboardMarker, parseCellClipboardText, readCellClipboard, readCellPaste, type CellPaste,
+} from '../clipboard';
 import { WorkerCellEcho } from './WorkerCellEcho';
 import { WorkerDraftController, type WorkerNativeDraft } from './WorkerDraftController';
 import { PeerlessWorkerInputs } from './PeerlessWorkerInputs';
@@ -2231,7 +2233,31 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     if (!cell || !start || !frame || cell.row !== start.row || cell.col !== start.col) return;
     followLink(cell.row, cell.col);
   };
+  const armedPaste = useRef<((access: ReturnType<typeof clipboardAccess>) => void) | null>(null);
+  useLayoutEffect(() => {
+    const win = scrollRef.current?.ownerDocument.defaultView;
+    if (!win) return;
+    const onPaste = (event: ClipboardEvent) => {
+      const paste = armedPaste.current;
+      armedPaste.current = null;
+      const grid = scrollRef.current;
+      if (!paste || !grid) return;
+      const active = (grid.getRootNode() as Document | ShadowRoot).activeElement;
+      if (!grid.contains(active) || isTextField(active) || inPluginChrome(active)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const read = readCellPaste(event.clipboardData);
+      void read.catch(() => {});
+      paste({ read });
+    };
+    win.addEventListener('paste', onPaste, true);
+    return () => {
+      armedPaste.current = null;
+      win.removeEventListener('paste', onPaste, true);
+    };
+  }, []);
   const onKeyDown = (event: KeyboardEvent) => {
+    armedPaste.current = null;
     if (fromPlugin(event) || !run?.ready || run.failure || !selectionRef.current || !viewRef.current ||
       draftController.isComposing('formula') || commands.claimsKey(event)) return;
     const mod = event.metaKey || event.ctrlKey;
@@ -2275,9 +2301,15 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     if (pressed) {
       const kind = pressed === 'pastePlainText' ? 'paste' : pressed;
       if (clipboardAllowed(kind)) {
-        const access = pressed === 'pastePlainText' ? plainClipboardAccess() : clipboardAccess(kind);
-        const refuse = () => access.reject?.(new XlsxCommandAdmissionError('editor-unavailable'));
-        afterNavigation(() => draftController.getSnapshot().cell ? refuse() : clipboard(kind, access), refuse);
+        const apply = (access: ReturnType<typeof clipboardAccess>) => {
+          const refuse = () => access.reject?.(new XlsxCommandAdmissionError('editor-unavailable'));
+          afterNavigation(() => draftController.getSnapshot().cell ? refuse() : clipboard(kind, access), refuse);
+        };
+        if (pressed === 'paste' && matchesChord('Mod+v', event, isMacPlatform())) {
+          armedPaste.current = apply;
+          return;
+        }
+        apply(pressed === 'pastePlainText' ? plainClipboardAccess() : clipboardAccess(kind));
       }
       event.preventDefault(); return;
     }
@@ -2387,6 +2419,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
             role="group" aria-roledescription={t('a11y.gridRoleDescription')}
             aria-label={sheets.find((sheet) => sheet.index === active)?.name || t('a11y.gridLabel')}
             onFocus={(event) => { if (event.target === event.currentTarget) announceRef.current?.(); }}
+            onBlur={() => { armedPaste.current = null; }}
             onMouseDown={onMouseDown} onMouseMove={onMouseMove} onClick={onClick}
             onDoubleClick={(event) => {
               if (fromPlugin(event) || point(event).chart) return;

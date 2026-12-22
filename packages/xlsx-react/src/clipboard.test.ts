@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { CellClipboard, clipboardMarker, newClipboardMarker, parseCellClipboardText, readCellClipboard } from './clipboard';
+import { CellClipboard, clipboardMarker, newClipboardMarker, parseCellClipboardText, readCellClipboard, readCellPaste } from './clipboard';
 
 const owner = {};
 const range = { top: 0, left: 2, bottom: 0, right: 2 };
@@ -26,6 +26,40 @@ async function withClipboard(clipboard: Partial<Clipboard>, operation: () => Pro
 }
 
 describe('cell clipboard', () => {
+  function transfer(data: Record<string, string>) {
+    return { types: Object.keys(data), getData: (type: string) => data[type] ?? '' };
+  }
+
+  test('missing, empty, HTML-only and image-only data paste like empty text', async () => {
+    for (const data of [null, transfer({}), transfer({ 'text/html': '<b>value</b>' }), transfer({ 'image/png': 'image' })]) {
+      const read = await readCellPaste(data);
+      expect(read).toEqual({ text: '', html: null });
+      expect(parseCellClipboardText(read.text)).toEqual([]);
+    }
+  });
+
+  test('bounds pasted text and HTML in UTF-8 bytes', async () => {
+    const large = '€'.repeat(6 * 1024 * 1024);
+    for (const type of ['text/plain', 'text/html']) {
+      await expect(readCellPaste(transfer({ 'text/plain': text, [type]: large }))).rejects.toThrow('Clipboard exceeds the 16 MiB limit');
+    }
+  });
+
+  for (const cut of [false, true]) {
+    test(`event and async reads recognize the same ${cut ? 'cut' : 'copy'} marker`, async () => {
+      const { clipboard, html } = captured(cut);
+      const data = transfer({ 'text/plain': text, 'text/html': html });
+      const item = { types: data.types, getType: async () => new Blob([html]) } as unknown as ClipboardItem;
+      await withClipboard({ readText: async () => text, read: async () => [item] }, async () => {
+        const event = await readCellPaste(data);
+        const asyncRead = await readCellClipboard();
+        const paste = clipboard.paste(owner, event.text, range, event.html);
+        expect(paste?.cut).toBe(cut);
+        expect(paste).toEqual(clipboard.paste(owner, asyncRead.text, range, asyncRead.html));
+      });
+    });
+  }
+
   test('copy retains source coordinates and tiles per destination cell', () => {
     const { paste } = captured();
     expect(paste({ top: 2, left: 2, bottom: 3, right: 3 })?.edits).toEqual([
