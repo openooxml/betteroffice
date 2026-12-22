@@ -2,6 +2,7 @@ import { clipboardPictureFiles, readClipboardPictures, type PictureRefusal } fro
 import type { PresentationCommandSelected } from '@betteroffice/pptx/worker';
 import { PptxCommandAdmissionError } from '../commands/createPptxCommandStore';
 import { sameSelection } from './peerlessClipboard';
+import { peerlessKnownState } from './peerlessViewStore';
 import { insertPeerlessPicture, peerlessInsertionOrigin, type PeerlessInsertionOrigin } from './usePeerlessInsertion';
 import type { PeerlessPresentation } from './usePeerlessPresentation';
 
@@ -28,11 +29,15 @@ async function capturePictureTarget(run: PeerlessPresentation): Promise<Presenta
 
 async function requirePictureTarget(run: PeerlessPresentation,
   captured: PresentationCommandSelected | null): Promise<void> {
-  await run.store.fence();
-  run.require();
-  const view = run.store.getSnapshot();
-  if (view.composition || !run.inputEnabled || !samePictureSelection(captured, view.selection))
-    throw new PptxCommandAdmissionError('target-changed');
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await run.store.fence();
+    run.require();
+    const view = run.store.getSnapshot();
+    if (view.composition || !run.inputEnabled || !samePictureSelection(captured, view.selection))
+      throw new PptxCommandAdmissionError('target-changed');
+    if (peerlessKnownState(run.store)) return;
+  }
+  throw new PptxCommandAdmissionError('target-changed');
 }
 
 async function process(run: PeerlessPresentation, files: readonly File[], origin: PeerlessInsertionOrigin,
@@ -50,7 +55,8 @@ async function process(run: PeerlessPresentation, files: readonly File[], origin
     for (let index = 0; index < pictures.length; index++) {
       const picture = pictures[index]!;
       const file = new File([picture.bytes], picture.name || 'Picture', { type: picture.type });
-      await insertPeerlessPicture(origin, file, index, () => requirePictureTarget(run, target));
+      const keepSelection = target && target.kind !== 'object' && target.kind !== 'shape' ? target : null;
+      await insertPeerlessPicture(origin, file, { offset: index, guard: () => requirePictureTarget(run, target), keepSelection });
       if (!run.current) return;
       target = await capturePictureTarget(run);
       if (!run.current) return;

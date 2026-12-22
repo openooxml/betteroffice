@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
 import type { ShapeRect } from '@betteroffice/pptx';
-import type { PresentationCommandAck } from '@betteroffice/pptx/worker';
+import type { PresentationCommandAck, PresentationCommandSelection } from '@betteroffice/pptx/worker';
 import { DEFAULT_EDITOR_TEXT_STYLE } from '@betteroffice/pptx/worker';
 import { MAX_PICTURE_BYTES, pictureFileType } from '../../../../shared/clipboard-picture';
 import { shapePresetFromTool, type PptxEditorTool } from '../components/toolbarTypes';
@@ -60,10 +60,10 @@ function requireOrigin(origin: PeerlessInsertionOrigin): void {
 const PICTURE_STEP = 228600;
 
 export async function insertPeerlessPicture(origin: PeerlessInsertionOrigin, file: File,
-  offset = 0, guard?: () => Promise<void>): Promise<PresentationCommandAck> {
+  options: { offset?: number; guard?: () => Promise<void>; keepSelection?: PresentationCommandSelection | null } = {}): Promise<PresentationCommandAck> {
   requireOrigin(origin);
   const prepared = await peerlessImagePreparation.prepare(file, origin.run);
-  if (guard) await guard();
+  if (options.guard) await options.guard();
   requireOrigin(origin);
   const run = origin.run;
   const size = run.client.state.size;
@@ -71,11 +71,14 @@ export async function insertPeerlessPicture(origin: PeerlessInsertionOrigin, fil
   const scale = Math.min(frame.width * 0.5 / prepared.width, frame.height * 0.5 / prepared.height, 1);
   const width = prepared.width * scale * size.width / frame.width;
   const height = prepared.height * scale * size.height / frame.height;
-  const rect = { x: Math.round((size.width - width) / 2) + offset * PICTURE_STEP,
-    y: Math.round((size.height - height) / 2) + offset * PICTURE_STEP,
+  const rect = { x: Math.round((size.width - width) / 2) + (options.offset ?? 0) * PICTURE_STEP,
+    y: Math.round((size.height - height) / 2) + (options.offset ?? 0) * PICTURE_STEP,
     width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height)) };
-  const ack = await run.store.dispatch({ kind: 'insertPicture', payload: { ...prepared,
+  const operation = run.store.dispatch({ kind: 'insertPicture', payload: { ...prepared,
     slideId: origin.slideId, name: file.name || 'Picture', rect, inputTime: performance.now(), undoGroup: 'picture' } });
+  // Keep the caret behind the picture so later typing chains after it.
+  if (options.keepSelection) run.store.setSelection(options.keepSelection);
+  const ack = await operation;
   run.require();
   return ack;
 }

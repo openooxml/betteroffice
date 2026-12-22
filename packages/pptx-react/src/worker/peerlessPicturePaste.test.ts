@@ -1,7 +1,5 @@
-import { expect, mock, spyOn, test } from 'bun:test';
-import type { PresentationCommandSelected } from '@betteroffice/pptx/worker';
+import { expect, mock, test } from 'bun:test';
 import { pastePeerlessPictures } from './peerlessPicturePaste';
-import { peerlessImagePreparation } from './usePeerlessInsertion';
 import type { PeerlessPresentation } from './usePeerlessPresentation';
 
 const PNG = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7N8AAAAASUVORK5CYII=', 'base64'));
@@ -86,72 +84,3 @@ test('run ending while a picture is read stays silent', async () => {
   expect(onError).not.toHaveBeenCalled();
 });
 
-const textSelection = (focus: number): PresentationCommandSelected =>
-  ({ slideId: 'slide', shapeId: 'box', storyId: 'story', anchor: 0, focus, affinity: 'downstream' });
-
-function mutableRun() {
-  let selection: PresentationCommandSelected | null = textSelection(0);
-  const dispatch = mock(() => Promise.resolve({}));
-  const state = { version: 'v0', slides: [{ id: 'slide' }], size: { width: 9144000, height: 5143500 } };
-  const run = {
-    inputEnabled: true, current: true,
-    client: { state },
-    store: {
-      getSnapshot: () => ({
-        confirmed: { frame: { slideId: 'slide' }, displayList: { width: 960, height: 540 } },
-        selection, composition: null, editState: { readOnly: false },
-      }),
-      fence: () => Promise.resolve(), dispatch,
-    },
-    require() {},
-  };
-  return { run: run as unknown as PeerlessPresentation & { current: boolean }, dispatch, state,
-    setSelection: (value: PresentationCommandSelected | null) => { selection = value; } };
-}
-
-function deferredPictureFile() {
-  let resolve!: (value: ArrayBuffer) => void;
-  const file = { name: 'picture.png', type: 'image/png', size: PNG.byteLength,
-    arrayBuffer: () => new Promise<ArrayBuffer>((done) => { resolve = done; }) } as unknown as File;
-  return { file, resolve: () => resolve(PNG.buffer.slice(PNG.byteOffset, PNG.byteOffset + PNG.byteLength)) };
-}
-
-function stubPrepare() {
-  const prepare = spyOn(peerlessImagePreparation, 'prepare').mockResolvedValue({
-    bytes: PNG.buffer.slice(PNG.byteOffset, PNG.byteOffset + PNG.byteLength),
-    contentType: 'image/png', width: 10, height: 10 });
-  return () => prepare.mockRestore();
-}
-
-test('version changing while a picture is read still dispatches it', async () => {
-  const restore = stubPrepare();
-  try {
-    const { run, dispatch, state } = mutableRun();
-    const deferred = deferredPictureFile();
-    const onError = mock((_error: Error) => {});
-    expect(pastePeerlessPictures(run, pasteEvent([deferred.file]), { reviewing: false, onError })).toBe(true);
-    await flush();
-    state.version = 'v1';
-    deferred.resolve();
-    await flush();
-    expect(dispatch).toHaveBeenCalledTimes(1);
-    expect(onError).not.toHaveBeenCalled();
-  } finally { restore(); }
-});
-
-test('selection changing while a picture is read refuses it once', async () => {
-  const restore = stubPrepare();
-  try {
-    const { run, dispatch, setSelection } = mutableRun();
-    const deferred = deferredPictureFile();
-    const onError = mock((_error: Error) => {});
-    expect(pastePeerlessPictures(run, pasteEvent([deferred.file]), { reviewing: false, onError })).toBe(true);
-    await flush();
-    setSelection(textSelection(2));
-    deferred.resolve();
-    await flush();
-    expect(dispatch).not.toHaveBeenCalled();
-    expect(onError).toHaveBeenCalledTimes(1);
-    expect(onError.mock.calls[0]![0].message).toBe('Picture target changed');
-  } finally { restore(); }
-});

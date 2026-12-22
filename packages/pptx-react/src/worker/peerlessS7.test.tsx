@@ -226,6 +226,10 @@ function paste(target: Element, files: File[], text = '') {
 
 const pictureCommands = () => commands.filter((command) => command.kind === 'insertPicture');
 
+function typeText(input: Element, text: string) {
+  for (const letter of text) input.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: letter, bubbles: true, cancelable: true }));
+}
+
 async function storyTexts(): Promise<string[]> {
   const read = (await bounded(client.read())).result;
   if (!read.ok) throw new Error(read.failure.message);
@@ -251,28 +255,78 @@ test('paste_picture_in_text_box_inserts_and_skips_filename', async () => {
   paste(input, [pngFile()], 'picture.png');
   await waitFor(() => expect(pictureCommands()).toHaveLength(1));
   await bounded(client.flush());
-  expect(client.state.selection?.kind).toBe('object');
+  expect(client.state.selection?.kind).not.toBe('object');
+  expect(client.state.selection).toMatchObject({ anchor: 0, focus: 0 });
   expect(imageCount()).toBe(1);
   expect(await storyTexts()).not.toContain('picture.png');
 });
 
+test('paste_picture_in_text_box_keeps_typing_same_turn_and_after_ack', async () => {
+  const onError = mock((_error: Error) => {});
+  const { view, stage, canvas, point } = await open(false, false, onError);
+  const input = await editTextBox(view, stage, canvas, point);
+  stubPrepare();
+  paste(input, [pngFile()], 'picture.png');
+  await waitFor(() => expect(pictureCommands()).toHaveLength(1));
+  act(() => { typeText(input, 'xy'); });
+  await bounded(client.flush());
+  await act(async () => { typeText(input, 'z'); await bounded(client.flush()); });
+  expect(onError).not.toHaveBeenCalled();
+  expect(await storyTexts()).toContain('xyz');
+  expect(imageCount()).toBe(1);
+  expect(client.state.selection?.kind).not.toBe('object');
+  expect(client.state.selection).toMatchObject({ anchor: 3, focus: 3 });
+});
+
+test('undo_after_text_box_picture_paste_removes_only_picture', async () => {
+  const { view, stage, canvas, point } = await open();
+  const input = await editTextBox(view, stage, canvas, point);
+  stubPrepare();
+  paste(input, [pngFile()], 'picture.png');
+  await waitFor(() => expect(pictureCommands()).toHaveLength(1));
+  await bounded(client.flush());
+  expect(imageCount()).toBe(1);
+  await bounded(client.dispatch({ kind: 'undo', payload: { inputTime: 1, undoGroup: 'undo' } }));
+  expect(imageCount()).toBe(0);
+  expect(await storyTexts()).toContain('');
+  expect(client.state.selection?.kind).not.toBe('object');
+});
+
+test('two_pictures_in_text_box_keep_typing', async () => {
+  const onError = mock((_error: Error) => {});
+  const { view, stage, canvas, point } = await open(false, false, onError);
+  const input = await editTextBox(view, stage, canvas, point);
+  stubPrepare();
+  act(() => { paste(input, [pngFile('a.png'), pngFile('b.png')], 'a.png'); typeText(input, 'x'); });
+  await waitFor(() => expect(pictureCommands()).toHaveLength(2));
+  await act(async () => { typeText(input, 'yz'); await bounded(client.flush()); });
+  expect(onError).not.toHaveBeenCalled();
+  expect(await storyTexts()).toContain('xyz');
+  expect(imageCount()).toBe(2);
+  expect(client.state.selection?.kind).not.toBe('object');
+});
+
 test('paste_picture_with_shape_selected', async () => {
-  const { view, stage, select } = await open();
+  const { stage, select } = await open();
   await select();
   stubPrepare();
   paste(stage, [pngFile()], 'picture.png');
   await waitFor(() => expect(pictureCommands()).toHaveLength(1));
   await bounded(client.flush());
+  expect(client.state.selection?.kind).toBe('object');
   expect(imageCount()).toBe(1);
 });
 
 test('paste_picture_with_nothing_selected', async () => {
-  const { view, stage, canvas, point } = await open();
+  const { stage, canvas, point } = await open();
   act(() => { fireEvent.pointerDown(canvas, point(900, 500)); fireEvent.pointerUp(stage, point(900, 500)); });
   await waitFor(() => expect(client.state.selection).toBeNull());
   stubPrepare();
   paste(stage, [pngFile()], 'picture.png');
   await waitFor(() => expect(pictureCommands()).toHaveLength(1));
+  await bounded(client.flush());
+  expect(client.state.selection?.kind).toBe('object');
+  expect(imageCount()).toBe(1);
 });
 
 test('paste_picture_from_slide_strip_button', async () => {
@@ -287,16 +341,19 @@ test('paste_picture_from_slide_strip_button', async () => {
 test('paste_picture_command_matches_picker', async () => {
   const { view, stage } = await open();
   stubPrepare();
-  paste(stage, [pngFile()], 'picture.png');
-  await waitFor(() => expect(pictureCommands()).toHaveLength(1));
-  await bounded(client.flush());
-  const pasted = pictureCommands()[0]!.payload as Record<string, unknown>;
-  await bounded(client.dispatch({ kind: 'undo', payload: { inputTime: 1, undoGroup: 'undo' } }));
   fireEvent.click(view.getByRole('button', { name: 'Insert image' }));
   fireEvent.change(view.getByLabelText('Insert picture'), { target: { files: [pngFile()] } });
+  await waitFor(() => expect(pictureCommands()).toHaveLength(1));
+  await bounded(client.flush());
+  const pickedCommand = pictureCommands()[0]!;
+  if (pickedCommand.kind !== 'insertPicture') throw new Error('Expected a picture command');
+  const picked = pickedCommand.payload;
+  paste(stage, [pngFile()], 'picture.png');
   await waitFor(() => expect(pictureCommands()).toHaveLength(2));
-  const picked = pictureCommands()[1]!.payload as Record<string, unknown>;
-  for (const key of ['slideId', 'name', 'rect', 'contentType']) expect(picked[key]).toEqual(pasted[key]);
+  const pastedCommand = pictureCommands()[1]!;
+  if (pastedCommand.kind !== 'insertPicture') throw new Error('Expected a picture command');
+  const pasted = pastedCommand.payload;
+  for (const key of ['slideId', 'name', 'rect', 'contentType'] as const) expect(picked[key]).toEqual(pasted[key]);
 });
 
 test('text_plus_picture_pastes_only_text', async () => {
@@ -397,6 +454,26 @@ test('slide_change_while_picture_is_read_reports_and_inserts_nothing', async () 
   await act(async () => { pending.resolve(); });
   await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
   expect(pictureCommands()).toHaveLength(0);
+});
+
+test('version_change_while_picture_is_read_still_inserts_it', async () => {
+  const onError = mock((_error: Error) => {});
+  const { stage } = await open(false, false, onError);
+  const pending = deferredPrepare();
+  paste(stage, [pngFile()], 'picture.png');
+  await waitFor(() => expect(pending.prepare).toHaveBeenCalledTimes(1));
+  const version = client.state.version;
+  await act(async () => {
+    await bounded(client.dispatch({ kind: 'invoke', payload: { method: 'setSlideNotes',
+      args: [client.state.slides[0]!.id, 'Speaker notes'], inputTime: 1, undoGroup: 'notes' } }));
+    await bounded(client.flush());
+  });
+  expect(client.state.version).not.toBe(version);
+  await act(async () => { pending.resolve(); });
+  await waitFor(() => expect(pictureCommands()).toHaveLength(1));
+  await bounded(client.flush());
+  expect(onError).not.toHaveBeenCalled();
+  expect(imageCount()).toBe(1);
 });
 
 test('two_pasted_pictures_are_offset_with_two_undo_steps', async () => {
