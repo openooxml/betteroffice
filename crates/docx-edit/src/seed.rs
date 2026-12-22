@@ -1407,8 +1407,16 @@ impl SourceMetadata {
         self.styles.style(style_id).is_some()
     }
 
-    pub(crate) fn run_style_shows_text(&self, style_id: Option<&str>) -> bool {
-        boolean(field(self.styles.run_style_own(style_id), "hidden")) == Some(false)
+    /// Whether one style hides text and another turns hidden off: how the two combine in a run is
+    /// in doubt.
+    pub(crate) fn styles_disagree_on_hidden(&self) -> bool {
+        let styles = self.styles.styles.values().chain(&self.styles.doc_defaults);
+        let any = |hidden| {
+            styles
+                .clone()
+                .any(|style| boolean(field(style.get("rPr"), "hidden")) == Some(hidden))
+        };
+        any(true) && any(false)
     }
 
     pub(crate) fn table_style_hides_text(&self, style_id: Option<&str>) -> bool {
@@ -1453,10 +1461,10 @@ impl SourceMetadata {
     }
 
     pub(crate) fn hidden_result_run(&self, style: Option<&str>, run: &Value, text: &str) -> bool {
-        let direct = run.get("formatting");
-        let formatting = self.styles.effective_run_formatting(style, direct);
+        let formatting = self
+            .styles
+            .effective_run_formatting(style, run.get("formatting"));
         boolean(field(formatting.as_ref(), "hidden")) == Some(true)
-            && !self.run_style_shows_text(string(field(direct, "styleId")))
             && cached_run_texts(run).flat_map(str::bytes).eq(text.bytes())
     }
 
