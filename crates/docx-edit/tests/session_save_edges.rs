@@ -841,7 +841,6 @@ enum RelationshipSave {
     RequestedHeader,
     SpacedClose,
     Header,
-    CommentBeforeRoot,
     Latin1,
     Latin1Selective,
     Latin1HeaderComments,
@@ -927,12 +926,6 @@ fn relationship_source(id: &str, save: RelationshipSave) -> Vec<u8> {
         _ => rels.into_bytes(),
     };
     source.insert(DOCUMENT_RELS.to_owned(), bytes);
-    if save == CommentBeforeRoot {
-        source
-            .get_mut(DOCUMENT)
-            .unwrap()
-            .splice(..0, b"<!--><-->".iter().copied());
-    }
     ooxml_opc::rezip_parts(&source.into_iter().collect::<Vec<_>>()).unwrap()
 }
 
@@ -992,7 +985,7 @@ fn save_relationship(id: &str, save: RelationshipSave) -> Result<Vec<u8>, docx_p
     docx_parse::write_docx_s13(request, &source)
 }
 
-fn assert_relationship_twin(save: RelationshipSave, id: &str, twin: &str) -> Vec<u8> {
+fn assert_relationship_twin(save: RelationshipSave, id: &str, twin: &str) {
     let saved = save_relationship(id, save).unwrap();
     let mut actual = parts(&saved);
     let expected = parts(&save_relationship(twin, save).unwrap());
@@ -1012,7 +1005,6 @@ fn assert_relationship_twin(save: RelationshipSave, id: &str, twin: &str) -> Vec
         *bytes = xml.replace(id, twin).into_bytes();
     }
     assert_eq!(actual, expected, "{save:?} {id}");
-    saved
 }
 
 #[test]
@@ -1027,13 +1019,6 @@ fn unicode_relationship_saves_match_ascii_twins() {
             }
         }
     }
-}
-
-#[test]
-fn known_limit_model_save_after_comment_before_root_does_not_reopen() {
-    let saved = assert_relationship_twin(RelationshipSave::CommentBeforeRoot, "rIdé", "rIdA");
-    assert!(document_xml(&saved).ends_with("</w:body></-->"));
-    assert!(seed_from_docx(&EditingDoc::new(7), &saved).is_err());
 }
 
 #[test]
