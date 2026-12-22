@@ -17,6 +17,7 @@ export const AUTOSAVE_MAX_MS = 5 * 60 * 1000;
 const MAX_UPLOADS_PER_SAVE = 3;
 export const HEARTBEAT_TIMEOUT_MS = 60 * 1000;
 export const HOLD_FLUSH_MS = 30 * 60 * 1000;
+const HOLD_LAST_TRY_MS = 60 * 1000;
 export const TOKEN_EXPIRY_WARNING_MS = 5 * 60 * 1000;
 const TOKEN_EXPIRY_SAVE_MS = 15 * 1000;
 export const OUR_LOCK_PREFIX = "bo1:";
@@ -176,6 +177,8 @@ export class FileSession {
   #lastUpdateAt = 0;
   #everHadEditor = false;
   #holdPending = false;
+  #holdUntil = 0;
+  #holdTries = 0;
   #refreshTimer: ReturnType<typeof setTimeout> | null = null;
   #autosaveTimer: ReturnType<typeof setTimeout> | null = null;
   #holdTimer: ReturnType<typeof setTimeout> | null = null;
@@ -471,8 +474,7 @@ export class FileSession {
     canWrite = user.canWrite && this.#viewOnlyReason === null;
     if (this.#isConnectedEditor(user) && this.dirty && !this.#holdPending && this.#autosaveTimer === null) this.#scheduleAutosave();
     if (this.#holdPending && this.#isConnectedEditor(user)) {
-      this.#holdPending = false;
-      this.#clearTimer("hold");
+      this.#endHold();
       if (this.dirty) {
         await this.#saveInternal({ tokenUser: user, isAutosave: false, isExitSave: false, by: user.id });
       }
@@ -873,6 +875,7 @@ export class FileSession {
 
   #scheduleRefresh(): void {
     this.#clearTimer("refresh");
+    if (this.#holdPending) return;
     if ((!this.#lockHeld && !this.#lockNeedsRecovery) || this.#state !== "open") return;
     const backoff = Math.min(1000 * 2 ** Math.min(Math.max(this.#refreshFailures - 1, 0), 6), 60000);
     let delay = this.#refreshFailures > 0 || !this.#lockHeld ? backoff : LOCK_REFRESH_MS;
@@ -958,12 +961,13 @@ export class FileSession {
     return null;
   }
 
-  /** Skips every handle with this user's token. A 401 ends them; the others are out only if another writer is accepted, and a leaver's token is given up. */
+  /** Skips every handle with this user's token. A 401 ends them; the others are out only if another writer is accepted. A leaver's token is given up while an editor is connected. */
   #refuse(user: UserSession, err: WopiHostError, tried: Set<string>, refused: UserSession[]): void {
+    const editorConnected = this.#connectedEditors().length > 0;
     for (const candidate of this.#history) {
       if (candidate.accessToken !== user.accessToken) continue;
       tried.add(candidate.id);
-      this.#unsavedLeavers.delete(candidate);
+      if (editorConnected) this.#unsavedLeavers.delete(candidate);
     }
     if (err.kind === "unauthorized") this.#markTokenDead(user);
     else refused.push(user);
@@ -1070,13 +1074,21 @@ export class FileSession {
   #scheduleAutosaveRetry(): void {
     this.#clearTimer("autosave");
     if (this.#deps.autosave === false || !this.dirty || this.#state !== "open") return;
+    let delay = AUTOSAVE_DEBOUNCE_MS;
+    if (this.#holdPending) {
+      const left = this.#holdUntil - HOLD_LAST_TRY_MS - this.#now();
+      if (left <= 0) return;
+      delay = Math.min(delay * 2 ** this.#holdTries, left);
+      this.#holdTries += 1;
+    }
     this.#autosaveTimer = this.#scheduler.setTimeout(() => {
       this.#enqueueTask(() => this.#runAutosave());
-    }, AUTOSAVE_DEBOUNCE_MS);
+    }, delay);
   }
 
   async #runAutosave(): Promise<void> {
     if (this.#state !== "open" || !this.dirty) return;
+    if (this.#holdPending && !this.#lockHeld) await this.#refreshLockNow();
     const versionBefore = this.#replica?.version ?? 0;
     const tokenUser = this.#leader ?? (await this.#refreshLeader()) ?? this.#pickToken([]);
     if (!tokenUser) {
@@ -1113,8 +1125,7 @@ export class FileSession {
     this.#enqueueTask(async () => {
       if (this.#state !== "open" || !this.#users.has(user.id) || !user.connected || user.connectionGeneration !== generation) return;
       if (this.#holdPending && this.#isConnectedEditor(user)) {
-        this.#holdPending = false;
-        this.#clearTimer("hold");
+        this.#endHold();
       }
       await this.#refreshLeader();
       if (this.dirty) this.#scheduleAutosave();
@@ -1476,10 +1487,16 @@ export class FileSession {
     return false;
   }
 
+  /** Keeps unsaved edits while no editor is connected. The save is tried again with the access of those who left; the lock lasts as long as the wait. */
   #enterHold(): void {
-    this.#holdPending = true;
-    const base = this.#lastLockRefreshAt || this.#now();
-    const delay = Math.max(0, base + HOLD_FLUSH_MS - this.#now());
+    if (!this.#holdPending) {
+      this.#holdPending = true;
+      this.#holdTries = 0;
+      this.#holdUntil = (this.#lastLockRefreshAt || this.#now()) + HOLD_FLUSH_MS;
+    }
+    const delay = Math.max(0, this.#holdUntil - this.#now());
+    this.#scheduleRefresh();
+    this.#scheduleAutosaveRetry();
     this.#clearTimer("hold");
     this.#holdTimer = this.#scheduler.setTimeout(() => {
       this.#enqueueTask(async () => {
@@ -1496,6 +1513,14 @@ export class FileSession {
       });
     }, delay);
     this.#log("warn", "no valid token for final flush, holding the session");
+  }
+
+  /** An editor is connected again: their access replaces that of the users who left. */
+  #endHold(): void {
+    this.#holdPending = false;
+    this.#clearTimer("hold");
+    this.#unsavedLeavers.clear();
+    this.#scheduleRefresh();
   }
 
   async #closeFinal(deleteJournal: boolean): Promise<void> {

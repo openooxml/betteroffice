@@ -204,26 +204,118 @@ describe("the token of a user who left", () => {
     }
   });
 
-  test("is not used again after the host refuses it", async () => {
+  test("is not used again after a refusal while an editor is connected", async () => {
     const statuses: Record<string, number> = {};
     const h = refusingHost(statuses);
     const a = await joinEditor(h, "tok-a");
-    const typing = await typist(a.session, a);
+    const b = await joinEditor(h, "tok-b");
+    const { session } = a;
+    const typing = await typist(session, a);
     try {
       typing.type("refused ");
-      statuses["tok-a"] = 403;
-      await a.session.leave(a.user.id);
-      expect(putTokens(h)).toEqual(["tok-a"]);
-      expect(a.session.awaitingFlushToken).toBe(true);
-      const calls = h.calls.length;
-      await h.clock.advance(5 * AUTOSAVE_DEBOUNCE_MS);
-      expect(h.calls.length).toBe(calls);
-      const b = await joinEditor(h, "tok-b");
-      expect(b.session).toBe(a.session);
-      expect(await saved(h, "refused")).toBe(true);
+      await session.leave(b.user.id);
+      statuses["tok-a"] = statuses["tok-b"] = 403;
+      expect((await session.requestSave(a.user.id)).saved).toBe(false);
+      delete statuses["tok-b"];
+      const before = h.calls.length;
+      expect((await session.requestSave(a.user.id)).saved).toBe(false);
+      expect(h.calls.slice(before).map((call) => call.token)).toEqual(["tok-a"]);
     } finally {
       typing.destroy();
-      a.session.abandon();
+      session.abandon();
+    }
+  });
+
+  /** The only editor leaves with unsaved edits while the host answers with that status. */
+  async function lastOneLeaves(status: number) {
+    const statuses: Record<string, number> = {};
+    const h = refusingHost(statuses);
+    const a = await joinEditor(h, "tok-a");
+    const { session } = a;
+    const lost: unknown[] = [];
+    session.on("lostFlush", (event) => lost.push(event));
+    const typing = await typist(session, a);
+    typing.type("last-edit ");
+    typing.destroy();
+    statuses["tok-a"] = status;
+    const before = h.calls.length;
+    await session.leave(a.user.id);
+    expect(session.awaitingFlushToken).toBe(true);
+    return { h, session, statuses, lost, calls: () => h.calls.slice(before) };
+  }
+
+  for (const status of [403, 404]) {
+    test(`saves the last edits when the host refuses them with ${status} for a while`, async () => {
+      const { h, session, statuses, lost } = await lastOneLeaves(status);
+      try {
+        await h.clock.advance(30_000);
+        expect(putTokens(h)).toEqual(["tok-a", "tok-a"]);
+        delete statuses["tok-a"];
+        await h.clock.advance(59_000);
+        expect(putTokens(h).length).toBe(2);
+        await h.clock.advance(1_000);
+        expect(putTokens(h).length).toBe(3);
+        expect(await saved(h, "last-edit")).toBe(true);
+        expect(h.host.files.get("file1")!.lock).toBeNull();
+        expect(session.state).toBe("closed");
+        expect(lost).toEqual([]);
+      } finally {
+        session.abandon();
+      }
+    });
+  }
+
+  test("only repeats the last save, seven times in all, when the host keeps refusing it", async () => {
+    const { h, session, lost, calls } = await lastOneLeaves(404);
+    try {
+      await h.clock.advance(29 * 60_000);
+      expect(calls().map((call) => call.token)).toEqual(Array(7).fill("tok-a"));
+      expect(putTokens(h).length).toBe(7);
+      expect(session.state).toBe("open");
+      await h.clock.advance(60 * 60_000);
+      expect(putTokens(h).length).toBe(7);
+      expect(session.state).toBe("closed");
+      expect(lost).toHaveLength(1);
+      expect(await saved(h, "last-edit")).toBe(false);
+    } finally {
+      session.abandon();
+    }
+  });
+
+  test("saves the last edits when the host is back only shortly before the end", async () => {
+    const { h, session, statuses } = await lastOneLeaves(503);
+    try {
+      await h.clock.advance(28 * 60_000);
+      expect(session.dirty).toBe(true);
+      delete statuses["tok-a"];
+      await h.clock.advance(60_000);
+      expect(await saved(h, "last-edit")).toBe(true);
+      expect(session.state).toBe("closed");
+    } finally {
+      session.abandon();
+    }
+  });
+
+  test("is dropped as soon as another editor is there", async () => {
+    const { h, session, statuses, calls } = await lastOneLeaves(403);
+    try {
+      await h.clock.advance(30_000);
+      delete statuses["tok-a"];
+      const answer = h.host.fetch.bind(h.host);
+      let refusing = true;
+      h.host.fetch = async (request: Request) =>
+        refusing && request.headers.get("X-WOPI-Override") === "PUT" ? new Response(null, { status: 403 }) : answer(request);
+      const before = calls().length;
+      const b = await joinEditor(h, "tok-b");
+      expect(b.session).toBe(session);
+      expect(session.awaitingFlushToken).toBe(false);
+      expect(session.dirty).toBe(true);
+      refusing = false;
+      await h.clock.advance(AUTOSAVE_DEBOUNCE_MS);
+      expect(await saved(h, "last-edit")).toBe(true);
+      expect(new Set(calls().slice(before).map((call) => call.token))).toEqual(new Set(["tok-b"]));
+    } finally {
+      session.abandon();
     }
   });
 
