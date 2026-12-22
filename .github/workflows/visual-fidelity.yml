@@ -179,7 +179,7 @@ jobs:
         id: runner
         run: echo "image=$ImageVersion" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24"
 
@@ -375,7 +375,7 @@ jobs:
         with:
           bun-version: "1.4.3"
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24"
 
@@ -449,7 +449,8 @@ jobs:
               echo "$warning (timed out)"
               sudo pkill -KILL -x apt-get || true
               sudo pkill -KILL -x dpkg || true
-              sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=10s 3m dpkg --configure -a || true
+              sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=10s 3m sh -c 'until dpkg --configure -a || [ $? -ne 2 ]; do sleep 5; done' ||
+                echo "::warning::dpkg's repair did not finish within 3 minutes; its lock may still be held"
             else
               echo "$warning"
             fi
@@ -574,7 +575,7 @@ jobs:
           path: .source/native-source
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24"
 
@@ -782,7 +783,7 @@ jobs:
           name: docx-native-fonts
           path: ${{ runner.temp }}/native-fonts
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24"
 
@@ -1016,7 +1017,7 @@ jobs:
           ref: ${{ matrix.channel == 'published' && needs.prepare.outputs.xlsx-published-source || needs.prepare.outputs.source-sha }}
           path: .source/native-source
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24"
       - uses: ./.workflow-tools/.github/actions/rust-toolchain
@@ -1103,7 +1104,7 @@ jobs:
         with:
           name: xlsx-native-commit
           path: ${{ runner.temp }}/native/commit
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -1200,7 +1201,7 @@ jobs:
           ref: ${{ matrix.channel == 'published' && needs.prepare.outputs.pptx-published-source || needs.prepare.outputs.source-sha }}
           path: .source/native-source
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24"
       - uses: ./.workflow-tools/.github/actions/rust-toolchain
@@ -1287,7 +1288,7 @@ jobs:
         with:
           name: pptx-native-commit
           path: ${{ runner.temp }}/native/commit
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -1404,7 +1405,7 @@ jobs:
         if: inputs.private_corpus
         env: *private-read
         run: node scripts/office-quality/private-step.mjs fetch-plan -- node scripts/office-quality/private-store.mjs get visual-fidelity-plan "$RUNNER_TEMP/fidelity-plan"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -1505,7 +1506,7 @@ jobs:
           ref: ${{ matrix.source }}
           path: .source/roundtrip-source
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24"
       - uses: ./.workflow-tools/.github/actions/rust-toolchain
@@ -1589,7 +1590,7 @@ jobs:
         with:
           name: roundtrip-native-${{ matrix.format }}-commit
           path: ${{ runner.temp }}/roundtrip-native/commit
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -1718,7 +1719,7 @@ jobs:
           name: ${{ matrix.format }}-native-commit
           path: ${{ runner.temp }}/native/commit
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24"
 
@@ -1797,7 +1798,7 @@ jobs:
           SOURCE_SHA: ${{ needs.prepare.outputs.source-sha }}
         run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24"
 
@@ -2121,7 +2122,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24"
 

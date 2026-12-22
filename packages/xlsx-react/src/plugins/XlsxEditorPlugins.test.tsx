@@ -1411,7 +1411,7 @@ describe('XlsxEditor plugins', () => {
       release();
     }
     const more = view.getByTestId('xlsx-toolbar-more');
-    act(() => more.focus());
+    await act(() => more.focus());
     fireEvent.keyDown(more, { key: 'ArrowDown' });
     const overflow = view.getByRole('menu', { name: 'More toolbar items' });
     const toolbarButton = within(overflow).queryByRole('menuitem', { name: /^Gesture bold/ })
@@ -1555,7 +1555,7 @@ describe('XlsxEditor plugins', () => {
     ]);
 
     const more = view.getByTestId('xlsx-toolbar-more');
-    act(() => more.focus());
+    await act(() => more.focus());
     fireEvent.keyDown(more, { key: 'ArrowDown' });
     const menu = view.getByRole('menu', { name: 'More toolbar items' });
     const entry = within(menu).getByRole('menuitemcheckbox', { name: /^Mark/ });
@@ -1798,7 +1798,7 @@ describe('XlsxEditor plugins', () => {
     const version = api().handle.version();
     const scroll = view.getByTestId('xlsx-scroll');
     const field = view.getByTestId('panel-input');
-    act(() => field.focus());
+    await act(() => field.focus());
     const reversed = { anchor: { row: 3, col: 2 }, focus: { row: 1, col: 0 } };
     expect(
       await act(() =>
@@ -2847,23 +2847,24 @@ describe('XlsxEditor plugin adapters', () => {
 
     fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'F2' });
     const cell = view.getByTestId('xlsx-cell-editor') as HTMLInputElement;
-    act(() => cell.focus());
+    await act(() => cell.focus());
     fireEvent.compositionStart(cell);
     fireEvent.change(cell, { target: { value: '日本' } });
-    let settled = false;
-    const composing = context()
-      .read.readCells({ ranges: [b3] })
-      .then((result) => {
-        settled = true;
+    const order: string[] = [];
+    let composing!: Promise<typeof read>;
+    await act(async () => {
+      composing = context().read.readCells({ ranges: [b3] }).then((result) => {
+        order.push('read');
         return result;
       });
-    await settle(50);
-    expect(settled).toBe(false);
+    });
     fireEvent.change(cell, { target: { value: '日本語' } });
     const composed = await act(async () => {
       fireEvent.compositionEnd(cell);
+      order.push('compositionEnd');
       return composing;
     });
+    expect(order).toEqual(['compositionEnd', 'read']);
     expect(composed).toMatchObject({ ok: true, version: api().handle.version() });
     if (composed.ok) expect(composed.ranges[0].cells[0][0].displayText).toBe('日本語');
   });

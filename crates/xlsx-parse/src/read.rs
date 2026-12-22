@@ -249,12 +249,11 @@ fn typed_part_name(
 /// `/{type_suffix}`.
 fn rel_target_by_type(data: &[u8], type_suffix: &str) -> Result<Option<String>, ParseError> {
     let mut reader = reader(data);
-    let mut buf = Vec::new();
     let mut depth = 0;
     let needle = format!("/{type_suffix}");
 
     loop {
-        match next_event(&mut reader, &mut buf, &mut depth)? {
+        match next_event(&mut reader, &mut depth)? {
             Event::Start(e) if local_name(&e) == b"Relationship" => {
                 if let (Some(ty), Some(target)) = (attr(&e, b"Type")?, attr(&e, b"Target")?)
                     && ty.ends_with(&needle)
@@ -337,7 +336,6 @@ pub(crate) fn workbook_defined_names(data: &[u8]) -> Result<Vec<DefinedName>, Pa
 
 fn parse_workbook_xml(data: &[u8]) -> Result<WorkbookMeta, ParseError> {
     let mut reader = reader(data);
-    let mut buf = Vec::new();
     let mut depth = 0;
     let mut date_system = DateSystem::V1900;
     let mut full_precision = true;
@@ -349,7 +347,7 @@ fn parse_workbook_xml(data: &[u8]) -> Result<WorkbookMeta, ParseError> {
     let mut defined_name_bytes = 0usize;
 
     loop {
-        match next_event(&mut reader, &mut buf, &mut depth)? {
+        match next_event(&mut reader, &mut depth)? {
             Event::Start(e) if depth == 1 => check_workbook_root(&e)?,
             Event::Start(e) => match local_name(&e).as_slice() {
                 // the save rewrites the root's `sheets` child, so only it lists sheets
@@ -385,7 +383,7 @@ fn parse_workbook_xml(data: &[u8]) -> Result<WorkbookMeta, ParseError> {
                         .and_then(|value| value.parse::<u32>().ok())
                         .map(SheetId);
                     let hidden = attr(&e, b"hidden")?.is_some_and(|value| is_truthy(&value));
-                    let formula = collect_text(&mut reader, &mut buf, &mut depth)?;
+                    let formula = collect_text(&mut reader, &mut depth)?;
                     let defined = DefinedName {
                         name,
                         formula,
@@ -447,12 +445,11 @@ impl Relationship {
 /// map relationship id -> relationship metadata from a `.rels` part.
 fn parse_rels(data: &[u8]) -> Result<BTreeMap<String, Relationship>, ParseError> {
     let mut reader = reader(data);
-    let mut buf = Vec::new();
     let mut depth = 0;
     let mut map = BTreeMap::new();
 
     loop {
-        match next_event(&mut reader, &mut buf, &mut depth)? {
+        match next_event(&mut reader, &mut depth)? {
             Event::Start(e) if local_name(&e) == b"Relationship" => {
                 if let (Some(id), Some(target)) = (attr(&e, b"Id")?, attr(&e, b"Target")?) {
                     let kind = attr(&e, b"Type")?;
@@ -533,14 +530,13 @@ fn parse_table(data: &[u8], sheet: SheetId) -> Result<Option<ParsedTable>, Parse
     #[cfg(test)]
     TABLE_PARSES.set(TABLE_PARSES.get() + 1);
     let mut reader = reader(data);
-    let mut buf = Vec::new();
     let mut depth = 0;
     let mut table: Option<Table> = None;
     let mut style = None;
     let mut alternates: Vec<TableAlternate> = Vec::new();
     let mut columns = None;
     loop {
-        match next_event(&mut reader, &mut buf, &mut depth)? {
+        match next_event(&mut reader, &mut depth)? {
             Event::Start(e) if depth == 1 && local_name(&e) == b"table" => {
                 let Some(reference) = attr(&e, b"ref")? else {
                     return Ok(None);
@@ -684,18 +680,17 @@ fn relationship_part_path(path: &str) -> String {
 /// noting which entries carried formatted runs.
 fn parse_shared_strings(data: &[u8]) -> Result<(Vec<String>, BTreeSet<usize>), ParseError> {
     let mut reader = reader(data);
-    let mut buf = Vec::new();
     let mut depth = 0;
     let mut strings = Vec::new();
     let mut rich = BTreeSet::new();
 
     loop {
-        match next_event(&mut reader, &mut buf, &mut depth)? {
+        match next_event(&mut reader, &mut depth)? {
             Event::Start(e) if local_name(&e) == b"si" => {
                 if strings.len() >= MAX_SHARED_STRINGS {
                     return Err(ParseError::TooManyStrings);
                 }
-                let (text, runs) = collect_string_item(&mut reader, &mut buf, &mut depth)?;
+                let (text, runs) = collect_string_item(&mut reader, &mut depth)?;
                 if runs {
                     rich.insert(strings.len());
                 }
@@ -708,38 +703,54 @@ fn parse_shared_strings(data: &[u8]) -> Result<(Vec<String>, BTreeSet<usize>), P
     Ok((strings, rich))
 }
 
-/// [`collect_text`] over a string item (`<si>` or `<is>`), and whether it holds `<r>` runs.
+/// [`collect_text`] over a string item (`<si>` or `<is>`) without its `<rPh>` phonetic text,
+/// and whether it holds `<r>` runs.
 fn collect_string_item(
     reader: &mut quick_xml::Reader<&[u8]>,
-    buf: &mut Vec<u8>,
     depth: &mut usize,
 ) -> Result<(String, bool), ParseError> {
     let target = *depth;
     let mut out = String::new();
     let mut runs = false;
     let mut text: Option<(usize, String)> = None;
+    let mut phonetic: Option<usize> = None;
     loop {
-        match next_event(reader, buf, depth)? {
-            Event::Start(e) => {
-                if *depth == target + 1 && local_name(&e) == b"r" {
+        match next_event(reader, depth)? {
+            Event::Start(e) if phonetic.is_none() => {
+                let name = local_name(&e);
+                if *depth == target + 1 && name == b"r" {
                     runs = true;
                 }
-                if text.is_none() && local_name(&e) == b"t" {
+                if name == b"rPh" {
+                    phonetic = Some(*depth);
+                } else if text.is_none() && name == b"t" {
                     text = Some((*depth, String::new()));
                 }
             }
-            Event::Text(t) => {
+            Event::Text(t) if phonetic.is_some() => {
+                t.xml10_content().map_err(xml_err)?;
+            }
+            Event::Text(t) if phonetic.is_none() => {
                 push_item_text(&mut text, &mut out, &t.xml10_content().map_err(xml_err)?)
             }
-            Event::CData(t) => {
+            Event::CData(t) if phonetic.is_some() => {
+                t.xml10_content().map_err(xml_err)?;
+            }
+            Event::CData(t) if phonetic.is_none() => {
                 push_item_text(&mut text, &mut out, &t.xml10_content().map_err(xml_err)?)
             }
-            Event::GeneralRef(r) => {
+            Event::GeneralRef(r) if phonetic.is_some() => {
+                resolve_entity(&r.decode().map_err(xml_err)?)?;
+            }
+            Event::GeneralRef(r) if phonetic.is_none() => {
                 let name = r.decode().map_err(xml_err)?;
                 push_item_text(&mut text, &mut out, &resolve_entity(&name)?);
             }
             Event::End(_) if *depth < target => break,
             Event::End(_) => {
+                if phonetic.is_some_and(|opened| *depth < opened) {
+                    phonetic = None;
+                }
                 if let Some((_, value)) = text.take_if(|(opened, _)| *depth < *opened) {
                     out.push_str(&unescape_name(&value));
                 }
@@ -834,7 +845,6 @@ fn parse_worksheet(
     dxfs: &[DifferentialFormat],
 ) -> Result<Sheet, ParseError> {
     let mut reader = reader(data);
-    let mut buf = Vec::new();
     let mut depth = 0;
     let mut sheet = Sheet::new(name);
     let mut cur_row: Option<u32> = None;
@@ -852,7 +862,7 @@ fn parse_worksheet(
     let mut has_pane = false;
 
     loop {
-        match next_event(&mut reader, &mut buf, &mut depth)? {
+        match next_event(&mut reader, &mut depth)? {
             Event::Start(e) if cur.is_some() => {
                 let Some(c) = cur.as_mut() else {
                     continue;
@@ -875,9 +885,9 @@ fn parse_worksheet(
                     continue;
                 }
                 match name.as_slice() {
-                    b"v" => c.value_text = Some(collect_text(&mut reader, &mut buf, &mut depth)?),
+                    b"v" => c.value_text = Some(collect_text(&mut reader, &mut depth)?),
                     b"f" => {
-                        let text = collect_text(&mut reader, &mut buf, &mut depth)?;
+                        let text = collect_text(&mut reader, &mut depth)?;
                         if c.formula.is_some() && !direct {
                             continue;
                         }
@@ -889,7 +899,7 @@ fn parse_worksheet(
                         facts.source.alternate_formulas |= alternate_depth > 0;
                     }
                     b"is" => {
-                        let (text, runs) = collect_string_item(&mut reader, &mut buf, &mut depth)?;
+                        let (text, runs) = collect_string_item(&mut reader, &mut depth)?;
                         c.inline_text = Some(text);
                         c.inline_runs = runs;
                     }
@@ -1074,13 +1084,12 @@ fn parse_auto_filter(data: &[u8]) -> Result<Option<xlsx_model::AutoFilter>, Pars
         return Ok(None);
     };
     let mut reader = reader(&source.bytes);
-    let mut buf = Vec::new();
     let mut depth = 0;
     let mut range = None;
     let mut filter_columns = Vec::new();
     let mut has_sort_state = false;
     loop {
-        match next_event(&mut reader, &mut buf, &mut depth)? {
+        match next_event(&mut reader, &mut depth)? {
             Event::Start(e) | Event::Empty(e) => match local_name(&e).as_slice() {
                 b"autoFilter" if range.is_none() => {
                     range = attr(&e, b"ref")?.and_then(|value| CellRange::parse_a1(&value).ok());
@@ -1120,7 +1129,6 @@ fn parse_conditional_formats(
 ) -> Result<Vec<ConditionalFormatting>, ParseError> {
     let bom = crate::xml::utf8_bom_len(data);
     let mut reader = reader(data);
-    let mut buf = Vec::new();
     let mut depth = 0usize;
     let mut groups: Vec<ConditionalFormatting> = Vec::new();
     let mut group: Option<ConditionalFormatting> = None;
@@ -1130,7 +1138,7 @@ fn parse_conditional_formats(
     let mut next_id = 1u64;
     loop {
         let before = bom + reader.buffer_position() as usize;
-        let event = next_event(&mut reader, &mut buf, &mut depth)?;
+        let event = next_event(&mut reader, &mut depth)?;
         let after = bom + reader.buffer_position() as usize;
         match event {
             Event::Start(e) if local_name(&e) == b"conditionalFormatting" && depth == 2 => {
@@ -1222,9 +1230,8 @@ fn parse_conditional_formats(
 /// The attribute `name` of the `<cfRule>` a rule's `raw_xml` holds.
 pub fn cf_rule_attribute(raw_xml: &str, name: &str) -> Option<String> {
     let mut reader = reader(raw_xml.as_bytes());
-    let mut buf = Vec::new();
     let mut depth = 0;
-    match next_event(&mut reader, &mut buf, &mut depth).ok()? {
+    match next_event(&mut reader, &mut depth).ok()? {
         Event::Start(e) if local_name(&e) == b"cfRule" => attr(&e, name.as_bytes()).ok()?,
         _ => None,
     }
