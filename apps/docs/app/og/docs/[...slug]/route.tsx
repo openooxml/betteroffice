@@ -1,7 +1,7 @@
 import { getPageImage, source } from '@/lib/source';
 import { notFound } from 'next/navigation';
 import { ImageResponse } from 'next/og';
-import { generate as DefaultImage } from 'fumadocs-ui/og';
+import { ogCard } from '../../../../../../shared/site/og-card';
 import { appName } from '@/lib/shared';
 
 export const revalidate = false;
@@ -12,7 +12,7 @@ export async function GET(_req: Request, { params }: RouteContext<'/og/docs/[...
   if (!page) notFound();
 
   return new ImageResponse(
-    <DefaultImage title={page.data.title} description={page.data.description} site={appName} />,
+    ogCard(page.data.title, appName, page.data.description ?? 'Documentation'),
     {
       width: 1200,
       height: 630,
