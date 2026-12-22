@@ -15130,7 +15130,10 @@ impl EngineSession {
         limit: Option<usize>,
     ) -> Result<crate::page_read::DocumentPages, String> {
         let pagination = self.pagination.borrow();
-        let layout = pagination.layout.as_ref().ok_or("missing retained layout")?;
+        let layout = pagination
+            .layout
+            .as_ref()
+            .ok_or("missing retained layout")?;
         let input = pagination.input.as_ref().ok_or("missing measured blocks")?;
         let capture = self.capture.borrow();
         let capture = capture.as_ref().ok_or("missing region layout capture")?;

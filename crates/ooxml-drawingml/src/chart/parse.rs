@@ -464,15 +464,8 @@ fn parse_num_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> Vec<
     };
     let mut next = 0;
     let entries = take_points(children(cache, "pt"), budget, |point| {
-        let text = child(point, "v").map(|v| decode_xstring(&v.descendant_text()));
-        let value = match parse_number(text.as_deref()) {
-            Some(number) => number,
-            None if point.attribute(None, "idx").is_some()
-                || text.as_deref().is_some_and(|s| {
-                    s.trim().is_empty() || s.trim().parse::<f64>().is_ok_and(|n| !n.is_finite())
-                }) => f64::NAN,
-            None => return None,
-        };
+        let text = decode_xstring(&child(point, "v")?.descendant_text());
+        let value = parse_number(Some(text.trim()))?;
         let index = point_index_attr(point, next);
         next = index.saturating_add(1);
         Some((index, value))

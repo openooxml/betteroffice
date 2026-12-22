@@ -14,6 +14,7 @@ use docx_layout::types::{
     TypesetRow,
 };
 use ooxml_drawingml::chart::{ChartSeries, ChartSpace};
+use ooxml_text::math::MathItem;
 use serde::Deserialize;
 
 use crate::heading::{OutlineInputs, resolve_heading};
@@ -34,7 +35,8 @@ pub struct DocumentPages {
 pub struct DocumentPage {
     /// Zero-based physical page index.
     pub index: usize,
-    /// Body text in reading order, including list markers and table rows.
+    /// Body text in reading order, including list markers and table rows. An
+    /// equation reads as its characters in order.
     pub text: String,
     pub paragraphs: Vec<PageParagraph>,
     /// Outer tables. Nested tables belong to their cells.
@@ -200,7 +202,10 @@ struct Seen {
 
 impl Seen {
     fn first_line(&mut self, paragraph: &PlacedParagraph<'_>) -> usize {
-        let end = self.lines.entry(ptr::from_ref(paragraph.block)).or_default();
+        let end = self
+            .lines
+            .entry(ptr::from_ref(paragraph.block))
+            .or_default();
         let first = paragraph.lines.start.max(*end);
         *end = (*end).max(paragraph.lines.end);
         first
@@ -367,14 +372,14 @@ impl Reader<'_> {
                 }
             }
             PlacedItem::Block(block) => {
-                if self.body
-                    && !context.repeated
-                    && !self.seen.blocks.insert(ptr::from_ref(*block))
+                if self.body && !context.repeated && !self.seen.blocks.insert(ptr::from_ref(*block))
                 {
                     return Ok(());
                 }
                 match block {
-                    LayoutBlock::TextBox(text_box) => self.inner(&text_box.content, context, out)?,
+                    LayoutBlock::TextBox(text_box) => {
+                        self.inner(&text_box.content, context, out)?
+                    }
                     LayoutBlock::Shape(shape) => self.shape(shape, context, out)?,
                     LayoutBlock::Chart(chart) => self.chart(chart, context)?,
                     LayoutBlock::Image(image) if self.body && !context.repeated => {
@@ -439,16 +444,17 @@ impl Reader<'_> {
         Ok(())
     }
 
-    fn image(&mut self, image: &ImageRun, context: Context, out: &mut String) -> Result<(), String> {
+    fn image(
+        &mut self,
+        image: &ImageRun,
+        context: Context,
+        out: &mut String,
+    ) -> Result<(), String> {
         if let Some(chart) = &image.inline_chart {
             self.chart(chart, context)?;
         } else if let Some(shape) = &image.inline_shape {
             self.shape(shape, context, out)?;
-        } else if self.body
-            && !context.repeated
-            && image.inline_math.is_none()
-            && image.horizontal_rule != Some(true)
-        {
+        } else if self.body && !context.repeated && image.horizontal_rule != Some(true) {
             self.picture(
                 image.relationship_id.as_deref(),
                 image.alt.as_deref(),
@@ -484,8 +490,15 @@ impl Reader<'_> {
                 }
                 _ if end == 0 => return,
                 Run::Image(image) => {
-                    if image.is_deletion != Some(true) {
-                        drawings.push(image);
+                    match &image.inline_math {
+                        _ if image.is_deletion == Some(true) => {}
+                        Some(math) => {
+                            text.extend(math.items.iter().filter_map(|item| match item {
+                                MathItem::Glyph { text, .. } => Some(text.as_str()),
+                                MathItem::Rule { .. } => None,
+                            }))
+                        }
+                        None => drawings.push(image),
                     }
                     return;
                 }
@@ -599,7 +612,11 @@ impl Reader<'_> {
             let row = &table.block.rows[r];
             let cell = &row.cells[c];
             if row.tracked_del.is_some() || deleted_cell(cell) {
-                while cells.paths.get(cells.next).is_some_and(|p| p.len() > depth + 1) {
+                while cells
+                    .paths
+                    .get(cells.next)
+                    .is_some_and(|p| p.len() > depth + 1)
+                {
                     cells.next += 1;
                 }
                 continue;

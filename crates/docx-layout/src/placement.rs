@@ -182,7 +182,14 @@ fn place_layout_range<'a>(
             }
         }
         // Only the preceding fragment of a continued table can share its leading clip.
-        for (index, page) in input.layout.pages.iter().enumerate().take(range.start).rev() {
+        for (index, page) in input
+            .layout
+            .pages
+            .iter()
+            .enumerate()
+            .take(range.start)
+            .rev()
+        {
             if continued.is_empty() {
                 break;
             }
@@ -558,7 +565,10 @@ fn band_for_page<'a>(
     page_index: usize,
     kind: HeaderFooterKind,
 ) -> (
-    Option<(&'a crate::header_footer::HeaderFooterVariant, HeaderFooterType)>,
+    Option<(
+        &'a crate::header_footer::HeaderFooterVariant,
+        HeaderFooterType,
+    )>,
     bool,
 ) {
     let page_number = if page.number > 0 {
