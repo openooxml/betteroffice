@@ -509,12 +509,6 @@ fn calculation_status(result: &CalculationResult) -> [BTreeSet<ReportedCell>; 3]
     ]
 }
 
-fn has_empty_formula_result(sheet: &Sheet) -> bool {
-    sheet
-        .iter_cells()
-        .any(|(_, cell)| cell.formula.is_some() && cell.value == CellValue::Empty)
-}
-
 /// On the used range's edge — the only place removing a cell can shrink it.
 fn on_used_edge(bounds: Option<CellRange>, at: CellRef) -> bool {
     bounds.is_some_and(|bounds| {
@@ -1936,7 +1930,9 @@ impl Workbook {
 
     fn has_blank_formula_results(&self) -> Result<bool> {
         if self.model().sheets.iter().any(|sheet| {
-            has_empty_formula_result(sheet)
+            sheet
+                .iter_cells()
+                .any(|(_, cell)| cell.formula.is_some() && cell.value == CellValue::Empty)
                 || sheet.array_formulas().any(|(anchor, range)| {
                     (range.start.row..=range.end.row).any(|row| {
                         (range.start.col..=range.end.col).any(|col| {
@@ -3426,7 +3422,7 @@ impl Workbook {
     /// A recalculation that moves any value moves [`Workbook::version`] too, since values
     /// and display text can be guarded, as does one that changes what reads and structured
     /// exports report about results: the cells left in a cycle, at a limit or unevaluated,
-    /// or, on the first calculation, formulas the file stored no result for. One that moves
+    /// or, on the first calculation, formulas the file stored no `<v>` for. One that moves
     /// none of these leaves it. Such a recalculation also notifies observers with an empty
     /// [`UpdateOrigin::Recalculation`] event. It counts as an edit, so the next save writes
     /// the recalculated values. The recalculation at open does not: a save with no edit
@@ -3439,17 +3435,14 @@ impl Workbook {
     }
 
     fn recalculate(&mut self, options: CalculationOptions) -> CalculationResult {
-        let first = !(self.edited_since_open || self.recalculated_since_open);
+        let first = !(self.edited_since_open || self.recalculated_since_open)
+            && self.has_uncached_source_formulas();
         let before = calculation_status(&self.last_calculation);
         let result = self.rebuild_and_recalculate(options);
         if let Some(package) = &mut self.source_package {
             package.record_unchecked_calculation(&self.preserved.origins, &result.changed);
         }
-        if !result.changed.is_empty()
-            || (first && self.has_uncached_source_formulas())
-            || calculation_status(&result) != before
-            || (first && self.model.sheets.iter().any(has_empty_formula_result))
-        {
+        if !result.changed.is_empty() || first || calculation_status(&result) != before {
             self.committed_changes += 1;
             self.emit_update(UpdateEvent {
                 update: Vec::new(),

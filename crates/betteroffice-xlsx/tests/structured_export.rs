@@ -1290,20 +1290,16 @@ fn missing_caches_rich_inline_text_and_later_merges_are_reported() {
         );
     }
 
-    assert_first_recalculation_marks_result_uncertain(&bytes, "A1");
-}
-
-fn assert_first_recalculation_marks_result_uncertain(bytes: &[u8], a1: &str) {
-    let mut workbook = Workbook::open(bytes).unwrap();
+    let mut workbook = Workbook::open(&bytes).unwrap();
+    let opened = workbook.version();
     let live = |workbook: &Workbook| {
         workbook
             .export_structured(&XlsxExportOptions::default())
             .unwrap()
             .unwrap()
     };
-    let opened = live(&workbook);
     assert_eq!(
-        cell(&opened.content, 0, a1).formula_result,
+        cell(&live(&workbook).content, 0, "A1").formula_result,
         Some(XlsxFormulaResult::Missing)
     );
     assert!(
@@ -1313,23 +1309,13 @@ fn assert_first_recalculation_marks_result_uncertain(bytes: &[u8], a1: &str) {
             .is_empty()
     );
     let recalculated = live(&workbook);
-    assert_ne!(recalculated.version, opened.version);
+    assert_ne!(recalculated.version, opened);
     assert_eq!(
-        cell(&recalculated.content, 0, a1).formula_result,
+        cell(&recalculated.content, 0, "A1").formula_result,
         Some(XlsxFormulaResult::Uncertain)
     );
     workbook.recalculate_all(CalculationOptions::default());
     assert_eq!(workbook.version(), recalculated.version);
-}
-
-#[test]
-fn an_empty_numeric_result_moves_the_version_only_on_first_recalculation() {
-    let bytes = one_sheet_package(
-        r#"<sheetData><row r="1"><c r="B1"><f>SUM(</f><v></v></c></row></sheetData>"#,
-        &[],
-        Vec::new(),
-    );
-    assert_first_recalculation_marks_result_uncertain(&bytes, "B1");
 }
 
 #[test]
