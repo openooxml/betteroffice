@@ -114,7 +114,7 @@ export class WorkerDraftController {
 
   private create(source: InputDraft['source'], cell: CellAddr, value: string, modified = true): WorkerNativeDraft {
     const numberSeparators = this.options.numberSeparators?.();
-    return { ...numberSeparators && { numberSeparators }, generation: this.options.generation(), sheet: this.options.sheet(), ...cell, source, value,
+    return { ...numberSeparators && { numberSeparators }, generation: this.options.generation(), sheet: this.options.sheet(), row: cell.row, col: cell.col, source, value,
       revision: ++this.revision, modified, after: this.options.dependency(),
       target: this.options.target(this.options.sheet(), cell.row, cell.col) };
   }

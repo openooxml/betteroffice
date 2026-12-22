@@ -182,6 +182,9 @@ fn parse_grouped_number(input: &str, separators: NumberSeparators) -> Option<f64
     if first.is_empty() || first.len() > 3 || !first.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
+    if space_group && first.starts_with('0') {
+        return None;
+    }
     let mut count = 0;
     for group in groups {
         if group.len() != 3 || !group.bytes().all(|b| b.is_ascii_digit()) {
@@ -223,6 +226,11 @@ fn parse_currency_suffix(
 
 fn parse_typed_number(input: &str, separators: NumberSeparators) -> Option<(f64, u16)> {
     if let Some(body) = input.strip_suffix('%') {
+        let body = if separators == NumberSeparators::default() {
+            body
+        } else {
+            body.trim_end()
+        };
         let value = parse_amount(body, separators)? / 100.0;
         return Some((
             value,
@@ -794,9 +802,23 @@ mod tests {
             ("12,50 €", euro.clone()),
             ("12,50 CHF", FormatCode::Custom("#,##0.00 [$CHF-807]")),
             ("12,50 CHF", FormatCode::Custom(r#"#,##0.00 "CHF""#)),
+            ("5,25 % p.a.", FormatCode::Custom(r#"0.00"% p.a.""#)),
+            ("12,50 €", FormatCode::Custom("0.00E+00 [$€-407]")),
+            ("12,5 Zoll", FormatCode::Custom(r#"# ?/? "Zoll""#)),
         ] {
-            assert_eq!(parse(input, format), (ParsedInput::Number(12.5), None));
+            assert_eq!(
+                parse(input, format),
+                (
+                    ParsedInput::Number(if input.starts_with("5,") { 5.25 } else { 12.5 }),
+                    None
+                ),
+                "{input}"
+            );
         }
+        assert_eq!(
+            parse("-12)", FormatCode::Custom("0;(0)")),
+            (ParsedInput::Text("-12)".into()), None)
+        );
         assert_eq!(
             parse("-1.234,50CHF", mixed.clone()),
             (ParsedInput::Number(-1234.5), None)
@@ -876,6 +898,7 @@ mod tests {
         };
         for (input, code) in [
             ("12 T€", "#,##0,\"T€\""),
+            ("12,5 T€", "#,##0,.0 \"T€\""),
             ("2,5 Mio. €", "#,##0.0,,\"Mio. €\""),
             ("12,50 €", "#,##0.00,[$€-407]"),
         ] {
@@ -958,9 +981,45 @@ mod tests {
         let parse = |input: &str| {
             parse_input_with_separators(input, FormatCode::Builtin(0), DateSystem::V1900, None, fr)
         };
-        for input in ["12 34,5", "1 2345", "0 1/2", "1 234/5"] {
+        for input in [
+            "12 34,5",
+            "1 2345",
+            "0 1/2",
+            "1 234/5",
+            "0 800 123 456",
+            "005 880 596",
+        ] {
             assert_eq!(parse(input).0, ParsedInput::Text(input.into()), "{input}");
         }
+        for (input, expected) in [
+            ("0,5", 0.5),
+            ("0 %", 0.0),
+            ("1 234,56", 1234.56),
+            ("-1 234", -1234.0),
+            ("1 234,5 %", 12.345),
+        ] {
+            assert_eq!(parse(input).0, ParsedInput::Number(expected), "{input}");
+        }
+        let de = NumberSeparators {
+            decimal: ',',
+            group: '.',
+        };
+        assert_eq!(
+            parse_input_with_separators(
+                "1.234,5 %",
+                FormatCode::Builtin(0),
+                DateSystem::V1900,
+                None,
+                de
+            )
+            .0,
+            ParsedInput::Number(12.345)
+        );
+        assert_eq!(
+            parse_input("1,234.5 %"),
+            ParsedInput::Text("1,234.5 %".into())
+        );
+        assert_eq!(parse_input("0,800,123"), ParsedInput::Number(800_123.0));
         assert_eq!(parse("12:00").0, ParsedInput::Number(0.5));
         assert_eq!(parse("1/15/2024").0, ParsedInput::Number(45306.0));
         assert_eq!(parse_input("1 234"), ParsedInput::Text("1 234".into()));

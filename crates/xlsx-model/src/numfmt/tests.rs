@@ -303,8 +303,17 @@ fn currency_suffix_rejects_sections_that_transform_the_value() {
     assert!(!has_currency_suffix("#,##0.0,,\"Mio. €\"", 2.5, "Mio. €"));
     assert!(!has_currency_suffix("#,##0.00,[$€-407]", 12.5, "€"));
     assert!(!has_currency_suffix("0.0%", 0.12, "%"));
-    assert!(!has_currency_suffix("0.00E+00 [$€-407]", 12.5, "€"));
-    assert!(!has_currency_suffix("# ?/? [$€-407]", 12.5, "€"));
+    assert!(has_currency_suffix("0.00E+00 [$€-407]", 12.5, "€"));
+    assert!(has_currency_suffix("# ?/? [$€-407]", 12.5, "€"));
+    assert!(!has_currency_suffix("#,##0,.0 \"T€\"", 12.5, "T€"));
+    assert!(has_currency_suffix("0.00\"% p.a.\"", 5.25, "% p.a."));
+    assert!(has_currency_suffix("# ?/? \"Zoll\"", 12.5, "Zoll"));
+    assert!(has_currency_suffix(
+        "#,##0.00 [$€-407];(#,##0.00 [$€-407])",
+        -12.5,
+        "€"
+    ));
+    assert!(!has_currency_suffix("0;(0)", -12.0, ")"));
     assert!(!has_currency_suffix("yyyy-mm-dd [$€-407]", 12.5, "€"));
     assert!(!has_currency_suffix("[h]:mm [$€-407]", 12.5, "€"));
     assert!(!has_currency_suffix("0.0\"%\"", 12.0, "%"));

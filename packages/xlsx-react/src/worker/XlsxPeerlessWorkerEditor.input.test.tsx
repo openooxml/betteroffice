@@ -175,6 +175,24 @@ for (const [start, finish, expected] of [
   });
 }
 
+it('does not reuse separators from a draft committed without moving after numberLocale changes', async () => {
+  const { view, session, bytes, ready } = await mount(false, false, undefined, 'de-DE');
+  const formula = view.getByTestId('xlsx-formula-input') as HTMLInputElement;
+  await waitFor(() => expect(formula.value).toBe('1'));
+  fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'ArrowRight', shiftKey: true });
+  fireEvent.change(formula, { target: { value: '5' } });
+  fireEvent.blur(formula);
+  await waitFor(async () => expect((await session.call.cellInputs(0, 'A1')).cells[0][0].input).toBe('5'));
+  view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} />);
+  await waitFor(() => expect((view.getByTestId('xlsx-formula-input') as HTMLInputElement).value).toBe('5'));
+  await enter(view, '1,234');
+  const sheetId = session.state.sheets[0].id;
+  await waitFor(async () => {
+    const result = await session.call.readCells({ ranges: [{ sheetId, range: { kind: 'a1', a1: 'A1' } }] });
+    expect(result).toMatchObject({ ok: true, ranges: [{ cells: [[{ value: { kind: 'number', value: 1234 } }]] }] });
+  });
+});
+
 it('keeps an undelivered workbook dirty and autosaves once when onSave returns', async () => {
   const { view, session, bytes, ready } = await mount(false);
   const timer = spyOn(systemAutosaveTimers, 'setTimeout').mockReturnValue(undefined);
