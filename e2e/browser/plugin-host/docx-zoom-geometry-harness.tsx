@@ -21,6 +21,7 @@ interface ZoomEvent {
   layoutId: string | null;
   layoutZoom: number | null;
   geometryPresent: boolean | null;
+  viewportNull: boolean | null;
 }
 
 interface ZoomRead {
@@ -158,11 +159,22 @@ const plugin = defineDocxPlugin({
         layoutId: event.layout?.id ?? null,
         layoutZoom: event.layout?.zoom ?? null,
         geometryPresent: context.geometry !== null,
+        viewportNull: null,
       });
       probe.evented = context.geometry;
       return;
     }
-    probe.events.push({ type: event.type, layoutId: null, layoutZoom: null, geometryPresent: null });
+    if (event.type === 'viewport-change') {
+      probe.events.push({
+        type: event.type,
+        layoutId: null,
+        layoutZoom: null,
+        geometryPresent: null,
+        viewportNull: event.viewport === null,
+      });
+      return;
+    }
+    probe.events.push({ type: event.type, layoutId: null, layoutZoom: null, geometryPresent: null, viewportNull: null });
   },
   overlay: ZoomOverlay,
 });

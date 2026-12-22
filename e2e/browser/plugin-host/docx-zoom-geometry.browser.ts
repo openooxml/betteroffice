@@ -22,7 +22,7 @@ interface ZoomGeometryApi {
   setWidth(px: number): void;
   setHidden(hidden: boolean): void;
   editText(): Promise<unknown>;
-  events(): { type: string; layoutId: string | null; layoutZoom: number | null; geometryPresent: boolean | null }[];
+  events(): { type: string; layoutId: string | null; layoutZoom: number | null; geometryPresent: boolean | null; viewportNull: boolean | null }[];
 }
 
 async function operate<R, A = undefined>(page: Page, operation: (arg: A) => Promise<R>, arg?: A): Promise<R> {
@@ -95,9 +95,30 @@ async function pollReads(page: Page, zoom: number, baseline: Normalized | null):
   return reads;
 }
 
-async function assertStep(page: Page, route: string, step: string, zoom: number, baseline: Normalized) {
+async function eventMark(page: Page): Promise<number> {
+  return page.evaluate(() =>
+    (window as unknown as { __zoomGeometry: ZoomGeometryApi }).__zoomGeometry.events().length);
+}
+
+async function nullViewportsSince(page: Page, since: number): Promise<number> {
+  const events = await page.evaluate(() =>
+    (window as unknown as { __zoomGeometry: ZoomGeometryApi }).__zoomGeometry.events());
+  return events.slice(since).filter((event) => event.type === 'viewport-change' && event.viewportNull === true).length;
+}
+
+async function frames(page: Page, count: number) {
+  await page.evaluate(async (total) => {
+    for (let i = 0; i < total; i++) {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    }
+  }, count);
+}
+
+async function assertStep(page: Page, route: string, step: string, zoom: number, baseline: Normalized, since = 0, noNullViewports = false) {
   const reads = await pollReads(page, zoom, baseline);
-  console.log(`ZG ${route} ${step} held=${reads.held.ok ? 'ok' : reads.held.code ?? 'null'} evented=${reads.evented.ok ? 'ok' : reads.evented.code ?? 'null'} fresh=${reads.fresh.ok ? 'ok' : reads.fresh.code ?? 'null'}`);
+  const nullViewports = await nullViewportsSince(page, since);
+  console.log(`ZG ${route} ${step} held=${reads.held.ok ? 'ok' : reads.held.code ?? 'null'} evented=${reads.evented.ok ? 'ok' : reads.evented.code ?? 'null'} fresh=${reads.fresh.ok ? 'ok' : reads.fresh.code ?? 'null'} nullViewports=${nullViewports}`);
+  if (noNullViewports) expect(nullViewports, `${route} ${step} nullViewports`).toBe(0);
   for (const which of ['held', 'evented', 'fresh'] as const) {
     const read = reads[which];
     expect(read.ok, `${route} ${step} ${which}`).toBe(true);
@@ -116,7 +137,8 @@ async function baselineAtZoomOne(page: Page, route: string) {
   const base = normalized(initial.held) ?? normalized(initial.fresh);
   if (!base) throw new Error(`${route}: no baseline geometry at zoom 1`);
   const checked = await pollReads(page, 1, base);
-  console.log(`ZG ${route} baseline held=${checked.held.ok ? 'ok' : checked.held.code ?? 'null'} evented=${checked.evented.ok ? 'ok' : checked.evented.code ?? 'null'} fresh=${checked.fresh.ok ? 'ok' : checked.fresh.code ?? 'null'}`);
+  const nullViewports = await nullViewportsSince(page, 0);
+  console.log(`ZG ${route} baseline held=${checked.held.ok ? 'ok' : checked.held.code ?? 'null'} evented=${checked.evented.ok ? 'ok' : checked.evented.code ?? 'null'} fresh=${checked.fresh.ok ? 'ok' : checked.fresh.code ?? 'null'} nullViewports=${nullViewports}`);
   for (const which of ['held', 'evented', 'fresh'] as const) {
     expect(checked[which].ok, `${route} baseline ${which}`).toBe(true);
     expect(checked[which].zoom, `${route} baseline ${which} zoom`).toBe(1);
@@ -134,52 +156,71 @@ for (const route of ['in-thread', 'worker'] as const) {
   test(`held geometry survives zoom 1 to 1.5 (${route})`, async ({ page }) => {
     await open(page, route);
     const baseline = await baselineAtZoomOne(page, route);
+    const since = await eventMark(page);
     await setZoom(page, 1.5);
-    await assertStep(page, route, 'zoom-1-to-1.5', 1.5, baseline);
+    await assertStep(page, route, 'zoom-1-to-1.5', 1.5, baseline, since, route === 'in-thread');
   });
 
   test(`held geometry survives zoom 1.5 to 0.75 (${route})`, async ({ page }) => {
     await open(page, route);
     const baseline = await baselineAtZoomOne(page, route);
+    const firstSince = await eventMark(page);
     await setZoom(page, 1.5);
-    await assertStep(page, route, 'zoom-to-1.5-first', 1.5, baseline);
+    await assertStep(page, route, 'zoom-to-1.5-first', 1.5, baseline, firstSince, route === 'in-thread');
+    const secondSince = await eventMark(page);
     await setZoom(page, 0.75);
-    await assertStep(page, route, 'zoom-1.5-to-0.75', 0.75, baseline);
+    await assertStep(page, route, 'zoom-1.5-to-0.75', 0.75, baseline, secondSince, route === 'in-thread');
   });
 
   test(`held geometry survives two zooms in one tick (${route})`, async ({ page }) => {
     await open(page, route);
     const baseline = await baselineAtZoomOne(page, route);
+    const since = await eventMark(page);
     await page.evaluate(() => {
       const api = (window as unknown as { __zoomGeometry: ZoomGeometryApi }).__zoomGeometry;
       api.setZoom(1.5);
       api.setZoom(0.9);
     });
-    await assertStep(page, route, 'two-zooms-one-tick', 0.9, baseline);
+    await assertStep(page, route, 'two-zooms-one-tick', 0.9, baseline, since, route === 'in-thread');
+  });
+
+  test(`held geometry survives zoom there and back (${route})`, async ({ page }) => {
+    await open(page, route);
+    const baseline = await baselineAtZoomOne(page, route);
+    const since = await eventMark(page);
+    await setZoom(page, 1.5);
+    await frames(page, 1);
+    await setZoom(page, 1);
+    await assertStep(page, route, 'there-and-back', 1, baseline, since, route === 'in-thread');
   });
 
   test(`held geometry survives a container width change (${route})`, async ({ page }) => {
     await open(page, route);
     const baseline = await baselineAtZoomOne(page, route);
+    const since = await eventMark(page);
     await page.evaluate(() =>
       (window as unknown as { __zoomGeometry: ZoomGeometryApi }).__zoomGeometry.setWidth(680));
-    await assertStep(page, route, 'width-change', 1, baseline);
+    await frames(page, 2);
+    await assertStep(page, route, 'width-change', 1, baseline, since);
   });
 
   test(`held geometry survives hidden and shown (${route})`, async ({ page }) => {
     await open(page, route);
     const baseline = await baselineAtZoomOne(page, route);
+    const since = await eventMark(page);
     await page.evaluate(() =>
       (window as unknown as { __zoomGeometry: ZoomGeometryApi }).__zoomGeometry.setHidden(true));
     await page.waitForTimeout(300);
     await page.evaluate(() =>
       (window as unknown as { __zoomGeometry: ZoomGeometryApi }).__zoomGeometry.setHidden(false));
-    await assertStep(page, route, 'hidden-shown', 1, baseline);
+    await frames(page, 2);
+    await assertStep(page, route, 'hidden-shown', 1, baseline, since);
   });
 
   test(`held geometry survives hidden then zoom then shown (${route})`, async ({ page }) => {
     await open(page, route);
     const baseline = await baselineAtZoomOne(page, route);
+    const since = await eventMark(page);
     await page.evaluate(() => {
       const api = (window as unknown as { __zoomGeometry: ZoomGeometryApi }).__zoomGeometry;
       api.setHidden(true);
@@ -188,12 +229,13 @@ for (const route of ['in-thread', 'worker'] as const) {
     await page.waitForTimeout(300);
     await page.evaluate(() =>
       (window as unknown as { __zoomGeometry: ZoomGeometryApi }).__zoomGeometry.setHidden(false));
-    await assertStep(page, route, 'hidden-zoom-shown', 1.5, baseline);
+    await assertStep(page, route, 'hidden-zoom-shown', 1.5, baseline, since);
   });
 
   test(`held geometry survives scroll to the last page and back then zoom (${route})`, async ({ page }) => {
     await open(page, route);
     const baseline = await baselineAtZoomOne(page, route);
+    const since = await eventMark(page);
     await page.evaluate(() => {
       const scroller = document.querySelector<HTMLElement>('.docx-editor__scroll-container');
       if (scroller) scroller.scrollTop = scroller.scrollHeight;
@@ -205,14 +247,15 @@ for (const route of ['in-thread', 'worker'] as const) {
     });
     await page.waitForTimeout(300);
     await setZoom(page, 1.5);
-    await assertStep(page, route, 'scroll-last-back-zoom', 1.5, baseline);
+    await assertStep(page, route, 'scroll-last-back-zoom', 1.5, baseline, since);
   });
 
   test(`held geometry survives an edit (${route})`, async ({ page }) => {
     await open(page, route);
     const baseline = await baselineAtZoomOne(page, route);
+    const since = await eventMark(page);
     await operate(page, async () =>
       (window as unknown as { __zoomGeometry: ZoomGeometryApi }).__zoomGeometry.editText());
-    await assertStep(page, route, 'edit', 1, baseline);
+    await assertStep(page, route, 'edit', 1, baseline, since);
   });
 }
