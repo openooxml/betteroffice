@@ -2,4 +2,4 @@
 '@betteroffice/pptx-react': patch
 ---
 
-Paste a copied picture onto the slide.
+Paste a copied PNG or JPEG picture onto the slide with the keyboard. Enabled by default in the worker editor.

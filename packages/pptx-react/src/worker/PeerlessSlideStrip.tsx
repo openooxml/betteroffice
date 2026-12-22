@@ -14,6 +14,7 @@ import type { PeerlessConfirmedFrame, PeerlessViewSnapshot } from './peerlessVie
 import { peerlessDeleteSlide, peerlessInsertSlide, peerlessMoveSlide } from './peerlessSlideCommands';
 import { activatePeerlessSlide, jumpPeerlessSlide, peerlessSlideKeyJump } from './peerlessNavigation';
 import { slideTitle } from './slideMirror';
+import { takeClipboardGesture } from '../../../../shared/keyboard/nativeGesture';
 import { peerlessPainterFactories, type PeerlessPresentation } from './usePeerlessPresentation';
 
 const SLIDE_PREVIEW_SETTLE_MS = 400;
@@ -271,7 +272,8 @@ export const PeerlessSlideStrip = memo(function PeerlessSlideStrip({ run, comman
   return <div data-pptx-slide-strip="" style={horizontal ? { ...styles.strip, ...styles.horizontalStrip } : styles.strip}>
     <aside ref={strip} style={horizontal ? styles.horizontalThumbnails : styles.verticalThumbnails} aria-label={t('slides.panelLabel')}
       onPaste={(event) => {
-        if (!(event.target instanceof Element) || !event.target.closest('button[data-slide-id]')) return;
+        const target = event.target instanceof Element ? event.target : null;
+        if (event.defaultPrevented || !target || !event.currentTarget.contains(target) || !target.closest('button[data-slide-id]') || takeClipboardGesture(target) === 'ignore') return;
         onPicturePaste?.(event.nativeEvent);
       }}>
       {proposalId && onPreviewSlide ? <AsyncProposalSlideStrip id={proposalId} read={readStrip}

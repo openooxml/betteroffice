@@ -362,7 +362,21 @@ export function createPeerlessViewStore(
         ? [new PptxCommandRefusedError(record.intent.kind, outcome)] : [];
     });
     for (const outcome of ack.outcomes) quietSeqs.delete(outcome.seq);
-    const selection = allowsSelection() ? ack.selection : null;
+    let selection = allowsSelection() ? ack.selection : null;
+    if (selection?.kind === 'object') {
+      const later = [
+        ...view.pending.filter((record) => record.seq > ack.throughSeq).map((record) => record.intent),
+        ...waiting.map((input) => input.intent),
+      ];
+      for (const intent of later) {
+        if (preservesSelection(intent)) continue;
+        if (intent.kind === 'setSelection') {
+          const target = intent.payload.selection;
+          if (target && target.kind !== 'shape' && target.slideId === selection.slideId) selection = target;
+        }
+        break;
+      }
+    }
     if (ack.historyThroughSeq === ack.throughSeq) {
       localOnlySelection = false;
       localSelectionSeq = ack.throughSeq;

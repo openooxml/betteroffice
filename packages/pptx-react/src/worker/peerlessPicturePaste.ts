@@ -1,9 +1,9 @@
 import { clipboardPictureFiles, readClipboardPictures, type PictureRefusal } from '../../../../shared/clipboard-picture';
-import type { PresentationCommandSelected, PresentationCommandSelection } from '@betteroffice/pptx/worker';
+import type { PresentationCommandSelection } from '@betteroffice/pptx/worker';
 import { PptxCommandAdmissionError } from '../commands/createPptxCommandStore';
-import { sameSelection } from './peerlessClipboard';
+import { peerlessPendingSlideId } from './peerlessNavigation';
 import { peerlessKnownState } from './peerlessViewStore';
-import { insertPeerlessPicture, peerlessInsertionOrigin, type PeerlessInsertionOrigin } from './usePeerlessInsertion';
+import { insertPeerlessPicture, type PeerlessInsertionOrigin } from './usePeerlessInsertion';
 import type { PeerlessPresentation } from './usePeerlessPresentation';
 
 const queues = new WeakMap<PeerlessPresentation, Promise<void>>();
@@ -12,47 +12,42 @@ function refusalError(refused: PictureRefusal): Error {
   return new Error(refused === 'too-many' ? 'Too many clipboard pictures' : 'Unsupported picture type or size');
 }
 
-function samePictureSelection(captured: PresentationCommandSelected | null,
-  current: PresentationCommandSelected | null): boolean {
-  if (!captured || !current) return captured === current;
-  if (captured.kind === 'object' || current.kind === 'object') {
-    return captured.kind === 'object' && current.kind === 'object' &&
-      captured.slideId === current.slideId && captured.shapeId === current.shapeId;
+function targetChanged(error: unknown): boolean {
+  return error instanceof PptxCommandAdmissionError ||
+    error instanceof Error && error.message === 'Picture target changed';
+}
+
+function pictureName(name: string): string {
+  let cleaned = '';
+  for (const character of name) {
+    const point = character.codePointAt(0)!;
+    if (point < 0x20 || point >= 0x7f && point <= 0x9f ||
+      point >= 0xd800 && point <= 0xdfff || point === 0xfffe || point === 0xffff) continue;
+    cleaned += character;
   }
-  return sameSelection(captured, current);
+  return cleaned || 'Picture';
 }
 
-async function capturePictureTarget(run: PeerlessPresentation): Promise<PresentationCommandSelected | null> {
+async function settlePictureTarget(run: PeerlessPresentation, origin: PeerlessInsertionOrigin,
+  blocked: () => boolean): Promise<PresentationCommandSelection | null> {
   await run.store.fence();
-  return run.store.getSnapshot().selection;
-}
-
-async function requirePictureTarget(run: PeerlessPresentation,
-  captured: PresentationCommandSelected | null): Promise<PresentationCommandSelection | null> {
-  const textTarget = captured !== null && captured.kind !== 'object' && captured.kind !== 'shape' ? captured : null;
-  for (let attempt = 0; attempt < 20; attempt++) {
+  run.require();
+  while (!peerlessKnownState(run.store) || run.store.getSnapshot().composition) {
+    await new Promise((resolve) => setTimeout(resolve, 16));
     await run.store.fence();
     run.require();
-    const view = run.store.getSnapshot();
-    if (view.composition || !run.inputEnabled) throw new PptxCommandAdmissionError('target-changed');
-    if (textTarget) {
-      const current = view.selection;
-      if (!current || current.kind === 'object' || current.kind === 'shape' || current.slideId !== textTarget.slideId)
-        throw new PptxCommandAdmissionError('target-changed');
-      if (peerlessKnownState(run.store)) return current;
-    } else {
-      if (!samePictureSelection(captured, view.selection)) throw new PptxCommandAdmissionError('target-changed');
-      if (peerlessKnownState(run.store)) return null;
-    }
   }
-  throw new PptxCommandAdmissionError('target-changed');
+  if (!run.inputEnabled || blocked()) throw new PptxCommandAdmissionError('target-changed');
+  const selection = run.store.getSnapshot().selection;
+  return selection && selection.kind !== 'object' && selection.kind !== 'shape' &&
+    selection.slideId === origin.slideId ? selection : null;
 }
 
 async function process(run: PeerlessPresentation, files: readonly File[], origin: PeerlessInsertionOrigin,
-  onError: (error: Error) => void): Promise<void> {
+  blocked: () => boolean, onError: (error: Error) => void): Promise<void> {
   const report = (error: Error) => { if (run.current) { try { onError(error); } catch {} } };
   try {
-    let target = await capturePictureTarget(run);
+    await settlePictureTarget(run, origin, blocked);
     if (!run.current) return;
     const { pictures, refused } = await readClipboardPictures(files);
     if (!run.current) return;
@@ -62,30 +57,35 @@ async function process(run: PeerlessPresentation, files: readonly File[], origin
     }
     for (let index = 0; index < pictures.length; index++) {
       const picture = pictures[index]!;
-      const file = new File([picture.bytes], picture.name || 'Picture', { type: picture.type });
-      await insertPeerlessPicture(origin, file, { offset: index, guard: () => requirePictureTarget(run, target) });
-      if (!run.current) return;
-      target = await capturePictureTarget(run);
+      const file = new File([picture.bytes], pictureName(picture.name), { type: picture.type });
+      try {
+        await insertPeerlessPicture(origin, file, { offset: index, guard: () => settlePictureTarget(run, origin, blocked) });
+      } catch (error) {
+        if (!run.current) return;
+        if (targetChanged(error)) { report(new Error('Picture target changed')); return; }
+        report(error instanceof Error ? error : new Error(String(error)));
+      }
       if (!run.current) return;
     }
     if (refused.length) report(refusalError(refused[0]!));
   } catch (error) {
     if (!run.current) return;
-    report(error instanceof PptxCommandAdmissionError ? new Error('Picture target changed')
+    report(targetChanged(error) ? new Error('Picture target changed')
       : error instanceof Error ? error : new Error(String(error)));
   }
 }
 
 export function pastePeerlessPictures(run: PeerlessPresentation, event: ClipboardEvent,
-  options: { reviewing: boolean; onError(error: Error): void }): boolean {
+  options: { blocked: () => boolean; onError(error: Error): void }): boolean {
   const files = clipboardPictureFiles(event.clipboardData);
   if (!files.length) return false;
-  const origin = peerlessInsertionOrigin(run);
+  const slideId = peerlessPendingSlideId(run) ?? run.store.getSnapshot().confirmed?.frame.slideId;
+  const origin: PeerlessInsertionOrigin | null = run.inputEnabled && slideId ? { run, slideId } : null;
   const view = run.store.getSnapshot();
-  if (!origin || options.reviewing || view.composition || view.editState.readOnly) return false;
+  if (!origin || options.blocked() || view.composition || view.editState.readOnly) return false;
   event.preventDefault();
   const previous = queues.get(run) ?? Promise.resolve();
-  const next = previous.then(() => process(run, files, origin, options.onError));
+  const next = previous.then(() => process(run, files, origin, options.blocked, options.onError));
   queues.set(run, next);
   void next.finally(() => { if (queues.get(run) === next) queues.delete(run); });
   return true;

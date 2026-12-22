@@ -7,7 +7,7 @@ import type {
 import { peerlessKnownState } from './peerlessViewStore';
 import type { PeerlessPresentation } from './usePeerlessPresentation';
 
-export function sameSelection(
+function sameSelection(
   left: PresentationCommandSelection,
   right: PresentationCommandSelected | null
 ): boolean {

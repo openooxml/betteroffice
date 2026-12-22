@@ -71,13 +71,15 @@ export async function insertPeerlessPicture(origin: PeerlessInsertionOrigin, fil
   const scale = Math.min(frame.width * 0.5 / prepared.width, frame.height * 0.5 / prepared.height, 1);
   const width = prepared.width * scale * size.width / frame.width;
   const height = prepared.height * scale * size.height / frame.height;
-  const rect = { x: Math.round((size.width - width) / 2) + (options.offset ?? 0) * PICTURE_STEP,
-    y: Math.round((size.height - height) / 2) + (options.offset ?? 0) * PICTURE_STEP,
-    width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height)) };
+  const pictureWidth = Math.max(1, Math.round(width));
+  const pictureHeight = Math.max(1, Math.round(height));
+  const rect = { x: Math.max(0, Math.min(Math.round((size.width - width) / 2) + (options.offset ?? 0) * PICTURE_STEP, size.width - pictureWidth)),
+    y: Math.max(0, Math.min(Math.round((size.height - height) / 2) + (options.offset ?? 0) * PICTURE_STEP, size.height - pictureHeight)),
+    width: pictureWidth, height: pictureHeight };
   const operation = run.store.dispatch({ kind: 'insertPicture', payload: { ...prepared,
     slideId: origin.slideId, name: file.name || 'Picture', rect, inputTime: performance.now(), undoGroup: 'picture' } });
-  // Keep the caret behind the picture so later typing chains after it.
-  if (keepSelection) run.store.setSelection(keepSelection);
+  if (keepSelection) void run.store.dispatch({ kind: 'setSelection', payload: { selection: keepSelection,
+    inputTime: performance.now(), undoGroup: 'selection' } }, { reportRefusal: false }).catch(() => {});
   const ack = await operation;
   run.require();
   return ack;

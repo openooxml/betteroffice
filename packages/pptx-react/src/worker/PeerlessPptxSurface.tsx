@@ -20,7 +20,7 @@ import { useToolbarButtonRef } from '../components/useToolbarButtonRef';
 import { useTranslation } from '../i18n';
 import { pptxCommandController } from '../commands/createPptxCommandStore';
 import { useCommandShortcuts } from '../commands/useCommandShortcuts';
-import { isKeyReleasedFromInput } from '../../../../shared/keyboard/nativeGesture';
+import { isKeyReleasedFromInput, takeClipboardGesture } from '../../../../shared/keyboard/nativeGesture';
 import { inPluginChrome, pluginEventStore } from '../commands/pluginEvents';
 import { PluginDock, useDockArea } from '../plugins/PluginPanels';
 import { PluginOverlays } from '../plugins/PluginOverlays';
@@ -275,6 +275,8 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const selection = usePeerlessTextSelection(selectable ? presentation?.store ?? null : null, { canvas, presentation, focus });
   const insertion = usePeerlessInsertion(presentation, canvas, focus);
   const [review, setReview] = useState<PeerlessReviewState>({ open: false, selectedId: null, diff: false, presenting: false });
+  const reviewRef = useRef(review);
+  reviewRef.current = review;
   const previewSlide = useCallback((slideId: string) => {
     if (chrome) setReview((state) => ({ ...state, slideId, slideVersion: chrome.client.state.version }));
   }, [chrome]);
@@ -308,8 +310,8 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     if (pictureOrigin.current) picker.current?.click();
   }, [presentation]);
   const picturePaste = useCallback((event: ClipboardEvent) => presentation
-    ? pastePeerlessPictures(presentation, event, { reviewing: review.diff,
-      onError: (error) => callbacks.current.onError?.(error) }) : false, [presentation, review.diff]);
+    ? pastePeerlessPictures(presentation, event, { blocked: () => reviewRef.current.diff || reviewRef.current.presenting,
+      onError: (error) => callbacks.current.onError?.(error) }) : false, [presentation]);
   const shapes = usePeerlessShapeGestures(selectable ? presentation?.store ?? null : null, { canvas, presentation });
   const clearPressCursor = (stage: HTMLDivElement, pointerId: number) => {
     if (pointerId !== capturedPointer.current?.pointerId) return;
@@ -466,8 +468,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
         }}
         onPaste={(event) => {
           const target = event.target instanceof Element ? event.target : null;
-          if (!target || target.closest('textarea, input, select, [contenteditable]') ||
-            inPluginChrome(target) || pluginEventStore(event.nativeEvent)) return;
+          if (event.defaultPrevented || !target || !event.currentTarget.contains(target) || target.closest('textarea, input, select, [contenteditable]') || inPluginChrome(target) || pluginEventStore(event.nativeEvent) || takeClipboardGesture(target) === 'ignore') return;
           picturePaste(event.nativeEvent);
         }}
         onPointerDown={(event) => {

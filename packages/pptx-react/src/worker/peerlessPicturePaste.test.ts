@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'bun:test';
 import { pastePeerlessPictures } from './peerlessPicturePaste';
+import { createPeerlessViewStore } from './peerlessViewStore';
 import type { PeerlessPresentation } from './usePeerlessPresentation';
 
 const PNG = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7N8AAAAASUVORK5CYII=', 'base64'));
@@ -28,6 +29,28 @@ function pasteEvent(files: unknown[], text = '') {
   return event as unknown as ClipboardEvent & { preventDefault: ReturnType<typeof mock> };
 }
 
+function realRun() {
+  const frame = { slideId: 'slide', slideIndex: 0, slideRevision: 0, coversThroughSeq: 0,
+    documentEpoch: 1, incarnation: 'worker', epoch: 1, version: 'v0',
+    displayList: new TextEncoder().encode(JSON.stringify({ contractVersion: 1, width: 960, height: 540,
+      background: { kind: 'solid', color: '#ffffff' }, primitives: [] })).buffer, media: [] };
+  const dispatch = mock(() => Promise.reject(new Error('unexpected dispatch')));
+  const idle = () => () => {};
+  const client = { state: { session: 'session', incarnation: 'worker', epoch: 1, throughSeq: 0, version: 'v0',
+      selection: null, editState: { readOnly: false, canUndo: false, canRedo: false,
+        toolbar: { target: null, storedMarks: {}, formatting: null, alignment: null, hyperlink: null, table: null, canEditText: true } },
+      outcomes: [], dirtySlideIds: [], frame, activeSlideId: 'slide',
+      size: { width: 9144000, height: 5143500 },
+      slides: [{ id: 'slide', index: 0, name: null, layoutPartPath: null }] },
+    dispatch, subscribe: idle, subscribeFrame: idle, subscribeMedia: idle, subscribeFailure: idle };
+  const store = createPeerlessViewStore(client as never,
+    { paintFrame() {}, paintEcho() {}, restoreLine() {} });
+  const run = { inputEnabled: true, current: true,
+    client: { state: { version: 'v0', slides: [{ id: 'slide' }], size: { width: 9144000, height: 5143500 } } },
+    store, require() {} };
+  return { run: run as unknown as PeerlessPresentation & { current: boolean }, dispatch };
+}
+
 const pictureFile = (name = 'picture.png') => ({ name, type: 'image/png', size: PNG.byteLength,
   arrayBuffer: () => Promise.resolve(PNG.buffer.slice(PNG.byteOffset, PNG.byteOffset + PNG.byteLength)) }) as unknown as File;
 
@@ -48,7 +71,7 @@ test('picture paste stays out of the way when it may not insert', () => {
     const event = pasteEvent(entry.files, entry.text ?? '');
     const onError = mock((_error: Error) => {});
     const handled = pastePeerlessPictures(fakeRun(entry.run), event,
-      { reviewing: entry.reviewing ?? false, onError });
+      { blocked: () => entry.reviewing ?? false, onError });
     expect(handled).toBe(false);
     expect(event.preventDefault).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
@@ -58,25 +81,25 @@ test('picture paste stays out of the way when it may not insert', () => {
 test('refused picture reports one error and dispatches nothing', async () => {
   const bad = { name: 'bad.png', type: 'image/png', size: 3,
     arrayBuffer: () => Promise.resolve(new Uint8Array([1, 2, 3]).buffer) } as unknown as File;
-  const run = fakeRun();
+  const { run, dispatch } = realRun();
   const onError = mock((_error: Error) => {});
   const event = pasteEvent([bad]);
-  expect(pastePeerlessPictures(run, event, { reviewing: false, onError })).toBe(true);
+  expect(pastePeerlessPictures(run, event, { blocked: () => false, onError })).toBe(true);
   expect(event.preventDefault).toHaveBeenCalledTimes(1);
   await flush();
   expect(onError).toHaveBeenCalledTimes(1);
   expect(onError.mock.calls[0]![0]).toBeInstanceOf(Error);
   expect(onError.mock.calls[0]![0].message).toBe('Unsupported picture type or size');
-  expect((run.store.dispatch as ReturnType<typeof mock>).mock.calls).toHaveLength(0);
+  expect(dispatch).not.toHaveBeenCalled();
 });
 
 test('run ending while a picture is read stays silent', async () => {
   let resolve!: (value: ArrayBuffer) => void;
   const pending = { name: 'picture.png', type: 'image/png', size: PNG.byteLength,
     arrayBuffer: () => new Promise<ArrayBuffer>((done) => { resolve = done; }) } as unknown as File;
-  const run = fakeRun();
+  const { run } = realRun();
   const onError = mock((_error: Error) => {});
-  expect(pastePeerlessPictures(run, pasteEvent([pending]), { reviewing: false, onError })).toBe(true);
+  expect(pastePeerlessPictures(run, pasteEvent([pending]), { blocked: () => false, onError })).toBe(true);
   await flush();
   run.current = false;
   resolve(PNG.buffer.slice(PNG.byteOffset, PNG.byteOffset + PNG.byteLength));
