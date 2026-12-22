@@ -3109,6 +3109,20 @@ struct FlowedTail {
 }
 
 impl PaginationState {
+    fn snapshot_line_marks(&mut self) -> Vec<LineMarks> {
+        let layout = self.layout.as_mut().expect("retained region layout");
+        layout
+            .pages
+            .iter_mut()
+            .map(|page| {
+                let marks = page.take_line_marks();
+                let snapshot = marks.clone();
+                page.put_line_marks(marks);
+                snapshot
+            })
+            .collect()
+    }
+
     fn invalidate_measured_reuse(&mut self) {
         self.note_passes = None;
         self.measured_with = None;
@@ -5990,6 +6004,7 @@ const MAX_RETAINED_DISPLAY_REBUILT_PAGES: usize = 256;
 
 struct RegionPlacementPasses {
     previous: Vec<RegionPlacementState>,
+    primary_line_marks: Vec<LineMarks>,
     next: Vec<RegionPlacementState>,
     eligible: bool,
     allow_coupled: bool,
@@ -6013,14 +6028,29 @@ struct RegionPlacementState {
     compact: Option<CompactRegionPlacement>,
 }
 
-#[derive(Debug)]
+type LineMarks = HashMap<(serde_json::Value, usize, usize), Vec<bool>>;
+
 struct CompactRegionPlacement {
     page_runs: Vec<(usize, docx_layout::types::Page)>,
+    line_marks: Vec<(usize, LineMarks)>,
     fragment_pages: Vec<(usize, Rc<Vec<Fragment>>)>,
     reservations: Option<Arc<BTreeMap<String, f64>>>,
     checkpoints: Vec<(usize, LayoutCheckpoint)>,
     fingerprints: Vec<(usize, Fingerprint)>,
     coupled_blocks: Vec<usize>,
+}
+
+impl fmt::Debug for CompactRegionPlacement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompactRegionPlacement")
+            .field("page_runs", &self.page_runs)
+            .field("fragment_pages", &self.fragment_pages)
+            .field("reservations", &self.reservations)
+            .field("checkpoints", &self.checkpoints)
+            .field("fingerprints", &self.fingerprints)
+            .field("coupled_blocks", &self.coupled_blocks)
+            .finish()
+    }
 }
 
 struct RegionPlacementBudget(usize);
@@ -6043,6 +6073,7 @@ impl RegionPlacementState {
             + self.rebuilt_page_ranges.len()
             + self.compact.as_ref().map_or(0, |compact| {
                 compact.page_runs.len()
+                    + compact.line_marks.len()
                     + compact.fragment_pages.len()
                     + compact.checkpoints.len()
                     + compact.fingerprints.len()
@@ -6060,8 +6091,8 @@ impl RegionPlacementState {
             .is_ok()
     }
 
-    fn compact(&mut self, primary: &PaginationState) -> bool {
-        let Some(layout) = primary.layout.as_ref() else {
+    fn compact(&mut self, primary: &mut PaginationState) -> bool {
+        let Some(layout) = primary.layout.as_mut() else {
             return false;
         };
         if self.layout.pages.len() != layout.pages.len()
@@ -6072,22 +6103,31 @@ impl RegionPlacementState {
             return false;
         }
         let mut page_runs: Vec<(usize, docx_layout::types::Page)> = Vec::new();
+        let mut line_marks = Vec::new();
         let mut previous_shell = String::new();
-        for (index, (page, base)) in self.layout.pages.iter().zip(&layout.pages).enumerate() {
+        let pages = self.layout.pages.iter_mut().zip(&mut layout.pages);
+        for (index, (page, base)) in pages.enumerate() {
             if page.number != base.number {
                 return false;
             }
-            let mut page = page.clone();
+            let marks = page.take_line_marks();
+            let base_marks = base.take_line_marks();
+            if marks != base_marks {
+                line_marks.push((index, marks.clone()));
+            }
+            base.put_line_marks(base_marks);
             page.number = 0;
             let shell = format!("{page:?}");
             if shell == previous_shell {
                 page_runs.last_mut().expect("previous page shell").0 = index + 1;
             } else {
-                page_runs.push((index + 1, page));
+                page_runs.push((index + 1, page.clone()));
                 previous_shell = shell;
-                if page_runs.len() > MAX_RETAINED_REGION_ENTRIES {
-                    return false;
-                }
+            }
+            page.number = base.number;
+            page.put_line_marks(marks);
+            if page_runs.len() + line_marks.len() > MAX_RETAINED_REGION_ENTRIES {
+                return false;
             }
         }
         let reservations = self
@@ -6148,37 +6188,58 @@ impl RegionPlacementState {
             .filter_map(|(index, &coupled)| coupled.then_some(index))
             .take(MAX_RETAINED_REGION_ENTRIES + 1)
             .collect();
-        let fragment_pages = std::mem::take(&mut self.fragment_pages)
-            .into_iter()
+        let pages = std::mem::take(&mut self.layout.pages);
+        let mut fragments = std::mem::take(&mut self.fragment_pages);
+        let shared = std::mem::take(&mut self.shared_fragment_pages);
+        let original_checkpoints = std::mem::take(&mut self.checkpoints);
+        let original_fingerprints = std::mem::take(&mut self.fingerprints);
+        let original_coupled = std::mem::take(&mut self.coupled_blocks);
+        let fragment_pages = fragments
+            .iter_mut()
             .enumerate()
-            .filter_map(|(index, fragments)| fragments.map(|fragments| (index, fragments)))
+            .filter_map(|(index, page)| page.take().map(|page| (index, page)))
             .collect();
-        self.layout.pages = Vec::new();
-        self.shared_fragment_pages = Vec::new();
-        self.checkpoints = Vec::new();
-        self.fingerprints = Vec::new();
-        self.coupled_blocks = Vec::new();
         self.compact = Some(CompactRegionPlacement {
             page_runs,
+            line_marks,
             fragment_pages,
             reservations,
             checkpoints,
             fingerprints,
             coupled_blocks,
         });
-        self.within_budget()
+        if self.within_budget() {
+            return true;
+        }
+        let compact = self.compact.take().expect("staged region placement");
+        for (index, page) in compact.fragment_pages {
+            fragments[index] = Some(page);
+        }
+        self.layout.pages = pages;
+        self.fragment_pages = fragments;
+        self.shared_fragment_pages = shared;
+        self.checkpoints = original_checkpoints;
+        self.fingerprints = original_fingerprints;
+        self.coupled_blocks = original_coupled;
+        false
     }
 
-    fn restore_metadata(&mut self, primary: &PaginationState) {
+    fn restore_metadata(&mut self, primary: &PaginationState, primary_line_marks: &[LineMarks]) {
         let Some(compact) = self.compact.take() else {
             return;
         };
         let layout = primary.layout.as_ref().expect("retained region layout");
+        let mut line_marks = compact.line_marks.into_iter().peekable();
         for (end, page) in compact.page_runs {
             while self.layout.pages.len() < end {
-                let base = &layout.pages[self.layout.pages.len()];
+                let index = self.layout.pages.len();
                 let mut page = page.clone();
-                page.number = base.number;
+                page.number = layout.pages[index].number;
+                if let Some((_, marks)) = line_marks.next_if(|(i, _)| *i == index) {
+                    page.put_line_marks(marks);
+                } else {
+                    page.put_line_marks(primary_line_marks[index].clone());
+                }
                 self.layout.pages.push(page);
             }
         }
@@ -6311,6 +6372,7 @@ fn compact_region_placements(primary: &mut PaginationState) -> Result<(), String
         pass.rebuilt_page_ranges.shrink_to_fit();
         if let Some(compact) = &mut pass.compact {
             compact.page_runs.shrink_to_fit();
+            compact.line_marks.shrink_to_fit();
             compact.fragment_pages.shrink_to_fit();
             compact.checkpoints.shrink_to_fit();
             compact.fingerprints.shrink_to_fit();
@@ -6702,7 +6764,7 @@ fn place_region_pass(
                 .map(|index| passes.previous.remove(index))
         });
     if let Some(retained) = &mut retained {
-        retained.restore_metadata(previous);
+        retained.restore_metadata(previous, &passes.primary_line_marks);
     }
     let mut incremental = false;
     let mut restored_fragment_pages = Vec::new();
@@ -10949,16 +11011,23 @@ impl EngineSession {
             || input.measured.iter().any(|measured| {
                 matches!(&measured.block, LayoutBlock::Shape(shape) if wraps_by_page_side(shape))
             })) && incremental_structure_eligible(&self.pagination.borrow(), &input, None);
-        let mut placement_passes = RegionPlacementPasses {
-            eligible: passes_eligible,
-            allow_coupled: {
-                let previous = self.pagination.borrow();
-                previous.doc_epoch != self.doc_epoch()
-                    && previous.revision_preview_key == revision_preview_key
-            },
-            previous: std::mem::take(&mut self.pagination.borrow_mut().region_placements),
-            next: Vec::new(),
-            placed_blocks: 0,
+        let mut placement_passes = {
+            let mut pagination = self.pagination.borrow_mut();
+            let previous = std::mem::take(&mut pagination.region_placements);
+            let primary_line_marks = if previous.iter().any(|pass| pass.compact.is_some()) {
+                pagination.snapshot_line_marks()
+            } else {
+                Vec::new()
+            };
+            RegionPlacementPasses {
+                eligible: passes_eligible,
+                allow_coupled: pagination.doc_epoch != self.doc_epoch()
+                    && pagination.revision_preview_key == revision_preview_key,
+                previous,
+                primary_line_marks,
+                next: Vec::new(),
+                placed_blocks: 0,
+            }
         };
         let mut arena_reshaped = resident_body
             && self
@@ -12201,7 +12270,7 @@ impl EngineSession {
                 .map_err(|error| error.to_string())?;
             for block in &mut blocks {
                 resolve_line_unit_spacing(block, regions.paragraph_spacing_line_px(section_index));
-                resolve_doc_grid_pitch(block, regions.doc_grid_snap_pitch_px(section_index));
+                resolve_doc_grid_pitch(block, None);
             }
             let metrics = HeaderFooterMetrics {
                 kind,
@@ -17572,6 +17641,161 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
     }
 
     #[test]
+    fn bulk_edit_resumes_compacted_footnote_passes() {
+        let engine = EngineSession::new(3914);
+        let mut request = note_area_layout_request();
+        request["options"]["pageSize"]["h"] = json!(300);
+        let mut paragraph = request["measured"][0].clone();
+        paragraph["block"]["runs"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("footnoteRefId");
+        let measured = request["measured"].as_array_mut().unwrap();
+        let mut note = measured.pop().unwrap();
+        note["block"]["attrs"] = json!({"pageBreakBefore": true});
+        for index in 0..36 * 14 {
+            paragraph["block"]["id"] = json!(format!("body-{index}"));
+            measured.push(paragraph.clone());
+        }
+        let start = measured.len() * 3;
+        note["block"]["pmStart"] = json!(start);
+        note["block"]["pmEnd"] = json!(start + 2);
+        note["block"]["runs"][0]["pmStart"] = json!(start + 1);
+        note["block"]["runs"][0]["pmEnd"] = json!(start + 2);
+        measured.push(note);
+        for (text, incremental) in [("x", false), ("y", true)] {
+            request["measured"][27 * 14]["block"]["runs"][0]["text"] = json!(text);
+            engine
+                .layout_regions_for_trigger(&request.to_string(), None, RelayoutTrigger::Bulk)
+                .unwrap();
+            let pagination = engine.pagination.borrow();
+            assert_eq!(pagination.region_placements.len(), 2);
+            for pass in &pagination.region_placements {
+                assert!(pass.compact.is_some());
+                assert_eq!(pass.incremental, incremental);
+                if incremental {
+                    assert!(pass.rebuilt_page_start > 0);
+                }
+            }
+        }
+    }
+
+    fn marked_region_pass() -> (PaginationState, RegionPlacementState) {
+        let mut layout = docx_layout::compute_layout(
+            r#"{"measured":[],"options":{"pageSize":{"w":600,"h":600}}}"#,
+        )
+        .unwrap();
+        layout.pages = vec![layout.pages[0].clone(); 4];
+        for (index, page) in layout.pages.iter_mut().enumerate() {
+            page.number = index as u32 + 1;
+        }
+        let primary = PaginationState {
+            layout: Some(layout.clone()),
+            ..Default::default()
+        };
+        for (index, page) in layout.pages.iter_mut().take(3).enumerate() {
+            page.put_line_marks(HashMap::from([(
+                (json!(index), index, index + 2),
+                vec![true, index == 1],
+            )]));
+        }
+        let pass = RegionPlacementState {
+            phase: RegionPlacementPhase::Body,
+            options: json!(null),
+            layout,
+            fragment_pages: Vec::new(),
+            shared_fragment_pages: Vec::new(),
+            checkpoints: Vec::new(),
+            fingerprints: Vec::new(),
+            coupled_blocks: Vec::new(),
+            incremental: false,
+            rebuilt_page_start: 0,
+            rebuilt_page_end: 0,
+            rebuilt_page_ranges: Vec::new(),
+            compact: None,
+        };
+        (primary, pass)
+    }
+
+    fn page_marks(layout: &Layout) -> Vec<LineMarks> {
+        layout
+            .pages
+            .iter()
+            .map(|page| page.clone().take_line_marks())
+            .collect()
+    }
+
+    #[test]
+    fn retained_region_compaction_restores_per_page_line_marks() {
+        let (mut primary, mut pass) = marked_region_pass();
+        let expected = page_marks(&pass.layout);
+        assert!(pass.compact(&mut primary));
+        assert_eq!(pass.compact.as_ref().unwrap().page_runs.len(), 1);
+        let primary_marks = primary.snapshot_line_marks();
+        pass.restore_metadata(&primary, &primary_marks);
+        assert_eq!(page_marks(&pass.layout), expected);
+    }
+
+    #[test]
+    fn region_compaction_counts_only_differing_line_marks() {
+        let (mut primary, mut pass) = marked_region_pass();
+        primary.layout = Some(pass.layout.clone());
+        assert!(pass.compact(&mut primary));
+        assert!(pass.compact.as_ref().unwrap().line_marks.is_empty());
+        let entries = pass.retained_entries();
+        let primary_marks = primary.snapshot_line_marks();
+        pass.restore_metadata(&primary, &primary_marks);
+        assert_eq!(
+            page_marks(&pass.layout),
+            page_marks(primary.layout.as_ref().unwrap())
+        );
+
+        pass.layout.pages[1].take_line_marks();
+        let expected = page_marks(&pass.layout);
+        assert!(pass.compact(&mut primary));
+        assert_eq!(
+            pass.compact.as_ref().unwrap().line_marks,
+            [(1, HashMap::new())]
+        );
+        assert_eq!(pass.retained_entries(), entries + 1);
+        pass.restore_metadata(&primary, &primary_marks);
+        assert_eq!(page_marks(&pass.layout), expected);
+    }
+
+    #[test]
+    fn line_marks_preserve_region_compaction_budget() {
+        let budget = |with_marks: bool| {
+            let (mut primary, mut pass) = marked_region_pass();
+            if with_marks {
+                primary.layout = Some(pass.layout.clone());
+            } else {
+                pass.layout = primary.layout.as_ref().unwrap().clone();
+            }
+            for page in &mut pass.layout.pages[2..] {
+                page.section_id = Some("b".to_owned());
+            }
+            assert!(pass.compact(&mut primary));
+            (
+                pass.compact.as_ref().unwrap().page_runs.len(),
+                pass.retained_entries(),
+                format!("{pass:?}").len(),
+            )
+        };
+        assert_eq!(budget(true), budget(false));
+    }
+
+    #[test]
+    fn rejected_region_budget_preserves_pages_and_marks() {
+        let (mut primary, mut pass) = marked_region_pass();
+        pass.rebuilt_page_ranges = vec![0..1; MAX_RETAINED_REGION_ENTRIES - 1];
+        let before = format!("{pass:?}");
+        let marks = page_marks(&pass.layout);
+        assert!(!pass.compact(&mut primary));
+        assert_eq!(format!("{pass:?}"), before);
+        assert_eq!(page_marks(&pass.layout), marks);
+    }
+
+    #[test]
     fn retained_region_compaction_preserves_float_bits() {
         let mut input: LayoutInput = serde_json::from_value(note_area_layout_request()).unwrap();
         let run = docx_layout::place::layout_document_checkpointed(&mut input).unwrap();
@@ -17581,7 +17805,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             ..Default::default()
         };
         primary.checkpoints = vec![primary.checkpoints[0].clone(); 2];
-        let make_pass = || {
+        let make_pass = |primary: &PaginationState| {
             let mut checkpoints = primary.checkpoints.clone();
             for checkpoint in &mut checkpoints {
                 checkpoint.flow.footnote_reserved_heights = Some(Arc::new(BTreeMap::from([
@@ -17606,10 +17830,11 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             }
         };
 
-        let mut pass = make_pass();
-        assert!(pass.compact(&primary));
+        let mut pass = make_pass(&primary);
+        assert!(pass.compact(&mut primary));
         assert!(pass.compact.as_ref().unwrap().checkpoints.is_empty());
-        pass.restore_metadata(&primary);
+        let primary_marks = primary.snapshot_line_marks();
+        pass.restore_metadata(&primary, &primary_marks);
         assert_eq!(
             pass.checkpoints[1]
                 .flow
@@ -17620,21 +17845,24 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             0x7ff8_0000_0000_0001
         );
 
-        let mut pass = make_pass();
+        let mut pass = make_pass(&primary);
         pass.checkpoints[1].flow.leading_spacing_spent = -0.0;
         assert_eq!(primary.checkpoints[1].flow.leading_spacing_spent, 0.0);
-        assert!(pass.compact(&primary));
+        assert!(pass.compact(&mut primary));
         let checkpoints = &pass.compact.as_ref().unwrap().checkpoints;
         assert_eq!(checkpoints.len(), 1);
         assert_eq!(checkpoints[0].0, 1);
-        pass.restore_metadata(&primary);
+        pass.restore_metadata(&primary, &primary_marks);
         assert_eq!(
             pass.checkpoints[1].flow.leading_spacing_spent.to_bits(),
             (-0.0_f64).to_bits()
         );
 
         for (key, height) in [("1", -0.0), ("2", f64::from_bits(0x7ff8_0000_0000_0002))] {
-            let mut pass = make_pass();
+            let mut pass = make_pass(&primary);
+            pass.layout.pages[0].put_line_marks(HashMap::from([((json!("p1"), 0, 1), vec![true])]));
+            let pages = format!("{:?}", pass.layout.pages);
+            let marks = page_marks(&pass.layout);
             Arc::make_mut(
                 pass.checkpoints[1]
                     .flow
@@ -17643,8 +17871,10 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                     .unwrap(),
             )
             .insert(key.to_owned(), height);
-            assert!(!pass.compact(&primary));
+            assert!(!pass.compact(&mut primary));
             assert!(pass.compact.is_none());
+            assert_eq!(format!("{:?}", pass.layout.pages), pages);
+            assert_eq!(page_marks(&pass.layout), marks);
         }
     }
 
@@ -17920,6 +18150,170 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    const HEADER_FOOTER_LINES_PT: [f64; 4] = [20.0, 23.0, 30.0, 20.0];
+    const BODY_NOTE_LINES_PT: [f64; 4] = [36.0; 4];
+
+    fn grid_story_paragraphs(snap: &str) -> String {
+        [("atLeast", 280), ("auto", 276), ("auto", 360), ("auto", 240)]
+            .into_iter()
+            .map(|(rule, line)| {
+                format!(
+                    r#"<w:p><w:pPr>{snap}<w:spacing w:line="{line}" w:lineRule="{rule}"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Yu Mincho" w:hAnsi="Yu Mincho"/><w:sz w:val="24"/></w:rPr><w:t>Line</w:t></w:r></w:p>"#
+                )
+            })
+            .collect()
+    }
+
+    fn register_twenty_point_line_font() -> u32 {
+        let mut face = LIBERATION.to_vec();
+        let hhea = face[12..]
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .find(|entry| &entry[..4] == b"hhea")
+            .unwrap();
+        let offset = u32::from_be_bytes(hhea[8..12].try_into().unwrap()) as usize;
+        let span = (2048.0_f64 * 20.0 / 12.0).round() as i16;
+        let descent = i16::from_be_bytes(face[offset + 6..offset + 8].try_into().unwrap());
+        face[offset + 4..offset + 6].copy_from_slice(&(span + descent).to_be_bytes());
+        face[offset + 8..offset + 10].copy_from_slice(&0_i16.to_be_bytes());
+        docx_layout::register_measure_font_bytes(face).unwrap()
+    }
+
+    fn grid_story_layout(body: &str, kind: &str, content: &str, grid: &str) -> serde_json::Value {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = register_twenty_point_line_font();
+        let refs = if kind == "footnote" {
+            String::new()
+        } else {
+            ["default", "first", "even"]
+                .map(|ty| format!(r#"<w:{kind}Reference w:type="{ty}" r:id="{kind}"/>"#))
+                .concat()
+        };
+        let body = format!(
+            r#"{body}<w:sectPr>{refs}<w:titlePg/><w:docGrid w:type="{grid}" w:linePitch="360"/></w:sectPr>"#
+        );
+        let bytes = preview_pagination_story_document(&body, kind, content);
+        let package = docx_parse::parse_docx_s9_wire(&bytes, Default::default())
+            .unwrap()
+            .document
+            .package;
+        let mut request = json!({
+            "bodyStory": "body", "renderEnv": {},
+            "regions": {"evenAndOddHeaders": true, "sections": [
+                {"properties": package.document.final_section_properties}
+            ]},
+            "measurement": {
+                "fontChains": {"yu mincho|0|0": [font]},
+                "defaults": {"fontFamily": "Yu Mincho", "fontSize": 12},
+                "authoritativeShaping": true
+            }
+        });
+        if kind == "footnote" {
+            request["notes"] = json!({"contents": [{"id": 5, "height": 0}]});
+        }
+        let engine = EngineSession::new(136);
+        crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+        serde_json::from_str(
+            &engine
+                .layout_document_with_regions_json(&request.to_string())
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn assert_grid_line(measure: &serde_json::Value, expected_pt: f64) {
+        let actual = measure["lines"][0]["lineHeight"].as_f64().unwrap() * 0.75;
+        assert!(
+            (actual - expected_pt).abs() < 0.5,
+            "{actual} vs {expected_pt}"
+        );
+    }
+
+    #[test]
+    fn header_lowering_keeps_line_unit_spacing_without_a_snap_pitch() {
+        let body =
+            r#"<w:p/><w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr>"#;
+        let header = r#"<w:p><w:pPr><w:spacing w:afterLines="50"/></w:pPr><w:r><w:t>Header</w:t></w:r></w:p>"#;
+        let bytes = preview_pagination_story_document(body, "header", header);
+        let engine = EngineSession::new(137);
+        crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+        let env = RenderEnv {
+            paragraph_spacing_line_px: Some(24.0),
+            doc_grid_pitch_px: Some(24.0),
+            ..RenderEnv::default()
+        };
+        let blocks: serde_json::Value =
+            serde_json::from_str(&engine.lower_story_json("hf:header", &env).unwrap()).unwrap();
+        assert_eq!(blocks[0]["attrs"]["spacing"]["after"], 12.0);
+        assert!(blocks[0]["attrs"]["docGridPitchPx"].is_null());
+    }
+
+    #[test]
+    fn header_and_footer_variants_ignore_the_section_line_grid() {
+        let body = grid_story_paragraphs("");
+        for (kind, grid, snap) in [
+            ("header", "lines", ""),
+            ("header", "linesAndChars", r#"<w:snapToGrid w:val="1"/>"#),
+            ("header", "lines", r#"<w:snapToGrid w:val="0"/>"#),
+            ("footer", "lines", ""),
+            ("footer", "linesAndChars", r#"<w:snapToGrid w:val="1"/>"#),
+        ] {
+            let content = grid_story_paragraphs(snap);
+            let output = grid_story_layout(&body, kind, &content, grid);
+            let variants = output["headersFooters"]["variants"].as_array().unwrap();
+            assert_eq!(variants.len(), 3);
+            for ty in ["default", "first", "even"] {
+                let variant = variants.iter().find(|v| v["type"] == ty).unwrap();
+                assert_eq!(variant["kind"], kind);
+                for (i, pt) in HEADER_FOOTER_LINES_PT.into_iter().enumerate() {
+                    let measured = &variant["measured"][i];
+                    assert_grid_line(&measured["measure"], pt);
+                    assert!(measured["block"]["attrs"]["docGridPitchPx"].is_null());
+                }
+            }
+            for (i, pt) in BODY_NOTE_LINES_PT.into_iter().enumerate() {
+                let measured = &output["measured"][i];
+                assert_eq!(measured["block"]["attrs"]["docGridPitchPx"], 24.0);
+                assert_grid_line(&measured["measure"], pt);
+            }
+        }
+    }
+
+    #[test]
+    fn header_table_and_text_box_ignore_the_section_line_grid() {
+        let paragraphs = grid_story_paragraphs("");
+        let table = preview_fixture::table(&paragraphs);
+        let content = format!(
+            r#"{table}<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape id="Box" style="position:absolute;width:216pt;height:120pt"><v:textbox><w:txbxContent>{paragraphs}</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"#
+        );
+        let output = grid_story_layout("<w:p/>", "header", &content, "lines");
+        let measured = output["headersFooters"]["variants"][0]["measured"]
+            .as_array()
+            .unwrap();
+        let cell = &measured[0]["measure"]["rows"][0]["cells"][0]["blocks"];
+        let text_box = measured
+            .iter()
+            .find_map(|block| block["measure"].get("innerMeasures"))
+            .unwrap();
+        for (i, pt) in HEADER_FOOTER_LINES_PT.into_iter().enumerate() {
+            assert_grid_line(&cell[i], pt);
+            assert_grid_line(&text_box[i], pt);
+        }
+    }
+
+    #[test]
+    fn footnote_lines_take_whole_grid_rows_like_word() {
+        let body = r#"<w:p><w:r><w:footnoteReference w:id="5"/></w:r></w:p>"#;
+        let output = grid_story_layout(body, "footnote", &grid_story_paragraphs(""), "lines");
+        let note = &output["layout"]["pages"][0]["noteAreas"][0]["notes"][0];
+        for (i, pt) in BODY_NOTE_LINES_PT.into_iter().enumerate() {
+            assert_eq!(note["blocks"][i]["attrs"]["docGridPitchPx"], 24.0);
+            assert_grid_line(&note["measures"][i], pt);
+        }
     }
 
     #[test]
@@ -32726,7 +33120,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let styles = format!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans"/><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>
+<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans"/><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults>
 {styles_body}
 </w:styles>"#
         );

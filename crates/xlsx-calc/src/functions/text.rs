@@ -453,7 +453,7 @@ fn windows_1252_code(c: char) -> u32 {
 /// VALUE(text): parse text to a number; a trailing `%` scales by 1/100.
 pub(crate) fn value(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     match one_text(args, ctx) {
-        Ok(s) => match ctx.parse_number(&s) {
+        Ok(s) => match ctx.numeric_operand(&s) {
             Some(n) => num(n),
             None => err(ErrorValue::Value),
         },
