@@ -396,7 +396,8 @@ impl Validator {
                 self.charge(paragraph.runs.len())?;
                 let mut previous_run: &[u32] = &[];
                 for run in &paragraph.runs {
-                    previous_run = self.source_child(&paragraph.anchor, &run.anchor, previous_run)?;
+                    previous_run =
+                        self.source_child(&paragraph.anchor, &run.anchor, previous_run)?;
                     validate_marks(run, paragraph)?;
                 }
             }
@@ -1080,7 +1081,9 @@ impl Renderer {
                 || paragraph
                     .runs
                     .iter()
-                    .any(|run| !matches!(run.content, ExportRunKind::Unsupported { .. })));
+                    .any(|run| {
+                        !matches!(run.content, ExportRunKind::Unsupported { .. }) && !blank_run(run)
+                    }));
         let text = self.runs(&paragraph.runs, title);
         let mut output = String::new();
         match &paragraph.list {

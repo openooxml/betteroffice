@@ -187,6 +187,21 @@ fn title_choice_uses_the_fallback_placeholder() {
 }
 
 #[test]
+fn empty_choice_runs_neither_split_text_nor_make_a_heading() {
+    let fallback = placeholder("title", "<a:p><a:r><a:t> </a:t></a:r></a:p>");
+    for (text, heading) in [("Title", true), (" ", false)] {
+        let runs = format!(
+            r#"<a:p><a:r><a:t>{text}</a:t></a:r><a:r><a:rPr b="1"/><a:t></a:t></a:r>
+            <a:r><a:t> </a:t></a:r><eq:m/></a:p>"#
+        );
+        let content = export(&alternate(&shape(2, &runs), &fallback));
+        let paragraph = &content.slides[0].shapes[1].stories[0].paragraphs[0];
+        assert_eq!(paragraph.runs.len(), 2);
+        assert_eq!(markdown(&content).contains("### "), heading);
+    }
+}
+
+#[test]
 fn numbering_counts_the_equation_but_skips_the_blank_fallback_in_markdown() {
     let lines = r#"<a:p><a:pPr lvl="1"/><a:r><a:t>Four</a:t></a:r></a:p>
         <a:p><a:pPr lvl="1"/><eq:m/></a:p>
@@ -284,6 +299,25 @@ fn each_equation_cell_uses_its_own_fallback() {
     assert_eq!(md.matches("Filled").count(), 1);
     assert!(!md.contains("Skip"));
     assert_eq!(md.matches(MARKER).count(), 2);
+}
+
+#[test]
+fn a_merged_away_cell_adds_no_equation() {
+    let table = equation_table();
+    let mut cells = table.split("<a:tc>");
+    let mut merged = cells.next().unwrap().to_owned();
+    for (index, cell) in cells.enumerate() {
+        merged.push_str(match index % 4 {
+            1 => r#"<a:tc rowSpan="2">"#,
+            3 => r#"<a:tc vMerge="1">"#,
+            _ => "<a:tc>",
+        });
+        merged.push_str(cell);
+    }
+    let content = export(&merged);
+    assert_eq!(content.slides[0].shapes[1].stories.len(), 1);
+    let md = markdown(&content);
+    assert!(md.contains(&format!("Kept{MARKER}")) && !md.contains("Filled"));
 }
 
 #[test]
