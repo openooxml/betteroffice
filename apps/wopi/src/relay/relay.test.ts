@@ -487,13 +487,15 @@ describe("collab relay", () => {
     const connect = (index: number, queued: number) => {
       const frames: Uint8Array[] = [];
       const closed: number[] = [];
+      let ping: Uint8Array | undefined;
       const socket: RelaySocket = {
         send: (frame) => { frames.push(frame); return -1; },
         close: (code) => { closed.push(code!); },
+        ping: (data) => { ping = data; },
         getBufferedAmount: () => queued,
       };
       relay.attach(socket, relay.resolve(joins[index]!.user.id)!, session.baselineGeneration);
-      return { frames, closed, socket, empty: () => { queued = 0; } };
+      return { frames, closed, socket, readAll: () => { queued = 0; relay.drained(socket); relay.websocket.pong(socket, ping); } };
     };
     const peer = connect(0, 0);
     const announce = encodeAwarenessFrame([{ clientId: 954001, clock: 1, state: { user: { name: "Peer", color: "#000000" }, cursor: null } }]);
@@ -504,8 +506,7 @@ describe("collab relay", () => {
     expect(fits.closed).toEqual([]);
     expect(relay.hasSocket(session, joins[2]!.user.id)).toBe(true);
     expect(relay.hasSocket(session, joins[1]!.user.id)).toBe(false);
-    blocked.empty();
-    relay.drained(blocked.socket);
+    blocked.readAll();
     expect(blocked.frames).toEqual([]);
     expect(blocked.closed).toEqual([1013]);
 
