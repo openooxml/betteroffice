@@ -103,6 +103,40 @@ function formattingRangeContainsContainer(
   });
 }
 
+function storyHoldsNestedLockedControl(engine: DocxWorkerCommandEngine, story: string): boolean {
+  const visited = new Set<string>();
+  const locked = (value: unknown) => value === 'sdtLocked' || value === 'sdtContentLocked';
+  const frozen = (content: unknown): boolean => Array.isArray(content) && content.some((item) => {
+    if (!item || typeof item !== 'object' || (item as { kind?: unknown }).kind !== 'sdt') return false;
+    const payload = (item as { payload?: unknown }).payload;
+    return !!payload && typeof payload === 'object' &&
+      (locked((payload as Record<string, unknown>).lock) || frozen((payload as Record<string, unknown>).content));
+  });
+  const holds = (at: string, nested: boolean): boolean => {
+    if (visited.has(at) || !engine.geometryReader.hasStory(at)) return false;
+    visited.add(at);
+    return engine.storySegments(at).some((segment) => {
+      if (segment.kind !== 'embed') return false;
+      if (segment.embedKind === 'table' && Array.isArray(segment.payload.rows)) return tableAnchors({ rows: segment.payload.rows }).anchors.some(({ story: cell }) => !!cell && holds(cell, true));
+      if (segment.embedKind === 'blockSdt') return locked(segment.payload.lock) ? nested : typeof segment.payload.story === 'string' && holds(segment.payload.story, true);
+      return nested && segment.embedKind === 'sdt' && (locked(segment.payload.lock) || frozen(segment.payload.content));
+    });
+  };
+  return holds(story, false);
+}
+
+function storyInsideLockedBlockControl(engine: DocxWorkerCommandEngine, story: string): boolean {
+  const parts = story.split(':');
+  const prefixes = parts.map((_, index) => parts.slice(0, index + 1).join(':'))
+    .filter((prefix) => engine.geometryReader.hasStory(prefix));
+  return prefixes.slice(1).some((child, index) => {
+    const parent = prefixes[index]!;
+    if (!child.slice(parent.length + 1).startsWith('sdt')) return false;
+    return engine.storySegments(parent).some((segment) => segment.kind === 'embed' && segment.embedKind === 'blockSdt' &&
+      segment.payload.story === child && (segment.payload.lock === 'contentLocked' || segment.payload.lock === 'sdtContentLocked'));
+  });
+}
+
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value) &&
     (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
@@ -954,8 +988,16 @@ export function preflightDocxCommand(
   }
   if (readOnly) return refuse('read-only');
   if (breakRefusedWhileSuggesting(command.kind, 'suggesting' in command.payload && command.payload.suggesting !== undefined)) return refuse('unsupported-suggesting');
-  const cellRanges = INLINE_FORMATTING.has(command.kind) && collapsed(resolved.range)
+  const cellRanges = (INLINE_FORMATTING.has(command.kind) || command.kind === 'deleteBackward' ||
+    command.kind === 'deleteForward') && collapsed(resolved.range)
     ? selectedCellRanges(engine, resolved.selection.focus) : null;
+  if ((command.kind === 'deleteBackward' || command.kind === 'deleteForward') && cellRanges !== null) {
+    const insideLocked = cellRanges.length > 0 && storyInsideLockedBlockControl(engine, cellRanges[0]!.story);
+    return { status: 'ready', prepared: {
+      command: structuredClone(command), selection: resolved.selection, range: resolved.range,
+      cellRanges: insideLocked ? [] : cellRanges.filter((range) => !storyHoldsNestedLockedControl(engine, range.story)),
+    } };
+  }
   if (INLINE_FORMATTING.has(command.kind) &&
     'suggesting' in command.payload && command.payload.suggesting !== undefined &&
     (cellRanges ?? [resolved.range]).some(range => formattingRangeContainsContainer(engine, range, cellRanges !== null))) return refuse('unsupported-suggesting');
@@ -1471,6 +1513,7 @@ function applyPreparedDocxCommand(
   }
   if (prepared.cellRanges?.length === 0) {
     publish(selection);
+    resetCellSelectionForEdit(engine, state, command.kind);
     return result('noop');
   }
   if (state.storedMarks && (prepared.cellRanges || state.storedMarks.story !== selection.focus.story ||
@@ -1495,13 +1538,14 @@ function applyPreparedDocxCommand(
   resetCellSelectionForEdit(engine, state, command.kind);
   const trailing = trailingTypedRanges.get(prepared);
   if ((command.kind === 'insertText' || command.kind === 'replaceSelection') && command.payload.text === '' && collapsed(range) && !trailing) return result('noop');
-  if ((command.kind === 'deleteBackward' || command.kind === 'deleteForward') && collapsed(range)) return result('noop');
+  if ((command.kind === 'deleteBackward' || command.kind === 'deleteForward') && collapsed(range) && !prepared.cellRanges) return result('noop');
   if ((command.kind === 'formatRange' || command.kind === 'formatSelection') && Object.keys(command.payload.delta).length === 0) return result('noop');
   if (command.kind === 'setParagraphAttrs' && Object.keys(command.payload.attrs).length === 0) return result('noop');
   const version = engine.proposalEngine.version();
   engine.beginUndoCapture();
   const ownStep = command.kind === 'replaceSelection' && command.payload.text !== '' && !collapsed(range);
-  const discrete = isDiscreteCommand(command.kind);
+  const discrete = isDiscreteCommand(command.kind) ||
+    ((command.kind === 'deleteBackward' || command.kind === 'deleteForward') && prepared.cellRanges !== undefined);
   if (discrete || ownStep) engine.addUndoBoundary();
   const caret = (at: YrsLoc) => publish({ anchor: at, focus: at }, true);
   let replacePasteRefused: 'nothing-to-undo' | 'paste-changed' | null = null;
@@ -1556,6 +1600,16 @@ function applyPreparedDocxCommand(
       break;
     }
     case 'deleteBackward': case 'deleteForward': {
+      if (prepared.cellRanges) {
+        let caretReceipt: ReturnType<typeof engine.deleteRange> | undefined;
+        for (const target of prepared.cellRanges) {
+          const receipt = engine.deleteRange(target, command.payload.suggesting);
+          if (!receipt.range) throw new Error('Delete receipt lacks range');
+          if (target.story === selection.focus.story || selection.focus.story.startsWith(`${target.story}:`)) caretReceipt = receipt;
+        }
+        if (caretReceipt?.range) caret({ story: caretReceipt.range.story, ...caretReceipt.range.start });
+        break;
+      }
       const receipt = engine.deleteRange(range, command.payload.suggesting);
       if (!receipt.range) throw new Error('Delete receipt lacks range');
       if (state.storedMarks && (state.storedMarks.story !== receipt.range.story ||
