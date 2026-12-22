@@ -128,8 +128,12 @@ const UNKERNED: ShapeFeature = ShapeFeature {
     tag: *b"kern",
     value: 0,
 };
-const FIT_MIN: f64 = 0.75;
+const FIT_MIN: f64 = 0.5;
 const FIT_MAX: f64 = 1.45;
+/// A 1 narrower than the stand-in's 0 takes the 0's scale times this, since a straight stem looks heavier than a bowl.
+const ONE_WEIGHT: f64 = 0.93;
+/// The share of that 1's spare width kept on the side of its flag.
+const ONE_LEFT: f64 = 0.65;
 
 /// Whitespace as the canvas backend's `\s` reads it: ECMAScript white space and line terminators.
 fn is_space(ch: char) -> bool {
@@ -140,6 +144,29 @@ fn is_space(ch: char) -> bool {
 /// How far a cluster may sit from the pen before it departs: 0.0001 px, or two single-precision steps at that x.
 fn departure_tolerance(expected: f32) -> f32 {
     0.0001_f32.max(expected.abs() * 2f32.powi(-21))
+}
+
+/// Whether a character is drawn as one stem or dot, which stretching turns bold: a wider slot centers it instead.
+fn is_stem(ch: char) -> bool {
+    matches!(
+        ch,
+        '1' | 'I'
+            | 'i'
+            | 'j'
+            | 'l'
+            | '.'
+            | ','
+            | ':'
+            | ';'
+            | '!'
+            | '|'
+            | '\''
+            | '"'
+            | '\u{2018}'
+            | '\u{2019}'
+            | '\u{201c}'
+            | '\u{201d}'
+    )
 }
 
 fn is_cjk(ch: char) -> bool {
@@ -284,9 +311,11 @@ fn pieces(run: &PositionedTextRun) -> Option<(Vec<u16>, Vec<Piece>)> {
     Some((units, pieces))
 }
 
-/// The stretch of a piece measured `own` wide, as the canvas backend scales its pieces: the span to the next piece
-/// over the measured width, left at 1 for CJK, tab or degenerate pieces and outside 0.75 to 1.45.
-fn piece_stretch(piece: &Piece, text: &[u16], own: f64) -> f64 {
+/// The stretch and shift of a piece measured `own` wide, as the canvas backend scales its pieces: the span to the next piece
+/// over the measured width, left at 1 for CJK, tab or degenerate pieces and outside 0.5 to 1.45.
+/// A piece of stems is centered in a wider span instead of stretched, a 1 at the scale
+/// of the stand-in's `zero`.
+fn piece_fit(piece: &Piece, text: &[u16], own: f64, zero: impl Fn() -> f64) -> (f64, f64) {
     let cjk = char::decode_utf16(text.iter().copied())
         .filter_map(Result::ok)
         .any(is_cjk);
@@ -298,9 +327,31 @@ fn piece_stretch(piece: &Piece, text: &[u16], own: f64) -> f64 {
         width / own
     };
     if (fit - 1.0).abs() < 0.001 || !(FIT_MIN..=FIT_MAX).contains(&fit) {
-        1.0
+        (1.0, 0.0)
+    } else if fit > 1.0 && char::decode_utf16(text.iter().copied()).all(|ch| ch.is_ok_and(is_stem))
+    {
+        let zero = if text == [u16::from(b'1')] {
+            zero()
+        } else {
+            0.0
+        };
+        let one = zero > own * 1.001;
+        let scale = if zero > 0.0 {
+            width / zero * if one { ONE_WEIGHT } else { 1.0 }
+        } else {
+            1.0
+        };
+        let scale = if (FIT_MIN..=FIT_MAX).contains(&scale) {
+            scale
+        } else {
+            1.0
+        };
+        (
+            scale,
+            (width - own * scale) * if one { ONE_LEFT } else { 0.5 },
+        )
     } else {
-        fit
+        (fit, 0.0)
     }
 }
 
@@ -332,8 +383,13 @@ fn fitted_pieces(
             Some(shaped) => shaped.iter().map(|glyph| glyph.x_advance).sum(),
             None => laid_out.iter().map(|glyph| glyph.advance).sum(),
         };
-        let stretch = piece_stretch(piece, text, f64::from(own)) as f32;
-        let mut pen = piece.x;
+        let (stretch, shift) = piece_fit(piece, text, f64::from(own), || {
+            shape_piece("0").map_or(0.0, |zero| {
+                f64::from(zero.iter().map(|glyph| glyph.x_advance).sum::<f32>())
+            })
+        });
+        let stretch = stretch as f32;
+        let mut pen = piece.x + shift as f32;
         match shaped {
             Some(shaped) => {
                 for glyph in shaped {
@@ -567,6 +623,25 @@ mod tests {
                 "{placed:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_stem_is_centered_in_a_wider_span_and_a_letter_is_stretched() {
+        let placed = fitted_pieces(
+            &run(
+                "i1a",
+                &[(0, 40.0, 8.0), (1, 50.0, 8.0), (2, 60.0, 8.0)],
+                30.0,
+            ),
+            0.0,
+            |text| per_unit(if text == "0" { 12.5 } else { 8.0 })(text),
+        )
+        .unwrap();
+        let drawn: Vec<_> = placed
+            .iter()
+            .map(|glyph| (glyph.x, glyph.stretch))
+            .collect();
+        assert_eq!(drawn, [(41.0, 1.0), (52.6312, 0.744), (60.0, 1.25)]);
     }
 
     #[test]
@@ -822,10 +897,9 @@ mod tests {
                     .iter()
                     .map(|piece| {
                         let text = &units[piece.text_start..piece.text_end];
-                        (
-                            piece.text_start,
-                            piece_stretch(piece, text, text.len() as f64 * 8.0),
-                        )
+                        let (scale, shift) =
+                            piece_fit(piece, text, text.len() as f64 * 8.0, || 8.0);
+                        (piece.text_start, scale, shift)
                     })
                     .collect::<Vec<_>>()
             });

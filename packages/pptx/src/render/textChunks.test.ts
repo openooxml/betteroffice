@@ -5,13 +5,13 @@ import { fittedPieceDecisions } from './textChunks';
 
 const fixture = JSON.parse(readFileSync(
   new URL('../../../../crates/pptx-raster/tests/fixtures/piece-decisions.json', import.meta.url), 'utf8',
-)) as { cases: Array<{ run: PositionedTextRun; decisions: Array<[number, number]> | null }> };
+)) as { cases: Array<{ run: PositionedTextRun; decisions: Array<[number, number, number]> | null }> };
 
 test('fits the pieces of random runs exactly as the native engine does', () => {
   expect(fixture.cases.length).toBeGreaterThan(300);
   for (const { run, decisions } of fixture.cases) {
     const canvas = fittedPieceDecisions(run, (text) => text.length * 8);
-    expect([run.text, canvas?.map(({ start, scale }) => [start, scale]) ?? null]).toEqual([run.text, decisions]);
+    expect([run.text, canvas?.map(({ start, scale, shift }) => [start, scale, shift]) ?? null]).toEqual([run.text, decisions]);
   }
 });
 
@@ -58,4 +58,28 @@ test('a piece laid out on stored widths stretches up to 1.45, past the word-fit 
   expect(wide!.scale).toBeCloseTo(1.4, 5);
   const [tooWide] = fittedPieceDecisions(run(12), (text) => text.length * 8)!;
   expect(tooWide!.scale).toBe(1);
+});
+
+test('a piece wider than its stored width narrows to half before it is left to overlap', () => {
+  const glyph = (cluster: number, x: number, advance: number) => ({ glyphId: cluster + 1, cluster, x, advance, xOffset: 0, yOffset: 0 });
+  const run = (span: number) => ({
+    text: 'Al', start: 0, end: 2, x: 40, width: span + 8, fontId: 1, fontFamily: 'Franklin Gothic Book', fontSizePx: 20,
+    bold: false, italic: false, underline: false, color: '#000000',
+    glyphs: [glyph(0, 40, 14.54), glyph(1, 40 + span, 8)],
+  } as PositionedTextRun);
+  const measure = (text: string) => text === 'A' ? 14.54 : 8;
+  expect(fittedPieceDecisions(run(10.72), measure)![0]!.scale).toBeCloseTo(0.737, 3);
+  expect(fittedPieceDecisions(run(7), measure)![0]!.scale).toBe(1);
+});
+
+test('a stem or dot is centered in a wider slot, a 1 follows the 0, and a letter is stretched', () => {
+  const glyph = (cluster: number, x: number, advance: number) => ({ glyphId: cluster + 1, cluster, x, advance, xOffset: 0, yOffset: 0 });
+  const run = {
+    text: 'i1a', start: 0, end: 3, x: 40, width: 30, fontId: 1, fontFamily: 'Franklin Gothic Book', fontSizePx: 20,
+    bold: false, italic: false, underline: false, color: '#000000', glyphs: [glyph(0, 40, 8), glyph(1, 50, 8), glyph(2, 60, 8)],
+  } as PositionedTextRun;
+  const pieces = fittedPieceDecisions(run, (text) => text === '0' ? 12.5 : text.length * 8)!;
+  expect(pieces.map(({ start, scale, shift }) => ({ start, scale: Number(scale.toFixed(6)), shift: Number(shift.toFixed(6)) }))).toEqual([
+    { start: 0, scale: 1, shift: 1 }, { start: 1, scale: 0.744, shift: 2.6312 }, { start: 2, scale: 1.25, shift: 0 },
+  ]);
 });
