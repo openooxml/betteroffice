@@ -1,12 +1,13 @@
-import { deck, open } from './peerlessTestHarness';
+import { deck, faultControl, open } from './peerlessTestHarness';
 import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
 import JSZip from 'jszip';
 import type { TextBoxPrimitive } from '@betteroffice/pptx';
 import type { PptxAsyncEditorProps, PptxLink } from '../PptxEditor';
+import { claimPluginEvent } from '../commands/pluginEvents';
 import * as i18n from '../i18n';
 import * as editorApi from './createPeerlessEditorApi';
 import * as links from './slideLinks';
-const { act, fireEvent, waitFor } = await import('@testing-library/react');
+const { act, createEvent, fireEvent, waitFor } = await import('@testing-library/react');
 
 const href = 'https://example.test/docs';
 let opened: ReturnType<typeof spyOn<typeof window, 'open'>>;
@@ -18,17 +19,20 @@ async function linkedDeck(address = href, x = 100000) {
   const run = (text: string, link = '') =>
     `<a:r><a:rPr sz="2400"><a:latin typeface="Liberation Sans"/>${link}</a:rPr><a:t>${text}</a:t></a:r>`;
   const paragraphs = [
-    run('plain'),
+    run('plain ') + run('here', '<a:hlinkClick r:id="rIdFirst" action="ppaction://hlinksldjump"/>'),
     run('go ') + run('there', '<a:hlinkClick r:id="rIdLink"/>') + run(' now'),
     run('next', '<a:hlinkClick r:id="" action="ppaction://hlinkshowjump?jump=nextslide"/>'),
     run('unsafe', '<a:hlinkClick r:id="rIdUnsafe"/>'),
     run('previous', '<a:hlinkClick r:id="" action="ppaction://hlinkshowjump?jump=previousslide"/>'),
   ].map((runs) => `<a:p>${runs}</a:p>`).join('');
-  const type = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink';
+  const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   for (const slide of ['slide1.xml', 'slide2.xml']) {
     const path = `ppt/slides/${slide}`;
     zip.file(path, (await zip.file(path)!.async('string')).replace(/<a:p>.*<\/a:p>/, paragraphs).replace('x="100000"', `x="${x}"`));
-    zip.file(`ppt/slides/_rels/${slide}.rels`, `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdLink" Type="${type}" Target="${address}" TargetMode="External"/><Relationship Id="rIdUnsafe" Type="${type}" Target="javascript:alert(1)" TargetMode="External"/></Relationships>`);
+    zip.file(`ppt/slides/_rels/${slide}.rels`, `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rIdFirst" Type="${rel}/slide" Target="slide1.xml"/>
+      <Relationship Id="rIdLink" Type="${rel}/hyperlink" Target="${address}" TargetMode="External"/>
+      <Relationship Id="rIdUnsafe" Type="${rel}/hyperlink" Target="javascript:alert(1)" TargetMode="External"/></Relationships>`);
   }
   return zip.generateAsync({ type: 'uint8array' });
 }
@@ -74,9 +78,9 @@ test('off-slide text is inert on the stage', async () => {
   const { at, list, canvas, stage } = await openLinks({ file: await linkedDeck(href, 9200000), onLinkClick });
   const point = at(1, 'there');
   expect(point.clientX).toBeGreaterThan(list.width);
-  fireEvent.pointerMove(stage, { ...point, buttons: 0 });
+  fireEvent.pointerMove(canvas, { ...point, buttons: 0 });
   expect(canvas.style.cursor).not.toBe('pointer');
-  fireEvent.pointerDown(stage, point);
+  fireEvent.pointerDown(canvas, point);
   fireEvent.pointerUp(stage, point);
   fireEvent.click(stage, point);
   expect(onLinkClick).not.toHaveBeenCalled();
@@ -172,6 +176,39 @@ test.each(['previous', 'next'])('a blocked %s jump has no hand or callback', asy
   expect(onLinkClick).not.toHaveBeenCalled();
 });
 
+test('only the mirror follows a self-link', async () => {
+  const onLinkClick = mock(() => {});
+  const { at, click, canvas, view, commands, api } = await openLinks({ onLinkClick, readOnlySelection: false });
+  const point = at(0, 'here');
+  fireEvent.pointerMove(canvas, { ...point, buttons: 0 });
+  expect(canvas.style.cursor).not.toBe('pointer');
+  click(point);
+  await act(async () => { await api.flushPendingInput(); });
+  expect(onLinkClick).not.toHaveBeenCalled();
+  expect(commands.some((command) => command.kind === 'activateSlide')).toBe(false);
+  fireEvent.click(view.getByRole('link', { name: 'here' }));
+  expect(onLinkClick).toHaveBeenCalledTimes(1);
+});
+
+test('a cancelled jump leaves focus alone', async () => {
+  const onLinkClick = mock((_link: PptxLink, event: React.MouseEvent<HTMLElement>) => event.preventDefault());
+  const { at, click, view } = await openLinks({ onLinkClick, readOnlySelection: false });
+  const mirror = view.getByTestId('pptx-slide-mirror');
+  act(() => mirror.focus());
+  click(at(2, 'next'));
+  expect(onLinkClick).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(mirror);
+});
+
+test('a crash disables slide and jump callbacks', async () => {
+  const onLinkClick = mock((_link: PptxLink) => {});
+  const { view } = await openLinks({ onLinkClick, initialSlide: 2 });
+  await act(async () => { faultControl.crash(); });
+  for (const name of ['here', 'previous', 'there']) fireEvent.click(view.getByRole('link', { name }));
+  expect(onLinkClick.mock.calls.map(([link]) => link)).toEqual([{ kind: 'url', href }]);
+  expect(opened).toHaveBeenCalledTimes(1);
+});
+
 test('linkless hover skips hit testing', async () => {
   const { canvas, point, box } = await open({ readOnly: true, readOnlySelection: false });
   const readLinks = mock(() => []);
@@ -231,6 +268,84 @@ test('a slide link moves the read-only view to its slide and keeps slide keys wo
   expect(opened).not.toHaveBeenCalled();
 });
 
+test('dragging restores the text cursor', async () => {
+  const { at, canvas, stage } = await openLinks();
+  const point = at(1, 'there');
+  fireEvent.pointerDown(canvas, point);
+  expect(stage.style.cursor).toBe('pointer');
+  fireEvent.pointerMove(stage, { ...point, clientX: point.clientX + 6, buttons: 1 });
+  expect(stage.style.cursor).toBe('text');
+  expect(canvas.style.cursor).toBe('text');
+  fireEvent.pointerUp(stage, point);
+  fireEvent.click(stage, point);
+  expect(canvas.style.cursor).not.toBe('pointer');
+  expect(opened).not.toHaveBeenCalled();
+});
+
+test('viewport changes clear the hand', async () => {
+  const { at, canvas, stage, api } = await openLinks();
+  const hover = () => {
+    fireEvent.pointerMove(canvas, { ...at(1, 'there'), buttons: 0 });
+    expect(canvas.style.cursor).toBe('pointer');
+  };
+  hover();
+  fireEvent.scroll(stage);
+  expect(canvas.style.cursor).not.toBe('pointer');
+  hover();
+  await act(async () => { expect(await api.commands!.execute('zoom', { scale: 1.5 })).toMatchObject({ ok: true }); });
+  expect(canvas.style.cursor).not.toBe('pointer');
+  hover();
+  await act(async () => { expect(await api.goToSlide(2)).toBe(true); });
+  expect(canvas.style.cursor).not.toBe('pointer');
+});
+
+test('touch leave before click follows once', async () => {
+  const { at, canvas, stage } = await openLinks();
+  const touch = { ...at(1, 'there'), pointerType: 'touch' };
+  fireEvent.pointerDown(canvas, touch);
+  fireEvent.pointerUp(stage, touch);
+  fireEvent.pointerLeave(stage, touch);
+  fireEvent.click(stage, touch);
+  expect(opened).toHaveBeenCalledTimes(1);
+  expect(canvas.style.cursor).not.toBe('pointer');
+});
+
+test('only unclaimed canvas links respond', async () => {
+  const { at, canvas, stage, api } = await openLinks({ readOnlySelection: false });
+  const point = at(1, 'there');
+  const overlay = document.createElement('span');
+  canvas.parentElement!.append(overlay);
+  for (const target of [overlay, stage]) {
+    fireEvent.pointerMove(target, { ...point, buttons: 0 });
+    expect(canvas.style.cursor).not.toBe('pointer');
+    fireEvent.pointerDown(target, point);
+    fireEvent.pointerUp(stage, point);
+    fireEvent.click(stage, point);
+  }
+  overlay.setAttribute('data-pptx-plugin-chrome', '');
+  for (const target of [overlay, stage]) for (const claimRelease of [true, false]) {
+    fireEvent.pointerDown(canvas, point);
+    const up = createEvent.pointerUp(stage, point);
+    const click = createEvent.click(stage, point);
+    if (target === stage) claimPluginEvent(claimRelease ? up : click, api.commands!);
+    fireEvent(claimRelease ? target : stage, up);
+    fireEvent(claimRelease ? stage : target, click);
+  }
+  expect(opened).not.toHaveBeenCalled();
+});
+
+test('fast drags cancel at release or click', async () => {
+  const { at, canvas, stage } = await openLinks({ readOnlySelection: false });
+  const point = at(1, 'there');
+  const moved = { ...point, clientX: point.clientX + 6 };
+  for (const release of [point, moved]) {
+    fireEvent.pointerDown(canvas, point);
+    fireEvent.pointerUp(stage, release);
+    fireEvent.click(stage, release === point ? moved : point);
+  }
+  expect(opened).not.toHaveBeenCalled();
+});
+
 test('dragging, shift and secondary clicks do not follow a link', async () => {
   const { at, click } = await openLinks();
   const link = at(1, 'there');
@@ -261,10 +376,20 @@ test('a second touch cancels a link press', async () => {
   expect(opened).not.toHaveBeenCalled();
 });
 
-test('clicking a link while editing keeps placing the caret', async () => {
-  const { at, click, canvas } = await openLinks({ readOnly: false });
-  click(at(1, 'there'));
-  fireEvent.pointerMove(canvas, { ...at(1, 'there'), buttons: 0 });
+test('editing clears the hand and places the caret', async () => {
+  const { at, click, canvas, view, ui, box, client, api } = await openLinks();
+  const line = box.lines[1]!;
+  const stop = line.caretStops.find(({ position }) => position === line.start + 5)!;
+  const point = { ...at(1, 'there'), clientX: stop.x };
+  fireEvent.pointerMove(canvas, { ...point, buttons: 0 });
+  expect(canvas.style.cursor).toBe('pointer');
+  view.rerender(ui(false));
+  expect(canvas.style.cursor).not.toBe('pointer');
+  await act(async () => { await api.flushPendingInput(); });
+  click(point);
+  await act(async () => { await api.flushPendingInput(); });
+  expect(client.state.selection).toMatchObject({ storyId: box.storyId, anchor: stop.position, focus: stop.position });
+  fireEvent.pointerMove(canvas, { ...point, buttons: 0 });
   expect(canvas.style.cursor).toBe('text');
   expect(opened).not.toHaveBeenCalled();
 });
@@ -286,8 +411,7 @@ test('onLinkClick receives pointer and keyboard links and can cancel them', asyn
   expect(opened).toHaveBeenCalledTimes(1);
 });
 
-test('link hits follow rotation, partial runs and covering shapes', () => {
-  const { slideLinkAt } = links;
+function rotatedLink() {
   const box: TextBoxPrimitive = {
     kind: 'textBox', objectId: 1, shapeId: 'a', storyId: 's', x: 100, y: 100, w: 200, h: 40, anchor: 'top',
     transform: { rotationDeg: 90 },
@@ -298,10 +422,32 @@ test('link hits follow rotation, partial runs and covering shapes', () => {
       runs: [{ text: 'abcdef', start: 0, end: 6, x: 100, width: 60, fontId: 0, fontFamily: 'Arial', fontSizePx: 16,
         bold: false, italic: false, underline: false, color: '#000000', glyphs: [] }] }],
   };
-  const list = { contractVersion: 2, width: 960, height: 540, primitives: [box] } as Parameters<typeof slideLinkAt>[0];
+  return { contractVersion: 2, width: 960, height: 540, primitives: [box] };
+}
+
+test('link hits follow rotation, partial runs and covering shapes', () => {
+  const { slideLinkAt } = links;
+  const list = rotatedLink();
   expect(slideLinkAt(list, { x: 210, y: 50 })).toEqual({ kind: 'url', href });
   expect(slideLinkAt(list, { x: 210, y: 30 })).toBeNull();
   expect(slideLinkAt(list, { x: 130, y: 110 })).toBeNull();
   const cover = { kind: 'image', objectId: 2, shapeId: 'b', name: '', x: 200, y: 20, w: 40, h: 60 } as const;
-  expect(slideLinkAt({ ...list, primitives: [box, cover] }, { x: 210, y: 50 })).toBeNull();
+  expect(slideLinkAt({ ...list, primitives: [...list.primitives, cover] }, { x: 210, y: 50 })).toBeNull();
+});
+
+test('later anonymous artwork blocks links', () => {
+  const list = rotatedLink();
+  const cover = { kind: 'image', objectId: 2, name: '', x: 180, y: 20, w: 60, h: 10, transform: { rotationDeg: 90 } } as const;
+  const point = { x: 210, y: 50 };
+  expect(links.slideLinkAt({ ...list, primitives: [cover, ...list.primitives] }, point)).toEqual({ kind: 'url', href });
+  expect(links.slideLinkAt({ ...list, primitives: [...list.primitives, cover] }, point)).toBeNull();
+});
+
+test('partial links require increasing caret stops', () => {
+  const list = rotatedLink();
+  const stops = list.primitives[0].lines[0].caretStops;
+  stops[1].x = stops[0].x;
+  expect(links.slideLinkAt(list, { x: 210, y: 50 })).toBeNull();
+  for (const stop of stops) stop.x = 160 - stop.position * 10;
+  expect(links.slideLinkAt(list, { x: 210, y: 50 })).toBeNull();
 });

@@ -1,5 +1,5 @@
 import type { MouseEvent } from 'react';
-import type { SlideDisplayList, TextBoxPrimitive, TextLinkTarget } from '@betteroffice/pptx';
+import type { SlideDisplayList, SlidePrimitive, TextBoxPrimitive, TextLinkTarget } from '@betteroffice/pptx';
 import { hitGeometry } from '@betteroffice/pptx/worker';
 import { sanitizeHref } from '../../../../shared/safeHref';
 import { localPoint, type SlidePoint } from '../interactions';
@@ -20,12 +20,31 @@ function boxLinkAt(box: TextBoxPrimitive, point: SlidePoint): TextLinkTarget | n
       const end = Math.min(run.end, paragraphStart + link.end);
       if (start >= end || point.x < run.x || point.x > run.x + run.width) continue;
       if (start === run.start && end === run.end) return link.target;
-      const stops = line.caretStops.filter((stop) => stop.position >= start && stop.position <= end).map((stop) => stop.x);
-      if (stops.length > 1 && point.x >= Math.min(...stops) && point.x <= Math.max(...stops)) return link.target;
+      const stops = line.caretStops.filter(({ position }) => position >= run.start && position <= run.end)
+        .sort((a, b) => a.position - b.position);
+      if (stops.some((stop, i) => i > 0 && (stop.position === stops[i - 1].position || stop.x <= stops[i - 1].x))) continue;
+      const range = stops.filter(({ position }) => position >= start && position <= end);
+      if (range.length > 1 && point.x >= range[0].x && point.x <= range[range.length - 1].x) return link.target;
     }
     paragraphStart += runs.reduce((length, run) => length + run.text.length, 1);
   }
   return null;
+}
+
+function coveredByArtwork(list: SlideDisplayList, path: readonly SlidePrimitive[], point: SlidePoint): boolean {
+  let siblings = list.primitives;
+  for (const layer of path) {
+    for (let i = siblings.length - 1; i >= 0 && siblings[i] !== layer; i--) {
+      const item = siblings[i];
+      if (item.shapeId) continue;
+      const { x, y } = localPoint(item, point);
+      if (x >= item.x && x <= item.x + item.w && y >= item.y && y <= item.y + item.h) return true;
+    }
+    if (layer.kind !== 'chart' && layer.kind !== 'table') break;
+    siblings = layer.primitives;
+    point = localPoint(layer, point);
+  }
+  return false;
 }
 
 /** The link whose text is drawn at a slide point, unless another shape covers it. */
@@ -37,7 +56,7 @@ export function slideLinkAt(list: SlideDisplayList, point: SlidePoint): TextLink
   for (const { primitive, transforms } of index.hits) {
     if (primitive.kind !== 'textBox' || primitive.shapeId !== hit.shapeId || primitive.storyId !== hit.storyId) continue;
     const target = boxLinkAt(primitive, transforms.reduce((local, transform) => localPoint(transform, local), point));
-    if (target) return target;
+    if (target) return coveredByArtwork(list, transforms, point) ? null : target;
   }
   return null;
 }
@@ -48,21 +67,23 @@ export function resolveSlideLink(run: PeerlessPresentation, target: TextLinkTarg
     if (!href) return null;
     try { return { kind: 'url', href: new URL(href).href }; } catch { return null; }
   }
+  if (!run.current) return null;
   const index = target.kind === 'slide' ? target.index : peerlessJumpIndex(run, target.jump);
   return index !== null && run.client.state.slides[index] ? { kind: 'slide', slide: index + 1 } : null;
 }
 
 export function followSlideLink(run: PeerlessPresentation, target: TextLinkTarget,
-  event: MouseEvent<HTMLElement>, onLinkClick?: LinkClickHandler): void {
+  event: MouseEvent<HTMLElement>, onLinkClick?: LinkClickHandler): boolean {
   const link = resolveSlideLink(run, target);
   try {
-    if (!link || (onLinkClick && event.isDefaultPrevented())) return;
+    if (!link || (onLinkClick && event.isDefaultPrevented())) return false;
     onLinkClick?.(link, event);
-    if (onLinkClick && event.isDefaultPrevented()) return;
+    if (onLinkClick && event.isDefaultPrevented()) return false;
   } finally {
     event.preventDefault();
   }
   if (link.kind === 'url') window.open(link.href, '_blank', 'noopener,noreferrer');
-  else if (target.kind === 'jump') jumpPeerlessSlide(run, target.jump);
+  else if (target.kind === 'jump') return jumpPeerlessSlide(run, target.jump) !== null;
   else void activatePeerlessSlide(run, run.client.state.slides[link.slide - 1]!.id).catch(() => {});
+  return true;
 }

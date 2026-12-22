@@ -317,6 +317,20 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   }, [presentation]);
   const shapes = usePeerlessShapeGestures(selectable ? presentation?.store ?? null : null, { canvas, presentation });
   const linkPress = useRef<{ x: number; y: number; slideId: string; target: TextLinkTarget; released: boolean } | null>(null);
+  const clearLinkCursor = useCallback((dragCursor?: string) => {
+    if (canvas.current?.style.cursor === 'pointer') canvas.current.style.cursor = dragCursor ?? 'default';
+    if (stage.current?.style.cursor === 'pointer') stage.current.style.cursor = dragCursor ?? '';
+  }, []);
+  useLayoutEffect(() => {
+    clearLinkCursor();
+    if (!props.readOnly || !presentation) return;
+    let visual = presentation.pluginVisual();
+    return presentation.subscribeVisual(() => {
+      const next = presentation.pluginVisual();
+      if (!presentation.current || next?.view.confirmed !== visual?.view.confirmed || next?.fit !== visual?.fit) clearLinkCursor();
+      visual = next;
+    });
+  }, [presentation, props.readOnly, fit, clearLinkCursor]);
   const onLinkClick = useCallback<LinkClickHandler>((link, event) => callbacks.current.onLinkClick?.(link, event), []);
   const linkClick = props.onLinkClick ? onLinkClick : undefined;
   const linkAt = (event: MouseEvent<HTMLElement>) => {
@@ -328,16 +342,25 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     if (!hasLinks.get(displayList)) return null;
     const point = slidePoint(canvas.current.getBoundingClientRect(), displayList, event.clientX, event.clientY);
     const target = point && slideLinkAt(displayList, point);
-    return target && resolveSlideLink(presentation, target) ? { target, slideId: frame.slideId } : null;
+    if (!target || target.kind === 'slide' && presentation.client.state.slides[target.index]?.id === frame.slideId) return null;
+    return resolveSlideLink(presentation, target) ? { target, slideId: frame.slideId } : null;
+  };
+  const cancelDraggedLink = (event: MouseEvent<HTMLElement>) => {
+    const press = linkPress.current;
+    if (!press || !passedDragThreshold(press.x, press.y, event.clientX, event.clientY, 3)) return;
+    linkPress.current = null;
+    clearLinkCursor(capturedPointer.current ? shapes.geometryCursor(capturedPointer.current) : undefined);
   };
   const pressedLinkAt = (event: MouseEvent<HTMLElement>) => {
+    cancelDraggedLink(event);
     const press = linkPress.current;
-    if (!press || event.shiftKey || event.altKey) return null;
+    if (!press || event.shiftKey || event.altKey || pluginEventStore(event.nativeEvent) || inPluginChrome(event.target)) return null;
     const link = linkAt(event);
     return link && press.slideId === link.slideId && sameSlideLink(press.target, link.target) ? link.target : null;
   };
   const clearPressCursor = (stage: HTMLDivElement, pointerId: number) => {
     if (pointerId !== capturedPointer.current?.pointerId) return;
+    if (!linkPress.current?.released) clearLinkCursor();
     stage.style.cursor = '';
     capturedPointer.current = null;
   };
@@ -468,6 +491,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
       {plugins.managed && <PluginDock host={plugins.host} placement="left" activations={plugins.activations.filter((entry) => entry.plugin.panel?.placement === 'left')} available={available} />}
       <div ref={stage} role="application" aria-label={t('editor.appLabel')} tabIndex={0}
         aria-readonly={Boolean(props.readOnly || failure)} style={styles.stage}
+        onScroll={() => clearLinkCursor()}
         onKeyDown={(event) => {
           if (event.target instanceof Element && event.target.closest('[role="menu"], [data-testid="pptx-slide-mirror"]')) return;
           if (pluginEventStore(event.nativeEvent) || inPluginChrome(event.target)) return;
@@ -512,8 +536,12 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
             }
             if (pinch.current) event.preventDefault();
           }
-          const link = !pinch.current && event.button === 0 && event.isPrimary && !event.shiftKey && !event.altKey && linkAt(event);
-          if (link) linkPress.current = { ...link, x: event.clientX, y: event.clientY, released: false };
+          const link = event.target === canvas.current && !pinch.current && event.button === 0 && event.isPrimary &&
+            !event.shiftKey && !event.altKey && linkAt(event);
+          if (link) {
+            linkPress.current = { ...link, x: event.clientX, y: event.clientY, released: false };
+            if (!selectable) event.preventDefault();
+          }
           if (pinch.current || review.diff || !selectable) return;
           const geometryCursor = link ? 'pointer' : insertion.tool === 'select' ? shapes.geometryCursor(event) : null;
           const cursor = geometryCursor === null ? 'crosshair' : shapes.cursorAt(event, geometryCursor);
@@ -528,12 +556,10 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
           const target = !event.defaultPrevented && event.detail <= 1 && pressedLinkAt(event);
           linkPress.current = null;
           if (!target) return;
-          if (target.kind !== 'url') event.currentTarget.focus();
-          followSlideLink(presentation!, target, event, linkClick);
+          if (followSlideLink(presentation!, target, event, linkClick) && target.kind !== 'url') event.currentTarget.focus();
         }}
         onPointerMove={(event) => {
-          const press = linkPress.current;
-          if (press && passedDragThreshold(press.x, press.y, event.clientX, event.clientY, 3)) linkPress.current = null;
+          cancelDraggedLink(event);
           clearStalePressCursor(event);
           if (touches.current.has(event.pointerId)) {
             touches.current.set(event.pointerId, event);
@@ -551,8 +577,8 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
             }
           }
           if (pinch.current) return;
-          if (pluginEventStore(event.nativeEvent) || inPluginChrome(event.target) || review.diff) return;
-          const link = event.buttons === 0 && linkAt(event);
+          if (pluginEventStore(event.nativeEvent) || inPluginChrome(event.target) || review.diff) return clearLinkCursor();
+          const link = event.buttons === 0 && !capturedPointer.current && event.target === canvas.current && linkAt(event);
           if (!selectable) {
             if (canvas.current) canvas.current.style.cursor = link ? 'pointer' : 'default';
             return;
@@ -564,6 +590,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
         onPointerLeave={(event) => {
           // Touch can leave after pointerup and before click.
           if (!linkPress.current?.released) linkPress.current = null;
+          clearLinkCursor();
           clearStalePressCursor(event);
         }}
         onPointerUp={(event) => {
