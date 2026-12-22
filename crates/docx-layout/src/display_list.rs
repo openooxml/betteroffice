@@ -8310,7 +8310,6 @@ fn east_asian_justify_share(
     let plain_text = |run: &RunIn| {
         matches!(run, RunIn::Text(t) if t.fmt.hidden != Some(true)
             && t.fmt.complex_script != Some(true)
-            && t.fmt.font_size_cs.is_none_or(|size| Some(size) == t.fmt.font_size)
             && t.fmt.letter_spacing.unwrap_or(0.0) >= 0.0
             && share + t.fmt.letter_spacing.unwrap_or(0.0) <= gap_limit
             && t.fmt.emphasis_mark.is_none()
@@ -8559,11 +8558,11 @@ fn emit_line<'a>(
             } else {
                 for seg in &segments {
                     let text = match seg.run {
-                        RunIn::Text(_) => seg.text.clone(),
+                        RunIn::Text(_) => Cow::Borrowed(seg.text.as_str()),
                         // a field with a supplied per-page width is fixed-width, so
                         // it's out of the text pool and never absorbs justify slack
                         RunIn::Field(f) if ctx.field_width(seg.pm_start).is_none() => {
-                            field_text(f, ctx)
+                            Cow::Owned(field_text(f, ctx))
                         }
                         _ => continue,
                     };

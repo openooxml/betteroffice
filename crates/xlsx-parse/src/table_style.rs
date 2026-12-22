@@ -188,7 +188,6 @@ fn preset(name: &str, styles: &Stylesheet) -> Vec<TableStyleElement> {
 
 fn workbook_table_styles(data: &[u8]) -> Result<Vec<WorkbookTableStyle>, ParseError> {
     let mut reader = reader(data);
-    let mut buf = Vec::new();
     let mut depth = 0;
     let mut styles: Vec<WorkbookTableStyle> = Vec::new();
     let mut open = false;
@@ -196,7 +195,7 @@ fn workbook_table_styles(data: &[u8]) -> Result<Vec<WorkbookTableStyle>, ParseEr
     let mut plain = 0;
     let mut plain_spans = 0;
     loop {
-        match next_event(&mut reader, &mut buf, &mut depth)? {
+        match next_event(&mut reader, &mut depth)? {
             Event::Start(e) if local_name(&e) == b"tableStyle" => {
                 open = styles.len() < MAX_STYLE_ENTRIES
                     && attr(&e, b"table")?.is_none_or(|value| is_truthy(&value));

@@ -164,6 +164,42 @@ fn typing_splices_only_the_edited_paragraph() {
 }
 
 #[test]
+fn deleting_between_brackets_and_greater_than_keeps_saved_text_well_formed() {
+    let source = package(
+        r#"<w:p w14:paraId="1A000001"><w:r><w:t>]]X>a > b ]] > &gt; &#93;&#93;></w:t></w:r></w:p>"#,
+    );
+    let session = open(&source);
+    let id = key(&session, "body", "]]X");
+    session
+        .delete_range("body", &id, 2, &id, 3, None, None)
+        .unwrap();
+    let check = |bytes: &[u8]| {
+        let xml = document_xml(bytes);
+        assert!(
+            xml.contains("<w:t>]]&gt;a > b ]] > &gt; &#93;&#93;></w:t>"),
+            "{xml}"
+        );
+    };
+    check(&save(&session).bytes);
+
+    let doc = EditingDoc::new(7);
+    seed_from_docx(&doc, &source).unwrap();
+    doc.prime_save_seed_states(4096, 16 * 1024 * 1024);
+    doc.delete_range(
+        &EditCtx::local(REVIEWER, DATE),
+        docx_edit::StoryRange::new("body", 2, 3),
+    )
+    .unwrap();
+    for seed in [None, Some("0".repeat(64))] {
+        let options = SessionSaveOptions {
+            seed,
+            ..SessionSaveOptions::default()
+        };
+        check(&save_request_bytes(&doc, &source, &options));
+    }
+}
+
+#[test]
 fn structural_and_formatting_edits_keep_unknown_markup() {
     let source = package(&body());
     let session = open(&source);
@@ -546,6 +582,130 @@ fn typing_after_an_untouched_content_control_keeps_it() {
 
     assert!(xml.contains(&format!("{control}<w:p")));
     assert_eq!(xml.replacen("typed ", "", 1), document_xml(&source));
+}
+
+#[test]
+fn review_case_clear_boundary_bookmark() {
+    let source = package(
+        r#"<w:p><w:bookmarkStart w:id="9" w:name="mark"/><w:r><w:t>Beta</w:t></w:r><w:bookmarkEnd w:id="9"/></w:p>"#,
+    );
+    let session = open(&source);
+    let id = key(&session, "body", "Beta");
+    session
+        .delete_range("body", &id, 0, &id, 4, None, None)
+        .unwrap();
+    let saved = save(&session);
+    let xml = document_xml(&saved.bytes);
+    assert!(!xml.contains("Beta"));
+    assert_eq!(xml.matches("<w:bookmarkStart ").count(), 1);
+    assert_eq!(xml.matches("<w:bookmarkEnd ").count(), 1);
+    assert!(xml.contains(r#"w:name="mark""#));
+    assert!(xml.find("<w:bookmarkStart ").unwrap() < xml.find("<w:bookmarkEnd ").unwrap());
+    assert_eq!(save(&open(&saved.bytes)).bytes, saved.bytes);
+}
+
+#[test]
+fn typing_inside_a_plain_paragraph_preserves_its_boundary_bookmark() {
+    let run = "<w:r><w:t>Epsilon plain</w:t></w:r>";
+    let start = r#"<w:bookmarkStart w:id="9" w:name="mark"/>"#;
+    let end = r#"<w:bookmarkEnd w:id="9"/>"#;
+    for collapsed in [false, true] {
+        let marked = if collapsed {
+            format!("{start}{end}{run}")
+        } else {
+            format!("{start}{run}{end}")
+        };
+        let source = package(&body().replace(run, &marked));
+        let session = open(&source);
+        let id = key(&session, "body", "Epsilon");
+        session
+            .insert_text("body", &id, 0, "Fresh 🟠 ", None, None)
+            .unwrap();
+        let xml = document_xml(&save(&session).bytes);
+        assert_eq!(xml.matches("<w:bookmarkStart ").count(), 1);
+        assert_eq!(xml.matches("<w:bookmarkEnd ").count(), 1);
+        assert!(xml.contains(r#"w:name="mark""#));
+        assert!(xml.contains(UNTOUCHED));
+        let a = xml.find("<w:bookmarkStart ").unwrap();
+        let b = xml.find("<w:bookmarkEnd ").unwrap();
+        let text = xml.find("Fresh 🟠 ").unwrap();
+        assert!(a < b && a < text);
+        if collapsed {
+            assert!(b < text);
+        } else {
+            assert!(b > xml.find("Epsilon plain").unwrap());
+        }
+    }
+}
+
+#[test]
+fn boundary_bookmark_counts_utf16_across_runs() {
+    for value in ["A😀B", "A\u{0307}B", "A\u{00a0}B", "Łódź"] {
+        let marked = format!(
+            r#"<w:bookmarkStart w:id="7" w:name="Range"/><w:r><w:t>{value}</w:t></w:r><w:r><w:t>Elm</w:t></w:r><w:bookmarkEnd w:id="7"/>"#
+        );
+        let source = package(&body().replace("<w:r><w:t>Epsilon plain</w:t></w:r>", &marked));
+        let session = open(&source);
+        let id = key(&session, "body", value);
+        session
+            .insert_text("body", &id, 1, "Oak", None, None)
+            .unwrap();
+        let saved = save(&session);
+        assert_eq!(
+            document_xml(&saved.bytes).replacen("Oak", "", 1),
+            document_xml(&source)
+        );
+        let reopened = open(&saved.bytes);
+        assert_eq!(save(&reopened).bytes, saved.bytes);
+    }
+}
+
+#[test]
+fn a_collapsed_leading_bookmark_is_independent_of_later_line_breaks() {
+    let run = "<w:r><w:t>Epsilon plain</w:t></w:r>";
+    let start = r#"<w:bookmarkStart w:id="9" w:name="mark"/><w:bookmarkEnd w:id="9"/>"#;
+    let marked =
+        format!("{start}<w:r><w:t>Epsilon plain</w:t><w:br/><w:t>Copper lanterns</w:t></w:r>");
+    let source = package(&body().replace(run, &marked));
+    let session = open(&source);
+    let id = key(&session, "body", "Epsilon");
+    session
+        .insert_text("body", &id, 3, "Amber ", None, None)
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains(start));
+    assert_eq!(xml.replacen("Amber ", "", 1), document_xml(&source));
+    let source = package(&format!(
+        "<w:p><w:r><w:t>Beta</w:t></w:r></w:p><w:p>{marked}</w:p>"
+    ));
+    let session = open(&source);
+    let id = key(&session, "body", "Epsilon");
+    session
+        .insert_text("body", &id, 3, "Amber ", None, None)
+        .unwrap();
+    assert!(matches!(
+        session.save_docx(&selective_save(&source)),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
+            family: ProjectionFamily::Markers,
+            kind,
+            ..
+        })) if kind == "bookmarks"
+    ));
+}
+
+#[test]
+fn a_bookmark_ending_inside_the_paragraph_still_requires_projection() {
+    let run = "<w:r><w:t>Epsilon plain</w:t></w:r>";
+    let marked = r#"<w:bookmarkStart w:id="9" w:name="mark"/><w:r><w:t>Epsilon</w:t></w:r><w:bookmarkEnd w:id="9"/><w:r><w:t>plain</w:t></w:r>"#;
+    let source = package(&body().replace(run, marked));
+    let session = open(&source);
+    let id = key(&session, "body", "Epsilon");
+    session
+        .insert_text("body", &id, 1, "typed", None, None)
+        .unwrap();
+    assert!(
+        matches!(refusal(&session),Unsupported::Paragraph{family:ProjectionFamily::Markers,kind,..}if kind=="bookmarks")
+    );
 }
 
 #[test]
@@ -1512,6 +1672,51 @@ fn refuses_edits_to_source_paragraph_mark_revisions() {
             Unsupported::Paragraph { family: ProjectionFamily::Markers, ref kind, .. } if kind == expected
         ));
     }
+}
+
+#[test]
+fn bulk_edits_refuse_a_tracked_mark_format_change_only_when_its_paragraph_is_edited() {
+    const UNMARKED: usize = 1_999;
+    const MARKED: &str = concat!(
+        r#"<w:p w14:paraId="70000000"><w:pPr><w:rPr>"#,
+        r#"<w:rPrChange w:id="6" w:author="Ann"><w:rPr><w:i/></w:rPr></w:rPrChange>"#,
+        "</w:rPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>",
+    );
+    let mut body: String = (1..=UNMARKED)
+        .map(|id| format!(r#"<w:p w14:paraId="{id:08X}"><w:r><w:t>x</w:t></w:r></w:p>"#))
+        .collect();
+    body.push_str(MARKED);
+    let session = open(&package(&body));
+    session
+        .toggle_mark(
+            "body",
+            "00000001",
+            0,
+            &format!("{UNMARKED:08X}"),
+            1,
+            r#"{"type":"bold"}"#,
+            None,
+            None,
+        )
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains(MARKED));
+    assert_eq!(
+        xml.split("</w:p>").filter(|p| p.contains("<w:b/>")).count(),
+        UNMARKED
+    );
+
+    session
+        .insert_text("body", "70000000", 1, "y", None, None)
+        .unwrap();
+    assert_eq!(
+        refusal(&session),
+        Unsupported::Paragraph {
+            family: ProjectionFamily::Markers,
+            kind: "rPrChange".to_owned(),
+            paragraph: UNMARKED,
+        }
+    );
 }
 
 fn assert_selective_divergence(session: &EditSessionCore, source: &[u8]) {

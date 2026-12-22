@@ -1472,20 +1472,35 @@ pub(crate) fn parse_xml_strict(
     let mut paragraphs = 0u32;
     let mut local_names = false;
     let mut number = |mut element: XmlElement, ancestors: &[XmlElement]| {
+        let namespace = |prefix: &str| {
+            let declaration = format!("xmlns:{prefix}");
+            std::iter::once(&element)
+                .chain(ancestors.iter().rev())
+                .find_map(|scope| scope.attributes.get(&declaration))
+                .map(String::as_str)
+        };
         if element.name == "w:p" {
-            element.paragraph_ordinal = Some(paragraphs);
-            paragraphs += 1;
             element.para_id_attribute = crate::paragraph_identity::word_para_id_name(
                 element.attributes.keys().map(String::as_str),
-                |prefix| {
-                    let declaration = format!("xmlns:{prefix}");
-                    std::iter::once(&element)
-                        .chain(ancestors.iter().rev())
-                        .find_map(|scope| scope.attributes.get(&declaration))
-                        .map(String::as_str)
-                },
+                namespace,
             )
             .map(str::to_owned);
+            element.paragraph_ordinal = Some(paragraphs);
+            paragraphs += 1;
+        } else if element.name == "w:contextualSpacing"
+            && !element.attributes.contains_key("w:val")
+            && namespace("w").is_none_or(|uri| is_wordprocessing(Some(uri)))
+        {
+            let alias = element.attributes.keys().position(|key| {
+                key.strip_suffix(":val")
+                    .is_some_and(|prefix| is_wordprocessing(namespace(prefix)))
+            });
+            if let Some(index) = alias {
+                let (_, value) = element.attributes.shift_remove_index(index).unwrap();
+                element
+                    .attributes
+                    .shift_insert(index, "w:val".into(), value);
+            }
         }
         element
     };
@@ -2410,6 +2425,38 @@ mod tests {
             ("   ", None),
         ] {
             assert_eq!(parse_on_off(value), expected, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn contextual_spacing_reads_only_word_val_aliases_in_scope() {
+        for uri in [namespaces::W, strict_namespace(namespaces::W).unwrap()] {
+            let xml = format!(
+                r#"<w:pPr xmlns:x="{uri}">
+                    <w:contextualSpacing x:val="0"/>
+                    <w:contextualSpacing x:val="off"></w:contextualSpacing>
+                    <w:contextualSpacing xmlns:x="urn:other" x:val="0"/>
+                    <w:contextualSpacing w:val="1" x:val="0"/>
+                    <w:contextualSpacing xmlns:w="urn:other" x:val="0"/>
+                    <w:contextualSpacing xmlns:w="{uri}" x:val="0"/>
+                    <w:keepNext x:val="0"/>
+                    <w:pPr xmlns:x="urn:other">
+                        <w:contextualSpacing x:val="0"/>
+                        <w:contextualSpacing xmlns:x="{uri}" x:val="0"/>
+                    </w:pPr>
+                </w:pPr>"#
+            );
+            let doc = parse(&xml).unwrap();
+            let root = doc.root().unwrap();
+            let flags = |parent: &XmlElement| {
+                parent
+                    .children_named("w", "contextualSpacing")
+                    .map(|child| child.parse_boolean("w"))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(flags(root), [false, false, true, true, true, false]);
+            assert!(root.child("w", "keepNext").unwrap().parse_boolean("w"));
+            assert_eq!(flags(root.child("w", "pPr").unwrap()), [true, false]);
         }
     }
 
