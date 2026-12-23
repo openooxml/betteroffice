@@ -9472,12 +9472,7 @@ impl EngineSession {
     }
 
     fn has_note_stories(&self) -> bool {
-        use yrs::ReadTxn;
-        let txn = self.doc.yrs_doc().transact();
-        txn.get_map(crate::STORIES).is_some_and(|stories| {
-            crate::live_stories(&stories, &txn)
-                .any(|(id, _)| id.starts_with("fn:") || id.starts_with("en:"))
-        })
+        self.doc.has_notes()
     }
 
     /// Whether nothing outside the body can make a prefix's pages differ from
@@ -9859,6 +9854,8 @@ impl EngineSession {
         if let Some(env) = &parsed_render_env {
             self.apply_tracked_change_options(&mut input.options, env);
         }
+        input.options.document_has_notes =
+            Some(self.has_note_stories() || !notes.contents.is_empty());
         let partial = self.partial_document.get();
         if partial && self.has_note_stories() {
             reserve_preview_notes(&mut input.options);
@@ -12393,9 +12390,10 @@ impl EngineSession {
 
     fn layout_document_value_with_spacing(
         &self,
-        input: LayoutInput,
+        mut input: LayoutInput,
         measured_spacing: Vec<BlockSpacing>,
     ) -> Result<(), String> {
+        input.options.document_has_notes = Some(self.has_note_stories());
         let trigger = self.relayout_trigger.get();
         self.consume_relayout_trigger();
         let block_fingerprints = measured_fingerprints(&input)?;
@@ -13026,6 +13024,7 @@ impl EngineSession {
             .input
             .as_mut()
             .ok_or_else(|| "resident pagination input is not built".to_owned())?;
+        let document_has_notes = Some(self.has_note_stories());
         let previous_fingerprints = &pagination.block_fingerprints;
         let paragraph_merge = blocks.len().checked_add(1) == Some(previous.measured.len());
         // Only the region path measures a paragraph without a retained template.
@@ -13151,7 +13150,10 @@ impl EngineSession {
         Ok(ResidentLayoutInput {
             input: LayoutInput {
                 measured,
-                options: previous.options.clone(),
+                options: docx_layout::types::LayoutOptions {
+                    document_has_notes,
+                    ..previous.options.clone()
+                },
             },
             block_fingerprints,
             measured_spacing: (0..blocks.len())
@@ -32371,6 +32373,20 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         assert_eq!(stats.pagination_calls, 3);
         assert_eq!(stats.incremental_pagination_calls, 2);
         assert_eq!(stats.display_builds, 3);
+
+        let has_notes = || {
+            let resident = engine.resident_layout_input("body").unwrap();
+            resident.input.options.document_has_notes
+        };
+        assert_eq!(has_notes(), Some(false));
+        for story in ["fn:1", "fn:1:t0:r0c0"] {
+            engine.doc().create_story(story, "Note", "", "").unwrap();
+            assert_eq!(has_notes(), Some(true));
+        }
+        engine.doc().delete_story("fn:1").unwrap();
+        assert_eq!(has_notes(), Some(true));
+        engine.doc().delete_story("fn:1:t0:r0c0").unwrap();
+        assert_eq!(has_notes(), Some(false));
         docx_layout::clear_measure_fonts();
     }
 

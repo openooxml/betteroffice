@@ -605,6 +605,7 @@ fn origin_paginator(
         options.footnote_reserved_heights.clone(),
     )?;
     paginator.has_note_refs = plan.has_note_refs;
+    paginator.document_has_notes = options.document_has_notes;
     if let Some(indices) = &plan.region_section_indices {
         paginator.set_region_section_indices(indices.clone());
     }
@@ -880,7 +881,9 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
             .footnote_reserved_heights
             .as_ref()
             .is_some_and(|map| !map.is_empty());
-        flow.has_note_refs != plan.has_note_refs || had_reservations != has_reservations
+        flow.has_note_refs != plan.has_note_refs
+            || had_reservations != has_reservations
+            || flow.document_has_notes != options.document_has_notes
     }) {
         &[]
     } else {
@@ -1451,12 +1454,38 @@ fn place<F: PartialEq>(
                 } else {
                     stale_lead_skip(&measured[..i], block, measure, paginator, page_index_offset)
                 };
+                let before_page_break = matches!(
+                    measured.get(i + 1).map(|mb| &mb.block),
+                    Some(LayoutBlock::PageBreak(_))
+                );
+                let fit = if !before_page_break
+                    && !section_mark
+                    && block.runs.is_empty()
+                    && paginator.document_has_notes == Some(false)
+                    && let [line] = measure.lines.as_slice()
+                    && line.synthetic_fallback != Some(true)
+                    && line.float_skip_before.is_none()
+                    && block.attrs.as_ref().is_none_or(|attrs| {
+                        attrs.has_source_content != Some(true)
+                            && attrs.keep_next != Some(true)
+                            && attrs.doc_grid_pitch_px.is_none()
+                    })
+                    && plan.section_configs[section_idx]
+                        .columns
+                        .as_ref()
+                        .is_none_or(|columns| columns.count <= 1.0)
+                {
+                    let tail = page_break_tail(Some((block, line)));
+                    Some((get_spacing_before(block), tail))
+                } else {
+                    break_fit
+                };
                 layout_paragraph(
                     block,
                     measure,
                     paginator,
                     section_mark,
-                    break_fit,
+                    fit,
                     lead_skip,
                     keep_with_next_after,
                 )?;
@@ -3396,6 +3425,118 @@ mod pagination_rule_tests {
         Some(incremental.placed_blocks)
     }
 
+    fn layout_without_notes(blocks: Vec<serde_json::Value>) -> Layout {
+        let mut value = input(blocks);
+        value.options.document_has_notes = Some(false);
+        layout_document(&mut value).unwrap()
+    }
+
+    fn empty_mark(id: u32, size: f64, multiple: f64) -> serde_json::Value {
+        let font = size * 13.798828125 / 12.0;
+        let attrs = json!({
+            "defaultFontSize": size,
+            "spacing": {"lineRule": "auto", "lineUnit": "multiplier", "line": multiple}
+        });
+        let mut mark = paragraph(id, 1, font * multiple, attrs);
+        mark["block"]["runs"] = json!([]);
+        let row = &mut mark["measure"]["lines"][0];
+        *row = line(font);
+        row["lineHeight"] = json!(font * multiple);
+        row["tailChar"] = json!(0);
+        mark
+    }
+
+    #[test]
+    fn empty_marks_fit_the_font_box_before_text_and_tables() {
+        for size in [10.0, 12.0, 16.0, 20.0] {
+            let mark = empty_mark(1, size, 1.15);
+            let row = &mark["measure"]["lines"][0];
+            let font = row["ascent"].as_f64().unwrap() + row["descent"].as_f64().unwrap();
+            for room in [font - 0.5, font + 0.5, font * 1.15 - 0.5, font * 1.15 + 0.5] {
+                for follower in [
+                    paragraph(2, 1, 14.0, json!({})),
+                    two_column_keep_table(&[(false, false)]),
+                ] {
+                    let result = layout_without_notes(vec![
+                        paragraph(0, 1, 100.0 - room, json!({})),
+                        mark.clone(),
+                        follower,
+                    ]);
+                    let page = usize::from(room < font);
+                    assert_eq!(paragraph_slices(&result, 1.0), [(page, 0, 1)]);
+                    assert_eq!(result.pages.len(), 2);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_empty_mark_spends_its_full_height_before_the_next() {
+        for (multiple, room, first_page) in [
+            (1.0, 14.3, vec![0, 1]),
+            (1.0, 13.3, vec![0]),
+            (1.15, 14.3, vec![0, 1]),
+            (1.15, 29.0, vec![0, 1]),
+            (1.15, 30.2, vec![0, 1, 2]),
+        ] {
+            let mut blocks = vec![paragraph(0, 1, 100.0 - room, json!({}))];
+            blocks.extend((1..=3).map(|id| empty_mark(id, 12.0, multiple)));
+            assert_eq!(
+                page_paragraphs(&layout_without_notes(blocks))[0],
+                first_page
+            );
+        }
+    }
+
+    #[test]
+    fn empty_marks_charge_before_spacing_but_defer_after_spacing() {
+        for (before, after, room, page) in [
+            (0, 8, 14.3, 0),
+            (0, 8, 13.3, 1),
+            (8, 0, 14.3, 1),
+            (8, 0, 22.3, 0),
+        ] {
+            let mut mark = empty_mark(1, 12.0, 1.15);
+            let attrs = &mut mark["block"]["attrs"];
+            attrs["spacingExplicit"] = json!({"before": true, "after": true});
+            attrs["spacing"]["before"] = json!(before);
+            attrs["spacing"]["after"] = json!(after);
+            let lead = paragraph(0, 1, 100.0 - room, json!({}));
+            let result = layout_without_notes(vec![lead, mark]);
+            assert_eq!(paragraph_slices(&result, 1.0), [(page, 0, 1)]);
+        }
+    }
+
+    #[test]
+    fn single_fixed_minimum_and_nonempty_lines_keep_their_fragments() {
+        let mut text = empty_mark(1, 12.0, 1.15);
+        text["block"]["runs"] = json!([{"kind": "text", "text": "x"}]);
+        text["measure"]["lines"][0]["tailChar"] = json!(1);
+        let fixed = |rule: &str| {
+            let mut mark = empty_mark(1, 12.0, 1.0);
+            mark["block"]["attrs"]["spacing"] = json!({
+                "lineRule": rule, "lineUnit": "px", "line": 18
+            });
+            mark["measure"]["lines"][0]["lineHeight"] = json!(18);
+            mark["measure"]["totalHeight"] = json!(18);
+            mark
+        };
+        for (block, threshold) in [
+            (empty_mark(1, 12.0, 1.0), 13.8),
+            (text, 13.8),
+            (fixed("exact"), 18.0),
+            (fixed("atLeast"), 18.0),
+        ] {
+            for (delta, page) in [(-0.5, 1), (0.5, 0)] {
+                let lead = paragraph(0, 1, 100.0 - threshold - delta, json!({}));
+                let blocks = vec![lead, block.clone()];
+                let result = layout_without_notes(blocks.clone());
+                assert_eq!(paragraph_slices(&result, 1.0), [(page, 0, 1)]);
+                assert_eq!(page_fragments(&result), page_fragments(&layout(blocks)));
+            }
+        }
+    }
+
     fn section_mark_fixture(ineligible: bool) -> Vec<serde_json::Value> {
         let mut page_break = json!({"kind": "pageBreak", "id": "break"});
         if ineligible {
@@ -3732,6 +3873,176 @@ mod pagination_rule_tests {
             check("insert follower", blocks.clone(), edited.clone());
             check("remove follower", edited, blocks);
         }
+    }
+
+    #[test]
+    fn successive_empty_paragraph_edits_match_fresh_pagination() {
+        let mut changed_pages = 0;
+        for seed in 0..320_u32 {
+            let mut state = seed + 937;
+            let mut draw = |limit: usize| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 8) as usize % limit
+            };
+            let make_input = |blocks, notes| {
+                let mut value = input(blocks);
+                value.options.document_has_notes = notes;
+                if seed % 5 == 0 {
+                    value.options.columns = Some(crate::types::ColumnLayout {
+                        count: 2.0,
+                        gap: 20.0,
+                        ..default_columns()
+                    });
+                }
+                value
+            };
+            let table = |id| {
+                let mut block = two_column_keep_table(&[(false, false)]);
+                block["block"]["id"] = json!(id);
+                block
+            };
+            let sizes = [10.0, 12.0, 16.0, 20.0];
+            let multiples = [1.0, 1.15, 1.5, 2.0];
+            let page_break = |id: &str| {
+                json!({
+                    "block": {"kind": "pageBreak", "id": id},
+                    "measure": {"kind": "pageBreak"}
+                })
+            };
+            let mut blocks = Vec::new();
+            for i in 0..6 + draw(15) {
+                let id = 100 + i as u32;
+                blocks.push(match i {
+                    0 => paragraph(id, 1, 76.0 + draw(10) as f64, json!({})),
+                    1 => empty_mark(id, 12.0, multiples[1 + draw(3)]),
+                    2 => table(id),
+                    3 => page_break("break"),
+                    4 if seed % 3 == 0 => section_break("section", None),
+                    _ if draw(3) == 0 => {
+                        let mut mark = empty_mark(id, sizes[draw(4)], multiples[draw(4)]);
+                        let attrs = &mut mark["block"]["attrs"];
+                        attrs["spacingExplicit"] = json!({"before": true, "after": true});
+                        attrs["spacing"]["before"] = json!(draw(10));
+                        attrs["spacing"]["after"] = json!(draw(10));
+                        mark
+                    }
+                    _ => paragraph(id, 1, 10.0 + draw(85) as f64, json!({})),
+                });
+            }
+            let edit_break = seed % 8 == 0 && blocks.len() < 20;
+            if edit_break {
+                blocks.swap(2, 3);
+            }
+            let mut notes = Some(false);
+            let mut initial = make_input(blocks.clone(), notes);
+            let mut keys = layout_fingerprints(&initial);
+            let mut retained = layout_document_checkpointed(&mut initial).unwrap();
+            let control = layout_document(&mut make_input(blocks.clone(), None)).unwrap();
+            changed_pages += page_fragments(&retained.layout)
+                .into_iter()
+                .zip(page_fragments(&control))
+                .filter(|(left, right)| left != right)
+                .count();
+
+            for step in 0..6 {
+                let marks: Vec<_> = (0..blocks.len())
+                    .filter(|&i| blocks[i]["block"]["runs"] == json!([]))
+                    .collect();
+                let index = marks.get(draw(marks.len().max(1))).copied();
+                let id = 200 + step;
+                let edit = match step {
+                    0 if edit_break => 9,
+                    1 if edit_break => 10,
+                    _ => draw(9),
+                };
+                match (edit, index) {
+                    (9, _) => blocks.insert(3, page_break("second")),
+                    (10, _) => {
+                        blocks.remove(3);
+                    }
+                    (1, Some(i)) if blocks.len() > 6 => {
+                        blocks.remove(i);
+                    }
+                    (2 | 3, Some(i)) => {
+                        let attrs = &mut blocks[i]["block"]["attrs"];
+                        let (key, choices) = if edit == 2 {
+                            (&mut attrs["defaultFontSize"], sizes)
+                        } else {
+                            (&mut attrs["spacing"]["line"], multiples)
+                        };
+                        let old = choices.iter().position(|v| *key == *v).unwrap();
+                        *key = json!(choices[(old + 1 + draw(3)) % 4]);
+                        let size = attrs["defaultFontSize"].as_f64().unwrap();
+                        let multiple = attrs["spacing"]["line"].as_f64().unwrap();
+                        blocks[i]["measure"] = empty_mark(0, size, multiple)["measure"].take();
+                    }
+                    (4, Some(i))
+                        if matches!(
+                            blocks.get(i + 1).and_then(|b| b["block"]["kind"].as_str()),
+                            Some("paragraph" | "table")
+                        ) =>
+                    {
+                        blocks[i + 1] = if blocks[i + 1]["block"]["kind"] == "table" {
+                            paragraph(id, 1, 10.0 + draw(80) as f64, json!({}))
+                        } else {
+                            table(id)
+                        };
+                    }
+                    (5, Some(i)) => {
+                        let flag = &mut blocks[i]["block"]["attrs"]["pageBreakBefore"];
+                        *flag = json!(*flag != true);
+                    }
+                    (6, _) if blocks.len() > 6 => {
+                        blocks.pop();
+                    }
+                    (7, _) if blocks.len() < 20 => {
+                        blocks.push(paragraph(id, 1, 10.0 + draw(80) as f64, json!({})));
+                    }
+                    (8, _) => {
+                        notes = match notes {
+                            Some(false) => [None, Some(true)][draw(2)],
+                            _ => Some(false),
+                        };
+                    }
+                    _ if blocks.len() < 20 => blocks.insert(
+                        draw(blocks.len() + 1),
+                        empty_mark(id, sizes[draw(4)], multiples[draw(4)]),
+                    ),
+                    _ => {
+                        blocks.pop();
+                    }
+                }
+                let mut next = make_input(blocks.clone(), notes);
+                let next_keys = layout_fingerprints(&next);
+                let dirty = keys
+                    .iter()
+                    .zip(&next_keys)
+                    .position(|(a, b)| a != b)
+                    .unwrap_or(keys.len().min(next_keys.len()));
+                let full = layout_document_checkpointed(&mut next.clone()).unwrap();
+                retained = layout_document_incremental(
+                    &mut next,
+                    &mut retained.layout,
+                    &retained.checkpoints,
+                    &keys,
+                    &next_keys,
+                    if edit == 8 && step % 2 == 0 { 0 } else { dirty },
+                )
+                .unwrap();
+                let label = format!("seed {seed}, step {step}, edit {edit}");
+                if edit == 8 {
+                    assert_eq!(retained.placed_blocks, blocks.len(), "{label}");
+                }
+                assert_eq!(
+                    serde_json::to_value(&retained.layout).unwrap(),
+                    serde_json::to_value(&full.layout).unwrap(),
+                    "{label}"
+                );
+                assert_eq!(retained.checkpoints, full.checkpoints, "{label}");
+                keys = next_keys;
+            }
+        }
+        assert!(changed_pages > 100, "{changed_pages} changed pages");
     }
 
     #[test]
@@ -9278,6 +9589,99 @@ mod pagination_rule_tests {
         ]);
         value.options.body_break_type = body;
         layout_document(&mut value).unwrap()
+    }
+
+    #[test]
+    fn an_unavailable_mark_font_requires_full_height() {
+        let fonts = crate::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let config = crate::measure_blocks::MeasurementConfig {
+            font_chains: std::collections::BTreeMap::from([("arial|0|0".to_owned(), vec![17])]),
+            defaults: json!({"fontFamily": "Arial", "fontSize": 12}),
+            authoritative_shaping: true,
+            ..Default::default()
+        };
+        let room = 250.0 / 15.0;
+        let mut value = input(vec![
+            paragraph(0, 1, 100.0 - room, json!({})),
+            json!({
+                "block": {"kind": "paragraph", "id": 1, "runs": [], "attrs": {
+                    "defaultFontFamily": "Arial", "defaultFontSize": 12,
+                    "spacing": {"lineRule": "auto", "lineUnit": "multiplier", "line": 1.15}
+                }},
+                "measure": {"kind": "paragraph", "lines": [], "totalHeight": 0}
+            }),
+        ]);
+        value.options.document_has_notes = Some(false);
+        let LayoutBlock::Paragraph(mark) = &value.measured[1].block else {
+            unreachable!()
+        };
+        let extent = crate::measure_blocks::measure_paragraph(mark, 180.0, &config).unwrap();
+        let row = &extent.lines[0];
+        assert_eq!(row.synthetic_fallback, Some(true));
+        assert!(row.ascent + row.descent <= room && room < row.line_height);
+        value.measured[1].measure = BlockExtent::Paragraph(extent);
+        assert_eq!(layout_document(&mut value).unwrap().pages.len(), 2);
+    }
+
+    fn section_line() -> serde_json::Value {
+        json!({
+            "block": {"kind": "paragraph", "id": 1, "runs": [], "attrs": {
+                "spacing": {"lineRule": "auto", "lineUnit": "multiplier", "line": 1.5}
+            }},
+            "measure": {"kind": "paragraph", "totalHeight": 21, "lines": [{
+                "headRun": 0, "tailRun": 0, "headChar": 0, "tailChar": 0,
+                "width": 0, "ascent": 11, "descent": 3, "lineHeight": 21
+            }]}
+        })
+    }
+
+    #[test]
+    fn the_only_mark_in_a_continuous_section_fits_on_the_preceding_page() {
+        let result = layout_without_notes(vec![
+            paragraph(0, 1, 85.0, json!({})),
+            section_break("first", None),
+            section_line(),
+            section_break("middle", Some("continuous")),
+            paragraph(2, 1, 10.0, json!({})),
+        ]);
+        assert_eq!(page_paragraphs(&result), [vec![0, 1], vec![2]]);
+    }
+
+    #[test]
+    fn shifting_positions_across_a_column_break_matches_fresh_placement() {
+        let mut mark = section_line();
+        mark["block"]["pmStart"] = json!(8);
+        mark["block"]["pmEnd"] = json!(10);
+        let before = vec![
+            paragraph(0, 1, 20.0, json!({})),
+            json!({"block": {"kind": "pageBreak", "id": "p"}, "measure": {"kind": "pageBreak"}}),
+            paragraph(2, 1, 85.0, json!({})),
+            section_break("first", None),
+            json!({
+                "block": {"kind": "columnBreak", "id": "c", "pmStart": 7, "pmEnd": 8},
+                "measure": {"kind": "columnBreak"}
+            }),
+            mark,
+        ];
+        let mut after = before.clone();
+        after[0]["block"]["runs"][0]["text"] = json!("xx");
+        after[0]["measure"]["lines"][0]["tailChar"] = json!(2);
+        after[5]["block"]["pmStart"] = json!(9);
+        after[5]["block"]["pmEnd"] = json!(11);
+        let retained = assert_incremental_matches_full_with(
+            json!({"documentHasNotes": false, "bodyBreakType": "continuous",
+                   "columns": {"count": 2, "gap": 20}}),
+            before,
+            after,
+            &[0],
+        );
+        assert!(
+            retained
+                .checkpoints
+                .iter()
+                .any(|point| point.block_index == 2 && point.page_index == 1)
+        );
     }
 
     #[test]

@@ -13,20 +13,7 @@ use serde_json::{Value, json};
 const PAGE_BREAK: &str = r#"<w:r><w:br w:type="page"/></w:r>"#;
 
 fn body_document(body: &str) -> Vec<u8> {
-    let bytes = fixture::with_body(&format!("{body}<w:sectPr/>"));
-    let mut parts = ooxml_opc::unzip_parts(&bytes).unwrap();
-    for (name, bytes) in &mut parts {
-        let root = match name.as_str() {
-            "word/footnotes.xml" => "footnotes",
-            "word/endnotes.xml" => "endnotes",
-            _ => continue,
-        };
-        *bytes = format!(
-            r#"<w:{root} xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#
-        )
-        .into_bytes();
-    }
-    ooxml_opc::rezip_parts(&parts).unwrap()
+    fixture::without_notes(&format!("{body}<w:sectPr/>"))
 }
 
 fn page_texts(body: &str) -> Vec<String> {
@@ -1596,13 +1583,23 @@ fn a_page_break_that_ends_a_section_stays_once_one_line_fits() {
 }
 
 #[test]
+fn a_terminal_break_only_paragraph_fits_in_one_line() {
+    let prefix = bottom_lines(single_line_twips() + 8, 0, "", "");
+    let mark = break_line(360, "auto", 0, "", PAGE_BREAK);
+    let body = format!("{prefix}{mark}{}", section(""));
+    let output = render_package(fixture::without_notes(&body));
+    assert_eq!(output["layout"]["pages"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn an_empty_line_before_text_that_starts_with_a_break_needs_its_full_height() {
     let prefix = bottom_lines(single_line_twips() + 8, 0, "", "");
     let empty = break_line(360, "auto", 0, "", PAGE_BREAK);
-    let output = render_body(&format!(
+    let body = format!(
         "{prefix}{empty}<w:p>{PAGE_BREAK}<w:r><w:t>NEXT</w:t></w:r></w:p>{}",
         section("")
-    ));
+    );
+    let output = render_package(fixture::without_notes(&body));
     assert_eq!(text_page(&output, "LAST"), 1);
     assert_eq!(text_page(&output, "NEXT"), 3);
 }
@@ -1611,7 +1608,8 @@ fn an_empty_line_before_text_that_starts_with_a_break_needs_its_full_height() {
 fn two_page_breaks_in_one_paragraph_preserve_the_blank_page() {
     let prefix = bottom_lines(single_line_twips() + 8, 0, "", "");
     let breaks = break_line(360, "auto", 0, "", &PAGE_BREAK.repeat(2));
-    let output = render_body(&format!("{prefix}{breaks}{NEXT}{}", section("")));
+    let body = format!("{prefix}{breaks}{NEXT}{}", section(""));
+    let output = render_package(fixture::without_notes(&body));
     assert_eq!(text_page(&output, "LAST"), 1);
     assert_eq!(text_page(&output, "NEXT"), 3);
 }
