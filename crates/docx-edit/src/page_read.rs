@@ -329,11 +329,14 @@ pub(crate) fn read_pages(
     Ok(result)
 }
 
-/// The text a drawn rule is laid out as.
-const RULE: &str = "\u{200b}";
+/// A zero-width space shows nothing.
+fn blank(text: &str) -> bool {
+    text.trim_matches(|c: char| c.is_whitespace() || c == '\u{200b}')
+        .is_empty()
+}
 
 fn append(out: &mut String, text: &str) {
-    if !text.trim().is_empty() {
+    if !blank(text) {
         if !out.is_empty() {
             out.push('\n');
         }
@@ -541,6 +544,10 @@ impl Reader<'_> {
         context: Context,
         out: &mut String,
     ) -> Result<(), String> {
+        let attrs = block.attrs.as_ref();
+        let rules = attrs
+            .map(|a| a.horizontal_rules.as_slice())
+            .unwrap_or_default();
         let mut text = String::new();
         let mut drawings = Vec::new();
         let mut read = |index: usize, start: usize, end: usize| {
@@ -548,7 +555,8 @@ impl Reader<'_> {
                 return;
             };
             let format = match run {
-                Run::Text(t) if t.text == RULE => return,
+                // A drawn rule is laid out as text.
+                Run::Text(t) if rules.iter().any(|r| t.pm_start == Some(r.pm_start)) => return,
                 Run::Text(t) => &t.fmt,
                 Run::LineBreak(br) => {
                     if !br.is_deletion {
@@ -616,7 +624,6 @@ impl Reader<'_> {
                 }
             }
         }
-        let attrs = block.attrs.as_ref();
         let marker = attrs
             .filter(|a| {
                 !continued_from_previous
@@ -626,7 +633,7 @@ impl Reader<'_> {
             .and_then(|a| a.list_marker.as_ref())
             .filter(|s| !s.is_empty())
             .cloned();
-        if !text.trim().is_empty() || marker.is_some() {
+        if !blank(&text) || marker.is_some() {
             match &marker {
                 Some(label) if text.is_empty() => append(out, label),
                 Some(label) => append(out, &format!("{label} {text}")),

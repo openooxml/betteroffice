@@ -692,6 +692,14 @@ fn a_drawn_rule_is_no_paragraph() {
     );
     let page = &document(&item).read_pages(0, None).unwrap().pages[0];
     assert_eq!((page.text.as_str(), page.paragraphs[0].text.as_str()), ("1.", ""));
+    // A zero-width space of the document itself stays.
+    let run = |style: &str, text: &str| {
+        format!("<w:r><w:rPr>{style}</w:rPr><w:t>{text}</w:t></w:r>")
+    };
+    let runs = [run("", "A"), run("<w:b/>", "\u{200b}"), run("", "B")].concat();
+    let body = rule.replace("</w:p>", &format!("{runs}</w:p>"));
+    let page = &document(&body).read_pages(0, None).unwrap().pages[0];
+    assert_eq!(page.text, "A\u{200b}B");
 }
 
 #[test]
