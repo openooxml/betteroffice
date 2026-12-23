@@ -680,6 +680,7 @@ impl UnseededTableStyle<'_> {
                 table_borders: borders,
                 style_cell: style_cell.as_ref(),
                 default_margins: None,
+                row_margins: false,
                 theme: self.theme.as_ref(),
                 table_bidi: truthy(field(formatting, "bidi")),
             },
@@ -6220,6 +6221,7 @@ struct CellOptions<'a> {
     table_borders: Option<&'a Value>,
     style_cell: Option<&'a Value>,
     default_margins: Option<&'a Value>,
+    row_margins: bool,
     theme: Option<&'a Value>,
     table_bidi: bool,
 }
@@ -6270,6 +6272,8 @@ fn project_cell<'a>(cell: &'a Value, options: CellOptions<'_>) -> ProjectedCell<
                 })
             )
         }))
+    } else if options.row_margins {
+        None
     } else {
         options.default_margins.cloned()
     };
@@ -6357,6 +6361,7 @@ struct TableStyleContext<'a> {
     style: Option<&'a Value>,
     borders: Option<&'a Value>,
     margins: Option<&'a Value>,
+    row_margins: bool,
     theme: Option<&'a Value>,
 }
 
@@ -6662,6 +6667,7 @@ fn project_row<'a>(
     style_context: &TableStyleContext<'_>,
 ) -> ProjectedRow<'a> {
     let formatting = field(Some(row), "formatting");
+    let row_margins = style_context.row_margins;
     let mut attrs = map_from_value(json!({
         "height": nullish(field(field(formatting, "height"), "value")),
         "heightRule": nullish(field(formatting, "heightRule")),
@@ -6730,6 +6736,7 @@ fn project_row<'a>(
                         "firstRow",
                     )),
                 rowspan: span.map(|(rowspan, _)| *rowspan).unwrap_or(1),
+                row_margins,
                 grid_width,
                 first_row: outer[0],
                 last_row: outer[1],
@@ -6796,6 +6803,7 @@ fn project_row<'a>(
                     )),
                 rowspan: 1,
                 grid_width: (total_width > 0.0).then_some(100.0),
+                row_margins,
                 first_row: outer[0],
                 last_row: outer[1],
                 first_column: outer[2],
@@ -6942,6 +6950,10 @@ fn project_table<'a>(
     }
     let row_spans = calculate_row_spans(table);
     let column_count = table_column_count(table);
+    let row_margins = array(field(Some(table), "rows")).iter().any(|row| {
+        field(field(Some(row), "formatting"), "cellMargins")
+            .is_some_and(|margins| !margins.is_null())
+    });
     let rows = array(field(Some(table), "rows"))
         .iter()
         .enumerate()
@@ -6956,6 +6968,7 @@ fn project_table<'a>(
                     style,
                     borders,
                     margins: default_margins.as_ref(),
+                    row_margins,
                     theme,
                 },
             )
