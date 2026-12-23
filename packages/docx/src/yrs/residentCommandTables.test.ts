@@ -458,6 +458,30 @@ test('set_table_properties_patches_tblpr_and_refuses_stale_versions', async () =
   }))).toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
 }, TIMEOUT);
 
+test('set_table_header_rows_repeats_the_leading_rows', async () => {
+  const arm = await inCell();
+  const headers = () => payload(arm)!.rows.map((row) => row.trPr?.isHeader === true);
+  const off = headers().map(() => false);
+  const on = off.map((_, index) => index === 0);
+  expect(headers()).toEqual(off);
+  const applied = execute(arm, tableCommand(arm, 'setTableHeaderRows', { count: 1 }));
+  expect(applied.status).toBe('applied');
+  expect(applied.editState?.tableContext?.headerRows).toBe(1);
+  expect(headers()).toEqual(on);
+  expect(undo(arm).status).toBe('applied');
+  expect(headers()).toEqual(off);
+  expect(redo(arm).status).toBe('applied');
+  expect(headers()).toEqual(on);
+  expect(execute(arm, tableCommand(arm, 'setTableHeaderRows', { count: 0 })).status).toBe('applied');
+  expect(headers()).toEqual(off);
+  for (const count of [-1, 0.5, '1']) {
+    expect(execute(arm, tableCommand(arm, 'setTableHeaderRows', { count })))
+      .toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+  }
+  expect(execute(arm, tableCommand(arm, 'setTableHeaderRows', { count: off.length + 1 })))
+    .toMatchObject({ status: 'refused', reason: 'invalid-table-size' });
+}, TIMEOUT);
+
 test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_mutation', async () => {
   const arm = await openCommandEngine([], { bodyXml: body });
   const kinds: [string, Record<string, unknown>][] = [
@@ -470,6 +494,7 @@ test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_muta
     ['splitTableCell', { rows: 1, columns: 2 }],
     ['setTableCellShading', { color: 'FF0000' }],
     ['setTableBorders', { borders: { top: { style: 'single', size: 4, color: { rgb: '000000' } } } }],
+    ['setTableHeaderRows', { count: 1 }],
   ];
   for (const [kind, extra] of kinds) {
     const version = arm.engine.proposalEngine.version();

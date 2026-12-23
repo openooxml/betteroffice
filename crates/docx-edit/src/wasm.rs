@@ -1782,6 +1782,15 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Repeats the first `count` rows of the table `table_json` ([`TableLocator`])
+    /// names on every page and stops every other row repeating. Always a plain
+    /// local edit. Errors when the table has fewer rows.
+    pub fn set_table_header_rows(&self, table_json: &str, count: u32) -> Result<String, JsValue> {
+        self.core
+            .set_table_header_rows(table_json, count)
+            .map_err(JsValue::from)
+    }
+
     /// Sets the preferred width, in twips, of the table `table_json`
     /// ([`TableLocator`]) names. Always a plain local edit. Errors unless
     /// `width_twips` is finite and positive.

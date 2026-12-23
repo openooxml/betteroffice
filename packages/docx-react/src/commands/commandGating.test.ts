@@ -71,7 +71,6 @@ const UNSUPPORTED_TABLE_ACTIONS = new Set([
   'cellTextDirection',
   'toggleNoWrap',
   'rowHeight',
-  'toggleHeaderRow',
   'distributeColumns',
   'autoFitContents',
 ]);

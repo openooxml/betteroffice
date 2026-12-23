@@ -3849,6 +3849,19 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "set_table_header_rows")]
+    pub fn set_table_header_rows(
+        &self,
+        env: Env,
+        table_json: String,
+        count: u32,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_table_header_rows(&table_json, count)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "set_table_width")]
     pub fn set_table_width(
         &self,

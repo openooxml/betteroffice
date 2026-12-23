@@ -25,6 +25,12 @@ export interface TablePayload {
   rows: TablePayloadRow[];
 }
 
+/** @internal How many leading rows repeat on every page the table runs onto. */
+export function leadingHeaderRows(payload: TablePayload): number {
+  const end = payload.rows.findIndex((row) => row.trPr?.isHeader !== true);
+  return end < 0 ? payload.rows.length : end;
+}
+
 /** @internal */
 export interface TableCellAnchor {
   row: number;

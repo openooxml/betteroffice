@@ -246,6 +246,7 @@ export declare class EditSession {
   set_section_margins(section: string, json: string): boolean
   set_selection(story: string, anchorPara: string, anchorOffset: number, headPara: string, headOffset: number): void
   set_table_properties(tableJson: string, patchJson: string): string
+  set_table_header_rows(tableJson: string, count: number): string
   set_table_width(tableJson: string, widthTwips: number): string
   set_undo_capture_mode(mode: string): void
   set_undo_input_time(first: number, last: number): void

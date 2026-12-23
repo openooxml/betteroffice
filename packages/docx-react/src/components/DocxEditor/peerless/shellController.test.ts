@@ -799,7 +799,7 @@ test('table selection dispatches selectTableCells as fenced selection input', as
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
     'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
-    'tableProperties', 'openTableProperties']));
+    'tableProperties', 'openTableProperties', 'toggleHeaderRow']));
   expect(await controller.commands.store.execute('tableAction', 'selectTable')).toMatchObject({ ok: true, status: 'noop' });
   expect(await controller.commands.store.execute('tableAction', 'selectRow')).toMatchObject({ ok: true });
   expect(await controller.commands.store.execute('tableAction', 'selectColumn')).toMatchObject({ ok: true });
@@ -831,7 +831,7 @@ test('table structure actions submit the worker table commands without a selecti
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
     'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
-    'tableProperties', 'openTableProperties']));
+    'tableProperties', 'openTableProperties', 'toggleHeaderRow']));
   const cases: Array<[unknown, unknown]> = [
     ['addRowAbove', { kind: 'insertTableRow', payload: { side: 'above' } }],
     ['addRowBelow', { kind: 'insertTableRow', payload: { side: 'below' } }],
@@ -851,6 +851,23 @@ test('table structure actions submit the worker table commands without a selecti
     .toEqual(cases.map(([, intent]) => ({ intent, options: { fence: true } })));
   submit.mockImplementation(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'refused', reason: 'invalid-cell-target' }) } }));
   expect(await controller.commands.store.execute('tableAction', 'deleteRow')).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
+});
+
+test('the header row toggle covers the selected rows', async () => {
+  const at = (row: number) => ({ story: 'body', tableIndex: 0, row, column: 0 });
+  for (const [context, count] of [
+    [{}, 1],
+    [{ headerRows: 1 }, 0],
+    [{ rowSpan: 2 }, 2],
+    [{ rowIndex: 1, headerRows: 1 }, 2],
+    [{ rowIndex: 1, headerRows: 2 }, 1],
+    [{ rowIndex: 1, headerRows: 1, cells: { anchor: at(1), head: at(0) } }, 2],
+    [{ rowIndex: 1, headerRows: 2, cells: { anchor: at(1), head: at(0) } }, 0],
+  ] as const) {
+    const { controller, submit } = tableFixture(context);
+    expect(await controller.commands.store.execute('tableAction', { type: 'toggleHeaderRow' })).toMatchObject({ ok: true });
+    expect((submit.mock.calls.at(-1) as unknown[])[0]).toEqual({ kind: 'setTableHeaderRows', payload: { count } });
+  }
 });
 
 test('table border actions submit hybrid presets and pen state', async () => {
@@ -906,12 +923,12 @@ test('table border actions submit hybrid presets and pen state', async () => {
     payload: { borders: { top: { style: 'single', size: 12, color: { rgb: 'FF0000' } } } } });
 });
 
-test('worker route refuses the eight hybrid-unsupported table actions', async () => {
+test('worker route refuses the seven hybrid-unsupported table actions', async () => {
   const { controller, submit } = tableFixture();
   const actions = [
     { type: 'cellVerticalAlign', align: 'center' }, { type: 'cellMargins', margins: { top: 100 } },
     { type: 'cellTextDirection', direction: 'btLr' }, { type: 'toggleNoWrap' },
-    { type: 'rowHeight', height: 400, rule: 'exact' }, { type: 'toggleHeaderRow' },
+    { type: 'rowHeight', height: 400, rule: 'exact' },
     { type: 'distributeColumns' }, { type: 'autoFitContents' },
   ] as const;
   for (const action of actions) {

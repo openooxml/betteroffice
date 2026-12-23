@@ -1444,9 +1444,11 @@ export interface YrsSession extends CollaborationReplica {
   setCellBorders(range: YrsTableRange, borders: YrsCellBorders): YrsTableReceipt;
   /** Sets one authored grid-column width in twips. */
   setColumnWidth(at: YrsCellLoc, widthTwips: number): YrsTableReceipt;
-  /** Sets the table-wide preferred width in twips. */
   /** Sets the height and `w:hRule` of the row holding `at`. */
   setRowHeight(at: YrsCellLoc, heightTwips: number, rule: 'atLeast' | 'exact'): YrsTableReceipt;
+  /** Repeats the first `count` rows on every page and stops every other row repeating. */
+  setTableHeaderRows(table: YrsTableLoc, count: number): YrsTableReceipt;
+  /** Sets the table-wide preferred width in twips. */
   setTableWidth(table: YrsTableLoc, widthTwips: number): YrsTableReceipt;
   setTableProperties(table: YrsTableLoc, patch: YrsTablePropertiesPatch): YrsTableReceipt;
   /** Inserts paragraph-break-free text. Suggesting mode mints a revision. */

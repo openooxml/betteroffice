@@ -20,6 +20,8 @@ export interface TablePayload {
     grid?: unknown[];
     rows: TablePayloadRow[];
 }
+/** @internal How many leading rows repeat on every page the table runs onto. */
+export declare function leadingHeaderRows(payload: TablePayload): number;
 /** @internal */
 export interface TableCellAnchor {
     row: number;

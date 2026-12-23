@@ -102,6 +102,7 @@ export type ResidentEngineSession = Pick<
   | 'setCellShading'
   | 'setCellBorders'
   | 'setTableProperties'
+  | 'setTableHeaderRows'
   | 'insertTable'
   | 'insertTableFragment'
   | 'validateTableFragment'
@@ -931,6 +932,11 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     }),
     setTableProperties: (table, patch) => applyCommandMutation(table.story, () => {
       const receipt = JSON.parse(session.set_table_properties(JSON.stringify(table), JSON.stringify(patch)));
+      markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
+      return receipt;
+    }),
+    setTableHeaderRows: (table, count) => applyCommandMutation(table.story, () => {
+      const receipt = JSON.parse(session.set_table_header_rows(JSON.stringify(table), count));
       markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
       return receipt;
     }),
