@@ -286,6 +286,8 @@ export class EditSession {
      * then pass the saved bytes to [`EditSession::finish_compared_docx_json`], or the save
      * failure to [`EditSession::fail_compared_docx_json`]. Malformed options and internal
      * failures throw.
+     * A refusal with a `standalone` field carries the finished result for a pair with formatting
+     * changes.
      */
     compare_docx_json(original: Uint8Array, revised: Uint8Array, options: string): string;
     content_control_targets_json(): string;

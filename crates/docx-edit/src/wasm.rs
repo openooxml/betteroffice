@@ -2685,6 +2685,8 @@ impl EditSession {
     /// then pass the saved bytes to [`EditSession::finish_compared_docx_json`], or the save
     /// failure to [`EditSession::fail_compared_docx_json`]. Malformed options and internal
     /// failures throw.
+    /// A refusal with a `standalone` field carries the finished result for a pair with formatting
+    /// changes.
     pub fn compare_docx_json(
         &self,
         original: &[u8],
