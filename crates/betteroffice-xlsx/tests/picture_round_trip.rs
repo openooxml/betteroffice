@@ -355,7 +355,7 @@ fn refuses(case: Case, op: &Op) -> bool {
         Op::InsertCols { at, .. } | Op::DeleteCols { at, .. } => *at <= 4,
         _ => return false,
     };
-    // Shared drawings and absolute pictures refuse these edits: a limit of today, not a goal.
+    // Shared drawings and editAs="absolute" pictures refuse these edits: a limit of today, not a goal.
     if case.layout == SharedDrawing || (case.anchor == TwoAsAbsolute && reaches) {
         return true;
     }
@@ -529,6 +529,7 @@ fn relationships(parts: &Parts) -> Check<Relationships> {
 fn structure(parts: &Parts, source: &Parts, case: Case, op: Option<&Op>) -> Check {
     let types = parse_content_types(parts)?;
     let original = parse_content_types(source)?;
+    let worksheet = format!("{REL}/worksheet");
     let mut targets = BTreeMap::new();
     for (path, bytes) in parts {
         if path == TYPES {
@@ -568,7 +569,7 @@ fn structure(parts: &Parts, source: &Parts, case: Case, op: Option<&Op>) -> Chec
                     if !parts.iter().any(|(name, _)| *name == target) {
                         return Err(format!("{path} missing target {target}").into());
                     }
-                    if path == BOOK_RELS && rel.is(RELS, "Relationship") {
+                    if path == BOOK_RELS && rel.attribute("", "Type") == Some(worksheet.as_str()) {
                         targets.insert(id.to_owned(), target);
                     }
                 }
@@ -614,6 +615,7 @@ fn structure(parts: &Parts, source: &Parts, case: Case, op: Option<&Op>) -> Chec
     let root = parse_part(bytes, BOOK, &Default::default())?;
     let sheets = root.child(MAIN, "sheets").ok_or("missing sheets")?;
     let mut actual = Vec::new();
+    let mut ids = BTreeSet::new();
     for sheet in sheets.element_children().filter(|s| s.is(MAIN, "sheet")) {
         let name = sheet.attribute("", "name").ok_or("missing sheet name")?;
         let id = sheet.attribute(REL, "id").ok_or("missing sheet r:id")?;
@@ -621,6 +623,9 @@ fn structure(parts: &Parts, source: &Parts, case: Case, op: Option<&Op>) -> Chec
             .get(id)
             .ok_or_else(|| format!("{name} undeclared sheet relationship {id}"))?;
         actual.push((name, target.as_str()));
+        if !ids.insert(sheet.attribute("", "sheetId").ok_or("missing sheetId")?) {
+            return Err(format!("{name} repeats a sheetId").into());
+        }
     }
     let expected = expected_sheets(op);
     if actual != expected {
@@ -646,6 +651,52 @@ fn structure(parts: &Parts, source: &Parts, case: Case, op: Option<&Op>) -> Chec
 }
 
 type Image = (String, Rect, ImageCrop, Option<Rect>);
+
+fn close(a: Rect, b: Rect) -> bool {
+    [a.x - b.x, a.y - b.y, a.w - b.w, a.h - b.h]
+        .iter()
+        .all(|gap| gap.abs() <= 0.01)
+}
+
+/// Where the pictures belong: the expected markers on default cells of 64 by 20 pixels.
+fn expected_rects(case: Case, op: Option<&Op>, source: &Parts) -> Check<Vec<Rect>> {
+    let px = |emu: f32| emu / 9_525.0;
+    let (w, h) = (px(914_400.0), px(457_200.0));
+    if case.anchor == Absolute {
+        let (x, y) = (px(900_000.0), px(400_000.0));
+        return Ok(vec![Rect { x, y, w, h }]);
+    }
+    let (_, drawing) = source
+        .iter()
+        .find(|(path, _)| path == DRAWING)
+        .ok_or("missing drawing")?;
+    let markers = expected_markers(case.anchor, op, &masked(drawing, case.prefix)?.1);
+    let height = |row: u32| match op {
+        Some(Op::SetRowVisibility { row: at, .. }) if *at == row => 0.0,
+        Some(Op::SetRowHeight { row: at, .. }) if *at == row => 44.0,
+        _ => 20.0,
+    };
+    let corner = |marker: &[u32]| {
+        let x = marker[0] as f32 * 64.0 + px(12_700.0);
+        (x, (0..marker[1]).map(height).sum::<f32>() + px(6_350.0))
+    };
+    let size = if case.anchor == OneCell { 2 } else { 4 };
+    let place = |marker: &[u32]| {
+        let (x, y) = corner(marker);
+        let (w, h) = if size == 2 {
+            (w, h)
+        } else {
+            let (right, bottom) = corner(&marker[2..]);
+            (right - x, bottom - y)
+        };
+        Rect { x, y, w, h }
+    };
+    let mut rects: Vec<_> = markers.chunks_exact(size).map(place).collect();
+    if case.layout == BetweenCharts {
+        rects = vec![rects[1]];
+    }
+    Ok(rects)
+}
 
 fn visible(case: Case, book: &Workbook, source: &Parts, op: Option<&Op>) -> Check<Vec<Vec<Image>>> {
     let removed = matches!(op, Some(Op::RemoveSheet { .. }));
@@ -679,13 +730,16 @@ fn visible(case: Case, book: &Workbook, source: &Parts, op: Option<&Op>) -> Chec
     if actual.len() != sheets.len() {
         return Err(format!("expected {} sheets, got {}", sheets.len(), actual.len()).into());
     }
+    if book.active_sheet() != SheetId(0) {
+        return Err(format!("active sheet is {:?}", book.active_sheet()).into());
+    }
     let mut pictures = Vec::new();
     for (i, (sheet, (name, path))) in actual.iter().zip(sheets).enumerate() {
         if sheet.name != name {
             return Err(format!("expected sheet {name}, got {}", sheet.name).into());
         }
+        let edit = if path == FIRST { op } else { None };
         if path != THIRD {
-            let edit = if path == FIRST { op } else { None };
             let a1 = match edit {
                 Some(Op::SetCell { cell, .. }) => cell.value.clone(),
                 _ => CellValue::Number { value: 1.0 },
@@ -731,19 +785,21 @@ fn visible(case: Case, book: &Workbook, source: &Parts, op: Option<&Op>) -> Chec
             }
             images.push((asset_id.to_string(), rect, drawn, clip));
         }
-        if expected.iter().ne(images.iter().map(|image| &image.0)) {
-            return Err(format!("{name} expected {expected:?}, drew {images:?}").into());
+        let rects = if expected.is_empty() {
+            Vec::new()
+        } else {
+            expected_rects(case, edit, source)?
+        };
+        let placed = images.len() == rects.len()
+            && images
+                .iter()
+                .zip(&rects)
+                .all(|(image, rect)| close(image.1, *rect));
+        if !placed || expected.iter().ne(images.iter().map(|image| &image.0)) {
+            let error = format!("{name} expected {expected:?} at {rects:?}, drew {images:?}");
+            return Err(error.into());
         }
         pictures.push(images);
-    }
-    if op.is_none() && matches!(case.anchor, Absolute | OneCell) {
-        let drawn: Vec<_> = pictures.iter().flatten().collect();
-        let (w, h) = (914_400.0 / 9525.0, 457_200.0 / 9525.0);
-        let bad =
-            drawn.len() != 1 || (drawn[0].1.w - w).abs() > 0.01 || (drawn[0].1.h - h).abs() > 0.01;
-        if bad {
-            return Err(format!("ext size {w}x{h}, drew {drawn:?}").into());
-        }
     }
     for (path, bytes) in source {
         if assets.contains(path) {
@@ -754,12 +810,6 @@ fn visible(case: Case, book: &Workbook, source: &Parts, op: Option<&Op>) -> Chec
 }
 
 fn same_image(a: &Image, b: &Image) -> bool {
-    let close = |a: Rect, b: Rect| {
-        (a.x - b.x).abs() <= 0.01
-            && (a.y - b.y).abs() <= 0.01
-            && (a.w - b.w).abs() <= 0.01
-            && (a.h - b.h).abs() <= 0.01
-    };
     a.0 == b.0
         && close(a.1, b.1)
         && a.2 == b.2
@@ -770,12 +820,19 @@ fn same_image(a: &Image, b: &Image) -> bool {
         }
 }
 
-// Removing the first sheet makes the second one active.
-fn check_second_is_active(source: &[u8], actual: &[u8]) -> Check {
+// Adding or removing a sheet writes which sheet is active, and changes nothing else in it.
+fn check_marked_active(path: &str, source: &[u8], actual: &[u8]) -> Check {
     let view = r#"<sheetViews><sheetView workbookViewId="0" tabSelected="1"/></sheetViews>"#;
     let expected =
         std::str::from_utf8(source)?.replacen("<sheetData>", &format!("{view}<sheetData>"), 1);
-    identical(SECOND, expected.as_bytes(), actual)
+    identical(path, expected.as_bytes(), actual)
+}
+
+fn after_cells(bytes: &[u8]) -> Check<&[u8]> {
+    let (_, rest) = std::str::from_utf8(bytes)?
+        .split_once("</sheetData>")
+        .ok_or("missing sheetData")?;
+    Ok(rest.as_bytes())
 }
 
 fn check_package(
@@ -789,6 +846,7 @@ fn check_package(
     structure(&parts, source, case, op)?;
     let removed = matches!(op, Some(Op::RemoveSheet { .. }));
     let added = matches!(op, Some(Op::AddSheet { .. }));
+    let sheets_changed = removed || added || matches!(op, Some(Op::RenameSheet { .. }));
     let mut remaining: BTreeMap<_, _> = parts.iter().map(|(p, b)| (p.as_str(), b)).collect();
     if added {
         remaining.remove(THIRD).ok_or("missing added worksheet")?;
@@ -807,9 +865,13 @@ fn check_package(
             .ok_or_else(|| format!("missing {path}"))?;
         match path {
             TYPES | "_rels/.rels" | BOOK_RELS => {}
-            FIRST | BOOK if op.is_some() => {}
+            BOOK if sheets_changed => {}
+            FIRST if op.is_some() && !sheets_changed => {
+                identical(path, after_cells(bytes)?, after_cells(actual)?)?
+            }
             DRAWING => check_drawing(case, op, bytes, actual)?,
-            SECOND if removed => check_second_is_active(bytes, actual)?,
+            FIRST if added => check_marked_active(path, bytes, actual)?,
+            SECOND if removed => check_marked_active(path, bytes, actual)?,
             _ => identical(path, bytes, actual)?,
         }
     }
@@ -925,6 +987,7 @@ fn detects_damaged_packages() {
         (BOOK_RELS, "sheet1.xml", "sheet2.xml", "sheet targets"),
         ("xl/media/image1.png", "", "", "image1.png byte"),
         (DRAWING, "Picture 1", "Picture 2", "drawing1.xml byte"),
+        (FIRST, "gridLines", "headings", "sheet1.xml byte"),
         (
             DRAWING,
             "<xdr:row>6</xdr:row>",
