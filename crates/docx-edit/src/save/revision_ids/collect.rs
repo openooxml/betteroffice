@@ -1399,7 +1399,7 @@ record!(docx_parse::chart::Chart {
     axis_list => "axisList",
     description,
     drawing_xml => "drawingXml",
-} skip { decorative, relative_height });
+} skip { decorative, relative_height, omitted_series, omitted_points });
 
 record!(ooxml_drawingml::chart::ChartAxes { category, value });
 
@@ -1770,6 +1770,7 @@ record!(docx_parse::formatting::ParagraphFrame {
 record!(docx_parse::paragraph_patch::ParagraphPatchV1 {
     session_key => "sessionKey",
     seed,
+    control_text => "controlText",
     text_edits => "textEdits",
     run_edits => "runEdits",
     para_deltas => "paraDeltas",

@@ -632,9 +632,16 @@ impl EditingDoc {
                 }
             } else {
                 let (donor_id, mut donor_props) = capture_pilcrow(&boundary.map, &txn);
-                donor_props.retain(|(key, _)| !matches!(key.as_str(), PPR_INS | PPR_DEL));
+                let mark_revisions = [PPR_INS, PPR_DEL];
+                donor_props.retain(|(key, _)| !mark_revisions.contains(&key.as_str()));
                 story.remove_range(&mut txn, pilcrow_index, 1);
-                adopt_pilcrow(&mut txn, &survivor.map, &donor_id, &donor_props);
+                adopt_pilcrow(
+                    &mut txn,
+                    &survivor.map,
+                    &donor_id,
+                    &donor_props,
+                    &mark_revisions,
+                );
                 if let Some(carry) = carry {
                     carry.removed(&mut txn, pilcrow_index, pilcrow_index + 1);
                 }
@@ -651,7 +658,7 @@ impl EditingDoc {
         } else if !needs_boundary {
             let (donor_id, donor_props) = capture_pilcrow(&boundary.map, &txn);
             story.remove_range(&mut txn, pilcrow_index, 1);
-            adopt_pilcrow(&mut txn, &survivor.map, &donor_id, &donor_props);
+            adopt_pilcrow(&mut txn, &survivor.map, &donor_id, &donor_props, &[]);
             if let Some(carry) = carry {
                 carry.removed(&mut txn, pilcrow_index, pilcrow_index + 1);
             }

@@ -43,6 +43,10 @@ pub use docx_edit::content_controls::{
     ContentControl, ContentControlQuery, ContentControlSelector, ContentControlsOptions,
     ContentControlsSnapshot,
 };
+pub use docx_edit::page_read::{
+    DocumentPage, DocumentPages, PageChart, PageChartSeries, PageImage, PageParagraph, PageTable,
+    PageTableCell, PageTableRow,
+};
 pub use docx_edit::save::session::{SessionSaveError, Unsupported};
 pub use docx_edit::structured;
 pub use docx_edit::structured::{

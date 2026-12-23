@@ -945,7 +945,7 @@ class Presentation:
         max_blocks: int = 10_000,
         max_bytes: int = 8_388_608,
     ) -> PptxStructuredResult:
-        """Structured slide content with the version it was read at; nothing changes.
+        """Structured slide content and its version. ``max_bytes`` counts compact JSON bytes.
 
         Returns ``{"ok": True, "version", "content"}``, or ``{"ok": False, "version",
         "failure"}`` when the limits are unusable. Anchors belong to that version.
@@ -973,9 +973,14 @@ class Presentation:
         include_comments: bool = False,
         include_formatting: bool = True,
         max_blocks: int = 10_000,
-        max_bytes: int = 8_388_608,
+        max_bytes: int | None = None,
+        block_markers: bool = True,
     ) -> PptxMarkdownResult:
-        """``export_structured`` rendered as Markdown with anchor markers, from the same read."""
+        """Export the committed deck as Markdown with versioned anchors.
+
+        ``max_bytes`` counts UTF-8 bytes of Markdown text, including markers. The default is 8 MiB.
+        Set ``block_markers=False`` to omit numbered comments and leave ``anchors`` empty.
+        """
         return json.loads(
             self._inner.export_markdown_json(
                 _export_options(
@@ -986,7 +991,8 @@ class Presentation:
                     include_formatting,
                     max_blocks,
                     max_bytes,
-                )
+                ),
+                _request_json({"blockMarkers": block_markers}),
             )
         )
 
@@ -1117,23 +1123,37 @@ def export_pptx_markdown(
     data: "bytes | bytearray | memoryview",
     *,
     options: "PptxExportOptions | None" = None,
+    block_markers: bool = True,
 ) -> PptxMarkdownContent:
-    """``export_pptx_structured`` rendered as Markdown with anchor markers."""
-    return _content(_export_pptx_markdown_json(_as_bytes(data), _request_json(options or {})))
+    """Export PPTX bytes as Markdown. ``maxBytes`` counts UTF-8 bytes of Markdown text.
+
+    Set ``block_markers=False`` to omit numbered comments and leave ``anchors`` empty.
+    """
+    return _content(
+        _export_pptx_markdown_json(
+            _as_bytes(data),
+            _request_json(options or {}),
+            _request_json({"blockMarkers": block_markers}),
+        )
+    )
 
 
 def render_pptx_markdown(
-    content: "PptxStructuredContent | Mapping[str, Any]", *, max_bytes: int = 8_388_608
+    content: "PptxStructuredContent | Mapping[str, Any]",
+    *,
+    max_bytes: int = 8_388_608,
+    block_markers: bool = True,
 ) -> PptxMarkdownContent:
-    """Render structured content (schema version 1) as Markdown.
+    """Render structured content as Markdown. ``max_bytes`` counts UTF-8 bytes of Markdown text.
 
+    Set ``block_markers=False`` to omit numbered comments and leave ``anchors`` empty.
     Raises ``ExportError`` for a refused limit or content that contradicts itself, and
     ``ValueError`` for content that is not schema version 1.
     """
     return _content(
         _render_pptx_markdown_json(
             json.dumps(dict(content), allow_nan=False),
-            _request_json({"maxBytes": max_bytes}),
+            _request_json({"maxBytes": max_bytes, "blockMarkers": block_markers}),
         )
     )
 
@@ -1154,7 +1174,7 @@ def _export_options(
     include_comments: bool,
     include_formatting: bool,
     max_blocks: int,
-    max_bytes: int,
+    max_bytes: int | None,
 ) -> str:
     return _request_json(
         {
@@ -1164,7 +1184,7 @@ def _export_options(
             "includeComments": include_comments,
             "includeFormatting": include_formatting,
             "maxBlocks": max_blocks,
-            "maxBytes": max_bytes,
+            **({"maxBytes": max_bytes} if max_bytes is not None else {}),
         }
     )
 
