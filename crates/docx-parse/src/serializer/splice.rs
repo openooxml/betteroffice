@@ -7161,7 +7161,7 @@ mod tests {
             let page = "<w:br w:type=\"page\"/>";
             let two = written.replace(page, &page.repeat(2));
             let texts = [(0, edited), (1, cell), (3, two.as_str())];
-            for saved in splice_paths(&both, &texts, &[0], &[2], &[]) {
+            for saved in splice_paths(&both, &texts, &[0], &[2], &[(0, edited)]) {
                 let kept = both.replace(&second, "").replace(lone, edited);
                 assert_eq!(saved.unwrap(), kept, "{next}");
             }
