@@ -16,7 +16,8 @@ use docx_parse::serializer::s13::{element_span, update_core_properties};
 use docx_parse::serializer::{
     DroppedStructure, KeptParagraph, S13ParagraphId, S13ParagraphIds, S13PatchedPart,
     S13SaveOptions, S13SaveReport, S13SaveRequest, S13SelectiveSave, S13SourceParagraphs,
-    S13SpliceAnchor, S13SplicedPart, SerializerDeterminism, write_docx_s13_parts_with_report,
+    S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
+    write_docx_s13_parts_with_complete_changes, write_docx_s13_parts_with_report,
 };
 use docx_parse::xml::{ParseBudget, ParseLimits, XmlDocument, XmlElement, XmlNode, parse_xml};
 use docx_parse::{BlockContent, S9DocumentWire, story_block_elements};
@@ -370,7 +371,12 @@ impl EditingDoc {
             let original_parts =
                 ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
             prepared.assign_revision_ids(&original_parts, None)?;
-            write_docx_s13_parts_with_report(prepared.request, &original_parts, Some(&source))
+            let write = if prepared.request.selective.is_some() {
+                write_docx_s13_parts_with_report
+            } else {
+                write_docx_s13_parts_with_complete_changes
+            };
+            write(prepared.request, &original_parts, Some(&source))
                 .map_err(|error| SessionSaveError::Write(error.to_string()))?
         };
         let mut saved_parts: BTreeMap<_, _> = ooxml_opc::unzip_parts(&bytes)
@@ -1195,12 +1201,16 @@ fn core_stamp_source<'a>(
 fn verify_core_stamp(core: &[u8], options: &SessionSaveOptions) -> Result<(), Unsupported> {
     let document = parse_core_properties(core)?;
     let root = document.root().ok_or(Unsupported::PackageMetadata)?;
+    let modified_by = options
+        .modified_by
+        .as_deref()
+        .map(crate::ops::text::xml_text);
     for (name, value) in [
         (
             "dcterms:modified",
             options.update_modified_date.then_some(options.now.as_str()),
         ),
-        ("cp:lastModifiedBy", options.modified_by.as_deref()),
+        ("cp:lastModifiedBy", modified_by.as_deref()),
     ] {
         let Some(value) = value else { continue };
         let mut children = root.child_elements().filter(|child| child.name == name);

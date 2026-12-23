@@ -543,6 +543,10 @@
     "tableDeleted": "Tabella eliminata"
   },
   "pasteOptions": {
+    "menu": "Opzioni Incolla",
+    "pasteTextOnly": "Incolla solo testo",
+    "clipboardUnsupported": "Questo browser non può leggere gli appunti.",
+    "clipboardDenied": "Autorizzazione a leggere gli appunti negata.",
     "button": "Opzioni Incolla (Ctrl)",
     "keepSource": "Mantieni formattazione originale",
     "merge": "Unisci formattazione",
