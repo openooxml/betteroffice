@@ -378,12 +378,13 @@ impl DeckSession {
         }
         let before = self.snapshot()?;
         let ProposalStage {
+            session,
             snapshot,
             refs,
             resolved,
-            ..
         } = self.preview_edits(&request.edits, false)?;
-        let changes = changes_for(&before, &snapshot, &resolved)?;
+        let faces = self.changed_faces(&before, &session, &snapshot)?;
+        let changes = changes_for(&before, &snapshot, &resolved, &faces)?;
         let mut store = self.proposals.borrow_mut();
         store.next_id += 1;
         let proposal = Proposal {
@@ -443,13 +444,14 @@ impl DeckSession {
         self.proposals.borrow_mut().previews.remove(id);
         let before = self.snapshot()?;
         let ProposalStage {
+            session,
             snapshot,
             refs,
             resolved,
-            ..
         } = self.preview_edits(&proposal.edits, true)?;
         proposal.stale_targets = self.proposal_stale_targets(&before, &proposal);
-        proposal.changes = changes_for(&before, &snapshot, &resolved)?;
+        let faces = self.changed_faces(&before, &session, &snapshot)?;
+        proposal.changes = changes_for(&before, &snapshot, &resolved, &faces)?;
         proposal.refs = refs;
         let preview = ProposalPreview { proposal, snapshot };
         if let Some(pending) = self
@@ -529,10 +531,8 @@ impl DeckSession {
             resolved,
             ..
         } = self.preview_edits(&proposal.edits, force)?;
-        // Snapshots leave out the East Asian face.
-        let fonts_before = collect_east_asian_fonts(&self.doc, &before)?;
-        let fonts_after = collect_east_asian_fonts(&preview.doc, &snapshot)?;
-        let applied = before != snapshot || fonts_before != fonts_after;
+        let faces = self.changed_faces(&before, &preview, &snapshot)?;
+        let applied = before != snapshot || !faces.is_empty();
         if applied {
             let (_, update) = preview.staged_update(&self.doc.transact().state_vector())?;
             let isolated = proposal.edits.iter().any(|edit| {
@@ -567,17 +567,12 @@ impl DeckSession {
             adopted?;
         }
         self.reject_proposal(id);
-        let changed_targets = changes_for(&before, &snapshot, &resolved)?
+        let changed_targets = changes_for(&before, &snapshot, &resolved, &faces)?
             .iter()
             .filter(|change| {
                 change.kind.is_some()
                     || change.before != change.after
                     || change.old_text != change.new_text
-                    || change
-                        .after
-                        .iter()
-                        .flat_map(|shape| &shape.text_stories)
-                        .any(|story| fonts_before.get(&story.id) != fonts_after.get(&story.id))
             })
             .map(ProposalChange::key)
             .collect::<BTreeSet<_>>()
@@ -610,6 +605,22 @@ impl DeckSession {
             .find(|proposal| proposal.id == id)
             .cloned()
             .ok_or_else(|| ProposalError::NotFound(id.to_owned()))
+    }
+
+    /// Stories whose East Asian faces differ on the stage; snapshots leave those out.
+    fn changed_faces(
+        &self,
+        before: &DeckSnapshot,
+        stage: &DeckSession,
+        after: &DeckSnapshot,
+    ) -> ProposalResult<BTreeSet<String>> {
+        let old = collect_east_asian_fonts(&self.doc, before)?;
+        let new = collect_east_asian_fonts(&stage.doc, after)?;
+        let stories = old.keys().chain(new.keys());
+        Ok(stories
+            .filter(|story| old.get(*story) != new.get(*story))
+            .cloned()
+            .collect())
     }
 
     fn proposal_stale_targets(&self, snapshot: &DeckSnapshot, proposal: &Proposal) -> Vec<String> {
@@ -1280,6 +1291,7 @@ fn changes_for(
     before: &DeckSnapshot,
     after: &DeckSnapshot,
     edits: &[ProposalEdit],
+    faces: &BTreeSet<String>,
 ) -> Result<Vec<ProposalChange>, EditError> {
     let mut changes = BTreeMap::new();
     for edit in edits {
@@ -1426,6 +1438,18 @@ fn changes_for(
             if change.before_index != change.after_index && change.kind.is_none() {
                 change.kind = Some(ProposalChangeKind::Content);
             }
+        }
+    }
+    for change in changes.values_mut() {
+        if change.kind.is_none()
+            && change.before == change.after
+            && change
+                .after
+                .iter()
+                .flat_map(|shape| &shape.text_stories)
+                .any(|story| faces.contains(&story.id))
+        {
+            change.kind = Some(ProposalChangeKind::Content);
         }
     }
     Ok(changes.into_values().collect())
@@ -1640,8 +1664,8 @@ fn stale_targets(
 #[cfg(test)]
 mod tests {
     use crate::{
-        DeckSession, EditCtx, ProposalEdit, ProposalError, ProposalRequest, TextStyle,
-        TextStylePatch,
+        DeckSession, EditCtx, ProposalEdit, ProposalError, ProposalRequest, ProposalStripStatus,
+        TextStyle, TextStylePatch,
     };
 
     const DECK: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
@@ -1682,18 +1706,22 @@ mod tests {
         }
         let format = ProposalEdit::FormatText {
             story_id,
-            start: 1,
+            start: 0,
             end: 3,
             patch: TextStylePatch {
                 font_family: style.font_family,
                 ..Default::default()
             },
         };
+        let before = session.snapshot().unwrap();
         let proposal = session.propose(request(format)).unwrap();
+        let strip = session.proposal_slide_strip(&proposal.id).unwrap();
+        assert_eq!(strip[0].status, ProposalStripStatus::Changed);
         let accepted = session
             .accept_proposal_compact(&proposal.id, false)
             .unwrap();
         assert!(accepted.applied);
+        assert_eq!(session.snapshot().unwrap(), before);
         assert_eq!(accepted.changed_targets, [shape.id.as_str()]);
     }
 

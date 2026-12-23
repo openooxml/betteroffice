@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Accepting a proposal that sets the font of Chinese, Japanese or Korean text now applies it when the text's Latin font already has that name. Before, it reported success and changed nothing.
+Accepting a proposal that sets the font of Chinese, Japanese or Korean text now also applies it when the text's Latin font already has that name, and the proposal shows the slide as changed.
