@@ -241,6 +241,11 @@ export interface DocxExportOptions {
 /** `maxBytes` bounds the Markdown text; the default and range are the export's. */
 export interface DocxMarkdownOptions {
   maxBytes?: number;
+  /**
+   * Defaults to true. Set to false to omit numbered block comments and leave `anchors` empty.
+   * Neighbouring lists then alternate their signs (`-` and `*`, `1.` and `1)`).
+   */
+  blockMarkers?: boolean;
 }
 
 /**

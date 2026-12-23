@@ -555,11 +555,21 @@ impl Document {
     /// Only direct Markdown export includes the text of text boxes and the state
     /// of empty checkbox and drop-down fields and empty checkbox controls.
     pub fn export_markdown(&self, options: &ExportOptions) -> Result<MarkdownContent> {
+        self.export_markdown_with_options(options, &MarkdownOptions::default())
+    }
+
+    /// [`Document::export_markdown`] with Markdown options. The smaller `max_bytes` applies.
+    pub fn export_markdown_with_options(
+        &self,
+        options: &ExportOptions,
+        markdown_options: &MarkdownOptions,
+    ) -> Result<MarkdownContent> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             Ok(export_package_markdown(
                 self.envelope(),
                 &self.original_parts,
                 options,
+                markdown_options,
             )?)
         })
     }

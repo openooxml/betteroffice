@@ -142,13 +142,77 @@ fn choice_words_and_equations_keep_their_order_and_source_paths() {
     }));
     let second = &story.paragraphs[1].runs;
     assert_eq!(second[0].anchor, at(&[0, 0, 2, 0, 0, 2, 3, 0]));
-    assert!(matches!(&second[0].content, ExportRunKind::Text { text } if text == "Next"));
+    assert!(matches!(&second[0].content, ExportRunKind::Text { text, .. } if text == "Next"));
     assert_eq!(second[1].content, ExportRunKind::LineBreak);
     assert!(matches!(&second[2].content, ExportRunKind::Field { text, .. } if text == "7"));
     let md = markdown(&content);
     assert_eq!(md.matches("pptx-unsupported:").count(), 1);
     assert!(md.contains(&format!("- First {MARKER} last")));
     assert!(md.contains("**Next**\\\n7"));
+}
+
+#[test]
+fn choice_symbols_join_without_changing_source_text_or_exceeding_the_json_limit() {
+    let prefix = "A\"".repeat(300);
+    let lines = format!(
+        r#"<a:p><a:r><a:t>{prefix}</a:t></a:r>
+        <a:r><a:rPr><a:sym typeface="Wingdings"/></a:rPr><a:t>&#xF0E0;</a:t></a:r>
+        <a:r><a:t> end</a:t></a:r><eq:m/>
+        <a:fld id="f" type="custom"><a:rPr><a:latin typeface="Symbol"/></a:rPr>
+        <a:t>a</a:t></a:fld></a:p>"#
+    );
+    let blank = r#"<a:p><a:r><a:rPr><a:sym typeface="Wingdings"/></a:rPr>
+        <a:t>&#xF020;</a:t></a:r></a:p>"#;
+    let bytes = deck(&alternate(&shape(2, &lines), &shape(2, blank)));
+    let content = export_pptx_structured(&bytes, &Default::default()).unwrap();
+    let runs = &content.slides[0].shapes[1].stories[0].paragraphs[0].runs;
+    assert_eq!(runs.len(), 3);
+    assert_eq!(
+        runs[0].content,
+        ExportRunKind::Text {
+            text: format!("{prefix}\u{f0e0} end"),
+            display_text: Some(format!("{prefix}→ end")),
+        }
+    );
+    assert!(markdown(&content).contains(&format!("→ end{MARKER}α")));
+    let limit = serde_json::to_vec(&content).unwrap().len() - 1;
+    let options = PptxExportOptions {
+        max_bytes: Some(limit as u32),
+        ..Default::default()
+    };
+    let cut = export_pptx_structured(&bytes, &options).unwrap();
+    assert!(cut.truncated);
+    assert!(serde_json::to_vec(&cut).unwrap().len() <= limit);
+}
+
+#[test]
+fn private_symbols_survive_word_edits_and_slide_and_row_copies() {
+    let table = walk::tests::table_shape(2, false).replace(
+        "<a:t>left 0</a:t>",
+        r#"<a:rPr><a:sym typeface="Wingdings"/></a:rPr><a:t>&#xF0E0; more text</a:t>"#,
+    );
+    let session = DeckSession::open(&deck(&table), 1).unwrap();
+    let slide = &session.snapshot().unwrap().slides[0];
+    let shape = &slide.shapes[0];
+    let story = &shape.text_stories[0];
+    let ctx = crate::EditCtx::local("test");
+    session
+        .replace_text(&ctx, &story.id, 2, 6, "less", &Default::default())
+        .unwrap();
+    session.duplicate_slide(&ctx, &slide.id, 1).unwrap();
+    session
+        .insert_table_row(
+            &ctx,
+            &slide.id,
+            &shape.id,
+            0,
+            crate::TableInsertPosition::After,
+            &["\u{f0e0} more text".into(), String::new()],
+        )
+        .unwrap();
+    let md = markdown(&read(&session));
+    assert_eq!(md.matches("→ less text").count(), 2);
+    assert!(md.contains("→ more text"));
 }
 
 #[test]
@@ -253,6 +317,120 @@ fn group_visibility_and_other_shape_addresses_follow_the_fallback() {
     };
     let shown = export_pptx_structured(&deck(&hidden), &options).unwrap();
     assert!(shown.slides[0].shapes[0].children[2].hidden);
+}
+
+const MATH: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+const SQUARE: &str = r#"<m:sSup><m:e><m:r><a:rPr lang="en-US" i="1"/><m:t>x</m:t></m:r></m:e>
+    <m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>"#;
+
+fn math(content: &str) -> String {
+    format!(r#"<eq:m><m:oMath xmlns:m="{MATH}">{content}</m:oMath></eq:m>"#)
+}
+
+fn line(text: &str) -> String {
+    format!("<a:r><a:t>{text}</a:t></a:r>")
+}
+
+/// A shape whose choice holds `paragraphs` and whose fallback is blank.
+fn choice(paragraphs: &str) -> PptxStructuredContent {
+    export(&alternate(
+        &shape(2, paragraphs),
+        &shape(2, "<a:p><a:r><a:t> </a:t></a:r></a:p>"),
+    ))
+}
+
+#[test]
+fn equations_are_latex_between_their_words() {
+    let square = math(SQUARE);
+    let display = format!(
+        r#"<eq:m><m:oMathPara xmlns:m="{MATH}"><m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num>
+        <m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:oMath></m:oMathPara></eq:m>"#
+    );
+    let content = choice(&format!(
+        "<a:p>{}{square}{}</a:p><a:p>{display}</a:p><a:p>{}</a:p>",
+        line("f"),
+        line("2 costs $5"),
+        line("$1 and $2"),
+    ));
+    let paragraphs = &content.slides[0].shapes[1].stories[0].paragraphs;
+    assert_eq!(
+        paragraphs[0].runs[1].content,
+        ExportRunKind::Equation {
+            latex: Some("x^{2}".to_owned()),
+            text: "x2".to_owned(),
+            display: false,
+        }
+    );
+    assert!(matches!(
+        &paragraphs[1].runs[0].content,
+        ExportRunKind::Equation { latex: Some(latex), display: true, .. } if latex == r"\frac{a}{b}"
+    ));
+    assert!(!content.diagnostics.iter().any(equation_diagnostic));
+    let md = markdown(&content);
+    assert!(md.contains(r"f $x^{2}$ 2 costs \$5"), "{md}");
+    assert!(md.contains("\n$$\\frac{a}{b}$$\n"), "{md}");
+    assert!(md.contains("$1 and $2"), "{md}");
+}
+
+#[test]
+fn an_equation_without_latex_keeps_its_letters_and_its_note() {
+    let sign = math("<m:r><m:t>&#x2061;</m:t></m:r>");
+    let content = choice(&format!("<a:p>{}{sign}</a:p>", line("$5")));
+    let run = &content.slides[0].shapes[1].stories[0].paragraphs[0].runs[1];
+    assert!(matches!(
+        &run.content,
+        ExportRunKind::Equation { latex: None, .. }
+    ));
+    assert_eq!(
+        content
+            .diagnostics
+            .iter()
+            .filter(|d| equation_diagnostic(d))
+            .count(),
+        1
+    );
+    let md = markdown(&content);
+    assert!(md.contains(&format!("$5{MARKER}\u{2061}")), "{md}");
+}
+
+#[test]
+fn only_one_equation_of_the_math_namespace_is_read() {
+    let strict = "http://purl.oclc.org/ooxml/officeDocument/math";
+    let equation = |uri: &str| {
+        format!(r#"<eq:m xmlns:q="{uri}"><q:oMath><q:r><q:t>x</q:t></q:r></q:oMath></eq:m>"#)
+    };
+    let two = math("").replace("</eq:m>", "<eq:m/></eq:m>");
+    for (source, read) in [
+        (equation(MATH), true),
+        (equation(strict), true),
+        (equation("urn:other"), false),
+        (two, false),
+        (math(""), false),
+    ] {
+        let content = choice(&format!("<a:p>{source}</a:p>"));
+        let run = &content.slides[0].shapes[1].stories[0].paragraphs[0].runs[0];
+        match &run.content {
+            ExportRunKind::Equation { latex, .. } => {
+                assert!(read && latex.as_deref() == Some("x"), "{source}");
+            }
+            content => assert!(
+                !read
+                    && matches!(content, ExportRunKind::Unsupported { element } if element == "a14:m"),
+                "{source}"
+            ),
+        }
+        assert_eq!(content.diagnostics.iter().any(equation_diagnostic), !read);
+    }
+}
+
+#[test]
+fn an_equation_joins_a_heading_but_makes_none() {
+    let fallback = placeholder("title", "<a:p><a:r><a:t> </a:t></a:r></a:p>");
+    for (words, expected) in [("Area", "### Area $x^{2}$\n"), ("", "\n$x^{2}$\n")] {
+        let title = format!("<a:p>{}{}</a:p>", line(words), math(SQUARE));
+        let md = markdown(&export(&alternate(&shape(2, &title), &fallback)));
+        assert!(md.contains(expected), "{md}");
+    }
 }
 
 fn equation_table() -> String {

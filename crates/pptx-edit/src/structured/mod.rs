@@ -255,7 +255,7 @@ pub enum ExportList {
 }
 
 /// A run of one kind and formatting. Line breaks are one `\n` unit and fields cover their cached
-/// result; an unsupported inline is zero-width.
+/// result; equations and unsupported inlines are zero-width.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportRun {
@@ -276,16 +276,51 @@ pub struct ExportRun {
 pub enum ExportRunKind {
     Text {
         text: String,
+        /// The text as a reader sees it, present only where a symbol font changes it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_text: Option<String>,
     },
     LineBreak,
     /// A field's cached result; fields are never evaluated.
     Field {
         field_type: Option<String>,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_text: Option<String>,
+    },
+    /// An equation as LaTeX, `None` when LaTeX cannot say it, and its letters without structure.
+    Equation {
+        latex: Option<String>,
+        text: String,
+        /// On a line of its own.
+        display: bool,
     },
     Unsupported {
         element: String,
     },
+}
+
+impl ExportRunKind {
+    fn stored_text(&self) -> &str {
+        match self {
+            Self::Text { text, .. } | Self::Field { text, .. } => text,
+            Self::LineBreak => "\n",
+            Self::Equation { .. } | Self::Unsupported { .. } => "",
+        }
+    }
+
+    fn display_text(&self) -> Option<&str> {
+        match self {
+            Self::Text { display_text, .. } | Self::Field { display_text, .. } => {
+                display_text.as_deref()
+            }
+            Self::LineBreak | Self::Equation { .. } | Self::Unsupported { .. } => None,
+        }
+    }
+
+    fn shown_text(&self) -> &str {
+        self.display_text().unwrap_or_else(|| self.stored_text())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -721,6 +756,7 @@ impl DeckSession {
 
 /// The client id of the private session a bytes export opens; exports never reveal it.
 const SNAPSHOT_CLIENT_ID: u64 = 1;
+const EQUATION: &str = "a14:m";
 
 /// Exports PPTX bytes as a snapshot: anchors address the returned content only.
 pub fn export_pptx_structured(

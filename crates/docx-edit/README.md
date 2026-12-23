@@ -41,7 +41,9 @@ section, settings or note metadata, or measured with other or missing fonts or
 options; `export_structured_with_pages_for` also requires the inputs an editor
 would lay out with now, and `export_snapshot_with_private_fonts` lays a private
 session out with fonts registered in a store of its own.
-`render_docx_markdown_with_pages` adds optional page markers.
+`render_docx_markdown_with_pages` adds optional page markers. The `_with_options`
+forms of the Markdown exports take `MarkdownOptions`, where
+`block_markers: Some(false)` omits the numbered block comments.
 
 `content_controls` lists every content control in document order with the
 export's control metadata, placement, anchor, parent, canonical text and

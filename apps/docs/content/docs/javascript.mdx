@@ -1177,10 +1177,13 @@ Slides follow deck order and shapes the current shape tree, depth first; this
 is the authored order, not one inferred from geometry. Paragraphs carry levels,
 resolved list markers, runs with marks, links, line breaks and cached field
 results; tables keep spans and merges; pictures, media, charts, SmartArt and
-embedded objects become placeholders with their alternative text. Every record
+embedded objects become placeholders with their alternative text. An `equation`
+run holds `latex`, `text` and `display` as in a DOCX export. Every record
 carries an anchor (`range` anchors are batch text targets in `readContent()`
 offsets) and, when read from the file, its source part, SHA-256 and element
-path. Hidden slides and shapes, notes and comments are explicit options, layout
+path. When a symbol font changes what a reader sees in a text or field run,
+Markdown uses `displayText` while offsets and edit guards use the stored `text`.
+Hidden slides and shapes, notes and comments are explicit options, layout
 and master content is not exported, and every omission is a diagnostic.
 `maxBytes` counts UTF-8 bytes of compact JSON for structured exports and of
 Markdown text for Markdown exports. When `maxBlocks` or `maxBytes` cuts an
@@ -1250,8 +1253,9 @@ with `unsupported`.
 Range targets name a sheet id from the current catalog and an
 A1 range or zero-based corners; value matrices and guards match the target
 exactly. Guards compare a cell's value, formula or display text before the
-batch, and steps may combine content with formatting on the same cells but not
-write one property twice. `findText` searches display text, ignoring case unless `matchCase` is set,
+batch. A `displayText` guard accepts the formatted text or the structured export's
+display text. Steps may combine content with formatting on the same cells but not
+write one property twice. `findText` searches the formatted text, ignoring case unless `matchCase` is set,
 and skips hidden sheets when neither `sheetIds` nor `range` is given. Volatile functions see only `calculation.nowSerial`. Versions
 and sheet ids belong to one session. Content writes, `patchStyle`
 and `setNumberFormat` refuse merged-cell followers and array-formula cells.
@@ -1357,13 +1361,20 @@ includes the text of text boxes and the state of empty checkbox and drop-down
 fields and empty checkbox controls. `exportDocxMarkdown` leaves out text that
 Word hides. A live session does the same, but prints hidden text once the
 document has been changed. On a live session,
-`session.exportStructured(options)` and `session.exportMarkdown(options)` return
-the content with the version its anchors belong to, without committing or
-publishing anything, and `session.headings(story)` lists a story's headings
-classified the same way. Exports stop at whole blocks, or at whole rows of a table,
+`session.exportStructured(options)` and
+`session.exportMarkdown(options, markdownOptions?)` return the content with the
+version its anchors belong to, without committing or publishing anything, and
+`session.headings(story)` lists a story's headings classified the same way. Exports stop at whole blocks, or at whole rows of a table,
 when they reach `maxBlocks` or `maxBytes` and report `truncated`; `maxBytes` counts
 the compact JSON of a structured export and the text of a Markdown export. Markdown
 does not preserve Word pagination or layout.
+
+Each `<!-- docx-export:N -->` marker maps a block back to its source in `anchors`.
+Markers are on by default. Pass `{ blockMarkers: false }` as the optional last
+argument to `exportMarkdown`, `exportDocxMarkdown`, `renderDocxMarkdown` or
+`renderDocxMarkdownWithPages` to omit them and return empty `anchors`. A list that
+would run into the one before it then changes its sign: `-` to `*`, `1.` to `1)`.
+The smaller supplied `maxBytes` applies.
 
 ### Page fragments
 
@@ -1467,7 +1478,8 @@ sheet or `null`. `exportXlsxStructured`, `exportXlsxMarkdown` and
 Cells carry a typed value, the formula without `=`, the engine's display text,
 the number format and merge membership; formula results are stored values
 marked `unverified`, `missing` (the file stored none and nothing has calculated
-since), `uncertain`, `cycle` or `limited`. Sheets also list merges,
+since), `uncertain`, `cycle` or `limited`. For text in a symbol font,
+`displayText` gives the characters a reader sees. Sheets also list merges,
 tables, hyperlinks, hidden row and column spans, and drawing objects as
 placeholders; defined names are listed read-only. Comments, rich-text formatting
 runs (the text is exported), sheet features such as conditional formatting, data

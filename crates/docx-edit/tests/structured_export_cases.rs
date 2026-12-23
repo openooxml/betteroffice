@@ -10,8 +10,9 @@ use docx_edit::structured::{
     Anchor, Block, BlockKind, CachedResult, Diagnostic, DiagnosticCode, DocxStructuredContent,
     ExportError, ExportFailureCode, ExportOptions, FormattingMark, Inline, InlineKind,
     MAX_BYTES_LIMIT, MarkdownContent, MarkdownOptions, RevisionKind, RevisionView, StoryKind,
-    StorySelection, UnlocatedReason, VerticalMerge, export_docx_markdown, export_docx_structured,
-    export_package_structured, render_docx_markdown,
+    StorySelection, UnlocatedReason, VerticalMerge, export_docx_markdown,
+    export_docx_markdown_with_options, export_docx_structured, export_package_structured,
+    render_docx_markdown,
 };
 use docx_edit::{EditCtx, EditingDoc, InlineFormatDelta, RawOp, StoryRange, seed_from_docx};
 use fixture::{Package, image, para, run};
@@ -321,6 +322,7 @@ fn a_span_past_the_last_row_does_not_cost_the_table_its_rows() {
     let full = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
     let limit = MarkdownOptions {
         max_bytes: Some(full.markdown.len() as u32 - 1),
+        ..Default::default()
     };
     let cut = render_docx_markdown(&content, &limit).unwrap();
     assert!(cut.truncated && cut.markdown.contains("R0C1"));
@@ -356,6 +358,7 @@ fn markdown_that_fits_its_limit_exactly_is_whole() {
     let long = para("34000000", &run(&"x".repeat(2_000)));
     for xml in [
         long.clone(),
+        long.clone() + &para("34000002", ""),
         long + &table_xml(3, 2, false),
         table_xml(40, 2, true),
         numbered("34000001", 1, 0, &"y".repeat(2_000)),
@@ -364,17 +367,21 @@ fn markdown_that_fits_its_limit_exactly_is_whole() {
             &Package::new(&xml).bytes(),
             &options(RevisionView::Accepted),
         );
-        let full = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
-        let limited = |max_bytes: usize| {
-            let options = MarkdownOptions {
-                max_bytes: Some(max_bytes as u32),
+        for block_markers in [None, Some(false)] {
+            let render = |max_bytes: Option<usize>| {
+                let options = MarkdownOptions {
+                    max_bytes: max_bytes.map(|max_bytes| max_bytes as u32),
+                    block_markers,
+                };
+                render_docx_markdown(&content, &options).unwrap()
             };
-            render_docx_markdown(&content, &options).unwrap()
-        };
-        assert!(!full.truncated);
-        assert_eq!(limited(full.markdown.len()), full);
-        let cut = limited(full.markdown.len() - 1);
-        assert!(cut.truncated && cut.markdown.len() < full.markdown.len());
+            let full = render(None);
+            assert!(!full.truncated);
+            assert_eq!(full.anchors.is_empty(), block_markers.is_some());
+            assert_eq!(render(Some(full.markdown.len())), full);
+            let cut = render(Some(full.markdown.len() - 1));
+            assert!(cut.truncated && cut.markdown.len() < full.markdown.len());
+        }
     }
 }
 
@@ -413,17 +420,29 @@ fn markdown_limits_match_rendering_the_whole_export() {
     let full = export(&bytes, &base);
     assert!(!full.truncated);
     assert_eq!(markers(&full).len(), 2);
-    for limit in [1_024, 4_096, 20_000] {
-        let max_bytes = Some(limit);
-        let expected = render_docx_markdown(&full, &MarkdownOptions { max_bytes }).unwrap();
-        let actual = export_docx_markdown(
+    for (limit, block_markers) in [1_024, 4_096, 20_000]
+        .into_iter()
+        .flat_map(|limit| [None, Some(false)].map(|block_markers| (limit, block_markers)))
+    {
+        let markdown = MarkdownOptions {
+            max_bytes: Some(limit),
+            block_markers,
+        };
+        let expected = render_docx_markdown(&full, &markdown).unwrap();
+        let actual = export_docx_markdown_with_options(&bytes, &base, &markdown).unwrap();
+        let either = export_docx_markdown_with_options(
             &bytes,
             &ExportOptions {
-                max_bytes,
+                max_bytes: Some(limit),
                 ..base.clone()
+            },
+            &MarkdownOptions {
+                max_bytes: Some(limit * 2),
+                block_markers,
             },
         )
         .unwrap();
+        assert_eq!(actual, either, "the smaller limit applies");
         assert_eq!(actual.markdown, expected.markdown);
         assert_eq!(actual.anchors, expected.anchors);
         assert_eq!(actual.truncated, expected.truncated);
@@ -433,6 +452,132 @@ fn markdown_limits_match_rendering_the_whole_export() {
         };
         assert_eq!(notes(&actual.diagnostics), notes(&expected.diagnostics));
     }
+}
+
+const UNMARKED: MarkdownOptions = MarkdownOptions {
+    max_bytes: None,
+    block_markers: Some(false),
+};
+
+/// The lines of `markdown` that hold more than block markers.
+fn shown_lines(markdown: &str) -> Vec<String> {
+    let mut parts = markdown.split("<!-- docx-export:");
+    let mut text = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        text.push_str(part.split_once(" -->").unwrap().1);
+    }
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn markdown_without_block_markers_keeps_every_other_line() {
+    let bytes = fixture::principal_docx();
+    for view in [
+        RevisionView::Accepted,
+        RevisionView::Original,
+        RevisionView::Markup,
+    ] {
+        let mut base = ExportOptions::new(view);
+        base.stories = Some(vec![
+            StorySelection::Body,
+            StorySelection::Headers,
+            StorySelection::Footers,
+            StorySelection::Footnotes,
+            StorySelection::Endnotes,
+            StorySelection::Comments,
+        ]);
+        let marked = export_docx_markdown(&bytes, &base).unwrap();
+        let unmarked = export_docx_markdown_with_options(&bytes, &base, &UNMARKED).unwrap();
+        assert!(!marked.anchors.is_empty() && unmarked.anchors.is_empty());
+        assert!(!unmarked.markdown.contains("docx-export:"));
+        assert!(unmarked.markdown.contains("<!-- docx-story: body body -->"));
+        // A number that does not follow the one before it starts a list of its own.
+        let signed = marked.markdown.replace("\n7. Over", "\n7) Over");
+        assert_eq!(shown_lines(&unmarked.markdown), shown_lines(&signed));
+        assert_eq!(unmarked.diagnostics, marked.diagnostics);
+
+        let content = export(&bytes, &base);
+        assert_eq!(render_docx_markdown(&content, &UNMARKED).unwrap(), unmarked);
+        let json = free::export_docx_markdown_json_with_options(
+            &bytes,
+            &serde_json::to_string(&base).unwrap(),
+            r#"{"blockMarkers":false}"#,
+        )
+        .unwrap();
+        let result: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(result["content"], serde_json::to_value(&unmarked).unwrap());
+        let doc = open(&bytes);
+        let live = doc.export_markdown_with_options(&base, &UNMARKED).unwrap();
+        assert_eq!(live.content, unmarked);
+    }
+}
+
+#[test]
+fn lists_keep_their_numbers_and_levels_without_block_markers() {
+    let abstracts = concat!(
+        r#"<w:abstractNum w:abstractNumId="0">"#,
+        r#"<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#,
+        r#"<w:lvl w:ilvl="1"><w:start w:val="3"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%2."/></w:lvl>"#,
+        r#"<w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/></w:lvl>"#,
+        r#"</w:abstractNum><w:abstractNum w:abstractNumId="1">"#,
+        r#"<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/></w:lvl>"#,
+        r#"</w:abstractNum>"#
+    );
+    let restart = r#"<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>"#;
+    let instances = format!(
+        r#"<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="0"/>{restart}</w:num><w:num w:numId="3"><w:abstractNumId w:val="1"/></w:num>"#
+    );
+    let xml = [
+        numbered("36000001", 1, 0, "One"),
+        numbered("36000002", 1, 1, "Starts at three"),
+        numbered("36000003", 1, 1, "Goes on"),
+        numbered("36000004", 1, 2, ""),
+        numbered("36000005", 1, 2, "Bullet"),
+        numbered("36000006", 1, 0, "Two"),
+        para("36000007", ""),
+        numbered("36000008", 1, 0, "Three"),
+        numbered("36000009", 2, 0, "Restarts"),
+        para("3600000A", &run("  Indented")),
+        numbered("3600000B", 2, 0, "After text"),
+        para("3600000C", &run("Text")),
+        numbered("3600000D", 1, 0, "Four"),
+        para("3600000E", ""),
+        numbered("3600000F", 3, 0, "Bullets after numbers"),
+        para("36000010", ""),
+        numbered("36000011", 3, 0, "Bullets after bullets"),
+        table_xml(2, 2, false),
+    ]
+    .concat();
+    let bytes = Package::new(&xml)
+        .numbering(&numbering_part(abstracts, &instances))
+        .bytes();
+    let base = options(RevisionView::Accepted);
+    let unmarked = export_docx_markdown_with_options(&bytes, &base, &UNMARKED)
+        .unwrap()
+        .markdown;
+    assert_eq!(
+        unmarked.split("| R0C0").next().unwrap(),
+        concat!(
+            "<!-- docx-story: body body -->\n\n",
+            "1. One\n\n",
+            "    3. Starts at three\n",
+            "    4. Goes on\n\n",
+            "        - \n",
+            "        - Bullet\n",
+            "2. Two\n",
+            "3. Three\n",
+            "1) Restarts\n\n",
+            "Indented\n\n",
+            "2. After text\n\n",
+            "Text\n\n",
+            "4. Four\n",
+            "* Bullets after numbers\n",
+            "- Bullets after bullets\n\n",
+        )
+    );
 }
 
 #[test]
@@ -524,6 +669,7 @@ fn markdown_keeps_complete_pipe_and_html_rows_with_their_markers() {
             &content,
             &MarkdownOptions {
                 max_bytes: Some(1_024),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -570,6 +716,7 @@ fn markdown_keeps_complete_pipe_and_html_rows_with_their_markers() {
         assert!(next.markdown.len() > 1_024);
         let exact = MarkdownOptions {
             max_bytes: Some(next.markdown.len() as u32),
+            ..Default::default()
         };
         let cut = render_docx_markdown(&content, &exact).unwrap();
         assert_eq!(cut.markdown, next.markdown);
@@ -641,6 +788,7 @@ fn the_first_row_must_fit_and_a_control_must_fit_in_full() {
             &content,
             &MarkdownOptions {
                 max_bytes: Some(1_024),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -2718,6 +2866,45 @@ fn list_items_keep_their_quotes_at_each_level_inside_and_outside_boxes() {
         "> - Parent\n>   > One\n>\n>   > Two\n",
         ">     - Child\n>       > Three\n> - Next\n"
     )));
+}
+
+#[test]
+fn lists_in_a_text_box_keep_the_indent_of_their_levels() {
+    let level = |level: u32, number: u32| {
+        format!(
+            r#"<w:lvl w:ilvl="{level}"><w:start w:val="1"/><w:numFmt w:val="decimal"/>
+            <w:lvlText w:val="%{number}."/></w:lvl>"#
+        )
+    };
+    let numbering = numbering_part(
+        &format!(
+            r#"<w:abstractNum w:abstractNumId="0">{}{}</w:abstractNum>"#,
+            level(0, 1),
+            level(1, 2)
+        ),
+        r#"<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#,
+    );
+    let quoted = |blocks: &str| {
+        let outer = numbered("0E820014", 1, 0, "Outer")
+            .replace("</w:p>", &format!("{}</w:p>", box_run(5, blocks)));
+        let xml = outer + &numbered("0E820015", 1, 1, "Below");
+        let bytes = Package::new(&xml).numbering(&numbering).bytes();
+        export_docx_markdown(&bytes, &options(RevisionView::Accepted))
+            .unwrap()
+            .markdown
+    };
+    let below = "    <!-- docx-export:1 -->\n    1. Below\n";
+    let parent = numbered("0E820016", 1, 0, "Parent");
+    let child = numbered("0E820019", 1, 1, "Child");
+    let tab = format!("{}<w:r><w:tab/></w:r>{}", run(" "), run("continued"));
+    for between in ["", &para("0E82001A", ""), &para("0E82001A", &tab)] {
+        let markdown = quoted(&format!("{parent}{between}{child}"));
+        let expected = format!("   >     1. Child\n{below}");
+        assert!(markdown.ends_with(&expected), "{markdown}");
+    }
+    let markdown = quoted(&(child + &parent));
+    let expected = format!("   >     1. Child\n   > 1. Parent\n{below}");
+    assert!(markdown.ends_with(&expected), "{markdown}");
 }
 
 #[test]
@@ -5076,6 +5263,7 @@ mod equations {
             &content,
             &MarkdownOptions {
                 max_bytes: Some(1024),
+                ..Default::default()
             },
         )
         .unwrap();

@@ -1141,6 +1141,7 @@ fn markdown_carries_markers_anchors_and_its_own_budget() {
         &export(&bytes, &all(RevisionView::Markup)),
         &MarkdownOptions {
             max_bytes: Some(1_024),
+            ..Default::default()
         },
     )
     .unwrap();
