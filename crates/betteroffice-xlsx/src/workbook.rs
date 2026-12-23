@@ -8507,7 +8507,7 @@ impl Workbook {
         let drawn = (0..package.facts().source_sheet_count()).any(|origin| {
             self.source_pictures(package, origin)
                 .iter()
-                .any(|picture| picture.media == asset_id)
+                .any(|picture| same_part(&picture.media, asset_id))
         });
         drawn
             .then(|| package.part_bytes(asset_id))

@@ -16,8 +16,8 @@ use crate::chart::{
 use crate::package::PreservedPackage;
 use crate::tree::{Element, exceeds_limits, parse_tree_within};
 use crate::xml::{
-    PartNames, find_part, local_name, next_event, own_part_name, reader, resolve_part_name,
-    resolve_part_path,
+    PartNames, find_entry, find_part, local_name, next_event, own_part_name, reader,
+    resolve_part_name, resolve_part_path,
 };
 
 const NS_MARKUP_COMPATIBILITY: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
@@ -241,16 +241,16 @@ impl PreservedPackage {
             if !seen.push(path.clone()) {
                 continue;
             }
-            let Some(bytes) = find_part(parts, &path) else {
+            let Some((path, bytes)) = find_entry(parts, &path) else {
                 inventory.unreadable_parts.push(path);
                 continue;
             };
             match budget.count(bytes, local) {
                 Read::Done(count) if local == b"comment" => inventory.comments += count,
                 Read::Done(count) => inventory.threaded_comments += count,
-                Read::Malformed => inventory.unreadable_parts.push(path),
+                Read::Malformed => inventory.unreadable_parts.push(path.to_owned()),
                 Read::Limited => {
-                    inventory.limited = Some(path);
+                    inventory.limited = Some(path.to_owned());
                     return inventory;
                 }
             }

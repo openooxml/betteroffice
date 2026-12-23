@@ -109,9 +109,9 @@ impl<'a> Zip<'a> {
             .binary_search_by(|entry| entry.name.cmp(name.as_bytes()))
             .ok()
             .or_else(|| {
-                self.entries
-                    .iter()
-                    .position(|entry| entry.name.eq_ignore_ascii_case(name.as_bytes()))
+                let mut equal = (0..self.entries.len())
+                    .filter(|&at| self.entries[at].name.eq_ignore_ascii_case(name.as_bytes()));
+                equal.next().filter(|_| equal.next().is_none())
             });
         let Some(index) = index else {
             return Ok(None);

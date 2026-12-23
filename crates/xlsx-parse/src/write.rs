@@ -1871,10 +1871,11 @@ fn next_sheet_path(used: &mut HashSet<String>) -> String {
 }
 
 fn relative_to_xl(path: &str) -> String {
-    path.trim_start_matches('/')
-        .strip_prefix("xl/")
-        .unwrap_or(path.trim_start_matches('/'))
-        .to_owned()
+    let path = path.trim_start_matches('/');
+    match path.split_once('/') {
+        Some((folder, rest)) if folder.eq_ignore_ascii_case("xl") => rest.to_owned(),
+        _ => path.to_owned(),
+    }
 }
 
 fn replace_optional_part(

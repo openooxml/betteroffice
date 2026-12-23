@@ -3,7 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use betteroffice_xlsx::{CalculationOptions, CellRef, Op, SheetId, Viewport, Workbook};
+use betteroffice_xlsx::{
+    CalculationOptions, CellRef, CellValue, DisplayList, DrawCmd, Op, SheetId, Viewport, Workbook,
+    export_xlsx_structured_json,
+};
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -203,6 +206,10 @@ fn parts() -> Parts {
         .collect()
 }
 
+fn open(parts: &Parts) -> Workbook {
+    Workbook::open(&ooxml_opc::rezip_parts(parts).unwrap()).unwrap()
+}
+
 type Opened = fn(&[u8]) -> Workbook;
 type Edit = fn(&mut Workbook) -> Result<(), String>;
 
@@ -254,21 +261,36 @@ fn apply(book: &mut Workbook, op: Op) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// What a person sees, with part names in one case.
-fn shown(book: &Workbook) -> String {
+fn drawn(book: &Workbook, sheet: u32) -> DisplayList {
     let viewport = Viewport {
         x: 0.0,
         y: 0.0,
         width: 1200.0,
         height: 900.0,
     };
-    let sheets = (0..book.model().sheets.len() as u32)
-        .map(|sheet| {
-            let list = book.display_list_for(SheetId(sheet), &viewport).unwrap();
-            format!("{list:?}")
-        })
-        .collect::<String>();
-    format!("{:?}{sheets}", book.model()).to_ascii_lowercase()
+    book.display_list_for(SheetId(sheet), &viewport).unwrap()
+}
+
+/// What a person sees, with part names in one case.
+fn shown(book: &Workbook) -> String {
+    let mut shown = format!("{:?}", book.model());
+    for sheet in 0..book.model().sheets.len() as u32 {
+        let list = drawn(book, sheet);
+        for command in &list.commands {
+            if let DrawCmd::Image { asset_id, .. } = command {
+                shown += &format!("{:?}", book.media_bytes(asset_id).unwrap());
+            }
+        }
+        shown += &format!("{list:?}");
+    }
+    shown.to_ascii_lowercase()
+}
+
+/// What an export reads, with part names in one case.
+fn exported(bytes: &[u8]) -> String {
+    export_xlsx_structured_json(bytes, "{}")
+        .unwrap()
+        .to_ascii_lowercase()
 }
 
 struct Outcome {
@@ -281,16 +303,17 @@ struct Outcome {
 fn outcomes(parts: &Parts) -> Vec<Outcome> {
     let source = ooxml_opc::rezip_parts(parts).unwrap();
     let mut outcomes = Vec::new();
-    for (opened, open) in OPENED {
+    for (opened, route) in OPENED {
         for (edited, edit) in EDITS {
             if opened != "opened" && !matches!(edited, "a text" | "rows") {
                 continue;
             }
             let case = format!("{opened}, {edited}");
-            let mut book = open(&source);
+            let mut book = route(&source);
             let refused = edit(&mut book).err().map(|e| e.to_ascii_lowercase());
             let saved = book.save().unwrap();
             let reopened = Workbook::open(&saved).unwrap();
+            let exported = exported(&saved);
             let entries = ooxml_opc::unzip_parts(&saved).unwrap();
             let count = entries.len();
             let saved = entries
@@ -301,7 +324,7 @@ fn outcomes(parts: &Parts) -> Vec<Outcome> {
             outcomes.push(Outcome {
                 case,
                 refused,
-                shown: shown(&book) + &shown(&reopened),
+                shown: shown(&book) + &shown(&reopened) + &exported,
                 saved,
             });
         }
@@ -359,9 +382,10 @@ fn a_part_spelled_in_another_case_opens_edits_and_saves_like_the_usual_name() {
     for outcome in &expected {
         assert_eq!(outcome.refused, None, "{}", outcome.case);
     }
-    for (kind, drawn) in [("picture", "image1.png"), ("chart", "chart1.xml")] {
-        assert!(expected[0].shown.contains(drawn), "no {kind} drawn");
-    }
+    let usual = drawn(&open(&source), 0);
+    assert_eq!(usual.charts.len(), 1);
+    let picture = |command: &DrawCmd| matches!(command, DrawCmd::Image { .. });
+    assert!(usual.commands.iter().any(picture));
     for index in 0..source.len() {
         let mut parts = source.clone();
         parts[index].0 = respelled(&parts[index].0);
@@ -426,7 +450,7 @@ fn text_survives_an_edit_when_only_the_shared_strings_entry_is_respelled() {
             *name = "xl/SharedStrings.xml".to_owned();
         }
     }
-    let mut book = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+    let mut book = open(&parts);
     type_in(&mut book, "B2", "50").unwrap();
     let saved = ooxml_opc::unzip_parts(&book.save().unwrap()).unwrap();
     let strings = saved
@@ -439,4 +463,89 @@ fn text_survives_an_edit_when_only_the_shared_strings_entry_is_respelled() {
             .find(|(name, _)| name == "xl/SharedStrings.xml")
             .map(|(_, bytes)| bytes)
     );
+}
+
+/// `parts` with `from` replaced by `to` in the part `name`.
+fn rewritten(mut parts: Parts, name: &str, from: &str, to: &str) -> Parts {
+    let (_, bytes) = parts.iter_mut().find(|(own, _)| own == name).unwrap();
+    let text = String::from_utf8(std::mem::take(bytes)).unwrap();
+    assert!(text.contains(from), "{name} has no {from}");
+    *bytes = text.replace(from, to).into_bytes();
+    parts
+}
+
+#[test]
+fn parts_known_only_by_their_usual_names_are_linked_where_they_are() {
+    let mut source = parts();
+    for id in [r#" r:id="rId1""#, r#" r:id="rId2""#] {
+        source = rewritten(source, "xl/workbook.xml", id, "");
+    }
+    source.retain(|(name, _)| name != "xl/_rels/workbook.xml.rels");
+    let expected = outcomes(&source);
+    let parts = source
+        .iter()
+        .map(|(name, bytes)| (name.to_ascii_uppercase(), bytes.clone()))
+        .collect();
+    assert_same(&expected, &parts, "all upper case", |a, b| {
+        a.eq_ignore_ascii_case(b)
+    });
+}
+
+#[test]
+fn a_part_with_a_name_usual_for_another_kind_is_kept() {
+    let rels = "xl/_rels/workbook.xml.rels";
+    let mut source = parts();
+    source.retain(|(name, _)| name != "xl/calcChain.xml");
+    source = rewritten(source, rels, "calcChain", "unknown");
+    source = rewritten(source, "[Content_Types].xml", "calcChain", "unknown");
+    source = rewritten(source, rels, r#""sharedStrings.xml""#, r#""CalcChain.xml""#);
+    source = rewritten(
+        source,
+        "[Content_Types].xml",
+        "/xl/sharedStrings.xml",
+        "/xl/CalcChain.xml",
+    );
+    for (name, _) in &mut source {
+        if name == "xl/sharedStrings.xml" {
+            *name = "xl/CalcChain.xml".to_owned();
+        }
+    }
+    let mut book = open(&source);
+    type_in(&mut book, "B2", "50").unwrap();
+    let reopened = Workbook::open(&book.save().unwrap()).unwrap();
+    assert_eq!(reopened.model(), book.model());
+
+    let number = |value: u32| {
+        format!(r#"<worksheet xmlns="{MAIN}"><sheetData><row r="1"><c r="A1"><v>{value}</v></c></row></sheetData></worksheet>"#)
+    };
+    let mut source = parts();
+    source.retain(|(name, _)| {
+        name.starts_with("[Content")
+            || name.starts_with("_rels")
+            || name.starts_with("xl/workbook")
+            || name == rels
+    });
+    let targets = relationships(&[
+        ("rId1", "worksheet", "worksheets/sheet1.xml"),
+        ("rId2", "worksheet", "SharedStrings.xml"),
+    ]);
+    source.last_mut().unwrap().1 = targets.into_bytes();
+    source.push(("xl/worksheets/sheet1.xml".into(), number(1).into_bytes()));
+    source.push(("xl/SharedStrings.xml".into(), number(2).into_bytes()));
+    let mut book = open(&source);
+    type_in(&mut book, "B2", "50").unwrap();
+    let reopened = Workbook::open(&book.save().unwrap()).unwrap();
+    let cell = reopened.model().sheets[1].cell(CellRef::new(0, 0)).unwrap();
+    assert_eq!(cell.value, CellValue::Number { value: 2.0 });
+}
+
+#[test]
+fn a_picture_is_fetched_under_the_name_of_its_entry_and_of_its_reference() {
+    let mut parts = parts();
+    parts.last_mut().unwrap().0 = "xl/media/Image1.png".to_owned();
+    let book = open(&parts);
+    for name in ["xl/media/Image1.png", "xl/media/image1.png"] {
+        assert_eq!(&book.media_bytes(name).unwrap(), &parts[parts.len() - 1].1);
+    }
+    assert!(book.media_bytes("xl/media/image2.png").is_err());
 }

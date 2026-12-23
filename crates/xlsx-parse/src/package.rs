@@ -119,29 +119,29 @@ impl PreservedPackage {
             });
         }
 
-        let shared_strings = part_reference(
-            &parts,
-            &workbook_relationships,
-            "sharedStrings",
-            "xl/sharedStrings.xml",
-        );
-        let styles = part_reference(&parts, &workbook_relationships, "styles", "xl/styles.xml");
-        let theme = part_reference(
-            &parts,
-            &workbook_relationships,
-            "theme",
-            "xl/theme/theme1.xml",
-        );
+        let mut claimed = sheets
+            .iter()
+            .map(|sheet| normalized_part_name(&sheet.path))
+            .collect::<HashSet<_>>();
+        let [shared_strings, styles, theme] = [
+            ("sharedStrings", "xl/sharedStrings.xml"),
+            ("styles", "xl/styles.xml"),
+            ("theme", "xl/theme/theme1.xml"),
+        ]
+        .map(|(kind, usual)| {
+            part_reference(&parts, &workbook_relationships, kind, usual, &claimed)
+        });
         let shared_strings_template = shared_strings
             .as_ref()
             .and_then(|part| find_part(&parts, &part.path))
             .map(XmlTemplate::capture)
             .transpose()?;
-        // a part a sheet resolves to is never a calc chain an edited save drops
-        let sheet_paths = sheets
-            .iter()
-            .map(|sheet| normalized_part_name(&sheet.path))
-            .collect::<HashSet<_>>();
+        claimed.extend(
+            [&shared_strings, &styles, &theme]
+                .into_iter()
+                .flatten()
+                .map(|part| normalized_part_name(&part.path)),
+        );
         let mut calc_chains = workbook_relationships
             .iter()
             .filter(|relationship| relationship.has_type("calcChain"))
@@ -160,7 +160,8 @@ impl PreservedPackage {
                 relationship_id: None,
             });
         }
-        calc_chains.retain(|chain| !sheet_paths.contains(&normalized_part_name(&chain.path)));
+        // a part named as something else is never a calc chain an edited save drops
+        calc_chains.retain(|chain| !claimed.contains(&normalized_part_name(&chain.path)));
         let stylesheet_template = styles
             .as_ref()
             .and_then(|part| find_part(&parts, &part.path))
@@ -2267,11 +2268,14 @@ pub(crate) fn relationships_by_id(relationships: &[Relationship]) -> HashMap<&st
         .collect()
 }
 
+/// The part of `relationship_type`, else the one with the usual name `fallback` unless
+/// it is `claimed` as something else.
 fn part_reference(
     parts: &[(String, Vec<u8>)],
     relationships: &[Relationship],
     relationship_type: &str,
     fallback: &str,
+    claimed: &HashSet<String>,
 ) -> Option<PartReference> {
     if let Some(relationship) = relationships
         .iter()
@@ -2284,10 +2288,12 @@ fn part_reference(
             relationship_id: relationship.id().map(str::to_owned),
         });
     }
-    find_entry(parts, fallback).map(|(path, _)| PartReference {
-        path: path.to_owned(),
-        relationship_id: None,
-    })
+    find_entry(parts, fallback)
+        .filter(|(path, _)| !claimed.contains(&normalized_part_name(path)))
+        .map(|(path, _)| PartReference {
+            path: path.to_owned(),
+            relationship_id: None,
+        })
 }
 
 pub(crate) fn attributes(element: &BytesStart<'_>) -> Result<Vec<XmlAttribute>, ParseError> {
