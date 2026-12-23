@@ -8,6 +8,8 @@ use crate::PptxError;
 pub(crate) const DRAWINGML_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 pub(crate) const PRESENTATIONML_NS: &str =
     "http://schemas.openxmlformats.org/presentationml/2006/main";
+pub(crate) const STRICT_DRAWINGML_NS: &str = "http://purl.oclc.org/ooxml/drawingml/main";
+pub(crate) const STRICT_PRESENTATIONML_NS: &str = "http://purl.oclc.org/ooxml/presentationml/main";
 
 const MAX_GEOMETRY_COMMANDS: usize = 1 << 20;
 

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::rc::Rc;
 
 use serde_json::{Value, json};
 
@@ -17,11 +18,11 @@ struct Insert {
     node: usize,
     at: u32,
     units: Vec<UnitV1>,
-    properties: String,
+    properties: Rc<str>,
 }
 
 struct Token {
-    properties: String,
+    properties: Rc<str>,
     raw: String,
     text: String,
     inserted: bool,
@@ -87,11 +88,80 @@ fn donor_error(detail: &str) -> Failure {
     Failure::new(PatchErrorCode::AmbiguousDonor, detail)
 }
 
+fn fill_control(
+    source: &str,
+    lowered: &Lowered,
+    patch: &ParagraphPatchV1,
+    text: &str,
+) -> Result<(String, Vec<UnitV1>), Failure> {
+    let invalid = || Failure::structure("sdt: expected a single plain text run");
+    let plain = text_parts(text)
+        .is_ok_and(|parts| parts.len() == 1 && matches!(parts[0], TextPart::Text(_)));
+    if !patch.text_edits.is_empty()
+        || !patch.run_edits.is_empty()
+        || text.is_empty()
+        || text.chars().any(char::is_control)
+        || !plain
+        || !super::valid_xml_text(text)
+    {
+        return Err(invalid());
+    }
+    let xml = &lowered.xml;
+    let child = |parent: usize, name: &str| xml.child(parent, name).map_err(|_| invalid());
+    let control = child(0, "sdt")?.ok_or_else(invalid)?;
+    let props = child(control, "sdtPr")?.ok_or_else(invalid)?;
+    let content = child(control, "sdtContent")?.ok_or_else(invalid)?;
+    let [run] = xml.nodes[content].children.as_slice() else {
+        return Err(invalid());
+    };
+    let at = child(*run, "t")?.ok_or_else(invalid)?;
+    let node = &xml.nodes[at];
+    if node.empty || !node.children.is_empty() || child(props, "showingPlcHdr")?.is_some() {
+        return Err(invalid());
+    }
+    let mut units = patch.seed.units.clone();
+    let mut controls = units.iter_mut().filter_map(|unit| match unit {
+        UnitV1::Atom {
+            atom_kind, payload, ..
+        } if atom_kind == "sdt" => Some(payload),
+        _ => None,
+    });
+    let payload = controls.next().ok_or_else(invalid)?;
+    if controls.next().is_some() || payload.get("sdtType") != Some(&json!("plainText")) {
+        return Err(invalid());
+    }
+    let runs = payload
+        .get_mut("content")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(invalid)?;
+    let [run] = runs.as_mut_slice() else {
+        return Err(invalid());
+    };
+    let old = &source[node.open.end..node.close.start];
+    if old.contains('<') || run["kind"] != "text" || run["text"] != super::lower::decode(old)? {
+        return Err(invalid());
+    }
+    run["text"] = json!(text);
+    let replacement = text_element(source, node, &escape_text(text), text)?;
+    Ok((
+        apply_bytes(source, vec![(node.span.clone(), replacement)])?,
+        units,
+    ))
+}
+
 pub(super) fn write(
     source: &str,
     lowered: &Lowered,
     patch: &ParagraphPatchV1,
 ) -> Result<(String, Vec<UnitV1>), Failure> {
+    if let Some(text) = &patch.control_text {
+        return fill_control(source, lowered, patch, text);
+    }
+    if lowered.cells.iter().any(|cell| {
+        cell.retained && matches!(&cell.unit, UnitV1::Atom { atom_kind, .. } if atom_kind == "sdt")
+    }) {
+        return Err(Failure::structure("sdt: unsupported element w:sdt"));
+    }
     let current = patch.inheritance.is_current();
     let boundary = |offset| {
         offset == lowered.len
@@ -106,7 +176,7 @@ pub(super) fn write(
         .iter()
         .map(|cell| Some(cell.unit.clone()))
         .collect();
-    let mut formatting: Vec<Option<String>> = vec![None; retained.len()];
+    let mut formatting: Vec<Option<Rc<str>>> = vec![None; retained.len()];
     let mut symbols: Vec<Option<String>> = vec![None; retained.len()];
     let restyle = patch
         .para_deltas
@@ -194,12 +264,10 @@ pub(super) fn write(
                         } else {
                             written
                         };
-                        entry.insert(written)
+                        entry.insert((written != original).then(|| Rc::from(written)))
                     }
                 };
-                if properties.as_str() != run_properties(source, lowered, cell.run) {
-                    formatting[at] = Some(properties.clone());
-                }
+                formatting[at] = properties.clone();
                 *super::unit_attrs_mut(retained[at].as_mut().unwrap()) = attrs;
             }
         }
@@ -345,7 +413,7 @@ pub(super) fn write(
                             text: insert.text.clone(),
                             attrs: insert.attrs.clone(),
                         }]),
-                        properties,
+                        properties: Rc::from(properties),
                     });
                 }
                 changed_runs.insert(donor.run);
@@ -630,7 +698,7 @@ fn choose_donor<'a>(
 struct CellWrites<'a> {
     by_node: &'a BTreeMap<usize, Vec<usize>>,
     retained: &'a [Option<UnitV1>],
-    formatting: &'a [Option<String>],
+    formatting: &'a [Option<Rc<str>>],
     symbols: &'a [Option<String>],
 }
 
@@ -649,7 +717,6 @@ fn write_run(
     } = writes;
     let source_run = &lowered.runs[run];
     let node = &lowered.xml.nodes[source_run.node];
-    let original = run_properties(source, lowered, run);
     if source_run.from < source_run.to
         && node.children.iter().all(|&child| {
             #[cfg(test)]
@@ -671,7 +738,8 @@ fn write_run(
     {
         return Ok(String::new());
     }
-    let mut fragments: Vec<(String, String)> = Vec::new();
+    let original: Rc<str> = Rc::from(run_properties(source, lowered, run));
+    let mut fragments: Vec<(Rc<str>, String)> = Vec::new();
     let mut cursor = node.open.end;
     let mut leading = String::new();
     for &child in &node.children {
@@ -708,7 +776,7 @@ fn write_run(
                 };
                 tokens.push(Token {
                     element: None,
-                    properties: formatting[*at].as_deref().unwrap_or(original).to_owned(),
+                    properties: formatting[*at].as_ref().unwrap_or(&original).clone(),
                     raw: symbols[*at]
                         .clone()
                         .unwrap_or_else(|| source[cell.raw.clone()].to_owned()),
@@ -728,13 +796,13 @@ fn write_run(
         if child_node.word("t") {
             if tokens.is_empty() {
                 let element = text_element(source, child_node, "", "")?;
-                append(&mut fragments, original, &format!("{gap}{element}"));
+                append(&mut fragments, &original, &format!("{gap}{element}"));
             } else {
-                let mut groups: Vec<(String, String, String, Option<&'static str>)> = Vec::new();
+                let mut groups: Vec<(Rc<str>, String, String, Option<&'static str>)> = Vec::new();
                 for token in tokens {
                     if let Some((properties, raw, text, None)) = groups.last_mut()
                         && token.element.is_none()
-                        && *properties == token.properties
+                        && match_properties(properties, &token.properties)
                     {
                         raw.push_str(&token.raw);
                         text.push_str(&token.text);
@@ -760,15 +828,15 @@ fn write_run(
         } else if cells.is_empty() {
             append(
                 &mut fragments,
-                original,
+                &original,
                 &format!("{gap}{}", &source[child_node.span.clone()]),
             );
         } else {
-            let mut groups: Vec<(String, String, String, bool, Option<&'static str>)> = Vec::new();
+            let mut groups: Vec<(Rc<str>, String, String, bool, Option<&'static str>)> = Vec::new();
             for token in tokens {
                 if let Some((properties, raw, text, inserted, None)) = groups.last_mut()
                     && token.element.is_none()
-                    && *properties == token.properties
+                    && match_properties(properties, &token.properties)
                     && *inserted == token.inserted
                 {
                     raw.push_str(&token.raw);
@@ -784,7 +852,7 @@ fn write_run(
                 }
             }
             if groups.is_empty() {
-                append(&mut fragments, original, gap);
+                append(&mut fragments, &original, gap);
             }
             for (index, (properties, raw, text, inserted, special)) in
                 groups.into_iter().enumerate()
@@ -805,7 +873,7 @@ fn write_run(
         &source[cursor..node.close.start]
     };
     if fragments.is_empty() {
-        fragments.push((original.to_owned(), String::new()));
+        fragments.push((original, String::new()));
     }
     fragments.last_mut().unwrap().1.push_str(trailing);
     let properties_identified = || {
@@ -1076,13 +1144,24 @@ fn insert_tokens(insert: &Insert) -> Result<Vec<Token>, Failure> {
     Ok(tokens)
 }
 
-fn append(fragments: &mut Vec<(String, String)>, properties: &str, content: &str) {
+fn match_properties(previous: &mut Rc<str>, next: &Rc<str>) -> bool {
+    if Rc::ptr_eq(previous, next) {
+        return true;
+    }
+    if *previous != *next {
+        return false;
+    }
+    previous.clone_from(next);
+    true
+}
+
+fn append(fragments: &mut Vec<(Rc<str>, String)>, properties: &Rc<str>, content: &str) {
     if let Some((previous, text)) = fragments.last_mut()
-        && previous == properties
+        && match_properties(previous, properties)
     {
         text.push_str(content);
     } else {
-        fragments.push((properties.to_owned(), content.to_owned()));
+        fragments.push((properties.clone(), content.to_owned()));
     }
 }
 
@@ -1143,7 +1222,26 @@ fn text_element(source: &str, node: &Node, raw: &str, text: &str) -> Result<Stri
     } else {
         source[node.close.clone()].to_owned()
     };
-    Ok(format!("{opener}{raw}{close}"))
+    if !raw.contains("]]>") {
+        return Ok(format!("{opener}{raw}{close}"));
+    }
+    let mut output = opener;
+    let mut rest = raw;
+    while let Some(at) = rest.find('<') {
+        output.push_str(&rest[..at].replace("]]>", "]]&gt;"));
+        let markup = &rest[at..];
+        let mut reader = quick_xml::Reader::from_str(markup);
+        let end = match reader.read_event() {
+            Ok(_) => reader.buffer_position() as usize,
+            Err(_) => markup.len(),
+        };
+        let (kept, tail) = markup.split_at(end);
+        output.push_str(kept);
+        rest = tail;
+    }
+    output.push_str(&rest.replace("]]>", "]]&gt;"));
+    output.push_str(&close);
+    Ok(output)
 }
 
 fn direct_mark_attrs(source: &str) -> Result<Attrs, Failure> {
@@ -1291,6 +1389,7 @@ mod tests {
                 properties: Attrs::new(),
                 inherit: InheritanceV1::default(),
             },
+            control_text: None,
             text_edits: edits
                 .iter()
                 .map(|(from, to, value, marks)| TextEditV1 {

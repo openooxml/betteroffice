@@ -6,6 +6,16 @@ import { isSessionRevisionInfo, withSessionRevisionIds } from './sessionRevision
 import { unzipContainer } from './wasm';
 
 const MODEL_PARTS_REWRITTEN = 'DOCX_MODEL_PARTS_REWRITTEN';
+const PERMISSION_RANGES_DROPPED = 'DOCX_PERMISSION_RANGES_DROPPED';
+const PERMISSION_MARKER = new RegExp(
+  [
+    String.raw`<!--[\s\S]*?(?:-->|$)`,
+    String.raw`<!\[CDATA\[[\s\S]*?(?:\]\]>|$)`,
+    String.raw`<(\/?)(?:[\w.-]+:)?(permStart|permEnd|Fallback)(?=[\s/>])((?:[^<>"']|"[^"<]*"|'[^'<]*')*)>`,
+  ].join('|'),
+  'g'
+);
+const XML_ATTRIBUTE = /\s*(?:[^\s=/:]+:)?([^\s=/:]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gy;
 const CORE_PROPERTIES = 'docProps/core.xml';
 const CONTENT_TYPES = '[Content_Types].xml';
 const ZIP_FOOTER_SIZE = 22;
@@ -252,7 +262,7 @@ function readZipName(
   ).join('');
 }
 
-export function readModelSaveDirectory(buffer: ArrayBuffer): Map<string, ZipMember> | undefined {
+export function readModelSaveDirectory(buffer: ArrayBuffer, maxEntries = Infinity): Map<string, ZipMember> | undefined {
   const view = new DataView(buffer);
   const last = view.byteLength - ZIP_FOOTER_SIZE;
   const first = Math.max(0, last - 0xffff);
@@ -268,7 +278,7 @@ export function readModelSaveDirectory(buffer: ArrayBuffer): Map<string, ZipMemb
   if (footer < first) return undefined;
 
   const directory = zipDirectoryLocation(view, footer);
-  if (!directory || directory.count * ZIP_ENTRY_SIZE > directory.size) return undefined;
+  if (!directory || directory.count > maxEntries || directory.count * ZIP_ENTRY_SIZE > directory.size) return undefined;
   let offset = directory.end - directory.size;
   const archiveOffset = offset - directory.offset;
   if (archiveOffset < 0) return undefined;
@@ -362,6 +372,16 @@ function unpackZipPayload(member: ZipMember, payload: Uint8Array): Uint8Array | 
   return bytes?.byteLength === member.uncompressedSize ? bytes : undefined;
 }
 
+export function readModelSaveMember(view: DataView<ArrayBuffer>, member: ZipMember): Uint8Array | undefined {
+  if (member.duplicate) return undefined;
+  try {
+    const payload = readZipPayload(view, member);
+    return payload && unpackZipPayload(member, payload);
+  } catch {
+    return undefined;
+  }
+}
+
 export function sameModelSavePackageMetadata(original: ArrayBuffer, written: ArrayBuffer): boolean {
   try {
     const before = readModelSaveDirectory(original);
@@ -373,11 +393,9 @@ export function sameModelSavePackageMetadata(original: ArrayBuffer, written: Arr
       if (path !== CORE_PROPERTIES && path !== CONTENT_TYPES && !path.endsWith('.rels')) continue;
       const old = before.get(path);
       const current = after.get(path);
-      if (!old || !current || old.duplicate || current.duplicate) return false;
-      const oldPayload = readZipPayload(originalView, old);
-      const currentPayload = readZipPayload(writtenView, current);
-      const oldBytes = oldPayload && unpackZipPayload(old, oldPayload);
-      const currentBytes = currentPayload && unpackZipPayload(current, currentPayload);
+      if (!old || !current) return false;
+      const oldBytes = readModelSaveMember(originalView, old);
+      const currentBytes = readModelSaveMember(writtenView, current);
       if (!oldBytes || !currentBytes || !sameBytes(oldBytes, currentBytes)) return false;
     }
     return true;
@@ -419,5 +437,77 @@ export function modelPartsRewrittenWarning(
     return paths.length ? `${MODEL_PARTS_REWRITTEN} ${JSON.stringify(paths)} ${guidance}` : undefined;
   } catch {
     return unavailable;
+  }
+}
+
+/** How often each permission range marker stands in a part, outside `mc:Fallback` copies. */
+function permissionMarkers(part: Uint8Array | undefined): Map<string, { id: string; count: number }> {
+  const markers = new Map<string, { id: string; count: number }>();
+  let fallbacks = 0;
+  for (const [, close, name, attributes] of new TextDecoder().decode(part).matchAll(PERMISSION_MARKER)) {
+    if (!name) continue;
+    if (name === 'Fallback') {
+      if (!attributes.endsWith('/')) fallbacks += close ? -1 : 1;
+    } else if (!close && fallbacks === 0) {
+      const [, , double, single] =
+        [...attributes.matchAll(XML_ATTRIBUTE)].find(([, attribute]) => attribute === 'id') ?? [];
+      const id = double ?? single ?? '';
+      const marker = markers.get(`${name} ${id}`);
+      if (marker) marker.count++;
+      else markers.set(`${name} ${id}`, { id, count: 1 });
+    }
+  }
+  return markers;
+}
+
+interface PartReader {
+  paths: string[];
+  read: (path: string) => Uint8Array | undefined;
+  checksum: (path: string) => string | undefined;
+}
+
+function partReader(buffer: ArrayBuffer): PartReader {
+  const directory = readModelSaveDirectory(buffer);
+  if (!directory) {
+    const parts = new Map(Object.entries(unzipContainer(new Uint8Array(buffer))));
+    return { paths: [...parts.keys()], read: (path) => parts.get(path), checksum: () => undefined };
+  }
+  const view = new DataView(buffer);
+  return {
+    paths: [...directory.keys()],
+    read: (path) => {
+      const member = directory.get(path);
+      return member && readModelSaveMember(view, member);
+    },
+    checksum: (path) => {
+      const member = directory.get(path);
+      return member && !member.duplicate ? `${member.crc32} ${member.uncompressedSize}` : undefined;
+    },
+  };
+}
+
+/** Names the permission ranges of `original` that lost a marker in `written`. */
+export function permissionRangesDroppedWarning(
+  original: ArrayBuffer,
+  written: ArrayBuffer
+): string | undefined {
+  try {
+    const before = partReader(original);
+    const after = partReader(written);
+    const dropped: Array<{ part: string; ids: string[] }> = [];
+    for (const part of before.paths.filter((path) => /\.xml$/i.test(path)).sort()) {
+      const checksum = before.checksum(part);
+      if (checksum && checksum === after.checksum(part)) continue;
+      const source = permissionMarkers(before.read(part));
+      if (!source.size) continue;
+      const kept = permissionMarkers(after.read(part));
+      const ids = [...source]
+        .filter(([marker, { count }]) => (kept.get(marker)?.count ?? 0) < count)
+        .map(([, { id }]) => id);
+      if (ids.length) dropped.push({ part, ids: [...new Set(ids)] });
+    }
+    return dropped.length ? `${PERMISSION_RANGES_DROPPED} ${JSON.stringify(dropped)}` : undefined;
+  } catch {
+    return undefined;
   }
 }

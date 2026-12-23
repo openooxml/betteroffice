@@ -6,7 +6,7 @@ import type { PeerlessEchoIntent, PeerlessEchoPainter } from './echoPainter';
 import type { PeerlessFrameGeometry, PeerlessViewSnapshot, PeerlessViewStore } from './viewStore';
 import { Activity } from 'react';
 import { PeerlessInput, type PeerlessInputProps, type PeerlessPasteRecorder } from './PeerlessInput';
-import { clipboardFragmentHtml } from '../internals/clipboardHtml';
+import { clipboardFragmentHtml, parseClipboardHtml } from '../internals/clipboardHtml';
 import type { DocxClipboardFragment, DocxTableFragment } from '@betteroffice/docx/yrs';
 import { admitIntent, createInputAdmission, submitFormattingIntent, submitInputIntent, submitPasteFragment, type PeerlessInputAdmission } from './inputAdmission';
 import { clipboardFragmentPlainText, plainTextClipboardFragment } from '../pasteOptions/pasteText';
@@ -1247,6 +1247,19 @@ test('d2b_multiline_paste_forms_one_ordered_chain', () => {
   }
 });
 
+test('a forbidden-only IME commit at a caret sends and recovers nothing', () => {
+  const recovered: string[] = [];
+  const input = mount(false, { onRecoverableText: text => recovered.push(text) });
+  const point = { story: 'body', paraId: 'p1', offset: 2 };
+  input.snapshot.workerSelection = input.session.state.selection = { anchor: point, focus: point };
+  pasteWith(input, '', '\f');
+  fireEvent.compositionStart(input.textarea);
+  fireEvent.compositionUpdate(input.textarea, { data: '\u0001' });
+  fireEvent.compositionEnd(input.textarea, { data: '\u0001' });
+  expect(input.submitted).toEqual([]);
+  expect(recovered).toEqual([]);
+});
+
 test('d2b_terminal_failure_settles_admission_and_recovers_composition_text', async () => {
   const recovered: string[] = [];
   const phases: string[] = [];
@@ -1413,6 +1426,76 @@ test('Shift+Delete keeps later typing behind a pending range cut', async () => {
   } finally { finishCopy(); input.unmount(); input.admission.dispose(); }
 });
 
+test('Shift+Delete copies highlighted table cells without deleting them', () => {
+  const cuts: boolean[] = [];
+  const input = mount(false, { onClipboard: async (cut) => { cuts.push(cut); } });
+  try {
+    const point = { story: 'body', paraId: 'cell', offset: 1 };
+    input.snapshot.workerSelection = input.session.state.selection = { anchor: point, focus: point };
+    input.snapshot.editState!.tableContext = {
+      story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 2,
+      hasMultiCellSelection: true, canSplitCell: false,
+    };
+    expect(fireEvent.keyDown(input.textarea, { key: 'Delete', shiftKey: true })).toBe(false);
+    expect(cuts).toEqual([true]);
+    expect(input.submitted).toEqual([]);
+  } finally { input.unmount(); input.admission.dispose(); }
+});
+
+test('Shift+Delete at a single caret in a cell deletes forward', () => {
+  const cuts: boolean[] = [];
+  const input = mount(false, { onClipboard: async (cut) => { cuts.push(cut); } });
+  try {
+    const point = { story: 'body', paraId: 'cell', offset: 1 };
+    input.snapshot.workerSelection = input.session.state.selection = { anchor: point, focus: point };
+    input.snapshot.editState!.tableContext = {
+      story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 2,
+      hasMultiCellSelection: false, canSplitCell: false,
+    };
+    expect(fireEvent.keyDown(input.textarea, { key: 'Delete', shiftKey: true })).toBe(false);
+    expect(cuts).toEqual([]);
+    expect(input.submitted).toEqual(['deleteForward']);
+  } finally { input.unmount(); input.admission.dispose(); }
+});
+
+test('Shift+Delete over highlighted cells while typing is pending submits no delete', async () => {
+  const cuts: boolean[] = [];
+  const input = mount(false, { onClipboard: async (cut) => { cuts.push(cut); } });
+  try {
+    const point = { story: 'body', paraId: 'cell', offset: 1 };
+    const selection = { anchor: point, focus: point };
+    input.snapshot.workerSelection = input.session.state.selection = selection;
+    input.snapshot.editState!.tableContext = {
+      story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 2,
+      hasMultiCellSelection: true, canSplitCell: false,
+    };
+    beforeinput(input.textarea, 'insertText', 'x');
+    expect(fireEvent.keyDown(input.textarea, { key: 'Delete', shiftKey: true })).toBe(false);
+    expect(input.submitted).toEqual(['insertText']);
+    await act(async () => {
+      input.entries[0]!.settle({ status: 'applied', seq: 1 }, selection);
+    });
+    expect(cuts).toEqual([true]);
+    expect(input.submitted).toEqual(['insertText']);
+  } finally { input.unmount(); input.admission.dispose(); }
+});
+
+test('Shift+Delete over selected cells of a header table deletes forward', () => {
+  const cuts: boolean[] = [];
+  const input = mount(false, { onClipboard: async (cut) => { cuts.push(cut); } });
+  try {
+    const point = { story: 'hf:rIdHeader:t0:r0c0', paraId: 'cell', offset: 1 };
+    input.snapshot.workerSelection = input.session.state.selection = { anchor: point, focus: point };
+    input.snapshot.editState!.tableContext = {
+      story: 'hf:rIdHeader', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 2,
+      hasMultiCellSelection: true, canSplitCell: false,
+    };
+    expect(fireEvent.keyDown(input.textarea, { key: 'Delete', shiftKey: true })).toBe(false);
+    expect(cuts).toEqual([]);
+    expect(input.submitted).toEqual(['deleteForward']);
+  } finally { input.unmount(); input.admission.dispose(); }
+});
+
 test('worker input enables spelling and follows acknowledged caret geometry', () => {
   const input = mount();
   expect(input.textarea.getAttribute('spellcheck')).toBe('true');
@@ -1526,6 +1609,24 @@ test('paste_text_only_html_keeps_text_intents', () => {
     expect(calls).toBe(0);
     expect(input.submitted).toEqual(['replaceSelection']);
     expect(input.entries.map(({ payload }) => payload)).toEqual([{ text: 'Hello' }]);
+  } finally {
+    input.unmount();
+    input.admission.dispose();
+  }
+});
+
+test('invalid bold HTML bypasses rich paste and submits filtered plain text', () => {
+  let calls = 0;
+  const input = mount(false, { onPasteFragment: () => { calls += 1; return true; } });
+  try {
+    const html = '<p><strong>Ri\u0001ch</strong></p>';
+    expect(new DOMParser().parseFromString(html, 'text/html').body.textContent).toContain('Ri\u0001ch');
+    expect(parseClipboardHtml(html.replace('\u0001', ''), { formatted: true })).not.toBeNull();
+    expect(parseClipboardHtml(html, { formatted: true })).toBeNull();
+    pasteWith(input, html, 'A\f😀');
+    expect(calls).toBe(0);
+    expect(input.submitted).toEqual(['replaceSelection']);
+    expect(input.entries.map(({ payload }) => payload)).toEqual([{ text: 'A😀' }]);
   } finally {
     input.unmount();
     input.admission.dispose();

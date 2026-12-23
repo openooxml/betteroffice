@@ -14,6 +14,7 @@
  * 4. Selection changes → compute rects → update overlay
  */
 
+import { docxInputText } from '../../../../../shared/docxText';
 import { type ParagraphScroll } from './internals/paragraphScroll';
 import { withYrsSelectionCause, type DocxClipboardFragment } from '@betteroffice/docx/yrs';
 import React, { useContext, useEffect, useRef, useState, useCallback, useMemo, useId, useSyncExternalStore, forwardRef, memo } from 'react';
@@ -1327,7 +1328,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             const collapsed =
               range.start.paraId === range.end.paraId && range.start.offset === range.end.offset;
             const displayText = command.displayText || (collapsed ? command.href : undefined);
-            if ((collapsed || existing) && displayText) {
+            if ((collapsed || existing) && displayText && docxInputText(displayText)) {
               const at = { story: range.story, ...range.start };
               const insertedRange = {
                 story: at.story,

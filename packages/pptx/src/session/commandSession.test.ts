@@ -1199,6 +1199,46 @@ for (const scenario of [
 });
 
 for (const kind of ['insertText', 'replaceText', 'compositionCommit'] as const) {
+  test(`linked selection ${kind}`, async () => {
+    const zip = await JSZip.loadAsync(await deck(['alpha']));
+    const path = 'ppt/slides/slide1.xml';
+    const action = 'ppaction://hlinkshowjump?jump=nextslide';
+    zip.file(path, (await zip.file(path)!.async('string')).replace(/<a:rPr[^>]*>/,
+      `$&<a:hlinkClick action="${action}" tooltip="keep"/>`));
+    const session = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+    try {
+      const story = (await session.read()).stories[0]!;
+      const payload = { ...input, at: { source: 'confirmed' as const, selection: selection(story, 5, 0) },
+        compositionId: 'linked-ime' };
+      let state: PresentationCommandAck = session.state;
+      let seq = 1;
+      if (kind === 'compositionCommit') {
+        state = await session.rpc.call.command(envelope(state, seq++, { kind: 'compositionStart', payload }));
+      }
+      const text = { ...payload, text: 'one\ntwo' };
+      const intent: PresentationCommandIntent = kind === 'compositionCommit'
+        ? { kind: 'compositionCommit', payload: text }
+        : kind === 'replaceText' ? { kind: 'replaceText', payload: text }
+        : { kind: 'insertText', payload: text };
+      const ack = await session.rpc.call.command(envelope(state, seq, intent));
+      expect(ack.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
+      expect((await session.read(seq)).stories[0]!.text).toBe(text.text);
+      const box = decode(covering(ack, story.slideId)).primitives.find((item) => item.kind === 'textBox');
+      if (box?.kind !== 'textBox') throw new Error('Missing replacement text');
+      for (const paragraph of box.paragraphs) {
+        expect(paragraph.links).toMatchObject([{ start: 0, end: 3 }]);
+        expect(paragraph.runs.every((run) => run.underline)).toBe(true);
+      }
+      const saved = await JSZip.loadAsync(session.handle().save());
+      const xml = await saved.file(path)!.async('string');
+      const parts = xml.split(action);
+      expect(parts).toHaveLength(2);
+      expect(parts[0]).toContain('<a:t>one</a:t>');
+      expect(parts[1]).toContain('<a:t>two</a:t>');
+      expect(xml).not.toContain('hlinkClr');
+    } finally { await session.dispose(); }
+  });
+
   test(`p1_${kind}_without_style_keeps_effective_selection_formatting`, async () => {
     for (const item of [
       { fontSizePt: 42, anchor: 5, focus: 5, text: 'X', expectedText: 'alphaX' },
@@ -1237,6 +1277,80 @@ for (const kind of ['insertText', 'replaceText', 'compositionCommit'] as const) 
     }
   });
 }
+
+test('successive letters in a chosen colour stay in the link', async () => {
+  const zip = await JSZip.loadAsync(await deck(['docs']));
+  const path = 'ppt/slides/slide1.xml';
+  zip.file(path, (await zip.file(path)!.async('string')).replace(/<a:rPr[^>]*>/,
+    '$&<a:hlinkClick action="ppaction://hlinkshowjump?jump=nextslide" tooltip="keep"/>'));
+  const session = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+  try {
+    const story = (await session.read()).stories[0]!;
+    let state: PresentationCommandAck = session.state;
+    for (const [index, text] of [...'XYZ'].entries()) {
+      state = await session.rpc.call.command(envelope(state, index + 1, { kind: 'insertText', payload: {
+        ...input, at: { source: 'confirmed', selection: selection(story, index + 2) },
+        text, style: { color: '#008833' },
+      } }));
+      const box = decode(covering(state, story.slideId)).primitives.find((item) => item.kind === 'textBox');
+      if (box?.kind !== 'textBox') throw new Error('Missing link text');
+      const paragraph = box.paragraphs[0]!;
+      expect(paragraph.links).toMatchObject([{ start: 0, end: 5 + index }]);
+      expect(paragraph.runs.filter((run) => run.color === '#008833').map((run) => run.text).join(''))
+        .toBe('XYZ'.slice(0, index + 1));
+    }
+    const saved = await JSZip.loadAsync(session.handle().save());
+    const xml = await saved.file(path)!.async('string');
+    expect(xml).toContain('<a:t>XYZ</a:t>');
+    expect(xml.match(/tooltip="keep"/g)).toHaveLength(3);
+  } finally { await session.dispose(); }
+});
+
+test('only a chosen typing colour sets hlinkClr', async () => {
+  const zip = await JSZip.loadAsync(await deck(['alpha']));
+  const path = 'ppt/slides/slide1.xml';
+  zip.file(path, (await zip.file(path)!.async('string')).replace(/<a:rPr[^>]*>/,
+    '$&<a:hlinkClick r:id="" action="ppaction://hlinkshowjump?jump=nextslide"/>'));
+  const bytes = await zip.generateAsync({ type: 'uint8array' });
+  for (const mode of ['inherited', 'caret', 'explicit', 'replace']) {
+    const style = { color: '#111827' };
+    const replace = mode === 'replace';
+    const check = (frame: PresentationCommandFrame) => {
+      const box = decode(frame).primitives.find((item) => item.kind === 'textBox');
+      if (box?.kind !== 'textBox') throw new Error('Missing link text');
+      const paragraph = box.paragraphs[0]!;
+      expect(paragraph.links).toMatchObject([{ start: 0, end: replace ? 1 : 6 }]);
+      const typed = paragraph.runs.find((run) => run.text.includes('X'))!;
+      expect(typed.underline).toBe(true);
+      expect(typed.color).toBe(mode === 'inherited' ? '#0563C1' : style.color);
+    };
+    let result: Uint8Array;
+    const session = await open(undefined, false, bytes);
+    try {
+      const story = (await session.read()).stories[0]!;
+      const at = { source: 'confirmed' as const, selection: replace ? selection(story, 0, 5) : selection(story, 2) };
+      let state: PresentationCommandAck = session.state;
+      let seq = 1;
+      if (mode === 'caret') {
+        state = await session.rpc.call.command(envelope(state, seq++, { kind: 'formatText', payload: {
+          ...input, at, patch: style,
+        } }));
+      }
+      const ack = await session.rpc.call.command(envelope(state, seq, { kind: 'insertText', payload: {
+        ...input, at, text: 'X', ...(mode === 'explicit' || replace ? { style } : {}),
+      } }));
+      expect(ack.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
+      check(covering(ack, story.slideId));
+      result = session.handle().save();
+      const saved = await JSZip.loadAsync(result);
+      const slide = await saved.file(path)!.async('string');
+      expect(slide).toContain('hlinkClick');
+      expect(slide.includes('hlinkClr')).toBe(mode !== 'inherited');
+    } finally { await session.dispose(); }
+    const reopened = await open(undefined, false, result);
+    try { check(reopened.state.frame); } finally { await reopened.dispose(); }
+  }
+});
 
 test('p1_payload_typing_style_expires_on_the_insert_caret_move', async () => {
   const session = await open(undefined, false, await styledDeck());
@@ -1617,7 +1731,17 @@ async function unknownOutcome(call: Promise<unknown>, seq: number, typed = true)
   }
 }
 
-test('p1_mid_replacement_throw_rejects_every_later_call_without_acknowledgements', async () => {
+const replacementThrows: ['before' | 'after', string][] = [['before', 'alpha'], ['after', 'aXha']];
+
+function trapInsertion(document: PptxDocument, when: 'before' | 'after') {
+  const insert = document.insertTextJson.bind(document);
+  return spyOn(document, 'insertTextJson').mockImplementation((args) => {
+    if (when === 'after') insert(args);
+    throw new Error('insertion trapped');
+  });
+}
+
+test.each(replacementThrows)('p1_mid_replacement_throw_rejects_every_later_call_without_acknowledgements (%s edit)', async (when, expected) => {
   const session = await open(['alpha']);
   let restore = () => {};
   try {
@@ -1625,12 +1749,12 @@ test('p1_mid_replacement_throw_rejects_every_later_call_without_acknowledgements
     const initial = session.state;
     const acknowledgements: PresentationCommandAck[] = [];
     session.rpc.on('ack', (ack) => acknowledgements.push(ack));
-    const insertion = spyOn(session.handle(), 'insertText').mockImplementation(() => { throw new Error('insertion trapped'); });
+    const insertion = trapInsertion(session.document(), when);
     restore = () => insertion.mockRestore();
     await unknownOutcome(session.rpc.call.command(envelope(initial, 1, { kind: 'replaceText', payload: { ...input,
       at: { source: 'confirmed', selection: selection(story, 1, 3) }, text: 'X' } })), 1, false);
     expect(insertion).toHaveBeenCalledTimes(1);
-    expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('aha');
+    expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe(expected);
     await unknownOutcome(session.rpc.call.flushCommandEditor(session.fence(1)), 1, false);
     await unknownOutcome(session.rpc.call.saveCommandEditor(session.fence(1)), 1, false);
     await unknownOutcome(session.rpc.call.readEditor(session.fence(1)), 1, false);
@@ -1638,11 +1762,11 @@ test('p1_mid_replacement_throw_rejects_every_later_call_without_acknowledgements
     await unknownOutcome(session.rpc.call.command(envelope(initial, 1, insert(selection(story), 'retry'))), 1, false);
     await unknownOutcome(session.rpc.call.thumbnailFrame({ ...identity, slideId: story.slideId }), 1, false);
     expect(acknowledgements).toEqual([]);
-    expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('aha');
+    expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe(expected);
   } finally { restore(); await session.dispose(); }
 });
 
-test('p1_mid_replacement_throw_notifies_client_failure_once_and_keeps_last_frame', async () => {
+test.each(replacementThrows)('p1_mid_replacement_throw_notifies_client_failure_once_and_keeps_last_frame (%s edit)', async (when, expected) => {
   const host = await engineHost();
   let client: PresentationCommandClient | undefined;
   let restore = () => {};
@@ -1654,12 +1778,12 @@ test('p1_mid_replacement_throw_notifies_client_failure_once_and_keeps_last_frame
     const failures: Error[] = [];
     client.subscribe((ack) => acknowledgements.push(ack));
     client.subscribeFailure((error) => failures.push(error));
-    const insertion = spyOn(host.handle(), 'insertText').mockImplementation(() => { throw new Error('insertion trapped'); });
+    const insertion = trapInsertion(host.document(), when);
     restore = () => insertion.mockRestore();
     await unknownOutcome(client.dispatch({ kind: 'replaceText', payload: { ...input,
       at: { source: 'confirmed', selection: selection(story, 1, 3) }, text: 'X' } }), 1);
     expect(insertion).toHaveBeenCalledTimes(1);
-    expect(content(JSON.parse(host.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('aha');
+    expect(content(JSON.parse(host.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe(expected);
     await unknownOutcome(client.flush(), 1);
     await unknownOutcome(client.dispatch(insert(selection(story), 'later')), 1);
     await unknownOutcome(client.save(), 1);
@@ -1670,7 +1794,7 @@ test('p1_mid_replacement_throw_notifies_client_failure_once_and_keeps_last_frame
     expect(failures[0]).toBeInstanceOf(CommandOutcomeUnknown);
     expect(client.state.frame).toBe(initial.frame);
     expect(client.state).toMatchObject({ throughSeq: 0, editState: { readOnly: true, toolbar: { canEditText: false } } });
-    expect(content(JSON.parse(host.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('aha');
+    expect(content(JSON.parse(host.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe(expected);
   } finally { restore(); try { await client?.dispose(); } finally { host.dispose(); } }
 });
 

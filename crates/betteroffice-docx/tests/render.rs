@@ -405,6 +405,113 @@ fn docx_bold_with_only_a_regular_face_adds_ink_without_moving_glyphs() {
     }
 }
 
+#[test]
+fn docx_italic_with_only_an_upright_face_shears_glyphs_without_moving_advances() {
+    use std::collections::BTreeMap;
+
+    use docx_edit::layout_request::{measurement, region_layout_request};
+    use docx_layout::display_list::{GlyphRunPrimitive, Primitive};
+
+    let mut fonts = ooxml_text::FontStore::new();
+    let face = fonts.register_slice(CARLITO).unwrap().to_u32();
+    let chains = BTreeMap::from([
+        ("carlito|0|0".to_owned(), vec![face]),
+        ("carlito|0|1".to_owned(), vec![face]),
+    ]);
+    let mut render = |italic: &str| {
+        let bytes = docx_with_body(&format!(
+            r#"<w:p w14:paraId="11111111"><w:r><w:rPr>
+                <w:rFonts w:ascii="Carlito" w:hAnsi="Carlito"/>{italic}<w:sz w:val="60"/>
+            </w:rPr><w:t>HHHHHH</w:t></w:r></w:p>
+            <w:sectPr><w:pgSz w:w="4800" w:h="2700"/>
+                <w:pgMar w:top="360" w:right="360" w:bottom="360" w:left="360"
+                    w:header="0" w:footer="0" w:gutter="0"/>
+            </w:sectPr>"#
+        ));
+        let (parsed, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
+            &bytes,
+            docx_parse::S9ParseOptions {
+                detect_variables: false,
+                source_ordinals: true,
+                ..Default::default()
+            },
+            &docx_parse::ParseLimits::default(),
+        )
+        .unwrap();
+        let package = serde_json::to_value(&parsed.document.package).unwrap();
+        let mut request = region_layout_request(&package, 24.0);
+        request["measurement"] = measurement(&package);
+        request["measurement"]["fontChains"] = json!(&chains);
+        let engine = docx_edit::EngineSession::new(1);
+        docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, &bytes, depth).unwrap();
+        let (display, unreadable) = docx_layout::with_measure_font_store(&mut fonts, || {
+            engine
+                .layout_document_with_regions_retained(&request.to_string())
+                .unwrap();
+            engine.retained_page_display_list(&chains, 0).unwrap()
+        });
+        assert!(unreadable.is_empty());
+        assert_eq!(display.pages.len(), 1);
+
+        let mut document = open_test_document(&bytes);
+        assert_eq!(
+            document
+                .register_font("Carlito", false, false, CARLITO)
+                .unwrap(),
+            face
+        );
+        let page = document.render_display_list_png(&display, 0).unwrap();
+        let runs: Vec<_> = display
+            .pages
+            .into_iter()
+            .flat_map(|page| page.primitives)
+            .filter_map(|primitive| match primitive {
+                Primitive::GlyphRun(run) if run.font_id == face => Some(run),
+                _ => None,
+            })
+            .collect();
+        assert!(!runs.is_empty());
+        (runs, decode(&page.bytes))
+    };
+    let (plain, (plain_width, plain_height, plain_pixels)) = render("");
+    let (italic, (italic_width, italic_height, italic_pixels)) = render("<w:i/>");
+
+    assert_eq!((italic_width, italic_height), (plain_width, plain_height));
+    let right_ink_edge = |width: u32, pixels: &[u8]| {
+        let (rgba, _) = pixels.as_chunks::<4>();
+        rgba.iter()
+            .enumerate()
+            .filter(|(_, pixel)| **pixel != [255, 255, 255, 255])
+            .map(|(index, _)| index as u32 % width)
+            .max()
+            .expect("rendered ink")
+    };
+    assert!(italic_pixels != plain_pixels);
+    assert!(
+        right_ink_edge(italic_width, &italic_pixels) > right_ink_edge(plain_width, &plain_pixels),
+        "sheared italic ink extends further right than upright ink"
+    );
+
+    let glyph_geometry = |runs: &[GlyphRunPrimitive]| {
+        runs.iter()
+            .flat_map(|run| &run.glyphs)
+            .map(|glyph| (glyph.id, glyph.x, glyph.y, glyph.advance))
+            .collect::<Vec<_>>()
+    };
+    let plain_glyphs = glyph_geometry(&plain);
+    assert!(!plain_glyphs.is_empty());
+    assert_eq!(glyph_geometry(&italic), plain_glyphs);
+    for (runs, expected) in [(plain, false), (italic, true)] {
+        for run in runs {
+            let value = serde_json::to_value(run).unwrap();
+            assert_eq!(
+                value["syntheticItalic"].as_bool().unwrap_or(false),
+                expected
+            );
+        }
+    }
+}
+
 /// The glyph cache outlives every page and keys on font id, so a face
 /// registered mid-export must take a new id rather than renumber the outlines
 /// already cached under the old ones. A document whose cache was warmed before

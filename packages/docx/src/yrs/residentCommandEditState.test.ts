@@ -117,10 +117,10 @@ test('d1b_toolbar_storedmarks_hyperlink_and_table_context_are_worker_reads', asy
     });
     const tableIndex = cellState.tableContext?.tableIndex;
     if (tableIndex === undefined) throw new Error('Worker table context lacks index');
-    arm.native.set_cell_selection(JSON.stringify({
+    arm.engine.setCellSelection({
       anchor: { story: 'body', tableIndex, row: 0, column: 0 },
       head: { story: 'body', tableIndex, row: 0, column: 1 },
-    }));
+    });
     expect(projectDocxEditState(arm.engine, arm.state).tableContext).toMatchObject({
       rowIndex: 0, columnIndex: 1, hasMultiCellSelection: true, rowCount: 1, columnCount: 2,
     });

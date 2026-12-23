@@ -161,7 +161,7 @@ export type DocxEditOperation = ({
     op: 'setParagraphStyle';
     target: DocxParagraphTarget;
     styleId: string;
-} | DocxFormatTextOperation | Omit<DocxSetContentControlTextStep, 'expect'>;
+} | DocxFormatTextOperation | Omit<DocxSetContentControlTextStep, 'expect'> | DocxSetCheckboxStep;
 /**
  * Replaces a plain- or rich-text content control's content with plain text and clears its
  * placeholder state. CRLF becomes LF; LF is a line break (a paragraph break in a rich-text block
@@ -174,6 +174,17 @@ export interface DocxSetContentControlTextStep {
     target: DocxContentControlSelector;
     text: string;
     expect?: DocxEditGuard;
+}
+/**
+ * Ticks or clears a `w14:checkbox` content control: its `w14:checked` state, and its one glyph
+ * run's text, which takes the `w14:checkedState` or `w14:uncheckedState` character and font. A
+ * box inside a content-locked group control can be set, as in Word; any other content lock
+ * refuses the step. Takes no `expect`, and `suggest` is refused.
+ */
+export interface DocxSetCheckboxStep {
+    op: 'setCheckbox';
+    target: DocxContentControlSelector;
+    checked: boolean;
 }
 /**
  * Formats a non-empty range of one paragraph: `clear` first returns the named marks (or every
@@ -190,13 +201,13 @@ export interface DocxFormatTextOperation {
     onUnsupported?: 'refuse' | 'skip';
 }
 export type DocxEditStep = (Exclude<DocxEditOperation, {
-    op: 'insertPageBreakAfter' | 'setContentControlText';
+    op: 'insertPageBreakAfter' | 'setContentControlText' | 'setCheckbox';
 }> & {
     expect?: DocxEditGuard;
     suggest?: DocxEditSuggestion;
 }) | Extract<DocxEditOperation, {
     op: 'insertPageBreakAfter';
-}> | DocxSetContentControlTextStep;
+}> | DocxSetContentControlTextStep | DocxSetCheckboxStep;
 export interface DocxEditRequest {
     /** The version the targets were read at; a changed document refuses with `stale-version`. */
     expectVersion: string;
@@ -211,7 +222,7 @@ export interface DocxEditRequest {
  * does not accept edits, never from a session.
  */
 export type DocxEditFailureCode = 'stale-version' | 'missing-target' | 'ambiguous-target' | 'content-mismatch' | 'overlapping-steps' | 'locked-target' | 'read-only' | 'tracked-revision-conflict' | 'unsupported' | 'invalid-step' | 'limit-exceeded';
-/** Why a step was refused, beside its failure code: a `setContentControlText` step, or a step aimed at a table cell that has no story. */
+/** Why a step was refused, beside its failure code: a `setContentControlText` or `setCheckbox` step, or a step aimed at a table cell that has no story. */
 export type DocxEditFailureReason = 'missing-control' | 'missing-tag' | 'ambiguous-tag' | 'ambiguous-control-id' | 'missing-ooxml-id' | 'ambiguous-ooxml-id' | 'content-locked' | 'bound-control' | 'unsupported-control-type' | 'unsupported-children' | 'nested-controls' | 'unknown-lock' | 'unsupported-suggestion' | 'provenance-unavailable' | 'unsupported-story' | 'multiline-not-allowed' | 'invalid-text' | 'cell-has-no-story';
 export type DocxEditFailure = OperationFailure<DocxEditFailureCode, DocxEditTarget> & {
     reason?: DocxEditFailureReason;

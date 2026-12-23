@@ -1,10 +1,11 @@
 use betteroffice_xlsx::{
     CalculationOptions, CapturedFormat, CellAddress, CellInput as WorkbookCellInput, CellRange,
     CellRef, DisplayList, EditProfile, Error, HydratedWorkbook, MutationResult,
-    NumberFormatMutation, Op, PeerHydration as WorkbookPeerHydration, PrintMetrics, Proposal,
-    ProposalEditInput as WorkbookProposalEditInput, ProposalRequest, ProtectedSheets,
-    RenderOptions, SelectionDirection, SheetId, SheetInfoWire as SheetInfo, SnapshotBudget,
-    StylePatch, UpdateEvent, UpdateSubscription, Viewport, Workbook, WorkbookSnapshotEncoder,
+    NumberFormatMutation, NumberSeparators, Op, PeerHydration as WorkbookPeerHydration,
+    PrintMetrics, Proposal, ProposalEditInput as WorkbookProposalEditInput, ProposalRequest,
+    ProtectedSheets, RenderOptions, SelectionDirection, SheetId, SheetInfoWire as SheetInfo,
+    SnapshotBudget, StylePatch, UpdateEvent, UpdateSubscription, Viewport, Workbook,
+    WorkbookSnapshotEncoder,
 };
 use serde::{Deserialize, Serialize};
 
@@ -66,6 +67,8 @@ impl WorkbookCalculationContext {
 
 #[derive(Deserialize)]
 struct EditArgs {
+    #[serde(default, rename = "numberSeparators")]
+    separators: NumberSeparators,
     sheet: u32,
     row: u32,
     col: u32,
@@ -165,6 +168,8 @@ struct CellPosition {
 
 #[derive(Deserialize)]
 struct RangeArgs {
+    #[serde(default, rename = "numberSeparators")]
+    separators: NumberSeparators,
     sheet: u32,
     range: String,
 }
@@ -255,12 +260,22 @@ struct DisplayListProfile {
     encode_ms: f64,
 }
 
+#[derive(Deserialize)]
+struct ScreenViewport {
+    #[serde(flatten)]
+    viewport: Viewport,
+    #[serde(default, rename = "numberSeparators")]
+    separators: NumberSeparators,
+}
+
 /// A screen frame's display list with the visible cells whose conditional
 /// formats it left undecided.
 #[derive(Serialize)]
 struct ScreenFrame<'a> {
     #[serde(flatten)]
     display_list: &'a DisplayList,
+    #[serde(rename = "numberDecimal", skip_serializing_if = "Option::is_none")]
+    decimal: Option<char>,
     #[serde(rename = "conditionalPending", skip_serializing_if = "is_zero")]
     pending: u32,
 }
@@ -630,17 +645,18 @@ impl Session {
         viewport_json: &str,
         clock: Option<&dyn betteroffice_xlsx::FrameClock>,
     ) -> Result<String, String> {
-        let viewport: Viewport = serde_json::from_str(viewport_json)
+        let ScreenViewport {
+            viewport,
+            separators,
+        } = serde_json::from_str(viewport_json)
             .map_err(|error| format!("bad viewport: {error}"))?;
-        let (display_list, pending) = match clock {
-            Some(clock) => self
-                .workbook
-                .display_list_frame_timed(sheet, &viewport, clock),
-            None => self.workbook.display_list_frame_for(sheet, &viewport),
-        }
-        .map_err(display_error)?;
+        let (display_list, pending) = self
+            .workbook
+            .display_list_frame_with_separators(sheet, &viewport, clock, separators)
+            .map_err(display_error)?;
         serde_json::to_string(&ScreenFrame {
             display_list: &display_list,
+            decimal: (separators.decimal != '.').then_some(separators.decimal),
             pending,
         })
         .map_err(|error| error.to_string())
@@ -654,18 +670,27 @@ impl Session {
         viewport_json: &str,
         now: &mut impl FnMut() -> f64,
     ) -> Result<String, String> {
-        let viewport: Viewport = serde_json::from_str(viewport_json)
+        let ScreenViewport {
+            viewport,
+            separators,
+        } = serde_json::from_str(viewport_json)
             .map_err(|error| format!("bad viewport: {error}"))?;
         let now = std::cell::RefCell::new(now);
         let clock = || (*now.borrow_mut())();
         let started = clock();
         let (display_list, pending) = self
             .workbook
-            .display_list_frame_timed(self.workbook.active_sheet(), &viewport, &clock)
+            .display_list_frame_with_separators(
+                self.workbook.active_sheet(),
+                &viewport,
+                Some(&clock),
+                separators,
+            )
             .map_err(display_error)?;
         let built = clock();
         let json = serde_json::to_string(&ScreenFrame {
             display_list: &display_list,
+            decimal: (separators.decimal != '.').then_some(separators.decimal),
             pending,
         })
         .map_err(|error| error.to_string())?;
@@ -974,12 +999,13 @@ impl Session {
             serde_json::from_str(args).map_err(|error| format!("bad edit args: {error}"))?;
         let result = self
             .workbook
-            .edit_cell_with_protection(
+            .edit_cell_with_separators(
                 SheetId(args.sheet),
                 CellRef::new(args.row, args.col),
                 &args.input,
                 self.calculation_options(now_serial),
                 protected_sheets(args.protected_sheets.as_ref())?,
+                args.separators,
             )
             .map_err(|error| error.to_string())?;
         self.edit_result(result)
@@ -1217,7 +1243,7 @@ impl Session {
         let range = parse_range(&args.range)?;
         let cells = self
             .workbook
-            .range_cells_json(SheetId(args.sheet), range)
+            .range_cells_json_with_separators(SheetId(args.sheet), range, args.separators)
             .map_err(|error| error.to_string())?;
         Ok(format!(r#"{{"cells":{cells}}}"#))
     }

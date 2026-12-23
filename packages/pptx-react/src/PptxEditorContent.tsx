@@ -1,3 +1,4 @@
+import { MAX_PICTURE_BYTES, PICTURE_FILE_ACCEPT, pictureFileType } from '../../../shared/clipboard-picture';
 import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
 import type { ResolvedFontProps } from './bundledFonts';
 import { ProposalSlideStrip } from './components/ProposalSlideStrip';
@@ -11,7 +12,7 @@ import type {
   PptxEditRefusal, PptxEditRequest, PptxEditResult, PptxPresencePeer, PresentationHandle, Proposal,
   ProposalDiffSlide, SlideDisplayList, StorySnapshot, TextBoxPrimitive, TextStylePatch,
 } from '@betteroffice/pptx';
-import { presentationMetadata, presentationStoryFormatting, type PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
+import { presentationMetadata, presentationReplaceText, presentationStoryFormatting, type PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
 import { guardedSaves } from './guardedSaves';
 import { useTranslation } from './i18n';
 import { defaultInsertLayoutPath, isEmptyEditablePlaceholder } from './slideLayouts';
@@ -335,12 +336,6 @@ function loadImageSize(dataUrl: string): Promise<{ width: number; height: number
   });
 }
 
-const MAX_INSERT_IMAGE_BYTES = 8 * 1024 * 1024;
-const INSERT_IMAGE_TYPES: Record<string, string> = {
-  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
-  bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff', webp: 'image/webp', svg: 'image/svg+xml',
-};
-
 /** Windows/Office caret phase. */
 const CARET_BLINK_MS = 530;
 
@@ -380,6 +375,8 @@ export function PptxEditorContent({
   readOnlySelection = true,
   toolbar,
   showToolbar = true,
+  showSlidePanel = true,
+  showNotes = true,
   hiddenToolbarCommands,
   shortcuts,
   onShortcutIssue,
@@ -526,6 +523,7 @@ export function PptxEditorContent({
   const [dragPreview, setDragPreview] = useState<ShapeDragPreview | null>(null);
   const [textBoxPreview, setTextBoxPreview] = useState<TextBoxPreview | null>(null);
   const [textStyle, setTextStyle, textStyleRef] = useSyncedState(initialStyle);
+  const colorCaret = useRef<PptxTextSelection | null>(null);
   const [zoom, setZoom, zoomRef] = useSyncedState<PptxZoom>(initialPptxZoom(initialZoom));
   const [activeTool, setActiveTool, activeToolRef] = useSyncedState<PptxEditorTool>('select');
   const [hoverTarget, setHoverTarget] = useState<HoverTarget | null>(null);
@@ -1460,6 +1458,7 @@ export function PptxEditorContent({
 
   useEffect(() => {
     const handle = handleRef.current;
+    colorCaret.current = null;
     if (!handle || !selection) return;
     try {
       const current = modelRef.current;
@@ -1626,14 +1625,14 @@ export function PptxEditorContent({
       generationRef.current === origin.generation &&
       liveGate('insertImage').enabled;
     try {
-      if (file.size > MAX_INSERT_IMAGE_BYTES) {
+      if (file.size > MAX_PICTURE_BYTES) {
         throw new Error(
-          `image is ${file.size} bytes, exceeds the ${MAX_INSERT_IMAGE_BYTES}-byte limit`
+          `image is ${file.size} bytes, exceeds the ${MAX_PICTURE_BYTES}-byte limit`
         );
       }
-      const extension = file.name.split('.').pop()?.toLowerCase() ?? '';
-      const contentType = file.type === 'image/jpg' ? 'image/jpeg' : file.type || INSERT_IMAGE_TYPES[extension];
-      if (!Object.values(INSERT_IMAGE_TYPES).includes(contentType)) {
+      const contentType = pictureFileType(file);
+      if (!contentType) {
+        const extension = file.name.split('.').pop()?.toLowerCase() ?? '';
         throw new Error(`unsupported image type ${file.type || extension}`);
       }
       const dataUrl = await readFileAsDataUrl(file);
@@ -2316,15 +2315,20 @@ export function PptxEditorContent({
         }
         return { handled: true, selection };
       }
-      if (input.key === 'Enter') {
-        if (start !== end) handle.deleteText(selection.storyId, start, end);
-        handle.insertParagraphBreak(selection.storyId, start);
-        return edited({ ...selection, anchor: start + 1, focus: start + 1 });
-      }
-      if (isCharacter(input)) {
-        if (start !== end) handle.deleteText(selection.storyId, start, end);
-        handle.insertText(selection.storyId, start, input.key, insertionStyle(textStyleRef.current));
-        const next = start + input.key.length;
+      if (input.key === 'Enter' || isCharacter(input)) {
+        const text = input.key === 'Enter' ? '\n' : input.key;
+        const style = insertionStyle(textStyleRef.current);
+        const chosen = colorCaret.current;
+        const colorChosen = chosen !== null && chosen === selectionRef.current &&
+          chosen.storyId === selection.storyId && chosen.focus === start && start === end;
+        if (!backend && (start !== end || (colorChosen && text !== '\n'))) {
+          presentationReplaceText(handle, selection.storyId, start, end, text, style, colorChosen);
+        } else {
+          if (start !== end) handle.deleteText(selection.storyId, start, end);
+          if (text === '\n') handle.insertParagraphBreak(selection.storyId, start);
+          else handle.insertText(selection.storyId, start, text, style);
+        }
+        const next = start + text.length;
         return edited({ ...selection, anchor: next, focus: next });
       }
       return unhandled;
@@ -2353,7 +2357,10 @@ export function PptxEditorContent({
     setTextStyle((current) => ({ ...current, ...patch,
       ...(patch.strike === 'noStrike' ? { strike: undefined } : {}) }));
     if (selection) {
-      if (selection.anchor === selection.focus) return true;
+      if (selection.anchor === selection.focus) {
+        if (patch.color !== undefined) colorCaret.current = selection;
+        return true;
+      }
       handle.formatText(
         selection.storyId,
         Math.min(selection.anchor, selection.focus),
@@ -2935,13 +2942,14 @@ export function PptxEditorContent({
       />
     ) : null;
 
+  const showProposalStrip = Boolean(canvasReview.reviewing && canvasReview.selected && handleRef.current && canvasReview.diff);
   const editor = (
     <div dir="ltr" ref={rootRef} className={className} style={{ ...styles.root, ...style }}>
       {toolbarRegion}
       <input
         ref={pictureInputRef}
         type="file"
-        accept={Object.values(INSERT_IMAGE_TYPES).join(',')}
+        accept={PICTURE_FILE_ACCEPT}
         disabled={readOnly || canvasReview.reviewing || !!backend && !worker?.hydrated}
         tabIndex={-1}
         aria-hidden="true"
@@ -2966,9 +2974,9 @@ export function PptxEditorContent({
         }}>{t('worker.recovery')}</button>}
       </div>}
       <div ref={dockAreaRef} style={styles.workspace}>
-        <aside style={styles.slideStrip} aria-label={t('slides.panelLabel')}>
-          {canvasReview.reviewing && canvasReview.selected && handleRef.current && canvasReview.diff ? (
-            <ProposalSlideStrip entries={handleRef.current.proposalSlideStrip(canvasReview.selected.id)}
+        {(showSlidePanel || showProposalStrip) && <aside style={styles.slideStrip} aria-label={t('slides.panelLabel')}>
+          {showProposalStrip ? (
+            <ProposalSlideStrip entries={handleRef.current!.proposalSlideStrip(canvasReview.selected!.id)}
               selectedSlideId={canvasReview.previewSlideId ?? currentSlideId}
               load={loadProposalSlide} decodeImage={decodePresentationImage}
               resolveImage={resolveSlideImage} onSelect={canvasReview.selectSlide} />
@@ -3016,7 +3024,7 @@ export function PptxEditorContent({
               </button>
             );
           })}
-        </aside>
+        </aside>}
         {renderDock('left')}
         <div style={styles.center}>
           <div
@@ -3227,7 +3235,7 @@ export function PptxEditorContent({
       </div>
       {activeSlide && canvasReview.diff?.proposal.changes.some((change) => change.slideId === activeSlide.id && !change.shapeId && change.oldText !== change.newText) ? (
         <ProposalNotesDiff diff={canvasReview.diff} slideId={activeSlide.id} />
-      ) : activeSlide && (!readOnly || activeSlide.notes) ? (
+      ) : showNotes && activeSlide && (!readOnly || activeSlide.notes) ? (
         <NotesPanel
           key={activeSlide.id}
           value={activeSlide.notes ?? ''}

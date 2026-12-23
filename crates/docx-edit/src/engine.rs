@@ -665,6 +665,12 @@ fn reservation_options(reserved: &OrderedMap<u32, f64>) -> Option<BTreeMap<Strin
     })
 }
 
+fn reserve_preview_notes(options: &mut docx_layout::types::LayoutOptions) {
+    // Page zero disables minimum-row moves without taking space.
+    let heights = options.footnote_reserved_heights.get_or_insert_default();
+    heights.entry("0".to_owned()).or_insert(0.0);
+}
+
 fn layout_error_message(error: docx_layout::LayoutError) -> String {
     match error {
         docx_layout::LayoutError::Unsupported(_) => "UNSUPPORTED".to_owned(),
@@ -945,6 +951,7 @@ fn initial_float_page_geometry(
 /// mark depends on whether a section break follows it, so no prefix ends just
 /// before one, or just before a mark that precedes one. A keep-with-next run
 /// is placed by its height through its follower, so no prefix ends inside one.
+/// Include a bare mark's page break and any block that disqualifies it.
 fn prefix_boundary(blocks: &[LayoutBlock], mut end: usize) -> usize {
     let breaks_at = |index: usize| matches!(blocks.get(index), Some(LayoutBlock::SectionBreak(_)));
     let keeps_with_next = |index: usize| {
@@ -954,8 +961,24 @@ fn prefix_boundary(blocks: &[LayoutBlock], mut end: usize) -> usize {
                 if paragraph.attrs.as_ref().and_then(|attrs| attrs.keep_next) == Some(true)
         )
     };
+    let break_after_empty = |index: usize| {
+        index > 0
+            && matches!(blocks[index], LayoutBlock::PageBreak(_))
+            && matches!(&blocks[index - 1], LayoutBlock::Paragraph(p) if p.runs.is_empty())
+    };
+    let disqualifies_break = |block: &LayoutBlock| match block {
+        LayoutBlock::Paragraph(p) => {
+            p.attrs.as_ref().and_then(|a| a.page_break_before_run) == Some(true)
+        }
+        LayoutBlock::Table(_) | LayoutBlock::SectionBreak(_) => false,
+        _ => true,
+    };
     while end < blocks.len()
-        && (breaks_at(end) || breaks_at(end + 1) || (end > 0 && keeps_with_next(end - 1)))
+        && (breaks_at(end)
+            || breaks_at(end + 1)
+            || (end > 0 && keeps_with_next(end - 1))
+            || break_after_empty(end)
+            || (end > 0 && break_after_empty(end - 1) && disqualifies_break(&blocks[end])))
     {
         end += 1;
     }
@@ -7215,7 +7238,11 @@ impl EngineSession {
     /// first blocks: such a document's layouts count only its own pages, so
     /// they render NUMPAGES empty.
     pub fn set_partial_document(&self, partial: bool) {
-        self.partial_document.set(partial);
+        if self.partial_document.replace(partial) && !partial {
+            let mut pagination = self.pagination.borrow_mut();
+            pagination.invalidate_checkpoints();
+            pagination.region_placements.clear();
+        }
     }
 
     /// Stories with header and footer visibility from the current complete layout.
@@ -9444,6 +9471,15 @@ impl EngineSession {
         })
     }
 
+    fn has_note_stories(&self) -> bool {
+        use yrs::ReadTxn;
+        let txn = self.doc.yrs_doc().transact();
+        txn.get_map(crate::STORIES).is_some_and(|stories| {
+            crate::live_stories(&stories, &txn)
+                .any(|(id, _)| id.starts_with("fn:") || id.starts_with("en:"))
+        })
+    }
+
     /// Whether nothing outside the body can make a prefix's pages differ from
     /// the whole document's: no notes, columns or continuous sections, and
     /// headers and footers whose blocks all pass [`exact_prefix_block`].
@@ -9454,7 +9490,6 @@ impl EngineSession {
         notes: &docx_layout::footnotes::NoteLayoutInput,
         env: &RenderEnv,
     ) -> bool {
-        use yrs::ReadTxn;
         let single_column =
             |columns: Option<&ColumnLayout>| columns.is_none_or(|columns| columns.count == 1.0);
         if !notes.contents.is_empty()
@@ -9465,17 +9500,8 @@ impl EngineSession {
                 section.section_start == Some(SectionBreakType::Continuous)
                     || !single_column(section.columns.as_ref())
             })
+            || self.has_note_stories()
         {
-            return false;
-        }
-        let notes_present = {
-            let txn = self.doc.yrs_doc().transact();
-            txn.get_map(crate::STORIES).is_some_and(|stories| {
-                crate::live_stories(&stories, &txn)
-                    .any(|(id, _)| id.starts_with("fn:") || id.starts_with("en:"))
-            })
-        };
-        if notes_present {
             return false;
         }
         let mut stories = BTreeSet::new();
@@ -9833,6 +9859,10 @@ impl EngineSession {
         if let Some(env) = &parsed_render_env {
             self.apply_tracked_change_options(&mut input.options, env);
         }
+        let partial = self.partial_document.get();
+        if partial && self.has_note_stories() {
+            reserve_preview_notes(&mut input.options);
+        }
         let request_options = input.options.clone();
         let revision_preview_key = parsed_render_env
             .as_ref()
@@ -10048,12 +10078,20 @@ impl EngineSession {
                                 .map(|_| BodySections::new(&blocks, &input.options));
                             let sections =
                                 exact.then(|| BodySections::new(&blocks, &input.options));
-                            let through = |last: usize| match &sections {
+                            let section_options = |last: usize| match &sections {
                                 Some(sections) => sections.through(last),
                                 None => wrapped_sections.as_ref().map_or_else(
                                     || options_through_section(&request_options, &regions, last),
                                     |sections| sections.through(last),
                                 ),
+                            };
+                            let has_notes = !partial && !exact && self.has_note_stories();
+                            let through = |last| {
+                                let mut options = section_options(last);
+                                if has_notes {
+                                    reserve_preview_notes(&mut options);
+                                }
+                                options
                             };
                             let (mut measures, mut dependencies) = measure_page_prefix(
                                 &mut blocks,
@@ -15121,6 +15159,38 @@ impl EngineSession {
         String,
     > {
         self.retained_pages_display_list(font_chains, &|index| index == page)
+    }
+
+    #[doc(hidden)]
+    pub fn read_pages(
+        &self,
+        start: usize,
+        limit: Option<usize>,
+    ) -> Result<crate::page_read::DocumentPages, String> {
+        let pagination = self.pagination.borrow();
+        let layout = pagination
+            .layout
+            .as_ref()
+            .ok_or("missing retained layout")?;
+        let input = pagination.input.as_ref().ok_or("missing measured blocks")?;
+        let capture = self.capture.borrow();
+        let capture = capture.as_ref().ok_or("missing region layout capture")?;
+        let regions = self.regions.borrow();
+        let regions = regions.as_ref().ok_or("missing region state")?;
+        let headings = self.page_text_headings()?;
+        crate::page_read::read_pages(
+            docx_layout::placement::PlacementInput {
+                layout,
+                measured: &input.measured,
+                headers_footers: capture.headers_footers.as_deref(),
+                bands_composed: regions.headers_footers.is_some(),
+                notes: &capture.notes,
+            },
+            &headings,
+            self.doc().source_metadata().as_deref(),
+            start,
+            limit,
+        )
     }
 
     #[doc(hidden)]
@@ -30621,6 +30691,20 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         assert_eq!(prefix_boundary(&blocks, 1), 1);
         assert_eq!(prefix_boundary(&blocks, 2), 4);
         assert_eq!(prefix_boundary(&blocks, 3), 4);
+
+        let page_break = |id: &str| {
+            serde_json::from_value(serde_json::json!({"kind": "pageBreak", "id": id})).unwrap()
+        };
+        let blocks = [paragraph(false), page_break("a"), paragraph(false)];
+        assert_eq!(prefix_boundary(&blocks, 1), 2);
+        assert_eq!(prefix_boundary(&blocks, 2), 2);
+        let blocks = [
+            paragraph(false),
+            page_break("a"),
+            page_break("b"),
+            paragraph(false),
+        ];
+        assert_eq!(prefix_boundary(&blocks, 2), 3);
     }
 
     #[test]
@@ -33120,7 +33204,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let styles = format!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans"/><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>
+<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans"/><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults>
 {styles_body}
 </w:styles>"#
         );

@@ -511,6 +511,7 @@ dependencies = [
  "thiserror",
  "unicode-properties",
  "unicode-segmentation",
+ "yrs",
 ]
 
 [[package]]
@@ -724,6 +725,7 @@ name = "betteroffice-xlsx-calc"
 version = "0.7.1"
 dependencies = [
  "betteroffice-xlsx-model",
+ "hashbrown 0.17.2",
  "libm",
 ]
 

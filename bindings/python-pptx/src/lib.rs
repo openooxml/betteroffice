@@ -25,8 +25,8 @@ use betteroffice_pptx::{
     ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt,
     SlideReceipt, SlideSnapshot, StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition,
     TextAutofitMode, TextInsets, TextParagraphDraft, TextReceipt, TextRunSnapshot, TextStyle,
-    TextStylePatch, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateOrigin,
-    UpdateSubscription, export_outcome_json, outcome_json, oversized_request,
+    TextStylePatch, TextVerticalAnchor, TransformReceipt, UndoCaptureMode, UpdateEvent,
+    UpdateOrigin, UpdateSubscription, export_outcome_json, outcome_json, oversized_request,
     snapshot_outcome_json,
 };
 
@@ -146,6 +146,11 @@ fn export_options(options: &str) -> PyResult<PptxExportOptions> {
         .map_err(|error| PyValueError::new_err(format!("invalid export options: {error}")))
 }
 
+fn parse_markdown_options(options: &str) -> PyResult<PptxMarkdownOptions> {
+    serde_json::from_str(options)
+        .map_err(|error| PyValueError::new_err(format!("invalid Markdown options: {error}")))
+}
+
 /// Keeps a headless export's refusal as data; unreadable bytes raise `ParseError`.
 fn refusal_as_data<T>(outcome: Result<T, CoreError>) -> PyResult<Result<T, CoreExportError>> {
     match outcome {
@@ -176,17 +181,22 @@ fn export_pptx_structured_json(
     envelope(snapshot_outcome_json(refusal_as_data(outcome)?))
 }
 
-/// `export_pptx_structured_json` rendered as Markdown.
+/// Exports PPTX bytes as Markdown with snapshot anchors.
 #[pyfunction]
+#[pyo3(signature = (data, options, markdown_options = "{}"))]
 fn export_pptx_markdown_json(
     py: Python<'_>,
     data: &Bound<'_, PyBytes>,
     options: &str,
+    markdown_options: &str,
 ) -> PyResult<String> {
     let options = export_options(options)?;
+    let markdown = parse_markdown_options(markdown_options)?;
     let data = borrow_bytes(data);
     let data: &[u8] = &data;
-    let outcome = py.detach(move || betteroffice_pptx::export_pptx_markdown(data, &options));
+    let outcome = py.detach(move || {
+        betteroffice_pptx::export_pptx_markdown_with_options(data, &options, &markdown)
+    });
     envelope(snapshot_outcome_json(refusal_as_data(outcome)?))
 }
 
@@ -196,8 +206,7 @@ fn export_pptx_markdown_json(
 fn render_pptx_markdown_json(py: Python<'_>, content: &str, options: &str) -> PyResult<String> {
     let content: PptxStructuredContent = serde_json::from_str(content)
         .map_err(|error| PyValueError::new_err(format!("invalid structured content: {error}")))?;
-    let options: PptxMarkdownOptions = serde_json::from_str(options)
-        .map_err(|error| PyValueError::new_err(format!("invalid Markdown options: {error}")))?;
+    let options = parse_markdown_options(options)?;
     let outcome = py.detach(move || betteroffice_pptx::render_pptx_markdown(&content, &options));
     envelope(snapshot_outcome_json(refusal_as_data(outcome)?))
 }
@@ -318,6 +327,19 @@ fn table_width(width: Option<&str>) -> PyResult<TableColumnWidth> {
         Some("copy") => Ok(TableColumnWidth::Copy),
         _ => Err(PyValueError::new_err("width must be split or copy")),
     }
+}
+
+fn parse_text_anchor(anchor: Option<&str>) -> PyResult<Option<TextVerticalAnchor>> {
+    anchor
+        .map(|value| match value {
+            "t" => Ok(TextVerticalAnchor::Top),
+            "ctr" => Ok(TextVerticalAnchor::Center),
+            "b" => Ok(TextVerticalAnchor::Bottom),
+            other => Err(PyValueError::new_err(format!(
+                "text_anchor must be t, ctr, or b, not {other:?}"
+            ))),
+        })
+        .transpose()
 }
 
 fn parse_autofit(autofit: Option<&str>) -> PyResult<Option<TextAutofitMode>> {
@@ -791,6 +813,8 @@ pub struct PyShape {
     #[pyo3(get)]
     media_path: Option<String>,
     #[pyo3(get)]
+    text_anchor: Option<&'static str>,
+    #[pyo3(get)]
     autofit: Option<&'static str>,
     #[pyo3(get)]
     text_insets: Option<BTreeMap<String, i64>>,
@@ -832,6 +856,7 @@ impl PyShape {
                 .as_ref()
                 .and_then(|placeholder| placeholder.placeholder_type.clone()),
             media_path: shape.media_part_path.clone(),
+            text_anchor: shape.text_anchor.map(TextVerticalAnchor::as_str),
             autofit: shape.autofit.map(autofit_name),
             text_insets: shape.text_insets.as_ref().map(text_insets_map),
             stories,
@@ -2013,7 +2038,7 @@ impl PyPresentation {
         bold = None, italic = None, font_size = None,
         color = None, font_family = None, underline = None, strike = None,
         spacing_pt = None, baseline_pct = None, kern_pt = None, caps = None,
-        autofit = None, text_insets = None
+        text_anchor = None, autofit = None, text_insets = None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn add_text_box(
@@ -2036,6 +2061,7 @@ impl PyPresentation {
         baseline_pct: Option<f64>,
         kern_pt: Option<f64>,
         caps: Option<&str>,
+        text_anchor: Option<&str>,
         autofit: Option<&str>,
         text_insets: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<PyShapeEdit> {
@@ -2057,6 +2083,7 @@ impl PyPresentation {
                 kern_pt,
                 caps,
             )?,
+            text_anchor: parse_text_anchor(text_anchor)?,
             autofit: parse_autofit(autofit)?,
             text_insets: parse_text_insets(text_insets)?,
         };
@@ -2068,7 +2095,14 @@ impl PyPresentation {
         Ok(PyShapeEdit::from_core(receipt))
     }
 
-    #[pyo3(signature = (slide, geometry, *, x, y, width, height, fill = None, name = None))]
+    #[pyo3(signature = (
+        slide, geometry, *, x, y, width, height, fill = None, name = None,
+        text = None,
+        bold = None, italic = None, font_size = None,
+        color = None, font_family = None, underline = None, strike = None,
+        spacing_pt = None, baseline_pct = None, kern_pt = None, caps = None,
+        text_anchor = None
+    ))]
     #[allow(clippy::too_many_arguments)]
     fn add_shape(
         &self,
@@ -2080,13 +2114,42 @@ impl PyPresentation {
         height: i64,
         fill: Option<String>,
         name: Option<String>,
+        text: Option<String>,
+        bold: Option<bool>,
+        italic: Option<bool>,
+        font_size: Option<f64>,
+        color: Option<String>,
+        font_family: Option<String>,
+        underline: Option<String>,
+        strike: Option<String>,
+        spacing_pt: Option<f64>,
+        baseline_pct: Option<f64>,
+        kern_pt: Option<f64>,
+        caps: Option<&str>,
+        text_anchor: Option<&str>,
     ) -> PyResult<PyShapeEdit> {
         let slide_id = self.resolve_slide_id(slide)?;
+        let parsed_style = text_style(
+            bold,
+            italic,
+            font_size,
+            color,
+            font_family,
+            underline,
+            strike,
+            spacing_pt,
+            baseline_pct,
+            kern_pt,
+            caps,
+        )?;
         let draft = PresetShapeDraft {
             name: name.unwrap_or_else(|| geometry.clone()),
             geometry,
             rect: rect(x, y, width, height),
             fill,
+            text,
+            style: (parsed_style != TextStyle::default()).then_some(parsed_style),
+            text_anchor: parse_text_anchor(text_anchor)?,
         };
         let receipt = self.committed(self.presentation.add_shape(
             &self.edit_ctx(),
@@ -3024,12 +3087,14 @@ impl PyPresentation {
         export_outcome_json(&outcome).map_err(|error| PptxError::new_err(error.to_string()))
     }
 
-    /// `export_structured_json` rendered as Markdown from the same read.
-    fn export_markdown_json(&self, options: &str) -> PyResult<String> {
+    /// Exports the committed deck as Markdown with versioned anchors.
+    #[pyo3(signature = (options, markdown_options = "{}"))]
+    fn export_markdown_json(&self, options: &str, markdown_options: &str) -> PyResult<String> {
         let options = export_options(options)?;
+        let markdown = parse_markdown_options(markdown_options)?;
         let outcome = self
             .presentation
-            .export_markdown(&options)
+            .export_markdown_with_options(&options, &markdown)
             .map_err(map_error)?;
         export_outcome_json(&outcome).map_err(|error| PptxError::new_err(error.to_string()))
     }
