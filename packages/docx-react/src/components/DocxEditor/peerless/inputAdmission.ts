@@ -805,7 +805,7 @@ function latestSelection(session: DocxWorkerEditSession<PeerlessEchoIntent>, vie
     ? session.state.selection : snapshot.workerSelection;
 }
 
-function isCollapsed(selection: DocxCommandSelection | null | undefined): boolean {
+export function isCollapsed(selection: DocxCommandSelection | null | undefined): boolean {
   return !!selection && selection.anchor.story === selection.focus.story &&
     selection.anchor.paraId === selection.focus.paraId && selection.anchor.offset === selection.focus.offset;
 }
