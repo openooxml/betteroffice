@@ -1316,7 +1316,7 @@ impl Renderer {
             Some(open) => level == open + 1,
             None => false,
         };
-        let has_text = !text.is_empty() || marker.starts_with("- ");
+        let has_text = !text.trim().is_empty() || marker.starts_with("- ");
         self.open_paragraph = has_text.then_some(level);
         let interrupts = has_text && (marker.starts_with('-') || matches!(marker, "1." | "1)"));
         if nested && !interrupts { "\n" } else { "" }
@@ -1860,39 +1860,41 @@ mod tests {
 
     #[test]
     fn marker_free_empty_reply_gets_a_blank_line_after_comment_text() {
-        let mut content = exported(&deck_with_shapes(""));
-        let slide = &mut content.slides[0];
-        let PptxAnchor::Slide { slide_id } = &slide.anchor else {
-            unreachable!()
-        };
-        for (id, parent_id, text) in [("c0", None, "Text"), ("c1", Some("c0".into()), "")] {
-            slide.comments.push(ExportComment {
-                id: id.into(),
-                anchor: PptxAnchor::Comment {
-                    slide_id: slide_id.clone(),
-                    comment_id: id.into(),
-                    range: TextSpan {
-                        start: 0,
-                        end: units(text),
+        for reply in ["", " "] {
+            let mut content = exported(&deck_with_shapes(""));
+            let slide = &mut content.slides[0];
+            let PptxAnchor::Slide { slide_id } = &slide.anchor else {
+                unreachable!()
+            };
+            for (id, parent_id, text) in [("c0", None, "Text"), ("c1", Some("c0".into()), reply)] {
+                slide.comments.push(ExportComment {
+                    id: id.into(),
+                    anchor: PptxAnchor::Comment {
+                        slide_id: slide_id.clone(),
+                        comment_id: id.into(),
+                        range: TextSpan {
+                            start: 0,
+                            end: units(text),
+                        },
                     },
-                },
-                comment_id: id.into(),
-                author: None,
-                date: None,
-                parent_id,
-                resolved: false,
-                text: text.into(),
-            });
+                    comment_id: id.into(),
+                    author: None,
+                    date: None,
+                    parent_id,
+                    resolved: false,
+                    text: text.into(),
+                });
+            }
+            let markdown = PptxMarkdownOptions {
+                block_markers: Some(false),
+                ..Default::default()
+            };
+            let plain = render_pptx_markdown(&content, &markdown).unwrap();
+            assert_eq!(
+                plain.markdown,
+                "## Slide 1\n\n**Comments**\n\n- Text\n\n    -\n"
+            );
         }
-        let markdown = PptxMarkdownOptions {
-            block_markers: Some(false),
-            ..Default::default()
-        };
-        let plain = render_pptx_markdown(&content, &markdown).unwrap();
-        assert_eq!(
-            plain.markdown,
-            "## Slide 1\n\n**Comments**\n\n- Text\n\n    -\n"
-        );
     }
 
     #[test]

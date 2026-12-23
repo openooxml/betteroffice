@@ -7,4 +7,4 @@
 '@betteroffice/python-pptx': minor
 ---
 
-PowerPoint Markdown exports now accept `blockMarkers` (`block_markers` in Python and Rust), enabled by default. Turn it off to omit numbered block comments and return empty `anchors` while keeping notices for unsupported content.
+Add `blockMarkers` to PowerPoint Markdown exports, in a new last argument `markdownOptions` (Rust: `export_markdown_with_options`, `export_pptx_markdown_with_options`; Python: `block_markers`). `false` omits the numbered comments and leaves `anchors` empty. Rust struct literals of `PptxMarkdownOptions` must set `block_markers`.
