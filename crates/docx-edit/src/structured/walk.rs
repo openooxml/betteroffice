@@ -2,6 +2,8 @@
 //! through the batch projections and the retained source context, classifies headings and lists,
 //! projects revisions, records diagnostics and admits root blocks one at a time within the budget.
 
+mod boxes;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -14,6 +16,7 @@ use super::source::{
     RelationshipTarget, SourceComment, SourceMerge, TableLayout, Witness, cell_table, move_key,
     story_root,
 };
+use super::symbols::Symbols;
 use super::*;
 use crate::list_definitions::effective_list_state;
 use crate::list_marker::ListState;
@@ -23,7 +26,7 @@ use crate::read_types::{
     block_control_id, control_metadata, inline_control_id, nested_control_id, payload_json,
     payload_str as any_str,
 };
-use crate::seed::{SourceMetadata, numeric_field_instruction};
+use crate::seed::{SourceMetadata, StyleResolver, numeric_field_instruction};
 use crate::sticky_positions::sticky_offset;
 use crate::target::{EditTextView, StoryView, TextPosition, Views, drawing_from_payload};
 use crate::{
@@ -266,7 +269,9 @@ fn markdown_text_bytes(block: &Block) -> usize {
             return 0;
         }
         match &inline.content {
-            InlineKind::Text { text } => text
+            InlineKind::Text { text, display_text } => display_text
+                .as_deref()
+                .unwrap_or(text)
                 .chars()
                 .filter(|ch| !ch.is_whitespace())
                 .map(char::len_utf8)
@@ -302,90 +307,121 @@ fn markdown_text_bytes(block: &Block) -> usize {
 }
 
 /// Gives every node below `blocks` its export-tree id.
-fn number_blocks(blocks: &mut [Block], prefix: &str) {
+fn number_blocks(
+    blocks: &mut [Block],
+    prefix: &str,
+    boxes: &mut boxes::Boxes,
+    revisions: &[Revision],
+    wrappers: &[Revision],
+) {
     for (index, block) in blocks.iter_mut().enumerate() {
-        number_block(block, format!("{prefix}.b{index}"));
+        number_block(
+            block,
+            format!("{prefix}.b{index}"),
+            boxes,
+            revisions,
+            wrappers,
+        );
     }
 }
 
-fn number_block(block: &mut Block, id: String) {
+fn number_block(
+    block: &mut Block,
+    id: String,
+    boxes: &mut boxes::Boxes,
+    revisions: &[Revision],
+    wrappers: &[Revision],
+) {
     match &mut block.content {
         BlockKind::Paragraph { paragraph }
         | BlockKind::Heading { paragraph, .. }
-        | BlockKind::ListItem { paragraph, .. } => number_inlines(&mut paragraph.inlines, &id),
+        | BlockKind::ListItem { paragraph, .. } => {
+            number_inlines(&mut paragraph.inlines, &id, &id, boxes, revisions, wrappers)
+        }
         BlockKind::Table { table } => {
             for (row_index, row) in table.rows.iter_mut().enumerate() {
                 for (cell_index, cell) in row.cells.iter_mut().enumerate() {
                     number_blocks(
                         &mut cell.blocks,
                         &format!("{id}.r{row_index}.c{cell_index}"),
+                        boxes,
+                        revisions,
+                        wrappers,
                     );
                 }
             }
         }
-        BlockKind::ContentControl { blocks, .. } => number_blocks(blocks, &id),
+        BlockKind::ContentControl { blocks, .. } => {
+            number_blocks(blocks, &id, boxes, revisions, wrappers)
+        }
         _ => {}
     }
     block.id = id;
 }
 
-fn number_inlines(inlines: &mut [Inline], prefix: &str) {
-    for (index, inline) in inlines.iter_mut().enumerate() {
+fn number_inlines(
+    inlines: &mut Vec<Inline>,
+    prefix: &str,
+    owner: &str,
+    boxes: &mut boxes::Boxes,
+    revisions: &[Revision],
+    wrappers: &[Revision],
+) {
+    let mut index = 0;
+    inlines.retain_mut(|inline| {
         let id = format!("{prefix}.i{index}");
+        let enclosing = || [inline.revisions.as_slice(), wrappers].concat();
         match &mut inline.content {
-            InlineKind::ContentControl { inlines, .. } => number_inlines(inlines, &id),
-            InlineKind::Field { cached_result, .. } => match cached_result {
-                CachedResult::Inline { inlines } => number_inlines(inlines, &id),
-                CachedResult::Blocks { blocks } => number_blocks(blocks, &id),
-                CachedResult::Missing => {}
-            },
-            _ => {}
+            InlineKind::ContentControl { inlines, .. }
+            | InlineKind::Field {
+                cached_result: CachedResult::Inline { inlines },
+                ..
+            } => number_inlines(inlines, &id, owner, boxes, revisions, &enclosing()),
+            InlineKind::Field {
+                cached_result: CachedResult::Blocks { blocks },
+                ..
+            } => number_blocks(blocks, &id, boxes, revisions, &enclosing()),
+            _ => {
+                if !inline.id.is_empty() {
+                    let inherited = [inline.revisions.as_slice(), wrappers, revisions].concat();
+                    if boxes.attach(&inline.id, owner, &inherited) {
+                        return false;
+                    }
+                }
+                for revision in revisions {
+                    if !inline.revisions.contains(revision) {
+                        inline.revisions.push(revision.clone());
+                    }
+                }
+            }
         }
+        index += 1;
         inline.id = id;
+        true
+    });
+}
+
+fn adjacent(before: &Anchor, after: &Anchor) -> bool {
+    match (before, after) {
+        (Anchor::Range(before), Anchor::Range(after)) => {
+            before.story == after.story && before.view == after.view && before.end == after.start
+        }
+        _ => before == after,
     }
 }
 
-/// Joins adjacent text of one attribution whose ranges continue each other, so the stream's
-/// chunking never shows.
-fn canonicalize(inlines: Vec<Inline>) -> Vec<Inline> {
-    let mut output: Vec<Inline> = Vec::with_capacity(inlines.len());
-    for inline in inlines {
-        if let Some(inline) = join(output.last_mut(), inline) {
-            output.push(inline);
-        }
+/// Adds text to the text it continues and returns the extra display bytes the join creates.
+/// Text on both sides of a drawing replaced by quotes joins `across_box`.
+fn join(previous: Option<&mut Inline>, inline: &Inline, across_box: bool) -> Option<usize> {
+    let previous = previous?;
+    if !across_box && !adjacent(&previous.anchor, &inline.anchor) {
+        return None;
     }
-    output
-}
-
-/// Adds text to the text it continues, or returns the inline.
-fn join(previous: Option<&mut Inline>, inline: Inline) -> Option<Inline> {
-    let Some(previous) = previous else {
-        return Some(inline);
-    };
-    let (InlineKind::Text { text: left }, InlineKind::Text { text: right }) =
-        (&mut previous.content, &inline.content)
-    else {
-        return Some(inline);
-    };
-    if previous.marks != inline.marks
-        || previous.link != inline.link
-        || previous.revisions != inline.revisions
-    {
-        return Some(inline);
+    let extra = previous.join_text(inline)?;
+    if let (Anchor::Range(before), Anchor::Range(after)) = (&mut previous.anchor, &inline.anchor) {
+        before.end = after.end.clone();
     }
-    match (&mut previous.anchor, &inline.anchor) {
-        (Anchor::Range(before), Anchor::Range(after))
-            if before.story == after.story
-                && before.view == after.view
-                && before.end == after.start =>
-        {
-            before.end = after.end.clone();
-        }
-        (before, after) if !matches!(before, Anchor::Range(_)) && before == after => {}
-        _ => return Some(inline),
-    }
-    left.push_str(right);
-    None
+    Some(extra)
 }
 
 /// Splits `text` after `units` UTF-16 units, at the nearest character boundary.
@@ -638,6 +674,7 @@ struct Exporter<'a> {
     source: Option<&'a SourceMetadata>,
     package_depth: usize,
     content: DocxStructuredContent,
+    boxes: boxes::Boxes,
     budget: Budget,
     /// The root subtree under construction: its blocks and a lower bound of its size.
     building: (usize, usize),
@@ -650,6 +687,7 @@ struct Exporter<'a> {
     counts: BTreeMap<DiagnosticCode, usize>,
     stopped: bool,
     excluded_revision: bool,
+    styles_disagree_on_hidden: bool,
     show_hidden: bool,
     sections: Vec<Section>,
     /// The index in `sections` of the section each paragraph ends.
@@ -658,6 +696,8 @@ struct Exporter<'a> {
     comment_ids: BTreeSet<String>,
     /// Private documents for comment bodies and field results, one per walk reading at once.
     scratch: Vec<Rc<EditingDoc>>,
+    /// The document's styles as every private document is seeded with them.
+    scratch_styles: Option<StyleResolver>,
     /// How many private documents a walk is reading now: the first that many, which seeding
     /// never writes to.
     reading: usize,
@@ -672,13 +712,9 @@ struct Exporter<'a> {
 
 /// Exports `doc`. A walk that has to stop is repeated with room kept for the truncation
 /// diagnostic, so content that fits exactly is never truncated.
-pub(super) fn export(
-    doc: &EditingDoc,
-    options: &Resolved,
-    scope: AnchorScope,
-) -> DocxStructuredContent {
+pub(super) fn export(doc: &EditingDoc, options: &Resolved, scope: AnchorScope) -> Exported {
     let content = walk(doc, options, scope, false);
-    if content.truncated && options.text_limit.is_none() {
+    if content.structure.truncated && options.text_limit.is_none() {
         walk(doc, options, scope, true)
     } else {
         content
@@ -692,12 +728,7 @@ pub(super) fn has_stories(doc: &EditingDoc) -> bool {
         .is_some_and(|stories| crate::live_stories(&stories, &txn).next().is_some())
 }
 
-fn walk(
-    doc: &EditingDoc,
-    options: &Resolved,
-    scope: AnchorScope,
-    reserve: bool,
-) -> DocxStructuredContent {
+fn walk(doc: &EditingDoc, options: &Resolved, scope: AnchorScope, reserve: bool) -> Exported {
     let source = doc.source_metadata();
     walk_with(
         doc,
@@ -711,7 +742,7 @@ fn walk(
     )
 }
 
-fn walk_with(doc: &EditingDoc, mut exporter: Exporter<'_>) -> DocxStructuredContent {
+fn walk_with(doc: &EditingDoc, mut exporter: Exporter<'_>) -> Exported {
     let txn = doc.yrs_doc().transact();
     exporter.story_ids = txn
         .get_map(crate::STORIES)
@@ -758,6 +789,8 @@ impl<'a> Exporter<'a> {
         } else {
             0
         };
+        let styles_disagree_on_hidden =
+            options.markdown && source.is_some_and(SourceMetadata::styles_disagree_on_hidden);
         Self {
             options,
             source,
@@ -772,6 +805,7 @@ impl<'a> Exporter<'a> {
                 visited: 0,
             },
             content,
+            boxes: boxes::Boxes::default(),
             building: (0, 0),
             pending: Vec::new(),
             row_diagnostics: Vec::new(),
@@ -779,13 +813,14 @@ impl<'a> Exporter<'a> {
             counts: BTreeMap::new(),
             stopped: false,
             excluded_revision: false,
-            show_hidden: options.markdown
-                && source.is_some_and(SourceMetadata::styles_disagree_on_hidden),
+            styles_disagree_on_hidden,
+            show_hidden: styles_disagree_on_hidden,
             sections: Vec::new(),
             section_ends: HashMap::new(),
             story_ids: BTreeSet::new(),
             comment_ids: BTreeSet::new(),
             scratch: Vec::new(),
+            scratch_styles: None,
             reading: 0,
             scratch_stories: 0,
             projected_result: None,
@@ -796,6 +831,15 @@ impl<'a> Exporter<'a> {
 
     fn view(&self) -> RevisionView {
         self.options.view
+    }
+
+    fn show_form_state(&self) -> bool {
+        self.options.form_state && self.wrappers == self.boxes.outer_wrappers
+    }
+
+    fn hidden_atom(&self, base: &Atom) -> bool {
+        self.options.markdown
+            && matches!(&base.marks, Some(marks) if marks.contains(&FormattingMark::Hidden))
     }
 
     fn marks(&mut self, attr: impl Fn(&str) -> Option<Any>) -> Option<Vec<FormattingMark>> {
@@ -880,6 +924,9 @@ impl<'a> Exporter<'a> {
 
     /// Accounts for one inline of the subtree under construction.
     fn grow_inline(&mut self, inline: &Inline) -> bool {
+        if self.boxes.replaces(&inline.id) {
+            return !self.stopped;
+        }
         let leaf = match &inline.content {
             InlineKind::ContentControl { .. } | InlineKind::Field { .. } => 0,
             _ => json_len(inline),
@@ -887,23 +934,57 @@ impl<'a> Exporter<'a> {
         self.grow(0, leaf)
     }
 
+    fn text_inline(&mut self, text: &str, symbols: Option<Symbols>) -> Option<InlineKind> {
+        let display_text = symbols.and_then(|fonts| fonts.display_text(text));
+        if let Some(shown) = &display_text
+            && !self.grow(0, shown.len())
+        {
+            return None;
+        }
+        Some(InlineKind::Text {
+            text: text.to_owned(),
+            display_text,
+        })
+    }
+
+    /// Joins adjacent text of one attribution, looking past drawings replaced by quotes.
+    fn canonicalize(&mut self, inlines: Vec<Inline>) -> Vec<Inline> {
+        let mut output: Vec<Inline> = Vec::with_capacity(inlines.len());
+        let mut visible_end = 0;
+        for inline in inlines {
+            if self.boxes.replaces(&inline.id) {
+                output.push(inline);
+                continue;
+            }
+            let across_box = visible_end < output.len();
+            if let Some(extra) = join(output[..visible_end].last_mut(), &inline, across_box) {
+                if extra > 0 && !self.grow(0, extra) {
+                    break;
+                }
+            } else {
+                output.push(inline);
+                visible_end = output.len();
+            }
+        }
+        output
+    }
+
     /// Adds text to the subtree under construction, joined to the text it continues at `from` or
-    /// later, so a split into runs costs no more than its output.
+    /// later, so a split into runs costs no more than its output. [`Self::text_inline`] has
+    /// already accounted for its display text.
     fn push_text(&mut self, inlines: &mut Vec<Inline>, from: usize, inline: Inline) -> bool {
-        let InlineKind::Text { text } = &inline.content else {
+        let InlineKind::Text { text, .. } = &inline.content else {
             return false;
         };
         let bytes = text.len();
-        match join(inlines[from..].last_mut(), inline) {
-            Some(inline) => {
-                let fits = self.grow(0, bytes + INLINE_OVERHEAD);
-                if fits {
-                    inlines.push(inline);
-                }
-                fits
-            }
-            None => self.grow(0, bytes),
+        if let Some(extra) = join(inlines[from..].last_mut(), &inline, false) {
+            return self.grow(0, bytes + extra);
         }
+        let fits = self.grow(0, bytes + INLINE_OVERHEAD);
+        if fits {
+            inlines.push(inline);
+        }
+        fits
     }
 
     /// `diagnostics` after the per-code and total caps, with the counts that would result.
@@ -990,12 +1071,20 @@ impl<'a> Exporter<'a> {
         }
         let story_index = self.content.stories.len() - 1;
         let block_index = self.content.stories[story_index].blocks.len();
-        number_block(&mut built.block, format!("s{story_index}.b{block_index}"));
+        number_block(
+            &mut built.block,
+            format!("s{story_index}.b{block_index}"),
+            &mut self.boxes,
+            &[],
+            &[],
+        );
+        let (box_blocks, box_bytes) = std::mem::take(&mut self.boxes.cost);
         let (admitted, counts) = self.admit(built.diagnostics);
         self.reset_building();
         if !self.stopped {
-            let blocks = count_block(&built.block);
+            let blocks = count_block(&built.block) + box_blocks;
             let cost = json_len(&built.block)
+                + box_bytes
                 + usize::from(block_index > 0)
                 + self.diagnostics_cost(&admitted);
             if self.budget.blocks + blocks <= self.budget.max_blocks
@@ -1089,11 +1178,14 @@ impl<'a> Exporter<'a> {
         )
     }
 
-    fn finish(mut self) -> DocxStructuredContent {
+    fn finish(mut self) -> Exported {
         if self.content.truncated {
             self.content.diagnostics.push(self.truncation_note());
         }
-        self.content
+        Exported {
+            structure: self.content,
+            boxes: self.boxes.by_block,
+        }
     }
 
     /// Whether content of `size` stream units or source bytes can be read into the export's
@@ -1121,6 +1213,22 @@ impl<'a> Exporter<'a> {
         story_text(txn, story).map_or(0, |text| yrs::Text::len(&text, txn) as usize)
     }
 
+    fn empty_control_story<T: ReadTxn>(
+        &self,
+        views: &Views<'_, T>,
+        prov: &Prov,
+        story: &str,
+    ) -> bool {
+        let source = match prov {
+            Prov::Main => self.read().map(|read| &read.provenance),
+            Prov::Scratch(scratch) => Some(&scratch.provenance),
+        };
+        Self::story_units(views, story) == 1
+            && source.is_none_or(|source| {
+                !source.by_story.contains_key(story) && !source.raw_blocks.contains_key(story)
+            })
+    }
+
     /// Stops the export before a story whose projection would outgrow the remaining budget.
     fn projectable<T: ReadTxn>(&mut self, views: &Views<'_, T>, story: &str) -> bool {
         if self.fits(Self::story_units(views, story)) {
@@ -1142,8 +1250,12 @@ impl<'a> Exporter<'a> {
         }
         let doc = Rc::clone(&self.scratch[self.reading]);
         doc.package_depth.set(self.package_depth);
+        let source = self.source;
+        let styles = self
+            .scratch_styles
+            .get_or_insert_with(|| source.map(SourceMetadata::styles).unwrap_or_default());
         let provenance =
-            crate::seed::seed_blocks(&doc, self.source, &[(story.to_owned(), blocks)])?;
+            crate::seed::seed_styled_blocks(&doc, styles, &[(story.to_owned(), blocks)])?;
         Ok((doc, provenance))
     }
 
@@ -2440,7 +2552,13 @@ impl<'a> Exporter<'a> {
                     ));
                 }
                 let control = control_metadata(control_id, |key| payload.get(key));
-                if present(payload.get("value")).is_some() {
+                let state = if self.show_form_state() {
+                    forms::control(&payload)
+                        .filter(|_| self.empty_control_story(views, &ctx.prov, &child))
+                } else {
+                    None
+                };
+                if state.is_none() && present(payload.get("value")).is_some() {
                     self.note(
                         DiagnosticCode::LegacyControlValue,
                         Severity::Warning,
@@ -2448,7 +2566,25 @@ impl<'a> Exporter<'a> {
                         "An authored value replaces this control's content when the document is saved; the export shows its current content.",
                     );
                 }
-                let blocks = self.nested(views, ctx, &child, depth, list, &anchor);
+                let mut blocks = self.nested(views, ctx, &child, depth, list, &anchor);
+                if let Some(content) = state
+                    && let [block] = blocks.as_mut_slice()
+                    && let BlockKind::Paragraph { paragraph }
+                    | BlockKind::Heading { paragraph, .. }
+                    | BlockKind::ListItem { paragraph, .. } = &mut block.content
+                {
+                    let inline = Inline {
+                        id: String::new(),
+                        anchor: anchor.clone(),
+                        marks: self.marks(|key| chunk.attrs.get(key).cloned()),
+                        link: link_of(chunk.attrs.get("hyperlink")),
+                        revisions: Vec::new(),
+                        content,
+                    };
+                    if self.grow_inline(&inline) {
+                        paragraph.inlines.push(inline);
+                    }
+                }
                 Some(Block {
                     id: String::new(),
                     anchor,
@@ -3280,6 +3416,7 @@ impl<'a> Exporter<'a> {
             };
             match &chunk.kind {
                 ChunkKind::Text(text) => {
+                    let symbols = Symbols::from_attrs(|key| chunk.attrs.get(key));
                     let mut raw = chunk.start;
                     let mut rest = text.as_str();
                     loop {
@@ -3313,6 +3450,9 @@ impl<'a> Exporter<'a> {
                             if segment.is_empty() {
                                 continue;
                             }
+                            let Some(content) = self.text_inline(segment, symbols) else {
+                                break;
+                            };
                             let width = segment.encode_utf16().count() as u32;
                             let text = Inline {
                                 id: String::new(),
@@ -3320,9 +3460,7 @@ impl<'a> Exporter<'a> {
                                 marks: marks.clone(),
                                 link: link.clone(),
                                 revisions: revisions.clone(),
-                                content: InlineKind::Text {
-                                    text: segment.to_owned(),
-                                },
+                                content,
                             };
                             if !self.push_text(&mut inlines, joins_from, text) {
                                 break;
@@ -3368,6 +3506,7 @@ impl<'a> Exporter<'a> {
                         &payload,
                         Atom {
                             anchor,
+                            symbols: Symbols::from_attrs(|key| chunk.attrs.get(key)),
                             marks: marks.clone(),
                             link: link.clone(),
                             revisions: revisions.clone(),
@@ -3391,7 +3530,7 @@ impl<'a> Exporter<'a> {
         for (_, record) in records {
             inlines.extend(self.record_inline(&paragraph_anchor, record));
         }
-        canonicalize(inlines)
+        self.canonicalize(inlines)
     }
 
     fn omitted_inline(&mut self, anchor: &Anchor, element: String) -> Inline {
@@ -3430,6 +3569,7 @@ impl<'a> Exporter<'a> {
         depth: usize,
     ) -> Inline {
         let anchor = base.anchor.clone();
+        let mut id = String::new();
         let content = match kind {
             "break" => InlineKind::Break {
                 break_type: BreakType::Line,
@@ -3509,16 +3649,29 @@ impl<'a> Exporter<'a> {
                     };
                     any_map(previews.first())
                 });
-                self.note(
-                    DiagnosticCode::UnsupportedContent,
-                    Severity::Warning,
-                    Some(anchor.clone()),
-                    if preview.is_some() {
-                        format!("An inline {element} stays in the package; only its image preview is represented in the export.")
-                    } else {
-                        format!("An inline {element} is not represented in the export; it stays in the package.")
-                    },
-                );
+                if self.options.form_state
+                    && let Some(shape) = self.read_shape(payload.get("textBoxJson"), &base)
+                {
+                    id = self.box_stories(ctx, payload, &shape, &base, depth, preview.is_some());
+                }
+                if !self.boxes.replaces(&id) {
+                    self.note(
+                        DiagnosticCode::UnsupportedContent,
+                        Severity::Warning,
+                        Some(anchor.clone()),
+                        if preview.is_some() {
+                            format!(
+                                "An inline {element} stays in the package; only its image \
+                                 preview is represented in the export."
+                            )
+                        } else {
+                            format!(
+                                "An inline {element} is not represented in the export; \
+                                 it stays in the package."
+                            )
+                        },
+                    );
+                }
                 match preview {
                     Some(preview) => {
                         self.image(ctx, preview, &anchor, drawing_from_payload(payload, false))
@@ -3562,9 +3715,10 @@ impl<'a> Exporter<'a> {
             _ => {
                 let (element, alt_text) = match kind {
                     "shape" => {
-                        let shape = any_str(payload.get("shapeJson"))
-                            .filter(|json| self.fits(json.len()))
-                            .and_then(|json| payload_json(json, self.package_depth));
+                        let shape = self.read_shape(payload.get("shapeJson"), &base);
+                        if let Some(shape) = &shape {
+                            id = self.box_stories(ctx, payload, shape, &base, depth, false);
+                        }
                         let text_box = shape.as_ref().is_some_and(|shape| {
                             shape
                                 .pointer("/textBody/content")
@@ -3583,12 +3737,14 @@ impl<'a> Exporter<'a> {
                     "horizontalRule" => ("v:rect", None),
                     other => (other, None),
                 };
-                self.note(
-                    DiagnosticCode::UnsupportedContent,
-                    Severity::Warning,
-                    Some(anchor.clone()),
-                    format!("An inline {element} is not represented in the export."),
-                );
+                if !self.boxes.replaces(&id) {
+                    self.note(
+                        DiagnosticCode::UnsupportedContent,
+                        Severity::Warning,
+                        Some(anchor.clone()),
+                        format!("An inline {element} is not represented in the export."),
+                    );
+                }
                 InlineKind::Unsupported {
                     element: element.to_owned(),
                     alt_text,
@@ -3597,7 +3753,7 @@ impl<'a> Exporter<'a> {
             }
         };
         Inline {
-            id: String::new(),
+            id,
             anchor: base.anchor,
             marks: base.marks,
             link: base.link,
@@ -3701,11 +3857,17 @@ impl<'a> Exporter<'a> {
         } || present(payload.get("resultProjection")).is_some();
         let nodes = data.as_ref().map(result_nodes).unwrap_or_default();
         let projected = self.projected_result.take();
+        if self.show_form_state()
+            && projected.is_none()
+            && let Some(data) = &data
+            && let Some(state) = forms::field(&field_type, data, &nodes)
+        {
+            return state;
+        }
         let hides_blocks = numeric_field_instruction(&instruction)
             && matches!(payload.get("fieldResultBlocks"), Some(Any::Array(ids)) if !ids.is_empty());
         let outer = self.show_hidden;
-        let hidden = self.options.markdown
-            && matches!(&base.marks, Some(marks) if marks.contains(&FormattingMark::Hidden));
+        let hidden = self.hidden_atom(base);
         self.show_hidden |= self.options.markdown && !hidden;
         let cached_result = if hides_blocks {
             let mut blocks = Vec::new();
@@ -3737,16 +3899,19 @@ impl<'a> Exporter<'a> {
                 ),
             }
         } else if simple_result(&nodes) {
+            let attrs = self.source.zip(nodes.first()).and_then(|(source, run)| {
+                source.result_run_attrs(ctx.paragraph_style.as_deref(), run, display)
+            });
+            let symbols = attrs.as_ref().map_or(base.symbols, |attrs| {
+                Symbols::from_attrs(|key| attrs.get(key))
+            });
             CachedResult::Inline {
-                inlines: if display.is_empty() || !self.grow(0, display.len() + INLINE_OVERHEAD) {
-                    Vec::new()
-                } else {
+                inlines: if !display.is_empty()
+                    && self.grow(0, display.len() + INLINE_OVERHEAD)
+                    && let Some(content) = self.text_inline(display, symbols)
+                {
                     let mut marks = base.marks.clone();
-                    if hidden
-                        && !self.source.zip(nodes.first()).is_some_and(|(source, run)| {
-                            source.hidden_result_run(ctx.paragraph_style.as_deref(), run, display)
-                        })
-                    {
+                    if hidden && !any_flag(attrs.as_ref().and_then(|attrs| attrs.get("hidden"))) {
                         marks = self.without_hidden(marks.unwrap_or_default());
                     }
                     vec![Inline {
@@ -3755,10 +3920,10 @@ impl<'a> Exporter<'a> {
                         marks,
                         link: base.link.clone(),
                         revisions: Vec::new(),
-                        content: InlineKind::Text {
-                            text: display.to_owned(),
-                        },
+                        content,
                     }]
+                } else {
+                    Vec::new()
                 },
             }
         } else {
@@ -3833,7 +3998,7 @@ impl<'a> Exporter<'a> {
         if !pending.is_empty() {
             output.extend(self.result_inlines(ctx, &pending, owner, depth));
         }
-        canonicalize(output)
+        self.canonicalize(output)
     }
 
     fn result_inlines(
@@ -3879,45 +4044,24 @@ impl<'a> Exporter<'a> {
             "formatting": { "styleId": ctx.paragraph_style },
             "content": nodes,
         });
-        let (doc, provenance) = match self.seed_scratch(&story, &[paragraph]) {
-            Ok(seeded) => seeded,
-            Err(_) => {
-                self.note(
-                    DiagnosticCode::UnsupportedContent,
-                    Severity::Warning,
-                    Some(owner.clone()),
-                    "The field's cached result could not be read.",
-                );
-                return None;
-            }
-        };
-        let prov = Prov::Scratch(Rc::new(ScratchProv {
-            provenance,
-            raw_anchors: HashMap::new(),
-        }));
         let before = self.building.0;
+        let boxes = self.boxes.read;
         self.wrappers += usize::from(!output);
-        self.reading += 1;
-        let built = {
-            let txn = doc.yrs_doc().transact();
-            let mut list = effective_list_state(self.source, &txn);
-            let mut views = Views::new(&doc, &txn);
-            self.story_blocks(
-                &mut views,
-                &story,
-                prov,
-                Some(ctx.anchor(owner.clone())),
-                ctx.part.clone(),
-                depth + 1,
-                &mut list,
-                false,
-            )
-        };
-        self.reading -= 1;
+        let built = self.scratch_blocks(ctx, &story, &[paragraph], owner, depth);
         if !output {
             self.wrappers -= 1;
-            self.building.0 = before;
+            // Only the boxes inside the wrapper are output.
+            self.building.0 = before + self.boxes.read - boxes;
         }
+        let Ok(built) = built else {
+            self.note(
+                DiagnosticCode::UnsupportedContent,
+                Severity::Warning,
+                Some(owner.clone()),
+                "The field's cached result could not be read.",
+            );
+            return None;
+        };
         let mut blocks = built.into_iter().map(|built| {
             self.pending.extend(built.diagnostics);
             built.block
@@ -3943,6 +4087,17 @@ impl<'a> Exporter<'a> {
         records: Vec<Record>,
         depth: usize,
     ) -> Inline {
+        let items: &[Any] = match payload.get("content") {
+            Some(Any::Array(items)) => items,
+            _ => &[],
+        };
+        if self.show_form_state()
+            && items.is_empty()
+            && records.is_empty()
+            && let Some(content) = forms::control(payload)
+        {
+            return base.inline(content);
+        }
         let control_anchor = ctx.anchor(Anchor::Control {
             story: ctx.story.clone(),
             control_id: control_id.clone(),
@@ -3958,10 +4113,6 @@ impl<'a> Exporter<'a> {
         }
         let mut inlines = Vec::new();
         let mut nested = 0usize;
-        let items: &[Any] = match payload.get("content") {
-            Some(Any::Array(items)) => items,
-            _ => &[],
-        };
         let (positioned, trailing): (Vec<Record>, Vec<Record>) = records
             .into_iter()
             .partition(|record| record.control_offset().is_some());
@@ -4002,6 +4153,7 @@ impl<'a> Exporter<'a> {
             }
             let child = Atom {
                 anchor: control_anchor.clone(),
+                symbols: Symbols::from_attrs(|key| attrs.and_then(|attrs| attrs.get(key))),
                 marks: self.marks(attr),
                 link: link_of(attrs.and_then(|attrs| attrs.get("hyperlink"))),
                 revisions: match self.view() {
@@ -4032,10 +4184,10 @@ impl<'a> Exporter<'a> {
                             if segment.is_empty() {
                                 continue;
                             }
-                            let text = child.inline(InlineKind::Text {
-                                text: segment.to_owned(),
-                            });
-                            if !self.push_text(&mut inlines, 0, text) {
+                            let Some(content) = self.text_inline(segment, child.symbols) else {
+                                break;
+                            };
+                            if !self.push_text(&mut inlines, 0, child.inline(content)) {
                                 break;
                             }
                         }
@@ -4087,7 +4239,7 @@ impl<'a> Exporter<'a> {
             revisions: base.revisions,
             content: InlineKind::ContentControl {
                 control,
-                inlines: canonicalize(inlines),
+                inlines: self.canonicalize(inlines),
             },
         }
     }
@@ -4097,6 +4249,7 @@ impl<'a> Exporter<'a> {
 #[derive(Clone)]
 struct Atom {
     anchor: Anchor,
+    symbols: Option<Symbols>,
     marks: Option<Vec<FormattingMark>>,
     link: Option<Link>,
     revisions: Vec<Revision>,
@@ -4768,7 +4921,7 @@ mod tests {
         crate::seed_from_docx(&doc, &package(&body)).unwrap();
         let options = Resolved::new(&ExportOptions::new(RevisionView::Accepted)).unwrap();
         let full = walk(&doc, &options, AnchorScope::Session, false);
-        let full = &full.stories[0].blocks;
+        let full = &full.structure.stories[0].blocks;
         assert_eq!(full.len(), 2);
         let mut counts = Vec::new();
         for limit in 1..40 {
@@ -4776,7 +4929,7 @@ mod tests {
             let mut exporter =
                 Exporter::new(&options, source.as_deref(), 0, AnchorScope::Session, false);
             exporter.budget.max_visited = limit;
-            let content = walk_with(&doc, exporter);
+            let content = walk_with(&doc, exporter).structure;
             let blocks = &content.stories[0].blocks;
             assert_eq!(blocks.as_slice(), &full[..blocks.len()]);
             counts.push(blocks.len());
@@ -4833,7 +4986,7 @@ mod tests {
                 !views.built("body", EditTextView::Accepted),
                 "{stories:?} projected the whole body"
             );
-            let content = exporter.finish();
+            let content = exporter.finish().structure;
             assert_eq!(content.truncated, stories.contains(&StorySelection::Body));
             let comment = content
                 .stories
@@ -4853,10 +5006,12 @@ mod tests {
             }
             if stories.contains(&StorySelection::Body) {
                 let first = &content.stories[0].blocks[0];
+                let BlockKind::Paragraph { paragraph } = &first.content else {
+                    panic!("expected a paragraph");
+                };
                 assert!(matches!(
-                    &first.content,
-                    BlockKind::Paragraph { paragraph }
-                        if matches!(&paragraph.inlines[..], [Inline { content: InlineKind::Text { text }, .. }] if text == "Manual")
+                    &paragraph.inlines[..],
+                    [Inline { content: InlineKind::Text { text, .. }, .. }] if text == "Manual"
                 ));
             }
         }
@@ -4877,8 +5032,8 @@ mod tests {
         };
         let options = Resolved::for_markdown(&options, false).unwrap();
         let content = export(&doc, &options, AnchorScope::Session);
-        assert!(content.truncated);
-        assert_eq!(content.stories[0].blocks.len(), 5);
+        assert!(content.structure.truncated);
+        assert_eq!(content.structure.stories[0].blocks.len(), 5);
     }
 
     #[test]
@@ -4894,7 +5049,7 @@ mod tests {
         let options = Resolved::new(&ExportOptions::new(RevisionView::Accepted)).unwrap();
         let mut exporter = Exporter::new(&options, None, 0, AnchorScope::Session, false);
         exporter.budget.max_visited = 5;
-        let content = walk_with(&doc, exporter);
+        let content = walk_with(&doc, exporter).structure;
         assert!(content.truncated);
         let texts: Vec<String> = content.stories[0]
             .blocks
@@ -4904,7 +5059,7 @@ mod tests {
                     .inlines
                     .iter()
                     .map(|inline| match &inline.content {
-                        InlineKind::Text { text } => text.as_str(),
+                        InlineKind::Text { text, .. } => text.as_str(),
                         _ => "",
                     })
                     .collect(),

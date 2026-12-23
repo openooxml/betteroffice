@@ -1313,7 +1313,7 @@ Structure, table, conditional-format and defined-name edits refuse `history: 'no
 `exportDocxStructured` reads a DOCX into read-only JSON: ordered stories of
 headings, paragraphs, list items, tables and content controls, with the location
 of every block and inline and a diagnostic for everything omitted or not
-represented. `exportDocxMarkdown` renders the same content as Markdown with a
+represented. `exportDocxMarkdown` writes the content as Markdown with a
 marker per block.
 
 ```ts
@@ -1331,13 +1331,19 @@ const { markdown, anchors } = await exportDocxMarkdown(bytes, {
 selects headers, footers, footnotes, endnotes or comments; omitted stories,
 formatting and revision content are listed in `diagnostics`. Ranges use the edit
 batch offsets (UTF-16, one U+FFFC per inline atom) in the view they name.
+Text inlines keep the stored `text` for offsets. When a symbol font changes
+what a reader sees, Markdown uses the inline's `displayText`.
 A list number its format cannot write, such as a Roman numeral past 3,999, is
 drawn and exported without a marker, with an `unsupported-numbering` diagnostic.
 Fields export their cached result and are never evaluated; images export alt
 text and relationship metadata, not image data. An `equation` inline
 holds the equation as `latex` (null when it cannot be read), its letters as
 `text`, and `display` when Word shows it on its own line; Markdown writes the
-LaTeX between `$` signs, or `$$` for a display equation. On a live session,
+LaTeX between `$` signs, or `$$` for a display equation. Only direct Markdown export
+includes the text of text boxes and the state of empty checkbox and drop-down
+fields and empty checkbox controls. `exportDocxMarkdown` leaves out text that
+Word hides. A live session does the same, but prints hidden text once the
+document has been changed. On a live session,
 `session.exportStructured(options)` and `session.exportMarkdown(options)` return
 the content with the version its anchors belong to, without committing or
 publishing anything, and `session.headings(story)` lists a story's headings

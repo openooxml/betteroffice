@@ -55,7 +55,7 @@ fn inlines(block: &Block) -> &[Inline] {
 
 fn label(inline: &Inline) -> String {
     match &inline.content {
-        InlineKind::Text { text } => text.clone(),
+        InlineKind::Text { text, .. } => text.clone(),
         InlineKind::Tab => "<tab>".to_owned(),
         InlineKind::Break { break_type } => format!("<{break_type:?}>"),
         InlineKind::Image { .. } => "<image>".to_owned(),
@@ -316,6 +316,7 @@ fn a_span_past_the_last_row_does_not_cost_the_table_its_rows() {
     };
     paragraph.inlines[0].content = InlineKind::Text {
         text: "x".repeat(2_000),
+        display_text: None,
     };
     let full = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
     let limit = MarkdownOptions {
@@ -799,6 +800,292 @@ fn complex_field(instruction: &str, result: &str) -> String {
     format!(
         r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">{instruction}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{result}<w:r><w:fldChar w:fldCharType="end"/></w:r>"#
     )
+}
+
+fn form_field(kind: &str, data: &str, result: &str) -> String {
+    complex_field(kind, result).replace(
+        r#"<w:fldChar w:fldCharType="begin"/>"#,
+        &format!(r#"<w:fldChar w:fldCharType="begin"><w:ffData>{data}</w:ffData></w:fldChar>"#),
+    )
+}
+
+fn checkbox(state: &str, result: &str) -> String {
+    form_field(
+        "FORMCHECKBOX",
+        &format!("<w:checkBox>{state}</w:checkBox>"),
+        result,
+    )
+}
+
+fn form_paragraph(content: &str) -> String {
+    para("0E810001", &format!("{}{content}{}", run("L"), run("R")))
+}
+
+fn form_markdown(xml: &str, expected: &str, notes: &[DiagnosticCode]) {
+    let bytes = Package::new(xml).bytes();
+    let result = export_docx_markdown(&bytes, &options(RevisionView::Accepted)).unwrap();
+    assert!(result.markdown.contains(expected), "{}", result.markdown);
+    let fields: Vec<_> = result
+        .diagnostics
+        .iter()
+        .map(|note| note.code)
+        .filter(|code| {
+            matches!(
+                code,
+                DiagnosticCode::FieldCachedResult | DiagnosticCode::MissingFieldResult
+            )
+        })
+        .collect();
+    assert_eq!(fields, notes);
+}
+
+#[test]
+fn markdown_shows_legacy_checkboxes_without_results() {
+    let checked = checkbox("<w:checked/>", "");
+    let unchecked = checkbox("", "");
+    let no_separator = checked.replace(r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#, "");
+    let grid = r#"<w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>"#;
+    let cell = form_paragraph(&checked);
+    let table = format!("<w:tbl>{grid}<w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>");
+    let default = r#"<w:default w:val="1"/>"#;
+    let off = format!(r#"{default}<w:checked w:val="0"/>"#);
+    let own = checkbox(default, &run("Yes"));
+    let cached: &[DiagnosticCode] = &[DiagnosticCode::FieldCachedResult];
+    for (xml, expected, notes) in [
+        (form_paragraph(&own), "LYesR", cached),
+        (form_paragraph(&checked), "L☒R", &[]),
+        (form_paragraph(&checkbox(default, &run(" "))), "L☒R", &[]),
+        (form_paragraph(&checkbox(default, "")), "L☒R", &[]),
+        (form_paragraph(&checkbox(&off, "")), "L☐R", &[]),
+        (form_paragraph(&unchecked), "L☐R", &[]),
+        (form_paragraph(&no_separator), "L☒R", &[]),
+        (table, "L☒R |", &[]),
+        (
+            form_paragraph(&format!("{checked}{unchecked}")),
+            "L☒☐R",
+            &[],
+        ),
+    ] {
+        form_markdown(&xml, expected, notes);
+    }
+}
+
+#[test]
+fn markdown_keeps_hidden_form_results_hidden() {
+    let hidden = |item: &str| {
+        let run = format!("<w:r><w:rPr><w:vanish/></w:rPr>{item}</w:r>");
+        form_paragraph(&checkbox("<w:checked/>", &run))
+    };
+    let cached = &[DiagnosticCode::FieldCachedResult];
+    form_markdown(&hidden("<w:t>Hidden</w:t>"), "LR", cached);
+
+    let xml = hidden(r#"<w:footnoteReference w:id="1"/>"#);
+    let notes = format!(
+        r#"<w:footnotes {}><w:footnote w:id="1">{}</w:footnote></w:footnotes>"#,
+        fixture::namespaces(),
+        para("0E810002", &run("Hidden note"))
+    );
+    let bytes = Package::new(&xml)
+        .part(
+            "footnotes.xml",
+            "rIdNotes",
+            "footnotes",
+            "footnotes",
+            &notes,
+        )
+        .bytes();
+    let options = with_stories(
+        RevisionView::Accepted,
+        &[StorySelection::Body, StorySelection::Footnotes],
+    );
+    let result = export_docx_markdown(&bytes, &options).unwrap();
+    assert!(result.markdown.contains("LR"), "{}", result.markdown);
+    assert!(!result.markdown.contains("Hidden note"));
+    assert_note(&result, OMITTED_NOTE);
+}
+
+#[test]
+fn markdown_preserves_a_nested_checkbox_result_and_its_notes() {
+    let field = checkbox("<w:checked/>", &checkbox("", ""));
+    let bytes = Package::new(&form_paragraph(&field)).bytes();
+    let options = options(RevisionView::Accepted);
+    let content = export(&bytes, &options);
+    let rendered = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+    assert_eq!(export_docx_markdown(&bytes, &options).unwrap(), rendered);
+    assert!(rendered.markdown.contains("LR"));
+}
+
+#[test]
+fn markdown_omits_bold_delimiters_around_a_checkbox_before_a_letter() {
+    let bold = "<w:r><w:rPr><w:b/></w:rPr>";
+    let field = checkbox("<w:checked/>", "").replacen("<w:r>", bold, 1);
+    form_markdown(&form_paragraph(&field), "L☒R", &[]);
+}
+
+#[test]
+fn markdown_shows_the_selected_form_list_entry() {
+    let entries = r#"<w:listEntry w:val="One"/><w:listEntry w:val="*Two*"/>"#;
+    let default = r#"<w:default w:val="1"/>"#;
+    let selected = r#"<w:result w:val="1"/><w:default w:val="0"/>"#;
+    let cached: &[DiagnosticCode] = &[DiagnosticCode::FieldCachedResult];
+    let missing = &[
+        DiagnosticCode::FieldCachedResult,
+        DiagnosticCode::MissingFieldResult,
+    ];
+    let own = run("Own");
+    for (state, list, result, expected, notes) in [
+        (default, entries, own.as_str(), "LOwnR", cached),
+        (selected, entries, "", r"L\*Two\*R", &[]),
+        (default, entries, "", r"L\*Two\*R", &[]),
+        ("", entries, "", "LOneR", &[]),
+        (r#"<w:result w:val="2"/>"#, entries, "", "LR", missing),
+        ("", "", "", "LR", missing),
+    ] {
+        let list = format!("<w:ddList>{state}{list}</w:ddList>");
+        let field = form_field("FORMDROPDOWN", &list, result).replacen(
+            "<w:r>",
+            r#"<w:r><w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr>"#,
+            1,
+        );
+        form_markdown(&form_paragraph(&field), expected, notes);
+    }
+}
+
+#[test]
+fn markdown_keeps_only_the_cached_result_of_a_form_text_field() {
+    let data = r#"<w:textInput><w:default w:val="Default"/></w:textInput>"#;
+    for (result, expected) in [(run("Own"), "LOwnR"), (String::new(), "LR")] {
+        let field = form_field("FORMTEXT", data, &result);
+        let bytes = Package::new(&form_paragraph(&field)).bytes();
+        let options = options(RevisionView::Accepted);
+        let content = export(&bytes, &options);
+        let rendered = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+        assert_eq!(export_docx_markdown(&bytes, &options).unwrap(), rendered);
+        assert!(rendered.markdown.contains(expected));
+    }
+}
+
+fn form_control(properties: &str, content: &str) -> String {
+    let props = format!(r#"<w:sdtPr><w:id w:val="1"/>{properties}</w:sdtPr>"#);
+    format!("<w:sdt>{props}<w:sdtContent>{content}</w:sdtContent></w:sdt>")
+}
+
+#[test]
+fn markdown_shows_only_empty_checkbox_controls() {
+    let checked = r#"<w14:checkbox><w14:checked w14:val="1"/></w14:checkbox>"#;
+    let unchecked = r#"<w14:checkbox><w14:checked w14:val="0"/></w14:checkbox>"#;
+    let inline = |kind, content| form_paragraph(&form_control(kind, content));
+    let empty = para("0E810002", "");
+    let filled = para("0E810003", &run("Yes"));
+    let heading = para("0E810004", r#"<w:pPr><w:outlineLvl w:val="0"/></w:pPr>"#);
+    let item = numbered("0E810005", 1, 0, "");
+    for (xml, expected) in [
+        (inline(checked, ""), "L☒R"),
+        (inline(unchecked, ""), "L☐R"),
+        (inline(checked, &run("✓")), "L✓R"),
+        (form_control(checked, &empty), "\n☒\n"),
+        (form_control(checked, &heading), "\n# ☒\n"),
+        (form_control(checked, &item), "\n- ☒\n"),
+        (form_control(checked, &filled), "\nYes\n"),
+        (inline("<w:dropDownList/>", ""), "LR"),
+    ] {
+        form_markdown(&xml, expected, &[]);
+    }
+    let multiple = form_control(checked, &format!("{empty}{filled}"));
+    let bytes = Package::new(&multiple).bytes();
+    let result = export_docx_markdown(&bytes, &options(RevisionView::Accepted)).unwrap();
+    assert!(!result.markdown.contains('☒'));
+}
+
+#[test]
+fn markdown_does_not_restore_revised_checkbox_content() {
+    let checked = r#"<w14:checkbox><w14:checked w14:val="1"/></w14:checkbox>"#;
+    for (tag, text, excluded) in [
+        ("del", "delText", RevisionView::Accepted),
+        ("ins", "t", RevisionView::Original),
+    ] {
+        let revision = format!(
+            r#"<w:{tag} w:id="1" w:author="Ann"><w:r><w:{text}>☒</w:{text}></w:r></w:{tag}>"#
+        );
+        for xml in [
+            form_paragraph(&form_control(checked, &revision)),
+            form_control(checked, &para("0E810002", &revision)),
+        ] {
+            let bytes = Package::new(&xml).bytes();
+            for view in [
+                RevisionView::Accepted,
+                RevisionView::Original,
+                RevisionView::Markup,
+            ] {
+                let markdown = export_docx_markdown(&bytes, &options(view))
+                    .unwrap()
+                    .markdown;
+                assert_eq!(
+                    markdown.matches('☒').count(),
+                    usize::from(view != excluded),
+                    "{markdown}"
+                );
+                if view == RevisionView::Markup {
+                    assert!(markdown.contains(&format!(">☒</{tag}>")), "{markdown}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn structured_form_fields_and_controls_still_render_without_state() {
+    let snapshot = |state| {
+        let field = checkbox(&format!(r#"<w:checked w:val="{state}"/>"#), "");
+        let props = format!(r#"<w14:checkbox><w14:checked w14:val="{state}"/></w14:checkbox>"#);
+        let control = form_control(&props, "");
+        let bytes = Package::new(&form_paragraph(&format!("{field}{control}"))).bytes();
+        export(&bytes, &options(RevisionView::Accepted))
+    };
+    let content = snapshot(1);
+    let json = serde_json::to_string(&content).unwrap();
+    assert_eq!(json, serde_json::to_string(&snapshot(0)).unwrap());
+    assert!(!json.contains(['☒', '☐']));
+    assert_eq!(count(&content, DiagnosticCode::FieldCachedResult), 1);
+    assert_eq!(count(&content, DiagnosticCode::MissingFieldResult), 1);
+    let rendered = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+    assert!(rendered.markdown.contains("LR"));
+    assert!(!rendered.markdown.contains(['☒', '☐']));
+}
+
+#[test]
+fn edited_markdown_shows_form_fields_and_authored_checkbox_values() {
+    let control = form_control("<w14:checkbox/>", "");
+    let field = checkbox("<w:checked/>", "");
+    let bytes = Package::new(&para("0E810003", &format!("{control}{field}"))).bytes();
+    let doc = open(&bytes);
+    let value = yrs::Any::from_json(r#"{"kind":"checkbox","checked":true}"#).unwrap();
+    doc.set_embed_attrs(
+        &EditCtx::local("", ""),
+        docx_edit::Position::new("body", 0),
+        vec![("value".to_owned(), value)],
+    )
+    .unwrap();
+    let options = options(RevisionView::Accepted);
+    let result = doc.export_markdown(&options).unwrap().content;
+    assert!(result.markdown.contains("☒☒"), "{}", result.markdown);
+    assert!(
+        !result
+            .diagnostics
+            .iter()
+            .any(|note| note.code == DiagnosticCode::LegacyControlValue)
+    );
+}
+
+#[test]
+fn markdown_leaves_out_a_hidden_checkbox() {
+    let hidden = "<w:r><w:rPr><w:vanish/></w:rPr>";
+    let field = checkbox("<w:checked/>", "").replacen("<w:r>", hidden, 1);
+    let bytes = Package::new(&form_paragraph(&field)).bytes();
+    for options in visibility_options() {
+        let result = export_docx_markdown(&bytes, &options).unwrap();
+        assert!(result.markdown.contains("LR"), "{}", result.markdown);
+    }
 }
 
 #[test]
@@ -2098,6 +2385,724 @@ fn field_result_wrappers_do_not_count_as_blocks() {
     }
 }
 
+fn box_shape(id: u32, blocks: &str) -> String {
+    format!(
+        r#"<wps:wsp><wps:cNvPr id="{id}" name="Box"/><wps:cNvSpPr txBox="1"/>
+        <wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm>
+        <a:prstGeom prst="rect"/></wps:spPr><wps:txbx><w:txbxContent>{blocks}</w:txbxContent>
+        </wps:txbx><wps:bodyPr/></wps:wsp>"#
+    )
+}
+
+fn drawing(id: u32, kind: &str, shape: &str) -> String {
+    format!(
+        r#"<w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/>
+        <wp:docPr id="{id}" name="Box"/><a:graphic>
+        <a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessing{kind}">
+        {shape}</a:graphicData></a:graphic></wp:inline></w:drawing>"#
+    )
+}
+
+fn box_run(id: u32, blocks: &str) -> String {
+    let shape = drawing(id, "Shape", &box_shape(id, blocks));
+    format!("<w:r>{shape}</w:r>")
+}
+
+fn box_text(id: u32, text: &str) -> String {
+    box_run(id, &format!("<w:p>{}</w:p>", run(text)))
+}
+
+fn vml_box(blocks: &str) -> String {
+    format!(
+        r#"<w:pict xmlns:v="urn:schemas-microsoft-com:vml">
+        <v:shape style="width:72pt;height:72pt"><v:textbox><w:txbxContent>{blocks}</w:txbxContent>
+        </v:textbox></v:shape></w:pict>"#
+    )
+}
+
+fn box_markdown(xml: &str) -> MarkdownContent {
+    export_docx_markdown(&Package::new(xml).bytes(), &options(RevisionView::Accepted)).unwrap()
+}
+
+fn assert_box_marker(result: &MarkdownContent, element: &str) {
+    let marker = format!("<!-- docx-unsupported: {element} -->");
+    let message = format!("{element} is not represented");
+    assert!(result.markdown.contains(&marker));
+    assert!(result.diagnostics.iter().any(|note| {
+        note.code == DiagnosticCode::UnsupportedContent && note.message.contains(&message)
+    }));
+}
+
+#[test]
+fn only_direct_markdown_quotes_a_box_once_instead_of_its_fallback() {
+    let blocks = format!("<w:p>{}</w:p><w:p>{}</w:p>", run("First"), run("Second"));
+    let choice = drawing(1, "Shape", &box_shape(1, &blocks));
+    let fallback = vml_box(&blocks);
+    let xml = format!(
+        r#"<w:p>{}<w:r><mc:AlternateContent
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+        <mc:Choice Requires="wps">{choice}</mc:Choice><mc:Fallback>{fallback}</mc:Fallback>
+        </mc:AlternateContent></w:r>{}</w:p>"#,
+        run("Before"),
+        run("After")
+    );
+    let bytes = Package::new(&xml).bytes();
+    let options = options(RevisionView::Accepted);
+    let direct = export_docx_markdown(&bytes, &options).unwrap();
+    assert!(
+        direct
+            .markdown
+            .ends_with("BeforeAfter\n\n> First\n>\n> Second\n")
+    );
+    assert_eq!(direct.markdown.matches("First").count(), 1);
+    assert_eq!(direct.anchors.len(), 1);
+    assert!(!direct.markdown.contains("docx-unsupported"));
+    assert!(
+        !direct
+            .diagnostics
+            .iter()
+            .any(|note| note.code == DiagnosticCode::UnsupportedContent)
+    );
+
+    let content = export(&bytes, &options);
+    assert_eq!(
+        labels(&body(&content)[0]),
+        ["Before", "<wps:txbx>", "After"]
+    );
+    assert_eq!(count(&content, DiagnosticCode::UnsupportedContent), 1);
+    assert!(!serde_json::to_string(&content).unwrap().contains("First"));
+    let rendered = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+    assert!(
+        rendered
+            .markdown
+            .contains("<!-- docx-unsupported: wps:txbx -->Box")
+    );
+    assert!(!rendered.markdown.contains("First"));
+}
+
+#[test]
+fn markdown_joins_bold_text_across_a_quoted_box() {
+    let bold = |text| format!("<w:r><w:rPr><w:b/></w:rPr><w:t>{text}</w:t></w:r>");
+    let runs = format!("{}{}{}", bold("A"), box_text(2, "Inner"), bold("B"));
+    let paragraph = format!("<w:p>{runs}</w:p>");
+    let heading = format!(r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>{runs}</w:p>"#);
+    let table = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+        <w:tr><w:tc>{paragraph}</w:tc></w:tr></w:tbl>"#
+    );
+    let cell = "<strong>AB</strong></p><blockquote><p>Inner</p>";
+    for (xml, expected, nested) in [
+        (&paragraph, "\n**AB**\n\n> Inner", "> **AB**\n>\n> > Inner"),
+        (&heading, "# **AB**\n\n> Inner", "> # **AB**\n>\n> > Inner"),
+        (&table, cell, cell),
+    ] {
+        let result = box_markdown(xml);
+        assert!(result.markdown.contains(expected), "{}", result.markdown);
+        let result = box_markdown(&para("0E820009", &box_run(1, xml)));
+        assert!(result.markdown.contains(nested), "{}", result.markdown);
+    }
+
+    let blocks = format!("<w:p>{}{}{}</w:p>", bold("C"), page_break(), bold("D"));
+    let result = box_markdown(&para("0E82000A", &box_run(1, &blocks)));
+    assert!(result.markdown.ends_with("> **CD**\n"));
+}
+
+#[test]
+fn single_boxes_in_links_and_insertions_stay_opaque() {
+    let shape = box_text(1, "Inside");
+    for runs in [
+        format!(r#"<w:hyperlink w:anchor="target">{shape}</w:hyperlink>"#),
+        format!(r#"<w:ins w:id="1" w:author="Ann">{shape}</w:ins>"#),
+    ] {
+        let result = box_markdown(&para("0E82000B", &runs));
+        assert_box_marker(&result, "w:drawing");
+        assert!(!result.markdown.contains("Inside"));
+    }
+}
+
+#[test]
+fn quoted_equations_are_written_beside_text_and_alone() {
+    let math = "<m:oMath><m:r><m:t>x_*&lt;y</m:t></m:r></m:oMath>";
+    let mixed = format!(
+        "<w:p>{}{math}<m:oMath/>{}</w:p>",
+        run("Area is "),
+        run(" today")
+    );
+    let alone = format!("<w:p>{math}</w:p>");
+    let boxes = format!("<w:p>{}{}</w:p>", box_run(1, &mixed), box_run(2, &alone));
+    let result = box_markdown(&boxes);
+    assert!(
+        result
+            .markdown
+            .ends_with("> Area is $x\\_\\ast< y$ today\n\n> $x\\_\\ast< y$\n")
+    );
+    let table = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+        <w:tr><w:tc>{boxes}</w:tc></w:tr></w:tbl>"#
+    );
+    let result = box_markdown(&table);
+    assert!(result.markdown.contains(concat!(
+        r"<blockquote><p>Area is $x\_\ast&lt; y$ today</p></blockquote>",
+        r"<blockquote><p>$x\_\ast&lt; y$</p></blockquote>"
+    )));
+}
+
+#[test]
+fn vml_and_drawingml_boxes_follow_the_same_heading_in_order() {
+    let vml = vml_box(&format!("<w:p>{}</w:p>", run("Legacy")));
+    let shape = box_text(2, "Modern").replace(r#" txBox="1""#, "");
+    let xml = format!(
+        r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>{}<w:r>{vml}</w:r>{shape}</w:p>"#,
+        run("Title")
+    );
+    let result = box_markdown(&xml);
+    assert!(
+        result
+            .markdown
+            .ends_with("# Title\n\n> Legacy\n\n> Modern\n")
+    );
+    assert_eq!(result.anchors.len(), 1);
+}
+
+#[test]
+fn vml_group_keeps_its_marker_and_quotes_the_first_box() {
+    let member = |text| {
+        format!(
+            r#"<v:shape style="width:500;height:500"><v:textbox><w:txbxContent>
+            <w:p>{}</w:p></w:txbxContent></v:textbox></v:shape>"#,
+            run(text)
+        )
+    };
+    let xml = format!(
+        r#"<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml">
+        <v:group style="width:72pt;height:72pt">{}{}</v:group></w:pict></w:r></w:p>"#,
+        member("First"),
+        member("Second")
+    );
+    let result = box_markdown(&xml);
+    assert_box_marker(&result, "w:pict");
+    assert!(result.markdown.ends_with("> First\n"));
+    assert!(!result.markdown.contains("Second"));
+}
+
+const GROUP_PROPERTIES: &str = r#"<wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm>
+    <a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/>
+    <a:chOff x="0" y="0"/><a:chExt cx="914400" cy="914400"/></a:xfrm></wpg:grpSpPr>"#;
+
+fn group_run(id: u32, members: &str) -> String {
+    let group = format!(
+        r#"<wpg:wgp xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup">
+        {GROUP_PROPERTIES}{members}</wpg:wgp>"#
+    );
+    format!("<w:r>{}</w:r>", drawing(id, "Group", &group))
+}
+
+#[test]
+fn nested_group_keeps_its_marker_and_quotes_its_members() {
+    let members = format!(
+        "{}<wpg:grpSp>{GROUP_PROPERTIES}{}</wpg:grpSp>",
+        box_shape(2, &format!("<w:p>{}</w:p>", run("One"))),
+        box_shape(3, &format!("<w:p>{}</w:p>", run("Two")))
+    );
+    let xml = format!("<w:p>{}</w:p>", group_run(1, &members));
+    let result = box_markdown(&xml);
+    assert_box_marker(&result, "wps:wsp");
+    assert!(result.markdown.ends_with("> One\n\n> Two\n"));
+    assert_eq!(result.anchors.len(), 1);
+}
+
+#[test]
+fn boxes_stay_in_their_cell_and_header() {
+    let xml = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p>{}{}</w:p>
+        </w:tc></w:tr></w:tbl>
+        <w:sectPr><w:headerReference w:type="default" r:id="rIdA"/></w:sectPr>"#,
+        run("Cell"),
+        box_text(1, "&lt;inner&gt;")
+    );
+    let header = format!(
+        "<w:hdr {}><w:p>{}{}</w:p></w:hdr>",
+        fixture::namespaces(),
+        run("Top"),
+        box_text(2, "Header box")
+    );
+    let bytes = Package::new(&xml)
+        .part("header1.xml", "rIdA", "header", "header", &header)
+        .bytes();
+    let options = with_stories(
+        RevisionView::Accepted,
+        &[StorySelection::Body, StorySelection::Headers],
+    );
+    let result = export_docx_markdown(&bytes, &options).unwrap();
+    assert!(
+        result
+            .markdown
+            .contains("<p>Cell</p><blockquote><p>&lt;inner&gt;</p></blockquote></td>")
+    );
+    let (_, header) = result.markdown.split_once(" header -->").unwrap();
+    assert!(header.contains("Top\n\n> Header box"));
+}
+
+#[test]
+fn comment_paragraphs_with_the_same_anchor_keep_their_own_boxes() {
+    let xml = format!(
+        r#"<w:p><w:commentRangeStart w:id="1"/>{}<w:commentRangeEnd w:id="1"/>
+        <w:r><w:commentReference w:id="1"/></w:r></w:p>"#,
+        run("Body")
+    );
+    let comments = format!(
+        r#"<w:comments {}><w:comment w:id="1" w:author="Ann">
+        <w:p>{}{}</w:p><w:p>{}{}</w:p></w:comment></w:comments>"#,
+        fixture::namespaces(),
+        run("One"),
+        box_text(1, "First"),
+        run("Two"),
+        box_text(2, "Second")
+    );
+    let bytes = Package::new(&xml)
+        .part("comments.xml", "rIdComments", COMMENTS, COMMENTS, &comments)
+        .bytes();
+    let options = with_stories(RevisionView::Accepted, &[StorySelection::Comments]);
+    let result = export_docx_markdown(&bytes, &options).unwrap();
+    assert!(
+        result
+            .markdown
+            .contains("One\n\n> First\n\n<!-- docx-export:1 -->")
+    );
+    assert!(result.markdown.ends_with("Two\n\n> Second\n"));
+    assert_eq!(result.anchors.len(), 2);
+}
+
+#[test]
+fn a_box_in_a_list_has_its_own_numbering_and_table() {
+    let numbering = numbering_part(
+        r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/>
+        <w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>"#,
+        r#"<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#,
+    );
+    let blocks = format!(
+        r#"{}<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+        <w:tr><w:tc><w:p>{}</w:p></w:tc></w:tr></w:tbl>"#,
+        numbered("0E820001", 1, 0, "Inner"),
+        run("Grid")
+    );
+    let first = numbered("0E820002", 1, 0, "Outer")
+        .replace("</w:p>", &format!("{}</w:p>", box_run(1, &blocks)));
+    let xml = first + &numbered("0E820003", 1, 0, "Next");
+    let bytes = Package::new(&xml).numbering(&numbering).bytes();
+    let result = export_docx_markdown(&bytes, &options(RevisionView::Accepted)).unwrap();
+    assert!(result.markdown.ends_with(concat!(
+        "1. Outer\n   > 1. Inner\n   >\n   > | Grid |\n   > | --- |\n",
+        "<!-- docx-export:1 -->\n2. Next\n"
+    )));
+    assert_eq!(result.anchors.len(), 2);
+}
+
+#[test]
+fn list_items_keep_their_quotes_at_each_level_inside_and_outside_boxes() {
+    let first = numbered("0E820010", 1, 0, "Parent").replace(
+        "</w:p>",
+        &format!("{}{}</w:p>", box_text(1, "One"), box_text(2, "Two")),
+    );
+    let child = numbered("0E820011", 1, 1, "Child")
+        .replace("</w:p>", &format!("{}</w:p>", box_text(3, "Three")));
+    let items = first + &child + &numbered("0E820012", 1, 0, "Next");
+    let result = box_markdown(&items);
+    assert!(result.markdown.contains(concat!(
+        "- Parent\n  > One\n\n  > Two\n",
+        "    <!-- docx-export:1 -->\n    - Child\n      > Three\n",
+        "<!-- docx-export:2 -->\n- Next"
+    )));
+    let nested = box_markdown(&para("0E820013", &box_run(4, &items)));
+    assert!(nested.markdown.ends_with(concat!(
+        "> - Parent\n>   > One\n>\n>   > Two\n",
+        ">     - Child\n>       > Three\n> - Next\n"
+    )));
+}
+
+#[test]
+fn quotes_start_below_the_text_of_long_and_empty_numbered_items() {
+    let numbering = numbering_part(
+        r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="100"/>
+        <w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>"#,
+        r#"<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#,
+    );
+    let item = |id, text| {
+        numbered(id, 1, 0, text).replace("</w:p>", &format!("{}</w:p>", box_text(1, "Box")))
+    };
+    let xml = item("0E820017", "Item") + &item("0E820018", "");
+    let bytes = Package::new(&xml).numbering(&numbering).bytes();
+    let result = export_docx_markdown(&bytes, &options(RevisionView::Accepted)).unwrap();
+    assert!(result.markdown.ends_with(concat!(
+        "100. Item\n     > Box\n",
+        "<!-- docx-export:1 -->\n101. \n     > Box\n"
+    )));
+
+    let numbering = numbering
+        .replace("decimal", "lowerLetter")
+        .replace("%1.", " (%1)");
+    let bytes = Package::new(&xml).numbering(&numbering).bytes();
+    let result = export_docx_markdown(&bytes, &options(RevisionView::Accepted)).unwrap();
+    assert!(result.markdown.contains(" Item\n   > Box\n"));
+}
+
+#[test]
+fn quoted_images_read_as_in_the_body_but_make_no_quote_alone() {
+    let picture = image("rIdMissing", "");
+    let mixed = para("0E82001B", &format!("{}{picture}", run("Logo")));
+    let result = box_markdown(&para("0E82001C", &box_run(1, &mixed)));
+    assert!(result.markdown.ends_with("\n\n> Logo![image]()\n"));
+
+    let alone = para("0E82001D", &picture);
+    let result = box_markdown(&para("0E82001E", &box_run(1, &alone)));
+    assert_box_marker(&result, "wps:txbx");
+    assert!(!result.markdown.contains("\n>"));
+}
+
+#[test]
+fn quotes_leave_out_the_names_and_notes_of_shapes_without_text() {
+    let shape = box_run(2, "<w:p/>");
+    let blocks = format!("<w:p>{}{shape}</w:p>", run("Total"));
+    let result = box_markdown(&para("0E820019", &box_run(1, &blocks)));
+    assert!(result.markdown.ends_with("\n\n> Total\n"));
+
+    let math = "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>";
+    let empty = box_run(1, &format!("<w:p>{shape}</w:p>"));
+    let result = box_markdown(&para("0E82001A", &format!("{math}{empty}")));
+    assert_box_marker(&result, "wps:txbx");
+    assert!(!result.markdown.contains("\n>"));
+    let unsupported = result
+        .diagnostics
+        .iter()
+        .filter(|note| note.code == DiagnosticCode::UnsupportedContent)
+        .map(|note| note.message.as_str());
+    assert!(unsupported.eq(["An inline wps:txbx is not represented in the export."]));
+}
+
+#[test]
+fn box_paragraphs_follow_visibility_and_revision_view() {
+    let blocks = format!(
+        r#"<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>Secret</w:t></w:r></w:p>
+        <w:p><w:del w:id="1" w:author="Ann"><w:r><w:delText>Old</w:delText></w:r></w:del></w:p>
+        <w:p>{}</w:p>"#,
+        run("Shown")
+    );
+    let bytes = Package::new(&para("0E820004", &box_run(1, &blocks))).bytes();
+    for options in visibility_options() {
+        let result = export_docx_markdown(&bytes, &options).unwrap();
+        assert!(result.markdown.contains("> Shown"));
+        assert!(!result.markdown.contains("Secret"));
+        assert_eq!(
+            result.markdown.contains("Old"),
+            options.revision_view != RevisionView::Accepted
+        );
+        assert_eq!(
+            result.markdown.contains("Old</del>"),
+            options.revision_view == RevisionView::Markup
+        );
+        assert_note(&result, OMITTED_NOTE);
+    }
+}
+
+#[test]
+fn quoted_text_inherits_box_revisions_once_in_markup() {
+    let blocks = format!(
+        r#"<w:p>{}<w:del w:id="3" w:author="Eve"><w:r><w:delText>Old</w:delText></w:r></w:del>
+        </w:p><w:p><w:ins w:id="1" w:author="Ann">{}</w:ins></w:p>"#,
+        run("New"),
+        run("Same")
+    );
+    let xml = format!(
+        r#"<w:p>{}<w:ins w:id="1" w:author="Ann">{}</w:ins>
+        <w:del w:id="2" w:author="Bob">{}</w:del></w:p>"#,
+        run("Body"),
+        group_run(1, &box_shape(3, &blocks)),
+        group_run(2, &box_shape(4, &format!("<w:p>{}</w:p>", run("Removed"))))
+    );
+    let bytes = Package::new(&xml).bytes();
+    let render = |view| {
+        export_docx_markdown(&bytes, &options(view))
+            .unwrap()
+            .markdown
+    };
+    assert!(render(RevisionView::Accepted).ends_with("\n\n> New\n>\n> Same\n"));
+    assert!(render(RevisionView::Original).ends_with("\n\n> Removed\n"));
+    assert!(render(RevisionView::Markup).ends_with(concat!(
+        "\n\n> <ins data-author=\"Ann\">New</ins>",
+        "<ins data-author=\"Ann\"><del data-author=\"Eve\">Old</del></ins>\n>\n",
+        "> <ins data-author=\"Ann\">Same</ins>\n\n",
+        "> <del data-author=\"Bob\">Removed</del>\n"
+    )));
+}
+
+#[test]
+fn quoted_groups_inherit_control_and_field_revisions_only_inside_the_box() {
+    let group = group_run(1, &box_shape(2, &format!("<w:p>{}</w:p>", run("Inside"))));
+    let tracked = format!(r#"<w:del w:id="2" w:author="Bob">{group}</w:del>"#);
+    let field = format!(r#"<w:fldSimple w:instr=" AUTHOR ">{group}</w:fldSimple>"#);
+    let insert = |content| format!(r#"<w:ins w:id="1" w:author="Ann">{content}</w:ins>"#);
+    for (runs, expected) in [
+        (
+            insert(form_control("", &format!("{}{tracked}", run("Outside")))),
+            r#"<ins data-author="Ann"><del data-author="Bob">Inside</del></ins>"#,
+        ),
+        (
+            form_control("", &insert(field)),
+            r#"<ins data-author="Ann">Inside</ins>"#,
+        ),
+    ] {
+        let bytes = Package::new(&para("0E820014", &runs)).bytes();
+        let options = options(RevisionView::Markup);
+        let result = export_docx_markdown(&bytes, &options).unwrap();
+        let content = export(&bytes, &options);
+        let rendered = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+        assert_eq!(
+            result.markdown,
+            format!("{}\n\n> {expected}\n", rendered.markdown.trim_end())
+        );
+        assert_eq!(rendered.markdown.matches("<ins ").count(), 1);
+    }
+}
+
+#[test]
+fn hidden_shapes_keep_their_markers_and_skip_their_text() {
+    let blocks = format!("<w:p>{}</w:p>", run("Secret"));
+    let member = box_shape(2, &blocks);
+    for (drawing, element) in [
+        (box_run(1, &blocks), "wps:txbx"),
+        (group_run(1, &member), "wps:wsp"),
+    ] {
+        let hidden = drawing.replace("<wp:docPr ", r#"<wp:docPr hidden="1" "#);
+        let result = box_markdown(&para("0E820015", &hidden));
+        assert_box_marker(&result, element);
+        assert!(!result.markdown.contains("\n>"));
+    }
+    let hidden = member.replace("<wps:cNvPr ", r#"<wps:cNvPr hidden="1" "#);
+    let shown = box_shape(3, &format!("<w:p>{}</w:p>", run("Shown")));
+    let result = box_markdown(&para("0E820016", &group_run(1, &(hidden + &shown))));
+    assert!(!result.markdown.contains("Secret"));
+    assert!(result.markdown.ends_with("> Shown\n"));
+}
+
+#[test]
+fn hidden_and_empty_boxes_add_no_quote() {
+    let hidden = box_text(1, "Secret").replacen("<w:r>", "<w:r><w:rPr><w:vanish/></w:rPr>", 1);
+    let result = box_markdown(&para("0E820005", &hidden));
+    assert!(!result.markdown.contains("Secret"));
+    assert!(!result.markdown.contains("docx-unsupported"));
+    assert_note(&result, OMITTED_NOTE);
+    let empty = box_markdown(&para("0E820006", &box_run(2, "<w:p/>")));
+    assert!(empty.markdown.contains("<!-- docx-unsupported: wps:"));
+    assert!(!empty.markdown.contains("\n>"));
+}
+
+#[test]
+fn nested_boxes_escape_line_starts_and_show_form_states() {
+    let blocks = format!(
+        "<w:p><w:r><w:t># title</w:t><w:br/><w:t>1. entry</w:t></w:r>{}</w:p><w:p>{}</w:p>",
+        box_text(2, "- nested"),
+        checkbox("<w:checked/>", "")
+    );
+    let result = box_markdown(&para("0E820007", &box_run(1, &blocks)));
+    assert!(result.markdown.contains("> \\# title\\\n> 1\\. entry"));
+    assert!(result.markdown.contains("> > \\- nested"));
+    assert!(result.markdown.contains("> ☒"));
+    assert_eq!(result.anchors.len(), 1);
+}
+
+#[test]
+fn a_box_is_visible_even_when_all_the_heading_runs_are_hidden() {
+    let blocks = r#"<w:p><w:hyperlink w:anchor="target">
+        <w:r><w:sym w:font="Symbol" w:char="F061"/></w:r></w:hyperlink></w:p>"#;
+    let xml = format!(
+        r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>
+        <w:r><w:rPr><w:vanish/></w:rPr><w:t>Secret</w:t></w:r>{}</w:p>"#,
+        box_run(1, blocks)
+    );
+    let result = box_markdown(&xml);
+    assert!(
+        result
+            .markdown
+            .ends_with("<!-- docx-export:0 -->\n\n> [α](#target)\n")
+    );
+    assert_eq!(result.anchors.len(), 1);
+    assert_note(&result, OMITTED_NOTE);
+}
+
+#[test]
+fn a_reference_inside_a_box_keeps_a_note_with_a_hidden_body_reference() {
+    let reference = r#"<w:footnoteReference w:id="1"/>"#;
+    let hidden = format!("<w:r><w:rPr><w:vanish/></w:rPr>{reference}</w:r>");
+    let boxed = box_run(1, &format!("<w:p><w:r>{reference}</w:r></w:p>"));
+    let notes = format!(
+        r#"<w:footnotes {}><w:footnote w:id="1"><w:p>{}</w:p></w:footnote></w:footnotes>"#,
+        fixture::namespaces(),
+        run("Note text")
+    );
+    let bytes = Package::new(&format!("<w:p>{hidden}{boxed}</w:p>"))
+        .part(
+            "footnotes.xml",
+            "rIdNotes",
+            "footnotes",
+            "footnotes",
+            &notes,
+        )
+        .bytes();
+    let options = with_stories(
+        RevisionView::Accepted,
+        &[StorySelection::Body, StorySelection::Footnotes],
+    );
+    let result = export_docx_markdown(&bytes, &options).unwrap();
+    assert!(result.markdown.contains("> [^fn-1]"));
+    assert!(result.markdown.contains("[^fn-1]: Note text"));
+}
+
+#[test]
+fn a_box_and_its_owner_fit_or_stop_together() {
+    let xml = format!(
+        "<w:p>{}</w:p><w:p>{}{}</w:p>",
+        run("Prefix"),
+        run("Owner"),
+        box_text(1, &"x".repeat(8192))
+    );
+    let bytes = Package::new(&xml).bytes();
+    for (max_bytes, max_blocks) in [(Some(4096), None), (None, Some(2))] {
+        let options = ExportOptions {
+            max_bytes,
+            max_blocks,
+            ..options(RevisionView::Accepted)
+        };
+        let result = export_docx_markdown(&bytes, &options).unwrap();
+        assert!(result.truncated);
+        assert!(result.markdown.ends_with("Prefix\n"));
+        assert_eq!(result.anchors.len(), 1);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|note| note.code == DiagnosticCode::Truncated)
+        );
+    }
+    let options = ExportOptions {
+        max_blocks: Some(3),
+        ..options(RevisionView::Accepted)
+    };
+    let result = export_docx_markdown(&bytes, &options).unwrap();
+    assert!(!result.truncated);
+    assert!(result.markdown.contains("Owner\n\n> xxxx"));
+    let bytes = Package::new(&format!("{xml}<w:p>{}</w:p>", run("After"))).bytes();
+    let result = export_docx_markdown(&bytes, &options).unwrap();
+    assert!(result.truncated);
+    assert!(result.markdown.contains("Owner\n\n> xxxx"));
+    assert!(!result.markdown.contains("After"));
+}
+
+#[test]
+fn a_cut_table_keeps_the_boxes_of_its_kept_rows() {
+    let rows: String = (1..=40)
+        .map(|row| {
+            let cell = run(&format!("Row {row}."));
+            let boxed = box_text(row, &format!("Box {row}. {}", "x".repeat(60)));
+            format!("<w:tr><w:tc><w:p>{cell}{boxed}</w:p></w:tc></w:tr>")
+        })
+        .collect();
+    let table = |rows: &str| {
+        let grid = r#"<w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>"#;
+        Package::new(&format!("<w:tbl>{grid}{rows}</w:tbl>")).bytes()
+    };
+    let bytes = table(&rows);
+    let full = export_docx_markdown(&bytes, &options(RevisionView::Accepted)).unwrap();
+    for (max_bytes, max_blocks) in [(Some(2_048), None), (None, Some(20))] {
+        let options = ExportOptions {
+            max_bytes,
+            max_blocks,
+            ..options(RevisionView::Accepted)
+        };
+        let cut = export_docx_markdown(&bytes, &options).unwrap();
+        assert!(cut.truncated);
+        let rows = cut.markdown.strip_suffix("</table>\n").unwrap();
+        assert!(full.markdown.starts_with(rows));
+        let kept = rows.matches("<tr>").count();
+        assert!((1..40).contains(&kept));
+        assert_eq!(rows.matches("<blockquote>").count(), kept);
+        if max_blocks.is_some() {
+            assert_eq!(kept, 9);
+        }
+    }
+
+    let boxed = group_run(1, &box_shape(2, &format!("<w:p>{}</w:p>", run("Inside"))));
+    let field = format!(r#"<w:fldSimple w:instr=" AUTHOR ">{boxed}</w:fldSimple>"#);
+    let rows = [field, run("Next")]
+        .map(|cell| format!("<w:tr><w:tc><w:p>{cell}</w:p></w:tc></w:tr>"))
+        .concat();
+    let options = ExportOptions {
+        max_blocks: Some(3),
+        ..options(RevisionView::Accepted)
+    };
+    let cut = export_docx_markdown(&table(&rows), &options).unwrap();
+    assert!(cut.markdown.contains("Inside") && !cut.markdown.contains("Next"));
+}
+
+#[test]
+fn the_markdown_limit_counts_symbols_as_shown() {
+    let brackets = format!(
+        r#"<w:r><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr><w:t>{}</w:t></w:r>"#,
+        "\u{f028}".repeat(1_000)
+    );
+    let xml = para("0E820010", &brackets) + &para("0E820011", &run("After"));
+    let options = ExportOptions {
+        max_bytes: Some(2_048),
+        ..options(RevisionView::Accepted)
+    };
+    let result = export_docx_markdown(&Package::new(&xml).bytes(), &options).unwrap();
+    assert!(!result.truncated);
+    assert!(result.markdown.contains(&"(".repeat(1_000)));
+    assert!(result.markdown.ends_with("After\n"));
+}
+
+#[test]
+fn edited_markdown_still_quotes_boxes() {
+    let bytes = Package::new(&para("0E820008", &box_text(1, "Inside"))).bytes();
+    let doc = open(&bytes);
+    doc.insert_text(
+        &EditCtx::local("", ""),
+        docx_edit::Position::new("body", 0),
+        "Edited",
+        docx_edit::FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let options = options(RevisionView::Accepted);
+    let result = doc.export_markdown(&options).unwrap().content;
+    assert!(result.markdown.ends_with("Edited\n\n> Inside\n"));
+}
+
+#[test]
+fn empty_headings_only_write_their_marker_in_both_markdown_calls() {
+    let options = options(RevisionView::Accepted);
+    for (runs, expected) in [
+        ("", "<!-- docx-export:0 -->\n"),
+        (
+            page_break(),
+            "<!-- docx-export:0 -->\n<!-- docx-break: page -->\n",
+        ),
+    ] {
+        let xml = format!(r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>{runs}</w:p>"#);
+        let bytes = Package::new(&xml).bytes();
+        let content = export(&bytes, &options);
+        assert!(matches!(
+            body(&content)[0].content,
+            BlockKind::Heading { .. }
+        ));
+        for result in [
+            export_docx_markdown(&bytes, &options).unwrap(),
+            render_docx_markdown(&content, &MarkdownOptions::default()).unwrap(),
+        ] {
+            assert!(result.markdown.ends_with(expected));
+            assert_eq!(result.anchors.len(), 1);
+        }
+    }
+}
+
 const VISIBLE_NOTE: &str = "Hidden text is rendered as visible text.";
 const OMITTED_NOTE: &str = "Hidden text is left out.";
 
@@ -2107,6 +3112,291 @@ fn assert_note(result: &MarkdownContent, message: &str) {
         .iter()
         .filter(|note| note.code == DiagnosticCode::MarkdownLossy && note.message == message);
     assert_eq!(notes.count(), 1, "{result:?}");
+}
+
+const SYMBOL_NOTE: &str =
+    "Symbol characters without a known Unicode character are written as stored.";
+
+fn symbol_export(bytes: &[u8]) -> (DocxStructuredContent, MarkdownContent) {
+    let options = options(RevisionView::Accepted);
+    let content = export(bytes, &options);
+    let json = serde_json::to_string(&content).unwrap();
+    let restored = serde_json::from_str(&json).unwrap();
+    let rendered = render_docx_markdown(&restored, &MarkdownOptions::default()).unwrap();
+    let exported = export_docx_markdown(bytes, &options).unwrap();
+    assert_eq!(rendered.markdown, exported.markdown);
+    (content, exported)
+}
+
+fn assert_text(block: &Block, stored: &str, shown: &str) {
+    let [inline] = inlines(block) else {
+        panic!("one text inline expected");
+    };
+    let json = serde_json::to_value(inline).unwrap();
+    assert_eq!(json["text"], stored);
+    if stored == shown {
+        assert!(json.get("displayText").is_none());
+    } else {
+        assert_eq!(json["displayText"], shown);
+    }
+    let Anchor::Range(range) = &inline.anchor else {
+        panic!("text range expected");
+    };
+    assert_eq!(range.start.offset, 0);
+    assert_eq!(range.end.offset, stored.encode_utf16().count() as u32);
+}
+
+#[test]
+fn symbol_elements_keep_their_slots_and_export_known_characters() {
+    for (font, code, shown) in [
+        ("Symbol", 0xf061, "α"),
+        ("Wingdings", 0xf0fc, "✓"),
+        ("Wingdings", 0xf0fb, "✗"),
+        ("Wingdings", 0xf0e0, "→"),
+        ("Wingdings", 0xf0fe, "☑"),
+        ("Wingdings", 0xf0a8, "☐"),
+        ("Wingdings", 0xf06f, "☐"),
+        ("Wingdings", 0xf0fd, "☒"),
+        ("Arial", 0x2713, "✓"),
+        ("Unknown", 0xf034, "\u{f034}"),
+        ("Symbol", 0xf0e6, "\u{f0e6}"),
+    ] {
+        let xml = format!(r#"<w:r><w:sym w:font="{font}" w:char="{code:04X}"/></w:r>"#);
+        let bytes = Package::new(&para("0E700001", &xml)).bytes();
+        let (content, result) = symbol_export(&bytes);
+        let stored = char::from_u32(code).unwrap().to_string();
+        assert_text(&body(&content)[0], &stored, shown);
+        assert!(result.markdown.lines().any(|line| line == shown));
+        if code >= 0xf000 && stored == shown {
+            assert_note(&result, SYMBOL_NOTE);
+        } else {
+            assert!(result.diagnostics.iter().all(|d| d.message != SYMBOL_NOTE));
+        }
+    }
+}
+
+#[test]
+fn symbol_runs_use_the_character_slot_and_keep_stored_offsets() {
+    for (fonts, stored, shown) in [
+        (r#"w:ascii="Symbol""#, "a+b", "α+β"),
+        (r#"w:hAnsi="Symbol""#, "\u{f0b3}", "≥"),
+        (r#"w:hAnsi="Wingdings""#, "ü", "✓"),
+        (r#"w:hAnsi="Symbol""#, "a", "a"),
+        (r#"w:ascii="Wingdings""#, "ü", "ü"),
+        (r#"w:ascii="Symbol""#, "aé", "αé"),
+        (r#"w:ascii="Symbol" w:hAnsi="Arial""#, "aü", "αü"),
+        (r#"w:eastAsia="Symbol""#, "ab", "ab"),
+        (r#"w:ascii="Symbol" w:asciiTheme="minorHAnsi""#, "ab", "ab"),
+        (r#"w:ascii="Wingdings""#, "!", "\u{1f589}"),
+        (r#"w:ascii="Wingdings 2""#, "P", "✓"),
+        (r#"w:ascii="Wingdings 3""#, "g", "→"),
+        (r#"w:ascii="Webdings""#, "a", "✔"),
+    ] {
+        let xml = format!(r#"<w:r><w:rPr><w:rFonts {fonts}/></w:rPr><w:t>{stored}</w:t></w:r>"#);
+        let bytes = Package::new(&para("0E700002", &xml)).bytes();
+        let (content, result) = symbol_export(&bytes);
+        assert_text(&body(&content)[0], stored, shown);
+        assert!(result.markdown.lines().any(|line| line == shown));
+    }
+}
+
+#[test]
+fn rtl_symbol_runs_use_only_the_complex_script_font() {
+    for (fonts, shown) in [
+        (r#"w:ascii="Arial" w:cs="Symbol""#, "α≥"),
+        (r#"w:ascii="Symbol" w:hAnsi="Symbol""#, "a³"),
+    ] {
+        let xml = format!(r#"<w:r><w:rPr><w:rFonts {fonts}/><w:rtl/></w:rPr><w:t>a³</w:t></w:r>"#);
+        let bytes = Package::new(&para("0E70000E", &xml)).bytes();
+        let (content, result) = symbol_export(&bytes);
+        assert_text(&body(&content)[0], "a³", shown);
+        assert!(result.markdown.lines().any(|line| line == shown));
+    }
+}
+
+#[test]
+fn live_symbol_slots_honor_the_east_asian_hint_without_formatting_marks() {
+    let doc = open(&Package::new(&para("0E70000D", &run("aü"))).bytes());
+    let fonts = yrs::Any::from_json(
+        r#"{"ascii":"Symbol","hAnsi":"Arial","eastAsia":"Wingdings","hint":"eastAsia"}"#,
+    )
+    .unwrap();
+    doc.format_range(
+        &EditCtx::local("", ""),
+        StoryRange::new("body", 0, 2),
+        &InlineFormatDelta {
+            other: [("fontFamily".to_owned(), Some(fonts))].into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let options = ExportOptions {
+        include_formatting: Some(false),
+        ..options(RevisionView::Accepted)
+    };
+    let content = doc.export_structured(&options).unwrap().content;
+    assert_text(&body(&content)[0], "aü", "α✓");
+    let rendered = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+    assert_eq!(doc.export_markdown(&options).unwrap().content, rendered);
+    assert!(rendered.markdown.contains("α✓"));
+}
+
+fn symbol_styles() -> String {
+    format!(
+        r#"<w:styles {}>
+            <w:style w:type="paragraph" w:default="1" w:styleId="Normal"/>
+            <w:style w:type="character" w:styleId="GreekChar">
+                <w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr>
+            </w:style>
+            <w:style w:type="character" w:styleId="Latin">
+                <w:rPr><w:rFonts w:ascii="Arial"/></w:rPr>
+            </w:style>
+            <w:style w:type="paragraph" w:styleId="GreekPara">
+                <w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr>
+            </w:style>
+            <w:style w:type="table" w:styleId="GreekTable">
+                <w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr>
+            </w:style>
+        </w:styles>"#,
+        fixture::namespaces()
+    )
+}
+
+#[test]
+fn symbol_fonts_from_styles_reach_paragraphs_and_both_table_formats() {
+    let xml = r#"
+        <w:p w14:paraId="0E700003">
+            <w:r><w:rPr><w:rStyle w:val="GreekChar"/></w:rPr><w:t>a+b</w:t></w:r>
+        </w:p>
+        <w:p w14:paraId="0E700004"><w:pPr><w:pStyle w:val="GreekPara"/></w:pPr>
+            <w:r><w:t>a+b</w:t></w:r>
+        </w:p>
+        <w:tbl><w:tblPr><w:tblStyle w:val="GreekTable"/></w:tblPr>
+            <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>
+                <w:p w14:paraId="0E700005"><w:r><w:t>a+b</w:t></w:r></w:p>
+            </w:tc></w:tr>
+        </w:tbl>
+        <w:p w14:paraId="0E700006"/>
+        <w:tbl><w:tblPr><w:tblStyle w:val="GreekTable"/></w:tblPr>
+            <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>
+                <w:p w14:paraId="0E700007"><w:r><w:t>a+b</w:t></w:r></w:p>
+                <w:p w14:paraId="0E700008">
+                    <w:r><w:rPr><w:b/></w:rPr><w:sym w:font="Wingdings" w:char="F0FC"/></w:r>
+                    <w:r><w:sym w:font="Unknown" w:char="F034"/></w:r>
+                    <w:r><w:rPr><w:b/></w:rPr><w:sym w:font="Symbol" w:char="F0E6"/></w:r>
+                </w:p>
+            </w:tc></w:tr>
+        </w:tbl>"#;
+    let (content, result) = symbol_export(&Package::new(xml).styles(&symbol_styles()).bytes());
+    for block in &body(&content)[..2] {
+        assert_text(block, "a+b", "α+β");
+    }
+    for table in tables(&content) {
+        assert_text(&table.rows[0].cells[0].blocks[0], "a+b", "α+β");
+    }
+    assert_eq!(result.markdown.matches("α+β").count(), 4);
+    assert!(result.markdown.contains("α+β |"));
+    assert!(result.markdown.contains("<p>α+β</p>"));
+    assert!(result.markdown.contains("<strong>✓</strong>"));
+    assert_note(&result, SYMBOL_NOTE);
+}
+
+#[test]
+fn single_run_fields_use_the_font_of_the_stored_result() {
+    let xml = r#"
+        <w:p w14:paraId="0E70000F">
+            <w:fldSimple w:instr=" REF x ">
+                <w:r><w:rPr><w:rStyle w:val="GreekChar"/></w:rPr><w:t>a</w:t></w:r>
+            </w:fldSimple>
+        </w:p>
+        <w:p w14:paraId="0E700010"><w:pPr><w:pStyle w:val="GreekPara"/></w:pPr>
+            <w:fldSimple w:instr=" REF x ">
+                <w:r><w:rPr><w:rStyle w:val="Latin"/></w:rPr><w:t>a</w:t></w:r>
+            </w:fldSimple>
+        </w:p>
+        <w:p w14:paraId="0E700011">
+            <w:r><w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr>
+                <w:fldChar w:fldCharType="begin"/></w:r>
+            <w:r><w:instrText> REF x </w:instrText></w:r>
+            <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+            <w:r><w:t>a</w:t></w:r>
+            <w:r><w:fldChar w:fldCharType="end"/></w:r>
+        </w:p>
+        <w:p w14:paraId="0E700012">
+            <w:fldSimple w:instr=" REF x ">
+                <w:r><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol" w:hint="eastAsia"/></w:rPr>
+                    <w:t>³</w:t></w:r>
+            </w:fldSimple>
+        </w:p>"#;
+    let (content, result) = symbol_export(&Package::new(xml).styles(&symbol_styles()).bytes());
+    let expected = [("a", Some("α")), ("a", None), ("a", None), ("³", Some("≥"))];
+    for (block, (stored, shown)) in body(&content).iter().zip(expected) {
+        let fields = field_results(block);
+        let [(_, CachedResult::Inline { inlines })] = fields.as_slice() else {
+            panic!("one inline field result expected");
+        };
+        let InlineKind::Text { text, display_text } = &inlines[0].content else {
+            panic!("text expected");
+        };
+        assert_eq!(text, stored);
+        assert_eq!(display_text.as_deref(), shown);
+    }
+    assert_eq!(result.markdown.matches("\nα\n").count(), 1);
+    assert_eq!(result.markdown.matches("\na\n").count(), 2);
+}
+
+#[test]
+fn symbol_text_survives_joins_formatting_and_inline_containers() {
+    let greek = r#"<w:r><w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr><w:t>a</w:t></w:r>"#;
+    let xml = format!(
+        r#"<w:p w14:paraId="0E700009">
+            <w:r><w:t>left</w:t></w:r>{greek}<w:r><w:t>right</w:t></w:r>
+        </w:p>
+        <w:p w14:paraId="0E70000A">
+            <w:r><w:rPr><w:b/></w:rPr><w:sym w:font="Wingdings" w:char="F0FC"/></w:r>
+            <w:hyperlink w:anchor="target">{greek}</w:hyperlink>
+            <w:fldSimple w:instr=" REF x ">{greek}</w:fldSimple>
+            <w:sdt><w:sdtPr><w:id w:val="7"/></w:sdtPr>
+                <w:sdtContent>{greek}</w:sdtContent>
+            </w:sdt>
+        </w:p>
+        <w:p w14:paraId="0E70000B"><w:pPr><w:outlineLvl w:val="0"/></w:pPr>{greek}</w:p>"#
+    );
+    let (content, result) = symbol_export(&Package::new(&xml).bytes());
+    assert_text(&body(&content)[0], "leftaright", "leftαright");
+    assert!(result.markdown.contains("leftαright"));
+    assert!(result.markdown.contains("✓[α](#target)αα"));
+    assert!(result.markdown.contains("# α"));
+}
+
+#[test]
+fn markdown_omits_emphasis_delimiters_around_symbols_only() {
+    let xml = r#"<w:p w14:paraId="0E700012">
+        <w:r><w:rPr><w:b/></w:rPr><w:sym w:font="Wingdings" w:char="F0FC"/></w:r>
+        <w:r><w:t>Yes</w:t></w:r>
+        <w:hyperlink w:anchor="target">
+            <w:r><w:rPr><w:i/><w:strike/></w:rPr><w:sym w:font="Wingdings" w:char="F0FE"/></w:r>
+        </w:hyperlink>
+        <w:r><w:rPr><w:rFonts w:ascii="Symbol"/><w:b/></w:rPr><w:t>a</w:t></w:r>
+    </w:p>"#;
+    let (_, result) = symbol_export(&Package::new(xml).bytes());
+    assert!(result.markdown.contains("\n✓Yes[☑](#target)**α**\n"));
+}
+
+#[test]
+fn omitting_a_hidden_run_joins_the_visible_symbol_text() {
+    let xml = r#"<w:p w14:paraId="0E70000C">
+        <w:r><w:rPr><w:rFonts w:ascii="Symbol"/><w:b/></w:rPr><w:t>a</w:t></w:r>
+        <w:r><w:rPr><w:vanish/></w:rPr><w:t>hidden</w:t></w:r>
+        <w:r><w:rPr><w:rFonts w:ascii="Symbol"/><w:b/></w:rPr><w:t>b</w:t></w:r>
+    </w:p>"#;
+    let bytes = Package::new(xml).bytes();
+    let options = options(RevisionView::Accepted);
+    let result = export_docx_markdown(&bytes, &options).unwrap();
+    assert!(result.markdown.contains("**αβ**"));
+    let content = export(&bytes, &options);
+    let rendered = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+    assert!(rendered.markdown.contains("**α**hidden**β**"));
 }
 
 fn visibility_options() -> impl Iterator<Item = ExportOptions> {
@@ -2146,7 +3436,7 @@ fn hidden_text(content: &DocxStructuredContent) -> Vec<String> {
         };
         for inline in std::iter::once(run).chain(children) {
             assert_eq!(inline.marks.is_some(), content.include_formatting);
-            if let InlineKind::Text { text } = &inline.content
+            if let InlineKind::Text { text, .. } = &inline.content
                 && inline
                     .marks
                     .as_ref()
@@ -3667,12 +4957,7 @@ mod equations {
 
     #[test]
     fn math_past_the_depth_limit_keeps_its_letters_and_its_warning() {
-        let xml = equation(&format!(
-            "{}{}{}",
-            "<m:box><m:e>".repeat(32),
-            r("x_$"),
-            "</m:e></m:box>".repeat(32)
-        ));
+        let xml = p(&unreadable());
         let content = export(
             &Package::new(&xml).bytes(),
             &options(RevisionView::Accepted),
@@ -3686,5 +4971,124 @@ mod equations {
             markdown(&xml, RevisionView::Accepted),
             r"<!-- docx-unsupported: m:oMath -->x\_$"
         );
+    }
+
+    fn unreadable() -> String {
+        om(&format!(
+            "{}{}{}",
+            "<m:box><m:e>".repeat(32),
+            r("x_$"),
+            "</m:e></m:box>".repeat(32)
+        ))
+    }
+
+    #[test]
+    fn a_text_box_with_only_an_equation_is_quoted() {
+        let square = om(&sup(&r("x"), &r("2")));
+        for (content, quote) in [
+            (square.clone(), "> $x^{2}$"),
+            (tag("oMathPara", &square), "> $$x^{2}$$"),
+            (run("$3 ") + &square, r"> \$3 $x^{2}$"),
+            (unreadable(), r"> x\_$"),
+        ] {
+            let xml = p(&(run("$5") + &box_run(1, &p(&content))));
+            assert_eq!(
+                markdown(&xml, RevisionView::Accepted),
+                format!("$5\n\n{quote}")
+            );
+            let cell = table_xml(&xml, &p(&run("b")), false);
+            let quote = quote.trim_start_matches("> ").replace(r"\$", "&#36;");
+            let html = format!(
+                "<p>$5</p><blockquote><p>{}</p></blockquote>",
+                quote.replace(r"\_", "_")
+            );
+            let actual = markdown(&cell, RevisionView::Accepted);
+            assert!(actual.contains(&html), "{actual}");
+        }
+        let blank = box_markdown(&p(&box_run(1, &p("<m:oMath/>"))));
+        assert_box_marker(&blank, "wps:txbx");
+        assert!(!blank.markdown.contains("\n>"));
+        let readable = box_markdown(&p(&box_run(1, &p(&square))));
+        assert!(
+            readable
+                .diagnostics
+                .iter()
+                .all(|note| note.code != DiagnosticCode::UnsupportedContent)
+        );
+    }
+
+    #[test]
+    fn an_equation_keeps_its_distance_from_symbol_font_letters() {
+        let symbol = |font: &str, code: &str| {
+            format!(r#"<w:r><w:sym w:font="{font}" w:char="{code}"/></w:r>"#)
+        };
+        let alpha = symbol("Symbol", "F061");
+        let tick = symbol("Wingdings", "F0FE");
+        let x = om(&r("x"));
+        for (xml, expected) in [
+            (
+                run("$5 ") + &alpha + &x + &alpha,
+                "\\$5 \u{3b1} $x$ \u{3b1}",
+            ),
+            (tick.clone() + &x + &tick, "\u{2611}$x$\u{2611}"),
+        ] {
+            assert_eq!(markdown(&p(&xml), RevisionView::Accepted), expected);
+            let quoted = p(&box_run(1, &p(&xml)));
+            assert_eq!(
+                markdown(&quoted, RevisionView::Accepted),
+                format!("> {expected}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_heading_or_a_list_item_can_hold_only_an_equation() {
+        let square = om(&sup(&r("x"), &r("2")));
+        let heading =
+            format!(r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>{square}</w:p>"#);
+        assert_eq!(
+            markdown(&heading, RevisionView::Accepted),
+            "# $x^{2}$"
+        );
+        assert_eq!(
+            markdown(&p(&box_run(1, &heading)), RevisionView::Accepted),
+            "> # $x^{2}$"
+        );
+        let cell = markdown(
+            &table_xml(&heading, &p(&run("b")), false),
+            RevisionView::Accepted,
+        );
+        assert!(cell.contains("<h1>$x^{2}$</h1>"), "{cell}");
+
+        let quote = box_run(1, &p(&square));
+        let item = numbered("0E830001", 1, 0, "").replace("</w:p>", &(square + &quote + "</w:p>"));
+        assert_eq!(
+            markdown(&item, RevisionView::Accepted),
+            "- $x^{2}$\n  > $x^{2}$"
+        );
+        assert_eq!(
+            markdown(&p(&box_run(2, &item)), RevisionView::Accepted),
+            "> - $x^{2}$\n>   > $x^{2}$"
+        );
+    }
+
+    #[test]
+    fn an_equation_in_a_text_box_fits_or_stops_with_its_owner() {
+        let long = om(&r(&"\u{3b1}".repeat(512)));
+        let xml = p(&run("Kept")) + &p(&(run("Owner") + &box_run(1, &p(&long))));
+        let bytes = Package::new(&xml).bytes();
+        let limited = |max_bytes| {
+            let options = ExportOptions {
+                max_bytes: Some(max_bytes),
+                ..options(RevisionView::Accepted)
+            };
+            export_docx_markdown(&bytes, &options).unwrap()
+        };
+        let whole = limited(65_536);
+        let quote = format!("Owner\n\n> ${}$\n", r"\alpha".repeat(512));
+        assert!(!whole.truncated && whole.markdown.ends_with(&quote));
+        let cut = limited(1_024);
+        assert!(cut.truncated && cut.markdown.ends_with("Kept\n"));
+        assert_eq!(cut.anchors, whole.anchors[..1]);
     }
 }

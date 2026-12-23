@@ -252,6 +252,9 @@ class Document:
     ) -> "dict[str, Any]":
         """``export_structured`` rendered as Markdown with source anchors.
 
+        Only direct Markdown export includes the text of text boxes and the state
+        of empty checkbox and drop-down fields and empty checkbox controls.
+
         Returns ``{"markdown", "anchors", "diagnostics", "truncated"}``.
         """
         return self._inner.export_markdown(
