@@ -937,7 +937,9 @@ pub(crate) fn dropped_from_paragraph<'n>(
     written: &str,
 ) -> Vec<&'n str> {
     let (before, after) = (story_counts(source).1, story_counts(written).1);
-    let all = |counts: &BTreeMap<&str, (u32, u32)>, name| counts.get(name).map_or(0, |at| at.0);
+    let all = |counts: &BTreeMap<&str, (u32, u32)>, name: &str| {
+        counts.get(name).map_or(0, |count| count.0)
+    };
     names
         .iter()
         .copied()
