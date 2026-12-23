@@ -10,6 +10,8 @@ use super::{
 };
 use crate::{KIND_KEY, PARA_ID, is_pilcrow, map_string, out_len, story_text};
 
+type Line<'a> = (String, u32, u32, &'a MapRef, &'a [Diff<YChange>]);
+
 pub(super) fn read(
     doc: &EditingDoc,
     scan: &Scan,
@@ -24,7 +26,7 @@ pub(super) fn read(
             continue;
         };
         let diffs = text.diff(&txn, YChange::identity);
-        let mut lines = Vec::new();
+        let mut lines: Vec<Line<'_>> = Vec::new();
         let (mut first, mut start, mut at) = (0, 0, 0);
         for (i, diff) in diffs.iter().enumerate() {
             let end = at;
@@ -92,7 +94,8 @@ pub(super) fn read(
             }
             if let Some(entry) = scan.entries.get(ordinal)
                 && let Some(number) = locate(story, &text, id, *base, runs, &txn, entry)
-                && (number.field || last_bookmark <= number.range.start - *base)
+                && (number.field
+                    || last_bookmark <= number.range.start - *base && !broken(&lines[i + 1..], ids))
             {
                 pending.push((number, &entry.bookmark));
             }
@@ -104,6 +107,14 @@ pub(super) fn read(
         .filter_map(|(number, name)| Some((number, targets.get(name)?.clone()?)))
         .collect();
     References(numbers)
+}
+
+/// Text in new lines behind an entry may be the rest of its number.
+fn broken(lines: &[Line<'_>], ids: &HashMap<String, u32>) -> bool {
+    lines
+        .iter()
+        .take_while(|(id, ..)| !ids.contains_key(id))
+        .any(|(_, _, len, ..)| *len > 0)
 }
 
 fn bookmarks(map: &MapRef, txn: &impl ReadTxn, mut record: impl FnMut(&str, u32)) -> u32 {

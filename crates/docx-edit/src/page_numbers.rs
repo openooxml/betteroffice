@@ -201,7 +201,24 @@ impl State {
     }
 }
 
-type Entries = BTreeMap<String, Vec<Field>>;
+type Entries = BTreeMap<String, Step>;
+
+/// What one update wrote in a story, in document order.
+#[derive(Clone, Default)]
+struct Step {
+    stamp: Stamp,
+    numbers: Vec<Entry>,
+    fields: Vec<Field>,
+}
+
+#[derive(Clone)]
+struct Entry {
+    id: String,
+    /// Behind the text in front of the number: the entry lasts until the next one starts.
+    start: yrs::StickyIndex,
+    before: String,
+    after: String,
+}
 
 #[derive(Clone)]
 struct Field {
@@ -312,9 +329,10 @@ impl Drop for PublishOnDrop {
     }
 }
 
-fn current(chunks: &[Chunk], range: &StoryRange) -> Option<String> {
+fn current(chunks: &[Chunk], range: &Range<u32>) -> Option<String> {
     let mut current = String::new();
-    for chunk in chunks.iter().take_while(|c| c.start < range.end) {
+    let first = chunks.partition_point(|c| c.end() <= range.start);
+    for chunk in chunks[first..].iter().take_while(|c| c.start < range.end) {
         let ChunkKind::Text(text) = &chunk.kind else {
             return None;
         };
@@ -359,8 +377,7 @@ impl EditingDoc {
         let mut count = 0;
         for (story, group) in stories {
             let chunks = snapshot_range(&story, &txn, 0, story.len(&txn));
-            let before_count = count;
-            let mut fields = Vec::new();
+            let mut step = Step::default();
             for (range, value) in group.iter().rev() {
                 let at = range.start;
                 let i = chunks.partition_point(|c| c.end() <= at);
@@ -370,7 +387,7 @@ impl EditingDoc {
                 {
                     if let Some((before, after)) = field_update(map, &txn, value) {
                         set_field(map, &mut txn, &after);
-                        fields.push(Field {
+                        step.fields.push(Field {
                             map: yrs::SharedRef::hook(map),
                             before,
                             after,
@@ -379,9 +396,10 @@ impl EditingDoc {
                     }
                     continue;
                 }
-                if current(&chunks[i..], range).is_none_or(|old| old == *value) {
+                let old = current(&chunks[i..], &(range.start..range.end));
+                let Some(old) = old.filter(|old| old != value) else {
                     continue;
-                }
+                };
                 let pilcrow = chunks[i..].iter().find_map(|chunk| match &chunk.kind {
                     ChunkKind::Pilcrow(map) => Some(map),
                     _ => None,
@@ -390,23 +408,11 @@ impl EditingDoc {
                 let Some(id) = crate::map_string(map, &txn, PARA_ID) else {
                     continue;
                 };
-                let mut attrs: Attrs = first
-                    .attrs
-                    .iter()
-                    .map(|(key, value)| (Arc::from(key.as_str()), value.clone()))
-                    .collect();
+                let start = crate::sticky_index(&story, &txn, at, yrs::Assoc::Before);
+                let Some(start) = start else { continue };
                 let stamp = *stamp.get_or_insert_with(|| self.page_numbers.stamp(&txn));
                 let len = utf16_len(value);
-                // Given all formatting of the first digit, yrs inserts inside its format items and
-                // adds only the mark, one item before the text: an undo takes no formatting away.
-                let next = txn.state_vector().get(&self.doc.client_id()) + 1;
-                attrs.insert(Arc::from(MARK), mark(&id, stamp, next, len));
-                story.insert_with_attributes(&mut txn, at, value, attrs.clone());
-                let first = unit_id(&story, &txn, at).clock;
-                if first != next {
-                    attrs.insert(Arc::from(MARK), mark(&id, stamp, first, len));
-                    story.format(&mut txn, at, len, attrs);
-                }
+                insert(&story, &mut txn, at, value, first, &id, stamp);
                 // With plain text before the number, yrs leaves both format items for redo.
                 if had_marks {
                     let clear = Attrs::from([(Arc::from(MARK), Any::Null)]);
@@ -420,10 +426,18 @@ impl EditingDoc {
                     &chunks[i..],
                     After::Inserted(len),
                 );
+                step.stamp = stamp;
+                step.numbers.push(Entry {
+                    id,
+                    start,
+                    before: old,
+                    after: value.clone(),
+                });
                 count += 1;
             }
-            if count != before_count {
-                entries.insert(group[0].0.story.clone(), fields);
+            if !(step.numbers.is_empty() && step.fields.is_empty()) {
+                step.numbers.reverse();
+                entries.insert(group[0].0.story.clone(), step);
             }
         }
         *self.page_numbers.pending.0.lock().unwrap() = entries;
@@ -443,6 +457,33 @@ struct Restored {
 struct StoryChanges {
     inserted: Vec<(Range<u32>, bool)>,
     deleted: BTreeSet<u32>,
+}
+
+/// Given all formatting of the unit it replaces, yrs inserts a number inside its format items and
+/// adds only the mark, one item before the text: an undo takes no formatting away.
+fn insert(
+    story: &TextRef,
+    txn: &mut TransactionMut<'_>,
+    at: u32,
+    value: &str,
+    like: &Chunk,
+    entry: &str,
+    stamp: Stamp,
+) {
+    let mut attrs: Attrs = like
+        .attrs
+        .iter()
+        .map(|(key, value)| (Arc::from(key.as_str()), value.clone()))
+        .collect();
+    let len = utf16_len(value);
+    let next = txn.state_vector().get(&txn.doc().client_id()) + 1;
+    attrs.insert(Arc::from(MARK), mark(entry, stamp, next, len));
+    story.insert_with_attributes(txn, at, value, attrs.clone());
+    let first = unit_id(story, txn, at).clock;
+    if first != next {
+        attrs.insert(Arc::from(MARK), mark(entry, stamp, first, len));
+        story.format(txn, at, len, attrs);
+    }
 }
 
 fn discard(story: &TextRef, txn: &mut TransactionMut<'_>, chunks: &[Chunk], at: u32, len: u32) {
@@ -530,13 +571,15 @@ impl Pop {
         state: &State,
         undoing: bool,
     ) -> bool {
-        let restored = self.0.lock().unwrap();
+        let Restored { entries, stories } = &mut *self.0.lock().unwrap();
         let mut stamp = None;
-        for (key, fields) in &restored.entries {
+        let mut kept = undoing || entries.is_empty();
+        for (key, step) in entries {
             let Some(story) = crate::story_text(txn, key) else {
                 continue;
             };
-            for field in fields {
+            for field in &step.fields {
+                kept = true;
                 if let Some(map) = field.map.get(txn)
                     && !(map.contains_key(txn, "displayText") && map.contains_key(txn, "fieldData"))
                 {
@@ -547,61 +590,95 @@ impl Pop {
                     );
                 }
             }
-            let Some(changes) = restored.stories.get(key) else {
+            if step.numbers.is_empty() {
                 continue;
-            };
-            let bounds = crate::op::para_bounds(&story, txn);
-            let mut chunks = None;
-            for span in changes.inserted.chunk_by(|a, b| a.0.end == b.0.start).rev() {
-                let start = span[0].0.start;
-                let slot = bounds.partition_point(|para| para.pilcrow < start);
-                let Some(para) = bounds.get(slot) else {
+            }
+            let none = StoryChanges::default();
+            let changes = stories.get(key).unwrap_or(&none);
+            let starts: Vec<_> = step
+                .numbers
+                .iter()
+                .map(|entry| crate::sticky_offset(&entry.start, txn))
+                .collect();
+            // yrs follows only the first piece of a text that somebody split after it came back.
+            let left = units(&story, txn, step.stamp);
+            let chunks = snapshot_range(&story, txn, 0, story.len(txn));
+            let mut next = u32::MAX;
+            let mut renewed = None;
+            for (entry, start) in step.numbers.iter().zip(&starts).rev() {
+                let Some(start) = start.as_ref().map(|at| at.index.min(next)) else {
                     continue;
                 };
-                let chunks: &[Chunk] =
-                    chunks.get_or_insert_with(|| snapshot_range(&story, txn, 0, story.len(txn)));
-                let first = chunks.partition_point(|c| c.end() <= para.start);
-                let mut line = chunks[first..]
+                let own = start..std::mem::replace(&mut next, start);
+                let spans: Vec<_> = changes
+                    .inserted
                     .iter()
-                    .take_while(|c| c.start < para.pilcrow);
-                let (mut from, mut to) = (para.start, para.pilcrow);
-                'tabs: for chunk in line.clone() {
-                    let ChunkKind::Text(text) = &chunk.kind else {
-                        continue;
-                    };
-                    for (at, unit) in (chunk.start..).zip(text.encode_utf16()) {
-                        if unit == u16::from(b'\t') {
-                            if at >= start {
-                                to = at;
-                                break 'tabs;
-                            }
-                            from = at + 1;
+                    .filter(|(range, _)| own.contains(&range.start))
+                    .collect();
+                let left: Vec<_> = left.iter().filter(|r| own.contains(&r.start)).collect();
+                let taken = !left.is_empty() || changes.deleted.range(own).next().is_some();
+                let value = if undoing { &entry.before } else { &entry.after };
+                let whole = taken && {
+                    let shown = spans
+                        .iter()
+                        .filter_map(|(range, _)| current(&chunks, range));
+                    shown.collect::<String>() == *value
+                };
+                let mut gone: Vec<_> = left.into_iter().cloned().collect();
+                if taken {
+                    renewed = Some(*stamp.get_or_insert_with(|| state.stamp(txn)));
+                }
+                if let Some(stamp) = renewed.filter(|_| whole) {
+                    let marked = spans.iter().any(|(_, marked)| *marked);
+                    for (range, was_marked) in &spans {
+                        if !marked || *was_marked {
+                            restamp(&story, txn, &chunks, range.clone(), &entry.id, stamp);
                         }
                     }
+                } else {
+                    gone.extend(spans.iter().map(|(range, _)| range.clone()));
+                    gone.sort_by_key(|range| range.start);
                 }
-                if changes.deleted.range(from..=to).next().is_none() {
-                    let len = span.last().unwrap().0.end - start;
-                    discard(&story, txn, chunks, start, len);
-                    continue;
+                for range in gone.iter().rev() {
+                    let len = range.end - range.start;
+                    discard(&story, txn, &chunks, range.start, len);
                 }
-                // A fresh stamp would make repair discard the other number on a joined line.
-                if line.any(|c| c.marked && !(from..=to).contains(&c.start)) {
-                    continue;
+                if let Some(stamp) = renewed.filter(|_| taken && !whole)
+                    && let Some(at) = gone.first().map(|range| range.start)
+                {
+                    let like = &chunks[chunks.partition_point(|c| c.end() <= at)];
+                    insert(&story, txn, at, value, like, &entry.id, stamp);
                 }
-                let stamp = *stamp.get_or_insert_with(|| state.stamp(txn));
-                let marked = span.iter().any(|(_, marked)| *marked);
-                for (range, was_marked) in span {
-                    if !marked || *was_marked {
-                        restamp(&story, txn, chunks, range.clone(), &para.para_id, stamp);
-                    }
+            }
+            if let Some(stamp) = renewed {
+                step.stamp = stamp;
+                kept = true;
+            }
+        }
+        kept
+    }
+}
+
+/// The text units an update with this stamp wrote.
+fn units(story: &TextRef, txn: &impl ReadTxn, stamp: Stamp) -> Vec<Range<u32>> {
+    let mut units: Vec<Range<u32>> = Vec::new();
+    let mut at = 0;
+    for diff in story.diff(txn, YChange::identity) {
+        let start = at;
+        at += crate::out_len(&diff.insert);
+        let Some(number) = number(&diff).filter(|number| number.stamp == stamp) else {
+            continue;
+        };
+        for index in start..at {
+            if number.contains(story, txn, index) {
+                match units.last_mut() {
+                    Some(last) if last.end == index => last.end += 1,
+                    _ => units.push(index..index + 1),
                 }
             }
         }
-        undoing
-            || restored.entries.is_empty()
-            || restored.entries.values().any(|fields| !fields.is_empty())
-            || restored.stories.values().any(|s| !s.deleted.is_empty())
     }
+    units
 }
 
 #[derive(Default)]
@@ -684,38 +761,29 @@ fn repair(story: &TextRef, txn: &mut TransactionMut<'_>, state: &State) {
     let mut removals = Vec::new();
     let mut at = 0;
     let mut latest = state.latest.lock().unwrap();
-    for paragraph in diffs.split_inclusive(
-        |diff| matches!(&diff.insert, Out::YMap(map) if crate::is_pilcrow(map, txn)),
-    ) {
-        let mut chunks = Vec::new();
-        for diff in paragraph {
-            let end = at + crate::out_len(&diff.insert);
-            if let Some(number) = number(diff) {
-                *latest = (*latest).max(number.stamp.0);
-                chunks.push((at..end, number));
-            }
-            at = end;
-        }
-        if chunks.len() < 2 {
-            continue;
-        }
-        let mut winners = BTreeMap::new();
-        let mut units = Vec::new();
-        for (range, number) in chunks {
-            for index in range {
-                if number.contains(story, txn, index) {
-                    let winner = winners.entry(number.entry).or_insert(number.stamp);
-                    *winner = number.stamp.max(*winner);
-                    units.push((index, number.entry, number.stamp));
-                }
-            }
-        }
-        for (index, id, stamp) in units {
-            if stamp < winners[id] {
-                removals.push(index);
-            }
+    let mut entries = BTreeMap::<_, Vec<_>>::new();
+    for diff in &diffs {
+        let start = at;
+        at += crate::out_len(&diff.insert);
+        if let Some(number) = number(diff) {
+            *latest = (*latest).max(number.stamp.0);
+            entries
+                .entry(number.entry)
+                .or_default()
+                .push((start..at, number));
         }
     }
+    for pieces in entries.values().filter(|pieces| pieces.len() > 1) {
+        let mut units = Vec::new();
+        for (range, number) in pieces {
+            let own = range.clone().filter(|&at| number.contains(story, txn, at));
+            units.extend(own.map(|at| (at, number.stamp)));
+        }
+        let winner = units.iter().map(|&(_, stamp)| stamp).max();
+        let lost = units.iter().filter(|&&(_, stamp)| Some(stamp) < winner);
+        removals.extend(lost.map(|&(at, _)| at));
+    }
+    removals.sort_unstable();
     drop(latest);
     if removals.is_empty() {
         return;

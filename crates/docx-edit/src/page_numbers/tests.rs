@@ -6,6 +6,8 @@ use super::*;
 use crate::seed::fixture::{Package, para};
 use crate::{DocUndoManager, FormatPolicy, Position, SegmentContent, UndoCaptureMode};
 
+mod turns;
+
 const BODY: &str = "body";
 
 fn package(values: &[&str]) -> Vec<u8> {
@@ -20,6 +22,10 @@ fn package(values: &[&str]) -> Vec<u8> {
 }
 
 fn linked(values: &[&str], suffix: &str, targets: usize) -> Vec<u8> {
+    Package::new(&contents(values, suffix, targets)).bytes()
+}
+
+fn contents(values: &[&str], suffix: &str, targets: usize) -> String {
     let begin = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#;
     let separate = r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
     let end = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
@@ -53,7 +59,7 @@ fn linked(values: &[&str], suffix: &str, targets: usize) -> Vec<u8> {
             <w:r><w:t>T</w:t></w:r><w:bookmarkEnd w:id="{i}"/></w:p>"#
         ));
     }
-    Package::new(&body.replace("\n            ", "")).bytes()
+    body.replace("\n            ", "")
 }
 
 fn seed(bytes: &[u8]) -> EditingDoc {
@@ -559,27 +565,35 @@ fn joined_entries_undo_and_redo_only_the_number_still_replaced() {
 }
 
 #[test]
-fn undo_and_redo_mark_the_new_paragraph_after_a_split() {
+fn undo_and_redo_keep_a_number_with_its_entry_through_a_split() {
     let [mut a, b] = peers(&["9"]);
+    let ctx = EditCtx::local("", "");
+    let entry = a.doc.paragraphs(BODY).unwrap()[0].para_id.clone();
     assert_eq!(write(&a.doc, &["12"]), 1);
     b.read(&a);
     let split = b
         .doc
-        .split_paragraph(&EditCtx::local("", ""), Position::new(BODY, 2), None)
+        .split_paragraph(&ctx, Position::new(BODY, 2), None)
         .unwrap();
     a.read(&b);
-    for (undo, value) in [(true, "9"), (false, "12")] {
+    for (undo, value) in [(true, "9"), (false, "12"), (true, "9")] {
         assert!(if undo { a.undo.undo() } else { a.undo.redo() });
         b.read(&a);
         for peer in [&a, &b] {
             let line = &peer.doc.paragraphs(BODY).unwrap()[1];
+            assert_eq!(line.para_id, split.second_para_id);
             assert_eq!(line.text, format!("tro\t{value}"));
-            let marked = super::ranges(&peer.doc.doc.transact(), BODY);
-            let ranges = &marked[&split.second_para_id];
-            assert_eq!(ranges.len(), 1);
-            assert_eq!(ranges[0], 4..4 + utf16_len(value));
         }
         assert_eq!(a.state(), b.state());
+    }
+    b.doc
+        .merge_paragraphs(&ctx, &entry, crate::MergeDirection::Forward)
+        .unwrap();
+    a.read(&b);
+    for peer in [&a, &b] {
+        assert_eq!(text(&peer.doc), "Intro\t9");
+        let marked = super::ranges(&peer.doc.doc.transact(), BODY);
+        assert_eq!(marked[&entry], [6..7]);
     }
 }
 
