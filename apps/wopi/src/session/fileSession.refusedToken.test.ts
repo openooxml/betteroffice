@@ -535,6 +535,94 @@ describe("the token of a user who left", () => {
     }
   });
 
+  /** A joined first and B left before A; the host answers each upload with what answer says for that token at that time. */
+  async function bothLeft(answer: (token: string, ms: number) => number | false) {
+    const h = refusingHost({});
+    const a = await joinEditor(h, "tok-a");
+    const b = await joinEditor(h, "tok-b");
+    const { session } = a;
+    const start = h.clock.t;
+    const uploads: Record<string, number[]> = { "tok-a": [], "tok-b": [] };
+    refuse(h, (request, token) => {
+      if (overrideOf(request) !== "PUT" || !token) return false;
+      uploads[token]!.push((h.clock.t - start) / 1000);
+      return answer(token, h.clock.t - start);
+    });
+    const typing = await typist(session, a);
+    typing.type("kept ");
+    await session.leave(b.user.id);
+    await session.leave(a.user.id);
+    typing.destroy();
+    return { h, session, uploads };
+  }
+
+  test("is not missed when the first one's access works only for 40 seconds", async () => {
+    const works = 20 * 60_000 + 5_000;
+    const { h, session, uploads } = await bothLeft((token, ms) => (token === "tok-a" && ms >= works && ms < works + 40_000 ? false : 503));
+    try {
+      await h.clock.advance(HOLD_FLUSH_MS);
+      expect(uploads["tok-a"]!.at(-1)).toBe(1230);
+      expect(await saved(h, "kept")).toBe(true);
+    } finally {
+      session.abandon();
+    }
+  });
+
+  test("the first one is asked every 30 seconds, the others at growing distances", async () => {
+    const { h, session, uploads } = await bothLeft(() => 503);
+    try {
+      await h.clock.advance(HOLD_FLUSH_MS);
+      expect(uploads["tok-a"]).toEqual(Array.from({ length: 60 }, (_, i) => i * 30));
+      expect(uploads["tok-b"]).toEqual([0, 30, 90, 210, 450, 930, 1740]);
+      expect(session.state).toBe("closed");
+    } finally {
+      session.abandon();
+    }
+  });
+
+  test("the first one is asked again in time when the others take long to fail", async () => {
+    let clock!: Harness["clock"];
+    const { h, session, uploads } = await bothLeft((token) => {
+      if (token === "tok-b" && clock) clock.t += 20_000;
+      return 503;
+    });
+    clock = h.clock;
+    try {
+      await h.clock.advance(5 * 60_000);
+      expect(uploads["tok-b"]!.length).toBeGreaterThan(3);
+      expect(uploads["tok-a"]).toEqual(Array.from({ length: uploads["tok-a"]!.length }, (_, i) => i * 30));
+    } finally {
+      session.abandon();
+    }
+  });
+
+  test("the next one is asked every 30 seconds instead when the host answers the first one with 401", async () => {
+    const works = 20 * 60_000 + 5_000;
+    const { h, session, uploads } = await bothLeft((token, ms) => (token === "tok-a" ? ms >= 60_000 && 401 || 503 : ms >= works && ms < works + 40_000 ? false : 503));
+    try {
+      await h.clock.advance(HOLD_FLUSH_MS);
+      expect(uploads["tok-a"]).toEqual([0, 30, 60]);
+      expect(uploads["tok-b"]!.at(-1)).toBe(1230);
+      expect(await saved(h, "kept")).toBe(true);
+    } finally {
+      session.abandon();
+    }
+  });
+
+  test("the others' next turn saves the edits when the first one is refused for good", async () => {
+    const { h, session, uploads } = await bothLeft((token, ms) => (token === "tok-a" ? 403 : ms < 16 * 60_000 && 503));
+    try {
+      await h.clock.advance(28 * 60_000);
+      expect(uploads["tok-b"]!.at(-1)).toBe(930);
+      expect(session.dirty).toBe(true);
+      await h.clock.advance(60_000);
+      expect(uploads["tok-b"]!.at(-1)).toBe(1740);
+      expect(await saved(h, "kept")).toBe(true);
+    } finally {
+      session.abandon();
+    }
+  });
+
   test("finds the one editor among many who left whose access works", async () => {
     const h = refusingHost({});
     const tokens = ["tok-a", "tok-b", "tok-c", "tok-d"];
@@ -543,7 +631,7 @@ describe("the token of a user who left", () => {
     for (const token of tokens) joined.push(await joinEditor(h, token));
     const { session } = joined[0]!;
     let down = true;
-    refuse(h, (request, token) => overrideOf(request) === "PUT" && (token !== "tok-a" ? 403 : down && 500));
+    refuse(h, (request, token) => overrideOf(request) === "PUT" && (token !== "tok-c" ? 403 : down && 500));
     const typing = await typist(session, joined[0]!);
     try {
       typing.type("kept ");
@@ -586,7 +674,7 @@ describe("the token of a user who left", () => {
         await h.clock.advance(30_000);
         expect(putTokens(h)).toEqual(["tok-a", "tok-a"]);
         delete statuses["tok-a"];
-        await h.clock.advance(59_000);
+        await h.clock.advance(29_000);
         expect(putTokens(h).length).toBe(2);
         await h.clock.advance(1_000);
         expect(putTokens(h).length).toBe(3);
@@ -600,15 +688,15 @@ describe("the token of a user who left", () => {
     });
   }
 
-  test("only repeats the last save, seven times in all, when the host keeps refusing it", async () => {
+  test("only repeats the last save, every 30 seconds, when the host keeps refusing it", async () => {
     const { h, session, lost, calls } = await lastOneLeaves(404);
     try {
       await h.clock.advance(29 * 60_000);
-      expect(calls().map((call) => call.token)).toEqual(Array(7).fill("tok-a"));
-      expect(putTokens(h).length).toBe(7);
+      expect(calls().map((call) => call.token)).toEqual(Array(59).fill("tok-a"));
+      expect(putTokens(h).length).toBe(59);
       expect(session.state).toBe("open");
       await h.clock.advance(60 * 60_000);
-      expect(putTokens(h).length).toBe(7);
+      expect(putTokens(h).length).toBe(60);
       expect(session.state).toBe("closed");
       expect(lost).toHaveLength(1);
       expect(await saved(h, "last-edit")).toBe(false);
