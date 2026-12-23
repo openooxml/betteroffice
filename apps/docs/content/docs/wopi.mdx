@@ -311,7 +311,10 @@ Known limitations versus a Collabora server:
 - New-file and template flows go through the host's own flow and then open
   with `editnew`; check your templates after setup (unverified).
 - When a share is changed to read-only in Nextcloud, that takes effect the
-  next time the user opens the file.
+  next time the user opens the file. Until then Nextcloud answers saves made
+  with that user's token with a server error. The automatic save may use this
+  token for everybody, so the whole document can stay unsaved, with "Save
+  failed" on the page, until that user closes it or another editor saves it.
 
 The compose file in `apps/wopi/deploy/nextcloud.compose.yml` wires a
 throwaway Nextcloud plus this app for a smoke test. After first start,
