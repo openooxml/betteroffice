@@ -2005,6 +2005,15 @@ fn markdown_keeps_headings_when_rows_or_even_the_omission_lines_do_not_fit() {
     check_markdown(&rendered, 4096, true);
     assert!((1..150).contains(&rendered.anchors.len()));
     assert!(rendered.markdown.contains("## Grid0\n"));
+
+    let limits = XlsxMarkdownOptions {
+        block_markers: Some(false),
+        ..Default::default()
+    };
+    let plain = export_xlsx_markdown(&bytes, &options, &limits).unwrap();
+    check_markdown(&plain, 4096, true);
+    assert_eq!(plain.markdown.matches("## Grid").count(), 150);
+    assert!((1..150).contains(&plain.markdown.matches("_Grid omitted").count()));
 }
 
 #[test]
