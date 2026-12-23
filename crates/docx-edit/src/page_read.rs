@@ -735,7 +735,9 @@ impl Reader<'_> {
             let mut cells = Vec::new();
             for &(_, origin, c) in &grid[r] {
                 let cell = &table.block.rows[origin].cells[c];
-                if deleted_cell(cell) && row.tracked_del.is_none() {
+                let deleted_rows =
+                    row.tracked_del.is_some() && table.block.rows[origin].tracked_del.is_some();
+                if deleted_cell(cell) && !deleted_rows {
                     continue;
                 }
                 let mut value = content.remove(&(origin, c)).unwrap_or_default();

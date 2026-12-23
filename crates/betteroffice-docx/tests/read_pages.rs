@@ -594,6 +594,29 @@ fn a_deleted_cell_in_a_deleted_row_keeps_its_column() {
 }
 
 #[test]
+fn a_deleted_merged_cell_is_left_out_of_every_row_it_covers() {
+    let words = numbered(120);
+    let row = |mark: &str, first: String, second: String| {
+        let last = paragraph("last");
+        format!("<w:tr>{mark}{first}{second}<w:tc>{last}</w:tc></w:tr>")
+    };
+    let first = merge("restart", &paragraph("gone")).replace(
+        "</w:tcPr>",
+        r#"<w:cellDel w:id="2" w:author="Editor"/></w:tcPr>"#,
+    );
+    let mut rows = row("", first, merge("restart", &paragraphs(&words)));
+    let next = || merge("continue", "<w:p/>");
+    let deleted = r#"<w:trPr><w:del w:id="1" w:author="Editor"/></w:trPr>"#;
+    rows.push_str(&row(deleted, next(), next()).repeat(119));
+    let read = document(&columns(3, &rows)).read_pages(0, None).unwrap();
+    assert!(read.page_count >= 3);
+    for page in &read.pages {
+        assert!(page.text.starts_with("word"), "{:?}", page.text);
+        assert_eq!(page.tables[0].rows[0].cells.len(), 2);
+    }
+}
+
+#[test]
 fn a_nested_table_in_a_merged_cell_says_that_it_goes_on() {
     let words = numbered(120);
     let nested = format!("{}<w:p/>", table(&row(&paragraphs(&words))));
