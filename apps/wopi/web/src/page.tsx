@@ -11,6 +11,7 @@ type SaveState = "idle" | "saving" | "saved" | "failed";
 const COMPOSITION_ACTIVE_MESSAGE = "Finish typing before saving or closing the document.";
 const LOCKED_ELSEWHERE_MESSAGE = "This file is being edited elsewhere. You are viewing a live read-only copy.";
 const CUT_OFF_MESSAGE = "This page has lost its connection. What you type now is not saved or shared. Copy what you need, then reload the page.";
+const NOT_SYNCED_MESSAGE = "Your latest changes could not be saved yet. Keep this page open and try again.";
 const MAX_TIMER_MS = 2_147_483_647;
 
 function sessionEndedMessage(tokenExpiresAt: number | null, withDownload = false, tokenExpiring = false): string {
@@ -428,7 +429,9 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
         }
         setSaveState("failed");
         const message = error instanceof Error ? error.message : "Could not close the document.";
-        setBanner((shown) => shown === CUT_OFF_MESSAGE ? shown : message === "compositionActive" ? COMPOSITION_ACTIVE_MESSAGE : message);
+        if (transportRef.current?.hasStopped()) setBanner(CUT_OFF_MESSAGE);
+        else if (message === "compositionActive") setBanner(COMPOSITION_ACTIVE_MESSAGE);
+        else setBanner(message === "notSynced" ? NOT_SYNCED_MESSAGE : message);
       },
     }, completeClose).catch(() => {}).finally(() => { closing.current = null; });
     closing.current = pending;

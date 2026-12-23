@@ -23,6 +23,7 @@ let flush: EditorApi["flushPendingInput"] = async () => {};
 let hasPendingUpdates = () => false;
 let serialize: EditorApi["serialize"] = async () => Uint8Array.of(1);
 let publish = (_update: Uint8Array) => false;
+let stopConnection = () => {};
 let serverDoc: Doc;
 let attachGeneration: number | null = null;
 let acknowledge = true;
@@ -36,6 +37,7 @@ mock.module("../../../../shared/editor-host/Editor", () => ({
       lifecycle.push("mount");
       const transport = props.createTransport!("wopi");
       publish = (update) => transport.send(encodeUpdateFrame(update));
+      stopConnection = () => transport.disconnect();
       const unsubscribe = transport.onEvent((event) => {
         if (event.type === "open") transport.send(Uint8Array.of(8));
         if (event.type === "message" && classifyFrame(event.data).messages.some((message) => message.type === "sync-step-1")) {
@@ -925,7 +927,7 @@ test("a failed refetch reports failure and leaves the old editor destroyed", asy
   expect(mounts).toHaveLength(1);
 });
 
-test("deleting while disconnected then Close reports notSynced and keeps the editor open", async () => {
+test("deleting while disconnected then Close says that the changes are not saved yet and keeps the editor open", async () => {
   const h = await mount();
   const doc = new Doc();
   doc.getText("body").insert(0, "before");
@@ -940,7 +942,7 @@ test("deleting while disconnected then Close reports notSynced and keeps the edi
     expect(encodeStateVector(doc)).toEqual(vector);
     expect(doc.getText("body").toString()).toBe("");
     expect(h.calls.filter((path) => path.endsWith("/save") || path.endsWith("/close"))).toEqual([]);
-    expect(h.view.getByRole("alert").textContent).toBe("notSynced");
+    expect(h.view.getByRole("alert").textContent).toBe("Your latest changes could not be saved yet. Keep this page open and try again.");
     expect(h.view.getByTestId("editor")).toBeDefined();
     expect(h.view.container.querySelector("main")!.inert).toBe(false);
   } finally { doc.destroy(); warning.mockRestore(); }
@@ -951,17 +953,19 @@ test("a page that was sent more than it can take asks for a reload, also after C
   const warning = spyOn(console, "error").mockImplementation(() => {});
   const reload = /lost its connection.*not saved or shared.*reload the page/i;
   try {
-    await act(async () => mounts[0]!.onError(new CollaborationError("backpressure", "Pending replica data exceeds the byte limit")));
-    expect(h.view.getByRole("alert").textContent).toMatch(reload);
     await act(async () => {
-      sockets[0]!.drop(1006);
-      await h.loaded.actions.close!();
+      stopConnection();
+      mounts[0]!.onError(new CollaborationError("backpressure", "Pending replica data exceeds the byte limit"));
     });
+    expect(h.view.getByRole("alert").textContent).toMatch(reload);
+    await act(async () => { await h.loaded.actions.close!(); });
     expect(h.calls.filter((path) => path.endsWith("/save") || path.endsWith("/close"))).toEqual([]);
     expect(h.view.getByRole("alert").textContent).toMatch(reload);
     expect(h.view.getByTestId("editor")).toBeDefined();
     await act(async () => mounts[0]!.onError(new CollaborationError("protocol", "This document is too large to be edited together.")));
     expect(h.view.getByRole("alert").textContent).toBe("This document is too large to be edited together.");
+    await act(async () => { await h.loaded.actions.close!(); });
+    expect(h.view.getByRole("alert").textContent).toMatch(reload);
   } finally { warning.mockRestore(); }
 });
 
