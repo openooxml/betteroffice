@@ -284,18 +284,17 @@ fn source_with_gained_breaks<'s>(
         let from = changed
             .iter()
             .chain(&part.removed)
-            .filter(|at| **at < ordinal && gave(*at))
+            .filter(|&at| *at < ordinal && gave(at))
             .max();
         let plain = ["<w:r", "</w:p>"]
             .iter()
             .any(|start| paragraph[at.end..].starts_with(start))
-            && !xml
+            && xml
                 .split("<w:br")
                 .next()
-                .is_some_and(|head| head.contains("<w:lastRenderedPageBreak"));
-        if !plain
-            && from.is_some_and(|from| recorded.written.range(from + 1..ordinal).next().is_some())
-        {
+                .is_none_or(|head| !head.contains("<w:lastRenderedPageBreak"));
+        let apart = |from: &u32| (from + 1..ordinal).any(|at| recorded.written.contains_key(&at));
+        if !plain && from.is_some_and(apart) {
             return off;
         }
         let runs: String = kinds
