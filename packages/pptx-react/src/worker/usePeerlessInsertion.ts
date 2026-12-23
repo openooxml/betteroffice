@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefOb
 import type { ShapeRect } from '@betteroffice/pptx';
 import type { PresentationCommandAck } from '@betteroffice/pptx/worker';
 import { DEFAULT_EDITOR_TEXT_STYLE } from '@betteroffice/pptx/worker';
+import { MAX_PICTURE_BYTES, pictureFileType } from '../../../../shared/clipboard-picture';
 import { shapePresetFromTool, type PptxEditorTool } from '../components/toolbarTypes';
 import { useTranslation } from '../i18n';
 import { slidePoint, type SlidePoint } from '../interactions';
@@ -21,13 +22,10 @@ function displayCoordinate(emu: number): number {
   return pixels;
 }
 
-const imageTypes: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
-  gif: 'image/gif', bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff', webp: 'image/webp', svg: 'image/svg+xml' };
-
 export const peerlessImagePreparation = {
   async prepare(file: File, run: PeerlessPresentation): Promise<{ bytes: ArrayBuffer; contentType: string; width: number; height: number }> {
-    const contentType = file.type === 'image/jpg' ? 'image/jpeg' : file.type || imageTypes[file.name.split('.').pop()?.toLowerCase() ?? ''];
-    if (file.size === 0 || file.size > 8 * 1024 * 1024 || !Object.values(imageTypes).includes(contentType)) {
+    const contentType = pictureFileType(file);
+    if (file.size === 0 || file.size > MAX_PICTURE_BYTES || !contentType) {
       throw new Error('Unsupported picture type or size');
     }
     const bytes = await file.arrayBuffer();

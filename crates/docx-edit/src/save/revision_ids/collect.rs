@@ -2063,6 +2063,7 @@ record!(docx_parse::formatting::TableMeasurement {
 } skip { value });
 
 record!(docx_parse::formatting::TableRowFormatting {
+    cell_margins => "cellMargins",
     height,
     height_rule => "heightRule",
     justification,

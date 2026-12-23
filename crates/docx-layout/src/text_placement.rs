@@ -114,6 +114,10 @@ fn synthetic_bold(fonts: &FontStore, font: FontId, bold: bool) -> bool {
     bold && !fonts.face_is_bold(font).unwrap_or(false)
 }
 
+fn synthetic_italic(fonts: &FontStore, font: FontId, italic: bool) -> bool {
+    italic && !fonts.face_is_italic(font).unwrap_or(false)
+}
+
 fn font_segments(
     fonts: &FontStore,
     chain: &[FontId],
@@ -198,6 +202,10 @@ fn parse_font(font: &str) -> Result<FontSpec, String> {
 impl ParsedFont {
     pub fn size(&self) -> f32 {
         self.spec.size
+    }
+
+    pub fn italic(&self) -> bool {
+        self.spec.italic
     }
 }
 
@@ -355,7 +363,7 @@ pub fn place_glyph_run(
         font: FontId::from_u32(run.font_id),
         size: run.size as f32,
         synthetic_bold: run.synthetic_bold,
-        skew: false,
+        skew: run.synthetic_italic,
         fill: &run.color,
     }))?;
     for glyph in &run.glyphs {
@@ -545,6 +553,7 @@ where
             let segment = &segments[segment_index];
             let segment_text = &text[segment.start..segment.end];
             let synthetic_bold = synthetic_bold(self.fonts, segment.font, spec.bold);
+            let skew = synthetic_italic(self.fonts, segment.font, spec.italic);
             let glyphs = shape_with_word_features(
                 self.fonts,
                 segment.font,
@@ -563,7 +572,7 @@ where
                 font: segment.font,
                 size: spec.size,
                 synthetic_bold,
-                skew: false,
+                skew,
                 fill,
             }))?;
             let bounds = cluster_bounds(segment_text, glyphs.iter().map(|glyph| glyph.cluster));
@@ -731,11 +740,12 @@ where
             for shaped in &stamp {
                 let segment = &shaped.segment;
                 let synthetic_bold = synthetic_bold(self.fonts, segment.font, spec.bold);
+                let skew = synthetic_italic(self.fonts, segment.font, spec.italic);
                 (self.emit)(PlacementEvent::Segment(PlacementSegment {
                     font: segment.font,
                     size: spec.size,
                     synthetic_bold,
-                    skew: false,
+                    skew,
                     fill,
                 }))?;
                 for glyph in &shaped.glyphs {
@@ -1319,5 +1329,59 @@ mod tests {
         }
         assert!(oversized.entries.is_empty());
         assert_eq!(oversized.key_bytes, 0);
+    }
+
+    #[test]
+    fn supplied_glyph_run_propagates_synthetic_italic_to_segment_skew() {
+        let run = serde_json::from_value(json!({
+            "fontId": 7, "size": 16, "color": "#000000", "text": "楷",
+            "syntheticItalic": true,
+            "glyphs": [{"id": 1, "x": 10, "y": 20, "cluster": 0, "advance": 16}]
+        }))
+        .unwrap();
+        let prepared = PreparedGlyphRun::new(&run, |_| Ok(())).unwrap().unwrap();
+        let mut skew = None;
+        place_glyph_run(&prepared, |event| {
+            if let PlacementEvent::Segment(segment) = event {
+                skew = Some(segment.skew);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(skew, Some(true));
+    }
+
+    #[test]
+    fn text_placement_skews_only_upright_faces_when_italic_is_requested() {
+        let mut fonts = FontStore::new();
+        let regular = fonts
+            .register(
+                include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf").to_vec(),
+            )
+            .unwrap();
+        let italic = fonts
+            .register(
+                include_bytes!("../../../packages/fonts/assets/LiberationSans-Italic.ttf").to_vec(),
+            )
+            .unwrap();
+        let chains = FontChains::from([
+            ("upright|0|1".to_string(), vec![regular]),
+            ("slanted|0|1".to_string(), vec![italic]),
+        ]);
+        for (family, expected) in [("Upright", true), ("Slanted", false)] {
+            let mut run = text_run("Ab");
+            run.font = format!("italic 400 16px {family}, sans-serif");
+            let font = FontSpecCache::default().font(&run.font).unwrap();
+            let prepared = PreparedText::new(&run, &font, |_| Ok(())).unwrap();
+            let mut skew = None;
+            place_text(&prepared, &fonts, &chains, |event| {
+                if let PlacementEvent::Segment(segment) = event {
+                    skew = Some(segment.skew);
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(skew, Some(expected), "{family}");
+        }
     }
 }

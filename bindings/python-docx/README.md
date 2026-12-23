@@ -97,9 +97,11 @@ items, tables and content controls, each with the location it was read from, and
 required (`accepted`, `original`, or `markup`); only the body is exported unless
 `stories` selects `headers`, `footers`, `footnotes`, `endnotes` or `comments`.
 Fields export cached results; images export alt text and relationship metadata.
-`max_blocks` and `max_bytes` stop the export at a whole block and set
-`truncated`. `export_markdown` and `render_docx_markdown(content)` add a
-`<!-- docx-export:N -->` marker per block, mapped to its anchor in `anchors`.
+`max_blocks` and `max_bytes` stop the export at a whole block, or at a whole row
+of a table, and set `truncated`; `max_bytes` counts the compact JSON of a
+structured export and the text of a Markdown export. `export_markdown` and
+`render_docx_markdown(content)` add a `<!-- docx-export:N -->` marker per block,
+mapped to its anchor in `anchors`.
 Content with no location of its own is anchored
 `{"kind": "unlocated", "story": ..., "reason": ...}`, never as a paragraph.
 
@@ -207,7 +209,7 @@ is the gap this fills.
 | `document.replace_text_at(index, text)` | rewrite one paragraph by index, ID or not |
 | `document.export_structured(...)` / `export_markdown(...)` | read-only structured content or Markdown |
 | `document.list_content_controls(...)` / `find_content_controls(query)` | the document's content controls |
-| `render_docx_markdown(content)` | render exported content as Markdown |
+| `render_docx_markdown(content)` | render exported content as Markdown including hidden text, which `export_markdown` leaves out |
 | `document.author` / `origin` / `timestamp` | how an edit is attributed and stamped |
 | `document.layout(input)` | paginate a measured envelope |
 | `document.register_font` / `register_image` | raster resources |
