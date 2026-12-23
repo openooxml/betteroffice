@@ -989,8 +989,8 @@ export class FileSession {
   }
 
   /** The next writer who may still write to the file, so that a refused save is not uploaded once per writer. */
-  async #nextWriter(tried: Set<string>, refused: UserSession[]): Promise<UserSession | null> {
-    while (tried.size < MAX_USERS_PER_TRY) {
+  async #nextWriter(tried: Set<string>, refused: UserSession[], until = Infinity): Promise<UserSession | null> {
+    while (tried.size < MAX_USERS_PER_TRY && this.#now() < until) {
       const user = this.#pickToken([], tried);
       if (!user) return null;
       try {
@@ -1095,9 +1095,7 @@ export class FileSession {
     let delay = AUTOSAVE_DEBOUNCE_MS;
     if (this.#holdPending) {
       const now = this.#now();
-      const untilExpiry = (this.#pickToken([])?.expiresAt ?? Infinity) - TOKEN_EXPIRY_SAVE_MS - now;
       if (this.#firstFailedAt !== null) delay = Math.max(0, Math.min(this.#firstFailedAt + AUTOSAVE_DEBOUNCE_MS, this.#othersAt) - now);
-      if (untilExpiry > 0) delay = Math.min(delay, untilExpiry);
       this.#firstFailedAt = null;
       if (now + delay >= this.#holdUntil) return;
     }
@@ -1342,9 +1340,10 @@ export class FileSession {
         if (refusesUser(err)) {
           this.#refuse(current, err, tried, refused);
           if (kind !== "unauthorized") uploads += 1;
-          firstTurn &&= kind === "unauthorized" && this.#connectedEditors().length === 0;
+          const nobodyEdits = this.#connectedEditors().length === 0;
+          firstTurn &&= kind === "unauthorized" && nobodyEdits;
           if (firstTurn) tokenUser = this.#pickToken([], tried, true);
-          else tokenUser = othersTurn && uploads < MAX_UPLOADS_PER_SAVE ? await this.#nextWriter(tried, refused) : null;
+          else tokenUser = othersTurn && uploads < MAX_UPLOADS_PER_SAVE ? await this.#nextWriter(tried, refused, nobodyEdits ? failingUntil : Infinity) : null;
           if (tokenUser) continue;
           this.#emit("saveFailed", { kind: refused.length > 0 ? "refused" : kind });
           this.#log("error", `save failed (${kind})`);
