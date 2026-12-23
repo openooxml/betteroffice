@@ -62,7 +62,7 @@ pub fn parse_input_with_separators(
     let trimmed = input.trim();
     let coerced = parse_accounting_negative(trimmed, separators).or_else(|| {
         parse_typed_number(trimmed, separators)
-            .or_else(|| parse_timestamp(trimmed, day_first(&format), date_system, now_serial))
+            .or_else(|| parse_timestamp(trimmed, &format, date_system, now_serial))
             .map(|(value, id)| (value, Some(id)))
     });
     let general = match format {
@@ -111,7 +111,9 @@ fn parse_literal(input: &str, separators: NumberSeparators) -> ParsedInput {
     ParsedInput::Text(input.to_string())
 }
 
-fn day_first(format: &FormatCode<'_>) -> bool {
+/// whether typed dates are read day first in a cell with this format. excel's
+/// order is only known for `/`; for others `weekday` counts a weekday as the day.
+fn day_first(format: &FormatCode<'_>, weekday: bool) -> bool {
     let code = match format {
         FormatCode::Builtin(id) => xlsx_model::numfmt::builtin_format_code(*id).unwrap_or(""),
         FormatCode::Custom(code) => code,
@@ -122,7 +124,8 @@ fn day_first(format: &FormatCode<'_>) -> bool {
     let mut first = None;
     let mut has_day = false;
     let mut has_month = false;
-    for ch in code.chars() {
+    let mut chars = code.chars().peekable();
+    while let Some(ch) = chars.next() {
         if escaped {
             escaped = false;
             continue;
@@ -138,8 +141,14 @@ fn day_first(format: &FormatCode<'_>) -> bool {
             ';' if !quoted && !bracketed => break,
             _ if !quoted && !bracketed => match ch.to_ascii_lowercase() {
                 'd' => {
-                    has_day = true;
-                    first.get_or_insert('d');
+                    let mut letters = 1usize;
+                    while chars.next_if(|next| matches!(next, 'd' | 'D')).is_some() {
+                        letters += 1;
+                    }
+                    if weekday || letters < 3 {
+                        has_day = true;
+                        first.get_or_insert('d');
+                    }
                 }
                 'm' => {
                     has_month = true;
@@ -232,7 +241,7 @@ fn parse_typed_number(input: &str, separators: NumberSeparators) -> Option<(f64,
 
 fn parse_timestamp(
     input: &str,
-    day_first: bool,
+    format: &FormatCode<'_>,
     date_system: DateSystem,
     now_serial: Option<f64>,
 ) -> Option<(f64, u16)> {
@@ -253,6 +262,7 @@ fn parse_timestamp(
     if date.is_empty() {
         return clock;
     }
+    let day_first = day_first(format, date.contains(['-', '.', ' ']));
     let fields: Vec<_> = date
         .split(['/', '-', '.', ',', ' '])
         .filter(|s| !s.is_empty())
@@ -515,6 +525,36 @@ mod tests {
             parse_input("infinity"),
             ParsedInput::Text("infinity".into())
         );
+    }
+
+    #[test]
+    fn a_weekday_is_not_the_day_in_dates_typed_with_slashes() {
+        let feb = ParsedInput::Number(46054.0);
+        let jan = ParsedInput::Number(46024.0);
+        let long = "dddd, mmmm d, yyyy";
+        for (code, input, expected) in [
+            (long, "2/1/2026", feb.clone()),
+            (long, "2/1/2026 0:00", feb.clone()),
+            ("[$-F800]dddd, mmmm dd, yyyy", "2/1/2026", feb.clone()),
+            ("ddd m/d", "2/1/2026", feb.clone()),
+            (long, "31/1/2026", ParsedInput::Text("31/1/2026".into())),
+            (long, "2-1-2026", jan.clone()),
+            (long, "2.1.2026", jan.clone()),
+            (long, "2 1 2026", jan.clone()),
+            (long, "2 / 1 / 2026", jan.clone()),
+            (long, "2/1-2026", jan.clone()),
+            ("mmm-yy", "2/1/2026", feb.clone()),
+            ("yyyy-mm-dd", "2/1/2026", feb.clone()),
+            ("h:mm dd/mm/yyyy", "2/1/2026", feb.clone()),
+            ("[<1]h:mm;dd/mm/yyyy", "2/1/2026", feb),
+            ("dddd, d mmmm yyyy", "2/1/2026", jan.clone()),
+            ("[$-407]d. mmmm yyyy", "2/1/2026", jan.clone()),
+            ("ddd dd/mm", "2/1/2026", jan),
+        ] {
+            let format = FormatCode::Custom(code);
+            let parsed = parse_input_with_context(input, format, DateSystem::V1900, None);
+            assert_eq!(parsed.0, expected, "{code} {input}");
+        }
     }
 
     #[test]
