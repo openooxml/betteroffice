@@ -556,6 +556,7 @@ mod tests {
             patched(b"head", 18, 15),
             patched(b"head", 18, 16_385),
             patched(b"head", 50, 2),
+            patched(b"maxp", 2, 1),
             patched(b"maxp", 4, 0),
             with_table(b"maxp", |table| table[..5].to_vec()),
         ] {

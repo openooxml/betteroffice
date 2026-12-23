@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use skrifa::raw::TableProvider;
 use skrifa::raw::tables::head::MacStyle;
 use skrifa::raw::tables::os2::SelectionFlags;
+use skrifa::raw::types::Version16Dot16;
 use skrifa::{FontRef, MetadataProvider};
 
 use crate::family_metrics::{
@@ -1479,7 +1480,10 @@ fn shapeable(font: &FontRef<'_>) -> bool {
     font.head().is_ok_and(|head| {
         (16..=16_384).contains(&head.units_per_em()) && matches!(head.index_to_loc_format(), 0 | 1)
     }) && font.maxp().is_ok_and(|maxp| {
-        matches!(maxp.version().to_major_minor(), (0, 5) | (1, 0)) && maxp.num_glyphs() > 0
+        matches!(
+            maxp.version(),
+            Version16Dot16::VERSION_0_5 | Version16Dot16::VERSION_1_0
+        ) && maxp.num_glyphs() > 0
     })
 }
 
