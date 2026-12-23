@@ -1,4 +1,6 @@
-use pptx_edit::{DeckSession, EditCtx, EditResult, ShapeSnapshot, ShapeZOrderReceipt, TextStyle};
+use pptx_edit::{
+    DeckSession, EditCtx, EditResult, ShapeSnapshot, ShapeStroke, ShapeZOrderReceipt, TextStyle,
+};
 
 const FIXTURE: &[u8] = include_bytes!("../../pptx-render/tests/fixtures/alternate-content.pptx");
 
@@ -335,4 +337,120 @@ fn a_moved_and_resized_alternate_content_picture_keeps_both_branches() {
         (again.x, again.y, again.width, again.height),
         (1_000_000, 2_000_000, 2_500_000, 1_500_000)
     );
+}
+
+const MATH: &str = r#"<a14:m><m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:oMath><m:r><m:t>x&#x2B;1</m:t></m:r></m:oMath></m:oMathPara></a14:m>"#;
+const EXTENSION: &str = r#"<p:extLst><p:ext uri="keep"><a14:creationId val="7"></a14:creationId></p:ext></p:extLst>"#;
+const MOVED: &str = r#"<a:off x="900000" y="2000000"/>"#;
+
+fn equation_deck() -> Vec<u8> {
+    let start = r#"<p:sp><p:nvSpPr><p:cNvPr id="90" name="Equation"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="100000" y="300000"/><a:ext cx="500000" cy="400000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#;
+    let equation = format!(
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" Requires="a14">{start}<a:noFill/></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p>{MATH}</a:p></p:txBody>{EXTENSION}</p:sp></mc:Choice><mc:Fallback>{start}<a:blipFill><a:blip r:embed="rIdAltPng"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t> </a:t></a:r></a:p></p:txBody></p:sp></mc:Fallback></mc:AlternateContent>"#
+    );
+    let mut parts = ooxml_opc::unzip_parts(&with_alternate_picture()).unwrap();
+    let (_, bytes) = parts
+        .iter_mut()
+        .find(|(path, _)| path == "ppt/slides/slide1.xml")
+        .unwrap();
+    let slide = slide_xml(FIXTURE);
+    *bytes = slide.replace(wrapper(&slide), &equation).into_bytes();
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+fn check_equation_content(xml: &str, change: &str) {
+    let (choice, fallback) = wrapper(xml).split_once("<mc:Fallback>").unwrap();
+    assert!(choice.contains(change), "{choice}");
+    assert!(fallback.contains(change), "{fallback}");
+    assert!(choice.contains("<a14:m>"));
+    assert!(choice.replace("&#x2B;", "+").contains("<m:t>x+1</m:t>"));
+    assert!(choice.contains(r#"<p:ext uri="keep"><a14:creationId val="7""#));
+    assert!(fallback.contains(r#"<a:blip r:embed="rIdAltPng"/>"#));
+    assert!(fallback.contains("<a:t> </a:t>"));
+}
+
+fn check_equation(xml: &str, change: &str) {
+    check_equation_content(xml, change);
+    let (choice, _) = wrapper(xml).split_once("<mc:Fallback>").unwrap();
+    assert!(choice.contains(MATH));
+    assert!(choice.contains(EXTENSION));
+}
+
+#[test]
+fn moving_an_equation_moves_its_picture_and_undo_restores_the_file() {
+    let deck = equation_deck();
+    let session = DeckSession::open(&deck, 347).unwrap();
+    let context = EditCtx::local("test");
+    let slide = &session.snapshot().unwrap().slides[0];
+    session
+        .move_shape(&context, &slide.id, &slide.shapes[2].id, 900_000, 2_000_000)
+        .unwrap();
+    check_equation(&slide_xml(&session.save().unwrap()), MOVED);
+    assert!(session.undo());
+    assert_eq!(session.save().unwrap(), deck);
+}
+
+#[test]
+fn resizing_and_outlining_an_equation_keeps_its_picture_in_sync() {
+    let session = DeckSession::open(&equation_deck(), 348).unwrap();
+    let context = EditCtx::local("test");
+    let slide = &session.snapshot().unwrap().slides[0];
+    let id = &slide.shapes[2].id;
+    session
+        .resize_shape(&context, &slide.id, id, 700_000, 600_000)
+        .unwrap();
+    session
+        .set_shape_stroke(
+            &context,
+            &slide.id,
+            id,
+            &ShapeStroke {
+                color: Some("#1166AA".to_owned()),
+                width_pt: Some(2.0),
+                ..ShapeStroke::default()
+            },
+        )
+        .unwrap();
+    let xml = slide_xml(&session.save().unwrap());
+    check_equation(&xml, r#"<a:ext cx="700000" cy="600000"/>"#);
+    check_equation(
+        &xml,
+        r#"<a:ln w="25400"><a:solidFill><a:srgbClr val="1166AA"/>"#,
+    );
+}
+
+#[test]
+fn moving_an_equation_on_a_copied_slide_leaves_the_original_alone() {
+    let deck = equation_deck();
+    let session = DeckSession::open(&deck, 349).unwrap();
+    let context = EditCtx::local("test");
+    let source = &session.snapshot().unwrap().slides[0];
+    session.duplicate_slide(&context, &source.id, 1).unwrap();
+    let copy = &session.snapshot().unwrap().slides[1];
+    session
+        .move_shape(&context, &copy.id, &copy.shapes[2].id, 900_000, 2_000_000)
+        .unwrap();
+    let saved = session.save().unwrap();
+    assert_eq!(slide_xml(&saved), slide_xml(&deck));
+    let (_, bytes) = ooxml_opc::unzip_parts(&saved)
+        .unwrap()
+        .into_iter()
+        .find(|(path, _)| path == "ppt/slides/slide2.xml")
+        .unwrap();
+    check_equation_content(std::str::from_utf8(&bytes).unwrap(), MOVED);
+}
+
+#[test]
+fn the_equation_moves_in_front_of_the_caption_at_its_new_position() {
+    let session = DeckSession::open(&equation_deck(), 350).unwrap();
+    let context = EditCtx::local("test");
+    let slide = &session.snapshot().unwrap().slides[0];
+    let id = &slide.shapes[2].id;
+    session
+        .move_shape(&context, &slide.id, id, 900_000, 2_000_000)
+        .unwrap();
+    session.bring_to_front(&context, &slide.id, id).unwrap();
+    let xml = slide_xml(&session.save().unwrap());
+    assert!(xml.find(r#"name="caption""#).unwrap() < xml.find("<mc:AlternateContent").unwrap());
+    check_equation_content(&xml, MOVED);
 }

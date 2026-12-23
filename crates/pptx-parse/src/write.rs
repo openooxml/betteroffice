@@ -1833,6 +1833,14 @@ fn patch_shape_children(
             && let Some(flag) = kept.get_mut(*source_index)
         {
             *flag = true;
+            let slot = &shape_slots[*source_index];
+            if let ShapeWrite::Patch { patch, .. } = write
+                && let [parents @ .., read, _] = slot.path.as_slice()
+                && let Some(node) = slots[slot.position].as_mut()
+                && let Some(wrapper) = element_at_path(node, parents)
+            {
+                patch_twins(wrapper, *read, patch, prefixes, part);
+            }
         }
     }
     let mut shape_positions = vec![false; slots.len()];
@@ -2080,35 +2088,119 @@ fn emit_sibling_slots(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn patch_shape(
-    element: &mut XmlElement,
+fn non_visual_mut(shape: &mut XmlElement) -> Option<&mut XmlElement> {
+    shape.children.iter_mut().find_map(|node| match node {
+        XmlNode::Element(nv) => match nv.local_name() {
+            "nvSpPr" | "nvPicPr" | "nvGraphicFramePr" | "nvGrpSpPr" | "nvCxnSpPr"
+            | "nvContentPartPr" => Some(nv),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+fn single_drawing(node: &mut XmlNode) -> Option<(u32, &mut XmlElement)> {
+    let XmlNode::Element(branch) = node else {
+        return None;
+    };
+    if !matches!(branch.local_name(), "Choice" | "Fallback") {
+        return None;
+    }
+    let mut drawings = branch.children.iter_mut().filter_map(|child| match child {
+        XmlNode::Element(shape) => {
+            let name = shape.local_name();
+            (ShapeElements::WithConnectors.contains(name) || name == "contentPart").then_some(shape)
+        }
+        _ => None,
+    });
+    let shape = drawings.next()?;
+    if drawings.next().is_some() {
+        return None;
+    }
+    let common = non_visual_mut(shape)?.child("cNvPr")?;
+    let id = common.attribute("id")?.parse().ok()?;
+    Some((id, shape))
+}
+
+fn transform_pair(shape: &XmlElement, name: &str, x: &str, y: &str) -> Option<(i64, i64)> {
+    let parent = shape
+        .child("spPr")
+        .or_else(|| shape.child("grpSpPr"))
+        .unwrap_or(shape);
+    let pair = parent.child("xfrm")?.child(name);
+    Some((numeric_attribute(pair, x)?, numeric_attribute(pair, y)?))
+}
+
+fn preset(shape: &XmlElement) -> Option<&str> {
+    shape.child("spPr")?.child("prstGeom")?.attribute("prst")
+}
+
+fn patch_twins(
+    wrapper: &mut XmlElement,
+    read: usize,
     patch: &ShapePatch,
-    next_shape_id: &mut Option<u32>,
-    theme: Option<&Theme>,
     prefixes: &Prefixes,
     part: &str,
-    elements: ShapeElements,
-    sink: &mut PartSink<'_>,
-    budget: &mut ParseBudget<'_>,
+) {
+    let (before, rest) = wrapper.children.split_at_mut(read);
+    let (branch, after) = rest.split_first_mut().expect("branch from shape slot");
+    let Some((id, source)) = single_drawing(branch) else {
+        return;
+    };
+    let moving = patch.offset.is_some() || patch.extent.is_some();
+    let geometry = preset(source);
+    for (other, twin) in before.iter_mut().chain(after).filter_map(single_drawing) {
+        if other != id {
+            continue;
+        }
+        let pair = |new: Option<(i64, i64)>, name, x, y, inherited| {
+            let old = transform_pair(source, name, x, y);
+            let own = transform_pair(twin, name, x, y);
+            match (new, old, own) {
+                (Some((x, y)), Some((sx, sy)), Some((tx, ty))) => {
+                    Some((x.saturating_add(tx - sx), y.saturating_add(ty - sy)))
+                }
+                (None, _, None) if moving => old.or(inherited),
+                (None, None, _) if moving => inherited,
+                _ => new,
+            }
+        };
+        let position = patch.inherited.map(|t| (t.x, t.y));
+        let size = patch.inherited.map(|t| (t.width, t.height));
+        let offset = pair(patch.offset, "off", "x", "y", position);
+        let extent = pair(patch.extent, "ext", "cx", "cy", size);
+        let can_outline = matches!(twin.local_name(), "sp" | "pic" | "cxnSp");
+        let same_preset = geometry.is_some() && geometry == preset(twin);
+        let placeholder = patch
+            .placeholder
+            .as_ref()
+            .filter(|_| placeholder_mut(twin).is_some());
+        let reduced = ShapePatch {
+            offset,
+            extent: extent.map(|(w, h)| (w.max(0), h.max(0))),
+            inherited: patch.inherited,
+            materializes: patch.materializes,
+            placeholder: placeholder.cloned(),
+            outline: patch.outline.as_ref().filter(|_| can_outline).cloned(),
+            adjust_values: patch.adjust_values.as_ref().filter(|_| same_preset).cloned(),
+            ..ShapePatch::default()
+        };
+        let _ = patch_shape_properties(twin, &reduced, prefixes, part);
+    }
+}
+
+fn placeholder_mut(element: &mut XmlElement) -> Option<&mut XmlElement> {
+    non_visual_mut(element)?.child_mut("nvPr")?.child_mut("ph")
+}
+
+fn patch_shape_properties(
+    element: &mut XmlElement,
+    patch: &ShapePatch,
+    prefixes: &Prefixes,
+    part: &str,
 ) -> Result<(), PptxError> {
     if let Some(placeholder) = &patch.placeholder {
-        let non_visual = element
-            .children
-            .iter_mut()
-            .find_map(|child| match child {
-                XmlNode::Element(child)
-                    if matches!(
-                        child.local_name(),
-                        "nvSpPr" | "nvPicPr" | "nvGraphicFramePr" | "nvGrpSpPr" | "nvCxnSpPr"
-                    ) =>
-                {
-                    Some(child)
-                }
-                _ => None,
-            })
-            .and_then(|child| child.child_mut("nvPr"))
-            .and_then(|child| child.child_mut("ph"))
+        let non_visual = placeholder_mut(element)
             .ok_or_else(|| write_error(part, "mapped shape has no placeholder element"))?;
         non_visual
             .attributes
@@ -2124,7 +2216,6 @@ fn patch_shape(
             }
         }
     }
-    let ignored_width = ignored_frame_width(element);
     if patch.offset.is_some() || patch.extent.is_some() {
         patch_transform(element, patch, prefixes, part)?;
     }
@@ -2140,6 +2231,23 @@ fn patch_shape(
         let properties = shape_properties_mut(element, part)?;
         set_adjust_values(properties, adjust_values, prefixes, part)?;
     }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn patch_shape(
+    element: &mut XmlElement,
+    patch: &ShapePatch,
+    next_shape_id: &mut Option<u32>,
+    theme: Option<&Theme>,
+    prefixes: &Prefixes,
+    part: &str,
+    elements: ShapeElements,
+    sink: &mut PartSink<'_>,
+    budget: &mut ParseBudget<'_>,
+) -> Result<(), PptxError> {
+    let ignored_width = ignored_frame_width(element);
+    patch_shape_properties(element, patch, prefixes, part)?;
     if let Some(structure) = &patch.table_structure {
         patch_table(element, structure, part)?;
     }
@@ -2214,6 +2322,7 @@ fn patch_transform(
         .map(|inherited| (inherited.width, inherited.height)));
     let (container, transform_name) = match element.local_name() {
         "graphicFrame" => (None, prefixes.presentation("xfrm")),
+        "contentPart" => (None, element.name.replace("contentPart", "xfrm")),
         "grpSp" => (Some("grpSpPr"), prefixes.drawing("xfrm")),
         _ => (Some("spPr"), prefixes.drawing("xfrm")),
     };
@@ -2234,8 +2343,11 @@ fn patch_transform(
         let position = parent
             .children
             .iter()
-            .position(|child| {
-                matches!(child, XmlNode::Element(element) if element.local_name() != "nvGraphicFramePr")
+            .position(|child| match child {
+                XmlNode::Element(element) => {
+                    !matches!(element.local_name(), "nvGraphicFramePr" | "nvContentPartPr")
+                }
+                _ => false,
             })
             .unwrap_or(parent.children.len());
         parent
