@@ -145,8 +145,18 @@ function selectedCellSpecs(
   if (tableKey == null || projection.tableStartForLoc(selection.head) !== tableKey) return [];
   const top = Math.min(selection.anchor.row, selection.head.row);
   const bottom = Math.max(selection.anchor.row, selection.head.row);
-  const left = Math.min(selection.anchor.column, selection.head.column);
-  const right = Math.max(selection.anchor.column, selection.head.column);
+  let shift = 0;
+  for (const cell of projection.tableAtStart(tableKey)?.cells ?? []) {
+    if (cell.row < top || cell.row > bottom) continue;
+    const delta = cell.gridColumn - cell.column;
+    if (delta <= 0 || (shift !== 0 && shift !== delta)) {
+      shift = 0;
+      break;
+    }
+    shift = delta;
+  }
+  const left = Math.min(selection.anchor.column, selection.head.column) - shift;
+  const right = Math.max(selection.anchor.column, selection.head.column) - shift;
   const specs: DisplayListSelectedCellSpec[] = [];
   for (let row = top; row <= bottom; row += 1) {
     for (let col = left; col <= right; col += 1) {

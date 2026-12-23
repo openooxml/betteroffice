@@ -44,6 +44,8 @@ export interface YrsProjectedTable extends YrsProjectedNode {
 export interface YrsProjectedCell {
     row: number;
     column: number;
+    /** The engine's column; `column` counts each row from 0, as the painted-box lookups expect. */
+    gridColumn: number;
     rowspan: number;
     colspan: number;
     story: string;

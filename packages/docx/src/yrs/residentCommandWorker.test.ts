@@ -3035,6 +3035,24 @@ const THREE_COLUMNS = '<w:p w14:paraId="00000001"><w:r><w:t>Seed</w:t></w:r></w:
   '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/></w:tblGrid>' +
   '<w:tr>' + ['A', 'B', 'C'].map(text => `<w:tc><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`).join('') + '</w:tr></w:tbl>';
 
+const LATE_ROW = THREE_COLUMNS.replace('</w:tbl>',
+  '<w:tr><w:trPr><w:gridBefore w:val="1"/></w:trPr>' +
+  '<w:tc><w:p><w:r><w:t>D</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>E</w:t></w:r></w:p></w:tc></w:tr></w:tbl>');
+
+test('worker accepts typing after undo in the first cell of a row with gridBefore', async () => {
+  const { client, engine } = await openWorker({ bodyXml: LATE_ROW });
+  try {
+    const { story, selection } = cellPoint(engine, 'D');
+    expect((await client.edit(intent(1, 0, 'select', { selection }))).outcomes[0]?.status).toBe('noop');
+    expect((await client.edit(intent(2, 0, 'insertText', { text: 'x' }))).outcomes[0]?.status).toBe('applied');
+    expect(engine.paragraphs(story)[0]?.text).toBe('xD');
+    expect((await client.edit(intent(3, 1, 'undo', {}))).outcomes[0]?.status).toBe('applied');
+    expect(engine.paragraphs(story)[0]?.text).toBe('D');
+    expect((await client.edit(intent(4, 2, 'insertText', { text: 'y' }))).outcomes[0]?.status).toBe('applied');
+    expect(engine.paragraphs(story)[0]?.text).toBe('yD');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('worker column edge drags move one border in one undo step and clamp at the minimum width', async () => {
   const { client, engine, initial } = await openWorker({ bodyXml: THREE_COLUMNS });
   try {
@@ -4499,6 +4517,24 @@ test('round two resident geometry matches the reference walk on built pages', as
     } };
     expect(normalize(await readResidentFrameGeometry(engine, unresolved, range, 1)))
       .toEqual(normalize(await reference(engine, unresolved, range, 1)));
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('gridBefore shifts the caret and the insert target but keeps the published cell column', async () => {
+  const { createYrsPositionProjection } = await import('./yrsPositionProjection');
+  const { client, engine, initial } = await openWorker({ bodyXml: LATE_ROW });
+  try {
+    const { story, selection } = cellPoint(engine, 'E');
+    const object = cellObjects(initial).find(cell => cell.story === story)!;
+    expect(object.cell).toMatchObject({ row: 1, column: 1 });
+    const projection = createYrsPositionProjection(engine.geometryReader, 'body')!;
+    const table = projection.allTables()[0]!;
+    const cell = table.cells.find(cell => cell.story === story)!;
+    expect(cell).toMatchObject({ column: 1, gridColumn: 2 });
+    expect(projection.cellPosition(table.start, 1, 2)).toBe(cell.start);
+    expect(projection.targetAt(cell.contentStart + 1).cell).toMatchObject({ row: 1, column: 2 });
+    expect((await client.edit(intent(1, 0, 'select', { selection }))).outcomes[0]?.status).toBe('noop');
+    expect(engine.cellSelection()?.head).toMatchObject({ row: 1, column: 2 });
   } finally { client.destroy(); }
 }, TIMEOUT);
 
