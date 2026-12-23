@@ -7,15 +7,16 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ooxml_drawingml::{ShapeFill, ShapeOutline};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use yrs::{ReadTxn, Transact, Update};
 
 use crate::deck::{
-    normalized_background, shape_fill, stroked_outline, validate_adjustments, validate_background,
-    validate_rect,
+    is_connector_geometry, normalized_background, shape_fill, stroked_outline,
+    validate_adjustments, validate_background, validate_shape_rect,
 };
 use crate::model::validate_xml_text;
 use crate::proposals::inherited_style;
@@ -29,13 +30,11 @@ use crate::{
     ShapeRect, ShapeSnapshot, ShapeStroke, StorySnapshot, TextStyle, TextStylePatch,
 };
 
-pub use ooxml_edit::{
-    DocumentVersion, EditFailureCode, EditHistory, EditSource, MAX_REQUEST_BYTES, TargetEdge,
-};
-use ooxml_edit::{MAX_STAGING_BYTES, MAX_STEPS};
-pub(crate) use ooxml_edit::{mint_nonce, version_token};
-
+const MAX_STEPS: usize = 128;
 const MAX_INSERTED_UNITS: usize = 1_048_576;
+const MAX_STAGING_BYTES: usize = 256 * 1024 * 1024;
+/// Largest request a read, search or batch accepts, measured as JSON.
+pub const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 
 /// Charges serialized JSON sizes against a byte allowance.
 pub(crate) struct ByteBudget {
@@ -69,6 +68,99 @@ impl ByteBudget {
         }
         fits
     }
+}
+
+/// An opaque, session-scoped optimistic-concurrency token. Compare for equality only.
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct DocumentVersion(String);
+
+impl DocumentVersion {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for DocumentVersion {
+    fn from(token: String) -> Self {
+        Self(token)
+    }
+}
+
+impl From<&str> for DocumentVersion {
+    fn from(token: &str) -> Self {
+        Self(token.to_owned())
+    }
+}
+
+impl fmt::Display for DocumentVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+pub(crate) fn version_token(nonce: u64, epoch: u64) -> DocumentVersion {
+    DocumentVersion(format!("{nonce:016x}-{epoch}"))
+}
+
+static NONCE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn clock_entropy() -> u64 {
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos() as u64)
+            .unwrap_or_default()
+    }
+    #[cfg(all(target_family = "wasm", target_os = "unknown"))]
+    {
+        0
+    }
+}
+
+fn splitmix64(mut value: u64) -> u64 {
+    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^ (value >> 31)
+}
+
+pub(crate) fn mint_nonce(client_id: u64, entropy: u64) -> u64 {
+    let sequence = NONCE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    splitmix64(
+        splitmix64(sequence ^ client_id.rotate_left(32))
+            ^ splitmix64(entropy)
+            ^ splitmix64(clock_entropy()),
+    )
+}
+
+/// Who asked for a batch. Provenance only: it selects neither permissions nor history.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EditSource {
+    #[default]
+    Host,
+    Agent,
+}
+
+/// How an applied batch enters local undo history.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EditHistory {
+    /// Exactly one undo step, whatever the capture mode.
+    #[default]
+    Separate,
+    /// Outside undo history; existing undo and redo entries stay.
+    None,
+}
+
+/// Which end of a target an insertion goes to.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TargetEdge {
+    Start,
+    End,
 }
 
 /// A required field that may be `null`.
@@ -236,6 +328,20 @@ pub struct EditRequest {
     pub steps: Vec<EditStep>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum EditFailureCode {
+    StaleVersion,
+    MissingTarget,
+    AmbiguousTarget,
+    ContentMismatch,
+    OverlappingSteps,
+    Unsupported,
+    InvalidStep,
+    LimitExceeded,
+}
+
 /// What a failure, preview or receipt refers to.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
@@ -260,10 +366,33 @@ impl From<TextTarget> for EditTarget {
     }
 }
 
-pub type EditFailure = ooxml_edit::EditFailure<Box<EditTarget>>;
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditFailure {
+    pub code: EditFailureCode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_index: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflicting_step_index: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<Box<EditTarget>>,
+    pub message: String,
+}
+
+impl EditFailure {
+    fn at(mut self, step_index: u32) -> Self {
+        self.step_index = Some(step_index);
+        self
+    }
+}
 
 /// A policy refusal; the deck is untouched at `version`.
-pub type EditRefusal = ooxml_edit::EditRefusal<EditFailure>;
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditRefusal {
+    pub version: DocumentVersion,
+    pub failure: EditFailure,
+}
 
 /// Characters a failure message keeps.
 const MAX_MESSAGE_CHARS: usize = 512;
@@ -282,11 +411,16 @@ pub(crate) fn failure(
         message.truncate(cut);
         message.push('…');
     }
-    let target = target
-        .filter(|target| ByteBudget::new(MAX_ECHOED_TARGET_BYTES).charge(target))
-        .cloned()
-        .map(Box::new);
-    EditFailure::new(code, message, target)
+    EditFailure {
+        code,
+        step_index: None,
+        conflicting_step_index: None,
+        target: target
+            .filter(|target| ByteBudget::new(MAX_ECHOED_TARGET_BYTES).charge(target))
+            .cloned()
+            .map(Box::new),
+        message,
+    }
 }
 
 /// `text` quoted for a diagnostic, cut to its first 64 characters so a refusal stays small.
@@ -333,7 +467,13 @@ pub struct EditPreview {
     pub would_change: bool,
 }
 
-pub type EditValidation = ooxml_edit::EditValidation<EditPreview>;
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditValidation {
+    pub base_version: DocumentVersion,
+    pub would_apply: bool,
+    pub previews: Vec<EditPreview>,
+}
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -356,7 +496,14 @@ pub type EditOutcome = Result<EditApplication, EditRefusal>;
 pub fn outcome_json<T: Serialize>(
     outcome: &Result<T, EditRefusal>,
 ) -> Result<String, serde_json::Error> {
-    ooxml_edit::outcome_json(outcome)
+    let mut value = match outcome {
+        Ok(body) => serde_json::to_value(body)?,
+        Err(refusal) => serde_json::to_value(refusal)?,
+    };
+    if let Value::Object(object) = &mut value {
+        object.insert("ok".to_owned(), Value::Bool(outcome.is_ok()));
+    }
+    serde_json::to_string(&value)
 }
 
 /// A text range or boundary a step writes, in the captured state.
@@ -416,7 +563,7 @@ enum Effect {
         alignment: Option<String>,
     },
     Notes(String),
-    Background(Option<ShapeFill>),
+    Background(Option<Box<ShapeFill>>),
     Rect(ShapeRect),
     Fill(Option<String>),
     Stroke(ShapeStroke),
@@ -1044,7 +1191,7 @@ fn plan_background(
                 || (!slide.background_edited && deck.declares_source_background(slide))
         }
     };
-    let effect = changes.then_some(Effect::Background(fill));
+    let effect = changes.then(|| Effect::Background(fill.map(Box::new)));
     Ok(Planned::property(
         index,
         requested,
@@ -1108,7 +1255,8 @@ fn plan_rect(
             &requested,
         ));
     }
-    validate_rect(rect).map_err(|error| invalid(error, &requested))?;
+    validate_shape_rect(rect, is_connector_geometry(&shape.geometry))
+        .map_err(|error| invalid(error, &requested))?;
     let effect = (current != rect).then_some(Effect::Rect(rect));
     Ok(Planned::property(
         index,
@@ -1324,7 +1472,7 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
             }
             Some(Effect::Notes(text)) => stage.set_slide_notes(&context, slide, text)?,
             Some(Effect::Background(background)) => {
-                stage.set_slide_background(&context, slide, background.as_ref())?;
+                stage.set_slide_background(&context, slide, background.as_deref())?;
             }
             Some(Effect::Rect(rect)) => {
                 stage.set_shape_rect(&context, slide, shape, *rect)?;
@@ -1425,10 +1573,28 @@ impl DeckSession {
             let deck = Deck::new(&before, &self.package);
             for (index, step) in request.steps.iter().enumerate() {
                 let index = index as u32;
-                let planned = match plan_step(&deck, index, step) {
+                let mut planned = match plan_step(&deck, index, step) {
                     Ok(planned) => planned,
                     Err(failure) => return refuse(failure.at(index)),
                 };
+                if planned.effect.is_none()
+                    && let EditStep::FormatText { patch, .. } = step
+                    && let Some(color) = patch.color.as_deref()
+                    && let EditTarget::Range(range) = &planned.target
+                    && range.start < range.end
+                {
+                    let txn = self.doc.transact();
+                    let story = crate::story::story_ref(&txn, &range.story_id)?;
+                    let (start, end) = (range.start, range.end);
+                    if !crate::story::link_color_changes(&story, &txn, start, end, color).is_empty()
+                    {
+                        planned.effect = Some(Effect::Format {
+                            start,
+                            end,
+                            patch: patch.clone(),
+                        });
+                    }
+                }
                 if let Some(earlier) = steps.iter().find(|earlier| earlier.conflicts(&planned)) {
                     let mut conflict = failure(
                         EditFailureCode::OverlappingSteps,
@@ -1482,8 +1648,8 @@ impl DeckSession {
             }
         };
         if staged == plan.before
-            && crate::save::collect_east_asian_fonts(&stage.doc, &staged)?
-                == crate::save::collect_east_asian_fonts(&self.doc, &plan.before)?
+            && crate::save::collect_run_data(&stage, &staged)?
+                == crate::save::collect_run_data(self, &plan.before)?
         {
             return Ok(Ok(None));
         }

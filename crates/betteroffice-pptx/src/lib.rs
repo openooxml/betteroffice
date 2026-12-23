@@ -4,26 +4,22 @@
 pub use betteroffice_fonts as fonts;
 #[cfg(feature = "fonts")]
 pub use fonts::OpenOptions;
+pub use fonts::{FontNeed, FontPolicy, SubstitutionReason};
 #[cfg(not(feature = "fonts"))]
 pub use open_options::OpenOptions;
 
 mod error;
 mod presentation;
-mod reading;
 #[cfg(feature = "raster")]
 mod render;
 mod types;
 
 pub use error::Error;
-pub use ooxml_edit::{
-    Budget, FindQuery, FindResult, Found, Location, Outline, OutlineEntry, OutlineKind,
-    OutlineOptions, ReadAnchor, ReadFormat, ReadRange, ReadResult,
-};
 pub use pptx_edit::engine::{parse_pptx_json, parse_pptx_json_without_media};
 pub use presentation::{
-    Presentation, export_pptx_markdown, export_pptx_structured, render_pptx_markdown,
+    Presentation, export_pptx_markdown, export_pptx_markdown_with_options, export_pptx_structured,
+    font_substitutions, render_pptx_markdown,
 };
-pub use reading::{PptxOutline, PptxSlideOutline};
 #[cfg(feature = "raster")]
 pub use render::{
     Background, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, MAX_SLIDE_DIM, MAX_SLIDE_PIXELS, PngTarget,

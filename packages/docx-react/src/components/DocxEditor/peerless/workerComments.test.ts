@@ -19,6 +19,7 @@ function fixture(readOnly = false, worker: { staleReview?: boolean; typing?: boo
     if (request.kind === 'readParagraphs' && worker.typing && comments.length) type();
     return { status: 'ok', version: 'native', value:
       request.kind === 'readParagraphs' ? { ok: true, version: 'native', paragraphs: [{ paraId: 'p', text: 'Seed' }] } :
+      request.kind === 'commentLiveness' ? { live: [7] } :
       request.kind === 'commentInsertionRange' ? range : worker.staleReview ? null :
       { comments: structuredClone(comments), uiComments: projected, commentIds: { 'client:1': 7 }, frameEpoch: 1, layoutRevision: 1 } };
   });
@@ -76,6 +77,7 @@ function reviewFixture(options: { readOnly?: boolean; mode?: 'viewing' } = {}) {
     throughSeq: 0, presentedThroughSeq: 0, workerSelection: null, anchors: null, editState, geometry: null });
   const read = mock(async (request: { kind: string; target?: { kind: string; id?: number } }) => ({ status: 'ok', version: 'native', value:
     request.kind === 'readParagraphs' ? { ok: true, version: 'native', paragraphs: [] } :
+    request.kind === 'commentLiveness' ? { live: comments.map(comment => comment.id) } :
     request.kind === 'reviewTarget' ? request.target?.id === 7 ? { id: 'native-7', ranges } : null :
     request.kind === 'reviewSnapshot' ? { comments: [], uiComments: structuredClone(comments), commentIds: { 'native-7': 7 } } : null }));
   const submit = mock((intent: { kind: string; payload: Record<string, unknown> & { author?: string; patch?: { done: boolean } } }) => {
@@ -272,14 +274,26 @@ function sidebarFixture(options: { hostComments?: Note[]; readOnly?: boolean; mo
   const range = { story: 'body', start: { paraId: 'p', offset: 3 }, end: { paraId: 'p', offset: 7 } };
   const selection = { anchor: { story: 'body', paraId: 'p', offset: 7 }, focus: { story: 'body', paraId: 'p', offset: 3 } };
   let anchored = range;
+  let sites: readonly Site[] = [];
+  let siteText: string | undefined;
+  let holdsObject = false;
   let projected: Note[] = [note(7, 'Root'), note(8, 'Child', { parentId: 7 })];
   let seq = 0;
   let version = 0;
   const viewStore = createPeerlessViewStore({ identity: { session: 's', incarnation: 1, epoch: 1 }, version: 0,
     throughSeq: 0, presentedThroughSeq: 0, workerSelection: selection, anchors: null, editState, geometry: null });
-  const read = mock(async (request: { kind: string; target?: { id: number }; selection?: unknown }) => ({ status: 'ok', version: `native-${version}`, value:
+  const read = mock(async (request: { kind: string; target?: { id: number }; selection?: unknown; query?: string }) => ({ status: 'ok', version: `native-${version}`, value:
     request.kind === 'readParagraphs' ? { ok: true, version: `native-${version}`, paragraphs: [] } :
+    request.kind === 'commentLiveness' ? { live: projected.map(comment => comment.id) } :
     request.kind === 'commentSelectionRange' ? anchored :
+    request.kind === 'readRevisions' ? sites :
+    request.kind === 'clipboardSlice' ? { text: siteText ?? sites.find(entry => entry.kind === 'deletion')?.preview ?? '' } :
+    request.kind === 'searchText' ? { matches: sites.filter(entry => entry.kind === 'deletion' && !holdsObject && (siteText ?? entry.preview) === request.query)
+      .map(({ range: { story, start } }) => ({ story, paraId: start.paraId, start: start.offset })), carried: -1 } :
+    request.kind === 'sidebar' ? { revisions: sites.map(entry => ({ key: `revision-${entry.revisionId}`, start: null })),
+      trackedChanges: { entries: [{ type: 'replacement', text: 'newer', deletedText: 'old', from: 1, to: 9, revisionId: 9, insertionRevisionId: 10 }] } } :
+    request.kind === 'rawSelectionInfo' ? { selectedText: siteText ?? sites.find(entry => entry.kind === 'insertion' &&
+      entry.range.start.offset === (request.selection as typeof selection).anchor.offset)?.preview ?? '' } :
     request.kind === 'reviewTarget' ? projected.some(comment => comment.id === request.target!.id) ? { id: `n${request.target!.id}`, ranges: [range] } : null :
     request.kind === 'reviewSnapshot' ? { comments: [], uiComments: structuredClone(projected), commentIds: {}, frameEpoch: 1, layoutRevision: 1 } : null }));
   const submit = mock((intent: { kind: string; payload: { id?: string; body?: string; parentId?: string; patch?: { done: boolean }; ranges?: unknown; author?: string; expectVersion?: string } }) => {
@@ -307,7 +321,8 @@ function sidebarFixture(options: { hostComments?: Note[]; readOnly?: boolean; mo
   const binding = { session: { flush: async () => {} }, admission: {}, commands: { submit }, viewStore } as unknown as PeerlessEditSessionBinding;
   controller.attach(binding);
   return { controller, submit, read, events, range, selection, settings, projected: () => projected,
-    anchor: (next: typeof range) => { anchored = next; } };
+    anchor: (next: typeof range) => { anchored = next; },
+    track: (next: readonly Site[], text?: string, object = false) => { sites = next; siteText = text; holdsObject = object; } };
 }
 
 test('comment sidebar actions apply through the worker and notify the host in hybrid order', async () => {
@@ -336,6 +351,90 @@ test('comment sidebar actions apply through the worker and notify the host in hy
     { kind: 'removeComment', payload: { id: 'n7', expectVersion: 'native-6' } }]);
   expect(projected().map(comment => comment.id)).toEqual([21]);
   expect(events).toEqual([['change', projected()], ['delete', reopened]]);
+});
+
+type Site = { revisionId: string; kind: string; preview: string; range: { story: string; start: { paraId: string; offset: number }; end: { paraId: string; offset: number } } };
+const site = (kind: string, preview: string, from: number, to: number, at: { story?: string; next?: boolean; id?: string } = {}): Site => ({ revisionId: at.id ?? '9', kind, preview,
+  range: { story: at.story ?? 'body', start: { paraId: 'p', offset: from }, end: { paraId: at.next ? 'q' : 'p', offset: to } } });
+
+test('a reply to a tracked text change is an ordinary comment over the changed text, whatever number the change has', async () => {
+  for (const id of [9, 7, 8]) {
+    const { controller, submit, events, projected, track } = sidebarFixture();
+    track([site('insertion', 'text', 3, 7, { id: String(id) })], 'text');
+    expect(await controller.comment({ kind: 'changeReply', id, text: 'Why?' })).toEqual({ ok: true, status: 'executed' });
+    expect(submit).toHaveBeenCalledTimes(1);
+    const [added] = submit.mock.calls[0]!;
+    expect(added).toMatchObject({ kind: 'addComment', payload: { ranges: [site('', '', 3, 7).range], author: 'Me', body: 'Why?', expectVersion: 'native-0' } });
+    expect('parentId' in added.payload).toBe(false);
+    expect(events).toEqual([['change', projected()], ['add', projected().at(-1)]]);
+  }
+});
+
+test('a reply covers only the first unbroken run of changed text', async () => {
+  const long = 'x'.repeat(80);
+  for (const [sites, from, to, text] of [
+    [[site('insertion', 'ab', 0, 2), site('insertion', 'cd', 5, 7)], 0, 2],
+    [[site('pPrIns', '', 7, 0, { next: true }), site('insertion', 'ab', 5, 7)], 5, 7],
+    [[site('deletion', 'ab', 1, 3)], 1, 3],
+    [[site('deletion', long, 0, 80)], 0, 80],
+    [[site('deletion', long, 0, 500)], 0, 500, 'x'.repeat(500)],
+  ] as [Site[], number, number, string?][]) {
+    const { controller, submit, track } = sidebarFixture();
+    track(sites, text);
+    expect(await controller.comment({ kind: 'changeReply', id: 9, text: 'Why?' })).toMatchObject({ ok: true });
+    expect(submit.mock.calls.map(call => call[0].payload.ranges)).toEqual([[site('', '', from, to).range]]);
+  }
+});
+
+test('a reply to a replacement covers its deleted and its inserted text', async () => {
+  const { controller, submit, track } = sidebarFixture();
+  const sites = [site('deletion', 'old', 1, 4), site('insertion', 'newer', 4, 9, { id: '10' })];
+  track(sites);
+  const review = await controller.query({ kind: 'reviewSnapshot' });
+  Object.assign(review.value!, { revisions: sites.map(entry => ({ ...entry, story: 'body' })), revisionGeometry: {}, proposals: { proposals: [] } });
+  controller.revisions(review, await controller.query({ kind: 'sidebar', commentIds: [], expectVersion: review.version }));
+  expect(controller.trackedChanges()!.entries).toMatchObject([{ revisionId: 9, insertionRevisionId: 10 }]);
+  expect(await controller.comment({ kind: 'changeReply', id: 9, text: 'Why?' })).toMatchObject({ ok: true });
+  expect(submit.mock.calls.map(call => call[0].payload.ranges)).toEqual([[site('', '', 1, 9).range]]);
+});
+
+test('a reply to any other tracked change is refused with a message and adds nothing', async () => {
+  for (const [sites, text, object] of [
+    [[]],
+    [[site('pPrIns', '', 5, 0, { next: true })]],
+    [[site('pPrDel', '', 5, 0, { next: true })]],
+    [[site('pPrChange', '', 5, 0, { next: true })]],
+    [[site('rPrChange', 'ab', 0, 2)]],
+    [[site('trIns', '', 0, 1)]],
+    [[site('pPrIns', '', 5, 0, { next: true }), site('tableIns', '', 0, 1)]],
+    [[site('insertion', 'ab', 0, 2), site('trDel', '', 0, 1)]],
+    [[site('insertion', 'ab', 0, 2, { story: 'hf:rId1' })]],
+    [[site('insertion', 'ab', 0, 2, { story: 'fn:1' })]],
+    [[site('insertion', '\uFFFC', 0, 1)]],
+    [[site('insertion', 'x', 0, 1)], '\uFFFC'],
+    [[site('insertion', 'x', 0, 1)], ''],
+    [[site('deletion', 'a\uFFFC', 0, 2)], 'a'],
+    [[site('deletion', 'inner', 0, 1)]],
+    [[site('deletion', 'x', 0, 1)], 'x', true],
+    [[site('deletion', 'x'.repeat(80), 0, 95)], 'x'.repeat(94)],
+    [[site('insertion', '', 0, 0)]],
+  ] as [Site[], string?, boolean?][]) {
+    const { controller, submit, events, track } = sidebarFixture();
+    track(sites, text, object);
+    expect(await controller.comment({ kind: 'changeReply', id: 9, text: 'Why?' })).toMatchObject({ ok: false, failure: { message: expect.stringContaining('tracked text changes') } });
+    expect(submit).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+  }
+});
+
+test('read-only and viewing editors refuse a reply to a tracked text change', async () => {
+  for (const [options, code] of [[{ readOnly: true }, 'read-only'], [{ mode: 'viewing' as const }, 'viewing-mode']] as const) {
+    const { controller, submit, events, track } = sidebarFixture(options);
+    track([site('insertion', 'text', 3, 7)], 'text');
+    expect(await controller.comment({ kind: 'changeReply', id: 9, text: 'No' })).toMatchObject({ ok: false, failure: { code } });
+    expect(submit).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+  }
 });
 
 test('read-only and viewing editors refuse comment sidebar actions without notifying the host', async () => {

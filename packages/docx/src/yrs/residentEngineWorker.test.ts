@@ -8,6 +8,7 @@ import { encodeDisplayListFrameExtras, loadRustDisplayListQueryEngine, loadedRus
 import { createResidentEngineSession, type ResidentEngineSession } from './residentEngineSession';
 import type { ResidentSaveRecord } from './residentSave';
 import { syntheticDocx } from './__fixtures__/previewChain';
+import { structureKeptDocx } from './__fixtures__/structureKeptDocx';
 import { isLayoutMetaV1, type LayoutMetaV1 } from './layoutMeta';
 import type { Layout } from '../layout/pagination';
 import { proposalRevisionPreview } from './proposals';
@@ -131,7 +132,7 @@ beforeAll(async () => {
     '../docx/wasm': 'export const preloadOpcWasm = () => testHarness.preloadSave("opc");',
     '../docx/parseWasm': 'export const preloadParseWasm = () => testHarness.preloadSave("parse");',
     './residentSaveWarmup': 'export const warmResidentSave = (yieldSave) => testHarness.warmSave(yieldSave);',
-    '../layout/render/glyphCache':
+    '../../../../shared/glyphCache':
       'export class GlyphCache { constructor(options) { testHarness.glyphs = options.provider; testHarness.glyphCacheCreations += 1; } }',
     '../wasm/loadWasmAsset': 'export const WASM32_MEMORY_LIMIT_BYTES = 2 ** 32; export const wasmModuleMemories = () => testHarness.memories;',
     '../wasm/engineEdit': `
@@ -1160,6 +1161,37 @@ async function nativeCommandWorker(withHeader = false, withImage = false) {
   });
   return { w, engines, init, snapshot, get updateListeners() { return updateListeners; } };
 }
+
+test('worker save reports kept paragraphs and omits the report after undo', async () => {
+  await preloadEditWasm(new Uint8Array(readFileSync(resolve(
+    import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm'
+  ))));
+  await preloadOpcWasm(new Uint8Array(readFileSync(resolve(
+    import.meta.dir, '../wasm/generated/opc/ooxml_opc_bg.wasm'
+  ))));
+  const engine = await createResidentEngineSession();
+  const w = worker();
+  w.harness.createSession = async () => engine;
+  try {
+    expect(await w.send({ type: 'open', bytes: structureKeptDocx().buffer })).toMatchObject({ ok: true });
+    const target = engine.geometryReader.paragraphs('body').find(paragraph => paragraph.text.startsWith('Target'))!;
+    engine.clearFormatting({ story: 'body', start: { paraId: target.paraId, offset: 0 }, end: { paraId: target.paraId, offset: 6 } });
+    expect(await w.send({ type: 'save', comments: [] })).toMatchObject({
+      ok: true,
+      saved: expect.any(ArrayBuffer),
+      saveReport: { keptUnchanged: { structure: 1, paragraphs: [expect.objectContaining({
+        part: 'word/document.xml', ordinal: 1, text: 'TargetPlace', scope: 'paragraph', dropped: ['w:smartTag'],
+      })] } },
+    });
+
+    expect(engine.undo()).toBe(true);
+    const saved = await w.send({ type: 'save', comments: [] });
+    expect(saved).toMatchObject({ ok: true, saved: expect.any(ArrayBuffer) });
+    expect(saved).not.toHaveProperty('saveReport');
+  } finally {
+    engine.destroy();
+  }
+}, 15_000);
 
 test('d0_replacement_command_edit_saves_native_package_and_reopens', async () => {
   const { w, engines, init, snapshot } = await nativeCommandWorker();
@@ -5433,6 +5465,43 @@ describe('worker proposals during sliced completion', () => {
       }
     } finally {
       main.destroy();
+      engine.destroy();
+    }
+  });
+
+  test('headings reads keep the words of a proposed and a rejected host deletion', async () => {
+    const { w, engine } = await proposalWorker('', undefined, sidebarDocx());
+    try {
+      const headings = async () => {
+        const reply = await w.send({
+          type: 'documentRead', read: { kind: 'headings', expectVersion: engine.geometryReader.version() },
+        });
+        if (!reply.ok || !reply.read) throw new Error('expected a headings read');
+        return (reply.read.value as Array<{ text: string }>).map(({ text }) => text);
+      };
+      const applied = await w.send({
+        type: 'proposal', operation: {
+          kind: 'propose', request: { expectVersion: engine.proposalEngine.version(), proposals: [{
+            id: 'remove-first', op: 'replaceText', search: 'First ', replaceWith: '',
+            paragraph: { kind: 'persisted', story: { partUri: '/word/document.xml', kind: 'body' }, paraId: '00000001' },
+            suggest: { author: 'Assistant', date: '2026-10-04T00:00:00Z' },
+          }] },
+        },
+      });
+      if (!applied.ok || !applied.proposal?.result?.ok) throw new Error('expected a proposal');
+      expect(await headings()).toEqual(['First heading', 'Second heading']);
+      const rejected = await w.send({
+        type: 'proposal', operation: {
+          kind: 'setStates', request: {
+            expectVersion: applied.proposal.mirror.version,
+            expectPreviewVersion: applied.proposal.mirror.proposals.previewVersion,
+            changes: [{ id: 'remove-first', state: 'rejected' }],
+          },
+        },
+      });
+      if (!rejected.ok || !rejected.proposal?.result?.ok) throw new Error('expected a decision');
+      expect(await headings()).toEqual(['First heading', 'Second heading']);
+    } finally {
       engine.destroy();
     }
   });

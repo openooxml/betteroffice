@@ -18,9 +18,12 @@ name = "vsdx_render"
 ooxml-drawingml.workspace = true
 ooxml-text.workspace = true
 base64 = "0.22"
+rustybuzz = "0.20"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
+unicode-bidi = "0.3"
+unicode-properties = { version = "0.1.4", default-features = false, features = ["general-category"] }
 vsdx-eval.workspace = true
 vsdx-parse.workspace = true
 vsdx-resolve.workspace = true

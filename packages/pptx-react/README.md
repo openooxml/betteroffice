@@ -52,7 +52,7 @@ optional except `fonts`.
 | --- | --- | --- |
 | `file` | `Uint8Array \| ArrayBuffer` | Presentation bytes to open. |
 | `fonts` | `ReadonlyArray<PptxFontFace \| PptxBundledFont>` | Font bytes or bundled face descriptors for text layout. |
-| `readOnly` | `boolean` | Block user edits while retaining navigation and selection. |
+| `readOnly` | `boolean` | Block user edits while retaining navigation and selection; clicking a link follows it. |
 | `initialSlide` | `number` | Initial slide, numbered from 1 and clamped to the deck. |
 | `fileName` | `string` | Download name; defaults to `presentation.pptx`. |
 | `className` | `string` | Class for the editor container. |
@@ -67,8 +67,13 @@ optional except `fonts`.
 | `onSave` | `(bytes: Uint8Array) => void` | Receive saved bytes; omitted, saving downloads the file. |
 | `downloadOnSave` | `boolean` | Whether saving also downloads a copy; defaults to `true` only without `onSave`. |
 | `onSaveRequest` | `() => boolean \| void \| Promise<boolean \| void>` | Intercept toolbar and keyboard saves; return `true` to continue. |
+| `autosave` | `boolean \| AutosavePolicy` | Save after a quiet period; omitted is off, `false` pauses. Never downloads and stores no preference. |
+| `onSaveState` | `(state: AutosaveState, info: AutosaveInfo) => void` | Receive `idle`, `dirty`, `saving`, `saved` and `error` for host chrome. |
+| `onLinkClick` | `(link: PptxLink, event: MouseEvent<HTMLElement>) => void` | Called before a link in slide text is followed; `event.preventDefault()` cancels it. |
 | `toolbar` | `ReactNode` | Replace built-in controls; `null` removes them. |
 | `showToolbar` | `boolean` | Show the toolbar region; defaults to `true`. |
+| `showSlidePanel` | `boolean` | Show the slide panel; defaults to `true`, and it still appears while a proposal is previewed. |
+| `showNotes` | `boolean` | Show the speaker notes field; defaults to `true`. |
 | `collaboration` | `PptxAsyncCollaborationOptions` | Shared seed, replica callback, and presence options. |
 | `plugins` | `readonly PptxPlugin[]` | Host-owned tools, panels, and overlays. |
 | `pluginGrants` | `Readonly<Record<string, PptxPluginGrant>>` | Permissions keyed by plugin ID. |
@@ -77,17 +82,18 @@ optional except `fonts`.
 `PptxFontFace` and `DeckSnapshot` are exported by `@betteroffice/pptx`; editor and plugin types are
 exported by `@betteroffice/pptx-react`. `ReactNode` is a React type.
 
-Deprecated: `legacySyncApi` keeps the synchronous API on the in-thread engine and is removed in 0.7.0;
-omit it to use the default async editor. Also omit the deprecated `experimentalWorkerOpen` prop.
+Omit `legacySyncApi` and `experimentalWorkerOpen` to use the default async editor.
+`legacySyncApi` enables the synchronous API on the in-thread engine. Both deprecated
+props stay available through 0.x and are planned for removal in 1.0.0.
 
 ## Editor API
 
 `onReady` receives `PptxAsyncEditorApi`. Await `save()` to serialize the presentation (`saveAsync()` is a
 deprecated alias), and await
 `handleAsync()` for asynchronous document access, including `snapshot()`, `exportStructured()`, and
-`exportMarkdown()`. Reads and exports through that access object return promises; the API also has
-`exportStructured()` and `exportMarkdown()` directly. Work that cannot run against its input or
-target rejects with `PptxCommandAdmissionError`.
+`exportMarkdown(options?, markdownOptions?)`. Reads and exports through that access object return
+promises. Both export methods are also available directly on the API. Work that cannot run against
+its input or target rejects with `PptxCommandAdmissionError`.
 
 `flushPendingInput()` waits for accepted input. `goToSlide(slide)` and `selectText(target)` return
 promises; slide numbers are 1-based and text offsets use UTF-16. `getPositionAtPoint(clientX, clientY)`
@@ -104,6 +110,20 @@ The toolbar and Ctrl/Cmd+S invoke `onSaveRequest` before serialization. Its resu
 is `true` (the default without `onSave`).
 
 On the default async API, `api.save()` skips `onSaveRequest` and never downloads; it returns the bytes and hands them to `onSave`.
+
+### Autosave
+
+`autosave` runs that same `api.save()` after the host's quiet period: `idleMs` after the last change
+and at the latest `maxMs` after the first unsaved one (`autosave={true}` takes 2000 and 60000).
+`onSave` receives the bytes, nothing downloads, and autosave does not run `onSaveRequest`;
+`autosave={false}` pauses and keeps changes pending. `onSaveState` reports `idle`, `dirty`, `saving`, `saved`
+and `error` with `{ at, bytes?, version?, error?, failures? }`; render the status yourself, keep the
+preference yourself. One save runs at a time, a failure retries with backoff up to `maxRetries`, and
+unmounting drops unsaved changes, so call `save()` first to keep them.
+
+Autosave runs on the default worker editor only, stays off during collaboration and while read-only, and needs `onSave`.
+
+`saved` means the bytes reached `onSave` (the upload is the host's), and a manual `save()` does not clear `dirty`.
 
 ## Toolbar
 

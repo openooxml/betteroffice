@@ -4,8 +4,13 @@ import { withinTestBudget } from '../../../../shared/office-session/testing/load
 import { isClientMessage, isHostMessage, type ClientMessage } from '../../../../shared/office-session/protocol';
 import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { withBrowserFontGlobals } from '../../../fonts/src/fontAssets.test-support';
-import { defaultFontInstaller, type DefaultFontInstallation, type DefaultFontPayload } from '../../../../shared/pptxDefaultFonts';
+import {
+  defaultFontInstaller, fontFaceLoader, type DefaultFontInstallation, type DefaultFontPayload, type FontFaceLoading,
+} from '../../../../shared/pptxDefaultFonts';
+import type { FontFaceRequest } from '../../../../shared/fontFaceRequest';
 import * as progressive from '@betteroffice/fonts/progressive';
+import type { PptxFontFace } from '../types';
+import { upgradeExportFaces } from '../wasm/exportFaces';
 import * as wasm from '../wasm/loader';
 import * as requests from '../wasm/fontRequests';
 import { createPresentationCommandClient, createSharedPresentationCommandClient } from './commandClient';
@@ -41,16 +46,18 @@ function connection(initial = ['active', 'target']) {
   let version = 0;
   let next = ['target'];
   const registered: string[] = [];
-  const faces: { bytes: Uint8Array | ArrayBuffer }[] = [];
+  const faces: (PptxFontFace & { id: number })[] = [];
   const replaced: string[] = [];
-  const pngFonts: string[] = [];
+  const pngFonts: PptxFontFace[] = [];
   const changed = deferred<void>();
   const receipt = () => {
     ids = [...next]; version++; changed.resolve();
     return { applied: true, changedSlideIds: ids, deckSizeChanged: false, slideOrderChanged: true };
   };
-  const registerFont = (face: { family: string; bytes: Uint8Array | ArrayBuffer }) => {
-    registered.push(face.family); faces.push(face); return registered.length;
+  const registerFont = (face: PptxFontFace) => {
+    const id = registered.push(face.family);
+    faces.push({ ...face, id });
+    return id;
   };
   const handle = {
     version: () => `v${version}`, onUpdate: () => () => {}, setUndoCaptureMode() {},
@@ -60,14 +67,18 @@ function connection(initial = ['active', 'target']) {
     historyStep: receipt, applyUpdate: receipt, deleteSlide: receipt,
     snapshot: () => ({ slides: ids.map((id) => ({ id, shapes: [] })) }),
     registerFont, registerFallbackFont: registerFont,
-    replaceExportFace: (family: string) => { replaced.push(family); },
-    renderPng: async (_: unknown, options: { fonts?: { family: string }[] }) => {
-      pngFonts.push(...(options.fonts ?? []).map((face) => face.family));
+    replaceExportFace: (...args: Parameters<wasm.PresentationHandle['replaceExportFace']>) => {
+      replaced.push(args[0]);
+      upgradeExportFaces(faces, ...args);
+    },
+    renderPng: async (_: unknown, options: wasm.PptxPngOptions) => {
+      pngFonts.push(...(options.fonts ?? []));
       return Uint8Array.of(7);
     },
     dispose() {},
   } as unknown as wasm.PresentationHandle;
   const open = spyOn(wasm, 'openPresentation').mockReturnValue(handle);
+  const sourceLayouts = spyOn(wasm, 'inspectPresentationLayouts').mockReturnValue([]);
   const metadata = spyOn(wasm, 'presentationMetadata').mockImplementation(() => ({
     size: { width: 100, height: 80 }, slides: ids.map((id, index) => ({ id, index, name: id, layoutPartPath: null })),
   }));
@@ -82,7 +93,7 @@ function connection(initial = ['active', 'target']) {
     resolveLastResort: () => { throw new Error('Unexpected substitution'); },
   });
   const fetch = spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network disabled'));
-  restorers.push(() => { open.mockRestore(); metadata.mockRestore(); layout.mockRestore(); coverage.mockRestore(); collect.mockRestore(); provider.mockRestore(); fetch.mockRestore(); });
+  restorers.push(() => { open.mockRestore(); sourceLayouts.mockRestore(); metadata.mockRestore(); layout.mockRestore(); coverage.mockRestore(); collect.mockRestore(); provider.mockRestore(); fetch.mockRestore(); });
   const pair = createInProcessPair();
   const messages: unknown[] = [];
   createPresentationSessionHost({ ...pair.host, post(message, transfer) {
@@ -384,6 +395,70 @@ test('app supplied families keep their faces while other document families load 
   expect(wire.coverage).toHaveBeenCalledTimes(1);
 });
 
+test('a font face loader serves missing faces before bundled ones, per face of supplied families', async () => {
+  const wire = connection(['target']);
+  wire.collect.mockImplementation(() => [
+    regular, { ...regular, bold: true }, { ...regular, family: 'Brand Sans' }, { ...regular, family: 'Times New Roman' },
+  ]);
+  const resolved: string[] = [];
+  const provider = spyOn(fontModule.commandFontProvider, 'load').mockResolvedValue({
+    resolve: (family: string) => { resolved.push(family); return async () => bytes; },
+    resolveFamily: () => undefined, resolveScriptFallback: () => undefined,
+    resolveLastResort: () => { throw new Error('Unexpected substitution'); },
+  });
+  restorers.push(() => provider.mockRestore());
+  const hosted = Uint8Array.of(9, 9).buffer;
+  const requested: FontFaceRequest[] = [];
+  const installed: string[] = [];
+  const options = Object.assign({ session: 'fonts', incarnation: 'worker', fonts: [{ ...regular, bytes }] }, {
+    [defaultFontInstaller]: async (additions: readonly { family: string; bold: boolean }[]) => {
+      installed.push(...additions.map((face) => `${face.family}${face.bold ? ' Bold' : ''}`));
+    },
+  } satisfies DefaultFontInstallation, {
+    [fontFaceLoader]: async (request: FontFaceRequest) => {
+      requested.push(request);
+      return request.family === 'Times New Roman' ? null : hosted;
+    },
+  } satisfies FontFaceLoading);
+  const client = await createPresentationCommandClient(Uint8Array.of(0), options, wire.transport);
+  clients.push(client);
+  await client.flush();
+  expect(requested.map((face) => face.family).sort()).toEqual(['Brand Sans', 'Calibri', 'Times New Roman']);
+  expect(requested.find((face) => face.family === 'Calibri')).toEqual({ ...regular, bold: true });
+  expect(resolved).toEqual(['Times New Roman']);
+  expect(installed.sort()).toEqual(['Brand Sans', 'Calibri Bold', 'Times New Roman']);
+  const { faces } = wire;
+  const brand = faces.find((face) => face.family === 'Brand Sans');
+  const bold = faces.find((face) => face.family === 'Calibri' && face.bold);
+  expect([...brand!.bytes]).toEqual([9, 9]);
+  expect([...bold!.bytes]).toEqual([9, 9]);
+  expect([...faces.find((face) => face.family === 'Times New Roman')!.bytes]).toEqual([1, 2, 3]);
+});
+
+test('an oversized host face is sent to the worker as null', async () => {
+  const wire = connection(['target']);
+  wire.collect.mockReturnValue([regular]);
+  const replies: unknown[] = [];
+  const client = await createPresentationCommandClient(Uint8Array.of(0), Object.assign({
+    session: 'fonts', incarnation: 'worker', fonts: [],
+  }, {
+    [fontFaceLoader]: async () => new ArrayBuffer(64 * 1024 * 1024 + 1),
+  } satisfies FontFaceLoading), {
+    ...wire.transport,
+    post(message, transfer) {
+      if (message && typeof message === 'object' && 'kind' in message && message.kind === 'pptx-font-face') {
+        replies.push('bytes' in message ? message.bytes : undefined);
+      }
+      wire.transport.post(message, transfer);
+    },
+  });
+  clients.push(client);
+  await client.flush();
+  expect(replies).toHaveLength(1);
+  expect(replies[0]).toBeNull();
+  expect(wire.registered).toEqual(['Calibri']);
+});
+
 test('invalid default font options are refused', async () => {
   const wire = connection();
   await expect(createPresentationCommandClient(Uint8Array.of(0),
@@ -583,7 +658,20 @@ test('PNG export of a sliced family carries the whole face by id and by family, 
   const { client } = await openWith(wire, { slicedFonts: true });
   await client.renderPng!({ slide: 0 });
   expect(wire.replaced).toEqual(['Cambria']);
-  expect(wire.pngFonts).toEqual(['Cambria']);
+  expect(wire.pngFonts.map((face) => face.family)).toEqual(['Cambria']);
+});
+
+test('PNG export keeps an explicit replacement when a sliced family loads whole', async () => {
+  const wire = connection(['target']);
+  const family = 'Cambria';
+  const sliced = Uint8Array.of(4).buffer;
+  const replacement = Uint8Array.of(5);
+  slicedCapableBrowser().mockResolvedValue({ revision: 1, bytes: () => sliced, ensureText: async () => 1, prefetch() {} } as never);
+  const { client } = await openWith(wire, { slicedFonts: true });
+  await client.access!('replaceExportFace', family, replacement);
+  await client.renderPng!({ slide: 0 });
+  expect(wire.pngFonts.find((face) => face.family === family)?.bytes).toEqual(new Uint8Array(bytes));
+  expect(wire.faces.find((face) => face.family === family)?.bytes).toEqual(replacement);
 });
 
 test('a sliced face opened on a later slide is upgraded for PNG export', async () => {

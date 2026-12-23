@@ -24,6 +24,7 @@ pub(crate) enum PackageSlot {
         sheet_alternates: Vec<SheetAlternates>,
         unchecked_calculation_origins: HashSet<usize>,
         implicit_default_style: bool,
+        annotations: OnceLock<bool>,
     },
 }
 
@@ -43,6 +44,7 @@ impl PackageSlot {
             sheet_alternates,
             unchecked_calculation_origins: HashSet::new(),
             implicit_default_style: styles.cell_xfs.first() == Some(&Xf::default()),
+            annotations: OnceLock::new(),
         }
     }
 
@@ -133,6 +135,48 @@ impl PackageSlot {
             Err(_) => return true,
         }
         xlsx_parse::sheet_drawings_may_move(&parts, path)
+    }
+
+    /// Whether a row or column edit may have to move or refuse a comment or data validation. A
+    /// deferred package answers once without being rebuilt, from its worksheets and their
+    /// relationship parts, since a validation on any sheet may read the edited one. Anything it
+    /// cannot inflate answers yes, which rebuilds the package and lets the full check decide.
+    pub(crate) fn may_hold_annotations(&self) -> bool {
+        let Self::Deferred {
+            source,
+            facts,
+            rebuilt,
+            annotations,
+            ..
+        } = self
+        else {
+            return true;
+        };
+        if rebuilt.get().is_some() {
+            return true;
+        }
+        *annotations.get_or_init(|| {
+            let facts = PackageFactsView::from_facts(facts);
+            let wanted = (0..facts.source_sheet_count())
+                .filter_map(|sheet| facts.source_sheet_part(sheet))
+                .flat_map(|path| [path.to_owned(), xlsx_parse::relationship_part_of(path)])
+                .map(|path| path.trim_start_matches('/').to_owned())
+                .collect::<HashSet<_>>();
+            let Ok(parts) = ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
+                wanted.contains(name.trim_start_matches('/'))
+            }) else {
+                return true;
+            };
+            let holds = |bytes: &[u8], needle: &[u8]| {
+                bytes.windows(needle.len()).any(|window| window == needle)
+            };
+            parts.iter().any(|(_, bytes)| {
+                holds(bytes, b"dataValidation")
+                    || holds(bytes, b"comments")
+                    || holds(bytes, b"threadedComment")
+                    || holds(bytes, b"vmlDrawing")
+            })
+        })
     }
 
     /// The pictures source sheet `sheet` draws. A deferred package inflates only the sheet's
@@ -735,6 +779,53 @@ Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
         assert!(workbook.source_package_is_unmaterialized_for_test());
         workbook.save().unwrap();
         assert!(!workbook.source_package_is_unmaterialized_for_test());
+    }
+
+    /// A validation on another sheet reads the edited one, so a deferred package rebuilds for a
+    /// row insert and saves what a present one saves.
+    #[test]
+    fn deferred_row_insert_moves_a_validation_another_sheet_reads() {
+        let mut parts = ooxml_opc::unzip_parts(&source(false, false)).unwrap();
+        let other = parts
+            .iter_mut()
+            .find(|(path, _)| path == "xl/worksheets/sheet2.xml")
+            .unwrap();
+        other.1 = String::from_utf8(std::mem::take(&mut other.1))
+            .unwrap()
+            .replace(
+                "</worksheet>",
+                r#"<dataValidations count="1"><dataValidation type="list" sqref="A1"><formula1>Data!$A$1:$A$3</formula1></dataValidation></dataValidations></worksheet>"#,
+            )
+            .into_bytes();
+        let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+        let mut present = Workbook::open(&bytes).unwrap();
+        let mut deferred = Workbook::open(&bytes).unwrap();
+        deferred.defer_source_package_for_test().unwrap();
+        for workbook in [&mut present, &mut deferred] {
+            workbook
+                .apply_ops(
+                    vec![Op::InsertRows {
+                        sheet: SheetId(0),
+                        at: 1,
+                        count: 1,
+                    }],
+                    CalculationOptions::default(),
+                )
+                .unwrap();
+        }
+        assert!(!deferred.source_package_is_unmaterialized_for_test());
+        let saved = present.save().unwrap();
+        assert_eq!(deferred.save().unwrap(), saved);
+        let other = ooxml_opc::unzip_parts(&saved)
+            .unwrap()
+            .into_iter()
+            .find(|(path, _)| path == "xl/worksheets/sheet2.xml")
+            .unwrap();
+        assert!(
+            String::from_utf8(other.1)
+                .unwrap()
+                .contains("<formula1>Data!$A$1:$A$4</formula1>")
+        );
     }
 
     #[test]

@@ -5,6 +5,10 @@ import { BASE_LATIN_FONT_ASSET_URLS } from './base-latin';
 import type { FontAssetKind } from '../../../shared/office-session/optionalFontPacks';
 
 export { configureFontCdn, fontCdnConfiguration, type FontCdnOptions, type FontCdnConfiguration } from './fontCdn';
+export {
+  configureFonts,
+  type FontPack, type FontLoading, type FontSource, type FontDefinition, type FontOptions, type FontProvider,
+} from './fontOptions';
 export * from './manifest';
 export type { FontDecoder } from './decode';
 export type { BundledFontLoader, BundledFontSource } from './provider';

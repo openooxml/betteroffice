@@ -4,15 +4,20 @@
 pub use betteroffice_fonts as fonts;
 #[cfg(feature = "fonts")]
 pub use fonts::OpenOptions;
+pub use fonts::{FontNeed, FontPolicy, SubstitutionReason};
 #[cfg(not(feature = "fonts"))]
 pub use open_options::OpenOptions;
 
 mod authority;
 mod conditional;
+#[cfg(feature = "raster")]
+mod embedded_report;
 mod error;
 mod fill;
 #[cfg(all(feature = "fonts", feature = "raster"))]
 mod font;
+#[cfg(feature = "fonts")]
+mod fonts_used;
 mod move_range;
 mod sheet_json;
 #[cfg_attr(not(test), allow(dead_code))]
@@ -33,10 +38,6 @@ pub use conditional::{
     FrameClock,
 };
 pub use error::Error;
-pub use ooxml_edit::{
-    Budget, FindQuery, FindResult, Found, Location, Outline, OutlineEntry, OutlineKind,
-    OutlineOptions, ReadAnchor, ReadFormat, ReadRange, ReadResult,
-};
 pub use snapshot::{
     HydratedWorkbook, SnapshotBudget, SnapshotError, SnapshotProgress, SnapshotResult,
     WorkbookSnapshotBuilder, WorkbookSnapshotEncoder,
@@ -59,9 +60,9 @@ pub use structured::{
 pub use types::{
     CalculationOptions, CalculationResult, CellAddress, CellEdit, CellInput, EditProfile,
     EditStage, HistoryState, MutationResult, NumberFormatKind, PngFontFace, PngTarget,
-    ProposalAcceptance, ProposalEditInput, ProposalRequest, RenderOptions, RenderedPng,
-    SaveWarning, SaveWarningCode, SelectionFormatting, SheetInfo, TextSearchMatch, UnevaluatedCell,
-    UpdateEvent, UpdateOrigin,
+    ProposalAcceptance, ProposalEditInput, ProposalPreview, ProposalRequest, ProposedCellChange,
+    RecalculatedCell, RenderOptions, RenderedPng, SaveWarning, SaveWarningCode,
+    SelectionFormatting, SheetInfo, TextSearchMatch, UnevaluatedCell, UpdateEvent, UpdateOrigin,
 };
 #[doc(hidden)]
 pub use workbook::PeerHydration;
@@ -72,7 +73,6 @@ pub use workbook::batch::{
     MAX_RESPONSE_BYTES, RefusedCell, ReplaceLookIn, ReplaceStats, ReplaceWithin, StepGuard,
     ValidationOutcome, outcome_json,
 };
-pub use workbook::reading::{XlsxOutline, XlsxOutlineSummary, XlsxSheetOutline};
 #[doc(hidden)]
 pub use workbook::reads::SheetInfoWire;
 pub use workbook::reads::{
@@ -99,6 +99,8 @@ pub use xlsx_parse::{
 
 pub use xlsx_calc::set_progress_hook;
 pub use xlsx_model::addr::AddrError;
+#[doc(hidden)]
+pub use xlsx_model::numfmt::NumberSeparators;
 pub use xlsx_model::{
     AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, AutoFilter, Cell, CellRange, CellRef,
     CellValue, ChartAnchor, ChartRef, ChartRefKind, ColId, ColStyle, Color, ConditionalFormatRule,

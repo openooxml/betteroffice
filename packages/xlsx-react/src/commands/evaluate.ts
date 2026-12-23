@@ -38,6 +38,7 @@ export interface XlsxSelectionEnvironment {
 export interface XlsxWorkbookEnvironment {
   sheets: readonly string[];
   active: number;
+  visibleNeighbors?: { left: number | undefined; right: number | undefined };
   /** Whether the browser lets a menu read the clipboard. */
   clipboardRead: boolean;
 }
@@ -69,6 +70,7 @@ export interface XlsxCommandEnvironment {
   proposalsPanelOpen: boolean;
   fontFamilies: readonly string[];
   fontSizes: readonly number[];
+  unsupportedCommands?: ReadonlySet<XlsxCommandId>;
   /** Commands the host left without an implementation. */
   hostDisabled?: ReadonlySet<XlsxCommandId>;
   /** Sheet names in tab order and the active index; absent where clipboard, row and sheet commands are not wired. */
@@ -511,8 +513,9 @@ function evaluate<K extends XlsxCommandId>(
       ? 'read-only'
       : null;
   let evaluation: Evaluation<K>;
-  if (WORKBOOK_COMMANDS.has(id) && !env.workbook) evaluation = { gate: 'unsupported-command' };
-  else if (STRUCTURE_COMMANDS.has(id) && env.collaborative) evaluation = { gate: 'collaboration-unsupported' };
+  if (env.unsupportedCommands?.has(id) || (WORKBOOK_COMMANDS.has(id) && !env.workbook)) {
+    evaluation = { gate: 'unsupported-command' };
+  } else if (STRUCTURE_COMMANDS.has(id) && env.collaborative) evaluation = { gate: 'collaboration-unsupported' };
   else if (!CELL_COMMANDS.has(id)) evaluation = evaluateSession(id, args, env);
   else if (env.selection === null) evaluation = { gate: 'cell-selection-required' };
   else if (env.selection === 'chart') evaluation = { gate: 'unsupported-selection' };
@@ -534,10 +537,20 @@ function evaluateSession<K extends XlsxCommandId>(
       return { gate: env.pngExport ? null : 'png-unavailable' };
     case 'copy':
       return { gate: env.selection === null ? 'cell-selection-required' : env.selection === 'chart' ? 'unsupported-selection' : null };
-    case 'deleteSheet':
-      return { gate: (env.workbook?.sheets.length ?? 0) > 1 ? null : 'last-sheet' };
+    case 'deleteSheet': {
+      const workbook = env.workbook!;
+      const neighbors = workbook.visibleNeighbors;
+      const canDelete = neighbors ? (neighbors.right ?? neighbors.left) !== undefined : workbook.sheets.length > 1;
+      return { gate: canDelete ? null : 'last-sheet' };
+    }
     case 'moveSheet': {
       const workbook = env.workbook!;
+      const neighbors = workbook.visibleNeighbors;
+      if (neighbors) {
+        const direction = (args as XlsxCommandArgs['moveSheet'] | undefined)?.direction;
+        const neighbor = direction ? neighbors[direction] : neighbors.right ?? neighbors.left;
+        return { gate: neighbor === undefined ? 'sheet-at-edge' : null };
+      }
       if (!args) return { gate: workbook.sheets.length > 1 ? null : 'sheet-at-edge' };
       const left = (args as XlsxCommandArgs['moveSheet']).direction === 'left';
       return { gate: (left ? workbook.active > 0 : workbook.active < workbook.sheets.length - 1) ? null : 'sheet-at-edge' };

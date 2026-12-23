@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
-use xlsx_model::{CellRange, CellRef, SheetId};
+use xlsx_model::{CellRange, CellRef, CellValue, SheetId};
 
 use xlsx_ops::{
-    BorderLineStyle, BorderPreset, HorizontalAlignment, NumberFormatMutation, TextWrapping,
-    VerticalAlignment,
+    BorderLineStyle, BorderPreset, HorizontalAlignment, NumberFormatMutation, Proposal,
+    TextWrapping, VerticalAlignment,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,6 +238,37 @@ pub struct ProposalAcceptance {
     pub mutation: MutationResult,
 }
 
+/// What accepting a pending proposal would change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalPreview {
+    pub proposal: Proposal,
+    /// The cells the proposal writes, in its order.
+    pub cells: Vec<ProposedCellChange>,
+    /// The other cells whose values recalculation changes.
+    pub recalculated: Vec<RecalculatedCell>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposedCellChange {
+    pub address: CellAddress,
+    pub a1: String,
+    pub input_before: String,
+    pub input_after: String,
+    pub value_before: CellValue,
+    pub value_after: CellValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecalculatedCell {
+    pub address: CellAddress,
+    pub a1: String,
+    pub value_before: CellValue,
+    pub value_after: CellValue,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum PngTarget {
     Viewport {
@@ -269,6 +300,8 @@ pub struct RenderOptions {
     pub scale: f32,
     pub max_width: Option<u32>,
     pub max_height: Option<u32>,
+    /// Whether a render with no face for a family draws the built-in one or fails.
+    pub fonts: betteroffice_fonts::FontPolicy,
 }
 
 impl Default for RenderOptions {
@@ -278,6 +311,7 @@ impl Default for RenderOptions {
             scale: 1.0,
             max_width: None,
             max_height: None,
+            fonts: betteroffice_fonts::FontPolicy::default(),
         }
     }
 }
@@ -287,4 +321,6 @@ pub struct RenderedPng {
     pub bytes: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    /// Stand-in faces drawn for requested families, with the text runs that used each.
+    pub substitutions: Vec<betteroffice_fonts::FontSubstitution>,
 }

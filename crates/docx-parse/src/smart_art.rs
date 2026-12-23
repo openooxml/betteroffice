@@ -472,6 +472,7 @@ fn text_frame(source: &XmlElement, shape: &Shape) -> Option<Shape> {
         fill_type: "none".to_owned(),
         color: None,
         gradient: None,
+        pattern: None,
     });
     text.outline = Some(ShapeOutline {
         width: Some(0.0),
@@ -1031,6 +1032,7 @@ fn diagram_group(size: ImageSize, children: Vec<Shape>, scene: Option<DrawingSce
         fill_type: "none".to_owned(),
         color: None,
         gradient: None,
+        pattern: None,
     });
     shape.outline = Some(ShapeOutline {
         width: Some(0.0),
@@ -1347,6 +1349,7 @@ fn fallback_shape(text: &str, shape_type: &str, x: f64, y: f64, width: f64, heig
             ..ColorValue::default()
         }),
         gradient: None,
+        pattern: None,
     });
     shape.outline = Some(ShapeOutline {
         width: Some(9_525.0),

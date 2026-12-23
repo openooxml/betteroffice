@@ -10,6 +10,24 @@ function batch(steps: unknown): WorkbookCommand {
 const target = { sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1' } };
 const step = (inputs: unknown) => ({ op: 'setCellInputs', target, inputs });
 
+test('rejects a range target on recalculate', () => {
+  const command = { ...batch([]), kind: 'recalculate', payload: { args: [], target } } as unknown as WorkbookCommand;
+  expect(() => validateWorkbookCommandPayload(command)).toThrow(new WorkbookCommandRefusal('invalid-command'));
+});
+
+test('validates number separators for typed input and viewport frames', () => {
+  const edit = (numberSeparators: { decimal: string; group: string }): WorkbookCommand => ({
+    ...batch([]), kind: 'editCell', payload: { args: [0, 0, 0, '1,234'], numberSeparators },
+  });
+  const command = edit({ decimal: ',', group: '.' });
+  expect(() => validateWorkbookCommandPayload(command)).not.toThrow();
+  for (const numberSeparators of [{ decimal: ',', group: ',' }, { decimal: '', group: '.' }, { decimal: '.', group: '12' }]) {
+    expect(() => validateWorkbookCommandPayload(edit(numberSeparators))).toThrow(WorkbookCommandRefusal);
+    const frame = { sheet: 0, generation: 1, zoom: 1, dpr: 1, viewport: { x: 0, y: 0, width: 80, height: 40, numberSeparators } };
+    expect(() => validateWorkbookCommandPayload({ ...command, frame })).toThrow(WorkbookCommandRefusal);
+  }
+});
+
 describe('bounded workbook batches', () => {
   for (const field of ['steps', 'rows', 'columns', 'guards', 'args'] as const) {
     for (const length of [3, 0xffff_ffff]) {

@@ -1248,6 +1248,7 @@ mod tests {
                 color: "#000000".to_owned(),
                 width: 2.0,
                 dashed: false,
+                dash_style: None,
                 paint: None,
                 head_end: None,
                 tail_end: None,
@@ -1271,6 +1272,7 @@ mod tests {
                 color: "#00FF00".into(),
                 width: 8.0,
                 dashed: true,
+                dash_style: None,
                 head_end: None,
                 tail_end: None,
                 paint: Some(Paint::Gradient {
@@ -1622,6 +1624,7 @@ mod tests {
                     color: "#ff00ff".to_owned(),
                     width: 2.0,
                     dashed: false,
+                    dash_style: None,
                     paint: None,
                     head_end: None,
                     tail_end: None,

@@ -283,6 +283,7 @@ fn fill_and_stroke_survive_reopen() {
             &ShapeStroke {
                 color: Some("#00FF00".to_owned()),
                 width_pt: Some(2.0),
+                ..ShapeStroke::default()
             },
         )
         .unwrap();
@@ -328,6 +329,7 @@ fn a_width_only_stroke_edit_keeps_a_gradient_outline() {
             &ShapeStroke {
                 color: None,
                 width_pt: Some(3.0),
+                ..ShapeStroke::default()
             },
         )
         .unwrap();
@@ -377,6 +379,7 @@ fn a_colour_stroke_edit_replaces_a_gradient_outline() {
             &ShapeStroke {
                 color: Some("#00FF00".to_owned()),
                 width_pt: None,
+                ..ShapeStroke::default()
             },
         )
         .unwrap();
@@ -430,6 +433,7 @@ fn added_shapes_survive_reopen() {
                     color: Some("#112233".to_owned()),
                     ..TextStyle::default()
                 },
+                text_anchor: None,
                 autofit: None,
                 text_insets: None,
             },
@@ -451,6 +455,9 @@ fn added_shapes_survive_reopen() {
                     height: 1_000_000,
                 },
                 fill: Some("#00AAFF".to_owned()),
+                text: None,
+                style: None,
+                text_anchor: None,
             },
         )
         .unwrap();
@@ -541,6 +548,7 @@ fn slide_insert_delete_and_move_survive_reopen() {
                 },
                 text: "Inserted slide".to_owned(),
                 style: TextStyle::default(),
+                text_anchor: None,
                 autofit: None,
                 text_insets: None,
             },
@@ -976,6 +984,7 @@ fn width_edits_preserve_authored_gradient_geometry() {
             &ShapeStroke {
                 color: None,
                 width_pt: Some(3.0),
+                ..ShapeStroke::default()
             },
         )
         .unwrap();

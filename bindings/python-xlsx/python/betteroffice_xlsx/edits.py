@@ -129,7 +129,26 @@ class ReplaceText(_Step, total=False):
     within: Literal["sheet", "workbook"]
 
 
-EditStep = Union[SetCellInputs, SetFormulas, SetNumberFormat, PatchStyle, ReplaceText]
+class _AddTable(_Step):
+    op: Literal["addTable"]
+    name: str
+
+
+class AddTable(_AddTable, total=False):
+    """Makes a table of ``target``, header and totals rows included.
+
+    Header cells name the columns and become unique text. ``headerRow`` defaults to true,
+    ``totalsRow`` to false and ``style`` to ``TableStyleMedium2``; ``None`` draws no style.
+    """
+
+    headerRow: bool
+    totalsRow: bool
+    style: Optional[str]
+
+
+EditStep = Union[
+    SetCellInputs, SetFormulas, SetNumberFormat, PatchStyle, ReplaceText, AddTable
+]
 
 
 class CalculationRequest(TypedDict, total=False):
@@ -233,10 +252,14 @@ EditResult = Union[EditApplication, Refusal]
 ValidationResult = Union[EditValidation, Refusal]
 
 
-class ReadRequest(TypedDict):
+class _ReadRequest(TypedDict):
+    ranges: List[RangeTarget]
+
+
+class ReadRequest(_ReadRequest, total=False):
     """An empty ``ranges`` reads only the sheet catalog."""
 
-    ranges: List[RangeTarget]
+    include: List[Literal["input"]]
 
 
 class SheetEntry(TypedDict):
@@ -245,11 +268,15 @@ class SheetEntry(TypedDict):
     editable: bool
 
 
-class CellRead(TypedDict):
+class _CellRead(TypedDict):
     a1: str
     value: TaggedValue
     formula: Optional[str]
     displayText: str
+
+
+class CellRead(_CellRead, total=False):
+    input: str
 
 
 class RangeRead(TypedDict):

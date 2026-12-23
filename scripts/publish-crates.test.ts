@@ -1009,10 +1009,14 @@ describe('release workflow crates auth', () => {
     expect(job.steps.map((step: any) => step.uses ?? step.run)).toEqual([
       'actions/checkout@v7.0.1',
       'oven-sh/setup-bun@v2',
-      'actions/setup-node@v7.1.0',
+      'actions/setup-node@v7.2.0',
       'bun install --frozen-lockfile',
       './.github/actions/rust-toolchain',
-      'Swatinem/rust-cache@v2',
+      'jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd',
+      'mbx setup --yes\n' +
+        'shims="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"\n' +
+        'test -x "$shims/cargo"\n' +
+        'echo "$shims" >> "$GITHUB_PATH"\n',
       './.github/actions/wasm-toolchain',
       'taiki-e/install-action@v2',
       'bun run typecheck:packages',
@@ -1021,7 +1025,7 @@ describe('release workflow crates auth', () => {
     expect(job.steps[1].with['bun-version']).toBe('1.4.3');
     expect(job.steps[2].with['node-version']).toBe('24');
     expect(job.steps[4].with.targets).toBe('wasm32-unknown-unknown');
-    expect(job.steps[7].with.tool).toBe('wasm-pack@0.15.0');
+    expect(job.steps[8].with.tool).toBe('wasm-pack@0.15.0');
     for (const name of ['Type check', 'Test']) {
       expect(named.has(name)).toBe(false);
     }

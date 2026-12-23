@@ -1,5 +1,6 @@
 use betteroffice_xlsx::{
-    CalculationOptions, CellRef, CellValue, ChartAnchor, DrawCmd, Op, SheetId, Viewport, Workbook,
+    CalculationOptions, CellRef, CellValue, ChartAnchor, DrawCmd, Op, SheetId, SnapshotBudget,
+    Viewport, Workbook, WorkbookSnapshotBuilder, WorkbookSnapshotEncoder,
 };
 #[cfg(feature = "raster")]
 use betteroffice_xlsx::{MAX_PIXMAP_DIM, MAX_PIXMAP_PIXELS, RenderOptions};
@@ -650,15 +651,22 @@ fn external_values_fixture() -> Vec<u8> {
             1,
         )
     });
+    with_second_sheet(parts, "Spare", "<sheetData/>")
+}
+
+fn with_second_sheet(mut parts: Vec<(String, Vec<u8>)>, name: &str, data: &str) -> Vec<u8> {
     set_part(
         &mut parts,
         "xl/worksheets/sheet2.xml",
-        br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>"#.to_vec(),
+        format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">{data}</worksheet>"#
+        )
+        .into_bytes(),
     );
     rewrite_part(&mut parts, "xl/workbook.xml", |text| {
         text.replace(
-            r#"<sheet name="Charts" sheetId="1" r:id="rId1"/>"#,
-            r#"<sheet name="Charts" sheetId="1" r:id="rId1"/><sheet name="Spare" sheetId="2" r:id="rId2"/>"#,
+            "</sheets>",
+            &format!(r#"<sheet name="{name}" sheetId="2" r:id="rId2"/></sheets>"#),
         )
     });
     rewrite_part(&mut parts, "xl/_rels/workbook.xml.rels", |text| {
@@ -674,6 +682,229 @@ fn external_values_fixture() -> Vec<u8> {
         )
     });
     ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+mod moved_refs {
+    use super::*;
+    use betteroffice_xlsx::{ChartEdit, ChartMutation, DisplayList};
+    use xlsx_parse::{chart_counters, reset_chart_counters};
+
+    const DATA: SheetId = SheetId(1);
+    const BAR: &str = "xl/charts/chart1.xml";
+    const OPTIONS: CalculationOptions = CalculationOptions { now_serial: None };
+
+    fn insert_row(sheet: SheetId, at: u32) -> Op {
+        Op::InsertRows {
+            sheet,
+            at,
+            count: 1,
+        }
+    }
+
+    fn fixture() -> Vec<u8> {
+        let mut parts = ooxml_opc::unzip_parts(FIXTURE).unwrap();
+        rewrite_part(&mut parts, BAR, |mut xml| {
+            let second = xml.match_indices("<c:ser>").nth(1).unwrap().0;
+            let end = xml.rfind("</c:ser>").unwrap() + "</c:ser>".len();
+            xml.replace_range(second..end, "");
+            xml.replace("Charts!$A$2:$A$5", "Data!$C$3:$C$6")
+                .replace("Charts!$B$2:$B$5", "Data!$B$3:$B$6")
+        });
+        let rows = [71, 12, 18, 15, 24, 93]
+            .into_iter()
+            .enumerate()
+            .map(|(i, value)| {
+                let row = i + 2;
+                let neighbor = 50 - i * 7;
+                format!(
+                    r#"<row r="{row}"><c r="A{row}"><v>{neighbor}</v></c><c r="B{row}"><v>{value}</v></c><c r="C{row}" t="inlineStr"><is><t>Q{i}</t></is></c></row>"#
+                )
+            })
+            .collect::<String>();
+        with_second_sheet(parts, "Data", &format!("<sheetData>{rows}</sheetData>"))
+    }
+
+    fn frame(book: &Workbook) -> DisplayList {
+        let viewport = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 400.0,
+        };
+        let frame = book.display_list_for(SheetId(0), &viewport).unwrap();
+        assert_eq!(frame.charts.len(), 1);
+        let bar = &book.sheet(SheetId(0)).unwrap().charts[0];
+        assert_eq!(bar.part, BAR);
+        assert_eq!(frame.charts[0].id, bar.frame_id());
+        frame
+    }
+
+    fn commands(book: &Workbook) -> Vec<DrawCmd> {
+        let frame = frame(book);
+        let chart = &frame.charts[0];
+        assert!(!chart.placeholder);
+        let commands: Vec<_> = frame
+            .commands
+            .into_iter()
+            .filter(|cmd| match cmd {
+                DrawCmd::FillRect { clip: Some(c), .. }
+                | DrawCmd::Line { clip: Some(c), .. }
+                | DrawCmd::Path { clip: Some(c), .. } => *c == chart.clip,
+                DrawCmd::Text { chart: true, .. } => true,
+                _ => false,
+            })
+            .collect();
+        assert!(!commands.is_empty());
+        commands
+    }
+
+    fn assert_reopens(book: &Workbook) -> Vec<DrawCmd> {
+        let live = commands(book);
+        let reopened = Workbook::open(&book.save().unwrap()).unwrap();
+        assert_eq!(live, commands(&reopened));
+        assert_eq!(live, commands(book));
+        live
+    }
+
+    fn changed(op: Op) -> Workbook {
+        let mut book = Workbook::open(&fixture()).unwrap();
+        assert!(book.apply_ops(vec![op], OPTIONS).unwrap().applied);
+        assert!(book.sheet(SheetId(0)).unwrap().charts[0].raw_xml.is_none());
+        book
+    }
+
+    #[test]
+    fn insert_row_above() {
+        assert_reopens(&changed(insert_row(DATA, 0)));
+    }
+
+    #[test]
+    fn delete_row_above() {
+        assert_reopens(&changed(Op::DeleteRows {
+            sheet: DATA,
+            at: 0,
+            count: 1,
+        }));
+    }
+
+    #[test]
+    fn delete_row_inside() {
+        assert_reopens(&changed(Op::DeleteRows {
+            sheet: DATA,
+            at: 3,
+            count: 1,
+        }));
+    }
+
+    #[test]
+    fn insert_column_before() {
+        assert_reopens(&changed(Op::InsertCols {
+            sheet: DATA,
+            at: 0,
+            count: 1,
+        }));
+    }
+
+    #[test]
+    fn rename_then_edit() {
+        let mut book = changed(Op::RenameSheet {
+            sheet: DATA,
+            name: "Renamed".to_owned(),
+        });
+        let before = commands(&book);
+        book.edit_cell(DATA, CellRef::new(2, 1), "96", OPTIONS)
+            .unwrap();
+        assert_ne!(assert_reopens(&book), before);
+    }
+
+    #[test]
+    fn insert_row_then_edit() {
+        let mut book = changed(insert_row(DATA, 0));
+        for (cell, value) in [("F20", "5"), ("B5", "44")] {
+            book.edit_cell(DATA, CellRef::parse_a1(cell).unwrap(), value, OPTIONS)
+                .unwrap();
+            assert_reopens(&book);
+        }
+    }
+
+    #[test]
+    fn insert_row_then_edit_chart_title() {
+        let mut book = changed(insert_row(DATA, 0));
+        let before = commands(&book);
+        let mutation = ChartMutation {
+            sheet: SheetId(0),
+            chart: 0,
+            edit: ChartEdit::SetChartTitle {
+                title: Some("New title".into()),
+            },
+        };
+        book.edit_charts(vec![mutation], OPTIONS).unwrap();
+        assert!(book.sheet(SheetId(0)).unwrap().charts[0].raw_xml.is_some());
+        assert_ne!(assert_reopens(&book), before);
+    }
+
+    #[test]
+    fn moved_chart_parse_failure_is_cached_per_epoch() {
+        let mut parts = ooxml_opc::unzip_parts(&fixture()).unwrap();
+        rewrite_part(&mut parts, BAR, |xml| {
+            xml.replace("barChart", "surface3DChart")
+        });
+        let mut book = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+        for _ in 0..2 {
+            book.apply_ops(vec![insert_row(DATA, 0)], OPTIONS).unwrap();
+            reset_chart_counters();
+            assert!(frame(&book).charts[0].placeholder);
+            assert!(chart_counters().1 > 0);
+            reset_chart_counters();
+            assert!(frame(&book).charts[0].placeholder);
+            assert_eq!(chart_counters(), (0, 0));
+        }
+    }
+
+    #[test]
+    fn insert_row_then_delete_data_sheet() {
+        let mut book = changed(insert_row(DATA, 0));
+        let remove = Op::RemoveSheet { index: 1 };
+        assert!(book.apply_ops(vec![remove], OPTIONS).unwrap().applied);
+        assert_reopens(&book);
+    }
+
+    #[test]
+    fn insert_row_on_chart_sheet() {
+        let mut book = Workbook::open(FIXTURE).unwrap();
+        book.edit_cell(SheetId(0), CellRef::new(1, 1), "96", OPTIONS)
+            .unwrap();
+        book.apply_ops(vec![insert_row(SheetId(0), 0)], OPTIONS)
+            .unwrap();
+        assert_reopens(&book);
+    }
+
+    #[test]
+    fn delete_entire_range() {
+        let book = changed(Op::DeleteRows {
+            sheet: DATA,
+            at: 2,
+            count: 4,
+        });
+        let parts = ooxml_opc::unzip_parts(&book.save().unwrap()).unwrap();
+        let xml = String::from_utf8(part_of(&parts, BAR)).unwrap();
+        assert_eq!(xml.matches("<c:f>#REF!</c:f>").count(), 2);
+        assert_eq!(xml.matches(r#"<c:ptCount val="0"/>"#).count(), 2);
+        assert_reopens(&book);
+    }
+
+    #[test]
+    fn undo_redo_insert() {
+        let mut book = Workbook::open(&fixture()).unwrap();
+        let before = commands(&book);
+        book.apply_ops(vec![insert_row(DATA, 3)], OPTIONS).unwrap();
+        let after = assert_reopens(&book);
+        assert_ne!(before, after);
+        assert!(book.undo(OPTIONS).unwrap().applied);
+        assert_eq!(commands(&book), before);
+        assert!(book.redo(OPTIONS).unwrap().applied);
+        assert_eq!(commands(&book), after);
+    }
 }
 
 /// A chart reading another workbook names no sheet of this one through that
@@ -978,4 +1209,173 @@ fn a_malformed_drawing_relationship_part_fails_the_open() {
         b"<Relationships><Relationship></Relationships>",
     );
     assert!(Workbook::open(&package).is_err());
+}
+
+/// `charts.xlsx` with a `c:userShapes` part on its first chart: a text box
+/// across the chart's bottom edge.
+fn user_shapes_fixture(body_properties: &str) -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(FIXTURE).unwrap();
+    rewrite_part(&mut parts, "xl/charts/chart1.xml", |xml| {
+        xml.replace(
+            "</c:chartSpace>",
+            r#"<c:userShapes xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rIdShapes"/></c:chartSpace>"#,
+        )
+    });
+    set_part(
+        &mut parts,
+        "xl/charts/_rels/chart1.xml.rels",
+        br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdShapes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartUserShapes" Target="../drawings/drawing9.xml"/></Relationships>"#.to_vec(),
+    );
+    set_part(
+        &mut parts,
+        "xl/drawings/drawing9.xml",
+        format!(
+            r#"<c:userShapes xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+                xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                xmlns:cdr="http://schemas.openxmlformats.org/drawingml/2006/chartDrawing">
+              <cdr:relSizeAnchor>
+                <cdr:from><cdr:x>0.05</cdr:x><cdr:y>0.85</cdr:y></cdr:from>
+                <cdr:to><cdr:x>0.95</cdr:x><cdr:y>0.98</cdr:y></cdr:to>
+                <cdr:sp macro="" textlink="">
+                  <cdr:nvSpPr><cdr:cNvPr id="2" name="TextBox 1"/>
+                    <cdr:cNvSpPr txBox="1"/></cdr:nvSpPr>
+                  <cdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></cdr:spPr>
+                  <cdr:txBody><a:bodyPr {body_properties}/><a:lstStyle/>
+                    <a:p><a:r><a:rPr lang="en-US" sz="1000"/><a:t>Low influence</a:t></a:r></a:p>
+                  </cdr:txBody>
+                </cdr:sp>
+              </cdr:relSizeAnchor>
+            </c:userShapes>"#
+        )
+        .into_bytes(),
+    );
+    rewrite_part(&mut parts, CONTENT_TYPES, |xml| {
+        xml.replace(
+            "</Types>",
+            r#"<Override PartName="/xl/drawings/drawing9.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chartshapes+xml"/></Types>"#,
+        )
+    });
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+#[test]
+fn a_chart_draws_its_user_shapes_inside_its_frame_after_a_snapshot_too() {
+    let book = Workbook::open(&user_shapes_fixture(r#"wrap="square""#)).unwrap();
+    let budget = SnapshotBudget::new(8, 65536).unwrap();
+    let mut encoder = WorkbookSnapshotEncoder::new(&book, None, budget).unwrap();
+    let mut builder = WorkbookSnapshotBuilder::new();
+    while let Some(chunk) = encoder.next(&book).unwrap() {
+        builder.push(&chunk).unwrap();
+    }
+    while !builder.advance(budget).unwrap().is_ready() {}
+    let (restored, _) = builder.finish().unwrap().into_parts();
+    let viewport = Viewport {
+        x: 0.0,
+        y: 0.0,
+        width: 1600.0,
+        height: 1200.0,
+    };
+    for workbook in [&book, &restored] {
+        let frame = workbook.display_list_for(SheetId(0), &viewport).unwrap();
+        let chart = frame
+            .charts
+            .iter()
+            .find(|chart| {
+                chart.id == workbook.model().sheet(SheetId(0)).unwrap().charts[0].frame_id()
+            })
+            .unwrap();
+        let (x, y) = frame
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                DrawCmd::Text { text, x, y, .. } if &**text == "Low influence" => Some((*x, *y)),
+                _ => None,
+            })
+            .expect("the user shape's text is drawn");
+        assert!(
+            x > chart.rect.x && x < chart.rect.x + chart.rect.w * 0.95,
+            "{x}"
+        );
+        assert!(
+            y > chart.rect.y + chart.rect.h * 0.85 && y < chart.rect.y + chart.rect.h,
+            "{y}"
+        );
+    }
+}
+
+#[test]
+fn oversized_user_shape_insets_keep_the_chart_and_text_origin_inside_its_box() {
+    let bytes = user_shapes_fixture(r#"wrap="none" lIns="1e45" tIns="1e45""#);
+    let workbook = Workbook::open(&bytes).unwrap();
+    let frame = workbook
+        .display_list_for(
+            SheetId(0),
+            &Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: 1600.0,
+                height: 1200.0,
+            },
+        )
+        .unwrap();
+    let id = workbook.model().sheet(SheetId(0)).unwrap().charts[0].frame_id();
+    let chart = frame.charts.iter().find(|chart| chart.id == id).unwrap();
+    assert!(!chart.placeholder);
+    let (x, y) = frame
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            DrawCmd::Text { text, x, y, .. } if &**text == "Low influence" => Some((*x, *y)),
+            _ => None,
+        })
+        .expect("the user shape's text is drawn");
+    let rect = chart.rect;
+    assert!((rect.x + rect.w * 0.05..=rect.x + rect.w * 0.95 + 0.001).contains(&x));
+    assert!((rect.y + rect.h * 0.85..=rect.y + rect.h * 0.98 + 0.001).contains(&y));
+}
+
+#[test]
+fn formula_only_series_draw_like_cached_series_without_changing_the_file() {
+    const BAR_PART: &str = "xl/charts/chart1.xml";
+    let mut parts = ooxml_opc::unzip_parts(FIXTURE).unwrap();
+    rewrite_part(&mut parts, BAR_PART, |mut xml| {
+        for tag in ["strCache", "numCache"] {
+            let close = format!("</c:{tag}>");
+            while let Some(start) = xml.find(&format!("<c:{tag}>")) {
+                let end = xml.find(&close).unwrap() + close.len();
+                xml.replace_range(start..end, "");
+            }
+        }
+        xml.replace("<c:cat><c:strRef>", "<c:cat><c:numRef>")
+            .replace("</c:strRef></c:cat>", "</c:numRef></c:cat>")
+    });
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    let mut book = Workbook::open(&bytes).unwrap();
+    let mut cached = Workbook::open(FIXTURE).unwrap();
+    let viewport = Viewport {
+        x: 0.0,
+        y: 0.0,
+        width: 1600.0,
+        height: 1200.0,
+    };
+    let commands = |book: &Workbook| book.display_list(&viewport).unwrap().commands;
+    assert_eq!(commands(&book), commands(&cached));
+    for workbook in [&mut book, &mut cached] {
+        workbook
+            .edit_cell(
+                SheetId(0),
+                CellRef::parse_a1("B2").unwrap(),
+                "96",
+                CalculationOptions::default(),
+            )
+            .unwrap();
+    }
+    let saved = book.save().unwrap();
+    let reopened = Workbook::open(&saved).unwrap();
+    assert_eq!(commands(&book), commands(&cached));
+    assert_eq!(commands(&reopened), commands(&cached));
+    assert_eq!(
+        part_of(&ooxml_opc::unzip_parts(&saved).unwrap(), BAR_PART),
+        part_of(&parts, BAR_PART)
+    );
 }

@@ -17,6 +17,7 @@ pub(crate) struct ParagraphLocation {
     /// Whether the paragraph is nested inside that block rather than being it.
     pub nested: bool,
     pub para_id: Option<String>,
+    pub source_ordinal: Option<u32>,
 }
 
 /// Normalizes the comment references of the paragraphs a save writes from `stories`, those
@@ -109,6 +110,7 @@ fn collect_block(
                     block: index,
                     nested,
                     para_id: paragraph.para_id.clone(),
+                    source_ordinal: paragraph.source_ordinal,
                 },
                 ends: paragraph
                     .content

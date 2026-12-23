@@ -8,7 +8,7 @@ import { PptxCommandAdmissionError } from './createPptxCommandStore';
 const mutations = {
   insertText: true, deleteText: true, formatText: true, setStoryParagraphs: true, insertParagraphBreak: true,
   setParagraphAlignment: true, insertSlide: true, duplicateSlide: true, deleteSlide: true, moveSlide: true,
-  setSlideNotes: true, setSlideLayout: true, addTextBox: true, addShape: true, addPicture: true, removeShape: true,
+  setSlideNotes: true, setSlideLayout: true, addTextBox: true, addShape: true, addLine: true, addPicture: true, removeShape: true,
   moveShape: true, resizeShape: true, setShapeRect: true, setShapeFill: true, setShapeStroke: true,
   setShapeAdjust: true, bringShapeToFront: true, sendShapeToBack: true, bringShapeForward: true,
   sendShapeBackward: true, addComment: true, replyToComment: true, setCommentStatus: true,

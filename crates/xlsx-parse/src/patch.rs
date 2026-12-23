@@ -1411,11 +1411,10 @@ pub(crate) fn alternate_content_matches(
     matches: impl Fn(&BytesStart) -> Result<bool, ParseError>,
 ) -> Result<bool, ParseError> {
     let mut reader = reader(data);
-    let mut buffer = Vec::new();
     let mut depth = 0;
     let mut alternate = None;
     loop {
-        match next_event(&mut reader, &mut buffer, &mut depth)? {
+        match next_event(&mut reader, &mut depth)? {
             Event::Start(element) => {
                 if alternate.is_none() && element.local_name().as_ref() == b"AlternateContent" {
                     alternate = Some(depth);

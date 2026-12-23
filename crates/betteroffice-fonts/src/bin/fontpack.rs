@@ -12,6 +12,9 @@ use betteroffice_fonts::Codec;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+#[path = "../sfnt.rs"]
+mod sfnt;
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 struct Options {
@@ -434,26 +437,12 @@ fn glyph_count(bytes: &[u8]) -> Result<u16> {
     if !bytes.starts_with(b"\0\x01\0\0") {
         return Err(invalid("woff2t requires TTF glyf/loca faces").into());
     }
-    let count = bytes
-        .get(4..6)
-        .ok_or_else(|| invalid("truncated sfnt header"))?;
-    let count = u16::from_be_bytes([count[0], count[1]]) as usize;
     let mut glyphs = None;
     let mut glyf = false;
     let mut loca = false;
-    for index in 0..count {
-        let record = bytes
-            .get(12 + index * 16..28 + index * 16)
-            .ok_or_else(|| invalid("truncated sfnt directory"))?;
-        let offset = u32::from_be_bytes(record[8..12].try_into()?) as usize;
-        let length = u32::from_be_bytes(record[12..16].try_into()?) as usize;
-        let end = offset
-            .checked_add(length)
-            .ok_or_else(|| invalid("invalid sfnt table range"))?;
-        let table = bytes
-            .get(offset..end)
-            .ok_or_else(|| invalid("truncated sfnt table"))?;
-        match &record[..4] {
+    for table in sfnt::tables(bytes).map_err(invalid)? {
+        let (tag, table) = table.map_err(invalid)?;
+        match &tag {
             b"glyf" => glyf = true,
             b"loca" => loca = true,
             b"CFF " | b"CFF2" => return Err(invalid("woff2t does not support CFF faces").into()),

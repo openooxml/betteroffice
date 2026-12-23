@@ -578,3 +578,61 @@ describe('table style cell margins in the render environment', () => {
     }
   });
 });
+
+test('computeLayout paints Word tracked changes only when requested', async () => {
+  await preloadEditWasm(new Uint8Array(readFileSync(WASM)));
+  const session = await createYrsSession({ clientId: 248 });
+  try {
+    session.createStory('body', 'Add Remove Bold');
+    const date = '2026-01-01T00:00:00Z';
+    session.applyRawOps('body', [
+      { op: 'format', index: 0, len: 3, attrs: { ins: { id: 1, author: 'Ada', date } } },
+      { op: 'format', index: 4, len: 6, attrs: { del: { id: 2, author: 'Ada', date } } },
+      { op: 'format', index: 11, len: 4, attrs: {
+        bold: true,
+        rPrChange: [{ info: { id: 3, author: 'Ada', date }, previousFormatting: {}, formatting: { bold: true } }],
+      } },
+    ]);
+    const font = session.registerFont(new Uint8Array(readFileSync(FONT)));
+    const state = session.encodeState();
+    const display = (trackedChangeAppearance?: 'default' | 'word') => {
+      const renderEnv = { showHiddenText: false, trackedChangeAppearance };
+      const { layout } = computeLayout({
+        document: null,
+        pageGap: 24,
+        session,
+        renderEnv,
+        measurement: {
+          fontChains: { 'calibri|0|0': [font], 'calibri|1|0': [font] },
+          defaults: { fontSize: 11, fontFamily: 'Calibri' },
+          compat: { noLeading: false, doNotExpandShiftReturn: false },
+          authoritativeShaping: true,
+        },
+      });
+      const { measured, options } = getLayoutKernelInputs(layout)!;
+      return session.buildDisplayListJson(JSON.stringify({ measured, options, layout }));
+    };
+    const defaultDisplay = display('default');
+    expect(display()).toBe(defaultDisplay);
+    expect(defaultDisplay).toContain('rgba(52, 168, 83, 0.08)');
+    expect(defaultDisplay).toContain('"dotted":true');
+    const bars = (json: string) => JSON.parse(json).pages[0].primitives.filter(
+      (primitive: { kind: string; fill?: string; w: number }) =>
+        primitive.kind === 'rect' && primitive.fill === '#000000' && primitive.w === 0.96
+    );
+    expect(bars(defaultDisplay)).toHaveLength(0);
+
+    const word = display('word');
+    expect(word).not.toContain('rgba(52, 168, 83, 0.08)');
+    expect(word).not.toContain('"dotted":true');
+    expect(bars(word).length).toBeGreaterThan(0);
+    expect(JSON.parse(word).pages[0].primitives).toEqual(expect.arrayContaining([
+      expect.objectContaining({ deco: 'underline', revision: expect.objectContaining({ kind: 'ins' }) }),
+      expect.objectContaining({ deco: 'strike', revision: expect.objectContaining({ kind: 'del' }) }),
+    ]));
+    expect(display('default')).toBe(defaultDisplay);
+    expect(session.encodeState()).toEqual(state);
+  } finally {
+    session.destroy();
+  }
+}, 30_000);

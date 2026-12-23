@@ -39,7 +39,7 @@ function frame(index: number): PresentationFrame {
     displayList: { contractVersion: 1, width: 960 + index, height: 540, primitives: [] } };
 }
 
-function session(count = 4) {
+function session(count = 4, notesFor = (index: number) => `Notes ${index}`) {
   const slides = Array.from({ length: count }, (_, index) => ({
     id: `s${index}`, index, name: null, layoutPartPath: null,
   }));
@@ -49,7 +49,7 @@ function session(count = 4) {
     readContent: mock(async (request?: pptx.PptxReadRequest): Promise<pptx.PptxReadResult> => ({
       ok: true, version: 'v1', stories: [], slides: slides
         .filter((slide) => !request?.slideIds || request.slideIds.includes(slide.id))
-        .map((slide) => ({ ...slide, sourcePartPath: null, shapes: [], notes: `Notes ${slide.index}` })),
+        .map((slide) => ({ ...slide, sourcePartPath: null, shapes: [], notes: notesFor(slide.index) })),
     })),
     findText: mock(async (): Promise<pptx.PptxFindResult> => ({ ok: true, version: 'v1', matches: [], truncated: false })),
     validateEdits: mock(async (): Promise<pptx.PptxValidationResult> => { throw new Error('Unexpected mutation'); }),
@@ -112,6 +112,67 @@ afterAll(async () => {
 });
 
 describe('session viewer', () => {
+  it('only shows the speaker notes box on slides with notes', async () => {
+    const { viewer } = session(2, (index) => index === 0 ? '' : 'Notes 1');
+    open(viewer);
+    const ready = mock(() => {});
+    const view = render(<PptxEditor legacySyncApi file={file} fonts={[]} readOnly experimentalWorkerOpen onReady={ready} />);
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    const notes = () => view.queryByTestId('pptx-notes-textarea') as HTMLTextAreaElement | null;
+    expect(notes()).toBeNull();
+    expect(view.queryByPlaceholderText('Add speaker notes…')).toBeNull();
+
+    const slides = within(view.getByRole('complementary')).getAllByRole('button');
+    fireEvent.click(slides[1]!);
+    await waitFor(() => expect(notes()?.value).toBe('Notes 1'));
+    expect(notes()?.disabled).toBe(true);
+
+    fireEvent.click(slides[0]!);
+    await waitFor(() => expect(notes()).toBeNull());
+  });
+
+  it('hides the slide panel and notes, and tracks thumbnails once the panel is shown', async () => {
+    open(session(2).viewer);
+    const ready = mock(() => {});
+    const fonts = [] as const;
+    const ui = (shown: boolean) => <PptxEditor legacySyncApi file={file} fonts={fonts} readOnly experimentalWorkerOpen
+      showSlidePanel={shown} showNotes={shown} onReady={ready} />;
+    const view = render(ui(false));
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    expect(view.queryByRole('complementary')).toBeNull();
+    expect(view.queryByTestId('pptx-notes-textarea')).toBeNull();
+    expect(observed).toHaveLength(0);
+
+    view.rerender(ui(true));
+    expect(within(view.getByRole('complementary')).getAllByRole('button')).toHaveLength(2);
+    expect(observed).toHaveLength(2);
+    await waitFor(() => expect((view.getByTestId('pptx-notes-textarea') as HTMLTextAreaElement).value).toBe('Notes 0'));
+  });
+
+  it('drops queued thumbnail requests when the slide panel is hidden', async () => {
+    const { viewer, call } = session();
+    const held = deferred<PresentationFrame>();
+    call.frame.mockImplementation(async (index) => index === 1 ? held.promise : frame(index));
+    open(viewer);
+    const ready = mock(() => {});
+    const fonts = [] as const;
+    const ui = (showSlidePanel: boolean) => <PptxEditor legacySyncApi file={file} fonts={fonts} readOnly experimentalWorkerOpen
+      showSlidePanel={showSlidePanel} onReady={ready} />;
+    const view = render(ui(true));
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    await act(async () => visible([0, 1, 2, 3]));
+    await waitFor(() => expect(call.frame.mock.calls.map(([index]) => index)).toEqual([0, 1]));
+
+    view.rerender(ui(false));
+    await act(async () => { held.resolve(frame(1)); await new Promise((done) => setTimeout(done)); });
+    expect(call.frame.mock.calls.map(([index]) => index)).toEqual([0, 1]);
+
+    view.rerender(ui(true));
+    observed = observed.slice(-4);
+    await act(async () => visible([2]));
+    await waitFor(() => expect(call.frame.mock.calls.map(([index]) => index)).toEqual([0, 1, 2]));
+  });
+
   it('opens through the seam, paints active first and requests only visible thumbnails', async () => {
     const { viewer, call } = session();
     const opener = open(viewer);

@@ -639,11 +639,12 @@ pub(crate) fn adopt_pilcrow(
     survivor: &MapRef,
     donor_para_id: &str,
     donor_props: &[(String, Any)],
+    preserve: &[&str],
 ) {
     let existing: Vec<String> = survivor
         .iter(txn)
+        .filter(|(key, _)| *key != KIND_KEY && !preserve.contains(key))
         .map(|(key, _)| key.to_string())
-        .filter(|key| key != KIND_KEY)
         .collect();
     for key in existing {
         survivor.remove(txn, &key);

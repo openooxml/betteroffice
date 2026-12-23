@@ -64,6 +64,16 @@ their guide's legal range.
 An unsupported preset geometry, a non-positive size, or an unknown adjustment
 guide raises `ValueError` instead of writing a shape PowerPoint would reject.
 
+`insert_slide` adds a blank slide. With a `layout` and `placeholders=True`, the
+slide also gets that layout's title, subtitle and body placeholders as empty
+text shapes:
+
+```python
+edit = deck.insert_slide(1, layout=deck.layouts[1], placeholders=True)
+title = deck.slide(edit.slide_id).shapes[0]
+deck.insert_text(title.stories[0].id, 0, "Q3 results")
+```
+
 ## Edit text
 
 Text lives in *stories*: one editable flow per text-bearing shape. Offsets are
@@ -188,9 +198,11 @@ session.
 
 ## Export structured content
 
-`export_structured` returns the committed deck as structured content with the
-version it was read at, and `export_markdown` renders that same read as
-Markdown; neither changes anything:
+`export_structured` and `export_markdown` read the committed deck with its
+version. `max_bytes` counts UTF-8 bytes of compact JSON for structured exports
+and of Markdown text for Markdown exports. In Markdown, a table that does
+not fit ends after its last complete row. If fewer than two rows fit, the
+table is left out.
 
 ```python
 read = deck.export_structured(include_notes=True)
@@ -219,6 +231,10 @@ bytes with the camelCase wire options and return the content alone,
 `render_pptx_markdown(content)` renders content read earlier, and these raise
 `ExportError` (its `failure` is the refusal) for unusable limits and
 `ParseError` for bytes that are not a PPTX.
+
+Markdown includes numbered block comments by default. Pass `block_markers=False`
+to `export_markdown`, `export_pptx_markdown` or `render_pptx_markdown` to omit
+them and return an empty `anchors` list.
 
 ## Lay a slide out
 

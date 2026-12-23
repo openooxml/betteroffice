@@ -173,7 +173,7 @@ fn hard_page_break_suppression_matches_word_and_preserves_page_break_before() {
 }
 
 #[test]
-fn table_compatibility_preserves_unflagged_measurement_and_allows_cell_spacing() {
+fn table_compatibility_keeps_cell_measurement_and_placement_in_sync() {
     let default = render(TABLE_DEFAULT);
     let enabled = render(TABLE_ENABLED);
     let default_blocks = lowered(TABLE_DEFAULT);
@@ -198,18 +198,10 @@ fn table_compatibility_preserves_unflagged_measurement_and_allows_cell_spacing()
     for target in ["BODY 1", "BODY 2"] {
         assert_eq!(fragment(&default, target), fragment(&enabled, target));
     }
-    let default_measure = &default["measured"][2]["measure"];
-    assert_eq!(default_measure["totalHeight"], 96.0);
-    assert_eq!(default_measure["rows"][0]["height"], 96.0);
-    for (index, height) in [40.0, 56.0, 32.0].into_iter().enumerate() {
-        assert_eq!(
-            default_measure["rows"][0]["cells"][0]["blocks"][index]["totalHeight"],
-            height
-        );
-    }
-    assert_eq!(fragment(&default, "TABLE END"), (1, 240.0));
-    assert_eq!(default_measure, &enabled["measured"][2]["measure"]);
-    for (output, fixture) in [(&default, "table-default"), (&enabled, "table-enabled")] {
+    for (output, fixture, row_height) in [
+        (&default, "table-default", 48.0),
+        (&enabled, "table-enabled", 96.0),
+    ] {
         let measured: MeasuredBlock =
             serde_json::from_value(output["measured"][2].clone()).unwrap();
         let (LayoutBlock::Table(table), BlockExtent::Table(extent)) =
@@ -217,11 +209,22 @@ fn table_compatibility_preserves_unflagged_measurement_and_allows_cell_spacing()
         else {
             panic!("expected measured table");
         };
+        assert_eq!(extent.total_height, row_height);
+        assert_eq!(extent.rows[0].height, row_height);
+        let measured_cell = &extent.rows[0].cells[0];
+        assert_eq!(measured_cell.height, row_height);
+        for (block, height) in measured_cell.blocks.iter().zip([40.0, 56.0, 32.0]) {
+            let BlockExtent::Paragraph(paragraph) = block else {
+                panic!("expected measured paragraph");
+            };
+            assert_eq!(paragraph.total_height, height);
+        }
         let cell = layout_cell_content(
             Some(&table.rows[0].cells[0].blocks),
-            Some(&extent.rows[0].cells[0].blocks),
+            Some(&measured_cell.blocks),
             0.0,
         );
+        assert_eq!(cell.content_height, row_height);
         for (index, (previous, next)) in [("CELL 1", "CELL 2"), ("CELL 2", "CELL 3")]
             .into_iter()
             .enumerate()
@@ -231,14 +234,14 @@ fn table_compatibility_preserves_unflagged_measurement_and_allows_cell_spacing()
                 (word_position(fixture, next).1 - word_position(fixture, previous).1) * 4.0 / 3.0,
             );
         }
+        let (page, end) = fragment(output, "TABLE END");
+        let (word_page, word_end) = word_position(fixture, "TABLE END");
+        assert_eq!(page, word_page);
+        close(
+            end - fragment(output, "BODY 1").1,
+            (word_end - word_position(fixture, "BODY 1").1) * 4.0 / 3.0,
+        );
     }
-    close(
-        fragment(&enabled, "TABLE END").1 - fragment(&enabled, "BODY 1").1,
-        (word_position("table-enabled", "TABLE END").1
-            - word_position("table-enabled", "BODY 1").1)
-            * 4.0
-            / 3.0,
-    );
 }
 
 #[test]

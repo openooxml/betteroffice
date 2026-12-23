@@ -45,23 +45,13 @@ impl PatchContext<'_> {
         )
     }
 
-    fn inheritance(&self, properties: &Attrs, attrs: &Attrs) -> (Attrs, Attrs) {
-        let style = properties.get("pStyle").and_then(Value::as_str);
-        let run_style = attrs
-            .get("runStyle")
-            .and_then(|value| value.get("styleId"))
-            .and_then(Value::as_str);
-        let (properties, run) = self.metadata.map_or_else(
-            || (Attrs::new(), Attrs::new()),
-            |metadata| metadata.patch_inheritance(self.story, style, run_style),
-        );
-        let normalize = |attrs: Attrs| {
-            attrs
-                .into_iter()
-                .map(|(key, value)| (key, wire_value(value)))
-                .collect()
+    fn paragraph_inheritance(&self, properties: &Attrs, direct_num_pr: Option<&Value>) -> Attrs {
+        let Some(metadata) = self.metadata else {
+            return Attrs::new();
         };
-        (normalize(properties), normalize(run))
+        let style = properties.get("pStyle").and_then(Value::as_str);
+        let styles = metadata.story_styles(self.story);
+        normalize(styles.paragraph_defaults(style, direct_num_pr))
     }
 
     fn plain_style_supported(&self, properties: &Attrs) -> bool {
@@ -112,6 +102,13 @@ fn attrs(values: &BTreeMap<String, Any>) -> Result<Attrs, String> {
                 .map(|value| (key.clone(), wire_value(value)))
                 .map_err(|error| format!("key:{key} {error}"))
         })
+        .collect()
+}
+
+fn normalize(attrs: Attrs) -> Attrs {
+    attrs
+        .into_iter()
+        .map(|(key, value)| (key, wire_value(value)))
         .collect()
 }
 
@@ -924,7 +921,19 @@ fn inherited_runs(
 }
 
 fn run_inheritance(context: &PatchContext<'_>, properties: &Attrs, attrs: &Attrs) -> Attrs {
-    let mut inherited = context.inheritance(properties, attrs).1;
+    let Some(metadata) = context.metadata else {
+        return Attrs::new();
+    };
+    let style = properties.get("pStyle").and_then(Value::as_str);
+    let run_style = attrs
+        .get("runStyle")
+        .and_then(|value| value.get("styleId"))
+        .and_then(Value::as_str);
+    let mut inherited = normalize(
+        metadata
+            .patch_inheritance(context.story, style, run_style)
+            .1,
+    );
     for key in ["textColor", "underline"] {
         if let Some(value) = inherited.get_mut(key).and_then(Value::as_object_mut) {
             value.remove("inheritedHyperlink");
@@ -949,7 +958,7 @@ fn mark_inheritance(context: &PatchContext<'_>, snapshot: &Snapshot) -> Attrs {
     run_inheritance(context, &snapshot.properties, &mark_attrs(snapshot))
 }
 
-fn unsupported(snapshot: &Snapshot, depth: usize) -> Option<String> {
+fn unsupported(snapshot: &Snapshot, depth: usize, control_fill: bool) -> Option<String> {
     for unit in &snapshot.units {
         let attributes = match unit {
             UnitV1::Text { attrs, .. } => attrs,
@@ -960,8 +969,27 @@ fn unsupported(snapshot: &Snapshot, depth: usize) -> Option<String> {
             } => {
                 let comment = atom_kind == "field"
                     && payload.get("modelKind").and_then(Value::as_str) == Some("commentReference");
-                let exempt =
-                    comment || (atom_kind == "field" && closed_complex_field(payload, depth));
+                let control = atom_kind == "sdt"
+                    && payload.get("sdtType").and_then(Value::as_str) == Some("plainText")
+                    && payload.get("lock").is_none_or(Value::is_null)
+                    && payload.get("dataBinding").is_none_or(Value::is_null)
+                    && payload
+                        .get("rawPropertiesXml")
+                        .is_some_and(Value::is_string)
+                    && payload
+                        .get("content")
+                        .and_then(Value::as_array)
+                        .is_some_and(|runs| {
+                            runs.iter().all(|run| {
+                                run["kind"] == "text"
+                                    && ["ins", "del", "hyperlink", "fieldResult", "fieldCode"]
+                                        .iter()
+                                        .all(|key| run["attrs"].get(*key).is_none())
+                            })
+                        });
+                let exempt = comment
+                    || (control && control_fill)
+                    || (atom_kind == "field" && closed_complex_field(payload, depth));
                 if !matches!(
                     atom_kind.as_str(),
                     "break"
@@ -1521,7 +1549,83 @@ fn widens(changes: &[AttrDeltaV1]) -> bool {
     })
 }
 
+fn pure_control_fill(before: &Snapshot, after: &Snapshot) -> Option<String> {
+    if before.properties != after.properties
+        || before.carriers != after.carriers
+        || mark_attrs(before) != mark_attrs(after)
+    {
+        return None;
+    }
+    single_control_fill(&before.units, &after.units)
+}
+
+fn single_control_fill(before: &[UnitV1], after: &[UnitV1]) -> Option<String> {
+    if before.len() != after.len() {
+        return None;
+    }
+    let mut fill = None;
+    for (old, new) in before.iter().zip(after) {
+        if let UnitV1::Atom {
+            atom_kind, payload, ..
+        } = old
+            && atom_kind == "sdt"
+        {
+            if fill.is_some() || payload.get("content")?.as_array()?.len() != 1 {
+                return None;
+            }
+            let UnitV1::Atom {
+                payload: updated, ..
+            } = new
+            else {
+                return None;
+            };
+            let text = updated.get("content")?[0]["text"].as_str()?;
+            if text.is_empty()
+                || text.chars().any(|value| {
+                    value.is_control()
+                        || matches!(value, '\u{ad}' | '\u{2011}' | '\u{f000}'..='\u{f8ff}')
+                        || !matches!(value, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')
+                })
+            {
+                return None;
+            }
+            let mut expected = old.clone();
+            let UnitV1::Atom { payload, .. } = &mut expected else {
+                unreachable!()
+            };
+            payload.get_mut("content")?[0]["text"] = json!(text);
+            if &expected != new || old == new {
+                return None;
+            }
+            fill = Some(text.to_owned());
+        } else if old != new {
+            return None;
+        }
+    }
+    fill
+}
+
 fn plan_paragraph(
+    seeded: &[StorySegment],
+    live: &[StorySegment],
+    context: PatchContext<'_>,
+    rules: RunRules,
+    widened: &Cell<bool>,
+    proof: Option<&Proof>,
+) -> Result<ParagraphPatchV1, LegacyParagraphV1> {
+    let planned = plan_paragraph_inner(seeded, live, context, rules, widened, proof);
+    if planned.is_err()
+        && let (Ok(before), Ok(after)) = (snapshot(seeded), snapshot(live))
+        && pure_control_fill(&before, &after).is_some()
+        && let Some(detail) = unsupported(&before, context.package_depth, false)
+            .or_else(|| unsupported(&after, context.package_depth, false))
+    {
+        return Err(context.legacy(PatchErrorCode::UnsupportedStructure, detail));
+    }
+    planned
+}
+
+fn plan_paragraph_inner(
     seeded: &[StorySegment],
     live: &[StorySegment],
     context: PatchContext<'_>,
@@ -1548,8 +1652,18 @@ fn plan_paragraph(
             .and_then(|value| value.get("numPr"))
             .filter(|value| !value.is_null())
     }
-    let (seeded_properties, _) = context.inheritance(&before.properties, &Attrs::new());
-    let (para_inherit, _) = context.inheritance(&after.properties, &Attrs::new());
+    let retained_num_pr = original_numpr(&before).filter(|num_pr| {
+        before.properties.get("pStyle") != after.properties.get("pStyle")
+            && after.properties.get("numPr") == Some(*num_pr)
+            && crate::list_definitions::is_numbering_off(num_pr)
+            && before
+                .carriers
+                .get("_originalFormatting")
+                .and_then(|value| value.get("numPrFromStyle"))
+                .is_none_or(Value::is_null)
+    });
+    let seeded_properties = context.paragraph_inheritance(&before.properties, retained_num_pr);
+    let para_inherit = context.paragraph_inheritance(&after.properties, retained_num_pr);
     let seeded_mark = mark_inheritance(&context, &before);
     let mark_inherit = mark_inheritance(&context, &after);
     fn slot_value(slot: &SlotV1) -> Option<&Value> {
@@ -1654,8 +1768,9 @@ fn plan_paragraph(
             return Err(context.restyle("source style or numbering"));
         }
     }
-    if let Some(detail) = unsupported(&before, context.package_depth)
-        .or_else(|| unsupported(&after, context.package_depth))
+    let control_fill = pure_control_fill(&before, &after);
+    if let Some(detail) = unsupported(&before, context.package_depth, control_fill.is_some())
+        .or_else(|| unsupported(&after, context.package_depth, control_fill.is_some()))
     {
         return Err(context.legacy(PatchErrorCode::UnsupportedStructure, detail));
     }
@@ -1687,7 +1802,12 @@ fn plan_paragraph(
         ));
     }
     let old = tokens(&before.units);
-    let new = tokens(&after.units);
+    let control_text = control_fill;
+    let new = if control_text.is_some() {
+        tokens(&before.units)
+    } else {
+        tokens(&after.units)
+    };
     let old_inherit = inherited_runs(&context, &before.properties, &old);
     let new_inherit = inherited_runs(&context, &after.properties, &new);
     let align = || match alignment(&old, &new, &context) {
@@ -1994,12 +2114,17 @@ fn plan_paragraph(
         ordinal: context.ordinal,
         session_key: context.session_key.to_owned(),
         seed,
+        control_text: control_text.clone(),
         text_edits,
         run_edits,
         para_deltas,
         para_inherit,
         mark_inherit,
-        result_sha256: result_sha256(&units(&replay), &result_properties),
+        result_sha256: if control_text.is_some() {
+            result_sha256(&after.units, &result_properties)
+        } else {
+            result_sha256(&units(&replay), &result_properties)
+        },
         inheritance: if context.metadata.is_some() && !context.stale_inheritance {
             InheritanceStateV1::Current
         } else {

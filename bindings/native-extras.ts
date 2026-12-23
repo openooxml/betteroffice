@@ -43,6 +43,7 @@ export const docxExtras = {
     EditSession: {
       renderPngTarget: { reason: 'renders in the native rasterizer instead of the wasm canvas path', backs: 'renderPng' },
       renderPngTargetReport: { reason: 'renderPngTarget plus the pictures it drew as placeholders, for the native PNG diagnostics', backs: 'renderPng' },
+      exportPdf: { reason: 'paints pages to PDF in the native PdfPainter instead of the wasm canvas path', backs: 'exportPdf' },
     },
   },
 } satisfies ExtraReasons<DocxNativeExtras>;
@@ -131,12 +132,14 @@ export function rawAllowances(format: Format): Allowances {
     ...(format === 'docx' ? { ...docxWasmOnly, ...DOCX_WASM_ONLY } : {}),
   };
   if (format === 'pptx') wasmOnly.MetafileConverter = { reason: 'metafile conversion runs inside the native engine; no standalone converter', pending: 'item 11' };
+  const sharedInternals: Record<string, Internal> = {};
+  if (format === 'pptx') sharedInternals['PptxDocument.prototype.changeSnapshotJson'] = { reason: 'provides change snapshots for the command host' };
   return {
     nativeOnly: flatten(extras),
     wasmOnly,
     internals: {
-      wasm: { ...wasmInternals(format, 'raw'), ...(PANIC_HOOK_FORMATS[format].wasm ? { install_panic_hook: PANIC_HOOK } : {}) },
-      native: { ...NAPI_INTERNALS, ...(PANIC_HOOK_FORMATS[format].native ? { install_panic_hook: PANIC_HOOK } : {}) },
+      wasm: { ...wasmInternals(format, 'raw'), ...sharedInternals, ...(PANIC_HOOK_FORMATS[format].wasm ? { install_panic_hook: PANIC_HOOK } : {}) },
+      native: { ...NAPI_INTERNALS, ...sharedInternals, ...(PANIC_HOOK_FORMATS[format].native ? { install_panic_hook: PANIC_HOOK } : {}) },
     },
   };
 }

@@ -1,12 +1,12 @@
-import type { RasterEntry, SlideRaster } from '../../../../shared/office-session/render/pptxSlideRaster';
+import type { RasterEntry, SlideComposite, SlideRaster } from '../../../../shared/office-session/render/pptxSlideRaster';
 import type { PeerlessConfirmedFrame } from './peerlessViewStore';
 
 export type CommandFrameRaster = SlideRaster<HTMLCanvasElement>;
 
-export interface CommandFrameLease {
-  readonly raster: CommandFrameRaster;
+export interface CommandFrameLease<R extends SlideComposite<HTMLCanvasElement> = CommandFrameRaster> {
+  readonly raster: R;
   readonly ready: Promise<void>;
-  retain(): CommandFrameLease;
+  retain(): CommandFrameLease<R>;
   release(): void;
 }
 
@@ -22,12 +22,14 @@ export function commandFrameRaster(frame: PeerlessConfirmedFrame, scale = 1,
   return rasters.get(frame)?.get(scale * dpr)?.raster;
 }
 
-const softReferences = new WeakMap<RasterEntry<HTMLCanvasElement>, number>();
+const softReferences = new WeakMap<RasterEntry<HTMLCanvasElement, SlideComposite<HTMLCanvasElement>>, number>();
 export function hardReferences(entry: RasterEntry<HTMLCanvasElement>): number {
   return entry.references - (softReferences.get(entry) ?? 0);
 }
 
-export function lease(entry: RasterEntry<HTMLCanvasElement>, soft = false): CommandFrameLease {
+export function lease<R extends SlideComposite<HTMLCanvasElement>>(
+  entry: RasterEntry<HTMLCanvasElement, R>, soft = false,
+): CommandFrameLease<R> {
   if (entry.cancelled) throw new Error('Slide raster is released');
   entry.references += 1;
   if (soft) softReferences.set(entry, (softReferences.get(entry) ?? 0) + 1);

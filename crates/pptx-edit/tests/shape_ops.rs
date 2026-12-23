@@ -6,6 +6,7 @@ use ooxml_drawingml::{ColorValue, ShapeFill, ShapeOutline};
 use pptx_edit::{
     DeckSession, EditCtx, EditError, PresetShapeDraft, ProposalEdit, ProposalRequest, ShapeDraft,
     ShapeRect, ShapeSnapshot, ShapeStroke, TextAutofitMode, TextInsets, TextStyle,
+    TextVerticalAnchor,
 };
 use pptx_parse::{ShapeNode, TextAutofit};
 
@@ -31,6 +32,9 @@ fn shape_operations_round_trip_through_history_and_updates() {
                     height: 1_400_000,
                 },
                 fill: Some("#D9EAF7".to_owned()),
+                text: None,
+                style: None,
+                text_anchor: None,
             },
         )
         .unwrap();
@@ -52,6 +56,7 @@ fn shape_operations_round_trip_through_history_and_updates() {
             &ShapeStroke {
                 color: Some("#EA4335".to_owned()),
                 width_pt: Some(3.0),
+                ..ShapeStroke::default()
             },
         )
         .unwrap();
@@ -156,6 +161,9 @@ fn add_shape_rejects_unknown_geometry_and_invalid_colors() {
             height: 1_000_000,
         },
         fill: None,
+        text: None,
+        style: None,
+        text_anchor: None,
     };
     assert!(session.add_shape(&context, &slide_id, &draft).is_err());
 
@@ -188,6 +196,9 @@ fn adjustable_presets_expose_engine_defaults() {
                     height: 1_000_000,
                 },
                 fill: None,
+                text: None,
+                style: None,
+                text_anchor: None,
             },
         )
         .unwrap();
@@ -220,6 +231,9 @@ fn set_shape_adjust_rejects_unknown_names_and_oversized_maps() {
                     height: 1_000_000,
                 },
                 fill: None,
+                text: None,
+                style: None,
+                text_anchor: None,
             },
         )
         .unwrap();
@@ -288,6 +302,7 @@ fn snapshot_resolves_shape_colors_with_the_presentation_theme() {
             ..ColorValue::default()
         }),
         gradient: None,
+        pattern: None,
     });
     shape.outline = Some(ShapeOutline {
         color: Some(ColorValue {
@@ -370,6 +385,9 @@ fn a_deck_without_any_text_opens_and_accepts_edits() {
                     height: 400_000,
                 },
                 fill: None,
+                text: None,
+                style: None,
+                text_anchor: None,
             },
         )
         .unwrap();
@@ -472,6 +490,9 @@ fn layered_presets_can_be_inserted() {
                         height: 952_500,
                     },
                     fill: Some("#DCE9F7".to_owned()),
+                    text: None,
+                    style: None,
+                    text_anchor: None,
                 },
             )
             .unwrap();
@@ -509,6 +530,7 @@ fn text_box_autofit_and_insets_validate_roundtrip_and_sync() {
                     },
                     text: "Hi".to_owned(),
                     style: TextStyle::default(),
+                    text_anchor: None,
                     autofit: None,
                     text_insets: Some(TextInsets {
                         left: Some(-1),
@@ -542,6 +564,7 @@ fn text_box_autofit_and_insets_validate_roundtrip_and_sync() {
                     font_size_pt: Some(88.0),
                     ..TextStyle::default()
                 },
+                text_anchor: None,
                 autofit: Some(TextAutofitMode::Normal),
                 text_insets: Some(zero_insets),
             },
@@ -571,6 +594,7 @@ fn text_box_autofit_and_insets_validate_roundtrip_and_sync() {
                     font_size_pt: Some(12.0),
                     ..TextStyle::default()
                 },
+                text_anchor: None,
                 autofit: Some(TextAutofitMode::None),
                 text_insets: Some(horizontal_insets),
             },
@@ -631,6 +655,7 @@ fn text_box_autofit_and_insets_validate_roundtrip_and_sync() {
                     },
                     text: "Proposed".to_owned(),
                     style: TextStyle::default(),
+                    text_anchor: None,
                     autofit: Some(TextAutofitMode::Normal),
                     text_insets: Some(zero_insets),
                 },
@@ -699,4 +724,92 @@ fn text_box_autofit_and_insets_validate_roundtrip_and_sync() {
     assert_eq!(fixed_body.inset_right, Some(19_050));
     assert_eq!(fixed_body.inset_bottom, None);
     assert_eq!(fixed_body.autofit, Some(TextAutofit::None));
+}
+
+#[test]
+fn added_shape_text_and_anchor_round_trip() {
+    let session = DeckSession::open(FIXTURE, 750).unwrap();
+    let context = EditCtx::local("test");
+    let slide_id = session.slide_ids().unwrap()[0].clone();
+    let rect = ShapeRect {
+        x: 200_000,
+        y: 300_000,
+        width: 2_000_000,
+        height: 900_000,
+    };
+    let card = PresetShapeDraft {
+        name: "Service Card".to_owned(),
+        geometry: "roundRect".to_owned(),
+        rect,
+        fill: Some("#EEF2FF".to_owned()),
+        text: Some("API Gateway\nRouting".to_owned()),
+        style: Some(TextStyle {
+            bold: Some(true),
+            font_size_pt: Some(14.0),
+            ..TextStyle::default()
+        }),
+        text_anchor: Some(TextVerticalAnchor::Center),
+    };
+    let before = session.snapshot().unwrap();
+    for draft in [
+        PresetShapeDraft {
+            text: None,
+            text_anchor: None,
+            ..card.clone()
+        },
+        PresetShapeDraft {
+            text: None,
+            style: None,
+            ..card.clone()
+        },
+    ] {
+        assert!(matches!(
+            session.add_shape(&context, &slide_id, &draft),
+            Err(EditError::InvalidText(message)) if message.contains("require text")
+        ));
+    }
+    assert_eq!(session.snapshot().unwrap(), before);
+
+    session.add_shape(&context, &slide_id, &card).unwrap();
+    assert_history_round_trip(&session, before);
+    let before = session.snapshot().unwrap();
+    session
+        .add_text_box(
+            &context,
+            &slide_id,
+            &ShapeDraft {
+                name: "Bottom Label".to_owned(),
+                rect,
+                text: "Footnote".to_owned(),
+                style: TextStyle::default(),
+                text_anchor: Some(TextVerticalAnchor::Bottom),
+                autofit: None,
+                text_insets: None,
+            },
+        )
+        .unwrap();
+    assert_history_round_trip(&session, before);
+
+    let peer = DeckSession::open_from_update(&session.encode_state_as_update_v1(), 751).unwrap();
+    let reopened = DeckSession::open(&session.save().unwrap(), 752).unwrap();
+    for deck in [&session, &peer, &reopened] {
+        let snapshot = deck.snapshot().unwrap();
+        let named = |name: &str| {
+            snapshot.slides[0]
+                .shapes
+                .iter()
+                .find(|shape| shape.name == name)
+                .unwrap()
+        };
+        let card = named("Service Card");
+        assert!(!card.text_box);
+        assert_eq!(card.geometry, "roundRect");
+        assert_eq!(card.text_anchor, Some(TextVerticalAnchor::Center));
+        assert_eq!(card.text_stories.len(), 1);
+        assert_eq!(card.text_stories[0].plain_text(), "API Gateway\nRouting");
+        let style = &card.text_stories[0].paragraphs[0].runs[0].style;
+        assert_eq!((style.bold, style.font_size_pt), (Some(true), Some(14.0)));
+        let label = named("Bottom Label");
+        assert_eq!(label.text_anchor, Some(TextVerticalAnchor::Bottom));
+    }
 }

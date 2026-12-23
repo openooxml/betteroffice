@@ -128,6 +128,39 @@ test('caret link opens expanded, editable, and submits display text', async () =
   expect(submit).toHaveBeenCalledWith({ kind: 'select', payload: { selection: { anchor: end, focus: end } } });
 });
 
+test.each([
+  ['source symbol', 'A\u0001B', 'A\u0001B', 3],
+  ['new label', 'Old', 'x\fy', 2],
+] as const)('link dialog caret for a %s', async (_, selectedText, displayText, offset) => {
+  const { hook, applyQuery, readAt, range, selection, submit } = fixture();
+  selection.focus.offset = selection.anchor.offset;
+  readAt.mockResolvedValue({ selectedText });
+  range.end.offset = selectedText.length;
+  await act(async () => { await hook.result.current.openLink(); });
+  const dialog = hook.result.current.element.props.children[2];
+  const href = 'https://example.com/new';
+  await act(async () => { await dialog.props.onSubmit({ url: href, displayText }); });
+  expect(applyQuery.mock.calls[0]![1]).toMatchObject({ kind: 'setHyperlink', payload: { displayText, hyperlink: { href } } });
+  const end = { story: range.story, ...range.start, offset };
+  expect(submit).toHaveBeenCalledWith({ kind: 'select', payload: { selection: { anchor: end, focus: end } } });
+});
+
+test('known_limit link dialog leaves the caret one unit short when a pending deletion hides a symbol', async () => {
+  const { hook, applyQuery, readAt, range, selection, submit } = fixture();
+  selection.focus.offset = selection.anchor.offset;
+  range.start.offset = selection.anchor.offset;
+  range.end.offset = range.start.offset + 'A\u0001'.length;
+  readAt.mockResolvedValue({ selectedText: 'A' });
+  await act(async () => { await hook.result.current.openLink(); });
+  const dialog = hook.result.current.element.props.children[2];
+  expect(dialog.props.initialData.displayText).toBe('A');
+  const displayText = 'X\u0001Y';
+  await act(async () => { await dialog.props.onSubmit({ url: 'https://example.com/new', displayText }); });
+  expect(applyQuery.mock.calls[0]![1]).toMatchObject({ kind: 'setHyperlink', payload: { displayText } });
+  const caret = { story: range.story, ...range.start, offset: range.start.offset + 2 };
+  expect(submit).toHaveBeenCalledWith({ kind: 'select', payload: { selection: { anchor: caret, focus: caret } } });
+});
+
 test('link dialog keeps edited values across worker view updates', async () => {
   const { hook } = fixture();
   await act(async () => { await hook.result.current.openLink(); });

@@ -23,18 +23,12 @@ pub(crate) enum TextRefusal {
     Multiline,
 }
 
-fn unsupported_char(ch: char) -> bool {
-    matches!(ch,
-        '\u{0}'..='\u{8}'
-        | '\u{B}'
-        | '\u{C}'
-        | '\u{E}'..='\u{1F}'
-        | '\u{7F}'..='\u{9F}'
-        | '\u{2028}'
-        | '\u{2029}'
-        | '\u{FFFC}'
-        | '\u{FFFE}'
-        | '\u{FFFF}')
+pub(crate) fn unsupported_char(ch: char) -> bool {
+    !super::text::xml_character(ch)
+        || matches!(
+            ch,
+            '\u{7F}'..='\u{9F}' | '\u{2028}' | '\u{2029}' | '\u{FFFC}'
+        )
 }
 
 /// Normalizes CRLF to LF and refuses text a control cannot hold: a bare CR, characters XML or

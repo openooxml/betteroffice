@@ -219,6 +219,27 @@ describe('runner routing', () => {
     }
   });
 
+  test('self-hosted Mac jobs leave GitHub-hosted and self-hosted Linux load unchanged', async () => {
+    const config = env({ ROUTE_GROUPS: 'packages rust:self', BO_CI_SH_LIMIT: '1' });
+    const hosted = job('in_progress', LABEL);
+    const baseline = await route(config, actions({ 1: [hosted] }).fetchImpl, undefined, NOW);
+    const jobs = [
+      hosted,
+      queuedFor(600, 'kyora-macos'),
+      job('in_progress', 'kyora-macos'),
+      queuedFor(600, 'kyora-macos-8x16'),
+    ];
+    const result = await route(config, actions({ 1: jobs }).fetchImpl, undefined, NOW);
+    expect(result.selfHostedSaturated).toBe(false);
+    expect(result.routes).toEqual(baseline.routes);
+    expect(result.busy).toBe(baseline.busy);
+
+    const withLinux = actions({ 1: [...jobs, queuedFor(600, 'kyora-8x16')] });
+    const saturated = await route(config, withLinux.fetchImpl, undefined, NOW);
+    expect(saturated.selfHostedSaturated).toBe(true);
+    expect(saturated.selfHostedReason).toContain('queued for at least 180s');
+  });
+
   test('truncated runs or jobs listings treat the GitHub-hosted pool as full and self-hosted as unsaturated', async () => {
     const runs = { 1: [queuedFor(180)], 2: [job('queued', LABEL)] };
     for (const { fetchImpl } of [

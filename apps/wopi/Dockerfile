@@ -70,11 +70,18 @@ COPY --from=build --chown=root:root /app/packages/xlsx/tsconfig.json ./packages/
 COPY --from=build --chown=root:root /app/packages/pptx/tsconfig.json ./packages/pptx/tsconfig.json
 COPY --from=build --chown=root:root /app/packages/fonts/assets ./packages/fonts/assets
 COPY --from=build --chown=root:root /app/packages/fonts/dist/remote.js ./packages/fonts/dist/remote.js
+COPY --from=build --chown=root:root /app/packages/fonts-latin/assets ./packages/fonts-latin/assets
+COPY --from=build --chown=root:root /app/packages/fonts-intl/assets ./packages/fonts-intl/assets
 COPY --from=build --chown=root:root /app/packages/fonts-cjk/assets ./packages/fonts-cjk/assets
+COPY --from=build --chown=root:root /app/shared/clipboard-picture/imageHeader.ts ./shared/clipboard-picture/imageHeader.ts
+COPY --from=build --chown=root:root /app/shared/collaboration-errors.ts ./shared/collaboration-errors.ts
 COPY --from=build --chown=root:root /app/shared/collaboration-limits.ts ./shared/collaboration-limits.ts
 COPY --from=build --chown=root:root /app/shared/collaboration-pipe ./shared/collaboration-pipe
 COPY --from=build --chown=root:root /app/shared/fontCdnDiagnostics.ts ./shared/fontCdnDiagnostics.ts
+COPY --from=build --chown=root:root /app/shared/glyphCache.ts ./shared/glyphCache.ts
 COPY --from=build --chown=root:root /app/shared/media.ts ./shared/media.ts
+COPY --from=build --chown=root:root /app/shared/pptxBundledFontPolicy.ts ./shared/pptxBundledFontPolicy.ts
+COPY --from=build --chown=root:root /app/shared/pptxDefaultFonts.ts ./shared/pptxDefaultFonts.ts
 COPY --from=build --chown=root:root /app/shared/office-session ./shared/office-session
 COPY --from=build --chown=root:root /app/shared/safeHref.ts ./shared/safeHref.ts
 

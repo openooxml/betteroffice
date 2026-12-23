@@ -1,7 +1,32 @@
+use xlsx_model::CellRange;
+use xlsx_parse::DefinedFunctionNames;
+
+use xlsx_calc::rebuild_and_recalc_all_with_seed;
+
 use super::{
-    CellRef, Op, Proposal, ProposedEdit, SheetId, Workbook, WorkbookModel, current_cell_state,
-    rename_sheet_view,
+    CellRef, Op, Proposal, ProposedEdit, SheetId, Workbook, WorkbookModel, cell_write_is_unchanged,
+    current_cell_state, display_text_at, edit_cell_state, entered_formula, proposal_ghosts,
+    rename_sheet_view, validate_cell_input_state,
 };
+use crate::{CalculationOptions, CellAddress, Error, ProtectedSheets, Result};
+
+/// A proposal's edits applied to a model: the cells set, the ops and each op's inverse.
+pub(super) struct StagedProposal {
+    pub(super) touched: Vec<(SheetId, CellRef, Option<String>)>,
+    pub(super) ops: Vec<Op>,
+    pub(super) inverses: Vec<Vec<Op>>,
+}
+
+pub(super) fn proposal_targets(proposal: &Proposal) -> Vec<CellAddress> {
+    proposal
+        .edits
+        .iter()
+        .map(|edit| CellAddress {
+            sheet: SheetId(edit.sheet),
+            cell: CellRef::new(edit.row, edit.col),
+        })
+        .collect()
+}
 
 pub(super) fn proposal_edit_is_stale(model: &WorkbookModel, edit: &ProposedEdit) -> bool {
     edit.stale == Some(true)
@@ -109,6 +134,107 @@ fn rebase_edit(edit: &mut ProposedEdit, formula_input: bool, names: &[String], o
 }
 
 impl Workbook {
+    pub(super) fn pending_proposal(&self, id: &str) -> Result<Proposal> {
+        self.proposals
+            .list()
+            .iter()
+            .find(|proposal| proposal.id == id)
+            .cloned()
+            .ok_or_else(|| Error::ProposalNotFound(id.to_string()))
+    }
+
+    /// `force` still refuses an edit whose target a rebase dropped.
+    pub(super) fn refuse_stale_proposal(&self, proposal: &Proposal, force: bool) -> Result<()> {
+        let stale: Vec<_> = proposal
+            .edits
+            .iter()
+            .filter(|edit| {
+                edit.stale == Some(true) || (!force && proposal_edit_is_stale(&self.model, edit))
+            })
+            .map(|edit| CellAddress {
+                sheet: SheetId(edit.sheet),
+                cell: CellRef::new(edit.row, edit.col),
+            })
+            .collect();
+        if stale.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::StaleProposal(stale))
+        }
+    }
+
+    /// `proposal` with the result texts and ghosts `staged` calculates, when they moved since it
+    /// was proposed; a plain accept refuses it then.
+    pub(super) fn moved_results(
+        &self,
+        proposal: &Proposal,
+        staged: &WorkbookModel,
+        options: CalculationOptions,
+    ) -> Result<Option<Proposal>> {
+        let mut review = staged.clone();
+        rebuild_and_recalc_all_with_seed(&mut review, options.now_serial, self.rand_seed);
+        let mut refreshed = proposal.clone();
+        for edit in &mut refreshed.edits {
+            edit.new_text = display_text_at(
+                &review,
+                SheetId(edit.sheet),
+                CellRef::new(edit.row, edit.col),
+            )?;
+        }
+        refreshed.ghosts = proposal_ghosts(&self.model, &review, &refreshed.edits)?;
+        Ok((refreshed.ghosts != proposal.ghosts).then_some(refreshed))
+    }
+
+    pub(super) fn stage_proposal(
+        &self,
+        proposal: &Proposal,
+        model: &mut WorkbookModel,
+        options: CalculationOptions,
+    ) -> Result<StagedProposal> {
+        let mut staged = StagedProposal {
+            touched: Vec::with_capacity(proposal.edits.len()),
+            ops: Vec::with_capacity(proposal.edits.len()),
+            inverses: Vec::with_capacity(proposal.edits.len()),
+        };
+        let names = DefinedFunctionNames::new(&model.defined_names);
+        for edit in &proposal.edits {
+            let sheet = SheetId(edit.sheet);
+            let cell = CellRef::new(edit.row, edit.col);
+            self.validate_target(sheet, cell)?;
+            self.ensure_cells_writable(sheet, [cell], ProtectedSheets::Refuse)?;
+            if edit.number_format.is_some() {
+                self.ensure_cells_formattable(sheet, ProtectedSheets::Refuse)?;
+            }
+            let (mut state, format) =
+                edit_cell_state(model, &names, sheet, cell, &edit.input, options.now_serial);
+            state.formula = entered_formula(model, sheet, cell, state.formula)?;
+            let header = xlsx_ops::table_header_at(&model.tables, sheet, cell).is_some();
+            validate_cell_input_state(&state, header)?;
+            if !cell_write_is_unchanged(model, sheet, cell, &state)? {
+                staged.touched.push((sheet, cell, state.formula.clone()));
+                let op = Op::SetCell {
+                    sheet,
+                    at: cell,
+                    cell: state,
+                };
+                self.ensure_table_header_write(model, &self.preserved.origins, &op)?;
+                staged.apply(model, op)?;
+            }
+            if let Some(format) = format {
+                staged.apply(model, format)?;
+            }
+            if let Some(format) = &edit.number_format {
+                let op = Op::SetRangeNumberFormat {
+                    sheet,
+                    range: CellRange::new(cell, cell),
+                    format: format.clone(),
+                };
+                staged.apply(model, op)?;
+            }
+        }
+        Ok(staged)
+    }
+
     /// `before` are the sheet names `ops` were applied against. the graph's
     /// answers follow their cells and formulas as a proposal's edits do.
     pub(super) fn rebase_answers(&self, before: &[String], ops: &[Op]) {
@@ -230,5 +356,13 @@ impl Workbook {
             }
         }
         self.adopt_rebased_proposals(Some(rebased));
+    }
+}
+
+impl StagedProposal {
+    fn apply(&mut self, model: &mut WorkbookModel, op: Op) -> Result<()> {
+        self.inverses.push(xlsx_ops::apply_in_place(model, &op)?.0);
+        self.ops.push(op);
+        Ok(())
     }
 }

@@ -1,4 +1,7 @@
 import { beforeAll, describe, expect, it } from 'bun:test';
+import JSZip from 'jszip';
+import { xlsxClearEdits, xlsxVisibleRowRuns } from '../../../../shared/office-session/xlsxVisibleRowRuns';
+import { numbersWorkbook } from '../session/testHelpers';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -130,6 +133,40 @@ describe('wasm collaboration', () => {
       right.applyUpdate(concurrentLeft);
       expect(left.cell(0, 19, 2).input).toBe(right.cell(0, 19, 2).input);
       expect([...left.encodeStateVector()]).toEqual([...right.encodeStateVector()]);
+    } finally {
+      left.dispose();
+      right.dispose();
+    }
+  });
+
+  it('applies exactly the cleared cells on a peer without the autofilter and preserves its hidden row 3', async () => {
+    const zip = await JSZip.loadAsync(await numbersWorkbook(5));
+    const data = [['Item', 'Team', 'Units'], ['pen', 'X', '5'], ['ink', 'Y', '2'], ['pad', 'X', '8'], ['box', 'X', '9']]
+      .map((row, i) => {
+        const cells = row.map((input, col) => {
+          const ref = 'ABC'[col] + String(i + 1);
+          return col === 2 && i > 0 ? `<c r="${ref}"><v>${input}</v></c>` : `<c r="${ref}" t="inlineStr"><is><t>${input}</t></is></c>`;
+        });
+        return `<row r="${i + 1}"${i === 2 ? ' hidden="1"' : ''}>${cells.join('')}</row>`;
+      }).join('');
+    zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <sheetPr filterMode="1"/><sheetData>${data}</sheetData>
+      <autoFilter ref="A1:C5"><filterColumn colId="1"><filters><filter val="X"/></filters></filterColumn></autoFilter></worksheet>`);
+    const file = await zip.generateAsync({ type: 'uint8array' });
+    const left = openWorkbook(file, { collaborative: true, clientId: 1003 });
+    const right = openWorkbook(file, { collaborative: true, clientId: 1004 });
+    try {
+      right.applyOps([{ type: 'setAutoFilter', sheet: 0, range: null }]);
+      const range = { top: 1, bottom: 3, left: 0, right: 2 };
+      const spans = left.displayList({ x: 0, y: 0, width: 500, height: 200 }).grid!.hiddenRowSpans!;
+      const runs = xlsxVisibleRowRuns(range, (row) => spans.some(([a, b]) => a <= row && row <= b),
+        [{ a1: left.sheetInfoFor(0).autoFilter!, headerRows: 1 }], spans);
+      const before = left.encodeStateVector();
+      left.editCells(0, xlsxClearEdits(range, runs)!);
+      expect(right.applyUpdate(left.encodeStateAsUpdate(before)).applied).toBe(true);
+      expect(right.sheetInfoFor(0).autoFilter).toBeFalsy();
+      expect(right.rangeCells(0, 'A2:C4').map((row) => row.map((cell) => cell.input)))
+        .toEqual([['', '', ''], ['ink', 'Y', '2'], ['', '', '']]);
     } finally {
       left.dispose();
       right.dispose();

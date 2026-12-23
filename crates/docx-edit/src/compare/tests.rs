@@ -5,7 +5,7 @@ use yrs::{Any, Transact};
 use super::verify::verify_saved_comparison;
 use super::*;
 use crate::ops::ChunkKind;
-use crate::{ChangeTarget, DEL, EditCtx, INS};
+use crate::{ChangeTarget, DEL, EditCtx, INS, OpError};
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -394,6 +394,378 @@ fn identical_documents_are_a_no_op_with_bookkeeping_noted() {
     );
 }
 
+fn replace_xml(parts: &mut BTreeMap<String, Vec<u8>>, path: &str, from: &str, to: &str) {
+    let bytes = parts.get_mut(path).unwrap();
+    let xml = std::str::from_utf8(bytes).unwrap();
+    assert!(xml.contains(from), "{path}: {from}");
+    *bytes = xml.replace(from, to).into_bytes();
+}
+
+fn metadata_parts(body: &str) -> BTreeMap<String, Vec<u8>> {
+    let mut parts = parts(body);
+    replace_xml(
+        &mut parts,
+        "[Content_Types].xml",
+        "</Types>",
+        &format!(
+            r#"<Override PartName="/docProps/app.xml" ContentType="{OFFICE}.extended-properties+xml"/><Override PartName="/word/webSettings.xml" ContentType="{OFFICE}.wordprocessingml.webSettings+xml"/></Types>"#
+        ),
+    );
+    parts.insert(
+        "docProps/app.xml".to_owned(),
+        br#"<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Company>Acme</Company><Words>2</Words></Properties>"#.to_vec(),
+    );
+    parts.insert(
+        "word/webSettings.xml".to_owned(),
+        format!(r#"<w:webSettings xmlns:w="{W}"><w:allowPNG/></w:webSettings>"#).into_bytes(),
+    );
+    parts
+}
+
+#[test]
+fn a_text_edit_keeps_unshown_properties_and_editing_state() {
+    let mut original = metadata_parts(&p("old words"));
+    let mut revised = metadata_parts(&p("new words"));
+    replace_xml(
+        &mut revised,
+        "docProps/core.xml",
+        "Fixture</dc:title>",
+        "Draft</dc:title><dc:creator>Writer</dc:creator><cp:lastModifiedBy>Editor</cp:lastModifiedBy>",
+    );
+    replace_xml(
+        &mut revised,
+        "docProps/core.xml",
+        "2024-01-01",
+        "2025-02-02",
+    );
+    replace_xml(&mut revised, "docProps/app.xml", "Acme", "Other");
+    replace_xml(&mut revised, "docProps/app.xml", "<Words>2", "<Words>3");
+    replace_xml(
+        &mut revised,
+        "word/settings.xml",
+        r#"<w:zoom w:percent="100"/>"#,
+        r#"<w:zoom w:percent="125"/><w:proofState w:spelling="clean"/><w14:docId w14:val="12345678"/><w15:docId xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w15:val="{00000000-0000-0000-0000-000000000001}"/>"#,
+    );
+    replace_xml(&mut revised, "word/webSettings.xml", "<w:allowPNG/>", "");
+    let options = CompareOptions::new(AUTHOR, DATE);
+    let result = compare_docx(&zip(&original), &zip(&revised), &options).unwrap();
+    let CompareResult::Compared {
+        docx,
+        changes,
+        diagnostics,
+    } = result
+    else {
+        panic!("comparison refused: {result:?}");
+    };
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, ChangeKind::Replacement);
+    assert_eq!(changes[0].original.text, "old");
+    assert_eq!(changes[0].revised.text, "new");
+    let mut saved = unzip(&docx);
+    saved.remove("word/document.xml");
+    original.remove("word/document.xml");
+    assert_eq!(saved, original);
+    let expected = [
+        ("docProps/app.xml", "Company, Words"),
+        (
+            "docProps/core.xml",
+            "creator, lastModifiedBy, modified, title",
+        ),
+        ("word/settings.xml", "docId, proofState, zoom"),
+        ("word/webSettings.xml", "allowPNG"),
+    ];
+    assert_eq!(diagnostics.len(), expected.len());
+    for (diagnostic, (path, names)) in diagnostics.iter().zip(expected) {
+        assert_eq!(diagnostic.code, CompareDiagnosticCode::MetadataDifference);
+        assert_eq!(diagnostic.severity, Severity::Info);
+        assert_eq!(
+            diagnostic.message,
+            format!("{path} differs in {names}; the original's values are kept")
+        );
+    }
+}
+
+fn complex_field(code: &str) -> String {
+    format!(
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> {code} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+    )
+}
+
+fn field_parts(place: &str, inline: &str) -> BTreeMap<String, Vec<u8>> {
+    let paragraph = format!("<w:p>{inline}</w:p>");
+    let ns = ns();
+    let (path, xml) = match place {
+        "body" => return metadata_parts(&paragraph),
+        "textbox" => {
+            return metadata_parts(&format!(
+                "<w:p><w:r><w:pict><w:txbxContent>{paragraph}</w:txbxContent></w:pict></w:r></w:p>"
+            ));
+        }
+        "header" => (
+            "word/header1.xml",
+            format!("<w:hdr {ns}>{paragraph}</w:hdr>"),
+        ),
+        "footer" => (
+            "word/footer1.xml",
+            format!("<w:ftr {ns}>{paragraph}</w:ftr>"),
+        ),
+        "footnote" => (
+            "word/footnotes.xml",
+            format!(
+                r#"<w:footnotes {ns}><w:footnote w:id="1">{paragraph}</w:footnote></w:footnotes>"#
+            ),
+        ),
+        "endnote" => (
+            "word/endnotes.xml",
+            format!(r#"<w:endnotes {ns}><w:endnote w:id="1">{paragraph}</w:endnote></w:endnotes>"#),
+        ),
+        "comments" => (
+            "word/comments.xml",
+            format!(r#"<w:comments {ns}><w:comment w:id="1">{paragraph}</w:comment></w:comments>"#),
+        ),
+        "glossary" => (
+            "word/glossary/document.xml",
+            format!(
+                "<w:glossaryDocument {ns}><w:docParts><w:docPart><w:docPartBody>{paragraph}</w:docPartBody></w:docPart></w:docParts></w:glossaryDocument>"
+            ),
+        ),
+        _ => unreachable!(),
+    };
+    let mut parts = metadata_parts(&p("Body"));
+    parts.insert(path.to_owned(), xml.into_bytes());
+    parts
+}
+
+fn assert_property_guard(outcome: &CompareOutcome, path: &str, case: &str) {
+    let CompareOutcome::Refused(diagnostics) = outcome else {
+        panic!("expected a property refusal for {case}");
+    };
+    let diagnostic = &diagnostics.items[0];
+    assert_eq!(
+        diagnostic.code,
+        CompareDiagnosticCode::OpaquePartChange,
+        "{case}"
+    );
+    assert_eq!(
+        diagnostic.message,
+        format!(
+            "{path} differs: the document may show its properties in a field, a bound content control or imported content"
+        ),
+        "{case}"
+    );
+}
+
+#[test]
+fn either_input_can_show_properties_in_any_story() {
+    let bound = r#"<w:sdt><w:sdtPr><w:dataBinding w:xpath="/a"/></w:sdtPr><w:sdtContent/></w:sdt>"#;
+    for (inline, path, from, to) in [
+        (
+            complex_field("TITLE"),
+            "docProps/core.xml",
+            "Fixture",
+            "Draft",
+        ),
+        (
+            complex_field("AUTHOR"),
+            "docProps/core.xml",
+            "Fixture",
+            "Draft",
+        ),
+        (
+            complex_field("DOCPROPERTY Company"),
+            "docProps/app.xml",
+            "Acme",
+            "Other",
+        ),
+        (bound.to_owned(), "docProps/core.xml", "Fixture", "Draft"),
+    ] {
+        for place in [
+            "body", "header", "footer", "footnote", "endnote", "textbox", "comments", "glossary",
+        ] {
+            for (left, right) in [(true, false), (false, true), (true, true)] {
+                let input = |shown| field_parts(place, if shown { &inline } else { "" });
+                let original = input(left);
+                let mut revised = input(right);
+                replace_xml(&mut revised, path, from, to);
+                let (_, outcome) = compare(&zip(&original), &zip(&revised), &options(""));
+                assert_property_guard(&outcome, path, &format!("{place} {inline} {left} {right}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn fields_bindings_and_external_content_guard_properties() {
+    let nested = |code| {
+        complex_field(&format!(
+            "IF </w:instrText></w:r>{}<w:r><w:instrText> = 1",
+            complex_field(code)
+        ))
+    };
+    let names = [
+        "TITLE",
+        "SUBJECT",
+        "AUTHOR",
+        "KEYWORDS",
+        "COMMENTS",
+        "DOCPROPERTY",
+        "INFO",
+        "LASTSAVEDBY",
+        "CREATEDATE",
+        "SAVEDATE",
+        "PRINTDATE",
+        "EDITTIME",
+        "REVNUM",
+        "TEMPLATE",
+        "INCLUDE",
+        "AUTOTEXT",
+        "GLOSSARY",
+    ];
+    let cases = [
+        r#"<w:fldSimple w:instr=" title "/>"#.to_owned(),
+        r#"<w:fldSimple instr="title"/>"#.to_owned(),
+        r#"<w:fldSimple xmlns:x="urn:other" x:instr="prefix ti-tle"/>"#.to_owned(),
+        "<w:fldSimple/>".to_owned(),
+        r#"<w:fldSimple xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main" w:instr="TITLE"/>"#.to_owned(),
+        format!(r#"<x:fldSimple xmlns:x="{W}" x:instr="AUTHOR"/>"#),
+        complex_field(r#"HYPERLINK "https://example.com/TITLE""#),
+        complex_field("DOCPROPERTY</w:instrText><w:tab/><w:instrText>Company"),
+        complex_field("TI</w:instrText></w:r></w:p><w:p><w:r><w:instrText>TLE"),
+        complex_field("prefix TITLE"),
+        r#"<w:r><w:instrText>PAGE</w:instrText></w:r>"#.to_owned(),
+        r#"<w:r><w:fldChar w:fldCharType="begin"/><w:instrText>TI</w:instrText><w:br/><w:t>TLE</w:t><w:fldChar w:fldCharType="end"/></w:r>"#.to_owned(),
+        complex_field("INCLUDETEXT source"),
+        nested("PAGE"),
+        nested("AUTHOR"),
+        complex_field(r#"TITLE\* Upper"#),
+        complex_field(r#"TITLE"x""#),
+        complex_field(" 123:TITLE").replace("w:instrText", "w:t"),
+        complex_field("PAGE").replace(
+            "</w:instrText></w:r>",
+            r#"</w:instrText></w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="w14"/><mc:Fallback/></mc:AlternateContent>"#,
+        ),
+        concat!(
+            r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">"#,
+            r#"<mc:Choice Requires="w14"><w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+            "<w:r><w:instrText>TI</w:instrText></w:r></mc:Choice>",
+            "<mc:Fallback><w:r><w:instrText>other</w:instrText></w:r></mc:Fallback>",
+            "</mc:AlternateContent><w:r><w:instrText>TLE</w:instrText></w:r>",
+            r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+        )
+        .to_owned(),
+        complex_field(concat!(
+            r#"TI</w:instrText></w:r><x:extra xmlns:x="urn:other">"#,
+            "<w:r><w:instrText>other</w:instrText></w:r></x:extra>",
+            "<w:r><w:instrText>TLE"
+        )),
+        complex_field("TI</w:instrText></w:r><w:r><w:t>other</w:t></w:r><w:r><w:instrText>TLE"),
+        r#"<w:altChunk r:id="rIdChunk"/>"#.to_owned(),
+        r#"<w:subDoc r:id="rIdSub"/>"#.to_owned(),
+        complex_field("doC</w:instrText></w:r><w:r><w:instrText>Property Company"),
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#.to_owned(),
+        r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#.to_owned(),
+        r#"<w:sdt><w:sdtPr><w15:dataBinding xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"/></w:sdtPr><w:sdtContent/></w:sdt>"#.to_owned(),
+        r#"<w:sdt><w:sdtPr><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="w14"><w:dataBinding w:xpath="/a"/></mc:Choice><mc:Fallback/></mc:AlternateContent></w:sdtPr><w:sdtContent/></w:sdt>"#.to_owned(),
+        r#"<x:dataBinding xmlns:x="urn:other"/>"#.to_owned(),
+    ];
+    for inline in cases
+        .into_iter()
+        .chain(names.into_iter().map(complex_field))
+    {
+        let mut parts = field_parts("body", &inline);
+        let original = zip(&parts);
+        replace_xml(&mut parts, "docProps/core.xml", "Fixture", "Draft");
+        let (_, outcome) = compare(&original, &zip(&parts), &options(""));
+        assert_property_guard(&outcome, "docProps/core.xml", &inline);
+    }
+}
+
+#[test]
+fn unrelated_fields_allow_property_changes() {
+    for inline in [
+        complex_field("PAGE"),
+        complex_field(r#"HYPERLINK "https://example.com/page""#),
+        complex_field("PAGE").replace(
+            "<w:instrText ",
+            r#"<w:rPr><w14:ligatures w14:val="standard"/></w:rPr><w:instrText "#,
+        ),
+    ] {
+        let mut parts = field_parts("body", &inline);
+        let original = zip(&parts);
+        replace_xml(&mut parts, "docProps/core.xml", "Fixture", "Draft");
+        let (_, outcome) = compare(&original, &zip(&parts), &options(""));
+        assert!(matches!(outcome, CompareOutcome::Unchanged(_)), "{inline}");
+    }
+}
+
+#[test]
+fn savedate_allows_bookkeeping_and_editing_state() {
+    let mut parts = field_parts("body", &complex_field("SAVEDATE"));
+    let original = zip(&parts);
+    replace_xml(&mut parts, "docProps/core.xml", "2024-01-01", "2025-02-02");
+    replace_xml(&mut parts, "docProps/app.xml", "<Words>2", "<Words>3");
+    replace_xml(&mut parts, "word/settings.xml", "100", "125");
+    replace_xml(&mut parts, "word/webSettings.xml", "<w:allowPNG/>", "");
+    let (_, outcome) = compare(&original, &zip(&parts), &options(""));
+    let CompareOutcome::Unchanged(diagnostics) = outcome else {
+        panic!("expected a no-op");
+    };
+    assert_eq!(diagnostics.items.len(), 4);
+    let paths = ["docProps/app.xml", "docProps/core.xml"];
+    for (diagnostic, path) in diagnostics.items.iter().zip(paths) {
+        assert_eq!(
+            diagnostic.message,
+            format!("{path} differs only in bookkeeping; the original's is kept")
+        );
+    }
+}
+
+#[test]
+fn other_properties_settings_and_missing_parts_still_block_comparison() {
+    let original = metadata_parts(&p("Body"));
+    for (path, child) in [
+        ("docProps/app.xml", "<HyperlinkBase>base</HyperlinkBase>"),
+        ("docProps/app.xml", "<DocSecurity>1</DocSecurity>"),
+        (
+            "docProps/app.xml",
+            "<HyperlinksChanged>true</HyperlinksChanged>",
+        ),
+        ("docProps/core.xml", "<cp:unknown/>"),
+        ("docProps/core.xml", "<cp:title/>"),
+        ("word/settings.xml", "<w:compat/>"),
+        ("word/settings.xml", r#"<w:defaultTabStop w:val="720"/>"#),
+        (
+            "word/settings.xml",
+            r#"<w:documentProtection w:edit="readOnly"/>"#,
+        ),
+        ("word/webSettings.xml", "<w:divs/>"),
+        ("word/webSettings.xml", "<w:frameset/>"),
+        (
+            "word/webSettings.xml",
+            r#"<x:allowPNG xmlns:x="urn:other"/>"#,
+        ),
+    ] {
+        let mut revised = original.clone();
+        let xml = std::str::from_utf8(&original[path]).unwrap();
+        let end = &xml[xml.rfind("</").unwrap()..];
+        replace_xml(&mut revised, path, end, &format!("{child}{end}"));
+        let (_, outcome) = compare(&zip(&original), &zip(&revised), &options(""));
+        assert_eq!(
+            refused(&outcome),
+            [CompareDiagnosticCode::OpaquePartChange],
+            "{child}"
+        );
+    }
+    let with_core = zip(&original);
+    let mut without_core = original;
+    without_core.remove("docProps/core.xml");
+    let without_core = zip(&without_core);
+    for (before, after) in [(&with_core, &without_core), (&without_core, &with_core)] {
+        let (_, outcome) = compare(before, after, &options(""));
+        assert_eq!(refused(&outcome), [CompareDiagnosticCode::OpaquePartChange]);
+    }
+}
+
 #[test]
 fn clearing_a_paragraph_keeps_its_mark() {
     let (doc, outcome) = compare(
@@ -637,6 +1009,63 @@ fn inserted_runs_carry_revised_formatting_and_deleted_runs_keep_theirs() {
 }
 
 #[test]
+fn compare_keeps_complex_script_bold_on_retained_text() {
+    let input = |prefix| {
+        docx(&format!(
+            r#"<w:p><w:r><w:t xml:space="preserve">{prefix}</w:t></w:r><w:r><w:rPr><w:bCs/></w:rPr><w:t>AB</w:t></w:r><w:r><w:t>C</w:t></w:r></w:p>"#
+        ))
+    };
+    let original = input("X ");
+    let revised = input("X AB ");
+    let resolved = options(r#","granularity":"word""#);
+    let (doc, outcome) = compare(&original, &revised, &resolved);
+    let CompareOutcome::Applied(applied) = outcome else {
+        panic!("expected a comparison with changes");
+    };
+    let manifest = &applied.manifest;
+    doc.retain_source_docx(original.as_slice());
+    let projection_input = serde_json::from_value(json!({
+        "rootStories": [BODY],
+        "revisionIds": manifest.revision_ids,
+    }))
+    .unwrap();
+    let projection = doc.project_document(&projection_input).unwrap();
+    let request = json!({
+        "determinism": {"seed": manifest.seed, "now": manifest.now},
+        "document": {"content": projection.document.package.document.content},
+        "options": {"updateModifiedDate": false},
+        "selective": {"sourceParagraphs": {
+            "partSha256": manifest.part_sha256,
+            "paragraphs": manifest.paragraphs,
+        }},
+    });
+    let saved = docx_parse::write_docx_s13_json(&request.to_string(), &original).unwrap();
+    let session_result = applied
+        .finish(&saved, &resolved.limits)
+        .unwrap()
+        .into_result(&original, Some(saved));
+
+    let mut typed = CompareOptions::new(AUTHOR, DATE);
+    typed.granularity = Granularity::Word;
+    let native_result = compare_docx(&original, &revised, &typed).unwrap();
+    for result in [session_result, native_result] {
+        let CompareResult::Compared { docx, .. } = result else {
+            panic!("comparison refused: {result:?}");
+        };
+        let parts = unzip(&docx);
+        let xml = std::str::from_utf8(&parts["word/document.xml"]).unwrap();
+        let paragraph = &xml[docx_parse::element_span(xml, &[0, 0]).unwrap()];
+        assert_eq!(paragraph.matches("<w:bCs/>").count(), 1, "{paragraph}");
+        assert!(
+            paragraph
+                .split("</w:r>")
+                .any(|run| run.contains("<w:bCs/>") && run.contains(">AB</w:t>")),
+            "{paragraph}"
+        );
+    }
+}
+
+#[test]
 fn fields_hyperlinks_and_objects_block_edits_to_their_paragraphs() {
     let link = |text: &str| {
         format!(
@@ -659,11 +1088,7 @@ fn fields_hyperlinks_and_objects_block_edits_to_their_paragraphs() {
         refused(&edited),
         vec![CompareDiagnosticCode::UnsupportedContent]
     );
-    let field = |instruction: &str| {
-        format!(
-            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> {instruction} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
-        )
-    };
+    let field = |instruction| format!("<w:p>{}</w:p>", complex_field(instruction));
     let (_, outcome) = compare(
         &docx(&field("PAGE")),
         &docx(&field("NUMPAGES")),
@@ -721,6 +1146,16 @@ fn parts_outside_the_body_are_diagnosed() {
         let (_, outcome) = compare(&zip(&original), &zip(&revised), &options(""));
         assert_eq!(refused(&outcome), vec![code]);
     }
+}
+
+#[test]
+fn comparison_keeps_revised_source_characters() {
+    let original = docx(&p("ab"));
+    let revised = docx(&p("a\u{1}b"));
+    let (doc, outcome) = compare(&original, &revised, &options(r#","granularity":"char""#));
+    let (changes, _) = applied(&outcome);
+    assert_eq!(changes[0].revised.text, "\u{1}");
+    assert_eq!(texts(&doc, EditTextView::Accepted), ["a\u{1}b"]);
 }
 
 #[test]
@@ -785,6 +1220,68 @@ fn line_breaks_are_kept_but_not_inserted() {
         refused(&outcome),
         vec![CompareDiagnosticCode::UnsupportedContent]
     );
+}
+
+#[test]
+fn compare_rejects_nonempty_session_before_input_size_check() {
+    let doc = EditingDoc::new(9);
+    doc.create_story(BODY, "Existing text", "Normal", "left")
+        .unwrap();
+    let outcome = compare_into(
+        &doc,
+        &UndoSession::new(),
+        b"large",
+        b"large",
+        &options(r#","limits":{"maxInputBytes":4}"#),
+    );
+    assert_eq!(
+        outcome.err(),
+        Some(EditError::InvalidUpdate(
+            "a comparison needs a session that holds no document".to_owned()
+        ))
+    );
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn native_input_sizes_are_checked_before_package_inspection() {
+    use crate::session::{EditSessionCore, Host};
+
+    let mut typed = CompareOptions::new(AUTHOR, DATE);
+    typed.limits.max_input_bytes = 4;
+    let bridge =
+        r#"{"author":"Reviewer","date":"2024-01-31T09:30:00Z","limits":{"maxInputBytes":4}}"#;
+    let session = EditSessionCore::new(1, Host::deterministic());
+    let small: &[u8] = b"bad";
+    let large: &[u8] = b"large";
+    for (original, revised, name) in [(large, small, "original"), (small, large, "revised")] {
+        let diagnostics = vec![CompareDiagnostic {
+            code: CompareDiagnosticCode::LimitExceeded,
+            severity: Severity::Error,
+            message: format!("the {name} document has 5 bytes, more than maxInputBytes (4)"),
+            locations: Vec::new(),
+        }];
+        assert_eq!(
+            compare_docx(original, revised, &typed).unwrap(),
+            CompareResult::Refused {
+                diagnostics: diagnostics.clone()
+            }
+        );
+        let expected = serde_json::json!({"ok": false, "diagnostics": diagnostics});
+        let (json, saved) = compare_docx_json(original, revised, bridge).unwrap();
+        assert_eq!(saved, None);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+            expected
+        );
+        let json = session
+            .compare_docx_json(original, revised, bridge)
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+            expected
+        );
+    }
 }
 
 #[test]
@@ -1136,12 +1633,21 @@ fn the_native_save_writes_the_comparison_revision_ids() {
     let bookmarked = r#"<w:p><w:bookmarkStart w:id="41" w:name="kept"/><w:r><w:t>Anchor</w:t></w:r><w:bookmarkEnd w:id="41"/></w:p>"#;
     let original = docx(&[bookmarked.to_owned(), p("old words"), p("keep this")].concat());
     let revised = docx(&[bookmarked.to_owned(), p("new words"), p("keep that")].concat());
-    let (doc, outcome) = compare(&original, &revised, &options(""));
+    let doc = EditingDoc::new(COMPARE_CLIENT_ID);
+    let outcome = compare_into_with_save_seed(
+        &doc,
+        &UndoSession::new(),
+        &original,
+        &revised,
+        &options(""),
+        true,
+    )
+    .unwrap();
     let CompareOutcome::Applied(applied) = outcome else {
         panic!("expected changes");
     };
     let ids: Vec<RevisionNumbers> = applied.manifest.revision_ids.values().copied().collect();
-    let bytes = save_applied(&doc, &applied).unwrap();
+    let bytes = save_applied(&doc, &applied, &CompareLimits::default()).unwrap();
     let xml = String::from_utf8(unzip(&bytes)["word/document.xml"].clone()).unwrap();
     let mut expected: Vec<u32> = ids
         .iter()
@@ -1164,6 +1670,15 @@ fn the_native_save_writes_the_comparison_revision_ids() {
     let result: serde_json::Value =
         serde_json::from_str(&applied.finish(&bytes, &limits).unwrap().json).unwrap();
     assert_eq!(result["ok"], true, "{result}");
+
+    let ctx = EditCtx::local(AUTHOR, UTC);
+    for id in written {
+        let id = id.to_string();
+        let target = ChangeTarget::Revision(id.clone());
+        let error = OpError::UnknownChange(id);
+        assert_eq!(doc.accept_change(&ctx, &target).unwrap_err(), error);
+        assert_eq!(doc.reject_change(&ctx, &target).unwrap_err(), error);
+    }
 }
 
 #[test]
@@ -1368,6 +1883,327 @@ fn inspection_limits_cover_every_story_before_seeding() {
         vec![CompareDiagnosticCode::LimitExceeded]
     );
     assert!(doc.story_len(BODY).is_err());
+}
+
+const CUSTOM_XML: &str = "customXml/item1.xml";
+
+fn deep_custom_xml_docx(depth: usize) -> Vec<u8> {
+    let mut deep = parts(&p("Original"));
+    deep.insert(
+        CUSTOM_XML.to_owned(),
+        format!(
+            "<entries xmlns=\"urn:test\">{}{}</entries>",
+            "<entry>".repeat(depth),
+            "</entry>".repeat(depth),
+        )
+        .into_bytes(),
+    );
+    let rels = deep.get_mut("word/_rels/document.xml.rels").unwrap();
+    *rels = std::str::from_utf8(rels)
+        .unwrap()
+        .replace(
+            "</Relationships>",
+            &format!(
+                r#"<Relationship Id="rIdCustom" Type="{REL}/customXml" Target="../{CUSTOM_XML}"/></Relationships>"#
+            ),
+        )
+        .into_bytes();
+    zip(&deep)
+}
+
+#[test]
+fn compare_near_the_parser_xml_depth_limit_on_a_small_stack() {
+    let original = deep_custom_xml_docx(docx_parse::ParseLimits::default().max_xml_depth - 8);
+    let input = original.clone();
+    let result = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || compare_docx(&input, &input, &CompareOptions::new(AUTHOR, DATE)))
+        .unwrap()
+        .join()
+        .unwrap()
+        .unwrap();
+
+    let CompareResult::Compared { docx, changes, .. } = result else {
+        panic!("comparison refused: {result:?}");
+    };
+    assert!(changes.is_empty());
+    assert_eq!(docx, original);
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn session_compare_json_handles_deep_custom_xml_on_a_small_stack() {
+    use crate::session::{EditSessionCore, Host};
+
+    let input = deep_custom_xml_docx(1200);
+    let json = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let session = EditSessionCore::new(1, Host::deterministic());
+            session
+                .compare_docx_json(
+                    &input,
+                    &input,
+                    r#"{"author":"Reviewer","date":"2024-01-31T09:30:00Z"}"#,
+                )
+                .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+
+    let result: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["noop"], true);
+    assert_eq!(result["changes"], serde_json::json!([]));
+}
+
+#[test]
+fn compare_accepts_a_300_deep_typed_part() {
+    let original = deep_custom_xml_docx(300);
+    let mut revised = ooxml_opc::unzip_parts(&original).unwrap();
+    let document = revised
+        .iter_mut()
+        .find(|(path, _)| path == "word/document.xml")
+        .unwrap();
+    document.1 = std::str::from_utf8(&document.1)
+        .unwrap()
+        .replace(">Original</w:t>", ">Changed</w:t>")
+        .into_bytes();
+    let revised = ooxml_opc::rezip_parts(&revised).unwrap();
+    applied(&compare(&original, &revised, &options("")).1);
+
+    let result = compare_docx(&original, &revised, &CompareOptions::new(AUTHOR, DATE)).unwrap();
+    let CompareResult::Compared { docx, changes, .. } = result else {
+        panic!("comparison refused: {result:?}");
+    };
+    assert_eq!(changes.len(), 1);
+    let original = unzip(&original);
+    let saved = unzip(&docx);
+    assert_eq!(saved[CUSTOM_XML], original[CUSTOM_XML]);
+}
+
+#[test]
+fn compare_refuses_to_drop_aliased_paragraph_properties() {
+    let input = |text| {
+        docx(&format!(
+            r#"<w:p xmlns:x="{W}"><x:pPr><w:suppressAutoHyphens/></x:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
+        ))
+    };
+    let original = input("Alpha");
+    let revised = input("Beta");
+    let mut options = CompareOptions::new(AUTHOR, DATE);
+    let result = compare_docx(&original, &revised, &options).unwrap();
+    let CompareResult::Refused { diagnostics } = result else {
+        panic!("expected a refusal for aliased paragraph properties");
+    };
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == CompareDiagnosticCode::SerializationFailed
+                && diagnostic
+                    .message
+                    .contains("a whole write of word/document.xml")
+        }),
+        "{diagnostics:?}"
+    );
+
+    options.limits.max_output_bytes = 64;
+    let result = compare_docx(&original, &revised, &options).unwrap();
+    let CompareResult::Refused { diagnostics } = result else {
+        panic!("expected a refusal for oversized output");
+    };
+    assert_eq!(diagnostics[0].code, CompareDiagnosticCode::LimitExceeded);
+}
+
+#[test]
+fn compare_preserves_section_properties_in_an_edited_paragraph() {
+    let properties = r#"<w:pPr><w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr>"#;
+    let body = |text| {
+        format!(
+            "<w:p>{properties}<w:r><w:t>{text}</w:t></w:r></w:p>{}",
+            p("Next section")
+        )
+    };
+    let original = docx(&body("Old"));
+    let revised = docx(&body("New"));
+    let result = compare_docx(&original, &revised, &CompareOptions::new(AUTHOR, DATE)).unwrap();
+    let CompareResult::Compared { docx, changes, .. } = result else {
+        panic!("comparison refused: {result:?}");
+    };
+    assert_eq!(changes.len(), 1);
+    let parts = unzip(&docx);
+    let xml = std::str::from_utf8(&parts["word/document.xml"]).unwrap();
+    let span = docx_parse::element_span(xml, &[0, 0, 0]).unwrap();
+    assert_eq!(&xml[span], properties);
+    assert!(xml.contains("<w:delText>Old</w:delText>"), "{xml}");
+    assert!(xml.contains("<w:t>New</w:t>"), "{xml}");
+}
+
+#[test]
+fn compare_writes_a_changed_paragraph_holding_a_tab() {
+    let body = |text| format!("<w:p><w:r><w:t>Alpha</w:t><w:tab/><w:t>{text}</w:t></w:r></w:p>");
+    let original = docx(&body("Beta"));
+    let revised = docx(&body("Gamma"));
+    let result = compare_docx(&original, &revised, &CompareOptions::new(AUTHOR, DATE)).unwrap();
+    let CompareResult::Compared { docx, changes, .. } = result else {
+        panic!("comparison refused: {result:?}");
+    };
+    assert_eq!(changes.len(), 1);
+
+    let parts = unzip(&docx);
+    let xml = std::str::from_utf8(&parts["word/document.xml"]).unwrap();
+    let paragraph = &xml[docx_parse::element_span(xml, &[0, 0]).unwrap()];
+    assert_eq!(paragraph.matches("<w:tab/>").count(), 1, "{paragraph}");
+    let (_, deletion) = paragraph.split_once("<w:del ").unwrap();
+    let (deletion, _) = deletion.split_once("</w:del>").unwrap();
+    assert!(deletion.contains(">Beta</w:delText>"), "{paragraph}");
+    let (_, insertion) = paragraph.split_once("<w:ins ").unwrap();
+    let (insertion, _) = insertion.split_once("</w:ins>").unwrap();
+    assert!(insertion.contains(">Gamma</w:t>"), "{paragraph}");
+}
+
+fn many_unchanged_tabs() -> (Vec<u8>, Vec<u8>) {
+    let unchanged = "<w:t>A</w:t><w:tab/>".repeat(4096);
+    let input = |text| {
+        docx(&format!(
+            "<w:p><w:r>{unchanged}<w:t>{text}</w:t></w:r></w:p>"
+        ))
+    };
+    (input("Beta"), input("Gamma"))
+}
+
+#[test]
+fn compare_fits_staging_limit_with_many_unchanged_tabs() {
+    let (original, revised) = many_unchanged_tabs();
+    let (_, outcome) = compare(
+        &original,
+        &revised,
+        &options(r#","limits":{"maxStagedBytes":65536}"#),
+    );
+    assert_eq!(applied(&outcome).0.len(), 1);
+}
+
+#[test]
+fn native_compare_refuses_typed_over_staging_limit_with_many_unchanged_tabs() {
+    let (original, revised) = many_unchanged_tabs();
+    let mut options = CompareOptions::new(AUTHOR, DATE);
+    options.limits.max_staged_bytes = 65_536;
+    let result = compare_docx(&original, &revised, &options).unwrap();
+    let CompareResult::Refused { diagnostics } = result else {
+        panic!("expected a staging limit refusal");
+    };
+    assert_eq!(diagnostics[0].code, CompareDiagnosticCode::BatchRefused);
+    assert!(
+        diagnostics[0]
+            .message
+            .contains("batches stage documents of at most 65536 bytes"),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn compare_refuses_unmodelled_tab_attribute_where_typescript_compare_drops_it() {
+    let input = |text| {
+        let mut package = parts(&format!(
+            r#"<w:p><w:r><w:t>Alpha</w:t><w:tab x:tag="keep"/><w:t>{text}</w:t></w:r></w:p>"#
+        ));
+        let document = package.get_mut("word/document.xml").unwrap();
+        *document = std::str::from_utf8(document)
+            .unwrap()
+            .replacen(
+                "<w:document ",
+                r#"<w:document xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:x="urn:compare-test" mc:Ignorable="x" mc:PreserveAttributes="x:tag" "#,
+                1,
+            )
+            .into_bytes();
+        zip(&package)
+    };
+    let result = compare_docx(
+        &input("Beta"),
+        &input("Gamma"),
+        &CompareOptions::new(AUTHOR, DATE),
+    )
+    .unwrap();
+    let CompareResult::Refused { diagnostics } = result else {
+        panic!("expected a refusal for the preserved tab attribute");
+    };
+    assert_eq!(
+        diagnostics[0].code,
+        CompareDiagnosticCode::UnsupportedContent
+    );
+    assert!(diagnostics[0].message.contains("x:tag"), "{diagnostics:?}");
+}
+
+#[test]
+fn native_compare_checks_hyphen_attributes_and_allows_xml_space_on_tabs() {
+    let input = |inline: &str, tail: &str| {
+        docx(&format!(
+            "<w:p><w:r><w:t>Alpha</w:t>{inline}<w:t>{tail}</w:t></w:r></w:p>"
+        ))
+    };
+    let options = CompareOptions::new(AUTHOR, DATE);
+    for name in ["softHyphen", "noBreakHyphen"] {
+        let hyphen = format!(r#"<w:{name} xmlns:x="urn:compare-test" x:tag="keep"/>"#);
+        let result =
+            compare_docx(&input(&hyphen, "Beta"), &input(&hyphen, "Gamma"), &options).unwrap();
+        let CompareResult::Refused { diagnostics } = result else {
+            panic!("expected a refusal for the {name} attribute");
+        };
+        assert_eq!(
+            diagnostics[0].code,
+            CompareDiagnosticCode::UnsupportedContent
+        );
+        assert!(diagnostics[0].message.contains("x:tag"), "{diagnostics:?}");
+    }
+
+    let result = compare_docx(
+        &input("<w:tab/>", "Beta"),
+        &input(r#"<w:tab xml:space="default"/>"#, "Gamma"),
+        &options,
+    )
+    .unwrap();
+    assert!(
+        matches!(result, CompareResult::Compared { .. }),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn compare_writes_the_main_part_from_the_package_relationship() {
+    let renamed = |text| {
+        let mut package = parts(&p(text));
+        for path in ["_rels/.rels", "[Content_Types].xml"] {
+            let xml = package.get_mut(path).unwrap();
+            *xml = std::str::from_utf8(xml)
+                .unwrap()
+                .replace("word/document.xml", "word/document2.xml")
+                .into_bytes();
+        }
+        let document = package.remove("word/document.xml").unwrap();
+        package.insert("word/document2.xml".to_owned(), document);
+        let rels = package.remove("word/_rels/document.xml.rels").unwrap();
+        package.insert("word/_rels/document2.xml.rels".to_owned(), rels);
+        package.insert("word/document.xml".to_owned(), b"<unused/>".to_vec());
+        package
+    };
+    let mut original = renamed("Old");
+    let revised = renamed("New");
+    let result = compare_docx(
+        &zip(&original),
+        &zip(&revised),
+        &CompareOptions::new(AUTHOR, DATE),
+    )
+    .unwrap();
+    let CompareResult::Compared { docx, changes, .. } = result else {
+        panic!("comparison refused: {result:?}");
+    };
+    assert_eq!(changes.len(), 1);
+    let mut saved = unzip(&docx);
+    let xml = String::from_utf8(saved.remove("word/document2.xml").unwrap()).unwrap();
+    assert!(xml.contains("<w:delText>Old</w:delText>"), "{xml}");
+    assert!(xml.contains(">New</w:t>"), "{xml}");
+    original.remove("word/document2.xml").unwrap();
+    assert_eq!(saved, original);
 }
 
 #[test]

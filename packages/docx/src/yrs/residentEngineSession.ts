@@ -1,3 +1,4 @@
+import { commentLiveness } from '../../../../shared/office-session/docxReview';
 import { readRetainedLayoutMeta } from './layoutMeta';
 import { PeerMetadataError } from './peerMetadata';
 import { decodeEncodedSelection } from './encodedSelection';
@@ -54,7 +55,7 @@ import { DirtyProjectionStories } from './dirtyProjectionStories';
 import { resolveHostJsonCommentMedia } from './hostMedia';
 import { editSessionUpdateEvents } from './updateEvents';
 import { createEditSession, preloadEditWasm, setEditWasmHeapLimit } from './wasm/index';
-import { decodeDocxHostJson, forgetMaterializedSource, seedDocxCommentMetadata, wrapSession } from './yrsSessionFacade';
+import { decodeDocxHostJson, forgetMaterializedSource, seedDocxCommentMetadata, wrapOpenedEditSession, wrapSession } from './yrsSessionFacade';
 import { documentToYrs } from './documentToYrs';
 import { residentSvgSources, tokenizeResidentDocument } from './residentSource';
 import { partMetadata, withPartMetadata, readPartGeometry, type ResidentPartMetadata, type ResidentPartGeometry } from './residentParts';
@@ -237,8 +238,18 @@ export type ResidentEngineSession = Pick<
   mediaDataUrl(token: string): string | null;
   /** The pictures whose display copy is SVG, which a worker cannot decode. */
   svgMedia?(): DocxSvgMedia[];
-  /** @internal Typing echo model of one font at one shaping size; see `echo_glyph_set_json`. */
-  echoGlyphSetJson(fontId: number, size: number, kern: boolean, alphabet: string): string;
+  /**
+   * @internal Typing echo model of one font at one shaping size, shaped with `language`; see
+   * `echo_glyph_set_json`. With `known`, its pairs are only those with a character of
+   * `alphabet` from `known` on, for a caller holding the pairs of the first `known`.
+   */
+  echoGlyphSetJson(fontId: number, size: number, kern: boolean, alphabet: string, language?: string, known?: number): string;
+  /**
+   * @internal The faces the typing echo needs for the line `[lineStart, lineEnd)` of the paragraph
+   * whose text run holds display position `position`; see `echo_faces_json`. Undefined before a
+   * region pass or where no text run holds `position`.
+   */
+  echoFacesJson?(position: number, alphabet: string, lineStart: number, lineEnd: number): string | undefined;
   /** @internal */
   proposalEngine: DocxProposalSession & Pick<YrsSession, 'validateEdits'>;
   /** @internal */
@@ -279,6 +290,11 @@ export type ResidentEngineSession = Pick<
   decodeFont(bytes: Uint8Array): Uint8Array;
   takeBaseLatinMiss?(): boolean;
   openDocument(document: Document, options: { generation?: string; mediaTokens?: boolean; initialUpdate?: Uint8Array }): void;
+  readDocument(record: ResidentSaveRecord, source: { bytes: ArrayBuffer; hostJson: string } | null, projection: {
+    host?: Document;
+    comments?: Comment[];
+    commentIds?: ReadonlyMap<number, string>;
+  }): Promise<Document>;
   saveDocument(host: Document | undefined, comments: Comment[], record: ResidentSaveRecord): Promise<ArrayBuffer>;
   /** Caches save seed states while unchanged, within a paragraph and inflated package budget. */
   primeSaveSeedStates(maxParagraphs: number, maxInflatedBytes: number): boolean;
@@ -466,8 +482,24 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
 
   const geometrySpans = new Map<string, { revision: number; spans: YrsParagraphLength[] }>();
   const geometryOutlines = new Map<string, { version: string; outline: YrsPositionOutline | null }>();
+  let cellSelectionCache: { version: string; json: string } | null = null;
   const storyRevisions = new Map<string, number>();
   const projectionStories = new DirtyProjectionStories();
+  const sourceProjectionHost = (host: Document | undefined) => {
+    let projectedHost = partsTouched || session.part_metadata_json() !== '{}'
+      ? withPartMetadata(host ?? partDocument(), partMetadata(partDocument())) : host;
+    if (marginsTouched || sectionsTouched || session.section_margins_json() !== '{}') projectedHost = withSectionSnapshot(projectedHost ?? partDocument(), sectionProperties([]));
+    return projectedHost;
+  };
+  const projectParsedDocument = async (facade: YrsSession, base: Document, host: Document | undefined, commentIds?: ReadonlyMap<number, string>) => {
+    const { mergeDocxHostMetadata } = await import('./editorSave');
+    const { noteYrsStoriesDirty, yrsToDocument } = await import('./yrsToDocument');
+    const pending = projectionStories.capture();
+    const changed = storiesChangedSince(parsedStoryRevision);
+    noteYrsStoriesDirty(facade, [...pending.stories, ...changed.stories]);
+    const document = yrsToDocument(facade, mergeDocxHostMetadata(base, host ?? partDocument()), { commentIds });
+    return { document, pending, revision: changed.revision };
+  };
   let nativeStoryRevision = 0;
   let storyRevision = 0;
 
@@ -719,6 +751,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       return batches;
     },
     clearCellSelection: () => {
+      cellSelectionCache = null;
       const at = session.clear_cell_selection();
       return at === undefined ? null : JSON.parse(at) as YrsLoc;
     },
@@ -785,8 +818,18 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     paragraphs: geometryReader.paragraphs,
     storySegments: (story) => geometryStory(story).segments,
     selectionContext: (range) => JSON.parse(session.selection_context(...rangeArgs(range))),
-    cellSelection: () => JSON.parse(session.cell_selection()),
-    setCellSelection: (range) => session.set_cell_selection(JSON.stringify(range)),
+    cellSelection: () => {
+      const version = session.version();
+      if (cellSelectionCache?.version !== version) {
+        cellSelectionCache = null;
+        cellSelectionCache = { version, json: session.cell_selection() };
+      }
+      return JSON.parse(cellSelectionCache.json);
+    },
+    setCellSelection: (range) => {
+      cellSelectionCache = null;
+      session.set_cell_selection(JSON.stringify(range));
+    },
     insertRow: (at, side, author) => applyCommandMutation(at.story, () => {
       const receipt = JSON.parse(session.insert_row(JSON.stringify(at), side === 'below', author?.name, author?.date));
       markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
@@ -952,6 +995,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     },
     acceptChange: target => { ensureUndo(); return JSON.parse(session.accept_change(JSON.stringify(target))); },
     rejectChange: target => { ensureUndo(); return JSON.parse(session.reject_change(JSON.stringify(target))); },
+    ...commentLiveness(session),
     resolveComment: (commentId) =>
       JSON.parse(session.resolve_comment(commentId)) as YrsResolvedCommentAnchor[],
     paragraphSegments: (story, indices) =>
@@ -1043,20 +1087,34 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     primeSaveSeedStatesSlice: (maxParagraphs, maxInflatedBytes, maxBytes) =>
       session.prime_save_seed_states_slice(maxParagraphs, maxInflatedBytes, maxBytes),
     primeLastSliceCost: () => session.prime_last_slice_cost(),
+    readDocument: async (record, source, { host, comments, commentIds }) => {
+      const withComments = (metadata: Document): Document => {
+        const pkg = metadata.package;
+        if (!comments || (!comments.length && pkg.document.comments === undefined)) return metadata;
+        return { ...metadata, package: { ...pkg, document: { ...pkg.document, comments } } };
+      };
+      if (!source) {
+        if (!parsedFacade || !partBase) throw new Error('The document worker holds no parsed document');
+        return (await projectParsedDocument(parsedFacade, record.base ?? partBase, withComments(host ?? partDocument()), commentIds)).document;
+      }
+      const { mergeDocxHostMetadata } = await import('./editorSave');
+      const { yrsToDocument } = await import('./yrsToDocument');
+      const opened = wrapOpenedEditSession(session, clientId, new Uint8Array(source.bytes), source.hostJson);
+      const base = record.base ?? opened.session.materializeDocx();
+      if (!base?.originalBuffer) throw new Error('The document worker holds no opened package');
+      const metadata = sourceProjectionHost(host) ?? opened.host.document;
+      return yrsToDocument(opened.session, mergeDocxHostMetadata(base, withComments(metadata)), { commentIds });
+    },
     saveDocument: async (host, comments, record) => {
       if (!parsedFacade || !partBase) throw new Error('The document worker holds no parsed document');
-      const { saveEditorDocument, mergeDocxHostMetadata } = await import('./editorSave');
-      const { noteYrsStoriesDirty, yrsToDocument } = await import('./yrsToDocument');
-      const pending = projectionStories.capture();
-      // The native stamps name each nested story a remote update, undo or redo changed.
-      const changed = storiesChangedSince(parsedStoryRevision);
-      noteYrsStoriesDirty(parsedFacade, [...pending.stories, ...changed.stories]);
-      const document = yrsToDocument(parsedFacade, mergeDocxHostMetadata(record.base ?? partBase, host ?? partDocument()));
-      const saved = await saveEditorDocument(parsedFacade, document, comments, record);
+      const { saveEditorDocument } = await import('./editorSave');
+      const facade = parsedFacade;
+      const { document, pending, revision } = await projectParsedDocument(facade, record.base ?? partBase, host);
+      const saved = await saveEditorDocument(facade, document, comments, record);
       document.originalBuffer = saved;
       record.base = document;
       pending.clear();
-      parsedStoryRevision = changed.revision;
+      parsedStoryRevision = revision;
       return saved;
     },
     openDocx: (bytes, digest, generation, seedStories = true) => {
@@ -1135,11 +1193,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     save: async (source, hostJson, host, comments, record, stories, yieldSave) => {
       const { saveResidentDocument } = await import('./residentSave');
       if (yieldSave) await yieldSave();
-      let projectedHost = partsTouched || session.part_metadata_json() !== '{}'
-        ? withPartMetadata(host ?? partDocument(), partMetadata(partDocument())) : host;
-      if (marginsTouched || sectionsTouched || session.section_margins_json() !== '{}') projectedHost = withSectionSnapshot(projectedHost ?? partDocument(), sectionProperties([]));
       return saveResidentDocument(
-        session, clientId, source, hostJson, projectedHost, comments, record, projectionStories, stories, yieldSave
+        session, clientId, source, hostJson, sourceProjectionHost(host), comments, record, projectionStories, stories, yieldSave
       );
     },
     markProjectionStories,
@@ -1237,7 +1292,9 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     },
     outlineGlyphJson: (fontId, glyphId, syntheticBold) =>
       session.outline_glyph_json(fontId, glyphId, syntheticBold),
-    echoGlyphSetJson: (fontId, size, kern, alphabet) => session.echo_glyph_set_json(fontId, size, kern, alphabet),
+    echoGlyphSetJson: (fontId, size, kern, alphabet, language, known) =>
+      session.echo_glyph_set_json(fontId, size, kern, alphabet, language, known),
+    echoFacesJson: (position, alphabet, lineStart, lineEnd) => session.echo_faces_json(position, alphabet, lineStart, lineEnd),
     loadMediaSources: (json) => session.load_media_sources(json),
     loadNoteSeparators: (state) => session.load_note_separators(state),
     loadState: (update) => {
