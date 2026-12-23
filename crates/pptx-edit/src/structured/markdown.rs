@@ -1042,9 +1042,7 @@ impl Renderer {
                 pending.extend(shape.children.iter().rev());
                 count += 1;
                 let shown = count <= self.shown_shapes;
-                if !shown
-                    && let PptxAnchor::Shape { slide_id, shape_id } = &shape.anchor
-                {
+                if !shown && let PptxAnchor::Shape { slide_id, shape_id } = &shape.anchor {
                     dropped_shapes.insert((slide_id.as_str(), shape_id.as_str()));
                 }
                 let (part, path) = match (&shape.anchor, &shape.provenance) {
