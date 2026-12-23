@@ -1076,7 +1076,11 @@ fn type_at_recolored_link_boundary() {
                 type_colored(&session, 2, "X", typed);
                 check_colors(
                     &session,
-                    &[("Li", left, true), ("X", expected, true), ("nk", right, true)],
+                    &[
+                        ("Li", left, true),
+                        ("X", expected, true),
+                        ("nk", right, true),
+                    ],
                 );
             }
         }
@@ -1470,7 +1474,8 @@ fn legacy_layout_jump_without_source_uses_link_style() {
             Any::Buffer(stored.into_bytes().into()),
         );
     }
-    let restored = DeckSession::open_from_update(&session.encode_state_as_update_v1(), 959).unwrap();
+    let restored =
+        DeckSession::open_from_update(&session.encode_state_as_update_v1(), 959).unwrap();
     let paragraphs = rendered_at(&restored, 0);
     assert_eq!(paragraphs.len(), 2);
     for paragraph in paragraphs {
@@ -1912,7 +1917,10 @@ fn typing_continues_a_replaced_link_until_another_insertion() {
     type_at(4, "s");
     assert_eq!(
         looks(&session),
-        [look("help", THEME_LINK, true), look("s!x", "#000000", false)]
+        [
+            look("help", THEME_LINK, true),
+            look("s!x", "#000000", false)
+        ]
     );
 }
 

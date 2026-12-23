@@ -796,7 +796,10 @@ struct LinkToken {
     mark: Option<Any>,
 }
 
-fn link_tokens(body: &pptx_parse::TextBody, key: &str) -> (Vec<LinkToken>, HashMap<String, String>) {
+fn link_tokens(
+    body: &pptx_parse::TextBody,
+    key: &str,
+) -> (Vec<LinkToken>, HashMap<String, String>) {
     let mut tokens = Vec::new();
     let mut empty = HashMap::new();
     for (index, paragraph) in body.paragraphs.iter().enumerate() {

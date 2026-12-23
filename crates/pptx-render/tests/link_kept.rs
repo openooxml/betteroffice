@@ -288,8 +288,20 @@ fn saved_links_across_edits_and_copies() {
         for kind in [ADDRESS, JUMP, TOOLTIP] {
             let source = file(place, kind, "");
             for step in [
-                "type", "letters", "whole", "part", "recolour", "split", "join", "copy", "twice",
-                "delete", "two-calls", "inside", "typing", "black",
+                "type",
+                "letters",
+                "whole",
+                "part",
+                "recolour",
+                "split",
+                "join",
+                "copy",
+                "twice",
+                "delete",
+                "two-calls",
+                "inside",
+                "typing",
+                "black",
             ] {
                 let row = format!("{place} {kind} {step}");
                 let fresh = DeckSession::open(&source, 811).unwrap();
@@ -343,9 +355,14 @@ fn rewriting_both_sides_keeps_the_link_between_them() {
         .unwrap();
     let package = pptx_parse::parse_pptx(&session.save().unwrap()).unwrap();
     let xml = std::str::from_utf8(package.part_bytes(SLIDE).unwrap()).unwrap();
-    assert!(xml.contains("<a:t>B</a:t>") && xml.contains("<a:t>Y</a:t>"), "{xml}");
     assert!(
-        xml.contains(&format!(r#"<a:hlinkClick {TOOLTIP}/></a:rPr><a:t>docs</a:t>"#)),
+        xml.contains("<a:t>B</a:t>") && xml.contains("<a:t>Y</a:t>"),
+        "{xml}"
+    );
+    assert!(
+        xml.contains(&format!(
+            r#"<a:hlinkClick {TOOLTIP}/></a:rPr><a:t>docs</a:t>"#
+        )),
         "{xml}"
     );
 }

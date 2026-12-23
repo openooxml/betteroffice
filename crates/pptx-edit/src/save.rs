@@ -202,12 +202,14 @@ fn needs_link_color(source: &pptx_parse::TextParagraph, colors: &[LinkTextColor]
 }
 
 fn shape_has_run_changes(shape: &ShapeSnapshot, data: &RunData) -> bool {
-    shape.text_stories.iter().any(|story| {
-        data.fonts.contains_key(&story.id) || data.colors.contains_key(&story.id)
-    }) || shape
-        .children
+    shape
+        .text_stories
         .iter()
-        .any(|child| shape_has_run_changes(child, data))
+        .any(|story| data.fonts.contains_key(&story.id) || data.colors.contains_key(&story.id))
+        || shape
+            .children
+            .iter()
+            .any(|child| shape_has_run_changes(child, data))
 }
 
 fn slide_has_run_changes(slide: &SlideSnapshot, data: &RunData) -> bool {
@@ -1253,7 +1255,9 @@ mod tests {
         match op {
             "type" => {
                 session.delete_text(&ctx, id, start, end).unwrap();
-                session.insert_text(&ctx, id, start, "help", &style).unwrap();
+                session
+                    .insert_text(&ctx, id, start, "help", &style)
+                    .unwrap();
             }
             "letters" => {
                 session
@@ -1266,8 +1270,9 @@ mod tests {
                 }
             }
             "concurrent" => {
-                let other = DeckSession::open_from_update(&session.encode_state_as_update_v1(), 966)
-                    .unwrap();
+                let other =
+                    DeckSession::open_from_update(&session.encode_state_as_update_v1(), 966)
+                        .unwrap();
                 session.delete_text(&ctx, id, start, end).unwrap();
                 let patch = TextStylePatch {
                     bold: Some(true),
@@ -1392,8 +1397,8 @@ mod tests {
                     for (start, end) in [(1, len), (2, len - 2), (0, len - 1)] {
                         let worker = DeckSession::open_from_update(&stored, a).unwrap();
                         worker.delete_text(&ctx, id, start, end).unwrap();
-                        let holder = DeckSession::open_from_update_with_source(&stored, &bytes, b)
-                            .unwrap();
+                        let holder =
+                            DeckSession::open_from_update_with_source(&stored, &bytes, b).unwrap();
                         exchange(&worker, &holder);
                         assert!(worker.undo());
                         exchange(&worker, &holder);
