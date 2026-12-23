@@ -66,10 +66,10 @@ fn a_whole_model_write_names_the_structure_and_text_effects_it_drops() {
     assert_eq!(
         dropped.dropped,
         [
-            "w:pict",
             "mc:AlternateContent",
             "mc:Fallback",
-            "w14:textFill"
+            "w14:textFill",
+            "w:pict"
         ]
     );
     assert!(report.kept_unchanged.is_none());

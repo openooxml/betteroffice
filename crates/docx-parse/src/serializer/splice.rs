@@ -863,9 +863,9 @@ const STRUCTURE: [&str; 31] = [
     "w:moveTo",
 ];
 
-/// The text effects and tracked property changes a save from the model may lose, which it reports
-/// but never refuses for.
-const REPORTED_ONLY: [&str; 14] = [
+/// Other elements a save from the model may lose, which it reports but never refuses for: text
+/// effects, tracked property changes, permission ranges and alignment tabs.
+const REPORTED_ONLY: [&str; 17] = [
     "w14:glow",
     "w14:shadow",
     "w14:reflection",
@@ -880,10 +880,18 @@ const REPORTED_ONLY: [&str; 14] = [
     "w14:cntxtAlts",
     "w:pPrChange",
     "w:sectPrChange",
+    "w:permStart",
+    "w:permEnd",
+    "w:ptab",
 ];
 
+/// Whether a report names the element `name` wherever it is lost, inside a paragraph too.
+pub(crate) fn reported_anywhere(name: &str) -> bool {
+    STRUCTURE.contains(&name) || REPORTED_ONLY.contains(&name)
+}
+
 /// The `names` of elements `written` holds fewer of than `source`.
-fn fewer<'n>(names: &[&'n str], source: &str, written: &str) -> Vec<&'n str> {
+pub(crate) fn fewer<'n>(names: &[&'n str], source: &str, written: &str) -> Vec<&'n str> {
     let counts = |xml: &str| {
         let mut counts = vec![0u32; names.len()];
         for tag in tags(xml).unwrap_or_default() {
@@ -909,32 +917,42 @@ pub(crate) fn dropped_structure(source: &str, written: &str) -> Vec<&'static str
     fewer(&STRUCTURE, source, written)
 }
 
-/// [`dropped_structure`] with the [`REPORTED_ONLY`] elements `written` holds fewer of.
-pub(crate) fn dropped_content(source: &str, written: &str) -> Vec<&'static str> {
-    let mut dropped = dropped_structure(source, written);
-    dropped.extend(fewer(&REPORTED_ONLY, source, written));
-    dropped
-}
-
-/// The elements a story part written from the model alone holds fewer of than its `source`, in
-/// the whole part: one that only moved into or out of a paragraph is not among them.
+/// The elements a story part written from the model alone holds fewer of than its `source`: those
+/// [`reported_anywhere`], and any other lost outside paragraphs. One that only moved is not among
+/// them, and parts whose roots differ in name are not compared.
 pub(crate) fn dropped_from_story(source: &str, written: &str) -> Vec<String> {
-    let root = |xml: &str| Some(tags(xml)?.first()?.name.to_owned());
-    if root(source) != root(written) {
+    let ((root, before), (written_root, after)) = (story_counts(source), story_counts(written));
+    if root != written_root {
         return Vec::new();
     }
-    let mut dropped: Vec<String> = dropped_content(source, written)
+    before
         .into_iter()
-        .map(str::to_owned)
-        .collect();
-    let outside = dropped_outside_paragraphs(source, written);
-    let outside: Vec<&str> = outside.iter().map(String::as_str).collect();
-    for name in fewer(&outside, source, written) {
-        if !dropped.iter().any(|known| known == name) {
-            dropped.push(name.to_owned());
+        .filter(|(name, (all, outside))| {
+            let (all_after, outside_after) = after.get(name).copied().unwrap_or_default();
+            all_after < *all && (outside_after < *outside || reported_anywhere(name))
+        })
+        .map(|(name, _)| name.to_owned())
+        .collect()
+}
+
+/// The name of the first element of `xml`, and how many of each element it holds, in all and
+/// outside paragraphs.
+fn story_counts(xml: &str) -> (Option<&str>, BTreeMap<&str, (u32, u32)>) {
+    let tags = tags(xml).unwrap_or_default();
+    let mut counts: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
+    let mut depth = 0usize;
+    for tag in &tags {
+        let paragraph = tag.name == "w:p";
+        if tag.end {
+            depth = depth.saturating_sub(usize::from(paragraph));
+            continue;
         }
+        let count = counts.entry(tag.name).or_default();
+        count.0 += 1;
+        count.1 += u32::from(depth == 0 && !paragraph);
+        depth += usize::from(paragraph && !tag.empty);
     }
-    dropped
+    (tags.first().map(|tag| tag.name), counts)
 }
 
 const REVISIONS: [&str; 2] = ["w:ins", "w:del"];
@@ -4076,7 +4094,7 @@ mod tests {
     fn a_story_loss_is_what_the_whole_part_holds_fewer_of() {
         let story = |body: &str| format!("<w:document><w:body>{body}</w:body></w:document>");
         let source = story(
-            r#"<w:bookmarkStart/><w:altChunk/><w:p><w:r><w:rPr><w14:textFill/></w:rPr></w:r></w:p>"#,
+            "<w:bookmarkStart/><w:altChunk/><w:p><w:pPr><w:jc/></w:pPr><w:r><w14:textFill/></w:r></w:p>",
         );
         let moved = story("<w:altChunk/><w:p><w:bookmarkStart/><w:r/></w:p>");
         assert_eq!(
@@ -4086,7 +4104,7 @@ mod tests {
         assert_eq!(dropped_from_story(&source, &moved), ["w14:textFill"]);
         assert_eq!(
             dropped_from_story(&source, &story("<w:p/>")),
-            ["w:bookmarkStart", "w14:textFill", "w:altChunk"]
+            ["w14:textFill", "w:altChunk", "w:bookmarkStart"]
         );
         assert!(dropped_from_story(&source, &source).is_empty());
     }
@@ -4101,12 +4119,13 @@ mod tests {
 
     #[test]
     fn an_element_only_reports_name_refuses_no_format_edit() {
-        let source = "<w14:textFill/><w:pPrChange/><w:sectPrChange/>";
-        assert!(dropped_structure(source, "").is_empty());
-        assert_eq!(
-            dropped_content(source, ""),
-            ["w14:textFill", "w:pPrChange", "w:sectPrChange"]
-        );
+        for name in REPORTED_ONLY {
+            assert!(dropped_structure(&format!("<{name}/>"), "").is_empty());
+            assert_eq!(
+                dropped_from_story(&format!("<w:p><{name}/></w:p>"), "<w:p/>"),
+                [name]
+            );
+        }
     }
 
     #[test]

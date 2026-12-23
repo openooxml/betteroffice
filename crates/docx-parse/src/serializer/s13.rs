@@ -1949,7 +1949,17 @@ impl StoryParts<'_> {
                 .or(occurrence.para_id.as_ref())
                 .cloned()
         };
-        let source_ids: HashSet<String> = occurrences.iter().filter_map(&id_of).collect();
+        let mut source_ids: HashSet<String> = HashSet::new();
+        let repeated: HashSet<String> = occurrences
+            .iter()
+            .filter_map(&id_of)
+            .filter(|id| !source_ids.insert(id.clone()))
+            .collect();
+        let reported: Vec<&str> = from_story
+            .iter()
+            .map(String::as_str)
+            .filter(|name| super::splice::reported_anywhere(name))
+            .collect();
         let identified = source_ids.len() == occurrences.len();
         let mut written = HashMap::new();
         let mut unidentified: Vec<(String, std::ops::Range<usize>)> = Vec::new();
@@ -2002,12 +2012,13 @@ impl StoryParts<'_> {
             if now.is_none() && !identified {
                 continue;
             }
+            if self.unplanned && para_id.as_ref().is_some_and(|id| repeated.contains(id)) {
+                continue;
+            }
             let was_xml = &source[was.clone()];
             let now_xml = now.map_or("", |now| &xml[now.clone()]);
             let lost = if self.unplanned {
-                let mut lost = super::splice::dropped_content(was_xml, now_xml);
-                lost.retain(|name| from_story.iter().any(|dropped| dropped == name));
-                lost
+                super::splice::fewer(&reported, was_xml, now_xml)
             } else {
                 super::splice::dropped_structure(was_xml, now_xml)
             };
