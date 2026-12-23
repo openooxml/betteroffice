@@ -7685,7 +7685,7 @@ it('async host save calls the latest onSave once without a request or download',
 
 describe('selection actions across hidden rows', () => {
   const header = ['Item', 'Team', 'Units'];
-  const pen = ['pen', 'X', '5'];
+  const pen = ['pen', 'X', '-5'];
   const ink = ['ink', 'Y', '2'];
   const pad = ['pad', 'X', '8'];
   const box = ['box', 'X', '9'];
@@ -7708,7 +7708,7 @@ describe('selection actions across hidden rows', () => {
         return col === 2 && i > 0 ? `<c r="${a1}"><v>${value}</v></c>`
           : `<c r="${a1}" t="inlineStr"><is><t>${value}</t></is></c>`;
       });
-      const formulas = '<c r="E1"><f>A2</f><v>0</v></c><c r="F1"><f>A3</f><v>0</v></c>';
+      const formulas = '<c r="E1"><f>A2</f><v>0</v></c><c r="F1"><f>A3</f><v>0</v></c><c r="G1"><f>SUM(C2:C4)</f><v>5</v></c>';
       return `<row r="${n}"${hidden}>${cells.join('')}${i === 0 ? formulas : ''}</row>`;
     }).join('');
     if (secondSheet) zip.file('xl/worksheets/sheet2.xml', `<worksheet xmlns="${ns}">
@@ -7766,23 +7766,33 @@ describe('selection actions across hidden rows', () => {
       else await waitFor(() => expect(capture).toHaveBeenCalledTimes(1), MOUNTED);
       expect(clipboard.state.items).toHaveLength(1);
       const text = await navigator.clipboard.readText();
-      expect(text).toBe('pen\tX\t5\r\nink\tY\t2\r\npad\tX\t8');
+      expect(text).toBe("pen\tX\t'-5\r\nink\tY\t2\r\npad\tX\t8");
+      const item = clipboard.state.items[0]!;
+      const html = item.types.includes('text/html') ? await (await item.getType('text/html')).text() : '';
       if (action === 'cut') {
-        if (worker) expect(capture.mock.calls[0]?.[1]).toMatchObject({ cut: true, cleared: true });
+        if (worker) expect(capture.mock.calls[0]?.[1]).toMatchObject({ cut: false, cleared: true });
         else expect(capture).not.toHaveBeenCalled();
         const cleared = source.flatMap((row, i) => row.map((_, col) => ({ row: i + 1, col, input: '' })));
         expect(editCells.mock.calls).toEqual([[0, cleared]]);
         if (commits) expect(commits).toEqual(cleared.map(({ row, col }) => ({ row, col })));
         expect(values(handle)).toEqual([header, empty, empty, empty, box]);
+        if (worker) {
+          pasteCells(fireEvent, grid, text, html);
+          await waitFor(() => expect(editCells).toHaveBeenCalledTimes(2), MOUNTED);
+          const result = handle.readCells({ ranges: ['C2', 'G1'].map((a1) => ({ sheetId: 'sheet:0', range: { kind: 'a1', a1 } })) });
+          if (!result.ok) throw new Error(result.failure.message);
+          expect(result.ranges.map(({ cells }) => cells[0][0].value)).toEqual([
+            { kind: 'number', value: -5 }, { kind: 'number', value: 5 },
+          ]);
+        }
         return;
       }
       const [token, captured, marked] = capture.mock.calls[0]!;
       expect(marked).toBe(true);
       expect(captured.range).toEqual({ top: 1, bottom: 3, left: 0, right: 2 });
       expect(captured.cells.map((row) => row.map((cell) => cell.input))).toEqual(source);
-      const html = await (await clipboard.state.items[0]!.getType('text/html')).text();
       expect(html).toBe(`<table data-betteroffice-clipboard="${token.marker}">` +
-        '<tr><td>pen</td><td>X</td><td>5</td></tr><tr><td>ink</td><td>Y</td><td>2</td></tr>' +
+        "<tr><td>pen</td><td>X</td><td>'-5</td></tr><tr><td>ink</td><td>Y</td><td>2</td></tr>" +
         '<tr><td>pad</td><td>X</td><td>8</td></tr></table>');
       expect(editCells).not.toHaveBeenCalled();
       expect(handle.historyState().undoDepth).toBe(0);

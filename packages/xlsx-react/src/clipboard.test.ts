@@ -47,7 +47,7 @@ describe('cell clipboard', () => {
   });
 
   for (const cut of [false, true]) {
-    test(`marked ${cut ? 'cut' : 'copy'} removes only negative numbers' TSV guards`, () => {
+    test(`marked ${cut ? 'cut' : 'copy'} restores only negative numbers, even after Escape and another paste`, () => {
       const clipboard = new CellClipboard();
       const token = clipboard.begin();
       const numbers = ['-5', '-0.5', '-12345678901234567890', '-0'];
@@ -57,16 +57,26 @@ describe('cell clipboard', () => {
       const row = [...[...numbers, ...strings].map((input) => ({ input, isFormula: false })), cells[0][0]];
       const tsv = ["'-5", "'-0.5", "'-12345678901234567890", "'-0", ...guarded, text].join('\t');
       expect(toTsv([row])).toBe(tsv);
-      clipboard.capture(token, { owner, sheet: 0, cut, cells: [row],
+      clipboard.capture(token, { owner, sheet: 0, cut: false, cleared: cut, cells: [row],
         range: { ...range, left: 0, right: row.length - 1 } }, true);
       const target = { top: 2, left: 0, bottom: 3, right: row.length - 1 };
-      const pasted = clipboard.paste(owner, tsv, target, token.marker);
       const inputs = [...numbers, ...guarded];
       const block = (row: number) => [
         ...inputs.map((input, col) => ({ row, col, input })),
-        { row, col: inputs.length, input: text, copyFrom: { row: 0, col: inputs.length } },
+        { row, col: inputs.length, input: text, ...(cut ? {} : { copyFrom: { row: 0, col: inputs.length } }) },
       ];
-      expect(pasted?.edits).toEqual(cut ? block(2) : [...block(2), ...block(3)]);
+      for (const sheet of [0, 1]) {
+        clipboard.changed();
+        const pasted = clipboard.paste(owner, tsv, target, token.marker, sheet)!;
+        expect(pasted.edits).toEqual(cut ? block(2) : [...block(2), ...block(3)]);
+        expect([pasted.bottom, pasted.right]).toEqual([cut ? 2 : 3, target.right]);
+        clipboard.consume(pasted, true);
+        clipboard.escape();
+        expect(clipboard.paste(owner, 'outside', target, token.marker)).toBeNull();
+      }
+      expect(clipboard.paste({}, tsv, target, token.marker)).toBeNull();
+      clipboard.begin();
+      expect(clipboard.paste(owner, tsv, target, token.marker)).toBeNull();
     });
 
     for (const [change, input, received] of [
@@ -111,45 +121,6 @@ describe('cell clipboard', () => {
       { row: 3, col: 2, input: text, copyFrom: { row: 0, col: 2 } },
       { row: 3, col: 3, input: text, copyFrom: { row: 0, col: 2 } },
     ]);
-  });
-
-  test('a cleared cut pastes twice across sheets without tiling or rebasing, until Escape', () => {
-    const clipboard = new CellClipboard();
-    const token = clipboard.begin();
-    const row = [{ input: '-5', isFormula: false }, { input: "'-5", isFormula: false },
-      { input: '@alice', isFormula: false }, cells[0][0]];
-    clipboard.capture(token, { owner, sheet: 0, cut: true, cleared: true,
-      range: { ...range, left: 0, right: 3 }, cells: [row] }, true);
-    const target = { top: 3, left: 1, bottom: 9, right: 10 };
-    const paste = (sheet: number) => clipboard.paste(owner, toTsv([row]), target, token.marker, sheet);
-    for (const sheet of [0, 1]) {
-      clipboard.changed();
-      const result = paste(sheet)!;
-      expect(result.edits).toEqual(['-5', "'-5", "'@alice", text].map((input, i) => ({ row: 3, col: 1 + i, input })));
-      expect([result.bottom, result.right]).toEqual([3, 4]);
-      clipboard.consume(result, true);
-    }
-    clipboard.escape();
-    expect(paste(0)).toBeNull();
-  });
-
-  test('replacing a cleared cut or its owner drops the marked inputs', () => {
-    const clipboard = new CellClipboard();
-    const capture = () => {
-      const token = clipboard.begin();
-      clipboard.capture(token, { owner, sheet: 0, cut: true, cleared: true, range,
-        cells: [[{ input: '-5', isFormula: false }]] }, true);
-      return (book = owner) => clipboard.paste(book, "'-5", range, token.marker);
-    };
-    const first = capture();
-    const second = capture();
-    expect(first()).toBeNull();
-    expect(second()?.edits[0].input).toBe('-5');
-    expect(second({})).toBeNull();
-    expect(second()).toBeNull();
-    const third = capture();
-    clipboard.capture(clipboard.begin(), { owner, sheet: 0, range, cells, cut: false }, true);
-    expect(third()).toBeNull();
   });
 
   test('refused and no-op moves retain the cut until a committed move', () => {

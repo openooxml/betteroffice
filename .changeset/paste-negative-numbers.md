@@ -2,4 +2,4 @@
 "@betteroffice/xlsx-react": patch
 ---
 
-Negative numbers copied or cut and pasted inside a spreadsheet stay numbers. They used to arrive as text, so formulas such as `SUM` skipped them.
+Within a workbook, negative numbers now stay numeric after copy and paste in both editors and after cut and paste in the default editor. Previously, they arrived as text and `SUM` skipped them.

@@ -364,8 +364,8 @@ function promisedClipboard(completion?: Promise<void>) {
   return { write, payloads, writes, copied, itemsWritten };
 }
 
-async function pasteWritten(scroll: HTMLElement, clipboard: ReturnType<typeof promisedClipboard>) {
-  const { data } = clipboard.itemsWritten[0];
+async function pasteWritten(scroll: HTMLElement, clipboard: ReturnType<typeof promisedClipboard>, index = 0) {
+  const { data } = clipboard.itemsWritten[index];
   pasteCells(fireEvent, scroll, await (await data['text/plain']).text(), await (await data['text/html']).text());
 }
 
@@ -5044,52 +5044,61 @@ describe('peerless workbook worker editor', () => {
   }
 
   for (const cut of [false, true]) {
-    it(`distinguishes a negative number from identical text after ${cut ? 'cut' : 'copy'}`, async () => {
-      const host = peerlessHarness(false, true);
-      const clipboard = promisedClipboard();
-      const view = await mountPeerlessClipboard(host);
-      const scroll = view.getByTestId('xlsx-scroll');
-      fireEvent.keyDown(scroll, { key: 'ArrowDown', shiftKey: true });
-      await act(async () => host.ack(await host.commandAt(0)));
-      host.cellInputs.mockResolvedValueOnce({ sheet: 0, version: 'v1', cells: [
-        [{ a1: 'A1', input: '-5', isFormula: false }],
-        [{ a1: 'A2', input: "'-5", isFormula: false }],
-      ] });
-      fireEvent.keyDown(scroll, { ...mod, key: cut ? 'x' : 'c' });
-      await act(async () => { await clipboard.writes[0]; });
-      expect(clipboard.copied).toEqual(["'-5\r\n'-5"]);
-      if (cut) await act(async () => host.ack(host.sent[1]));
-      fireEvent.keyDown(scroll, { key: 'ArrowRight' });
-      await act(async () => host.ack(await host.commandAt(cut ? 2 : 1)));
-      await act(async () => pasteWritten(scroll, clipboard));
-      const command = host.sent[host.sent.length - 1];
-      if (command.kind !== 'editCells') throw new Error('Expected pasted cells');
-      expect(command.payload.args[1]).toEqual([{ row: 0, col: 1, input: '-5' }, { row: 1, col: 1, input: "'-5" }]);
-    });
-
-    it(`pastes a marked ${cut ? 'cut without rebasing' : 'copy with relative formula coordinates'}`, async () => {
+    it(`preserves numbers and text on marked ${cut ? 'cut without rebasing' : 'copy with relative formula coordinates'}`, async () => {
       const host = peerlessHarness(false, true);
       const clipboard = promisedClipboard();
       host.cells.set('0:0:0', '=B1');
       const view = await mountPeerlessClipboard(host);
       const scroll = view.getByTestId('xlsx-scroll');
-      host.cellInputs.mockResolvedValueOnce({ sheet: 0, version: 'v1', cells: [[{ a1: 'A1', input: '=B1', isFormula: true }]] });
+      for (const index of [0, 1]) {
+        fireEvent.keyDown(scroll, { key: 'ArrowDown', shiftKey: true });
+        await act(async () => host.ack(await host.commandAt(index)));
+      }
+      host.cellInputs.mockResolvedValueOnce({ sheet: 0, version: 'v1', cells: [
+        [{ a1: 'A1', input: '=B1', isFormula: true }],
+        [{ a1: 'A2', input: '-5', isFormula: false }],
+        [{ a1: 'A3', input: "'-5", isFormula: false }],
+      ] });
       fireEvent.keyDown(scroll, { ...mod, key: cut ? 'x' : 'c' });
       await act(async () => { await clipboard.writes[0]; });
-      if (cut) await act(async () => host.ack(host.sent[0]));
+      expect(clipboard.copied).toEqual(["=B1\r\n'-5\r\n'-5"]);
+      if (cut) await act(async () => host.ack(host.sent[2]));
       expect(host.cells.get('0:0:0')).toBe(cut ? '' : '=B1');
-      fireEvent.keyDown(scroll, { key: 'ArrowDown' });
-      await act(async () => {
-        const select = await host.commandAt(cut ? 1 : 0);
-        expect(select.kind).toBe('select');
-        host.ack(select);
-      });
+      fireEvent.keyDown(scroll, { key: 'ArrowRight' });
+      await act(async () => host.ack(await host.commandAt(cut ? 3 : 2)));
       await act(async () => pasteWritten(scroll, clipboard));
       const command = host.sent[host.sent.length - 1];
       if (command.kind !== 'editCells') throw new Error('Expected pasted cells');
-      expect(command.payload.args[1]).toEqual([{ row: 1, col: 0, input: '=B1', ...(cut ? {} : { copyFrom: { row: 0, col: 0 } }) }]);
+      expect(command.payload.args[1]).toEqual([
+        { row: 0, col: 1, input: '=B1', ...(cut ? {} : { copyFrom: { row: 0, col: 0 } }) },
+        { row: 1, col: 1, input: '-5' }, { row: 2, col: 1, input: "'-5" },
+      ]);
     });
   }
+
+  it('keeps both numbers when a second cut starts while the first paste waits for its clear', async () => {
+    const host = peerlessHarness(false, true);
+    const clipboard = promisedClipboard();
+    host.cells.set('0:0:0', '-5');
+    host.cells.set('0:0:1', '-7');
+    const scroll = (await mountPeerlessClipboard(host)).getByTestId('xlsx-scroll');
+    const cut = () => fireEvent.keyDown(scroll, { ...mod, key: 'x' });
+    const ack = (index: number) => act(async () => host.ack(await host.commandAt(index)));
+    cut();
+    await act(async () => { await clipboard.writes[0]; });
+    await act(async () => pasteWritten(scroll, clipboard));
+    fireEvent.keyDown(scroll, { key: 'ArrowRight' });
+    cut();
+    expect(clipboard.write).toHaveBeenCalledTimes(2);
+    expect(host.sent.map(({ kind }) => kind)).toEqual(['applyOps']);
+    for (const index of [0, 1, 2]) await ack(index);
+    await act(async () => { await clipboard.writes[1]; });
+    expect(clipboard.copied).toEqual(["'-5", "'-7"]);
+    await ack(3);
+    await act(async () => pasteWritten(scroll, clipboard, 1));
+    await ack(4);
+    expect([host.cells.get('0:0:0'), host.cells.get('0:0:1')]).toEqual(['-5', '-7']);
+  });
 
   it('pastes a cleared negative number again on another sheet without filling a larger selection', async () => {
     const host = peerlessHarness();

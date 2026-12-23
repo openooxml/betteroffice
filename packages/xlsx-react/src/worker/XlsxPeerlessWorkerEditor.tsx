@@ -1352,7 +1352,6 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     };
     pluginHost.beginLoad();
     cancelGestures();
-    cellClipboard.cancelCut();
     setRefusal(null); presentation.reset();
     activeSheetId.current = undefined;
     viewSheetId.current = undefined;
@@ -1651,6 +1650,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     const target = rangeTarget(sheet, selected);
     const range = normalizeRange(selected);
     if (kind === 'paste') {
+      const accepted = cellClipboard.current;
       let pasted: CellPaste | null = null;
       const ticket = coordinator.clipboard(() => {
         const reading = access.read!;
@@ -1658,7 +1658,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         return coordinator.runAfterPendingInput(async () => {
           await writing;
           const { text, html } = await reading;
-          pasted = cellClipboard.paste(owner, text, range, html, sheet);
+          pasted = cellClipboard.paste(owner, text, range, html, sheet, accepted);
           const rows = pasted ? [] : parseCellClipboardText(text);
           const edits: CellInputEdit[] = pasted?.edits ?? [];
           let lastCol = 0;
@@ -1703,8 +1703,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       if (write) { resolve!(new Blob([text], { type: 'text/plain' })); await write; }
       else await navigator.clipboard.writeText(text);
       checkOwner();
-      if (kind === 'copy') cellClipboard.capture(token, { owner, sheet, range, cells, cut: false }, Boolean(write));
-      else if (write) cellClipboard.capture(token, { owner, sheet, range, cells, cut: true, cleared: true }, true);
+      cellClipboard.capture(token, { owner, sheet, range, cells, cut: false, cleared: kind === 'cut' }, Boolean(write));
     });
     cellClipboard.pending = written.catch(() => {});
     if (kind === 'cut') {

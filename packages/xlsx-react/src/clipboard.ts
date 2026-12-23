@@ -56,7 +56,7 @@ export class CellClipboard {
   }
 
   changed(): void {
-    if ((this.captured?.cut && !this.captured.cleared) || this.watching) this.cancelCut();
+    if (this.captured?.cut || this.watching) this.cancelCut();
   }
 
   escape(): void {
@@ -78,7 +78,7 @@ export class CellClipboard {
       (capture.text === text || normalizeClipboardText(capture.text) === normalizeClipboardText(text)));
     const source = [accepted?.cut ? null : accepted, this.captured].find(matches);
     if (!source) {
-      if (!this.captured?.cleared || this.captured.owner !== owner) this.cancelCut();
+      this.cancelCut();
       return null;
     }
     if (source.cleared) {
@@ -123,8 +123,7 @@ export class CellClipboard {
   }
 
   consume(paste: CellPaste, applied: boolean): void {
-    if (applied && paste.cut && !paste.cleared &&
-      this.captured?.owner === paste.owner && this.captured.cells === paste.cells) this.cancelCut();
+    if (applied && paste.cut && this.captured?.owner === paste.owner && this.captured.cells === paste.cells) this.cancelCut();
   }
 }
 
