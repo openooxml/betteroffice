@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use betteroffice_docx::{
-    ChangeTarget, Document, EditCtx, EditFailureCode, EditRequest, Error, ParseLimits,
-    SessionSaveError, StoryRange, Unsupported, get_paragraph_text,
+    BlockContent, ChangeTarget, Document, EditCtx, EditFailureCode, EditRequest, Error,
+    ParseLimits, SessionSaveError, StoryRange, Unsupported, get_paragraph_text,
 };
 use ooxml_fidelity::{element_census, losses};
 use serde_json::{Value, json};
@@ -626,11 +626,28 @@ fn a_model_change_after_session_edits_saves_what_the_model_holds() {
     assert_eq!(revision_ids(&xml), revision_ids(&session_xml));
 }
 
-#[test]
-fn a_suggesting_edit_of_a_text_box_paragraph_is_refused() {
+const MARK: &str = r#"<w:pPr><w:rPr><w:i/><w:rPrChange w:id="6" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:rPr/></w:rPrChange></w:rPr></w:pPr>"#;
+
+fn marked_paragraph() -> String {
+    format!(r#"<w:p w14:paraId="1A000070">{MARK}<w:r><w:t>Zeta</w:t></w:r></w:p>"#)
+}
+
+fn text_box(mark: &str) -> String {
     let text_box = r#"<w:p w14:paraId="1A000060"><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="457200"/><wp:docPr id="31" name="Text Box 31"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent><w:p w14:paraId="1A000050"><w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
-    let source = {
-        let mut parts = parts(&package_with(&format!("{}{text_box}", body())));
+    text_box.replace("<w:r><w:t>Boxed", &format!("{mark}<w:r><w:t>Boxed"))
+}
+
+fn other_text_box(mark: &str) -> String {
+    text_box(mark)
+        .replace(r#"id="31""#, r#"id="32""#)
+        .replace("1A000050", "1A000051")
+        .replace("1A000060", "1A000061")
+}
+
+fn text_box_package(mark: &str, outside: &str) -> Vec<u8> {
+    let text_box = text_box(mark);
+    {
+        let mut parts = parts(&package_with(&format!("{}{outside}{text_box}", body())));
         let xml = String::from_utf8(parts.remove("word/document.xml").unwrap()).unwrap();
         let xml = xml.replacen(
             "<w:document ",
@@ -639,7 +656,145 @@ fn a_suggesting_edit_of_a_text_box_paragraph_is_refused() {
         );
         parts.insert("word/document.xml".to_owned(), xml.into_bytes());
         ooxml_opc::rezip_parts(&parts.into_iter().collect::<Vec<_>>()).unwrap()
-    };
+    }
+}
+
+#[test]
+fn text_box_replacement_refuses_tracked_mark_formatting_before_mutation() {
+    let outside = marked_paragraph();
+    let other = other_text_box(MARK);
+    let control = format!(
+        r#"<w:sdt><w:sdtPr><w:id w:val="41"/></w:sdtPr><w:sdtContent>{outside}</w:sdtContent></w:sdt>"#
+    );
+    for source in [
+        text_box_package(MARK, ""),
+        text_box_package("", &outside),
+        text_box_package("", &other),
+        text_box_package("", &control),
+        text_box_package(
+            "",
+            &format!("<w:tbl><w:tr><w:tc>{outside}</w:tc></w:tr></w:tbl>"),
+        ),
+    ] {
+        let mut document = Document::open(&source).unwrap();
+        let version = document.version();
+        let result = document.replace_paragraph_text("1A000050", "Edited");
+        assert!(document_xml(&document.save().unwrap()).contains("w:rPrChange"));
+        assert!(matches!(result, Err(Error::UnsupportedParagraphEdit(_))));
+        assert_eq!(document.version(), version);
+        assert_eq!(document.save().unwrap(), source);
+
+        document.replace_paragraph_text_at(1, "Other").unwrap();
+        let before = document.save().unwrap();
+        let version = document.version();
+        let result = document.replace_paragraph_text("1A000050", "Boxed");
+        assert!(matches!(result, Err(Error::UnsupportedParagraphEdit(_))));
+        assert_eq!(document.version(), version);
+        let after = document.save().unwrap();
+        assert_eq!(after, before);
+        assert_eq!(document_xml(&after).matches("<w:rPrChange").count(), 1);
+    }
+}
+
+#[test]
+fn text_box_replacement_keeps_tracked_marks_in_replayed_drawings() {
+    let other = other_text_box(MARK);
+    let bookmarked = other.replace(
+        "<w:r><w:t>Boxed</w:t></w:r>",
+        r#"<w:bookmarkStart w:id="7" w:name="mark"/><w:r><w:t>Boxed</w:t></w:r><w:bookmarkEnd w:id="7"/>"#,
+    );
+    let grouped = other
+        .replace("wordprocessingShape", "wordprocessingGroup")
+        .replace(
+            "<wps:wsp>",
+            r#"<wpg:wgp xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:cNvGrpSpPr/><wpg:grpSpPr/><wps:wsp><wps:cNvPr id="33" name="Child"/>"#,
+        )
+        .replace("</wps:wsp>", "</wps:wsp></wpg:wgp>");
+    let pict = format!(
+        r#"<w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape id="Inner" style="width:72pt;height:36pt"><v:textbox><w:txbxContent>{}</w:txbxContent></v:textbox></v:shape></w:pict>"#,
+        marked_paragraph()
+    );
+    let nested = other_text_box("").replace("<w:t>Boxed</w:t>", &pict);
+    for (name, outside) in [
+        ("bookmark", bookmarked),
+        ("group", grouped),
+        ("VML", nested),
+    ] {
+        let mut document = Document::open(&text_box_package("", &outside)).unwrap();
+        document
+            .replace_paragraph_text("1A000050", "Edited")
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let xml = document_xml(&document.save().unwrap());
+        assert!(xml.contains("<w:t>Edited</w:t>"), "{name}");
+        assert!(xml.contains("<w:rPrChange"), "{name}");
+    }
+}
+
+#[test]
+fn text_box_replacement_with_mark_repeated_in_fallback_keeps_the_choice_mark() {
+    let other = other_text_box(MARK);
+    let grouped = other
+        .replace("wordprocessingShape", "wordprocessingGroup")
+        .replace(
+            "<wps:wsp>",
+            r#"<wpg:wgp xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:cNvGrpSpPr/><wpg:grpSpPr/><wps:wsp><wps:cNvPr id="33" name="Child"/>"#,
+        )
+        .replace("</wps:wsp>", "</wps:wsp></wpg:wgp>");
+    let fallback = format!(
+        r#"<w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape id="Inner" style="width:72pt;height:36pt"><v:textbox><w:txbxContent><w:p w14:paraId="1A000051">{MARK}<w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict>"#
+    );
+    let alternate = grouped
+        .replace(
+            "<w:drawing>",
+            r#"<mc:AlternateContent xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><mc:Choice Requires="wpg"><w:drawing>"#,
+        )
+        .replace(
+            "</w:drawing>",
+            &format!("</w:drawing></mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"),
+        );
+    let source = text_box_package("", &alternate);
+
+    let mut document = Document::open(&source).unwrap();
+    document
+        .replace_paragraph_text("1A000050", "Edited")
+        .unwrap();
+    let saved = document.save().unwrap();
+    let xml = document_xml(&saved);
+    assert!(xml.contains("<w:t>Edited</w:t>"), "{xml}");
+    assert!(
+        xml.split("<mc:Fallback>")
+            .next()
+            .unwrap()
+            .contains("<w:rPrChange"),
+        "{xml}"
+    );
+    assert!(xml.matches("<w:rPrChange").count() >= 1, "{xml}");
+
+    let mut document = Document::open(&source).unwrap();
+    let result = document.replace_paragraph_text("1A000051", "Changed");
+    assert!(matches!(result, Err(Error::UnsupportedParagraphEdit(_))));
+    assert_eq!(document.save().unwrap(), source);
+}
+
+#[test]
+fn known_limit_a_second_text_box_edit_after_an_accepted_one_drops_the_tracked_mark() {
+    let source = text_box_package("", &marked_paragraph());
+    let mut document = Document::open(&source).unwrap();
+    document
+        .replace_paragraph_text("1A000050", "Boxed")
+        .unwrap();
+    assert_eq!(document.save().unwrap(), source);
+    document
+        .replace_paragraph_text("1A000050", "Edited")
+        .unwrap();
+    let xml = document_xml(&document.save().unwrap());
+    assert!(xml.contains("<w:t>Edited</w:t>"), "{xml}");
+    assert_eq!(xml.matches("<w:rPrChange").count(), 0, "{xml}");
+}
+
+#[test]
+fn a_suggesting_edit_of_a_text_box_paragraph_is_refused() {
+    let source = text_box_package("", "");
     let mut document = Document::open(&source).unwrap();
     let context = EditCtx::local(REVIEWER, DATE).suggesting();
     assert!(matches!(
@@ -1881,4 +2036,155 @@ fn session_replacement_refuses_mixed_paragraphs() {
         ));
         assert_eq!(document.version(), version);
     }
+}
+
+#[test]
+fn direct_replacement_refuses_tracked_mark_formatting_before_mutation() {
+    let marked = marked_paragraph();
+    let source = package_with(&[UNTOUCHED, &marked].concat());
+    let mut document = Document::open(&source).unwrap();
+    let version = document.version();
+    assert!(matches!(
+        document.replace_paragraph_text("1A000070", "Omega"),
+        Err(Error::UnsupportedParagraphEdit(_))
+    ));
+    assert!(matches!(
+        document.replace_paragraph_text_at(1, "Omega"),
+        Err(Error::UnsupportedParagraphEdit(_))
+    ));
+    assert_eq!(document.version(), version);
+    assert_eq!(
+        document_xml(&document.save().unwrap()),
+        document_xml(&source)
+    );
+    document.replace_paragraph_text_at(0, "Other").unwrap();
+    let saved = document.save().unwrap();
+    assert!(document_xml(&saved).contains(&marked));
+    assert_eq!(texts(&Document::open(&saved).unwrap()), ["Other", "Zeta"]);
+    document.replace_paragraph_text("1A000070", "Zeta").unwrap();
+    assert_eq!(document.save().unwrap(), saved);
+}
+
+#[test]
+fn replacing_with_current_text_keeps_tracked_marks_and_source_bytes() {
+    let marked = marked_paragraph();
+    let body = package_with(&[UNTOUCHED, &marked].concat());
+    let cell = CELL.replace("<w:r>", &format!("{MARK}<w:r>"));
+    let cell = package_with(&[UNTOUCHED, &cell].concat());
+    for (source, id, index, text) in [
+        (body, "1A000070", Some(1), "Zeta"),
+        (cell, "1A000040", Some(1), "Cell text"),
+        (text_box_package("", &marked), "1A000050", None, "Boxed"),
+        (text_box_package(MARK, ""), "1A000050", None, "Boxed"),
+    ] {
+        let mut document = Document::open(&source).unwrap();
+        document.replace_paragraph_text(id, text).unwrap();
+        assert_eq!(document.save().unwrap(), source);
+        if let Some(index) = index {
+            let mut document = Document::open(&source).unwrap();
+            document.replace_paragraph_text_at(index, text).unwrap();
+            assert_eq!(document.save().unwrap(), source);
+        }
+    }
+}
+
+#[test]
+fn text_box_replacement_after_removing_the_marked_paragraph() {
+    let id = "1A000070";
+    let source = text_box_package("", &marked_paragraph());
+    for batch in [false, true] {
+        let mut document = Document::open(&source).unwrap();
+        if batch {
+            let delete = request(
+                &document,
+                json!([{
+                    "op": "deleteParagraphs", "story": "body",
+                    "firstParaId": id, "lastParaId": id,
+                }]),
+            );
+            document.apply_edits(&delete).unwrap().unwrap();
+        } else {
+            let body = &mut document.model_mut().body;
+            let keep = |block: &BlockContent| !matches!(block, BlockContent::Paragraph(p) if p.para_id.as_deref() == Some(id));
+            body.content.retain(keep);
+            for section in body.sections.iter_mut().flatten() {
+                section.content.retain(keep);
+            }
+        }
+        document
+            .replace_paragraph_text("1A000050", "Edited")
+            .unwrap();
+        let xml = document_xml(&document.save().unwrap());
+        assert!(xml.contains("<w:t>Edited</w:t>"));
+        assert!(!xml.contains("w:rPrChange"));
+        assert!(!xml.contains(id));
+    }
+}
+
+#[test]
+fn replacing_the_body_invalidates_source_mark_ordinals() {
+    let mut document = Document::open(&package_with(&marked_paragraph())).unwrap();
+    let donor = Document::open(&package_with(UNTOUCHED)).unwrap();
+    document.model_mut().body = donor.into_model().body;
+    document.replace_paragraph_text_at(0, "Edited").unwrap();
+    let saved = document.save().unwrap();
+    assert_eq!(texts(&Document::open(&saved).unwrap()), ["Edited"]);
+}
+
+#[test]
+fn text_box_replacement_keeps_tracked_marks_in_raw_blocks() {
+    let marked = marked_paragraph();
+    let wrapper = format!(r#"<x:wrapper xmlns:x="urn:probe">{marked}</x:wrapper>"#);
+    let mut document = Document::open(&text_box_package("", &wrapper)).unwrap();
+    document
+        .replace_paragraph_text("1A000050", "Edited")
+        .unwrap();
+    let xml = document_xml(&document.save().unwrap());
+    assert!(xml.contains("w:rPrChange"));
+    assert!(xml.contains("<w:t>Edited</w:t>"));
+}
+
+fn raised_limits_text_box_package(outside: &str) -> Vec<u8> {
+    let mut parts = parts(&text_box_package("", outside));
+    let xml = String::from_utf8(parts.remove("word/document.xml").unwrap()).unwrap();
+    let padding: String = (0..1100)
+        .map(|index| format!(r#" w:budget{index}="x""#))
+        .collect();
+    let xml = xml.replacen("<w:body>", &format!("<w:body{padding}>"), 1);
+    parts.insert("word/document.xml".to_owned(), xml.into_bytes());
+    ooxml_opc::rezip_parts(&parts.into_iter().collect::<Vec<_>>()).unwrap()
+}
+
+#[test]
+fn text_box_replacement_with_raised_limits_keeps_tracked_mark() {
+    let marked = marked_paragraph();
+    let wrapper = format!(r#"<x:wrapper xmlns:x="urn:probe">{marked}</x:wrapper>"#);
+    let source = raised_limits_text_box_package(&wrapper);
+    let limits = ParseLimits {
+        max_attributes_per_element: 2048,
+        ..ParseLimits::default()
+    };
+    let mut document = Document::open_with_limits(&source, &limits).unwrap();
+    document
+        .replace_paragraph_text("1A000050", "Edited")
+        .unwrap();
+    let xml = document_xml(&document.save().unwrap());
+    assert_eq!(xml.matches("<w:rPrChange").count(), 1);
+    assert!(xml.contains("<w:t>Edited</w:t>"));
+}
+
+#[test]
+fn text_box_replacement_with_raised_limits_refuses_losing_tracked_mark() {
+    let source = raised_limits_text_box_package(&marked_paragraph());
+    let limits = ParseLimits {
+        max_attributes_per_element: 2048,
+        ..ParseLimits::default()
+    };
+    let mut document = Document::open_with_limits(&source, &limits).unwrap();
+    let result = document.replace_paragraph_text("1A000050", "Edited");
+    assert!(matches!(result, Err(Error::UnsupportedParagraphEdit(_))));
+    let xml = document_xml(&document.save().unwrap());
+    assert_eq!(xml.matches("<w:rPrChange").count(), 1);
+    assert!(xml.contains("<w:t>Boxed</w:t>"));
+    assert!(!xml.contains("<w:t>Edited</w:t>"));
 }

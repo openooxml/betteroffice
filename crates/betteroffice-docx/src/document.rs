@@ -66,6 +66,7 @@ pub struct Document {
     /// Inflated package parts retained from open for `save` to reuse.
     pub(crate) original_parts: Vec<(String, Vec<u8>)>,
     source: Vec<u8>,
+    tracked_marks: Option<BTreeSet<u32>>,
     seed: String,
     model: ModelSlot,
     pub(crate) nesting_depth: usize,
@@ -214,6 +215,7 @@ impl Document {
             let document = Self {
                 original_parts,
                 source: bytes.to_vec(),
+                tracked_marks: None,
                 seed: format!("{:x}", Sha256::digest(bytes)),
                 session_baseline: Some(SavedFields::of(&model)),
                 source_body: None,
@@ -452,7 +454,14 @@ impl Document {
                     return self.replace_in_session(locator, label, text, client_id, context);
                 }
                 (Err(error), _) => return Err(error),
-                (Ok(_), _) => {}
+                (Ok(paragraph), _) => {
+                    if let Some(ordinal) = paragraph.source_ordinal
+                        && get_paragraph_text(paragraph) != text
+                        && self.tracked_mark_ordinals()?.contains(&ordinal)
+                    {
+                        return Err(Error::UnsupportedParagraphEdit(label.to_owned()));
+                    }
+                }
             }
             let paragraph = find_paragraph_mut(&mut self.model.body.content, locator)
                 .ok_or_else(|| Error::ParagraphNotFound(label.to_owned()))?;
@@ -713,7 +722,7 @@ impl Document {
     pub fn save_report_with_options(&self, options: SaveOptions) -> Result<SaveReport> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             if self.dirty == Dirty::ModelChanged {
-                return self.save_model_report(options);
+                return self.save_model_report(self.model.body.clone(), options);
             }
             let determinism = SerializerDeterminism {
                 seed: self.seed.clone(),
@@ -732,7 +741,9 @@ impl Document {
                         )));
                     }
                 }
+                let body = self.session_write_body.as_ref().unwrap_or(&self.model.body);
                 let request = self.save_request(
+                    Self::with_authored_ids(body.clone(), &self.authored_ids),
                     determinism,
                     options.update_modified_date,
                     options.modified_by,
@@ -760,6 +771,7 @@ impl Document {
             let paragraph_ids = self.session_save_plan()?;
             let whole_model_write = paragraph_ids.is_none();
             let request = self.save_request(
+                Self::with_authored_ids(self.model.body.clone(), &self.authored_ids),
                 determinism,
                 options.update_modified_date,
                 options.modified_by,
@@ -779,18 +791,15 @@ impl Document {
 
     fn save_request(
         &self,
+        document: DocumentBody,
         determinism: SerializerDeterminism,
         update_modified_date: bool,
         modified_by: Option<String>,
         paragraph_ids: Option<S13ParagraphIds>,
     ) -> S13SaveRequest {
-        let body = match self.dirty {
-            Dirty::Session => self.session_write_body.as_ref().unwrap_or(&self.model.body),
-            _ => &self.model.body,
-        };
         S13SaveRequest {
             determinism,
-            document: Self::with_authored_ids(body.clone(), &self.authored_ids),
+            document,
             header_entries: self.model.headers.clone(),
             footer_entries: self.model.footers.clone(),
             footnotes: self.model.footnotes.clone(),
