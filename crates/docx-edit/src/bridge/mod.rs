@@ -930,6 +930,46 @@ fn can_omit_trailing_body_page_break<T: ReadTxn>(
         })
 }
 
+/// Adds a page or column break. A section end's own page break ends its page before the next
+/// section starts. Kept out of `walk_story_chunks`, whose frame repeats for every nesting level.
+#[inline(never)]
+fn push_break(
+    blocks: &mut Vec<LayoutBlock>,
+    kind: &str,
+    id: BlockId,
+    pm_cursor: u64,
+    section_mark_ineligible: bool,
+) {
+    let (pm_start, pm_end) = (Some(pm_cursor as f64), Some((pm_cursor + 1) as f64));
+    if kind == "columnBreak" {
+        blocks.push(LayoutBlock::ColumnBreak(ColumnBreakBlock {
+            sdt_groups: None,
+            id,
+            pm_start,
+            pm_end,
+        }));
+        return;
+    }
+    let own_break = matches!(
+        blocks.as_slice(),
+        [.., LayoutBlock::Paragraph(mark), LayoutBlock::SectionBreak(section)]
+            if section.columns.as_ref().is_none_or(|cols| cols.count <= 1.0)
+                && mark.runs.is_empty()
+                && mark.pm_end == pm_start
+                && mark.attrs.as_ref().and_then(|attrs| attrs.has_source_content) != Some(true)
+    );
+    blocks.insert(
+        blocks.len() - usize::from(own_break),
+        LayoutBlock::PageBreak(PageBreakBlock {
+            section_mark_ineligible: section_mark_ineligible.then_some(true),
+            sdt_groups: None,
+            id,
+            pm_start,
+            pm_end,
+        }),
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn walk_story_chunks<T: ReadTxn>(
     txn: &T,
@@ -1490,53 +1530,16 @@ fn walk_story_chunks<T: ReadTxn>(
                     && story_index + 1 == story.len(txn)
                     && can_omit_trailing_body_page_break(txn, chunks, starts_at_boundary, local);
                 if !hidden && !terminal {
-                    let (pm_start, pm_end) = (Some(pm_cursor as f64), Some((pm_cursor + 1) as f64));
-                    if kind == "columnBreak" {
-                        blocks.push(LayoutBlock::ColumnBreak(ColumnBreakBlock {
-                            sdt_groups: None,
-                            id,
-                            pm_start,
-                            pm_end,
-                        }));
-                    } else {
-                        let page_break = LayoutBlock::PageBreak(PageBreakBlock {
-                            section_mark_ineligible: section_mark_ineligible(
-                                txn,
-                                chunks,
-                                (chunk_index, story_index),
-                                local.source.upgrade().as_deref(),
-                                story_id,
-                                &mut section_mark_breaks,
-                            )
-                            .then_some(true),
-                            sdt_groups: None,
-                            id,
-                            pm_start,
-                            pm_end,
-                        });
-                        // A section end's own break ends its page before the next section starts.
-                        if let [
-                            ..,
-                            LayoutBlock::Paragraph(mark),
-                            LayoutBlock::SectionBreak(section),
-                        ] = blocks.as_slice()
-                            && section
-                                .columns
-                                .as_ref()
-                                .is_none_or(|cols| cols.count <= 1.0)
-                            && mark.runs.is_empty()
-                            && mark.pm_end == pm_start
-                            && mark
-                                .attrs
-                                .as_ref()
-                                .and_then(|attrs| attrs.has_source_content)
-                                != Some(true)
-                        {
-                            blocks.insert(blocks.len() - 1, page_break);
-                        } else {
-                            blocks.push(page_break);
-                        }
-                    }
+                    let ineligible = kind != "columnBreak"
+                        && section_mark_ineligible(
+                            txn,
+                            chunks,
+                            (chunk_index, story_index),
+                            local.source.upgrade().as_deref(),
+                            story_id,
+                            &mut section_mark_breaks,
+                        );
+                    push_break(&mut blocks, &kind, id, pm_cursor, ineligible);
                 }
                 story_index += 1;
                 paragraph_start = story_index;
