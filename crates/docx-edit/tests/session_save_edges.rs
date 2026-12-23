@@ -169,6 +169,24 @@ fn saves_an_edit_without_options() {
 }
 
 #[test]
+fn saves_an_edit_in_a_body_paragraph_with_a_positional_tab_run() {
+    let tab = r#"<w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/></w:r>"#;
+    let line = format!("{}{tab}{}", run("LEFT"), run("RIGHT"));
+    let doc = open(&package(&paragraph("10000001", &line), false, &[]));
+    doc.insert_text(
+        &EditCtx::local("", ""),
+        Position::new("body", 0),
+        "X",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+
+    let saved = doc.save_docx().unwrap();
+    let reopened = open(&saved.bytes);
+    assert_eq!(reopened.paragraphs("body").unwrap()[0].text, "XLEFTRIGHT");
+}
+
+#[test]
 fn saves_an_edit_beside_a_symbol_and_a_missing_comment() {
     let first = paragraph("10000001", &run("Body"));
     for id in ["7", "07"] {

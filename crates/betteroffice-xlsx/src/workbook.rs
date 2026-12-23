@@ -3481,7 +3481,7 @@ impl Workbook {
     /// A recalculation that moves any value moves [`Workbook::version`] too, since values
     /// and display text can be guarded, as does one that changes what reads and structured
     /// exports report about results: the cells left in a cycle, at a limit or unevaluated,
-    /// or, on the first calculation, formulas the file stored no result for. One that moves
+    /// or, on the first calculation, formulas the file stored no `<v>` for. One that moves
     /// none of these leaves it. Such a recalculation also notifies observers with an empty
     /// [`UpdateOrigin::Recalculation`] event. It counts as an edit, so the next save writes
     /// the recalculated values. The recalculation at open does not: a save with no edit

@@ -91,7 +91,10 @@ export interface PptxExportSlide {
   comments: PptxExportComment[];
 }
 
-/** `unknown` is a shape-tree element only the source holds, anchored by its source location. */
+/**
+ * `unknown` is a shape-tree element only the source holds, anchored by its source location.
+ * Text around equations can appear here with read-only `sourcePart` anchors.
+ */
 export type PptxExportShapeKind = 'shape' | 'picture' | 'graphicFrame' | 'group' | 'unknown';
 
 export interface PptxExportShape {
@@ -246,7 +249,8 @@ export type PptxExportDiagnostic = ExportDiagnostic<PptxExportDiagnosticCode, Pp
  * What to export. Hidden slides and shapes, notes and comments are excluded unless requested, and
  * formatting is included unless turned off. `maxBlocks` defaults to 10,000 (at most 1,000,000;
  * every slide, shape, paragraph, notes story and comment counts) and `maxBytes` to 8,388,608
- * (1,024 to 67,108,864, measured on the compact JSON).
+ * (1,024 to 67,108,864). `maxBytes` counts UTF-8 bytes of compact JSON for structured exports
+ * and of the Markdown text, including anchor markers, for Markdown exports.
  */
 export interface PptxExportOptions {
   includeHiddenSlides?: boolean;
@@ -258,9 +262,11 @@ export interface PptxExportOptions {
   maxBytes?: number;
 }
 
-/** `maxBytes` bounds the Markdown text; the default and range are the export's. */
+/** The smaller supplied `maxBytes` limits Markdown UTF-8 bytes. Defaults to 8 MiB. */
 export interface PptxMarkdownOptions {
   maxBytes?: number;
+  /** Defaults to true. Set to false to omit numbered block comments and leave `anchors` empty. */
+  blockMarkers?: boolean;
 }
 
 /**

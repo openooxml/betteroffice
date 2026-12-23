@@ -374,6 +374,12 @@
       "severity": "info"
     },
     {
+      "anchor": null,
+      "code": "markdown-lossy",
+      "message": "Formulas without a stored result are shown as the formula.",
+      "severity": "info"
+    },
+    {
       "anchor": {
         "kind": "sheet",
         "sheet": {
