@@ -1,19 +1,12 @@
-use betteroffice_xlsx::{CellRange, CellRef, Error, GridGeometry, MAX_COLS, MAX_ROWS, Viewport};
+use betteroffice_xlsx::{
+    CellRange, CellRef, Error, GridGeometry, MAX_COLS, MAX_ROWS, RenderedPng, SheetId, Viewport,
+};
 use serde::{Deserialize, Serialize};
 use xlsx_render::region::viewport_for_range_with_geometry;
 
-use super::{XlsxAgentWorkbook, corners};
+use super::{Anchor, XlsxAgentWorkbook, corners};
 use crate::render::default_scale;
 use crate::{DocumentToolError, Rect, Result};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Anchor {
-    /// A `sheet:N` ID from an earlier result or an exact sheet name.
-    pub sheet: String,
-    /// An A1 cell or rectangle without a sheet prefix.
-    pub range: String,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -58,6 +51,7 @@ pub struct RenderedArea {
     pub range: String,
     pub width: u32,
     pub height: u32,
+    /// Pictures that cannot be painted are left out without a warning.
     pub warnings: Vec<String>,
     pub bounds: Rect,
     pub anchor_bounds: Vec<Rect>,
@@ -75,7 +69,7 @@ fn capped_extent(cap: Option<u32>, scale: f32) -> f32 {
     limit
 }
 
-fn scale_to_fit(scale: f32, extent: f32, cap: Option<u32>) -> f32 {
+pub(super) fn scale_to_fit(scale: f32, extent: f32, cap: Option<u32>) -> f32 {
     let Some(cap) = cap.filter(|_| extent > 0.0) else {
         return scale;
     };
@@ -150,25 +144,28 @@ struct Plan {
     scale: f32,
 }
 
-fn plan(geometry: &GridGeometry, request: &RenderAround, range: CellRange) -> Result<Plan> {
-    let widened = CellRange {
+pub(super) fn widen(range: CellRange, margin: Margin) -> CellRange {
+    CellRange {
         start: CellRef::new(
-            range.start.row.saturating_sub(request.margin.rows),
-            range.start.col.saturating_sub(request.margin.cols),
+            range.start.row.saturating_sub(margin.rows),
+            range.start.col.saturating_sub(margin.cols),
         ),
         end: CellRef::new(
-            range
-                .end
-                .row
-                .saturating_add(request.margin.rows)
-                .min(MAX_ROWS - 1),
-            range
-                .end
-                .col
-                .saturating_add(request.margin.cols)
-                .min(MAX_COLS - 1),
+            range.end.row.saturating_add(margin.rows).min(MAX_ROWS - 1),
+            range.end.col.saturating_add(margin.cols).min(MAX_COLS - 1),
         ),
-    };
+    }
+}
+
+pub(super) fn hidden() -> DocumentToolError {
+    DocumentToolError::new(
+        "PREVIEW_LIMIT",
+        "every row or column of the range is hidden",
+    )
+}
+
+fn plan(geometry: &GridGeometry, request: &RenderAround, range: CellRange) -> Result<Plan> {
+    let widened = widen(range, request.margin);
     let anchor_bounds = viewport_for_range_with_geometry(geometry, range);
     let anchor_width =
         round_up(f64::from(geometry.col_x(range.end.col + 1)) - f64::from(anchor_bounds.x));
@@ -194,10 +191,7 @@ fn plan(geometry: &GridGeometry, request: &RenderAround, range: CellRange) -> Re
         |col| geometry.col_x(col),
     )?;
     if width <= 0.0 || height <= 0.0 {
-        return Err(DocumentToolError::new(
-            "PREVIEW_LIMIT",
-            "every row or column of the range is hidden",
-        ));
+        return Err(hidden());
     }
     let bounds = Viewport {
         x,
@@ -225,21 +219,56 @@ fn rect(viewport: Viewport) -> Rect {
     }
 }
 
+pub(super) fn range_rect(geometry: &GridGeometry, range: CellRange) -> Rect {
+    rect(viewport_for_range_with_geometry(geometry, range))
+}
+
+fn warnings(rendered: &RenderedPng) -> Vec<String> {
+    if rendered.substitutions.is_empty() {
+        return Vec::new();
+    }
+    vec!["Preview uses substitute fonts.".into()]
+}
+
 impl XlsxAgentWorkbook {
+    pub(super) fn refuse_frozen_panes(&self, sheet: SheetId) -> Result<()> {
+        let pane = self.workbook.sheet(sheet)?.freeze_pane;
+        if pane.is_some_and(|pane| pane.rows > 0 || pane.cols > 0) {
+            return Err(DocumentToolError::new(
+                "UNSUPPORTED",
+                "sheets with frozen panes are not supported yet",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn area(
+        &self,
+        rendered: RenderedPng,
+        sheet: String,
+        geometry: &GridGeometry,
+        range: CellRange,
+        anchor: CellRange,
+        scale: f32,
+    ) -> RenderedArea {
+        RenderedArea {
+            warnings: warnings(&rendered),
+            png: rendered.bytes,
+            version: self.workbook.version().as_str().to_owned(),
+            sheet,
+            range: range.to_a1(),
+            width: rendered.width,
+            height: rendered.height,
+            bounds: range_rect(geometry, range),
+            anchor_bounds: vec![range_rect(geometry, anchor)],
+            scale,
+        }
+    }
+
     /// Renders the committed range with as much of its margin as the caps allow.
     pub fn render_around(&self, request: &RenderAround) -> Result<RenderedArea> {
         let (sheet, id) = self.catalog().resolve(&request.anchor.sheet)?;
-        if self
-            .workbook
-            .sheet(sheet)?
-            .freeze_pane
-            .is_some_and(|pane| pane.rows > 0 || pane.cols > 0)
-        {
-            return Err(DocumentToolError::new(
-                "UNSUPPORTED",
-                "render_around does not support sheets with frozen panes",
-            ));
-        }
+        self.refuse_frozen_panes(sheet)?;
         if !request.scale.is_finite() || request.scale <= 0.0 {
             return Err(Error::InvalidScale(request.scale).into());
         }
@@ -257,18 +286,14 @@ impl XlsxAgentWorkbook {
                 Ok(viewport)
             })?;
         let plan = planned.expect("a rendered viewport has a plan");
-        let mut warnings = Vec::new();
-        if !rendered.substitutions.is_empty() {
-            warnings.push("Preview uses substitute fonts.".into());
-        }
         Ok(RenderedArea {
+            warnings: warnings(&rendered),
             png: rendered.bytes,
             version: self.workbook.version().as_str().to_owned(),
             sheet: id,
             range: plan.range.to_a1(),
             width: rendered.width,
             height: rendered.height,
-            warnings,
             bounds: rect(plan.bounds),
             anchor_bounds: vec![rect(plan.anchor)],
             scale: plan.scale,

@@ -56,7 +56,7 @@ fn slide_scope(session: &DeckSession, slide_index: usize) -> Result<SlideScope> 
 }
 
 pub struct Presentation {
-    session: DeckSession,
+    pub(super) session: DeckSession,
     renderer: Mutex<SlideRenderer>,
     #[cfg(feature = "fonts")]
     font_manager: FontManager,
@@ -103,9 +103,7 @@ impl Presentation {
         policy: FontPolicy,
     ) -> Result<RenderedSlide> {
         let preview = self.session.proposal_preview_session(id)?;
-        let scope = slide_scope(&preview, slide_index)?;
-        let (rendered, _) = self.render_scoped_slide_with_fonts(&preview, &scope, policy)?;
-        Ok(rendered)
+        Ok(self.render_session_slide(&preview, slide_index, policy)?.0)
     }
 
     pub fn layout_proposal_diff_slide(
@@ -1213,8 +1211,17 @@ impl Presentation {
         slide_index: usize,
         policy: FontPolicy,
     ) -> Result<(RenderedSlide, Option<SlideRenderer>)> {
-        let scope = slide_scope(&self.session, slide_index)?;
-        self.render_scoped_slide_with_fonts(&self.session, &scope, policy)
+        self.render_session_slide(&self.session, slide_index, policy)
+    }
+
+    pub(super) fn render_session_slide(
+        &self,
+        session: &DeckSession,
+        slide_index: usize,
+        policy: FontPolicy,
+    ) -> Result<(RenderedSlide, Option<SlideRenderer>)> {
+        let scope = slide_scope(session, slide_index)?;
+        self.render_scoped_slide_with_fonts(session, &scope, policy)
     }
 
     fn render_scoped_slide_with_fonts(
