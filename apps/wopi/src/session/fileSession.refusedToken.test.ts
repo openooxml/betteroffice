@@ -219,6 +219,28 @@ describe("a token the host refuses", () => {
     }
   });
 
+  test("comes last with every handle when the host calls the file read only for this user", async () => {
+    const h = refusingHost({});
+    const readers = ["tok-b", "tok-c", "tok-d", "tok-e"];
+    for (const token of [...readers, "tok-f"]) addToken(h, token, `user-${token.at(-1)}`);
+    const a = await joinEditor(h, "tok-a");
+    const { session } = a;
+    for (const token of [...readers, ...readers, "tok-f"]) await joinEditor(h, token);
+    refuse(h, (request, token) => overrideOf(request) === "PUT" && token !== "tok-f" && 403);
+    for (const token of readers) addToken(h, token, `user-${token.at(-1)}`, { canWrite: false });
+    const typing = await typist(session, a);
+    try {
+      typing.type("kept ");
+      expect((await session.requestSave(a.user.id)).saved).toBe(false);
+      expect((await session.requestSave(a.user.id)).saved).toBe(true);
+      expect(putTokens(h).at(-1)).toBe("tok-f");
+      expect(await saved(h, "kept")).toBe(true);
+    } finally {
+      typing.destroy();
+      session.abandon();
+    }
+  });
+
   test("on a lock refresh hands the lock to the next writer and puts nobody out", async () => {
     const statuses: Record<string, number> = {};
     const h = refusingHost(statuses);
@@ -347,6 +369,29 @@ describe("the token of a user who left", () => {
       await h.clock.flush();
       expect(h.callsFor("UNLOCK").at(-1)?.token).toBe("tok-b");
       expect(h.host.files.get("file1")!.lock).toBeNull();
+    } finally {
+      typing.destroy();
+      session.abandon();
+    }
+  });
+
+  test("is not held up by one who left before and whose uploads always fail", async () => {
+    const h = refusingHost({});
+    const a = await joinEditor(h, "tok-a");
+    const b = await joinEditor(h, "tok-b");
+    const { session } = a;
+    let refused = true;
+    refuse(h, (request, token) => overrideOf(request) === "PUT" && (token === "tok-b" ? 503 : refused && 403));
+    const typing = await typist(session, a);
+    try {
+      typing.type("kept ");
+      await session.leave(b.user.id);
+      await session.leave(a.user.id);
+      expect(putTokens(h)).toEqual(["tok-a", "tok-b"]);
+      refused = false;
+      await h.clock.advance(AUTOSAVE_DEBOUNCE_MS);
+      expect(putTokens(h)).toEqual(["tok-a", "tok-b", "tok-a"]);
+      expect(await saved(h, "kept")).toBe(true);
     } finally {
       typing.destroy();
       session.abandon();

@@ -32,7 +32,7 @@ export class UserSession {
   lastSeen: number;
   connected: boolean;
   connectionGeneration = 0;
-  /** Order of the host's last refusal of this user; 0 for none. */
+  /** Order in which the host last failed to take something from this user; 0 for never. */
   refusal = 0;
 
   constructor(init: UserSessionInit) {

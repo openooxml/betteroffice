@@ -966,14 +966,17 @@ export class FileSession {
     return best;
   }
 
+  /** Gives this access, with every handle that uses it, the last turn in the next try. */
+  #putLast(user: UserSession): void {
+    this.#refusals += 1;
+    for (const candidate of this.#history) if (candidate.accessToken === user.accessToken) candidate.refusal = this.#refusals;
+  }
+
   /** Skips every handle with this user's token. A 401 ends them; the others are out only if the host takes the save from another writer. A leaver's token is given up while an editor is connected. */
   #refuse(user: UserSession, err: WopiHostError, tried: Set<string>, refused: UserSession[]): void {
-    const editorConnected = this.#connectedEditors().length > 0;
-    this.#refusals += 1;
-    for (const candidate of this.#history) {
-      if (candidate.accessToken !== user.accessToken) continue;
-      candidate.refusal = this.#refusals;
-      if (editorConnected) this.#unsavedLeavers.delete(candidate);
+    this.#putLast(user);
+    if (this.#connectedEditors().length > 0) {
+      for (const leaver of this.#unsavedLeavers) if (leaver.accessToken === user.accessToken) this.#unsavedLeavers.delete(leaver);
     }
     if (err.kind === "unauthorized") return this.#markTokenDead(user);
     tried.add(user.accessToken);
@@ -988,7 +991,7 @@ export class FileSession {
       try {
         if (mayWrite(await this.#host.checkFileInfo({ wopiSrc: this.wopiSrc, accessToken: user.accessToken }))) return user;
         tried.add(user.accessToken);
-        user.refusal = ++this.#refusals;
+        this.#putLast(user);
       } catch (err) {
         if (!refusesUser(err)) return user;
         this.#refuse(user, err, tried, refused);
@@ -1333,6 +1336,7 @@ export class FileSession {
           }
           return this.#saveCurrentConflict(current, tried);
         }
+        if (this.#connectedEditors().length === 0) this.#putLast(current);
         this.#emit("saveFailed", { kind });
         this.#log("error", this.#scrub(`save failed (${kind})`));
         return { saved: false, itemVersion: this.#itemVersion, by: current.id };
