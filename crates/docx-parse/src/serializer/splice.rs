@@ -7056,9 +7056,7 @@ mod tests {
                 format!(
                     "<w:p w14:paraId=\"0000000B\"><w:r>{marker}<w:br w:type=\"page\"/></w:r><w:r><w:t>b</w:t></w:r></w:p>"
                 ),
-                format!(
-                    "<w:p w14:paraId=\"0000000B\">{page}<w:r>{marker}<w:t>b</w:t></w:r></w:p>"
-                ),
+                format!("<w:p w14:paraId=\"0000000B\">{page}<w:r>{marker}<w:t>b</w:t></w:r></w:p>"),
             ),
             (
                 "<w:p w14:paraId=\"0000000B\"/>".to_owned(),
