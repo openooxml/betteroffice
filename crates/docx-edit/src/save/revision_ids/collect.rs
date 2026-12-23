@@ -1226,6 +1226,7 @@ record!(docx_parse::table::TableRow {
     formatting,
     property_changes => "propertyChanges",
     structural_change => "structuralChange",
+    structural_deletion => "structuralDeletion",
     cells,
     leading_bookmarks => "leadingBookmarks",
     trailing_bookmarks => "trailingBookmarks",

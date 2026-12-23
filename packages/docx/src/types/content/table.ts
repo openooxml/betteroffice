@@ -9,6 +9,7 @@ import type {
   TableRowPropertyChange,
   TableCellPropertyChange,
   TableStructuralChangeInfo,
+  TrackedChangeInfo,
 } from './trackedChange';
 
 /**
@@ -45,6 +46,9 @@ export interface TableRow {
   propertyChanges?: TableRowPropertyChange[];
   /** Tracked structural changes (row insert/delete) */
   structuralChange?: TableStructuralChangeInfo;
+  /** Tracked deletion of a row whose `structuralChange` is a `tableRowInsertion`.
+   * A deletion alone goes in `structuralChange`. */
+  structuralDeletion?: TrackedChangeInfo;
   /** Cells in this row */
   cells: TableCell[];
   /** Bookmark boundaries between the previous row (or the table start) and this row, as source XML */
