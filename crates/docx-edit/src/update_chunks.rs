@@ -1567,7 +1567,9 @@ mod tests {
             let peer = EditingDoc::new(8);
             let stepwise = EditingDoc::new(9);
             peer.join_seeded(&seed, bytes.clone().into(), 8).unwrap();
-            stepwise.join_seeded(&seed, bytes.clone().into(), 9).unwrap();
+            stepwise
+                .join_seeded(&seed, bytes.clone().into(), 9)
+                .unwrap();
             peer.apply_update_chunks_v1(&chunks).unwrap();
             assert_same(&peer, &source);
             for chunk in &chunks {
