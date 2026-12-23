@@ -129,7 +129,7 @@ test('editing beside AlternateContent keeps the complete text box run and VML fa
   } finally { doc.close(); }
 });
 
-test('deleting a paragraph after a table keeps the text box, fallback and all surrounding bytes', async () => {
+test.each([false, true])('deleting a paragraph after a table keeps the text box, fallback and all surrounding bytes (prior text edit=%s)', async (editFirst) => {
   const box = ALTERNATE_TEXTBOX_RUN
     .replace('<wp:inline ', '<wp:anchor simplePos="0" relativeHeight="251659264" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1" ')
     .replace('<wp:extent ', '<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent ')
@@ -139,15 +139,26 @@ test('deleting a paragraph after a table keeps the text box, fallback and all su
   const table = '<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
   const notes = '<w:p w14:paraId="40000002"><w:r><w:t>Notes.</w:t></w:r></w:p>';
   const end = '<w:p w14:paraId="40000003"><w:r><w:t>End of form.</w:t></w:r></w:p>';
-  const source = await docx(`${caption}\n${table}\n${notes}\n${end}`);
+  const status = editFirst ? '\n<w:p w14:paraId="40000004"><w:r><w:t>Draft copy.</w:t></w:r></w:p>' : '';
+  const source = await docx(`${caption}\n${table}\n${notes}\n${end}${status}`);
   const doc = await openDocx(source.bytes);
   try {
+    let expected = source.xml.replace(notes, '');
+    if (editFirst) {
+      const match = doc.grep({ query: 'Draft' }).matches[0]!;
+      const proposal = await doc.propose({ author: 'Test', edits: [{ match: match.match, newText: 'Final' }] });
+      await doc.accept(proposal.id, { tracked: false });
+      expected = expected.replace('Draft', 'Final');
+    }
     const { items, version } = doc.list();
     const paragraph = items.find(item => item.story === 'body' && item.text.endsWith('Notes.'))!.ref;
     await doc.edit({ version, edits: [{ op: 'delete_paragraph', paragraph }] });
     const part = doc.session.paragraphSavePlanWithLocalProvenance().splicedParts!.find(part => part.part === 'word/document.xml')!;
     expect(part.removed).toEqual([4]);
-    expect(await exportedXml(await doc.export())).toBe(source.xml.replace(notes, ''));
+    expect(part.changed).toEqual(editFirst ? [6] : []);
+    expect(part.paragraphPatches?.map(patch => patch.ordinal) ?? []).toEqual(part.changed);
+    expect(part.legacyParagraphs ?? []).toEqual([]);
+    expect(await exportedXml(await doc.export())).toBe(expected);
   } finally { doc.close(); }
 });
 

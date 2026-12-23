@@ -5379,7 +5379,12 @@ fn admit_row_splices(
     Some(())
 }
 
-/// Plans paragraph splices that preserve block order and unique source views.
+/// `source.parts[index]` as a part a save can splice: one whose stories still hold, in order
+/// and each with the block embeds it was seeded with, the paragraphs seeded from it that they
+/// hold, each the only view of its source paragraph. A removed source paragraph held no block
+/// embeds except for a table that now leads its successor, and a paragraph the source lacks
+/// holds none and sits next to a source paragraph of its story with no block embed between
+/// them, unless it is an empty editor-only one.
 fn spliced_part<'a>(
     source: &SourceIndex,
     index: usize,

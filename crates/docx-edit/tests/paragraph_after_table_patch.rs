@@ -208,6 +208,34 @@ fn typing_in_the_removed_paragraph_does_not_change_the_table() {
 }
 
 #[test]
+fn typing_elsewhere_before_or_after_deletion_patches_only_the_two_paragraphs() {
+    let blocks = format!("{TEXTBOX}\n{TABLE}\n{NOTES}\r\n{END}\n{SPACER}");
+    let bytes = package(&blocks);
+    let expected = format!("{HEAD}{blocks}{TAIL}")
+        .replace(NOTES, "")
+        .replace("Spacer.", "Spacer. changed");
+    for edit_first in [true, false] {
+        let doc = open(&bytes);
+        if edit_first {
+            insert(&doc, "body", "10000003");
+        }
+        apply(&doc, delete("body", "10000006"), &UndoSession::new()).unwrap();
+        if !edit_first {
+            insert(&doc, "body", "10000003");
+        }
+        let plan = doc.paragraph_save_plan();
+        let splice = plan.spliced_parts.iter().find(|p| p.part == PART).unwrap();
+        assert_eq!(splice.removed, [4]);
+        assert_eq!(splice.changed, [6]);
+        assert_eq!(splice.paragraph_patches.len(), 1);
+        assert!(splice.legacy_paragraphs.is_empty());
+        assert!(splice.inserted.is_empty());
+        assert!(splice.table_patches.is_empty());
+        assert_eq!(saved_xml(&doc), expected, "edit_first={edit_first}");
+    }
+}
+
+#[test]
 fn undo_and_redo_each_deletion_across_two_tables() {
     let blocks = format!("{TABLE}{NOTES}{END}{TABLE}{SPACER}<w:p/>");
     let doc = open(&package(&blocks));
@@ -283,14 +311,22 @@ fn spanning_fields_keep_the_same_refusal_with_or_without_a_table() {
     );
     let close = r#"<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
     let inside = TABLE.replace("<w:p><w:r><w:t>Cell</w:t></w:r></w:p>", begin);
-    for before in [begin.to_owned(), format!("{begin}{TABLE}"), inside] {
+    for (case, before) in [
+        ("no table", begin.to_owned()),
+        ("field starts before table", format!("{begin}{TABLE}")),
+        ("field starts in cell", inside),
+    ] {
         let blocks = format!("{before}{NOTES}{END}{close}");
         let doc = delete_notes(&package(&blocks), false).unwrap();
-        assert!(matches!(
-            doc.save_docx(),
-            Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, .. }))
-                if kind == "spanningField"
-        ));
+        let result = doc.save_docx();
+        assert!(
+            matches!(
+                &result,
+                Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, .. }))
+                    if kind == "spanningField"
+            ),
+            "{case}: {result:?}"
+        );
     }
 }
 
