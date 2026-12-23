@@ -405,6 +405,7 @@ fn only_one_equation_of_the_math_namespace_is_read() {
         (equation(strict), true),
         (equation("urn:other"), false),
         (two, false),
+        (math(""), false),
     ] {
         let content = choice(&format!("<a:p>{source}</a:p>"));
         let run = &content.slides[0].shapes[1].stories[0].paragraphs[0].runs[0];
@@ -418,6 +419,7 @@ fn only_one_equation_of_the_math_namespace_is_read() {
                 "{source}"
             ),
         }
+        assert_eq!(content.diagnostics.iter().any(equation_diagnostic), !read);
     }
 }
 

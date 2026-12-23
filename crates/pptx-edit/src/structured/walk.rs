@@ -1335,9 +1335,11 @@ impl<T: ReadTxn> Walker<'_, T> {
         anchor: PptxAnchor,
         pending: &mut Vec<ExportDiagnostic>,
     ) -> ExportRun {
-        let equation = equation.and_then(|(omml, display)| {
-            Some((ooxml_text::math::omml_to_latex(omml, false)?, *display))
-        });
+        let equation = equation
+            .and_then(|(omml, display)| {
+                Some((ooxml_text::math::omml_to_latex(omml, false)?, *display))
+            })
+            .filter(|(equation, _)| equation.latex.as_deref() != Some(""));
         let content = match equation {
             Some((equation, display)) => ExportRunKind::Equation {
                 latex: equation.latex,

@@ -255,7 +255,7 @@ pub enum ExportList {
 }
 
 /// A run of one kind and formatting. Line breaks are one `\n` unit and fields cover their cached
-/// result; an unsupported inline is zero-width.
+/// result; equations and unsupported inlines are zero-width.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportRun {

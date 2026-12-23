@@ -316,7 +316,7 @@ class _FindRequest(TypedDict):
 class FindRequest(_FindRequest, total=False):
     """Literal search, case-insensitive unless ``matchCase``; ``limit`` defaults to 100.
 
-    Omit ``lookIn`` or pass ``values`` to search display text of every stored cell;
+    Omit ``lookIn`` or pass ``values`` to search formatted text of every stored cell;
     ``formulas`` searches the entered text the formula bar shows.
     """
 

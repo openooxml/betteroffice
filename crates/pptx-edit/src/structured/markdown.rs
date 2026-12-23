@@ -903,6 +903,10 @@ fn blank_run(run: &ExportRun) -> bool {
     ) && run.content.shown_text().trim().is_empty()
 }
 
+fn has_math(runs: &[ExportRun]) -> bool {
+    runs.iter().any(|run| delimiter(run).is_some())
+}
+
 /// The dollar signs around a run that Markdown can show as LaTeX.
 fn delimiter(run: &ExportRun) -> Option<&'static str> {
     match &run.content {
@@ -1320,7 +1324,10 @@ impl Renderer {
             Some(list) if !title => {
                 let depth = self.list_depth(paragraph.level);
                 let indent = " ".repeat(self.indents[depth]);
-                let marker = self.list_marker(list, depth);
+                let mut marker = self.list_marker(list, depth);
+                if has_math(&paragraph.runs) {
+                    marker = marker.replace('$', r"\$");
+                }
                 output.push_str(self.start_item(depth, &marker, text));
                 let anchor = self.marker(&paragraph.anchor, Some(&indent));
                 let text = line_start(text.to_owned());
@@ -1430,7 +1437,7 @@ impl Renderer {
         let mut output = String::new();
         let mut lead = None;
         let mut at_line_start = false;
-        let math = runs.iter().any(|run| delimiter(run).is_some());
+        let math = has_math(runs);
         for run in runs {
             let broken = run.content == ExportRunKind::LineBreak;
             let mut rendered = if broken && single_line {
@@ -1697,13 +1704,18 @@ impl Renderer {
             {
                 output.push_str(&self.marker(&paragraph.anchor, None));
                 output.push_str("<p>");
+                let math = has_math(&paragraph.runs);
                 match &paragraph.list {
                     Some(ExportList::Bullet { character, .. })
                     | Some(ExportList::Number {
                         marker: Some(character),
                         ..
                     }) => {
-                        let _ = write!(output, "{} ", html_text(character));
+                        let mut marker = html_text(character);
+                        if math {
+                            marker = marker.replace('$', "&#36;");
+                        }
+                        let _ = write!(output, "{marker} ");
                     }
                     Some(ExportList::Number { marker: None, .. }) => {
                         self.lossy("Unresolved list numbers are left out of HTML tables.");
@@ -1711,7 +1723,14 @@ impl Renderer {
                     None => {}
                 }
                 for run in &paragraph.runs {
-                    output.push_str(&self.run(run, true));
+                    let mut rendered = self.run(run, true);
+                    if math && delimiter(run).is_none() {
+                        rendered = rendered.replace('$', "&#36;");
+                    }
+                    if math && math_neighbours(&output, &rendered) {
+                        output.push(' ');
+                    }
+                    output.push_str(&rendered);
                     if self.over(output.len()) {
                         self.cut = true;
                         return output;
@@ -2456,6 +2475,42 @@ mod tests {
             "{}",
             markdown.markdown
         );
+    }
+
+    #[test]
+    fn dollar_signs_beside_supplied_equations_are_text() {
+        let add = |paragraph: &mut ExportParagraph| {
+            let mut run = paragraph.runs[0].clone();
+            if let PptxAnchor::Range(range) = &mut run.anchor {
+                range.start = range.end;
+            }
+            run.content = ExportRunKind::Equation {
+                latex: Some("x".to_owned()),
+                text: "x".to_owned(),
+                display: false,
+            };
+            paragraph.runs.push(run);
+            paragraph.list = Some(ExportList::Number {
+                scheme: "arabicPeriod".to_owned(),
+                start_at: 1,
+                value: 1,
+                marker: Some("$1.".to_owned()),
+            });
+        };
+        let mut content = paragraph("<a:r><a:t>costs $5</a:t></a:r>");
+        add(&mut content.slides[0].shapes[0].stories[0].paragraphs[0]);
+        let (text, _) = rendered(&content, 1 << 20);
+        let text = text.markdown;
+        assert!(text.contains(r"- \$1. costs \$5 $x$"), "{text}");
+
+        let table = table_shape(2, true).replace("right 0", "costs $5");
+        let mut content = exported(&deck_with_shapes(&table));
+        let table = content.slides[0].shapes[0].table.as_mut().unwrap();
+        let story = table.rows[0].cells[1].story.as_mut().unwrap();
+        add(&mut story.paragraphs[0]);
+        let (text, _) = rendered(&content, 1 << 20);
+        let text = text.markdown;
+        assert!(text.contains("<p>&#36;1. costs &#36;5 $x$</p>"), "{text}");
     }
 
     #[test]
