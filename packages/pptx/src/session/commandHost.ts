@@ -1848,6 +1848,23 @@ export function registerPresentationCommandHandlers(
     return start !== end || text.length > 0;
   }
 
+  function unchanged(admitted: Admission, before: string, proposalCount?: number): boolean {
+    if (admitted.kind === 'font' || admitted.kind === 'history') return false;
+    // A pipe or earlier chunk can retain pending updates without advancing the document clock.
+    if (admitted.kind === 'remote' && admitted.bytes?.length !== 1) return false;
+    if (admitted.kind === 'invoke') {
+      if (isDirectMutation(admitted.method)) return false;
+      // These operations can reserve an id before a fallible step outside the transaction.
+      if (['duplicateSlide', 'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn']
+        .includes(admitted.method)) return false;
+    }
+    try {
+      const opened = presentation();
+      return opened.version() === before &&
+        (proposalCount === undefined || opened.listProposals().length === proposalCount);
+    } catch { return false; }
+  }
+
   function runCommand(command: PresentationCommandEnvelope): TransferResult<PresentationCommandAck> | Promise<TransferResult<PresentationCommandAck>> {
     presentation();
     if (command.kind !== 'activateSlide') refreshTopology();
@@ -1877,13 +1894,17 @@ export function registerPresentationCommandHandlers(
     };
     const admitted = admit(command);
     if (typeof admitted === 'string') return refuse(admitted);
-    const previous = { version, selection, objectSelection, activeSlideId, editState: lastEditState };
+    const previous = { version, selection, objectSelection, activeSlideId, editState: lastEditState,
+      pointerRange, marks: { ...storedMarks },
+      proposalCount: admitted.kind === 'invoke' && ['propose', 'acceptProposal', 'rejectProposal'].includes(admitted.method)
+        ? presentation().listProposals().length : undefined };
     const changedSlideId = 'selection' in admitted ? admitted.selection?.slideId
       : 'object' in admitted ? admitted.object.slideId : undefined;
     const previousRevision = changedSlideId === undefined ? undefined : revisions.get(changedSlideId);
+    let committed = false;
     try {
       const beforeText = admitted.kind === 'text' ? target(admitted.selection)!.text : '';
-      const committed = apply(command, admitted);
+      committed = apply(command, admitted);
       if (admitted.kind === 'invoke' && admitted.error) return refuse('invalid-payload', undefined, admitted.error);
       const historyDirtySlideIds = committed && admitted.kind === 'history'
         ? refreshHistory(command.seq, admitted.receipt!, true)
@@ -1957,6 +1978,14 @@ export function registerPresentationCommandHandlers(
       activeSlideId = previous.activeSlideId;
       lastEditState = previous.editState;
       if (changedSlideId !== undefined && previousRevision !== undefined) revisions.set(changedSlideId, previousRevision);
+      if (!committed && throughSeq < command.seq && error instanceof Error && !isEngineTrap(error) &&
+        unchanged(admitted, previous.version, previous.proposalCount)) {
+        pointerRange = previous.pointerRange;
+        typing = undefined;
+        clearMarks();
+        Object.assign(storedMarks, previous.marks);
+        return refuse('invalid-payload');
+      }
       failedSeq = command.seq;
       throughSeq = command.seq;
       readOnly = true;

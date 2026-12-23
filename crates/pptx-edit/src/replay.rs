@@ -852,9 +852,10 @@ impl DeckSession {
         self.replay_state.borrow_mut().applying = false;
         let result = match dispatched {
             Ok(result) => result,
-            Err(error) => {
+            Err(mut error) => {
                 if self.replay_diagnostics() != before {
                     self.replay_state.borrow_mut().failed = true;
+                    error.code = "stage".into();
                 }
                 return Err(error);
             }

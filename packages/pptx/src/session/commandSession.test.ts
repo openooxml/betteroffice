@@ -1369,6 +1369,65 @@ test('p1_field_split_refuses_before_mutation_and_save_keeps_field', async () => 
   }
 });
 
+for (const scenario of ['star adjustment', 'Backspace after deleting a field', 'Backspace after splitting before a field']) {
+  test(`an engine refusal keeps editing and saving available for ${scenario}`, async () => {
+    const star = scenario === 'star adjustment';
+    const zip = await JSZip.loadAsync(star ? await deck(['Star']) : await fieldDeck('', '1', ''));
+    const path = 'ppt/slides/slide1.xml';
+    const source = await zip.file(path)!.async('string');
+    zip.file(path, star ? source.replace('prst="rect"><a:avLst/>', 'prst="star5"><a:avLst>' +
+      '<a:gd name="adj" fmla="val 19098"/><a:gd name="hf" fmla="val 105146"/><a:gd name="vf" fmla="val 110557"/></a:avLst>')
+      : source.replace('<a:p>', '<a:p><a:r><a:t>Top</a:t></a:r></a:p><a:p>'));
+    const host = await engineHost();
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createSharedPresentationCommandClient(await zip.generateAsync({ type: 'uint8array' }), host.options, host.transport);
+      const story = content((await client.read()).result).stories[0]!;
+      let intent: PresentationCommandIntent;
+      if (star) {
+        const selected = await client.dispatch({ kind: 'selectObject', payload: { ...input,
+          frame: client.state.frame!, shapeId: story.shapeId } });
+        const adjustments = selected.editState.object!.adjustments;
+        expect(Object.keys(adjustments)).toContain('hf');
+        expect(Object.keys(adjustments)).toContain('vf');
+        intent = { kind: 'invoke', payload: { ...input, method: 'setShapeAdjust',
+          args: [story.slideId, story.shapeId, { ...adjustments, adj: 0.3 }] } };
+      } else {
+        expect(story.text).toBe('Top\n1');
+        const remove = scenario === 'Backspace after deleting a field';
+        const at = { source: 'confirmed' as const, selection: selection(story, remove ? 5 : 4) };
+        const first = await client.dispatch(remove ? { kind: 'deleteBackward', payload: { ...input, at, unit: 'codePoint' } }
+          : { kind: 'paragraphBreak', payload: { ...input, at } });
+        expect(first.outcomes[0]?.committed).toBe(true);
+        expect(content((await client.read()).result).stories[0]!.text).toBe(remove ? 'Top\n' : 'Top\n\n1');
+        await client.dispatch({ kind: 'setSelection', payload: { ...input, selection: selection(story, 4) } });
+        intent = { kind: 'deleteBackward', payload: { ...input, unit: 'codePoint',
+          at: { source: 'confirmed', selection: selection(story, 4) } } };
+      }
+      const before = client.state;
+      const bytes = await client.save();
+      const text = content((await client.read()).result).stories[0]!.text;
+      const seq = before.throughSeq + 1;
+      const [refused, dependent] = await Promise.all([
+        client.dispatch(intent),
+        client.dispatch({ kind: 'insertText', payload: { ...input, at: { source: 'afterSeq', seq }, text: 'lost' } }),
+      ]);
+      expect(refused.outcomes).toEqual([{ seq, status: 'refused', reason: 'invalid-payload', committed: false }]);
+      expect(dependent.outcomes[0]).toMatchObject({ status: 'cancelled', reason: 'dependency-refused', committed: false });
+      expect(refused.selection).toEqual(before.selection);
+      expect(refused.version).toBe(before.version);
+      expect(refused.frame!.slideRevision).toBe(before.frame!.slideRevision);
+      expect(client.state.editState.readOnly).toBe(false);
+      expect(await client.save()).toEqual(bytes);
+      expect((await client.dispatch(insert(selection(story), 'X'))).outcomes[0]?.committed).toBe(true);
+      expect(content((await client.read()).result).stories[0]!.text).toBe('X' + text);
+      expect(await client.save()).not.toEqual(bytes);
+      expect((await client.dispatch({ kind: 'undo', payload: input })).outcomes[0]?.committed).toBe(true);
+      expect(content((await client.read()).result).stories[0]!.text).toBe(text);
+    } finally { try { await client?.dispose(); } finally { host.dispose(); } }
+  });
+}
+
 test('removed_field_history_allows_editing_another_paragraph', async () => {
   const zip = await JSZip.loadAsync(await fieldDeck('a', '12', 'z'));
   const path = 'ppt/slides/slide1.xml';
@@ -1996,13 +2055,75 @@ async function unknownOutcome(call: Promise<unknown>, seq: number, typed = true)
   }
 }
 
+test('a refused composition commit restores the caret and marks and allows another composition', async () => {
+  const session = await open(['alpha']);
+  const insertion = spyOn(session.handle(), 'insertText').mockImplementationOnce(() => { throw new Error('refused'); });
+  try {
+    const story = (await session.read()).stories[0]!;
+    const at = { source: 'confirmed' as const, selection: selection(story, 1) };
+    const marked = await session.rpc.call.command(envelope(session.state, 1, {
+      kind: 'formatText', payload: { ...input, at, patch: { bold: true } } }));
+    const payload = { ...input, at, compositionId: 'first' };
+    const started = await session.rpc.call.command(envelope(marked, 2, { kind: 'compositionStart', payload }));
+    const refused = await session.rpc.call.command(envelope(started, 3, { kind: 'compositionCommit',
+      payload: { ...payload, at: { source: 'confirmed', selection: selection(story, 2) }, text: 'X' } }));
+    expect(refused.outcomes[0]?.reason).toBe('invalid-payload');
+    expect(refused.selection).toEqual(started.selection);
+    expect(refused.editState.toolbar.storedMarks).toEqual({ bold: true });
+    const next = { ...payload, compositionId: 'next' };
+    const restarted = await session.rpc.call.command(envelope(refused, 4, { kind: 'compositionStart', payload: next }));
+    const committed = await session.rpc.call.command(envelope(restarted, 5, {
+      kind: 'compositionCommit', payload: { ...next, text: 'Y' } }));
+    expect(committed.outcomes[0]?.committed).toBe(true);
+    expect((await session.read(5)).stories[0]!.text).toBe('aYlpha');
+  } finally { insertion.mockRestore(); await session.dispose(); }
+});
+
+test('a proposal refusal is recoverable only before the proposal is stored', async () => {
+  const session = await open(['alpha']);
+  const handle = session.handle();
+  const slideId = session.state.activeSlideId;
+  handle.propose('Writer', null, [{ type: 'setSlideNotes', slideId, text: 'Already pending' }]);
+  const propose = handle.propose;
+  const failing = spyOn(handle, 'propose').mockImplementationOnce(() => { throw new Error('refused'); })
+    .mockImplementationOnce((...args) => { propose(...args); throw new Error('stored'); });
+  try {
+    const intent: PresentationCommandIntent = { kind: 'invoke', payload: { ...input, method: 'propose',
+      args: ['Writer', null, [{ type: 'setSlideNotes', slideId, text: 'Notes' }]] } };
+    const refused = await session.rpc.call.command(envelope(session.state, 1, intent));
+    expect(refused.outcomes[0]?.reason).toBe('invalid-payload');
+    expect(handle.listProposals()).toHaveLength(1);
+    await unknownOutcome(session.rpc.call.command(envelope(refused, 2, intent)), 2, false);
+    expect(handle.listProposals()).toHaveLength(2);
+    expect(handle.version()).toBe(session.state.version);
+    await unknownOutcome(session.rpc.call.saveCommandEditor(session.fence(2)), 2, false);
+  } finally { failing.mockRestore(); await session.dispose(); }
+});
+
+for (const failure of ['partial edit', 'trap']) test(`a ${failure} during insertion ends the command session`, async () => {
+  const session = await open(['alpha']);
+  const handle = session.handle();
+  const original = handle.insertText;
+  const failing = spyOn(handle, 'insertText').mockImplementationOnce((...args) => {
+    if (failure === 'trap') throw new WebAssembly.RuntimeError('unreachable');
+    original(...args);
+    throw new Error('after insertion');
+  });
+  try {
+    const story = (await session.read()).stories[0]!;
+    await unknownOutcome(session.rpc.call.command(envelope(session.state, 1, insert(selection(story), 'X'))), 1, false);
+    expect(handle.version() === session.state.version).toBe(failure === 'trap');
+    await unknownOutcome(session.rpc.call.saveCommandEditor(session.fence(1)), 1, false);
+  } finally { failing.mockRestore(); await session.dispose(); }
+});
+
 const replacementThrows: ['before' | 'after', string][] = [['before', 'alpha'], ['after', 'aXha']];
 
 function trapInsertion(document: PptxDocument, when: 'before' | 'after') {
   const insert = document.insertTextJson.bind(document);
   return spyOn(document, 'insertTextJson').mockImplementation((args) => {
     if (when === 'after') insert(args);
-    throw new Error('insertion trapped');
+    throw when === 'after' ? new Error('insertion failed') : new WebAssembly.RuntimeError('insertion trapped');
   });
 }
 
