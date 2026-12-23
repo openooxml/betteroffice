@@ -1086,6 +1086,22 @@ fn a_page_break_fits_after_a_table_in_the_last_column_or_before_another_break() 
 }
 
 #[test]
+fn a_page_break_that_ends_a_section_stays_once_one_line_fits() {
+    let single = single_line_twips();
+    let end = format!("{}</w:pPr>", section(""));
+    let paragraph = break_line(360, "auto", 0, "", PAGE_BREAK).replace("</w:pPr>", &end);
+    for kind in ["nextPage", "continuous"] {
+        let last = section(&format!(r#"<w:type w:val="{kind}"/>"#));
+        for extra in [8, 124, 144] {
+            let prefix = bottom_lines(single + extra, 0, "", "");
+            let output = render_body(&format!("{prefix}{paragraph}{NEXT}{last}"));
+            assert_eq!(text_page(&output, "LAST"), 1);
+            assert_eq!(text_page(&output, "NEXT"), 2, "{kind} {extra}");
+        }
+    }
+}
+
+#[test]
 fn an_empty_line_before_text_that_starts_with_a_break_needs_its_full_height() {
     let prefix = bottom_lines(single_line_twips() + 8, 0, "", "");
     let empty = break_line(360, "auto", 0, "", PAGE_BREAK);

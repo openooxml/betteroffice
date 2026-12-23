@@ -6820,6 +6820,22 @@ mod pagination_rule_tests {
     }
 
     #[test]
+    fn a_page_break_that_ends_a_section_needs_one_line() {
+        for kind in ["nextPage", "continuous"] {
+            for (filler, page) in [(75.0, 0), (85.0, 1)] {
+                let mut blocks = spaced_page_break_after(filler);
+                blocks.push(json!({
+                    "block": {"kind": "sectionBreak", "id": "section", "type": kind},
+                    "measure": {"kind": "sectionBreak"},
+                }));
+                blocks.push(paragraph(2, 1, 10.0, json!({})));
+                let slices = paragraph_slices(&layout(blocks), 1.0);
+                assert_eq!(slices, [(page, 0, 1)], "{kind} {filler}");
+            }
+        }
+    }
+
+    #[test]
     fn a_first_line_that_fits_below_a_float_band_keeps_the_shape_behind() {
         let mut value = input(vec![
             paragraph(0, 2, 25.0, json!({})),
