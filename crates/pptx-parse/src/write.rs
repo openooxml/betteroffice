@@ -2124,10 +2124,8 @@ fn single_drawing(node: &mut XmlNode) -> Option<(u32, &mut XmlElement)> {
     Some((id, shape))
 }
 
-fn transform_pair(shape: &XmlElement, name: &str, x: &str, y: &str) -> Option<(i64, i64)> {
-    let parent = shape.child("spPr").unwrap_or(shape);
-    let pair = parent.child("xfrm")?.child(name);
-    Some((numeric_attribute(pair, x)?, numeric_attribute(pair, y)?))
+fn shape_transform(shape: &XmlElement) -> Option<&XmlElement> {
+    shape.child("spPr").unwrap_or(shape).child("xfrm")
 }
 
 fn preset(shape: &XmlElement) -> Option<&str> {
@@ -2146,54 +2144,52 @@ fn patch_twins(
     let Some((id, source)) = single_drawing(branch) else {
         return;
     };
-    let keep_size = patch.table_structure.is_some();
-    let moving = patch.offset.is_some() || (!keep_size && patch.extent.is_some());
+    let old = shape_transform(source);
     let geometry = preset(source);
-    let position = patch.inherited.map(|t| (t.x, t.y));
-    let size = patch.inherited.map(|t| (t.width, t.height));
+    let can_resize = patch.table_structure.is_none();
     for (other, twin) in before.iter_mut().chain(after).filter_map(single_drawing) {
         if other != id {
             continue;
         }
         let has_placeholder = placeholder_mut(twin).is_some();
-        let has_sp_pr = matches!(twin.local_name(), "sp" | "pic" | "cxnSp");
-        if moving
-            && has_sp_pr
-            && let Some(props) = twin.child_mut("spPr")
-            && props.child("xfrm").is_none()
-            && let Some(transform) = source.child("spPr").and_then(|p| p.child("xfrm"))
-        {
-            props.children.insert(0, XmlNode::Element(transform.clone()));
-        }
-        let pair = |new: Option<(i64, i64)>, name, x, y, inherited| {
-            let old = transform_pair(source, name, x, y);
-            let own = transform_pair(twin, name, x, y);
-            match (new, old, own) {
-                (Some((x, y)), Some((sx, sy)), Some((tx, ty)))
-                    if tx.abs_diff(sx).max(ty.abs_diff(sy)) <= 36_000 =>
-                {
-                    Some((x.saturating_add(tx - sx), y.saturating_add(ty - sy)))
-                }
-                (None, _, None) if moving => old.or(inherited),
-                (None, None, _) if moving => inherited,
-                _ => new,
+        let can_outline = matches!(twin.local_name(), "sp" | "pic" | "cxnSp");
+        let own = shape_transform(twin);
+        let inherited = patch.inherited.filter(|t| {
+            old.is_none() && own.is_none() && can_resize && t.width > 0 && t.height > 0
+        });
+        let delta = |name, x, y| {
+            if inherited.is_some() {
+                return Some((0, 0));
             }
+            let (a, b) = (old?.child(name), own?.child(name));
+            let dx = numeric_attribute(b, x)?.checked_sub(numeric_attribute(a, x)?)?;
+            let dy = numeric_attribute(b, y)?.checked_sub(numeric_attribute(a, y)?)?;
+            let within_margin = dx.unsigned_abs().max(dy.unsigned_abs()) <= 36_000;
+            Some(if within_margin { (dx, dy) } else { (0, 0) })
         };
-        let extent = pair(patch.extent, "ext", "cx", "cy", size).filter(|_| !keep_size);
         let same_preset = geometry.is_some() && geometry == preset(twin);
-        let reduced = ShapePatch {
-            offset: pair(patch.offset, "off", "x", "y", position),
-            extent: extent.map(|(w, h)| (w.max(0), h.max(0))),
-            inherited: patch.inherited.filter(|_| !keep_size),
-            materializes: patch.materializes,
+        let mut reduced = ShapePatch {
+            inherited,
             placeholder: patch.placeholder.clone().filter(|_| has_placeholder),
-            outline: patch.outline.as_ref().filter(|_| has_sp_pr).cloned(),
+            outline: patch.outline.as_ref().filter(|_| can_outline).cloned(),
             adjust_values: patch.adjust_values.as_ref().filter(|_| same_preset).cloned(),
             ..ShapePatch::default()
         };
+        if let Some((dx, dy)) = delta("off", "x", "y")
+            && let Some((dw, dh)) = delta("ext", "cx", "cy")
+        {
+            reduced.offset = patch
+                .offset
+                .map(|(x, y)| (x.saturating_add(dx), y.saturating_add(dy)));
+            reduced.extent = patch
+                .extent
+                .filter(|_| can_resize)
+                .map(|(w, h)| (w.saturating_add(dw).max(0), h.saturating_add(dh).max(0)));
+        }
+        let ignored_width = ignored_frame_width(twin);
         if patch_shape_properties(twin, &reduced, prefixes, part).is_ok()
             && let Some((width, _)) = reduced.extent
-            && twin.local_name() == "graphicFrame"
+            && ignored_width != Some(width)
         {
             fit_table_grid(twin, width);
         }

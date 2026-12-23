@@ -862,6 +862,20 @@ fn resizing_a_table_widens_the_columns_in_both_copies() {
 }
 
 #[test]
+fn changing_only_the_height_keeps_both_tables_narrower_than_their_frames() {
+    let table = table_frame(1).replace(r#"cx="1000""#, r#"cx="2400""#);
+    let xml = patch_first(
+        &alternate(&table, &table),
+        ShapePatch {
+            extent: Some((2400, 1800)),
+            ..ShapePatch::default()
+        },
+    );
+    assert_eq!(xml.matches(r#"<a:ext cx="2400" cy="1800"/>"#).count(), 2);
+    assert_eq!(xml.matches(r#"<a:gridCol w="1000"/>"#).count(), 2);
+}
+
+#[test]
 fn adding_a_column_leaves_the_other_table_at_its_original_size() {
     let table = table_frame(1);
     let xml = patch_first(
@@ -918,14 +932,12 @@ fn moving_one_shape_leaves_unrelated_or_ambiguous_alternatives_alone() {
     }
 }
 
+const EMPTY_PLACEHOLDER: &str = r#"<p:sp><p:nvSpPr><p:cNvPr id="3" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>"#;
+
 #[test]
-fn a_moved_placeholder_keeps_its_inherited_size_in_every_matching_version() {
-    let empty = UNTOUCHED.replace(
-        r#"<a:xfrm><a:off x="100" y="200"/><a:ext cx="3000" cy="4000"/></a:xfrm>"#,
-        "",
-    );
+fn moving_a_placeholder_keeps_its_inherited_rotation_and_flips_in_both_copies() {
     let xml = patch_first(
-        &alternatives(&[&empty, UNTOUCHED], &empty),
+        &alternatives(&[EMPTY_PLACEHOLDER, UNTOUCHED], EMPTY_PLACEHOLDER),
         ShapePatch {
             placeholder: Some(Placeholder {
                 placeholder_type: Some("body".to_owned()),
@@ -939,30 +951,81 @@ fn a_moved_placeholder_keeps_its_inherited_size_in_every_matching_version() {
                 y: 20,
                 width: 500,
                 height: 600,
-                rotation_deg: 0.0,
-                flip_horizontal: false,
-                flip_vertical: false,
+                rotation_deg: 90.0,
+                flip_horizontal: true,
+                flip_vertical: true,
             }),
             materializes: true,
             ..ShapePatch::default()
         },
     );
     assert_eq!(xml.matches(r#"<p:ph type="body" idx="7"/>"#).count(), 3);
-    assert_eq!(xml.matches(r#"<a:off x="30" y="40"/>"#).count(), 3);
-    assert_eq!(xml.matches(r#"<a:ext cx="500" cy="600"/>"#).count(), 3);
+    let transform = r#"<a:xfrm flipH="1" flipV="1" rot="5400000"><a:off x="30" y="40"/><a:ext cx="500" cy="600"/></a:xfrm>"#;
+    assert_eq!(xml.matches(transform).count(), 2);
+    assert!(xml.contains(r#"<a:off x="100" y="200"/><a:ext cx="3000" cy="4000"/>"#));
+}
 
-    let rotation = r#"flipH="1" flipV="1" rot="5400000""#;
-    let rotated = UNTOUCHED.replace("<a:xfrm>", &format!("<a:xfrm {rotation}>"));
+#[test]
+fn a_placeholder_without_an_inherited_size_leaves_the_other_copy_untouched() {
+    for choice in [UNTOUCHED, EMPTY_PLACEHOLDER] {
+        let xml = patch_first(
+            &alternate(choice, EMPTY_PLACEHOLDER),
+            ShapePatch {
+                offset: Some((30, 40)),
+                extent: Some((700, 800)),
+                inherited: Some(InheritedTransform {
+                    x: 0,
+                    y: 0,
+                    width: 0,
+                    height: 0,
+                    rotation_deg: 0.0,
+                    flip_horizontal: false,
+                    flip_vertical: false,
+                }),
+                ..ShapePatch::default()
+            },
+        );
+        let (choice_xml, fallback) = xml.split_once("<mc:Fallback>").unwrap();
+        assert!(choice_xml.contains(choice));
+        assert!(fallback.contains(r#"<a:off x="30" y="40"/><a:ext cx="700" cy="800"/>"#));
+    }
+}
+
+#[test]
+fn resizing_a_picture_with_its_own_drawing_prefix_leaves_the_empty_placeholder_alone() {
+    let fallback = INK_PICTURE
+        .replace(r#"id="2""#, r#"id="3""#)
+        .replace("a:", "draw:");
+    let wrapper = alternate(EMPTY_PLACEHOLDER, &fallback).replace(
+        "<mc:Fallback>",
+        r#"<mc:Fallback xmlns:draw="http://schemas.openxmlformats.org/drawingml/2006/main">"#,
+    );
     let xml = patch_first(
-        &alternate(&empty, &rotated),
+        &wrapper,
         ShapePatch {
             extent: Some((700, 800)),
             ..ShapePatch::default()
         },
     );
-    assert_eq!(xml.matches(r#"<a:off x="100" y="200"/>"#).count(), 2);
-    assert_eq!(xml.matches(r#"<a:ext cx="700" cy="800"/>"#).count(), 2);
-    assert_eq!(xml.matches(rotation).count(), 2);
+    assert!(xml.contains(EMPTY_PLACEHOLDER));
+    assert!(xml.contains(r#"<draw:ext cx="700" cy="800"/>"#));
+}
+
+#[test]
+fn moving_a_shape_leaves_the_other_copy_alone_if_either_size_is_missing() {
+    let half = UNTOUCHED.replace(r#"<a:ext cx="3000" cy="4000"/>"#, "");
+    for (choice, fallback) in [(UNTOUCHED, half.as_str()), (half.as_str(), UNTOUCHED)] {
+        let xml = patch_first(
+            &alternate(choice, fallback),
+            ShapePatch {
+                offset: Some((30, 40)),
+                ..ShapePatch::default()
+            },
+        );
+        let (choice_xml, fallback) = xml.split_once("<mc:Fallback>").unwrap();
+        assert!(choice_xml.contains(choice));
+        assert!(fallback.contains(r#"<a:off x="30" y="40"/>"#));
+    }
 }
 
 #[test]
