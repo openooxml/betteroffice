@@ -232,11 +232,16 @@ fn a_whole_write_names_a_lost_section_change_and_not_the_margins_it_kept() {
         )
     };
     let change = format!(
-        r#"{}<w:sectPrChange w:id="9" w:author="A" w:date="2026-01-02T03:04:05Z"><w:sectPr>{}</w:sectPr></w:sectPrChange></w:sectPr>"#,
+        r#"{}<w:sectPrChange w:id="9" w:author="A" w:date="2026-01-02T03:04:05Z" w16du:dateUtc="2026-01-02T03:04:05Z"><w:sectPr>{}</w:sectPr></w:sectPrChange></w:sectPr>"#,
         margins(1000),
         margins(2000)
     );
-    let source = main_part(EMPTY_MARKED).replace("</w:sectPr>", &change);
+    let source = main_part(EMPTY_MARKED)
+        .replace("</w:sectPr>", &change)
+        .replace(
+            r#"mc:Ignorable="w14""#,
+            r#"xmlns:w16du="http://schemas.microsoft.com/office/word/2023/wordml/word16du" mc:Ignorable="w14 w16du""#,
+        );
     let mut document = Document::open(&docx(&source)).unwrap();
     document.replace_paragraph_text("0000000E", "X").unwrap();
     document.model_mut();
