@@ -22,6 +22,8 @@ thread_local! {
 /// How an adoption enters local undo history.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Adoption {
+    #[cfg(feature = "engine")]
+    Typing,
     /// A tracked step bounded only where the capture mode closes groups by itself.
     Proposal,
     /// Exactly one tracked step, whatever the capture mode.
@@ -47,6 +49,7 @@ impl DeckSession {
             0,
         )?;
         stage.collaborative.set(self.is_collaborative());
+        stage.typing_link.replace(self.typing_link.borrow().clone());
         Ok(stage)
     }
 
@@ -103,16 +106,19 @@ impl DeckSession {
         adoption: Adoption,
     ) -> EditResult<()> {
         let boundary = || match adoption {
+            #[cfg(feature = "engine")]
+            Adoption::Typing => {}
             Adoption::Proposal => self.automatic_undo_barrier(),
             Adoption::Tracked | Adoption::Untracked => self.add_undo_barrier(),
         };
         boundary();
         match adoption {
             Adoption::Untracked => self.doc.transact_mut_with(HOST_ORIGIN),
-            Adoption::Proposal | Adoption::Tracked => self.doc.transact_mut_with(self.client_id),
+            _ => self.doc.transact_mut_with(self.client_id),
         }
         .apply_update(update)
         .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+        self.typing_link.replace(stage.typing_link.borrow().clone());
         self.undo.borrow_mut().adopt_tables(&stage.undo.borrow());
         for (shape_id, generations) in stage.table_edits.borrow().iter() {
             self.table_edits

@@ -34,8 +34,8 @@ use super::target::{
     cell_target, parse_cell, parse_range,
 };
 use super::{
-    ActiveSheetHistory, CalculationInputs, CalculationScope, FILTER_DATABASE_NAME, FormulaEntry,
-    HiddenSizes, PreparedOps, StagedApply, Workbook, authority_error, calculation_result,
+    CalculationInputs, CalculationScope, FILTER_DATABASE_NAME, FormulaEntry, HiddenSizes,
+    PreparedOps, StagedApply, Workbook, authority_error, calculation_result,
     cell_states_semantically_equal, cell_write_is_unchanged, cells_in, committed_formula,
     current_cell_state, edit_cell_state, entered_formula, entered_text, reached_sheets,
     refuse_collaborative_structure, refuse_rule_growth, typed_formula_fails,
@@ -2723,15 +2723,6 @@ impl Workbook {
         options: CalculationOptions,
         allow_protected: bool,
     ) -> Result<Option<PreparedOps>> {
-        let active = match op {
-            Op::RemoveSheet { index } if index == self.active_sheet().0 as usize => self
-                .visible_sheet_neighbor(index)
-                .map(|next| ActiveSheetHistory {
-                    before: SheetId(index as u32),
-                    after: SheetId((next - usize::from(next > index)) as u32),
-                }),
-            _ => None,
-        };
         let mut ops = vec![op];
         self.check_ops_available(&ops)?;
         let mut preview = self.model.clone();
@@ -2748,11 +2739,7 @@ impl Workbook {
             }
             return Ok(None);
         }
-        let mut prepared = self.prepare_ops(ops, staged.apply, options, &[])?;
-        if let Some(active) = active {
-            prepared.active_sheet = Some(active.after);
-            prepared.active_sheet_history = Some(active);
-        }
+        let prepared = self.prepare_ops(ops, staged.apply, options, &[])?;
         self.validate_prepared_alternate_preview(&prepared.commit.model, &prepared.commit.ops)?;
         if let Some(update) = prepared.commit.update() {
             let authority = self.authority()?;
@@ -2834,7 +2821,7 @@ impl Workbook {
             let options = CalculationOptions {
                 now_serial: request.calculation.now_serial,
             };
-            let result = self.commit_ops(prepared, options, &[], &mut |_| {})?;
+            let result = self.commit_ops(prepared, options, &[], true, &mut |_| {})?;
             let keys = self.sheet_keys();
             let edited = match op {
                 Op::AddSheet { index, .. } => Some(SheetId(index as u32)),

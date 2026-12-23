@@ -21,7 +21,7 @@ function withoutComments(css: string): string {
     token => token.startsWith('/*') ? ' ' : token);
 }
 
-function readDeclarations(css: string): Map<string, string> {
+function readDeclarations(css: string, properties: ReadonlySet<string>): Map<string, string> {
   const declarations = new Map<string, string>();
   let start = 0;
   for (const { at } of delimiters(css + ';', ';')) {
@@ -32,17 +32,21 @@ function readDeclarations(css: string): Map<string, string> {
     let name = entry.slice(0, colon).trim().toLowerCase();
     const value = entry.slice(colon + 1).trim().replace(/!\s*important$/i, '').trimEnd();
     if (!name || !value || value.length > DECLARATION_LIMIT) continue;
-    if (name === 'text-decoration') name = 'text-decoration-line';
-    if (name === 'background') name = 'background-color';
-    if (name === 'font') {
-      const font = /^((?:(?:normal|italic|oblique|bold|[1-9]00|small-caps)\s+)*)((?:\d+(?:\.\d*)?|\.\d+)(?:pt|px))(?:\s*\/\s*\S+)?\s+(\S[\s\S]*)$/i.exec(value);
-      if (!font) continue;
-      const modifiers = font[1]!.trim().toLowerCase().split(/\s+/);
-      declarations.set('font-weight', modifiers.find(word => /^(bold|[1-9]00)$/.test(word)) ?? 'normal');
-      declarations.set('font-style', modifiers.find(word => word === 'italic' || word === 'oblique') ?? 'normal');
-      declarations.set('font-size', font[2]!);
-      declarations.set('font-family', font[3]!);
-    } else if (RUN_PROPERTIES.has(name)) declarations.set(name, value);
+    if (properties === RUN_PROPERTIES) {
+      if (name === 'text-decoration') name = 'text-decoration-line';
+      if (name === 'background') name = 'background-color';
+      if (name === 'font') {
+        const font = /^((?:(?:normal|italic|oblique|bold|[1-9]00|small-caps)\s+)*)((?:\d+(?:\.\d*)?|\.\d+)(?:pt|px))(?:\s*\/\s*\S+)?\s+(\S[\s\S]*)$/i.exec(value);
+        if (!font) continue;
+        const modifiers = font[1]!.trim().toLowerCase().split(/\s+/);
+        declarations.set('font-weight', modifiers.find(word => /^(bold|[1-9]00)$/.test(word)) ?? 'normal');
+        declarations.set('font-style', modifiers.find(word => word === 'italic' || word === 'oblique') ?? 'normal');
+        declarations.set('font-size', font[2]!);
+        declarations.set('font-family', font[3]!);
+        continue;
+      }
+    }
+    if (properties.has(name)) declarations.set(name, value);
   }
   return declarations;
 }
@@ -59,7 +63,7 @@ export function formattedFontFamily(value: string): string | null {
   return null;
 }
 
-export function clipboardHtmlStyles(doc: Document) {
+export function clipboardHtmlStyles(doc: Document, properties: ReadonlySet<string> = RUN_PROPERTIES) {
   const rules: Rules = new Map();
   let remaining = STYLE_TEXT_LIMIT;
   let order = 0;
@@ -89,7 +93,7 @@ export function clipboardHtmlStyles(doc: Document) {
             }
             return target;
           });
-          for (const [name, value] of readDeclarations(css.slice(start, at))) {
+          for (const [name, value] of readDeclarations(css.slice(start, at), properties)) {
             if (name === 'mso-list') continue;
             const declaration = { value, order: ++order };
             for (const target of targets) target.set(name, declaration);
@@ -116,7 +120,7 @@ export function clipboardHtmlStyles(doc: Document) {
     }
     const inline = element.getAttribute('style');
     if (inline) {
-      for (const [name, value] of readDeclarations(withoutComments(inline))) style.set(name, value);
+      for (const [name, value] of readDeclarations(withoutComments(inline), properties)) style.set(name, value);
     }
     return style;
   };
