@@ -334,8 +334,7 @@ impl PreservedPackage {
                 } else {
                     continue;
                 };
-                let mut object =
-                    drawing_object(&drawing, ordinal as u32, index, anchor, &resolve);
+                let mut object = drawing_object(&drawing, ordinal as u32, index, anchor, &resolve);
                 if object.kind == DrawingObjectKind::Chart {
                     object.target = object.target.map(|chart| own_part_name(parts, chart));
                 }

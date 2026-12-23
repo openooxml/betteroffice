@@ -16,8 +16,8 @@ use crate::tree::Part;
 use crate::write::{NS_MAIN, NS_STRICT_MAIN};
 use crate::xml::{
     PartNames, attr, collect_text, find_entry, find_exact, find_part, in_own_case, local_name,
-    next_event, own_part_name, reader, resolve_part_name, resolve_part_path, text_attribute, utf8_bom_len,
-    xml_err,
+    next_event, own_part_name, reader, resolve_part_name, resolve_part_path, text_attribute,
+    utf8_bom_len, xml_err,
 };
 use crate::{MAX_DEPTH, ParseError};
 
