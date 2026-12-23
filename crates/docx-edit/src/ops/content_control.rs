@@ -23,7 +23,7 @@ pub(crate) enum TextRefusal {
     Multiline,
 }
 
-fn unsupported_char(ch: char) -> bool {
+pub(crate) fn unsupported_char(ch: char) -> bool {
     !super::text::xml_character(ch)
         || matches!(
             ch,

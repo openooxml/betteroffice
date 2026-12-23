@@ -66,8 +66,14 @@ packages in full, aligns their body paragraphs, diffs the text of paired
 paragraphs with the bounded LCS from
 [betteroffice-ooxml-diff](https://crates.io/crates/betteroffice-ooxml-diff),
 and applies each supported difference to the original's session as a rich
-tracked replacement in one batch; anything else is diagnosed and refuses the
-comparison. The saved result is verified against both inputs.
+tracked replacement in one batch. Any other change in the body produces a
+diagnostic and blocks comparison. Differences outside the body also block
+comparison, with a few exceptions for settings that do not appear in the
+document, such as zoom and some web-page settings, and for properties such
+as title and author when no field, bound control or imported content in
+either file could display one. Differences in word counts, the last save
+date and who last saved the file usually do not block comparison. The saved
+result is verified against both inputs.
 
 Used by [betteroffice-docx](https://crates.io/crates/betteroffice-docx).
 

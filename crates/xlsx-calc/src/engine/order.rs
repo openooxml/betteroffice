@@ -5,7 +5,8 @@
 //! over each row or column of formulas it spans, so a range over many
 //! formulas costs a few edges rather than one per formula.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use hashbrown::{HashMap, HashSet};
+use std::collections::VecDeque;
 
 use xlsx_model::{CellRange, SheetId};
 
