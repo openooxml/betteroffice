@@ -40,7 +40,7 @@ pub(crate) struct FontRegistry {
 
 /// The stand-in a chain key draws instead of the family it names.
 #[cfg(any(feature = "raster", feature = "pdf"))]
-#[cfg_attr(feature = "pdf", derive(Clone))]
+#[derive(Clone)]
 pub(crate) struct Substituted {
     requested: String,
     used: String,
