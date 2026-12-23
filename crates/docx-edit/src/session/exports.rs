@@ -26,6 +26,8 @@ impl EditSessionCore {
     /// `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
     /// Text hidden in Word is left out until the document is first changed; after that it is
     /// printed.
+    /// Only direct Markdown export includes the text of text boxes and the state
+    /// of empty checkbox and drop-down fields and empty checkbox controls.
     pub fn export_markdown_json(&self, options: &str) -> EngineResult<String> {
         self.on_stack(|| {
             let options: ExportOptions =

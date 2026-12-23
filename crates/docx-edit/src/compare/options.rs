@@ -333,7 +333,7 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 
 /// Validates an RFC 3339 timestamp with an explicit offset and returns it in UTC, keeping any
 /// fractional seconds without trailing zeros.
-pub(crate) fn normalize_date(value: &str) -> Result<String, String> {
+pub fn normalize_date(value: &str) -> Result<String, String> {
     check_date_length(value)?;
     let invalid = || {
         let preview: String = value.chars().take(24).collect();

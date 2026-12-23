@@ -276,6 +276,37 @@ fn stated_difference_previous_run_attributes_not_reserved() {
 }
 
 #[test]
+fn assigns_row_insertion_before_deletion_and_keeps_single_source_ids() {
+    let table = |row: Value| request(json!([{"type": "table", "rows": [row]}]));
+    let mut row = json!({
+        "type": "tableRow",
+        "cells": [{"type": "tableCell", "content": []}],
+        "structuralChange": {"type": "tableRowInsertion", "info": {"id": 17, "author": "Alice"}}
+    });
+    assert_assignment(table(row.clone()), &[], &[("tbl/tr/trPr/ins", 17)]);
+    row["structuralChange"]["info"]["id"] = json!(FIRST);
+    row["structuralDeletion"] = json!({"id": SECOND, "author": "Carol"});
+    assert_assignment(
+        table(row),
+        &[
+            (
+                "/document/content/0/rows/0/structuralChange/info/id",
+                FIRST,
+                1,
+                "tbl/tr/trPr/ins",
+            ),
+            (
+                "/document/content/0/rows/0/structuralDeletion/id",
+                SECOND,
+                2,
+                "tbl/tr/trPr/del",
+            ),
+        ],
+        &[],
+    );
+}
+
+#[test]
 fn assigns_inline_revisions_before_paragraph_marks_and_properties() {
     let mark = FIRST - 1;
     let deleted_mark = FIRST - 2;

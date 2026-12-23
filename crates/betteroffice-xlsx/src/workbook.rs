@@ -53,6 +53,7 @@ use xlsx_calc::{
     RecalcResult, rebuild_and_recalc_all_after, rebuild_and_recalc_all_with_seed,
     recalc_after_with_recomputed, recalc_after_with_seed,
 };
+use xlsx_model::numfmt::NumberSeparators;
 use xlsx_model::{
     Border, BorderEdge, BorderStyle, CellFormat, CellRange, CellRef, CellValue, ChartAnchor,
     DefinedName, Fill, FreezePane, HAlign, Hyperlink, MAX_COLS, MAX_ROWS, NumberFormat, Sheet,
@@ -97,7 +98,7 @@ use crate::sheet_json::{
     MAX_CHART_ANCHORS_PER_DRAWING, MAX_CHART_FIELD_BYTES, MAX_CHART_REFS_PER_CHART,
     MAX_CHARTS_PER_SHEET, MAX_HYPERLINK_FIELD_BYTES, MAX_HYPERLINKS_PER_SHEET,
 };
-use crate::snapshot::package::PackageSlot;
+use crate::snapshot::package::{PackageSlot, same_part};
 use crate::structured::ExportSource;
 use crate::{
     CalculationOptions, CalculationResult, CellAddress, CellEdit, CellInput, EditProfile,
@@ -126,14 +127,14 @@ pub const MAX_PIXMAP_PIXELS: u64 = 16_777_216;
 fn source_style_xml_markers(source: &[u8]) -> Option<Stylesheet> {
     let rels =
         ooxml_opc::unzip_parts_where(source, ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES, |name| {
-            name.trim_start_matches('/') == "xl/_rels/workbook.xml.rels"
+            same_part(name, "xl/_rels/workbook.xml.rels")
         })
         .ok()?;
     let path =
         xlsx_parse::styles_part_name(rels.first().map(|(_, bytes)| bytes.as_slice())).ok()?;
     let parts =
         ooxml_opc::unzip_parts_where(source, ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES, |name| {
-            name.trim_start_matches('/') == path.trim_start_matches('/')
+            same_part(name, &path)
         })
         .ok()?;
     let (_, bytes) = parts.first()?;
@@ -365,6 +366,7 @@ struct PreservedStateHistory {
 struct ActiveSheetHistory {
     before: SheetId,
     after: SheetId,
+    recorded: Option<(SheetId, SheetId)>,
 }
 
 struct SheetInfoCache {
@@ -2190,7 +2192,12 @@ impl Workbook {
 
     pub fn cell(&self, sheet: SheetId, cell: CellRef) -> Result<CellEdit> {
         let names = DefinedFunctionNames::new(&self.model.defined_names);
-        self.cell_shown(sheet, cell, names.visible_from(Some(sheet)))
+        self.cell_shown(
+            sheet,
+            cell,
+            names.visible_from(Some(sheet)),
+            NumberSeparators::default(),
+        )
     }
 
     fn cell_shown(
@@ -2198,10 +2205,12 @@ impl Workbook {
         sheet: SheetId,
         cell: CellRef,
         names: FormulaNames<'_>,
+        separators: NumberSeparators,
     ) -> Result<CellEdit> {
         self.validate_cell(cell)?;
         self.sheet(sheet)?;
-        let (input, is_formula) = shown_input(&self.model, sheet, cell, names);
+        let (input, is_formula) =
+            shown_input_with_separators(&self.model, sheet, cell, names, separators);
         Ok(CellEdit {
             cell,
             input,
@@ -2249,6 +2258,15 @@ impl Workbook {
     }
 
     pub fn range_cells(&self, sheet: SheetId, range: CellRange) -> Result<Vec<Vec<CellEdit>>> {
+        self.range_cells_with_separators(sheet, range, NumberSeparators::default())
+    }
+
+    fn range_cells_with_separators(
+        &self,
+        sheet: SheetId,
+        range: CellRange,
+        separators: NumberSeparators,
+    ) -> Result<Vec<Vec<CellEdit>>> {
         let (rows, cols) = self.validate_bounded_range(sheet, range)?;
         let names = DefinedFunctionNames::new(&self.model.defined_names);
         let names = names.visible_from(Some(sheet));
@@ -2256,7 +2274,12 @@ impl Workbook {
         for row in range.start.row..=range.end.row {
             let mut row_cells = Vec::with_capacity(cols as usize);
             for col in range.start.col..=range.end.col {
-                row_cells.push(self.cell_shown(sheet, CellRef::new(row, col), names)?);
+                row_cells.push(self.cell_shown(
+                    sheet,
+                    CellRef::new(row, col),
+                    names,
+                    separators,
+                )?);
             }
             cells.push(row_cells);
         }
@@ -2557,7 +2580,34 @@ impl Workbook {
         options: CalculationOptions,
         protection: ProtectedSheets,
     ) -> Result<MutationResult> {
-        self.edit_cell_marked(sheet, cell, input, options, protection, &mut |_| {})
+        self.edit_cell_with_separators(
+            sheet,
+            cell,
+            input,
+            options,
+            protection,
+            NumberSeparators::default(),
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn edit_cell_with_separators(
+        &mut self,
+        sheet: SheetId,
+        cell: CellRef,
+        input: &str,
+        options: CalculationOptions,
+        protection: ProtectedSheets,
+        separators: NumberSeparators,
+    ) -> Result<MutationResult> {
+        self.edit_cell_marked(
+            CellAddress { sheet, cell },
+            input,
+            options,
+            protection,
+            separators,
+            &mut |_| {},
+        )
     }
 
     /// [`Workbook::edit_cell`] with its stages timed by `now`, a millisecond
@@ -2591,24 +2641,38 @@ impl Workbook {
         now: &mut impl FnMut() -> f64,
     ) -> Result<(MutationResult, EditProfile)> {
         profiled(now, |mark| {
-            self.edit_cell_marked(sheet, cell, input, options, protection, mark)
+            self.edit_cell_marked(
+                CellAddress { sheet, cell },
+                input,
+                options,
+                protection,
+                NumberSeparators::default(),
+                mark,
+            )
         })
     }
 
     fn edit_cell_marked(
         &mut self,
-        sheet: SheetId,
-        cell: CellRef,
+        CellAddress { sheet, cell }: CellAddress,
         input: &str,
         options: CalculationOptions,
         protection: ProtectedSheets,
+        separators: NumberSeparators,
         mark: &mut dyn FnMut(EditStage),
     ) -> Result<MutationResult> {
         self.validate_target(sheet, cell)?;
         self.ensure_cells_writable(sheet, [cell], protection)?;
         let names = DefinedFunctionNames::new(&self.model.defined_names);
-        let (mut state, format) =
-            edit_cell_state(&self.model, &names, sheet, cell, input, options.now_serial);
+        let (mut state, format) = edit_cell_state_with_separators(
+            &self.model,
+            &names,
+            sheet,
+            cell,
+            input,
+            options.now_serial,
+            separators,
+        );
         state.formula = entered_formula(&self.model, sheet, cell, state.formula)?;
         let header = xlsx_ops::table_header_at(&self.model.tables, sheet, cell).is_some();
         validate_cell_input_state(&state, header)?;
@@ -3154,7 +3218,7 @@ impl Workbook {
             options,
             moved_answers,
         )?;
-        self.commit_ops(prepared, options, moved_answers, mark)
+        self.commit_ops(prepared, options, moved_answers, false, mark)
     }
 
     fn check_ops_available(&self, ops: &[Op]) -> Result<()> {
@@ -3319,7 +3383,13 @@ impl Workbook {
             CalculationScope::of(&self.model, &ops)
         };
         let reached = reached_sheets(&ops);
-        let active_sheet = self.active_sheet_after_ops(&ops);
+        let active_sheet = self.active_sheet_after_ops(&ops, self.active_sheet);
+        let surviving_neighbor = if active_sheet.is_none() {
+            self.visible_sheet_candidates(self.active_sheet.0 as usize)
+                .find_map(|candidate| self.active_sheet_after_ops(&ops, SheetId(candidate as u32)))
+        } else {
+            None
+        };
         let rewritten = rewritten_formulas(&staged.inverse);
         let mut prepared =
             self.prepare_commit(ops, staged, SyncOrigin::User, CommitHistory::Separate, None)?;
@@ -3359,8 +3429,8 @@ impl Workbook {
             };
         Ok(PreparedOps {
             commit: prepared,
-            active_sheet,
-            active_sheet_history: None,
+            active_sheet: active_sheet.or(surviving_neighbor),
+            active_sheet_history: active_sheet.is_none().then_some(self.active_sheet),
             scope,
             rewritten,
             staged_calculation,
@@ -3372,6 +3442,7 @@ impl Workbook {
         prepared: PreparedOps,
         options: CalculationOptions,
         moved_answers: &[MovedAnswer],
+        record_pair: bool,
         mark: &mut dyn FnMut(EditStage),
     ) -> Result<MutationResult> {
         let PreparedOps {
@@ -3383,12 +3454,16 @@ impl Workbook {
             staged_calculation,
         } = prepared;
         let update = self.commit_prepared(commit)?;
-        if let Some(active) = active_sheet_history
+        self.restore_active_sheet(active_sheet);
+        if let Some(before) = active_sheet_history
             && let Some(history) = self.preserved_undo.last_mut()
         {
-            history.active_sheet = Some(active);
+            history.active_sheet = Some(ActiveSheetHistory {
+                before,
+                after: self.active_sheet,
+                recorded: record_pair.then_some((before, self.active_sheet)),
+            });
         }
-        self.restore_active_sheet(active_sheet);
         mark(EditStage::Applied);
         let result = match staged_calculation {
             Some((graph, recalc, Some(result))) => {
@@ -3423,7 +3498,7 @@ impl Workbook {
     /// A recalculation that moves any value moves [`Workbook::version`] too, since values
     /// and display text can be guarded, as does one that changes what reads and structured
     /// exports report about results: the cells left in a cycle, at a limit or unevaluated,
-    /// or, on the first calculation, formulas the file stored no result for. One that moves
+    /// or, on the first calculation, formulas the file stored no `<v>` for. One that moves
     /// none of these leaves it. Such a recalculation also notifies observers with an empty
     /// [`UpdateOrigin::Recalculation`] event. It counts as an edit, so the next save writes
     /// the recalculated values. The recalculation at open does not: a save with no edit
@@ -3499,12 +3574,7 @@ impl Workbook {
             &ops,
             self.preserved_undo.last().map(|entry| &entry.before),
         )?;
-        let active_sheet = self
-            .preserved_undo
-            .last()
-            .and_then(|history| history.active_sheet)
-            .map(|active| active.before)
-            .or_else(|| self.active_sheet_after_ops(&ops));
+        let mut active_sheet = self.active_sheet_after_ops(&ops, self.active_sheet);
         let scope = CalculationScope::of(&self.model, &ops);
         let reached = reached_sheets(&ops);
         let before = (scope != CalculationScope::Full)
@@ -3573,6 +3643,11 @@ impl Workbook {
                 history.proposals_before = Some(self.proposals.list().to_vec());
             }
             self.preserved = history.before.clone();
+            if let Some(active) = &mut history.active_sheet {
+                active.after = self.active_sheet;
+                let fallback = active.recorded.map(|pair| pair.0).or(active_sheet);
+                active_sheet = self.history_sheet(active.before, fallback);
+            }
             self.preserved_redo.push(history);
         } else {
             self.adopt_rebased_proposals(rebased);
@@ -3612,12 +3687,7 @@ impl Workbook {
             &ops,
             self.preserved_redo.last().map(|entry| &entry.after),
         )?;
-        let active_sheet = self
-            .preserved_redo
-            .last()
-            .and_then(|history| history.active_sheet)
-            .map(|active| active.after)
-            .or_else(|| self.active_sheet_after_ops(&ops));
+        let mut active_sheet = self.active_sheet_after_ops(&ops, self.active_sheet);
         let scope = CalculationScope::of(&self.model, &ops);
         let reached = reached_sheets(&ops);
         let before = (scope != CalculationScope::Full)
@@ -3686,6 +3756,12 @@ impl Workbook {
                 history.proposals_after = Some(self.proposals.list().to_vec());
             }
             self.preserved = history.after.clone();
+            if let Some(active) = &mut history.active_sheet {
+                active.before = self.active_sheet;
+                let choice = active_sheet.unwrap_or(active.after);
+                let fallback = active.recorded.map(|pair| pair.1).or(active_sheet);
+                active_sheet = self.history_sheet(choice, fallback);
+            }
             self.preserved_undo.push(history);
         } else {
             self.adopt_rebased_proposals(rebased);
@@ -4093,8 +4169,13 @@ impl Workbook {
     /// display list for `sheet` with ghost pairs for pending proposals; a
     /// proposal cell whose base drifted paints its committed text instead.
     pub fn display_list_for(&self, sheet: SheetId, viewport: &Viewport) -> Result<DisplayList> {
-        self.display_list_within(sheet, viewport, Budget::Complete)
-            .map(|(display_list, _)| display_list)
+        self.display_list_within(
+            sheet,
+            viewport,
+            Budget::Complete,
+            NumberSeparators::default(),
+        )
+        .map(|(display_list, _)| display_list)
     }
 
     /// [`Self::display_list_for`] for a frame on screen, and how many visible
@@ -4108,7 +4189,7 @@ impl Workbook {
         sheet: SheetId,
         viewport: &Viewport,
     ) -> Result<(DisplayList, u32)> {
-        self.display_list_within(sheet, viewport, Budget::Frame(None))
+        self.display_list_frame_with_separators(sheet, viewport, None, NumberSeparators::default())
     }
 
     /// [`Self::display_list_frame_for`] with the frame's conditional formats
@@ -4119,7 +4200,23 @@ impl Workbook {
         viewport: &Viewport,
         clock: &dyn crate::FrameClock,
     ) -> Result<(DisplayList, u32)> {
-        self.display_list_within(sheet, viewport, Budget::Frame(Some(clock)))
+        self.display_list_frame_with_separators(
+            sheet,
+            viewport,
+            Some(clock),
+            NumberSeparators::default(),
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn display_list_frame_with_separators(
+        &self,
+        sheet: SheetId,
+        viewport: &Viewport,
+        clock: Option<&dyn crate::FrameClock>,
+        separators: NumberSeparators,
+    ) -> Result<(DisplayList, u32)> {
+        self.display_list_within(sheet, viewport, Budget::Frame(clock), separators)
     }
 
     fn display_list_within(
@@ -4127,6 +4224,7 @@ impl Workbook {
         sheet: SheetId,
         viewport: &Viewport,
         budget: Budget<'_>,
+        separators: NumberSeparators,
     ) -> Result<(DisplayList, u32)> {
         let sheet_ref = self.sheet(sheet)?;
         validate_viewport(viewport)?;
@@ -4170,16 +4268,18 @@ impl Workbook {
         let ghosts: Vec<GhostEdit> = ghosts.into_values().collect();
         let owner = sheet_ref.name.clone();
         let mut pending = 0;
-        let display_list = build_display_list_with_geometry_and_formats(
+        let display_list = xlsx_render::build_frame_with_geometry(
             &self.model,
             sheet,
             viewport,
             &ghosts,
-            &geometry,
-            Some(MAX_DISPLAY_CELLS),
             &self.sheet_pictures(sheet),
-            self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
             |chart| self.resolve_chart_space(&owner, chart),
+            None,
+            Some(&geometry),
+            Some(MAX_DISPLAY_CELLS),
+            self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
+            separators,
             |rows, cols| {
                 let (formats, undecided) = self.conditional_effects(sheet, rows, cols, budget);
                 pending = undecided;
@@ -4510,6 +4610,63 @@ impl Workbook {
     #[cfg(feature = "raster")]
     pub fn render_sheet(&self, sheet: SheetId, options: &RenderOptions) -> Result<RenderedPng> {
         self.render_sheet_with_faces(sheet, options, None)
+    }
+
+    /// Paints the region and scale that `plan` picks from the sheet's geometry, without pending
+    /// proposals.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[cfg(feature = "raster")]
+    #[doc(hidden)]
+    pub fn render_committed_viewport<E: From<Error>>(
+        &self,
+        sheet: SheetId,
+        plan: impl FnOnce(&GridGeometry) -> std::result::Result<(Viewport, f32), E>,
+    ) -> std::result::Result<RenderedPng, E> {
+        let geometry = self.sheet_geometry(sheet)?;
+        let (viewport, scale) = plan(&geometry)?;
+        self.paint_committed_viewport(sheet, &viewport, &geometry, scale)
+            .map_err(E::from)
+    }
+
+    #[cfg(feature = "raster")]
+    fn paint_committed_viewport(
+        &self,
+        sheet: SheetId,
+        viewport: &Viewport,
+        geometry: &GridGeometry,
+        scale: f32,
+    ) -> Result<RenderedPng> {
+        let sheet_ref = self.sheet(sheet)?;
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(Error::InvalidScale(scale));
+        }
+        validate_viewport(viewport)?;
+        let width = ((viewport.width * scale).ceil() as u32).max(1);
+        let height = ((viewport.height * scale).ceil() as u32).max(1);
+        validate_render_size(width, height)?;
+        validate_display_region(sheet_ref, geometry, viewport)?;
+        let display_list = build_display_list_with_geometry_and_formats(
+            &self.model,
+            sheet,
+            viewport,
+            &[],
+            geometry,
+            Some(MAX_DISPLAY_CELLS),
+            &self.sheet_pictures(sheet),
+            self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
+            |chart| self.resolve_chart_space(&sheet_ref.name, chart),
+            |rows, cols| {
+                self.conditional_effects(sheet, rows, cols, Budget::Complete)
+                    .0
+            },
+        )?;
+        let display_list = if scale == 1.0 {
+            display_list
+        } else {
+            scaled(display_list, scale)
+        };
+        self.rasterize_display_list(&display_list, width, height, None, Default::default())
     }
 
     /// [`Self::render_sheet`], with `faces` as in [`Self::render_png_with_faces`].
@@ -5994,8 +6151,8 @@ impl Workbook {
         }
     }
 
-    fn active_sheet_after_ops(&self, ops: &[Op]) -> Option<SheetId> {
-        let mut index = self.active_sheet.0 as usize;
+    fn active_sheet_after_ops(&self, ops: &[Op], active: SheetId) -> Option<SheetId> {
+        let mut index = active.0 as usize;
         for op in ops {
             match *op {
                 Op::AddSheet { index: added, .. } if index >= added => index += 1,
@@ -6077,9 +6234,26 @@ impl Workbook {
         self.adopt_rebased_proposals(Some(proposals));
     }
 
+    fn clamped_sheet(sheet: SheetId, model: &WorkbookModel) -> SheetId {
+        let last = model.sheets.len().saturating_sub(1) as u32;
+        SheetId(sheet.0.min(last))
+    }
+
+    fn history_sheet(&self, choice: SheetId, fallback: Option<SheetId>) -> Option<SheetId> {
+        let index = Self::clamped_sheet(choice, &self.model).0 as usize;
+        let keep = self.sheet_is_visible(index) || self.visible_sheet_neighbor(index).is_none();
+        keep.then_some(choice).or(fallback)
+    }
+
     fn restore_active_sheet(&mut self, previous: Option<SheetId>) {
-        let last = self.model.sheets.len().saturating_sub(1) as u32;
-        self.active_sheet = SheetId(previous.unwrap_or(self.active_sheet).0.min(last));
+        self.active_sheet = Self::clamped_sheet(previous.unwrap_or(self.active_sheet), &self.model);
+        let index = self.active_sheet.0 as usize;
+        if previous.is_none()
+            && !self.sheet_is_visible(index)
+            && let Some(neighbor) = self.visible_sheet_neighbor(index)
+        {
+            self.active_sheet = SheetId(neighbor as u32);
+        }
     }
 
     pub fn last_calculation(&self) -> &CalculationResult {
@@ -6569,7 +6743,7 @@ struct StagedOps {
 struct PreparedOps {
     commit: PreparedCommit,
     active_sheet: Option<SheetId>,
-    active_sheet_history: Option<ActiveSheetHistory>,
+    active_sheet_history: Option<SheetId>,
     scope: CalculationScope,
     rewritten: Vec<(SheetId, CellRef)>,
     staged_calculation: Option<(DepGraph, RecalcResult, Option<CalculationResult>)>,
@@ -7662,6 +7836,26 @@ fn edit_cell_state(
     input: &str,
     now_serial: Option<f64>,
 ) -> (CellState, Option<Op>) {
+    edit_cell_state_with_separators(
+        workbook,
+        names,
+        sheet,
+        cell,
+        input,
+        now_serial,
+        NumberSeparators::default(),
+    )
+}
+
+fn edit_cell_state_with_separators(
+    workbook: &WorkbookModel,
+    names: &DefinedFunctionNames,
+    sheet: SheetId,
+    cell: CellRef,
+    input: &str,
+    now_serial: Option<f64>,
+    separators: NumberSeparators,
+) -> (CellState, Option<Op>) {
     if xlsx_ops::table_header_at(&workbook.tables, sheet, cell).is_some() {
         let style = written_cell_style(workbook, sheet, cell, false);
         let state = match input.strip_prefix('=') {
@@ -7687,8 +7881,13 @@ fn edit_cell_state(
         .styles
         .resolved_format(Some(style.unwrap_or(0)))
         .number_format;
-    let (parsed, inferred) =
-        xlsx_ops::parse_input_with_context(input, number_format, workbook.date_system, now_serial);
+    let (parsed, inferred) = xlsx_ops::parse_input_with_separators(
+        input,
+        number_format,
+        workbook.date_system,
+        now_serial,
+        separators,
+    );
     let kept = match &parsed {
         xlsx_ops::ParsedInput::Formula(text) => kept_formula(workbook, sheet, cell, text),
         _ => None,
@@ -8066,10 +8265,23 @@ fn shown_input(
     cell: CellRef,
     names: FormulaNames<'_>,
 ) -> (String, bool) {
+    shown_input_with_separators(model, sheet, cell, names, NumberSeparators::default())
+}
+
+fn shown_input_with_separators(
+    model: &WorkbookModel,
+    sheet: SheetId,
+    cell: CellRef,
+    names: FormulaNames<'_>,
+    separators: NumberSeparators,
+) -> (String, bool) {
     match model.sheet(sheet).and_then(|sheet| sheet.cell(cell)) {
         Some(stored) => match &stored.formula {
             Some(formula) => (format!("={}", display_formula(formula, names)), true),
-            None => (value_to_input(model, sheet, cell, &stored.value), false),
+            None => (
+                value_to_input(model, sheet, cell, &stored.value, separators),
+                false,
+            ),
         },
         None => (String::new(), false),
     }
@@ -8080,10 +8292,11 @@ fn value_to_input(
     sheet: SheetId,
     cell: CellRef,
     value: &CellValue,
+    separators: NumberSeparators,
 ) -> String {
     match value {
         CellValue::Empty => String::new(),
-        CellValue::Number { value } => value.to_string(),
+        CellValue::Number { value } => separators.decimal_text(value.to_string()),
         CellValue::Bool { value } => if *value { "TRUE" } else { "FALSE" }.to_string(),
         CellValue::Text { value } => {
             let style = workbook
@@ -8098,7 +8311,7 @@ fn value_to_input(
                 .all(|format| {
                     [None, Some(LEAP_YEAR_SERIAL)].into_iter().all(|now| {
                         matches!(
-                            xlsx_ops::parse_input_with_context(value, format.clone(), workbook.date_system, now).0,
+                            xlsx_ops::parse_input_with_separators(value, format.clone(), workbook.date_system, now, separators).0,
                             xlsx_ops::ParsedInput::Text(text) if text == *value
                         )
                     })
@@ -8124,7 +8337,13 @@ fn entered_text(
     if let Some(formula) = &stored.formula {
         return ("", format!("={}", display_formula(formula, names)));
     }
-    let input = value_to_input(workbook, sheet, cell, &stored.value);
+    let input = value_to_input(
+        workbook,
+        sheet,
+        cell,
+        &stored.value,
+        NumberSeparators::default(),
+    );
     match input.strip_prefix('\'') {
         Some(text) if matches!(stored.value, CellValue::Text { .. }) => ("'", text.to_owned()),
         _ => ("", input),
@@ -8375,7 +8594,7 @@ impl Workbook {
         let drawn = (0..package.facts().source_sheet_count()).any(|origin| {
             self.source_pictures(package, origin)
                 .iter()
-                .any(|picture| picture.media == asset_id)
+                .any(|picture| same_part(&picture.media, asset_id))
         });
         drawn
             .then(|| package.part_bytes(asset_id))

@@ -996,6 +996,9 @@ pub struct GlyphRunPrimitive {
     /// Requested bold painted from a regular face without changing its advance.
     #[serde(default, skip_serializing_if = "is_false")]
     pub synthetic_bold: bool,
+    /// Requested italic painted by shearing an upright face without changing its advance.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub synthetic_italic: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_shadow: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -4642,6 +4645,7 @@ fn emit_text_watermark(
             small_caps: false,
             hidden: false,
             synthetic_bold: false,
+            synthetic_italic: false,
             text_shadow: None,
             text_outline: false,
             emphasis_mark: None,
@@ -10056,6 +10060,7 @@ fn glyph_run_primitive(
         small_caps: fmt.small_caps == Some(true),
         hidden: fmt.hidden == Some(true),
         synthetic_bold: fmt.bold == Some(true) && !store.face_is_bold(font).unwrap_or(false),
+        synthetic_italic: fmt.italic == Some(true) && !store.face_is_italic(font).unwrap_or(false),
         text_shadow: text_shadow_of(fmt),
         text_outline: fmt.text_outline == Some(true),
         emphasis_mark: fmt.emphasis_mark.clone(),

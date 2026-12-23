@@ -52,6 +52,12 @@ Both default to the worker-owned async editor, whose `onReady` API answers reads
 and exports with promises. The deprecated `legacySyncApi` prop enables the synchronous API.
 It stays available through 0.x and is planned for removal in 1.0.0.
 See [Migrating to 0.5](./migrating-to-0-5).
+
+Pass `formatLocale="de-DE"` to the async `XlsxEditor` to show `2.135,00` for `#,##0.00` and enter `80,5` as a number.
+The BCP-47 tag selects decimal and grouping separators independently of the UI language. The default is `en-US`.
+Typed amounts with a unit after the number and numbers grouped with an ordinary space stay text.
+Formula syntax, dates, chart labels, search, find and replace (also the replacement text), proposal previews, clipboard data, API reads and PNG export stay unchanged. They are read and shown with en-US separators, and a `beforeCellCommit` plugin receives the text as the user typed it.
+
 The XLSX async API offers `calculationStatus()` and `setCalculationContext(ctx)` to read live status and pin the clock and random seed for later edits. Pass `null` to return to the automatic clock and seed.
 
 After pending input commits, `readConditionalFormats({ sheetId })` returns a sheet's rules and the workbook
@@ -1150,12 +1156,12 @@ most 64 MiB, searches marking the cut with `truncated`.
 
 ### PPTX structured export
 
-`exportStructured()` returns the committed deck as JSON with the version it was
-read at, and `exportMarkdown()` renders that same read as Markdown; neither
-flushes input or changes anything. The `PptxEditor` editor API has both too, run after pending input.
-`exportPptxStructured(bytes)`,
-`exportPptxMarkdown(bytes)` and `renderPptxMarkdown(content)` do the same
-headless, anchored to the returned snapshot.
+`exportStructured()` and `exportMarkdown(options?, markdownOptions?)` return the
+committed deck as JSON or Markdown with the version read. Neither flushes input
+or changes anything. The `PptxEditor` API flushes pending input before calling
+either method. `exportPptxStructured(bytes)`,
+`exportPptxMarkdown(bytes, options?, markdownOptions?)` and
+`renderPptxMarkdown(content)` do the same headless, anchored to the returned snapshot.
 
 ```ts
 import { exportPptxMarkdown } from "@betteroffice/pptx";
@@ -1176,9 +1182,16 @@ carries an anchor (`range` anchors are batch text targets in `readContent()`
 offsets) and, when read from the file, its source part, SHA-256 and element
 path. Hidden slides and shapes, notes and comments are explicit options, layout
 and master content is not exported, and every omission is a diagnostic.
-`maxBlocks` and `maxBytes` stop the export at a whole record and set
-`truncated`. Markdown marks each
-block with `<!-- pptx-export:N -->`, mapped back to its source in `anchors`.
+`maxBytes` counts UTF-8 bytes of compact JSON for structured exports and of
+Markdown text for Markdown exports. When `maxBlocks` or `maxBytes` cuts an
+export short, `truncated` is true. In Markdown, a table that does not fit ends
+after its last complete row. If fewer than two rows fit, the table is left out.
+Each `<!-- pptx-export:N -->` marker maps a block back to its source in `anchors`.
+Markers are on by default. Pass `{ blockMarkers: false }` as the optional last
+argument to `exportMarkdown`, `exportPptxMarkdown` or
+`renderPptxMarkdown(content, markdownOptions)` to omit numbered comments and
+return empty `anchors`. The smaller supplied `maxBytes` applies, defaulting to
+8 MiB.
 
 ## Edit XLSX in version-checked batches
 
@@ -1313,7 +1326,7 @@ Structure, table, conditional-format and defined-name edits refuse `history: 'no
 `exportDocxStructured` reads a DOCX into read-only JSON: ordered stories of
 headings, paragraphs, list items, tables and content controls, with the location
 of every block and inline and a diagnostic for everything omitted or not
-represented. `exportDocxMarkdown` renders the same content as Markdown with a
+represented. `exportDocxMarkdown` writes the content as Markdown with a
 marker per block.
 
 ```ts
@@ -1331,16 +1344,26 @@ const { markdown, anchors } = await exportDocxMarkdown(bytes, {
 selects headers, footers, footnotes, endnotes or comments; omitted stories,
 formatting and revision content are listed in `diagnostics`. Ranges use the edit
 batch offsets (UTF-16, one U+FFFC per inline atom) in the view they name.
+Text inlines keep the stored `text` for offsets. When a symbol font changes
+what a reader sees, Markdown uses the inline's `displayText`.
 A list number its format cannot write, such as a Roman numeral past 3,999, is
 drawn and exported without a marker, with an `unsupported-numbering` diagnostic.
 Fields export their cached result and are never evaluated; images export alt
-text and relationship metadata, not image data. On a live session,
+text and relationship metadata, not image data. An `equation` inline
+holds the equation as `latex` (null when it cannot be read), its letters as
+`text`, and `display` when Word shows it on its own line; Markdown writes the
+LaTeX between `$` signs, or `$$` for a display equation. Only direct Markdown export
+includes the text of text boxes and the state of empty checkbox and drop-down
+fields and empty checkbox controls. `exportDocxMarkdown` leaves out text that
+Word hides. A live session does the same, but prints hidden text once the
+document has been changed. On a live session,
 `session.exportStructured(options)` and `session.exportMarkdown(options)` return
 the content with the version its anchors belong to, without committing or
 publishing anything, and `session.headings(story)` lists a story's headings
-classified the same way. Exports stop at whole blocks when they reach `maxBlocks` or
-`maxBytes` and report `truncated`. Markdown does not preserve Word pagination or
-layout.
+classified the same way. Exports stop at whole blocks, or at whole rows of a table,
+when they reach `maxBlocks` or `maxBytes` and report `truncated`; `maxBytes` counts
+the compact JSON of a structured export and the text of a Markdown export. Markdown
+does not preserve Word pagination or layout.
 
 ### Page fragments
 
@@ -1451,10 +1474,18 @@ runs (the text is exported), sheet features such as conditional formatting, data
 validation and pivot tables, and unreadable charts, which stay placeholders, are
 diagnosed rather than exported. Anchors are sheet index, sheet
 name and A1 in that version or snapshot, not identities that survive structural
-edits. `maxCells` and `maxBytes` stop at a complete record with `truncated`.
+edits. Structured exports stop at a complete record and set `truncated` when
+they reach `maxCells` or `maxBytes`.
+The export's `maxCells` limit on stored cells can also stop Markdown before later sheets.
 Markdown renders one labelled grid per sheet (200 rows, 50 columns and 10,000
 positions by default), escaped HTML tables for merges, and
-`<!-- xlsx-export:N -->` markers whose anchors are returned beside it.
+`<!-- xlsx-export:N -->` markers by default, each mapped to its source in
+`anchors`. Set `blockMarkers: false` in the Markdown options to omit these
+comments and leave `anchors` empty.
+Sheets share the grid positions and the UTF-8 bytes of the returned Markdown,
+keeping whole rows. The smaller `maxBytes` supplied in either options object
+applies, with an 8 MiB default when neither is set.
+A formula with no stored or calculated result appears as inline code in the grid.
 
 ## Fill DOCX content controls
 

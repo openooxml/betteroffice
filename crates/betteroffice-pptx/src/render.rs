@@ -34,6 +34,38 @@ impl Presentation {
     /// decoded images are cached on the deck.
     pub fn render_png(&self, target: PngTarget, options: &RenderOptions) -> Result<RenderedPng> {
         let (rendered, fallback) = self.render_slide_with_renderer(target.slide, options.fonts)?;
+        self.rasterize(&rendered, fallback.as_ref(), options)
+    }
+
+    /// Lays the zero-based `slide` out once and lends the result with a painter for it.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn with_rendered_slide<T, E: From<Error>>(
+        &self,
+        slide: usize,
+        finish: impl FnOnce(
+            &pptx_render::RenderedSlide,
+            &dyn Fn(f32) -> Result<RenderedPng>,
+        ) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        let (rendered, fallback) =
+            self.render_slide_with_renderer(slide, RenderOptions::default().fonts)?;
+        finish(&rendered, &|scale| {
+            let options = RenderOptions {
+                scale,
+                ..RenderOptions::default()
+            };
+            self.rasterize(&rendered, fallback.as_ref(), &options)
+        })
+    }
+
+    fn rasterize(
+        &self,
+        rendered: &pptx_render::RenderedSlide,
+        fallback: Option<&SlideRenderer>,
+        options: &RenderOptions,
+    ) -> Result<RenderedPng> {
         let mut images: AssetMap<'_> = self
             .media()
             .iter()
@@ -53,7 +85,7 @@ impl Presentation {
             .collect::<Result<_>>()?;
         images.extend(pending.iter().map(|(id, bytes)| (*id, bytes.as_slice())));
         let shared;
-        let renderer = if let Some(renderer) = &fallback {
+        let renderer = if let Some(renderer) = fallback {
             renderer
         } else {
             shared = self.renderer();
@@ -86,7 +118,7 @@ impl Presentation {
             &mut cached_images,
         )
         .map_err(Error::Raster)?;
-        png.substitutions = font_substitutions(&rendered);
+        png.substitutions = font_substitutions(rendered);
         Ok(png)
     }
 }

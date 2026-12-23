@@ -971,6 +971,228 @@ fn layout_page_body(width: u32, height: u32, columns: &str, body: &str) -> Value
     serde_json::from_str(&engine.layout_document_with_regions_json(&request).unwrap()).unwrap()
 }
 
+const NEXT: &str = "<w:p><w:r><w:t>NEXT</w:t></w:r></w:p>";
+const KEEP: &str = "<w:keepNext/>";
+
+fn bottom_lines(room: i32, after: i32, keep: &str, extra: &str) -> String {
+    let filler = 2880 - 360 - room;
+    format!(
+        r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="{filler}" w:lineRule="exact"/></w:pPr>{extra}<w:r><w:t>FILL</w:t></w:r></w:p>
+           <w:p><w:pPr>{keep}<w:spacing w:before="0" w:after="{after}" w:line="360" w:lineRule="exact"/></w:pPr><w:r><w:t>LAST</w:t></w:r></w:p>"#
+    )
+}
+
+fn break_line(line: i32, rule: &str, before: i32, keep: &str, runs: &str) -> String {
+    format!(
+        r#"<w:p><w:pPr>{keep}<w:spacing w:before="{before}" w:after="0" w:line="{line}" w:lineRule="{rule}"/><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="24"/></w:rPr></w:pPr>{runs}</w:p>"#
+    )
+}
+
+fn single_line_twips() -> i32 {
+    let paragraph = break_line(240, "auto", 0, "", PAGE_BREAK);
+    let output = render_body(&format!("{paragraph}{NEXT}{}", section("")));
+    let line = &output["measured"][0]["measure"]["lines"][0];
+    ((line["ascent"].as_f64().unwrap() + line["descent"].as_f64().unwrap()) * 15.0).round() as i32
+}
+
+#[test]
+fn a_page_break_needs_one_line_unless_the_line_height_is_fixed_or_a_minimum() {
+    let single = single_line_twips();
+    for (line, rule, needed) in [
+        (192, "auto", (f64::from(single) * 0.8).round() as i32),
+        (240, "auto", single),
+        (360, "auto", single),
+        (276, "auto", single),
+        (400, "exact", 400),
+        (400, "atLeast", 400),
+    ] {
+        let paragraph = break_line(line, rule, 0, "", PAGE_BREAK);
+        for (delta, page) in [(-8, 3), (8, 2)] {
+            let prefix = bottom_lines(needed + delta, 0, "", "");
+            let output = render_body(&format!("{prefix}{paragraph}{NEXT}{}", section("")));
+            assert_eq!(text_page(&output, "LAST"), 1);
+            assert_eq!(text_page(&output, "NEXT"), page, "{line} {rule} {delta}");
+        }
+    }
+}
+
+#[test]
+fn a_page_break_only_owes_the_previous_paragraphs_space_after() {
+    let single = single_line_twips();
+    for (line, rule, before, after, last_keep, break_keep) in [
+        (360, "auto", 0, 240, "", ""),
+        (240, "auto", 240, 0, "", ""),
+        (400, "exact", 240, 0, "", ""),
+        (360, "auto", 240, 120, "", ""),
+        (360, "auto", 240, 120, "", KEEP),
+        (360, "auto", 240, 120, KEEP, ""),
+        (360, "auto", 240, 120, KEEP, KEEP),
+    ] {
+        let paragraph = break_line(line, rule, before, break_keep, PAGE_BREAK);
+        let needed = after + if rule == "exact" { line } else { single };
+        for (delta, page) in [(-8, 3), (8, 2)] {
+            let prefix = bottom_lines(needed + delta, after, last_keep, "");
+            let output = render_body(&format!("{prefix}{paragraph}{NEXT}{}", section("")));
+            let last_page = if delta < 0 && last_keep == KEEP { 2 } else { 1 };
+            assert_eq!(text_page(&output, "LAST"), last_page);
+            assert_eq!(text_page(&output, "NEXT"), page, "{line} {before} {after}");
+            if delta > 0 {
+                let id = &output["measured"][2]["block"]["id"];
+                let (number, fragment) = fragment_page(&output, id);
+                assert_eq!(number, 1);
+                let line = &output["measured"][2]["measure"]["lines"][0];
+                let bottom = fragment["y"].as_f64().unwrap()
+                    + line["ascent"].as_f64().unwrap()
+                    + line["descent"].as_f64().unwrap();
+                let page = &output["layout"]["pages"][0];
+                let margins = page.get("bodyMargins").unwrap_or(&page["margins"]);
+                let limit =
+                    page["size"]["h"].as_f64().unwrap() - margins["bottom"].as_f64().unwrap();
+                assert!(bottom <= limit + 0.01, "{fragment}");
+                if before > after {
+                    assert!((bottom - limit).abs() < 0.01, "{fragment}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_page_break_fits_after_a_table_in_the_last_column_or_before_another_break() {
+    let single = single_line_twips();
+    let paragraph = break_line(360, "auto", 0, "", PAGE_BREAK);
+    for (delta, page) in [(-8, 3), (8, 2)] {
+        let room = single + delta;
+        let prefix = bottom_lines(room + 480, 0, "", "");
+        let table = r#"<w:tbl><w:tblPr><w:tblW w:w="4800" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4800"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="480" w:hRule="exact"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="4800" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>TABLE</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+        let output = render_body(&format!("{prefix}{table}{paragraph}{NEXT}{}", section("")));
+        assert_eq!(text_page(&output, "NEXT"), page);
+
+        let prefix = bottom_lines(room, 0, "", r#"<w:r><w:br w:type="column"/></w:r>"#);
+        let columns = r#"<w:cols w:num="2" w:space="360"/>"#;
+        let output = layout_page_body(12240, 5040, columns, &format!("{prefix}{paragraph}{NEXT}"));
+        let (number, last) = fragment_page(&output, &output["measured"][2]["block"]["id"]);
+        assert_eq!(number, 1);
+        assert!(last["x"].as_f64().unwrap() > 408.0);
+        assert_eq!(text_page(&output, "NEXT"), page);
+
+        let prefix = bottom_lines(room, 0, "", "");
+        let output = render_body(&format!(
+            "{prefix}{paragraph}{paragraph}{NEXT}{}",
+            section("")
+        ));
+        assert_eq!(text_page(&output, "NEXT"), page + 1);
+    }
+}
+
+#[test]
+fn a_page_break_that_ends_a_section_stays_once_one_line_fits() {
+    let single = single_line_twips();
+    let end = format!("{}</w:pPr>", section(""));
+    let paragraph = break_line(360, "auto", 0, "", PAGE_BREAK).replace("</w:pPr>", &end);
+    for kind in ["nextPage", "continuous"] {
+        let last = section(&format!(r#"<w:type w:val="{kind}"/>"#));
+        for extra in [8, 124, 144] {
+            let prefix = bottom_lines(single + extra, 0, "", "");
+            let output = render_body(&format!("{prefix}{paragraph}{NEXT}{last}"));
+            assert_eq!(text_page(&output, "LAST"), 1);
+            assert_eq!(text_page(&output, "NEXT"), 2, "{kind} {extra}");
+        }
+    }
+}
+
+#[test]
+fn an_empty_line_before_text_that_starts_with_a_break_needs_its_full_height() {
+    let prefix = bottom_lines(single_line_twips() + 8, 0, "", "");
+    let empty = break_line(360, "auto", 0, "", PAGE_BREAK);
+    let output = render_body(&format!(
+        "{prefix}{empty}<w:p>{PAGE_BREAK}<w:r><w:t>NEXT</w:t></w:r></w:p>{}",
+        section("")
+    ));
+    assert_eq!(text_page(&output, "LAST"), 1);
+    assert_eq!(text_page(&output, "NEXT"), 3);
+}
+
+#[test]
+fn two_page_breaks_in_one_paragraph_preserve_the_blank_page() {
+    let prefix = bottom_lines(single_line_twips() + 8, 0, "", "");
+    let breaks = break_line(360, "auto", 0, "", &PAGE_BREAK.repeat(2));
+    let output = render_body(&format!("{prefix}{breaks}{NEXT}{}", section("")));
+    assert_eq!(text_page(&output, "LAST"), 1);
+    assert_eq!(text_page(&output, "NEXT"), 3);
+}
+
+#[test]
+fn two_terminal_page_breaks_leave_one_blank_page() {
+    let prefix = bottom_lines(single_line_twips() + 8, 0, "", "");
+    let breaks = break_line(360, "auto", 0, "", &PAGE_BREAK.repeat(2));
+    let output = render_body(&format!("{prefix}{breaks}{}", section("")));
+    assert_eq!(layout_page_texts(&output), ["FILLLAST", ""]);
+}
+
+#[test]
+fn a_break_with_a_hidden_mark_needs_one_line() {
+    let single = single_line_twips();
+    let empty = break_line(360, "auto", 0, "", "");
+    let hidden = format!("<w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr>{PAGE_BREAK}</w:p>");
+    for (delta, page) in [(-8, 3), (8, 2)] {
+        let prefix = bottom_lines(single + delta, 0, "", "");
+        let output = render_body(&format!("{prefix}{empty}{hidden}{NEXT}{}", section("")));
+        assert_eq!(output["measured"][3]["block"]["kind"], "pageBreak");
+        assert_eq!(text_page(&output, "LAST"), 1);
+        assert_eq!(text_page(&output, "NEXT"), page);
+    }
+}
+
+const NOTE: &str = r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#;
+
+#[test]
+fn a_page_break_above_a_footnote_needs_its_full_height() {
+    let paragraph = break_line(360, "auto", 0, "", PAGE_BREAK);
+    let render = |room, keep: &str| {
+        let prefix = bottom_lines(room, 0, keep, NOTE);
+        layout_page_body(12240, 5040, "", &format!("{prefix}{paragraph}{NEXT}"))
+    };
+    let probe = render(1440, "");
+    let reserved = probe["layout"]["pages"][0]["footnoteReservedHeight"]
+        .as_f64()
+        .unwrap();
+    assert!(reserved > 0.0);
+    let line = &probe["measured"][2]["measure"]["lines"][0];
+    let full = line["lineHeight"].as_f64().unwrap();
+    for (delta, keep, last, page) in [(-8, "", 1, 3), (8, "", 1, 2), (-8, KEEP, 2, 3)] {
+        let output = render(((reserved + full) * 15.0).round() as i32 + delta, keep);
+        assert_eq!(text_page(&output, "LAST"), last);
+        let id = &output["measured"][2]["block"]["id"];
+        assert_eq!(fragment_page(&output, id).0, page - 1);
+        assert_eq!(text_page(&output, "NEXT"), page);
+    }
+}
+
+#[test]
+fn a_kept_paragraph_crossing_onto_a_footnote_page_moves_its_last_line_with_the_break() {
+    let probe = layout_page_body(12240, 5040, "", &bottom_lines(1440, 0, "", NOTE));
+    let reserved = probe["layout"]["pages"][0]["footnoteReservedHeight"]
+        .as_f64()
+        .unwrap();
+    let height = 4 * 400 + (reserved * 15.0).round() as i32 + single_line_twips() + 8;
+    let first_page = "<w:r><w:t>LINE</w:t><w:br/></w:r>".repeat((height / 400) as usize);
+    let paragraph = break_line(360, "auto", 0, "", PAGE_BREAK);
+    let body = format!(
+        r#"<w:p><w:pPr>{KEEP}<w:widowControl w:val="0"/>
+           <w:spacing w:before="0" w:after="0" w:line="400" w:lineRule="exact"/></w:pPr>
+           {first_page}<w:r><w:t>ONE</w:t><w:br/><w:t>TWO</w:t></w:r>{NOTE}
+           <w:r><w:br/><w:t>THREE</w:t><w:br/><w:t>LAST</w:t></w:r></w:p>{paragraph}{NEXT}"#
+    );
+    let output = layout_page_body(12240, 2160 + height as u32, "", &body);
+    let pages = &output["layout"]["pages"];
+    assert_eq!(pages[1]["footnoteReservedHeight"], reserved);
+    assert!(layout_page_texts(&output)[2].contains("LAST"));
+    let id = &output["measured"][1]["block"]["id"];
+    assert_eq!(fragment_page(&output, id).0, 3);
+    assert_eq!(text_page(&output, "NEXT"), 4);
+}
+
 fn column_layout(columns: &str, height: u32, first: &str, second: &str) -> Value {
     let body = format!(
         "{}{}",
@@ -1814,10 +2036,26 @@ fn an_edit_before_page_breaks_repaginates_only_its_own_page() {
             )
         })
         .collect();
-    let bytes = fixture::with_body(&body);
+    type_on_first_page_and_compare_with_fresh(fixture::with_body(&body), 6);
+}
+
+#[test]
+fn typing_before_a_page_break_at_the_body_edge_matches_fresh_layout() {
+    let first = fixture::p("71000000", &format!("{}{PAGE_BREAK}", fixture::r("START")));
+    let prefix = bottom_lines(single_line_twips() + 8, 0, "", "");
+    for (count, page) in [(1, 3), (2, 4)] {
+        let breaks = break_line(360, "auto", 0, "", &PAGE_BREAK.repeat(count));
+        let body = format!("{first}{prefix}{breaks}{NEXT}{}", section(""));
+        let output = type_on_first_page_and_compare_with_fresh(fixture::with_body(&body), 3);
+        assert_eq!(text_page(&output, "LAST"), 2);
+        assert_eq!(text_page(&output, "NEXT"), page);
+    }
+}
+
+fn type_on_first_page_and_compare_with_fresh(bytes: Vec<u8>, minimum_pages: usize) -> Value {
     let (engine, request) = fixture::laid_out(&bytes, 9401);
     let before = engine.stats();
-    assert!(before.retained_pages >= 6);
+    assert!(before.retained_pages >= minimum_pages);
 
     engine
         .doc()
@@ -1849,6 +2087,7 @@ fn an_edit_before_page_breaks_repaginates_only_its_own_page() {
         fresh.layout_document_with_regions_json(&request).unwrap(),
         layout
     );
+    serde_json::from_str(&layout).unwrap()
 }
 
 #[test]

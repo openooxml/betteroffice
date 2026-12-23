@@ -29,6 +29,9 @@ pub use error::Error;
 pub use pdf::{PdfExport, PdfOptions, PdfWarning, PdfWarningKind};
 #[cfg(feature = "raster")]
 pub use render::{MAX_PIXMAP_DIM, MAX_PIXMAP_PIXELS, PngTarget, RenderOptions};
+#[cfg(feature = "raster")]
+#[doc(hidden)]
+pub use render_layout::RenderLayout;
 pub use types::{
     DocumentModel, DocumentStructure, KeptUnchanged, LayoutResult, SaveOptions, SaveReport,
 };
@@ -42,6 +45,10 @@ pub use docx_edit::content_controls;
 pub use docx_edit::content_controls::{
     ContentControl, ContentControlQuery, ContentControlSelector, ContentControlsOptions,
     ContentControlsSnapshot,
+};
+pub use docx_edit::page_read::{
+    DocumentPage, DocumentPages, PageChart, PageChartSeries, PageImage, PageParagraph, PageTable,
+    PageTableCell, PageTableRow,
 };
 pub use docx_edit::save::session::{SessionSaveError, Unsupported};
 pub use docx_edit::structured;

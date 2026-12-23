@@ -177,7 +177,7 @@ beside a tracked run retains its existing behavior.
 | `office_read` | Read a paragraph or a cell field; DOCX reads include run formatting. |
 | `docx_read_runs` | DOCX: page through paragraphs with run IDs, revisions and deduplicated formats for `docx_edit` `set_runs`; fixed tokens cannot be edited. Defaults to 50 paragraphs and 32000 characters, up to 200 paragraphs per page. |
 | `office_cells` | XLSX: read an A1 range with values, formulas and cell handles. |
-| `office_propose` | DOCX/PPTX: stage text replacements as `{ match, newText }`, up to `maxEdits` (default 32). |
+| `office_propose` | DOCX/PPTX: stage text replacements as `{ match, newText }`, up to `maxEdits` (default 32). DOCX also types into an empty paragraph, such as a blank form cell, as `{ paragraph, revision, newText }` with the ref and revision from `office_outline`. |
 | `office_propose_cells` | XLSX: stage 1-32 whole-cell inputs or formulas. |
 | `office_review` | List proposals or show one proposal's before/after changes. |
 | `office_accept` | Apply a proposal as one undo step; DOCX can keep it as tracked changes. |

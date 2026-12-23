@@ -180,7 +180,7 @@ fn dxf_bytes(format: &DifferentialFormat) -> Vec<u8> {
     }
     if let Some(fill) = &format.fill {
         out.push_str(&format!(
-            "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"{}\"/></patternFill></fill>",
+            "<fill><patternFill><bgColor rgb=\"{}\"/></patternFill></fill>",
             argb(fill)
         ));
     }
@@ -620,7 +620,7 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
             &package.workbook_relationships,
             "sharedStrings",
             &shared_strings_relationship_type,
-            "xl/sharedStrings.xml",
+            &unused_path("xl/sharedStrings.xml", &used_paths),
             &mut used_relationship_ids,
             &mut planned_ids,
         )
@@ -643,7 +643,7 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
             &package.workbook_relationships,
             "styles",
             &styles_relationship_type,
-            "xl/styles.xml",
+            &unused_path("xl/styles.xml", &used_paths),
             &mut used_relationship_ids,
             &mut planned_ids,
         )
@@ -655,7 +655,7 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
             &package.workbook_relationships,
             "theme",
             &theme_relationship_type,
-            "xl/theme/theme1.xml",
+            &unused_path("xl/theme/theme1.xml", &used_paths),
             &mut used_relationship_ids,
             &mut planned_ids,
         )
@@ -1689,6 +1689,15 @@ fn plan_sheets(
             })
         })
         .collect()
+}
+
+/// The usual name for a new part, numbered when the package holds another part there.
+fn unused_path(usual: &str, used: &HashSet<String>) -> String {
+    let (stem, extension) = usual.rsplit_once('.').unwrap_or((usual, "xml"));
+    std::iter::once(usual.to_owned())
+        .chain((2..).map(|number| format!("{stem}{number}.{extension}")))
+        .find(|path| !used.contains(&normalized_part_name(path)))
+        .unwrap_or_else(|| usual.to_owned())
 }
 
 /// Plans a part the reader finds by relationship type, so its relationship
@@ -3368,8 +3377,9 @@ impl AlternateContentSources {
         }
         let mut parts = load(paths)?;
         let workbook_rels = find_part(&parts, "xl/_rels/workbook.xml.rels");
-        let mut paths =
-            BTreeSet::from(crate::read::workbook_style_and_string_paths(workbook_rels)?);
+        let mut paths = BTreeSet::from(
+            crate::read::workbook_style_and_string_parts(workbook_rels)?.map(|p| p.path),
+        );
         let mut drawing_paths = BTreeSet::new();
         for &(_, path) in sheets {
             if let Some(rels) = find_part(&parts, &relationship_part_path(path)) {
