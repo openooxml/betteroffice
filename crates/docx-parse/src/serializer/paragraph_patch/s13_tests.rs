@@ -703,11 +703,15 @@ fn saved_document(source: &str, request: S13SaveRequest) -> (String, Vec<String>
 const HYPERLINK: &str =
     "<w:p><w:hyperlink w:anchor=\"target\"><w:r><w:t>field</w:t></w:r></w:hyperlink></w:p>";
 
-const STRUCTURES: [(&str, &str); 4] = [
+const STRUCTURES: [(&str, &str); 5] = [
     ("w:hyperlink", HYPERLINK),
     (
         "w:fldChar",
         "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>field</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>",
+    ),
+    (
+        "w:fldData",
+        "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"><w:fldData xml:space=\"preserve\">QUFB\r\nQkJC</w:fldData></w:fldChar></w:r><w:r><w:instrText xml:space=\"preserve\"> ADDIN </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>field</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>",
     ),
     (
         "w:smartTag",

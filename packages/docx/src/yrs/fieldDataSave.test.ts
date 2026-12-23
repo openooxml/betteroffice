@@ -82,3 +82,13 @@ describe.each([
     expect(result.structureDropped).toBeUndefined();
   });
 });
+
+test('a save that writes the whole body names the w:fldData it loses', async () => {
+  const source = documentXml('\n').replace('<w:sectPr/>', '<!-- note --><w:sectPr/>');
+  const result = await saved(source, { paraId: '0000001A', offset: 5, text: 'X' });
+  expect(result.xml).not.toContain('<w:fldData');
+  expect(result.structureDropped?.map(({ part, dropped, paragraphs }) =>
+    ({ part, dropped, paragraphs: paragraphs.map(({ paraId, dropped }) => ({ paraId, dropped })) }))).toEqual([
+    { part: 'word/document.xml', dropped: ['w:fldData'], paragraphs: [{ paraId: '0000001B', dropped: ['w:fldData'] }] },
+  ]);
+});
