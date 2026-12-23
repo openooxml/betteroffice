@@ -57,7 +57,8 @@ struct Built {
 }
 
 fn build(fixture: &Fixture, runs: Value, attrs: Value, width: f64) -> Built {
-    let chains = json!({ "face|0|0": [fixture.face.to_u32(), fixture.latin.to_u32()] });
+    let chain = [fixture.face.to_u32(), fixture.latin.to_u32()];
+    let chains = json!({ "face|0|0": chain, "face|0|1": chain });
     let block = json!({ "kind": "paragraph", "id": 0, "runs": runs, "attrs": attrs, "pmStart": 1, "pmEnd": 200 });
     let mut measure_block = block.clone();
     for run in measure_block["runs"].as_array_mut().unwrap() {
@@ -548,6 +549,35 @@ fn a_complex_script_size_paints_at_that_size() {
     let built = build(&fixture, json!([run]), json!({ "bidi": true }), FRAG_WIDTH);
     let list = painted(&fixture, &built);
     assert_eq!(glyph_runs(&list)[0].size, 24.0);
+}
+
+#[test]
+fn only_italic_text_on_an_upright_face_needs_synthetic_italic() {
+    let upright = fixture(LATIN);
+    let italic = fixture(include_bytes!(
+        "../../../packages/fonts/assets/LiberationSans-Italic.ttf"
+    ));
+    for (fixture, requested, expected) in [
+        (&upright, true, true),
+        (&italic, true, false),
+        (&upright, false, false),
+    ] {
+        let mut run = text_run("fi", 1);
+        run["ligatures"] = json!("standardContextual");
+        run["italic"] = json!(requested);
+        let built = build(fixture, json!([run]), json!({}), FRAG_WIDTH);
+        for list in [painted(fixture, &built), reshaped(fixture, &built)] {
+            let runs = glyph_runs(&list);
+            assert!(!runs.is_empty());
+            for run in runs {
+                assert_eq!(
+                    fixture.store.canonical_face(FontId::from_u32(run.font_id)),
+                    fixture.store.canonical_face(fixture.face)
+                );
+                assert_eq!(run.synthetic_italic, expected);
+            }
+        }
+    }
 }
 
 #[test]

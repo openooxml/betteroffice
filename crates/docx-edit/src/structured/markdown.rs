@@ -14,11 +14,11 @@ use super::{
     DocxSnapshotLayoutMap, DocxStructuredContent, ExportFailure, ExportPage, FormattingMark,
     FragmentSlice, HeadingInfo, Inline, InlineKind, Link, ListInfo, MarkdownAnchor,
     MarkdownContent, MarkdownOptions, NoteKind, PageFragment, PageMarkdownOptions, Revision,
-    RevisionKind, Severity, StoryKind, TableData, VerticalMerge, byte_limit, export_fingerprint,
-    invalid_options,
+    RevisionKind, Severity, StoryKind, TableData, TableRow, VerticalMerge, byte_limit,
+    export_fingerprint, invalid_options, span_savings,
 };
 
-/// Renders `content` as Markdown within `options.max_bytes`, stopping at a block boundary.
+/// Renders `content` within the byte limit, stopping between blocks or table rows.
 /// Rendering a structure prints hidden text; `export_docx_markdown` leaves it out.
 pub fn render_docx_markdown(
     content: &DocxStructuredContent,
@@ -719,7 +719,10 @@ fn hidden_notes(content: &DocxStructuredContent) -> HashSet<NoteKey<'_>> {
 impl Renderer {
     /// Appends `text` if it fits; otherwise marks the rendering truncated.
     fn push(&mut self, text: &str) -> bool {
-        if self.truncated || self.output.len() + text.len() > self.max_bytes {
+        // The text returned ends in one line break, whatever blank lines follow.
+        let shown = text.trim_end().len();
+        let over = shown > 0 && self.output.len() + shown + 1 > self.max_bytes;
+        if self.truncated || over {
             self.truncated = true;
             return false;
         }
@@ -778,27 +781,44 @@ impl Renderer {
         }
     }
 
-    /// Renders one root block with its marker, all or nothing, and stops rendering it as soon as
-    /// it cannot fit.
+    fn rollback(&mut self, anchors: usize, notes: usize) {
+        self.anchors.truncate(anchors);
+        for note in self.block_lossy.drain(notes..) {
+            self.lossy.remove(&note);
+        }
+    }
+
     fn block(&mut self, block: &Block, prefix: Option<&str>) -> bool {
         let anchors = self.anchors.len();
         let in_list = self.in_list;
         self.charged = 0;
         self.block_lossy.clear();
-        let rendered = self.render_block(block, prefix);
+        let rendered = if let BlockKind::Table { table } = &block.content {
+            let mut output = self.block_start(block);
+            let complete = self.table(&mut output, table, !Self::simple(table), true);
+            if !complete {
+                if output.is_empty() || !self.push(&output) {
+                    self.rollback(anchors, 0);
+                    self.in_list = in_list;
+                }
+                self.truncated = true;
+                return false;
+            }
+            output.push('\n');
+            output
+        } else {
+            self.render_block(block, prefix)
+        };
         if !self.over() && self.push(&rendered) {
             return true;
         }
         self.truncated = true;
-        self.anchors.truncate(anchors);
+        self.rollback(anchors, 0);
         self.in_list = in_list;
-        for note in self.block_lossy.drain(..) {
-            self.lossy.remove(&note);
-        }
         false
     }
 
-    fn render_block(&mut self, block: &Block, prefix: Option<&str>) -> String {
+    fn block_start(&mut self, block: &Block) -> String {
         let mut output = String::new();
         let list_item = matches!(block.content, BlockKind::ListItem { .. });
         if self.in_list && !list_item {
@@ -810,6 +830,11 @@ impl Renderer {
         }
         output.push_str(&self.marker(block));
         output.push('\n');
+        output
+    }
+
+    fn render_block(&mut self, block: &Block, prefix: Option<&str>) -> String {
+        let mut output = self.block_start(block);
         let prefix = prefix.unwrap_or_default();
         match &block.content {
             BlockKind::Paragraph { paragraph } => {
@@ -857,7 +882,7 @@ impl Renderer {
                 self.in_list = true;
             }
             BlockKind::Table { table } => {
-                output.push_str(&self.table(table));
+                self.table(&mut output, table, !Self::simple(table), false);
                 output.push('\n');
             }
             BlockKind::ContentControl { blocks, .. } => {
@@ -926,10 +951,8 @@ impl Renderer {
         }
     }
 
-    /// A table as a Markdown pipe table when every cell is at most one plain paragraph on an
-    /// unmerged grid, and as HTML otherwise.
-    fn table(&mut self, table: &TableData) -> String {
-        let simple = !table.rows.is_empty()
+    fn simple(table: &TableData) -> bool {
+        !table.rows.is_empty()
             && table.rows.iter().all(|row| {
                 row.grid_before == 0
                     && row.grid_after == 0
@@ -945,75 +968,110 @@ impl Renderer {
                                         .is_some_and(|inlines| result_blocks(inlines).is_empty())
                             })
                     })
-            });
-        if !simple {
-            return self.html_table(table);
-        }
-        let mut output = String::new();
-        for (index, row) in table.rows.iter().enumerate() {
-            if self.over() {
-                break;
-            }
-            output.push('|');
-            for cell in &row.cells {
-                if self.over() {
-                    break;
-                }
-                let mut text = String::new();
-                for block in &cell.blocks {
-                    text.push_str(&self.marker(block));
-                    if let BlockKind::Paragraph { paragraph } = &block.content {
-                        let inlines = self.inlines(&paragraph.inlines);
-                        text.push_str(&inlines.replace("\\\n", "<br>").replace('\n', " "));
-                    }
-                }
-                let _ = write!(output, " {} |", escape_pipes(&text));
-            }
-            output.push('\n');
-            if index == 0 {
-                output.push('|');
-                for _ in &row.cells {
-                    output.push_str(" --- |");
-                }
-                output.push('\n');
-            }
-        }
-        output
+            })
     }
 
-    fn html_table(&mut self, table: &TableData) -> String {
-        let mut output = String::from("<table>\n");
-        for row in &table.rows {
-            if self.over() {
-                break;
+    fn table(&mut self, output: &mut String, table: &TableData, html: bool, root: bool) -> bool {
+        let closing = if html { "</table>\n" } else { "" };
+        if html {
+            output.push_str("<table>\n");
+        }
+        let start = output.len();
+        let first_anchor = self.anchors.len();
+        let charged = self.charged;
+        let mut savings =
+            (root && html).then(|| span_savings(&table.rows, r#" rowspan="2""#.len()));
+        let mut merged = false;
+        for (index, row) in table.rows.iter().enumerate() {
+            let bytes = output.len();
+            let anchors = self.anchors.len();
+            let notes = self.block_lossy.len();
+            if !self.over() {
+                if html {
+                    self.html_row(output, row, u32::MAX);
+                } else {
+                    self.pipe_row(output, row, index == 0);
+                }
             }
-            output.push_str("<tr>");
-            let tag = if row.header { "th" } else { "td" };
-            for cell in row.cells.iter().filter(|cell| cell.row_span > 0) {
-                if self.over() {
+            let clipped = savings.as_mut().and_then(Iterator::next).unwrap_or(0);
+            let last = index + 1 == table.rows.len();
+            let saved = if last { 0 } else { clipped };
+            let size = self.output.len() + output.len() + closing.len();
+            if self.over() || (root && size - saved > self.max_bytes) {
+                if !root {
                     break;
                 }
-                let mut attributes = String::new();
-                if cell.grid_span > 1 {
-                    let _ = write!(attributes, " colspan=\"{}\"", cell.grid_span);
+                if index == 0 {
+                    output.clear();
+                    return false;
                 }
-                if cell.row_span > 1 {
-                    let _ = write!(attributes, " rowspan=\"{}\"", cell.row_span);
+                self.rollback(anchors, notes);
+                output.truncate(bytes);
+                if merged {
+                    output.truncate(start);
+                    self.anchors.truncate(first_anchor);
+                    self.charged = charged;
+                    for (origin, row) in table.rows[..index].iter().enumerate() {
+                        self.html_row(output, row, (index - origin) as u32);
+                    }
                 }
-                let content = self.html_blocks(&cell.blocks);
-                let _ = write!(output, "<{tag}{attributes}>{content}</{tag}>");
+                output.push_str(closing);
+                return false;
             }
-            output.push_str("</tr>\n");
+            merged |= root && html && row.cells.iter().any(|cell| cell.row_span > 1);
         }
-        output.push_str("</table>\n");
-        if table
-            .rows
-            .iter()
-            .any(|row| row.grid_before > 0 || row.grid_after > 0)
-        {
+        output.push_str(closing);
+        true
+    }
+
+    fn pipe_row(&mut self, output: &mut String, row: &TableRow, first: bool) {
+        output.push('|');
+        for cell in &row.cells {
+            if self.over() {
+                return;
+            }
+            let mut text = String::new();
+            for block in &cell.blocks {
+                text.push_str(&self.marker(block));
+                if let BlockKind::Paragraph { paragraph } = &block.content {
+                    let inlines = self.inlines(&paragraph.inlines);
+                    text.push_str(&inlines.replace("\\\n", "<br>").replace('\n', " "));
+                }
+            }
+            let _ = write!(output, " {} |", escape_pipes(&text));
+        }
+        output.push('\n');
+        if first {
+            output.push('|');
+            for _ in &row.cells {
+                output.push_str(" --- |");
+            }
+            output.push('\n');
+        }
+    }
+
+    fn html_row(&mut self, output: &mut String, row: &TableRow, remaining: u32) {
+        output.push_str("<tr>");
+        let tag = if row.header { "th" } else { "td" };
+        for cell in row.cells.iter().filter(|cell| cell.row_span > 0) {
+            if self.over() {
+                return;
+            }
+            let _ = write!(output, "<{tag}");
+            if cell.grid_span > 1 {
+                let _ = write!(output, " colspan=\"{}\"", cell.grid_span);
+            }
+            let span = cell.row_span.min(remaining);
+            if span > 1 {
+                let _ = write!(output, " rowspan=\"{span}\"");
+            }
+            let content = self.html_blocks(&cell.blocks);
+            let _ = write!(output, ">{content}</{tag}>");
+        }
+        output.push_str("</tr>\n");
+        if row.grid_before > 0 || row.grid_after > 0 {
             self.lossy("Skipped grid columns are not rendered in HTML tables.");
         }
-        output
     }
 
     /// Blocks inside an HTML table cell, each preceded by its marker.
@@ -1059,7 +1117,9 @@ impl Renderer {
                         self.html_inlines(&paragraph.inlines)
                     );
                 }
-                BlockKind::Table { table } => output.push_str(&self.html_table(table)),
+                BlockKind::Table { table } => {
+                    self.table(&mut output, table, true, false);
+                }
                 BlockKind::ContentControl { blocks, .. } => {
                     let inner = self.html_blocks(blocks);
                     output.push_str(&inner);
@@ -1352,7 +1412,7 @@ impl Renderer {
 mod tests {
     use super::super::{
         AnchorScope, ControlMetadata, ExportStory, MarkerSuffix, OutlineSource, ParagraphData,
-        RevisionView, TableCell, TableRow,
+        RevisionView, TableCell,
     };
     use super::*;
     use crate::read_types::Anchor;
@@ -2009,6 +2069,7 @@ mod tests {
             };
             let partial = renderer.render_block(&block, None).len();
             assert!(partial < 4 * max_bytes, "{partial}");
+            let is_table = matches!(block.content, BlockKind::Table { .. });
             let markdown = render_docx_markdown(
                 &content(vec![paragraph(vec![text("kept", None)]), block]),
                 &MarkdownOptions {
@@ -2017,7 +2078,13 @@ mod tests {
             )
             .unwrap();
             assert!(markdown.truncated);
-            assert_eq!(markdown.anchors.len(), 1);
+            if is_table {
+                let cells = markdown.markdown.matches("cell").count();
+                assert!(cells > 0);
+                assert_eq!(markdown.anchors.len(), 2 + cells);
+            } else {
+                assert_eq!(markdown.anchors.len(), 1);
+            }
             assert!(markdown.markdown.contains("kept"), "{}", markdown.markdown);
         }
     }
