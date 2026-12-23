@@ -387,25 +387,6 @@ fn caret_run_formatting<T: ReadTxn>(
     }
 }
 
-/// Whether a pending `pPrChange` altered the section the paragraph ends.
-fn alters_section(props: &[(String, Any)]) -> bool {
-    let Some((_, Any::Array(changes))) = props.iter().find(|(key, _)| key == PPR_CHANGE) else {
-        return false;
-    };
-    changes.iter().any(|change| {
-        let Any::Map(change) = change else {
-            return false;
-        };
-        let [previous, current] = ["previousFormatting", "currentFormatting"].map(|name| {
-            let Some(Any::Map(formatting)) = change.get(name) else {
-                return [None; 3];
-            };
-            super::SECTION_KEYS.map(|key| formatting.get(key))
-        });
-        previous != current
-    })
-}
-
 pub(crate) struct ParagraphSplit {
     receipt: SplitReceipt,
     first_is_new: bool,
@@ -439,7 +420,8 @@ impl EditingDoc {
     ///
     /// A paragraph that closes a section swaps the identities: its mark, now on
     /// the second half, keeps the section and both IDs, and the first half is
-    /// the new paragraph.
+    /// the new paragraph. While a suggested change of the section is pending, `at`
+    /// at the end leaves all of it with the first half.
     ///
     /// Paragraph borders are cleared in every case, because Word never
     /// propagates `w:pBdr` across a split. Suggesting mode stamps the inserted
@@ -497,8 +479,12 @@ impl EditingDoc {
         let second_half_empty = orig_index == at.index;
         // Rejecting a pending change of the section needs its record, which Enter at the
         // end of the text leaves with the first half.
-        let section = super::has_section_mark(&orig_map, txn)
-            && !(second_half_empty && alters_section(&props));
+        let section_changes = props.iter().any(|(key, changes)| {
+            key == PPR_CHANGE
+                && matches!(changes, Any::Array(changes) if changes.iter().any(super::alters_section))
+        });
+        let section =
+            super::has_section_mark(&orig_map, txn) && !(second_half_empty && section_changes);
         let fresh = if section {
             props.retain(|(key, _)| !super::section_or_identity(key));
             format!("{original}~{fresh}")

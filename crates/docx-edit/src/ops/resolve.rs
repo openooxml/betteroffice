@@ -259,11 +259,10 @@ fn restore_paragraph_properties(txn: &mut TransactionMut<'_>, map: &MapRef, chan
             }
         }
     }
+    let alters_section = super::alters_section(change);
     if let Some(previous) = previous {
         for (key, value) in previous {
-            let copied = super::SECTION_KEYS.contains(&key.as_str())
-                && current.and_then(|now| now.get(key)) == Some(value);
-            if !copied
+            if (alters_section || !super::SECTION_KEYS.contains(&key.as_str()))
                 && !crate::is_identity_key(key)
                 && !matches!(key.as_str(), PPR_INS | PPR_DEL | PPR_CHANGE)
             {

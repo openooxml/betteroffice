@@ -645,6 +645,20 @@ fn section_or_identity(key: &str) -> bool {
     SECTION_KEYS.contains(&key) || crate::is_identity_key(key)
 }
 
+/// Whether a `pPrChange` record altered the section, which otherwise it only recorded.
+fn alters_section(change: &Any) -> bool {
+    let Any::Map(change) = change else {
+        return false;
+    };
+    let [previous, current] = ["previousFormatting", "currentFormatting"].map(|name| {
+        let Some(Any::Map(formatting)) = change.get(name) else {
+            return [None; 3];
+        };
+        SECTION_KEYS.map(|key| formatting.get(key))
+    });
+    previous != current
+}
+
 /// Adopts the donor's formatting while preserving a surviving section's identity.
 pub(crate) fn adopt_pilcrow(
     txn: &mut TransactionMut<'_>,

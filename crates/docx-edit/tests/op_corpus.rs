@@ -863,6 +863,33 @@ fn rejecting_a_suggested_section_change_restores_the_section() {
 }
 
 #[test]
+fn rejecting_a_suggested_break_type_leaves_no_break_without_its_section() {
+    let (doc, id) = doc_with("Ending");
+    let section = Any::from_json(r#"{"marginLeft":720}"#).unwrap();
+    doc.set_paragraph_attr(&id, "sectPr", section.clone())
+        .unwrap();
+    doc.set_paragraph_attr(&id, "sectionBreakType", Any::from("nextPage"))
+        .unwrap();
+    let delta = ParaAttrDelta {
+        other: BTreeMap::from([("sectionBreakType".into(), Some(Any::from("continuous")))]),
+        ..ParaAttrDelta::default()
+    };
+    let change = doc
+        .set_paragraph_attrs(&sug("Ada"), &ParaSelector::One(id.clone()), &delta)
+        .unwrap();
+    doc.split_paragraph(&ctx(), Position::new("body", 3), None)
+        .unwrap();
+    let target = ChangeTarget::Revision(change.revision_ids[0].clone());
+    doc.reject_change(&ctx(), &target).unwrap();
+    for p in doc.paragraphs("body").unwrap() {
+        if active(&p.properties, "sectionBreakType") {
+            assert_eq!(p.properties["sectionBreakType"], Any::from("nextPage"));
+            assert_eq!(p.properties.get("sectPr"), Some(&section));
+        }
+    }
+}
+
+#[test]
 fn accepting_or_rejecting_a_suggested_split_keeps_the_same_section_end() {
     for accept in [false, true] {
         let (doc, id) = doc_with("Ending");
