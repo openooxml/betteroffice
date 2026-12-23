@@ -10,9 +10,9 @@ mod full_rebuild_differential;
 
 use order::{Step, topo_order};
 
+use hashbrown::{HashMap, HashSet};
 use std::borrow::Cow;
 use std::cell::{Cell as Flag, RefCell};
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use xlsx_model::progress::tick as progress;

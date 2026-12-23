@@ -5,13 +5,14 @@
 #[path = "support/structured_fixture.rs"]
 mod fixture;
 
+use docx_edit::session::free;
 use docx_edit::structured::{
     Anchor, Block, BlockKind, CachedResult, DiagnosticCode, DocxStructuredContent, ExportOptions,
-    FormattingMark, Inline, InlineKind, MarkdownOptions, RevisionKind, RevisionView, StoryKind,
-    StorySelection, UnlocatedReason, VerticalMerge, export_docx_markdown, export_docx_structured,
-    export_package_structured, render_docx_markdown,
+    FormattingMark, Inline, InlineKind, MarkdownContent, MarkdownOptions, RevisionKind,
+    RevisionView, StoryKind, StorySelection, UnlocatedReason, VerticalMerge, export_docx_markdown,
+    export_docx_structured, export_package_structured, render_docx_markdown,
 };
-use docx_edit::{EditCtx, EditingDoc, RawOp, StoryRange, seed_from_docx};
+use docx_edit::{EditCtx, EditingDoc, InlineFormatDelta, RawOp, StoryRange, seed_from_docx};
 use fixture::{Package, image, para, run};
 use yrs::{Map, MapRef, ReadTxn, Transact};
 
@@ -737,9 +738,7 @@ fn content_without_a_location_says_why() {
     );
 }
 
-/// A package whose comment body holds a cross-reference with two differently formatted
-/// cached runs.
-fn field_comment_package() -> Package {
+fn field_comment_package(runs: &str) -> Package {
     let xml = para(
         "61000001",
         &format!(
@@ -748,7 +747,9 @@ fn field_comment_package() -> Package {
         ),
     );
     let comments = format!(
-        r#"<w:comments {}><w:comment w:id="1" w:author="Ann"><w:p w14:paraId="61000002"><w:fldSimple w:instr=" REF Summary "><w:r><w:rPr><w:b/></w:rPr><w:t>First</w:t></w:r><w:r><w:t>Second</w:t></w:r></w:fldSimple></w:p></w:comment></w:comments>"#,
+        r#"<w:comments {}><w:comment w:id="1" w:author="Ann"><w:p w14:paraId="61000002">
+            <w:fldSimple w:instr=" REF Summary ">{runs}</w:fldSimple>
+        </w:p></w:comment></w:comments>"#,
         fixture::namespaces()
     );
     Package::new(&xml).part("comments.xml", "rIdComments", COMMENTS, COMMENTS, &comments)
@@ -758,7 +759,9 @@ fn field_comment_package() -> Package {
 fn multi_run_fields_inside_comments_export() {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let bytes = field_comment_package().bytes();
+        let runs = r#"<w:r><w:rPr><w:b/></w:rPr><w:t>First</w:t></w:r>
+            <w:r><w:t>Second</w:t></w:r>"#;
+        let bytes = field_comment_package(runs).bytes();
         let options = with_stories(RevisionView::Accepted, &[StorySelection::Comments]);
         sender
             .send([
@@ -790,6 +793,23 @@ fn multi_run_fields_inside_comments_export() {
                 ("First".to_owned(), Some(vec![FormattingMark::Bold])),
                 ("Second".to_owned(), Some(vec![])),
             ]
+        );
+    }
+}
+
+#[test]
+fn markdown_keeps_comment_field_text_with_tracked_formatting() {
+    let runs = r#"<w:r><w:rPr><w:vanish/>
+        <w:rPrChange w:id="71" w:author="Ann"><w:rPr/></w:rPrChange>
+    </w:rPr><w:t>Result</w:t></w:r>"#;
+    let bytes = field_comment_package(runs).bytes();
+    for mut options in visibility_options() {
+        options.stories = Some(vec![StorySelection::Comments]);
+        let exported = export_docx_markdown(&bytes, &options).unwrap();
+        assert_eq!(
+            exported.markdown.contains("Result"),
+            options.revision_view != RevisionView::Accepted,
+            "{options:?}"
         );
     }
 }
@@ -1641,6 +1661,489 @@ fn field_result_wrappers_do_not_count_as_blocks() {
             field_results(&body(&content)[0]).as_slice(),
             [(_, CachedResult::Inline { inlines })] if inlines.len() == 2
         ));
+    }
+}
+
+const VISIBLE_NOTE: &str = "Hidden text is rendered as visible text.";
+const OMITTED_NOTE: &str = "Hidden text is left out.";
+
+fn assert_note(result: &MarkdownContent, message: &str) {
+    let notes = result
+        .diagnostics
+        .iter()
+        .filter(|note| note.code == DiagnosticCode::MarkdownLossy && note.message == message);
+    assert_eq!(notes.count(), 1, "{result:?}");
+}
+
+fn visibility_options() -> impl Iterator<Item = ExportOptions> {
+    [
+        RevisionView::Accepted,
+        RevisionView::Original,
+        RevisionView::Markup,
+    ]
+    .into_iter()
+    .flat_map(|view| {
+        [true, false].map(|formatting| ExportOptions {
+            include_formatting: Some(formatting),
+            ..options(view)
+        })
+    })
+}
+
+fn hidden_text(content: &DocxStructuredContent) -> Vec<String> {
+    let mut runs: Vec<&Inline> = Vec::new();
+    for block in body(content) {
+        if let BlockKind::Table { table } = &block.content {
+            for cell in table.rows.iter().flat_map(|row| &row.cells) {
+                runs.extend(cell.blocks.iter().flat_map(inlines));
+            }
+        } else if paragraph_like(block) {
+            runs.extend(inlines(block));
+        }
+    }
+    let mut hidden = Vec::new();
+    for run in runs {
+        let children = match &run.content {
+            InlineKind::Field {
+                cached_result: CachedResult::Inline { inlines },
+                ..
+            } => inlines.as_slice(),
+            _ => &[],
+        };
+        for inline in std::iter::once(run).chain(children) {
+            assert_eq!(inline.marks.is_some(), content.include_formatting);
+            if let InlineKind::Text { text } = &inline.content
+                && inline
+                    .marks
+                    .as_ref()
+                    .is_some_and(|marks| marks.contains(&FormattingMark::Hidden))
+            {
+                hidden.push(text.clone());
+            }
+        }
+    }
+    hidden
+}
+
+fn hidden_styles() -> String {
+    format!(
+        r#"<w:styles {}>
+            <w:style w:type="paragraph" w:default="1" w:styleId="Normal"/>
+            <w:style w:type="character" w:styleId="SecretChar">
+                <w:rPr><w:vanish/></w:rPr>
+            </w:style>
+            <w:style w:type="paragraph" w:styleId="SecretPara">
+                <w:rPr><w:vanish/></w:rPr>
+            </w:style>
+            <w:style w:type="table" w:styleId="SecretTable">
+                <w:rPr><w:vanish/></w:rPr>
+            </w:style>
+            <w:style w:type="table" w:styleId="SecretRow">
+                <w:tblStylePr w:type="firstRow">
+                    <w:rPr><w:vanish/></w:rPr>
+                </w:tblStylePr>
+            </w:style>
+            <w:style w:type="table" w:styleId="DerivedTable">
+                <w:basedOn w:val="SecretRow"/>
+                <w:tblStylePr w:type="firstRow">
+                    <w:rPr><w:vanish w:val="0"/></w:rPr>
+                </w:tblStylePr>
+            </w:style>
+        </w:styles>"#,
+        fixture::namespaces()
+    )
+}
+
+#[test]
+fn markdown_omits_hidden_runs_only_on_export() {
+    let xml = r#"
+        <w:p w14:paraId="0E610001">
+            <w:r><w:rPr><w:b/></w:rPr><w:t>Bold</w:t></w:r>
+            <w:r><w:rPr><w:b/><w:vanish/></w:rPr><w:t>Direct</w:t></w:r>
+        </w:p>
+        <w:p w14:paraId="0E610002">
+            <w:r><w:rPr><w:rStyle w:val="SecretChar"/></w:rPr><w:t>Character</w:t></w:r>
+        </w:p>
+        <w:p w14:paraId="0E610003">
+            <w:pPr><w:pStyle w:val="SecretPara"/></w:pPr>
+            <w:r><w:t>Inherited</w:t></w:r>
+            <w:r><w:rPr><w:vanish w:val="0"/></w:rPr><w:t>Override</w:t></w:r>
+        </w:p>
+        <w:p w14:paraId="0E610004"><w:r><w:rPr><w:webHidden/></w:rPr><w:t>Web</w:t></w:r></w:p>
+        <w:p w14:paraId="0E610005">
+            <w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr>
+            <w:r><w:t>Mark</w:t></w:r>
+        </w:p>
+        <w:p w14:paraId="0E610006">
+            <w:ins w:id="61" w:author="Ann">
+                <w:r><w:rPr><w:vanish/></w:rPr><w:t>Inserted</w:t></w:r>
+            </w:ins>
+            <w:del w:id="62" w:author="Ann">
+                <w:r><w:rPr><w:vanish/></w:rPr><w:delText>Deleted</w:delText></w:r>
+            </w:del>
+        </w:p>"#;
+    let bytes = Package::new(xml).styles(&hidden_styles()).bytes();
+    for options in visibility_options() {
+        let content = export(&bytes, &options);
+        let rendered = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+        let exported = export_docx_markdown(&bytes, &options).unwrap();
+        let json = serde_json::to_string(&options).unwrap();
+        for (result, expected) in [
+            (
+                free::export_docx_structured_json(&bytes, &json),
+                serde_json::to_value(&content).unwrap(),
+            ),
+            (
+                free::export_docx_markdown_json(&bytes, &json),
+                serde_json::to_value(&exported).unwrap(),
+            ),
+        ] {
+            let snapshot: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
+            assert_eq!(snapshot["content"], expected);
+        }
+        let mut hidden = vec!["Direct", "Character", "Inherited"];
+        if options.revision_view != RevisionView::Original {
+            hidden.push("Inserted");
+        }
+        if options.revision_view != RevisionView::Accepted {
+            hidden.push("Deleted");
+        }
+        if content.include_formatting {
+            assert_eq!(hidden_text(&content), hidden);
+            assert_note(&rendered, VISIBLE_NOTE);
+        } else {
+            assert!(hidden_text(&content).is_empty());
+            assert_eq!(labels(&body(&content)[0]), ["BoldDirect"]);
+        }
+        assert_note(&exported, OMITTED_NOTE);
+        for word in hidden {
+            assert!(rendered.markdown.contains(word), "{}", rendered.markdown);
+            assert!(!exported.markdown.contains(word), "{}", exported.markdown);
+        }
+        for word in ["Bold", "Override", "Web", "Mark"] {
+            assert!(exported.markdown.contains(word), "{}", exported.markdown);
+        }
+    }
+}
+
+#[test]
+fn markdown_keeps_hidden_text_when_one_style_hides_and_another_turns_hidden_off() {
+    let hide = "<w:rPr><w:vanish/></w:rPr>";
+    let show = r#"<w:rPr><w:vanish w:val="0"/></w:rPr>"#;
+    let styles = |defaults: &str, normal: &str, secret: &str, shown: &str| {
+        format!(
+            r#"<w:styles {}>
+                <w:docDefaults><w:rPrDefault>{defaults}</w:rPrDefault></w:docDefaults>
+                <w:style w:type="paragraph" w:default="1" w:styleId="Normal">{normal}</w:style>
+                <w:style w:type="paragraph" w:styleId="SecretPara">{secret}</w:style>
+                <w:style w:type="character" w:styleId="ShowChar">{shown}</w:style>
+            </w:styles>"#,
+            fixture::namespaces()
+        )
+    };
+    let props = r#"<w:rPr><w:rStyle w:val="ShowChar"/></w:rPr>"#;
+    let picture = image("rIdImage", "Chart").replacen("<w:r>", &format!("<w:r>{props}"), 1);
+    let xml = format!(
+        r#"<w:p w14:paraId="0E690001">
+            <w:pPr><w:pStyle w:val="SecretPara"/></w:pPr>
+            <w:r>{props}<w:t>Plain</w:t></w:r>
+            {picture}
+            <w:fldSimple w:instr=" REF x "><w:r>{props}<w:t>Result</w:t></w:r></w:fldSimple>
+        </w:p>
+        <w:p w14:paraId="0E690002"><w:r><w:t>Body</w:t></w:r></w:p>
+        <w:p w14:paraId="0E690003"><w:r>{hide}<w:t>Direct</w:t></w:r></w:p>"#
+    );
+    for (styles, doubtful) in [
+        (styles("", "", hide, show), true),
+        (styles(hide, show, "", ""), true),
+        (styles("", "", hide, ""), false),
+        (styles("", "", "", show), false),
+    ] {
+        let bytes = Package::new(&xml)
+            .styles(&styles)
+            .rel("rIdImage", "image", "media/image1.png")
+            .bytes();
+        for options in visibility_options() {
+            let exported = export_docx_markdown(&bytes, &options).unwrap();
+            assert_eq!(exported.markdown.contains("Direct"), doubtful);
+            if doubtful {
+                let rendered =
+                    render_docx_markdown(&export(&bytes, &options), &MarkdownOptions::default());
+                assert_eq!(exported.markdown, rendered.unwrap().markdown);
+                assert_note(&exported, VISIBLE_NOTE);
+            } else {
+                assert_note(&exported, OMITTED_NOTE);
+            }
+        }
+    }
+}
+
+#[test]
+fn markdown_keeps_cell_text_and_field_results_when_the_table_style_hides_text() {
+    for style in ["SecretTable", "SecretRow", "DerivedTable"] {
+        let xml = format!(
+            r#"<w:tbl><w:tblPr><w:tblStyle w:val="{style}"/><w:tblLook w:firstRow="1"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+                <w:tr><w:tc><w:p w14:paraId="0E680001">
+                    <w:r><w:t>Plain</w:t></w:r>
+                    <w:fldSimple w:instr=" REF x ">
+                        <w:r><w:rPr><w:vanish/></w:rPr><w:t>Result</w:t></w:r>
+                    </w:fldSimple>
+                    <w:r><w:rPr><w:rStyle w:val="SecretChar"/></w:rPr><w:t>Cancelled</w:t></w:r>
+                </w:p></w:tc></w:tr>
+            </w:tbl>"#
+        );
+        let bytes = Package::new(&xml).styles(&hidden_styles()).bytes();
+        for options in visibility_options() {
+            let exported = export_docx_markdown(&bytes, &options).unwrap();
+            for word in ["Plain", "Result", "Cancelled"] {
+                assert!(exported.markdown.contains(word), "{style} lost {word}");
+            }
+        }
+    }
+}
+
+#[test]
+fn pending_formatting_preserves_every_word_the_view_can_reconstruct() {
+    let xml = r#"
+        <w:p w14:paraId="0E670001">
+            <w:r><w:rPr><w:vanish/>
+                <w:rPrChange w:id="71" w:author="Ann"><w:rPr/></w:rPrChange>
+            </w:rPr><w:t>Run</w:t></w:r>
+        </w:p>
+        <w:p w14:paraId="0E670002">
+            <w:pPr><w:pStyle w:val="SecretPara"/>
+                <w:pPrChange w:id="72" w:author="Ann">
+                    <w:pPr><w:pStyle w:val="Normal"/></w:pPr>
+                </w:pPrChange>
+            </w:pPr>
+            <w:r><w:t>Paragraph</w:t></w:r>
+            <w:fldSimple w:instr=" REF x ">
+                <w:r><w:rPr><w:vanish/></w:rPr><w:t>Nested</w:t></w:r>
+                <w:r><w:rPr><w:i/></w:rPr><w:t>Result</w:t></w:r>
+            </w:fldSimple>
+        </w:p>
+        <w:p w14:paraId="0E670003">
+            <w:r><w:rPr><w:vanish/></w:rPr><w:t>Neighbour</w:t></w:r>
+            <w:r><w:rPr><w:b/>
+                <w:rPrChange w:id="73" w:author="Ann"><w:rPr/></w:rPrChange>
+            </w:rPr><w:t>Bold</w:t></w:r>
+        </w:p>
+        <w:p w14:paraId="0E670004">
+            <w:r><w:rPr><w:rStyle w:val="SecretChar"/>
+                <w:rPrChange w:id="74" w:author="Ann"><w:rPr/></w:rPrChange>
+            </w:rPr><w:t>Character</w:t></w:r>
+        </w:p>
+        <w:tbl><w:tblPr>
+            <w:tblPrChange w:id="75" w:author="Ann">
+                <w:tblPr><w:jc w:val="center"/></w:tblPr>
+            </w:tblPrChange>
+        </w:tblPr>
+            <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+            <w:tr><w:tc><w:p w14:paraId="0E670005">
+                <w:r><w:rPr><w:vanish/></w:rPr><w:t>Cell</w:t></w:r>
+            </w:p></w:tc></w:tr>
+        </w:tbl>"#;
+    let bytes = Package::new(xml).styles(&hidden_styles()).bytes();
+    for options in visibility_options() {
+        let content = export(&bytes, &options);
+        let hidden = hidden_text(&content);
+        if !content.include_formatting {
+            assert!(hidden.is_empty());
+        } else if options.revision_view == RevisionView::Accepted {
+            assert_eq!(
+                hidden,
+                [
+                    "Run",
+                    "Paragraph",
+                    "Nested",
+                    "Result",
+                    "Neighbour",
+                    "Character",
+                    "Cell"
+                ]
+            );
+        }
+        let rendered = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+        let exported = export_docx_markdown(&bytes, &options).unwrap();
+        assert_eq!(exported.markdown, rendered.markdown, "{options:?}");
+        assert!(exported.markdown.contains("Cell"));
+        assert_note(&exported, VISIBLE_NOTE);
+    }
+}
+
+fn set_hidden(doc: &EditingDoc, ctx: &EditCtx, id: &str, hidden: bool) {
+    let end = doc.paragraph_mark_position(id).unwrap().index;
+    doc.format_range(
+        ctx,
+        StoryRange::new("body", 0, end),
+        &InlineFormatDelta {
+            other: [("hidden".to_owned(), hidden.then_some(yrs::Any::Bool(true)))].into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn session_markdown_keeps_text_hidden_by_an_edit_or_suggestion() {
+    let bytes = Package::new(&para("0E630001", &run("Secret"))).bytes();
+    for suggesting in [false, true] {
+        let doc = open(&bytes);
+        let edit = EditCtx::local("Ann", "2026-11-10T12:00:00Z");
+        let edit = if suggesting { edit.suggesting() } else { edit };
+        set_hidden(&doc, &edit, "0E630001", true);
+        for options in visibility_options() {
+            let content = doc.export_structured(&options).unwrap().content;
+            let rendered = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+            assert!(rendered.markdown.contains("Secret"));
+            if content.include_formatting {
+                assert_eq!(hidden_text(&content), ["Secret"]);
+                assert_note(&rendered, VISIBLE_NOTE);
+            } else {
+                assert!(hidden_text(&content).is_empty());
+            }
+            let exported = doc.export_markdown(&options).unwrap().content;
+            assert_eq!(exported, rendered);
+        }
+    }
+}
+
+#[test]
+fn edited_field_results_render_like_the_live_structure() {
+    let xml = r#"<w:p w14:paraId="0E660001">
+        <w:fldSimple w:instr=" REF x ">
+            <w:r><w:rPr><w:vanish/></w:rPr><w:t>Sin</w:t><w:t>gle</w:t></w:r>
+        </w:fldSimple>
+        <w:fldSimple w:instr=" REF y ">
+            <w:r><w:rPr><w:vanish/></w:rPr><w:t>First</w:t></w:r>
+            <w:r><w:rPr><w:vanish/><w:i/></w:rPr><w:t>Second</w:t></w:r>
+        </w:fldSimple>
+    </w:p>"#;
+    let words = ["Single", "First", "Second"];
+    let visible = xml.replace("<w:vanish/>", "");
+    for (body_xml, stored_hidden) in [(xml, true), (visible.as_str(), false)] {
+        let bytes = Package::new(body_xml).bytes();
+        let doc = open(&bytes);
+        set_hidden(&doc, &EditCtx::local("", ""), "0E660001", !stored_hidden);
+        for options in visibility_options() {
+            let content = export(&bytes, &options);
+            if stored_hidden && content.include_formatting {
+                assert_eq!(hidden_text(&content), words);
+            } else {
+                assert!(hidden_text(&content).is_empty());
+            }
+            let exported = export_docx_markdown(&bytes, &options).unwrap();
+            let live = doc.export_structured(&options).unwrap().content;
+            let fields = inlines(&body(&live)[0]);
+            assert_eq!(fields.len(), 2);
+            if live.include_formatting {
+                for field in fields {
+                    let marks = field.marks.as_ref().unwrap();
+                    assert_eq!(marks.contains(&FormattingMark::Hidden), !stored_hidden);
+                }
+            } else {
+                assert!(hidden_text(&live).is_empty());
+            }
+            let edited = doc.export_markdown(&options).unwrap().content;
+            for word in words {
+                assert_eq!(exported.markdown.contains(word), !stored_hidden);
+                assert!(edited.markdown.contains(word), "{}", edited.markdown);
+            }
+            if stored_hidden {
+                assert_note(&exported, OMITTED_NOTE);
+            }
+            let rendered = render_docx_markdown(&live, &MarkdownOptions::default()).unwrap();
+            assert_eq!(edited, rendered);
+        }
+    }
+}
+
+#[test]
+fn projected_field_children_keep_their_own_hidden_marks() {
+    let result = r#"
+        <w:r><w:rPr><w:b/></w:rPr><w:t>Start</w:t></w:r>
+        <w:hyperlink w:anchor="_Toc1">
+            <w:r><w:rPr><w:vanish/></w:rPr><w:t>Projected</w:t></w:r>
+        </w:hyperlink>
+        <w:r><w:rPr><w:vanish/></w:rPr><w:t>Stored</w:t></w:r>"#;
+    let bytes = Package::new(&para("0E620002", &complex_field(" TOC ", result))).bytes();
+    for options in visibility_options() {
+        let content = export(&bytes, &options);
+        if content.include_formatting {
+            assert_eq!(hidden_text(&content), ["Projected", "Stored"]);
+        } else {
+            assert!(hidden_text(&content).is_empty());
+        }
+        let exported = export_docx_markdown(&bytes, &options).unwrap();
+        assert!(exported.markdown.contains("Start"));
+        assert!(exported.markdown.contains("Stored"));
+        assert!(!exported.markdown.contains("Projected"));
+        assert_note(&exported, VISIBLE_NOTE);
+        assert_note(&exported, OMITTED_NOTE);
+    }
+}
+
+#[test]
+fn a_hidden_field_code_does_not_hide_the_result() {
+    let code = "<w:r><w:rPr><w:vanish/></w:rPr>";
+    let field = complex_field(" REF x ", &run("Shown"))
+        .replace("<w:r><w:fldChar", &format!("{code}<w:fldChar"))
+        .replace("<w:r><w:instrText", &format!("{code}<w:instrText"));
+    let bytes = Package::new(&para("0E620001", &field)).bytes();
+    for options in visibility_options() {
+        let content = export(&bytes, &options);
+        if content.include_formatting {
+            assert_eq!(hidden_text(&content), ["Shown"]);
+        } else {
+            assert!(hidden_text(&content).is_empty());
+        }
+        let exported = export_docx_markdown(&bytes, &options).unwrap();
+        assert!(exported.markdown.contains("Shown"));
+        assert_note(&exported, VISIBLE_NOTE);
+    }
+}
+
+#[test]
+fn simple_results_check_style_toggles_and_the_entire_display_text() {
+    let xml = r#"
+        <w:p w14:paraId="0E640001">
+            <w:pPr><w:pStyle w:val="SecretPara"/></w:pPr>
+            <w:fldSimple w:instr=" REF x ">
+                <w:r><w:rPr><w:rStyle w:val="SecretChar"/></w:rPr><w:t>Cancelled</w:t></w:r>
+            </w:fldSimple>
+            <w:fldSimple w:instr=" REF y "><w:r><w:t>Inherited</w:t></w:r></w:fldSimple>
+        </w:p>
+        <w:p w14:paraId="0E640002">
+            <w:fldSimple w:instr=" REF z ">
+                <w:r><w:rPr><w:vanish/></w:rPr><w:t>Outer</w:t></w:r>
+                <w:fldSimple w:instr=" REF inner "><w:r><w:t>Visible</w:t></w:r></w:fldSimple>
+            </w:fldSimple>
+        </w:p>
+        <w:tbl><w:tblPr><w:tblStyle w:val="SecretTable"/></w:tblPr>
+            <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+            <w:tr><w:tc><w:p w14:paraId="0E640003">
+                <w:fldSimple w:instr=" REF x "><w:r><w:t>Cell</w:t></w:r></w:fldSimple>
+            </w:p></w:tc></w:tr>
+        </w:tbl>"#;
+    let bytes = Package::new(xml).styles(&hidden_styles()).bytes();
+    for options in visibility_options() {
+        let content = export(&bytes, &options);
+        if content.include_formatting {
+            assert_eq!(
+                hidden_text(&content),
+                ["Cancelled", "Inherited", "OuterVisible", "Cell"]
+            );
+        } else {
+            assert!(hidden_text(&content).is_empty());
+        }
+        let exported = export_docx_markdown(&bytes, &options).unwrap();
+        for word in ["Cancelled", "OuterVisible", "Cell"] {
+            assert!(exported.markdown.contains(word), "{}", exported.markdown);
+        }
+        assert!(!exported.markdown.contains("Inherited"));
+        assert_note(&exported, VISIBLE_NOTE);
+        assert_note(&exported, OMITTED_NOTE);
     }
 }
 
