@@ -415,6 +415,8 @@ pub struct ImageRun {
     /// sits `baseline_depth` below the baseline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_math: Option<Box<ooxml_text::math::MathLayout>>,
+    #[serde(skip)]
+    pub deleted_math: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline_depth: Option<f64>,
     /// VML `o:hr` picture: alone on its line, the line is the picture's height.
@@ -442,6 +444,8 @@ pub struct ImageRun {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LineBreakRun {
+    #[serde(skip)]
+    pub is_deletion: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_start: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1166,6 +1170,8 @@ pub struct ImageBlock {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeBlock {
+    #[serde(skip)]
+    pub is_deletion: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sdt_groups: Option<Vec<SdtGroup>>,
     pub id: BlockId,
@@ -1231,6 +1237,8 @@ pub struct ShapeBlock {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartBlock {
+    #[serde(skip)]
+    pub is_deletion: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sdt_groups: Option<Vec<SdtGroup>>,
     pub id: BlockId,
@@ -1577,6 +1585,7 @@ impl PartialEq for ImageRun {
             inline_shape: _,
             inline_chart: _,
             inline_math: _,
+            deleted_math: _,
             baseline_depth: _,
             horizontal_rule: _,
             is_insertion: _,
@@ -1671,6 +1680,7 @@ impl PartialEq for ReservedBlock {
 impl PartialEq for LineBreakRun {
     fn eq(&self, other: &Self) -> bool {
         let Self {
+            is_deletion: _,
             pm_start: _,
             pm_end: _,
         } = other;
@@ -1827,6 +1837,7 @@ impl PartialEq for ImageBlock {
 impl PartialEq for ShapeBlock {
     fn eq(&self, other: &Self) -> bool {
         let Self {
+            is_deletion: _,
             sdt_groups: _,
             id: _,
             shape_type: _,
@@ -1892,6 +1903,7 @@ impl PartialEq for ShapeBlock {
 impl PartialEq for ChartBlock {
     fn eq(&self, other: &Self) -> bool {
         let Self {
+            is_deletion: _,
             sdt_groups: _,
             id: _,
             chart: _,
@@ -2764,40 +2776,81 @@ pub struct Page {
 
 impl std::fmt::Debug for Page {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            number,
+            fragments,
+            float_bands,
+            unobstructed_lines: _,
+            opening_fragment_geometry,
+            margins,
+            body_margins,
+            body_anchor_margins,
+            size,
+            orientation,
+            section_index,
+            region_section_index,
+            header_footer_refs,
+            footnote_ids,
+            footnote_reserved_height,
+            footnote_columns,
+            columns,
+            section_id,
+            section_page_index,
+            section_page_number,
+            page_label,
+            page_numbering,
+            header_distance,
+            footer_distance,
+            page_borders,
+            watermark,
+            vertical_align,
+            note_areas,
+            parity_filler,
+        } = self;
         f.debug_struct("Page")
-            .field("number", &self.number)
-            .field("fragments", &self.fragments)
-            .field("float_bands", &self.float_bands)
-            .field("opening_fragment_geometry", &self.opening_fragment_geometry)
-            .field("margins", &self.margins)
-            .field("body_margins", &self.body_margins)
-            .field("body_anchor_margins", &self.body_anchor_margins)
-            .field("size", &self.size)
-            .field("orientation", &self.orientation)
-            .field("section_index", &self.section_index)
-            .field("region_section_index", &self.region_section_index)
-            .field("header_footer_refs", &self.header_footer_refs)
-            .field("footnote_ids", &self.footnote_ids)
-            .field("footnote_reserved_height", &self.footnote_reserved_height)
-            .field("footnote_columns", &self.footnote_columns)
-            .field("columns", &self.columns)
-            .field("section_id", &self.section_id)
-            .field("section_page_index", &self.section_page_index)
-            .field("section_page_number", &self.section_page_number)
-            .field("page_label", &self.page_label)
-            .field("page_numbering", &self.page_numbering)
-            .field("header_distance", &self.header_distance)
-            .field("footer_distance", &self.footer_distance)
-            .field("page_borders", &self.page_borders)
-            .field("watermark", &self.watermark)
-            .field("vertical_align", &self.vertical_align)
-            .field("note_areas", &self.note_areas)
-            .field("parity_filler", &self.parity_filler)
+            .field("number", number)
+            .field("fragments", fragments)
+            .field("float_bands", float_bands)
+            .field("opening_fragment_geometry", opening_fragment_geometry)
+            .field("margins", margins)
+            .field("body_margins", body_margins)
+            .field("body_anchor_margins", body_anchor_margins)
+            .field("size", size)
+            .field("orientation", orientation)
+            .field("section_index", section_index)
+            .field("region_section_index", region_section_index)
+            .field("header_footer_refs", header_footer_refs)
+            .field("footnote_ids", footnote_ids)
+            .field("footnote_reserved_height", footnote_reserved_height)
+            .field("footnote_columns", footnote_columns)
+            .field("columns", columns)
+            .field("section_id", section_id)
+            .field("section_page_index", section_page_index)
+            .field("section_page_number", section_page_number)
+            .field("page_label", page_label)
+            .field("page_numbering", page_numbering)
+            .field("header_distance", header_distance)
+            .field("footer_distance", footer_distance)
+            .field("page_borders", page_borders)
+            .field("watermark", watermark)
+            .field("vertical_align", vertical_align)
+            .field("note_areas", note_areas)
+            .field("parity_filler", parity_filler)
             .finish()
     }
 }
 
 impl Page {
+    #[doc(hidden)]
+    pub fn take_line_marks(&mut self) -> HashMap<(Value, usize, usize), Vec<bool>> {
+        std::mem::take(&mut self.unobstructed_lines)
+    }
+
+    #[doc(hidden)]
+    pub fn put_line_marks(&mut self, marks: HashMap<(Value, usize, usize), Vec<bool>>) {
+        self.unobstructed_lines = marks;
+    }
+
     pub fn has_float_bands(&self) -> bool {
         !self.float_bands.is_empty()
     }
@@ -3340,6 +3393,85 @@ pub struct DisplayCommentAuthorContract {
 mod contract_tests {
     use super::*;
     use serde_json::json;
+
+    fn empty_page() -> Page {
+        let mut paginator = crate::page_flow::Paginator::new(
+            Size { w: 600.0, h: 600.0 },
+            crate::section_breaks::resolve_page_margins(None),
+            crate::prescan::default_columns(),
+            None,
+        )
+        .unwrap();
+        paginator.get_current();
+        paginator.pages.pop().unwrap()
+    }
+
+    #[test]
+    fn line_marks_round_trip_without_changing_page_debug() {
+        let mut page = empty_page();
+        let shell = format!("{page:?}");
+        let marks = HashMap::from([((json!("p1"), 2, 5), vec![true, false, true])]);
+        page.unobstructed_lines = marks.clone();
+        let taken = page.take_line_marks();
+        assert_eq!(taken, marks);
+        assert!(page.unobstructed_lines.is_empty());
+        assert_eq!(format!("{page:?}"), shell);
+        page.put_line_marks(taken);
+        assert_eq!(page.unobstructed_lines, marks);
+        assert_eq!(format!("{page:?}"), shell);
+    }
+
+    #[test]
+    fn page_debug_matches_derived_debug_without_unobstructed_lines() {
+        let page = empty_page();
+        assert!(page.unobstructed_lines.is_empty());
+        let compact = format!("{page:?}");
+        let pretty = format!("{page:#?}");
+
+        macro_rules! mirror_page {
+            ($($field:ident: $ty:ty,)+) => {{
+                #[derive(Debug)]
+                #[allow(dead_code)]
+                struct Page {
+                    $($field: $ty,)+
+                }
+                Page { $($field: page.$field,)+ }
+            }};
+        }
+
+        let expected = mirror_page! {
+            number: u32,
+            fragments: Vec<Fragment>,
+            float_bands: Vec<PageFloatBand>,
+            opening_fragment_geometry: Option<Box<crate::page_flow::OpeningFragmentGeometry>>,
+            margins: PageMargins,
+            body_margins: Option<PageMargins>,
+            body_anchor_margins: Option<PageMargins>,
+            size: Size,
+            orientation: Option<String>,
+            section_index: Option<u64>,
+            region_section_index: usize,
+            header_footer_refs: Option<HeaderFooterRefs>,
+            footnote_ids: Option<Vec<f64>>,
+            footnote_reserved_height: Option<f64>,
+            footnote_columns: Option<f64>,
+            columns: Option<ColumnLayout>,
+            section_id: Option<String>,
+            section_page_index: Option<u64>,
+            section_page_number: Option<u64>,
+            page_label: Option<String>,
+            page_numbering: Option<Value>,
+            header_distance: Option<f64>,
+            footer_distance: Option<f64>,
+            page_borders: Option<Value>,
+            watermark: Option<Value>,
+            vertical_align: Option<String>,
+            note_areas: Option<Vec<NoteAreaContract>>,
+            parity_filler: Option<bool>,
+        };
+        assert_eq!(compact, format!("{expected:?}"));
+        assert_eq!(pretty, format!("{expected:#?}"));
+    }
 
     #[test]
     fn optional_inline_chart_round_trips_and_changes_measurement_identity() {

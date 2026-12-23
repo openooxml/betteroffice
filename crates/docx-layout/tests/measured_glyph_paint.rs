@@ -57,7 +57,8 @@ struct Built {
 }
 
 fn build(fixture: &Fixture, runs: Value, attrs: Value, width: f64) -> Built {
-    let chains = json!({ "face|0|0": [fixture.face.to_u32(), fixture.latin.to_u32()] });
+    let chain = [fixture.face.to_u32(), fixture.latin.to_u32()];
+    let chains = json!({ "face|0|0": chain, "face|0|1": chain });
     let block = json!({ "kind": "paragraph", "id": 0, "runs": runs, "attrs": attrs, "pmStart": 1, "pmEnd": 200 });
     let mut measure_block = block.clone();
     for run in measure_block["runs"].as_array_mut().unwrap() {
@@ -548,6 +549,35 @@ fn a_complex_script_size_paints_at_that_size() {
     let built = build(&fixture, json!([run]), json!({ "bidi": true }), FRAG_WIDTH);
     let list = painted(&fixture, &built);
     assert_eq!(glyph_runs(&list)[0].size, 24.0);
+}
+
+#[test]
+fn only_italic_text_on_an_upright_face_needs_synthetic_italic() {
+    let upright = fixture(LATIN);
+    let italic = fixture(include_bytes!(
+        "../../../packages/fonts/assets/LiberationSans-Italic.ttf"
+    ));
+    for (fixture, requested, expected) in [
+        (&upright, true, true),
+        (&italic, true, false),
+        (&upright, false, false),
+    ] {
+        let mut run = text_run("fi", 1);
+        run["ligatures"] = json!("standardContextual");
+        run["italic"] = json!(requested);
+        let built = build(fixture, json!([run]), json!({}), FRAG_WIDTH);
+        for list in [painted(fixture, &built), reshaped(fixture, &built)] {
+            let runs = glyph_runs(&list);
+            assert!(!runs.is_empty());
+            for run in runs {
+                assert_eq!(
+                    fixture.store.canonical_face(FontId::from_u32(run.font_id)),
+                    fixture.store.canonical_face(fixture.face)
+                );
+                assert_eq!(run.synthetic_italic, expected);
+            }
+        }
+    }
 }
 
 #[test]
@@ -1195,13 +1225,63 @@ fn swapped_paragraphs_keep_their_own_float_exclusions() {
 #[test]
 fn east_asian_text_with_complex_script_formatting_keeps_measured_advances() {
     let fixture = fixture(&compressed(JAPANESE));
-    for (key, value) in [("complexScript", json!(true)), ("fontSizeCs", json!(14))] {
+    let mut run = text_run("中文日本", 1);
+    run["complexScript"] = json!(true);
+    let built = wrapped(&fixture, &run, "justify", 33.25);
+    let list = paginated(&fixture, &built, 33.25);
+    assert_eq!(glyph_runs(&list)[0].glyphs[0].advance, 16.0);
+}
+
+fn assert_east_asian_justification_ignores_cs_size(size: f64) {
+    let fixture = fixture(&compressed(JAPANESE));
+    let paint = |size_cs: f64| {
         let mut run = text_run("中文日本", 1);
-        run[key] = value;
+        run["fontSizeCs"] = json!(size_cs);
         let built = wrapped(&fixture, &run, "justify", 33.25);
-        let list = paginated(&fixture, &built, 33.25);
-        assert_eq!(glyph_runs(&list)[0].glyphs[0].advance, 16.0);
-    }
+        paginated(&fixture, &built, 33.25)
+    };
+    let control = paint(12.0);
+    assert_eq!(glyph_runs(&control)[0].glyphs[0].advance, 17.25);
+    assert_eq!(paint(size), control);
+}
+
+#[test]
+fn east_asian_justification_ignores_smaller_cs_size() {
+    assert_east_asian_justification_ignores_cs_size(10.0);
+}
+
+#[test]
+fn east_asian_justification_ignores_larger_cs_size() {
+    assert_east_asian_justification_ignores_cs_size(14.0);
+}
+
+#[test]
+fn hebrew_with_a_different_cs_size_keeps_the_unstretched_display_list() {
+    let fixture = fixture(&compressed(JAPANESE));
+    let mut hebrew = text_run("א", 3);
+    hebrew["complexScript"] = json!(true);
+    hebrew["fontSizeCs"] = json!(18.0);
+    let mut built = build(
+        &fixture,
+        json!([text_run("中文", 1), hebrew, text_run("日本語日本語", 4)]),
+        json!({ "alignment": "justify" }),
+        80.0,
+    );
+    let width = built.measure["lines"][0]["width"].as_f64().unwrap() + 1.0;
+    let list = paginated(&fixture, &built, width);
+    let runs = glyph_runs(&list);
+    assert_eq!(runs[0].glyphs[0].advance, 16.0);
+    let aleph = runs.iter().find(|run| run.text == "א").unwrap();
+    assert_eq!(aleph.attrs.line_index, Some(0));
+    assert_eq!(aleph.attrs.bidi_level, Some(1));
+
+    let mut input = pagination_input(&built, width);
+    built.input["layout"] = json!(docx_layout::compute_layout_input(&mut input).unwrap());
+    built.input["options"] = json!(input.options);
+    built.input["measured"] = json!(input.measured);
+    let saved =
+        build_display_list_json_with_fonts(&built.input.to_string(), &fixture.store).unwrap();
+    assert_eq!(serde_json::to_string(&list).unwrap(), saved);
 }
 
 #[test]

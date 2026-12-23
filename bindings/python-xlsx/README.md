@@ -172,9 +172,11 @@ if not result["ok"]:
 ```
 
 Steps set inputs (parsed like `set`), formulas (source without `=`), number
-formats and styles. `validate_edits` stages a batch without changing anything,
+formats and styles. `{"op": "addTable", "target": ..., "name": "Sales"}` makes a
+table of a range, with optional `headerRow`, `totalsRow` and `style`; cell edits
+in the same batch are applied first. `validate_edits` stages a batch without changing anything,
 `find_text` searches display text exactly, and `history: "none"` keeps a batch
-out of undo. A malformed request raises `ValueError`.
+out of undo (`addTable` refuses it). A malformed request raises `ValueError`.
 
 ## Workbook reads
 
@@ -291,6 +293,7 @@ editing.
 
 | | |
 | --- | --- |
+| `Workbook.new()` | a new workbook with one empty sheet, `Sheet1` |
 | `Workbook.open(data)` | open from `bytes` |
 | `Workbook.open_path(path)` | open from a path |
 | `Workbook.open_recalculated(data)` | open and evaluate every formula |

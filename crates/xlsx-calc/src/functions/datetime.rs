@@ -568,20 +568,22 @@ pub(crate) fn days(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     }
 }
 
-/// one date argument as a serial: a number truncated, or text read the way
-/// DATEVALUE reads it.
+/// Truncate numeric serials, including grouped decimals, or parse a date.
 fn serial_argument(args: &[Expr], ctx: &EvalContext<'_>, index: usize) -> Result<i64, ErrorValue> {
-    match evaluate(&args[index], ctx) {
-        CellValue::Error { value } => Err(value),
-        CellValue::Text { value } => parse_date_text(&value, ctx).ok_or(ErrorValue::Value),
-        other => {
-            let serial = crate::eval::to_number(&other)?.trunc();
-            if !(0.0..=max_serial(ctx.date_system) as f64).contains(&serial) {
-                return Err(ErrorValue::Num);
-            }
-            Ok(serial as i64)
+    let serial = match evaluate(&args[index], ctx) {
+        CellValue::Text { value } => {
+            let Some(n) = crate::coercion::CurrencyCoercion::grouped_number(value.trim()) else {
+                return parse_date_text(&value, ctx).ok_or(ErrorValue::Value);
+            };
+            n
         }
+        other => crate::eval::to_number(&other)?,
     }
+    .trunc();
+    if !(0.0..=max_serial(ctx.date_system) as f64).contains(&serial) {
+        return Err(ErrorValue::Num);
+    }
+    Ok(serial as i64)
 }
 
 /// parse the date part of a textual timestamp to a workbook serial, `None`

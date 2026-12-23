@@ -1,3 +1,4 @@
+import { docxInputText } from '../../../../../../shared/docxText';
 import { isKeyReleasedFromInput, takeClipboardGesture } from '../../../../../../shared/keyboard/nativeGesture';
 import { Suspense, lazy, useCallback, useLayoutEffect, useRef, useSyncExternalStore, type ReactElement, type Ref, type RefObject } from 'react';
 import { effectiveZoom } from '@betteroffice/docx/layout/render';
@@ -423,7 +424,9 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
       const onClipboard = callbacks.current.onClipboard;
       if (event.key === 'Delete' && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey &&
         onClipboard && !isReadOnly()) {
-        const { identity, workerSelection } = viewStore.getSnapshot();
+        const { identity, workerSelection, editState } = viewStore.getSnapshot();
+        const table = editState?.tableContext;
+        const multiCell = !!table?.hasMultiCellSelection && (table.story === 'body' || table.story.startsWith('body:'));
         if (admission.getSnapshot().pendingInputs > 0) {
           event.preventDefault();
           active = { id: ++nextEventId, phase: 'start', inputType: 'deleteContentForward', keyboard: true };
@@ -443,7 +446,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
           });
           return;
         }
-        if (workerSelection && !caretPoint(workerSelection)) {
+        if (multiCell || (workerSelection && !caretPoint(workerSelection))) {
           event.preventDefault();
           active = null;
           void onClipboard(true, null);
@@ -581,6 +584,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
         trailingCompositionText: text || null, lastHandledEventId: null };
       active = null;
       const recover = (committed: PeerlessCompositionState) => {
+        const { text } = committed;
         if (mounted) callbacks.current.onCompositionChange?.({ ...committed, phase: 'refused', recoverableText: text });
         if (text) callbacks.current.onRecoverableText?.(text);
       };
@@ -589,7 +593,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
         result = endComposition(admission, current, text, inputTime);
       } catch {
         element.value = '';
-        recover({ ...current, text });
+        recover({ ...current, text: docxInputText(text) });
         return;
       }
       element.value = '';
@@ -638,7 +642,8 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
           try {
             endComposition(admission, current, '');
           } catch {} finally {
-            if (current.text) callbacks.current.onRecoverableText?.(current.text);
+            const clean = docxInputText(current.text);
+            if (clean) callbacks.current.onRecoverableText?.(clean);
           }
         }
       } finally {

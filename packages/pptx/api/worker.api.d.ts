@@ -3592,6 +3592,7 @@ export interface ShapeSnapshot {
     /** Hides this shape and its descendants; omitted when false. */
     hidden?: boolean;
     textBox?: boolean;
+    textAnchor?: TextVerticalAnchor;
     autofit?: TextAutofitMode;
     textInsets?: TextInsets;
     aspectRatioLocked?: boolean;
@@ -3731,6 +3732,8 @@ export interface TextReceipt {
     end: number;
     text: string;
 }
+/** Vertical text alignment (`a:bodyPr/@anchor`): top, center or bottom. */
+export type TextVerticalAnchor = 't' | 'ctr' | 'b';
 export type TextAutofitMode = 'normal' | 'none';
 /** Text body margins (`a:bodyPr/@lIns`, `tIns`, `rIns`, `bIns`), in EMU. */
 export interface TextInsets {
@@ -3744,6 +3747,7 @@ export interface ShapeDraft {
     rect: ShapeRect;
     text: string;
     style: TextStyle;
+    textAnchor?: TextVerticalAnchor;
     autofit?: TextAutofitMode;
     textInsets?: TextInsets;
 }
@@ -3777,6 +3781,9 @@ export interface PresetShapeDraft {
     geometry: string;
     rect: ShapeRect;
     fill?: string | null;
+    text?: string;
+    style?: TextStyle;
+    textAnchor?: TextVerticalAnchor;
 }
 export interface PictureDraft {
     name: string;

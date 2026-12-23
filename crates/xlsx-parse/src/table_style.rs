@@ -4,12 +4,10 @@
 use std::collections::HashMap;
 
 use quick_xml::events::{BytesStart, Event};
-use xlsx_model::{
-    Color, DifferentialFormat, Stylesheet, Table, TableStyleElement, TableStyleElementType,
-};
+use xlsx_model::table_style::built_in_table_style;
+use xlsx_model::{DifferentialFormat, Stylesheet, Table, TableStyleElement, TableStyleElementType};
 
 use crate::read::is_truthy;
-use crate::table_style_presets::{PRESETS, Preset};
 use crate::xml::{attr, local_name, next_event, reader};
 use crate::{MAX_STYLE_ENTRIES, ParseError};
 
@@ -132,7 +130,7 @@ fn resolve(
                 }
             })
             .collect(),
-        None => preset(name, styles),
+        None => built_in_table_style(name, styles).unwrap_or_default(),
     };
     let painting = elements
         .iter()
@@ -164,31 +162,8 @@ fn spans(kind: TableStyleElementType, size: u32) -> bool {
         )
 }
 
-fn preset(name: &str, styles: &Stylesheet) -> Vec<TableStyleElement> {
-    let Some((_, presets)) = PRESETS.iter().find(|(preset, _)| *preset == name) else {
-        return Vec::new();
-    };
-    let color = |color: Option<(u8, f64)>| {
-        color.and_then(|(idx, tint)| styles.resolve_color(&Color::Theme { idx, tint }))
-    };
-    presets
-        .iter()
-        .map(|&Preset(kind, bold, font, fill)| TableStyleElement {
-            kind,
-            size: 1,
-            format: DifferentialFormat {
-                font_color: color(font),
-                bold: bold.then_some(true),
-                italic: None,
-                fill: color(fill),
-            },
-        })
-        .collect()
-}
-
 fn workbook_table_styles(data: &[u8]) -> Result<Vec<WorkbookTableStyle>, ParseError> {
     let mut reader = reader(data);
-    let mut buf = Vec::new();
     let mut depth = 0;
     let mut styles: Vec<WorkbookTableStyle> = Vec::new();
     let mut open = false;
@@ -196,7 +171,7 @@ fn workbook_table_styles(data: &[u8]) -> Result<Vec<WorkbookTableStyle>, ParseEr
     let mut plain = 0;
     let mut plain_spans = 0;
     loop {
-        match next_event(&mut reader, &mut buf, &mut depth)? {
+        match next_event(&mut reader, &mut depth)? {
             Event::Start(e) if local_name(&e) == b"tableStyle" => {
                 open = styles.len() < MAX_STYLE_ENTRIES
                     && attr(&e, b"table")?.is_none_or(|value| is_truthy(&value));
@@ -288,6 +263,7 @@ mod tests {
             totals_rows: 0,
             columns: Vec::new(),
             style: Vec::new(),
+            created: None,
         };
         let info = TableStyleInfo {
             name: "Budget".into(),

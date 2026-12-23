@@ -36,7 +36,7 @@ use crate::{
     STORIES, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeKind, ShapePoint, ShapeReceipt,
     ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt,
     SlideBackgroundReceipt, SlideReceipt, SlideScope, SlideSnapshot, TextAutofitMode, TextInsets,
-    TransformReceipt,
+    TextStyle, TextVerticalAnchor, TransformReceipt,
 };
 
 const SCHEMA_VERSION: f64 = 2.4;
@@ -943,6 +943,9 @@ impl DeckSession {
         shape.insert(&mut txn, "sourceId", 0_f64);
         shape.insert(&mut txn, "kind", "shape");
         shape.insert(&mut txn, "textBox", true);
+        if let Some(anchor) = draft.text_anchor {
+            shape.insert(&mut txn, "textAnchor", anchor.as_str());
+        }
         if let Some(autofit) = draft.autofit {
             shape.insert(&mut txn, "autofit", autofit.as_str());
         }
@@ -981,6 +984,26 @@ impl DeckSession {
     ) -> EditResult<ShapeReceipt> {
         validate_rect(draft.rect)?;
         crate::model::validate_xml_text(&draft.name)?;
+        if draft.text.is_none() && (draft.style.is_some() || draft.text_anchor.is_some()) {
+            return Err(EditError::InvalidText(
+                "shape style and textAnchor require text".to_owned(),
+            ));
+        }
+        if let Some(text) = &draft.text {
+            crate::model::validate_xml_text(text)?;
+            if let Some(style) = &draft.style {
+                crate::story::validate_style_values(
+                    style.font_family.as_deref(),
+                    style.underline.as_deref(),
+                    style.strike.as_deref(),
+                    style.color.as_deref(),
+                    style.font_size_pt,
+                    style.spacing_pt,
+                    style.baseline_pct,
+                    style.kern_pt,
+                )?;
+            }
+        }
         let aspect_ratio = draft.rect.width as f64 / draft.rect.height as f64;
         if preset_geometry_to_path(&draft.geometry, &Default::default(), aspect_ratio).is_none()
             && ooxml_drawingml::preset_geometry_layers(
@@ -1003,15 +1026,38 @@ impl DeckSession {
             .map_err(|error| EditError::Json(error.to_string()))?;
         let fill_json =
             serde_json::to_string(&fill).map_err(|error| EditError::Json(error.to_string()))?;
-        let (order, index, shapes) = {
+        let (order, index, shapes, stories) = {
             let txn = self.doc.transact();
             let slide = slide_ref(&txn, slide_id)?;
             let order = slide_shape_order(&slide, &txn)?;
             let index = order.len(&txn);
-            (order, index, required_map(&txn, SHAPES)?)
+            (
+                order,
+                index,
+                required_map(&txn, SHAPES)?,
+                required_map(&txn, STORIES)?,
+            )
         };
         let shape_id = self.next_id("shape");
+        let text_story = draft.text.as_ref().map(|text| {
+            let story_id = format!("story:{shape_id}:0");
+            let paragraph_id = self.next_id("para");
+            (story_id, paragraph_id, text.as_str())
+        });
         let mut txn = self.transact_for(context);
+        let default_style = TextStyle::default();
+        let mut story_ids = Vec::new();
+        if let Some((story_id, paragraph_id, text)) = text_story {
+            seed_plain_story(
+                &stories,
+                &mut txn,
+                &story_id,
+                &paragraph_id,
+                text,
+                draft.style.as_ref().unwrap_or(&default_style),
+            );
+            story_ids.push(story_id);
+        }
         let shape = shapes.insert(&mut txn, shape_id.as_str(), MapPrelim::default());
         shape.insert(&mut txn, "id", shape_id.as_str());
         shape.insert(&mut txn, "sourceId", 0_f64);
@@ -1027,7 +1073,10 @@ impl DeckSession {
         shape.insert(&mut txn, "geometry", draft.geometry.as_str());
         shape.insert(&mut txn, "adjustValuesJson", adjust_values_json);
         shape.insert(&mut txn, "fillJson", fill_json);
-        shape.insert(&mut txn, "textStories", string_array(&[]));
+        if let Some(anchor) = draft.text_anchor {
+            shape.insert(&mut txn, "textAnchor", anchor.as_str());
+        }
+        shape.insert(&mut txn, "textStories", string_array(&story_ids));
         shape.insert(&mut txn, "children", string_array(&[]));
         order.push_back(&mut txn, shape_id.as_str());
         Ok(ShapeReceipt {
@@ -3229,7 +3278,8 @@ pub(crate) fn snapshot_shape<T: ReadTxn>(
         child_ids,
     } = shape_parts(shapes, txn, shape_id, theme)?;
     let source_node = source_nodes.get(&snapshot.source_id).copied();
-    let (autofit, text_insets) = shape_body_properties(source_node);
+    let (text_anchor, autofit, text_insets) = shape_body_properties(source_node);
+    snapshot.text_anchor = snapshot.text_anchor.or(text_anchor);
     snapshot.autofit = snapshot.autofit.or(autofit);
     snapshot.text_insets = snapshot.text_insets.or(text_insets);
     for story_id in story_ids {
@@ -3271,13 +3321,21 @@ pub(crate) fn snapshot_shape<T: ReadTxn>(
 
 fn shape_body_properties(
     node: Option<&ShapeNode>,
-) -> (Option<TextAutofitMode>, Option<TextInsets>) {
+) -> (
+    Option<TextVerticalAnchor>,
+    Option<TextAutofitMode>,
+    Option<TextInsets>,
+) {
     let Some(body) = node.and_then(|node| match node {
         ShapeNode::Shape(shape) => shape.text.as_ref(),
         _ => None,
     }) else {
-        return (None, None);
+        return (None, None, None);
     };
+    let text_anchor = body
+        .anchor
+        .as_deref()
+        .and_then(|anchor| parse_text_anchor(anchor).ok());
     let autofit = match body.autofit {
         Some(TextAutofit::Normal { .. }) => Some(TextAutofitMode::Normal),
         Some(TextAutofit::None) => Some(TextAutofitMode::None),
@@ -3289,7 +3347,7 @@ fn shape_body_properties(
         right: body.inset_right,
         bottom: body.inset_bottom,
     };
-    (autofit, (!insets.is_empty()).then_some(insets))
+    (text_anchor, autofit, (!insets.is_empty()).then_some(insets))
 }
 
 /// A shape's own fields, without its stories, children, graphic payload or unsaved image data,
@@ -3320,6 +3378,9 @@ pub(crate) fn shape_parts<T: ReadTxn>(
     let resolved_outline_color = outline
         .as_ref()
         .and_then(|outline| resolve_color_value_to_hex_with_theme(outline.color.as_ref(), theme));
+    let text_anchor = map_string(&shape, txn, "textAnchor")
+        .map(|value| parse_text_anchor(&value))
+        .transpose()?;
     let autofit = map_string(&shape, txn, "autofit")
         .map(|value| parse_autofit_mode(&value))
         .transpose()?;
@@ -3344,6 +3405,7 @@ pub(crate) fn shape_parts<T: ReadTxn>(
         inherited: None,
         hidden: map_bool(&shape, txn, "hidden").unwrap_or_default(),
         text_box: map_bool(&shape, txn, "textBox").unwrap_or_default(),
+        text_anchor,
         autofit,
         text_insets,
         aspect_ratio_locked: map_bool(&shape, txn, "aspectRatioLocked").unwrap_or_default(),
@@ -3468,7 +3530,8 @@ fn baseline_shape(
 ) -> EditResult<ShapeSnapshot> {
     let shape_id = seeded_shape_id(slide_id, path);
     let base = shape_base(shape);
-    let (autofit, text_insets) = shape_body_properties(source_nodes.get(&base.id).copied());
+    let (text_anchor, autofit, text_insets) =
+        shape_body_properties(source_nodes.get(&base.id).copied());
     let transform = &base.transform;
     let kind;
     let geometry;
@@ -3566,6 +3629,7 @@ fn baseline_shape(
         inherited: None,
         hidden: base.hidden,
         text_box: false,
+        text_anchor,
         autofit,
         text_insets,
         aspect_ratio_locked: matches!(shape, ShapeNode::Picture(picture) if picture.aspect_ratio_locked),
@@ -3626,6 +3690,17 @@ fn parse_autofit_mode(value: &str) -> EditResult<TextAutofitMode> {
         "none" => Ok(TextAutofitMode::None),
         other => Err(EditError::InvalidState(format!(
             "unknown autofit mode {other:?}"
+        ))),
+    }
+}
+
+fn parse_text_anchor(value: &str) -> EditResult<TextVerticalAnchor> {
+    match value {
+        "t" => Ok(TextVerticalAnchor::Top),
+        "ctr" => Ok(TextVerticalAnchor::Center),
+        "b" => Ok(TextVerticalAnchor::Bottom),
+        other => Err(EditError::InvalidState(format!(
+            "unsupported textAnchor {other:?}; expected t, ctr, or b"
         ))),
     }
 }
@@ -5075,6 +5150,7 @@ mod tests {
             rect,
             text: "Created".into(),
             style: TextStyle::default(),
+            text_anchor: None,
             autofit: None,
             text_insets: None,
         };
@@ -5083,6 +5159,9 @@ mod tests {
             geometry: "rect".into(),
             rect,
             fill: None,
+            text: None,
+            style: None,
+            text_anchor: None,
         };
         let picture = PictureDraft {
             name: "Picture".into(),
@@ -5546,6 +5625,7 @@ mod tests {
                     rect,
                     text: "Text".into(),
                     style: TextStyle::default(),
+                    text_anchor: None,
                     autofit: None,
                     text_insets: None,
                 },
@@ -5560,6 +5640,9 @@ mod tests {
                     geometry: "rect".into(),
                     rect,
                     fill: None,
+                    text: None,
+                    style: None,
+                    text_anchor: None,
                 },
             )
         });
@@ -5884,6 +5967,27 @@ mod tests {
     }
 
     #[test]
+    fn remote_text_anchor_invalid_is_invalid_state() {
+        let session = DeckSession::open(FIXTURE, 105).unwrap();
+        let snapshot = session.snapshot().unwrap();
+        let shape_id = &snapshot.slides[0].shapes[0].id;
+        let before = session.encode_state_as_update_v1();
+        let vector = session.encode_state_vector_v1();
+        let remote = DeckSession::open_from_update(&before, 106).unwrap();
+        {
+            let mut txn = remote.doc.transact_mut();
+            let shape = shape_ref(&txn, shape_id).unwrap();
+            shape.insert(&mut txn, "textAnchor", "middle");
+        }
+        let update = remote.encode_diff_v1(&vector).unwrap();
+        assert!(matches!(
+            session.apply_update_v1(&update),
+            Err(EditError::InvalidState(message)) if message.contains("textAnchor")
+        ));
+        assert_eq!(session.encode_state_as_update_v1(), before);
+    }
+
+    #[test]
     fn an_unmigratable_schema_version_is_reported_before_package_json() {
         let session = DeckSession::open(FIXTURE, 100).unwrap();
         {
@@ -6165,6 +6269,7 @@ mod tests {
             },
             text: "Text".to_owned(),
             style: TextStyle::default(),
+            text_anchor: None,
             autofit: None,
             text_insets: None,
         }
