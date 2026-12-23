@@ -5044,12 +5044,8 @@ mod equations {
     #[test]
     fn a_heading_or_a_list_item_can_hold_only_an_equation() {
         let square = om(&sup(&r("x"), &r("2")));
-        let heading =
-            format!(r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>{square}</w:p>"#);
-        assert_eq!(
-            markdown(&heading, RevisionView::Accepted),
-            "# $x^{2}$"
-        );
+        let heading = format!(r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>{square}</w:p>"#);
+        assert_eq!(markdown(&heading, RevisionView::Accepted), "# $x^{2}$");
         assert_eq!(
             markdown(&p(&box_run(1, &heading)), RevisionView::Accepted),
             "> # $x^{2}$"
