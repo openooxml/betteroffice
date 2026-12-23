@@ -373,6 +373,31 @@ describe("access is checked again while a document is open", () => {
     }
   });
 
+  test("the access of one who left is kept when a user who may only read comes back and leaves again", async () => {
+    const s = await openShared();
+    try {
+      s.answers["tok-b"] = "readOnly";
+      await s.pass(ACCESS_CHECK_MS);
+      expect(s.b.user.canWrite).toBe(false);
+      await s.session.disconnect(s.b.user.id);
+      expect(s.type(s.a.user.id, "kept ").accepted).toBe(true);
+      s.answers["tok-a"] = 403;
+      await s.session.leave(s.a.user.id);
+      expect(s.session.awaitingFlushToken).toBe(true);
+      s.session.heartbeat(s.b.user.id);
+      await s.h.clock.drain();
+      expect(s.session.awaitingFlushToken).toBe(false);
+      await s.session.disconnect(s.b.user.id);
+      expect(s.session.awaitingFlushToken).toBe(true);
+      delete s.answers["tok-a"];
+      s.only();
+      await s.pass(AUTOSAVE_MS);
+      expect(await s.saved("kept")).toBe(true);
+    } finally {
+      s.end();
+    }
+  });
+
   test("the last save is tried for as long as ever after a user who may only read has left too", async () => {
     const s = await openShared();
     const lost: unknown[] = [];
