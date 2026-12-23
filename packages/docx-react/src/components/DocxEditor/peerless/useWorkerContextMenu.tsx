@@ -11,6 +11,7 @@ import { admitInputIntents, submitPasteFragment, type PeerlessAdmissionOptions, 
 import { isPasteFragmentAllowed } from './clipboard';
 import { readClipboardFragment } from '../internals/clipboardHtml';
 import { mergeFormattingFragment } from '../pasteOptions/clipboardFragmentTransforms';
+import { hasOversizedPicture } from '../internals/pictureSize';
 import { WorkerObjectDialog } from './WorkerObjectDialog';
 import type { PeerlessPasteRecorder } from './PeerlessInput';
 import type { PeerlessPropertyIntent } from './inputEvents';
@@ -76,6 +77,7 @@ function watchMenuPaste(result: PeerlessAdmissionResult, refuse: (error: unknown
 }
 
 export function useWorkerContextMenu(options: {
+  shared?: boolean;
   binding(): PeerlessEditSessionBinding | null;
   environment(): DocxCommandEnvironment;
   commands: DocxCommandStore;
@@ -209,6 +211,11 @@ export function useWorkerContextMenu(options: {
       if (fragment) {
         if (!canPaste()) return;
         if (isPasteFragmentAllowed(options.commands, fragment, message => { reason = message; })) {
+          if (options.shared && hasOversizedPicture(fragment)) {
+            if (refuseMenuPaste) refuseMenuPaste(new Error('Paste was refused'));
+            else options.onPasteRefused?.();
+            return;
+          }
           const submission = submitPasteFragment(current.admission, merge ? mergeFormattingFragment(fragment) : fragment, submissionOptions, () => {
             if (!refuseMenuPaste) options.onPasteRefused?.();
           }, merge);

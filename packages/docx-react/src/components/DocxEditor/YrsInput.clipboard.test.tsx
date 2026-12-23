@@ -14,8 +14,9 @@ import {
   type DocxClipboardFragment,
   type YrsSession,
 } from '@betteroffice/docx/yrs';
-import { YrsInput, type YrsInputRef } from './YrsInput';
+import { YrsInput, type YrsInputProps, type YrsInputRef } from './YrsInput';
 import { clipboardFragmentHtml, parseClipboardHtml } from './internals/clipboardHtml';
+import { pictureSource } from './internals/pictureSize.testing';
 import { yrsCellStory } from './yrsCommands';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
@@ -41,12 +42,14 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-async function mount(readOnly: boolean, suggesting = false, onCaretInputDispatched?: () => void, applyResidentInput?: () => Promise<null>, rootStory = 'body', holdInput = false) {
+async function mount(readOnly: boolean, options: Pick<YrsInputProps,
+  'story' | 'shared' | 'holdInput' | 'isSuggesting' | 'onCaretInputDispatched' | 'applyResidentInput'> = {}) {
   const session = await createYrsSession();
   sessions.push(session);
-  const { paraId } = session.createStory(rootStory, 'Seed text');
-  session.setSelection({ story: rootStory, paraId, offset: 0 }, { story: rootStory, paraId, offset: 4 });
-  const map = (story = rootStory) =>
+  const root = options.story ?? 'body';
+  const { paraId } = session.createStory(root, 'Seed text');
+  session.setSelection({ story: root, paraId, offset: 0 }, { story: root, paraId, offset: 4 });
+  const map = (story = root) =>
     createYrsInputPositionMap(
       story,
       session.paragraphs(story).map((p) => ({ paraId: p.paraId, length: p.text.length }))
@@ -57,21 +60,17 @@ async function mount(readOnly: boolean, suggesting = false, onCaretInputDispatch
       ref={input}
       enabled
       readOnly={readOnly}
-      holdInput={holdInput}
-      isSuggesting={suggesting}
-      applyResidentInput={applyResidentInput}
+      {...options}
       session={session}
-      story={rootStory}
       inputPositionMap={map}
       displayPositionToLoc={(position) => displayPositionToYrsLoc(map(), position)}
       locToDisplayPosition={(loc) => yrsLocToDisplayPosition(map(loc.story), loc)}
       onStateChange={() => {}}
       onDirectInput={() => {}}
-      onCaretInputDispatched={onCaretInputDispatched}
     />
   );
   const textarea = view.getByTestId('yrs-input') as HTMLTextAreaElement;
-  return { session, paraId, textarea, unmount: view.unmount, flush: () => act(() => input.current!.flushPendingInput()) };
+  return { session, paraId, textarea, input, unmount: view.unmount, flush: () => act(() => input.current!.flushPendingInput()) };
 }
 
 function copy(textarea: HTMLTextAreaElement) {
@@ -184,7 +183,7 @@ test('invalid bold clipboard text falls back to filtered plain text and places t
 
 test('forbidden-only input at a collapsed caret leaves the painted caret alone', async () => {
   let dispatched = 0;
-  const { session, paraId, textarea } = await mount(false, false, () => { dispatched++; });
+  const { session, paraId, textarea } = await mount(false, { onCaretInputDispatched: () => { dispatched++; } });
   const at = { story: 'body', paraId, offset: 1 };
   session.setSelection(at);
   pasteWith(textarea, '', '\u0001\f');
@@ -248,8 +247,23 @@ test('paste of html with a table lands after text typed in the same tick', async
   expect(textIndex).toBeLessThan(embedIndex);
 });
 
+test('a shared header pastes plain text beside an oversized picture without a refusal', async () => {
+  const story = 'hf:rId1';
+  const { session, paraId, input } = await mount(false, { story, shared: true });
+  session.setSelection({ story, paraId, offset: 4 });
+  const before = toast.getHistory().length;
+  await act(async () => {
+    input.current!.pasteContent!(' plain', { paragraphs: [{ text: 'rich', inlines: [
+      { text: 'rich' }, { image: { src: pictureSource(false) } },
+    ] }] });
+    await input.current!.flushPendingInput();
+  });
+  expect(session.paragraphs(story)[0]!.text).toBe('Seed plain text');
+  expect(toast.getHistory()).toHaveLength(before);
+});
+
 test('suggesting mode pastes plain text', async () => {
-  const { session, textarea } = await mount(false, true);
+  const { session, textarea } = await mount(false, { isSuggesting: true });
   pasteWith(textarea, clipboardFragmentHtml(tableFragment()), 'hello');
   await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
   expect(session.storySegments('body').some((segment) => segment.kind === 'embed')).toBe(false);
@@ -314,7 +328,7 @@ for (const { name, html = '', text = '', files = [pictureFile], typed = '', expe
   { name: 'a read-only paste ignores pictures silently', files: [gif], readOnly: true },
 ]) {
   test(name, async () => {
-    const { session, textarea, flush } = await mount(readOnly, suggesting, undefined, undefined, story, holdInput);
+    const { session, textarea, flush } = await mount(readOnly, { isSuggesting: suggesting, story, holdInput });
     const restore = mockPictureLoad(fail);
     const before = toast.getHistory().length;
     const version = session.version();
@@ -334,7 +348,7 @@ for (const { name, html = '', text = '', files = [pictureFile], typed = '', expe
 
 for (const action of ['type', 'unmount', 'move'] as const) {
   test(`${action} while a picture paste is decoding`, async () => {
-    const { session, textarea, paraId, flush, unmount } = await mount(false, action !== 'move');
+    const { session, textarea, paraId, flush, unmount } = await mount(false, { isSuggesting: action !== 'move' });
     let finish!: () => void;
     const restore = mockPictureLoad(action === 'move', callback => { finish = callback; });
     const before = toast.getHistory().length;
@@ -389,7 +403,7 @@ test('an ancestor preventing paste skips file and HTML pictures but keeps text a
 test('image-only HTML pastes once in-thread and ignores a moved selection', async () => {
   let release!: () => void;
   const pending = new Promise<null>(resolve => { release = () => resolve(null); });
-  const { session, textarea, paraId } = await mount(false, false, undefined, () => pending);
+  const { session, textarea, paraId } = await mount(false, { applyResidentInput: () => pending });
   const original = globalThis.Image;
   globalThis.Image = class {
     naturalWidth = 1;

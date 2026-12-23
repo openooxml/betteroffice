@@ -2301,6 +2301,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             id={inputId}
             ref={yrsInputRef}
             enabled
+            shared={!!collaboration}
             readOnly={(readOnly && !holdInput) || (!!partEdit && activeYrsRootStory === 'body')}
             holdInput={holdInput}
             inputScope={inputScope}

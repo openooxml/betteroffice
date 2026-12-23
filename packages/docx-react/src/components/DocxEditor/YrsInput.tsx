@@ -51,6 +51,7 @@ import {
   yrsTableSelectionRange,
 } from './yrsCommands';
 import { clipboardContent, clipboardFragmentHtml, clipboardHasImageFile } from './internals/clipboardHtml';
+import { hasOversizedPicture } from './internals/pictureSize';
 import { cutRefusalFrom, DocxCutRefusedError } from './internals/cutRefused';
 import { toast } from 'sonner';
 import { InputOperationQueue } from './inputOperationQueue';
@@ -133,6 +134,7 @@ export interface YrsInputProps {
   id?: string;
   enabled: boolean;
   readOnly: boolean;
+  shared?: boolean;
   holdInput?: boolean;
   inputScope?: number;
   /** Theme slot to hex, which a copy resolves theme colours with. */
@@ -327,6 +329,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
     id,
     enabled,
     readOnly,
+    shared = false,
     holdInput = false,
     themeColors,
     inputScope,
@@ -1918,8 +1921,8 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
     [session, themeColors]
   );
 
-  const pasteMode = useRef({ readOnly, holdInput, isSuggesting });
-  pasteMode.current = { readOnly, holdInput, isSuggesting };
+  const pasteMode = useRef({ readOnly, holdInput, isSuggesting, shared });
+  pasteMode.current = { readOnly, holdInput, isSuggesting, shared };
   const pasteContent = useCallback(
     (plain: string, content: ReturnType<typeof clipboardContent>, hasPicture = false) => {
       const picture = content instanceof Promise;
@@ -1964,6 +1967,10 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
           } catch {
             if (hasPicture) report(null);
             return insertText(plain, undefined, false, true);
+          }
+          if (pasteMode.current.shared && hasOversizedPicture(fragment)) {
+            toast(t('editor.pasteFailed'));
+            return;
           }
           session.addUndoBoundary();
           try {

@@ -53,6 +53,7 @@ import { workerRevisionCallbacks, workerRevisionRequest } from './workerRevision
 import { PluginDock } from '../../../plugins/PluginPanels';
 import { useIsDark } from '../hooks/useIsDark';
 import { copyWorkerSelection, createClipboardPrefetch, writeClipboardCapture, type ClipboardCapture, isPasteFragmentAllowed } from './clipboard';
+import { hasOversizedPicture } from '../internals/pictureSize';
 import { submitInputIntent, submitPasteFragment, type PeerlessAdmissionResult, type PeerlessQueuedCut } from './inputAdmission';
 import { DocxCutRefusedError } from '../internals/cutRefused';
 import type { DocxClipboardFragment, DocxCommandSelection, DocxReservationsPayload } from '@betteroffice/docx/yrs';
@@ -1235,11 +1236,17 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     }
   }, [controller, props.onCopy, props.onCut, read, reportRecoverableError, t]);
   const notifyPasteRefused = useCallback((message?: string) => { toast(message ?? t('editor.pasteFailed')); }, [t]);
+  const refuseOversizedPaste = useCallback((fragment: DocxClipboardFragment) => {
+    if (!props.collaboration || !hasOversizedPicture(fragment)) return false;
+    notifyPasteRefused();
+    return true;
+  }, [props.collaboration, notifyPasteRefused]);
   const pasteRecorder = useRef<PeerlessPasteRecorder | null>(null);
   const onPasteFragment = useCallback<NonNullable<PeerlessInputProps['onPasteFragment']>>((fragment, inputTime, queuedPaste, onSuggestionRefused) => {
     const current = active.current;
     if (!current) return false;
     if (!isPasteFragmentAllowed(controller.commands.store, fragment, onSuggestionRefused)) return false;
+    if (refuseOversizedPaste(fragment)) return true;
     const submission = queuedPaste
       ? queuedPaste.pasteFragment(fragment, notifyPasteRefused)
       : submitPasteFragment(current.binding.admission, fragment, { inputTime, source: 'paste', fence: true }, notifyPasteRefused);
@@ -1247,16 +1254,17 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     pasteRecorder.current?.(fragment, submission);
     props.onPaste?.();
     return true;
-  }, [controller, notifyPasteRefused, props.onPaste]);
+  }, [controller, notifyPasteRefused, props.onPaste, refuseOversizedPaste]);
   const onReplacePasteFragment = useCallback((fragment: DocxClipboardFragment, selection: DocxCommandSelection, variant?: 'plain' | 'merge'): PeerlessAdmissionResult | false => {
     const current = active.current;
     if (!current) return false;
     if (!isPasteFragmentAllowed(controller.commands.store, fragment)) return false;
+    if (refuseOversizedPaste(fragment)) return false;
     return submitInputIntent(current.binding.admission, { kind: 'replacePasteFragment', payload: {
       fragment, selection, ...(variant === 'plain' ? { plain: true as const } : variant === 'merge' ? { merge: true as const } : {}),
     } },
       { inputTime: performance.now(), source: 'paste', fence: true });
-  }, [controller]);
+  }, [controller, refuseOversizedPaste]);
   const selectionAnchor = useCallback(() => {
     const frame = controller.getSnapshot().view?.geometry;
     const rect = frame?.selectionRects[0];
@@ -1287,6 +1295,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   }), [controller, reportRecoverableError, props.collaboration]);
   const tableResize = useMemo(() => ({ canResize: pictureMoves.canMove, resize: pictureMoves.resize }), [pictureMoves]);
   const contextMenu = useWorkerContextMenu({ binding: () => active.current?.binding ?? null,
+    shared: !!props.collaboration,
     environment: controller.environment, commands: controller.commands.store, clipboard: onClipboard,
     submit: controller.submit, onWrapImage: (handle, wrap) => propertyDialogs.applyImageWrap(wrap, handle),
     onPaste: props.onPaste, onPasteRefused: notifyPasteRefused, recordPaste: (...paste) => pasteRecorder.current?.(...paste), onError: reportRecoverableError, beginAddComment: workerComments.beginAddComment, focusEditor: focus });
