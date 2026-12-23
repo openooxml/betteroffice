@@ -99,7 +99,7 @@ fn page_plan(
     })
 }
 
-fn warnings(page: &RenderedPage) -> Vec<String> {
+pub(super) fn warnings(page: &RenderedPage) -> Vec<String> {
     let pictures = page.skipped_pictures.len();
     let mut warnings = image_warnings(page.skipped_images.saturating_sub(pictures));
     match pictures {

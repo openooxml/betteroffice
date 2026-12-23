@@ -11,7 +11,7 @@ fn surface_fits(width: u32, height: u32) -> bool {
         && u64::from(width) * u64::from(height) <= MAX_SURFACE_PIXELS
 }
 
-fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let header = bytes
         .strip_prefix(PNG_SIGNATURE)?
         .strip_prefix(b"\0\0\0\x0dIHDR")?

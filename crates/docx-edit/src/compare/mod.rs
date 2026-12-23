@@ -15,6 +15,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use yrs::{ReadTxn, Transact};
 
+/// For betteroffice-agents, no promise.
+#[doc(hidden)]
+pub use self::options::normalize_date;
+
 use self::align::{Budget, Exhausted, Issue};
 use self::format::{ComplexScript, Formats, RunStyles, View};
 use self::package::InspectionBudget;
