@@ -63,6 +63,18 @@ let document = Document::open(&docx_bytes)?;
 let rendered = document.render_png(PngTarget { page: 0 }, &RenderOptions::default())?;
 ```
 
+`read_pages` tells what stands on each page without drawing it: text, tables,
+pictures and chart values, with header, footer and notes in their own fields.
+Every call lays the whole document out once. A missing font is measured with
+another face, which `RenderedPage::substitutions` of `render_png` names.
+
+```rust
+let pages = document.read_pages(0, None)?;
+for page in &pages.pages {
+    println!("{} of {}: {}", page.index + 1, pages.page_count, page.text);
+}
+```
+
 Faces are capped at 256 and fonts at 32 MiB each, images at 256 and 32 MiB
 each, and a rendered page at 16384px per side and 16777216 pixels of area. Each
 is a typed error rather than a truncated accept, and the page budget is checked

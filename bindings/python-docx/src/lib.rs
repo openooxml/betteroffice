@@ -1,5 +1,7 @@
 //! PyO3 bindings over the `betteroffice-docx` facade.
 
+mod pages;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -7,7 +9,9 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use pyo3::create_exception;
-use pyo3::exceptions::{PyException, PyIndexError, PyKeyError, PyTypeError, PyValueError};
+use pyo3::exceptions::{
+    PyException, PyIndexError, PyKeyError, PyRuntimeWarning, PyTypeError, PyValueError,
+};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyInt, PyString};
 use python_common::{host_font, map_io_error};
@@ -1723,6 +1727,37 @@ impl PyDocument {
             .map_err(map_error)
     }
 
+    #[pyo3(signature = (start, limit))]
+    fn read_pages(
+        &self,
+        py: Python<'_>,
+        start: &Bound<'_, PyAny>,
+        limit: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<pages::PyPages> {
+        let start = page_index(start, || {
+            PyValueError::new_err("start must be a nonnegative integer")
+        })?;
+        let limit = limit
+            .map(|limit| {
+                page_index(limit, || {
+                    PyValueError::new_err("limit must be None or a nonnegative integer")
+                })
+            })
+            .transpose()?;
+        let (read, missing) = py
+            .detach(|| self.inner.read_pages_and_missing_fonts(start, limit))
+            .map_err(map_error)?;
+        if !missing.is_empty() {
+            let message = std::ffi::CString::new(format!(
+                "missing fonts: {}; page breaks can differ from Word until register_font adds them",
+                missing.join(", ")
+            ))?;
+            let category = py.get_type::<PyRuntimeWarning>();
+            PyErr::warn(py, category.as_any(), &message, 2)?;
+        }
+        pages::PyPages::from_core(py, read)
+    }
+
     #[pyo3(signature = (target, *, scale = 1.0))]
     fn render_png(&self, py: Python<'_>, target: &Bound<'_, PyAny>, scale: f32) -> PyResult<PyPng> {
         let target = betteroffice_docx::PngTarget {
@@ -1920,6 +1955,7 @@ fn _betteroffice_docx(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyKeptParagraph>()?;
     module.add_class::<PyDroppedStructure>()?;
     module.add_class::<PyDroppedParagraph>()?;
+    pages::register(module)?;
     module.add("DocxError", py.get_type::<DocxError>())?;
     module.add("ParseError", py.get_type::<ParseError>())?;
     module.add("EditError", py.get_type::<EditError>())?;
