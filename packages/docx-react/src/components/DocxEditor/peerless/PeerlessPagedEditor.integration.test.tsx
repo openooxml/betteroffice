@@ -419,11 +419,19 @@ test('a rescaled page canvas uses browser filtering until its matching bitmap ar
   expect(editor.binding.viewStore.getSnapshot().geometry?.rasterScale).toBe(rasterScale);
   expect(editor.canvas.width).toBe(200);
   expect(imageRendering()).toBe('');
+  // the stale bitmap is stretched to the new page box, so it stays under the caret and selection
+  const ratio = window.devicePixelRatio || 1;
+  const boxWidth = `${Math.ceil(200 * rasterScale) / ratio}px`;
+  await waitFor(() => { expect(editor.canvas.style.width).toBe(boxWidth); });
 
   editor.present(frame(2, 0, '', rasterScale));
   expect(editor.canvas.width).toBe(Math.ceil(200 * rasterScale));
   expect(editor.canvas.height).toBe(Math.ceil(40 * rasterScale));
   expect(imageRendering()).toBe('pixelated');
+  await waitFor(() => {
+    expect(editor.canvas.style.width).toBe(`${editor.canvas.width / ratio}px`);
+    expect(editor.canvas.style.height).toBe(`${editor.canvas.height / ratio}px`);
+  });
 });
 
 test('a page canvas uses browser filtering during visual viewport pinch zoom', async () => {

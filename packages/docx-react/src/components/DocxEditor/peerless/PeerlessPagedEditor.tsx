@@ -84,7 +84,7 @@ function provisionalTextHitAtPoint(page: PageGeometry, x: number, y: number, cac
  * Kept outside the zoomed pages host so the browser shows each bitmap pixel for pixel instead of
  * resampling it through the host's scale.
  */
-const PageImagePlane = createContext<{ ref: RefObject<HTMLDivElement | null>; zoom: number } | null>(null);
+const PageImagePlane = createContext<{ ref: RefObject<HTMLDivElement | null>; zoom: number; ratio: number } | null>(null);
 
 const PeerlessPage = memo(function PeerlessPage({ geometry, canvasForPage, visible, noteAnchorRevision, hold, fullMirror }: {
   geometry: PageGeometry;
@@ -106,14 +106,20 @@ const PeerlessPage = memo(function PeerlessPage({ geometry, canvasForPage, visib
     canvas.dataset.pageId = geometry.page.pageId;
     // page boxes are multiples of 1 / rasterScale, so the corner lands on whole device pixels; rounding
     // drops the float error a product like (715 / 0.9) * 0.9 leaves
-    const ratio = window.devicePixelRatio || 1;
-    const px = (length: number) => `${Math.round(length * plane.zoom * ratio) / ratio}px`;
-    Object.assign(canvas.style, { display: 'block', position: 'absolute', left: px(x), top: px(y), background: 'white' });
-    // sized from the bitmap itself, so it shows 1:1 even when a page length times an uneven zoom lands a
-    // hair off it; a new bitmap resizes the canvas without a render, hence the observer
+    const { zoom, ratio } = plane;
+    const device = (length: number) => Math.round(length * zoom * ratio);
+    Object.assign(canvas.style, {
+      display: 'block', position: 'absolute', left: `${device(x) / ratio}px`, top: `${device(y) / ratio}px`, background: 'white',
+    });
+    const box = { width: device(width), height: device(height) };
+    // a bitmap drawn for this page box shows pixel for pixel, sized from the bitmap itself, so a page
+    // length times an uneven zoom landing a hair off it can't resample it; a bitmap still drawn for
+    // another zoom is stretched to the box until its replacement arrives, so text stays under the caret
+    // and selection. A new bitmap resizes the canvas without a render, hence the observer
     const size = () => {
-      canvas.style.width = `${canvas.width / ratio}px`;
-      canvas.style.height = `${canvas.height / ratio}px`;
+      const drawn = Math.abs(canvas.width - box.width) <= 1 && Math.abs(canvas.height - box.height) <= 1;
+      canvas.style.width = `${(drawn ? canvas.width : box.width) / ratio}px`;
+      canvas.style.height = `${(drawn ? canvas.height : box.height) / ratio}px`;
     };
     size();
     const resized = typeof MutationObserver === 'function' ? new MutationObserver(size) : null;
@@ -308,7 +314,10 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
   const layoutZoom = fitToWidth ? zoom : undefined;
   const column = useRef<HTMLDivElement>(null);
   const pageImages = useRef<HTMLDivElement>(null);
-  const plane = useMemo(() => ({ ref: pageImages, zoom }), [zoom]);
+  // the device pixel ratio the bitmaps are drawn for; a new one (the window moved to another screen)
+  // re-places every page
+  const pixelRatio = geometry?.rasterScale && zoom > 0 ? geometry.rasterScale / zoom : 1;
+  const plane = useMemo(() => ({ ref: pageImages, zoom, ratio: pixelRatio }), [zoom, pixelRatio]);
   const [mirrorCurrentPage, setMirrorCurrentPage] = useState(0);
   const mirrorNavigate = useCallback((number: number) => {
     setMirrorCurrentPage(number - 1);
