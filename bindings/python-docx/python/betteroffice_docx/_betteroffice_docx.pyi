@@ -464,12 +464,13 @@ class SaveReport:
     def structure_dropped(self) -> list[DroppedStructure] | None:
         """Structure the save dropped from the body, header, footer and note parts it wrote whole,
         part by part; comment parts are not checked. When `whole_model_write` is true, text effects
-        such as `w14:textFill` and what the edits themselves removed count too."""
+        such as `w14:textFill`, tracked changes of paragraph and section properties, and what the
+        edits themselves removed count too."""
     @property
     def whole_model_write(self) -> bool:
         """The save had no session plan and wrote the document's stories from the model: what the
-        model does not carry is gone. `structure_dropped` names the structure and text effects among
-        it, not other properties."""
+        model does not carry is gone. `structure_dropped` names the elements above among it,
+        not other properties."""
 
 @final
 class Document:

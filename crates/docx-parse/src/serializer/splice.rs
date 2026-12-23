@@ -863,8 +863,9 @@ const STRUCTURE: [&str; 31] = [
     "w:moveTo",
 ];
 
-/// The text effects a save from the model may lose, which it reports but never refuses for.
-const TEXT_EFFECTS: [&str; 12] = [
+/// The text effects and tracked property changes a save from the model may lose, which it reports
+/// but never refuses for.
+const REPORTED_ONLY: [&str; 14] = [
     "w14:glow",
     "w14:shadow",
     "w14:reflection",
@@ -877,6 +878,8 @@ const TEXT_EFFECTS: [&str; 12] = [
     "w14:numSpacing",
     "w14:stylisticSets",
     "w14:cntxtAlts",
+    "w:pPrChange",
+    "w:sectPrChange",
 ];
 
 /// The `names` of elements `written` holds fewer of than `source`.
@@ -906,10 +909,10 @@ pub(crate) fn dropped_structure(source: &str, written: &str) -> Vec<&'static str
     fewer(&STRUCTURE, source, written)
 }
 
-/// [`dropped_structure`] with the [`TEXT_EFFECTS`] `written` holds fewer of.
+/// [`dropped_structure`] with the [`REPORTED_ONLY`] elements `written` holds fewer of.
 pub(crate) fn dropped_content(source: &str, written: &str) -> Vec<&'static str> {
     let mut dropped = dropped_structure(source, written);
-    dropped.extend(fewer(&TEXT_EFFECTS, source, written));
+    dropped.extend(fewer(&REPORTED_ONLY, source, written));
     dropped
 }
 
@@ -4097,9 +4100,13 @@ mod tests {
     }
 
     #[test]
-    fn a_format_edit_is_not_refused_for_a_text_effect() {
-        assert!(dropped_structure("<w14:textFill/>", "").is_empty());
-        assert_eq!(dropped_content("<w14:textFill/>", ""), ["w14:textFill"]);
+    fn an_element_only_reports_name_refuses_no_format_edit() {
+        let source = "<w14:textFill/><w:pPrChange/><w:sectPrChange/>";
+        assert!(dropped_structure(source, "").is_empty());
+        assert_eq!(
+            dropped_content(source, ""),
+            ["w14:textFill", "w:pPrChange", "w:sectPrChange"]
+        );
     }
 
     #[test]
