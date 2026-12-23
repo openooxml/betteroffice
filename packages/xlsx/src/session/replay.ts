@@ -209,7 +209,7 @@ export function findStructureEdit(request: XlsxEditRequest): XlsxEditStep | unde
 export function hasLayoutEdit(request: XlsxEditRequest): boolean {
   return Array.isArray(request?.steps) && Array.prototype.some.call(request.steps, (step: XlsxEditStep) =>
     ['setColumnWidth', 'setRowHeight', 'setColumnsHidden', 'setRowsHidden', 'setFreezePanes',
-      'mergeCells', 'unmergeCells', 'setAutoFilter'].includes(step?.op));
+      'mergeCells', 'unmergeCells', 'setAutoFilter', 'addTable'].includes(step?.op));
 }
 
 function editGuard(field: unknown): boolean {
@@ -271,6 +271,10 @@ function editRequest(value: unknown): boolean {
       case 'mergeCells': return step.across === undefined || typeof step.across === 'boolean';
       case 'unmergeCells': return true;
       case 'setAutoFilter': return typeof step.enabled === 'boolean';
+      case 'addTable': return typeof step.name === 'string' &&
+        (step.headerRow === undefined || typeof step.headerRow === 'boolean') &&
+        (step.totalsRow === undefined || typeof step.totalsRow === 'boolean') &&
+        (step.style === undefined || step.style === null || typeof step.style === 'string');
       case 'addConditionalFormat': {
         const { rule } = step;
         return record(rule) && typeof rule.type === 'string' && strings(rule.formulas) &&
