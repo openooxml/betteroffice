@@ -99,7 +99,7 @@ use crate::sheet_json::{
     MAX_CHART_ANCHORS_PER_DRAWING, MAX_CHART_FIELD_BYTES, MAX_CHART_REFS_PER_CHART,
     MAX_CHARTS_PER_SHEET, MAX_HYPERLINK_FIELD_BYTES, MAX_HYPERLINKS_PER_SHEET,
 };
-use crate::snapshot::package::PackageSlot;
+use crate::snapshot::package::{PackageSlot, same_part};
 use crate::structured::ExportSource;
 use crate::{
     CalculationOptions, CalculationResult, CellAddress, CellEdit, CellInput, EditProfile,
@@ -128,14 +128,14 @@ pub const MAX_PIXMAP_PIXELS: u64 = 16_777_216;
 fn source_style_xml_markers(source: &[u8]) -> Option<Stylesheet> {
     let rels =
         ooxml_opc::unzip_parts_where(source, ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES, |name| {
-            name.trim_start_matches('/') == "xl/_rels/workbook.xml.rels"
+            same_part(name, "xl/_rels/workbook.xml.rels")
         })
         .ok()?;
     let path =
         xlsx_parse::styles_part_name(rels.first().map(|(_, bytes)| bytes.as_slice())).ok()?;
     let parts =
         ooxml_opc::unzip_parts_where(source, ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES, |name| {
-            name.trim_start_matches('/') == path.trim_start_matches('/')
+            same_part(name, &path)
         })
         .ok()?;
     let (_, bytes) = parts.first()?;
@@ -8596,7 +8596,7 @@ impl Workbook {
         let drawn = (0..package.facts().source_sheet_count()).any(|origin| {
             self.source_pictures(package, origin)
                 .iter()
-                .any(|picture| picture.media == asset_id)
+                .any(|picture| same_part(&picture.media, asset_id))
         });
         drawn
             .then(|| package.part_bytes(asset_id))

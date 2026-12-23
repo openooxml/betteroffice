@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 #[cfg(feature = "fonts")]
 use std::sync::PoisonError;
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 #[cfg(feature = "fonts")]
 use betteroffice_fonts::FontManager;
@@ -81,7 +81,7 @@ pub struct Document {
     source_body: Option<DocumentBody>,
     session_edits: Vec<SessionEdit>,
     /// The editing session after the last session edit, which the next one continues.
-    session_checkpoint: Option<(SessionCheckpoint, Vec<u8>)>,
+    session_checkpoint: Option<Arc<(SessionCheckpoint, Vec<u8>)>>,
     /// The paragraph save plan of the session state the model holds.
     session_plan: Option<S13ParagraphIds>,
     /// The writer's input when reading back a splice changed the model.
@@ -96,9 +96,9 @@ pub struct Document {
     pub(crate) parse_limits: ParseLimits,
     default_limits: bool,
     #[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
-    pub(crate) fonts: Mutex<crate::font::FontRegistry>,
+    pub(crate) fonts: Arc<Mutex<crate::font::FontRegistry>>,
     #[cfg(feature = "fonts")]
-    pub(crate) font_manager: FontManager,
+    pub(crate) font_manager: Arc<FontManager>,
     #[cfg(feature = "raster")]
     pub(crate) images: crate::render::ImageRegistry,
 }
@@ -237,9 +237,9 @@ impl Document {
                 opened_ids: authored_ids.clone(),
                 authored_ids,
                 #[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
-                fonts: Mutex::new(crate::font::FontRegistry::default()),
+                fonts: Arc::default(),
                 #[cfg(feature = "fonts")]
-                font_manager,
+                font_manager: Arc::new(font_manager),
                 #[cfg(feature = "raster")]
                 images: crate::render::ImageRegistry::default(),
             };
@@ -277,6 +277,45 @@ impl Document {
             .max(docx_parse::nesting::MAX_NESTING_CEILING);
         self.authored_ids.clear();
         &mut self.model
+    }
+
+    /// A copy at the same version, with the same paragraph ids, limits and images, that shares
+    /// this document's fonts.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn fork(&self) -> Self {
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || Self {
+            original_parts: self.original_parts.clone(),
+            source: self.source.clone(),
+            tracked_marks: self.tracked_marks.clone(),
+            seed: self.seed.clone(),
+            model: ModelSlot(self.model.0.clone()),
+            nesting_depth: self.nesting_depth,
+            source_depth: self.source_depth,
+            authored_ids: self.authored_ids.clone(),
+            opened_ids: self.opened_ids.clone(),
+            session_baseline: self.session_baseline.clone(),
+            source_body: self.source_body.clone(),
+            session_edits: self.session_edits.clone(),
+            session_checkpoint: self.session_checkpoint.clone(),
+            session_plan: self.session_plan.clone(),
+            session_write_body: self.session_write_body.clone(),
+            empty_insertions: self.empty_insertions.clone(),
+            client_id: self.client_id,
+            emitted_client_clock: AtomicU32::new(self.emitted_client_clock.load(Ordering::Relaxed)),
+            version_nonce: self.version_nonce,
+            generation: self.generation,
+            dirty: self.dirty,
+            parse_limits: self.parse_limits.clone(),
+            default_limits: self.default_limits,
+            #[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
+            fonts: Arc::clone(&self.fonts),
+            #[cfg(feature = "fonts")]
+            font_manager: Arc::clone(&self.font_manager),
+            #[cfg(feature = "raster")]
+            images: self.images.fork(),
+        })
     }
 
     pub fn into_model(mut self) -> DocumentModel {
@@ -994,6 +1033,7 @@ impl Document {
 }
 
 /// The model fields a save writes.
+#[derive(Clone)]
 struct SavedFields {
     body: DocumentBody,
     headers: Vec<(String, docx_parse::HeaderFooter)>,
@@ -1075,6 +1115,7 @@ impl Locator<'_> {
 }
 
 /// A text replacement the save replays into the editing session.
+#[derive(Clone)]
 struct SessionEdit {
     para_id: Option<String>,
     /// The paragraph's `w:p` occurrence in the body part.
