@@ -3,7 +3,8 @@ import type { CSSProperties, MouseEvent, RefObject } from 'react';
 import type { SlideDisplayList, TextLinkTarget } from '@betteroffice/pptx';
 import { sanitizeHref } from '../../../../shared/safeHref';
 import { useTranslation } from '../i18n';
-import { activatePeerlessSlide, jumpPeerlessSlide, navigatePeerlessSlide } from './peerlessNavigation';
+import { navigatePeerlessSlide } from './peerlessNavigation';
+import { followSlideLink, type LinkClickHandler } from './slideLinks';
 import type { PeerlessPresentation } from './usePeerlessPresentation';
 import {
   sameSlideLink, slideLinkOptions, slideMirrorItems,
@@ -48,28 +49,23 @@ function paragraphText(paragraph: SlideMirrorParagraph, run: PeerlessPresentatio
   });
 }
 
-function followLink(event: MouseEvent<HTMLDivElement>, run: PeerlessPresentation): void {
+function anchorTarget(anchor: Element): TextLinkTarget | null {
+  const href = anchor.getAttribute('href') ?? '';
+  const target = anchor.getAttribute('data-slide-link');
+  if (target === null) return { kind: 'url', href };
+  if (href !== '#') return null;
+  if (target.startsWith('slide:')) return { kind: 'slide', index: Number(target.slice(6)) };
+  const jump = target.slice(5);
+  return target.startsWith('jump:') && (jump === 'next' || jump === 'previous' || jump === 'first' || jump === 'last')
+    ? { kind: 'jump', jump } : null;
+}
+
+function followLink(event: MouseEvent<HTMLDivElement>, run: PeerlessPresentation, onLinkClick?: LinkClickHandler): void {
   const anchor = (event.target as Element).closest('a');
   if (!anchor || !event.currentTarget.contains(anchor)) return;
-  event.preventDefault();
-  const href = anchor.getAttribute('href');
-  const target = anchor.getAttribute('data-slide-link');
-  if (target !== null) {
-    if (href !== '#') return;
-    if (target.startsWith('slide:')) {
-      const index = Number(target.slice(6));
-      const slide = Number.isInteger(index) && index >= 0 ? run.client.state.slides[index] : undefined;
-      if (slide) void activatePeerlessSlide(run, slide.id).catch(() => {});
-    } else {
-      const jump = target.slice(5);
-      if (target.startsWith('jump:') && (jump === 'next' || jump === 'previous' || jump === 'first' || jump === 'last')) {
-        jumpPeerlessSlide(run, jump);
-      }
-    }
-    return;
-  }
-  const safe = sanitizeHref(href, slideLinkOptions);
-  if (safe) window.open(safe, '_blank', 'noopener,noreferrer');
+  const target = anchorTarget(anchor);
+  if (target) followSlideLink(run, target, event, onLinkClick);
+  else event.preventDefault();
 }
 
 function mirrorParagraphs(paragraphs: SlideMirrorParagraph[], run: PeerlessPresentation) {
@@ -125,11 +121,12 @@ function MirrorItem({ item, run, noData }: { item: SlideMirrorItem; run: Peerles
  * slide pixels and never painted. It is a document inside the stage's
  * application so a screen reader can browse it once focus lands here.
  */
-export const PeerlessSlideMirror = memo(function PeerlessSlideMirror({ run, list, label, scale }: {
+export const PeerlessSlideMirror = memo(function PeerlessSlideMirror({ run, list, label, scale, onLinkClick }: {
   run: PeerlessPresentation;
   list: SlideDisplayList;
   label: string;
   scale: number;
+  onLinkClick?: LinkClickHandler;
 }) {
   const { t } = useTranslation();
   const [focused, setFocused] = useState(false);
@@ -138,7 +135,7 @@ export const PeerlessSlideMirror = memo(function PeerlessSlideMirror({ run, list
   const items = useMemo(() => slideMirrorItems(list, picture), [list, picture]);
   return <div role="document" tabIndex={0} aria-label={label} data-testid="pptx-slide-mirror"
     onKeyDown={(event) => navigatePeerlessSlide(event, run, false)}
-    onClick={(event) => followLink(event, run)}
+    onClick={(event) => followLink(event, run, onLinkClick)}
     onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
     style={{ position: 'absolute', inset: 0, pointerEvents: 'none', outline: focused ? '2px solid #2563eb' : 'none', outlineOffset: -2 }}>
     <div style={{ position: 'absolute', left: 0, top: 0, width: list.width, height: list.height, opacity: 0,
