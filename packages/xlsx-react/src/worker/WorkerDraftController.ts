@@ -74,6 +74,7 @@ export class WorkerDraftController {
   private trailing: { source: InputDraft['source']; input: HTMLInputElement; value: string;
     prefill?: boolean; data?: string; replay?: CellInputState } | null = null;
   private conversionEnter = false;
+  private heldSeparators: { value: InputDraft['numberSeparators'] } | null = null;
   private disposed = false;
   private loading: CellPrefill | null = null;
   private cellSelection: { revision: number; anchor: number; focus: number } | null = null;
@@ -95,7 +96,7 @@ export class WorkerDraftController {
   get focusedCellIdentity(): string {
     const cell = this.options.selection()?.anchor;
     return JSON.stringify([this.options.identity(), this.options.navigation(), this.options.sheet(),
-      cell?.row, cell?.col, this.options.valueRevision?.(), this.options.numberSeparators?.()]);
+      cell?.row, cell?.col, this.options.valueRevision?.(), this.separators()]);
   }
   isComposing(source: InputDraft['source']): boolean { return this.composing?.source === source; }
   get ownsFocus(): boolean { return this.draft !== null || this.snapshot.cell !== null || this.composing !== null; }
@@ -112,15 +113,28 @@ export class WorkerDraftController {
     this.coordinator?.setDraft(draft);
   }
 
+  private separators(): InputDraft['numberSeparators'] {
+    return this.heldSeparators ? this.heldSeparators.value : this.options.numberSeparators?.();
+  }
+
+  private defer(task: () => void, pendingOnly?: boolean): boolean {
+    const held = { value: this.separators() };
+    return this.options.defer?.(() => {
+      const previous = this.heldSeparators;
+      this.heldSeparators = held;
+      try { task(); } finally { this.heldSeparators = previous; }
+    }, pendingOnly) ?? false;
+  }
+
   private create(source: InputDraft['source'], cell: CellAddr, value: string, modified = true): WorkerNativeDraft {
-    const numberSeparators = this.options.numberSeparators?.();
+    const numberSeparators = this.separators();
     return { ...numberSeparators && { numberSeparators }, generation: this.options.generation(), sheet: this.options.sheet(), row: cell.row, col: cell.col, source, value,
       revision: ++this.revision, modified, after: this.options.dependency(),
       target: this.options.target(this.options.sheet(), cell.row, cell.col) };
   }
 
   open(seed?: string): void {
-    if (this.options.defer?.(() => this.open(seed))) return;
+    if (this.defer(() => this.open(seed))) return;
     const selected = this.options.selection();
     if (!this.coordinator || !this.options.editable() || !selected || this.composing || this.snapshot.cell) return;
     this.commit('formula');
@@ -315,7 +329,7 @@ export class WorkerDraftController {
   }
 
   change(source: InputDraft['source'], value: string, input: HTMLInputElement | null): void {
-    if (this.options.defer?.(() => this.change(source, value, input))) return;
+    if (this.defer(() => this.change(source, value, input))) return;
     if (!this.options.editable() || !this.coordinator) return;
     if (this.trailing?.source === source && this.trailing.input === input && this.trailing.value === value) {
       if (this.trailing.replay && this.draft?.value === this.trailing.replay.value) this.writeCellSelection(this.draft, this.trailing.replay);
@@ -420,7 +434,13 @@ export class WorkerDraftController {
   };
 
   start(source: InputDraft['source']): void {
-    if (this.options.defer?.(() => this.start(source))) return;
+    const atCall = (source === 'cell' ? this.cellInput : this.formulaInput)?.value;
+    if (this.defer(() => {
+      if ((source === 'cell' ? this.cellInput : this.formulaInput)?.value !== atCall) {
+        this.heldSeparators = { value: this.options.numberSeparators?.() };
+      }
+      this.start(source);
+    })) return;
     if (!this.options.editable() || this.composing) return;
     if (source === 'cell') this.captureCellSelection();
     const selected = this.options.selection();

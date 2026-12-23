@@ -175,6 +175,35 @@ for (const [start, finish, expected] of [
   });
 }
 
+for (const [start, finish, typedBefore, expected] of [
+  ['de-DE', 'en-US', true, 1.234],
+  ['en-US', 'de-DE', true, 1234],
+  ['de-DE', 'en-US', false, 1234],
+] as const) {
+  it(`reads queued 1,234 as ${expected} when formatLocale changes ${typedBefore ? 'after' : 'before'} typing behind a held selection`, async () => {
+    const { view, session, bytes, ready } = await mount(false, false, undefined, start);
+    let release!: (value: xlsx.SelectionData) => void;
+    const answer = new Promise<xlsx.SelectionData>((resolve) => { release = resolve; });
+    const selectionData = spyOn(session.call, 'selectionData').mockReturnValueOnce(answer);
+    restorers.push(() => selectionData.mockRestore());
+    const scroll = view.getByTestId('xlsx-scroll');
+    fireEvent.keyDown(scroll, { key: 'ArrowDown', ctrlKey: true });
+    const type = () => {
+      for (const key of [...'1,234']) fireEvent.keyDown(scroll, { key });
+      fireEvent.keyDown(scroll, { key: 'Enter' });
+    };
+    if (typedBefore) type();
+    view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} formatLocale={finish} />);
+    if (!typedBefore) type();
+    await act(async () => release({ edge: { row: 1, col: 0 } }));
+    const sheetId = session.state.sheets[0].id;
+    await waitFor(async () => {
+      const result = await session.call.readCells({ ranges: [{ sheetId, range: { kind: 'a1', a1: 'A2' } }] });
+      expect(result).toMatchObject({ ok: true, ranges: [{ cells: [[{ value: { kind: 'number', value: expected } }]] }] });
+    }, MOUNTED);
+  });
+}
+
 it('does not reuse separators from a draft committed without moving after formatLocale changes', async () => {
   const { view, session, bytes, ready } = await mount(false, false, undefined, 'de-DE');
   const formula = view.getByTestId('xlsx-formula-input') as HTMLInputElement;

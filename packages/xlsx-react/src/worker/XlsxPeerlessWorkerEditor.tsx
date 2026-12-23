@@ -260,6 +260,14 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const separators = useMemo(() => numberSeparators(props.formatLocale), [props.formatLocale]);
   const separatorsRef = useRef(separators);
   separatorsRef.current = separators;
+  const heldSeparators = useRef<{ value: typeof separators } | null>(null);
+  const holdSeparators = (task: () => void) => {
+    const held = { value: separatorsRef.current };
+    return () => {
+      heldSeparators.current = held;
+      try { task(); } finally { heldSeparators.current = null; }
+    };
+  };
   const propsRef = useRef(props);
   propsRef.current = props;
   const [commands] = useState(createXlsxCommandController);
@@ -672,7 +680,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     target: (sheet, row, col) => rangeTarget(sheet, selectionAt({ row, col })),
     resolveSheet: (sheetId) => (run?.session.editState.sheets ?? run?.session.state.sheets)?.find((sheet) => sheet.id === sheetId)?.index,
     editable,
-    numberSeparators: () => separatorsRef.current,
+    numberSeparators: () => heldSeparators.current ? heldSeparators.current.value : separatorsRef.current,
     prefill: (sheet, cell) => readWorkerCellInput(run!.session, sheet, address(cell), cell.numberSeparators),
     select: (sheet, cell, move) => {
       const base = selectionAt(cell);
@@ -2345,7 +2353,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       return;
     }
     event.preventDefault();
-    if (!selectionNavigation.defer(navigationContext(), act, false)) act();
+    if (!selectionNavigation.defer(navigationContext(), holdSeparators(act), false)) act();
   };
 
   const sheets = catalog;
