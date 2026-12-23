@@ -10,13 +10,13 @@ export function paintTextChunks(
   spacing: number
 ): void {
   const { chunks, fitted } = positionedTextChunks(run);
-  for (const chunk of chunks) {
-    const scale = chunkScale(chunk, spacing, (text) => ctx.measureText(text)?.width, fitted ? PIECE_FIT_MAX : WORD_FIT_MAX);
+  for (const [index, chunk] of chunks.entries()) {
+    const { scale, shift } = chunkFit(chunk, spacing, (text) => ctx.measureText(text)?.width, fitted ? PIECE_FIT : WORD_FIT, index === chunks.length - 1);
     if (scale === 1) {
-      ctx.fillText(chunk.text, chunk.x, runBaseline);
+      ctx.fillText(chunk.text, chunk.x + shift, runBaseline);
     } else {
       ctx.save();
-      ctx.translate(chunk.x, runBaseline);
+      ctx.translate(chunk.x + shift, runBaseline);
       ctx.scale(scale, 1);
       ctx.fillText(chunk.text, 0, 0);
       ctx.restore();
@@ -24,32 +24,42 @@ export function paintTextChunks(
   }
 }
 
-/** The widest stretch of a word fitted to its caret stops. */
-const WORD_FIT_MAX = 1.33;
-/** The widest stretch of a piece laid out on another family's stored widths; the native engine uses the same. */
-const PIECE_FIT_MAX = 1.45;
+/** The least and most a word fitted to its caret stops is scaled. */
+const WORD_FIT = { singleMin: 0.75, min: 0.75, max: 1.33, centered: false };
+/** The same for a piece laid out on another family's stored widths; the native engine uses the same. A single centered character keeps `min` instead of `singleMin`. */
+const PIECE_FIT = { singleMin: 0.5, min: 0.75, max: 1.45, centered: true };
+/** A `1` and punctuation drawn as one stem or dot, which stretching turns bold: a wider slot centers a piece of that one character instead, and a narrower one squeezes it no further than `min`. Letters stretch and narrow. */
+const CENTERED = new Set('1.,:;!|\'"\u2018\u2019\u201c\u201d');
 
-function chunkScale(
-  chunk: TextChunk, spacing: number, measure: (text: string) => number | undefined, limit: number,
-): number {
+function chunkFit(
+  chunk: TextChunk, spacing: number, measure: (text: string) => number | undefined, limit: typeof WORD_FIT, last: boolean,
+): { scale: number; shift: number } {
   const cjk = Array.from(chunk.text).some((character) => isCjkCharacter(character.codePointAt(0)));
   const measured = cjk || chunk.width === undefined || spacing !== 0 ? 0 : measure(chunk.fitText ?? chunk.text);
   let scale = measured && measured > 0 ? (chunk.width ?? 0) / measured : 1;
-  if (Math.abs(scale - 1) < 0.001 || scale < 0.75 || scale > limit) scale = 1;
-  return scale;
+  const single = chunk.text.length === 1 || (chunk.text.length === 2 && (chunk.text.codePointAt(0) ?? 0) > 0xffff);
+  const centered = limit.centered && single && CENTERED.has(chunk.text);
+  const min = single && !last && !centered ? limit.singleMin : limit.min;
+  if (Math.abs(scale - 1) < 0.001 || scale < min || scale > limit.max) scale = 1;
+  if (centered && scale > 1) {
+    const width = chunk.width ?? 0;
+    const own = measured ?? 0;
+    return { scale: 1, shift: (width - own) * 0.5 };
+  }
+  return { scale, shift: 0 };
 }
 
 /**
- * The pieces a run laid out on another family's stored widths is fitted in, each with its start offset and
- * scale, or null for a run that is not fitted. The native engine makes the same decisions.
+ * The pieces a run laid out on another family's stored widths is fitted in, each with its start offset,
+ * scale and shift, or null for a run that is not fitted. The native engine makes the same decisions.
  * @internal
  */
 export function fittedPieceDecisions(
   run: PositionedTextRun, measure: (text: string) => number,
-): Array<{ start: number; scale: number }> | null {
+): Array<{ start: number; scale: number; shift: number }> | null {
   const { chunks, fitted } = positionedTextChunks(run);
   if (!fitted) return null;
-  return chunks.map((chunk) => ({ start: chunk.start, scale: chunkScale(chunk, run.letterSpacingPx ?? 0, measure, PIECE_FIT_MAX) }));
+  return chunks.map((chunk, index) => ({ start: chunk.start, ...chunkFit(chunk, run.letterSpacingPx ?? 0, measure, PIECE_FIT, index === chunks.length - 1) }));
 }
 
 /** The run in the single precision the engine laid it out in, so every decision reads the values it has. */

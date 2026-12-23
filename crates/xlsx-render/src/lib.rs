@@ -29,7 +29,7 @@ use std::ops::{Range, RangeInclusive};
 
 use serde::{Deserialize, Serialize};
 
-use xlsx_model::numfmt::{builtin_format_code, format_value};
+use xlsx_model::numfmt::{builtin_format_code, format_value, renders_output};
 use xlsx_model::styles::{BorderEdge, BorderStyle, FormatCode, Stylesheet};
 use xlsx_model::value::CellValue;
 use xlsx_model::workbook::{ColumnDefaults, Hyperlink, Sheet};
@@ -1432,7 +1432,6 @@ where
                 cell,
                 align,
                 cell_box,
-                &text_color,
             )
         };
         let stacked = stacked && !matches!(cell.value, CellValue::Number { .. });
@@ -2469,7 +2468,6 @@ fn spill_clip(
     cell: &xlsx_model::Cell,
     align: Align,
     cell_box: CellBox,
-    default_color: &Arc<str>,
 ) -> Rect {
     if !matches!(cell.value, CellValue::Text { .. })
         || merges.covering(at).is_some()
@@ -2487,8 +2485,7 @@ fn spill_clip(
         let neighbour = CellRef::new(at.row, col);
         merges.covering(neighbour).is_none()
             && sheet.cell(neighbour).is_none_or(|cell| {
-                cell_display_text(fx.xf(cell.style), date_system, cell, None, default_color)
-                    .is_none()
+                !renders_output(&cell.value, &fx.xf(cell.style).format_code, date_system)
             })
             && !draws_hyperlink_label(links, neighbour)
     };
