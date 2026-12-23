@@ -2059,6 +2059,28 @@ mod session_save_tests {
     }
 
     #[test]
+    fn model_layout_without_styles_uses_the_paragraph_mark_size_for_unsized_text() {
+        let document = open_with(&document_xml(
+            r#"<w:p><w:pPr><w:rPr><w:sz w:val="36"/></w:rPr></w:pPr><w:r><w:t>Body</w:t></w:r></w:p>"#,
+        ));
+        let package = crate::requirements::layout_package(document.model()).unwrap();
+        let request = docx_edit::layout_request::region_layout_request(&package, 0.0);
+        let env = serde_json::from_value(request["renderEnv"].clone()).unwrap();
+        let engine = docx_edit::EngineSession::new(1);
+        docx_edit::seed_from_parsed_docx(
+            engine.doc(),
+            document.envelope(),
+            document.original_parts.clone(),
+            document.source_bytes(),
+            document.source_depth,
+        )
+        .unwrap();
+        let blocks = engine.lower_story_json("body", &env).unwrap();
+        let blocks: serde_json::Value = serde_json::from_str(&blocks).unwrap();
+        assert_eq!(blocks[0]["runs"][0]["fontSize"], 18.0);
+    }
+
+    #[test]
     fn an_unedited_save_builds_no_session() {
         let document = open();
         let counts = counted(|| {
