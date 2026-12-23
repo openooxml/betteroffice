@@ -1429,7 +1429,7 @@ describe('PptxEditor in-thread editing cues', () => {
     }
     // The native engine puts keys typed within half a second into one undo step.
     expect(seen).toEqual(engineKind === 'native' ? steps.filter((text) => seen.includes(text)) : steps);
-    expect(seen.at(-1)).toBe('docs');
+    expect(seen[seen.length - 1]).toBe('docs');
     expect(await saved()).toContain('<a:t>docs</a:t>');
   }, 60_000);
 
