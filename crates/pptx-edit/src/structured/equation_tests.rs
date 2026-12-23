@@ -303,11 +303,11 @@ fn each_equation_cell_uses_its_own_fallback() {
 
 #[test]
 fn lists_of_two_equation_cells_stay_apart() {
-    let mut shapes = equation_table();
+    let filled = "<a:p><a:r><a:t>Filled</a:t></a:r></a:p>";
+    let mut shapes = equation_table().replace(filled, "<a:p/>");
     for (text, level) in [("Kept", 0), ("Filled", 2)] {
         let runs = format!("<a:r><a:t>{text}</a:t></a:r><eq:m/>");
-        let item =
-            format!(r#"<a:p><a:pPr lvl="{level}"><a:buChar char="•"/></a:pPr>{runs}"#);
+        let item = format!(r#"<a:p><a:pPr lvl="{level}"><a:buChar char="•"/></a:pPr>{runs}"#);
         shapes = shapes.replace(&format!("<a:p>{runs}"), &item);
     }
     let options = PptxMarkdownOptions {
@@ -317,7 +317,10 @@ fn lists_of_two_equation_cells_stay_apart() {
     let md = render_pptx_markdown(&export(&shapes), &options)
         .unwrap()
         .markdown;
-    assert!(md.ends_with(&format!("\n- Kept{MARKER}\n* {MARKER}\n")), "{md}");
+    assert!(
+        md.ends_with(&format!("\n- Kept{MARKER}\n* Filled{MARKER}\n")),
+        "{md}"
+    );
 }
 
 fn long_equation_table() -> String {

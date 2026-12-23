@@ -1771,9 +1771,12 @@ mod tests {
                     shape(id, &items)
                 })
                 .collect();
-            render_pptx_markdown(&exported(&deck_with_shapes(&shapes)), &PptxMarkdownOptions::default())
-                .unwrap()
-                .markdown
+            render_pptx_markdown(
+                &exported(&deck_with_shapes(&shapes)),
+                &PptxMarkdownOptions::default(),
+            )
+            .unwrap()
+            .markdown
         };
         let cases: [(&[&[usize]], &[usize]); 6] = [
             (&[&[0, 1, 2, 1, 0]], &[0, 1, 2, 1, 0]),
@@ -1781,15 +1784,17 @@ mod tests {
             (&[&[2, 1, 0, 1]], &[0, 0, 0, 1]),
             (&[&[0, 2, 1, 3]], &[0, 1, 1, 2]),
             (&[&[0, 1], &[1, 2]], &[0, 1, 0, 1]),
-            (&[&[0, 1, 2, 3, 4, 5, 6, 7, 8]], &[0, 1, 2, 3, 4, 5, 6, 7, 8]),
+            (
+                &[&[0, 1, 2, 3, 4, 5, 6, 7, 8]],
+                &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+            ),
         ];
         for (levels, depths) in cases {
             let mut expected = "<!-- pptx-export:0 -->\n## Slide 1\n\n".to_owned();
             for (index, (level, depth)) in levels.concat().iter().zip(depths).enumerate() {
                 let indent = "    ".repeat(*depth);
                 let marker = index + 1;
-                expected +=
-                    &format!("{indent}<!-- pptx-export:{marker} -->\n{indent}- L{level}\n");
+                expected += &format!("{indent}<!-- pptx-export:{marker} -->\n{indent}- L{level}\n");
             }
             assert_eq!(boxes(levels), expected, "{levels:?}");
         }
@@ -1812,13 +1817,16 @@ mod tests {
             block_markers: Some(false),
             ..Default::default()
         };
-        let text = render_pptx_markdown(&exported(&deck), &markdown).unwrap().markdown;
+        let text = render_pptx_markdown(&exported(&deck), &markdown)
+            .unwrap()
+            .markdown;
         assert_eq!(text, "## Slide 1\n\n100. A\n     - B\n         - C\n");
     }
 
     #[test]
     fn a_list_after_a_plain_paragraph_starts_at_the_margin() {
-        let item = r#"<a:p><a:pPr lvl="1"><a:buChar char="•"/></a:pPr><a:r><a:t>Item</a:t></a:r></a:p>"#;
+        let item =
+            r#"<a:p><a:pPr lvl="1"><a:buChar char="•"/></a:pPr><a:r><a:t>Item</a:t></a:r></a:p>"#;
         let plain = "<a:p><a:r><a:t>Plain</a:t></a:r></a:p>";
         let deck = deck_with_shapes(&shape(2, &[item, plain, item].concat()));
         let text = render_pptx_markdown(&exported(&deck), &PptxMarkdownOptions::default())
@@ -1979,16 +1987,16 @@ mod tests {
                 vec![item(0, "A") + &item(1, "B"), item(1, "C"), item(0, "D")],
                 "- A\n    - B\n* C\n- D\n",
             ),
-            (
-                vec![item(0, "A") + empty + &item(1, "B")],
-                "- A\n* B\n",
-            ),
+            (vec![item(0, "A") + empty + &item(1, "B")], "- A\n* B\n"),
             (
                 vec![item(0, "A") + plain + &item(0, "B")],
                 "- A\n\nPlain\n\n- B\n",
             ),
         ] {
-            let shapes: String = (2..).zip(&boxes).map(|(id, text)| shape(id, text)).collect();
+            let shapes: String = (2..)
+                .zip(&boxes)
+                .map(|(id, text)| shape(id, text))
+                .collect();
             let content = exported(&deck_with_shapes(&shapes));
             let rendered = render_pptx_markdown(&content, &markdown).unwrap().markdown;
             assert_eq!(rendered, format!("## Slide 1\n\n{expected}"));
