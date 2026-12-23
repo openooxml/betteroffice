@@ -1398,16 +1398,15 @@ describe('PptxEditor in-thread editing cues', () => {
     zip.file(target.path, target.xml.replace('</a:rPr><a:t>Select this text</a:t>',
       link + '</a:rPr><a:t>docs</a:t>'));
     const linked = await zip.generateAsync({ type: 'uint8array' });
-    const { api, click, view, frame, slide } = await open(false, linked);
+    const { api, view, slide } = await open(false, linked);
     const shape = slide.shapes.find(({ name }) => name === textBoxName)!;
-    const box = frame.primitives.find((item) => item.kind === 'textBox' && item.shapeId === shape.id);
-    if (box?.kind !== 'textBox') throw new Error('Missing link text');
-    const line = box.lines[0]!;
-    act(() => click(pointer(line.caretStops[2]!.x, line.y + line.height / 2)));
+    act(() => {
+      expect(api.selectText({
+        slide: 1, shapeId: shape.id, storyId: shape.textStories[0]!.id, start: 0, end: 'docs'.length,
+      })).toBe(true);
+    });
     const stage = view.getByRole('application');
     const saved = async () => (await JSZip.loadAsync(api.save())).file(target.path)!.async('string');
-    fireEvent.keyDown(stage, { key: 'Home' });
-    fireEvent.keyDown(stage, { key: 'End', shiftKey: true });
     fireEvent.keyDown(stage, { key: 'X' });
     const xml = await saved();
     const run = xml.split('<a:r>').find((part) => part.includes('<a:t>X</a:t>'))!;
