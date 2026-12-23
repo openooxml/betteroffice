@@ -1342,7 +1342,7 @@ fn story_ids<T: ReadTxn>(txn: &T) -> HashSet<String> {
     ids
 }
 
-fn bare_story_id(id: &str) -> &str {
+pub(crate) fn bare_story_id(id: &str) -> &str {
     let Some((bare, client)) = id.rsplit_once('~') else {
         return id;
     };

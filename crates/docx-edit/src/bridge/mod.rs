@@ -55,6 +55,7 @@ use yrs::{Any, Map, MapRef, OffsetKind, Out, ReadTxn, Text, Transact};
 use super::{COMMENTS, DEL, EditError, EditingDoc, INS, decode_anchor, is_pilcrow, story_ref};
 use crate::list_definitions::{effective_list_state, resolve_list_identity, written_numbering};
 use crate::list_marker::{ListState, compute_list_marker};
+use crate::ops::table::bare_story_id;
 use crate::seed::{RAW_INLINE_KIND, synthesized_cell_width};
 use crate::sticky_positions::sticky_offset;
 
@@ -2709,22 +2710,8 @@ fn lower_table<T: ReadTxn>(
     let table_margins = tbl_pr.get("cellMargins").and_then(any_map);
     let source = local.source.upgrade();
     let default_margins = style_cell_margins(tbl_pr, env, source.as_deref());
-    let style_source = source.as_ref().filter(|_| original.is_none());
-    let style = style_source.map(|source| {
-        let theme = (!env.theme_colors.is_empty())
-            .then(|| serde_json::json!({ "colorScheme": env.theme_colors }));
-        source.unseeded_table_style(unseeded_style_table(tbl_pr, grid, row_values), theme)
-    });
-    let mut cell_text = style
-        .as_ref()
-        .filter(|style| style.styled())
-        .and(style_source.cloned())
-        .map(|source| {
-            cell_text::CellText::new(
-                crate::seed::CellTextStyle::new(source),
-                env.font_theme.as_ref(),
-            )
-        });
+    let mut style = None;
+    let mut cell_text = None;
     let inside_cell = parent_edges.inside_cell;
     let cell_edges = CellEdges::for_cell(parent_edges.spacing);
     let grid_widths: Vec<Option<f64>> = grid.iter().map(any_number).collect();
@@ -2825,17 +2812,40 @@ fn lower_table<T: ReadTxn>(
                 vertical_merge_end = vertical_merge_end.max(row_index.saturating_add(rowspan));
             }
             let colspan = col_span.unwrap_or(1.0) as usize;
-            let outer_cell_text = cell_text
-                .take()
-                .zip(style.as_ref())
-                .map(|(mut text, style)| {
-                    let start = column.saturating_sub(grid_before.unwrap_or(0) as usize);
-                    text.enter(
-                        cell_story.clone(),
-                        style.cell_text(row_index, start, start + colspan),
-                    );
-                    local.cell_text.replace(text)
-                });
+            let unseeded = original.is_none() || bare_story_id(&cell_story) != cell_story;
+            if unseeded
+                && style.is_none()
+                && let Some(source) = &source
+            {
+                let theme = (!env.theme_colors.is_empty())
+                    .then(|| serde_json::json!({ "colorScheme": env.theme_colors }));
+                let mut table = unseeded_style_table(tbl_pr, grid, row_values);
+                for key in ["styleRowBandSize", "styleColBandSize"] {
+                    if let Some(size) = original.and_then(|props| map_number(props, key)) {
+                        table["formatting"][key] = Value::from(size);
+                    }
+                }
+                let resolved = source.unseeded_table_style(table, theme);
+                cell_text = Some(cell_text::CellText::new(
+                    crate::seed::CellTextStyle::new(Arc::clone(source)),
+                    env.font_theme.as_ref(),
+                    resolved.styled(),
+                    original.is_some(),
+                ));
+                style = Some(resolved);
+            }
+            let outer_cell_text =
+                cell_text
+                    .take_if(|_| unseeded)
+                    .zip(style.as_ref())
+                    .map(|(mut text, style)| {
+                        let start = column.saturating_sub(grid_before.unwrap_or(0) as usize);
+                        text.enter(
+                            cell_story.clone(),
+                            style.cell_text(row_index, start, start + colspan),
+                        );
+                        local.cell_text.replace(text)
+                    });
             let lowered = if crate::story_text(txn, &cell_story).is_some() {
                 lower_story_with_preview(
                     txn,
@@ -2891,7 +2901,8 @@ fn lower_table<T: ReadTxn>(
                     }
                 }
             }
-            let style_cell = style.as_ref().map(|style| {
+            let table_style = style.as_ref().filter(|_| original.is_none());
+            let style_cell = table_style.map(|style| {
                 let start = column.saturating_sub(grid_before.unwrap_or(0) as usize);
                 style.cell(
                     row_index,
@@ -4388,7 +4399,7 @@ fn style_cell_margins(
     DefaultCellMargins(sides.map(|side| side.unwrap_or(0.0)))
 }
 
-/// A table the seed never projected, in the parsed model shape its style resolution reads.
+/// The current table grid and properties used to resolve cell styles.
 fn unseeded_style_table(
     tbl_pr: &std::collections::HashMap<String, Any>,
     grid: &[Any],
@@ -5452,7 +5463,7 @@ fn flush_paragraph(
     paragraph
 }
 
-/// The styled cell paragraph whose pilcrow is the first one in `chunks`.
+/// The cell paragraph whose pilcrow is the first one in `chunks`.
 fn next_cell_paragraph<T: ReadTxn>(
     cell: &cell_text::CellText,
     story_id: &str,
