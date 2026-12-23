@@ -3825,7 +3825,10 @@ pub(crate) fn normalize_rotation(degrees: f64) -> EditResult<f64> {
             "rotation must be finite".to_owned(),
         ));
     }
-    Ok((degrees * 60_000.0).round().rem_euclid(21_600_000.0) / 60_000.0)
+    Ok(((degrees % 360.0) * 60_000.0)
+        .round()
+        .rem_euclid(21_600_000.0)
+        / 60_000.0)
 }
 
 fn require_shape_kind<T: ReadTxn>(shape: &MapRef, txn: &T) -> EditResult<()> {

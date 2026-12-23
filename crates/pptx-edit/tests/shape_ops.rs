@@ -856,6 +856,7 @@ fn rotation_is_stored_as_the_file_stores_it_and_refuses_tables() {
         (-0.000_001, 0.0),
         (810.0, 90.0),
         (33.333_333_333, 2_000_000.0 / 60_000.0),
+        (f64::MAX, f64::MAX % 360.0),
     ] {
         let receipt = session
             .set_shape_rotation(&context, &slide_id, &shape.id, degrees)

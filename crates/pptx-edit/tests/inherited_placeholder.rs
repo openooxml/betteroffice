@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use pptx_edit::{DeckSession, EditCtx, ShapeRect, TextStyle};
+use pptx_edit::{DeckSession, EditCtx, EditRequest, ShapeRect, TextStyle};
+use serde_json::json;
 
 const FIXTURE: &[u8] = include_bytes!("../../pptx-parse/tests/fixtures/style-matrix-deck.pptx");
 
@@ -263,4 +264,44 @@ fn turning_an_inherited_placeholder_keeps_its_layout_rectangle() {
             LAYOUT_RECT.height
         )
     );
+}
+
+#[test]
+fn a_placeholder_that_inherits_a_rotation_can_be_reset_to_zero() {
+    for batched in [false, true] {
+        let session = DeckSession::open(&turned_fixture(), 912).unwrap();
+        let snapshot = session.snapshot().unwrap();
+        let slide_id = snapshot.slides[1].id.clone();
+        let shape_id = snapshot.slides[1].shapes[0].id.clone();
+        let batch = |degrees: f64| {
+            let request: EditRequest = serde_json::from_value(json!({
+                "expectVersion": session.version(),
+                "steps": [{
+                    "op": "setShapeRotation",
+                    "target": {"slideId": slide_id, "shapeId": shape_id},
+                    "degrees": degrees,
+                }],
+            }))
+            .unwrap();
+            session.apply_edits(&request).unwrap().unwrap().applied
+        };
+
+        assert!(!batch(30.0));
+        if batched {
+            assert!(batch(0.0));
+        } else {
+            let receipt = session
+                .set_shape_rotation(&context(), &slide_id, &shape_id, 0.0)
+                .unwrap();
+            assert_eq!((receipt.before, receipt.after), (30.0, 0.0));
+        }
+
+        let reopened = DeckSession::open(&session.save().unwrap(), 913).unwrap();
+        let reset = &reopened.snapshot().unwrap().slides[1].shapes[0];
+        assert_eq!((reset.rotation_deg, reset.flip_v), (0.0, true));
+        assert_eq!(
+            (reset.width, reset.height),
+            (LAYOUT_RECT.width, LAYOUT_RECT.height)
+        );
+    }
 }

@@ -1439,7 +1439,10 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
             }
             let degrees =
                 normalize_rotation(*degrees).map_err(|error| invalid(error, &requested))?;
-            let effect = (shape.rotation_deg != degrees).then_some(Effect::Rotation(degrees));
+            let current = shape
+                .inherited
+                .map_or(shape.rotation_deg, |inherited| inherited.rotation_deg);
+            let effect = (current != degrees).then_some(Effect::Rotation(degrees));
             Ok(Planned::property(
                 index,
                 requested,
