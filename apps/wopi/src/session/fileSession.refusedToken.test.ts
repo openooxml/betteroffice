@@ -411,7 +411,7 @@ describe("the token of a user who left", () => {
       refuse(h, (request, token) => {
         if (overrideOf(request) !== "PUT" || !token) return false;
         tried.push(token);
-        if (token === "tok-a") return tried.filter((other) => other === token).length === 1 && 503;
+        if (token === "tok-e") return tried.filter((other) => other === token).length === 1 && 503;
         if (failure === "no connection") throw new Error("connection reset");
         return 503;
       });
@@ -453,7 +453,7 @@ describe("the token of a user who left", () => {
     }
   });
 
-  test("gets a turn in the last try, also when every other upload takes long to fail", async () => {
+  test("comes first in every try when they joined first, however long the others take to fail", async () => {
     const h = refusingHost({});
     const others = ["tok-b", "tok-c", "tok-d", "tok-e", "tok-f", "tok-g", "tok-h", "tok-i"];
     for (const token of others) addToken(h, token, `user-${token.at(-1)}`);
@@ -464,7 +464,7 @@ describe("the token of a user who left", () => {
     const start = h.clock.t;
     refuse(h, (request, token) => {
       if (overrideOf(request) !== "PUT" || (token === "tok-a" && h.clock.t > start + 20 * 60_000)) return false;
-      h.clock.t += 12_000;
+      h.clock.t += 20_000;
       return 503;
     });
     const typing = await typist(session, a);
@@ -472,6 +472,62 @@ describe("the token of a user who left", () => {
       typing.type("kept ");
       for (const { user } of left) await session.leave(user.id);
       await h.clock.advance(HOLD_FLUSH_MS);
+      expect(await saved(h, "kept")).toBe(true);
+    } finally {
+      typing.destroy();
+      session.abandon();
+    }
+  });
+
+  test("comes first again before their access runs out", async () => {
+    const h = refusingHost({});
+    const a = await joinEditor(h, "tok-a");
+    const b = await joinEditor(h, "tok-b");
+    const { session } = a;
+    const tried: string[] = [];
+    refuse(h, (request, token) => {
+      if (overrideOf(request) !== "PUT" || !token) return false;
+      tried.push(token);
+      if (token === "tok-a" && tried.length > 1) return false;
+      h.clock.t += 20_000;
+      return 503;
+    });
+    const typing = await typist(session, a);
+    try {
+      typing.type("kept ");
+      a.user.expiresAt = h.clock.t + 45_000;
+      await session.leave(b.user.id);
+      await session.leave(a.user.id);
+      await h.clock.advance(AUTOSAVE_DEBOUNCE_MS);
+      expect(tried).toEqual(["tok-a", "tok-a"]);
+      expect(await saved(h, "kept")).toBe(true);
+    } finally {
+      typing.destroy();
+      session.abandon();
+    }
+  });
+
+  test("gets a turn in the last try when the one who joined first always takes long to fail", async () => {
+    const h = refusingHost({});
+    const a = await joinEditor(h, "tok-a");
+    const b = await joinEditor(h, "tok-b");
+    const { session } = a;
+    const tried: string[] = [];
+    refuse(h, (request, token) => {
+      if (overrideOf(request) !== "PUT" || !token) return false;
+      tried.push(token);
+      if (token === "tok-b") return false;
+      h.clock.t += 20_000;
+      return 503;
+    });
+    const typing = await typist(session, a);
+    try {
+      typing.type("kept ");
+      await session.leave(b.user.id);
+      await session.leave(a.user.id);
+      await h.clock.advance(HOLD_FLUSH_MS);
+      expect(tried.slice(0, -1).every((token) => token === "tok-a")).toBe(true);
+      expect(tried.at(-1)).toBe("tok-b");
       expect(await saved(h, "kept")).toBe(true);
     } finally {
       typing.destroy();

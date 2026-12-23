@@ -949,23 +949,23 @@ export class FileSession {
     return this.#viewOnlyReason !== "lockedElsewhere" || this.#lockNeedsRecovery;
   }
 
+  /** With no editor connected, a try starts with the preferred users or the one who joined first, then goes on with those whose access has not failed lately. */
   #pickToken(preferred: UserSession[], excluded?: Set<string>): UserSession | null {
     if (!this.#canUseSaveCredentials()) return null;
     const now = this.#now();
     const seen = new Set<string>();
     const candidates: UserSession[] = [];
     const connected = [...this.#users.values()].filter((user) => user.connected);
-    for (const user of [...preferred, ...connected, ...this.#unsavedLeavers]) {
+    const editing = this.#connectedEditors().length > 0;
+    const joined = this.#history.filter((user) => connected.includes(user) || this.#unsavedLeavers.has(user));
+    for (const user of [...preferred, ...(editing ? connected : []), ...joined]) {
       if (seen.has(user.id)) continue;
       seen.add(user.id);
       candidates.push(user);
     }
-    let best: UserSession | null = null;
-    for (const user of candidates) {
-      if (excluded?.has(user.accessToken)) continue;
-      if (user.canWrite && user.accessToken && user.isTokenValidAt(now) && (!best || user.refusal < best.refusal)) best = user;
-    }
-    return best;
+    const usable = candidates.filter((user) => user.canWrite && user.accessToken && user.isTokenValidAt(now) && !excluded?.has(user.accessToken));
+    if (!excluded && !editing) return usable[0] ?? null;
+    return usable.reduce<UserSession | null>((best, user) => (best && best.refusal <= user.refusal ? best : user), null);
   }
 
   /** Gives this access, with every handle that uses it, the last turn in the next try. */
