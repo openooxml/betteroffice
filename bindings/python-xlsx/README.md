@@ -297,6 +297,7 @@ editing.
 
 | | |
 | --- | --- |
+| `Workbook.new()` | a new workbook with one empty sheet, `Sheet1` |
 | `Workbook.open(data)` | open from `bytes` |
 | `Workbook.open_path(path)` | open from a path |
 | `Workbook.open_recalculated(data)` | open and evaluate every formula |
