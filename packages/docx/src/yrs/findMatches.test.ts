@@ -104,23 +104,72 @@ test('a match across a field includes the field in its range', () =>
     expect(findBodyMatches(session, display, 'tail', options)).toEqual([hit(paraId, 0, 4, 0, 5)]);
   }));
 
+function trackedReader(session: YrsSession) {
+  return {
+    paragraphs: session.paragraphs,
+    storyLength: mock(session.storyLength),
+    paragraphSpans: mock(session.paragraphSpans),
+    paragraphSegments: mock(session.paragraphSegments),
+    storySegments: mock(session.storySegments),
+  };
+}
+
+test('matches in a plain body need neither spans nor segments', () =>
+  withBody(p(tail) + p('') + p(run('😀') + tail), (session) => {
+    const reader = trackedReader(session);
+    const paragraphs = session.paragraphs('body');
+    expect(findBodyMatches(reader, display, 'tail', options)).toEqual([
+      hit(paragraphs[0].paraId, 0, 4, 0, 4),
+      { ...hit(paragraphs[2].paraId, 2, 6, 2, 6), paragraphIndex: 2 },
+    ]);
+    expect(reader.storyLength).toHaveBeenCalledTimes(1);
+    expect(reader.paragraphSpans).not.toHaveBeenCalled();
+    expect(reader.paragraphSegments).not.toHaveBeenCalled();
+    expect(reader.storySegments).not.toHaveBeenCalled();
+  }));
+
 test('no segment read for a miss or a match in a plain paragraph', () =>
   withBody(p(head + field) + p(tail), (session) => {
-    const storySegments = mock(session.storySegments);
-    const paragraphSpans = mock(session.paragraphSpans);
-    const reader = { paragraphs: session.paragraphs, paragraphSpans, storySegments };
+    const reader = trackedReader(session);
     expect(findBodyMatches(reader, display, 'absent', options)).toEqual([]);
-    expect(paragraphSpans).not.toHaveBeenCalled();
+    expect(reader.storyLength).not.toHaveBeenCalled();
+    expect(reader.paragraphSpans).not.toHaveBeenCalled();
     expect(findBodyMatches(reader, display, 'tail', options)).toEqual([
       { ...hit(session.paragraphs('body')[1].paraId, 0, 4, 0, 4), paragraphIndex: 1 },
     ]);
-    expect(storySegments).not.toHaveBeenCalled();
+    expect(reader.paragraphSpans).toHaveBeenCalledTimes(1);
+    expect(reader.paragraphSegments).not.toHaveBeenCalled();
+    expect(reader.storySegments).not.toHaveBeenCalled();
+  }));
+
+test('only matched paragraphs with items need their segments', () =>
+  withBody(p(head + field) + p(tail + br + tail) + p(tail), (session) => {
+    const reader = trackedReader(session);
+    const [, mixed, plain] = session.paragraphs('body');
+    expect(findBodyMatches(reader, display, 'tail', options)).toEqual([
+      { ...hit(mixed.paraId, 0, 4, 0, 4), paragraphIndex: 1 },
+      { ...hit(mixed.paraId, 4, 8, 5, 9), paragraphIndex: 1 },
+      { ...hit(plain.paraId, 0, 4, 0, 4), paragraphIndex: 2 },
+    ]);
+    expect(reader.paragraphSegments.mock.calls).toEqual([['body', mixed.paraId]]);
+    expect(reader.storySegments).not.toHaveBeenCalled();
+  }));
+
+test('readers without storyLength still use spans and story segments', () =>
+  withBody(p(field + tail), (session) => {
+    const reader = { ...trackedReader(session), storyLength: undefined };
+    const [{ paraId }] = session.paragraphs('body');
+    expect(findBodyMatches(reader, display, 'tail', options)).toEqual([hit(paraId, 0, 4, 1, 5)]);
+    expect(reader.paragraphSpans).toHaveBeenCalledTimes(1);
+    expect(reader.paragraphSegments).not.toHaveBeenCalled();
+    expect(reader.storySegments).toHaveBeenCalledTimes(1);
   }));
 
 test('one segment read covers multiple matches and paragraphs with the same id', () =>
   withBody(p(tail + field + tail) + p(br + tail), (session) => {
     const paraId = 'shared';
     const reader = {
+      ...trackedReader(session),
       paragraphs: () => session.paragraphs('body').map((entry) => ({ ...entry, paraId })),
       paragraphSpans: mock(() => session.paragraphSpans('body').map((entry) => ({ ...entry, paraId }))),
       storySegments: mock(() => session.storySegments('body').map((segment) =>
@@ -133,5 +182,6 @@ test('one segment read covers multiple matches and paragraphs with the same id',
       { ...hit(paraId, 0, 4, 1, 5), paragraphIndex: 1 },
     ]);
     expect(reader.paragraphSpans).toHaveBeenCalledTimes(1);
+    expect(reader.paragraphSegments).not.toHaveBeenCalled();
     expect(reader.storySegments).toHaveBeenCalledTimes(1);
   }));

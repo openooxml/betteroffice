@@ -14,9 +14,8 @@ export interface DocxFindDisplayMatch {
 }
 
 /** Maps successive text units in document order. */
-function createOffsetCursor(segments: YrsStorySegment[]) {
+function createOffsetCursor(segments: YrsStorySegment[], paragraph = 0) {
   let next = 0;
-  let paragraph = 0;
   let textEnd = 0;
   let embeds = 0;
   return (paragraphIndex: number, offset: number) => {
@@ -38,24 +37,37 @@ function createOffsetCursor(segments: YrsStorySegment[]) {
 
 /** @internal */
 export function findBodyMatches(
-  reader: Pick<YrsSession, 'paragraphs' | 'paragraphSpans' | 'storySegments'>,
+  reader: Pick<YrsSession, 'paragraphs' | 'paragraphSpans' | 'storySegments'> &
+    Partial<Pick<YrsSession, 'storyLength' | 'paragraphSegments'>>,
   locToDisplayPosition: (loc: YrsLoc) => number | null,
   searchText: string,
   options: FindOptions
 ): DocxFindDisplayMatch[] {
   const matches: DocxFindDisplayMatch[] = [];
   const paragraphs = reader.paragraphs('body');
-  let spans: YrsParagraphLength[] | undefined;
-  let offsetAt: ReturnType<typeof createOffsetCursor> | undefined;
+  let spans: YrsParagraphLength[] | null | undefined;
+  let uniqueIds: boolean | undefined;
+  let storyOffsetAt: ReturnType<typeof createOffsetCursor> | undefined;
   for (let paragraphIndex = 0; paragraphIndex < paragraphs.length; paragraphIndex += 1) {
     const { paraId, text } = paragraphs[paragraphIndex];
     if (!text) continue;
     const found = findAllMatches(text, searchText, options);
     if (!found.length) continue;
-    spans ??= reader.paragraphSpans('body');
-    if (spans[paragraphIndex].length !== text.length) {
-      offsetAt ??= createOffsetCursor(reader.storySegments('body'));
+    if (spans === undefined) {
+      const plain = reader.storyLength && reader.storyLength('body') ===
+        paragraphs.reduce((sum, entry) => sum + entry.text.length, paragraphs.length);
+      spans = plain ? null : reader.paragraphSpans('body');
     }
+    let paragraphOffsetAt;
+    if (!storyOffsetAt && spans && spans[paragraphIndex].length !== text.length) {
+      if (reader.storyLength && reader.paragraphSegments) {
+        uniqueIds ??= new Set(paragraphs.map((entry) => entry.paraId)).size === paragraphs.length;
+        const segments = uniqueIds && reader.paragraphSegments('body', paraId);
+        if (segments) paragraphOffsetAt = createOffsetCursor(segments, paragraphIndex);
+      }
+      if (!paragraphOffsetAt) storyOffsetAt = createOffsetCursor(reader.storySegments('body'));
+    }
+    const offsetAt = paragraphOffsetAt ?? storyOffsetAt;
     for (const match of found) {
       const start = { paraId, offset: offsetAt ? offsetAt(paragraphIndex, match.start) : match.start };
       const end = { paraId, offset: offsetAt ? offsetAt(paragraphIndex, match.end - 1) + 1 : match.end };
