@@ -17,6 +17,8 @@ export const AUTOSAVE_MAX_MS = 5 * 60 * 1000;
 const MAX_UPLOADS_PER_SAVE = 3;
 /** Users whose access one save or lock refresh may try, without those answered with 401; the next try starts with those not refused lately. */
 const MAX_USERS_PER_TRY = 5;
+/** With no editor connected, a failed upload goes on to the next access until the try has lasted this long. */
+const MAX_FAILING_TRY_MS = 10 * 1000;
 export const HEARTBEAT_TIMEOUT_MS = 60 * 1000;
 export const HOLD_FLUSH_MS = 30 * 60 * 1000;
 const HOLD_LAST_TRY_MS = 60 * 1000;
@@ -1273,6 +1275,7 @@ export class FileSession {
     if (this.#lastModifiedTime) headers["X-COOL-WOPI-Timestamp"] = this.#lastModifiedTime;
     const tried = new Set<string>();
     const refused: UserSession[] = [];
+    const startedAt = this.#now();
     let uploads = 0;
     let tokenUser: UserSession | null = options.tokenUser ?? this.#leader ?? this.#pickToken([]);
     if (tokenUser && !tokenUser.isTokenValidAt(this.#now())) tokenUser = this.#pickToken([]);
@@ -1339,7 +1342,7 @@ export class FileSession {
         if (this.#connectedEditors().length === 0) {
           this.#putLast(current);
           tried.add(current.accessToken);
-          tokenUser = kind === "server" ? this.#pickToken([], tried) : null;
+          tokenUser = this.#now() - startedAt < MAX_FAILING_TRY_MS ? this.#pickToken([], tried) : null;
           if (tokenUser) continue;
         }
         this.#emit("saveFailed", { kind });

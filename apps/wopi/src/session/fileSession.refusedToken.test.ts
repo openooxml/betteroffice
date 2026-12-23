@@ -398,23 +398,55 @@ describe("the token of a user who left", () => {
     }
   });
 
-  test("gets a turn in every try, however many left whose uploads always fail", async () => {
+  for (const failure of ["a server error", "no connection"]) {
+    test(`gets a turn in every try, however many left whose uploads always fail (${failure})`, async () => {
+      const h = refusingHost({});
+      const others = ["tok-b", "tok-c", "tok-d", "tok-e", "tok-f", "tok-g", "tok-h"];
+      for (const token of others) addToken(h, token, `user-${token.at(-1)}`);
+      const a = await joinEditor(h, "tok-a");
+      const { session } = a;
+      const left = [a];
+      for (const token of others) left.push(await joinEditor(h, token));
+      const tried: string[] = [];
+      refuse(h, (request, token) => {
+        if (overrideOf(request) !== "PUT" || !token) return false;
+        tried.push(token);
+        if (token === "tok-a") return tried.filter((other) => other === token).length === 1 && 503;
+        if (failure === "no connection") throw new Error("connection reset");
+        return 503;
+      });
+      const typing = await typist(session, a);
+      try {
+        typing.type("kept ");
+        for (const { user } of left) await session.leave(user.id);
+        expect(tried).toEqual(["tok-h", "tok-a", ...others.slice(0, -1)]);
+        await h.clock.advance(HOLD_FLUSH_MS);
+        expect(await saved(h, "kept")).toBe(true);
+      } finally {
+        typing.destroy();
+        session.abandon();
+      }
+    });
+  }
+
+  test("waits for the next try when the host takes long to fail", async () => {
     const h = refusingHost({});
-    const others = ["tok-b", "tok-c", "tok-d", "tok-e", "tok-f", "tok-g", "tok-h"];
-    for (const token of others) addToken(h, token, `user-${token.at(-1)}`);
     const a = await joinEditor(h, "tok-a");
+    const b = await joinEditor(h, "tok-b");
     const { session } = a;
-    const left = [a];
-    for (const token of others) left.push(await joinEditor(h, token));
-    let failures = 1;
-    refuse(h, (request, token) => overrideOf(request) === "PUT" && (token !== "tok-a" || failures-- > 0) && 503);
+    const tried: string[] = [];
+    refuse(h, (request, token) => {
+      if (overrideOf(request) !== "PUT" || !token) return false;
+      tried.push(token);
+      h.clock.t += 20_000;
+      return 503;
+    });
     const typing = await typist(session, a);
     try {
       typing.type("kept ");
-      for (const { user } of left) await session.leave(user.id);
-      expect(putTokens(h)).toEqual(["tok-h", "tok-a", ...others.slice(0, -1)]);
-      await h.clock.advance(HOLD_FLUSH_MS);
-      expect(await saved(h, "kept")).toBe(true);
+      await session.leave(b.user.id);
+      await session.leave(a.user.id);
+      expect(tried).toEqual(["tok-a"]);
     } finally {
       typing.destroy();
       session.abandon();
