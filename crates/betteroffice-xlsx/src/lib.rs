@@ -99,6 +99,8 @@ pub use xlsx_parse::{
 
 pub use xlsx_calc::set_progress_hook;
 pub use xlsx_model::addr::AddrError;
+#[doc(hidden)]
+pub use xlsx_model::numfmt::NumberSeparators;
 pub use xlsx_model::{
     AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, AutoFilter, Cell, CellRange, CellRef,
     CellValue, ChartAnchor, ChartRef, ChartRefKind, ColId, ColStyle, Color, ConditionalFormatRule,
