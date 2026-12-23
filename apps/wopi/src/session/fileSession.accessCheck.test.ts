@@ -328,6 +328,7 @@ describe("access is checked again while a document is open", () => {
       return reply(request);
     };
     try {
+      s.session.connect(s.b.user.id);
       s.answers["tok-b"] = 403;
       await s.asked("tok-b", 5);
       expect(s.type(s.a.user.id, "slow ").accepted).toBe(true);
