@@ -475,20 +475,25 @@ fn rewritten(mut parts: Parts, name: &str, from: &str, to: &str) -> Parts {
 }
 
 #[test]
-fn parts_known_only_by_their_usual_names_are_linked_where_they_are() {
-    let mut source = parts();
-    for id in [r#" r:id="rId1""#, r#" r:id="rId2""#] {
-        source = rewritten(source, "xl/workbook.xml", id, "");
+fn a_part_nothing_refers_to_is_not_taken_for_another_by_its_looks() {
+    let rels = "xl/_rels/workbook.xml.rels";
+    let mut source = rewritten(parts(), rels, "\"sharedStrings.xml", "\"gone.xml");
+    source = rewritten(source, rels, "calcChain.xml", "gone2.xml");
+    for (name, _) in &mut source {
+        match name.as_str() {
+            "xl/sharedStrings.xml" => *name = "xl/SharedStrings.xml".to_owned(),
+            "xl/calcChain.xml" => *name = "xl/CalcChain.xml".to_owned(),
+            _ => {}
+        }
     }
-    source.retain(|(name, _)| name != "xl/_rels/workbook.xml.rels");
-    let expected = outcomes(&source);
-    let parts = source
-        .iter()
-        .map(|(name, bytes)| (name.to_ascii_uppercase(), bytes.clone()))
-        .collect();
-    assert_same(&expected, &parts, "all upper case", |a, b| {
-        a.eq_ignore_ascii_case(b)
-    });
+    let mut book = open(&source);
+    type_in(&mut book, "B2", "50").unwrap();
+    let saved = ooxml_opc::unzip_parts(&book.save().unwrap()).unwrap();
+    for name in ["xl/SharedStrings.xml", "xl/CalcChain.xml"] {
+        let part = |parts: &Parts| parts.iter().find(|(own, _)| own == name).cloned();
+        assert!(part(&saved).is_some(), "{name}");
+        assert_eq!(part(&saved), part(&source), "{name}");
+    }
 }
 
 /// Two sheets that hold only a number, the second in the part `name`.
@@ -585,10 +590,28 @@ fn a_part_with_a_name_usual_for_another_kind_is_kept() {
 
 #[test]
 fn two_sheets_that_spell_one_part_differently_are_refused() {
-    let parts = two_sheets("xl/worksheets/sheet9.xml", "worksheets/Sheet1.xml");
-    let source = ooxml_opc::rezip_parts(&parts).unwrap();
-    let error = Workbook::open(&source).err().unwrap().to_string();
-    assert!(error.contains("xl/worksheets/Sheet1.xml"), "{error}");
+    let rels = "xl/_rels/workbook.xml.rels";
+    let usual = "worksheets/sheet1.xml";
+    let odd = "worksheets/Sheet1.xml";
+    let parts = |second: &str| two_sheets("xl/worksheets/sheet9.xml", second);
+    let first_odd = |parts| {
+        let first = |target: &str| format!(r#"/worksheet" Target="{target}"/><Relationship Id="rId2""#);
+        rewritten(parts, rels, &first(usual), &first(odd))
+    };
+    let second_chart = rewritten(
+        parts(odd),
+        rels,
+        &format!(r#"/worksheet" Target="{odd}""#),
+        &format!(r#"/chartsheet" Target="{odd}""#),
+    );
+    for source in [parts(odd), first_odd(parts(usual)), first_odd(parts(odd)), second_chart] {
+        let error = Workbook::open(&ooxml_opc::rezip_parts(&source).unwrap());
+        let error = error.err().unwrap().to_string();
+        assert!(error.contains("missing part: xl/worksheets/"), "{error}");
+    }
+    let mut book = open(&parts(usual));
+    type_in(&mut book, "B2", "50").unwrap();
+    assert!(Workbook::open(&book.save().unwrap()).is_ok());
 }
 
 #[test]
@@ -600,4 +623,20 @@ fn a_picture_is_fetched_under_the_name_of_its_entry_and_of_its_reference() {
         assert_eq!(&book.media_bytes(name).unwrap(), &parts[parts.len() - 1].1);
     }
     assert!(book.media_bytes("xl/media/image2.png").is_err());
+}
+
+#[test]
+fn a_second_leading_slash_is_no_other_spelling() {
+    let rels = "xl/_rels/workbook.xml.rels";
+    let mut source = two_sheets("xl/worksheets/sheet9.xml", "//xl/worksheets/sheet1.xml");
+    assert_eq!(open(&source).model().sheets.len(), 2);
+    source = rewritten(parts(), rels, "\"worksheets/", "\"//xl/worksheets/");
+    source = rewritten(
+        source,
+        "xl/drawings/_rels/drawing1.xml.rels",
+        "\"../charts/",
+        "\"//xl/charts/",
+    );
+    let book = open(&source);
+    assert_eq!(book.model().sheets[0].charts[0].part, "/xl/charts/chart1.xml");
 }

@@ -319,7 +319,7 @@ impl PreservedPackage {
                 relationships
                     .iter()
                     .find(|(rel_id, _, _)| rel_id == id)
-                    .map(|(_, _, target)| own_part_name(parts, resolve_part_path(&base, target)))
+                    .map(|(_, _, target)| resolve_part_path(&base, target))
             };
             let mut anchor_index = 0;
             for (ordinal, child) in root.child_elements().enumerate() {
@@ -334,13 +334,12 @@ impl PreservedPackage {
                 } else {
                     continue;
                 };
-                visit(SourceObject::Object(drawing_object(
-                    &drawing,
-                    ordinal as u32,
-                    index,
-                    anchor,
-                    &resolve,
-                )))?;
+                let mut object =
+                    drawing_object(&drawing, ordinal as u32, index, anchor, &resolve);
+                if object.kind == DrawingObjectKind::Chart {
+                    object.target = object.target.map(|chart| own_part_name(parts, chart));
+                }
+                visit(SourceObject::Object(object))?;
             }
         }
         ControlFlow::Continue(())

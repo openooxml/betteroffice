@@ -9,14 +9,15 @@ use xlsx_model::{CellRange, CellRef, MAX_ROWS, RowId, SheetId, Workbook};
 
 use crate::read::{
     IndexedWorkbook, SharedStringCells, SourceCellFacts, WorksheetCellFacts, is_truthy,
-    parse_index, unescape_name, workbook_style_and_string_paths,
+    parse_index, unescape_name, workbook_style_and_string_parts,
 };
 use crate::reference::UnpatchableReference;
 use crate::tree::Part;
 use crate::write::{NS_MAIN, NS_STRICT_MAIN};
 use crate::xml::{
-    PartNames, attr, collect_text, find_entry, find_part, local_name, next_event, own_part_name,
-    reader, resolve_part_name, resolve_part_path, text_attribute, utf8_bom_len, xml_err,
+    PartNames, attr, collect_text, find_entry, find_exact, find_part, in_own_case, local_name,
+    next_event, own_part_name, reader, resolve_part_name, resolve_part_path, text_attribute, utf8_bom_len,
+    xml_err,
 };
 use crate::{MAX_DEPTH, ParseError};
 
@@ -99,7 +100,7 @@ impl PreservedPackage {
                 .and_then(Relationship::target)
                 .map(|target| resolve_part_path("xl", target))
                 .unwrap_or_else(|| format!("xl/worksheets/sheet{}.xml", index + 1));
-            let (path, bytes) =
+            let (own, bytes) =
                 find_entry(&parts, &path).ok_or_else(|| ParseError::MissingPart(path.clone()))?;
             let relationship_type = relationship
                 .and_then(|relationship| relationship.attribute("Type"))
@@ -108,7 +109,7 @@ impl PreservedPackage {
             let mut facts = cell_facts.next().unwrap_or_default();
             template.capture_sheet_data_alternates(bytes, &mut facts.source)?;
             sheets.push(PreservedSheet {
-                path: path.to_owned(),
+                path: in_own_case(own, path),
                 relationship_id: entry.relationship_id,
                 relationship_type,
                 sheet_id: entry.sheet_id.unwrap_or((index + 1) as u32),
@@ -152,11 +153,9 @@ impl PreservedPackage {
                 })
             })
             .collect::<Vec<_>>();
-        if calc_chains.is_empty()
-            && let Some((path, _)) = find_of_kind(&parts, "xl/calcChain.xml", "calcChain")
-        {
+        if calc_chains.is_empty() && find_exact(&parts, "xl/calcChain.xml").is_some() {
             calc_chains.push(PartReference {
-                path: path.to_owned(),
+                path: "xl/calcChain.xml".to_owned(),
                 relationship_id: None,
             });
         }
@@ -1040,9 +1039,9 @@ fn single_print_child<'a>(
 
 fn print_normal_family(package: &PreservedPackage) -> Option<&'static str> {
     let rels = package.part_bytes("xl/_rels/workbook.xml.rels");
-    let [_, styles_path, theme_path] = workbook_style_and_string_paths(rels).ok()?;
-    let styles = package.part_bytes(&styles_path);
-    let theme = package.part_bytes(&theme_path);
+    let [_, styles, theme] = workbook_style_and_string_parts(rels)
+        .ok()?
+        .map(|part| part.find(&package.parts));
     for (suffix, part) in [("/styles", styles), ("/theme", theme)] {
         if package
             .workbook_relationships
@@ -2267,37 +2266,6 @@ pub(crate) fn relationships_by_id(relationships: &[Relationship]) -> HashMap<&st
         .collect()
 }
 
-/// The part `name` as a part of `kind`, under its own name. Spelled in another case it
-/// may be a different part that only looks like the usual name of this kind, so then it
-/// counts only when no relationship names it as another kind.
-pub(crate) fn find_of_kind<'a>(
-    parts: &'a [(String, Vec<u8>)],
-    name: &str,
-    kind: &str,
-) -> Option<(&'a str, &'a [u8])> {
-    let found = find_entry(parts, name)?;
-    let is_another = |(rels, bytes): &(String, Vec<u8>)| {
-        let Some((folder, _)) = rels
-            .rsplit_once('/')
-            .filter(|_| rels.to_ascii_lowercase().ends_with(".rels"))
-        else {
-            return false;
-        };
-        let base = folder.rsplit_once('/').map_or("", |(base, _)| base);
-        parse_relationships(bytes).map_or(true, |relationships| {
-            relationships.iter().any(|relationship| {
-                relationship.is_internal()
-                    && !relationship.has_type(kind)
-                    && relationship.target().is_some_and(|target| {
-                        resolve_part_name(base, target).eq_ignore_ascii_case(found.0)
-                    })
-            })
-        })
-    };
-    let usual = found.0 == name.trim_start_matches('/');
-    (usual || !parts.iter().any(is_another)).then_some(found)
-}
-
 fn part_reference(
     parts: &[(String, Vec<u8>)],
     relationships: &[Relationship],
@@ -2308,16 +2276,16 @@ fn part_reference(
         .iter()
         .find(|relationship| relationship.has_type(relationship_type))
         && let Some(target) = relationship.target()
-        && let Some((path, _)) =
-            find_of_kind(parts, &resolve_part_path("xl", target), relationship_type)
+        && let path = resolve_part_path("xl", target)
+        && let Some((own, _)) = find_entry(parts, &path)
     {
         return Some(PartReference {
-            path: path.to_owned(),
+            path: in_own_case(own, path),
             relationship_id: relationship.id().map(str::to_owned),
         });
     }
-    find_of_kind(parts, fallback, relationship_type).map(|(path, _)| PartReference {
-        path: path.to_owned(),
+    find_exact(parts, fallback).map(|_| PartReference {
+        path: fallback.to_owned(),
         relationship_id: None,
     })
 }

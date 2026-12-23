@@ -1880,11 +1880,10 @@ fn next_sheet_path(used: &mut HashSet<String>) -> String {
 }
 
 fn relative_to_xl(path: &str) -> String {
-    let path = path.trim_start_matches('/');
-    match path.split_once('/') {
-        Some((folder, rest)) if folder.eq_ignore_ascii_case("xl") => rest.to_owned(),
-        _ => path.to_owned(),
-    }
+    path.trim_start_matches('/')
+        .strip_prefix("xl/")
+        .unwrap_or(path.trim_start_matches('/'))
+        .to_owned()
 }
 
 fn replace_optional_part(
@@ -3379,7 +3378,7 @@ impl AlternateContentSources {
         let mut parts = load(paths)?;
         let workbook_rels = find_part(&parts, "xl/_rels/workbook.xml.rels");
         let mut paths =
-            BTreeSet::from(crate::read::workbook_style_and_string_paths(workbook_rels)?);
+            BTreeSet::from(crate::read::workbook_style_and_string_parts(workbook_rels)?.map(|p| p.path));
         let mut drawing_paths = BTreeSet::new();
         for &(_, path) in sheets {
             if let Some(rels) = find_part(&parts, &relationship_part_path(path)) {

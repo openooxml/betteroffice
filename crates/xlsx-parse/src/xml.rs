@@ -293,24 +293,47 @@ pub(crate) fn find_entry<'a>(
     parts: &'a [(String, Vec<u8>)],
     name: &str,
 ) -> Option<(&'a str, &'a [u8])> {
-    let want = name.trim_start_matches('/');
-    // names of another length are passed over unread: a package can hold thousands
-    let mut candidates = parts
+    let same = |(own, _): &(&str, &[u8])| own.eq_ignore_ascii_case(name.trim_start_matches('/'));
+    find_exact(parts, name).or_else(|| as_long_as(parts, name).find(same))
+}
+
+/// [`find_entry`] for a usual name nothing refers to. Spelled in another case it may be
+/// any other part, so only the exact name counts.
+pub(crate) fn find_exact<'a>(
+    parts: &'a [(String, Vec<u8>)],
+    name: &str,
+) -> Option<(&'a str, &'a [u8])> {
+    as_long_as(parts, name).find(|(own, _)| *own == name.trim_start_matches('/'))
+}
+
+/// The entries with a name as long as `name`. The others are passed over unread, since a
+/// package can hold thousands.
+fn as_long_as<'a>(
+    parts: &'a [(String, Vec<u8>)],
+    name: &str,
+) -> impl Iterator<Item = (&'a str, &'a [u8])> {
+    let length = name.trim_start_matches('/').len();
+    parts
         .iter()
-        .filter(|(own, _)| own.len() >= want.len())
+        .filter(move |(own, _)| own.len() >= length)
         .map(|(own, bytes)| (own.trim_start_matches('/'), bytes.as_slice()))
-        .filter(|(own, _)| own.len() == want.len());
-    candidates
-        .clone()
-        .find(|(own, _)| *own == want)
-        .or_else(|| candidates.find(|(own, _)| own.eq_ignore_ascii_case(want)))
+        .filter(move |(own, _)| own.len() == length)
 }
 
 /// `name` as the package spells it, unchanged when no part answers to it.
 pub(crate) fn own_part_name(parts: &[(String, Vec<u8>)], name: String) -> String {
     match find_entry(parts, &name) {
-        Some((own, _)) if own != name => own.to_owned(),
-        _ => name,
+        Some((own, _)) => in_own_case(own, name),
+        None => name,
+    }
+}
+
+/// `name` in the case of the entry `own` it was found under, unchanged when that is its own.
+pub(crate) fn in_own_case(own: &str, name: String) -> String {
+    if name.trim_start_matches('/') == own {
+        name
+    } else {
+        own.to_owned()
     }
 }
 

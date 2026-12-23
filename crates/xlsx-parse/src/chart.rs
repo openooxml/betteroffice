@@ -36,8 +36,8 @@ use xlsx_model::{
 use crate::package::PartContentType;
 use crate::tree::{Edit, Element, Part, Replacement, names_are_resolvable, parse_tree};
 use crate::xml::{
-    PartNames, find_entry, find_part, format_code_text, resolve_part_name, resolve_part_path,
-    xstring_attribute_value,
+    PartNames, find_entry, find_part, format_code_text, in_own_case, resolve_part_name,
+    resolve_part_path, xstring_attribute_value,
 };
 use crate::{MAX_CHART_ANCHORS, MAX_CHART_REFS, MAX_DEPTH, ParseError};
 
@@ -751,7 +751,7 @@ pub(crate) fn parse_sheet_charts(
                 declined.push(part);
                 continue;
             };
-            let part = own.to_owned();
+            let part = in_own_case(own, part);
             let Ok(root) = parse_tree(chart_xml) else {
                 declined.push(part);
                 continue;
