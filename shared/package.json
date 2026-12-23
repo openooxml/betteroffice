@@ -13,6 +13,7 @@
     "./caretColumnOffset": "./caretColumnOffset.ts",
     "./clipboard-picture": "./clipboard-picture/index.ts",
     "./clipboard-picture/imageHeader": "./clipboard-picture/imageHeader.ts",
+    "./collaboration-errors": "./collaboration-errors.ts",
     "./collaboration-limits": "./collaboration-limits.ts",
     "./collaboration-pipe/main": "./collaboration-pipe/main.ts",
     "./collaboration-pipe/protocol": "./collaboration-pipe/protocol.ts",

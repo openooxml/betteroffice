@@ -53,7 +53,7 @@ import { workerRevisionCallbacks, workerRevisionRequest } from './workerRevision
 import { PluginDock } from '../../../plugins/PluginPanels';
 import { useIsDark } from '../hooks/useIsDark';
 import { copyWorkerSelection, createClipboardPrefetch, writeClipboardCapture, type ClipboardCapture, isPasteFragmentAllowed } from './clipboard';
-import { submitInputIntent, submitPasteFragment, type PeerlessAdmissionResult, type PeerlessQueuedCut } from './inputAdmission';
+import { submitInputIntent, submitPasteFragment, type PeerlessAdmissionResult, type PeerlessQueuedCut, type PeerlessQueuedPaste } from './inputAdmission';
 import { DocxCutRefusedError } from '../internals/cutRefused';
 import type { DocxClipboardFragment, DocxCommandSelection, DocxReservationsPayload } from '@betteroffice/docx/yrs';
 import { useWorkerFileIO } from './useWorkerFileIO';
@@ -1236,11 +1236,14 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   }, [controller, props.onCopy, props.onCut, read, reportRecoverableError, t]);
   const notifyPasteRefused = useCallback(() => { toast(t('editor.pasteFailed')); }, [t]);
   const pasteRecorder = useRef<PeerlessPasteRecorder | null>(null);
-  const onPasteFragment = useCallback((fragment: DocxClipboardFragment, inputTime: number): boolean => {
+  const onPasteFragment = useCallback((fragment: DocxClipboardFragment, inputTime: number, queuedPaste?: PeerlessQueuedPaste): boolean => {
     const current = active.current;
     if (!current) return false;
     if (!isPasteFragmentAllowed(controller.commands.store, fragment)) return false;
-    const submission = submitPasteFragment(current.binding.admission, fragment, { inputTime, source: 'paste', fence: true }, notifyPasteRefused);
+    const submission = queuedPaste
+      ? queuedPaste.pasteFragment(fragment, notifyPasteRefused)
+      : submitPasteFragment(current.binding.admission, fragment, { inputTime, source: 'paste', fence: true }, notifyPasteRefused);
+    if (queuedPaste && submission.status === 'ignored') return false;
     pasteRecorder.current?.(fragment, submission);
     props.onPaste?.();
     return true;

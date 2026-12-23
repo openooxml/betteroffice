@@ -57,6 +57,7 @@ const RUNTIME_ALLOWED = new Set([
   "/app/packages/xlsx/src",
   "/app/packages/xlsx/tsconfig.json",
   "/app/shared/clipboard-picture/imageHeader.ts",
+  "/app/shared/collaboration-errors.ts",
   "/app/shared/collaboration-limits.ts",
   "/app/shared/collaboration-pipe",
   "/app/shared/fontCdnDiagnostics.ts",

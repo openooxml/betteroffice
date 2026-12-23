@@ -1102,16 +1102,82 @@ describe('CollaborationProvider errors and ownership', () => {
     expect(replica.applied).toEqual([Uint8Array.of(4, 5)]);
   });
 
-  it('enforces outbound frame limits', () => {
+  it.each([
+    ['sync', 'open', 'Failed to publish replica state'],
+    ['async', 'open', 'Replica operation failed'],
+    ['sync', 'resync', 'Failed to resync replica'],
+    ['async', 'resync', 'Replica operation failed'],
+    ['sync', 'resync vector', 'Failed to resync replica'],
+    ['async', 'resync vector', 'Replica operation failed'],
+  ])('reports an oversized %s %s frame once', async (kind, route, context) => {
     const replica = new FakeReplica();
     const transport = new FakeTransport();
-    const provider = new CollaborationProvider(replica, transport, { maxFrameBytes: 100 });
+    const options = { maxFrameBytes: 256 };
+    let resync!: () => void;
+    const onResync = (listener: () => void) => { resync = listener; return () => {}; };
+    const provider = kind === 'async'
+      ? createAsyncCollaborationProvider({
+          clientId: replica.clientId, failure: undefined, onFailure: () => () => {},
+          encodeStateVector: async () => replica.stateVector,
+          encodeStateAsUpdate: async () => replica.stateUpdate,
+          encodeDiff: async () => replica.stateUpdate,
+          applyUpdate: async () => {}, onUpdate: () => () => {},
+          onResync: listener => onResync(() => listener({ update: replica.stateUpdate })),
+        }, transport, options)
+      : new CollaborationProvider(Object.assign(replica, { onResync }), transport, options);
+    const errors: CollaborationError[] = [];
+    provider.onError(error => errors.push(error));
+    try {
+      if (route === 'open') replica.stateUpdate = new Uint8Array(256);
+      provider.connect();
+      transport.emit({ type: 'open' });
+      if (kind === 'async') await Bun.sleep(0);
+      if (route !== 'open') {
+        expect(provider.status).toBe('connected');
+        if (route === 'resync vector') replica.stateVector = new Uint8Array(256);
+        else replica.stateUpdate = new Uint8Array(256);
+        resync();
+        if (kind === 'async') await Bun.sleep(0);
+      }
+      const diagnostic = `${context}: Frame exceeds 256 bytes`;
+      expect(errors).toHaveLength(1);
+      expect(errors[0].code).toBe('replica');
+      if (route === 'resync vector') expect(errors[0].message).toBe(diagnostic);
+      else {
+        expect(errors[0].message).toBe('This document is too large to be edited together.');
+        expect((errors[0].cause as Error).message).toBe(diagnostic);
+      }
+      expect(provider.status).toBe('disconnected');
+    } finally { provider.destroy(); }
+  });
+
+  it.each([
+    ['SyncStep2', 'This document is too large to be edited together.'],
+    ['update', 'This change is too large to be shared. Your changes are no longer shared.'],
+  ])('enforces outbound frame limits for %s', (frame, message) => {
+    const replica = new FakeReplica();
+    const transport = new FakeTransport();
+    const provider = new CollaborationProvider(replica, transport, { maxFrameBytes: 256 });
     const errors: CollaborationError[] = [];
     provider.onError((error) => errors.push(error));
     provider.connect();
     transport.emit({ type: 'open' });
-    replica.emit(new Uint8Array(98), 'local');
-    expect(errors.map((error) => error.code)).toEqual(['protocol']);
+    const update = new Uint8Array(253);
+    if (frame === 'SyncStep2') {
+      replica.stateUpdate = update;
+      transport.emit({ type: 'message', data: encodeSyncStep1(Uint8Array.of(0)) });
+    } else {
+      transport.emit({ type: 'message', data: encodeSyncStep2(Uint8Array.of(0, 0)) });
+      expect(provider.synced).toBe(true);
+      replica.emit(update, 'local');
+    }
+    replica.emit(update, 'local');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ code: 'protocol', message });
+    expect((errors[0].cause as Error).message).toBe(`Failed to encode ${frame}: Frame exceeds 256 bytes`);
+    expect(provider.status).toBe('disconnected');
+    expect(transport.disconnectCount).toBe(1);
+    provider.destroy();
   });
 });
 

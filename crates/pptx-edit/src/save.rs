@@ -60,8 +60,10 @@ impl DeckSession {
         let (fonts, marks) = collect_run_data(self, &current)?;
         let colors = link_text_colors(self.package(), &current, &marks)?;
         if current == baseline && fonts.is_empty() && colors.is_empty() {
-            return pptx_parse::write_pptx(&self.package)
-                .map_err(|error| EditError::Write(error.to_string()));
+            let bytes = pptx_parse::write_pptx(&self.package)
+                .map_err(|error| EditError::Write(error.to_string()))?;
+            self.added_parts.replace(Vec::new());
+            return Ok(bytes);
         }
         let autofit = resolve(&current, &baseline)?;
         let copy_origins = comment_copy_origins(&self.doc.transact())?;
@@ -73,12 +75,14 @@ impl DeckSession {
             &copy_origins,
             &RunData { fonts, colors },
         )?;
-        pptx_parse::write_pptx_with_edits(&self.package, &deck)
-            .map_err(|error| EditError::Write(error.to_string()))
+        let mut added = self.added_parts.take();
+        let saved = pptx_parse::write_pptx_with_edits_reusing(&self.package, &deck, &mut added);
+        self.added_parts.replace(added);
+        saved.map_err(|error| EditError::Write(error.to_string()))
     }
 }
 
-type EastAsianFonts = HashMap<String, Vec<Vec<Option<String>>>>;
+pub(crate) type EastAsianFonts = HashMap<String, Vec<Vec<Option<String>>>>;
 type LinkColors = HashMap<String, Vec<Vec<LinkTextColor>>>;
 
 #[derive(Default)]
