@@ -6,4 +6,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Deleting a plain paragraph between a table and another plain paragraph now preserves floating text boxes and other untouched content when it’s the only change to the DOCX body.
+Deleting the plain paragraph between a simple table and another plain paragraph now keeps floating text boxes and other untouched content, if nothing else in the DOCX body changed. Documents with comments, tracked changes, footnotes, endnotes or vertically merged cells are saved as before.
