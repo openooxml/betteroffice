@@ -15,8 +15,8 @@ use crate::reference::UnpatchableReference;
 use crate::tree::Part;
 use crate::write::{NS_MAIN, NS_STRICT_MAIN};
 use crate::xml::{
-    PartNames, attr, collect_text, find_part, local_name, next_event, reader, resolve_part_name,
-    resolve_part_path, text_attribute, utf8_bom_len, xml_err,
+    PartNames, attr, collect_text, find_entry, find_part, local_name, next_event, own_part_name,
+    reader, resolve_part_name, resolve_part_path, text_attribute, utf8_bom_len, xml_err,
 };
 use crate::{MAX_DEPTH, ParseError};
 
@@ -99,8 +99,8 @@ impl PreservedPackage {
                 .and_then(Relationship::target)
                 .map(|target| resolve_part_path("xl", target))
                 .unwrap_or_else(|| format!("xl/worksheets/sheet{}.xml", index + 1));
-            let bytes =
-                find_part(&parts, &path).ok_or_else(|| ParseError::MissingPart(path.clone()))?;
+            let (path, bytes) =
+                find_entry(&parts, &path).ok_or_else(|| ParseError::MissingPart(path.clone()))?;
             let relationship_type = relationship
                 .and_then(|relationship| relationship.attribute("Type"))
                 .map(str::to_owned);
@@ -108,7 +108,7 @@ impl PreservedPackage {
             let mut facts = cell_facts.next().unwrap_or_default();
             template.capture_sheet_data_alternates(bytes, &mut facts.source)?;
             sheets.push(PreservedSheet {
-                path,
+                path: path.to_owned(),
                 relationship_id: entry.relationship_id,
                 relationship_type,
                 sheet_id: entry.sheet_id.unwrap_or((index + 1) as u32),
@@ -147,14 +147,16 @@ impl PreservedPackage {
             .filter(|relationship| relationship.has_type("calcChain"))
             .filter_map(|relationship| {
                 relationship.target().map(|target| PartReference {
-                    path: resolve_part_path("xl", target),
+                    path: own_part_name(&parts, resolve_part_path("xl", target)),
                     relationship_id: relationship.id().map(str::to_owned),
                 })
             })
             .collect::<Vec<_>>();
-        if calc_chains.is_empty() && find_part(&parts, "xl/calcChain.xml").is_some() {
+        if calc_chains.is_empty()
+            && let Some((path, _)) = find_entry(&parts, "xl/calcChain.xml")
+        {
             calc_chains.push(PartReference {
-                path: "xl/calcChain.xml".to_owned(),
+                path: path.to_owned(),
                 relationship_id: None,
             });
         }
@@ -2275,17 +2277,15 @@ fn part_reference(
         .iter()
         .find(|relationship| relationship.has_type(relationship_type))
         && let Some(target) = relationship.target()
+        && let Some((path, _)) = find_entry(parts, &resolve_part_path("xl", target))
     {
-        let path = resolve_part_path("xl", target);
-        if find_part(parts, &path).is_some() {
-            return Some(PartReference {
-                path,
-                relationship_id: relationship.id().map(str::to_owned),
-            });
-        }
+        return Some(PartReference {
+            path: path.to_owned(),
+            relationship_id: relationship.id().map(str::to_owned),
+        });
     }
-    find_part(parts, fallback).map(|_| PartReference {
-        path: fallback.to_owned(),
+    find_entry(parts, fallback).map(|(path, _)| PartReference {
+        path: path.to_owned(),
         relationship_id: None,
     })
 }

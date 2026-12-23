@@ -16,7 +16,8 @@ use crate::chart::{
 use crate::package::PreservedPackage;
 use crate::tree::{Element, exceeds_limits, parse_tree_within};
 use crate::xml::{
-    PartNames, find_part, local_name, next_event, reader, resolve_part_name, resolve_part_path,
+    PartNames, find_part, local_name, next_event, own_part_name, reader, resolve_part_name,
+    resolve_part_path,
 };
 
 const NS_MARKUP_COMPATIBILITY: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
@@ -284,7 +285,7 @@ impl PreservedPackage {
         let drawings = relationships
             .iter()
             .filter(|(_, kind, _)| type_is(kind, "drawing"))
-            .map(|(_, _, target)| resolve_part_name(directory, target))
+            .map(|(_, _, target)| own_part_name(parts, resolve_part_name(directory, target)))
             .collect::<PartNames>()
             .into_vec();
         for drawing in drawings {
@@ -318,7 +319,7 @@ impl PreservedPackage {
                 relationships
                     .iter()
                     .find(|(rel_id, _, _)| rel_id == id)
-                    .map(|(_, _, target)| resolve_part_path(&base, target))
+                    .map(|(_, _, target)| own_part_name(parts, resolve_part_path(&base, target)))
             };
             let mut anchor_index = 0;
             for (ordinal, child) in root.child_elements().enumerate() {

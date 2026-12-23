@@ -17,8 +17,8 @@ use crate::merges::normalize_merges;
 use crate::styles::parse_stylesheet;
 use crate::table_style::TableStyleInfo;
 use crate::xml::{
-    PartNames, attr, collect_text, find_part, local_name, next_event, reader, resolve_entity,
-    resolve_part_name, resolve_part_path, xml_err,
+    PartNames, attr, collect_text, find_entry, find_part, local_name, next_event, reader,
+    resolve_entity, resolve_part_name, resolve_part_path, xml_err,
 };
 use crate::{
     MAX_CELLS, MAX_COL_STYLES, MAX_DEFINED_NAME_BYTES, MAX_HYPERLINKS, MAX_ROW_STYLES,
@@ -494,14 +494,14 @@ fn collect_tables(
         if !seen.push(path.clone()) {
             continue;
         }
-        let Some(bytes) = find_part(parts, &path) else {
+        let Some((path, bytes)) = find_entry(parts, &path) else {
             continue;
         };
         if let Some(table) = parse_table(bytes, sheet)? {
             if out.len() >= MAX_TABLES {
                 return Err(ParseError::Malformed("table count exceeded cap".into()));
             }
-            out.push((path, table));
+            out.push((path.to_owned(), table));
         }
     }
     Ok(())

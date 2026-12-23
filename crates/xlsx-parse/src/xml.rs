@@ -248,7 +248,7 @@ pub(crate) fn take_name_probes() -> usize {
     NAME_PROBES.replace(0)
 }
 
-/// Part names in the order first seen, each kept once.
+/// Part names in the order first seen, each kept once whatever its ASCII case.
 #[derive(Default)]
 pub(crate) struct PartNames {
     order: Vec<String>,
@@ -260,7 +260,7 @@ impl PartNames {
     pub(crate) fn push(&mut self, name: String) -> bool {
         #[cfg(test)]
         count_name_probe();
-        let new = self.seen.insert(name.clone());
+        let new = self.seen.insert(name.to_ascii_lowercase());
         if new {
             self.order.push(name);
         }
@@ -284,11 +284,35 @@ impl FromIterator<String> for PartNames {
 
 /// find a part by name, tolerating a leading slash on either side.
 pub(crate) fn find_part<'a>(parts: &'a [(String, Vec<u8>)], name: &str) -> Option<&'a [u8]> {
+    find_entry(parts, name).map(|(_, bytes)| bytes)
+}
+
+/// [`find_part`] with the name the package itself gives the part. Part names are
+/// equal without regard to ASCII case, so a reference may spell one differently.
+pub(crate) fn find_entry<'a>(
+    parts: &'a [(String, Vec<u8>)],
+    name: &str,
+) -> Option<(&'a str, &'a [u8])> {
     let want = name.trim_start_matches('/');
-    parts
-        .iter()
-        .find(|(n, _)| n.trim_start_matches('/') == want)
-        .map(|(_, b)| b.as_slice())
+    let mut equivalent = None;
+    for (own, bytes) in parts {
+        let own = own.trim_start_matches('/');
+        if own == want {
+            return Some((own, bytes));
+        }
+        if equivalent.is_none() && own.eq_ignore_ascii_case(want) {
+            equivalent = Some((own, bytes.as_slice()));
+        }
+    }
+    equivalent
+}
+
+/// `name` as the package spells it, unchanged when no part answers to it.
+pub(crate) fn own_part_name(parts: &[(String, Vec<u8>)], name: String) -> String {
+    match find_entry(parts, &name) {
+        Some((own, _)) if own != name => own.to_owned(),
+        _ => name,
+    }
 }
 
 pub(crate) fn xml_err<E: core::fmt::Display>(e: E) -> ParseError {
