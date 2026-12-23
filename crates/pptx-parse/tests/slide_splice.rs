@@ -761,7 +761,9 @@ fn moving_or_resizing_a_shape_brings_its_old_copy_back_into_place() {
         },
     );
     assert_eq!(
-        resized.matches(r#"<a:ext cx="1000000" cy="6000"/>"#).count(),
+        resized
+            .matches(r#"<a:ext cx="1000000" cy="6000"/>"#)
+            .count(),
         2
     );
     assert!(resized.contains(r#"<a:off x="100000" y="210"/>"#));

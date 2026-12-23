@@ -340,7 +340,8 @@ fn a_moved_and_resized_alternate_content_picture_keeps_both_branches() {
 }
 
 const MATH: &str = r#"<a14:m><m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:oMath><m:r><m:t>x&#x2B;1</m:t></m:r></m:oMath></m:oMathPara></a14:m>"#;
-const EXTENSION: &str = r#"<p:extLst><p:ext uri="keep"><a14:creationId val="7"></a14:creationId></p:ext></p:extLst>"#;
+const EXTENSION: &str =
+    r#"<p:extLst><p:ext uri="keep"><a14:creationId val="7"></a14:creationId></p:ext></p:extLst>"#;
 const MOVED: &str = r#"<a:off x="900000" y="2000000"/>"#;
 
 fn equation_deck() -> Vec<u8> {

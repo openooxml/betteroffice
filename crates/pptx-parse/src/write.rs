@@ -2172,7 +2172,11 @@ fn patch_twins(
             inherited,
             placeholder: patch.placeholder.clone().filter(|_| has_placeholder),
             outline: patch.outline.as_ref().filter(|_| can_outline).cloned(),
-            adjust_values: patch.adjust_values.as_ref().filter(|_| same_preset).cloned(),
+            adjust_values: patch
+                .adjust_values
+                .as_ref()
+                .filter(|_| same_preset)
+                .cloned(),
             ..ShapePatch::default()
         };
         if let Some((dx, dy)) = delta("off", "x", "y")
