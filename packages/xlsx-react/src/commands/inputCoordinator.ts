@@ -1,7 +1,9 @@
+import type { NumberSeparators } from '../formatLocale';
 import { XlsxCommandAdmissionError } from './createXlsxCommandStore';
 
 /** Cell text typed into the in-cell editor or the formula bar and not yet written. */
 export interface InputDraft {
+  readonly numberSeparators?: NumberSeparators;
   readonly generation: number;
   readonly sheet: number;
   readonly row: number;

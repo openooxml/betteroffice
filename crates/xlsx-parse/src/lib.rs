@@ -26,7 +26,6 @@ mod rich_text_tests;
 mod save_oracle;
 mod styles;
 mod table_style;
-mod table_style_presets;
 mod tree;
 mod write;
 mod xml;
