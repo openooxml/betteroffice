@@ -422,6 +422,9 @@ fn snapshot_window_indexed<T: ReadTxn>(
 pub(crate) enum After {
     /// Unchanged since the chunks were taken.
     Known,
+    /// Known but for a page number mark before the range, and for this many units put there with
+    /// the formatting of its first unit.
+    Inserted(u32),
     /// Possibly changed since, so they are read from the story.
     Changed,
 }
@@ -507,22 +510,33 @@ pub(crate) fn remove_units(
             .iter()
             .find(|chunk| chunk.start <= at && at < chunk.end())
     };
-    let formatted_before = index.checked_sub(1).is_some_and(|before| {
-        unit(before).is_none_or(|chunk| chunk.attrs.values().any(|value| *value != Any::Null))
-    });
-    let text_after =
-        unit(index + len).is_some_and(|chunk| matches!(chunk.kind, ChunkKind::Text(_)));
+    let (formatted_before, end) = match after {
+        After::Inserted(n) => (true, index - n + len),
+        _ => {
+            let before = index.checked_sub(1).is_some_and(|before| {
+                unit(before)
+                    .is_none_or(|chunk| chunk.attrs.values().any(|value| *value != Any::Null))
+            });
+            (before, index + len)
+        }
+    };
+    let text_after = unit(end).is_some_and(|chunk| matches!(chunk.kind, ChunkKind::Text(_)));
     if !formatted_before || text_after {
         story.remove_range(txn, index, len);
         return;
     }
-    let end = index + len;
     let Surroundings { mut keys, embeds } = match after {
         After::Known => Surroundings::known(chunks, index, end, story.len(txn)),
+        After::Inserted(n) => {
+            let first = index.min(index - n + 1);
+            Surroundings::known(chunks, first, end, story.len(txn) - n)
+        }
         After::Changed => None,
     }
-    .unwrap_or_else(|| Surroundings::read(story, txn, index, end));
+    .unwrap_or_else(|| Surroundings::read(story, txn, index, index + len));
     story.remove_range(txn, index, len);
+    // Past the closing item of a mark, so also behind a page number inserted here concurrently.
+    keys.insert(Arc::from(crate::page_numbers::MARK));
     keys.extend(embeds.iter().flat_map(|attrs| attrs.keys().cloned()));
     let mut restores: Vec<(u32, u32, Attrs)> = Vec::new();
     for (at, was) in (index..).zip(&embeds) {

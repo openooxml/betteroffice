@@ -124,7 +124,7 @@ struct Scan {
     links: HashMap<u32, Vec<(String, u32)>>,
     pending: Vec<String>,
     seen: HashMap<String, u32>,
-    repeated: HashMap<String, u32>,
+    repeated: HashSet<String>,
     refused: HashSet<String>,
     /// Marks name the paragraph, so lines with several page references are skipped.
     entries: HashMap<u32, Entry>,
@@ -213,7 +213,7 @@ impl Scan {
             .insert(key.clone(), ordinal)
             .is_some_and(|p| p != ordinal)
         {
-            self.repeated.insert(key.clone(), ordinal);
+            self.repeated.insert(key.clone());
         }
         if linked {
             self.links

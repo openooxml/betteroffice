@@ -208,8 +208,9 @@ fn each_reference(paragraph: &Paragraph, found: &mut impl FnMut(f64)) {
     fn node(value: &InlineNode, found: &mut impl FnMut(f64)) {
         match value {
             InlineNode::Run(child) => run(child, found),
-            InlineNode::Hyperlink(link) => written_link_children(link, Within::default())
-                .for_each(|child| node(child, found)),
+            InlineNode::Hyperlink(link) => {
+                written_link_children(link, Within::default()).for_each(|child| node(child, found))
+            }
             InlineNode::SimpleField(field) => {
                 field.content.iter().for_each(|child| run(child, found))
             }

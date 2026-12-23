@@ -349,7 +349,12 @@ impl DocUndoManager {
     }
 
     pub fn redo(&mut self) -> bool {
-        self.pop(false)
+        loop {
+            let applied = self.pop(false);
+            if applied || !self.can_redo() {
+                return applied;
+            }
+        }
     }
 
     fn pop(&mut self, undoing: bool) -> bool {
@@ -441,7 +446,7 @@ impl DocUndoManager {
             &self.provenance,
             crate::provenance::WatchKind::History,
         );
-        let applied = if undoing {
+        let mut applied = if undoing {
             self.inner.undo_blocking()
         } else {
             self.inner.redo_blocking()
@@ -449,7 +454,7 @@ impl DocUndoManager {
         drop((restored, popped, provenance));
         if applied {
             let mut txn = self.doc.transact_mut_with("system");
-            refresh.finish(&mut txn, &self.clock.numbers, undoing);
+            applied = refresh.finish(&mut txn, &self.clock.numbers, undoing);
             let removed = txn
                 .get_map(crate::REMOVED_STORIES)
                 .expect("removed stories root is declared");

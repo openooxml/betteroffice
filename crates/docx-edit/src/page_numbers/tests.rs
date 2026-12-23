@@ -19,6 +19,43 @@ fn package(values: &[&str]) -> Vec<u8> {
     Package::new(&body).bytes()
 }
 
+fn linked(values: &[&str], suffix: &str, targets: usize) -> Vec<u8> {
+    let begin = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#;
+    let separate = r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
+    let end = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let bold = "<w:rPr><w:b/></w:rPr>";
+    let mut body = String::new();
+    if targets > 0 {
+        body.push_str(&format!(
+            r#"<w:p>{begin}<w:r><w:instrText xml:space="preserve"> TOC </w:instrText></w:r>{separate}</w:p>"#
+        ));
+    }
+    for (i, value) in values.iter().enumerate() {
+        body.push_str(&format!(
+            r#"<w:p><w:hyperlink w:anchor="Entry{i}"><w:r>{bold}<w:t>Intro</w:t></w:r>
+            <w:r><w:tab/></w:r>{begin}<w:r><w:instrText xml:space="preserve"> PAGEREF Entry{i} \h </w:instrText></w:r>
+            {separate}<w:r>{bold}<w:t>{value}</w:t></w:r>{end}</w:hyperlink>"#
+        ));
+        if i == 0 && !suffix.is_empty() {
+            body.push_str(&format!(
+                r#"<w:r><w:t xml:space="preserve">{suffix}</w:t></w:r>"#
+            ));
+        }
+        body.push_str("</w:p>");
+    }
+    if targets > 0 {
+        body.push_str(&format!("<w:p>{end}</w:p>"));
+    }
+    for i in 0..targets {
+        let name = i % values.len();
+        body.push_str(&format!(
+            r#"<w:p><w:bookmarkStart w:id="{i}" w:name="Entry{name}"/>
+            <w:r><w:t>T</w:t></w:r><w:bookmarkEnd w:id="{i}"/></w:p>"#
+        ));
+    }
+    Package::new(&body.replace("\n            ", "")).bytes()
+}
+
 fn seed(bytes: &[u8]) -> EditingDoc {
     let doc = EditingDoc::new(100);
     crate::seed_from_docx(&doc, bytes).unwrap();
@@ -43,6 +80,16 @@ impl Peer {
         self.doc.apply_update_v1(&other.state()).unwrap();
     }
 
+    fn replica(id: u64, source: &EditingDoc) -> Self {
+        let peer = Self::new(id, &source.encode_state_as_update_v1());
+        peer.doc
+            .retain_source(crate::identity::SourcePackage::Ready(
+                source.source_index().unwrap(),
+            ));
+        *peer.doc.metadata.lock().unwrap() = source.source_metadata();
+        peer
+    }
+
     fn state(&self) -> Vec<u8> {
         self.doc.encode_state_as_update_v1()
     }
@@ -54,7 +101,17 @@ fn peers<const N: usize>(values: &[&str]) -> [Peer; N] {
 }
 
 fn text(doc: &EditingDoc) -> String {
-    doc.paragraphs(BODY).unwrap()[0].text.clone()
+    let txn = doc.doc.transact();
+    let story = crate::story_ref(&txn, BODY).unwrap();
+    let mut line = String::new();
+    for diff in story.diff(&txn, YChange::identity) {
+        match diff.insert {
+            Out::Any(Any::String(s)) => line.push_str(&s),
+            Out::YMap(map) if !line.is_empty() && crate::is_pilcrow(&map, &txn) => break,
+            _ => {}
+        }
+    }
+    line
 }
 
 fn ranges(doc: &EditingDoc) -> Vec<(StoryRange, String)> {
@@ -63,10 +120,10 @@ fn ranges(doc: &EditingDoc) -> Vec<(StoryRange, String)> {
         .unwrap()
         .into_iter()
         .map(|para| {
-            let end = at + crate::ops::utf16_len(&para.text);
+            let end = at + utf16_len(&para.text);
             let value = para.text.rsplit_once('\t').unwrap().1;
             at = end + 1;
-            let start = end - crate::ops::utf16_len(value);
+            let start = end - utf16_len(value);
             (StoryRange::new(BODY, start, end), value.to_owned())
         })
         .collect()
@@ -98,7 +155,7 @@ fn marks(doc: &EditingDoc) -> Vec<(String, Stamp)> {
         .diff(&txn, YChange::identity)
         .iter()
         .filter_map(|diff| {
-            let (_, stamp) = number(diff)?;
+            let stamp = number(diff)?.stamp;
             let Out::Any(Any::String(value)) = &diff.insert else {
                 unreachable!()
             };
@@ -136,6 +193,243 @@ fn settle(peers: &[Peer]) {
     for peer in &peers[1..] {
         assert_eq!(peer.state(), peers[0].state());
         assert_eq!(text(&peer.doc), text(&peers[0].doc));
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Line {
+    text: String,
+    digits: Attrs,
+    pilcrow: Attrs,
+}
+
+fn lines(doc: &EditingDoc) -> Vec<Line> {
+    let txn = doc.doc.transact();
+    let story = crate::story_ref(&txn, BODY).unwrap();
+    let mut lines = Vec::new();
+    let mut line = Line::default();
+    for diff in visible(&story, &txn) {
+        let attrs = diff.attributes.map(|a| *a).unwrap_or_default();
+        match diff.insert {
+            Out::Any(Any::String(s)) => {
+                if s.contains(|c: char| c.is_ascii_digit()) {
+                    if line.text.contains(|c: char| c.is_ascii_digit()) {
+                        assert_eq!(line.digits, attrs);
+                    }
+                    line.digits = attrs;
+                }
+                line.text.push_str(&s);
+            }
+            Out::YMap(map) if crate::is_pilcrow(&map, &txn) => {
+                line.pilcrow = attrs;
+                lines.push(std::mem::take(&mut line));
+            }
+            _ => {}
+        }
+    }
+    lines
+}
+
+/// Every changed line saves as a patch of its source, which keeps its link and fields.
+fn assert_patched(doc: &EditingDoc, lines: usize) {
+    let plan = doc.paragraph_save_plan();
+    let part = &plan.spliced_parts[0];
+    assert!(part.legacy_paragraphs.is_empty(), "{part:?}");
+    assert_eq!(part.paragraph_patches.len(), lines, "{part:?}");
+}
+
+#[test]
+fn concurrent_linked_numbers_keep_their_runs_and_fields() {
+    let source = seed(&linked(&["9"; 3], "", 3));
+    let original = lines(&source);
+    for line in &original[1..4] {
+        assert!(line.digits.contains_key("hyperlink") && line.digits.contains_key("bold"));
+    }
+    for ids in [[101, 102], [102, 101]] {
+        for ahead in [false, true] {
+            for (undo, order) in TWO.iter().enumerate() {
+                let mut group = ids.map(|id| Peer::replica(id, &source));
+                let lower = usize::from(ids[0] > ids[1]);
+                if ahead {
+                    type_at(&group[lower].doc, 0, "h");
+                    remove_initial(&group[lower].doc);
+                }
+                let values = ["12", "34"];
+                for (peer, value) in group.iter().zip(values) {
+                    assert_eq!(refresh(&peer.doc, value), 3);
+                }
+                let verify = |group: &[Peer], value: &str| {
+                    settle(group);
+                    for peer in group {
+                        let doc = &peer.doc;
+                        let actual = lines(doc);
+                        for (line, old) in actual[1..4].iter().zip(&original[1..4]) {
+                            assert_eq!(line.text, format!("Intro\t{value}"));
+                            assert_eq!(line.digits, old.digits);
+                            assert_eq!(line.pilcrow, old.pilcrow);
+                        }
+                        if value != "9" {
+                            assert_patched(doc, 3);
+                        }
+                    }
+                };
+                let winner = if ahead { lower } else { 1 - lower };
+                exchange(&group, order);
+                verify(&group, values[winner]);
+                assert!(group[undo].undo.undo());
+                verify(&group, if undo == winner { "9" } else { values[winner] });
+                let third = Peer::replica(103, &group[0].doc);
+                assert_eq!(refresh(&third.doc, "56"), 3);
+                let [a, b] = group;
+                verify(&[a, b, third], "56");
+            }
+        }
+    }
+}
+
+fn refresh(doc: &EditingDoc, value: &str) -> usize {
+    let source = doc.source_index().unwrap();
+    let mut contents = crate::page_references::Contents::new(&source);
+    contents.sync(doc, 1);
+    let changes = contents
+        .references(doc)
+        .unwrap()
+        .settle(&doc.number_copy().unwrap(), |_, labels| {
+            Some(vec![value.to_owned(); labels.len()])
+        })
+        .unwrap();
+    doc.write_page_numbers(&changes).unwrap()
+}
+
+#[test]
+fn undo_after_typing_inside_a_number_keeps_the_following_text() {
+    for suffix in ["", " draft"] {
+        let source = seed(&linked(&["3"], suffix, 1));
+        let mut a = Peer::replica(101, &source);
+        let at = a.doc.paragraph_mark_position("body:p0").unwrap().index + 8;
+        assert_eq!(refresh(&a.doc, "12"), 1);
+        let mut old = "3";
+        if suffix.is_empty() {
+            type_at(&a.doc, at + 1, " draft");
+            assert_eq!(refresh(&a.doc, "56"), 1);
+            old = "12";
+        }
+        let b = Peer::replica(102, &a.doc);
+        type_at(&b.doc, at, "x");
+        a.read(&b);
+        assert!(a.undo.undo());
+        let group = [a, b];
+        settle(&group);
+        let doc = &group[0].doc;
+        assert_eq!(text(doc), format!("Intro\tx{old} draft"));
+        assert_eq!(refresh(doc, "34"), 1);
+        settle(&group);
+        assert_eq!(text(doc), "Intro\tx34 draft");
+        // Text typed right behind a link stands outside it, which no patch writes.
+        if !suffix.is_empty() {
+            assert_patched(doc, 1);
+        }
+    }
+}
+
+#[test]
+fn split_number_keeps_only_its_utf16_units_on_a_copy() {
+    let [a] = peers(&["3"]);
+    write(&a.doc, &["𝟙Ⅲ"]);
+    type_at(&a.doc, 8, "x");
+    let copy = a.doc.number_copy().unwrap();
+    for doc in [&a.doc, &copy] {
+        let txn = doc.doc.transact();
+        let marked = super::ranges(&txn, BODY);
+        assert_eq!(marked.values().next().unwrap(), &[6..8, 9..10]);
+    }
+}
+
+#[test]
+fn concurrent_refresh_keeps_the_writers_typing_inside_and_after_the_number() {
+    let [a, b] = peers(&["3"]);
+    write(&a.doc, &["12"]);
+    b.read(&a);
+    type_at(&a.doc, 7, "x");
+    type_at(&a.doc, 9, "y");
+    write(&b.doc, &["34"]);
+    let group = [a, b];
+    exchange(&group, &[0, 1]);
+    settle(&group);
+    assert_eq!(text(&group[0].doc), "Intro\t34xy");
+}
+
+#[test]
+fn concurrent_plain_numbers_keep_a_suggested_paragraph_mark() {
+    let source = seed(&package(&["9", "9"]));
+    let ctx = EditCtx::local("Ann", "2026-01-02T00:00:00Z").suggesting();
+    source
+        .split_paragraph(&ctx, Position::new(BODY, 7), None)
+        .unwrap();
+    let original = lines(&source);
+    assert!(original[0].pilcrow.contains_key(crate::INS));
+    let group = [101, 102].map(|id| Peer::new(id, &source.encode_state_as_update_v1()));
+    for (peer, value) in group.iter().zip(["12", "34"]) {
+        let change = (StoryRange::new(BODY, 6, 7), value.to_owned());
+        assert_eq!(peer.doc.write_page_numbers(&[change]).unwrap(), 1);
+    }
+    settle(&group);
+    for peer in &group {
+        let actual = lines(&peer.doc);
+        assert_eq!(actual[0].text, "Intro\t34");
+        assert_eq!(actual[0].pilcrow, original[0].pilcrow);
+        assert_eq!(actual[1..], original[1..]);
+    }
+}
+
+#[test]
+fn pending_digits_block_refresh() {
+    let ctx = EditCtx::local("Ann", "2026-01-02T00:00:00Z").suggesting();
+    for marked in [false, true] {
+        for insert in [false, true] {
+            let doc = seed(&linked(&["19"], "", 1));
+            if marked {
+                assert_eq!(refresh(&doc, "12"), 1);
+            }
+            let end = doc.paragraph_mark_position("body:p1").unwrap().index;
+            if insert {
+                doc.insert_text(&ctx, Position::new(BODY, end), "7", FormatPolicy::Inherit)
+                    .unwrap();
+            } else {
+                doc.delete_range(&ctx, StoryRange::new(BODY, end - 1, end))
+                    .unwrap();
+            }
+            let before = doc.encode_state_as_update_v1();
+            assert_eq!(refresh(&doc, "34"), 0);
+            assert_eq!(doc.encode_state_as_update_v1(), before);
+        }
+    }
+}
+
+#[test]
+fn deleting_the_last_bookmark_reveals_the_previous_target() {
+    let doc = seed(&linked(&["9"], "", 2));
+    let end = doc.story_len(BODY).unwrap();
+    doc.remove_paragraph_records(BODY, end - 2, end).unwrap();
+    assert_eq!(refresh(&doc, "12"), 1);
+    assert_eq!(text(&doc), "Intro\t12");
+}
+
+#[test]
+fn redo_skips_a_number_replaced_after_undo() {
+    for next in [false, true] {
+        let [mut a, b] = peers(&["9"]);
+        write(&a.doc, &["12"]);
+        if next {
+            type_at(&a.doc, 0, "x");
+            assert!(a.undo.undo());
+        }
+        assert!(a.undo.undo());
+        b.read(&a);
+        write(&b.doc, &["34"]);
+        a.read(&b);
+        assert_eq!(a.undo.redo(), next);
+        assert_eq!(text(&a.doc), if next { "xIntro\t34" } else { "Intro\t34" });
     }
 }
 
@@ -813,18 +1107,27 @@ const THREE: [[usize; 3]; 6] = [
     [2, 1, 0],
 ];
 
+fn first_number(line: &str) -> (StoryRange, &str) {
+    let line = line.strip_suffix(" draft").unwrap_or(line);
+    let (title, value) = line.split_once('\t').unwrap();
+    let range = StoryRange::new(BODY, utf16_len(title) + 1, utf16_len(line));
+    (range, value)
+}
+
 fn act(peer: &mut Peer, action: Action, typed: &str) {
     let doc = &peer.doc;
-    let (range, value) = ranges(doc).pop().unwrap();
+    let line = text(doc);
+    let (range, value) = first_number(&line);
     let digits = !value.is_empty() && value.chars().all(|c| c.is_ascii_digit());
     match action {
         X | Y | Same if digits => {
             let next = match action {
                 X => "12",
                 Y => "34",
-                _ => &value,
+                _ => value,
             };
-            assert_eq!(write(doc, &[next]), usize::from(next != value));
+            let changed = doc.write_page_numbers(&[(range, next.to_owned())]).unwrap();
+            assert_eq!(changed, usize::from(next != value));
         }
         Undo => {
             peer.undo.undo();
@@ -849,26 +1152,68 @@ fn merge(states: impl Iterator<Item = Vec<u8>>) -> Vec<u8> {
     Update::merge_updates(updates).encode_v1()
 }
 
-fn check(doc: &EditingDoc, typed: &[usize], single: bool) {
-    let value = text(doc);
+struct Base {
+    state: Vec<u8>,
+    lines: Vec<Line>,
+    suffix: &'static str,
+}
+
+fn bases() -> impl Iterator<Item = Base> {
+    [(None, ""), (Some(104), ""), (Some(101), " draft")]
+        .into_iter()
+        .map(|(author, suffix)| {
+            let first = if author.is_some() { "9" } else { "10" };
+            let doc = seed(&linked(&[first, "9", "8"], suffix, 0));
+            let mut state = doc.encode_state_as_update_v1();
+            if let Some(id) = author {
+                let peer = Peer::new(id, &state);
+                let (range, _) = first_number(&text(&peer.doc));
+                let change = (range, "10".to_owned());
+                assert_eq!(peer.doc.write_page_numbers(&[change]).unwrap(), 1);
+                state = peer.state();
+            }
+            Base {
+                state,
+                lines: lines(&doc),
+                suffix,
+            }
+        })
+}
+
+fn check(doc: &EditingDoc, typed: &[usize], single: bool, base: Option<&Base>, look: bool) {
+    let lines = lines(doc);
+    let value = &lines[0].text;
+    let suffix = base.map_or("", |base| base.suffix);
+    let line = value.strip_suffix(suffix).unwrap();
+    let (title, number) = line.split_once('\t').unwrap();
+    assert_eq!(title.trim_start_matches('H'), "Intro");
+    let digits = number.replace(['x', 'y', 'z'], "");
+    assert!(digits.chars().all(|c| c.is_ascii_digit()), "{value}");
+    if let Some(base) = base
+        && look
+    {
+        assert_eq!(lines[0].pilcrow, base.lines[0].pilcrow);
+        if !digits.is_empty() {
+            assert_eq!(lines[0].digits, base.lines[0].digits);
+        }
+        assert_eq!(lines[1..], base.lines[1..]);
+    }
     for (i, &count) in typed.iter().enumerate() {
         assert_eq!(value.matches(["x", "y", "z"][i]).count(), count, "{value}");
     }
     if single {
-        let (_, digits) = value.split_once('\t').unwrap();
-        let digits = digits.replace(['x', 'y', 'z'], "");
         assert!(matches!(digits.as_str(), "10" | "12" | "34"), "{value}");
     }
 }
 
-fn case(base: &[u8], paths: &[&[Action]], order: &[usize]) {
+fn case(base: &Base, paths: &[&[Action]], order: &[usize]) {
     let mut group = Vec::new();
     let mut published = Vec::new();
     let observe = order[0] == 1 && paths.iter().any(|path| path.contains(&Undo));
     let mut typed = Vec::new();
     let mut headings = 0;
     for (i, path) in paths.iter().enumerate() {
-        let mut peer = Peer::new(101 + i as u64, base);
+        let mut peer = Peer::new(101 + i as u64, &base.state);
         let observer = observe.then(|| Published::observe(&peer.doc, false));
         let token = ["x", "y", "z"][i];
         for &action in *path {
@@ -883,9 +1228,11 @@ fn case(base: &[u8], paths: &[&[Action]], order: &[usize]) {
         group.push(peer);
     }
     let single = !paths.iter().any(|path| path.contains(&Delete));
+    // Deleting the number beside another edit moves formatting without any update as well.
+    let look = single;
     let merged = merge(order.iter().map(|&i| group[i].state()));
     let loaded = Peer::new(701, &merged);
-    check(&loaded.doc, &typed, single);
+    check(&loaded.doc, &typed, single, Some(base), look);
     assert_eq!(text(&loaded.doc).matches('H').count(), headings);
     if observe {
         for &source in order {
@@ -901,22 +1248,30 @@ fn case(base: &[u8], paths: &[&[Action]], order: &[usize]) {
         exchange(&group, order);
     }
     settle(&group);
-    check(&group[0].doc, &typed, single);
+    check(&group[0].doc, &typed, single, Some(base), look);
     group.push(loaded);
     settle(&group);
     let doc = &group[0].doc;
-    check(doc, &typed, single);
+    check(doc, &typed, single, Some(base), look);
     assert_eq!(text(doc).matches('H').count(), headings);
-    let (_, value) = ranges(doc).pop().unwrap();
+    let line = text(doc);
+    let (range, value) = first_number(&line);
     if !value.is_empty() && value.chars().all(|c| c.is_ascii_digit()) {
         let vector = doc.encode_state_vector_v1();
-        write(doc, &["56"]);
+        doc.write_page_numbers(&[(range, "56".into())]).unwrap();
         let update = doc.encode_diff_v1(&vector).unwrap();
         for peer in &group[1..] {
             peer.doc.apply_update_v1(&update).unwrap();
         }
         settle(&group);
-        assert!(text(doc).ends_with("\t56"), "{paths:?} {order:?}");
+        check(doc, &typed, false, Some(base), look);
+        assert!(
+            text(doc)
+                .strip_suffix(base.suffix)
+                .unwrap()
+                .ends_with("\t56"),
+            "{paths:?} {order:?}"
+        );
     }
 }
 
@@ -1049,29 +1404,40 @@ fn embedded_interleavings() {
 
 #[test]
 fn interleavings() {
-    let base = seed(&package(&["10"])).encode_state_as_update_v1();
-    let mut count = 0;
     let paths = paths();
-    let left = distinct(&base, &paths, 0);
-    let right = distinct(&base, &paths, 1);
-    let mut runs = 0;
-    for &(a, n) in &left {
-        for &(b, m) in &right {
-            for order in TWO {
-                case(&base, &[a, b], &order);
-                count += n * m;
-                runs += 1;
+    let histories = |base: Base| {
+        let (mut runs, mut count) = (0, 0);
+        let left = distinct(&base.state, &paths, 0);
+        let right = distinct(&base.state, &paths, 1);
+        for &(a, n) in &left {
+            for &(b, m) in &right {
+                for order in TWO {
+                    case(&base, &[a, b], &order);
+                    count += n * m;
+                    runs += 1;
+                }
             }
         }
-    }
-    for path in &paths {
-        for order in THREE {
-            case(&base, &[&[X], &[Y], path], &order);
-            case(&base, &[path, &[X, Undo], &[Y, X]], &order);
-            count += 2;
-            runs += 2;
+        for path in &paths {
+            for order in THREE {
+                case(&base, &[&[X], &[Y], path], &order);
+                case(&base, &[path, &[X, Undo], &[Y, X]], &order);
+                count += 2;
+                runs += 2;
+            }
         }
-    }
+        assert_eq!(runs, left.len() * right.len() * 2 + 91 * 12);
+        (runs, count)
+    };
+    let (mut runs, mut count) = std::thread::scope(|scope| {
+        let jobs: Vec<_> = bases()
+            .map(|base| scope.spawn(move || histories(base)))
+            .collect();
+        jobs.into_iter().fold((0, 0), |(runs, count), job| {
+            let done = job.join().unwrap();
+            (runs + done.0, count + done.1)
+        })
+    });
     for order in THREE {
         let [a, b, c] = peers(&["3"]);
         write(&a.doc, &["12"]);
@@ -1099,8 +1465,7 @@ fn interleavings() {
         runs += 1;
     }
     println!("{runs} runs covering {count} interleavings");
-    assert_eq!(runs, left.len() * right.len() * 2 + 91 * 12 + 6);
-    assert_eq!(count, 91 * 91 * 2 + 91 * 12 + 6);
+    assert_eq!(count, 3 * (91 * 91 * 2 + 91 * 12) + 6);
 }
 
 #[test]
@@ -1121,7 +1486,7 @@ fn two_rounds() {
                 exchange(&group, &order);
                 settle(&group);
                 let doc = &group[0].doc;
-                check(doc, &typed, next != Delete);
+                check(doc, &typed, next != Delete, None, false);
                 if typed[0] == 0 && !text(doc).ends_with('\t') {
                     write(doc, &["56"]);
                     settle(&group);
@@ -1138,11 +1503,16 @@ fn two_rounds() {
 #[test]
 #[ignore = "exhaustive three-way Cartesian product"]
 fn all_three_way_histories() {
-    let base = seed(&package(&["10"])).encode_state_as_update_v1();
+    for base in bases() {
+        three_way_histories(&base);
+    }
+}
+
+fn three_way_histories(base: &Base) {
     let paths = paths();
-    let left = distinct(&base, &paths, 0);
-    let middle = distinct(&base, &paths, 1);
-    let right = distinct(&base, &paths, 2);
+    let left = distinct(&base.state, &paths, 0);
+    let middle = distinct(&base.state, &paths, 1);
+    let right = distinct(&base.state, &paths, 2);
     let threads = std::thread::available_parallelism().map_or(4, usize::from);
     let part = |left: &[(&[Action], usize)]| {
         let (mut runs, mut count) = (0, 0);
@@ -1150,7 +1520,7 @@ fn all_three_way_histories() {
             for &(b, m) in &middle {
                 for &(c, k) in &right {
                     for order in THREE {
-                        case(&base, &[a, b, c], &order);
+                        case(base, &[a, b, c], &order);
                         count += n * m * k;
                         runs += 1;
                     }

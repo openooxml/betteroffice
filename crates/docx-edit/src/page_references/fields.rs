@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use serde_json::Value;
 use yrs::types::text::{Diff, YChange};
-use yrs::{Any, Map, MapRef, Out, ReadTxn, Text, Transact};
+use yrs::{Any, Map, MapRef, Out, ReadTxn, Text, TextRef, Transact};
 
 use super::{
     EditingDoc, Entry, Number, References, Scan, StoryRange, Target, reference, utf16_len,
@@ -16,6 +16,7 @@ pub(super) fn read(
     paragraphs: &HashMap<String, HashMap<String, u32>>,
 ) -> References {
     let mut targets = HashMap::<String, Option<Target>>::new();
+    let mut latest = HashMap::new();
     let mut pending = Vec::new();
     let txn = doc.doc.transact();
     for (story, ids) in paragraphs {
@@ -47,10 +48,16 @@ pub(super) fn read(
         for (i, (id, base, len, map, runs)) in lines.iter().enumerate() {
             let source = ids.get(id);
             let mut record = |name: &str, paragraph: &str, offset| {
-                if let Some(last) = scan.repeated.get(name)
-                    && source != Some(last)
-                {
-                    return;
+                if scan.repeated.contains(name) {
+                    let Some(&ordinal) = source else { return };
+                    let last = latest.entry(name.to_owned()).or_insert(ordinal);
+                    if ordinal < *last {
+                        return;
+                    }
+                    if ordinal > *last {
+                        targets.remove(name);
+                        *last = ordinal;
+                    }
                 }
                 targets
                     .entry(name.to_owned())
@@ -84,7 +91,7 @@ pub(super) fn read(
                 }
             }
             if let Some(entry) = scan.entries.get(ordinal)
-                && let Some(number) = locate(story, id, *base, runs, &txn, entry)
+                && let Some(number) = locate(story, &text, id, *base, runs, &txn, entry)
             {
                 pending.push((number, &entry.bookmark));
             }
@@ -129,12 +136,13 @@ struct Unit {
 
 impl Unit {
     fn digit(&self) -> bool {
-        !self.blocked && self.ch.is_some_and(|ch| ch.is_ascii_digit())
+        self.ch.is_some_and(|ch| ch.is_ascii_digit())
     }
 }
 
 fn locate(
     story: &str,
+    text: &TextRef,
     id: &str,
     start: u32,
     runs: &[Diff<YChange>],
@@ -145,27 +153,28 @@ fn locate(
     let mut marked: Option<Range<usize>> = None;
     let (mut at, mut distance) = (start, 0);
     for diff in runs {
-        let deleted = diff
+        let pending = diff
             .attributes
             .as_ref()
-            .is_some_and(|a| a.contains_key(crate::DEL));
+            .is_some_and(|a| a.contains_key(crate::INS) || a.contains_key(crate::DEL));
         if let Out::Any(Any::String(value)) = &diff.insert {
-            let first = units.len();
+            let number = crate::page_numbers::number(diff).filter(|n| n.entry == id);
             for ch in value.chars() {
+                if number.as_ref().is_some_and(|n| n.contains(text, txn, at)) {
+                    let i = units.len();
+                    marked.get_or_insert(i..i).end = i + 1;
+                }
                 units.push(Unit {
                     ch: Some(ch),
                     at,
                     distance,
-                    blocked: deleted || ch == '\t',
+                    blocked: pending || ch == '\t',
                 });
                 let width = ch.len_utf16() as u32;
                 at += width;
                 if ch != '\t' {
                     distance += width;
                 }
-            }
-            if crate::page_numbers::number(diff).is_some_and(|(key, _)| key == id) {
-                marked.get_or_insert(first..first).end = units.len();
             }
             continue;
         }
@@ -176,7 +185,7 @@ fn locate(
         {
             let display = map_string(map, txn, "displayText").unwrap_or_default();
             let range = StoryRange::new(story, at, at + 1);
-            if !deleted && let Some(number) = embedded(map, txn, entry, range, &display) {
+            if !pending && let Some(number) = embedded(map, txn, entry, range, &display) {
                 return Some(number);
             }
             if display.is_empty() && map.contains_key(txn, "resultProjection") {

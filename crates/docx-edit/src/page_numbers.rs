@@ -19,11 +19,30 @@ use crate::{EditCtx, EditError, EditResult, EditingDoc, PARA_ID, STORIES, StoryR
 pub(crate) const MARK: &str = "pageNumber";
 type Stamp = (u128, u64);
 
-fn mark(entry: &str, (clock, client): Stamp) -> Any {
-    Any::from(format!("{clock}:{client}:{entry}"))
+fn unit_id(story: &TextRef, txn: &impl ReadTxn, at: u32) -> yrs::ID {
+    crate::sticky_index(story, txn, at, yrs::Assoc::After)
+        .and_then(|position| position.id().copied())
+        .expect("a live text unit has an item id")
 }
 
-pub(crate) fn number(diff: &Diff<YChange>) -> Option<(&str, Stamp)> {
+fn mark(entry: &str, (clock, client): Stamp, first: u32, len: u32) -> Any {
+    Any::from(format!("{clock}:{client}:{first}:{len}:{entry}"))
+}
+
+pub(crate) struct Number<'a> {
+    pub(crate) entry: &'a str,
+    stamp: Stamp,
+    clocks: Range<u32>,
+}
+
+impl Number<'_> {
+    pub(crate) fn contains(&self, story: &TextRef, txn: &impl ReadTxn, at: u32) -> bool {
+        let id = unit_id(story, txn, at);
+        id.client.get() == self.stamp.1 && self.clocks.contains(&id.clock)
+    }
+}
+
+pub(crate) fn number(diff: &Diff<YChange>) -> Option<Number<'_>> {
     let Out::Any(Any::String(_)) = &diff.insert else {
         return None;
     };
@@ -33,11 +52,18 @@ pub(crate) fn number(diff: &Diff<YChange>) -> Option<(&str, Stamp)> {
     parse(value)
 }
 
-fn parse(value: &str) -> Option<(&str, Stamp)> {
+fn parse(value: &str) -> Option<Number<'_>> {
     let (clock, tail) = value.split_once(':')?;
-    let (client, entry) = tail.split_once(':')?;
+    let (client, tail) = tail.split_once(':')?;
+    let (first, tail) = tail.split_once(':')?;
+    let (len, entry) = tail.split_once(':')?;
     let clock = clock.parse().ok()?;
-    (clock < 1_u128 << 96).then_some((entry, (clock, client.parse().ok()?)))
+    let first: u32 = first.parse().ok()?;
+    (clock < 1_u128 << 96).then_some(Number {
+        entry,
+        stamp: (clock, client.parse().ok()?),
+        clocks: first..first.checked_add(len.parse().ok()?)?,
+    })
 }
 
 pub(crate) fn ranges(txn: &impl ReadTxn, story_id: &str) -> BTreeMap<String, Vec<Range<u32>>> {
@@ -46,9 +72,11 @@ pub(crate) fn ranges(txn: &impl ReadTxn, story_id: &str) -> BTreeMap<String, Vec
         return ranges;
     };
     let diffs = story.diff(txn, YChange::identity);
-    let mut at = 0;
-    let mut marked = Vec::new();
+    let (mut base, mut at) = (0, 0);
+    let mut marked: Vec<(&str, Range<u32>)> = Vec::new();
     for diff in &diffs {
+        let start = at;
+        at += crate::out_len(&diff.insert);
         if let Out::YMap(map) = &diff.insert
             && crate::is_pilcrow(map, txn)
         {
@@ -62,21 +90,31 @@ pub(crate) fn ranges(txn: &impl ReadTxn, story_id: &str) -> BTreeMap<String, Vec
                 }
             }
             marked.clear();
-            at = 0;
+            base = at;
             continue;
         }
-        if at == 0
+        if start == base
             && let Out::YMap(map) = &diff.insert
             && crate::map_string(map, txn, crate::KIND_KEY)
                 .is_some_and(|kind| crate::segments::is_block_embed(&kind))
         {
-            continue;
+            base = at;
         }
-        let end = at + crate::out_len(&diff.insert);
-        if let Some((entry, _)) = number(diff) {
-            marked.push((entry, at..end));
+        if let Some(number) = number(diff) {
+            for index in start..at {
+                if number.contains(&story, txn, index) {
+                    let offset = index - base;
+                    if let Some((id, range)) = marked.last_mut()
+                        && *id == number.entry
+                        && range.end == offset
+                    {
+                        range.end += 1;
+                    } else {
+                        marked.push((number.entry, offset..offset + 1));
+                    }
+                }
+            }
         }
-        at = end;
     }
     ranges
 }
@@ -136,7 +174,7 @@ impl State {
             .filter(|&at| at > 0 && bytes[at - 1] == MARK.len() as u8)
             .filter_map(|at| crate::update_chunks::v1_string(&bytes[at + MARK.len()..]))
             .filter_map(|json| parse(json.strip_prefix('"')?.strip_suffix('"')?))
-            .map(|(_, (clock, _))| clock)
+            .map(|number| number.stamp.0)
             .max();
         if let Some(clock) = latest {
             let mut seen = self.latest.lock().unwrap();
@@ -369,18 +407,31 @@ impl EditingDoc {
                     .map(|(key, value)| (Arc::from(key.as_str()), value.clone()))
                     .collect();
                 let stamp = *stamp.get_or_insert_with(|| self.page_numbers.stamp(&txn));
-                attrs.insert(Arc::from(MARK), mark(&id, stamp));
+                let len = utf16_len(value);
+                // Given all formatting of the first digit, yrs inserts inside its format items and
+                // adds only the mark, one item before the text: an undo takes no formatting away.
+                let next = txn.state_vector().get(&self.doc.client_id()) + 1;
+                attrs.insert(Arc::from(MARK), mark(&id, stamp, next, len));
+                story.insert_with_attributes(&mut txn, at, value, attrs.clone());
+                let first = unit_id(&story, &txn, at).clock;
+                if first != next {
+                    attrs.insert(Arc::from(MARK), mark(&id, stamp, first, len));
+                    story.format(&mut txn, at, len, attrs);
+                }
                 // With plain text before the number, yrs leaves both format items for redo.
                 if had_marks {
                     let clear = Attrs::from([(Arc::from(MARK), Any::Null)]);
-                    story.format(&mut txn, at, range.end - at, clear);
+                    story.format(&mut txn, at + len, range.end - at, clear);
                 }
-                let around = &chunks[i.saturating_sub(1)..];
-                remove_units(&mut txn, &story, at, range.end - at, around, After::Known);
-                story.insert_with_attributes(&mut txn, at, value, attrs);
+                remove_units(
+                    &mut txn,
+                    &story,
+                    at + len,
+                    range.end - at,
+                    &chunks[i..],
+                    After::Inserted(len),
+                );
                 if let Some(carry) = carry {
-                    // Insert first for offsets so an end just after the number stays after it.
-                    let len = utf16_len(value);
                     let changes = [
                         Change::Insert { at, len },
                         Change::Remove {
@@ -416,6 +467,44 @@ struct StoryChanges {
     deleted: BTreeSet<u32>,
 }
 
+fn discard(story: &TextRef, txn: &mut TransactionMut<'_>, chunks: &[Chunk], at: u32, len: u32) {
+    let i = chunks.partition_point(|c| c.end() < at);
+    remove_units(txn, story, at, len, &chunks[i..], After::Inserted(0));
+}
+
+fn restamp(
+    story: &TextRef,
+    txn: &mut TransactionMut<'_>,
+    chunks: &[Chunk],
+    range: Range<u32>,
+    entry: &str,
+    stamp: Stamp,
+) {
+    let mut at = range.start;
+    while at < range.end {
+        let first = unit_id(story, txn, at);
+        let chunk = &chunks[chunks.partition_point(|c| c.end() <= at)];
+        let end = range.end.min(chunk.end());
+        let mut len = 1;
+        while at + len < end
+            && unit_id(story, txn, at + len) == yrs::ID::new(first.client, first.clock + len)
+        {
+            len += 1;
+        }
+        // Without an old mark and with the text's own formatting, the new one goes next to it.
+        let mut attrs: Attrs = chunk
+            .attrs
+            .iter()
+            .map(|(key, value)| (Arc::from(key.as_str()), value.clone()))
+            .collect();
+        attrs.insert(Arc::from(MARK), mark(entry, stamp, first.clock, len));
+        let clear = Attrs::from([(Arc::from(MARK), Any::Null)]);
+        story.format(txn, at, len, clear);
+        story.format(txn, at, len, attrs);
+        at += len;
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Pop(Arc<Mutex<Restored>>);
 
@@ -437,7 +526,7 @@ impl Pop {
                     let end = at + crate::out_len(value);
                     if matches!(value, Out::Any(Any::String(_))) {
                         let entry = match attrs.as_ref().and_then(|a| a.get(MARK)) {
-                            Some(Any::String(value)) => parse(value).map(|(id, _)| id.to_owned()),
+                            Some(Any::String(value)) => parse(value).map(|n| n.entry.to_owned()),
                             _ => None,
                         };
                         changes.inserted.push((at..end, entry));
@@ -457,7 +546,12 @@ impl Pop {
         *history.0.lock().unwrap() = std::mem::take(entries);
     }
 
-    pub(crate) fn finish(&self, txn: &mut TransactionMut<'_>, state: &State, undoing: bool) {
+    pub(crate) fn finish(
+        &self,
+        txn: &mut TransactionMut<'_>,
+        state: &State,
+        undoing: bool,
+    ) -> bool {
         let restored = self.0.lock().unwrap();
         let mut stamp = None;
         for (key, entries) in &restored.entries {
@@ -479,6 +573,7 @@ impl Pop {
                 continue;
             };
             let bounds = crate::op::para_bounds(&story, txn);
+            let mut chunks = None;
             for span in changes.inserted.chunk_by(|a, b| a.0.end == b.0.start).rev() {
                 let start = span[0].0.start;
                 let slot = bounds.partition_point(|para| para.pilcrow < start);
@@ -488,23 +583,29 @@ impl Pop {
                 else {
                     continue;
                 };
+                let chunks: &[Chunk] =
+                    chunks.get_or_insert_with(|| snapshot_range(&story, txn, 0, story.len(txn)));
                 let mut deleted = changes.deleted.range(para.start..=para.pilcrow);
                 if deleted.next().is_none() {
-                    story.remove_range(txn, start, span.last().unwrap().0.end - start);
+                    let len = span.last().unwrap().0.end - start;
+                    discard(&story, txn, chunks, start, len);
                     continue;
                 }
                 let stamp = *stamp.get_or_insert_with(|| state.stamp(txn));
-                let attrs = Attrs::from([(Arc::from(MARK), mark(&para.para_id, stamp))]);
                 let marked = span
                     .iter()
                     .any(|(_, id)| id.as_ref() == Some(&para.para_id));
                 for (range, id) in span {
                     if !marked || id.as_ref() == Some(&para.para_id) {
-                        story.format(txn, range.start, range.end - range.start, attrs.clone());
+                        restamp(&story, txn, chunks, range.clone(), &para.para_id, stamp);
                     }
                 }
             }
         }
+        undoing
+            || restored.entries.is_empty()
+            || restored.entries.values().any(|e| !e.fields.is_empty())
+            || restored.stories.values().any(|s| !s.deleted.is_empty())
     }
 }
 
@@ -594,9 +695,9 @@ fn repair(story: &TextRef, txn: &mut TransactionMut<'_>, state: &State) {
         let mut chunks = Vec::new();
         for diff in paragraph {
             let end = at + crate::out_len(&diff.insert);
-            if let Some((id, stamp)) = number(diff) {
-                *latest = (*latest).max(stamp.0);
-                chunks.push((at..end, id, stamp));
+            if let Some(number) = number(diff) {
+                *latest = (*latest).max(number.stamp.0);
+                chunks.push((at..end, number));
             }
             at = end;
         }
@@ -605,15 +706,12 @@ fn repair(story: &TextRef, txn: &mut TransactionMut<'_>, state: &State) {
         }
         let mut winners = BTreeMap::new();
         let mut units = Vec::new();
-        for (range, id, stamp) in chunks {
+        for (range, number) in chunks {
             for index in range {
-                if crate::sticky_index(story, txn, index, yrs::Assoc::After)
-                    .and_then(|position| position.id().copied())
-                    .is_some_and(|item| item.client.get() == stamp.1)
-                {
-                    let winner = winners.entry(id).or_insert(stamp);
-                    *winner = stamp.max(*winner);
-                    units.push((index, id, stamp));
+                if number.contains(story, txn, index) {
+                    let winner = winners.entry(number.entry).or_insert(number.stamp);
+                    *winner = number.stamp.max(*winner);
+                    units.push((index, number.entry, number.stamp));
                 }
             }
         }
@@ -624,8 +722,12 @@ fn repair(story: &TextRef, txn: &mut TransactionMut<'_>, state: &State) {
         }
     }
     drop(latest);
+    if removals.is_empty() {
+        return;
+    }
+    let chunks = snapshot_range(story, txn, 0, story.len(txn));
     for range in removals.chunk_by(|a, b| a + 1 == *b).rev() {
-        story.remove_range(txn, range[0], range.len() as u32);
+        discard(story, txn, &chunks, range[0], range.len() as u32);
     }
 }
 
