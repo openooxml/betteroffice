@@ -1007,7 +1007,8 @@ impl Context {
         };
         let index = if degree.is_empty() {
             String::new()
-        } else if degree.contains(']') {
+        } else if degree.contains(']') || (degree.starts_with('{') && degree.ends_with('}')) {
+            // KaTeX takes off the first and last brace of `[{a}^{b}]` as if they were a pair.
             format!("[{{{degree}}}]")
         } else {
             format!("[{degree}]")
@@ -1688,6 +1689,17 @@ mod tests {
         }
         let bold = "<m:r><m:rPr><m:sty m:val='b'/></m:rPr><m:t>𝑎𝒜</m:t></m:r>";
         assert_eq!(convert(bold), r"\mathbf{a}\mathcal{A}");
+    }
+
+    #[test]
+    fn a_degree_between_two_groups_is_one_group() {
+        let degree = "<m:sSup><m:e><m:r><m:t>ab</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>";
+        assert_eq!(
+            convert(&format!(
+                "<m:rad><m:deg>{degree}</m:deg><m:e><m:r><m:t>x</m:t></m:r></m:e></m:rad>"
+            )),
+            r"\sqrt[{{ab}^{2}}]{x}"
+        );
     }
 
     #[test]
