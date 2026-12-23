@@ -52,7 +52,7 @@ optional except `fonts`.
 | --- | --- | --- |
 | `file` | `Uint8Array \| ArrayBuffer` | Presentation bytes to open. |
 | `fonts` | `ReadonlyArray<PptxFontFace \| PptxBundledFont>` | Font bytes or bundled face descriptors for text layout. |
-| `readOnly` | `boolean` | Block user edits while retaining navigation and selection. |
+| `readOnly` | `boolean` | Block user edits while retaining navigation and selection; clicking a link follows it. |
 | `initialSlide` | `number` | Initial slide, numbered from 1 and clamped to the deck. |
 | `fileName` | `string` | Download name; defaults to `presentation.pptx`. |
 | `className` | `string` | Class for the editor container. |
@@ -69,6 +69,7 @@ optional except `fonts`.
 | `onSaveRequest` | `() => boolean \| void \| Promise<boolean \| void>` | Intercept toolbar and keyboard saves; return `true` to continue. |
 | `autosave` | `boolean \| AutosavePolicy` | Save after a quiet period; omitted is off, `false` pauses. Never downloads and stores no preference. |
 | `onSaveState` | `(state: AutosaveState, info: AutosaveInfo) => void` | Receive `idle`, `dirty`, `saving`, `saved` and `error` for host chrome. |
+| `onLinkClick` | `(link: PptxLink, event: MouseEvent<HTMLElement>) => void` | Called before a link in slide text is followed; `event.preventDefault()` cancels it. |
 | `toolbar` | `ReactNode` | Replace built-in controls; `null` removes them. |
 | `showToolbar` | `boolean` | Show the toolbar region; defaults to `true`. |
 | `showSlidePanel` | `boolean` | Show the slide panel; defaults to `true`, and it still appears while a proposal is previewed. |
