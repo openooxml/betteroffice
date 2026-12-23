@@ -346,10 +346,10 @@ impl Workbook {
         &self,
         sheet: SheetId,
         range: CellRange,
-        separators: Option<crate::NumberSeparators>,
+        conventions: Option<&crate::FormatConventions>,
     ) -> Result<String> {
         let cells = self
-            .range_cells_with_separators(sheet, range, separators)?
+            .range_cells_with_separators(sheet, range, conventions)?
             .into_iter()
             .map(|row| {
                 row.into_iter()

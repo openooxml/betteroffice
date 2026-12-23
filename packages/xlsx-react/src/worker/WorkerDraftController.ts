@@ -95,8 +95,9 @@ export class WorkerDraftController {
   get prefillIdentity(): string { return `${this.revision}:${this.compositionRevision}`; }
   get focusedCellIdentity(): string {
     const cell = this.options.selection()?.anchor;
+    const { decimal, group, dates } = this.separators() ?? {};
     return JSON.stringify([this.options.identity(), this.options.navigation(), this.options.sheet(),
-      cell?.row, cell?.col, this.options.valueRevision?.(), this.separators()]);
+      cell?.row, cell?.col, this.options.valueRevision?.(), decimal, group, dates?.shortDate, dates?.time]);
   }
   isComposing(source: InputDraft['source']): boolean { return this.composing?.source === source; }
   get ownsFocus(): boolean { return this.draft !== null || this.snapshot.cell !== null || this.composing !== null; }

@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use betteroffice_xlsx::{
     CalculationOptions, Cell, CellInput, CellRange, CellRef, CellValue, DateSystem, EditRequest,
-    NumberSeparators, ProposalEditInput, ProposalRequest, Sheet, SheetId, Workbook, WorkbookModel,
+    FormatConventions, ProposalEditInput, ProposalRequest, Sheet, SheetId, Workbook, WorkbookModel,
 };
 use serde_json::json;
 use xlsx_model::{ColStyle, FormatCode, NumberFormat, Xf};
@@ -132,7 +132,7 @@ fn editable_dates_round_trip_without_changing_the_cell_or_neutral_reads() {
         let neutral = workbook.range_cells(sheet, range).unwrap();
         assert_eq!(neutral[0][0].input, value.to_string());
         let json = workbook
-            .range_cells_json_with_separators(sheet, range, Some(NumberSeparators::default()))
+            .range_cells_json_with_separators(sheet, range, Some(&FormatConventions::default()))
             .unwrap();
         let cells: serde_json::Value = serde_json::from_str(&json).unwrap();
         let input = cells[0][0]["input"].as_str().unwrap();

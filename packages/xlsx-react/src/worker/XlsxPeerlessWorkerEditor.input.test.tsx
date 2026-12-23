@@ -7,7 +7,9 @@ import { formatConventions } from '../formatLocale';
 import type { Translations } from '@betteroffice/xlsx-i18n';
 import { systemAutosaveTimers } from '../../../../shared/autosave/autosave';
 import { initWasm } from '../../../xlsx/src/wasm/loader';
-import { createTestWorkbookSession } from '../../../xlsx/src/session/testHelpers';
+import { capturedWorkbookCommand, createTestWorkbookSession } from '../../../xlsx/src/session/testHelpers';
+import { workbookSessionInternals } from '../../../xlsx/src/session/replay';
+import type { WorkbookCommand } from '@betteroffice/xlsx/worker';
 import { XlsxWorkerEditor } from './XlsxWorkerEditor';
 import { editableWorkbookSessionBackend } from './useEditableSessionWorkbook';
 import type { XlsxAsyncEditorApi } from './createAsyncEditorApi';
@@ -84,7 +86,14 @@ async function flushFrames() {
 
 async function mount(protectedSheet: boolean, formatCells = false, i18n?: Translations, formatLocale?: string) {
   const bytes = await workbook(protectedSheet, formatCells);
-  const session = await createTestWorkbookSession(bytes, undefined, { includeEditState: true });
+  const edits: Extract<WorkbookCommand, { kind: 'editCell' }>[] = [];
+  const session = await createTestWorkbookSession(bytes, transport => ({ ...transport,
+    listen: listener => transport.listen(message => {
+      const command = capturedWorkbookCommand(message);
+      if (command?.kind === 'editCell') edits.push(command);
+      listener(message);
+    }),
+  }), { includeEditState: true });
   sessionToDispose = session;
   const open = spyOn(editableWorkbookSessionBackend, 'open').mockResolvedValue(session);
   restorers.push(() => open.mockRestore());
@@ -94,7 +103,7 @@ async function mount(protectedSheet: boolean, formatCells = false, i18n?: Transl
     await flushFrames();
     expect(ready).toHaveBeenCalledTimes(1);
   }, MOUNTED);
-  return { view, session, api: ready.mock.calls[0][0], bytes, ready };
+  return { view, session, api: ready.mock.calls[0][0], bytes, ready, edits };
 }
 
 async function enter(view: ReturnType<typeof render>, value: string) {
@@ -108,7 +117,7 @@ async function enter(view: ReturnType<typeof render>, value: string) {
 it('resolves host separators independently of the UI and rejects bad locale tags', () => {
   expect(formatConventions()).toBeUndefined();
   expect(formatConventions('en-US')).toBeUndefined();
-  expect(formatConventions('de-DE')).toEqual({ decimal: ',', group: '.' });
+  expect(formatConventions('de-DE')).toMatchObject({ decimal: ',', group: '.' });
   expect(formatConventions('de-CH')?.group).toMatch(/['’]/);
   expect(formatConventions('fr-FR')?.group).toMatch(/\s/);
   expect(() => formatConventions('de_DE')).toThrow(RangeError);
@@ -154,24 +163,61 @@ it('uses formatLocale for typing, the grid and F2 while workbook reads stay inva
   expect(await read()).toBe('1234.56');
 });
 
-it('shows dates in the formula bar and F2 and preserves the serial and format on Enter', async () => {
-  const { view, session, api } = await mount(false);
-  await enter(view, '2026-12-31');
-  const version = await api.version();
-  const format = await session.call.captureFormat(0, 'A1');
-  const name = view.getByTestId('xlsx-name-box');
-  fireEvent.change(name, { target: { value: 'A1' } });
-  fireEvent.keyDown(name, { key: 'Enter' });
-  const formula = view.getByTestId('xlsx-formula-input') as HTMLInputElement;
-  await waitFor(() => expect(formula.value).toBe('12/31/2026'));
-  fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'F2' });
-  const input = await waitFor(() => view.getByTestId('xlsx-cell-editor') as HTMLInputElement);
-  await waitFor(() => expect(input.value).toBe('12/31/2026'));
-  fireEvent.keyDown(input, { key: 'Enter' });
-  expect(await api.version()).toBe(version);
-  expect(await session.call.captureFormat(0, 'A1')).toEqual(format);
-  expect((await session.call.cellInputs(0, 'A1')).cells[0][0].input).toBe('46387');
-});
+for (const [locale, typed, shown, editable] of [
+  [undefined, '2026-12-31', '12/31/26', '12/31/2026'],
+  ['en-US', '2026-12-31', '12/31/26', '12/31/2026'],
+  ['de-DE', '31.12.2026', '31.12.2026', '31.12.2026'],
+  ['de-DE', '31. Dez 2026', '31.12.2026', '31.12.2026'],
+] as const) {
+  it(`preserves the date and format on Enter for ${typed} in ${locale ?? 'the default locale'}`, async () => {
+    const { view, session, api, edits } = await mount(false, false, undefined, locale);
+    await enter(view, typed);
+    const version = await api.version();
+    const format = await session.call.captureFormat(0, 'A1');
+    await waitFor(async () => {
+      await flushFrames();
+      expect(view.getByRole('grid').textContent).toContain(shown);
+    }, MOUNTED);
+    const dates = edits[0].payload.formatConventions?.dates;
+    if (locale === 'de-DE') {
+      expect(Object.keys(dates!).sort()).toEqual(typed.includes('Dez')
+        ? ['language', 'longDate', 'months', 'monthsGenitive', 'monthsShort', 'shortDate', 'time']
+        : ['language', 'longDate', 'shortDate', 'time']);
+    } else expect(dates).toBeUndefined();
+    const name = view.getByTestId('xlsx-name-box');
+    fireEvent.change(name, { target: { value: 'A1' } });
+    fireEvent.keyDown(name, { key: 'Enter' });
+    const formula = view.getByTestId('xlsx-formula-input') as HTMLInputElement;
+    await waitFor(() => expect(formula.value).toBe(editable));
+    fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'F2' });
+    const input = await waitFor(() => view.getByTestId('xlsx-cell-editor') as HTMLInputElement);
+    await waitFor(() => expect(input.value).toBe(editable));
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(await api.version()).toBe(version);
+    expect(await session.call.captureFormat(0, 'A1')).toEqual(format);
+    expect((await session.call.cellInputs(0, 'A1')).cells[0][0].input).toBe('46387');
+    expect(edits).toHaveLength(1);
+  });
+}
+
+for (const [author, reader, serial] of [['de-DE', 'en-US', '46054'], ['en-US', 'de-DE', '46024']]) {
+  it(`replays a date from ${author} in ${reader}`, async () => {
+    const { view, session, bytes, edits, api } = await mount(false, false, undefined, author);
+    await enter(view, '1/2/2026');
+    await api.version();
+    expect((await session.call.cellInputs(0, 'A1')).cells[0][0].input).toBe(serial);
+    const peer = await createTestWorkbookSession(bytes, undefined, {
+      initialViewport: { width: 800, height: 600, zoom: 1, dpr: 1, requestGeneration: 0,
+        formatConventions: formatConventions(reader) },
+    });
+    try {
+      const { args, formatConventions: conventions, calculation } = edits[0].payload;
+      await workbookSessionInternals.get(peer)!.replay({ sequence: 1, calculation: calculation!,
+        op: { method: 'editCell', args, formatConventions: conventions } });
+      expect((await peer.call.cellInputs(0, 'A1')).cells[0][0].input).toBe(serial);
+    } finally { await peer.dispose(); }
+  });
+}
 
 for (const [start, finish, expected] of [
   ['de-DE', 'de-DE', 1.234],

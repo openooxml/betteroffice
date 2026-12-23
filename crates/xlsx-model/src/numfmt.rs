@@ -126,17 +126,92 @@ impl NumberSeparators {
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct FormatConventions {
+    #[serde(flatten)]
+    pub separators: NumberSeparators,
+    pub dates: Option<Box<DateConventions>>,
+}
+
+impl From<NumberSeparators> for FormatConventions {
+    fn from(separators: NumberSeparators) -> Self {
+        Self {
+            separators,
+            dates: None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DateConventions {
+    pub language: String,
+    pub short_date: String,
+    pub long_date: String,
+    pub time: String,
+    pub months: Option<[String; 12]>,
+    pub months_genitive: Option<[String; 12]>,
+    pub months_short: Option<[String; 12]>,
+    pub weekdays: Option<[String; 7]>,
+    pub weekdays_short: Option<[String; 7]>,
+}
+
+impl DateConventions {
+    pub fn order(&self) -> [char; 3] {
+        let parsed = parsed_sections(&self.short_date);
+        let mut fields = parsed[0].toks.iter().filter_map(|tok| match tok {
+            Tok::Year(_) => Some('y'),
+            Tok::Mon(_) => Some('m'),
+            Tok::Day(_) => Some('d'),
+            _ => None,
+        });
+        std::array::from_fn(|_| fields.next().unwrap_or_default())
+    }
+
+    pub fn separator(&self) -> String {
+        let parsed = parsed_sections(&self.short_date);
+        let mut separator = String::new();
+        let mut started = false;
+        for tok in &parsed[0].toks {
+            match tok {
+                Tok::Year(_) | Tok::Mon(_) | Tok::Day(_) if started => break,
+                Tok::Year(_) | Tok::Mon(_) | Tok::Day(_) => started = true,
+                Tok::Literal(s) if started => separator.push_str(s),
+                Tok::Slash if started => separator.push('/'),
+                Tok::Dot if started => separator.push('.'),
+                Tok::Comma if started => separator.push(','),
+                _ => {}
+            }
+        }
+        separator
+    }
+
+    fn system_pattern(&self, section: &Section) -> Option<&str> {
+        match section.locale.as_ref()?.0.as_str() {
+            "f800" | "x-sysdate" => Some(&self.long_date),
+            "f400" | "x-systime" => Some(&self.time),
+            _ => None,
+        }
+    }
+
+    pub fn renders_date(&self, code: &str, value: f64) -> bool {
+        let parsed = parsed_sections(code);
+        let sec = &parsed[select(&parsed, value).0];
+        sec.has_date() || self.system_pattern(sec).is_some()
+    }
+}
+
 /// format a cell value with a number-format code. bools, errors, and empties
 /// ignore the code; text uses the 4th section or an `@` placeholder.
 pub fn format_value(value: &CellValue, code: &str, date_system: DateSystem) -> FormattedValue {
-    format_value_with_separators(value, code, date_system, NumberSeparators::default())
+    format_value_with_separators(value, code, date_system, &FormatConventions::default())
 }
 
 pub fn format_value_with_separators(
     value: &CellValue,
     code: &str,
     date_system: DateSystem,
-    separators: NumberSeparators,
+    conventions: &FormatConventions,
 ) -> FormattedValue {
     match value {
         CellValue::Bool { value } => FormattedValue {
@@ -151,7 +226,7 @@ pub fn format_value_with_separators(
         },
         CellValue::Empty => FormattedValue::default(),
         CellValue::Text { value } => format_text_value(value, code),
-        CellValue::Number { value } => format_number_value(*value, code, date_system, separators),
+        CellValue::Number { value } => format_number_value(*value, code, date_system, conventions),
     }
 }
 
@@ -342,6 +417,7 @@ impl Condition {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Section {
     unclassified: bool,
+    locale: Option<(String, usize)>,
     toks: Vec<Tok>,
     color: Option<String>,
     condition: Option<Condition>,
@@ -687,7 +763,12 @@ fn parse_bracket(inner: &str, section: &mut Section) {
         return;
     }
     if let Some(rest) = trimmed.strip_prefix('$') {
-        let sym = rest.split_once('-').map_or(rest, |(s, _)| s);
+        let sym = if let Some((symbol, locale)) = rest.split_once('-') {
+            section.locale = Some((locale.to_ascii_lowercase(), section.toks.len()));
+            symbol
+        } else {
+            rest
+        };
         if !sym.is_empty() {
             section.toks.push(Tok::Literal(sym.to_string()));
         }
@@ -798,8 +879,9 @@ fn format_number_value(
     n: f64,
     code: &str,
     ds: DateSystem,
-    separators: NumberSeparators,
+    conventions: &FormatConventions,
 ) -> FormattedValue {
+    let separators = conventions.separators;
     let trimmed = code.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("general") {
         return FormattedValue {
@@ -811,8 +893,31 @@ fn format_number_value(
     let parsed = parsed_sections(code);
     let (idx, auto_minus) = select(&parsed, n);
     let sec = &parsed[idx];
-    let mut formatted = if sec.has_date() {
-        render_date_section(sec, n, ds)
+    let dates = conventions.dates.as_deref();
+    let mut formatted = if let Some(pattern) = dates.and_then(|d| d.system_pattern(sec)) {
+        let parsed = parsed_sections(pattern);
+        let mut body = render_date_section(&parsed[0], n, ds, dates, true);
+        if let Some((_, position)) = sec.locale.as_ref()
+            && sec.has(|t| matches!(t, Tok::Width(_) | Tok::Fill(_)))
+        {
+            let mut out = FormattedValue::default();
+            for (index, tok) in sec.toks.iter().enumerate() {
+                if index == *position {
+                    out.append(std::mem::take(&mut body));
+                }
+                match tok {
+                    Tok::Width(c) => out.padding(*c),
+                    Tok::Fill(c) => out.fill(*c),
+                    _ => {}
+                }
+            }
+            out.append(body);
+            body = out;
+        }
+        body
+    } else if sec.has_date() {
+        let genitive = dates.is_some_and(|d| d.months_genitive.is_some()) && genitive_tag(sec);
+        render_date_section(sec, n, ds, dates, genitive)
     } else {
         let mut body = render_number_section(sec, n.abs(), separators);
         if auto_minus {
@@ -1708,8 +1813,54 @@ const DAY_FULL: [&str; 7] = [
     "Saturday",
 ];
 
+/// language by the low ten bits of a windows language id.
+const LANGUAGES: [&str; 0x65] = [
+    "", "ar", "bg", "ca", "zh", "cs", "da", "de", "el", "en", "es", "fi", "fr", "he", "hu", "is",
+    "it", "ja", "ko", "nl", "", "pl", "pt", "rm", "ro", "ru", "", "sk", "sq", "sv", "th", "tr",
+    "ur", "id", "uk", "be", "sl", "et", "lv", "lt", "tg", "fa", "vi", "hy", "az", "eu", "", "mk",
+    "", "", "", "", "", "", "af", "ka", "fo", "hi", "mt", "", "ga", "", "ms", "kk", "ky", "sw", "",
+    "uz", "tt", "bn", "pa", "gu", "or", "ta", "te", "kn", "ml", "as", "mr", "", "mn", "", "cy",
+    "km", "lo", "my", "gl", "kok", "", "", "", "si", "", "", "am", "", "", "ne", "fy", "ps", "fil",
+];
+
+fn date_language(tag: &str) -> &str {
+    if tag.len() == 2 && tag.bytes().all(|b| b.is_ascii_alphabetic())
+        || !tag.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return tag.split('-').next().unwrap_or_default();
+    }
+    let id = u32::from_str_radix(tag, 16).unwrap_or_default() & 0xffff;
+    match (id & 0x3ff, id) {
+        (0x14, 0x0814) => "nn",
+        (0x14, _) => "nb",
+        (0x1a, 0x041a | 0x101a) => "hr",
+        (0x1a, 0x141a | 0x201a) => "bs",
+        (0x1a, _) => "sr",
+        (language, _) => LANGUAGES
+            .get(language as usize)
+            .copied()
+            .unwrap_or_default(),
+    }
+}
+
+/// language ids from `F000` up, like Russian Excel's `[$-FC19]`, ask for the
+/// month name used beside a day.
+fn genitive_tag(sec: &Section) -> bool {
+    let id = sec
+        .locale
+        .as_ref()
+        .map(|(tag, _)| u32::from_str_radix(tag, 16));
+    matches!(id, Some(Ok(0xf000..=0xffff)))
+}
+
 /// render a serial through a date/time section; negatives show excel's `#######`.
-fn render_date_section(sec: &Section, serial: f64, ds: DateSystem) -> FormattedValue {
+fn render_date_section(
+    sec: &Section,
+    serial: f64,
+    ds: DateSystem,
+    dates: Option<&DateConventions>,
+    genitive: bool,
+) -> FormattedValue {
     if serial < 0.0 {
         return "#######".to_string().into();
     }
@@ -1733,6 +1884,15 @@ fn render_date_section(sec: &Section, serial: f64, ds: DateSystem) -> FormattedV
     let weekday = weekday_sun0(year, month, day);
     let ampm = sec.has(|t| matches!(t, Tok::AmPm(_, _)));
     let minute_flags = minute_flags(&sec.toks);
+    let names = dates.filter(|dates| {
+        sec.locale.as_ref().is_none_or(|(tag, _)| {
+            let language = date_language(tag);
+            language != "en" && language.eq_ignore_ascii_case(&dates.language)
+        })
+    });
+    let separator = dates
+        .filter(|_| sec.has(|t| matches!(t, Tok::Slash)))
+        .map(DateConventions::separator);
 
     let mut out = FormattedValue::default();
     let mut i = 0;
@@ -1743,10 +1903,10 @@ fn render_date_section(sec: &Section, serial: f64, ds: DateSystem) -> FormattedV
                 if minute_flags[i] {
                     out.push_str(&fmt_two(minute, *c));
                 } else {
-                    out.push_str(&fmt_month(month, *c));
+                    push_month(&mut out, month, *c, names, genitive);
                 }
             }
-            Tok::Day(c) => out.push_str(&fmt_day(day, weekday, *c)),
+            Tok::Day(c) => push_day(&mut out, day, weekday, *c, names),
             Tok::Hour(c) => {
                 let h = if ampm {
                     ((hour24 + 11) % 12) + 1
@@ -1785,7 +1945,7 @@ fn render_date_section(sec: &Section, serial: f64, ds: DateSystem) -> FormattedV
                 out.push('.');
             }
             // in a date section, slash and comma are literal separators, not number ops
-            Tok::Slash => out.push('/'),
+            Tok::Slash => out.push_str(separator.as_deref().unwrap_or("/")),
             Tok::Comma => out.push(','),
             Tok::Literal(s) => out.push_str(s),
             Tok::Width(c) => out.padding(*c),
@@ -1861,23 +2021,53 @@ fn fmt_two(v: i64, c: u8) -> String {
     }
 }
 
-fn fmt_month(m: i64, c: u8) -> String {
+fn push_month(
+    out: &mut FormattedValue,
+    m: i64,
+    c: u8,
+    dates: Option<&DateConventions>,
+    genitive: bool,
+) {
     let idx = (m.clamp(1, 12) - 1) as usize;
+    let long = || {
+        dates
+            .and_then(|d| {
+                let genitive = d.months_genitive.as_ref().filter(|_| genitive);
+                genitive.or(d.months.as_ref())
+            })
+            .map_or(MONTH_FULL[idx], |months| months[idx].as_str())
+    };
     match c {
-        1 => format!("{m}"),
-        2 => format!("{m:02}"),
-        3 => MONTH_FULL[idx][..3].to_string(),
-        4 => MONTH_FULL[idx].to_string(),
-        _ => MONTH_FULL[idx][..1].to_string(),
+        1 | 2 => out.push_str(&fmt_two(m, c)),
+        3 => out.push_str(
+            dates
+                .and_then(|d| d.months_short.as_ref())
+                .map_or(&MONTH_FULL[idx][..3], |months| months[idx].as_str()),
+        ),
+        4 => out.push_str(long()),
+        _ => out.text.extend(long().chars().take(1)),
     }
 }
 
-fn fmt_day(d: i64, weekday: usize, c: u8) -> String {
+fn push_day(
+    out: &mut FormattedValue,
+    d: i64,
+    weekday: usize,
+    c: u8,
+    dates: Option<&DateConventions>,
+) {
     match c {
-        1 => format!("{d}"),
-        2 => format!("{d:02}"),
-        3 => DAY_FULL[weekday][..3].to_string(),
-        _ => DAY_FULL[weekday].to_string(),
+        1 | 2 => out.push_str(&fmt_two(d, c)),
+        3 => out.push_str(
+            dates
+                .and_then(|d| d.weekdays_short.as_ref())
+                .map_or(&DAY_FULL[weekday][..3], |days| days[weekday].as_str()),
+        ),
+        _ => out.push_str(
+            dates
+                .and_then(|d| d.weekdays.as_ref())
+                .map_or(DAY_FULL[weekday], |days| days[weekday].as_str()),
+        ),
     }
 }
 

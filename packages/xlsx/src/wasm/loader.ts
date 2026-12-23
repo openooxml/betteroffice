@@ -69,6 +69,21 @@ function docSaveWarnings(doc: object): SaveWarning[] {
 export interface FormatConventions {
   decimal: string;
   group: string;
+  dates?: DateConventions;
+}
+
+/** Excel format codes and calendar names, starting with January and Sunday. */
+export interface DateConventions {
+  language: string;
+  shortDate: string;
+  longDate: string;
+  time: string;
+  months?: string[];
+  /** Month names beside a day, such as `grudnia`, where they differ from `months`. */
+  monthsGenitive?: string[];
+  monthsShort?: string[];
+  weekdays?: string[];
+  weekdaysShort?: string[];
 }
 
 /**

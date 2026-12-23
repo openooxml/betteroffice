@@ -22,6 +22,88 @@ fn time_serial(secs: f64) -> f64 {
 }
 
 #[test]
+fn months_beside_a_day_use_the_genitive_in_long_dates() {
+    let conventions: FormatConventions = serde_json::from_value(serde_json::json!({
+        "decimal": ",", "group": " ", "dates": {
+            "language": "ru", "shortDate": "dd.mm.yyyy", "longDate": "d mmmm yyyy", "time": "h:mm:ss",
+            "months": vec!["февраль"; 12], "monthsGenitive": vec!["февраля"; 12]
+        }
+    }))
+    .unwrap();
+    for (code, expected) in [
+        ("[$-F800]", "1 февраля 2026"),
+        ("[$-FC19]d mmmm yyyy", "1 февраля 2026"),
+        ("[$-419]mmmm yyyy", "февраль 2026"),
+        ("mmmm", "февраль"),
+        ("[$-FC22]d mmmm", "1 February"),
+    ] {
+        let formatted =
+            format_value_with_separators(&num(46054.0), code, DateSystem::V1900, &conventions);
+        assert_eq!(formatted.text, expected, "{code}");
+    }
+}
+
+#[test]
+fn numeric_language_tags_find_the_region_names() {
+    for (language, tag, own) in [
+        ("mk", "42F", true),
+        ("hi", "439", true),
+        ("ms", "43E", true),
+        ("nb", "414", true),
+        ("nn", "814", true),
+        ("hr", "101A", true),
+        ("sr", "241A", true),
+        ("bs", "141A", true),
+        ("fil", "464", true),
+        ("sr", "41A", false),
+        ("mk", "FFFF", false),
+        ("mk", "42E", false),
+    ] {
+        let conventions: FormatConventions = serde_json::from_value(serde_json::json!({
+            "decimal": ",", "group": ".", "dates": {
+                "language": language, "shortDate": "d.m.yyyy", "longDate": "d mmmm yyyy",
+                "time": "h:mm:ss", "months": vec!["name"; 12]
+            }
+        }))
+        .unwrap();
+        let code = format!("[$-{tag}]mmmm");
+        let shown =
+            format_value_with_separators(&num(46054.0), &code, DateSystem::V1900, &conventions);
+        let expected = if own { "name" } else { "February" };
+        assert_eq!(shown.text, expected, "{language} {tag}");
+    }
+}
+
+#[test]
+fn regional_date_tokens_preserve_literals_and_layout() {
+    let conventions: FormatConventions = serde_json::from_value(serde_json::json!({
+        "decimal": ",", "group": ".", "dates": {
+            "language": "de", "shortDate": "d. m. yyyy.", "longDate": "dddd d mmmm",
+            "time": "hh:mm:ss", "months": vec!["Äpfel"; 12],
+            "weekdays": vec!["Sonntag"; 7], "weekdaysShort": vec!["So"; 7]
+        }
+    }))
+    .unwrap();
+    let render =
+        |code| format_value_with_separators(&num(46054.0), code, DateSystem::V1900, &conventions);
+    for (code, expected) in [
+        ("[$-de-DE]ddd mmmmm", "So Ä"),
+        ("[$-807]dddd mmmm", "Sonntag Äpfel"),
+        ("[$-en-GB]dddd mmmm", "Sunday February"),
+        ("[$-FFFF]ddd mmmmm", "Sun F"),
+        (r#"d/m"/"yyyy"#, "1. 2/2026"),
+        ("d-m.yyyy h:mm am/pm", "1-2.2026 12:00 am"),
+    ] {
+        assert_eq!(render(code).text, expected, "{code}");
+    }
+    let formatted = render("[Red][>0]_([$-F800]yyyy*x_);0");
+    assert_eq!(formatted.text, " Sonntag 1 Äpfel ");
+    assert_eq!(formatted.color.as_deref(), Some("#FF0000"));
+    assert_eq!(formatted.layout.len(), 3);
+    assert_eq!(formatted.layout[1].offset, " Sonntag 1 Äpfel".len());
+}
+
+#[test]
 fn implied_currency_and_accounting_codes() {
     let codes = [
         (5, r##""$"#,##0_);("$"#,##0)"##),
@@ -876,7 +958,9 @@ fn number_separators_only_change_numeric_tokens() {
         (2135.0, r#"0,.00" kg.,""#, "2.14 kg.,", "2,14 kg.,"),
         (1.0, "dd.mm.yyyy", "01.01.1900", "01.01.1900"),
     ] {
-        let render = |sep| format_value_with_separators(&num(number), code, DateSystem::V1900, sep);
+        let render = |sep: NumberSeparators| {
+            format_value_with_separators(&num(number), code, DateSystem::V1900, &sep.into())
+        };
         assert_eq!(render(de).text, expected, "{code}");
         assert_eq!(render(NumberSeparators::default()).text, us, "{code}");
         assert_eq!(fv(number, code), us);
@@ -885,7 +969,8 @@ fn number_separators_only_change_numeric_tokens() {
         decimal: ',',
         group: '\u{202f}',
     };
-    let result = format_value_with_separators(&num(1234.5), "#,##0.00_)", DateSystem::V1900, fr);
+    let result =
+        format_value_with_separators(&num(1234.5), "#,##0.00_)", DateSystem::V1900, &fr.into());
     assert_eq!(result.text, "1\u{202f}234,50 ");
     assert_eq!(result.layout[0].offset, "1\u{202f}234,50".len());
 }

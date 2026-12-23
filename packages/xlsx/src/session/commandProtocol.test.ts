@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from 'bun:test';
 import { DEFAULT_MAX_FRAME_BYTES } from '../collaboration/protocol';
+import { validFormatConventions } from './replay';
 import { validateWorkbookCommandPayload, WorkbookCommandRefusal, type WorkbookCommand } from './commandProtocol';
 
 function batch(steps: unknown): WorkbookCommand {
@@ -26,6 +27,19 @@ test('validates number separators for typed input and viewport frames', () => {
     const frame = { sheet: 0, generation: 1, zoom: 1, dpr: 1, viewport: { x: 0, y: 0, width: 80, height: 40, formatConventions } };
     expect(() => validateWorkbookCommandPayload({ ...command, frame })).toThrow(WorkbookCommandRefusal);
   }
+});
+
+test('bounds date patterns and names in commands', () => {
+  const dates = { language: 'de', shortDate: 'dd.mm.yyyy', longDate: 'dddd, d. mmmm yyyy', time: 'hh:mm:ss' };
+  const valid = (fields: unknown) => validFormatConventions({ decimal: ',', group: '.', dates: fields });
+  expect(valid(dates)).toBe(true);
+  expect(valid({ ...dates, months: Array(12).fill('M'), weekdaysShort: Array(7).fill('W') })).toBe(true);
+  for (const change of [{ language: 1 }, { shortDate: null }, { longDate: 'd'.repeat(81) }, { time: [] },
+    { months: Array(11).fill('M') }, { monthsShort: Array(12).fill(false) }, { weekdays: Array(8).fill('W') },
+    { weekdaysShort: Array(7) }, { months: Object.assign(Array(12).fill('M'), { extra: 'M' }) }, { months: Array(12).fill('x'.repeat(81)) }, { other: true }]) {
+    expect(valid({ ...dates, ...change })).toBe(false);
+  }
+  expect(valid(null)).toBe(false);
 });
 
 describe('bounded workbook batches', () => {

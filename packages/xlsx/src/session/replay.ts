@@ -345,9 +345,29 @@ function capturedBorder(value: unknown): boolean {
   return record(value) && ['left', 'right', 'top', 'bottom'].every((side) => capturedEdge(value[side]));
 }
 
+const dateFields = new Set(['language', 'shortDate', 'longDate', 'time', 'months', 'monthsGenitive', 'monthsShort', 'weekdays', 'weekdaysShort']);
+
+function dateField(value: unknown): boolean {
+  return typeof value === 'string' && value.length > 0 && value.length <= 80;
+}
+
+function dateNames(value: unknown, size: number): boolean {
+  return value === undefined || Array.isArray(value) && value.length === size &&
+    Object.keys(value).length === size && value.every(dateField);
+}
+
+function validDates(value: unknown): boolean {
+  return record(value) && Object.keys(value).every(key => dateFields.has(key)) &&
+    dateField(value.language) && dateField(value.shortDate) && dateField(value.longDate) && dateField(value.time) &&
+    dateNames(value.months, 12) && dateNames(value.monthsGenitive, 12) && dateNames(value.monthsShort, 12) &&
+    dateNames(value.weekdays, 7) && dateNames(value.weekdaysShort, 7);
+}
+
 export function validFormatConventions(value: unknown): value is FormatConventions {
   return record(value) && typeof value.decimal === 'string' && /^[.,٫]$/u.test(value.decimal) &&
-    typeof value.group === 'string' && /^[\p{Po}\p{Pf}\p{Zs}ʼ]$/u.test(value.group) && value.decimal !== value.group;
+    typeof value.group === 'string' && /^[\p{Po}\p{Pf}\p{Zs}ʼ]$/u.test(value.group) && value.decimal !== value.group &&
+    Object.keys(value).every(key => key === 'decimal' || key === 'group' || key === 'dates') &&
+    (value.dates === undefined || validDates(value.dates));
 }
 
 function validOp(value: unknown): boolean {

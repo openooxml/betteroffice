@@ -53,7 +53,7 @@ use xlsx_calc::{
     RecalcResult, rebuild_and_recalc_all_after, rebuild_and_recalc_all_with_seed,
     recalc_after_with_recomputed, recalc_after_with_seed,
 };
-use xlsx_model::numfmt::NumberSeparators;
+use xlsx_model::numfmt::FormatConventions;
 use xlsx_model::{
     Border, BorderEdge, BorderStyle, CellFormat, CellRange, CellRef, CellValue, ChartAnchor,
     DefinedName, Fill, FreezePane, HAlign, Hyperlink, MAX_COLS, MAX_ROWS, NumberFormat, Sheet,
@@ -2199,12 +2199,12 @@ impl Workbook {
         sheet: SheetId,
         cell: CellRef,
         names: FormulaNames<'_>,
-        separators: Option<NumberSeparators>,
+        conventions: Option<&FormatConventions>,
     ) -> Result<CellEdit> {
         self.validate_cell(cell)?;
         self.sheet(sheet)?;
         let (input, is_formula) =
-            shown_input_with_separators(&self.model, sheet, cell, names, separators);
+            shown_input_with_separators(&self.model, sheet, cell, names, conventions);
         Ok(CellEdit {
             cell,
             input,
@@ -2259,7 +2259,7 @@ impl Workbook {
         &self,
         sheet: SheetId,
         range: CellRange,
-        separators: Option<NumberSeparators>,
+        conventions: Option<&FormatConventions>,
     ) -> Result<Vec<Vec<CellEdit>>> {
         let (rows, cols) = self.validate_bounded_range(sheet, range)?;
         let names = DefinedFunctionNames::new(&self.model.defined_names);
@@ -2272,7 +2272,7 @@ impl Workbook {
                     sheet,
                     CellRef::new(row, col),
                     names,
-                    separators,
+                    conventions,
                 )?);
             }
             cells.push(row_cells);
@@ -2580,7 +2580,7 @@ impl Workbook {
             input,
             options,
             protection,
-            NumberSeparators::default(),
+            &FormatConventions::default(),
         )
     }
 
@@ -2592,14 +2592,14 @@ impl Workbook {
         input: &str,
         options: CalculationOptions,
         protection: ProtectedSheets,
-        separators: NumberSeparators,
+        conventions: &FormatConventions,
     ) -> Result<MutationResult> {
         self.edit_cell_marked(
             CellAddress { sheet, cell },
             input,
             options,
             protection,
-            separators,
+            conventions,
             &mut |_| {},
         )
     }
@@ -2640,7 +2640,7 @@ impl Workbook {
                 input,
                 options,
                 protection,
-                NumberSeparators::default(),
+                &FormatConventions::default(),
                 mark,
             )
         })
@@ -2652,7 +2652,7 @@ impl Workbook {
         input: &str,
         options: CalculationOptions,
         protection: ProtectedSheets,
-        separators: NumberSeparators,
+        conventions: &FormatConventions,
         mark: &mut dyn FnMut(EditStage),
     ) -> Result<MutationResult> {
         self.validate_target(sheet, cell)?;
@@ -2665,7 +2665,7 @@ impl Workbook {
             cell,
             input,
             options.now_serial,
-            separators,
+            conventions,
         );
         state.formula = entered_formula(&self.model, sheet, cell, state.formula)?;
         let header = xlsx_ops::table_header_at(&self.model.tables, sheet, cell).is_some();
@@ -4155,7 +4155,7 @@ impl Workbook {
             sheet,
             viewport,
             Budget::Complete,
-            NumberSeparators::default(),
+            &FormatConventions::default(),
         )
         .map(|(display_list, _)| display_list)
     }
@@ -4171,7 +4171,12 @@ impl Workbook {
         sheet: SheetId,
         viewport: &Viewport,
     ) -> Result<(DisplayList, u32)> {
-        self.display_list_frame_with_separators(sheet, viewport, None, NumberSeparators::default())
+        self.display_list_frame_with_separators(
+            sheet,
+            viewport,
+            None,
+            &FormatConventions::default(),
+        )
     }
 
     /// [`Self::display_list_frame_for`] with the frame's conditional formats
@@ -4186,7 +4191,7 @@ impl Workbook {
             sheet,
             viewport,
             Some(clock),
-            NumberSeparators::default(),
+            &FormatConventions::default(),
         )
     }
 
@@ -4196,9 +4201,9 @@ impl Workbook {
         sheet: SheetId,
         viewport: &Viewport,
         clock: Option<&dyn crate::FrameClock>,
-        separators: NumberSeparators,
+        conventions: &FormatConventions,
     ) -> Result<(DisplayList, u32)> {
-        self.display_list_within(sheet, viewport, Budget::Frame(clock), separators)
+        self.display_list_within(sheet, viewport, Budget::Frame(clock), conventions)
     }
 
     fn display_list_within(
@@ -4206,7 +4211,7 @@ impl Workbook {
         sheet: SheetId,
         viewport: &Viewport,
         budget: Budget<'_>,
-        separators: NumberSeparators,
+        conventions: &FormatConventions,
     ) -> Result<(DisplayList, u32)> {
         let sheet_ref = self.sheet(sheet)?;
         validate_viewport(viewport)?;
@@ -4261,7 +4266,7 @@ impl Workbook {
             Some(&geometry),
             Some(MAX_DISPLAY_CELLS),
             self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
-            separators,
+            conventions,
             |rows, cols| {
                 let (formats, undecided) = self.conditional_effects(sheet, rows, cols, budget);
                 pending = undecided;
@@ -7751,7 +7756,7 @@ fn edit_cell_state(
         cell,
         input,
         now_serial,
-        NumberSeparators::default(),
+        &FormatConventions::default(),
     )
 }
 
@@ -7762,7 +7767,7 @@ fn edit_cell_state_with_separators(
     cell: CellRef,
     input: &str,
     now_serial: Option<f64>,
-    separators: NumberSeparators,
+    conventions: &FormatConventions,
 ) -> (CellState, Option<Op>) {
     if xlsx_ops::table_header_at(&workbook.tables, sheet, cell).is_some() {
         let style = written_cell_style(workbook, sheet, cell, false);
@@ -7794,7 +7799,7 @@ fn edit_cell_state_with_separators(
         number_format,
         workbook.date_system,
         now_serial,
-        separators,
+        conventions,
     );
     let kept = match &parsed {
         xlsx_ops::ParsedInput::Formula(text) => kept_formula(workbook, sheet, cell, text),
@@ -8181,13 +8186,13 @@ fn shown_input_with_separators(
     sheet: SheetId,
     cell: CellRef,
     names: FormulaNames<'_>,
-    separators: Option<NumberSeparators>,
+    conventions: Option<&FormatConventions>,
 ) -> (String, bool) {
     match model.sheet(sheet).and_then(|sheet| sheet.cell(cell)) {
         Some(stored) => match &stored.formula {
             Some(formula) => (format!("={}", display_formula(formula, names)), true),
             None => (
-                value_to_input(model, sheet, cell, &stored.value, separators),
+                value_to_input(model, sheet, cell, &stored.value, conventions),
                 false,
             ),
         },
@@ -8200,7 +8205,7 @@ fn value_to_input(
     sheet: SheetId,
     cell: CellRef,
     value: &CellValue,
-    separators: Option<NumberSeparators>,
+    conventions: Option<&FormatConventions>,
 ) -> String {
     let number_format = || {
         let style = workbook
@@ -8210,22 +8215,29 @@ fn value_to_input(
     };
     match value {
         CellValue::Empty => String::new(),
-        CellValue::Number { value } => match separators {
-            Some(separators) => {
-                xlsx_ops::date_input(*value, number_format(), workbook.date_system, separators)
-                    .unwrap_or_else(|| separators.decimal_text(value.to_string()))
+        CellValue::Number { value } => match conventions {
+            Some(conventions) => {
+                xlsx_ops::date_input(*value, number_format(), workbook.date_system, conventions)
+                    .unwrap_or_else(|| conventions.separators.decimal_text(value.to_string()))
             }
             None => value.to_string(),
         },
         CellValue::Bool { value } => if *value { "TRUE" } else { "FALSE" }.to_string(),
         CellValue::Text { value } => {
-            let separators = separators.unwrap_or_default();
+            let default = FormatConventions::default();
+            let conventions = conventions.unwrap_or(&default);
             let stays_text = [number_format(), xlsx_model::FormatCode::Builtin(0)]
                 .into_iter()
                 .all(|format| {
                     [None, Some(LEAP_YEAR_SERIAL)].into_iter().all(|now| {
                         matches!(
-                            xlsx_ops::parse_input_with_separators(value, format.clone(), workbook.date_system, now, separators).0,
+                            xlsx_ops::parse_input_with_separators(
+                                value,
+                                format.clone(),
+                                workbook.date_system,
+                                now,
+                                conventions,
+                            ).0,
                             xlsx_ops::ParsedInput::Text(text) if text == *value
                         )
                     })
