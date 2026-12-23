@@ -180,7 +180,7 @@ fn dxf_bytes(format: &DifferentialFormat) -> Vec<u8> {
     }
     if let Some(fill) = &format.fill {
         out.push_str(&format!(
-            "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"{}\"/></patternFill></fill>",
+            "<fill><patternFill><bgColor rgb=\"{}\"/></patternFill></fill>",
             argb(fill)
         ));
     }
