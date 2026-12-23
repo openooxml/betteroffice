@@ -1663,6 +1663,122 @@ fn replacing_single_paragraph_cells_keeps_seeded_keys_and_undo_restores_the_plan
 }
 
 #[test]
+fn cell_replacements_splice_only_when_they_are_the_only_body_changes() {
+    #[derive(Debug)]
+    enum Change {
+        Cells(&'static [&'static str], usize),
+        Text,
+        Section(&'static str),
+        Insert,
+        Delete,
+        Transfer,
+        PersistIds,
+        InferredSpan,
+    }
+    use Change::*;
+
+    const FIRST: &str = "body:t0:r0c0";
+    let table = concat!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/></w:tblGrid>"#,
+        "<w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>"
+    );
+    let middle = p(
+        "00000001",
+        r#"<w:pPr><w:sectPr><w:pgSz w:w="11000" w:h="15840"/></w:sectPr></w:pPr>"#,
+    );
+    let text = p("00000002", &r("Text"));
+    let notes = p("00000003", &r("Notes"));
+    let end = p("00000004", &r("End"));
+    for change in [
+        Cells(&[FIRST], 1),
+        Cells(&[FIRST, "body:t0:r0c1"], 1),
+        Cells(&[FIRST, "body:t1:r0c0"], 1),
+        Cells(&[FIRST], 3),
+        Text,
+        Section("00000001"),
+        Section("final"),
+        Insert,
+        Delete,
+        Transfer,
+        PersistIds,
+        InferredSpan,
+    ] {
+        let last = if matches!(change, InferredSpan) {
+            table.replacen("<w:tc><w:p/></w:tc>", "", 1)
+        } else {
+            table.to_owned()
+        };
+        let doc = open(&format!("{middle}{text}{table}{notes}{end}{last}<w:p/>"));
+        let undo = UndoSession::new();
+        let (stories, count) = match change {
+            Cells(stories, count) => (stories, count),
+            Transfer => (&["body:t1:r0c0"][..], 1),
+            _ => (&[FIRST][..], 1),
+        };
+        for &story in stories {
+            let key = doc.paragraphs(story).unwrap()[0].para_id.clone();
+            apply(
+                &doc,
+                &undo,
+                vec![step(EditOperation::InsertParagraphs {
+                    target: para(story, &key),
+                    at: TargetEdge::End,
+                    paragraphs: vec![new_paragraph("Answer", None); count],
+                })],
+            );
+            apply(
+                &doc,
+                &undo,
+                vec![step(EditOperation::DeleteParagraphs {
+                    story: story.into(),
+                    first_para_id: key.clone(),
+                    last_para_id: key,
+                })],
+            );
+        }
+        let extra = match change {
+            Cells(..) | InferredSpan => None,
+            Text => Some(insert(
+                TextTarget::Paragraph(body("00000002")),
+                TargetEdge::End,
+                "!",
+            )),
+            Section(section) => Some(step(EditOperation::SetSectionProperties {
+                section: section.into(),
+                properties: serde_json::json!({"pageWidth": 12000}),
+            })),
+            Insert => Some(insert_paragraphs(
+                "00000002",
+                TargetEdge::End,
+                vec![new_paragraph("Added", None)],
+            )),
+            Delete => Some(delete_paragraphs("00000002", "00000002")),
+            Transfer => Some(delete_paragraphs("00000003", "00000003")),
+            PersistIds => {
+                assert!(!doc.persist_paragraph_ids().unwrap().assignments.is_empty());
+                None
+            }
+        };
+        if let Some(extra) = extra {
+            apply(&doc, &undo, vec![extra]);
+        }
+        let plan = doc.paragraph_save_plan_from_records();
+        let body = "word/document.xml";
+        let splice = plan.spliced_parts.iter().find(|part| part.part == body);
+        assert!(plan.section_spliced_parts.iter().all(|p| p.part != body));
+        assert_eq!(splice.is_some(), matches!(change, Cells(..)), "{change:?}");
+        if let Some(part) = splice {
+            assert_eq!(part.replaced.len(), stories.len());
+            assert_eq!(part.inserted.len(), stories.len() * (count - 1));
+            let replaced: Vec<_> = part.replaced.iter().map(|entry| entry.0).collect();
+            assert_eq!(part.removed, replaced);
+            assert!(part.changed.is_empty());
+            assert!(!plan.assignments.iter().any(|entry| entry.0 == body));
+        }
+    }
+}
+
+#[test]
 fn cell_replacement_requires_an_unambiguous_table_and_story() {
     let table = concat!(
         r#"<w:tbl><w:tblGrid><w:gridCol w:w="1000"/></w:tblGrid>"#,

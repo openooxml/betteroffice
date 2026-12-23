@@ -401,38 +401,17 @@ fn walk<'a>(xml: &'a str, mut visit: impl FnMut(&Tag<'a>, &Scopes<'a>)) -> Optio
 /// Every `w:p` start tag of a part in document order. `None` when the XML
 /// cannot be scanned.
 pub fn paragraph_occurrences(xml: &str) -> Option<Vec<ParagraphOccurrence>> {
-    let mut items: Vec<Option<String>> = Vec::new();
-    let mut occurrences = Vec::new();
-    walk(xml, |tag, scopes| match tag.name {
-        "w:comment" | "w:footnote" | "w:endnote" => {
-            if tag.end {
-                items.pop();
-            } else if !tag.empty {
-                items.push(attribute(tag, "w:id").and_then(|range| unescaped(xml, range)));
-            }
-        }
-        "w:p" if !tag.end => {
-            ooxml_opc::progress::tick();
-            occurrences.push(ParagraphOccurrence {
-                ordinal: occurrences.len() as u32,
-                para_id: scopes.para_id(tag).and_then(|range| unescaped(xml, range)),
-                item_id: items.last().cloned().flatten(),
-                tag: tag.range.clone(),
-            });
-        }
-        _ => {}
-    })?;
-    Some(occurrences)
+    paragraph_inventory(xml, false).map(|part| part.0)
 }
 
-/// XML must read as written. Ranges cover only the paragraph ordinals of each plain body table followed by two plain paragraphs.
+type BodyInventory = (Vec<ParagraphOccurrence>, Vec<Range<u32>>, (Vec<u32>, bool));
+
 #[doc(hidden)]
-pub fn paragraph_occurrences_with_body_tables(
-    xml: &str,
-) -> Option<(Vec<ParagraphOccurrence>, Vec<Range<u32>>)> {
+pub fn paragraph_inventory(xml: &str, collect: bool) -> Option<BodyInventory> {
     use crate::xml::{local_name, namespaces, rebinds_standard_prefix};
     let mut items: Vec<Option<String>> = Vec::new();
     let (mut occurrences, mut ranges) = (Vec::new(), Vec::new());
+    let (mut transfers, mut cells) = (Vec::new(), collect);
     let mut path = [""; 7];
     let (mut valid, mut bodies) = (true, 0);
     let (mut pending, mut last) = (None, 0);
@@ -441,7 +420,7 @@ pub fn paragraph_occurrences_with_body_tables(
     walk(xml, |tag, scopes| {
         let ordinal = occurrences.len() as u32;
         let depth = scopes.0.len();
-        if !tag.end {
+        if collect && !tag.end {
             let name = tag.name;
             let bindings = scopes.0.last().unwrap();
             valid &= !tag.attributes.iter().any(|(key, _)| *key == "xmlns")
@@ -457,7 +436,11 @@ pub fn paragraph_occurrences_with_body_tables(
             let level = depth.min(path.len());
             path[level - 1] = name;
             let value = |key| attribute(tag, key).and_then(|r| unescaped(xml, r));
+            cells &= depth != 6 || path[4] != "w:tc" || ordinal == cell || name == "w:p";
+            cells &= path[2] != "w:tbl" || local_name(name) != "fldChar";
             match local_name(name) {
+                "gridSpan" | "gridBefore" | "gridAfter" | "hMerge" | "sdt" | "cellIns"
+                | "cellDel" | "cellMerge" | "oMath" | "oMathPara" => cells = false,
                 "fldChar" => match value("w:fldCharType").as_deref() {
                     Some("begin") => fields += 1,
                     Some("end") if fields > 0 => fields -= 1,
@@ -478,6 +461,7 @@ pub fn paragraph_occurrences_with_body_tables(
                 "tc" | "vMerge" | "ins" | "del" | "footnoteRef" | "endnoteRef" | "commentReference"
                 | "footnoteReference" | "endnoteReference" => valid = false,
                 "bookmarkStart" | "bookmarkEnd" | "permStart" | "permEnd" => {
+                    cells &= path[2] == "w:p" && local_name(name).starts_with("bookmark");
                     valid &= tag.empty && attribute(tag, "w:id").is_some();
                 }
                 "proofErr" => match value("w:type").as_deref() {
@@ -504,9 +488,11 @@ pub fn paragraph_occurrences_with_body_tables(
         pending = pending.filter(|_| depth != 3 || fields == 0);
         if depth == 3 && (tag.end || tag.empty) {
             last = tag.range.end;
+            if let Some((start, 0)) = pending.filter(|(start, _)| *start < ordinal) {
+                ranges.push(start..ordinal);
+            }
             if let Some((start, 2)) = pending {
-                let after = ordinal + u32::from(tag.empty);
-                ranges.push(start..after - 2);
+                transfers.push(start);
                 pending = None;
             }
         }
@@ -530,7 +516,8 @@ pub fn paragraph_occurrences_with_body_tables(
             _ => {}
         }
     })?;
-    Some((occurrences, if valid { ranges } else { Vec::new() }))
+    let checks = valid.then_some((transfers, cells)).unwrap_or_default();
+    Some((occurrences, if valid { ranges } else { Vec::new() }, checks))
 }
 
 fn table_sequence_tag(path: &[&str], name: &str, declares: bool) -> bool {
@@ -785,7 +772,8 @@ mod tests {
     }
 
     fn check_tables(xml: &str, expected: &[(u32, u32)]) {
-        let (occurrences, ranges) = paragraph_occurrences_with_body_tables(xml).unwrap();
+        let (occurrences, mut ranges, (transfers, _)) = paragraph_inventory(xml, true).unwrap();
+        ranges.retain(|range| transfers.contains(&range.start));
         assert_eq!(occurrences, paragraph_occurrences(xml).unwrap(), "{xml}");
         let expected: Vec<_> = expected.iter().map(|&(start, end)| start..end).collect();
         assert_eq!(ranges, expected, "{xml}");
@@ -818,8 +806,46 @@ mod tests {
             );
             check_tables(&xml, &[]);
         }
-        assert_eq!(paragraph_occurrences_with_body_tables("<w:p"), None);
+        assert_eq!(paragraph_inventory("<w:p", true), None);
         assert_eq!(paragraph_occurrences("<w:p"), None);
+    }
+
+    #[test]
+    fn cell_tables_need_closed_fields_but_no_following_paragraphs() {
+        let tables = |blocks: &str| {
+            let (_, ranges, checks) = paragraph_inventory(&body_document(blocks), true).unwrap();
+            (ranges, checks)
+        };
+        for tail in ["", "<w:p/>", "<w:p/><w:p/>", TABLE] {
+            let (ranges, (transfers, cells)) = tables(&format!("{TABLE}{tail}"));
+            assert!(cells);
+            assert_eq!(ranges[0], 0..1);
+            if tail == TABLE {
+                assert_eq!(ranges[1], 1..2);
+            }
+            assert_eq!(transfers.len(), usize::from(tail == "<w:p/><w:p/>"));
+        }
+        let begin = "<w:p><w:r><w:fldChar w:fldCharType='begin'/></w:r></w:p>";
+        let end = "<w:p><w:r><w:fldChar w:fldCharType='end'/></w:r></w:p>";
+        for blocks in [
+            format!("{begin}{TABLE}{end}"),
+            format!("{}{end}", TABLE.replace("<w:p/>", begin)),
+            format!("{begin}{}", TABLE.replace("<w:p/>", end)),
+        ] {
+            assert!(tables(&blocks).0.is_empty(), "{blocks}");
+        }
+        for extra in [
+            "<w:tcPr><w:gridSpan w:val='2'/></w:tcPr>",
+            "<w:tcPr><w:hMerge/></w:tcPr>",
+            "<w:tcPr><w:cellIns w:id='2'/></w:tcPr>",
+            "<w:p><w:sdt><w:sdtContent/></w:sdt></w:p>",
+        ] {
+            let other = TABLE.replace("<w:p/>", &format!("{extra}<w:p/>"));
+            let blocks = format!("{TABLE}<w:p/><w:p/>{other}");
+            check_tables(&body_document(&blocks), &[(0, 1)]);
+            let (_, (_, cells)) = tables(&blocks);
+            assert!(!cells, "{extra}");
+        }
     }
 
     #[test]
