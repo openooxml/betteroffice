@@ -253,6 +253,23 @@ pub fn write_pptx_with_edits(
     package: &PptxPackage,
     deck: &DeckWrite,
 ) -> Result<Vec<u8>, PptxError> {
+    write_deck(package, deck, None)
+}
+
+#[doc(hidden)]
+pub fn write_pptx_with_edits_reusing(
+    package: &PptxPackage,
+    deck: &DeckWrite,
+    added: &mut Vec<u8>,
+) -> Result<Vec<u8>, PptxError> {
+    write_deck(package, deck, Some(added))
+}
+
+fn write_deck(
+    package: &PptxPackage,
+    deck: &DeckWrite,
+    added: Option<&mut Vec<u8>>,
+) -> Result<Vec<u8>, PptxError> {
     let limits = ParseLimits::default();
     let mut budget = ParseBudget::new(&limits);
 
@@ -608,8 +625,12 @@ pub fn write_pptx_with_edits(
         }
     }
     parts.extend(new_parts);
-    ooxml_opc::rezip_parts_preserving(&parts, package.source_container.as_bytes())
-        .map_err(PptxError::Container)
+    let source = package.source_container.as_bytes();
+    match added {
+        Some(added) => ooxml_opc::rezip_parts_reusing(&parts, source, added),
+        None => ooxml_opc::rezip_parts_preserving(&parts, source),
+    }
+    .map_err(PptxError::Container)
 }
 
 struct MintedSlide {
