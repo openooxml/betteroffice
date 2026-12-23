@@ -1124,6 +1124,8 @@ export interface XlsxMarkdownOptions {
      * defaulting to 8 MiB if neither is set.
      */
     maxBytes?: number;
+    /** Defaults to `true`. Set to `false` to omit marker comments and leave `anchors` empty. */
+    blockMarkers?: boolean;
 }
 /** A sheet by the id edit batches take and, descriptively, its current position and name. */
 export interface XlsxSheetIdentity {
