@@ -2534,7 +2534,7 @@ fn quoted_equations_are_written_beside_text_and_alone() {
     assert!(
         result
             .markdown
-            .ends_with("> Area is $x\\_\\ast< y$ today\n\n> $x\\_\\ast< y$\n")
+            .ends_with("> Area is $x\\text{\\_}\\ast< y$ today\n\n> $x\\text{\\_}\\ast< y$\n")
     );
     let table = format!(
         r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
@@ -2542,8 +2542,8 @@ fn quoted_equations_are_written_beside_text_and_alone() {
     );
     let result = box_markdown(&table);
     assert!(result.markdown.contains(concat!(
-        r"<blockquote><p>Area is $x\_\ast&lt; y$ today</p></blockquote>",
-        r"<blockquote><p>$x\_\ast&lt; y$</p></blockquote>"
+        r"<blockquote><p>Area is $x\text{\_}\ast&lt; y$ today</p></blockquote>",
+        r"<blockquote><p>$x\text{\_}\ast&lt; y$</p></blockquote>"
     )));
 }
 

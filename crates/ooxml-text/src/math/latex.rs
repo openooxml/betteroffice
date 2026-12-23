@@ -520,7 +520,8 @@ fn symbol(out: &mut String, c: char, aligned: bool) {
         '#' => r"\#",
         '%' => r"\%",
         '$' => r"\$",
-        '_' => r"\_",
+        // `\_` alone is also how Markdown escapes the sign in text between two dollar signs.
+        '_' => r"\text{\_}",
         '{' => r"\{",
         '}' => r"\}",
         '\\' => r"\backslash",
@@ -1406,6 +1407,20 @@ mod tests {
             run("k")
         );
         assert_eq!(convert(&xml), "(nk)");
+    }
+
+    #[test]
+    fn a_literal_underscore_is_written_as_text() {
+        let run = |text: &str| format!("<m:r><m:t>{text}</m:t></m:r>");
+        assert_eq!(convert(&run("a_b=α_1")), r"a\text{\_}b=\alpha\text{\_}1");
+        let script = format!(
+            "<m:sSub><m:e>{}</m:e><m:sub>{}</m:sub></m:sSub>",
+            run("_"),
+            run("_")
+        );
+        assert_eq!(convert(&script), r"\text{\_}_{\text{\_}}");
+        let bold = "<m:r><m:rPr><m:sty m:val='b'/></m:rPr><m:t>a_b</m:t></m:r>";
+        assert_eq!(convert(bold), r"\mathbf{a}\text{\_}\mathbf{b}");
     }
 
     #[test]

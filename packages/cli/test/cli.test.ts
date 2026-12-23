@@ -79,7 +79,7 @@ function edited(args: string[], summary: string) {
 }
 
 test('plain text keeps equations as written and shows escaped dollar signs', () => {
-  const equation = String.raw`$x_{1}+y_{2}=\{4\}\text{ a*b*c}$`;
+  const equation = String.raw`$x_{1}\text{\_}y_{2}=\{4\}\text{ a*b*c}$`;
   expect(markdownToText(String.raw`**Pay** \$5 when ${equation} and $$a\ast b\ast c$$`))
     .toBe(`Pay $5 when ${equation} and ${String.raw`$$a\ast b\ast c$$`}`);
   expect(markdownToText(String.raw`$5 \* _two_ and $6`)).toBe('$5 * two and $6');
