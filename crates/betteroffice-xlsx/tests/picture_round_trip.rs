@@ -138,15 +138,19 @@ fn rels(entries: &str) -> Vec<u8> {
     format!(r#"<Relationships xmlns="{RELS}">{entries}</Relationships>"#).into_bytes()
 }
 
-fn marker(tag: &str, col: u32, row: u32) -> String {
+/// Column and row offsets of a picture's first and last corner.
+const FROM: [u32; 2] = [12_700, 6_350];
+const TO: [u32; 2] = [6_350, 3_175];
+
+fn marker(tag: &str, col: u32, row: u32, [x, y]: [u32; 2]) -> String {
     format!(
-        "<xdr:{tag}><xdr:col>{col}</xdr:col><xdr:colOff>12700</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>6350</xdr:rowOff></xdr:{tag}>"
+        "<xdr:{tag}><xdr:col>{col}</xdr:col><xdr:colOff>{x}</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>{y}</xdr:rowOff></xdr:{tag}>"
     )
 }
 
 fn anchor(kind: Anchor, col: u32, object: &str) -> String {
-    let from = marker("from", col, 4);
-    let both = from.clone() + &marker("to", col + 3, 8);
+    let from = marker("from", col, 4, FROM);
+    let both = from.clone() + &marker("to", col + 3, 8, TO);
     let ext = r#"<xdr:ext cx="914400" cy="457200"/>"#;
     let pos = r#"<xdr:pos x="900000" y="400000"/>"#;
     let (tag, mode, geometry) = match kind {
@@ -623,9 +627,18 @@ fn structure(parts: &Parts, source: &Parts, case: Case, op: Option<&Op>) -> Chec
             .get(id)
             .ok_or_else(|| format!("{name} undeclared sheet relationship {id}"))?;
         actual.push((name, target.as_str()));
-        if !ids.insert(sheet.attribute("", "sheetId").ok_or("missing sheetId")?) {
+        let number = sheet.attribute("", "sheetId").ok_or("missing sheetId")?;
+        if !ids.insert(number.parse::<u32>()?) {
             return Err(format!("{name} repeats a sheetId").into());
         }
+    }
+    let view = root
+        .child(MAIN, "bookViews")
+        .and_then(|views| views.child(MAIN, "workbookView"));
+    if let Some(tab) = view.and_then(|view| view.attribute("", "activeTab"))
+        && tab != "0"
+    {
+        return Err(format!("saved activeTab {tab}").into());
     }
     let expected = expected_sheets(op);
     if actual != expected {
@@ -676,17 +689,17 @@ fn expected_rects(case: Case, op: Option<&Op>, source: &Parts) -> Check<Vec<Rect
         Some(Op::SetRowHeight { row: at, .. }) if *at == row => 44.0,
         _ => 20.0,
     };
-    let corner = |marker: &[u32]| {
-        let x = marker[0] as f32 * 64.0 + px(12_700.0);
-        (x, (0..marker[1]).map(height).sum::<f32>() + px(6_350.0))
+    let corner = |marker: &[u32], [x, y]: [u32; 2]| {
+        let top: f32 = (0..marker[1]).map(height).sum();
+        (marker[0] as f32 * 64.0 + px(x as f32), top + px(y as f32))
     };
     let size = if case.anchor == OneCell { 2 } else { 4 };
     let place = |marker: &[u32]| {
-        let (x, y) = corner(marker);
+        let (x, y) = corner(marker, FROM);
         let (w, h) = if size == 2 {
             (w, h)
         } else {
-            let (right, bottom) = corner(&marker[2..]);
+            let (right, bottom) = corner(&marker[2..], TO);
             (right - x, bottom - y)
         };
         Rect { x, y, w, h }
@@ -790,11 +803,11 @@ fn visible(case: Case, book: &Workbook, source: &Parts, op: Option<&Op>) -> Chec
         } else {
             expected_rects(case, edit, source)?
         };
+        // Every picture lies inside the viewport, so its clip is its own rectangle.
         let placed = images.len() == rects.len()
-            && images
-                .iter()
-                .zip(&rects)
-                .all(|(image, rect)| close(image.1, *rect));
+            && images.iter().zip(&rects).all(|(image, rect)| {
+                close(image.1, *rect) && image.3.is_some_and(|clip| close(clip, *rect))
+            });
         if !placed || expected.iter().ne(images.iter().map(|image| &image.0)) {
             let error = format!("{name} expected {expected:?} at {rects:?}, drew {images:?}");
             return Err(error.into());
