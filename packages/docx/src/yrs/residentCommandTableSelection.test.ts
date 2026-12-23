@@ -218,12 +218,15 @@ test('plain_click_arrow_and_typing_clear_the_range_into_the_caret_cell', async (
   expect(arm.engine.cellSelection()).toBeNull();
 }, TIMEOUT);
 
-test('delete_backward_at_cell_start_clears_multi_cell_range_to_caret_cell', async () => {
+test('delete_backward_at_cell_start_empties_the_selected_row_and_clears_multi_cell_range_to_caret_cell', async () => {
   const arm = await inCell();
+  const stories = ['A', 'B'].map((text) => arm.engine.geometryReader.storyIds()
+    .find((story) => story.includes(':t') && arm.engine.paragraphs(story)[0]?.text === text)!);
   expect(execute(arm, command(arm, 'selectTableCells', { target: 'row' })).status).toBe('noop');
   expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 0, column: 1 } });
   const deleted = execute(arm, command(arm, 'deleteBackward', {}));
-  expect(deleted.status).toBe('noop');
+  expect(deleted.status).toBe('applied');
+  expect(stories.map((story) => arm.engine.paragraphs(story)[0]!.text)).toEqual(['', '']);
   const range = arm.engine.cellSelection();
   expect(range).not.toBeNull();
   expect(range!.anchor).toMatchObject({ row: 0, column: 0 });
