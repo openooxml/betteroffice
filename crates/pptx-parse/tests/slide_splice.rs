@@ -290,6 +290,7 @@ fn an_added_and_a_removed_shape_keep_the_survivors_byte_identical() {
                 fill: None,
                 outline: None,
                 placeholder: None,
+                text_anchor: None,
                 autofit: None,
                 inset_left: None,
                 inset_top: None,
