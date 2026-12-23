@@ -18,6 +18,7 @@ betteroffice-xlsx = { path = "../crates/betteroffice-xlsx", default-features = f
 docx-parse = { package = "betteroffice-docx-parse", path = "../crates/docx-parse" }
 ooxml-metafile = { package = "betteroffice-metafile", path = "../crates/ooxml-metafile", features = ["svg"] }
 ooxml-opc = { package = "betteroffice-opc", path = "../crates/ooxml-opc" }
+ooxml-text = { package = "betteroffice-ooxml-text", path = "../crates/ooxml-text" }
 pptx-parse = { package = "betteroffice-pptx-parse", path = "../crates/pptx-parse" }
 pptx-raster = { package = "betteroffice-pptx-raster", path = "../crates/pptx-raster", features = ["fuzzing"] }
 pptx-render = { package = "betteroffice-pptx-render", path = "../crates/pptx-render", features = ["fuzzing"] }
@@ -29,6 +30,13 @@ xlsx-ops = { package = "betteroffice-xlsx-ops", path = "../crates/xlsx-ops", fea
 [[bin]]
 name = "docx-s9-wire"
 path = "fuzz_targets/docx-s9-wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "font-shape"
+path = "fuzz_targets/font-shape.rs"
 test = false
 doc = false
 bench = false
