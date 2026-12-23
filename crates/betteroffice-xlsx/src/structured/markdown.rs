@@ -165,11 +165,7 @@ impl Window {
     }
 
     fn columns(&self) -> impl Iterator<Item = u32> + '_ {
-        self.column_spans
-            .iter()
-            .cloned()
-            .flatten()
-            .take(self.width)
+        self.column_spans.iter().cloned().flatten().take(self.width)
     }
 
     pub(super) fn positions(&self) -> impl Iterator<Item = CellRef> + '_ {
