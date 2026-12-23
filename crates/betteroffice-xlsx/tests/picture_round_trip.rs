@@ -332,7 +332,7 @@ fn operations() -> Vec<(&'static str, Option<Op>)> {
         ("delete-below", delete(12, 1)),
         ("delete-covering", delete(3, 7)),
         ("delete-last-corner", delete(7, 3)),
-        ("known-defect-delete-to-last-corner", delete(4, 4)),
+        ("delete-to-last-corner", delete(4, 4)),
         ("columns-left", columns(0, 2)),
         ("columns-inside", columns(2, 2)),
         ("columns-at-last-column", columns(4, 2)),
@@ -340,7 +340,7 @@ fn operations() -> Vec<(&'static str, Option<Op>)> {
         ("delete-columns-left", delete_columns(0, 1)),
         ("delete-columns-first-corner", delete_columns(1, 1)),
         ("delete-columns-last-corner", delete_columns(4, 1)),
-        ("known-defect-delete-to-last-column", delete_columns(1, 3)),
+        ("delete-to-last-column", delete_columns(1, 3)),
         ("rename", rename("Renamed".into())),
         ("hide-row", hide(6, true)),
         ("height", height(6, Some(33.0))),
@@ -367,6 +367,8 @@ fn refuses(case: Case, op: &Op) -> bool {
     match case.anchor {
         Absolute => false,
         OneCell => deleted.contains(&from),
+        // Both corners would land on one cell, which leaves no height or width.
+        TwoImplicit | TwoAsTwo => deleted.contains(&from) && deleted.contains(&(to - 1)),
         _ => deleted.contains(&from) && deleted.contains(&to),
     }
 }
@@ -396,26 +398,6 @@ fn shift(op: Option<&Op>, point: &mut [u32]) {
             n + count
         };
     }
-}
-
-// Known defect: losing all height or width must refuse; when fixed, this moves to refuses().
-fn known_defect_picture_vanishes(case: Case, op: Option<&Op>) -> bool {
-    let collapses = matches!(
-        op,
-        Some(Op::DeleteRows {
-            at: 4,
-            count: 4,
-            ..
-        })
-    ) || matches!(
-        op,
-        Some(Op::DeleteCols {
-            at: 1,
-            count: 3,
-            ..
-        })
-    );
-    collapses && matches!(case.anchor, TwoImplicit | TwoAsTwo)
 }
 
 fn expected_markers(kind: Anchor, op: Option<&Op>, source: &[u32]) -> Vec<u32> {
@@ -677,15 +659,6 @@ fn visible(case: Case, book: &Workbook, source: &Parts, op: Option<&Op>) -> Chec
     let assets: Vec<_> = (1..=count)
         .map(|id| case.media_path(if case.layout == SharedMedia { 1 } else { id }))
         .collect();
-    let assets = if known_defect_picture_vanishes(case, op) {
-        match (case.layout, op) {
-            (Three, Some(Op::DeleteCols { .. })) => vec![case.media_path(2), case.media_path(3)],
-            (SharedMedia, Some(Op::DeleteCols { .. })) => vec![case.media_path(1)],
-            _ => Vec::new(),
-        }
-    } else {
-        assets
-    };
     let viewport = Viewport {
         x: 0.0,
         y: 0.0,
@@ -861,10 +834,9 @@ fn check_package(
     let book = Workbook::open(saved)?;
     let reopened = visible(case, &book, source, op)?;
     // Only the reopened book must not serve undrawn media; the live book keeps it for undo.
-    let exempt = known_defect_picture_vanishes(case, op);
     for (path, _) in source {
         let drawn = reopened.iter().flatten().any(|image| &image.0 == path);
-        if path.starts_with("xl/media/") && !drawn && !exempt && book.media_bytes(path).is_ok() {
+        if path.starts_with("xl/media/") && !drawn && book.media_bytes(path).is_ok() {
             return Err(format!("unexpectedly serves {path}").into());
         }
     }
