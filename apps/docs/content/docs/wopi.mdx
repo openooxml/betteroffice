@@ -208,7 +208,10 @@ reason `externalChange`, displaying the host's current file. The original
 file is not overwritten. If recovery or the upload fails, opening fails
 and the journal stays on disk for a later retry. A normally recovered
 journal is deleted on clean session close once no unsaved edits remain;
-a broken journal is kept. Only enable it if you accept document data on
+a broken journal is kept. Set it on a server that several people use:
+without it, edits the host has not stored yet are lost when the app
+restarts, or when the host takes no save for 30 minutes after the last
+editor has left. Only enable it if you accept document data on
 that volume, protect the volume like the documents themselves, and delete
 journal data with the same retention rules as the files.
 
