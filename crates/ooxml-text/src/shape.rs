@@ -310,7 +310,8 @@ pub fn shape_in_context(
         .iter()
         .zip(buffer.glyph_positions())
         .map(|(info, pos)| ShapedGlyph {
-            glyph_id: info.glyph_id,
+            // sfnt outlines and advances exist for 16-bit ids only
+            glyph_id: u16::try_from(info.glyph_id).map_or(0, u32::from),
             cluster: info.cluster,
             x_advance: pos.x_advance as f32 * horizontal,
             x_offset: pos.x_offset as f32 * horizontal,
@@ -522,6 +523,87 @@ mod tests {
                     .all(|glyph| glyph.x_offset == 2.0 && glyph.y_offset == 3.0)
             );
         }
+    }
+
+    /// `Liberation Sans` with its `tag` table replaced.
+    fn with_table(tag: &[u8; 4], edit: impl FnOnce(&[u8]) -> Vec<u8>) -> Vec<u8> {
+        let mut bytes = LIBERATION_SANS.to_vec();
+        let entry = (12..bytes.len())
+            .step_by(16)
+            .find(|&at| &bytes[at..at + 4] == tag)
+            .unwrap();
+        let field = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        let (start, length) = (field(entry + 8) as usize, field(entry + 12) as usize);
+        let table = edit(&bytes[start..start + length]);
+        let offset = bytes.len() as u32;
+        bytes[entry + 8..entry + 12].copy_from_slice(&offset.to_be_bytes());
+        bytes[entry + 12..entry + 16].copy_from_slice(&(table.len() as u32).to_be_bytes());
+        bytes.extend(table);
+        bytes
+    }
+
+    #[test]
+    fn fonts_without_a_usable_em_or_glyph_count_do_not_shape() {
+        let patched = |tag, at: usize, value: u16| {
+            with_table(tag, |table| {
+                let mut table = table.to_vec();
+                table[at..at + 2].copy_from_slice(&value.to_be_bytes());
+                table
+            })
+        };
+        for bytes in [
+            patched(b"head", 18, 0),
+            patched(b"head", 18, 15),
+            patched(b"head", 18, 16_385),
+            patched(b"head", 50, 2),
+            patched(b"maxp", 4, 0),
+            with_table(b"maxp", |table| table[..5].to_vec()),
+        ] {
+            let mut store = FontStore::new();
+            let font = store.register(bytes).unwrap();
+            assert!(shape(&store, font, "AV", 16.0, &[]).is_err());
+        }
+    }
+
+    #[test]
+    fn a_character_mapped_past_the_last_glyph_id_shapes_as_missing() {
+        let bytes = with_table(b"cmap", |_| {
+            let mut table: Vec<u8> = [0u16, 1, 3, 10, 0, 12, 12, 0]
+                .iter()
+                .flat_map(|value| value.to_be_bytes())
+                .collect();
+            for value in [28u32, 0, 1, 0x41, 0x41, 65_537] {
+                table.extend(value.to_be_bytes());
+            }
+            table
+        });
+        let mut store = FontStore::new();
+        let font = store.register(bytes).unwrap();
+        let glyphs = shape(&store, font, "A", 16.0, &[]).unwrap();
+        assert_eq!(glyphs.iter().map(|g| g.glyph_id).collect::<Vec<_>>(), [0]);
+    }
+
+    #[test]
+    fn plans_for_oversized_feature_lists_are_not_kept() {
+        let mut store = FontStore::new();
+        let font = store.register(LIBERATION_SANS.to_vec()).unwrap();
+        let feature = ShapeFeature {
+            tag: *b"kern",
+            value: 1,
+        };
+        shape(&store, font, "AV", 16.0, &vec![feature; 65]).unwrap();
+        assert_eq!(store.shape_plan_len(), 0);
+    }
+
+    #[test]
+    fn new_outlines_drop_shaped_runs_and_plans() {
+        const KOREAN: &[u8] = include_bytes!("../tests/fonts/NotoSansKR-Subset.otf");
+        let mut store = FontStore::new();
+        let font = store.register(KOREAN.to_vec()).unwrap();
+        shape(&store, font, "\u{ac00}", 16.0, &[]).unwrap();
+        assert_eq!((store.shape_cache_len(), store.shape_plan_len()), (1, 1));
+        store.update_outlines(font, KOREAN.to_vec()).unwrap();
+        assert_eq!((store.shape_cache_len(), store.shape_plan_len()), (0, 0));
     }
 
     #[test]

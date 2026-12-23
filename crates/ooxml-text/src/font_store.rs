@@ -796,7 +796,10 @@ impl FontStore {
         // A font either shaper rejects still registers (skrifa accepted it);
         // shaping then reports the parse failure per call, as before.
         let face = rustybuzz::Face::from_slice(pinned, 0).map(Box::new);
-        let shape_face = harfrust::Font::new(pinned, 0).map(Box::new);
+        let shape_face = shapeable(&font)
+            .then(|| harfrust::Font::new(pinned, 0))
+            .flatten()
+            .map(Box::new);
 
         Ok(FontEntry {
             backstop_style: OnceLock::new(),
@@ -1046,8 +1049,9 @@ impl FontStore {
     /// a face whose every table except `CFF ` is byte-identical (`head` may
     /// differ only in its checksum adjustment), such as a sliced face
     /// reassembled with more outline chunks. Every id sharing those bytes
-    /// (aliases and measurement views) draws the new outlines; ids, metrics,
-    /// cmap and shaping caches stay, since layout tables are unchanged.
+    /// (aliases and measurement views) draws the new outlines; ids, metrics
+    /// and cmap stay, since layout tables are unchanged. Shaped runs do not:
+    /// without anchors in the font, a mark is placed by its base's outline.
     pub fn update_outlines(
         &mut self,
         id: FontId,
@@ -1075,7 +1079,13 @@ impl FontStore {
         let pinned: &'static [u8] =
             unsafe { std::slice::from_raw_parts(bytes.as_ptr(), bytes.len()) };
         let face = rustybuzz::Face::from_slice(pinned, 0).map(Box::new);
-        let shape_face = harfrust::Font::new(pinned, 0).map(Box::new);
+        let shape_face = FontRef::new(pinned)
+            .is_ok_and(|font| shapeable(&font))
+            .then(|| harfrust::Font::new(pinned, 0))
+            .flatten()
+            .map(Box::new);
+        self.shape_cache.take();
+        self.shape_plans.take();
         let entry = &mut self.fonts[owner].entry;
         entry.face = None;
         entry.shape_face = None;
@@ -1190,11 +1200,13 @@ impl FontStore {
         let plan = Arc::new(harfrust::ShapePlan::new(
             font, direction, script, language, features,
         ));
-        let mut plans = self.shape_plans.borrow_mut();
-        if plans.len() >= MAX_SHAPE_PLAN_ENTRIES {
-            plans.clear();
+        if key.features.len() <= MAX_CACHED_SHAPE_FEATURES {
+            let mut plans = self.shape_plans.borrow_mut();
+            if plans.len() >= MAX_SHAPE_PLAN_ENTRIES {
+                plans.clear();
+            }
+            plans.insert(key, Arc::clone(&plan));
         }
-        plans.insert(key, Arc::clone(&plan));
         Ok(plan)
     }
 
@@ -1459,6 +1471,16 @@ impl FontStore {
     fn font_ref(entry: &FontEntry) -> FontRef<'_> {
         FontRef::new(&entry.data).expect("bytes validated at register()")
     }
+}
+
+/// Whether `head` and `maxp` hold values a run can be scaled and mapped with:
+/// an em of 16 to 16,384 units, a known `loca` format and at least one glyph.
+fn shapeable(font: &FontRef<'_>) -> bool {
+    font.head().is_ok_and(|head| {
+        (16..=16_384).contains(&head.units_per_em()) && matches!(head.index_to_loc_format(), 0 | 1)
+    }) && font.maxp().is_ok_and(|maxp| {
+        matches!(maxp.version().to_major_minor(), (0, 5) | (1, 0)) && maxp.num_glyphs() > 0
+    })
 }
 
 fn sfnt_tables(
