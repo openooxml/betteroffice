@@ -757,6 +757,8 @@ type TextBoxes = HashMap<String, Vec<Vec<Block>>>;
 pub(crate) struct Exported {
     pub(crate) structure: DocxStructuredContent,
     boxes: TextBoxes,
+    /// Whether the text shown holds a symbol whose character is unknown.
+    unknown_symbols: bool,
 }
 
 impl Exported {
@@ -777,6 +779,15 @@ impl Exported {
         if self.structure.truncated && rendered.diagnostics[own..].iter().any(cut) {
             // Both stopped; the Markdown stopped first, so only its note holds.
             rendered.diagnostics.remove(own - 1);
+        }
+        let known = |note: &Diagnostic| note.message != markdown::UNKNOWN_SYMBOLS;
+        if self.unknown_symbols && rendered.diagnostics.iter().all(known) {
+            rendered.diagnostics.push(Diagnostic {
+                code: DiagnosticCode::MarkdownLossy,
+                severity: Severity::Info,
+                anchor: None,
+                message: markdown::UNKNOWN_SYMBOLS.to_owned(),
+            });
         }
         Ok(rendered)
     }

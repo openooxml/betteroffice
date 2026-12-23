@@ -215,6 +215,8 @@ const UNLINKED: &str =
     "Link targets other than http, https, mailto and internal anchors are not linked.";
 const HIDDEN: &str = "Hidden text is left out.";
 pub(super) const HIDDEN_VISIBLE: &str = "Hidden text is rendered as visible text.";
+pub(super) const UNKNOWN_SYMBOLS: &str =
+    "Symbol characters without a known Unicode character are written as stored.";
 
 #[derive(Default)]
 struct Renderer<'a> {
@@ -1395,9 +1397,7 @@ impl<'a> Renderer<'a> {
             return String::new();
         }
         if !text.is_ascii() && text.contains(|ch| matches!(ch, '\u{f000}'..='\u{f0ff}')) {
-            self.lossy(
-                "Symbol characters without a known Unicode character are written as stored.",
-            );
+            self.lossy(UNKNOWN_SYMBOLS);
         }
         self.literal(encoded(text, html), html)
     }

@@ -3253,6 +3253,42 @@ fn symbol_runs_use_the_character_slot_and_keep_stored_offsets() {
 }
 
 #[test]
+fn unknown_symbols_are_noted_once_however_they_are_stored() {
+    let symbols = |font: &str, text: &str, props: &str| {
+        let fonts = format!(r#"<w:rFonts w:ascii="{font}" w:hAnsi="{font}"/>"#);
+        format!("<w:r><w:rPr>{fonts}{props}</w:rPr><w:t>{text}</w:t></w:r>")
+    };
+    let unknown = symbols("Wingdings", "\u{ff}", "");
+    let slot = r#"<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Symbol"/></w:rPr><w:t>aæ</w:t></w:r>"#;
+    let field = format!(r#"<w:fldSimple w:instr=" QUOTE x ">{unknown}</w:fldSimple>"#);
+    let control = format!("<w:sdt><w:sdtContent>{unknown}</w:sdtContent></w:sdt>");
+    let boxed = unknown.clone() + &box_run(1, &format!("<w:p>{unknown}</w:p>"));
+    let both = unknown.clone() + &symbols("Wingdings", "\u{f0ff}", "");
+    for (runs, noted) in [
+        (unknown, true),
+        (slot.to_owned(), true),
+        (field, true),
+        (control, true),
+        (boxed, true),
+        (both, true),
+        (symbols("Wingdings", "\u{fc}", ""), false),
+        (symbols("Arial", "\u{ff}", ""), false),
+        (symbols("Wingdings", "\u{ff}", "<w:vanish/>"), false),
+    ] {
+        let bytes = Package::new(&para("0E700010", &runs)).bytes();
+        let options = options(RevisionView::Accepted);
+        let result = export_docx_markdown(&bytes, &options).unwrap();
+        if noted {
+            assert_note(&result, SYMBOL_NOTE);
+        } else {
+            assert!(result.diagnostics.iter().all(|d| d.message != SYMBOL_NOTE));
+        }
+        let structure = export(&bytes, &options);
+        assert!(structure.diagnostics.iter().all(|d| d.message != SYMBOL_NOTE));
+    }
+}
+
+#[test]
 fn rtl_symbol_runs_use_only_the_complex_script_font() {
     for (fonts, shown) in [
         (r#"w:ascii="Arial" w:cs="Symbol""#, "α≥"),

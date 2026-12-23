@@ -689,6 +689,7 @@ struct Exporter<'a> {
     excluded_revision: bool,
     styles_disagree_on_hidden: bool,
     show_hidden: bool,
+    unknown_symbols: bool,
     sections: Vec<Section>,
     /// The index in `sections` of the section each paragraph ends.
     section_ends: HashMap<String, usize>,
@@ -815,6 +816,7 @@ impl<'a> Exporter<'a> {
             excluded_revision: false,
             styles_disagree_on_hidden,
             show_hidden: styles_disagree_on_hidden,
+            unknown_symbols: false,
             sections: Vec::new(),
             section_ends: HashMap::new(),
             story_ids: BTreeSet::new(),
@@ -934,8 +936,16 @@ impl<'a> Exporter<'a> {
         self.grow(0, leaf)
     }
 
-    fn text_inline(&mut self, text: &str, symbols: Option<Symbols>) -> Option<InlineKind> {
-        let display_text = symbols.and_then(|fonts| fonts.display_text(text));
+    fn text_inline(
+        &mut self,
+        text: &str,
+        symbols: Option<Symbols>,
+        marks: Option<&[FormattingMark]>,
+    ) -> Option<InlineKind> {
+        let (display_text, unknown) =
+            symbols.map_or((None, false), |fonts| fonts.display_text(text));
+        let hidden = marks.is_some_and(|marks| marks.contains(&FormattingMark::Hidden));
+        self.unknown_symbols |= unknown && !(hidden && self.options.markdown);
         if let Some(shown) = &display_text
             && !self.grow(0, shown.len())
         {
@@ -1185,6 +1195,7 @@ impl<'a> Exporter<'a> {
         Exported {
             structure: self.content,
             boxes: self.boxes.by_block,
+            unknown_symbols: self.unknown_symbols,
         }
     }
 
@@ -3450,7 +3461,9 @@ impl<'a> Exporter<'a> {
                             if segment.is_empty() {
                                 continue;
                             }
-                            let Some(content) = self.text_inline(segment, symbols) else {
+                            let Some(content) =
+                                self.text_inline(segment, symbols, marks.as_deref())
+                            else {
                                 break;
                             };
                             let width = segment.encode_utf16().count() as u32;
@@ -3908,20 +3921,21 @@ impl<'a> Exporter<'a> {
             CachedResult::Inline {
                 inlines: if !display.is_empty()
                     && self.grow(0, display.len() + INLINE_OVERHEAD)
-                    && let Some(content) = self.text_inline(display, symbols)
                 {
                     let mut marks = base.marks.clone();
                     if hidden && !any_flag(attrs.as_ref().and_then(|attrs| attrs.get("hidden"))) {
                         marks = self.without_hidden(marks.unwrap_or_default());
                     }
-                    vec![Inline {
+                    let content = self.text_inline(display, symbols, marks.as_deref());
+                    let inline = content.map(|content| Inline {
                         id: String::new(),
                         anchor: ctx.anchor(base.anchor.clone()),
                         marks,
                         link: base.link.clone(),
                         revisions: Vec::new(),
                         content,
-                    }]
+                    });
+                    inline.into_iter().collect()
                 } else {
                     Vec::new()
                 },
@@ -4184,7 +4198,9 @@ impl<'a> Exporter<'a> {
                             if segment.is_empty() {
                                 continue;
                             }
-                            let Some(content) = self.text_inline(segment, child.symbols) else {
+                            let Some(content) =
+                                self.text_inline(segment, child.symbols, child.marks.as_deref())
+                            else {
                                 break;
                             };
                             if !self.push_text(&mut inlines, 0, child.inline(content)) {
