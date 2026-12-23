@@ -1534,9 +1534,9 @@ exists, tag and `ooxmlId` fills refuse with `provenance-unavailable`.
 
 ## Compare DOCX files into tracked changes
 
-`compareDocx` compares the body paragraph text of an original and a revised DOCX
-and returns the original with the differences as tracked insertions and
-deletions, attributed to the author and date you pass. Everything else in the
+`compareDocx` compares body paragraph text and supported run formatting in two
+DOCX files and returns the original with tracked changes attributed to the
+author and date you pass. Everything else in the
 package keeps the original's bytes.
 
 ```ts
@@ -1554,9 +1554,12 @@ if (result.ok) {
 }
 ```
 
-Only text inside body paragraphs whose structure is unchanged is compared.
+Only body paragraphs of unchanged structure are compared. `changes` lists text
+edits only and can be empty. In a successful
+result, each formatting change on shared text appears in `diagnostics` as a
+`formatting-change` entry with severity `info`.
 Whole-paragraph additions, removals and moves, table and content-control
-changes, formatting or style changes, field, hyperlink and object changes,
+changes, paragraph formatting or style definition changes, field, hyperlink and object changes,
 edits in paragraphs holding such content, and existing tracked changes return
 `{ ok: false, diagnostics }` and never a partial redline. Differences outside
 the body also block comparison, with a few exceptions for settings that do

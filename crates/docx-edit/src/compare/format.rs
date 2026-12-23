@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use docx_parse::{TextFormatting, Theme, XmlElement, merge_text_formatting, parse_run_properties};
 
 use super::package::parse;
-use super::xml::{Namespaces, run_text};
+use super::xml::{Namespaces, is_bookkeeping_element, run_text};
 
 /// Run formatting as runs of equal formatting: `(units, readings)`, where the readings are
 /// [`RunStyles::effective`]'s.
@@ -231,7 +231,7 @@ impl Read<'_> {
                     .map(str::to_owned);
                 true
             }
-            Some("r") => self.run(child, ns),
+            Some("r") => self.run(child, ns, view),
             Some("ins") if view == View::Accepted => {
                 child.child_elements().all(|run| self.wrapped(run, ns))
             }
@@ -240,7 +240,7 @@ impl Read<'_> {
             }
             Some("ins") if view == View::Original => true,
             Some("del") if view == View::Accepted => true,
-            Some("proofErr") => true,
+            name if is_bookkeeping_element(name) => true,
             _ => false,
         };
         ns.leave(mark);
@@ -249,12 +249,15 @@ impl Read<'_> {
 
     fn wrapped(&mut self, run: &XmlElement, ns: &mut Namespaces) -> bool {
         let mark = ns.enter(run);
-        let complete = ns.w_local(run) == Some("r") && self.run(run, ns);
+        let complete = match ns.w_local(run) {
+            Some("r") => self.run(run, ns, View::Plain),
+            name => is_bookkeeping_element(name),
+        };
         ns.leave(mark);
         complete
     }
 
-    fn run(&mut self, run: &XmlElement, ns: &mut Namespaces) -> bool {
+    fn run(&mut self, run: &XmlElement, ns: &mut Namespaces, view: View) -> bool {
         let mut direct = None;
         let mut units = 0u32;
         for child in run.child_elements() {
@@ -262,12 +265,19 @@ impl Read<'_> {
             let local = ns.w_local(child);
             ns.leave(mark);
             match local {
-                Some("rPr") => direct = parse_run_properties(Some(child), Some(&self.styles.theme)),
+                Some("rPr") => {
+                    let properties = match (view, child.child("w", "rPrChange")) {
+                        (View::Plain, Some(_)) => return false,
+                        (View::Original, Some(change)) => change.child("w", "rPr"),
+                        _ => Some(child),
+                    };
+                    direct = parse_run_properties(properties, Some(&self.styles.theme));
+                }
                 Some("t" | "delText") => {
                     units += run_text(child).encode_utf16().count() as u32;
                 }
                 Some("tab" | "softHyphen" | "noBreakHyphen" | "br") => units += 1,
-                Some("lastRenderedPageBreak") => {}
+                name if is_bookkeeping_element(name) => {}
                 _ => return false,
             }
         }

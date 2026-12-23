@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use ooxml_opc::PackageBytes;
 use serde_json::json;
 
@@ -108,6 +109,8 @@ impl EditSessionCore {
     /// then pass the saved bytes to [`EditSessionCore::finish_compared_docx_json`], or the save
     /// failure to [`EditSessionCore::fail_compared_docx_json`]. Malformed options and internal
     /// failures throw.
+    /// A refusal with a `standalone` field carries the finished result for a pair with formatting
+    /// changes.
     pub fn compare_docx_json(
         &self,
         original: &[u8],
@@ -115,7 +118,8 @@ impl EditSessionCore {
         options: &str,
     ) -> EngineResult<String> {
         self.awaiting_comment_baseline.set(false);
-        let options = match crate::compare::parse_options(options).map_err(EngineError::message)? {
+        let wire = options;
+        let options = match crate::compare::parse_options(wire).map_err(EngineError::message)? {
             Ok(options) => options,
             Err(diagnostic) => {
                 return crate::compare::refused_json(diagnostic).map_err(EngineError::message);
@@ -132,6 +136,19 @@ impl EditSessionCore {
         let json = outcome
             .to_json(&options.limits)
             .map_err(EngineError::message)?;
+        if let CompareOutcome::Refused(diagnostics) = &outcome
+            && diagnostics.needs_composer
+        {
+            let (result, bytes) = crate::compare::compare_docx_json(original, revised, wire)
+                .map_err(EngineError::message)?;
+            let mut refusal: serde_json::Value =
+                serde_json::from_str(&json).map_err(EngineError::message)?;
+            refusal["standalone"] = json!({
+                "result": result,
+                "docx": bytes.map(|b| base64::engine::general_purpose::STANDARD.encode(b)),
+            });
+            return serde_json::to_string(&refusal).map_err(EngineError::message);
+        }
         if let CompareOutcome::Applied(applied) = outcome {
             self.engine.set_relayout_trigger(RelayoutTrigger::Open);
             self.docx_source.replace(Some(PackageBytes::from(original)));
