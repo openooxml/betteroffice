@@ -398,24 +398,12 @@ fn section(kind: &str) -> String {
 }
 
 fn render_body(body: &str) -> Value {
-    let bytes = fixture::with_body(body);
-    let engine = EngineSession::new(9410);
-    seed_from_docx(engine.doc(), &bytes).unwrap();
-    render_sections(&engine, &section_layout_request(&bytes))
+    render_package(fixture::with_body(body))
 }
 
-fn render_sections(engine: &EngineSession, request: &Value) -> Value {
-    serde_json::from_str(
-        &engine
-            .layout_document_with_regions_json(&request.to_string())
-            .unwrap(),
-    )
-    .unwrap()
-}
-
-fn section_layout_request(bytes: &[u8]) -> Value {
+fn render_package(bytes: Vec<u8>) -> Value {
     let font = docx_layout::register_measure_font(fixture::FONT).unwrap();
-    let package = docx_parse::parse_docx_s9_wire(bytes, Default::default())
+    let package = docx_parse::parse_docx_s9_wire(&bytes, Default::default())
         .unwrap()
         .document
         .package;
@@ -427,14 +415,24 @@ fn section_layout_request(bytes: &[u8]) -> Value {
         .map(|section| json!({"properties": section.properties}))
         .collect();
     sections.push(json!({"properties": package.document.final_section_properties}));
-    json!({
-        "bodyStory": "body", "renderEnv": {},
-        "regions": {"sections": sections, "settings": package.settings},
-        "measurement": {
-            "fontChains": {"arial|0|0": [font]},
-            "defaults": {"fontFamily": "Arial", "fontSize": 12}
-        }
-    })
+    let engine = EngineSession::new(9410);
+    docx_edit::seed_from_docx(engine.doc(), &bytes).unwrap();
+    serde_json::from_str(
+        &engine
+            .layout_document_with_regions_json(
+                &json!({
+                    "bodyStory": "body", "renderEnv": {},
+                    "regions": {"sections": sections, "settings": package.settings},
+                    "measurement": {
+                        "fontChains": {"arial|0|0": [font]},
+                        "defaults": {"fontFamily": "Arial", "fontSize": 12}
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap(),
+    )
+    .unwrap()
 }
 
 fn text_page(output: &Value, text: &str) -> u64 {
@@ -604,6 +602,39 @@ fn a_framed_section_end_keeps_its_page_break_after_the_section_break() {
     let output = render_body(&body.replace("<w:pPr>", &format!("<w:pPr>{frame}")));
     assert_eq!(output["measured"][4]["block"]["kind"], "sectionBreak");
     assert_eq!(output["measured"][5]["block"]["kind"], "pageBreak");
+}
+
+fn render_sections(engine: &EngineSession, request: &Value) -> Value {
+    serde_json::from_str(
+        &engine
+            .layout_document_with_regions_json(&request.to_string())
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+fn section_layout_request(bytes: &[u8]) -> Value {
+    let font = docx_layout::register_measure_font(fixture::FONT).unwrap();
+    let package = docx_parse::parse_docx_s9_wire(bytes, Default::default())
+        .unwrap()
+        .document
+        .package;
+    let mut sections: Vec<_> = package
+        .document
+        .sections
+        .unwrap_or_default()
+        .into_iter()
+        .map(|section| json!({"properties": section.properties}))
+        .collect();
+    sections.push(json!({"properties": package.document.final_section_properties}));
+    json!({
+        "bodyStory": "body", "renderEnv": {},
+        "regions": {"sections": sections, "settings": package.settings},
+        "measurement": {
+            "fontChains": {"arial|0|0": [font]},
+            "defaults": {"fontFamily": "Arial", "fontSize": 12}
+        }
+    })
 }
 
 fn section_end_session(content: &str) -> (EngineSession, Value) {
