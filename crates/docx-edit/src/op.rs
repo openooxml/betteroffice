@@ -170,9 +170,9 @@ pub struct Receipt {
 /// The receipt of [`crate::EditingDoc::split_paragraph`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct SplitReceipt {
-    /// The paragraph ending at the newly inserted pilcrow. Keeps the ORIGINAL paraId.
+    /// The first half keeps the original ID unless the paragraph closes a section.
     pub first_para_id: ParagraphId,
-    /// The paragraph ending at the original pilcrow, re-minted with a fresh paraId.
+    /// The second half keeps the original ID when the paragraph closes a section.
     pub second_para_id: ParagraphId,
     /// Revision IDs stamped by this op (suggesting mode).
     pub revision_ids: Vec<RevisionId>,

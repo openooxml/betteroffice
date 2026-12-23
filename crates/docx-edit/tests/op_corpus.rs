@@ -653,6 +653,7 @@ fn split_first_half_keeps_original_para_id_and_full_ppr() {
         },
     )
     .unwrap();
+    let mut properties = doc.paragraphs("body").unwrap().remove(0).properties;
     let split = doc
         .split_paragraph(&ctx(), Position::new("body", 5), None)
         .unwrap();
@@ -678,6 +679,167 @@ fn split_first_half_keeps_original_para_id_and_full_ppr() {
         Some(&Any::from("center"))
     );
     assert_eq!(paragraphs[1].properties.get("borders"), None);
+    assert_eq!(paragraphs[0].properties, properties);
+    properties.remove("borders");
+    assert_eq!(paragraphs[1].properties, properties);
+}
+
+fn section_story() -> (EditingDoc, Vec<ParagraphId>) {
+    let doc = EditingDoc::new(7);
+    let ids = doc
+        .seed_story(
+            "body",
+            &["A", "Ending", "Tail"].map(|text| SeedParagraph {
+                text: text.into(),
+                p_style: "Normal".into(),
+                alignment: "left".into(),
+            }),
+        )
+        .unwrap();
+    doc.persist_paragraph_ids().unwrap();
+    doc.set_paragraph_attr(&ids[1], "sectPr", Any::from_json("{}").unwrap())
+        .unwrap();
+    (doc, ids)
+}
+
+#[test]
+fn enter_leaves_the_section_and_both_ids_on_the_original_end() {
+    let next = ResolvedStyleProjection {
+        known: true,
+        style_id: "BodyText".into(),
+        paragraph_attrs: BTreeMap::from([("sectPr".into(), Any::Null)]),
+        ..Default::default()
+    };
+    for (offset, style) in [(0, None), (3, None), (6, None), (6, Some(&next))] {
+        let (doc, ids) = section_story();
+        doc.set_paragraph_attr(&ids[1], "sectionBreakType", Any::from("nextPage"))
+            .unwrap();
+        doc.set_paragraph_attr(&ids[1], "borders", Any::from("boxed"))
+            .unwrap();
+        doc.set_section_margins(&ctx(), &ids[1], r#"{"marginLeft":1800}"#)
+            .unwrap();
+        let before = doc.paragraphs("body").unwrap();
+        let margins = doc.section_margins_json();
+        let original = identities(&doc);
+        let split = doc
+            .split_paragraph(&ctx(), Position::new("body", 2 + offset), style)
+            .unwrap();
+        let paragraphs = doc.paragraphs("body").unwrap();
+        let first = &paragraphs[1];
+        let second = &paragraphs[2];
+        assert_eq!(first.para_id, split.first_para_id);
+        assert_eq!(second.para_id, split.second_para_id);
+        assert_eq!(second.para_id, ids[1]);
+        let after = identities(&doc);
+        assert_eq!(after[2], original[1]);
+        assert!(after[1].1.is_some() && after[1].1 != original[1].1);
+        assert_eq!(first.properties["borders"], Any::from("boxed"));
+        assert!(!second.properties.contains_key("borders"));
+        assert_eq!(second.properties.contains_key("alignment"), offset < 6);
+        for key in ["sectPr", "sectionBreakType"] {
+            assert!(!first.properties.contains_key(key));
+            assert_eq!(second.properties[key], before[1].properties[key]);
+        }
+        if let Some(style) = style {
+            assert_eq!(
+                second.properties["pStyle"],
+                Any::from(style.style_id.as_str())
+            );
+        }
+        doc.merge_paragraphs(&ctx(), &ids[1], MergeDirection::Backward)
+            .unwrap();
+        assert_eq!(doc.paragraphs("body").unwrap(), before);
+        assert_eq!(identities(&doc), original);
+        assert_eq!(doc.section_margins_json(), margins);
+    }
+}
+
+#[test]
+fn reopening_after_enter_at_a_section_end_keeps_both_paragraph_keys_reserved() {
+    let (doc, id) = doc_with("Ending");
+    doc.set_paragraph_attr(&id, "sectPr", Any::from_json("{}").unwrap())
+        .unwrap();
+    let split = doc
+        .split_paragraph(&ctx(), Position::new("body", 3), None)
+        .unwrap();
+    let (original, allocated) = split.first_para_id.split_once('~').unwrap();
+    assert_eq!(original, id);
+    let restored = EditingDoc::new(7);
+    restored
+        .apply_update_v1(&doc.encode_state_as_update_v1())
+        .unwrap();
+    for story in ["header", "footer"] {
+        let next = restored.create_story(story, "", "Normal", "left").unwrap();
+        assert_ne!(next, original);
+        assert_ne!(next, allocated);
+    }
+}
+
+#[test]
+fn accepting_or_rejecting_a_suggested_split_keeps_the_same_section_end() {
+    for accept in [false, true] {
+        let (doc, id) = doc_with("Ending");
+        doc.set_paragraph_attr(&id, "_sectionProperties", Any::from_json("{}").unwrap())
+            .unwrap();
+        let split = doc
+            .split_paragraph(&sug("Ada"), Position::new("body", 3), None)
+            .unwrap();
+        assert_eq!(split.second_para_id, id);
+        let target = ChangeTarget::Revision(split.revision_ids[0].clone());
+        if accept {
+            doc.accept_change(&ctx(), &target).unwrap();
+        } else {
+            doc.reject_change(&ctx(), &target).unwrap();
+        }
+        let paragraphs = doc.paragraphs("body").unwrap();
+        assert_eq!(paragraphs.len(), if accept { 2 } else { 1 });
+        for p in paragraphs {
+            assert_eq!(active(&p.properties, "_sectionProperties"), p.para_id == id);
+            assert!(!active(&p.properties, "pPrIns"));
+        }
+    }
+}
+
+#[test]
+fn concurrent_splits_and_joins_before_a_section_end_keep_one_boundary() {
+    for join in [false, true] {
+        let (a, ids) = section_story();
+        let b = EditingDoc::new(8);
+        b.apply_update_v1(&a.encode_state_as_update_v1()).unwrap();
+        let original = identities(&a)[1].clone();
+        a.split_paragraph(&ctx(), Position::new("body", 5), None)
+            .unwrap();
+        if join {
+            b.merge_paragraphs(&ctx(), &ids[0], MergeDirection::Forward)
+                .unwrap();
+            assert_eq!(identities(&b)[0], original);
+        } else {
+            b.split_paragraph(&ctx(), Position::new("body", 5), None)
+                .unwrap();
+        }
+        let from_a = a.encode_state_as_update_v1();
+        a.apply_update_v1(&b.encode_state_as_update_v1()).unwrap();
+        b.apply_update_v1(&from_a).unwrap();
+        let paragraphs = a.paragraphs("body").unwrap();
+        assert_eq!(paragraphs, b.paragraphs("body").unwrap());
+        assert_eq!(identities(&a), identities(&b));
+        assert_eq!(identities(&a)[paragraphs.len() - 2], original);
+        for p in paragraphs {
+            assert_eq!(active(&p.properties, "sectPr"), p.para_id == ids[1]);
+        }
+    }
+}
+
+#[test]
+fn inserting_a_table_reports_the_new_paragraph_before_the_section_end() {
+    let (doc, ids) = section_story();
+    let receipt = doc
+        .insert_table(&ctx(), Position::new("body", 5), 1, 1)
+        .unwrap();
+    let paragraphs = doc.paragraphs("body").unwrap();
+    assert_eq!(receipt.new_para_ids[0], paragraphs[1].para_id);
+    assert_ne!(receipt.new_para_ids[0], ids[1]);
+    assert_eq!(paragraphs[2].para_id, ids[1]);
 }
 
 #[test]

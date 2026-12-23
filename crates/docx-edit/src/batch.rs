@@ -3360,8 +3360,14 @@ fn execute(stage: &EditingDoc, steps: &[Planned]) -> EditResult<Vec<Option<Execu
                 let ctx = EditCtx::local("", "");
                 let result = (|| {
                     if *split {
-                        let split = stage.split_paragraph(&ctx, Position::new(story, *at), None)?;
-                        outcome.new_ids.push(split.second_para_id);
+                        let split = stage.split_paragraph_in_transaction(
+                            &ctx,
+                            &mut stage.transact_for(&ctx),
+                            Position::new(story, *at),
+                            None,
+                            None,
+                        )?;
+                        outcome.new_ids.push(split.into_new_id());
                         outcome.inserted_offset = 1;
                     }
                     stage.insert_embed(

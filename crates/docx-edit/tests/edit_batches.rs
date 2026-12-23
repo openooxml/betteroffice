@@ -4766,14 +4766,26 @@ fn page_break_after_preserves_the_body_and_section_boundaries() {
         );
         assert_eq!(applied.changed_stories, ["body"]);
         assert_eq!(accepted(&doc), expected.to_vec());
-        assert_eq!(properties(&doc, "00000002"), section);
-        let break_id = applied.receipts[0]
-            .new_paragraphs
-            .first()
-            .map_or(id, |paragraph| paragraph.para_id.as_str());
         let ids = para_ids(&doc);
         let slot = ids.iter().position(|para_id| para_id == id).unwrap();
-        assert_eq!(ids[slot + usize::from(new_count != 0)], break_id);
+        let created = &applied.receipts[0].new_paragraphs;
+        let break_id = if id == "00000002" {
+            assert_eq!(created[0].para_id, ids[slot - 1]);
+            let first = properties(&doc, &created[0].para_id);
+            let closing = properties(&doc, id);
+            for key in ["sectPr", "sectionBreakType"] {
+                assert!(!first.contains_key(key));
+                assert_eq!(closing.get(key), section.get(key));
+            }
+            id
+        } else {
+            assert_eq!(properties(&doc, "00000002"), section);
+            let break_id = created
+                .first()
+                .map_or(id, |paragraph| paragraph.para_id.as_str());
+            assert_eq!(ids[slot + usize::from(new_count != 0)], break_id);
+            break_id
+        };
         let segments = doc.paragraph_segments("body", break_id).unwrap().unwrap();
         assert!(matches!(
             &segments[..],

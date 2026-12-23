@@ -395,6 +395,19 @@ describe("a foreign element holding content between 'Hel' and 'lo'", () => {
   const inner = `${SOURCE.t('Hel')}${FOREIGN}${SOURCE.t('lo')}`;
 
   for (const [loader, load] of LOADERS) {
+    for (const offsets of [[2], [5], [4, 2]]) {
+      it(`${loader}: Enter at ${offsets.join(' then ')} in a section end keeps the foreign element in the first paragraph`, async () => {
+        const { session, base } = await load(docx(`<w:pPr>${SECTION}</w:pPr>${inner}`));
+        for (const offset of offsets) splitAt(offset)(session, session.paragraphs('body')[0]!.paraId);
+        const xml = await savedAsTheEditorSaves(session, base);
+        const paragraphs = xml.split('</w:p>');
+        expect(xml.split(FOREIGN)).toHaveLength(2);
+        expect(paragraphs[0]!.split(FOREIGN).map(texts)).toEqual(offsets.at(-1) === 2 ? ['He', ''] : ['Hel', 'lo']);
+        expect(paragraphs[offsets.length]).toContain('<w:sectPr');
+        expect(texts(paragraphs[offsets.length]!)).toBe('Hello'.slice(offsets[0]));
+      });
+    }
+
     it(`${loader}: it takes no story unit and the paragraph is found as 'Hello'`, async () => {
       const { session } = await load(docx(inner));
       expect(session.paragraphs('body').map(entry => entry.text)).toEqual(['Hello', 'Other']);

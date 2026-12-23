@@ -3871,6 +3871,21 @@ test('page breaks land past leading blocks on both session kinds', async () => {
   } finally { remote.destroy(); client.destroy(); }
 }, TIMEOUT);
 
+test('a page break at a final section mark returns the paragraph containing the break', async () => {
+  const { client, engine, point } = await openWorker();
+  const peer = await createYrsSession({ clientId: 8325 });
+  try {
+    engine.setParagraphAttrs({ story: 'body', start: point, end: point }, { other: { sectPr: { marginLeft: 720 } } });
+    peer.loadState(engine.encodeState());
+    for (const session of [engine, peer]) {
+      const target = session.insertPageBreak(point);
+      const paragraphs = session.paragraphs('body');
+      expect(paragraphs.at(-1)!.paraId).toBe(point.paraId);
+      expect(target).toEqual({ story: 'body', paraId: paragraphs[1]!.paraId, offset: 0 });
+    }
+  } finally { peer.destroy(); client.destroy(); }
+}, TIMEOUT);
+
 test('a legacy page break inside a paragraph splits it before the break', async () => {
   const { client, engine } = await openWorker({ bodyXml: '<w:p><w:r><w:t>Seed</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>' });
   const remote = await createYrsSession({ clientId: 8313 });
@@ -4318,6 +4333,101 @@ function savedSectionMargins(bytes: ArrayBuffer): [string, string | null, number
 
 const sectionStarts = (engine: Awaited<ReturnType<typeof openWorker>>['engine']) => engine.sectionProperties().sections
   .map(({ properties }): [string | null, number | null] => [properties.sectionStart ?? null, properties.marginLeft ?? null]);
+
+const endingSection = {
+  bodyXml: sectionParagraph(1, 'Ending', sectionXml('nextPage', 1800)) + sectionParagraph(2, 'Tail'),
+  sectPr: '<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="10500" w:h="15840"/><w:pgMar w:left="2100"/></w:sectPr>',
+};
+
+test('Enter in a closing paragraph keeps two pages and Backspace restores the same sections and margins', async () => {
+  const { client, engine, point } = await openWorker({ ...endingSection, prepare(engine) {
+    const paraId = engine.paragraphs('body')[0]!.paraId;
+    engine.setSectionMargins(paraId, { marginLeft: 2400 });
+    return { story: 'body', paraId, offset: 3 };
+  } });
+  try {
+    const before = engine.sectionProperties().sections;
+    const split = await client.edit(intent(1, 0, 'paragraphBreak', {}));
+    expect(split.selection!.focus).toMatchObject({ paraId: point.paraId, offset: 0 });
+    expect(engine.paragraphs('body').map(p => p.text)).toEqual(['End', 'ing', 'Tail']);
+    expect(engine.sectionProperties().sections).toEqual(before);
+    const frame = applyFrameDeltaOwned(null, decodeFrameDelta((await client.requestFullFrame()).frame!.payload.frame));
+    expect(pageTexts(frame)).toEqual(['Ending', 'Tail']);
+    expect(savedSectionMargins((await client.save({ comments: [] })).bytes)).toEqual([
+      ['ing', 'nextPage', 2400], ['', 'nextPage', 2100],
+    ]);
+    const joined = await client.edit(intent(2, split.version, 'deleteBackward', {}));
+    expect(joined.selection!.focus).toMatchObject(point);
+    expect(engine.paragraphs('body').map(p => p.text)).toEqual(['Ending', 'Tail']);
+    expect(engine.sectionProperties().sections).toEqual(before);
+    expect(savedSectionMargins((await client.save({ comments: [] })).bytes)).toEqual([
+      ['Ending', 'nextPage', 2400], ['', 'nextPage', 2100],
+    ]);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a comment, a peer selection and the scroll position stay on the first half when Enter splits a section end', async () => {
+  const { client, engine, point } = await openWorker(endingSection);
+  const peer = await createYrsSession({ clientId: 8323 });
+  try {
+    const range = { story: 'body', start: { paraId: point.paraId, offset: 0 }, end: { paraId: point.paraId, offset: 2 } };
+    const added = await client.edit(intent(1, 0, 'addComment', { ranges: [range], author: 'Ada', date: '2026-01-01',
+      body: 'Note', expectVersion: engine.proposalEngine.version() }));
+    peer.loadState(engine.encodeState());
+    peer.setSelection({ ...point, offset: 1 }, { ...point, offset: 2 });
+    const selection = peer.encodeSelection()!;
+    const viewport = engine.encodeStickyPosition({ ...point, offset: 1 });
+    const at = { ...point, offset: 3 };
+    await client.edit(intent(2, added.version, 'paragraphBreak', { selection: { anchor: at, focus: at } }));
+    peer.applyUpdate(engine.encodeStateAsUpdate(peer.encodeStateVector()));
+    const first = engine.paragraphs('body')[0]!;
+    expect(first.text).toBe('End');
+    expect(first.paraId).not.toBe(point.paraId);
+    expect(engine.resolveComment(engine.listComments()[0]!.id)).toEqual([{ story: 'body', start: 0, end: 2 }]);
+    expect(peer.resolveSelection(selection)).toEqual({
+      anchor: { story: 'body', paraId: first.paraId, offset: 1 },
+      head: { story: 'body', paraId: first.paraId, offset: 2 },
+    });
+    expect(engine.resolveStickyPosition(viewport)).toEqual({ story: 'body', paraId: first.paraId, offset: 1 });
+  } finally { peer.destroy(); client.destroy(); }
+}, TIMEOUT);
+
+test('concurrent typing stays before the split in a section closing paragraph', async () => {
+  const { client, engine, point } = await openWorker(endingSection);
+  const peer = await createYrsSession({ clientId: 8324 });
+  try {
+    peer.loadState(engine.encodeState());
+    peer.insertText({ ...point, offset: 1 }, '+');
+    const at = { ...point, offset: 3 };
+    await client.edit(intent(1, 0, 'paragraphBreak', { selection: { anchor: at, focus: at } }));
+    await client.applyRemoteUpdate(peer.encodeStateAsUpdate(engine.encodeStateVector()));
+    peer.applyUpdate(engine.encodeStateAsUpdate(peer.encodeStateVector()));
+    expect(engine.paragraphs('body').map(p => p.text)).toEqual(['E+nd', 'ing', 'Tail']);
+    expect(peer.paragraphs('body')).toEqual(engine.paragraphs('body'));
+    expect(sectionStarts(engine)).toEqual([['nextPage', 1800], ['nextPage', 2100]]);
+  } finally { peer.destroy(); client.destroy(); }
+}, TIMEOUT);
+
+for (const suggested of [false, true]) test(`Enter ${suggested ? 'in suggesting mode ' : ''}keeps a tracked section change once in a closing paragraph`, async () => {
+  const change = '<w:sectPrChange w:id="1382" w:author="Ann" w:date="2026-10-01T09:00:00Z"><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:sectPrChange>';
+  const { client, engine, point } = await openWorker({
+    bodyXml: `<w:p w14:paraId="00000001"><w:pPr><w:sectPr><w:pgSz w:w="10500" w:h="15840"/>${change}</w:sectPr></w:pPr><w:r><w:t xml:space="preserve">Head </w:t></w:r>` +
+      '<w:ins w:id="1381" w:author="Bob" w:date="2026-10-02T10:00:00Z"><w:r><w:t>bob</w:t></w:r></w:ins></w:p>' + sectionParagraph(2, 'Tail'),
+  });
+  try {
+    const at = { ...point, offset: 2 };
+    const split = await client.edit(intent(1, 0, 'paragraphBreak', {
+      selection: { anchor: at, focus: at }, ...(suggested ? { suggesting: { name: 'Cid', date: '2026-12-01' } } : {}),
+    }));
+    expect(split.outcomes[0]?.status).toBe('applied');
+    expect(engine.paragraphs('body').map(paragraph => paragraph.text)).toEqual(['He', 'ad bob', 'Tail']);
+    const xml = savedDocumentXml((await client.save({ comments: [] })).bytes);
+    const paragraphs = xml.match(/<w:p\b(?!Pr)[^>]*>[\s\S]*?<\/w:p>/g)!;
+    expect(paragraphs.map(paragraph => paragraph.split('<w:sectPrChange ').length - 1)).toEqual([0, 1, 0]);
+    expect(paragraphs[1]).toContain(change);
+    expect(paragraphs[1]).toContain('w:author="Bob"');
+  } finally { client.destroy(); }
+}, TIMEOUT);
 
 test('a remote section boundary shift keeps every section its own properties through a local break', async () => {
   const bodyXml = sectionParagraph(1, 'FirstMore', sectionXml('continuous', 1800)) + sectionParagraph(2, 'Second', sectionXml('nextPage', 2800)) +
