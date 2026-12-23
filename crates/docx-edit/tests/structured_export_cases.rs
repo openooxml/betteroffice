@@ -7,10 +7,11 @@ mod fixture;
 
 use docx_edit::session::free;
 use docx_edit::structured::{
-    Anchor, Block, BlockKind, CachedResult, DiagnosticCode, DocxStructuredContent, ExportOptions,
-    FormattingMark, Inline, InlineKind, MarkdownContent, MarkdownOptions, RevisionKind,
-    RevisionView, StoryKind, StorySelection, UnlocatedReason, VerticalMerge, export_docx_markdown,
-    export_docx_structured, export_package_structured, render_docx_markdown,
+    Anchor, Block, BlockKind, CachedResult, Diagnostic, DiagnosticCode, DocxStructuredContent,
+    ExportError, ExportFailureCode, ExportOptions, FormattingMark, Inline, InlineKind,
+    MAX_BYTES_LIMIT, MarkdownContent, MarkdownOptions, RevisionKind, RevisionView, StoryKind,
+    StorySelection, UnlocatedReason, VerticalMerge, export_docx_markdown, export_docx_structured,
+    export_package_structured, render_docx_markdown,
 };
 use docx_edit::{EditCtx, EditingDoc, InlineFormatDelta, RawOp, StoryRange, seed_from_docx};
 use fixture::{Package, image, para, run};
@@ -217,6 +218,439 @@ fn tables(content: &DocxStructuredContent) -> Vec<&docx_edit::structured::TableD
             _ => None,
         })
         .collect()
+}
+
+fn table_xml(rows: usize, columns: usize, merged: bool) -> String {
+    let grid = r#"<w:gridCol w:w="900"/>"#.repeat(columns);
+    let mut xml = format!("<w:tbl><w:tblGrid>{grid}</w:tblGrid>");
+    for row in 0..rows {
+        xml.push_str("<w:tr>");
+        for column in 0..columns {
+            let merge = match (merged, row, column) {
+                (true, 0, 0) => r#"<w:vMerge w:val="restart"/>"#,
+                (true, _, 0) => "<w:vMerge/>",
+                _ => "",
+            };
+            let id = format!("3{:07X}", row * columns + column);
+            let content = para(&id, &run(&format!("R{row}C{column}")));
+            xml.push_str(&format!("<w:tc><w:tcPr>{merge}</w:tcPr>{content}</w:tc>"));
+        }
+        xml.push_str("</w:tr>");
+    }
+    xml.push_str("</w:tbl>");
+    xml
+}
+
+fn around_table(table: &str) -> Vec<u8> {
+    Package::new(&format!(
+        "{}{table}{}",
+        para("31000000", &run("Before")),
+        para("31000001", &run("After"))
+    ))
+    .bytes()
+}
+
+#[test]
+fn the_byte_limit_keeps_the_longest_prefix_of_numbered_rows() {
+    let cell: String = (0..40)
+        .map(|index| {
+            let color = if index % 2 == 0 { "FF0000" } else { "0000FF" };
+            format!(r#"<w:r><w:rPr><w:color w:val="{color}"/></w:rPr><w:t>x</w:t></w:r>"#)
+        })
+        .collect();
+    let row = format!(
+        "<w:tr>{}</w:tr>",
+        format!("<w:tc><w:p>{cell}</w:p></w:tc>").repeat(10)
+    );
+    let split = format!(
+        "<w:tbl><w:tblGrid>{}</w:tblGrid>{}</w:tbl>",
+        r#"<w:gridCol w:w="900"/>"#.repeat(10),
+        row.repeat(200)
+    );
+    for table in [table_xml(200, 10, false), split] {
+        assert_longest_prefix(&around_table(&table));
+    }
+}
+
+fn assert_longest_prefix(bytes: &[u8]) {
+    let full = export(bytes, &options(RevisionView::Accepted));
+    let rows = &tables(&full)[0].rows;
+    assert_eq!(rows.len(), 200);
+    let limit = 1_048_576;
+    let mut limited = ExportOptions {
+        max_bytes: Some(limit),
+        ..options(RevisionView::Accepted)
+    };
+    let mut cut = export(bytes, &limited);
+    assert!(cut.truncated);
+    assert_eq!(count(&cut, DiagnosticCode::Truncated), 1);
+    assert_eq!(body(&cut).len(), 2);
+    assert_eq!(body(&cut)[0], body(&full)[0]);
+    let kept = tables(&cut)[0].rows.len();
+    assert!((1..200).contains(&kept));
+    assert_eq!(tables(&cut)[0].rows, rows[..kept]);
+    let size = serde_json::to_vec(&cut).unwrap().len();
+    assert!(size <= limit as usize);
+    limited.max_bytes = Some(size as u32);
+    assert_eq!(export(bytes, &limited), cut);
+    let BlockKind::Table { table } = &mut cut.stories[0].blocks[1].content else {
+        panic!("expected the table after Before");
+    };
+    table.rows.push(rows[kept].clone());
+    assert!(serde_json::to_vec(&cut).unwrap().len() > limit as usize);
+}
+
+#[test]
+fn a_span_past_the_last_row_does_not_cost_the_table_its_rows() {
+    let mut content = export(
+        &around_table(&table_xml(2, 2, true)),
+        &options(RevisionView::Accepted),
+    );
+    content.stories[0].blocks.truncate(2);
+    let BlockKind::Table { table } = &mut content.stories[0].blocks[1].content else {
+        panic!("expected the table after Before");
+    };
+    table.rows[1].cells[1].row_span = 2;
+    let BlockKind::Paragraph { paragraph } = &mut table.rows[1].cells[1].blocks[0].content else {
+        panic!("expected the paragraph of the cell");
+    };
+    paragraph.inlines[0].content = InlineKind::Text {
+        text: "x".repeat(2_000),
+    };
+    let full = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+    let limit = MarkdownOptions {
+        max_bytes: Some(full.markdown.len() as u32 - 1),
+    };
+    let cut = render_docx_markdown(&content, &limit).unwrap();
+    assert!(cut.truncated && cut.markdown.contains("R0C1"));
+}
+
+#[test]
+fn a_hidden_break_does_not_count_against_the_block_limit() {
+    let body = para("34000010", &run("Before")) + &para("34000011", &run("After"));
+    let doc = open(&Package::new(&body).bytes());
+    let deleted = RawOp::InsertEmbed {
+        index: doc.paragraph_mark_position("34000010").unwrap().index + 1,
+        kind: "pageBreak".to_owned(),
+        payload: Vec::new(),
+        attrs: [("del".into(), yrs::Any::from("1"))].into_iter().collect(),
+    };
+    doc.apply_raw_ops("body", vec![deleted], &EditCtx::local("", ""))
+        .unwrap();
+    for (view, truncated) in [
+        (RevisionView::Accepted, false),
+        (RevisionView::Markup, true),
+    ] {
+        let limited = ExportOptions {
+            max_blocks: Some(2),
+            ..options(view)
+        };
+        let content = doc.export_structured(&limited).unwrap().content;
+        assert_eq!(content.truncated, truncated);
+    }
+}
+
+#[test]
+fn markdown_that_fits_its_limit_exactly_is_whole() {
+    let long = para("34000000", &run(&"x".repeat(2_000)));
+    for xml in [
+        long.clone(),
+        long + &table_xml(3, 2, false),
+        table_xml(40, 2, true),
+        numbered("34000001", 1, 0, &"y".repeat(2_000)),
+    ] {
+        let content = export(
+            &Package::new(&xml).bytes(),
+            &options(RevisionView::Accepted),
+        );
+        let full = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+        let limited = |max_bytes: usize| {
+            let options = MarkdownOptions {
+                max_bytes: Some(max_bytes as u32),
+            };
+            render_docx_markdown(&content, &options).unwrap()
+        };
+        assert!(!full.truncated);
+        assert_eq!(limited(full.markdown.len()), full);
+        let cut = limited(full.markdown.len() - 1);
+        assert!(cut.truncated && cut.markdown.len() < full.markdown.len());
+    }
+}
+
+#[test]
+fn markdown_keeps_a_table_whose_json_exceeds_the_byte_limit() {
+    let bytes = around_table(&table_xml(200, 10, false));
+    let base = options(RevisionView::Accepted);
+    let limited = ExportOptions {
+        max_bytes: Some(1_048_576),
+        ..base.clone()
+    };
+    let full = export_docx_markdown(&bytes, &base).unwrap();
+    assert!(!full.truncated && full.markdown.ends_with("After\n"));
+    assert_eq!(export_docx_markdown(&bytes, &limited).unwrap(), full);
+    let json =
+        free::export_docx_markdown_json(&bytes, &serde_json::to_string(&limited).unwrap()).unwrap();
+    let result: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(result["content"], serde_json::to_value(&full).unwrap());
+
+    let doc = open(&bytes);
+    let full = doc.export_markdown(&base).unwrap();
+    assert!(!full.content.truncated && full.content.markdown.ends_with("After\n"));
+    assert_eq!(doc.export_markdown(&limited).unwrap(), full);
+}
+
+#[test]
+fn markdown_limits_match_rendering_the_whole_export() {
+    let mut xml = numbered("32000000", 1, 0, "Item");
+    xml.push_str(&numbered("32000001", 1, 0, &"\u{2003}".repeat(8_000)));
+    xml.push_str(&table_xml(40, 2, true));
+    for index in 0..100 {
+        xml.push_str(&para(&format!("33{index:06X}"), &run(&"é*".repeat(80))));
+    }
+    let bytes = around_table(&xml);
+    let base = options(RevisionView::Accepted);
+    let full = export(&bytes, &base);
+    assert!(!full.truncated);
+    assert_eq!(markers(&full).len(), 2);
+    for limit in [1_024, 4_096, 20_000] {
+        let max_bytes = Some(limit);
+        let expected = render_docx_markdown(&full, &MarkdownOptions { max_bytes }).unwrap();
+        let actual = export_docx_markdown(
+            &bytes,
+            &ExportOptions {
+                max_bytes,
+                ..base.clone()
+            },
+        )
+        .unwrap();
+        assert_eq!(actual.markdown, expected.markdown);
+        assert_eq!(actual.anchors, expected.anchors);
+        assert_eq!(actual.truncated, expected.truncated);
+        let notes = |diagnostics: &[Diagnostic]| -> Vec<Diagnostic> {
+            let cut = |note: &&Diagnostic| note.code == DiagnosticCode::Truncated;
+            diagnostics.iter().filter(cut).cloned().collect()
+        };
+        assert_eq!(notes(&actual.diagnostics), notes(&expected.diagnostics));
+    }
+}
+
+#[test]
+fn hidden_text_and_its_notes_do_not_count_against_the_markdown_limit() {
+    let secret = "secret".repeat(1_000);
+    let hidden = |content: &str| format!("<w:r><w:rPr><w:vanish/></w:rPr>{content}</w:r>");
+    let body = para(
+        "35000000",
+        &[
+            hidden(&format!("<w:t>{secret}</w:t>")),
+            hidden(r#"<w:footnoteReference w:id="1"/>"#),
+            run("Shown"),
+        ]
+        .concat(),
+    ) + &para("35000001", &run("After"));
+    let notes = format!(
+        r#"<w:footnotes {}><w:footnote w:id="1">{}</w:footnote></w:footnotes>"#,
+        fixture::NS,
+        para("35000002", &run(&secret))
+    );
+    let bytes = Package::new(&body)
+        .part(
+            "footnotes.xml",
+            "rIdNotes",
+            "footnotes",
+            "footnotes",
+            &notes,
+        )
+        .bytes();
+    let base = ExportOptions {
+        stories: Some(vec![StorySelection::Body, StorySelection::Footnotes]),
+        ..options(RevisionView::Accepted)
+    };
+    assert_eq!(export(&bytes, &base).stories.len(), 2);
+    let full = export_docx_markdown(&bytes, &base).unwrap();
+    assert!(!full.truncated && full.markdown.ends_with("After\n"));
+    assert!(!full.markdown.contains("secret"), "{}", full.markdown);
+    let limited = ExportOptions {
+        max_bytes: Some(1_024),
+        ..base
+    };
+    assert_eq!(export_docx_markdown(&bytes, &limited).unwrap(), full);
+}
+
+#[test]
+fn markdown_refuses_out_of_range_byte_limits() {
+    let bytes = around_table(&table_xml(1, 1, false));
+    let doc = open(&bytes);
+    for (limit, code) in [
+        (16, ExportFailureCode::InvalidOptions),
+        (MAX_BYTES_LIMIT + 1, ExportFailureCode::LimitExceeded),
+    ] {
+        let options = ExportOptions {
+            max_bytes: Some(limit),
+            ..options(RevisionView::Accepted)
+        };
+        let failure = doc.export_markdown(&options).unwrap_err().failure;
+        assert_eq!(failure.code, code);
+        assert_eq!(
+            export_docx_markdown(&bytes, &options),
+            Err(ExportError::Refused(failure))
+        );
+    }
+}
+
+#[test]
+fn the_default_block_limit_counts_before_the_table_and_each_cell_paragraph() {
+    let bytes = around_table(&table_xml(1_000, 10, false));
+    let content = export(&bytes, &options(RevisionView::Accepted));
+    assert!(content.truncated);
+    assert_eq!(body(&content).len(), 2);
+    let rows = &tables(&content)[0].rows;
+    assert_eq!(rows.len(), 999);
+    assert_eq!(labels(&rows[998].cells[9].blocks[0]), ["R998C9"]);
+}
+
+#[test]
+fn markdown_keeps_complete_pipe_and_html_rows_with_their_markers() {
+    for merged in [false, true] {
+        let bytes = around_table(&table_xml(50, 2, merged));
+        let mut content = export(&bytes, &options(RevisionView::Accepted));
+        let BlockKind::Table { table } = &mut content.stories[0].blocks[1].content else {
+            panic!("expected a table");
+        };
+        if merged {
+            table.rows[49].grid_after = 1;
+        }
+        let rendered = render_docx_markdown(
+            &content,
+            &MarkdownOptions {
+                max_bytes: Some(1_024),
+            },
+        )
+        .unwrap();
+        let text = &rendered.markdown;
+        assert!(rendered.truncated && text.len() <= 1_024, "{text}");
+        assert!(text.contains("R0C1") && !text.contains("After"), "{text}");
+        let kept = if merged {
+            assert!(text.ends_with("</tr>\n</table>\n"), "{text}");
+            let rows = text.matches("<tr>").count();
+            assert!(text.contains(&format!("rowspan=\"{rows}\"")), "{text}");
+            assert_eq!(rendered.anchors.len(), 3 + rows);
+            rows
+        } else {
+            assert!(text.contains("| --- | --- |\n") && text.ends_with(" |\n"));
+            let rows = text.lines().filter(|line| line.starts_with('|')).count() - 1;
+            assert_eq!(rendered.anchors.len(), 2 + 2 * rows);
+            rows
+        };
+        assert!(text.contains(&format!("R{}C1", kept - 1)));
+        assert!(!text.contains(&format!("R{kept}C1")));
+        assert_eq!(
+            text.matches("<!-- docx-export:").count(),
+            rendered.anchors.len()
+        );
+        for anchor in &rendered.anchors {
+            assert!(text.contains(&format!("<!-- {} -->", anchor.marker)));
+        }
+        assert!(
+            !rendered
+                .diagnostics
+                .iter()
+                .any(|note| note.code == DiagnosticCode::MarkdownLossy)
+        );
+        let mut prefix = content.clone();
+        prefix.stories[0].blocks.truncate(2);
+        let BlockKind::Table { table } = &mut prefix.stories[0].blocks[1].content else {
+            panic!("expected a table");
+        };
+        table.rows.truncate(kept + 1);
+        if merged {
+            table.rows[0].cells[0].row_span = (kept + 1) as u32;
+        }
+        let next = render_docx_markdown(&prefix, &MarkdownOptions::default()).unwrap();
+        assert!(next.markdown.len() > 1_024);
+        let exact = MarkdownOptions {
+            max_bytes: Some(next.markdown.len() as u32),
+        };
+        let cut = render_docx_markdown(&content, &exact).unwrap();
+        assert_eq!(cut.markdown, next.markdown);
+        assert_eq!(cut.anchors, next.anchors);
+    }
+}
+
+#[test]
+fn a_cut_clips_vertical_merges_on_the_source_grid_and_in_the_stream() {
+    let bytes = around_table(&table_xml(12, 2, true));
+    let limited = ExportOptions {
+        max_blocks: Some(5),
+        ..options(RevisionView::Accepted)
+    };
+    let source = export(&bytes, &limited);
+    let replica = EditingDoc::new(9090);
+    replica
+        .apply_update_v1(&open(&bytes).encode_state_as_update_v1())
+        .unwrap();
+    let stream = replica.export_structured(&limited).unwrap().content;
+    for content in [&source, &stream] {
+        assert!(content.truncated);
+        let rows = &tables(content)[0].rows;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].cells[0].row_span, 2);
+        let continuation = &rows[1].cells[0];
+        assert_eq!(continuation.vertical_merge, VerticalMerge::Continue);
+        assert_eq!(continuation.row_span, 0);
+        let origin = continuation.merge_origin.unwrap();
+        assert_eq!((origin.row, origin.column), (0, 0));
+    }
+    let omitted: Vec<_> = source
+        .diagnostics
+        .iter()
+        .filter(|note| note.code == DiagnosticCode::MergeContinuationContentOmitted)
+        .collect();
+    assert_eq!(omitted.len(), 1);
+    assert!(omitted[0].message.contains("row 1, column 0"));
+    let exact = ExportOptions {
+        max_bytes: Some(serde_json::to_vec(&source).unwrap().len() as u32),
+        ..options(RevisionView::Accepted)
+    };
+    assert_eq!(export(&bytes, &exact), source);
+}
+
+#[test]
+fn the_first_row_must_fit_and_a_control_must_fit_in_full() {
+    let table = table_xml(50, 2, false);
+    let control = format!(
+        r#"<w:sdt><w:sdtPr><w:id w:val="6"/></w:sdtPr><w:sdtContent>{table}</w:sdtContent></w:sdt>"#
+    );
+    let before = "<!-- docx-story: body body -->\n\n<!-- docx-export:0 -->\nBefore\n";
+    let wide = table_xml(2, 40, false);
+    for (xml, blocks, fits) in [(&table, 3, true), (&wide, 3, false), (&control, 6, false)] {
+        let bytes = around_table(xml);
+        let rendered = export_docx_markdown(
+            &bytes,
+            &ExportOptions {
+                max_blocks: Some(blocks),
+                ..options(RevisionView::Accepted)
+            },
+        )
+        .unwrap();
+        assert!(rendered.truncated);
+        assert_eq!(rendered.markdown, before);
+        assert_eq!(rendered.anchors.len(), 1);
+        let content = export(&bytes, &options(RevisionView::Accepted));
+        let rendered = render_docx_markdown(
+            &content,
+            &MarkdownOptions {
+                max_bytes: Some(1_024),
+            },
+        )
+        .unwrap();
+        assert!(rendered.truncated);
+        if fits {
+            assert!(rendered.markdown.contains("R0C1"));
+        } else {
+            assert_eq!(rendered.markdown, before);
+            assert_eq!(rendered.anchors.len(), 1);
+        }
+    }
 }
 
 #[test]
@@ -2317,7 +2751,11 @@ fn projected_field_results_stay_inside_their_field_in_result_order() {
         r#"<w:r><w:t xml:space="preserve"> C</w:t></w:r>"#
     );
     let xml = [
-        para("0F100001", &complex_field(" TOC \\o ", result)),
+        para(
+            "0F100001",
+            &(r#"<w:hyperlink w:anchor="_Toc1"><w:r><w:t>X</w:t></w:r></w:hyperlink>"#.to_owned()
+                + &complex_field(" TOC \\o ", result)),
+        ),
         para("0F100002", &run("After")),
     ]
     .concat();
@@ -2332,7 +2770,7 @@ fn projected_field_results_stay_inside_their_field_in_result_order() {
         let owner = paragraph(&content, "0F100001");
         assert_eq!(
             labels(owner),
-            ["<field>"],
+            ["X", "<field>"],
             "no result content escapes the field"
         );
         let anchor = field_anchor(owner);
