@@ -491,54 +491,101 @@ fn parts_known_only_by_their_usual_names_are_linked_where_they_are() {
     });
 }
 
-#[test]
-fn a_part_with_a_name_usual_for_another_kind_is_kept() {
+/// Two sheets that hold only a number, the second in the part `name`.
+fn two_sheets(name: &str, target: &str) -> Parts {
     let rels = "xl/_rels/workbook.xml.rels";
-    let mut source = parts();
-    source.retain(|(name, _)| name != "xl/calcChain.xml");
-    source = rewritten(source, rels, "calcChain", "unknown");
-    source = rewritten(source, "[Content_Types].xml", "calcChain", "unknown");
-    source = rewritten(source, rels, r#""sharedStrings.xml""#, r#""CalcChain.xml""#);
-    source = rewritten(
-        source,
-        "[Content_Types].xml",
-        "/xl/sharedStrings.xml",
-        "/xl/CalcChain.xml",
-    );
-    for (name, _) in &mut source {
-        if name == "xl/sharedStrings.xml" {
-            *name = "xl/CalcChain.xml".to_owned();
-        }
-    }
-    let mut book = open(&source);
-    type_in(&mut book, "B2", "50").unwrap();
-    let reopened = Workbook::open(&book.save().unwrap()).unwrap();
-    assert_eq!(reopened.model(), book.model());
-
     let number = |value: u32| {
         format!(
-            r#"<worksheet xmlns="{MAIN}"><sheetData><row r="1"><c r="A1"><v>{value}</v></c></row></sheetData></worksheet>"#
+            r#"<worksheet xmlns="{MAIN}"><sheetData><row r="1"><c r="A1" s="0"><v>{value}</v></c></row></sheetData></worksheet>"#
         )
+        .into_bytes()
     };
-    let mut source = parts();
-    source.retain(|(name, _)| {
-        name.starts_with("[Content")
-            || name.starts_with("_rels")
-            || name.starts_with("xl/workbook")
-            || name == rels
-    });
     let targets = relationships(&[
         ("rId1", "worksheet", "worksheets/sheet1.xml"),
-        ("rId2", "worksheet", "SharedStrings.xml"),
+        ("rId2", "worksheet", target),
     ]);
-    source.last_mut().unwrap().1 = targets.into_bytes();
-    source.push(("xl/worksheets/sheet1.xml".into(), number(1).into_bytes()));
-    source.push(("xl/SharedStrings.xml".into(), number(2).into_bytes()));
-    let mut book = open(&source);
-    type_in(&mut book, "B2", "50").unwrap();
-    let reopened = Workbook::open(&book.save().unwrap()).unwrap();
-    let cell = reopened.model().sheets[1].cell(CellRef::new(0, 0)).unwrap();
-    assert_eq!(cell.value, CellValue::Number { value: 2.0 });
+    let mut parts = parts();
+    parts.retain(|(own, _)| {
+        ["[Content_Types].xml", "_rels/.rels", "xl/workbook.xml"].contains(&own.as_str())
+    });
+    parts.extend([
+        (rels.to_owned(), targets.into_bytes()),
+        ("xl/worksheets/sheet1.xml".to_owned(), number(1)),
+        (name.to_owned(), number(2)),
+    ]);
+    parts
+}
+
+#[test]
+fn a_sheet_with_a_name_usual_for_another_kind_is_kept() {
+    for (name, target) in [
+        ("xl/SharedStrings.xml", "SharedStrings.xml"),
+        ("xl/Styles.xml", "Styles.xml"),
+        ("xl/styles.xml", "styles.xml"),
+        ("xl/theme/Theme1.xml", "theme/Theme1.xml"),
+        ("XL/SharedStrings.xml", "SharedStrings.xml"),
+    ] {
+        for input in ["50", "West"] {
+            let mut book = open(&two_sheets(name, target));
+            type_in(&mut book, "B2", input).unwrap();
+            let reopened = Workbook::open(&book.save().unwrap()).unwrap();
+            for (sheet, value) in [(0, 1.0), (1, 2.0)] {
+                let cell = reopened.model().sheets[sheet].cell(CellRef::new(0, 0));
+                assert_eq!(
+                    cell.map(|cell| &cell.value),
+                    Some(&CellValue::Number { value }),
+                    "{name}, {input}"
+                );
+            }
+        }
+    }
+}
+
+/// `parts` with one entry renamed, and its name in the relationships and types too.
+fn moved(parts: Parts, rels: &str, from: &str, to: &str) -> Parts {
+    let types = "[Content_Types].xml";
+    let mut parts = rewritten(parts, rels, &format!("{from}\""), &format!("{to}\""));
+    parts = rewritten(parts, types, &format!("/xl/{from}"), &format!("/xl/{to}"));
+    for (name, _) in &mut parts {
+        if *name == format!("xl/{from}") {
+            *name = format!("xl/{to}");
+        }
+    }
+    parts
+}
+
+#[test]
+fn a_part_with_a_name_usual_for_another_kind_is_kept() {
+    let workbook = "xl/_rels/workbook.xml.rels";
+    let without = |name: &str, kind: &str| {
+        let mut parts = parts();
+        parts.retain(|(own, _)| own != &format!("xl/{name}"));
+        let parts = rewritten(parts, workbook, kind, "unknown");
+        rewritten(parts, "[Content_Types].xml", kind, "unknown")
+    };
+    let no_chain = || without("calcChain.xml", "calcChain");
+    let sheet = "xl/worksheets/_rels/sheet1.xml.rels";
+    for source in [
+        moved(no_chain(), workbook, "sharedStrings.xml", "CalcChain.xml"),
+        moved(no_chain(), workbook, "styles.xml", "CalcChain.xml"),
+        moved(no_chain(), sheet, "comments1.xml", "CalcChain.xml"),
+    ] {
+        let kept = &source.iter().find(|(own, _)| own == "xl/CalcChain.xml");
+        let mut book = open(&source);
+        type_in(&mut book, "B2", "50").unwrap();
+        let saved = book.save().unwrap();
+        let parts = ooxml_opc::unzip_parts(&saved).unwrap();
+        assert_eq!(&parts.iter().find(|(own, _)| own == "xl/CalcChain.xml"), kept);
+        assert_eq!(Workbook::open(&saved).unwrap().model(), book.model());
+    }
+}
+
+#[test]
+fn two_sheets_that_spell_one_part_differently_are_refused() {
+    let parts = two_sheets("xl/worksheets/sheet9.xml", "worksheets/Sheet1.xml");
+    let source = ooxml_opc::rezip_parts(&parts).unwrap();
+    let error = Workbook::open(&source).err().unwrap().to_string();
+    assert!(error.contains("xl/worksheets/Sheet1.xml"), "{error}");
 }
 
 #[test]

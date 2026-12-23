@@ -1,7 +1,7 @@
 //! spreadsheetml -> `xlsx_model::Workbook`. streaming; nothing is sized from a
 //! file-supplied `count`/`dimension`, cells and shared strings are capped.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use quick_xml::events::Event;
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
@@ -14,6 +14,7 @@ use xlsx_model::{
 
 use crate::formula::SharedFormulas;
 use crate::merges::normalize_merges;
+use crate::package::find_of_kind;
 use crate::styles::parse_stylesheet;
 use crate::table_style::TableStyleInfo;
 use crate::xml::{
@@ -88,12 +89,13 @@ pub(crate) fn parse_workbook_indexed_subset(
     let rels = wb_rels.map(parse_rels).transpose()?.unwrap_or_default();
 
     let [strings_path, styles_path, theme_path] = workbook_style_and_string_paths(wb_rels)?;
-    let (shared_strings, rich_shared_strings) = match find_part(parts, &strings_path) {
+    let of_kind = |path: &str, kind: &str| find_of_kind(parts, path, kind).map(|(_, bytes)| bytes);
+    let (shared_strings, rich_shared_strings) = match of_kind(&strings_path, "sharedStrings") {
         Some(bytes) => parse_shared_strings(bytes)?,
         None => Default::default(),
     };
-    let styles_bytes = find_part(parts, &styles_path);
-    let theme_bytes = find_part(parts, &theme_path);
+    let styles_bytes = of_kind(&styles_path, "styles");
+    let theme_bytes = of_kind(&theme_path, "theme");
     let (mut styles, legacy_styles) = parse_stylesheet(styles_bytes, theme_bytes)?;
 
     let mut sheets = Vec::with_capacity(meta.sheets.len());
@@ -101,6 +103,7 @@ pub(crate) fn parse_workbook_indexed_subset(
     let mut cell_facts = Vec::with_capacity(meta.sheets.len());
     let mut legacy_dimensions = Vec::with_capacity(meta.sheets.len());
     let mut declined_parts = Vec::new();
+    let mut sheet_parts = HashMap::new();
     let mut tables = Vec::new();
     for (idx, entry) in meta.sheets.iter().enumerate() {
         xlsx_model::progress::pulse();
@@ -127,7 +130,15 @@ pub(crate) fn parse_workbook_indexed_subset(
             continue;
         }
         let path = worksheet_path(relationship, idx);
-        let bytes = find_part(parts, &path).ok_or_else(|| ParseError::MissingPart(path.clone()))?;
+        let (own, bytes) =
+            find_entry(parts, &path).ok_or_else(|| ParseError::MissingPart(path.clone()))?;
+        // two sheets that spell one part differently would each save over the other
+        if sheet_parts
+            .insert(own, path.clone())
+            .is_some_and(|other| other != path)
+        {
+            return Err(ParseError::MissingPart(path));
+        }
         let sheet_rels = find_part(parts, &relationship_part_path(&path))
             .map(parse_rels)
             .transpose()?
@@ -224,7 +235,7 @@ pub(crate) fn typed_part<'a>(
     fallback: &str,
 ) -> Result<Option<&'a [u8]>, ParseError> {
     let path = typed_part_name(wb_rels, type_suffix, fallback)?;
-    Ok(find_part(parts, &path))
+    Ok(find_of_kind(parts, &path, type_suffix).map(|(_, bytes)| bytes))
 }
 
 #[doc(hidden)]
