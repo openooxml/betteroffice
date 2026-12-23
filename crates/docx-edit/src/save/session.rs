@@ -226,6 +226,7 @@ impl From<ParagraphSavePlan> for S13ParagraphIds {
                 })
                 .collect(),
             removed: part.removed,
+            replaced: part.replaced,
             paragraph_patches: part.paragraph_patches,
             legacy_paragraphs: part.legacy_paragraphs,
             table_patches: part.table_patches,

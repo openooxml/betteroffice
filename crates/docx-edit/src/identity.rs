@@ -397,6 +397,8 @@ pub struct SplicedPart {
     pub inserted: Vec<SpliceAnchor>,
     /// The ordinals of the paragraphs seeded from the part that the stories no longer hold.
     pub removed: Vec<u32>,
+    /// `(removed source ordinal, first new session key)` for a cell with one source paragraph.
+    pub replaced: Vec<(u32, String)>,
     pub paragraph_patches: Vec<ParagraphPatchV1>,
     pub legacy_paragraphs: Vec<LegacyParagraphV1>,
     pub table_patches: Vec<S13TablePatch>,
@@ -5414,6 +5416,8 @@ fn spliced_part<'a>(
     let mut section_only = Vec::new();
     let mut inserted = Vec::new();
     let mut removed = Vec::new();
+    let mut replaced = Vec::new();
+    let plain_tables = OnceCell::new();
     for (story, seed) in &before {
         let Some(now) = after.get(story) else {
             if !rows.removed.contains(story.as_str()) {
@@ -5562,7 +5566,21 @@ fn spliced_part<'a>(
             }
         }
         if pending > 0 {
-            return None;
+            let ((_, ordinal), _) = source.view_of(was_units.first()?.key.as_deref()?)?;
+            let start = part.occurrence(ordinal)?.tag.start;
+            crate::structured::source::cell_table(story)?;
+            let tables = plain_tables.get_or_init(|| replacement_tables(load_xml()?));
+            if !part.as_written
+                || part.roots.len() != 1
+                || !rows.stale.is_empty()
+                || was_units.len() != 1
+                || pending != is_units.len()
+                || !tables.as_ref()?.iter().any(|span| span.contains(&start))
+            {
+                return None;
+            }
+            replaced.push((ordinal, is_units[0].key.clone()?));
+            inserted.extend(std::iter::repeat_n(SpliceAnchor::After(ordinal), pending - 1));
         }
     }
     for (story, now) in &after {
@@ -5591,6 +5609,7 @@ fn spliced_part<'a>(
     paragraphs.sort_unstable();
     changed.sort_unstable();
     removed.sort_unstable();
+    replaced.sort_unstable();
     crate::sort::sort_by_key(&mut inserted, &|anchor| anchor.position());
     Some((
         SplicedPart {
@@ -5601,6 +5620,7 @@ fn spliced_part<'a>(
             section_only,
             inserted,
             removed,
+            replaced,
             paragraph_patches: Vec::new(),
             legacy_paragraphs: Vec::new(),
             table_patches: rows.tables,
@@ -5608,6 +5628,20 @@ fn spliced_part<'a>(
         },
         rows.stale,
     ))
+}
+
+fn replacement_tables(xml: &str) -> Option<Vec<std::ops::Range<usize>>> {
+    let mut tables = docx_parse::paragraph_identity::simple_table_spans(xml)?;
+    tables.retain(|span| {
+        !xml[span.clone()].split("<w:").any(|tag| {
+            let name = tag.split([' ', '/', '>', '\t', '\r', '\n']).next();
+            matches!(name, Some("ins" | "del" | "cellIns" | "cellDel" | "cellMerge"))
+                || matches!(name, Some("trPrChange" | "tcPrChange" | "sdt"))
+                || matches!(name, Some("gridBefore" | "gridAfter" | "gridSpan"))
+                || matches!(name, Some("vMerge" | "hMerge"))
+        })
+    });
+    Some(tables)
 }
 
 fn last_block_paragraph(

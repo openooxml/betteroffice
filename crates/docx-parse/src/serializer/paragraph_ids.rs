@@ -80,6 +80,9 @@ pub struct S13SplicedPart {
     /// The source paragraphs the model no longer holds.
     #[serde(default)]
     pub removed: Vec<u32>,
+    /// `(removed source ordinal, first new session key)` for a cell with one source paragraph.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaced: Vec<(u32, String)>,
     /// Edit scripts for changed paragraphs, applied to their source XML instead of
     /// re-serializing them.
     #[serde(default)]

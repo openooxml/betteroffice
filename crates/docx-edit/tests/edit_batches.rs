@@ -1578,6 +1578,159 @@ fn inserted_paragraphs_keep_existing_identities_and_use_style_defaults() {
 }
 
 #[test]
+fn replacing_single_paragraph_cells_keeps_seeded_keys_and_undo_restores_the_plan() {
+    let bytes = docx(concat!(
+        r#"<w:p w14:paraId="00000001"/><w:tbl><w:tblGrid>"#,
+        r#"<w:gridCol w:w="1000"/><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/>"#,
+        r#"</w:tblGrid><w:tr w:rsidR='00112233'><w:tc><w:p/></w:tc>"#,
+        r#"<w:tc><w:p w14:paraId="00000003"/></w:tc>"#,
+        r#"<w:tc><w:p><w:r><w:t>Last</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+        r#"<w:p w14:paraId="00000005"/>"#,
+    ));
+    let doc = open_package(&bytes);
+    let before = doc.paragraph_save_plan();
+    for columns in [&[0u32][..], &[1], &[2], &[0, 2]] {
+        let undo = UndoSession::new();
+        let mut insert = Vec::new();
+        let mut delete = Vec::new();
+        for &column in columns {
+            let story = format!("body:t0:r0c{column}");
+            let key = doc.paragraphs(&story).unwrap()[0].para_id.clone();
+            insert.push(step(EditOperation::InsertParagraphs {
+                target: para(&story, &key),
+                at: TargetEdge::Start,
+                paragraphs: vec![new_paragraph("First", None), new_paragraph("Next", None)],
+            }));
+            delete.push(step(EditOperation::DeleteParagraphs {
+                story,
+                first_para_id: key.clone(),
+                last_para_id: key,
+            }));
+        }
+        let added = apply(&doc, &undo, insert);
+        let inserted = doc.paragraph_save_plan();
+        apply(&doc, &undo, delete);
+        let plan = doc.paragraph_save_plan();
+        let part = plan
+            .spliced_parts
+            .iter()
+            .find(|part| part.part == "word/document.xml")
+            .expect("cell replacements must splice the body");
+        let expected: Vec<_> = columns
+            .iter()
+            .zip(added.receipts)
+            .map(|(column, receipt)| (column + 1, receipt.new_paragraphs[0].para_id.clone()))
+            .collect();
+        assert_eq!(part.paragraphs.len(), 5 - columns.len());
+        assert_eq!(
+            part.removed,
+            expected.iter().map(|p| p.0).collect::<Vec<_>>()
+        );
+        for (ordinal, key) in &expected {
+            assert!(part.paragraphs.iter().all(|(i, k)| i != ordinal && k != key));
+        }
+        assert_eq!(
+            part.inserted,
+            expected
+                .iter()
+                .map(|p| docx_edit::SpliceAnchor::After(p.0))
+                .collect::<Vec<_>>()
+        );
+        let writer = docx_parse::serializer::S13ParagraphIds::from(plan);
+        let wire = serde_json::to_value(writer).unwrap();
+        let body = wire["splicedParts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|part| part["part"] == "word/document.xml")
+            .unwrap();
+        assert_eq!(body["replaced"], serde_json::json!(expected));
+        let [_, (_, saved)] = save_numbered_insertion(&doc, &bytes, columns.len());
+        let (_, xml) = ooxml_opc::unzip_parts(&saved)
+            .unwrap()
+            .into_iter()
+            .find(|(part, _)| part == "word/document.xml")
+            .unwrap();
+        let xml = String::from_utf8(xml).unwrap();
+        assert!(xml.contains("<w:tr w:rsidR='00112233'>"));
+        assert_eq!(xml.matches(">First</w:t>").count(), columns.len());
+        assert_eq!(xml.matches(">Next</w:t>").count(), columns.len());
+        assert!(undo.undo());
+        assert_eq!(doc.paragraph_save_plan(), inserted);
+        assert!(undo.undo());
+        assert_eq!(doc.paragraph_save_plan(), before);
+    }
+}
+
+#[test]
+fn cell_replacement_requires_an_unambiguous_table_and_story() {
+    let table = concat!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="1000"/></w:tblGrid>"#,
+        r#"<w:tr><w:tc><w:p w14:paraId="00000003"/></w:tc></w:tr></w:tbl>"#,
+    );
+    let check = |doc: EditingDoc, story: &str, part: &str| {
+        let undo = UndoSession::new();
+        let key = doc.paragraphs(story).unwrap()[0].para_id.clone();
+        apply(
+            &doc,
+            &undo,
+            vec![step(EditOperation::InsertParagraphs {
+                target: para(story, &key),
+                at: TargetEdge::End,
+                paragraphs: vec![new_paragraph("Answer", None)],
+            })],
+        );
+        apply(
+            &doc,
+            &undo,
+            vec![step(EditOperation::DeleteParagraphs {
+                story: story.to_owned(),
+                first_para_id: key.clone(),
+                last_para_id: key,
+            })],
+        );
+        let plan = doc.paragraph_save_plan();
+        assert!(plan.spliced_parts.iter().all(|p| p.part != part));
+        assert!(plan.section_spliced_parts.iter().all(|p| p.part != part));
+    };
+    for (xml, story) in [
+        (
+            table.replace("<w:tc>", "<w:tc><w:tcPr><w:gridSpan w:val='2'/></w:tcPr>"),
+            "body:t0:r0c0",
+        ),
+        (
+            table.replace("<w:tr>", "<w:tr><w:trPr><w:gridAfter w:val='1'/></w:trPr>"),
+            "body:t0:r0c0",
+        ),
+        (
+            format!("<w:sdt><w:sdtPr/><w:sdtContent>{table}</w:sdtContent></w:sdt>"),
+            "body:sdt0:t0:r0c0",
+        ),
+        (
+            format!("<w:tbl><w:tr><w:tc>{table}<w:p/></w:tc></w:tr></w:tbl>"),
+            "body:t0:r0c0:t0:r0c0",
+        ),
+        (format!("<!--keep-->{table}"), "body:t0:r0c0"),
+    ] {
+        check(open(&xml), story, "word/document.xml");
+    }
+    let mut parts = ooxml_opc::unzip_parts(&docx(&p("00000001", NOTE_REFERENCE))).unwrap();
+    let notes = parts
+        .iter_mut()
+        .find(|(path, _)| path == "word/footnotes.xml")
+        .unwrap();
+    notes.1 = format!(
+        r#"<w:footnotes {NS}><w:footnote w:id="1">{table}</w:footnote><w:footnote w:id="2"><w:p/></w:footnote></w:footnotes>"#
+    )
+    .into_bytes();
+    check(
+        open_package(&ooxml_opc::rezip_parts(&parts).unwrap()),
+        "fn:1:t0:r0c0",
+        "word/footnotes.xml",
+    );
+}
+
+#[test]
 fn deleted_paragraphs_donate_nothing_to_their_neighbours() {
     let doc = basic();
     let survivor = properties(&doc, "00000004");
@@ -2126,6 +2279,7 @@ fn save_numbered_insertion(
                 })
                 .collect(),
             removed: part.removed,
+            replaced: part.replaced,
             paragraph_patches: part.paragraph_patches,
             legacy_paragraphs: part.legacy_paragraphs,
             table_patches: part.table_patches,
