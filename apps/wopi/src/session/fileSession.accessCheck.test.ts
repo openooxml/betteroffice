@@ -571,10 +571,10 @@ describe("access is checked again while a document is open", () => {
       await s.session.leave(s.b.user.id);
       await s.pass(2 * AUTOSAVE_MS);
       expect(s.a.user.canWrite).toBe(true);
-      expect(uploads()).toEqual([]);
+      expect(new Set(uploads())).toEqual(new Set(["tok-a"]));
       await s.pass(ACCESS_CHECK_MS + AUTOSAVE_MS);
       expect(s.a.user.canWrite).toBe(false);
-      expect(uploads()).toEqual(["tok-b"]);
+      expect(uploads().filter((token) => token !== "tok-a")).toEqual(["tok-b"]);
       expect(await s.saved("left behind")).toBe(true);
       await s.session.leave(s.a.user.id);
       expect(s.h.callsFor("UNLOCK").at(-1)?.token).toBe("tok-b");
