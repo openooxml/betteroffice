@@ -1454,8 +1454,9 @@ they reach `maxCells` or `maxBytes`.
 The export's `maxCells` limit on stored cells can also stop Markdown before later sheets.
 Markdown renders one labelled grid per sheet (200 rows, 50 columns and 10,000
 positions by default), escaped HTML tables for merges, and
-`<!-- xlsx-export:N -->` markers by default. Set `blockMarkers: false` in the
-Markdown options to omit these comments and leave `anchors` empty.
+`<!-- xlsx-export:N -->` markers by default, each mapped to its source in
+`anchors`. Set `blockMarkers: false` in the Markdown options to omit these
+comments and leave `anchors` empty.
 Sheets share the grid positions and the UTF-8 bytes of the returned Markdown,
 keeping whole rows. The smaller `maxBytes` supplied in either options object
 applies, with an 8 MiB default when neither is set.

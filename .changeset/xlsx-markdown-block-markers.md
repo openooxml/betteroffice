@@ -5,4 +5,4 @@
 "@betteroffice/python-xlsx": minor
 ---
 
-Excel Markdown exports include block markers by default. Disable `blockMarkers` (`block_markers` in Rust and Python's `render_xlsx_markdown`) to omit the comments and leave `anchors` empty.
+Add `blockMarkers` (`block_markers` in Rust and Python's `render_xlsx_markdown`) to Excel Markdown exports. It is on by default; `false` omits the marker comments and leaves `anchors` empty.
