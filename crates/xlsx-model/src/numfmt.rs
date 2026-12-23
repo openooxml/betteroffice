@@ -1824,7 +1824,7 @@ const LANGUAGES: [&str; 0x65] = [
 ];
 
 fn date_language(tag: &str) -> &str {
-    if tag.len() == 2 && tag.bytes().all(|b| b.is_ascii_alphabetic())
+    if tag.len() < 4 && tag.bytes().all(|b| b.is_ascii_alphabetic())
         || !tag.bytes().all(|b| b.is_ascii_hexdigit())
     {
         let language = tag.split('-').next().unwrap_or_default();

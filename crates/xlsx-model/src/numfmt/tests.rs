@@ -60,6 +60,8 @@ fn language_tags_find_the_region_names() {
         ("sr", "241A", true),
         ("bs", "141A", true),
         ("fil", "464", true),
+        ("ceb", "ceb-PH", true),
+        ("ceb", "FFFF", false),
         ("sr", "41A", false),
         ("mk", "FFFF", false),
         ("mk", "42E", false),

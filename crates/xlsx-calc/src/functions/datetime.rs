@@ -670,6 +670,7 @@ fn regional_date(raw: &str, dates: &DateConventions) -> Option<(Option<i64>, i64
         .filter(|_| dot || named)
         .unwrap_or(raw);
     if !(fields.starts_with(char::is_alphanumeric) && fields.ends_with(char::is_alphanumeric))
+        || raw.contains("..")
         || raw.split(['/', '-']).any(|part| part.trim().is_empty())
     {
         return None;
