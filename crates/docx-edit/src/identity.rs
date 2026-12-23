@@ -5520,7 +5520,6 @@ fn spliced_part<'a>(
             }
             let Some(was) = was_keys.get(key) else {
                 if !is.has_blocks()
-                    && !is.has_flow_breaks()
                     && let Some(((part_index, ordinal), 0)) = source.view_of(key)
                     && part_index == index
                     && seeded_story_by_key
@@ -5540,7 +5539,7 @@ fn spliced_part<'a>(
                     anchor = Some(ordinal);
                     continue;
                 }
-                if is.has_blocks() || is.has_flow_breaks() || source.view_of(key).is_some() {
+                if is.has_blocks() || source.view_of(key).is_some() {
                     return None;
                 }
                 if synthetic(key) && !is.inline {
@@ -5552,7 +5551,7 @@ fn spliced_part<'a>(
                 }
                 continue;
             };
-            if was.flow_breaks != is.flow_breaks {
+            if was.has_flow_breaks() && was.flow_breaks != is.flow_breaks {
                 return None;
             }
             let same = was.content_digest == is.content_digest;
@@ -5599,7 +5598,7 @@ fn spliced_part<'a>(
         let anchor = *rows.inserted.get(story.as_str())?;
         for unit in &now.units {
             let key = unit.key.as_deref()?;
-            if unit.has_blocks() || unit.has_flow_breaks() || source.view_of(key).is_some() {
+            if unit.has_blocks() || source.view_of(key).is_some() {
                 return None;
             }
             if !synthetic(key) || unit.inline {

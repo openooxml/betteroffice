@@ -604,6 +604,16 @@ describe('nested deletion in another author’s insertion', () => {
     });
   }
 
+  it('keeps the other paragraphs as written when a page break is inserted', async () => {
+    const mark = `<w:pPr><w:rPr><w:sz w:val="24"/><w:rPrChange w:id="14" w:author="Alice"><w:rPr><w:sz w:val="20"/></w:rPr></w:rPrChange></w:rPr></w:pPr>`;
+    const untouched = `<w:p w14:paraId="1A2B3C03">${mark}${t('Marked')}</w:p>`;
+    const session = await opened(docx(`<w:p w14:paraId="1A2B3C02">${t('Head tail')}</w:p>${untouched}`));
+    session.insertPageBreak({ story: 'body', paraId: '1A2B3C02', offset: 4 });
+    const xml = part(await save(session), 'word/document.xml');
+    expect(render(body(xml))).toBe('Head[br] tailMarked');
+    expect(xml).toContain(untouched);
+  });
+
   for (const edit of ['split heading', 'suggest deletion']) {
     it(edit, async () => {
       const session = await opened(source());
