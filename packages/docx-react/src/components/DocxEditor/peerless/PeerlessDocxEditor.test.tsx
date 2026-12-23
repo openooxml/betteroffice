@@ -246,12 +246,11 @@ class FakeWorker {
         outcomes: [{
           seq: command.seq,
           status: refused ? 'refused' as const : cancelled ? 'cancelled' as const : pasted === 'refused' ? 'refused' as const :
-            command.kind === 'insertText' || command.kind === 'refreshPageNumbers' || pasted === 'applied' ? 'applied' as const : 'noop' as const,
+            command.kind === 'insertText' || pasted === 'applied' ? 'applied' as const : 'noop' as const,
           ...(refused ? { reason: readOnlyRefusal ? 'read-only' : 'stale-version' } :
             cancelled ? { reason: 'dependency-refused' } : pasted === 'refused' ? { reason: 'paste-changed' } : {}),
         }],
-        editState: { ...state.editState, readOnly, ...this.documentVersion(),
-          ...(command.kind === 'refreshPageNumbers' && !refused && !cancelled ? { pageNumbers: { seq: command.seq, result: { ok: true as const, changed: 2 } } } : {}) },
+        editState: { ...state.editState, readOnly, ...this.documentVersion() },
         ...((command.kind === 'select' || (command.kind === 'navigate' && (command.payload as yrs.DocxCommandPayloads['navigate']).extend)) ? { selection: { anchor: { story: 'body', paraId: 'a', offset: 0 }, focus: { story: 'body', paraId: 'a', offset: 13 } } } : {}),
         ...(pasted === 'applied' ? { selection: this.selection } : {}),
         ...(realSurface ? { frame: { ...commandFrame(command.seq + 1), coversThroughSeq: command.seq } } : {}),
@@ -1691,11 +1690,11 @@ test('worker render props initialize layout and update through the shared comman
   expect(coreSession).not.toHaveBeenCalled();
 });
 
-test('refreshPageNumbers sends the worker command and resolves its changed count', async () => {
+test('refreshPageNumbers sends one worker command', async () => {
   const ref = createRef<DocxEditorRef>();
   const view = render(<DocxEditor {...peerlessProps} ref={ref} showToolbar={false} />);
   await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
-  await expect(ref.current!.refreshPageNumbers()).resolves.toEqual({ ok: true, changed: 2 });
+  await ref.current!.refreshPageNumbers();
   expect(requests.filter((request) => request.type === 'edit' && request.command.kind === 'refreshPageNumbers')).toMatchObject([{ command: { payload: {} } }]);
 });
 

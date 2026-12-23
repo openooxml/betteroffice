@@ -276,17 +276,23 @@ test('save includes navigation and typing deferred behind the first acknowledgem
 
 test('refreshPageNumbers resolves the worker result and refuses modes without submitting', async () => {
   const { controller, binding, present } = shellFixture();
+  let seq = 6;
   let resolveAck!: (value: { status: string; seq: number }) => void;
-  const submit = mock(() => ({ status: 'submitted', ticket: { seq: 7, ack: new Promise<{ status: string; seq: number }>((resolve) => { resolveAck = resolve; }) } }));
+  const submit = mock(() => ({ status: 'submitted', ticket: { seq: ++seq, ack: new Promise<{ status: string; seq: number }>((resolve) => { resolveAck = resolve; }) } }));
   binding.commands = { submit } as never;
-  const pending = controller.ref.refreshPageNumbers();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(submit).toHaveBeenCalledWith({ kind: 'refreshPageNumbers', payload: {} }, { fence: true });
-  const view = structuredClone(controller.getSnapshot().view!);
-  view.editState!.pageNumbers = { seq: 7, result: { ok: false, reason: 'no-source' } };
-  present(view);
-  resolveAck({ status: 'refused', seq: 7 });
-  await expect(pending).resolves.toEqual({ ok: false, reason: 'no-source' });
+  for (const [status, result] of [
+    ['refused', { ok: false as const, reason: 'no-source' as const }],
+    ['applied', { ok: true as const, changed: 2 }],
+  ] as const) {
+    const pending = controller.ref.refreshPageNumbers();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(submit).toHaveBeenLastCalledWith({ kind: 'refreshPageNumbers', payload: {} }, { fence: true });
+    const view = structuredClone(controller.getSnapshot().view!);
+    view.editState!.pageNumbers = { seq, result };
+    present(view);
+    resolveAck({ status, seq });
+    await expect(pending).resolves.toEqual(result);
+  }
 
   submit.mockClear();
   controller.update({ read: async () => ({} as never), focus() {}, zoom: 1, readOnly: true });
