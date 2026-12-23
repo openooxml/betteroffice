@@ -143,6 +143,41 @@ print(len(pages), pages.primitives)
 page boxes (`layout.json`, `layout.to_dict()`) beside the display list that
 paints them.
 
+## Read by page
+
+`read_pages(start=0, limit=None)` tells what stands on each page, with the page
+breaks of `render_png`, and draws nothing:
+
+```python
+pages = document.read_pages()
+print(pages.page_count)
+for page in pages:
+    print(page.index, page.text)
+    for table in page.tables:
+        print([[cell.text for cell in row.cells] for row in table.rows])
+    for chart in page.charts:
+        print(chart.title, chart.categories, [(s.name, s.values) for s in chart.series])
+```
+
+`start` is zero-based; `limit=None` reads to the end. Every call lays the whole
+document out once, so read the pages you need in one call. The layout releases
+the GIL.
+
+A font that is neither bundled nor registered is measured with another one, which
+can move page breaks. Each call then gives one `RuntimeWarning` that names the
+missing fonts; `register_font` adds them. Symbol and maths fonts, such as Symbol,
+Wingdings and Cambria Math, are not named.
+
+A paragraph or table row that runs over a page break is read on each page with
+the lines that stand there. Text deleted with tracked changes is left out and
+inserted text is in. `page.header`, `page.footer` and `page.notes` are separate
+from `page.text`. Edits are read without saving first.
+
+Chart values are the numbers cached in the file, with `number_format` beside
+them. `omitted_series` and `omitted_points` count what a chart past the reader's
+limits (64 plots, 1,024 series, 100,000 points a series, 200,000 a chart)
+leaves out. An equation reads as its characters, without its structure.
+
 ## Rasterize
 
 Text renders with the bundled fonts, which the package installs as the
@@ -215,6 +250,7 @@ is the gap this fills.
 | `render_docx_markdown(content)` | render exported content as Markdown including hidden text, which `export_markdown` leaves out |
 | `document.author` / `origin` / `timestamp` | how an edit is attributed and stamped |
 | `document.layout(input)` | paginate a measured envelope |
+| `document.read_pages(start=0, limit=None)` | read text, tables, pictures and chart values by page |
 | `document.register_font` / `register_image` | raster resources |
 | `document.render_png(target, *, scale=1.0)` | lay out and rasterize a zero-based page |
 | `document.render_display_list_png(display_list, page=0)` | rasterize an existing layout |

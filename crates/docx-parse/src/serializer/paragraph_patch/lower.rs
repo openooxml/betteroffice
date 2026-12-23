@@ -239,7 +239,7 @@ pub(super) fn lower(
     for node in &xml.nodes {
         #[cfg(test)]
         super::work::add(1);
-        if node.span.start < drawing_end {
+        if node.span.start < drawing_end || (node.word("sdt") && node.parent == Some(0)) {
             continue;
         }
         if drawing(node) || (language_only && node.word("rPrChange")) {
@@ -325,6 +325,8 @@ fn visit(
             visit(source, at, scope, units, result)?;
         } else if node.word("proofErr") || node.word("smartTagPr") {
             continue;
+        } else if node.word("sdt") && parent == 0 {
+            retain_text_control(at, units, result)?;
         } else if node.word("r") {
             lower_run(source, at, scope, units, result)?;
         } else if node.is_range_marker() {
@@ -336,6 +338,69 @@ fn visit(
             )));
         }
     }
+    Ok(())
+}
+
+fn retain_text_control(at: usize, units: &[UnitV1], result: &mut Lowered) -> Result<(), Failure> {
+    let invalid = || Failure::structure("sdt: expected a retained inline text control");
+    let xml = &result.xml;
+    let child = |parent: usize, name: &str| xml.child(parent, name).map_err(|_| invalid());
+    let props = child(at, "sdtPr")?.ok_or_else(invalid)?;
+    let content = child(at, "sdtContent")?.ok_or_else(invalid)?;
+    let end = xml.nodes[at]
+        .children
+        .get(1)
+        .copied()
+        .filter(|&at| xml.nodes[at].word("sdtEndPr"));
+    let children: &[usize] = match end {
+        Some(end) => &[props, end, content],
+        None => &[props, content],
+    };
+    child(props, "showingPlcHdr")?;
+    if !result.fields.is_empty()
+        || xml.nodes[at].children.as_slice() != children
+        || child(props, "text")?.is_none()
+        || xml.nodes[props]
+            .children
+            .iter()
+            .any(|&at| xml.nodes[at].local == "dataBinding")
+        || child(props, "lock")?.is_some()
+    {
+        return Err(invalid());
+    }
+    for &run in &xml.nodes[content].children {
+        if !xml.nodes[run].word("r") {
+            return Err(invalid());
+        }
+        child(run, "t")?;
+        if xml.nodes[run].children.iter().any(|&key| {
+            let element = &xml.nodes[key];
+            !element.word("t") && !element.word("rPr")
+        }) {
+            return Err(invalid());
+        }
+    }
+    let unit = units
+        .get(result.cells.len())
+        .filter(|unit| matches!(unit, UnitV1::Atom{atom_kind,..} if atom_kind == "sdt"))
+        .ok_or_else(invalid)?;
+    result.cells.push(Cell {
+        from: result.len,
+        to: result.len + 1,
+        run: result.runs.len(),
+        node: at,
+        raw: xml.nodes[at].span.clone(),
+        unit: unit.clone(),
+        retained: true,
+    });
+    result.runs.push(SourceRun {
+        node: at,
+        properties: None,
+        scope: at,
+        from: result.len,
+        to: result.len + 1,
+    });
+    result.len += 1;
     Ok(())
 }
 

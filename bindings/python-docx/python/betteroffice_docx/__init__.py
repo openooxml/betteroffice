@@ -21,6 +21,15 @@ from ._betteroffice_docx import (
     LayoutError,
     MAX_PIXMAP_DIM,
     MAX_PIXMAP_PIXELS,
+    Page,
+    PageChart,
+    PageChartSeries,
+    PageImage,
+    PageParagraph,
+    PageTable,
+    PageTableCell,
+    PageTableRow,
+    Pages,
     Paragraph,
     ParseError,
     PdfExport,
@@ -63,6 +72,15 @@ __all__ = [
     "LayoutError",
     "MAX_PIXMAP_DIM",
     "MAX_PIXMAP_PIXELS",
+    "Page",
+    "PageChart",
+    "PageChartSeries",
+    "PageImage",
+    "PageParagraph",
+    "PageTable",
+    "PageTableCell",
+    "PageTableRow",
+    "Pages",
     "Paragraph",
     "ParagraphKey",
     "ParseError",
@@ -339,6 +357,18 @@ class Document:
         header_footer scope needs the owning part's relationship id in ``part``.
         """
         self._inner.register_image(rel_id, _as_bytes(data), scope=scope, part=part)
+
+    def read_pages(self, start: int = 0, limit: "int | None" = None) -> Pages:
+        """What stands on each page, without drawing it.
+
+        ``start`` is a zero-based page index; past the end it gives no pages and
+        the right ``page_count``. ``limit=None`` reads every page from ``start``.
+        Every call lays the whole document out once, so read the pages you need
+        in one call. A font that is missing is measured with another one, which
+        can move page breaks: a ``RuntimeWarning`` names it, unless it is a
+        symbol or maths font.
+        """
+        return self._inner.read_pages(start, limit)
 
     def render_png(self, target: PngTarget, *, scale: float = 1.0) -> Png:
         return self._inner.render_png(target, scale=scale)

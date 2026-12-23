@@ -6712,6 +6712,12 @@ fn project_row<'a>(
             _ => {}
         }
     }
+    if let Some(info) = field(Some(row), "structuralDeletion")
+        && !info.is_null()
+        && !attrs.contains_key("trDel")
+    {
+        attrs.insert("trDel".to_owned(), revision_attrs(info));
+    }
     if !array(field(Some(row), "propertyChanges")).is_empty() {
         attrs.insert(
             "trPrChange".to_owned(),
@@ -10082,7 +10088,7 @@ mod tests {
                 let doc = EditingDoc::new(4);
                 seed_cell_edge_spacing(&doc, Some((&style_id, inherited)));
                 let state = doc.encode_state_as_update_v1();
-                crate::update_chunks::validate_peer_update(&state, &BTreeSet::new(), 5, 0).unwrap();
+                crate::update_chunks::validate_peer_update(&state, &BTreeMap::new(), 5, 0).unwrap();
             }
         }
 
@@ -13538,6 +13544,25 @@ mod tests {
                 assert!(Arc::ptr_eq(&resolved, &styles.resolve_paragraph_style(id)));
             }
         }
+    }
+
+    #[test]
+    fn seeds_both_row_revisions_and_prefers_a_primary_deletion() {
+        let table = json!({"rows": [
+            {"cells": [], "structuralChange": {
+                "type": "tableRowInsertion", "info": {"id": 7, "author": "Alice"}
+            }, "structuralDeletion": {"id": 8, "author": "Carol"}},
+            {"cells": [], "structuralChange": {
+                "type": "tableRowDeletion", "info": {"id": 9, "author": "Bob"}
+            }, "structuralDeletion": {"id": 8, "author": "Carol"}},
+            {"cells": [], "structuralDeletion": {"id": 8, "author": "Carol"}}
+        ]});
+        let projected = project_table(&table, &StyleResolver::new(None), None, 12);
+        let rows = &projected.rows;
+        assert_eq!(rows[0].attrs["trIns"]["author"], "Alice");
+        assert_eq!(rows[0].attrs["trDel"]["author"], "Carol");
+        assert_eq!(rows[1].attrs["trDel"]["author"], "Bob");
+        assert_eq!(rows[2].attrs["trDel"]["author"], "Carol");
     }
 
     #[test]
