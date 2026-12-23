@@ -948,6 +948,47 @@ test("deleting while disconnected then Close says that the changes are not saved
   } finally { doc.destroy(); warning.mockRestore(); }
 });
 
+test("the message about changes that are not saved yet goes away with the next save", async () => {
+  const h = await mount();
+  const warning = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await act(async () => {
+      sockets[0]!.drop(1006);
+      await h.loaded.actions.close!();
+    });
+    expect(h.view.getByRole("alert").textContent).toMatch(/could not be saved yet/);
+    for (let i = 0; i < 40 && sockets.length < 2; i += 1) {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 25)); });
+    }
+    await act(async () => { sockets.at(-1)!.open(); await h.loaded.actions.save!(); });
+    expect(h.calls.filter((path) => path.endsWith("/save"))).toHaveLength(1);
+    expect(h.view.queryByRole("alert")).toBeNull();
+  } finally { warning.mockRestore(); }
+});
+
+test.each(["socket", "event"])("a session that ends during Close (%s) keeps its message with the download", async (signal) => {
+  const h = await mount();
+  const local = new Doc();
+  local.getText("body").insert(0, "unsaved edit");
+  serialize = async () => encodeStateAsUpdate(local);
+  mounts[0]!.onLocalUpdate!();
+  let ended = false;
+  flush = async () => {
+    if (ended) return;
+    ended = true;
+    if (signal === "socket") sockets[0]!.drop(4401);
+    else h.closedEvent();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  };
+  const warning = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await act(async () => { await h.loaded.actions.close!(); });
+    expect(h.calls.filter((path) => path.endsWith("/save") || path.endsWith("/close"))).toEqual([]);
+    expect(h.view.getByRole("button", { name: "Download recovered document" })).toBeDefined();
+    expect(h.view.getByRole("alert").textContent).toMatch(/^This session has ended\. Download your recovered document/);
+  } finally { local.destroy(); warning.mockRestore(); }
+});
+
 test("a page that was sent more than it can take asks for a reload, also after Close failed", async () => {
   const h = await mount();
   const warning = spyOn(console, "error").mockImplementation(() => {});

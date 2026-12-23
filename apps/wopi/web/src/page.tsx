@@ -347,7 +347,7 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
       savedLocalVersion.current = Math.max(savedLocalVersion.current, local);
       setSaveState(localVersion.current <= savedLocalVersion.current ? "saved" : "idle");
       setSaveRefused(false);
-      setBanner((message) => message === COMPOSITION_ACTIVE_MESSAGE ? null : message);
+      setBanner((message) => message === COMPOSITION_ACTIVE_MESSAGE || message === NOT_SYNCED_MESSAGE ? null : message);
       if (modified.current && changeVersion.current === version && localVersion.current <= savedLocalVersion.current) {
         modified.current = false;
         bridge.modified(false);
@@ -428,8 +428,9 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
           return;
         }
         setSaveState("failed");
+        if (sessionEnded.current && !finalSaved.current) return;
         const message = error instanceof Error ? error.message : "Could not close the document.";
-        if (transportRef.current?.hasStopped()) setBanner(CUT_OFF_MESSAGE);
+        if (!sessionEnded.current && transportRef.current?.hasStopped()) setBanner(CUT_OFF_MESSAGE);
         else if (message === "compositionActive") setBanner(COMPOSITION_ACTIVE_MESSAGE);
         else setBanner(message === "notSynced" ? NOT_SYNCED_MESSAGE : message);
       },
