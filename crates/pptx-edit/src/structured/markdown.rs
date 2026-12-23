@@ -1316,9 +1316,11 @@ impl Renderer {
             Some(open) => level == open + 1,
             None => false,
         };
-        let has_text = !text.trim().is_empty() || marker.starts_with("- ");
-        self.open_paragraph = has_text.then_some(level);
-        let interrupts = has_text && (marker.starts_with('-') || matches!(marker, "1." | "1)"));
+        let literal = marker.starts_with("- ");
+        self.open_paragraph = (literal || !text.is_empty()).then_some(level);
+        // The end of the text is trimmed, so an item of spaces can end up empty.
+        let interrupts = (literal || !text.trim().is_empty())
+            && (marker.starts_with('-') || matches!(marker, "1." | "1)"));
         if nested && !interrupts { "\n" } else { "" }
     }
 
@@ -1860,13 +1862,13 @@ mod tests {
 
     #[test]
     fn marker_free_empty_reply_gets_a_blank_line_after_comment_text() {
-        for reply in ["", " "] {
+        for (comment, reply) in [("Text", ""), ("Text", " "), (" ", "")] {
             let mut content = exported(&deck_with_shapes(""));
             let slide = &mut content.slides[0];
             let PptxAnchor::Slide { slide_id } = &slide.anchor else {
                 unreachable!()
             };
-            for (id, parent_id, text) in [("c0", None, "Text"), ("c1", Some("c0".into()), reply)] {
+            for (id, parent_id, text) in [("c0", None, comment), ("c1", Some("c0".into()), reply)] {
                 slide.comments.push(ExportComment {
                     id: id.into(),
                     anchor: PptxAnchor::Comment {
@@ -1890,9 +1892,10 @@ mod tests {
                 ..Default::default()
             };
             let plain = render_pptx_markdown(&content, &markdown).unwrap();
+            let comment = comment.replace(' ', "\u{a0}");
             assert_eq!(
                 plain.markdown,
-                "## Slide 1\n\n**Comments**\n\n- Text\n\n    -\n"
+                format!("## Slide 1\n\n**Comments**\n\n- {comment}\n\n    -\n")
             );
         }
     }
