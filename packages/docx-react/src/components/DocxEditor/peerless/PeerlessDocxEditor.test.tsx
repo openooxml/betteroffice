@@ -3115,6 +3115,28 @@ test('worker Paste shows the existing message for a refused fragment submission'
   expect(workers[0]!.text).toBe('');
 });
 
+test('context paste keeps the text when the clipboard also offers a PNG', async () => {
+  const text = 'Q1\t10';
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
+  const getType = mock(async (type: string) => type === 'image/png'
+    ? new Blob([Uint8Array.from(atob(png), c => c.charCodeAt(0))], { type })
+    : new Blob([text], { type }));
+  const read = spyOn(navigator.clipboard, 'read').mockResolvedValue([{
+    types: ['text/plain', 'image/png'], presentationStyle: 'unspecified', getType,
+  }]);
+  const readText = spyOn(navigator.clipboard, 'readText').mockResolvedValue(text);
+  const allowed = spyOn(clipboard, 'isPasteFragmentAllowed').mockReturnValue(true);
+  restorers.push(() => read.mockRestore(), () => readText.mockRestore(), () => allowed.mockRestore());
+  const view = render(<DocxEditor {...peerlessProps} showToolbar={false} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  fireEvent.contextMenu(view.getByTestId('docx-worker-paged-editor'));
+  fireEvent.click(view.getByRole('menuitem', { name: /^Paste$/ }));
+  await waitFor(() => expect(requests.filter(request => request.type === 'edit')).toMatchObject([
+    { command: { kind: 'replaceSelection', payload: { text } } },
+  ]));
+  expect(getType).not.toHaveBeenCalledWith('image/png');
+});
+
 test('context paste follows a peer edit but refuses a document replacement while the clipboard read is pending', async () => {
   const onError = mock(() => {});
   const view = render(<DocxEditor {...peerlessProps} showToolbar={false} onError={onError} />);

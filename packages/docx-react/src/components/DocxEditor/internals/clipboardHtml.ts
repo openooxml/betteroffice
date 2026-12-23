@@ -13,6 +13,7 @@ import {
   type DocxTableFragmentCell,
 } from '@betteroffice/docx/yrs';
 import type { YrsInlineFormatDelta } from '@betteroffice/docx/yrs';
+import { clipboardPictureFiles } from '../../../../../../shared/clipboard-picture';
 import { clipboardHtmlStyles, formattedFontFamily } from './clipboardHtmlStyles';
 
 export const MAX_FORMATTED_HTML_LENGTH = 2_000_000;
@@ -1134,37 +1135,68 @@ function parseClipboardBody(body: HTMLElement, formatted: boolean): DocxClipboar
   return validClipboardFragment(fragment) ? fragment : null;
 }
 
+const PICTURE_TYPE = /^image\/(png|jpeg)$/i;
+type ClipboardImage = { type: string; read(): Promise<Blob> };
+type ClipboardData = { files: ArrayLike<File | ClipboardImage>; getData(type: string): string };
+
+export function clipboardContent(data: ClipboardData | null, prevented = false, formatted = false) {
+  if (!data) return null;
+  const html = data.getData('text/html');
+  const files = prevented ? [] : Array.from(data.files ?? []);
+  const hasPicture = files.some(file => PICTURE_TYPE.test(file.type));
+  if (prevented || (hasPicture && data.getData('text/plain').trim() && !clipboardPictureFiles(data).length)) {
+    return html ? parseClipboardHtml(html, { formatted }) : null;
+  }
+  return clipboardPaste(html, files, formatted);
+}
+
 function supportedPicture(file: Blob): boolean {
-  return /^image\/(png|jpeg)$/i.test(file.type) && file.size <= 47 * 1024 * 1024;
+  return PICTURE_TYPE.test(file.type) && file.size <= 47 * 1024 * 1024;
 }
 
 /** Keep text and internal fragments synchronous. Only external pictures require decoding. */
-export function clipboardPaste(html: string, files?: FileList, formatted = false) {
+export function clipboardPaste(html: string, files?: ArrayLike<File | ClipboardImage>, formatted = false) {
   let picture: HTMLImageElement | undefined;
   const fragment = html ? parseClipboardHtml(html, { formatted, onPicture: image => { picture = image; } }) : null;
   if (fragment) return fragment;
-  const source = picture ?? (files?.length === 1 && supportedPicture(files[0]) ? files[0] : null);
-  return source ? clipboardPicture(source).catch(() => null) : null;
+  if (picture) return clipboardPicture(picture).catch(() => null);
+  if (files?.length !== 1) return null;
+  const file = files[0];
+  if ('read' in file) return file.read().then(blob => supportedPicture(blob) ? clipboardPicture(blob) : null).catch(() => null);
+  return supportedPicture(file) ? clipboardPicture(file).catch(() => null) : null;
 }
 
 /** The rich content on the system clipboard, read through the async Clipboard API. */
 export async function readClipboardFragment(options?: { formatted?: boolean }): Promise<DocxClipboardFragment | null> {
   if (typeof navigator === 'undefined' || !navigator.clipboard || !('read' in navigator.clipboard)) return null;
   try {
+    const strings = new Map<string, string>();
+    let plain: ClipboardItem | undefined;
+    let picture: ClipboardImage | undefined;
     for (const item of await navigator.clipboard.read()) {
-      if (item.types.includes('text/html')) {
-        const html = await (await item.getType('text/html')).text();
-        const fragment = await clipboardPaste(html, undefined, options?.formatted);
-        if (fragment) return fragment;
-      }
-      const type = item.types.find(value => /^image\/(png|jpeg)$/i.test(value));
-      if (type) {
-        const file = await item.getType(type);
-        if (supportedPicture(file)) return await clipboardPicture(file);
+      for (const type of item.types) {
+        if (type === 'text/html' && !strings.has(type)) {
+          strings.set(type, await (await item.getType(type)).text());
+        } else if (type === 'text/plain') {
+          plain ??= item;
+        } else if (PICTURE_TYPE.test(type)) {
+          picture ??= { type: type.toLowerCase(), read: () => item.getType(type) };
+        }
       }
     }
+    let prevented = false;
+    if (picture && plain) {
+      try {
+        strings.set('text/plain', await (await plain.getType('text/plain')).text());
+      } catch {
+        prevented = true;
+      }
+    }
+    return await clipboardContent({
+      files: picture ? [picture] : [],
+      getData: type => strings.get(type) ?? '',
+    }, prevented, options?.formatted);
   } catch {
     return null;
   }
-  return null;
 }

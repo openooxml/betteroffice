@@ -102,13 +102,15 @@ test('a lone web image address may differ from the clipboard file name', () => {
     expect(clipboardPictureFiles(clipboard([image], 'https://example.com/cat.' + ext + '?w=400'))).toEqual([image]);
   }
   expect(clipboardPictureFiles(clipboard([image], ' http://example.com/cat.jpg#top \n'))).toEqual([image]);
+  expect(clipboardPictureFiles(clipboard([image], 'data:image/png;base64,AA=='))).toEqual([image]);
+  expect(clipboardPictureFiles(clipboard([image], 'DATA:IMAGE/PNG;base64,AA=='))).toEqual([image]);
 });
 
 test('captions, relative paths and unrelated addresses take precedence over pictures', () => {
   expect(clipboardPictureFiles(clipboard([png], '/home/a.png?x=1#y'))).toEqual([]);
   for (const text of ['caption', 'image.png\ncaption', 'See docs/image.png', 'docs/image.png',
     'Revenue chart: https://app.example/charts/image.png', 'http://example.com/my folder/image.png',
-    'https://example.com/image.png caption', 'file:///my folder/image.png', 'ftp://example.com/image.png',
+    'https://example.com/image.png caption', 'data:image/png;base64,AA== caption', 'file:///my folder/image.png', 'ftp://example.com/image.png',
     'file:///home/%zz.png', 'https://[bad/image.png', '/home/cat.jpg', 'file:///home/cat.jpg',
     'https://example.com/cat.pdf?x=image.png', 'https://example.com/cat.jpg\nimage.png']) {
     expect(clipboardPictureFiles(clipboard([image], text))).toEqual([]);

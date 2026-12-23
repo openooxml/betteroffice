@@ -2,6 +2,7 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { createRef } from 'react';
 import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
 import {
   createYrsInputPositionMap,
@@ -11,7 +12,7 @@ import {
   type DocxClipboardFragment,
   type YrsSession,
 } from '@betteroffice/docx/yrs';
-import { YrsInput } from './YrsInput';
+import { YrsInput, type YrsInputRef } from './YrsInput';
 import { clipboardFragmentHtml, parseClipboardHtml } from './internals/clipboardHtml';
 import { yrsCellStory } from './yrsCommands';
 
@@ -48,8 +49,10 @@ async function mount(readOnly: boolean, suggesting = false, onCaretInputDispatch
       story,
       session.paragraphs(story).map((p) => ({ paraId: p.paraId, length: p.text.length }))
     );
+  const input = createRef<YrsInputRef>();
   const view = render(
     <YrsInput
+      ref={input}
       enabled
       readOnly={readOnly}
       isSuggesting={suggesting}
@@ -64,7 +67,7 @@ async function mount(readOnly: boolean, suggesting = false, onCaretInputDispatch
     />
   );
   const textarea = view.getByTestId('yrs-input') as HTMLTextAreaElement;
-  return { session, paraId, textarea };
+  return { session, paraId, textarea, flush: () => act(() => input.current!.flushPendingInput()) };
 }
 
 function copy(textarea: HTMLTextAreaElement) {
@@ -139,9 +142,9 @@ function tableFragment(): DocxClipboardFragment {
   };
 }
 
-function pasteWith(textarea: HTMLTextAreaElement, html: string, text: string) {
+function pasteWith(textarea: HTMLTextAreaElement, html: string, text: string, files?: File[]) {
   fireEvent.paste(textarea, {
-    clipboardData: { getData: (type: string) => type === 'text/html' ? html : text },
+    clipboardData: { files, getData: (type: string) => type === 'text/html' ? html : text },
   });
 }
 
@@ -247,6 +250,76 @@ test('suggesting mode pastes plain text', async () => {
   await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
   expect(session.storySegments('body').some((segment) => segment.kind === 'embed')).toBe(false);
   expect(session.paragraphs('body').map((p) => p.text).join('\n')).toContain('hello');
+});
+
+const pictureSrc = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
+const pictureFile = new File([Uint8Array.from(atob(pictureSrc.split(',')[1]), c => c.charCodeAt(0))], 'picture.png', { type: 'image/png' });
+const pictureHtml = `<img src="${pictureSrc}">`;
+
+function mockPictureLoad() {
+  const original = globalThis.Image;
+  globalThis.Image = class {
+    naturalWidth = 1;
+    naturalHeight = 1;
+    onload: (() => void) | null = null;
+    set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+  } as never;
+  return () => { globalThis.Image = original; };
+}
+
+function pictureSequence(session: YrsSession) {
+  return session.storySegments('body').map(s => s.kind === 'text' ? s.text : s.kind === 'embed' && s.embedKind === 'image' ? '*' : '').join('');
+}
+
+for (const { name, html = '', text = '', file = pictureFile, typed = '', expected } of [
+  { name: 'plain text wins over a PNG file', text: 'hello', expected: 'hello text' },
+  { name: 'plain text wins over a PNG file with a matching HTML image', html: pictureHtml, text: 'hello', expected: 'hello text' },
+  { name: 'a PNG pastes with unformatted HTML and no plain text', html: '<p>Hello</p>', expected: '* text' },
+  { name: 'a pasted PNG replaces its matching file name', text: 'picture.png', expected: '* text' },
+  { name: 'a PNG pastes instead of its data address', text: pictureSrc, expected: '* text' },
+  { name: 'an HTML picture pastes alongside a PDF file', html: pictureHtml, text: 'doc.pdf', expected: '* text',
+    file: new File([], 'doc.pdf', { type: 'application/pdf' }) },
+  { name: 'three letters typed before a pasted PNG is read follow it in order', typed: 'abc', expected: '*abc text' },
+]) {
+  test(name, async () => {
+    const { session, textarea, flush } = await mount(false);
+    const restore = mockPictureLoad();
+    try {
+      pasteWith(textarea, html, text, [file]);
+      for (const letter of typed) fireEvent.input(textarea, { target: { value: letter } });
+      await flush();
+      expect(pictureSequence(session)).toBe(expected);
+    } finally {
+      restore();
+    }
+  });
+}
+
+test('an ancestor preventing paste skips file and HTML pictures but keeps text and formatting', async () => {
+  const { session, textarea, paraId, flush } = await mount(false);
+  const restore = mockPictureLoad();
+  const host = textarea.parentElement!;
+  const prevent = (event: Event) => event.preventDefault();
+  host.addEventListener('paste', prevent, true);
+  try {
+    pasteWith(textarea, '', '', [pictureFile]);
+    pasteWith(textarea, pictureHtml, '');
+    await flush();
+    expect(pictureSequence(session)).toBe('Seed text');
+    pasteWith(textarea, '', 'hello');
+    const html = clipboardFragmentHtml({
+      paragraphs: [{ text: 'Bold', runs: [{ text: 'Bold', format: { other: { bold: true } } }] }],
+    });
+    pasteWith(textarea, html, 'Bold');
+    await flush();
+    expect(pictureSequence(session)).toBe('helloBold text');
+    expect(session.selectionContext({
+      story: 'body', start: { paraId, offset: 5 }, end: { paraId, offset: 9 },
+    }).bold).toBe(true);
+  } finally {
+    host.removeEventListener('paste', prevent, true);
+    restore();
+  }
 });
 
 test('image-only HTML pastes once in-thread and ignores a moved selection', async () => {

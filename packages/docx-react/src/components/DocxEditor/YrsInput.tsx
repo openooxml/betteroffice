@@ -49,7 +49,7 @@ import {
   yrsSelectionPlainText,
   yrsTableSelectionRange,
 } from './yrsCommands';
-import { clipboardFragmentHtml, clipboardPaste } from './internals/clipboardHtml';
+import { clipboardContent, clipboardFragmentHtml } from './internals/clipboardHtml';
 import { cutRefusalFrom, DocxCutRefusedError } from './internals/cutRefused';
 import { toast } from 'sonner';
 import { InputOperationQueue } from './inputOperationQueue';
@@ -1920,7 +1920,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
   const pasteMode = useRef({ readOnly, holdInput, isSuggesting });
   pasteMode.current = { readOnly, holdInput, isSuggesting };
   const pasteContent = useCallback(
-    (plain: string, content: ReturnType<typeof clipboardPaste>) => {
+    (plain: string, content: ReturnType<typeof clipboardContent>) => {
       const picture = content instanceof Promise;
       const textOnly = !!content && !picture && clipboardFragmentIsTextOnly(content);
       if (content && session && !readOnly && (!isSuggesting || textOnly) && !holdInput) {
@@ -1970,10 +1970,11 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
 
   const handlePaste = useCallback(
     (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      const prevented = event.defaultPrevented;
       event.preventDefault();
       const gesture = takeClipboardGesture(event.currentTarget);
       if (gesture === 'ignore') return;
-      const content = gesture === 'plain' ? null : clipboardPaste(event.clipboardData.getData('text/html'), event.clipboardData.files);
+      const content = gesture === 'plain' ? null : clipboardContent(event.clipboardData, prevented);
       pasteContent(event.clipboardData.getData('text/plain'), content);
     },
     [pasteContent]

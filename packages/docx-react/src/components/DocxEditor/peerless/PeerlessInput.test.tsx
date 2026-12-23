@@ -1512,8 +1512,8 @@ function tableFragment(): DocxClipboardFragment {
   };
 }
 
-function pasteWith(input: { textarea: HTMLTextAreaElement }, html: string, text: string) {
-  fireEvent.paste(input.textarea, { clipboardData: { getData: (type: string) => type === 'text/html' ? html : text } });
+function pasteWith(input: { textarea: HTMLTextAreaElement }, html: string, text: string, files?: File[]) {
+  fireEvent.paste(input.textarea, { clipboardData: { files, getData: (type: string) => type === 'text/html' ? html : text } });
 }
 
 test('paste_html_table_calls_onPasteFragment_and_suppresses_text_intents', () => {
@@ -2512,7 +2512,11 @@ test('a paste whose control was not yet shown shows none after viewing mode is e
   }
 });
 
-test('single picture paste preserves dimensions and falls back to text when refused', async () => {
+const pictureSrc = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
+const pictureFile = new File([Uint8Array.from(atob(pictureSrc.split(',')[1]), c => c.charCodeAt(0))], 'picture.png', { type: 'image/png' });
+const pictureHtml = `<img src="${pictureSrc}">`;
+
+function mockPictureLoad() {
   const original = globalThis.Image;
   globalThis.Image = class {
     naturalWidth = 1200;
@@ -2520,20 +2524,142 @@ test('single picture paste preserves dimensions and falls back to text when refu
     onload: (() => void) | null = null;
     set src(_value: string) { queueMicrotask(() => this.onload?.()); }
   } as never;
+  return () => { globalThis.Image = original; };
+}
+
+for (const { name, html, text, file = pictureFile, picture = false } of [
+  { name: 'plain text wins over a PNG file', html: '', text: 'hello' },
+  { name: 'plain text wins over a PNG file with a matching HTML image', html: pictureHtml, text: 'hello' },
+  { name: 'a PNG pastes with unformatted HTML and no plain text', html: '<p>Hello</p>', text: '', picture: true },
+  { name: 'a PNG pastes instead of its data address', html: '', text: pictureSrc, picture: true },
+  { name: 'an HTML picture pastes alongside a PDF file', html: pictureHtml, text: 'doc.pdf', picture: true,
+    file: new File([], 'doc.pdf', { type: 'application/pdf' }) },
+]) {
+  test(name, async () => {
+    const restore = mockPictureLoad();
+    const input = mount(false, {
+      onPasteFragment: (fragment, _, queued) => queued?.pasteFragment(fragment, () => {}).status === 'submitted',
+    });
+    try {
+      pasteWith(input, html, text, [file]);
+      await waitFor(() => expect(input.submitted).toEqual([picture ? 'pasteFragment' : 'replaceSelection']));
+      if (picture) expect(input.entries[0]!.payload).toMatchObject({ fragment: { paragraphs: [{ inlines: [{ image: { src: pictureSrc } }] }] } });
+      else expect(input.entries[0]!.payload).toEqual({ text });
+    } finally {
+      restore();
+      input.unmount();
+      input.admission.dispose();
+    }
+  });
+}
+
+test('three letters typed before a pasted PNG is read follow it in order', async () => {
+  const restore = mockPictureLoad();
+  const input = mount(false, {
+    onPasteFragment: (fragment, _, queued) => queued?.pasteFragment(fragment, () => {}).status === 'submitted',
+  });
+  try {
+    pasteWith(input, '', '', [pictureFile]);
+    for (const letter of 'abc') beforeinput(input.textarea, 'insertText', letter);
+    expect(input.submitted).toEqual([]);
+    await input.waitForSubmitted(4);
+    expect(input.submitted).toEqual(['pasteFragment', 'insertText', 'insertText', 'insertText']);
+    expect(input.entries[0]!.payload).toMatchObject({ fragment: { paragraphs: [{ inlines: [{ image: { src: pictureSrc } }] }] } });
+    expect(input.entries.slice(1).map(entry => entry.payload)).toEqual([{ text: 'a' }, { text: 'b' }, { text: 'c' }]);
+    for (let i = 1; i < 4; i++) expect(input.entries[i]!.options.after).toBe(input.entries[i - 1]!.ticket);
+  } finally {
+    restore();
+    input.unmount();
+    input.admission.dispose();
+  }
+});
+
+test('an ancestor preventing paste skips file and HTML pictures but keeps text and formatting', async () => {
+  const restore = mockPictureLoad();
+  const seen: DocxClipboardFragment[] = [];
+  const input = mount(false, { onPasteFragment: fragment => { seen.push(fragment); return true; } });
+  const host = input.textarea.parentElement!;
+  const prevent = (event: Event) => event.preventDefault();
+  host.addEventListener('paste', prevent, true);
+  try {
+    pasteWith(input, '', '', [pictureFile]);
+    pasteWith(input, pictureHtml, '');
+    pasteWith(input, '', 'hello');
+    pasteWith(input, '<p><strong>Bold</strong></p>', 'Bold');
+    await input.waitForSubmitted(1);
+    expect(seen).toEqual([boldFragment()]);
+    expect(input.submitted).toEqual(['replaceSelection']);
+    expect(input.entries[0]!.payload).toEqual({ text: 'hello' });
+  } finally {
+    host.removeEventListener('paste', prevent, true);
+    restore();
+    input.unmount();
+    input.admission.dispose();
+  }
+});
+
+const textAndPng = ['text/plain', 'image/png'];
+const tableHtml = '<table><tr><td>Cell</td></tr></table>';
+for (const { name, items = [textAndPng], text = 'hello', html = '', picture = false } of [
+  { name: 'keeps tabular text', text: 'Q1\t10' },
+  { name: 'falls back to text when reading it fails', text: null },
+  { name: 'ignores whitespace', text: ' \t', picture: true },
+  { name: 'ignores the picture URL', text: 'https://example.com/a.png', picture: true },
+  { name: 'ignores the data address', text: pictureSrc, picture: true },
+  { name: 'keeps text beside an HTML picture and a PNG', items: [[...textAndPng, 'text/html']], html: pictureHtml },
+  { name: 'keeps text before a PNG', items: [['text/plain'], ['image/png']] },
+  { name: 'keeps text after a PNG', items: [['image/png'], ['text/plain']] },
+  { name: 'keeps a table after text and a PNG', items: [textAndPng, ['text/html']], html: tableHtml },
+  { name: 'keeps a table when text rejects', items: [['text/html', 'text/plain']], html: tableHtml, text: null },
+  { name: 'keeps a table when text rejects beside a PNG', items: [textAndPng, ['text/html']], html: tableHtml, text: null },
+  { name: 'skips both pictures when text rejects', items: [textAndPng, ['text/html']], html: pictureHtml, text: null },
+  { name: 'skips reading text without a picture', items: [['text/html', 'text/plain']], html: tableHtml },
+]) {
+  test(`readClipboardFragment ${name}`, async () => {
+    const restore = mockPictureLoad();
+    let readText = false;
+    let readPicture = false;
+    const read = spyOn(navigator.clipboard, 'read').mockResolvedValue(items.map(types => ({
+      types, presentationStyle: 'unspecified' as const,
+      getType: async (type: string) => {
+        if (type === 'text/html') return new Blob([html]);
+        if (type === 'image/png') {
+          readPicture = true;
+          return pictureFile;
+        }
+        readText = true;
+        if (text === null) throw new Error();
+        return new Blob([text]);
+      },
+    })));
+    try {
+      const fragment = await readClipboardFragment();
+      if (picture) expect(fragment?.paragraphs[0]?.inlines).toMatchObject([{ image: { src: pictureSrc } }]);
+      else if (html === tableHtml) expect(fragment?.paragraphs[0]?.tables).toHaveLength(1);
+      else expect(fragment).toBeNull();
+      if (!items.some(types => types.includes('image/png'))) expect(readText).toBe(false);
+      expect(readPicture).toBe(picture);
+    } finally {
+      read.mockRestore();
+      restore();
+    }
+  });
+}
+
+test('single picture paste preserves dimensions and falls back to text when refused', async () => {
+  const restore = mockPictureLoad();
   const seen: DocxClipboardFragment[] = [];
   const input = mount(false, { onPasteFragment: fragment => { seen.push(fragment); return seen.length < 4; } });
   try {
-    const src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
+    const src = pictureSrc;
     pasteWith(input, '<img alt="diagram" width="240" src="' + src + '">', '');
     await waitFor(() => expect(seen).toHaveLength(1));
     expect(seen[0]?.paragraphs[0]?.inlines).toEqual([{ image: { src, alt: 'diagram', width: 240, height: 120 } }]);
     pasteWith(input, '<img width="80" height="50" src="' + src + '">', '');
     await waitFor(() => expect(seen).toHaveLength(2));
     expect(seen[1]?.paragraphs[0]?.inlines).toEqual([{ image: { src, width: 80, height: 50 } }]);
-    const file = new File([Uint8Array.from(atob(src.split(',')[1]), c => c.charCodeAt(0))], 'test.png', { type: 'image/png' });
-    const pasteFile = () => fireEvent.paste(input.textarea, { clipboardData: {
-      files: [file], getData: (type: string) => type === 'text/plain' ? 'fallback' : '',
-    } });
+    const file = pictureFile;
+    const pasteFile = () => pasteWith(input, '', 'picture.png', [file]);
     const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     try {
       const tall = new Blob(['<img width="1" height="9007199254740991" src="' + src + '">']);
@@ -2558,9 +2684,10 @@ test('single picture paste preserves dimensions and falls back to text when refu
     expect(input.submitted).toEqual([]);
     pasteFile();
     await waitFor(() => expect(input.submitted).toEqual(['replaceSelection']));
-    expect(input.entries[0]?.payload).toEqual({ text: 'fallback' });
+    expect(seen).toHaveLength(4);
+    expect(input.entries[0]?.payload).toEqual({ text: 'picture.png' });
   } finally {
-    globalThis.Image = original;
+    restore();
     input.unmount();
     input.admission.dispose();
   }

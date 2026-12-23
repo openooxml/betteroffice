@@ -5,7 +5,7 @@ import { effectiveZoom } from '@betteroffice/docx/layout/render';
 import { findVerticalScrollParentOrRoot } from '@betteroffice/docx/utils/findVerticalScrollParent';
 import type { DocxClipboardFragment, DocxCommandSelection } from '@betteroffice/docx/yrs';
 import { scrollIntoViewDelta, scrollViewport } from '../internals/viewportBand';
-import { clipboardPaste } from '../internals/clipboardHtml';
+import { clipboardContent } from '../internals/clipboardHtml';
 import { clipboardFragmentPlainText, pasteOptionsOffered, plainTextClipboardFragment } from '../pasteOptions/pasteText';
 import { mergeFormattingFragment, type PasteFormattingOption } from '../pasteOptions/clipboardFragmentTransforms';
 import { beginComposition, updateComposition, endComposition, type PeerlessCompositionEndResult, type PeerlessCompositionState } from './composition';
@@ -541,15 +541,16 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
       clearEscape();
       pasteOptionsRef.current.dismiss();
       if (state.composing) return;
+      const prevented = event.defaultPrevented;
       event.preventDefault();
       const gesture = takeClipboardGesture(element);
       if (gesture === 'ignore') return;
       active = { id: ++nextEventId, phase: 'start', inputType: 'insertFromPaste', keyboard: false };
-      const html = gesture === 'plain' ? '' : event.clipboardData?.getData('text/html') ?? '';
       const eventId = active.id;
-      const fallback = (text = event.clipboardData?.getData('text/plain') ?? '') => dispatch({ source: 'paste', eventId, inputTime: event.timeStamp, text }, event);
+      const plain = () => event.clipboardData?.getData('text/plain') ?? '';
+      const fallback = () => dispatch({ source: 'paste', eventId, inputTime: event.timeStamp, text: plain() }, event);
       element.value = '';
-      const content = clipboardPaste(html, gesture === 'plain' ? undefined : event.clipboardData?.files, true);
+      const content = gesture === 'plain' ? null : clipboardContent(event.clipboardData, prevented, true);
       if (!(content instanceof Promise)) {
         if (!content || !callbacks.current.onPasteFragment?.(content, event.timeStamp)) fallback();
         return;
@@ -558,9 +559,8 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
         fallback();
         return;
       }
-      const text = event.clipboardData?.getData('text/plain') ?? '';
       const identity = { ...viewStore.getSnapshot().identity };
-      const fallbackIntents = pasteTextIntents(text);
+      const fallbackIntents = pasteTextIntents(plain());
       state = { ...state, lastHandledEventId: eventId, trailingCompositionText: null };
       admitDeferredPaste(admission, {
         inputTime: event.timeStamp,
