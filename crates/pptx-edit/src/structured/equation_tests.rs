@@ -313,9 +313,16 @@ fn an_equation_without_latex_keeps_its_letters_and_its_note() {
     let sign = math("<m:r><m:t>&#x2061;</m:t></m:r>");
     let content = choice(&format!("<a:p>{}{sign}</a:p>", line("$5")));
     let run = &content.slides[0].shapes[1].stories[0].paragraphs[0].runs[1];
-    assert!(matches!(&run.content, ExportRunKind::Equation { latex: None, .. }));
+    assert!(matches!(
+        &run.content,
+        ExportRunKind::Equation { latex: None, .. }
+    ));
     assert_eq!(
-        content.diagnostics.iter().filter(|d| equation_diagnostic(d)).count(),
+        content
+            .diagnostics
+            .iter()
+            .filter(|d| equation_diagnostic(d))
+            .count(),
         1
     );
     let md = markdown(&content);
@@ -326,9 +333,7 @@ fn an_equation_without_latex_keeps_its_letters_and_its_note() {
 fn only_one_equation_of_the_math_namespace_is_read() {
     let strict = "http://purl.oclc.org/ooxml/officeDocument/math";
     let equation = |uri: &str| {
-        format!(
-            r#"<eq:m xmlns:q="{uri}"><q:oMath><q:r><q:t>x</q:t></q:r></q:oMath></eq:m>"#
-        )
+        format!(r#"<eq:m xmlns:q="{uri}"><q:oMath><q:r><q:t>x</q:t></q:r></q:oMath></eq:m>"#)
     };
     let two = math("").replace("</eq:m>", "<eq:m/></eq:m>");
     for (source, read) in [
@@ -344,7 +349,8 @@ fn only_one_equation_of_the_math_namespace_is_read() {
                 assert!(read && latex.as_deref() == Some("x"), "{source}");
             }
             content => assert!(
-                !read && matches!(content, ExportRunKind::Unsupported { element } if element == "a14:m"),
+                !read
+                    && matches!(content, ExportRunKind::Unsupported { element } if element == "a14:m"),
                 "{source}"
             ),
         }

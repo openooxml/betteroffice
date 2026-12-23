@@ -432,13 +432,67 @@ fn sequence(parts: impl Iterator<Item = Part>) -> Part {
     result
 }
 
-fn plain_letter(c: char) -> char {
-    match c {
-        'ℎ' => 'h',
-        '𝐴'..='𝑍' => (b'A' + (c as u32 - '𝐴' as u32) as u8) as char,
-        '𝑎'..='𝑧' => (b'a' + (c as u32 - '𝑎' as u32) as u8) as char,
-        _ => c,
+/// A letter or digit of Unicode's mathematical alphabets in its plain form, and its style there.
+/// One that LaTeX has no such style for stays as it is.
+fn plain_letter(c: char) -> (char, Option<&'static str>) {
+    const BOLD: Option<&str> = Some(r"\mathbf");
+    const SCRIPT: Option<&str> = Some(r"\mathcal");
+    const FRAKTUR: Option<&str> = Some(r"\mathfrak");
+    const DOUBLE: Option<&str> = Some(r"\mathbb");
+    const SANS: Option<&str> = Some(r"\mathsf");
+    const MONO: Option<&str> = Some(r"\mathtt");
+    const LATIN: [Option<&str>; 13] = [
+        BOLD, None, BOLD, SCRIPT, SCRIPT, FRAKTUR, DOUBLE, FRAKTUR, SANS, SANS, SANS, SANS, MONO,
+    ];
+    const DIGITS: [Option<&str>; 5] = [BOLD, DOUBLE, SANS, SANS, MONO];
+    let place = |first: char, size: u32| {
+        let at = c as u32 - first as u32;
+        ((at / size) as usize, at % size)
+    };
+    let nth = |first: char, at: u32| char::from_u32(first as u32 + at).unwrap_or(c);
+    let (plain, style) = match c {
+        'ℎ' => ('h', None),
+        'ℬ' => ('B', SCRIPT),
+        'ℰ' => ('E', SCRIPT),
+        'ℱ' => ('F', SCRIPT),
+        'ℋ' => ('H', SCRIPT),
+        'ℐ' => ('I', SCRIPT),
+        'ℒ' => ('L', SCRIPT),
+        'ℳ' => ('M', SCRIPT),
+        'ℛ' => ('R', SCRIPT),
+        'ℭ' => ('C', FRAKTUR),
+        'ℌ' => ('H', FRAKTUR),
+        'ℑ' => ('I', FRAKTUR),
+        'ℜ' => ('R', FRAKTUR),
+        'ℨ' => ('Z', FRAKTUR),
+        'ℍ' => ('H', DOUBLE),
+        'ℙ' => ('P', DOUBLE),
+        '𝐀'..='𝚣' => match place('𝐀', 52) {
+            (alphabet, at @ 0..26) => (nth('A', at), LATIN[alphabet]),
+            (alphabet, at) => (nth('a', at - 26), LATIN[alphabet]),
+        },
+        '𝚨'..='𝟉' => {
+            let (alphabet, at) = place('𝚨', 58);
+            let plain = match at {
+                17 => 'Θ',
+                25 => '∇',
+                51 => '∂',
+                0..=24 => nth('Α', at),
+                26..=50 => nth('α', at - 26),
+                _ => ['ϵ', 'ϑ', 'ϰ', 'ϕ', 'ϱ', 'ϖ'][at as usize - 52],
+            };
+            (plain, if alphabet == 1 { None } else { BOLD })
+        }
+        '𝟎'..='𝟿' => {
+            let (alphabet, at) = place('𝟎', 10);
+            (nth('0', at), DIGITS[alphabet])
+        }
+        _ => (c, None),
+    };
+    if matches!(style, SCRIPT | DOUBLE) && !plain.is_ascii_uppercase() {
+        return (c, None);
     }
+    (plain, style)
 }
 
 const GREEK: &[(char, &str)] = &[
@@ -616,8 +670,8 @@ fn math_text(text: &str, style: Option<&str>, aligned: bool) -> Part {
     let mut open = None;
     let mut chars = text.chars().map(plain_letter).peekable();
     let mut after_letter = false;
-    while let Some(c) = chars.next() {
-        let command = style.filter(|&style| match style {
+    while let Some((c, own)) = chars.next() {
+        let command = own.or(style).filter(|&style| match style {
             r"\mathrm" => c.is_alphabetic(),
             r"\mathbb" | r"\mathcal" => c.is_ascii_uppercase(),
             _ => c.is_alphanumeric(),
@@ -630,10 +684,10 @@ fn math_text(text: &str, style: Option<&str>, aligned: bool) -> Part {
             out.push('}');
         }
         if c.is_whitespace() {
-            while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            while chars.peek().is_some_and(|(c, _)| c.is_whitespace()) {
                 chars.next();
             }
-            if after_letter && chars.peek().is_some_and(|c| c.is_alphanumeric()) {
+            if after_letter && chars.peek().is_some_and(|(c, _)| c.is_alphanumeric()) {
                 out.push_str(r"\ ");
             } else if out.is_empty() || chars.peek().is_none() {
                 out.push(' ');
@@ -653,14 +707,14 @@ fn math_text(text: &str, style: Option<&str>, aligned: bool) -> Part {
             atom: true,
             ..Part::default()
         };
-        if combining(c) || chars.peek().is_some_and(|&next| combining(next)) {
+        if combining(c) || chars.peek().is_some_and(|&(next, _)| combining(next)) {
             if combining(c) {
                 letter.text = accented(c.encode_utf8(&mut [0; 4]), &letter);
             } else {
                 symbol(&mut letter.text, c, aligned);
             }
             let mut marks = 0;
-            while let Some(mark) = chars.next_if(|&next| combining(next)) {
+            while let Some((mark, _)) = chars.next_if(|&(next, _)| combining(next)) {
                 marks += 1;
                 if marks <= MAX_MARKS {
                     letter.text = accented(mark.encode_utf8(&mut [0; 4]), &letter);
@@ -1615,6 +1669,25 @@ mod tests {
         }
         let nested = accent(hat, &accent(bar, "<m:r><m:t>12</m:t></m:r>"));
         assert_eq!(convert(&nested), r"\widehat{\overline{12}}");
+    }
+
+    #[test]
+    fn letters_of_the_mathematical_alphabets_are_plain_letters_with_a_style() {
+        for (text, latex) in [
+            ("𝑥ℎ𝑷𝟐", r"xh\mathbf{P2}"),
+            ("𝜋𝝅𝛑", r"\pi\boldsymbol{\pi\pi}"),
+            ("𝛩𝛳𝚺𝜔𝜛", r"\Theta\Theta\boldsymbol{\Sigma}\omega\varpi"),
+            ("𝛁𝜕", r"\nabla\partial"),
+            ("𝒜ℒ𝓑", r"\mathcal{ALB}"),
+            ("𝔸ℙ", r"\mathbb{AP}"),
+            ("𝔤ℌ", r"\mathfrak{gH}"),
+            ("𝖠𝚣𝟿", r"\mathsf{A}\mathtt{z9}"),
+            ("𝓁𝟙", "𝓁𝟙"),
+        ] {
+            assert_eq!(convert(&format!("<m:r><m:t>{text}</m:t></m:r>")), latex);
+        }
+        let bold = "<m:r><m:rPr><m:sty m:val='b'/></m:rPr><m:t>𝑎𝒜</m:t></m:r>";
+        assert_eq!(convert(bold), r"\mathbf{a}\mathcal{A}");
     }
 
     #[test]

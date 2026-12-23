@@ -510,7 +510,9 @@ fn paragraph_texts(shape: &ExportShape) -> Vec<String> {
                         text.clone()
                     }
                     ExportRunKind::LineBreak => "\n".to_owned(),
-                    ExportRunKind::Unsupported { .. } => String::new(),
+                    ExportRunKind::Equation { .. } | ExportRunKind::Unsupported { .. } => {
+                        String::new()
+                    }
                 })
                 .collect()
         })
@@ -830,7 +832,9 @@ fn text_anchors_agree_with_batch_reads() {
                         assert_eq!(&slice, text)
                     }
                     ExportRunKind::LineBreak => assert_eq!(slice, "\n"),
-                    ExportRunKind::Unsupported { .. } => assert!(slice.is_empty()),
+                    ExportRunKind::Equation { .. } | ExportRunKind::Unsupported { .. } => {
+                        assert!(slice.is_empty())
+                    }
                 }
             }
             checked += 1;

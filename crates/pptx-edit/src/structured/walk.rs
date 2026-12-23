@@ -1258,7 +1258,10 @@ impl<T: ReadTxn> Walker<'_, T> {
                 let equation = equation.and_then(|(omml, display)| {
                     Some((ooxml_text::math::omml_to_latex(omml, false)?, *display))
                 });
-                if equation.as_ref().is_none_or(|(math, _)| math.latex.is_none()) {
+                if equation
+                    .as_ref()
+                    .is_none_or(|(math, _)| math.latex.is_none())
+                {
                     pending.push(unsupported_inline(&anchor, EQUATION));
                 }
                 match equation {
