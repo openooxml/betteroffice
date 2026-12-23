@@ -770,24 +770,12 @@ fn same_image(a: &Image, b: &Image) -> bool {
         }
 }
 
-fn undo_remove_keeps_other_sheet_active(path: &str, source: &[u8], actual: &[u8]) -> Check {
-    let (tag, view) = if path == BOOK {
-        (
-            "<sheets>",
-            r#"<bookViews><workbookView activeTab="1"/></bookViews>"#,
-        )
-    } else {
-        (
-            "<sheetData>",
-            r#"<sheetViews><sheetView workbookViewId="0" tabSelected="1"/></sheetViews>"#,
-        )
-    };
-    let mut expected = std::str::from_utf8(source)?.to_owned();
-    let at = expected
-        .find(tag)
-        .ok_or_else(|| format!("{path} missing {tag}"))?;
-    expected.insert_str(at, view);
-    identical(path, expected.as_bytes(), actual)
+// Removing the first sheet makes the second one active.
+fn check_second_is_active(source: &[u8], actual: &[u8]) -> Check {
+    let view = r#"<sheetViews><sheetView workbookViewId="0" tabSelected="1"/></sheetViews>"#;
+    let expected =
+        std::str::from_utf8(source)?.replacen("<sheetData>", &format!("{view}<sheetData>"), 1);
+    identical(SECOND, expected.as_bytes(), actual)
 }
 
 fn check_package(
@@ -795,7 +783,6 @@ fn check_package(
     source: &Parts,
     saved: &[u8],
     op: Option<&Op>,
-    undo_remove: bool,
     live: &[Vec<Image>],
 ) -> Check {
     let parts = unzip_parts(saved)?;
@@ -822,9 +809,7 @@ fn check_package(
             TYPES | "_rels/.rels" | BOOK_RELS => {}
             FIRST | BOOK if op.is_some() => {}
             DRAWING => check_drawing(case, op, bytes, actual)?,
-            BOOK | SECOND if undo_remove || (path == SECOND && removed) => {
-                undo_remove_keeps_other_sheet_active(path, bytes, actual)?
-            }
+            SECOND if removed => check_second_is_active(bytes, actual)?,
             _ => identical(path, bytes, actual)?,
         }
     }
@@ -858,8 +843,7 @@ fn run(case: Case, source: &Parts, bytes: &[u8], op: Option<&Op>) -> Check {
         if applied.is_none() && suffix.is_empty() {
             identical("package", bytes, &saved)?;
         }
-        let undo_remove = suffix == "-undo" && matches!(op, Some(Op::RemoveSheet { .. }));
-        check_package(case, source, &saved, applied, undo_remove, &live)
+        check_package(case, source, &saved, applied, &live)
             .map_err(|error| format!("{suffix} save {error}").into())
     };
     let Some(edit) = op else {
@@ -931,7 +915,7 @@ fn detects_damaged_packages() {
         .unwrap();
     let live = visible(BASE, &book, &source, Some(&op)).unwrap();
     let saved = book.save().unwrap();
-    let check = |bytes: &[u8]| check_package(BASE, &source, bytes, Some(&op), false, &live);
+    let check = |bytes: &[u8]| check_package(BASE, &source, bytes, Some(&op), &live);
     check(&saved).unwrap();
     for (part, from, to, reason) in [
         (DRAWING_RELS, "image1.png", "gone.png", "missing target"),
@@ -974,6 +958,6 @@ fn detects_damaged_packages() {
     }
     let mut moved = live.clone();
     moved[0][0].1.x += 1.0;
-    let error = check_package(BASE, &source, &saved, Some(&op), false, &moved).unwrap_err();
+    let error = check_package(BASE, &source, &saved, Some(&op), &moved).unwrap_err();
     assert!(error.to_string().contains("live"), "{error}");
 }
