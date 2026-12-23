@@ -82,7 +82,7 @@ impl DeckSession {
     }
 }
 
-type EastAsianFonts = HashMap<String, Vec<Vec<Option<String>>>>;
+pub(crate) type EastAsianFonts = HashMap<String, Vec<Vec<Option<String>>>>;
 type LinkColors = HashMap<String, Vec<Vec<LinkTextColor>>>;
 
 #[derive(Default)]

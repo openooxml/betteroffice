@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use serde::{Deserialize, Serialize};
 use yrs::{ReadTxn, Transact};
 
-use crate::save::collect_run_data;
+use crate::save::{EastAsianFonts, collect_run_data};
 use crate::staging::Adoption;
 use crate::{
     CommentSnapshot, DeckSession, DeckSnapshot, EditCtx, EditError, LineDraft, PictureDraft,
@@ -397,7 +397,10 @@ impl DeckSession {
             refs,
             resolved,
         } = self.preview_edits(&request.edits, false)?;
-        let faces = self.changed_faces(&before, &session, &snapshot)?;
+        let faces = changed_faces(
+            &collect_run_data(self, &before)?.0,
+            &collect_run_data(&session, &snapshot)?.0,
+        );
         let changes = changes_for(&before, &snapshot, &resolved, &faces)?;
         let mut store = self.proposals.borrow_mut();
         store.next_id += 1;
@@ -464,7 +467,10 @@ impl DeckSession {
             resolved,
         } = self.preview_edits(&proposal.edits, true)?;
         proposal.stale_targets = self.proposal_stale_targets(&before, &proposal);
-        let faces = self.changed_faces(&before, &session, &snapshot)?;
+        let faces = changed_faces(
+            &collect_run_data(self, &before)?.0,
+            &collect_run_data(&session, &snapshot)?.0,
+        );
         proposal.changes = changes_for(&before, &snapshot, &resolved, &faces)?;
         proposal.refs = refs;
         let preview = ProposalPreview { proposal, snapshot };
@@ -545,10 +551,10 @@ impl DeckSession {
             resolved,
             ..
         } = self.preview_edits(&proposal.edits, force)?;
-        let faces = self.changed_faces(&before, &preview, &snapshot)?;
-        let applied = before != snapshot
-            || !faces.is_empty()
-            || collect_run_data(&preview, &snapshot)? != collect_run_data(self, &before)?;
+        let old = collect_run_data(self, &before)?;
+        let new = collect_run_data(&preview, &snapshot)?;
+        let faces = changed_faces(&old.0, &new.0);
+        let applied = before != snapshot || old != new;
         if applied {
             let (_, update) = preview.staged_update(&self.doc.transact().state_vector())?;
             let isolated = proposal.edits.iter().any(|edit| {
@@ -621,22 +627,6 @@ impl DeckSession {
             .find(|proposal| proposal.id == id)
             .cloned()
             .ok_or_else(|| ProposalError::NotFound(id.to_owned()))
-    }
-
-    /// Stories whose East Asian faces differ on the stage; snapshots leave those out.
-    fn changed_faces(
-        &self,
-        before: &DeckSnapshot,
-        stage: &DeckSession,
-        after: &DeckSnapshot,
-    ) -> ProposalResult<BTreeSet<String>> {
-        let (old, _) = collect_run_data(self, before)?;
-        let (new, _) = collect_run_data(stage, after)?;
-        let stories = old.keys().chain(new.keys());
-        Ok(stories
-            .filter(|story| old.get(*story) != new.get(*story))
-            .cloned()
-            .collect())
     }
 
     fn proposal_stale_targets(&self, snapshot: &DeckSnapshot, proposal: &Proposal) -> Vec<String> {
@@ -1301,6 +1291,15 @@ fn capture(
         }
         None => Ok((None, slide.notes.clone())),
     }
+}
+
+/// Stories whose East Asian faces differ on the stage; snapshots leave those out.
+fn changed_faces(old: &EastAsianFonts, new: &EastAsianFonts) -> BTreeSet<String> {
+    let stories = old.keys().chain(new.keys());
+    stories
+        .filter(|story| old.get(*story) != new.get(*story))
+        .cloned()
+        .collect()
 }
 
 fn changes_for(
