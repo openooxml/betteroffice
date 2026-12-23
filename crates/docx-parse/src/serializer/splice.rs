@@ -2478,6 +2478,7 @@ struct RowSpan {
 
 fn row_spans(xml: &str) -> Option<Vec<RowSpan>> {
     let paragraphs = paragraph_occurrences(xml)?;
+    let before = |end: usize| paragraphs.partition_point(|p| p.tag.start < end);
     let mut tables = Vec::new();
     let mut opened = Vec::new();
     let mut rows = Vec::new();
@@ -2497,13 +2498,7 @@ fn row_spans(xml: &str) -> Option<Vec<RowSpan>> {
                 let (start, table, cells) = opened.pop()?;
                 let span = start..tag.range.end;
                 rows.push(RowSpan {
-                    paragraphs: paragraphs
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(at, paragraph)| {
-                            span.contains(&paragraph.tag.start).then_some(at)
-                        })
-                        .collect(),
+                    paragraphs: (before(span.start)..before(span.end)).collect(),
                     span,
                     table,
                     cells,
@@ -6342,6 +6337,33 @@ mod tests {
             splice(&source, &[(0, drawing), (2, &edited)], &[2]),
             Some(body(&format!("{drawing}{edited}"))),
         );
+    }
+
+    #[test]
+    fn row_spans_list_the_paragraphs_that_start_inside_each_row() {
+        let xml = body(concat!(
+            "<w:p/><w:tbl><w:tr></w:tr><w:tr/>",
+            "<w:tr><w:tc><w:p/><w:tbl><w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/></w:tc>",
+            "<w:tc><w:p/></w:tc></w:tr>",
+            "<w:tr><w:tc><w:tcPr><w:vMerge w:val='restart'/></w:tcPr><w:p/></w:tc></w:tr>",
+            "<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr>",
+            "<w:tr><w:tc><w:sdt><w:sdtContent><w:p/><w:p/></w:sdtContent></w:sdt></w:tc></w:tr>",
+            "<w:sdt><w:sdtContent><w:tr><w:tc><w:p/></w:tc></w:tr></w:sdtContent></w:sdt></w:tbl>",
+            "<w:sdt><w:sdtContent><w:p/></w:sdtContent></w:sdt><w:p/>",
+        ));
+        let rows = row_spans(&xml).unwrap();
+        let listed: Vec<_> = rows.iter().map(|row| row.paragraphs.as_slice()).collect();
+        let expected: [&[usize]; 7] = [&[], &[1, 2, 3, 4, 5], &[2, 3], &[6], &[7], &[8, 9], &[10]];
+        assert_eq!(listed, expected);
+
+        let paragraphs = paragraph_occurrences(&xml).unwrap();
+        assert_eq!(paragraphs.len(), 13);
+        for row in &rows {
+            let walked: Vec<_> = (0..paragraphs.len())
+                .filter(|at| row.span.contains(&paragraphs[*at].tag.start))
+                .collect();
+            assert_eq!(row.paragraphs, walked);
+        }
     }
 
     #[test]
