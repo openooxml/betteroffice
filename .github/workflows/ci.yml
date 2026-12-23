@@ -807,7 +807,7 @@ jobs:
         run: |
           if [ "$EVENT" = pull_request ] && git diff --quiet HEAD^1 HEAD -- \
             apps/native-viewer apps/demo/public crates packages/fonts/assets \
-            packages/docx/src/collaboration shared/collaboration-limits.ts \
+            packages/docx/src/collaboration shared/collaboration-errors.ts shared/collaboration-limits.ts \
             Cargo.lock rust-toolchain.toml .github/actions/rust-toolchain .github/workflows/ci.yml; then
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
