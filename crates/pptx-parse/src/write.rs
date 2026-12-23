@@ -197,6 +197,7 @@ pub struct ShapeAdd {
     pub fill: Option<ShapeFill>,
     pub outline: Option<ShapeOutline>,
     pub placeholder: Option<crate::Placeholder>,
+    pub text_anchor: Option<String>,
     pub autofit: Option<TextAutofit>,
     pub inset_left: Option<i64>,
     pub inset_top: Option<i64>,
@@ -4128,6 +4129,9 @@ fn shape_element(
         if let Some(bottom) = add.inset_bottom {
             body_properties.set_attribute("bIns", bottom.to_string());
         }
+        if let Some(anchor) = &add.text_anchor {
+            body_properties.set_attribute("anchor", anchor.clone());
+        }
         match &add.autofit {
             Some(TextAutofit::Normal {
                 font_scale,
@@ -4565,6 +4569,7 @@ mod tests {
             fill: None,
             outline: None,
             placeholder: None,
+            text_anchor: None,
             autofit: None,
             inset_left: None,
             inset_top: None,
@@ -5645,6 +5650,7 @@ mod tests {
                 ..ShapeOutline::default()
             }),
             placeholder: None,
+            text_anchor: None,
             autofit: None,
             inset_left: None,
             inset_top: None,
@@ -5691,6 +5697,73 @@ mod tests {
         assert!(
             connector_shape_element(&with_text, &mut next_id, &prefixes, "ppt/slides/slide1.xml")
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn shape_element_writes_body_pr_anchor_when_present() {
+        let mut root = XmlElement::new("p:sld");
+        let prefixes = Prefixes::from_root(&mut root);
+        let base = ShapeAdd {
+            name: "Card".to_owned(),
+            geometry: "roundRect".to_owned(),
+            text_box: false,
+            connector: false,
+            x: 0,
+            y: 0,
+            width: 1_000_000,
+            height: 500_000,
+            rotation_deg: 0.0,
+            flip_h: false,
+            flip_v: false,
+            adjust_values: BTreeMap::new(),
+            fill: None,
+            outline: None,
+            placeholder: None,
+            text_anchor: Some("ctr".to_owned()),
+            autofit: None,
+            inset_left: None,
+            inset_top: None,
+            inset_right: None,
+            inset_bottom: None,
+            paragraphs: Some(vec![ParagraphWrite {
+                source_paragraphs: Vec::new(),
+                source_index: None,
+                preserved_xml: None,
+                rebuild: true,
+                properties_changed: true,
+                alignment: None,
+                level: 0,
+                bullet: None,
+                runs: vec![RunWrite {
+                    text: "Centered".to_owned(),
+                    properties: RunProperties::default(),
+                }],
+            }]),
+            picture: None,
+        };
+        let anchored =
+            shape_element(&base, &mut Some(3), &prefixes, "ppt/slides/slide1.xml").unwrap();
+        let anchored_xml = String::from_utf8(serialize_xml_fragment(&anchored)).unwrap();
+        assert!(
+            anchored_xml.contains(r#"<p:txBody><a:bodyPr anchor="ctr"/>"#),
+            "{anchored_xml}"
+        );
+
+        let unanchored = shape_element(
+            &ShapeAdd {
+                text_anchor: None,
+                ..base
+            },
+            &mut Some(4),
+            &prefixes,
+            "ppt/slides/slide1.xml",
+        )
+        .unwrap();
+        let unanchored_xml = String::from_utf8(serialize_xml_fragment(&unanchored)).unwrap();
+        assert!(
+            unanchored_xml.contains("<p:txBody><a:bodyPr/>"),
+            "{unanchored_xml}"
         );
     }
 }

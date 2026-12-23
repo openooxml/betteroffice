@@ -678,6 +678,20 @@ export type XlsxEditOperation = {
     target: XlsxRangeTarget;
     enabled: boolean;
 } | {
+    /**
+     * Makes a table of `target`, header and totals rows included. Header cells name the
+     * columns and become unique text. `style` is a built-in style, `null` for none;
+     * default `TableStyleMedium2`.
+     */
+    op: 'addTable';
+    target: XlsxRangeTarget;
+    name: string;
+    /** Default true. */
+    headerRow?: boolean;
+    /** Default false. */
+    totalsRow?: boolean;
+    style?: string | null;
+} | {
     op: 'addConditionalFormat';
     target: XlsxRangeTarget;
     rule: ConditionalFormatRuleInput & {
