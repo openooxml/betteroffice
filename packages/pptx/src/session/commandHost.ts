@@ -29,7 +29,7 @@ import {
 } from './commandShapes';
 import {
   decodeTiffImage, decodeFontFace, initWasm, inspectPresentationLayouts, openPresentation, presentationMetadata, presentationStoryFormatting,
-  presentationDeleteTextJoiningParagraphs, type PresentationCommandReadResult,
+  presentationDeleteTextJoiningParagraphs, presentationReplaceText, type PresentationCommandReadResult,
   type PresentationHandle, type PresentationHistoryReceipt,
 } from '../wasm/loader';
 import {
@@ -1812,21 +1812,15 @@ export function registerPresentationCommandHandlers(
       if (!grouped || !typing || typing.target !== storyKey(at) || typing.group !== group ||
         typing.kind !== command.kind || time < typing.time || time - typing.time >= 500 ||
         at.anchor !== typing.position || at.focus !== typing.position) opened.addUndoBoundary();
-      if (end > start) {
+      const colorChosen = (command.kind === 'insertText' || command.kind === 'replaceText' ||
+        command.kind === 'compositionCommit') && (command.payload.style ?? storedMarks).color !== undefined;
+      if (text && (end > start || text.includes('\n') || colorChosen)) {
+        presentationReplaceText(opened, at.storyId, start, end, text, style && insertionStyle(style), colorChosen);
+      } else if (end > start) {
         if (joinsParagraphs) presentationDeleteTextJoiningParagraphs(opened, at.storyId, start, end);
         else opened.deleteText(at.storyId, start, end);
-      }
-      let offset = start;
-      const paragraphs = text.split('\n');
-      for (const [index, paragraph] of paragraphs.entries()) {
-        if (index > 0) {
-          opened.insertParagraphBreak(at.storyId, offset);
-          offset += 1;
-        }
-        if (paragraph.length > 0) {
-          opened.insertText(at.storyId, offset, paragraph, style && insertionStyle(style));
-          offset += paragraph.length;
-        }
+      } else if (text) {
+        opened.insertText(at.storyId, start, text, style && insertionStyle(style));
       }
       if (grouped) typing = { target: storyKey(at), group, time, kind: command.kind, position: start + text.length };
       else { opened.addUndoBoundary(); typing = undefined; }

@@ -15,7 +15,7 @@ import { createPresentationCommandClient, createSharedPresentationCommandClient 
 import { registerPresentationCommandHandlers } from '../../../pptx/src/session/commandHost';
 import * as wasm from '../../../pptx/src/wasm/loader';
 import { PptxEditor } from '../PptxEditor';
-import { armClipboardGesture } from '../../../../shared/keyboard/nativeGesture';
+import { armClipboardGesture } from '@betteroffice/shared/keyboard/nativeGesture';
 import { isMacPlatform } from '../commands/descriptors';
 import type { PptxAsyncEditorApi } from './createPeerlessEditorApi';
 import { peerlessPainterFactories, peerlessSessionOpener } from './usePeerlessPresentation';

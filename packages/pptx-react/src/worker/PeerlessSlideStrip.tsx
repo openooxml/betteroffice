@@ -15,7 +15,7 @@ import type { PeerlessConfirmedFrame, PeerlessViewSnapshot } from './peerlessVie
 import { peerlessDeleteSlide, peerlessInsertSlide, peerlessMoveSlide } from './peerlessSlideCommands';
 import { activatePeerlessSlide, jumpPeerlessSlide, peerlessSlideKeyJump } from './peerlessNavigation';
 import { slideTitle } from './slideMirror';
-import { takeClipboardGesture } from '../../../../shared/keyboard/nativeGesture';
+import { takeClipboardGesture } from '@betteroffice/shared/keyboard/nativeGesture';
 import { peerlessPainterFactories, type PeerlessPresentation } from './usePeerlessPresentation';
 
 const SLIDE_PREVIEW_SETTLE_MS = 400;
