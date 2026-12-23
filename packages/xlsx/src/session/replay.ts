@@ -353,7 +353,7 @@ function dateField(value: unknown): boolean {
 
 function dateNames(value: unknown, size: number): boolean {
   return value === undefined || Array.isArray(value) && value.length === size &&
-    Object.keys(value).length === size && value.every(dateField);
+    Object.keys(value).length === size && Array.from(value).every(dateField);
 }
 
 function validDates(value: unknown): boolean {

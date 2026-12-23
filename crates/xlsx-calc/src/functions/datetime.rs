@@ -669,7 +669,9 @@ fn regional_date(raw: &str, dates: &DateConventions) -> Option<(Option<i64>, i64
         .strip_suffix('.')
         .filter(|_| dot || named)
         .unwrap_or(raw);
-    if !(fields.starts_with(char::is_alphanumeric) && fields.ends_with(char::is_alphanumeric)) {
+    if !(fields.starts_with(char::is_alphanumeric) && fields.ends_with(char::is_alphanumeric))
+        || raw.split(['/', '-']).any(|part| part.trim().is_empty())
+    {
         return None;
     }
     if !named {
@@ -708,7 +710,10 @@ fn regional_date(raw: &str, dates: &DateConventions) -> Option<(Option<i64>, i64
                 _ => return None,
             }
         }
-    } else if raw.contains('/') || dot || named && digits(head) && raw.contains('-') {
+    } else if raw.contains('/')
+        || dot && !named
+        || named && digits(head) && (dot || raw.contains('-'))
+    {
         let day_first = if named {
             digits(head)
         } else {

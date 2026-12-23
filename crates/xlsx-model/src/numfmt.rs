@@ -1827,15 +1827,19 @@ fn date_language(tag: &str) -> &str {
     if tag.len() == 2 && tag.bytes().all(|b| b.is_ascii_alphabetic())
         || !tag.bytes().all(|b| b.is_ascii_hexdigit())
     {
-        return tag.split('-').next().unwrap_or_default();
+        let language = tag.split('-').next().unwrap_or_default();
+        return if language == "no" { "nb" } else { language };
     }
     let id = u32::from_str_radix(tag, 16).unwrap_or_default() & 0xffff;
     match (id & 0x3ff, id) {
-        (0x14, 0x0814) => "nn",
+        (0x14, 0x0814 | 0x7814) => "nn",
         (0x14, _) => "nb",
-        (0x1a, 0x041a | 0x101a) => "hr",
-        (0x1a, 0x141a | 0x201a) => "bs",
+        (0x1a, 0x001a | 0x041a | 0x101a) => "hr",
+        (0x1a, 0x141a | 0x201a | 0x781a) => "bs",
         (0x1a, _) => "sr",
+        (0x6e, _) => "lb",
+        (0x81, _) => "mi",
+        (0x87, _) => "rw",
         (language, _) => LANGUAGES
             .get(language as usize)
             .copied()
@@ -1887,7 +1891,7 @@ fn render_date_section(
     let names = dates.filter(|dates| {
         sec.locale.as_ref().is_none_or(|(tag, _)| {
             let language = date_language(tag);
-            language != "en" && language.eq_ignore_ascii_case(&dates.language)
+            language != "en" && language.eq_ignore_ascii_case(date_language(&dates.language))
         })
     });
     let separator = dates

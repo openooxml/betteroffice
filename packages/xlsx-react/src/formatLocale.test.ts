@@ -33,7 +33,6 @@ test('keeps region patterns typeable and names spelled out', () => {
   expect(dates('ko-KR')?.longDate).toMatch(/^yyyy"년 "(mmmm |m"월 ")d"일 "dddd$/);
   expect(dates('bg-BG')?.shortDate).toBe('d.mm.yyyy');
   expect(dates('lt-LT')?.monthsShort).toBeUndefined();
-  expect(dates('no-NO')?.language).toBe('nb');
   for (const locale of ['sk-SK', 'sl-SI', 'cs-CZ', 'hr-HR']) expect(dates(locale)?.shortDate).toMatch(/^[dmy. ]+$/);
   expect(dates('pl-PL')?.months?.[11]).toBe('grudzień');
   expect(dates('pl-PL')?.monthsGenitive?.[11]).toBe('grudnia');

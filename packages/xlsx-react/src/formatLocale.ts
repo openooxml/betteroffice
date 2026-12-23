@@ -35,7 +35,7 @@ function dateConventions(locale: string): FormatConventions['dates'] {
   const genitive = months?.map((_, i) => full.formatToParts(Date.UTC(2023, i, 1)).find(part => part.type === 'month')!.value);
   const clock = formatter({ timeStyle: 'medium' }).formatToParts(sample);
   const dates = {
-    language: language === 'no' ? 'nb' : language,
+    language,
     shortDate: pattern('short').replace(/"[^"]*"$/, ''),
     longDate: pattern('full'),
     time: (clock.some(part => part.type === 'hour' && part.value.startsWith('0')) ? 'hh' : 'h') + ':mm:ss' +

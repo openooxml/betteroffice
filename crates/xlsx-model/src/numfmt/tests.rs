@@ -44,13 +44,18 @@ fn months_beside_a_day_use_the_genitive_in_long_dates() {
 }
 
 #[test]
-fn numeric_language_tags_find_the_region_names() {
+fn language_tags_find_the_region_names() {
     for (language, tag, own) in [
         ("mk", "42F", true),
         ("hi", "439", true),
         ("ms", "43E", true),
         ("nb", "414", true),
+        ("no", "414", true),
+        ("no", "no-NO", true),
+        ("nb", "no-NO", true),
         ("nn", "814", true),
+        ("nn", "7814", true),
+        ("lb", "46E", true),
         ("hr", "101A", true),
         ("sr", "241A", true),
         ("bs", "141A", true),

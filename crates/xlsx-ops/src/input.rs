@@ -925,6 +925,9 @@ mod tests {
                 ("31. 12. 2026", dot),
                 ("31-Dec", if us { None } else { dec }),
                 ("Dec-31", None),
+                ("Dez.-31", None),
+                ("31--Dec", None),
+                ("31 - Dec", if us { None } else { dec }),
                 ("31/Dec.", if us { None } else { dec }),
             ] {
                 let parsed =
