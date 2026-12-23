@@ -562,16 +562,22 @@ describe("access is checked again while a document is open", () => {
     }
   });
 
-  test("the file is unlocked when the edits of one who left are saved and the last editor may only read", async () => {
+  test("the edits of one who left are saved once the last editor is known to only read, and the file is unlocked when they leave too", async () => {
     const s = await openShared();
+    const uploads = () => s.h.callsFor("PUT").map((call) => call.token);
     try {
       expect(s.type(s.b.user.id, "left behind ").accepted).toBe(true);
       s.answers["tok-a"] = "readOnly";
       await s.session.leave(s.b.user.id);
-      await s.pass(AUTOSAVE_MS);
-      await s.h.clock.drain();
+      await s.pass(2 * AUTOSAVE_MS);
+      expect(s.a.user.canWrite).toBe(true);
+      expect(uploads()).toEqual([]);
+      await s.pass(ACCESS_CHECK_MS + AUTOSAVE_MS);
+      expect(s.a.user.canWrite).toBe(false);
+      expect(uploads()).toEqual(["tok-b"]);
       expect(await s.saved("left behind")).toBe(true);
-      expect(s.h.callsFor("UNLOCK").map((call) => call.token)).toEqual(["tok-b"]);
+      await s.session.leave(s.a.user.id);
+      expect(s.h.callsFor("UNLOCK").at(-1)?.token).toBe("tok-b");
       expect(s.h.host.files.get("file1")!.lock).toBeNull();
       expect(s.session.state).toBe("closed");
     } finally {
