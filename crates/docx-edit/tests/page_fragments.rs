@@ -1503,6 +1503,56 @@ fn a_page_holding_two_sections_has_an_occurrence_for_each() {
 }
 
 #[test]
+fn a_cut_table_is_mapped_to_the_pages_of_its_rows() {
+    for (hidden, kept) in [(None, 3), (Some(1), 2)] {
+        let rows: String = (0..60)
+            .map(|row| {
+                let mut props = if row == 0 { "<w:tblHeader/>" } else { "" };
+                let mut text = fixture::r(&format!("Row {row}"));
+                if hidden == Some(row) {
+                    props = "<w:hidden/>";
+                    let vanish = "<w:rPr><w:vanish/></w:rPr>";
+                    text = format!("<w:pPr>{vanish}</w:pPr><w:r>{vanish}<w:t>Row</w:t></w:r>");
+                }
+                let text = fixture::p(&format!("35{row:06X}"), &text);
+                format!(r#"<w:tr><w:trPr>{props}</w:trPr><w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr>{text}</w:tc></w:tr>"#)
+            })
+            .collect();
+        let body = format!(
+            r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid>{rows}</w:tbl>{}<w:sectPr><w:pgSz w:w="7200" w:h="5760"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="300" w:footer="300" w:gutter="0"/></w:sectPr>"#,
+            fixture::p("36000000", &fixture::r("After"))
+        );
+        let (engine, _) = fixture::laid_out(&fixture::with_body(&body), 7);
+        let pages = |max_blocks: Option<u32>| {
+            let content = export(
+                &engine,
+                &PageExportOptions {
+                    max_blocks,
+                    ..PageExportOptions::new(RevisionView::Accepted)
+                },
+            );
+            let table = &content.structured.stories[0].blocks[0];
+            assert!(matches!(table.content, BlockKind::Table { .. }));
+            fragments_of(&content.layout, &table.id)
+                .into_iter()
+                .map(|fragment| {
+                    let FragmentSlice::Table { rows } = &fragment.slice else {
+                        panic!("table slice expected");
+                    };
+                    let headers = rows.iter().filter(|row| row.repeated_header).count();
+                    let next = fragment.continued_on_next;
+                    (fragment.page_index, rows.len(), headers, next)
+                })
+                .collect::<Vec<_>>()
+        };
+        let full = pages(None);
+        assert!(full.len() > 2 && full[0].3);
+        assert_eq!(full[1].2, 1, "the header row repeats");
+        assert_eq!(pages(Some(4)), [(full[0].0, kept, 0, false)]);
+    }
+}
+
+#[test]
 fn a_truncated_export_is_mapped_without_dangling_nodes() {
     let (engine, _) = fixture::laid_out(&fixture::unrevised_docx(), 7);
     let mut limited = options(RevisionView::Markup);

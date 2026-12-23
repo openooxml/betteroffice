@@ -699,7 +699,7 @@ fn stories_are_explicit_and_uses_record_every_referencing_section() {
 }
 
 #[test]
-fn limits_truncate_at_whole_root_blocks_within_budget() {
+fn limits_truncate_at_whole_blocks_or_table_rows_within_budget() {
     let bytes = fixture::principal_docx();
     let full = export(&bytes, &all(RevisionView::Markup));
     let length = serde_json::to_string(&full).unwrap().len() as u32;
@@ -751,11 +751,12 @@ fn limits_truncate_at_whole_root_blocks_within_budget() {
             ..options(RevisionView::Markup)
         },
     );
-    assert_eq!(
-        body(&stopped).len() as u32,
-        before_table,
-        "a table counts every nested block and is never split"
-    );
+    assert_eq!(body(&stopped).len() as u32, before_table + 1);
+    let BlockKind::Table { table } = &body(&stopped)[table_position].content else {
+        panic!("expected the table header");
+    };
+    assert_eq!(table.rows.len(), 1);
+    assert!(table.rows[0].header);
 }
 
 #[test]

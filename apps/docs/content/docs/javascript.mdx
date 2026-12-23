@@ -1342,9 +1342,10 @@ document has been changed. On a live session,
 `session.exportStructured(options)` and `session.exportMarkdown(options)` return
 the content with the version its anchors belong to, without committing or
 publishing anything, and `session.headings(story)` lists a story's headings
-classified the same way. Exports stop at whole blocks when they reach `maxBlocks` or
-`maxBytes` and report `truncated`. Markdown does not preserve Word pagination or
-layout.
+classified the same way. Exports stop at whole blocks, or at whole rows of a table,
+when they reach `maxBlocks` or `maxBytes` and report `truncated`; `maxBytes` counts
+the compact JSON of a structured export and the text of a Markdown export. Markdown
+does not preserve Word pagination or layout.
 
 ### Page fragments
 
