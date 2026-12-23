@@ -1,6 +1,6 @@
 #![cfg(all(feature = "raster", feature = "fonts-latin"))]
 
-use betteroffice_docx::{Document, DocumentPages};
+use betteroffice_docx::{Document, DocumentPages, PngTarget, RenderOptions};
 
 const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape""#;
 const DRAWING: &str = r#"<w:r><w:drawing><wp:inline><wp:extent cx="1828800" cy="914400"/><wp:docPr id="7" name="Chart" descr="Quarterly sales"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="chart"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#;
@@ -220,20 +220,33 @@ fn check_split(body: &str, expected: &[String]) -> DocumentPages {
     assert_eq!(words, expected);
     let middle = doc.read_pages(1, Some(1)).unwrap();
     assert_eq!(middle.pages, read.pages[1..2]);
-    #[cfg(feature = "pdf")]
-    {
-        let (_, painted, ..) = doc.pdf_agreement_data(&Default::default()).unwrap();
-        assert_eq!(painted.len(), read.page_count);
-        for (page, (paint, _)) in read.pages.iter().zip(&painted) {
-            let own: Vec<_> = page.text.split_whitespace().collect();
-            let paint: Vec<_> = paint.split_whitespace().collect();
-            // Where a row is cut, the PDF also holds the next line, hidden by the clip.
-            let at = paint.iter().position(|word| *word == own[0]).unwrap();
-            assert_eq!(paint[at..at + own.len()], own);
-            assert!(at <= 1 && paint.len() <= at + own.len() + 1, "{paint:?}");
+    if body.contains("<w:tbl>") {
+        // Every word in a table is a line of its own.
+        for page in &read.pages {
+            let words = page.text.split_whitespace().count();
+            assert_eq!(words, shown_lines(&doc, page.index), "page {}", page.index);
         }
     }
     read
+}
+
+/// Counts the lines a rendered page shows. A line hidden by a clip leaves no ink.
+fn shown_lines(doc: &Document, page: usize) -> usize {
+    let options = RenderOptions {
+        scale: 2.0,
+        ..Default::default()
+    };
+    let png = doc.render_png(PngTarget { page }, &options).unwrap().bytes;
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let width = reader.next_frame(&mut pixels).unwrap().line_size;
+    let ink: Vec<_> = pixels
+        .chunks(width)
+        .map(|row| row.chunks(4).any(|pixel| pixel[0] < 128))
+        .collect();
+    ink.windows(2).filter(|pair| !pair[0] && pair[1]).count()
 }
 
 #[test]
@@ -252,7 +265,18 @@ fn a_split_row_reads_only_the_paragraphs_painted_on_each_page() {
 #[test]
 fn each_page_reads_only_its_lines_of_a_long_paragraph() {
     let words = numbered(900);
-    let read = check_split(&paragraph(&words.join(" ")), &words);
+    let body = paragraph(&words.join(" "));
+    let read = check_split(&body, &words);
+    #[cfg(feature = "pdf")]
+    {
+        let (_, painted, ..) = document(&body)
+            .pdf_agreement_data(&Default::default())
+            .unwrap();
+        assert_eq!(painted.len(), read.page_count);
+        for (page, (paint, _)) in read.pages.iter().zip(&painted) {
+            assert!(page.text.split_whitespace().eq(paint.split_whitespace()));
+        }
+    }
     for page in &read.pages {
         assert_eq!(page.paragraphs.len(), 1);
         let p = &page.paragraphs[0];
