@@ -1101,7 +1101,7 @@ fn a_terminal_break_only_paragraph_fits_in_one_line() {
 }
 
 #[test]
-fn an_empty_line_before_text_that_starts_with_a_break_fits_in_one_line() {
+fn an_empty_line_before_text_that_starts_with_a_break_needs_its_full_height() {
     let prefix = bottom_lines(single_line_twips() + 8, 0, "", "");
     let empty = break_line(360, "auto", 0, "", PAGE_BREAK);
     let body = format!(
@@ -1110,7 +1110,7 @@ fn an_empty_line_before_text_that_starts_with_a_break_fits_in_one_line() {
     );
     let output = render_package(fixture::without_notes(&body));
     assert_eq!(text_page(&output, "LAST"), 1);
-    assert_eq!(text_page(&output, "NEXT"), 2);
+    assert_eq!(text_page(&output, "NEXT"), 3);
 }
 
 #[test]

@@ -2421,11 +2421,8 @@ impl EditingDoc {
         let revisions = self.story_revisions.lock().unwrap();
         revisions
             .live_projection_roots
-            .iter()
-            .any(|(root, members)| {
-                (root.starts_with("fn:") || root.starts_with("en:"))
-                    && members.contains(root.as_str())
-            })
+            .keys()
+            .any(|root| root.starts_with("fn:") || root.starts_with("en:"))
     }
 
     /// The story revision of the last commit that changed `story_id` by more

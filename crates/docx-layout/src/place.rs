@@ -1454,14 +1454,14 @@ fn place<F: PartialEq>(
                 } else {
                     stale_lead_skip(&measured[..i], block, measure, paginator, page_index_offset)
                 };
-                let fit = if break_fit.is_none()
+                let before_page_break = matches!(
+                    measured.get(i + 1).map(|mb| &mb.block),
+                    Some(LayoutBlock::PageBreak(_))
+                );
+                let fit = if !before_page_break
                     && !section_mark
                     && block.runs.is_empty()
                     && paginator.document_has_notes == Some(false)
-                    && !measured.get(i + 1..i + 3).is_some_and(|pair| {
-                        pair.iter()
-                            .all(|mb| matches!(mb.block, LayoutBlock::PageBreak(_)))
-                    })
                     && let [line] = measure.lines.as_slice()
                     && line.synthetic_fallback != Some(true)
                     && line.float_skip_before.is_none()

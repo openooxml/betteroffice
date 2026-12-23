@@ -32379,8 +32379,14 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             resident.input.options.document_has_notes
         };
         assert_eq!(has_notes(), Some(false));
-        engine.doc().create_story("fn:1", "Note", "", "").unwrap();
+        for story in ["fn:1", "fn:1:t0:r0c0"] {
+            engine.doc().create_story(story, "Note", "", "").unwrap();
+            assert_eq!(has_notes(), Some(true));
+        }
+        engine.doc().delete_story("fn:1").unwrap();
         assert_eq!(has_notes(), Some(true));
+        engine.doc().delete_story("fn:1:t0:r0c0").unwrap();
+        assert_eq!(has_notes(), Some(false));
         docx_layout::clear_measure_fonts();
     }
 
