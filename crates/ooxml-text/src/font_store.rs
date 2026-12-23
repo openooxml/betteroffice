@@ -479,21 +479,18 @@ struct FontEntry {
     /// Entry owning the bytes, for a metrics-only view of another face;
     /// `None` when this entry owns its own.
     bytes_of: Option<usize>,
-    // Declared before `data` so the borrowing parser views drop first.
+    // Declared before `data` so the borrowing parser view drops first.
     //
-    // SAFETY invariants for the `'static` lifetimes below: both views borrow
+    // SAFETY invariants for the `'static` lifetime below: the view borrows
     // `data`'s allocation. `data` is static bytes, an owned Vec or a shared
     // buffer that is never mutated in place and dropped (for a shared one, this
     // entry's reference released) only when the whole entry drops (entries are
     // never removed individually — the store only grows or drops wholesale) or
     // when `FontStore::update_outlines` replaces it, which takes `&mut FontStore`
     // and drops `face` before `data`. Moving `FontEntry` (e.g. a `Vec` realloc)
-    // moves the Vec or Arc pointer, not the heap bytes, so the views stay valid.
-    /// Rustybuzz's view, still read by `echo.rs` until its table walk moves to
-    /// `read-fonts` (B17d).
-    face: Option<Box<rustybuzz::Face<'static>>>,
+    // moves the Vec or Arc pointer, not the heap bytes, so the view stays valid.
     /// Shaping font for [`crate::shape`], parsed once at registration.
-    shape_face: Option<Box<harfrust::Font>>,
+    face: Option<Box<harfrust::Font>>,
     data: FontBytes,
     metrics: FontMetrics,
     /// What Word's default line box is measured from: `metrics`, except that a view
@@ -731,7 +728,6 @@ impl FontStore {
                 declared_bold,
                 bytes_of: Some(owner.0 as usize),
                 face: None,
-                shape_face: None,
                 data: FontBytes::Static(&[]),
                 metrics,
                 line_metrics,
@@ -794,10 +790,9 @@ impl FontStore {
         // `data`'s heap allocation, which outlives it and never moves.
         let pinned: &'static [u8] =
             unsafe { std::slice::from_raw_parts(data.as_ptr(), data.len()) };
-        // A font either shaper rejects still registers (skrifa accepted it);
+        // A font the shaper rejects still registers (skrifa accepted it);
         // shaping then reports the parse failure per call, as before.
-        let face = rustybuzz::Face::from_slice(pinned, 0).map(Box::new);
-        let shape_face = shapeable(&font)
+        let face = shapeable(&font)
             .then(|| harfrust::Font::new(pinned, 0))
             .flatten()
             .map(Box::new);
@@ -808,7 +803,6 @@ impl FontStore {
             declared_bold,
             bytes_of: None,
             face,
-            shape_face,
             data,
             metrics,
             line_metrics: metrics,
@@ -932,7 +926,6 @@ impl FontStore {
                 declared_bold,
                 bytes_of: Some(owner),
                 face: None,
-                shape_face: None,
                 data: FontBytes::Static(&[]),
                 metrics,
                 line_metrics,
@@ -1079,8 +1072,7 @@ impl FontStore {
         // entry keeps its heap allocation.
         let pinned: &'static [u8] =
             unsafe { std::slice::from_raw_parts(bytes.as_ptr(), bytes.len()) };
-        let face = rustybuzz::Face::from_slice(pinned, 0).map(Box::new);
-        let shape_face = FontRef::new(pinned)
+        let face = FontRef::new(pinned)
             .is_ok_and(|font| shapeable(&font))
             .then(|| harfrust::Font::new(pinned, 0))
             .flatten()
@@ -1089,10 +1081,8 @@ impl FontStore {
         self.shape_plans.take();
         let entry = &mut self.fonts[owner].entry;
         entry.face = None;
-        entry.shape_face = None;
         entry.data = FontBytes::Owned(bytes);
         entry.face = face;
-        entry.shape_face = shape_face;
         if let Some(indices) = self.faces.get_mut(&old_key) {
             indices.retain(|&index| index != owner);
             if indices.is_empty() {
@@ -1154,19 +1144,10 @@ impl FontStore {
             && width(first) == width(second)
     }
 
-    /// Parsed rustybuzz face memoized at registration, read by `echo.rs` for
-    /// its table walk. `None` when rustybuzz rejected bytes skrifa accepted.
-    pub(crate) fn rustybuzz_face(
-        &self,
-        id: FontId,
-    ) -> Result<Option<&rustybuzz::Face<'_>>, FontError> {
-        self.byte_entry(id).map(|e| e.face.as_deref())
-    }
-
     /// Parsed harfrust shaping font memoized at registration. `None` when
     /// harfrust rejected bytes skrifa accepted.
     pub(crate) fn harfrust_face(&self, id: FontId) -> Result<Option<&harfrust::Font>, FontError> {
-        self.byte_entry(id).map(|e| e.shape_face.as_deref())
+        self.byte_entry(id).map(|e| e.face.as_deref())
     }
 
     /// A compiled shaping plan for `id` and these segment properties, reusing
@@ -1699,7 +1680,7 @@ mod tests {
                 store.advance_width(id, 'A').unwrap(),
                 store.advance_width(ids[0], 'A').unwrap()
             );
-            assert!(store.rustybuzz_face(id).unwrap().is_some());
+            assert!(store.harfrust_face(id).unwrap().is_some());
         }
         let mut distinct = ids.clone();
         distinct.dedup();
@@ -1829,7 +1810,7 @@ mod tests {
     fn shaping_face_is_memoized_at_registration() {
         let mut store = FontStore::new();
         let font = store.register(LIBERATION_SANS.to_vec()).unwrap();
-        assert!(store.rustybuzz_face(font).unwrap().is_some());
+        assert!(store.harfrust_face(font).unwrap().is_some());
     }
 
     #[test]
