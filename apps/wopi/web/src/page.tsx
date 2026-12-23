@@ -347,7 +347,7 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
       savedLocalVersion.current = Math.max(savedLocalVersion.current, local);
       setSaveState(localVersion.current <= savedLocalVersion.current ? "saved" : "idle");
       setSaveRefused(false);
-      setBanner((message) => message === COMPOSITION_ACTIVE_MESSAGE || message === NOT_SYNCED_MESSAGE ? null : message);
+      setBanner((message) => message === COMPOSITION_ACTIVE_MESSAGE || (message === NOT_SYNCED_MESSAGE && localVersion.current <= savedLocalVersion.current) ? null : message);
       if (modified.current && changeVersion.current === version && localVersion.current <= savedLocalVersion.current) {
         modified.current = false;
         bridge.modified(false);

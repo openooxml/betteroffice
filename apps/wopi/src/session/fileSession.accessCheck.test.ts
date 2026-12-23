@@ -348,6 +348,32 @@ describe("access is checked again while a document is open", () => {
     }
   });
 
+  test("the edits of one who left are kept for more than 30 minutes while a user who may only read is there", async () => {
+    const s = await openShared();
+    const lost: unknown[] = [];
+    s.session.on("lostFlush", (event) => lost.push(event));
+    try {
+      s.answers["tok-a"] = "readOnly";
+      await s.pass(ACCESS_CHECK_MS);
+      expect(s.a.user.canWrite).toBe(false);
+      expect(s.type(s.b.user.id, "kept ").accepted).toBe(true);
+      s.answers["tok-b"] = 403;
+      s.b.user.expiresAt = s.h.clock.t + 10 * 60_000;
+      await s.session.leave(s.b.user.id);
+      expect(s.session.awaitingFlushToken).toBe(true);
+      await s.pass(31 * 60_000);
+      expect(lost).toEqual([]);
+      expect(s.session.state).toBe("open");
+      expect(s.a.user.connected).toBe(true);
+      delete s.answers["tok-a"];
+      await s.pass(ACCESS_CHECK_MS + AUTOSAVE_MS);
+      expect(s.a.user.canWrite).toBe(true);
+      expect(await s.saved("kept")).toBe(true);
+    } finally {
+      s.end();
+    }
+  });
+
   test("a user who may only read any more has a turn when the edits of many who left are saved", async () => {
     const s = await openShared();
     const others = [s.a];

@@ -966,6 +966,26 @@ test("the message about changes that are not saved yet goes away with the next s
   } finally { warning.mockRestore(); }
 });
 
+test("a late save does not take the message away while newer text is not saved", async () => {
+  const h = await mount();
+  let stored!: () => void;
+  const save = spyOn(h.loaded.api, "save").mockImplementation(() => new Promise((resolve) => { stored = () => resolve({ itemVersion: "2" }); }));
+  const warning = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    let saving!: Promise<void>;
+    await act(async () => { saving = h.loaded.actions.save!(); await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(save).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      sockets[0]!.drop(1006);
+      mounts[0]!.onLocalUpdate!();
+      await h.loaded.actions.close!();
+    });
+    expect(h.view.getByRole("alert").textContent).toMatch(/could not be saved yet/);
+    await act(async () => { stored(); await saving; });
+    expect(h.view.getByRole("alert").textContent).toMatch(/could not be saved yet/);
+  } finally { save.mockRestore(); warning.mockRestore(); }
+});
+
 test.each(["socket", "event"])("a session that ends during Close (%s) keeps its message with the download", async (signal) => {
   const h = await mount();
   const local = new Doc();

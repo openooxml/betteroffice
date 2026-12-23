@@ -1667,6 +1667,11 @@ export class FileSession {
           await this.#maybeCloseAfterDeparture([]);
           return;
         }
+        if (this.#hasEditor([])) {
+          this.#endHold();
+          this.#scheduleAutosave();
+          return;
+        }
         this.#holdPending = false;
         this.#log("error", "lost flush after hold window");
         this.#emit("lostFlush", {});
