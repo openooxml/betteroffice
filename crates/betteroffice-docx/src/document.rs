@@ -1387,6 +1387,7 @@ fn visit_paragraphs_mut(blocks: &mut [BlockContent], visit: &mut impl FnMut(&mut
 }
 
 /// Renders structured content as Markdown within `options.max_bytes`.
+/// Rendering an already exported structure prints hidden text; `export_markdown` leaves it out.
 pub fn render_docx_markdown(
     content: &DocxStructuredContent,
     options: &MarkdownOptions,

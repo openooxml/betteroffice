@@ -107,6 +107,39 @@ fn native_markdown_keeps_a_table_larger_than_the_json_budget() {
 }
 
 #[test]
+fn native_markdown_omits_hidden_text_only_on_export() {
+    let mut parts = ooxml_opc::unzip_parts(&principal()).unwrap();
+    let (_, xml) = parts
+        .iter_mut()
+        .find(|(name, _)| name == "word/document.xml")
+        .unwrap();
+    *xml = String::from_utf8_lossy(xml)
+        .replace(
+            r#"<w:p w14:paraId="00000017"><w:r>"#,
+            r#"<w:p w14:paraId="00000017"><w:r><w:rPr><w:vanish/></w:rPr>"#,
+        )
+        .into_bytes();
+    let document = Document::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+    let options = ExportOptions::new(RevisionView::Accepted);
+    let content = document.export_structured(&options).unwrap();
+    let rendered = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+    let exported = document.export_markdown(&options).unwrap();
+    assert!(rendered.markdown.contains("Section two"));
+    assert!(!exported.markdown.contains("Section two"));
+    for (result, message) in [
+        (rendered, "Hidden text is rendered as visible text."),
+        (exported, "Hidden text is left out."),
+    ] {
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|note| note.message == message)
+        );
+    }
+}
+
+#[test]
 fn native_exports_read_the_current_model() {
     let mut document = Document::open(&principal()).unwrap();
     document

@@ -683,6 +683,7 @@ pub(crate) fn validate_options(options: &ExportOptions) -> Result<(), ExportFail
 /// Export options with their defaults applied and validated.
 pub(crate) struct Resolved {
     pub view: RevisionView,
+    pub markdown: bool,
     pub stories: Vec<StorySelection>,
     pub include_formatting: bool,
     pub max_blocks: usize,
@@ -712,6 +713,7 @@ impl Resolved {
         }
         Ok(Self {
             view: options.revision_view,
+            markdown: false,
             stories,
             include_formatting: options.include_formatting.unwrap_or(true),
             max_blocks: max_blocks as usize,
@@ -720,8 +722,9 @@ impl Resolved {
         })
     }
 
-    fn for_markdown(options: &ExportOptions) -> Result<Self, ExportFailure> {
+    fn for_markdown(options: &ExportOptions, omit_hidden: bool) -> Result<Self, ExportFailure> {
         let mut resolved = Self::new(options)?;
+        resolved.markdown = omit_hidden;
         resolved.text_limit = Some(resolved.max_bytes);
         resolved.max_bytes = MAX_BYTES_LIMIT as usize;
         Ok(resolved)
@@ -770,16 +773,23 @@ impl EditingDoc {
     }
 
     /// [`EditingDoc::export_structured`] rendered as Markdown from that one read.
+    /// Text hidden in Word is left out until the document is first changed; after that it is
+    /// printed.
     pub fn export_markdown(
         &self,
         options: &ExportOptions,
     ) -> Result<ExportRead<MarkdownContent>, ExportRefusal> {
-        let read = self.export_resolved(Resolved::for_markdown(options), AnchorScope::Session)?;
-        let rendered =
-            markdown_export(&read.content, options).map_err(|failure| ExportRefusal {
+        let omit_hidden = self.unchanged_since_seeded();
+        let read = self.export_resolved(
+            Resolved::for_markdown(options, omit_hidden),
+            AnchorScope::Session,
+        )?;
+        let rendered = markdown_export(&read.content, options, omit_hidden).map_err(|failure| {
+            ExportRefusal {
                 version: read.version.clone(),
                 failure,
-            })?;
+            }
+        })?;
         Ok(ExportRead {
             version: read.version,
             content: rendered,
@@ -800,21 +810,18 @@ pub fn export_docx_markdown(
     bytes: &[u8],
     options: &ExportOptions,
 ) -> Result<MarkdownContent, ExportError> {
-    with_exported_docx(bytes, Resolved::for_markdown(options), |content| {
-        Ok(markdown_export(&content?, options)?)
+    with_exported_docx(bytes, Resolved::for_markdown(options, true), |content| {
+        Ok(markdown_export(&content?, options, true)?)
     })
 }
 
 fn markdown_export(
     content: &DocxStructuredContent,
     options: &ExportOptions,
+    omit_hidden: bool,
 ) -> Result<MarkdownContent, ExportFailure> {
-    let mut rendered = render_docx_markdown(
-        content,
-        &MarkdownOptions {
-            max_bytes: options.max_bytes,
-        },
-    )?;
+    let mut rendered =
+        markdown::render(content, options.max_bytes, Default::default(), omit_hidden)?;
     let own = content.diagnostics.len();
     let cut = |note: &Diagnostic| note.code == DiagnosticCode::Truncated;
     if content.truncated && rendered.diagnostics[own..].iter().any(cut) {
@@ -858,8 +865,8 @@ pub fn export_package_markdown(
     parts: &[(String, Vec<u8>)],
     options: &ExportOptions,
 ) -> Result<MarkdownContent, ExportError> {
-    let content = package_snapshot(envelope, parts, Resolved::for_markdown(options)?)?;
-    Ok(markdown_export(&content, options)?)
+    let content = package_snapshot(envelope, parts, Resolved::for_markdown(options, true)?)?;
+    Ok(markdown_export(&content, options, true)?)
 }
 
 fn package_snapshot(
