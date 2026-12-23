@@ -5053,7 +5053,7 @@ mod tests {
             max_bytes: Some(1_024),
             ..ExportOptions::new(RevisionView::Accepted)
         };
-        let options = Resolved::for_markdown(&options, false).unwrap();
+        let options = Resolved::for_markdown(&options, &Default::default(), false).unwrap();
         let content = export(&doc, &options, AnchorScope::Session);
         assert!(content.structure.truncated);
         assert_eq!(content.structure.stories[0].blocks.len(), 5);

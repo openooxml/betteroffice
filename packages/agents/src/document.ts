@@ -1,5 +1,5 @@
 import { engines } from '#agents-engines';
-import type { DocxDroppedStructure, DocxExportOptions, DocxKeptParagraph, DocxCommentSaveBaseline, DocxCommentSaveIdentity, DocxParagraphInput, DocxParagraphTarget, DocxProposalInput, DocxProposalRecord, DocxProposalSnapshot, DocxProposalResult, DocxProposalStateRequest, DocxTextMarks, DocxTextRun, YrsInlineFormatDelta, YrsSession, YrsStorySegment } from '@betteroffice/docx/yrs';
+import type { DocxDroppedStructure, DocxExportOptions, DocxKeptParagraph, DocxMarkdownOptions, DocxCommentSaveBaseline, DocxCommentSaveIdentity, DocxParagraphInput, DocxParagraphTarget, DocxProposalInput, DocxProposalRecord, DocxProposalSnapshot, DocxProposalResult, DocxProposalStateRequest, DocxTextMarks, DocxTextRun, YrsInlineFormatDelta, YrsSession, YrsStorySegment } from '@betteroffice/docx/yrs';
 import { initializeEngine, type Engine, type EngineModules } from './engine-loader';
 import { bindEngine, engineFor } from './handle-engine';
 import { readCommentPart, readSavedCommentIdentities, verifyCommentOutput, type CommentSource } from './comment-output';
@@ -767,20 +767,20 @@ export class DocxAgentDocument {
     return this.exportBytes(proposalId);
   }
 
-  async exportMarkdown(options: Partial<DocxExportOptions> = {}): Promise<MarkdownExport<'docx'>> {
+  async exportMarkdown(options: Partial<DocxExportOptions> = {}, markdownOptions?: DocxMarkdownOptions): Promise<MarkdownExport<'docx'>> {
     if (this.closed) throw new DocumentToolError('CLOSED', 'This document is closed. Open it again.');
     const exportOptions: DocxExportOptions = { ...options, revisionView: options.revisionView ?? 'accepted' };
     const snapshot = this.attached ? this.session.getProposals() : undefined;
     if (snapshot) this.synchronizeProposals(snapshot);
     const pending = snapshot && this.previewDecisions(this.proposalSnapshot ?? snapshot, true);
-    if (!pending?.size) return this.session.exportMarkdown(exportOptions);
+    if (!pending?.size) return this.session.exportMarkdown(exportOptions, markdownOptions);
     const draft = await this.fork();
     const release = cleanupGuard(() => draft.destroy());
     try {
       const current = this.session.getProposals();
       this.synchronizeProposals(current);
       this.projectProposals(draft, undefined, this.previewDecisions(this.proposalSnapshot ?? current, true));
-      return draft.exportMarkdown(exportOptions);
+      return draft.exportMarkdown(exportOptions, markdownOptions);
     } catch (error) { throw release.failed(error); } finally { release.run(); }
   }
 

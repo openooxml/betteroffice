@@ -1361,13 +1361,20 @@ includes the text of text boxes and the state of empty checkbox and drop-down
 fields and empty checkbox controls. `exportDocxMarkdown` leaves out text that
 Word hides. A live session does the same, but prints hidden text once the
 document has been changed. On a live session,
-`session.exportStructured(options)` and `session.exportMarkdown(options)` return
-the content with the version its anchors belong to, without committing or
-publishing anything, and `session.headings(story)` lists a story's headings
-classified the same way. Exports stop at whole blocks, or at whole rows of a table,
+`session.exportStructured(options)` and
+`session.exportMarkdown(options, markdownOptions?)` return the content with the
+version its anchors belong to, without committing or publishing anything, and
+`session.headings(story)` lists a story's headings classified the same way. Exports stop at whole blocks, or at whole rows of a table,
 when they reach `maxBlocks` or `maxBytes` and report `truncated`; `maxBytes` counts
 the compact JSON of a structured export and the text of a Markdown export. Markdown
 does not preserve Word pagination or layout.
+
+Each `<!-- docx-export:N -->` marker maps a block back to its source in `anchors`.
+Markers are on by default. Pass `{ blockMarkers: false }` as the optional last
+argument to `exportMarkdown`, `exportDocxMarkdown`, `renderDocxMarkdown` or
+`renderDocxMarkdownWithPages` to omit them and return empty `anchors`. A list that
+would run into the one before it then changes its sign: `-` to `*`, `1.` to `1)`.
+The smaller supplied `maxBytes` applies.
 
 ### Page fragments
 
