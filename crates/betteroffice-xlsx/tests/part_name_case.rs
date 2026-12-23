@@ -309,12 +309,7 @@ fn outcomes(parts: &Parts) -> Vec<Outcome> {
     outcomes
 }
 
-fn assert_same(
-    expected: &[Outcome],
-    parts: &Parts,
-    renamed: &str,
-    same: fn(&[u8], &[u8]) -> bool,
-) {
+fn assert_same(expected: &[Outcome], parts: &Parts, renamed: &str, same: fn(&[u8], &[u8]) -> bool) {
     for (expected, actual) in expected.iter().zip(outcomes(parts)) {
         let case = format!("{renamed}, {}", actual.case);
         assert_eq!(actual.refused, expected.refused, "{case}");
