@@ -6788,6 +6788,37 @@ mod pagination_rule_tests {
         }
     }
 
+    fn spaced_page_break_after(filler_height: f64) -> Vec<serde_json::Value> {
+        let mut mark = anchor_lines(json!([led_line(30.0)]), json!({}));
+        mark["block"]["runs"] = json!([]);
+        mark["measure"]["lines"][0]["tailChar"] = json!(0);
+        vec![
+            paragraph(0, 1, filler_height, json!({})),
+            mark,
+            json!({"block":{"kind":"pageBreak","id":"page"},"measure":{"kind":"pageBreak"}}),
+        ]
+    }
+
+    #[test]
+    fn a_page_break_can_overhang_only_after_the_last_float_band() {
+        for (top, bottom, page) in [(85, 90, 1), (25, 35, 0)] {
+            let mut value = input(spaced_page_break_after(50.0));
+            value.options.section_page_float_bands =
+                serde_json::from_value(json!([{"default": [{"top": top, "bottom": bottom}]}]))
+                    .unwrap();
+            let layout = layout_document(&mut value).unwrap();
+            assert_eq!(paragraph_slices(&layout, 1.0), [(page, 0, 1)], "band {top}");
+        }
+    }
+
+    #[test]
+    fn a_drawing_after_a_page_break_requires_the_full_line_height() {
+        let mut blocks = spaced_page_break_after(75.0);
+        blocks.push(hoisted_shape("a", "paragraph"));
+        blocks.push(paragraph(2, 1, 10.0, json!({})));
+        assert_eq!(paragraph_slices(&layout(blocks), 1.0), [(1, 0, 1)]);
+    }
+
     #[test]
     fn a_first_line_that_fits_below_a_float_band_keeps_the_shape_behind() {
         let mut value = input(vec![
